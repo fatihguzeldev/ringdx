@@ -317,6 +317,14 @@ fn emit_sample(
         extra = extra.replace("DIM", &dims.to_string())
     )
     .unwrap();
+    let stage = usize::from(texture.stage == ResourceStage::Pixel) + 4;
+    let word = lane((texture.slot / u32::BITS) as u8);
+    let bit = texture.slot % u32::BITS;
+    writeln!(
+        result,
+        "if ((dx_load_alpha[{stage}].{word} >> {bit}u) & 1u) == 0u {{ return vec4<f32>(0.0); }}"
+    )
+    .unwrap();
     if let Some(dimension) = addressed {
         let extend = |value| {
             if dims == 3 {

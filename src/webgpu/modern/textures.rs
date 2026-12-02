@@ -1239,13 +1239,12 @@ impl Renderer {
             }));
             let texture = if let Some(view) = view {
                 let format = view.levels[0].format();
-                let slot = binding.slot as usize + stage_index(binding.stage) * TextureUse::SLOTS;
-                load_defaults[TEXTURE_CLAMP_OFFSET + slot / 4][slot % 4] =
+                let slot = binding.slot as usize;
+                let stage = stage_index(binding.stage);
+                let clamp_slot = slot + stage * TextureUse::SLOTS;
+                load_defaults[TEXTURE_CLAMP_OFFSET + clamp_slot / 4][clamp_slot % 4] =
                     view.resource_min_lod.to_bits();
-                if binding.dimensions {
-                    let slot = binding.slot as usize;
-                    load_defaults[stage_index(binding.stage) + 4][slot / 32] |= 1 << (slot % 32);
-                }
+                load_defaults[stage + 4][slot / 32] |= 1 << (slot % 32);
                 if loads
                     && (view.aspect != TextureAspect::Color
                         || matches!(
@@ -1259,15 +1258,13 @@ impl Renderer {
                         || matches!(format, PixelFormat::Compressed(blocks) if blocks.lacks_alpha())
                         || matches!(format, PixelFormat::Typed(format) if format.lacks_alpha()))
                 {
-                    let slot = binding.slot as usize;
-                    load_defaults[stage_index(binding.stage)][slot / 32] |= 1 << (slot % 32);
+                    load_defaults[stage][slot / 32] |= 1 << (slot % 32);
                 }
                 if loads
                     && binding.dimension == TextureDimension::D2MsArray
                     && view.levels[0].sample_count() == 4
                 {
-                    let slot = binding.slot as usize;
-                    load_defaults[stage_index(binding.stage) + 2][slot / 32] |= 1 << (slot % 32);
+                    load_defaults[stage + 2][slot / 32] |= 1 << (slot % 32);
                 }
                 if view.aspect != TextureAspect::Color {
                     if binding.addressed_cube {

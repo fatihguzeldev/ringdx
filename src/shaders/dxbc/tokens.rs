@@ -2,7 +2,7 @@ use super::{
     ComputeConstantBuffer, Input, SamplePair, SamplerUse, ShaderError, Stage, StorageAccess,
     StorageKind, StorageUse, SystemValue, TextureComponent, TextureDimension, TextureUse,
     container::Chunk,
-    geometry::{GeometryDeclarations, GeometryInput, GeometryOutput},
+    geometry::{AttributeRange, GeometryDeclarations, GeometryInput, GeometryOutput},
 };
 
 const MAX_SIGNATURE_REGISTERS: usize = 32;
@@ -23,7 +23,7 @@ pub(super) enum Register {
     Input(u32),
     GeometryInput {
         vertex: RegisterIndex,
-        register: u32,
+        register: RegisterIndex,
     },
     GeometryId(GeometryId),
     Stream(u32),
@@ -537,8 +537,12 @@ impl Cursor<'_> {
         let indices = (word >> 22) & 511;
         let dynamic_index =
             !relative && matches!(file, 3 | 8) && dimensions == 2 && matches!(indices, 16 | 24);
-        let dynamic_vertex = !relative && file == 1 && dimensions == 2 && matches!(indices, 2 | 3);
-        if indices != 0 && !dynamic_index && !dynamic_vertex {
+        let geometry_index = !relative
+            && file == 1
+            && dimensions == 2
+            && matches!(indices & 7, 0 | 2 | 3)
+            && matches!(indices >> 3, 0 | 2 | 3);
+        if indices != 0 && !dynamic_index && !geometry_index {
             return Err(ShaderError::unsupported(
                 at,
                 "relative or wide DXBC operand index",
@@ -572,8 +576,8 @@ impl Cursor<'_> {
             (0, 1) => Register::Temp(self.take()?),
             (1, 1) => Register::Input(self.take()?),
             (1, 2) => Register::GeometryInput {
-                vertex: self.index(indices)?,
-                register: self.take()?,
+                vertex: self.index(indices & 7)?,
+                register: self.index(indices >> 3)?,
             },
             (11 | 37, 0) => Register::GeometryId(if file == 11 {
                 GeometryId::Primitive
@@ -833,22 +837,46 @@ impl Program {
                 .copied()
                 .unwrap_or_default(),
             Register::GeometryInput { vertex, register } => {
-                let index = register as usize;
-                let available = self.geometry.input_rows.get(index).is_some_and(|&rows| {
-                    rows != 0
+                let range = match register {
+                    RegisterIndex::Immediate(slot) if slot < MAX_SIGNATURE_REGISTERS as u32 => {
+                        AttributeRange {
+                            start: slot,
+                            end: slot + 1,
+                            mask: 15,
+                        }
+                    }
+                    RegisterIndex::Relative(index) if self.relative_available(index, defined) => {
+                        self.geometry.relative_attribute = true;
+                        self.geometry
+                            .attribute_ranges
+                            .get(index.base as usize)
+                            .copied()
+                            .flatten()
+                            .ok_or_else(|| {
+                                ShaderError::invalid(at, "undeclared DXBC geometry attribute range")
+                            })?
+                    }
+                    _ => return Err(ShaderError::invalid(at, "DXBC geometry input out of range")),
+                };
+                let mut available = range.mask;
+                for slot in range.start as usize..range.end as usize {
+                    let rows = self.geometry.input_rows[slot];
+                    let valid = rows != 0
                         && match vertex {
                             RegisterIndex::Immediate(vertex) => vertex < rows,
-                            RegisterIndex::Relative(relative) => {
-                                self.relative_available(relative, defined)
+                            RegisterIndex::Relative(index) => {
+                                self.relative_available(index, defined)
                             }
-                        }
-                });
-                if !available {
-                    return Err(ShaderError::invalid(at, "DXBC geometry input out of range"));
+                        };
+                    if !valid {
+                        return Err(ShaderError::invalid(at, "DXBC geometry input out of range"));
+                    }
+                    self.input_read[slot] |= required;
+                    available &= self.input_masks[slot];
                 }
-                self.geometry.relative_vertices |= matches!(vertex, RegisterIndex::Relative(_));
-                self.input_read[index] |= required;
-                self.input_masks[index]
+                self.geometry.relative_input |= self.geometry.relative_attribute
+                    || matches!(vertex, RegisterIndex::Relative(_));
+                available
             }
             Register::GeometryId(id) if self.geometry.declared_ids[id as usize] => {
                 self.geometry.read_ids[id as usize] = true;
@@ -1022,11 +1050,48 @@ impl Program {
                 ResourceExtensions::default()
             };
             match code {
-                88..=90 | 92..=106 | 143 | 155 | 157..=158 | 161..=162 | 206 if !declarations => {
+                88..=106 | 143 | 155 | 157..=158 | 161..=162 | 206 if !declarations => {
                     return Err(ShaderError::invalid(
                         at,
                         "DXBC declaration after instruction",
                     ));
+                }
+                91 if stage == Stage::Geometry && controls == 0 => {
+                    let operand = operands.operand()?;
+                    let mask = operand.write_mask(at)?;
+                    let Register::GeometryInput {
+                        vertex: RegisterIndex::Immediate(0),
+                        register: RegisterIndex::Immediate(start),
+                    } = operand.register
+                    else {
+                        return Err(ShaderError::unsupported(
+                            at,
+                            "DXBC geometry output index range",
+                        ));
+                    };
+                    let count = operands.take()?;
+                    let end = start
+                        .checked_add(count)
+                        .filter(|&end| end <= MAX_SIGNATURE_REGISTERS as u32)
+                        .ok_or_else(|| {
+                            ShaderError::invalid(at, "DXBC geometry attribute range out of bounds")
+                        })?;
+                    let range = start..end;
+                    let declared =
+                        &mut program.geometry.attribute_ranges[start as usize..end as usize];
+                    if count < 2
+                        || declared.iter().any(Option::is_some)
+                        || input.iter().any(|param| {
+                            range.contains(&param.location)
+                                && param.system_value != SystemValue::Arbitrary
+                        })
+                    {
+                        return Err(ShaderError::invalid(
+                            at,
+                            "invalid DXBC geometry attribute range",
+                        ));
+                    }
+                    declared.fill(Some(AttributeRange { start, end, mask }));
                 }
                 92 if stage == Stage::Geometry => {
                     let topology = match controls >> 11 {
@@ -1319,7 +1384,7 @@ impl Program {
                             File::Input,
                             Register::GeometryInput {
                                 vertex: RegisterIndex::Immediate(vertex),
-                                register,
+                                register: RegisterIndex::Immediate(register),
                             },
                         ) if stage == Stage::Geometry && code <= 97 => {
                             let rows = program

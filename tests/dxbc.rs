@@ -283,7 +283,9 @@ fn geometry_relative_vertex_access_is_bounded_to_its_primitive() {
     assert_eq!(shader.input_read_masks(), [15]);
     let source = shader.source();
     assert!(source.contains("if vertex >= 2u { return vec4<u32>(0u); }"));
-    assert!(source.contains("geom_read(geom_input_base, geom_input_stride, (r0.x + 1u), 0u)"));
+    assert!(source.contains(
+        "geom_read(geom_input_base, geom_input_stride, (r0.x + 1u), 0u, vec2<u32>(0u, 1u))"
+    ));
     let module = naga::front::wgsl::parse_str(source).unwrap();
     naga::valid::Validator::new(
         naga::valid::ValidationFlags::all(),
@@ -315,6 +317,39 @@ fn links_signed_and_unsigned_render_target_outputs_without_float_conversion() {
         .validate(&module)
         .unwrap();
     }
+}
+
+#[test]
+fn geometry_relative_attribute_access_reflects_every_register_in_its_range() {
+    use ringdx::shaders::dxbc::GeometryShader;
+
+    let bytes = fixtures::geometry_select_line_attribute_shader();
+    let shader = GeometryShader::parse(&bytes).unwrap();
+    assert_eq!(shader.input_read_masks(), [15, 15]);
+    let source = shader.source();
+    assert!(source.contains("const geom_range_1 = vec2<u32>(0u, 2u);"));
+    assert!(source.contains("slot < range.x || slot >= range.y || slot >= stride"));
+    assert!(source.contains(
+        "geom_read(geom_input_base, geom_input_stride, (r0.x + 1u), (r0.y + 1u), geom_range_1)"
+    ));
+    let module = naga::front::wgsl::parse_str(source).unwrap();
+    naga::valid::Validator::new(
+        naga::valid::ValidationFlags::all(),
+        naga::valid::Capabilities::empty(),
+    )
+    .validate(&module)
+    .unwrap();
+
+    let mut missing_range = bytes;
+    let operand = missing_range
+        .windows(4)
+        .position(|word| word == 0x06e0_1e46u32.to_le_bytes())
+        .unwrap();
+    missing_range[operand + 16..operand + 20].copy_from_slice(&2u32.to_le_bytes());
+    assert_eq!(
+        GeometryShader::parse(&missing_range).unwrap_err().fault,
+        ShaderFault::Invalid
+    );
 }
 
 #[test]

@@ -41,9 +41,18 @@ pub(super) struct GeometryDeclarations {
     pub max_vertices: Option<u32>,
     pub instances: Option<u32>,
     pub input_rows: [u32; 32],
-    pub relative_vertices: bool,
+    pub attribute_ranges: [Option<AttributeRange>; 32],
+    pub relative_input: bool,
+    pub relative_attribute: bool,
     pub declared_ids: [bool; 2],
     pub read_ids: [bool; 2],
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) struct AttributeRange {
+    pub start: u32,
+    pub end: u32,
+    pub mask: u8,
 }
 
 #[derive(Debug)]

@@ -289,6 +289,7 @@ async function verifyLimitedAtomicPaging(setup) {
   GPUAdapter.prototype.requestDevice = function (options = {}) {
     return requestDevice.call(this, {
       ...options,
+      requiredFeatures: (options.requiredFeatures || []).filter(feature => feature !== "bgra8unorm-storage"),
       requiredLimits: {
         ...options.requiredLimits,
         maxBufferSize: 256 << 20,
@@ -301,6 +302,9 @@ async function verifyLimitedAtomicPaging(setup) {
     portable = await setup(document.createElement("canvas"));
   } finally {
     GPUAdapter.prototype.requestDevice = requestDevice;
+  }
+  if (await verify(portable, "verify_d3d11_native_normalized_uav_stores") !== 3) {
+    throw Error("D3D11 storage fallback omitted normalized BGRA without native storage");
   }
   const createBuffer = GPUDevice.prototype.createBuffer;
   const pages = [];
@@ -395,8 +399,9 @@ async function run() {
   await verify(candidate, "verify_d3d11_layered_uav");
   await verify(candidate, "verify_d3d11_typed_uav_atomics");
   const nativeStores = await verify(candidate, "verify_d3d11_native_normalized_uav_stores");
-  const bgraStores = (await navigator.gpu.requestAdapter()).features.has("bgra8unorm-storage");
-  if (nativeStores !== (bgraStores ? 3 : 2)) throw Error("D3D11 native normalized UAV storage roles: " + nativeStores);
+  if (nativeStores !== 3) throw Error("D3D11 normalized UAV storage roles: " + nativeStores);
+  await verify(candidate, "verify_d3d11_typed_uav_store_matrix");
+  await verify(candidate, "verify_d3d11_compact_packed_uav");
   await verifyLimitedAtomicPaging(setup);
   await verify(candidate, "verify_d3d11_pixel_uav");
 

@@ -484,4 +484,162 @@ impl Probe {
         }
         Ok(available)
     }
+
+    pub async fn verify_d3d11_typed_uav_store_matrix(&mut self) -> Result<(), JsValue> {
+        use ringdx::{
+            graphics::{
+                Renderer as _, TypedFormat as F,
+                modern::{Dispatch, DispatchGroups, StorageTexture, TextureDimension},
+            },
+            shaders::dxbc::ComputeShader,
+        };
+        let float = [1.0f32, 0.5, 0.25, 0.75].map(f32::to_bits);
+        let signed_normal = [-1.0f32, 0.5, -0.25, 0.75].map(f32::to_bits);
+        let unsigned = [0x1234_5678, 5, 171, u32::MAX];
+        let signed = [-65540i32, 20, -2, i32::MAX].map(|word| word as u32);
+        let half = [0x3c00, 0x3800, 0x3400, 0x3a00];
+        let unorm16 = [65535, 32768, 16384, 49151];
+        let snorm16 = [-32767i32, 16384, -8192, 24575].map(|word| word as u32);
+        let sint16 = [i16::MIN as u32, 20, -2i32 as u32, i16::MAX as u32];
+        let unorm8 = [255, 128, 64, 191];
+        let snorm8 = [129, 64, 224, 95];
+        let sint8 = [i8::MIN as u32, 20, -2i32 as u32, i8::MAX as u32];
+        let widths = |bits, channels| std::array::from_fn(|lane| if lane < channels { bits } else { 0 });
+        let mut cases = Vec::new();
+        let mut typed = |format, class, input, expected, bits| {
+            cases.push((PixelFormat::Typed(format), class, input, expected, bits));
+        };
+        for (count, [f, u, s]) in [
+            (4, [F::Rgba32Float, F::Rgba32Uint, F::Rgba32Sint]),
+            (2, [F::Rg32Float, F::Rg32Uint, F::Rg32Sint]),
+            (1, [F::R32Float, F::R32Uint, F::R32Sint]),
+        ] {
+            typed(f, 0x5555, float, float, widths(32, count));
+            typed(u, 0x4444, unsigned, unsigned, widths(32, count));
+            typed(s, 0x3333, signed, signed, widths(32, count));
+        }
+        for (count, [f, un, u, sn, s]) in [
+            (4, [F::Rgba16Float, F::Rgba16Unorm, F::Rgba16Uint, F::Rgba16Snorm, F::Rgba16Sint]),
+            (2, [F::Rg16Float, F::Rg16Unorm, F::Rg16Uint, F::Rg16Snorm, F::Rg16Sint]),
+            (1, [F::R16Float, F::R16Unorm, F::R16Uint, F::R16Snorm, F::R16Sint]),
+        ] {
+            typed(f, 0x5555, float, half, widths(16, count));
+            typed(un, 0x5555, float, unorm16, widths(16, count));
+            typed(u, 0x4444, unsigned, [65535, 5, 171, 65535], widths(16, count));
+            typed(sn, 0x5555, signed_normal, snorm16, widths(16, count));
+            typed(s, 0x3333, signed, sint16, widths(16, count));
+        }
+        for (count, [u, sn, s]) in [
+            (4, [F::Rgba8Uint, F::Rgba8Snorm, F::Rgba8Sint]),
+            (2, [F::Rg8Uint, F::Rg8Snorm, F::Rg8Sint]),
+            (1, [F::R8Uint, F::R8Snorm, F::R8Sint]),
+        ] {
+            typed(u, 0x4444, unsigned, [255, 5, 171, 255], widths(8, count));
+            typed(sn, 0x5555, signed_normal, snorm8, widths(8, count));
+            typed(s, 0x3333, signed, sint8, widths(8, count));
+        }
+        typed(F::Rgb10A2Unorm, 0x5555, float, [1023, 512, 256, 2], [10, 10, 10, 2]);
+        typed(F::Rgb10A2Uint, 0x4444, unsigned, [1023, 5, 171, 3], [10, 10, 10, 2]);
+        typed(F::Rg11B10Float, 0x5555, float, [0x3c0, 0x380, 0x1a0, 0], [11, 11, 10, 0]);
+        for (format, bits) in [
+            (PixelFormat::Abgr8888, [8; 4]),
+            (PixelFormat::Rg8Unorm, [8, 8, 0, 0]),
+            (PixelFormat::R8Unorm, [8, 0, 0, 0]),
+            (PixelFormat::A8Unorm, [0, 0, 0, 8]),
+        ] {
+            cases.push((format, 0x5555, float, unorm8, bits));
+        }
+        assert_eq!(cases.len(), 40);
+        for (format, component, values, words, bits) in cases {
+            if !self.renderer.modern_texture_support(format).typed_uav_store {
+                return Err(js(format!("D3D11 required UAV store format unavailable: {format:?}")));
+            }
+            let image = Image::new(3, 1, format).map_err(js)?;
+            let size = format.bytes_per_pixel() as usize;
+            let original = (0..image.pitch()).map(|i| (i * 13 + 7) as u8).collect::<Vec<_>>();
+            image.try_write(|bytes| bytes.copy_from_slice(&original)).map_err(js)?;
+            let code = modern_shader_bytes::compute_store_texture_value(component, values);
+            let shader = std::rc::Rc::new(ComputeShader::parse(&code).map_err(js)?);
+            self.renderer.dispatch_modern(&Dispatch {
+                shader: &shader, predicate: None, groups: DispatchGroups::Direct([1; 3]),
+                constants: &[], shader_resources: &[], unordered_access: &[], textures: &[], samplers: &[],
+                storage_textures: &[Some(StorageTexture { images: std::slice::from_ref(&image), dimension: TextureDimension::D2 })],
+            }).map_err(|error| js(format!("D3D11 UAV store {format:?}: {error:?}")))?;
+            self.renderer.readback(&image).await.map_err(|error| js(format!("D3D11 UAV store readback {format:?}: {error:?}")))?;
+            let packed = words.into_iter().zip(bits).filter(|&(_, bits)| bits != 0)
+                .fold((0u128, 0), |(packed, offset), (word, bits)| {
+                    (packed | ((u128::from(word) & ((1u128 << bits) - 1)) << offset), offset + bits)
+                }).0.to_le_bytes();
+            image.try_read(|bytes| {
+                if bytes[..size] != original[..size]
+                    || bytes[size..2 * size] != packed[..size]
+                    || bytes[2 * size..3 * size] != original[2 * size..3 * size]
+                {
+                    return Err(js(format!("D3D11 UAV store {format:?}: {:?}, expected texel {:?}", bytes, &packed[..size])));
+                }
+                Ok(())
+            }).map_err(js)??;
+        }
+        Ok(())
+    }
+
+    pub async fn verify_d3d11_compact_packed_uav(&mut self) -> Result<(), JsValue> {
+        use ringdx::{
+            direct3d11::{
+                BufferBind, BufferDesc, BufferLayout, BufferUsage, CpuAccess, Device, MapMode,
+                Texture3DDesc, TextureBind, TextureUsage, VolumeData,
+            },
+            dxgi::{AdapterDesc, Factory},
+            graphics::TypedFormat,
+        };
+        let renderer = &mut self.renderer;
+        let factory = Factory::new(vec![AdapterDesc::new(98)]).map_err(js)?;
+        let device = Device::new(factory.enum_adapter(0).map_err(js)?, renderer);
+        let ctx = device.immediate_context();
+        let mut data = vec![0; 3 * 2048 * 257];
+        let last = data.len() - 3;
+        data[last..].copy_from_slice(&[37, 19, 199]);
+        let resource = device.create_texture_3d(
+            Texture3DDesc {
+                width: 3, height: 2048, depth: 257, mip_levels: 1,
+                format: PixelFormat::Typed(TypedFormat::R8Uint),
+                bind: TextureBind::UNORDERED_ACCESS | TextureBind::SHADER_RESOURCE,
+                usage: TextureUsage::Default,
+            },
+            Some(&[VolumeData { bytes: &data, row_pitch: 3, slice_pitch: 3 * 2048 }]),
+        ).map_err(js)?;
+        let uav = device.create_volume_unordered_access_view(&resource, 0, 0, 257).map_err(js)?;
+        let srv = device.create_volume_shader_resource_view(&resource, 0, 1).map_err(js)?;
+        let store = device.create_compute_shader(&modern_shader_bytes::compute_store_texture_value_at(
+            0x4444, [999, 0, 0, 0], 5, [1, 2047, 256],
+        )).map_err(js)?;
+        ctx.set_compute_shader(Some(&store)).map_err(js)?;
+        ctx.set_compute_texture_unordered_access_view(0, Some(&uav)).map_err(js)?;
+        ctx.dispatch(renderer, [1, 1, 1]).map_err(js)?;
+        ctx.set_compute_texture_unordered_access_view(0, None).map_err(js)?;
+        let desc = BufferDesc {
+            byte_width: 32, bind: BufferBind::UNORDERED_ACCESS, usage: BufferUsage::Default,
+        };
+        let output = device.create_storage_buffer(desc, BufferLayout::Structured { stride: 16 }, None).map_err(js)?;
+        let view = device.create_buffer_unordered_access_view(&output, 0..2).map_err(js)?;
+        let staging = device.create_buffer(BufferDesc {
+            bind: BufferBind(0), usage: BufferUsage::Staging(CpuAccess::Read), ..desc
+        }, None).map_err(js)?;
+        ctx.set_compute_unordered_access_view(0, Some(&view)).map_err(js)?;
+        ctx.set_compute_texture_resource(4, Some(&srv)).map_err(js)?;
+        for (x, expected) in [(0, 37u32), (1, 255), (2, 199)] {
+            let shader = device.create_compute_shader(&modern_shader_bytes::compute_integer_texture_load_at(
+                5, [x, 2047, 256], 0x4444,
+            )).map_err(js)?;
+            ctx.set_compute_shader(Some(&shader)).map_err(js)?;
+            ctx.dispatch(renderer, [1, 1, 1]).map_err(js)?;
+            ctx.copy_buffer_with_renderer(renderer, &staging, &output).map_err(js)?;
+            let map = ctx.map_buffer_with_renderer(renderer, &staging, MapMode::Read).await.map_err(js)?;
+            if map.bytes().unwrap() != bytemuck::bytes_of(&[[expected, 0, 0, 1], [0; 4]]) {
+                return Err(js(format!("Compact R8_UINT UAV texel {x}: {:?}", map.bytes())));
+            }
+            map.unmap().map_err(js)?;
+        }
+        Ok(())
+    }
 }

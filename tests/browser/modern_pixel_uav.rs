@@ -381,6 +381,37 @@ impl Probe {
             }
             map.unmap().map_err(js)?;
         }
+        let packed_desc = Texture2DDesc {
+            width: 3, format: PixelFormat::Typed(TypedFormat::R8Uint),
+            bind: TextureBind::UNORDERED_ACCESS, ..desc
+        };
+        let texture = device.create_texture_2d(packed_desc, Some(&[TextureData {
+            bytes: &[37, 19, 199], row_pitch: 3,
+        }])).map_err(js)?;
+        let staging = device.create_texture_2d(Texture2DDesc {
+            bind: TextureBind(0), usage: TextureUsage::Staging(CpuAccess::Read), ..packed_desc
+        }, None).map_err(js)?;
+        let uav = device.create_texture_unordered_access_view(&texture, 0).map_err(js)?;
+        context.set_output_merger(Some((&[Some(&rtv)], None)), Some((1, &[OutputUavSlot {
+            view: Some(OutputUav::Texture(&uav)), initial_count: u32::MAX,
+        }]))).map_err(js)?;
+        let query = device.create_occlusion_query().map_err(js)?;
+        for (counted, value, expected) in [(false, 999, 255), (true, 17, 17)] {
+            let shader = device.create_pixel_shader(&modern_shader_bytes::pixel_store_narrow_texture(value)).map_err(js)?;
+            context.set_pixel_shader(Some(&shader)).map_err(js)?;
+            if counted { context.begin_occlusion_query(&query).map_err(js)?; }
+            context.draw(renderer, 3, 0).map_err(|error| js(format!("Packed pixel UAV counted={counted}: {error:?}")))?;
+            if counted { context.end_occlusion_query(renderer, &query).map_err(js)?; }
+            context.copy_texture_2d(renderer, &staging, &texture).map_err(js)?;
+            let map = context.map_texture_2d(renderer, &staging, 0, 0, MapMode::Read).await.map_err(js)?;
+            if map.bytes().unwrap()[..3] != [37, expected, 199] {
+                return Err(js(format!("Packed pixel UAV counted={counted}: {:?}", map.bytes())));
+            }
+            map.unmap().map_err(js)?;
+            if counted && context.get_occlusion_query_data(&query).map_err(js)? != Some(1) {
+                return Err(js("Packed pixel UAV omitted passing sample"));
+            }
+        }
         let plain_desc = BufferDesc {
             byte_width: 64,
             bind: BufferBind::SHADER_RESOURCE | BufferBind::UNORDERED_ACCESS,

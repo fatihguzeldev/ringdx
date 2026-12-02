@@ -129,6 +129,7 @@ async fn verify_dxbc_draw(
                 | FORMAT_CAST_WITHIN_BIT_LAYOUT
                 | FORMAT_MIP_AUTOGEN
                 | FORMAT_IA_VERTEX_BUFFER
+                | storage_role(PixelFormat::Rg8Unorm)
         || device.check_format_support(65).map_err(js)?
             != sampled_2d
                 | FORMAT_SHADER_GATHER
@@ -138,6 +139,7 @@ async fn verify_dxbc_draw(
                 | FORMAT_TEXTURECUBE
                 | FORMAT_MIP
                 | FORMAT_MIP_AUTOGEN
+                | storage_role(PixelFormat::A8Unorm)
         || device.check_format_support(61).map_err(js)?
             != sampled_2d
                 | FORMAT_BUFFER
@@ -150,6 +152,7 @@ async fn verify_dxbc_draw(
                 | FORMAT_CAST_WITHIN_BIT_LAYOUT
                 | FORMAT_MIP_AUTOGEN
                 | FORMAT_IA_VERTEX_BUFFER
+                | storage_role(PixelFormat::R8Unorm)
         || device.check_format_support(71).map_err(js)? != bc_roles
         || device.check_format_support(31).map_err(js)?
             != bc_roles

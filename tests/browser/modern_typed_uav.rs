@@ -470,7 +470,7 @@ impl Probe {
             let shader = std::rc::Rc::new(ComputeShader::parse(&code).map_err(js)?);
             self.renderer.dispatch_modern(&Dispatch {
                 pipeline_statistics: &[],
-                shader: &shader, predicate: None, groups: DispatchGroups::Direct([1; 3]),
+                shader: &shader, predicate: None, pipeline_statistics: &[], groups: DispatchGroups::Direct([1; 3]),
                 constants: &[], shader_resources: &[], unordered_access: &[], textures: &[], samplers: &[],
                 storage_textures: &[Some(StorageTexture { images: std::slice::from_ref(&image), dimension: TextureDimension::D2 })],
             }).map_err(js)?;
@@ -664,7 +664,7 @@ impl Probe {
         let shader = std::rc::Rc::new(ComputeShader::parse(&modern_shader_bytes::compute_store_narrow_window()).map_err(js)?);
         trace.call1(&JsValue::NULL, &JsValue::TRUE)?;
         self.renderer.dispatch_modern(&Dispatch {
-            shader: &shader, predicate: None, groups: DispatchGroups::Direct([1; 3]), constants: &[],
+            shader: &shader, predicate: None, pipeline_statistics: &[], groups: DispatchGroups::Direct([1; 3]), constants: &[],
             shader_resources: &[], unordered_access: &[], textures: &[], samplers: &[],
             storage_textures: &views,
         }).map_err(js)?;

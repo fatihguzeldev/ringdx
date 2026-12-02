@@ -1,7 +1,10 @@
 use super::Result;
 use crate::graphics::{
     RenderError,
-    modern::{BufferData, Draw, Pipeline, VertexInput, VertexStream, WeakBufferMemory},
+    modern::{
+        BufferData, Draw, IndexBuffer, Pipeline, VertexInput, VertexStream, WeakBufferMemory,
+    },
+    programmable::IndexWidth,
 };
 use crate::webgpu::Renderer;
 use std::{
@@ -17,7 +20,7 @@ const GROUPS: usize = 2;
 pub(in crate::webgpu::modern) struct Cache {
     layouts: Vec<Layout>,
     recent: [Option<CachedData>; 2],
-    pipeline: Option<wgpu::ComputePipeline>,
+    pipelines: gpu::Pipelines,
 }
 
 struct Layout {
@@ -86,22 +89,91 @@ struct CachedData {
     pipeline: Weak<Pipeline>,
     ranges: [Range<u64>; GROUPS],
     sources: Vec<Source>,
-    streams: Rc<[Option<VertexStream>; GROUPS]>,
+    indices: Option<IndexKey>,
+    data: Rc<PackedData>,
+}
+
+struct IndexKey {
+    source: SourceData,
+    bounds: [u32; 4],
+    base_vertex: i32,
+}
+
+struct IndexSource<'a> {
+    index: &'a IndexBuffer,
+    bounds: [u32; 4],
+    base_vertex: i32,
+}
+
+impl<'a> IndexSource<'a> {
+    fn new(draw: &'a Draw<'_>) -> Self {
+        let index = draw.indices.unwrap();
+        let width = match index.format {
+            IndexWidth::U16 => 2u32,
+            IndexWidth::U32 => 4u32,
+        };
+        Self {
+            index,
+            bounds: [
+                index
+                    .byte_offset
+                    .wrapping_add(draw.range.start.wrapping_mul(width)),
+                width,
+                index.data.size(),
+                index.byte_offset,
+            ],
+            base_vertex: draw.base_vertex,
+        }
+    }
+}
+
+impl IndexKey {
+    fn new(index: &IndexSource<'_>) -> Self {
+        Self {
+            source: SourceData::new(&index.index.data),
+            bounds: index.bounds,
+            base_vertex: index.base_vertex,
+        }
+    }
+
+    fn matches(&self, index: &IndexSource<'_>) -> bool {
+        self.source.matches(&index.index.data)
+            && self.bounds == index.bounds
+            && self.base_vertex == index.base_vertex
+    }
+}
+
+struct PackedData {
+    streams: [Option<VertexStream>; GROUPS],
+    indices: Option<Remapped>,
+}
+
+pub(in crate::webgpu::modern) struct Remapped {
+    strip_indices: Option<IndexBuffer>,
+    pub ids: Option<wgpu::BindGroup>,
 }
 
 pub(in crate::webgpu::modern) struct Packed {
     pipeline: Rc<Pipeline>,
-    streams: Rc<[Option<VertexStream>; GROUPS]>,
+    data: Rc<PackedData>,
     range: Range<u32>,
     instances: Range<u32>,
     base_vertex: i32,
 }
 
 impl Packed {
+    pub(in crate::webgpu::modern) fn remapped(&self) -> Option<&Remapped> {
+        self.data.indices.as_ref()
+    }
+
     pub(in crate::webgpu::modern) fn draw<'a>(&'a self, original: &Draw<'a>) -> Draw<'a> {
         Draw {
             pipeline: &self.pipeline,
-            streams: self.streams.as_ref(),
+            streams: &self.data.streams,
+            indices: match &self.data.indices {
+                Some(remapped) => remapped.strip_indices.as_ref(),
+                None => original.indices,
+            },
             range: self.range.clone(),
             instances: self.instances.clone(),
             base_vertex: self.base_vertex,
@@ -120,6 +192,10 @@ impl Cache {
             if item.as_ref().is_some_and(|entry| {
                 entry.pipeline.strong_count() == 0
                     || entry.sources.iter().any(|source| !source.data.live())
+                    || entry
+                        .indices
+                        .as_ref()
+                        .is_some_and(|index| !index.source.live())
             }) {
                 *item = None;
             }
@@ -131,10 +207,14 @@ impl Cache {
         renderer: &mut Renderer,
         draw: &Draw<'_>,
         vertices: Range<u64>,
+        gather: bool,
     ) -> Result<Packed> {
+        let index = gather.then(|| IndexSource::new(draw));
         let instance_start = draw.instances.start;
         let instances = 0..draw.instances.end - instance_start;
-        let (range, base_vertex) = if draw.indices.is_some() {
+        let (range, base_vertex) = if gather {
+            (0..draw.range.end - draw.range.start, 0)
+        } else if draw.indices.is_some() {
             (
                 draw.range.clone(),
                 i32::try_from(i64::from(draw.base_vertex) - vertices.start as i64)
@@ -172,6 +252,11 @@ impl Cache {
         let cached = self.recent.iter().flatten().find(|entry| {
             std::ptr::eq(entry.pipeline.as_ptr(), Rc::as_ptr(&layout.packed))
                 && entry.ranges == ranges
+                && match (&entry.indices, &index) {
+                    (None, None) => true,
+                    (Some(old), Some(new)) => old.matches(new),
+                    _ => false,
+                }
                 && entry
                     .sources
                     .iter()
@@ -182,14 +267,22 @@ impl Cache {
                             && old.stride == current.stride
                     })
         });
-        let streams = if let Some(cached) = cached {
-            cached.streams.clone()
+        let data = if let Some(cached) = cached {
+            cached.data.clone()
         } else {
-            let streams = Rc::new(
-                if original_streams().any(|stream| stream.data.host().is_none()) {
-                    layout.pack_gpu(renderer, &mut self.pipeline, draw.streams, &ranges)?
+            let data = Rc::new(
+                if index.is_some() || original_streams().any(|stream| stream.data.host().is_none())
+                {
+                    layout.pack_gpu(renderer, &mut self.pipelines, draw, &ranges, index.as_ref())?
                 } else {
-                    layout.pack(draw.streams, &ranges, renderer.limits.max_buffer_size)?
+                    PackedData {
+                        streams: layout.pack(
+                            draw.streams,
+                            &ranges,
+                            renderer.limits.max_buffer_size,
+                        )?,
+                        indices: None,
+                    }
                 },
             );
             self.recent.rotate_right(1);
@@ -203,13 +296,14 @@ impl Cache {
                         stride: stream.stride,
                     })
                     .collect(),
-                streams: streams.clone(),
+                indices: index.as_ref().map(IndexKey::new),
+                data: data.clone(),
             });
-            streams
+            data
         };
         Ok(Packed {
             pipeline: layout.packed.clone(),
-            streams,
+            data,
             range,
             instances,
             base_vertex,

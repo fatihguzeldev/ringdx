@@ -1,20 +1,17 @@
 struct Params {
-    geometry: vec4<u32>,
-    grid: vec4<u32>,
-    attributes: array<vec4<u32>, 32>,
+    geometry: vec4u,
+    grid: vec4u,
+    index_bounds: vec4u,
+    attributes: array<vec4u, 32>,
 }
 
 @group(0) @binding(0) var<storage, read> source: array<u32>;
 @group(0) @binding(1) var<storage, read_write> dest: array<u32>;
 @group(0) @binding(2) var<uniform> params: Params;
+@group(0) @binding(3) var<storage, read> dx_ia_indices: array<u32>;
 
-@compute @workgroup_size(64)
-fn pack_stream(@builtin(global_invocation_id) id: vec3<u32>) {
-    let row = id.x + id.y * params.grid.y;
-    if row >= params.geometry.w {
-        return;
-    }
-    let src = params.geometry.x + row * params.geometry.y;
+fn copy_row(row: u32, source_row: u32) {
+    let src = params.geometry.x + source_row * params.geometry.y;
     let dst = row * params.geometry.z;
     for (var attr = 0u; attr < params.grid.x; attr += 1u) {
         let field = params.attributes[attr];
@@ -25,5 +22,31 @@ fn pack_stream(@builtin(global_invocation_id) id: vec3<u32>) {
                 dest[dst + field.y + word] = source[address / 4u + word];
             }
         }
+    }
+}
+
+@compute @workgroup_size(64)
+fn pack_stream(@builtin(global_invocation_id) id: vec3u) {
+    let row = id.x + id.y * params.grid.y;
+    if row < params.geometry.w {
+        copy_row(row, row);
+    }
+}
+
+@compute @workgroup_size(64)
+fn gather_stream(@builtin(global_invocation_id) id: vec3u) {
+    let row = id.x + id.y * params.grid.y;
+    if row < params.geometry.w {
+        copy_row(row, dx_ia_index(row, params.index_bounds));
+    }
+}
+
+@compute @workgroup_size(64)
+fn remap_strip(@builtin(global_invocation_id) id: vec3u) {
+    let row = id.x + id.y * params.grid.y;
+    if row < params.geometry.w {
+        let original = dx_ia_index(row, params.index_bounds);
+        let cut = select(65535u, 4294967295u, params.index_bounds.y == 4u);
+        dest[row] = select(row, 4294967295u, original == cut);
     }
 }

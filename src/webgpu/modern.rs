@@ -37,6 +37,7 @@ pub(super) struct State {
     draw_ids: draw_ids::Cache,
     indirect_ids: Option<wgpu::ComputePipeline>,
     draw_auto: Option<wgpu::ComputePipeline>,
+    index_remap_layout: Option<wgpu::BindGroupLayout>,
     texture_cache: textures::Cache,
     occlusion: occlusion::State,
 }
@@ -177,6 +178,7 @@ struct Command {
     stencil: u32,
     blend: Option<wgpu::Color>,
     occlusion_run: Option<u32>,
+    index_remap: Option<wgpu::BindGroup>,
 }
 
 impl State {
@@ -443,6 +445,16 @@ impl Renderer {
         scopes: &[BufferMemory],
         indirect: Option<&IndirectRaster>,
     ) -> Result<()> {
+        self.render_with_index_remap(draw, scopes, indirect, None)
+    }
+
+    fn render_with_index_remap(
+        &mut self,
+        draw: &Draw<'_>,
+        scopes: &[BufferMemory],
+        indirect: Option<&IndirectRaster>,
+        remap: Option<&input::pack::Remapped>,
+    ) -> Result<()> {
         self.live()?;
         if draw.range.start > draw.range.end
             || draw.instances.start > draw.instances.end
@@ -597,7 +609,7 @@ impl Renderer {
         };
         let physical_streams = self.limits.max_vertex_buffers;
         if let Some(geometry) = draw.geometry {
-            let inputs = input::validate(draw, &self.limits, &mut self.modern.scanned, 32)?;
+            let inputs = input::validate(draw, &self.limits, &mut self.modern.scanned, 32, false)?;
             if inputs.repair {
                 return Err(RenderError::Unsupported);
             }
@@ -614,17 +626,31 @@ impl Renderer {
             &self.limits,
             &mut self.modern.scanned,
             available_streams,
+            indirect.is_none() && remap.is_none(),
         )?;
-        if overflow || validated.repair {
+        if overflow || validated.repair || validated.gather {
             let mut cache = std::mem::take(&mut self.modern.packed);
-            let packed = cache.prepare(self, draw, validated.vertices);
+            let packed = cache.prepare(self, draw, validated.vertices, validated.gather);
             self.modern.packed = cache;
             let packed = packed?;
-            return self.render_modern_draw(&packed.draw(draw), scopes, indirect);
+            return self.render_with_index_remap(
+                &packed.draw(draw),
+                scopes,
+                indirect,
+                packed.remapped().or(remap),
+            );
         }
         uniforms::validate(draw, &self.limits)?;
         textures::validate(draw, &self.limits, self.device.features())?;
-        let key = pipeline::Key::new(draw, validated.strides, depth_format, samples, colors);
+        let remap_ids = remap.and_then(|remap| remap.ids.as_ref());
+        let key = pipeline::Key::new(
+            draw,
+            validated.strides,
+            depth_format,
+            samples,
+            colors,
+            remap_ids.is_some(),
+        );
         let writable = key.write_masks;
         let bindings = if let Some(recent) = self
             .modern
@@ -679,6 +705,7 @@ impl Renderer {
         self.modern.commands.push(Command {
             bindings,
             occlusion_run,
+            index_remap: remap_ids.cloned(),
             viewport: draw.viewport,
             range: draw.range.clone(),
             indirect: indirect.cloned(),
@@ -888,6 +915,7 @@ impl Renderer {
             let mut constants = None;
             let mut textures = None;
             let mut ids = None;
+            let mut index_remap = None;
             let mut viewport = None;
             let mut scissor = None;
             let mut blend = None;
@@ -911,6 +939,7 @@ impl Renderer {
                         constants = None;
                         textures = None;
                         ids = None;
+                        index_remap = None;
                     }
                     for (slot, (stream, bound)) in
                         current.streams.iter().zip(&mut streams).enumerate()
@@ -968,6 +997,12 @@ impl Renderer {
                         pass.set_bind_group(1, &binding.group, &[binding.offset()]);
                         ids = current;
                     }
+                }
+                if let Some(group) = &command.index_remap
+                    && index_remap != Some(group)
+                {
+                    pass.set_bind_group(3, group, &[]);
+                    index_remap = Some(group);
                 }
                 if let Some(indirect) = &command.indirect {
                     if command.bindings.index.is_some() {

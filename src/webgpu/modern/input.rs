@@ -27,6 +27,7 @@ pub(super) struct Validated {
     pub strides: [u32; INPUT_SLOTS],
     pub vertices: Range<u64>,
     pub repair: bool,
+    pub gather: bool,
 }
 
 #[derive(Debug)]
@@ -120,6 +121,7 @@ pub(super) fn validate(
     limits: &wgpu::Limits,
     scanned: &mut IndexBounds,
     streams: u32,
+    may_gather: bool,
 ) -> Result<Validated> {
     let view = draw.viewport;
     let extent = limits.max_texture_dimension_2d as f32;
@@ -146,11 +148,22 @@ pub(super) fn validate(
     let gpu_indices = draw.indices.is_some_and(
         |index| matches!(&index.data, BufferData::Device(memory) if !memory.is_initial_zero()),
     );
+    let gather = may_gather && gpu_indices;
     let mut vertices = if let Some(idx) = draw.indices {
         if u64::from(idx.data.size()).next_multiple_of(4) > limits.max_buffer_size {
             return Err(RenderError::Unsupported);
         }
-        let bounds = scanned.get(idx, draw.range.clone(), strip(topology))?;
+        if gather {
+            let alignment = if idx.format == IndexWidth::U16 { 2 } else { 4 };
+            if !idx.byte_offset.is_multiple_of(alignment) {
+                return Err(RenderError::InvalidCall);
+            }
+        }
+        let bounds = if gather {
+            None
+        } else {
+            scanned.get(idx, draw.range.clone(), strip(topology))?
+        };
         if let Some((min, max)) = bounds {
             let base = i64::from(draw.base_vertex);
             if i64::from(min) + base < 0 {
@@ -244,10 +257,13 @@ pub(super) fn validate(
         }
         strides[i] = stride;
     }
-    if gpu_indices {
+    if gather {
+        vertices.end = u64::from(draw.range.end - draw.range.start);
+    } else if gpu_indices {
         vertices.end = vertex_capacity;
     }
-    if repair
+    if !gather
+        && repair
         && gpu_indices
         && inputs.iter().any(|input| {
             !input.per_instance && draw.streams[input.slot as usize].as_ref().unwrap().stride != 0
@@ -259,5 +275,6 @@ pub(super) fn validate(
         strides,
         vertices,
         repair,
+        gather,
     })
 }

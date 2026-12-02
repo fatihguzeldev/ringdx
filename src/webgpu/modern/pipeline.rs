@@ -23,6 +23,7 @@ pub(super) struct Key {
     alpha_to_coverage: bool,
     samples: u32,
     strip_index: Option<IndexWidth>,
+    remap_vertex_id: bool,
 }
 
 impl Key {
@@ -32,6 +33,7 @@ impl Key {
         depth: Option<wgpu::TextureFormat>,
         samples: u32,
         colors: [Option<wgpu::TextureFormat>; COLOR_TARGET_SLOTS],
+        remap_vertex_id: bool,
     ) -> Self {
         let mut raster = draw.raster.clone();
         let triangle = matches!(
@@ -68,6 +70,7 @@ impl Key {
             }),
             alpha_to_coverage: draw.alpha_to_coverage && samples > 1,
             samples,
+            remap_vertex_id,
             strip_index: if input::strip(draw.pipeline.topology) {
                 draw.indices.map(|index| index.format)
             } else {
@@ -84,6 +87,36 @@ pub(super) struct Cached {
 }
 
 impl State {
+    pub(super) fn index_remap_layout(&mut self, device: &wgpu::Device) -> &wgpu::BindGroupLayout {
+        self.index_remap_layout.get_or_insert_with(|| {
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("Direct3D original index lookup"),
+                entries: &[
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 0,
+                        visibility: wgpu::ShaderStages::VERTEX,
+                        ty: wgpu::BindingType::Buffer {
+                            ty: wgpu::BufferBindingType::Storage { read_only: true },
+                            has_dynamic_offset: false,
+                            min_binding_size: wgpu::BufferSize::new(4),
+                        },
+                        count: None,
+                    },
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 1,
+                        visibility: wgpu::ShaderStages::VERTEX,
+                        ty: wgpu::BindingType::Buffer {
+                            ty: wgpu::BufferBindingType::Uniform,
+                            has_dynamic_offset: false,
+                            min_binding_size: wgpu::BufferSize::new(16),
+                        },
+                        count: None,
+                    },
+                ],
+            })
+        })
+    }
+
     pub(super) fn pipeline(
         &mut self,
         key: &Key,
@@ -142,8 +175,14 @@ impl State {
         let constants = uniforms::layout(device, &program.constants);
         let textures = textures::layout(device, program);
         let ids = (program.uses_vertex_id() || program.uses_instance_id())
-            .then(|| self.draw_ids.layout(device));
-        let groups = [constants.as_ref(), ids, textures.as_ref()];
+            .then(|| self.draw_ids.layout(device).clone());
+        let remapped = key.remap_vertex_id.then(|| self.index_remap_layout(device));
+        let groups = [
+            constants.as_ref(),
+            ids.as_ref(),
+            textures.as_ref(),
+            remapped,
+        ];
         let layout = groups.iter().rposition(Option::is_some).map(|last| {
             device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("Direct3D modern bindings"),
@@ -179,7 +218,11 @@ impl State {
             layout: layout.as_ref(),
             vertex: wgpu::VertexState {
                 module: &shader,
-                entry_point: Some("vertex_main"),
+                entry_point: Some(if key.remap_vertex_id {
+                    "vertex_remapped"
+                } else {
+                    "vertex_main"
+                }),
                 compilation_options: Default::default(),
                 buffers: &buffers,
             },

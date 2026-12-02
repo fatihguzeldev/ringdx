@@ -527,7 +527,18 @@ fn emit_storage_bindings_with_atomics(
             "@group({group}) @binding({binding}) var<uniform> cs_bounds: array<{BITS}, {slots}>;"
         )
         .unwrap();
-        for &storage in &program.storage {
+        let (writable, readable) = (
+            program
+                .storage
+                .iter()
+                .filter(|entry| entry.access == StorageAccess::ReadWrite),
+            program
+                .storage
+                .iter()
+                .filter(|entry| entry.access == StorageAccess::ReadOnly),
+        );
+        // The packed source replaces only the contiguous read-only declarations.
+        for &storage in writable.chain(readable) {
             if storage.access == StorageAccess::ReadOnly {
                 if shader.stage == Stage::Pixel {
                     continue;

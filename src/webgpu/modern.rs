@@ -733,9 +733,10 @@ impl Renderer {
                 true,
             );
         }
-        uniforms::validate(draw, &self.limits)?;
         textures::validate(draw, &self.limits, self.device.features())?;
         let remap_ids = remap.and_then(|remap| remap.ids.as_ref());
+        let storage_constants =
+            uniforms::storage_bindings(draw.pipeline, &self.limits, pulled, remap_ids.is_some())?;
         let key = pipeline::Key::new(
             draw,
             validated.strides,
@@ -743,6 +744,7 @@ impl Renderer {
             samples,
             colors,
             [remap_ids.is_some(), pulled],
+            storage_constants,
         );
         let writable = key.write_masks;
         let bindings = if let Some(recent) = self

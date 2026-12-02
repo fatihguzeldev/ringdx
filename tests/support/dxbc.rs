@@ -1273,3 +1273,88 @@ pub fn tessellated_triangle_geometry_shader() -> Vec<u8> {
     let signature = [("SV_Position", 1, 0), ("COLOR", 0, 1)];
     shader(0x0002_0050, &signature, &signature, &program)
 }
+
+#[allow(dead_code)]
+pub fn full_graphics_constants() -> (Vec<u8>, Vec<u8>) {
+    fn program(vertex: bool) -> Vec<u32> {
+        let mut instructions = Vec::new();
+        for slot in 0..14 {
+            instructions.extend([0x0400_0059, 0x0020_8e46, slot, 1]); // dcl_constantbuffer
+        }
+        instructions.extend([0x0200_0068, 1]); // dcl_temps
+        if vertex {
+            instructions.extend([
+                0x0300_005f,
+                0x0010_10f2,
+                0, // dcl_input v0
+                0x0400_0067,
+                0x0010_20f2,
+                0,
+                1, // dcl_output_siv o0, position
+                0x0300_0065,
+                0x0010_20f2,
+                1, // dcl_output o1, color
+                0x0500_0036,
+                0x0010_20f2,
+                0,
+                0x0010_1e46,
+                0, // mov o0, v0
+                0x0600_0036,
+                0x0010_00f2,
+                0,
+                0x0020_8e46,
+                0,
+                0, // mov r0, cb0[0]
+            ]);
+        } else {
+            instructions.extend([
+                0x0300_1062,
+                0x0010_10f2,
+                0, // dcl_input_ps linear v0
+                0x0300_0065,
+                0x0010_20f2,
+                0, // dcl_output o0
+                0x0500_0036,
+                0x0010_00f2,
+                0,
+                0x0010_1e46,
+                0, // mov r0, v0
+            ]);
+        }
+        for slot in u32::from(vertex)..14 {
+            instructions.extend([
+                0x0800_0000,
+                0x0010_00f2,
+                0,
+                0x0010_0e46,
+                0,
+                0x0020_8e46,
+                slot,
+                0,
+            ]); // add r0, r0, cbN[0]
+        }
+        instructions.extend([
+            0x0500_0036,
+            0x0010_20f2,
+            u32::from(vertex),
+            0x0010_0e46,
+            0,
+            0x0100_003e,
+        ]);
+        instructions
+    }
+    (
+        shader(
+            0x0001_0050,
+            &[("POSITION", 0, 0)],
+            &[("SV_Position", 1, 0), ("COLOR", 0, 1)],
+            &program(true),
+        ),
+        shader(
+            0x0000_0050,
+            &[("COLOR", 0, 0)],
+            &[("SV_Target", 0, 0)],
+            &program(false),
+        ),
+    )
+}

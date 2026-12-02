@@ -2,7 +2,7 @@ use super::Renderer;
 use crate::{
     graphics::{
         RenderError,
-        modern::{BufferData, ConstantBuffer, Draw, WeakBufferMemory},
+        modern::{BufferData, ConstantBuffer, Draw, Pipeline, WeakBufferMemory},
     },
     shaders::ShaderStage,
 };
@@ -32,37 +32,77 @@ fn bytes(buffer: ConstantBuffer) -> u64 {
     u64::from(buffer.registers) * 16
 }
 
-pub(super) fn validate(draw: &Draw<'_>, limits: &wgpu::Limits) -> Result<()> {
-    let mut slots = [0u16; 2];
-    for &buffer in &draw.pipeline.constants {
-        if buffer.slot >= 14
-            || !(1..=4096).contains(&buffer.registers)
-            || bytes(buffer) > limits.max_uniform_buffer_binding_size
-        {
-            return Err(RenderError::Unsupported);
-        }
-        let used = &mut slots[stage(buffer.stage)];
-        let mask = 1 << buffer.slot;
-        if *used & mask != 0 {
-            return Err(RenderError::InvalidCall);
-        }
-        *used |= mask;
-    }
-    let ids = draw.pipeline.uses_vertex_id() || draw.pipeline.uses_instance_id();
-    if slots[0].count_ones() + u32::from(ids) > limits.max_uniform_buffers_per_shader_stage
-        || slots[1].count_ones() > limits.max_uniform_buffers_per_shader_stage
-        || ids
-            && (limits.max_bind_groups < 2
-                || limits.max_dynamic_uniform_buffers_per_pipeline_layout == 0)
+pub(super) fn storage_bindings(
+    pipeline: &Pipeline,
+    limits: &wgpu::Limits,
+    pulled: bool,
+    remapped: bool,
+) -> Result<u32> {
+    let ids = pipeline.uses_vertex_id() || pipeline.uses_instance_id();
+    if ids
+        && (limits.max_bind_groups < 2
+            || limits.max_dynamic_uniform_buffers_per_pipeline_layout == 0)
     {
         return Err(RenderError::Unsupported);
     }
-    Ok(())
+    let load_defaults = u32::from(pipeline.uses_texture_load());
+    let max_uniform = limits.max_uniform_buffers_per_shader_stage;
+    let mut uniforms = [
+        load_defaults + u32::from(ids) + u32::from(pulled || remapped),
+        load_defaults,
+    ];
+    let mut storage = [if pulled { 3 } else { u32::from(remapped) }, 0];
+    let mut bindings = 0u32;
+    let mut slots = 0u32;
+    for &buffer in &pipeline.constants {
+        if buffer.slot >= 14 || !(1..=4096).contains(&buffer.registers) {
+            return Err(RenderError::Unsupported);
+        }
+        let bit = 1 << buffer.binding();
+        if slots & bit != 0 {
+            return Err(RenderError::InvalidCall);
+        }
+        slots |= bit;
+        let stage = stage(buffer.stage);
+        if uniforms[stage] < max_uniform && bytes(buffer) <= limits.max_uniform_buffer_binding_size
+        {
+            uniforms[stage] += 1;
+        } else {
+            if bytes(buffer) > limits.max_storage_buffer_binding_size {
+                return Err(RenderError::Unsupported);
+            }
+            storage[stage] += 1;
+            bindings |= bit;
+        }
+    }
+    if uniforms.into_iter().any(|count| count > max_uniform)
+        || storage
+            .into_iter()
+            .any(|count| count > limits.max_storage_buffers_per_shader_stage)
+    {
+        return Err(RenderError::Unsupported);
+    }
+    Ok(bindings)
+}
+
+pub(super) fn storage_source(source: &str, mut mask: u32) -> String {
+    let mut generated = source.to_owned();
+    while mask != 0 {
+        let binding = mask.trailing_zeros();
+        mask &= mask - 1;
+        let prefix = format!("@group(0) @binding({binding}) var<");
+        generated = generated.replace(
+            &format!("{prefix}uniform>"),
+            &format!("{prefix}storage, read>"),
+        );
+    }
+    generated
 }
 
 pub(super) fn layout(
     device: &wgpu::Device,
     declarations: &[ConstantBuffer],
+    storage: u32,
 ) -> Option<wgpu::BindGroupLayout> {
     if declarations.is_empty() {
         return None;
@@ -76,7 +116,11 @@ pub(super) fn layout(
                 ShaderStage::Pixel => wgpu::ShaderStages::FRAGMENT,
             },
             ty: wgpu::BindingType::Buffer {
-                ty: wgpu::BufferBindingType::Uniform,
+                ty: if storage & (1 << buffer.binding()) == 0 {
+                    wgpu::BufferBindingType::Uniform
+                } else {
+                    wgpu::BufferBindingType::Storage { read_only: true }
+                },
                 has_dynamic_offset: false,
                 min_binding_size: NonZeroU64::new(bytes(buffer)),
             },
@@ -215,7 +259,7 @@ impl Cache {
         let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("Direct3D constant data"),
             contents,
-            usage: wgpu::BufferUsages::UNIFORM,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::STORAGE,
         });
         *uploaded += size as u64;
         self.buffers.insert(

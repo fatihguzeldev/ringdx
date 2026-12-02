@@ -25,6 +25,7 @@ pub(super) struct Key {
     strip_index: Option<IndexWidth>,
     remap_vertex_id: bool,
     pub(super) pulled: bool,
+    storage_constants: u32,
 }
 
 impl Key {
@@ -35,6 +36,7 @@ impl Key {
         samples: u32,
         colors: [Option<wgpu::TextureFormat>; COLOR_TARGET_SLOTS],
         [remap_vertex_id, pulled]: [bool; 2],
+        storage_constants: u32,
     ) -> Self {
         let mut raster = draw.raster.clone();
         let triangle = matches!(
@@ -73,6 +75,7 @@ impl Key {
             samples,
             remap_vertex_id,
             pulled,
+            storage_constants,
             strip_index: if input::strip(draw.pipeline.topology) {
                 draw.indices.map(|index| index.format)
             } else {
@@ -138,12 +141,12 @@ impl State {
         self.pipelines
             .try_reserve(1)
             .map_err(|_| RenderError::OutOfMemory)?;
-        let source = if key.pulled {
-            let vertex = &program
-                .software
-                .as_ref()
-                .ok_or(RenderError::Unsupported)?
-                .vertex;
+        let mut source = if key.pulled {
+            let Some(crate::graphics::modern::SoftwareVertex::Guest(vertex)) =
+                program.software.as_ref().map(|stages| &stages.vertex)
+            else {
+                return Err(RenderError::Unsupported);
+            };
             let mut source = String::from(program.source.as_ref());
             source.push_str(&vertex.vertex_pull_source(
                 &program.inputs,
@@ -154,6 +157,10 @@ impl State {
         } else {
             std::borrow::Cow::Borrowed(program.source.as_ref())
         };
+        if key.storage_constants != 0 {
+            source =
+                std::borrow::Cow::Owned(uniforms::storage_source(&source, key.storage_constants));
+        }
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Direct3D modern shaders"),
             source: wgpu::ShaderSource::Wgsl(source),
@@ -190,7 +197,7 @@ impl State {
                 })
             })
             .collect();
-        let constants = uniforms::layout(device, &program.constants);
+        let constants = uniforms::layout(device, &program.constants, key.storage_constants);
         let textures = textures::layout(device, program);
         let ids = (program.uses_vertex_id() || program.uses_instance_id())
             .then(|| self.draw_ids.layout(device).clone());

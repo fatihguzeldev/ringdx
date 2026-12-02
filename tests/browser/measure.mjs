@@ -248,7 +248,10 @@ async function verifyCountedUavBindings(candidate) {
   const windows = [];
   let active;
   GPUDevice.prototype.createBuffer = function (desc) {
-    if (active && desc.label === "Direct3D typed atomic UAV contents") active[0]++;
+    if (active && desc.label === "Direct3D typed atomic UAV contents") {
+      active[0]++;
+      active[3] += desc.size;
+    }
     if (active && desc.label === "Direct3D typed atomic UAV bounds and offsets") active[1]++;
     return createBuffer.call(this, desc);
   };
@@ -256,19 +259,27 @@ async function verifyCountedUavBindings(candidate) {
     if (active) active[2]++;
     return submit.call(this, buffers);
   };
+  const trace = start => {
+    if (start) active = [0, 0, 0, 0];
+    else {
+      windows.push(active);
+      active = undefined;
+    }
+  };
+  const { limits } = await navigator.gpu.requestAdapter();
+  const configured = Math.min(limits.maxBufferSize, limits.maxStorageBufferBindingSize) >= (1 << 30);
+  const bytes = 20 << 20;
   try {
-    await verify(candidate, "verify_d3d11_constant_spill", start => {
-      if (start) active = [0, 0, 0];
-      else {
-        windows.push(active);
-        active = undefined;
-      }
-    });
+    await verify(candidate, "verify_d3d11_constant_spill", trace);
+    if (configured) await verify(candidate, "verify_d3d11_counted_atomic_capacity", bytes, trace);
   } finally {
     GPUDevice.prototype.createBuffer = createBuffer;
     GPUQueue.prototype.submit = submit;
   }
-  if (JSON.stringify(windows) !== "[[1,1,2],[1,1,2]]") {
+  const expected = [[1, 1, 2], [1, 1, 2]];
+  if (configured) expected.push([1, 1, 1]);
+  if (JSON.stringify(windows.map(window => window.slice(0, 3))) !== JSON.stringify(expected) ||
+      (configured && windows.at(-1)[3] !== 8 * bytes)) {
     throw Error("D3D11 counted UAV scratch or submission reuse: " + JSON.stringify(windows));
   }
 }

@@ -1837,6 +1837,189 @@ impl Probe {
         let slots = std::array::from_fn::<_, 128, _>(|slot| slot as u32);
         self.verify_d3d11_constant_spill_internal(&slots, None).await
     }
+
+    pub async fn verify_d3d11_counted_atomic_capacity(
+        &mut self,
+        bytes_each: u32,
+        trace: &js_sys::Function,
+    ) -> Result<(), JsValue> {
+        use ringdx::{
+            direct3d11::{
+                BufferBind, BufferDesc, BufferLayout, BufferUsage, CpuAccess, Device, InputElement,
+                MapMode, OutputUav, OutputUavSlot, Texture2DDesc, TextureBind, TextureUsage,
+            },
+            dxgi::{AdapterDesc, Factory},
+            graphics::{
+                Cull, Rect, TypedFormat,
+                modern::{VertexFormat, Viewport},
+                programmable::Assembly,
+            },
+            shaders::{ShaderStage, dxbc::ResourceStage},
+        };
+        let renderer = &mut self.renderer;
+        let factory = Factory::new(vec![AdapterDesc::new(157)]).map_err(js)?;
+        let device = Device::new(factory.enum_adapter(0).map_err(js)?, renderer);
+        let ctx = device.immediate_context();
+        let query = device
+            .create_occlusion_query()
+            .map_err(|error| js(format!("Production numeric occlusion gate: {error:?}")))?;
+        let desc = Texture2DDesc {
+            width: 8192,
+            height: bytes_each / (8192 * 4),
+            mip_levels: 1,
+            format: PixelFormat::Typed(TypedFormat::R32Uint),
+            bind: TextureBind::UNORDERED_ACCESS,
+            usage: TextureUsage::Default,
+        };
+        let images = (0..8)
+            .map(|_| device.create_texture_2d(desc, None))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(js)?;
+        let views = images
+            .iter()
+            .map(|image| device.create_texture_unordered_access_view(image, 0))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(js)?;
+        let slots: Vec<_> = views
+            .iter()
+            .map(|view| OutputUavSlot {
+                view: Some(OutputUav::Texture(view)),
+                initial_count: u32::MAX,
+            })
+            .collect();
+        ctx.set_output_merger(Some((&[], None)), Some((0, &slots)))
+            .map_err(js)?;
+        let vs = device
+            .create_vertex_shader(&modern_shader_bytes::vertex_capture_resource_shader(&[0]))
+            .map_err(js)?;
+        let ps = device
+            .create_pixel_shader(&modern_shader_bytes::constant_shader_typed_atomics(0, 8))
+            .map_err(js)?;
+        ctx.set_vertex_shader(Some(&vs)).map_err(js)?;
+        ctx.set_pixel_shader(Some(&ps)).map_err(js)?;
+        let layout = device
+            .create_input_layout(
+                &[InputElement {
+                    semantic: "POSITION",
+                    semantic_index: 0,
+                    slot: 0,
+                    offset: 0,
+                    format: VertexFormat::Float4,
+                    per_instance: false,
+                }],
+                &vs,
+            )
+            .map_err(js)?;
+        ctx.set_input_layout(Some(&layout)).map_err(js)?;
+        let positions = [
+            [-1.0f32, 1., 0.5, 1.],
+            [3., 1., 0.5, 1.],
+            [-1., -3., 0.5, 1.],
+        ];
+        let vertex = device
+            .create_buffer(
+                BufferDesc {
+                    byte_width: 48,
+                    bind: BufferBind::VERTEX,
+                    usage: BufferUsage::Immutable,
+                },
+                Some(bytemuck::bytes_of(&positions)),
+            )
+            .map_err(js)?;
+        ctx.set_vertex_buffer(0, Some(&vertex), 16, 0).map_err(js)?;
+        ctx.set_cull_mode(Cull::None).map_err(js)?;
+        ctx.set_topology(Some(Assembly::Triangles)).map_err(js)?;
+        ctx.set_viewport(Some(Viewport {
+            x: 0.,
+            y: 0.,
+            width: 2.,
+            height: 2.,
+            near: 0.,
+            far: 1.,
+        }))
+        .map_err(js)?;
+        let constant = device
+            .create_buffer(
+                BufferDesc {
+                    byte_width: 32,
+                    bind: BufferBind::CONSTANT,
+                    usage: BufferUsage::Immutable,
+                },
+                Some(&[0; 32]),
+            )
+            .map_err(js)?;
+        for stage in [ShaderStage::Vertex, ShaderStage::Pixel] {
+            for slot in 0..14 {
+                ctx.set_constant_buffer(stage, slot, Some(&constant))
+                    .map_err(js)?;
+            }
+        }
+        let raw = device
+            .create_storage_buffer(
+                BufferDesc {
+                    byte_width: 4,
+                    bind: BufferBind::SHADER_RESOURCE,
+                    usage: BufferUsage::Default,
+                },
+                BufferLayout::Raw,
+                Some(bytemuck::bytes_of(&0.125f32)),
+            )
+            .map_err(js)?;
+        let raw = device
+            .create_buffer_shader_resource_view(&raw, 0..1)
+            .map_err(js)?;
+        ctx.set_stage_buffer_resource(ResourceStage::Vertex, 0, Some(&raw))
+            .map_err(js)?;
+        ctx.begin_occlusion_query(&query).map_err(js)?;
+        trace.call1(&JsValue::NULL, &JsValue::TRUE)?;
+        ctx.draw(renderer, 3, 0)
+            .map_err(|error| js(format!("Negotiated 8 atomic textures: {error:?}")))?;
+        trace.call1(&JsValue::NULL, &JsValue::FALSE)?;
+        ctx.end_occlusion_query(renderer, &query).map_err(js)?;
+        let staging = device
+            .create_texture_2d(
+                Texture2DDesc {
+                    width: 8,
+                    height: 1,
+                    bind: TextureBind(0),
+                    usage: TextureUsage::Staging(CpuAccess::Read),
+                    ..desc
+                },
+                None,
+            )
+            .map_err(js)?;
+        let first = Rect {
+            left: 0,
+            top: 0,
+            right: 1,
+            bottom: 1,
+        };
+        for (slot, image) in images.iter().enumerate() {
+            ctx.copy_texture_region(
+                renderer,
+                (&staging, 0, [slot as u32, 0]),
+                (image, 0, Some(first)),
+            )
+            .map_err(js)?;
+        }
+        let map = ctx
+            .map_texture_2d(renderer, &staging, 0, 0, MapMode::Read)
+            .await
+            .map_err(js)?;
+        if map.bytes().unwrap() != bytemuck::bytes_of(&[4u32, 8, 12, 16, 20, 24, 28, 32]) {
+            return Err(js(format!(
+                "Negotiated atomic data window lost values: {:?}",
+                map.bytes()
+            )));
+        }
+        map.unmap().map_err(js)?;
+        if ctx.get_occlusion_query_data(&query).map_err(js)? != Some(4) {
+            return Err(js(
+                "Production numeric query lost samples at negotiated UAV capacity",
+            ));
+        }
+        Ok(())
+    }
 }
 
 impl Probe {
@@ -1860,7 +2043,12 @@ impl Probe {
         };
         let renderer = &mut self.renderer;
         let factory = Factory::new(vec![AdapterDesc::new(157)]).map_err(js)?;
-        let device = Device::new(factory.enum_adapter(0).map_err(js)?, &CountedOcclusionProbe(renderer));
+        let adapter = factory.enum_adapter(0).map_err(js)?;
+        let device = if ringdx::graphics::Renderer::supports_counted_occlusion(renderer) {
+            Device::new(adapter, renderer)
+        } else {
+            Device::new(adapter, &CountedOcclusionProbe(renderer))
+        };
         let ctx = device.immediate_context();
         let desc = Texture2DDesc {
             width: 2, height: 2, mip_levels: 1, format: PixelFormat::Abgr8888,

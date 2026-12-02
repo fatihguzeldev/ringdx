@@ -399,6 +399,9 @@ impl Probe {
         let renderer = &mut self.renderer;
         let factory = Factory::new(vec![AdapterDesc::new(98)]).map_err(js)?;
         let device = Device::new(factory.enum_adapter(0).map_err(js)?, renderer);
+        if !matches!(device.create_occlusion_query(), Err(ringdx::direct3d11::Error::UNSUPPORTED)) {
+            return Err(js("Counted queries bypassed the negotiated typed atomics capacity"));
+        }
         let ctx = device.immediate_context();
         let descriptor = BufferDesc {
             byte_width: 32, bind: BufferBind::UNORDERED_ACCESS, usage: BufferUsage::Default,

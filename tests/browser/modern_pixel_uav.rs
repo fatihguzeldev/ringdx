@@ -17,7 +17,12 @@ impl Probe {
         };
         let renderer = &mut self.renderer;
         let factory = Factory::new(vec![AdapterDesc::new(98)]).map_err(js)?;
-        let device = Device::new(factory.enum_adapter(0).map_err(js)?, &CountedOcclusionProbe(renderer));
+        let adapter = factory.enum_adapter(0).map_err(js)?;
+        let device = if ringdx::graphics::Renderer::supports_counted_occlusion(renderer) {
+            Device::new(adapter, renderer)
+        } else {
+            Device::new(adapter, &CountedOcclusionProbe(renderer))
+        };
         let context = device.immediate_context();
         let geometry: [[f32; 4]; 3] = [[-1., 1., 0.5, 1.], [3., 1., 0.5, 1.], [-1., -3., 0.5, 1.]];
         let vertex = device

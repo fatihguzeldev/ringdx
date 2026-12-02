@@ -37,9 +37,17 @@ fn depth_kind(format: PixelFormat) -> Option<u32> {
     Some(match format {
         PixelFormat::Z16 => 1,
         PixelFormat::Z24S8 => 2,
-        PixelFormat::Z32Float => 3,
+        PixelFormat::Z32Float | PixelFormat::Z32FloatS8 => 3,
         _ => return None,
     })
+}
+
+fn depth_words(format: PixelFormat) -> u32 {
+    if format == PixelFormat::Z32FloatS8 {
+        2
+    } else {
+        1
+    }
 }
 
 pub(super) fn color_kind(format: PixelFormat) -> Option<u32> {
@@ -140,6 +148,7 @@ impl Renderer {
         let size = u64::from(image.width())
             * u64::from(image.height())
             * u64::from(image.sample_count())
+            * u64::from(depth_words(image.format()))
             * 4;
         if size
             > self
@@ -273,7 +282,7 @@ impl Renderer {
                         integer.clamp(0., 255.) as u8
                     }
                 });
-                return self.clear_software_words(image, u32::from_le_bytes(packed), u32::MAX);
+                return self.clear_software_words(image, &[(u32::from_le_bytes(packed), u32::MAX)]);
             }
             Some(2 | 4) => {}
             _ => return Err(RenderError::Unsupported),
@@ -291,12 +300,14 @@ impl Renderer {
         };
         self.clear_software_words(
             image,
-            pixels
-                .into_iter()
-                .enumerate()
-                .map(convert)
-                .fold(0, |a, b| a | b),
-            u32::MAX,
+            &[(
+                pixels
+                    .into_iter()
+                    .enumerate()
+                    .map(convert)
+                    .fold(0, |a, b| a | b),
+                u32::MAX,
+            )],
         )
     }
 
@@ -309,27 +320,48 @@ impl Renderer {
         let depth_mask = match image.format() {
             PixelFormat::Z16 => 0xffff,
             PixelFormat::Z24S8 => 0xffffff,
-            PixelFormat::Z32Float => u32::MAX,
+            PixelFormat::Z32Float | PixelFormat::Z32FloatS8 => u32::MAX,
             _ => return Err(RenderError::Unsupported),
         };
-        let value = depth.map_or(0, |value| {
+        let depth_value = depth.map_or(0, |value| {
             if depth_mask == u32::MAX {
                 value.to_bits()
             } else {
                 (f64::from(value) * f64::from(depth_mask)).round_ties_even() as u32
             }
-        }) | (u32::from(stencil.unwrap_or(0)) << 24);
-        let mask = if depth.is_some() { depth_mask } else { 0 }
-            | if stencil.is_some() { 0xff000000 } else { 0 };
-        self.clear_software_words(image, value, mask)
+        });
+        let depth_mask = if depth.is_some() { depth_mask } else { 0 };
+        let stencil_value = u32::from(stencil.unwrap_or(0));
+        let stencil_mask = if stencil.is_some() { 255 } else { 0 };
+        if depth_words(image.format()) == 2 {
+            self.clear_software_words(
+                image,
+                &[(depth_value, depth_mask), (stencil_value, stencil_mask)],
+            )
+        } else {
+            self.clear_software_words(
+                image,
+                &[(
+                    depth_value | (stencil_value << 24),
+                    depth_mask | (stencil_mask << 24),
+                )],
+            )
+        }
     }
 
-    fn clear_software_words(&mut self, image: &Image, value: u32, mask: u32) -> Result<()> {
+    fn clear_software_words(&mut self, image: &Image, words: &[(u32, u32)]) -> Result<()> {
         self.flush()?;
         let samples = self.software_surface(image)?;
         let groups = (samples.size() / 4).div_ceil(64) as u32;
         let x = groups.min(self.limits.max_compute_workgroups_per_dimension);
-        let params = uniform(&self.device, &[value, mask, 0, x * 64]);
+        let mut constants = [0u32; 12];
+        for (lane, &(value, mask)) in words.iter().enumerate() {
+            constants[lane] = value;
+            constants[4 + lane] = mask;
+        }
+        constants[8] = words.len() as u32;
+        constants[9] = x * 64;
+        let params = uniform(&self.device, &constants);
         let pipeline = self.software.clear.get_or_insert_with(|| {
             kernel(
                 &self.device,

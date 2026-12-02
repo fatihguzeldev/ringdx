@@ -32,7 +32,12 @@ impl Renderer {
         let words = self.packed_software_buffer(image)?;
         let size = uniform(
             &self.device,
-            &[image.width(), image.height(), image.sample_count(), 0],
+            &[
+                image.width(),
+                image.height(),
+                image.sample_count(),
+                super::depth_words(image.format()),
+            ],
         );
         Ok(Depth {
             resident,
@@ -175,6 +180,7 @@ impl Transfer {
             Format::Depth16Unorm => ("1u", "f32(raw & 0xffffu) / 65535.0", false),
             Format::Depth24PlusStencil8 => ("2u", "f32(raw & 0xffffffu) / 16777215.0", true),
             Format::Depth32Float => ("3u", "bitcast<f32>(raw)", false),
+            Format::Depth32FloatStencil8 => ("3u", "bitcast<f32>(raw)", true),
             _ => unreachable!("native depth transfer requires a supported packed format"),
         };
         let (sample_arg, depth_type, stencil_type, sample_input, sample_index) = if samples == 1 {
@@ -194,7 +200,7 @@ impl Transfer {
             String::new()
         };
         let stencil_read = if stencil {
-            format!("textureLoad(native_stencil, pixel, {sample_arg}).x << 24u")
+            format!("textureLoad(native_stencil, pixel, {sample_arg}).x & 255u")
         } else {
             "0u".to_owned()
         };

@@ -1,4 +1,6 @@
-use super::{COLOR, OUTPUT, RASTER, SAMPLES, color_kind, depth_kind, encode, kernel, uniform};
+use super::{
+    COLOR, OUTPUT, RASTER, SAMPLES, color_kind, depth_kind, depth_words, encode, kernel, uniform,
+};
 use crate::{
     graphics::{
         Cull, Image, Rect, RenderError, StencilState,
@@ -583,7 +585,8 @@ fn params(
             viewport.height,
             viewport.near,
             viewport.far,
-            0.,
+            draw.depth
+                .map_or(1., |image| depth_words(image.format()) as f32),
             0.,
         ]
         .map(f32::to_bits),

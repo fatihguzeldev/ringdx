@@ -10,6 +10,9 @@ fn read_native(@builtin(global_invocation_id) id: vec3<u32>) {
     let base = (id.x + id.y * size.x) * size.z;
     for (var sample = 0u; sample < size.z; sample++) {
         let depth = raster_store_depth(textureLoad(native_depth, pixel, SAMPLE_ARG), DEPTH_KIND);
-        words[base + sample] = depth | (STENCIL_READ);
+        let index = (base + sample) * size.w;
+        let stencil = STENCIL_READ;
+        words[index] = depth | select(stencil << 24u, 0u, size.w == 2u);
+        if size.w == 2u { words[index + 1u] = stencil; }
     }
 }

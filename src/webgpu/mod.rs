@@ -824,7 +824,9 @@ impl Render for Renderer {
                 sample_count_four: multisample(format).contains(Flags::MULTISAMPLE_X4),
                 sample_count_eight: matches!(
                     format,
-                    wgpu::TextureFormat::Depth16Unorm | wgpu::TextureFormat::Depth32Float
+                    wgpu::TextureFormat::Depth16Unorm
+                        | wgpu::TextureFormat::Depth32Float
+                        | wgpu::TextureFormat::Depth32FloatStencil8
                 ),
                 ..Default::default()
             };

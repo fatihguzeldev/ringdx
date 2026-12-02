@@ -298,7 +298,13 @@ impl Probe {
             (1, PixelFormat::Z24S8, [0, 255, 0, 255]),
             (4, PixelFormat::Z16, [191, 64, 0, 255]),
             (8, PixelFormat::Z32Float, [223, 32, 0, 255]),
+            (8, PixelFormat::Z32FloatS8, [223, 32, 0, 255]),
         ] {
+            if depth_format == PixelFormat::Z32FloatS8
+                && device.check_format_support(20).map_err(js)? == 0
+            {
+                continue;
+            }
             let fail = |error| {
                 js(format!(
                     "{samples}x {depth_format:?} native sample bridge: {error:?}"
@@ -323,20 +329,24 @@ impl Probe {
                 device.create_multisampled_texture_2d(depth_desc, samples)
             }
             .map_err(fail)?;
-            let depth = device.create_depth_stencil_view(&depth, 0).map_err(fail)?;
-            ctx.set_render_targets(Some(&target), Some(&depth))
+            let depth_view = device.create_depth_stencil_view(&depth, 0).map_err(fail)?;
+            ctx.set_render_targets(Some(&target), Some(&depth_view))
                 .map_err(fail)?;
             ctx.clear_depth_stencil_view(
                 renderer,
-                &depth,
+                &depth_view,
                 Some(if samples == 8 {
                     f32::from_bits(0.5f32.to_bits() + 1)
                 } else {
                     0.75
                 }),
-                with_stencil.then_some(3),
+                None,
             )
             .map_err(fail)?;
+            if with_stencil {
+                ctx.clear_depth_stencil_view(renderer, &depth_view, None, Some(3))
+                    .map_err(fail)?;
+            }
             ctx.set_depth_stencil_state(with_stencil.then_some(&replace), 7)
                 .map_err(fail)?;
             ctx.clear_render_target_view(renderer, &target, [1., 0., 0., 1.])
@@ -346,6 +356,16 @@ impl Probe {
             ctx.begin_occlusion_query(&query).map_err(fail)?;
             ctx.draw(renderer, 3, 0).map_err(fail)?;
             ctx.end_occlusion_query(renderer, &query).map_err(fail)?;
+            if depth_format == PixelFormat::Z32FloatS8 {
+                let copied = device
+                    .create_multisampled_texture_2d(depth_desc, samples)
+                    .map_err(fail)?;
+                ctx.copy_texture_2d(renderer, &copied, &depth)
+                    .map_err(fail)?;
+                let copied = device.create_depth_stencil_view(&copied, 0).map_err(fail)?;
+                ctx.set_render_targets(Some(&target), Some(&copied))
+                    .map_err(fail)?;
+            }
             let depth_equal = if with_stencil {
                 equal.clone()
             } else {

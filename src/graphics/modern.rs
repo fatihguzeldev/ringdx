@@ -416,6 +416,20 @@ impl Predicate {
         (&self.scope, self.value)
     }
 
+    pub(crate) fn when_known(
+        &self,
+        run: impl FnOnce() -> Result<(), super::RenderError>,
+    ) -> Result<(), super::RenderError> {
+        if self
+            .known_passes()
+            .ok_or(super::RenderError::Unsupported)??
+        {
+            run()
+        } else {
+            Ok(())
+        }
+    }
+
     pub fn known_passes(&self) -> Option<Result<bool, super::RenderError>> {
         self.result
             .read()

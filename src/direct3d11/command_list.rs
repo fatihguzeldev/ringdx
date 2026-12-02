@@ -593,7 +593,9 @@ impl ImmediateContext {
             match command {
                 Command::StreamOutputs(targets) => stream_output::reset_offsets(targets),
                 Command::Clear(view, color) => self.clear_view(renderer, view, *color)?,
-                Command::UpdateBuffer(buffer, data) => self.apply_update(buffer, data.clone())?,
+                Command::UpdateBuffer(buffer, data) => {
+                    self.apply_update_with_renderer(renderer, buffer, data.clone())?
+                }
                 Command::UpdateTexture(update) => update.execute(self, renderer)?,
                 Command::Predication(binding) => {
                     if !binding.valid() {

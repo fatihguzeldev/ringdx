@@ -138,6 +138,16 @@ impl ImmediateContext {
         self.context_state().bindings.borrow().predication.resolve()
     }
 
+    pub(in crate::direct3d11) fn host_predication_passes(&self) -> Result<bool> {
+        let Some(predicate) = self.active_predication()? else {
+            return Ok(true);
+        };
+        predicate
+            .known_passes()
+            .ok_or(Error::WAS_STILL_DRAWING)?
+            .map_err(|error| self.0.render_error(error))
+    }
+
     pub fn begin_occlusion_predicate(&self, predicate: &OcclusionPredicate) -> Result<()> {
         self.check_predicate_owner(predicate)?;
         if predicate.is_active()

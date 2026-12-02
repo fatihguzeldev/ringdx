@@ -289,7 +289,48 @@ impl Device {
 impl ImmediateContext {
     pub fn update_buffer(&self, buffer: &Buffer, bytes: &[u8]) -> Result<()> {
         let replacement = buffer.capture_update(&self.0, bytes)?;
-        self.apply_update(buffer, replacement)
+        if self.host_predication_passes()? {
+            self.apply_update(buffer, replacement)?;
+        }
+        Ok(())
+    }
+
+    pub fn update_buffer_with_renderer(
+        &self,
+        renderer: &mut impl Renderer,
+        buffer: &Buffer,
+        bytes: &[u8],
+    ) -> Result<()> {
+        let replacement = buffer.capture_update(&self.0, bytes)?;
+        self.apply_update_with_renderer(renderer, buffer, replacement)
+    }
+
+    pub(super) fn apply_update_with_renderer(
+        &self,
+        renderer: &mut impl Renderer,
+        buffer: &Buffer,
+        replacement: Rc<[u8]>,
+    ) -> Result<()> {
+        self.0.dxgi_device().check_renderer(renderer)?;
+        if buffer.1.is_mapped() {
+            return Err(Error::INVALID_CALL);
+        }
+        let Some(predicate) = self.active_predication()? else {
+            return self.apply_update(buffer, replacement);
+        };
+        let source = BufferMemory::new(replacement);
+        renderer
+            .copy_modern_buffer_predicated(
+                &source,
+                0,
+                &buffer.1.memory,
+                0,
+                source.size(),
+                &predicate,
+            )
+            .map_err(|error| self.0.render_error(error))?;
+        self.context_state().buffer_updated(&buffer.1);
+        Ok(())
     }
 
     pub(super) fn apply_update(&self, buffer: &Buffer, replacement: Rc<[u8]>) -> Result<()> {
@@ -363,7 +404,9 @@ impl ImmediateContext {
         if dst.desc().byte_width != src.desc().byte_width {
             return Err(Error::INVALID_ARGUMENT);
         }
-        self.replace_buffer_bytes(dst, src.1.snapshot()?);
+        if self.host_predication_passes()? {
+            self.replace_buffer_bytes(dst, src.1.snapshot()?);
+        }
         Ok(())
     }
 
@@ -404,6 +447,20 @@ impl ImmediateContext {
         if size == 0 {
             return Ok(());
         }
+        if let Some(predicate) = self.active_predication()? {
+            renderer
+                .copy_modern_buffer_predicated(
+                    &src.1.memory,
+                    region.start,
+                    &dst.1.memory,
+                    dst_offset,
+                    size,
+                    &predicate,
+                )
+                .map_err(|error| self.0.render_error(error))?;
+            self.context_state().buffer_updated(&dst.1);
+            return Ok(());
+        }
         if let Some(source) = src.1.memory.cpu_contents() {
             if dst_offset == 0 && size == dst.desc().byte_width && size == src.desc().byte_width {
                 self.replace_buffer_bytes(dst, source);
@@ -428,6 +485,9 @@ impl ImmediateContext {
         region: Range<u32>,
     ) -> Result<()> {
         self.check_buffer_copy(dst, src)?;
+        if !self.host_predication_passes()? {
+            return Ok(());
+        }
         let src_bytes = src.1.snapshot()?;
         let source = src_bytes
             .get(region.start as usize..region.end as usize)

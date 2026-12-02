@@ -607,6 +607,18 @@ pub trait Renderer {
     ) -> Result<(), RenderError> {
         Err(RenderError::Unsupported)
     }
+    fn copy_modern_buffer_predicated(
+        &mut self,
+        source: &super::modern::BufferMemory,
+        source_offset: u32,
+        dest: &super::modern::BufferMemory,
+        dest_offset: u32,
+        size: u32,
+        predicate: &super::modern::Predicate,
+    ) -> Result<(), RenderError> {
+        predicate
+            .when_known(|| self.copy_modern_buffer(source, source_offset, dest, dest_offset, size))
+    }
     fn synchronize_modern_buffer(
         &mut self,
         buffer: &super::modern::BufferMemory,

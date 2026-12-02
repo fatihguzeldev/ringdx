@@ -921,7 +921,26 @@ impl Render for Renderer {
         dest_offset: u32,
         size: u32,
     ) -> Result<()> {
-        self.copy_buffer_memory(source, source_offset, dest, dest_offset, size)
+        self.copy_buffer_memory(source, source_offset, dest, dest_offset, size, None)
+    }
+
+    fn copy_modern_buffer_predicated(
+        &mut self,
+        source: &crate::graphics::modern::BufferMemory,
+        source_offset: u32,
+        dest: &crate::graphics::modern::BufferMemory,
+        dest_offset: u32,
+        size: u32,
+        predicate: &crate::graphics::modern::Predicate,
+    ) -> Result<()> {
+        self.copy_buffer_memory(
+            source,
+            source_offset,
+            dest,
+            dest_offset,
+            size,
+            Some(predicate),
+        )
     }
 
     async fn synchronize_modern_buffer(

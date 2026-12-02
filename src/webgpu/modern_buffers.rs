@@ -1,7 +1,7 @@
-use super::{Renderer, Result};
+use super::{Renderer, Result, predication::Arguments};
 use crate::graphics::{
     RenderError,
-    modern::{BufferMemory, WeakBufferMemory},
+    modern::{BufferMemory, Predicate, WeakBufferMemory},
 };
 use std::collections::HashMap;
 use wgpu::util::DeviceExt;
@@ -124,6 +124,7 @@ impl Renderer {
         dest: &BufferMemory,
         dest_offset: u32,
         size: u32,
+        predicate: Option<&Predicate>,
     ) -> Result<()> {
         if source.id() == dest.id()
             || source_offset
@@ -142,7 +143,10 @@ impl Renderer {
         let dest_buffer = self.realize_buffer_memory(dest)?;
         self.flush()?;
         let mut encoder = self.device.create_command_encoder(&Default::default());
-        if (source_offset | dest_offset | size).is_multiple_of(wgpu::COPY_BUFFER_ALIGNMENT as u32) {
+        if predicate.is_none()
+            && (source_offset | dest_offset | size)
+                .is_multiple_of(wgpu::COPY_BUFFER_ALIGNMENT as u32)
+        {
             encoder.copy_buffer_to_buffer(
                 &source_buffer,
                 source_offset.into(),
@@ -156,6 +160,7 @@ impl Renderer {
                 (&source_buffer, source_offset),
                 (&dest_buffer, dest_offset),
                 size,
+                predicate,
             )?;
         }
         self.queue.submit([encoder.finish()]);
@@ -163,12 +168,13 @@ impl Renderer {
         Ok(())
     }
 
-    fn encode_unaligned_buffer_copy(
+    pub(super) fn encode_unaligned_buffer_copy(
         &mut self,
         encoder: &mut wgpu::CommandEncoder,
         (source, source_offset): (&wgpu::Buffer, u32),
         (dest, dest_offset): (&wgpu::Buffer, u32),
         size: u32,
+        predicate: Option<&Predicate>,
     ) -> Result<()> {
         const THREADS: u32 = 64;
         if source.size().max(dest.size()) > self.limits.max_storage_buffer_binding_size
@@ -184,6 +190,9 @@ impl Renderer {
         if y > limit {
             return Err(RenderError::Unsupported);
         }
+        let guarded = predicate
+            .map(|predicate| self.guard_arguments(predicate, Arguments::Direct(&[x, y, 1])))
+            .transpose()?;
         let pipeline = self.modern_buffers.copy.get_or_insert_with(|| {
             let module = self
                 .device
@@ -235,7 +244,11 @@ impl Renderer {
         let mut pass = encoder.begin_compute_pass(&Default::default());
         pass.set_pipeline(pipeline);
         pass.set_bind_group(0, &group, &[]);
-        pass.dispatch_workgroups(x, y, 1);
+        if let Some(guarded) = guarded {
+            pass.dispatch_workgroups_indirect(&guarded, 0);
+        } else {
+            pass.dispatch_workgroups(x, y, 1);
+        }
         Ok(())
     }
 

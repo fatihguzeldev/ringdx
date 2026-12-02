@@ -45,6 +45,10 @@ impl Renderer for Backend {
         }
     }
 
+    fn preload(&mut self, _: &crate::graphics::Image) -> std::result::Result<(), RenderError> {
+        Ok(())
+    }
+
     fn draw(&mut self, _: Draw<'_>) -> std::result::Result<(), RenderError> {
         unreachable!()
     }

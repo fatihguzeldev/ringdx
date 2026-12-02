@@ -1,0 +1,85 @@
+use super::{
+    Cull, Image,
+    programmable::{Assembly, Elements, Stream},
+};
+use std::{ops::Range, rc::Rc};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum VertexFormat {
+    Float1,
+    Float2,
+    Float3,
+    Float4,
+    Uint1,
+    Uint2,
+    Uint3,
+    Uint4,
+    Sint1,
+    Sint2,
+    Sint3,
+    Sint4,
+    Unorm8x4,
+}
+
+impl VertexFormat {
+    pub const fn components(self) -> u32 {
+        match self {
+            Self::Float1 | Self::Uint1 | Self::Sint1 => 1,
+            Self::Float2 | Self::Uint2 | Self::Sint2 => 2,
+            Self::Float3 | Self::Uint3 | Self::Sint3 => 3,
+            Self::Float4 | Self::Uint4 | Self::Sint4 | Self::Unorm8x4 => 4,
+        }
+    }
+
+    pub const fn bytes(self) -> u32 {
+        match self {
+            Self::Unorm8x4 => 4,
+            _ => self.components() * 4,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct VertexAttribute {
+    pub location: u32,
+    pub offset: u32,
+    pub format: VertexFormat,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct VertexInput {
+    pub slot: u32,
+    pub attributes: Vec<VertexAttribute>,
+    pub per_instance: bool,
+}
+
+#[derive(Debug)]
+pub struct Pipeline {
+    pub source: Rc<str>,
+    /// Active streams in ascending guest slot order.
+    pub inputs: Vec<VertexInput>,
+    pub topology: Assembly,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Viewport {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+    pub near: f32,
+    pub far: f32,
+}
+
+pub struct Draw<'a> {
+    pub target: &'a Image,
+    pub pipeline: &'a Rc<Pipeline>,
+    /// Slots are indexed by the guest binding slot, including unbound slots.
+    pub streams: &'a [Option<Stream>],
+    pub indices: Option<&'a Elements>,
+    pub range: Range<u32>,
+    pub base_vertex: i32,
+    pub instances: Range<u32>,
+    pub viewport: Viewport,
+    pub cull: Cull,
+}

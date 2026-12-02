@@ -2,6 +2,7 @@ mod completion;
 pub use completion::BlitCompletion;
 mod image;
 mod memory;
+pub mod modern;
 pub mod programmable;
 pub use memory::{VideoMemory, VideoReservation};
 

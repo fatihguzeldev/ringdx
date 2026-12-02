@@ -389,6 +389,12 @@ impl Renderer {
             return Err(RenderError::Unsupported);
         }
         let multisampled = img.sample_count() != 1;
+        let flags = format
+            .guaranteed_format_features(self.device.features())
+            .flags;
+        if multisampled && !flags.sample_count_supported(img.sample_count()) {
+            return Err(RenderError::Unsupported);
+        }
         if multisampled && !overwrite && img.revision() != 0 {
             // Sample contents cannot be restored from resolved CPU bytes.
             return Err(RenderError::Unsupported);
@@ -406,7 +412,9 @@ impl Renderer {
             .map_err(|_| RenderError::OutOfMemory)?;
         let (gpu, multisampled_color) = if let Some(r) = self.images.get(&img.id()) {
             (r.gpu.clone(), r.multisampled_color.clone())
-        } else if multisampled && format.is_depth_stencil_format() {
+        } else if multisampled
+            && !flags.contains(wgpu::TextureFormatFeatureFlags::MULTISAMPLE_RESOLVE)
+        {
             (GpuImage::multisampled(&self.device, img, format), None)
         } else {
             let gpu = GpuImage::new(
@@ -746,12 +754,10 @@ impl Render for Renderer {
                 mip: color,
                 render_target: attachment.is_some(),
                 blendable: flags.contains(Flags::BLENDABLE),
-                sample_count_four: flags
-                    .contains(Flags::MULTISAMPLE_X4 | Flags::MULTISAMPLE_RESOLVE),
+                sample_count_four: flags.contains(Flags::MULTISAMPLE_X4),
                 multisample_resolve: flags
                     .contains(Flags::MULTISAMPLE_X4 | Flags::MULTISAMPLE_RESOLVE),
-                multisample_load: flags
-                    .contains(Flags::MULTISAMPLE_X4 | Flags::MULTISAMPLE_RESOLVE),
+                multisample_load: flags.contains(Flags::MULTISAMPLE_X4),
                 cpu_lockable: true,
                 ..Default::default()
             };

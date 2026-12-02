@@ -408,7 +408,13 @@ pub fn integer_target_pixel_shader(signed: bool, value: [u32; 4]) -> Vec<u8> {
         w,
         0x0100_003e,
     ];
-    let mut bytes = shader(0x50, &[], &[("SV_Target", 64, 0)], &instructions);
+    integer_target_signature(
+        shader(0x50, &[], &[("SV_Target", 64, 0)], &instructions),
+        signed,
+    )
+}
+
+fn integer_target_signature(mut bytes: Vec<u8>, signed: bool) -> Vec<u8> {
     let output = u32::from_le_bytes(bytes[36..40].try_into().unwrap()) as usize;
     bytes[output + 28] = if signed { 2 } else { 1 };
     bytes
@@ -446,9 +452,22 @@ pub fn array_texture_load_shader(dimension: u32) -> Vec<u8> {
 
 #[allow(dead_code)]
 pub fn multisample_texture_load_shader(samples: u32, sample: u32) -> Vec<u8> {
+    multisample_texture_load(samples, sample, None)
+}
+
+#[allow(dead_code)]
+pub fn integer_multisample_load_shader(samples: u32, sample: u32, signed: bool) -> Vec<u8> {
+    integer_target_signature(
+        multisample_texture_load(samples, sample, Some(signed)),
+        signed,
+    )
+}
+
+fn multisample_texture_load(samples: u32, sample: u32, signed: Option<bool>) -> Vec<u8> {
+    let component = signed.map_or(0x5555, |signed| if signed { 0x3333 } else { 0x4444 });
     #[rustfmt::skip]
     let instructions = [
-        0x0400_2058 | samples << 16, 0x0010_7000, 4, 0x5555, // dcl_resource_texture2dms t4
+        0x0400_2058 | samples << 16, 0x0010_7000, 4, component, // dcl_resource_texture2dms t4
         0x0300_0065, 0x0010_20f2, 0, // dcl_output o0
         0x0c00_002e, 0x0010_20f2, 0, 0x0000_4002, 0, 0, 0, 0, // ld_ms o0, l(0,0,0,0), t4, sample
         0x0010_7e46, 4, 0x0000_4001, sample,

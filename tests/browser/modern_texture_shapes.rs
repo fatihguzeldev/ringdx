@@ -325,6 +325,7 @@ async fn verify_integer_render_targets(
     use ringdx::{
         direct3d11::{CpuAccess, MapMode, Texture2DDesc, TextureBind, TextureUsage, queries::*},
         graphics::TypedFormat,
+        shaders::ShaderStage,
     };
     let context = device.immediate_context();
     let clear = [-33_554_432., 3.5, f32::NAN, f32::INFINITY];
@@ -399,6 +400,77 @@ async fn verify_integer_render_targets(
             if actual != expected {
                 return Err(js(format!(
                     "integer RTV {format:?} drawing={draw} produced {actual:x?}, expected {expected:x?}"
+                )));
+            }
+            map.unmap().map_err(js)?;
+        }
+
+        let (multisample_format, written) = if signed {
+            (
+                TypedFormat::Rgba8Sint,
+                [(-128i32) as u32, (-128i32) as u32, 127, 127],
+            )
+        } else {
+            (TypedFormat::Rgba8Uint, [255, 255, 255, 7])
+        };
+        let roles = device
+            .check_format_support(multisample_format as u32)
+            .map_err(js)?;
+        if roles
+            & (FORMAT_MULTISAMPLE_RENDERTARGET
+                | FORMAT_MULTISAMPLE_LOAD
+                | FORMAT_MULTISAMPLE_RESOLVE)
+            != FORMAT_MULTISAMPLE_RENDERTARGET | FORMAT_MULTISAMPLE_LOAD
+        {
+            return Err(js(
+                "native integer sample planes advertise an incorrect resolve role",
+            ));
+        }
+        let desc = Texture2DDesc {
+            format: PixelFormat::Typed(multisample_format),
+            bind: TextureBind::SHADER_RESOURCE | TextureBind::RENDER_TARGET,
+            ..target
+        };
+        let ms = device.create_multisampled_texture_2d(desc, 4).map_err(js)?;
+        let dest = device.create_multisampled_texture_2d(desc, 4).map_err(js)?;
+        let ms_target = device.create_render_target_view(&ms).map_err(js)?;
+        let samples = device
+            .create_shader_resource_view(&dest, 0, 1)
+            .map_err(js)?;
+        context.set_render_target(Some(&ms_target)).map_err(js)?;
+        context
+            .clear_render_target_view(renderer, &ms_target, [11., 12., 13., 14.])
+            .map_err(js)?;
+        context.set_blend_state(None, None, 1 << 2).map_err(js)?;
+        context.draw(renderer, 3, 0).map_err(js)?;
+        context.copy_texture_2d(renderer, &dest, &ms).map_err(js)?;
+        context.set_render_target(Some(&view)).map_err(js)?;
+        context.set_blend_state(None, None, u32::MAX).map_err(js)?;
+        context
+            .set_shader_resource(ShaderStage::Pixel, 4, Some(&samples))
+            .map_err(js)?;
+        for (sample, expected) in [(0, [11, 12, 13, 14]), (2, written)] {
+            let load = device
+                .create_pixel_shader(&modern_shader_bytes::integer_multisample_load_shader(
+                    4, sample, signed,
+                ))
+                .map_err(js)?;
+            context.set_pixel_shader(Some(&load)).map_err(js)?;
+            context.draw(renderer, 3, 0).map_err(js)?;
+            context
+                .copy_texture_2d(renderer, &readback, &texture)
+                .map_err(js)?;
+            let map = context
+                .map_texture_2d(renderer, &readback, 0, 0, MapMode::Read)
+                .await
+                .map_err(js)?;
+            let bytes = map.bytes().unwrap();
+            let actual = std::array::from_fn::<_, 4, _>(|lane| {
+                u32::from_le_bytes(bytes[lane * 4..lane * 4 + 4].try_into().unwrap())
+            });
+            if actual != expected {
+                return Err(js(format!(
+                    "{multisample_format:?} sample {sample} produced {actual:x?}, expected {expected:x?}"
                 )));
             }
             map.unmap().map_err(js)?;

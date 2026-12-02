@@ -352,10 +352,12 @@ impl Renderer {
                     load_defaults[stage_index(binding.stage)][slot / 32] |= 1 << (slot % 32);
                 }
                 if view.dimension == TextureDimension::D2Ms {
-                    self.realize(&view.levels[0], false)?
+                    let resident = self.realize(&view.levels[0], false)?;
+                    resident
                         .multisampled_color
+                        .as_ref()
+                        .unwrap_or(&resident.gpu.view)
                         .clone()
-                        .ok_or(RenderError::Unsupported)?
                 } else if view.dimension == TextureDimension::D2
                     && !view.srgb
                     && !matches!(

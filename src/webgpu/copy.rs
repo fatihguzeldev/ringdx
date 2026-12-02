@@ -110,15 +110,18 @@ impl Renderer {
         {
             return Err(RenderError::InvalidCall);
         }
-        let src = self.gpu(source)?;
+        let src = self.realize(source, false)?;
+        if src.multisampled_color.is_none() {
+            return Err(RenderError::Unsupported);
+        }
         // Finish the producing render pass and copy its single-sample output.
         self.flush()?;
         let dst = self.realize(dest, true)?;
         let mut encoder = self.device.create_command_encoder(&Default::default());
         encoder.copy_texture_to_texture(
-            src.texture.as_image_copy(),
+            src.gpu.texture.as_image_copy(),
             dst.gpu.texture.as_image_copy(),
-            src.texture.size(),
+            src.gpu.texture.size(),
         );
         self.queue.submit([encoder.finish()]);
         self.mark(dest);

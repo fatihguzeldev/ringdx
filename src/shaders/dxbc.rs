@@ -269,7 +269,7 @@ pub struct ComputeShader {
     #[cfg(target_arch = "wasm32")]
     texture_fences: bool,
     #[cfg(target_arch = "wasm32")]
-    capture_srvs: Option<std::ops::Range<usize>>,
+    buffer_srvs: ComputeBufferSrvs,
     #[cfg(target_arch = "wasm32")]
     storage_suffix: usize,
     storage_textures: Vec<StorageTextureUse>,
@@ -282,6 +282,14 @@ pub struct ComputeShader {
     samplers: Vec<SamplerUse>,
     pairs: Vec<SamplePair>,
     uses_texture_load: bool,
+}
+
+#[cfg(target_arch = "wasm32")]
+#[derive(Debug)]
+struct ComputeBufferSrvs {
+    source: std::ops::Range<usize>,
+    first: usize,
+    stage: Stage,
 }
 
 impl ComputeShader {
@@ -304,14 +312,18 @@ impl ComputeShader {
                 "invalid DXBC compute interface",
             ));
         }
-        let shader = Shader {
+        let mut shader = Shader {
             stage: Stage::Compute,
             downlevel: None,
             program: tokens::Program::parse(program, Stage::Compute, &input, &output, &[])?,
             input,
             output,
         };
-        let mut source = wgsl::emit_compute(&shader);
+        shader
+            .program
+            .storage
+            .sort_by_key(|view| view.access == StorageAccess::ReadOnly);
+        let (mut source, _srv_source) = wgsl::emit_compute(&shader);
         #[cfg(target_arch = "wasm32")]
         let storage_suffix = source.len();
         wgsl::emit_storage_textures(
@@ -333,7 +345,14 @@ impl ComputeShader {
                     .iter()
                     .any(|step| matches!(step, tokens::Step::Barrier { storage: true, .. })),
             #[cfg(target_arch = "wasm32")]
-            capture_srvs: None,
+            buffer_srvs: ComputeBufferSrvs {
+                source: _srv_source,
+                first: shader
+                    .program
+                    .storage
+                    .partition_point(|buffer| buffer.access != StorageAccess::ReadOnly),
+                stage: Stage::Compute,
+            },
             #[cfg(target_arch = "wasm32")]
             storage_suffix,
             workgroup_size: shader.program.workgroup_size.unwrap(),
@@ -358,36 +377,40 @@ impl ComputeShader {
     }
 
     #[cfg(target_arch = "wasm32")]
-    pub(crate) fn capture_srvs(&self) -> &[StorageUse] {
-        // The capture's input and output precede the guest SRV declarations.
-        self.capture_srvs
-            .as_ref()
-            .map_or(&[], |_| &self.storage[2..])
+    pub(crate) fn buffer_srvs(&self) -> &[StorageUse] {
+        &self.storage[self.buffer_srvs.first..]
     }
 
     #[cfg(target_arch = "wasm32")]
-    pub(crate) fn source_with_capture_srv_arena(&self) -> String {
-        let range = self.capture_srvs.as_ref().expect("vertex capture program");
-        let mut source = self.source[..range.start].to_owned();
-        wgsl::emit_capture_buffer_arena(&mut source, self.capture_srvs());
-        source.push_str(&self.source[range.end..]);
-        source
-    }
-
-    #[cfg(target_arch = "wasm32")]
-    pub(crate) fn source_with_storage_textures(
+    pub(crate) fn source_with_storage(
         &self,
-        formats: &[Option<StorageTextureFormat>; 8],
+        packed_srvs: bool,
+        formats: Option<&[Option<StorageTextureFormat>; 8]>,
         atomic_groups: &AtomicTexturePages,
     ) -> String {
-        let mut source = self.source[..self.storage_suffix].to_owned();
-        wgsl::emit_storage_textures(
-            &mut source,
-            &self.storage_textures,
-            formats,
-            atomic_groups,
-            [STORAGE_TEXTURE_GROUP, 0],
-        );
+        let end = if formats.is_some() {
+            self.storage_suffix
+        } else {
+            self.source.len()
+        };
+        let mut source = if packed_srvs {
+            let srv = &self.buffer_srvs;
+            let mut source = self.source[..srv.source.start].to_owned();
+            wgsl::emit_compute_buffer_arena(&mut source, srv.stage, self.buffer_srvs());
+            source.push_str(&self.source[srv.source.end..end]);
+            source
+        } else {
+            self.source[..end].to_owned()
+        };
+        if let Some(formats) = formats {
+            wgsl::emit_storage_textures(
+                &mut source,
+                &self.storage_textures,
+                formats,
+                atomic_groups,
+                [STORAGE_TEXTURE_GROUP, 0],
+            );
+        }
         source
     }
 
@@ -775,7 +798,11 @@ impl Shader {
                 #[cfg(target_arch = "wasm32")]
                 texture_fences: false,
                 #[cfg(target_arch = "wasm32")]
-                capture_srvs: Some(_srv_source),
+                buffer_srvs: ComputeBufferSrvs {
+                    source: _srv_source,
+                    first: 2, // Capture input and output precede the guest SRVs.
+                    stage: Stage::Vertex,
+                },
                 workgroup_size: [64, 1, 1],
                 workgroup_storage_bytes: 0,
                 constants: self.program.constants.clone(),

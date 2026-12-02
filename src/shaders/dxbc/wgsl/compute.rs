@@ -193,8 +193,9 @@ pub(super) fn emit_capture_buffer_srvs(result: &mut String, vertex: &Shader) {
 }
 
 #[cfg(target_arch = "wasm32")]
-pub(in crate::shaders::dxbc) fn emit_capture_buffer_arena(
+pub(in crate::shaders::dxbc) fn emit_compute_buffer_arena(
     result: &mut String,
+    stage: Stage,
     buffers: &[StorageUse],
 ) {
     use crate::shaders::dxbc::CAPTURE_SRV_ARENA_BINDING;
@@ -207,7 +208,7 @@ pub(in crate::shaders::dxbc) fn emit_capture_buffer_arena(
     for &buffer in buffers {
         emit_access(
             result,
-            &shader_storage_label(Stage::Vertex, Storage::External(buffer)),
+            &shader_storage_label(stage, Storage::External(buffer)),
             "cs_srv_arena",
             &format!("cs_bounds[{}]", buffer.slot),
             buffer.kind,
@@ -508,8 +509,9 @@ fn emit_storage_bindings_with_atomics(
     shader: &Shader,
     pixel_group: u32,
     atomics: &atomic::Uses,
-) {
+) -> std::ops::Range<usize> {
     let program = &shader.program;
+    let mut srv_source_start = None;
     if !program.storage.is_empty() {
         let (group, binding, slots) = if shader.stage == Stage::Pixel {
             (
@@ -526,8 +528,11 @@ fn emit_storage_bindings_with_atomics(
         )
         .unwrap();
         for &storage in &program.storage {
-            if shader.stage == Stage::Pixel && storage.access == StorageAccess::ReadOnly {
-                continue;
+            if storage.access == StorageAccess::ReadOnly {
+                if shader.stage == Stage::Pixel {
+                    continue;
+                }
+                srv_source_start.get_or_insert(result.len());
             }
             let binding = storage.binding();
             let operations = atomics.get(&Some(binding));
@@ -548,6 +553,7 @@ fn emit_storage_bindings_with_atomics(
             }
         }
     }
+    srv_source_start.unwrap_or(result.len())..result.len()
 }
 
 fn uses_counters(shader: &Shader) -> bool {
@@ -582,13 +588,13 @@ fn cs_decrement(slot: u32) -> u32 {{
     .unwrap();
 }
 
-pub(in crate::shaders::dxbc) fn emit_compute(shader: &Shader) -> String {
+pub(in crate::shaders::dxbc) fn emit_compute(shader: &Shader) -> (String, std::ops::Range<usize>) {
     let program = &shader.program;
     let atomics = atomic::uses(shader);
     let mut result = String::new();
     emit_constants(&mut result, shader);
     super::textures::emit(&mut result, &[shader], shader.uses_texture_load());
-    emit_storage_bindings_with_atomics(&mut result, shader, 0, &atomics);
+    let srv_source = emit_storage_bindings_with_atomics(&mut result, shader, 0, &atomics);
     if uses_counters(shader) {
         emit_counter_bindings(&mut result, 0, STORAGE_COUNTERS_BINDING, 128);
     }
@@ -631,7 +637,7 @@ pub(in crate::shaders::dxbc) fn emit_compute(shader: &Shader) -> String {
     let [x, y, z] = program.workgroup_size.unwrap();
     if program.needs_coherent_groups() {
         emit_coherent_groups(&mut result, shader);
-        return result;
+        return (result, srv_source);
     }
     writeln!(
         result,
@@ -647,7 +653,7 @@ pub(in crate::shaders::dxbc) fn emit_compute(shader: &Shader) -> String {
     result.push_str(") {\n");
     emit_program(&mut result, shader);
     result.push_str("}\n");
-    result
+    (result, srv_source)
 }
 
 fn emit_coherent_groups(result: &mut String, shader: &Shader) {

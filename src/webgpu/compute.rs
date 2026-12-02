@@ -47,7 +47,7 @@ pub(super) struct State {
     padded: Vec<PaddedUniform>,
     null_storage: HashMap<u32, wgpu::Buffer>,
     counter_scratch: Option<wgpu::Buffer>,
-    capture_srvs: Option<wgpu::Buffer>,
+    buffer_srvs: Option<wgpu::Buffer>,
     commands: Vec<Command>,
     statistics: Option<wgpu::ComputePipeline>,
 }
@@ -58,7 +58,7 @@ pub(super) struct Command {
     groups: Workgroups,
     coherent_groups: Option<CoherentGroups>,
     counters: Option<CounterCopies>,
-    capture_srvs: Option<capture_buffers::Arena>,
+    buffer_srvs: Option<capture_buffers::Arena>,
     sampled: Option<Rc<sampled::Bindings>>,
     typed: Option<Rc<typed::Bindings>>,
     statistics: Option<statistics::Command>,
@@ -218,28 +218,28 @@ impl Renderer {
             + u32::from(shader.needs_coherent_groups())
             + typed.uniform_count();
         let fixed_storage = u32::from(uses_counters(shader)) + atomics + u32::from(atlas);
-        let capture_srvs = shader.capture_srvs();
-        let (spilled, packed_capture) = match uniforms::spill(
+        let buffer_srvs = shader.buffer_srvs();
+        let (spilled, packed_srvs) = match uniforms::spill(
             &self.limits,
             constants.clone(),
             uniforms,
             storage + fixed_storage,
         ) {
             Ok(spilled) => (spilled, false),
-            Err(RenderError::Unsupported) if capture_srvs.len() > 1 => (
+            Err(RenderError::Unsupported) if buffer_srvs.len() > 1 => (
                 uniforms::spill(
                     &self.limits,
                     constants,
                     uniforms,
-                    storage - capture_srvs.len() as u32 + 1 + fixed_storage,
+                    storage - buffer_srvs.len() as u32 + 1 + fixed_storage,
                 )?,
                 true,
             ),
             Err(error) => return Err(error),
         };
         let physical_storage = shader.storage_buffers();
-        let physical_storage = if packed_capture {
-            &physical_storage[..physical_storage.len() - capture_srvs.len()]
+        let physical_storage = if packed_srvs {
+            &physical_storage[..physical_storage.len() - buffer_srvs.len()]
         } else {
             physical_storage
         };
@@ -270,8 +270,9 @@ impl Renderer {
         let coherent_groups = shader
             .needs_coherent_groups()
             .then(|| CoherentGroups::new(&self.device, &groups));
-        let mut buffers =
-            Vec::with_capacity(shader.constant_buffers().len() + shader.storage_buffers().len());
+        let mut buffers = Vec::with_capacity(
+            shader.constant_buffers().len() + physical_storage.len() + usize::from(packed_srvs),
+        );
         for constant in shader.constant_buffers() {
             let size = u64::from(constant.registers) * 16;
             let memory = dispatch
@@ -323,9 +324,9 @@ impl Renderer {
                 size,
             });
         }
-        let capture_srvs = if packed_capture {
+        let buffer_srvs = if packed_srvs {
             let arena =
-                self.capture_buffer_arena(capture_srvs, dispatch.shader_resources, &mut bounds)?;
+                self.compute_buffer_arena(buffer_srvs, dispatch.shader_resources, &mut bounds)?;
             buffers.push(arena.binding());
             Some(arena)
         } else {
@@ -358,7 +359,7 @@ impl Renderer {
             &key,
             spilled,
             physical_storage,
-            packed_capture,
+            packed_srvs,
         )?;
         let group = if let Some(last) = &compiled.last
             && last.buffers == buffers
@@ -434,7 +435,7 @@ impl Renderer {
             groups,
             coherent_groups,
             counters,
-            capture_srvs,
+            buffer_srvs,
             sampled,
             typed: image_group,
             statistics,
@@ -666,7 +667,7 @@ impl Command {
                 .as_ref()
                 .is_some_and(|groups| groups.source.is_some())
             || self.statistics.is_some()
-            || self.capture_srvs.is_some()
+            || self.buffer_srvs.is_some()
             || self
                 .typed
                 .as_ref()
@@ -682,7 +683,7 @@ impl Command {
         if let Some(statistics) = &self.statistics {
             statistics.encode(encoder);
         }
-        if let Some(srvs) = &self.capture_srvs {
+        if let Some(srvs) = &self.buffer_srvs {
             srvs.gather(encoder);
         }
         if let Some(typed) = &self.typed {
@@ -783,7 +784,7 @@ impl State {
         key: &PipelineKey,
         spilled: u32,
         physical_storage: &[StorageUse],
-        packed_capture: bool,
+        packed_srvs: bool,
     ) -> Result<&mut Compiled> {
         let (_, storage_layout, biases, atlas) = key;
         if !self.pipelines.contains_key(key) {
@@ -818,7 +819,7 @@ impl State {
                     4,
                 ));
             }
-            if packed_capture {
+            if packed_srvs {
                 entries.push(buffer_layout(
                     CAPTURE_SRV_ARENA_BINDING,
                     wgpu::BufferBindingType::Storage { read_only: true },
@@ -865,14 +866,14 @@ impl State {
                 bind_group_layouts: &groups[..group_count],
                 immediate_size: 0,
             });
-            let mut source = if packed_capture {
-                shader.source_with_capture_srv_arena().into()
-            } else if typed.is_some() {
+            let formats = storage_layout
+                .formats
+                .map(|value| value.map(typed::Format::wgsl));
+            let mut source = if packed_srvs || typed.is_some() {
                 shader
-                    .source_with_storage_textures(
-                        &storage_layout
-                            .formats
-                            .map(|value| value.map(typed::Format::wgsl)),
+                    .source_with_storage(
+                        packed_srvs,
+                        typed.as_ref().map(|_| &formats),
                         &storage_layout.atomic_groups,
                     )
                     .into()
@@ -1006,6 +1007,8 @@ fn validate(dispatch: &Dispatch<'_>, limits: &wgpu::Limits) -> Result<()> {
     ];
     let group = shader.workgroup_size();
     let storage_count = shader.storage_buffers().len() as u32;
+    let srvs = shader.buffer_srvs().len() as u32;
+    let minimum_storage = storage_count - srvs + u32::from(srvs != 0);
     let counters = uses_counters(shader);
     if group
         .into_iter()
@@ -1015,7 +1018,7 @@ fn validate(dispatch: &Dispatch<'_>, limits: &wgpu::Limits) -> Result<()> {
         || shader.workgroup_storage_bytes() > limits.max_compute_workgroup_storage_size
         || matches!(dispatch.groups, DispatchGroups::Direct(groups)
             if groups.into_iter().any(|count| count > limits.max_compute_workgroups_per_dimension))
-        || storage_count + u32::from(counters) > limits.max_storage_buffers_per_shader_stage
+        || minimum_storage + u32::from(counters) > limits.max_storage_buffers_per_shader_stage
         || counters
             && (STORAGE_COUNTERS_BINDING >= limits.max_bindings_per_bind_group
                 || COUNTER_BYTES > limits.max_storage_buffer_binding_size)

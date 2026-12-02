@@ -3,6 +3,7 @@ use crate::{
     graphics::{RenderError, modern::StorageView},
     shaders::dxbc::{CAPTURE_SRV_ARENA_BINDING, StorageUse},
 };
+use std::collections::HashMap;
 
 pub(super) struct Arena {
     buffer: wgpu::Buffer,
@@ -41,13 +42,14 @@ impl Arena {
 }
 
 impl Renderer {
-    pub(super) fn capture_buffer_arena(
+    pub(super) fn compute_buffer_arena(
         &mut self,
         declarations: &[StorageUse],
         views: &[Option<StorageView>],
         bounds: &mut [[u32; 4]; BOUNDS_COUNT],
     ) -> Result<Arena> {
         let mut copies = Vec::with_capacity(declarations.len());
+        let mut packed = HashMap::with_capacity(declarations.len());
         let limit = self
             .limits
             .max_storage_buffer_binding_size
@@ -60,11 +62,18 @@ impl Renderer {
             };
             let (_, _, mut range) = storage_range(view, declaration.access, &self.limits)?;
             let (offset, size) = storage_copy_range(view);
+            let key = (view.buffer.id(), offset, size);
+            if let Some(&existing) = packed.get(&key) {
+                range[0] = existing;
+                bounds[slot] = range;
+                continue;
+            }
             let next = bytes + size;
             if next > limit || u32::try_from(next / 4).is_err() {
                 return Err(RenderError::Unsupported);
             }
             range[0] = (bytes / 4) as u32;
+            packed.insert(key, range[0]);
             bounds[slot] = range;
             copies.push(Copy {
                 source: self.realize_buffer_memory(&view.buffer)?,
@@ -78,10 +87,10 @@ impl Renderer {
         if bytes > limit || CAPTURE_SRV_ARENA_BINDING >= self.limits.max_bindings_per_bind_group {
             return Err(RenderError::Unsupported);
         }
-        let scratch = &mut self.compute.capture_srvs;
+        let scratch = &mut self.compute.buffer_srvs;
         if scratch.as_ref().is_none_or(|buffer| buffer.size() < bytes) {
             *scratch = Some(self.device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("Direct3D captured vertex buffer SRVs"),
+                label: Some("Direct3D compute buffer SRV arena"),
                 size: bytes.next_power_of_two().min(limit & !3),
                 usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,

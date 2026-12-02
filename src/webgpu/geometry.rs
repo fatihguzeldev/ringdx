@@ -37,6 +37,7 @@ impl Renderer {
         &mut self,
         draw: &Draw<'_>,
         geometry: GeometryDraw<'_>,
+        scopes: &[BufferMemory],
     ) -> Result<()> {
         let plan = geometry.pipeline;
         let shader = &plan.shader;
@@ -152,22 +153,25 @@ impl Renderer {
         self.queue.submit([encoder.finish()]);
         let size = raster.size() as u32;
         let raster = self.adopt_buffer_memory(raster, size)?;
-        self.render_modern(&Draw {
-            geometry: None,
-            streams: &[Some(VertexStream {
-                slot: 0,
-                data: BufferData::Device(raster),
-                byte_offset: 0,
-                stride: registers * 16,
-                per_instance: false,
-            })],
-            indices: None,
-            base_vertex: 0,
-            range: 0..vertices,
-            instances: 0..1,
-            raster: draw.raster.clone(),
-            ..*draw
-        })
+        self.render_modern(
+            &Draw {
+                geometry: None,
+                streams: &[Some(VertexStream {
+                    slot: 0,
+                    data: BufferData::Device(raster),
+                    byte_offset: 0,
+                    stride: registers * 16,
+                    per_instance: false,
+                })],
+                indices: None,
+                base_vertex: 0,
+                range: 0..vertices,
+                instances: 0..1,
+                raster: draw.raster.clone(),
+                ..*draw
+            },
+            scopes,
+        )
     }
 
     fn geometry_buffer(&self, count: u32, stride: u32) -> Result<wgpu::Buffer> {

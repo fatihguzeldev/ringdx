@@ -95,6 +95,8 @@ impl Probe {
         context
             .clear_render_target_view(renderer, &target, [0., 0., 1., 1.])
             .map_err(js)?;
+        let visible = device.create_occlusion_predicate().map_err(js)?;
+        context.begin_occlusion_predicate(&visible).map_err(js)?;
         let reads = renderer.statistics().readbacks;
         context
             .draw(renderer, 2, 0)
@@ -104,6 +106,15 @@ impl Probe {
             .map_err(js)?;
         if renderer.statistics().readbacks != reads {
             return Err(js("geometry processing read intermediate vertices back"));
+        }
+        context
+            .end_occlusion_predicate(renderer, &visible)
+            .map_err(js)?;
+        renderer.wait().await.map_err(js)?;
+        if context.get_occlusion_predicate_data(&visible).map_err(js)? != Some(true) {
+            return Err(js(
+                "geometry rasterization was omitted from the predicate query",
+            ));
         }
         let map = context
             .map_texture_2d(renderer, &readback, 0, 0, MapMode::Read)

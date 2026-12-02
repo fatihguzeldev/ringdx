@@ -15,42 +15,10 @@ fn raster_depth_at(triangle: RasterTriangle, sample: vec2<i32>) -> f32 {
     return a.z + dot(edges / area, vec2<f32>(b.z - a.z, c.z - a.z));
 }
 
-fn raster_unorm(value: f32, maximum: u32) -> u32 {
-    if !(value > 0.0) { return 0u; }
-    if value >= 1.0 { return maximum; }
-    // Convert the f32 significand exactly. Multiplication in f32 first can
-    // round onto the wrong side of a D24 half-integer.
-    let bits = bitcast<u32>(value);
-    let shift = 150u - (bits >> 23u);
-    if shift > 48u { return 0u; }
-    let significand = (bits & 0x007fffffu) | 0x00800000u;
-    let product = raster_product(i32(significand), i32(maximum));
-    var integer = 0u;
-    var half = 0u;
-    var remainder = 0u;
-    var low = 0u;
-    if shift < 32u {
-        integer = (product.x >> shift) | (product.y << (32u - shift));
-        half = 1u << (shift - 1u);
-        remainder = product.x & ((half << 1u) - 1u);
-    } else if shift == 32u {
-        integer = product.y;
-        half = 0x80000000u;
-        remainder = product.x;
-    } else {
-        let hi_shift = shift - 32u;
-        integer = product.y >> hi_shift;
-        half = 1u << (hi_shift - 1u);
-        remainder = product.y & ((half << 1u) - 1u);
-        low = product.x;
-    }
-    return integer + u32(remainder > half || (remainder == half && (low != 0u || (integer & 1u) != 0u)));
-}
-
 fn raster_store_depth(depth: f32, format: u32) -> u32 {
     switch format {
-        case RASTER_DEPTH_D16: { return raster_unorm(depth, 65535u); }
-        case RASTER_DEPTH_D24: { return raster_unorm(depth, 16777215u); }
+        case RASTER_DEPTH_D16: { return texel_encode_unorm(depth, 65535u); }
+        case RASTER_DEPTH_D24: { return texel_encode_unorm(depth, 16777215u); }
         case RASTER_DEPTH_D32_FLOAT: { return bitcast<u32>(clamp(depth, 0.0, 1.0)); }
         default: { return 0u; }
     }

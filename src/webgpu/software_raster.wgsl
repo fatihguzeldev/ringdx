@@ -104,21 +104,11 @@ fn raster_project(vertex: RasterClipVertex, viewport: vec4<f32>, depth_range: ve
 
 // WGSL's i32 products cannot hold n.8 edge equations over the D3D11 viewport.
 fn raster_product(a: i32, b: i32) -> vec2<u32> {
-    let x = u32(abs(a));
-    let y = u32(abs(b));
-    let x_lo = x & 65535u;
-    let x_hi = x >> 16u;
-    let y_lo = y & 65535u;
-    let y_hi = y >> 16u;
-    let low = x_lo * y_lo;
-    let middle = x_hi * y_lo + (low >> 16u);
-    let carry = x_lo * y_hi + (middle & 65535u);
-    let hi = x_hi * y_hi + (middle >> 16u) + (carry >> 16u);
-    let lo = (carry << 16u) | (low & 65535u);
+    let product = texel_multiply_words(u32(abs(a)), u32(abs(b)));
     if (a < 0) != (b < 0) {
-        return vec2<u32>(0u - lo, 0u - hi - u32(lo != 0u));
+        return vec2<u32>(0u - product.x, 0u - product.y - u32(product.x != 0u));
     }
-    return vec2<u32>(lo, hi);
+    return product;
 }
 
 fn raster_edge(a: vec2<i32>, b: vec2<i32>, p: vec2<i32>) -> vec2<u32> {

@@ -29,11 +29,6 @@ struct RasterColorState {
     constant: vec4<f32>,
 }
 
-fn raster_width_mask(width: u32) -> u32 {
-    if width == 32u { return 0xffffffffu; }
-    return (1u << width) - 1u;
-}
-
 fn raster_sign_extend(bits: u32, width: u32) -> i32 {
     let shift = 32u - width;
     return bitcast<i32>(bits << shift) >> shift;
@@ -47,42 +42,6 @@ fn raster_srgb_decode(value: f32) -> f32 {
 fn raster_srgb_encode(value: f32) -> f32 {
     if value <= 0.0031308 { return value * 12.92; }
     return (1.055 * pow(value, 1.0 / 2.4)) - 0.055;
-}
-
-fn raster_float_nan(value: f32) -> bool {
-    return (bitcast<u32>(value) & 0x7fffffffu) > 0x7f800000u;
-}
-
-fn raster_mini_float(value: f32, fraction: u32, signed: bool) -> u32 {
-    let bits = bitcast<u32>(value);
-    if !signed && (bits >> 31u) != 0u && !raster_float_nan(value) { return 0u; }
-    let sign = select(0u, (bits >> 31u) << (5u + fraction), signed);
-    let exponent = (bits >> 23u) & 255u;
-    let mantissa = bits & 0x7fffffu;
-    let infinity = 31u << fraction;
-    if exponent == 255u {
-        return sign | infinity | select(0u, 1u << (fraction - 1u), mantissa != 0u);
-    }
-    if exponent > 142u { return sign | (infinity - 1u); }
-    var shift = 23u - fraction;
-    var base = 0u;
-    var significand = mantissa;
-    if exponent < 113u {
-        shift += 113u - exponent;
-        significand |= 0x800000u;
-    } else {
-        base = (exponent - 112u) << fraction;
-    }
-    if shift > 24u { return sign; }
-    var encoded = base + (significand >> shift);
-    // R11G11B10_FLOAT uses round-to-nearest-even. Binary16 color conversion
-    // truncates magnitude under the Direct3D high-to-low float conversion rule.
-    if !signed {
-        let halfway = 1u << (shift - 1u);
-        let remainder = significand & ((halfway << 1u) - 1u);
-        encoded += u32(remainder > halfway || (remainder == halfway && (encoded & 1u) != 0u));
-    }
-    return sign | min(encoded, infinity - 1u);
 }
 
 fn raster_decode_float16(bits: u32) -> f32 {
@@ -103,13 +62,13 @@ fn raster_decode_channel(bits: u32, width: u32, lane: u32, kind: u32) -> f32 {
         case RASTER_COLOR_FLOAT16: { return raster_decode_float16(bits); }
         case RASTER_COLOR_UFLOAT: { return raster_decode_float16(bits << (15u - width)); }
         case RASTER_COLOR_SNORM: {
-            let maximum = i32(raster_width_mask(width - 1u));
+            let maximum = i32(texel_width_mask(width - 1u));
             let signed_bits = max(-maximum, raster_sign_extend(bits, width));
             let magnitude = normalized_color_ratio(u32(abs(signed_bits)), u32(maximum));
             return select(magnitude, -magnitude, signed_bits < 0);
         }
         default: {
-            let maximum = raster_width_mask(width);
+            let maximum = texel_width_mask(width);
             let value = normalized_color_ratio(bits & maximum, maximum);
             if kind == RASTER_COLOR_SRGB && lane < 3u { return raster_srgb_decode(value); }
             return value;
@@ -118,24 +77,17 @@ fn raster_decode_channel(bits: u32, width: u32, lane: u32, kind: u32) -> f32 {
 }
 
 fn raster_encode_channel(source: u32, width: u32, lane: u32, kind: u32) -> u32 {
-    if kind == RASTER_COLOR_UINT { return min(source, raster_width_mask(width)); }
-    if kind == RASTER_COLOR_SINT {
-        if width == 32u { return source; }
-        let max_value = i32(raster_width_mask(width - 1u));
-        return bitcast<u32>(clamp(bitcast<i32>(source), -max_value - 1, max_value)) & raster_width_mask(width);
-    }
+    if kind == RASTER_COLOR_UINT { return min(source, texel_width_mask(width)); }
+    if kind == RASTER_COLOR_SINT { return texel_encode_sint(source, width); }
     if kind == RASTER_COLOR_FLOAT32 { return source; }
     let value = bitcast<f32>(source);
-    if kind == RASTER_COLOR_FLOAT16 { return raster_mini_float(value, 10u, true); }
-    if kind == RASTER_COLOR_UFLOAT { return raster_mini_float(value, width - 5u, false); }
-    if kind == RASTER_COLOR_SNORM {
-        let magnitude = raster_unorm(abs(value), raster_width_mask(width - 1u));
-        return select(magnitude, 0u - magnitude, value < 0.0) & raster_width_mask(width);
-    }
+    if kind == RASTER_COLOR_FLOAT16 { return texel_encode_mini_float(value, 10u, true); }
+    if kind == RASTER_COLOR_UFLOAT { return texel_encode_mini_float(value, width - 5u, false); }
+    if kind == RASTER_COLOR_SNORM { return texel_encode_snorm(value, width); }
     if kind == RASTER_COLOR_SRGB && lane < 3u {
-        return raster_unorm(raster_srgb_encode(value), raster_width_mask(width));
+        return texel_encode_unorm(raster_srgb_encode(value), texel_width_mask(width));
     }
-    return raster_unorm(value, raster_width_mask(width));
+    return texel_encode_unorm(value, texel_width_mask(width));
 }
 
 fn raster_color_input(color: vec4<f32>, kind: u32) -> vec4<f32> {
@@ -170,8 +122,8 @@ fn raster_blend_factor(kind: u32, source: vec4<f32>, dest: vec4<f32>, factor: ve
 }
 
 fn raster_extremum(x: f32, y: f32, upper: bool) -> f32 {
-    if raster_float_nan(x) { return y; }
-    if raster_float_nan(y) { return x; }
+    if texel_float_nan(x) { return y; }
+    if texel_float_nan(y) { return x; }
     if x == y && x == 0.0 {
         let a = bitcast<u32>(x);
         let b = bitcast<u32>(y);
@@ -184,7 +136,7 @@ fn raster_blend_lane(source: f32, dest: f32, source_factor: f32, dest_factor: f3
     if operation >= 3u {
         return bitcast<u32>(raster_extremum(source, dest, operation == 4u));
     }
-    if raster_float_nan(source) || raster_float_nan(dest) || raster_float_nan(source_factor) || raster_float_nan(dest_factor) {
+    if texel_float_nan(source) || texel_float_nan(dest) || texel_float_nan(source_factor) || texel_float_nan(dest_factor) {
         return 0x7fc00000u;
     }
     let src = source * source_factor;
@@ -246,7 +198,7 @@ fn raster_unpack_color(words: vec4<u32>, widths: vec4<u32>) -> vec4<u32> {
     for (var lane = 0u; lane < 4u; lane++) {
         let width = widths[lane];
         if width != 0u {
-            channels[lane] = (words[offset / 32u] >> (offset % 32u)) & raster_width_mask(width);
+            channels[lane] = (words[offset / 32u] >> (offset % 32u)) & texel_width_mask(width);
         }
         offset += width;
     }
@@ -259,7 +211,7 @@ fn raster_pack_color(channels: vec4<u32>, widths: vec4<u32>) -> vec4<u32> {
     for (var lane = 0u; lane < 4u; lane++) {
         let width = widths[lane];
         if width != 0u {
-            words[offset / 32u] |= (channels[lane] & raster_width_mask(width)) << (offset % 32u);
+            words[offset / 32u] |= (channels[lane] & texel_width_mask(width)) << (offset % 32u);
         }
         offset += width;
     }

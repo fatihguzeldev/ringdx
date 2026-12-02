@@ -32,6 +32,7 @@ fn homogeneous_near_clip_discards_the_outside_corner() {
 #[test]
 fn gpu_raster_source_validates_with_core_wgsl() {
     let source = concat!(
+        include_str!("../src/graphics/texel_encoding.wgsl"),
         include_str!("../src/webgpu/software_raster.wgsl"),
         include_str!("support/software_raster.wgsl"),
     );
@@ -62,6 +63,7 @@ fn ordered_samples_count_only_coverage_that_passes_depth_and_stencil() {
 #[test]
 fn gpu_output_source_validates_with_core_wgsl() {
     let source = concat!(
+        include_str!("../src/graphics/texel_encoding.wgsl"),
         include_str!("../src/webgpu/software_raster.wgsl"),
         include_str!("../src/webgpu/software_output.wgsl"),
         include_str!("support/software_output.wgsl"),
@@ -92,6 +94,7 @@ fn color_merge_preserves_sample_order_bit_masks_and_unwritten_channels() {
 #[test]
 fn software_color_merge_source_validates_with_core_wgsl() {
     let source = concat!(
+        include_str!("../src/graphics/texel_encoding.wgsl"),
         include_str!("../src/webgpu/software_raster.wgsl"),
         include_str!("../src/webgpu/software_output.wgsl"),
         include_str!("../src/graphics/normalized_color.wgsl"),
@@ -110,6 +113,7 @@ fn software_color_merge_source_validates_with_core_wgsl() {
 #[test]
 fn integrated_software_draw_accepts_core_wgsl() {
     let source = concat!(
+        include_str!("../src/graphics/texel_encoding.wgsl"),
         include_str!("../src/webgpu/software_raster.wgsl"),
         include_str!("../src/webgpu/software_output.wgsl"),
         include_str!("../src/graphics/normalized_color.wgsl"),

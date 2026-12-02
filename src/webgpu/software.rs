@@ -16,7 +16,10 @@ pub(super) use region::regions_bounds;
 mod sample_planes;
 
 const SAMPLES: u32 = 8;
-const RASTER: &str = include_str!("software_raster.wgsl");
+const RASTER: &str = concat!(
+    include_str!("../graphics/texel_encoding.wgsl"),
+    include_str!("software_raster.wgsl"),
+);
 const OUTPUT: &str = include_str!("software_output.wgsl");
 const COLOR: &str = concat!(
     include_str!("../graphics/normalized_color.wgsl"),
@@ -24,7 +27,12 @@ const COLOR: &str = concat!(
 );
 
 pub(super) fn with_color_encoding(source: &str) -> String {
-    [RASTER, OUTPUT, COLOR, source].join("\n")
+    [
+        include_str!("../graphics/texel_encoding.wgsl"),
+        COLOR,
+        source,
+    ]
+    .join("\n")
 }
 
 #[derive(Default)]

@@ -52,7 +52,7 @@ var<workgroup> tile_count: atomic<u32>;
 const SOFTWARE_COLOR_INVOCATIONS = select(1u, 8u, SOFTWARE_SAMPLE_FREQUENCY);
 
 fn software_depth_range(depth: f32, range: vec2<f32>) -> f32 {
-    let value = select(depth, range.x, raster_float_nan(depth));
+    let value = select(depth, range.x, texel_float_nan(depth));
     return clamp(value, range.x, range.y);
 }
 

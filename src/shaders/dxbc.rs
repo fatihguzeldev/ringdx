@@ -130,6 +130,18 @@ impl Shader {
                 "Aon9 requires an SM4.0 program",
             ));
         }
+        if downlevel.is_some()
+            && (stage == ShaderStage::Vertex && !program.textures.is_empty()
+                || input.iter().any(|param| {
+                    param.system_value != SystemValue::Arbitrary
+                        && program.input_read[param.location as usize] & param.mask != 0
+                }))
+        {
+            return Err(ShaderError::unsupported(
+                program_offset,
+                "unsupported DXBC downlevel inputs",
+            ));
+        }
         for param in &input {
             let allowed = match (stage, param.system_value) {
                 (_, SystemValue::Arbitrary) => true,

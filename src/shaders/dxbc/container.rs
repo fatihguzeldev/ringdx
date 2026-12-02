@@ -4,6 +4,7 @@ const HEADER_BYTES: usize = 32;
 const MAX_PARTS: usize = 256;
 const MAX_CONTAINER_BYTES: usize = 16 * 1024 * 1024;
 const MAX_SEMANTIC_BYTES: usize = 1024;
+const AON9_HEADER_BYTES: usize = 36;
 
 pub(super) struct Container<'a> {
     pub program: Chunk<'a>,
@@ -39,13 +40,39 @@ impl Chunk<'_> {
         let code = self.word(12)? as usize;
         if self.word(0)? as usize != self.bytes.len()
             || self.word(4)? & !1 != legacy_stage
-            || code < 36
+            || code < AON9_HEADER_BYTES
             || len < 8
             || !code.is_multiple_of(4)
             || !len.is_multiple_of(4)
             || code.checked_add(len) != Some(self.bytes.len())
         {
             return Err(ShaderError::invalid(self.offset, "invalid Aon9 header"));
+        }
+        // Float, int, bool, sampler and runtime constant remapping tables precede the bytecode.
+        let mut ranges = [(0, 0); 5];
+        for (index, stride) in [12, 8, 8, 4, 4].into_iter().enumerate() {
+            let at = 16 + 4 * index;
+            let table = self.word(at)?;
+            let count = (table & 0xffff) as usize;
+            if count == 0 {
+                continue;
+            }
+            let start = (table >> 16) as usize;
+            let end = start + count * stride;
+            if start < AON9_HEADER_BYTES || end > code || !start.is_multiple_of(4) {
+                return Err(ShaderError::invalid(
+                    self.offset + at,
+                    "invalid Aon9 mapping table",
+                ));
+            }
+            ranges[index] = (start, end);
+        }
+        ranges.sort_unstable();
+        if ranges.windows(2).any(|pair| pair[0].1 > pair[1].0) {
+            return Err(ShaderError::invalid(
+                self.offset + 16,
+                "overlapping Aon9 mapping tables",
+            ));
         }
         let profile = match self.word(code)? ^ legacy_stage {
             0 => DownlevelProfile::Level9_1,

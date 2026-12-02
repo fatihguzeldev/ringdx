@@ -259,6 +259,8 @@ fn rejects_malformed_aon9_parts_before_profile_admission() {
         (start + 12, u32::MAX),
         (start + 12, 16),
         (start + 4, 0xfffe_0200),
+        (start + 16, 0xfffc_0001),
+        (start + 28, 0x0020_0001),
         (code, 0xfffe_0200),
         (code + 4, 0x0f00_001f),
         (code + 28, 0),
@@ -282,6 +284,39 @@ fn rejects_malformed_aon9_parts_before_profile_admission() {
             .fault,
         ShaderFault::Invalid,
     );
+}
+
+#[test]
+fn aon9_cannot_enable_a_downlevel_fragment_position_read() {
+    let mut shader = fixtures::pixel_shader();
+    let shdr = shader.windows(4).position(|word| word == b"SHEX").unwrap() + 8;
+    shader[shdr] = 0x40;
+    let mul = shader
+        .windows(4)
+        .position(|word| word == 0x0a00_0038u32.to_le_bytes())
+        .unwrap();
+    shader[mul + 16..mul + 20].copy_from_slice(&0u32.to_le_bytes());
+    assert!(Shader::parse(&shader, ShaderStage::Pixel).is_ok());
+
+    // Attach a real Aon9 chunk to a standard SM4 shader that reads the position.
+    let oracle = level9::COLOR_9_1;
+    let aon9 = oracle.windows(4).position(|word| word == b"Aon9").unwrap();
+    let length = u32::from_le_bytes(oracle[aon9 + 4..aon9 + 8].try_into().unwrap()) as usize;
+    let bytes = &oracle[aon9..aon9 + 8 + length];
+    let count = u32::from_le_bytes(shader[28..32].try_into().unwrap()) as usize;
+    let table_end = 32 + count * 4;
+    for at in (32..table_end).step_by(4) {
+        let offset = u32::from_le_bytes(shader[at..at + 4].try_into().unwrap()) + 4;
+        shader[at..at + 4].copy_from_slice(&offset.to_le_bytes());
+    }
+    let new_part = shader.len() as u32 + 4;
+    shader.splice(table_end..table_end, new_part.to_le_bytes());
+    shader.extend_from_slice(bytes);
+    let size = shader.len() as u32;
+    shader[24..28].copy_from_slice(&size.to_le_bytes());
+    shader[28..32].copy_from_slice(&((count + 1) as u32).to_le_bytes());
+    let error = Shader::parse(&shader, ShaderStage::Pixel).unwrap_err();
+    assert_eq!(error.reason, "unsupported DXBC downlevel inputs");
 }
 
 #[test]

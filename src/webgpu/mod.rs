@@ -774,7 +774,8 @@ impl Render for Renderer {
                 shader_sample: color && layout.is_some_and(|layout| layout.filterable(features)),
                 mip: color,
                 render_target: attachment.is_some(),
-                blendable: flags.contains(Flags::BLENDABLE),
+                blendable: format == crate::graphics::TypedFormat::Bgr565Unorm
+                    || flags.contains(Flags::BLENDABLE),
                 sample_count_four: flags.contains(Flags::MULTISAMPLE_X4),
                 sample_count_eight: software_eight,
                 multisample_resolve: flags
@@ -1335,7 +1336,11 @@ impl Render for Renderer {
             if clear.depth.is_some() || !clear.rects.is_empty() {
                 return Err(RenderError::Unsupported);
             }
-            let values = clear.color.ok_or(RenderError::InvalidCall)?;
+            let mut values = clear.color.ok_or(RenderError::InvalidCall)?;
+            if typed == Some(crate::graphics::TypedFormat::Bgr565Unorm) {
+                use crate::graphics::typed_format::{decode_bgr565, encode_bgr565};
+                values = decode_bgr565(encode_bgr565(values));
+            }
             self.flush()?;
             let resource = self.realize(clear.target, true)?;
             let sample = resource

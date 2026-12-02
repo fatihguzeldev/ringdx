@@ -495,7 +495,10 @@ impl Renderer {
                 a,
                 layout.words(),
                 bytes,
-                u32::from(format == super::image::COLOR),
+                match source.format() {
+                    PixelFormat::Typed(crate::graphics::TypedFormat::Bgr565Unorm) => 2,
+                    _ => u32::from(format == super::image::COLOR),
+                },
                 0,
             ],
         );

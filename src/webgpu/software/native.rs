@@ -12,7 +12,9 @@ pub(super) fn supports(format: PixelFormat) -> bool {
             | PixelFormat::Argb8888
             | PixelFormat::Abgr8888Srgb
             | PixelFormat::Argb8888Srgb
-            | PixelFormat::Typed(TypedFormat::Rgba8Uint | TypedFormat::Rgba8Sint)
+            | PixelFormat::Typed(
+                TypedFormat::Rgba8Uint | TypedFormat::Rgba8Sint | TypedFormat::Bgr565Unorm
+            )
     )
 }
 
@@ -147,6 +149,11 @@ impl ColorTransfer {
     fn new(device: &wgpu::Device, format: wgpu::TextureFormat, samples: u32) -> Self {
         use wgpu::TextureFormat as Format;
         let (component, read_value, write_value) = match format {
+            Format::Rgba32Float => (
+                "f32",
+                "vec4<u32>(round(value * vec4<f32>(31.0, 63.0, 31.0, 0.0)))",
+                "vec4<f32>(vec3<f32>(value.rgb) / vec3<f32>(31.0, 63.0, 31.0), 1.0)",
+            ),
             Format::Rgba8Uint => ("u32", "value", "value"),
             Format::Rgba8Sint => (
                 "i32",
@@ -176,6 +183,16 @@ impl ColorTransfer {
             "texture_multisampled_2d"
         };
         let load_argument = if samples == 1 { "0" } else { "i32(sample)" };
+        let pack = if format == Format::Rgba32Float {
+            "rgba.r | (rgba.g << 5u) | (rgba.b << 11u)"
+        } else {
+            "rgba.r | (rgba.g << 8u) | (rgba.b << 16u) | (rgba.a << 24u)"
+        };
+        let unpack = if format == Format::Rgba32Float {
+            "(vec4<u32>(raw) >> vec4<u32>(0u, 5u, 11u, 0u)) & vec4<u32>(31u, 63u, 31u, 0u)"
+        } else {
+            "(vec4<u32>(raw) >> vec4<u32>(0u, 8u, 16u, 24u)) & vec4<u32>(255u)"
+        };
         let read_source = format!(
             "
 @group(0) @binding(0) var<storage, read_write> words: array<u32>;
@@ -188,7 +205,7 @@ fn read_native(@builtin(global_invocation_id) id: vec3<u32>) {{
     for (var sample = 0u; sample < size.z; sample++) {{
         let value = textureLoad(pixels, vec2<i32>(id.xy), {load_argument});
         let rgba = {read_value};
-        words[base + sample] = rgba.r | (rgba.g << 8u) | (rgba.b << 16u) | (rgba.a << 24u);
+        words[base + sample] = {pack};
     }}
 }}
 "
@@ -213,7 +230,7 @@ fn write_native(@builtin(position) position: vec4<f32>{sample_input}) -> @locati
     let pixel = vec2<u32>(position.xy);
     let base = (pixel.x + pixel.y * size.x) * size.z;
     let raw = words[base + {sample_index}];
-    let value = (vec4<u32>(raw) >> vec4<u32>(0u, 8u, 16u, 24u)) & vec4<u32>(255u);
+    let value = {unpack};
     return {write_value};
 }}
 "

@@ -564,7 +564,13 @@ impl Renderer {
         };
         let bounds = first.bounds();
         let samples = first.sample_count();
-        if wide_varyings || samples == super::software::SAMPLES || !draw.occlusion_counts.is_empty()
+        let packed_565 = draw.targets.iter().flatten().any(|target| {
+            target.format() == PixelFormat::Typed(crate::graphics::TypedFormat::Bgr565Unorm)
+        });
+        if wide_varyings
+            || samples == super::software::SAMPLES
+            || !draw.occlusion_counts.is_empty()
+            || packed_565
         {
             if indirect.is_some_and(|args| !args.bounds_geometry && args.captured.is_none())
                 || remap.is_some()

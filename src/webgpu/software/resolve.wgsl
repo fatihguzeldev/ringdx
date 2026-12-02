@@ -22,7 +22,10 @@ fn resolve_color(pixel: vec2<u32>) -> vec4<u32> {
         color += raster_decode_float_color(bits, params.widths, kind) * 0.125;
     }
     let bits = raster_encode_color(bitcast<vec4<u32>>(color), params.widths, kind);
-    if params.shape.z != 0u {
+    if params.shape.z == 2u {
+        return bitcast<vec4<u32>>(raster_decode_float_color(bits, params.widths, kind));
+    }
+    if params.shape.z == 1u {
         // Legacy colors expand to the renderer's byte-wise BGRA carrier. An
         // encoded sRGB target still carries the same encoded bytes.
         let bgra = raster_decode_float_color(bits, params.widths, RASTER_COLOR_UNORM).bgra;

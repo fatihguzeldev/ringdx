@@ -41,6 +41,7 @@ pub enum TypedFormat {
     R8Snorm = 63,
     R8Sint = 64,
     Rgb9E5Float = 67,
+    Bgr565Unorm = 85,
 }
 
 impl TypedFormat {
@@ -105,7 +106,8 @@ impl TypedFormat {
             | Self::R16Unorm
             | Self::R16Uint
             | Self::R16Snorm
-            | Self::R16Sint => 2,
+            | Self::R16Sint
+            | Self::Bgr565Unorm => 2,
             Self::R8Uint | Self::R8Snorm | Self::R8Sint => 1,
         }
     }
@@ -181,4 +183,22 @@ fn normalized_16_expansion_keeps_single_step_and_signed_endpoints() {
     assert_eq!(normalized_16(65535u16.to_le_bytes(), false), 1.0);
     assert!(normalized_16(32768u16.to_le_bytes(), false) > 0.5);
     assert!(normalized_16(32767u16.to_le_bytes(), false) < 0.5);
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn decode_bgr565(word: u16) -> [f32; 4] {
+    [
+        f32::from(word >> 11) / 31.,
+        f32::from((word >> 5) & 63) / 63.,
+        f32::from(word & 31) / 31.,
+        1.,
+    ]
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn encode_bgr565(color: [f32; 4]) -> u16 {
+    let quantize = |value: f32, max: u16| {
+        (f64::from(value.clamp(0., 1.)) * f64::from(max)).round_ties_even() as u16
+    };
+    (quantize(color[0], 31) << 11) | (quantize(color[1], 63) << 5) | quantize(color[2], 31)
 }

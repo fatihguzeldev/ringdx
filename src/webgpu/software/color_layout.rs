@@ -30,7 +30,6 @@ impl ColorLayout {
             PixelFormat::R8Unorm => (Unorm, [8, 0, 0, 0]),
             PixelFormat::Rg8Unorm => (Unorm, [8, 8, 0, 0]),
             PixelFormat::A8Unorm => (Unorm, [0, 0, 0, 8]),
-            PixelFormat::Rgb565 => (Unorm, [5, 6, 5, 0]),
             PixelFormat::Typed(format) => match format {
                 F::Rgba32Float => (Float, [32; 4]),
                 F::Rgba32Uint => (Uint, [32; 4]),
@@ -44,6 +43,7 @@ impl ColorLayout {
                 F::Rg32Uint => (Uint, [32, 32, 0, 0]),
                 F::Rg32Sint => (Sint, [32, 32, 0, 0]),
                 F::Rgb10A2Unorm => (Unorm, [10, 10, 10, 2]),
+                F::Bgr565Unorm => (Unorm, [5, 6, 5, 0]),
                 F::Rgb10A2Uint => (Uint, [10, 10, 10, 2]),
                 F::Rg11B10Float => (MiniFloat, [11, 11, 10, 0]),
                 F::Rgba8Snorm => (Snorm, [8; 4]),

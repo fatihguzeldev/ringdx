@@ -1051,6 +1051,36 @@ fn guest_compute_sampled_bindings_keep_native_identity() {
     }
 }
 
+fn frame(host: &mut Guest, stack: usize, args: &[u64], float: Option<usize>) -> Frame {
+    let mut contents = [0; 128];
+    let bytes = memory::pointer_bytes(host);
+    if bytes == 4 {
+        for (index, value) in args.iter().enumerate() {
+            contents[(index + 1) * bytes..][..bytes].copy_from_slice(&value.to_le_bytes()[..bytes]);
+        }
+        return Frame::X86 {
+            stack_pointer: host.store(stack, &contents) as u32,
+        };
+    }
+    let mut integer = [0; 4];
+    let mut xmm_low_word = [0; 4];
+    for (index, &value) in args.iter().enumerate() {
+        if index >= 4 {
+            contents[(index + 1) * bytes..][..bytes].copy_from_slice(&value.to_le_bytes());
+        } else if float == Some(index) {
+            integer[index] = u64::from(f32::NAN.to_bits());
+            xmm_low_word[index] = value as u32;
+        } else {
+            integer[index] = value;
+        }
+    }
+    Frame::X64 {
+        stack_pointer: host.store(stack, &contents),
+        integer,
+        xmm_low_word,
+    }
+}
+
 #[test]
 fn native_frames_decode_stdcall_cleanup_x64_home_slots_and_float_registers() {
     #[derive(Default)]
@@ -1070,36 +1100,6 @@ fn native_frames_decode_stdcall_cleanup_x64_home_slots_and_float_registers() {
         ) -> std::result::Result<(), RenderError> {
             self.0 = Some((depth, stencil));
             Ok(())
-        }
-    }
-    fn frame(host: &mut Guest, args: &[u64], float: Option<usize>) -> Frame {
-        let mut contents = [0; 128];
-        let bytes = memory::pointer_bytes(host);
-        if bytes == 4 {
-            for (index, value) in args.iter().enumerate() {
-                contents[(index + 1) * bytes..][..bytes]
-                    .copy_from_slice(&value.to_le_bytes()[..bytes]);
-            }
-            return Frame::X86 {
-                stack_pointer: host.store(448, &contents) as u32,
-            };
-        }
-        let mut integer = [0; 4];
-        let mut xmm_low_word = [0; 4];
-        for (index, &value) in args.iter().enumerate() {
-            if index >= 4 {
-                contents[(index + 1) * bytes..][..bytes].copy_from_slice(&value.to_le_bytes());
-            } else if float == Some(index) {
-                integer[index] = u64::from(f32::NAN.to_bits());
-                xmm_low_word[index] = value as u32;
-            } else {
-                integer[index] = value;
-            }
-        }
-        Frame::X64 {
-            stack_pointer: host.store(448, &contents),
-            integer,
-            xmm_low_word,
         }
     }
 
@@ -1139,7 +1139,7 @@ fn native_frames_decode_stdcall_cleanup_x64_home_slots_and_float_registers() {
             .output(&mut host, out, Object::Device(device), Interface::Device)
             .unwrap();
         let device = memory::pointer(&host, out).unwrap();
-        let call = frame(&mut host, &[device, out], None);
+        let call = frame(&mut host, 448, &[device, out], None);
         let result = ready(process.invoke_frame(&mut host, &mut renderer, 40, call)).unwrap();
         assert_eq!(result.value, ReturnValue::Void);
         assert_eq!(
@@ -1149,6 +1149,7 @@ fn native_frames_decode_stdcall_cleanup_x64_home_slots_and_float_registers() {
         let context = memory::pointer(&host, out).unwrap();
         let call = frame(
             &mut host,
+            448,
             &[context, depth, 3, 0.375f32.to_bits().into(), 73],
             Some(3),
         );
@@ -1160,7 +1161,7 @@ fn native_frames_decode_stdcall_cleanup_x64_home_slots_and_float_registers() {
         );
         assert_eq!(renderer.0, Some((Some(0.375), Some(73))));
 
-        let call = frame(&mut host, &[0, 1, 0, 0, 0, 0, 6, out, 0, 0], None);
+        let call = frame(&mut host, 448, &[0, 1, 0, 0, 0, 0, 6, out, 0, 0], None);
         let result =
             ready(process.invoke_export(&mut host, &mut renderer, Export::D3D11CreateDevice, call))
                 .unwrap();
@@ -1382,3 +1383,6 @@ fn guest_typed_uav_views_bind_and_reject_duplicate_subresources_atomically() {
         );
     }
 }
+
+#[path = "tests_om.rs"]
+mod output_merger;

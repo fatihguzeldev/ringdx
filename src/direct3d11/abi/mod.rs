@@ -17,6 +17,7 @@ mod interfaces;
 mod invoke;
 mod mapping;
 mod memory;
+mod output_merger;
 mod private_data;
 mod queries;
 mod shaders;

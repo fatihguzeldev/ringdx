@@ -530,11 +530,13 @@ impl Process {
             | ContextMethod::RSGetState => {
                 return self.bind_output_state(host, &context, method, args);
             }
-            ContextMethod::OMSetRenderTargets => {
-                return self.set_render_targets(host, &context, args);
+            ContextMethod::OMSetRenderTargets
+            | ContextMethod::OMSetRenderTargetsAndUnorderedAccessViews => {
+                return self.set_output_resources(host, &context, method, args);
             }
-            ContextMethod::OMGetRenderTargets => {
-                return self.get_render_targets(host, &context, args);
+            ContextMethod::OMGetRenderTargets
+            | ContextMethod::OMGetRenderTargetsAndUnorderedAccessViews => {
+                return self.get_output_resources(host, &context, method, args);
             }
             ContextMethod::ClearRenderTargetView => {
                 args.count(2)?;

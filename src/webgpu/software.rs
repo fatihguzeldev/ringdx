@@ -1,5 +1,5 @@
 use super::{Renderer, Result};
-use crate::graphics::{Image, PixelFormat, RenderError, WeakImage};
+use crate::graphics::{Image, PixelFormat, RenderError, WeakImage, modern::Predicate};
 use color_layout::{ColorLayout, Kind};
 use std::collections::HashMap;
 use wgpu::util::DeviceExt;
@@ -86,6 +86,7 @@ fn encode(
     pipeline: &wgpu::ComputePipeline,
     buffers: &[&wgpu::Buffer],
     groups: [u32; 2],
+    guarded: Option<&wgpu::Buffer>,
 ) {
     let resources: Vec<_> = buffers
         .iter()
@@ -103,7 +104,11 @@ fn encode(
     let mut pass = encoder.begin_compute_pass(&Default::default());
     pass.set_pipeline(pipeline);
     pass.set_bind_group(0, &group, &[]);
-    pass.dispatch_workgroups(groups[0], groups[1], 1);
+    if let Some(guarded) = guarded {
+        pass.dispatch_workgroups_indirect(guarded, 0);
+    } else {
+        pass.dispatch_workgroups(groups[0], groups[1], 1);
+    }
 }
 
 impl State {
@@ -114,6 +119,17 @@ impl State {
 }
 
 impl Renderer {
+    fn guard_software_dispatch(
+        &mut self,
+        predicate: Option<&Predicate>,
+        [x, y]: [u32; 2],
+    ) -> Result<Option<wgpu::Buffer>> {
+        use super::predication::Arguments;
+        predicate
+            .map(|predicate| self.guard_arguments(predicate, Arguments::Direct(&[x, y, 1])))
+            .transpose()
+    }
+
     fn software_surface(&mut self, image: &Image) -> Result<wgpu::Buffer> {
         if image.sample_count() != SAMPLES || !format_supported(image.format()) {
             return Err(RenderError::Unsupported);
@@ -311,8 +327,18 @@ impl Renderer {
         Ok(read)
     }
 
-    pub(super) fn clear_software_color(&mut self, image: &Image, color: [f32; 4]) -> Result<()> {
+    pub(super) fn clear_software_color(
+        &mut self,
+        image: &Image,
+        color: [f32; 4],
+        predicate: Option<&Predicate>,
+    ) -> Result<()> {
         let layout = ColorLayout::select(image.format()).ok_or(RenderError::Unsupported)?;
+        if !matches!(layout.kind, Kind::Uint | Kind::Sint)
+            && color.into_iter().any(|value| !value.is_finite())
+        {
+            return Err(RenderError::InvalidCall);
+        }
         use crate::graphics::typed_format::integer_rtv_clear;
         let raw = match layout.kind {
             Kind::Uint => color.map(|value| integer_rtv_clear(value, false) as u32),
@@ -323,6 +349,8 @@ impl Renderer {
         let samples = self.software_surface(image)?;
         let groups = (samples.size() / 4).div_ceil(64) as u32;
         let x = groups.min(self.limits.max_compute_workgroups_per_dimension);
+        let groups = [x, groups.div_ceil(x)];
+        let guarded = self.guard_software_dispatch(predicate, groups)?;
         let mut constants = [0u32; 12];
         constants[..4].copy_from_slice(&raw);
         constants[4..8].copy_from_slice(&layout.widths);
@@ -349,7 +377,8 @@ impl Renderer {
             &self.device,
             pipeline,
             &[&samples, &params],
-            [x, groups.div_ceil(x)],
+            groups,
+            guarded.as_ref(),
         );
         self.queue.submit([encoder.finish()]);
         image.mark_gpu_write();
@@ -361,7 +390,16 @@ impl Renderer {
         image: &Image,
         depth: Option<f32>,
         stencil: Option<u8>,
+        predicate: Option<&Predicate>,
     ) -> Result<()> {
+        if depth.is_some_and(|value| !(0.0..=1.0).contains(&value))
+            || stencil.is_some() && !image.format().has_stencil()
+        {
+            return Err(RenderError::InvalidCall);
+        }
+        if depth.is_none() && stencil.is_none() {
+            return Ok(());
+        }
         let depth_mask = match image.format() {
             PixelFormat::Z16 => 0xffff,
             PixelFormat::Z24S8 => 0xffffff,
@@ -382,6 +420,7 @@ impl Renderer {
             self.clear_software_words(
                 image,
                 &[(depth_value, depth_mask), (stencil_value, stencil_mask)],
+                predicate,
             )
         } else {
             self.clear_software_words(
@@ -390,15 +429,23 @@ impl Renderer {
                     depth_value | (stencil_value << 24),
                     depth_mask | (stencil_mask << 24),
                 )],
+                predicate,
             )
         }
     }
 
-    fn clear_software_words(&mut self, image: &Image, words: &[(u32, u32)]) -> Result<()> {
+    fn clear_software_words(
+        &mut self,
+        image: &Image,
+        words: &[(u32, u32)],
+        predicate: Option<&Predicate>,
+    ) -> Result<()> {
         self.flush()?;
         let samples = self.software_surface(image)?;
         let groups = (samples.size() / 4).div_ceil(64) as u32;
         let x = groups.min(self.limits.max_compute_workgroups_per_dimension);
+        let groups = [x, groups.div_ceil(x)];
+        let guarded = self.guard_software_dispatch(predicate, groups)?;
         let mut constants = [0u32; 12];
         for (lane, &(value, mask)) in words.iter().enumerate() {
             constants[lane] = value;
@@ -421,14 +468,20 @@ impl Renderer {
             &self.device,
             pipeline,
             &[&samples, &params],
-            [x, groups.div_ceil(x)],
+            groups,
+            guarded.as_ref(),
         );
         self.queue.submit([encoder.finish()]);
         image.mark_gpu_write();
         Ok(())
     }
 
-    pub(super) fn copy_software_surface(&mut self, source: &Image, dest: &Image) -> Result<()> {
+    pub(super) fn copy_software_surface(
+        &mut self,
+        source: &Image,
+        dest: &Image,
+        predicate: Option<&Predicate>,
+    ) -> Result<()> {
         if source.sample_count() != SAMPLES
             || dest.sample_count() != SAMPLES
             || source.format() != dest.format()
@@ -441,13 +494,23 @@ impl Renderer {
         let from = self.software_surface(source)?;
         let to = self.software_surface(dest)?;
         let mut encoder = self.device.create_command_encoder(&Default::default());
-        encoder.copy_buffer_to_buffer(&from, 0, &to, 0, to.size());
+        if predicate.is_some() {
+            let size = u32::try_from(to.size()).map_err(|_| RenderError::Unsupported)?;
+            self.encode_unaligned_buffer_copy(&mut encoder, (&from, 0), (&to, 0), size, predicate)?;
+        } else {
+            encoder.copy_buffer_to_buffer(&from, 0, &to, 0, to.size());
+        }
         self.queue.submit([encoder.finish()]);
         dest.mark_gpu_write();
         Ok(())
     }
 
-    pub(super) fn resolve_software_surface(&mut self, source: &Image, dest: &Image) -> Result<()> {
+    pub(super) fn resolve_software_surface(
+        &mut self,
+        source: &Image,
+        dest: &Image,
+        predicate: Option<&Predicate>,
+    ) -> Result<()> {
         let layout = ColorLayout::select(source.format()).ok_or(RenderError::InvalidCall)?;
         if source.sample_count() != SAMPLES
             || dest.sample_count() != 1
@@ -459,7 +522,7 @@ impl Renderer {
         }
         self.flush()?;
         let from = self.software_surface(source)?;
-        let to = self.realize(dest, true)?;
+        let to = self.realize(dest, predicate.is_none())?;
         let format = to.gpu.texture.format();
         let bytes = format
             .block_copy_size(None)
@@ -475,10 +538,17 @@ impl Renderer {
             return Err(RenderError::OutOfMemory);
         }
         let pixels_per_cell = (4 / bytes).max(1);
+        let groups = [
+            source.width().div_ceil(8 * pixels_per_cell),
+            source.height().div_ceil(8),
+        ];
+        let guarded = self.guard_software_dispatch(predicate, groups)?;
         let staging = self.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Direct3D software color resolve"),
             size,
-            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+            usage: wgpu::BufferUsages::STORAGE
+                | wgpu::BufferUsages::COPY_SRC
+                | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
         let [r, g, b, a] = layout.widths;
@@ -512,28 +582,27 @@ impl Renderer {
             )
         });
         let mut encoder = self.device.create_command_encoder(&Default::default());
+        let linear = wgpu::TexelCopyBufferInfo {
+            buffer: &staging,
+            layout: wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(pitch),
+                rows_per_image: None,
+            },
+        };
+        let extent = to.gpu.texture.size();
+        if guarded.is_some() {
+            encoder.copy_texture_to_buffer(to.gpu.texture.as_image_copy(), linear, extent);
+        }
         encode(
             &mut encoder,
             &self.device,
             pipeline,
             &[&from, &staging, &params],
-            [
-                source.width().div_ceil(8 * pixels_per_cell),
-                source.height().div_ceil(8),
-            ],
+            groups,
+            guarded.as_ref(),
         );
-        encoder.copy_buffer_to_texture(
-            wgpu::TexelCopyBufferInfo {
-                buffer: &staging,
-                layout: wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(pitch),
-                    rows_per_image: None,
-                },
-            },
-            to.gpu.texture.as_image_copy(),
-            to.gpu.texture.size(),
-        );
+        encoder.copy_buffer_to_texture(linear, to.gpu.texture.as_image_copy(), extent);
         self.queue.submit([encoder.finish()]);
         self.mark(dest);
         Ok(())

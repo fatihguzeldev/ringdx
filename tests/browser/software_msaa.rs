@@ -202,6 +202,70 @@ impl Probe {
             ctx.end_occlusion_query(renderer, &query).map_err(js)?;
             ctx.end_occlusion_predicate(renderer, &predicate)
                 .map_err(js)?;
+            if passed == 8 {
+                if ctx
+                    .get_occlusion_predicate_data(&predicate)
+                    .map_err(js)?
+                    .is_some()
+                {
+                    return Err(js(
+                        "software mutation fixture did not exercise a pending predicate",
+                    ));
+                }
+                let skipped = device.create_texture_2d(desc, None).map_err(js)?;
+                let skipped_view = device.create_render_target_view(&skipped).map_err(js)?;
+                let cleared = device.create_multisampled_texture_2d(desc, 8).map_err(js)?;
+                let cleared_view = device.create_render_target_view(&cleared).map_err(js)?;
+                let accepted = device.create_texture_2d(desc, None).map_err(js)?;
+                ctx.clear_render_target_view(renderer, &skipped_view, [1., 0., 1., 1.])
+                    .map_err(js)?;
+
+                ctx.set_predication(Some(&predicate), true).map_err(js)?;
+                ctx.clear_render_target_view(renderer, &rtv, [0., 0., 1., 1.])
+                    .map_err(js)?;
+                ctx.clear_depth_stencil_view(renderer, &dsv, Some(0.), Some(0))
+                    .map_err(js)?;
+                ctx.copy_texture_2d(renderer, &copy, &multisample)
+                    .map_err(js)?;
+                ctx.resolve_texture_2d(renderer, (&skipped, 0, 0), (&multisample, 0, 0))
+                    .map_err(js)?;
+
+                ctx.set_predication(Some(&predicate), false).map_err(js)?;
+                ctx.clear_render_target_view(renderer, &cleared_view, [0., 0., 1., 1.])
+                    .map_err(js)?;
+                ctx.copy_texture_2d(renderer, &snapshot, &cleared)
+                    .map_err(js)?;
+                ctx.resolve_texture_2d(renderer, (&accepted, 0, 0), (&snapshot, 0, 0))
+                    .map_err(js)?;
+                ctx.set_predication(None, false).map_err(js)?;
+
+                ctx.resolve_texture_2d(renderer, (&resolved, 0, 0), (&copy, 0, 0))
+                    .map_err(js)?;
+                for (source, expected) in [
+                    (&skipped, [255, 0, 255, 255]),
+                    (&resolved, [0, 0, 0, 0]),
+                    (&accepted, [0, 0, 255, 255]),
+                ] {
+                    ctx.copy_texture_2d(renderer, &staging, source)
+                        .map_err(js)?;
+                    let map = ctx
+                        .map_texture_2d(renderer, &staging, 0, 0, MapMode::Read)
+                        .await
+                        .map_err(js)?;
+                    if map
+                        .bytes()
+                        .unwrap()
+                        .chunks_exact(4)
+                        .any(|pixel| pixel != expected)
+                    {
+                        return Err(js(format!(
+                            "software predicated mutation produced {:?}, expected {expected:?}",
+                            map.bytes().unwrap()
+                        )));
+                    }
+                    map.unmap().map_err(js)?;
+                }
+            }
             ctx.copy_texture_2d(renderer, &copy, &multisample)
                 .map_err(js)?;
             if passed == 8 {

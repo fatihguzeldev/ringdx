@@ -12,6 +12,9 @@ impl Renderer {
             if source.1 != source.0.bounds() || dest.1 != [0, 0] {
                 return Err(RenderError::InvalidCall);
             }
+            if source.0.sample_count() == crate::webgpu::software::SAMPLES {
+                return self.copy_software_surface(source.0, dest.0, Some(predicate));
+            }
             return self.copy_texture_samples_predicated(source.0, dest.0, predicate);
         }
         self.gated_texture_bytes(source, dest, predicate, false)
@@ -23,6 +26,9 @@ impl Renderer {
         dest: &Image,
         predicate: &Predicate,
     ) -> Result<()> {
+        if source.sample_count() == crate::webgpu::software::SAMPLES {
+            return self.resolve_software_surface(source, dest, Some(predicate));
+        }
         self.gated_texture_bytes((source, source.bounds()), (dest, [0, 0]), predicate, true)
     }
 

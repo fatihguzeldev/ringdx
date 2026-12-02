@@ -23,6 +23,13 @@ impl Renderer {
         stencil: Option<u8>,
         predicate: &Predicate,
     ) -> Result<()> {
+        if target.sample_count() == crate::webgpu::software::SAMPLES {
+            return if let Some(color) = color {
+                self.clear_software_color(target, color, Some(predicate))
+            } else {
+                self.clear_software_depth(target, depth, stencil, Some(predicate))
+            };
+        }
         let resource = self.realize(target, false)?;
         let format = if target.format().is_srgb() {
             resource.gpu.texture.format().add_srgb_suffix()

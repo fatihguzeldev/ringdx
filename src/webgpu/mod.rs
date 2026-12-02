@@ -1271,7 +1271,7 @@ impl Render for Renderer {
             return Ok(());
         }
         if depth.sample_count() == software::SAMPLES {
-            return self.clear_software_depth(depth, z, stencil);
+            return self.clear_software_depth(depth, z, stencil, None);
         }
         self.flush()?;
         let overwrite = z.is_some() && (stencil.is_some() || !depth.format().has_stencil());
@@ -1339,8 +1339,11 @@ impl Render for Renderer {
             if clear.depth.is_some() || !clear.rects.is_empty() {
                 return Err(RenderError::Unsupported);
             }
-            return self
-                .clear_software_color(clear.target, clear.color.ok_or(RenderError::InvalidCall)?);
+            return self.clear_software_color(
+                clear.target,
+                clear.color.ok_or(RenderError::InvalidCall)?,
+                None,
+            );
         }
         if typed.is_some() {
             if clear.depth.is_some() || !clear.rects.is_empty() {

@@ -53,7 +53,7 @@ impl Renderer {
             return Err(RenderError::InvalidCall);
         }
         if source.sample_count() == super::software::SAMPLES {
-            return self.copy_software_surface(source, dest);
+            return self.copy_software_surface(source, dest, None);
         }
         let src = self.realize(source, false)?;
         let dst = self.realize(dest, multisampled)?;
@@ -106,7 +106,7 @@ impl Renderer {
 
     pub(super) fn resolve_color(&mut self, source: &Image, dest: &Image) -> Result<()> {
         if source.sample_count() == super::software::SAMPLES {
-            return self.resolve_software_surface(source, dest);
+            return self.resolve_software_surface(source, dest, None);
         }
         if source.sample_count() == 1
             || dest.sample_count() != 1

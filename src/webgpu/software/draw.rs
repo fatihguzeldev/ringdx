@@ -485,6 +485,7 @@ impl Renderer {
                     pipeline,
                     &[&count, &result],
                     [1, 1],
+                    None,
                 );
             }
         }

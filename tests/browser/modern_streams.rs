@@ -9,7 +9,11 @@ impl Probe {
         self.renderer
             .register_present_window(window, canvas)
             .map_err(js)?;
-        let result = verify_vertex_streams(&mut self.renderer, window, capture).await;
+        let result = async {
+            verify_vertex_streams(&mut self.renderer, window, capture, false).await?;
+            verify_vertex_streams(&mut self.renderer, window, capture, true).await
+        }
+        .await;
         let cleanup = self.renderer.unregister_present_window(window).map_err(js);
         result.and(cleanup)
     }
@@ -19,9 +23,10 @@ async fn verify_vertex_streams(
     renderer: &mut Renderer,
     window: u64,
     capture: &js_sys::Function,
+    via_compute: bool,
 ) -> Result<(), JsValue> {
     use ringdx::{
-        direct3d11::{BufferBind, BufferDesc, BufferUsage, Device, InputElement},
+        direct3d11::{BufferBind, BufferDesc, BufferLayout, BufferUsage, Device, InputElement},
         dxgi,
         graphics::{
             Cull, Renderer as Render,
@@ -107,7 +112,47 @@ async fn verify_vertex_streams(
         [3., 1., 0., 1.],
         [-1., -3., 0., 1.],
     ];
-    let position = make(BufferBind::VERTEX, bytemuck::bytes_of(&vertices))?;
+    let position = if via_compute {
+        let position = device
+            .create_buffer(
+                BufferDesc {
+                    byte_width: size_of_val(&vertices) as u32,
+                    bind: BufferBind::VERTEX,
+                    usage: BufferUsage::Default,
+                },
+                Some(bytemuck::bytes_of(&vertices)),
+            )
+            .map_err(js)?;
+        let output = device
+            .create_storage_buffer(
+                BufferDesc {
+                    byte_width: 16,
+                    bind: BufferBind::UNORDERED_ACCESS,
+                    usage: BufferUsage::Default,
+                },
+                BufferLayout::Structured { stride: 4 },
+                None,
+            )
+            .map_err(js)?;
+        let uav = device
+            .create_buffer_unordered_access_view(&output, 0..4)
+            .map_err(js)?;
+        let shader = device
+            .create_compute_shader(&modern_shader_bytes::compute_fill_shader())
+            .map_err(js)?;
+        context.set_compute_shader(Some(&shader)).map_err(js)?;
+        context
+            .set_compute_unordered_access_view(0, Some(&uav))
+            .map_err(js)?;
+        context.dispatch(renderer, [1, 1, 1]).map_err(js)?;
+        // Updating an unused vertex leaves the draw oracle unchanged and makes the whole buffer GPU-resident.
+        context
+            .copy_buffer_region_with_renderer(renderer, &position, 0, &output, 0..4)
+            .map_err(js)?;
+        position
+    } else {
+        make(BufferBind::VERTEX, bytemuck::bytes_of(&vertices))?
+    };
     let indices = make(BufferBind::INDEX, bytemuck::cast_slice(&[99u16, 3, 4, 5]))?;
     context
         .set_vertex_buffer(0, Some(&position), 16, 0)

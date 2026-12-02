@@ -1,7 +1,7 @@
 use crate::{
     direct3d::programmed::{self as legacy, interop::SharedTextureLease},
     dxgi,
-    graphics::{Clear, Image, PixelFormat, RenderError, Renderer},
+    graphics::{Clear, Image, PixelFormat, RenderError, Renderer, modern::TextureDimension},
 };
 use std::rc::Rc;
 
@@ -259,6 +259,14 @@ impl AttachmentState {
         self.resource
             .subresource(self.mip, self.layer)
             .expect("attachment subresource was validated")
+    }
+
+    fn dimension(&self) -> TextureDimension {
+        use TextureDimension as D;
+        match self.resource.dimension() {
+            D::Cube | D::CubeArray => D::D2Array,
+            dimension => dimension,
+        }
     }
 }
 

@@ -106,6 +106,13 @@ impl Allocation {
 }
 
 impl TextureStorage {
+    pub(super) fn dimension(&self) -> TextureDimension {
+        match self {
+            Self::Owned(owned) => owned.dimension,
+            _ => TextureDimension::D2,
+        }
+    }
+
     pub(super) fn array_size(&self) -> u32 {
         match self {
             Self::Owned(owned) => owned.layers,
@@ -123,10 +130,7 @@ impl Texture2D {
     }
 
     pub fn dimension(&self) -> TextureDimension {
-        match &self.storage {
-            TextureStorage::Owned(owned) => owned.dimension,
-            _ => TextureDimension::D2,
-        }
+        self.storage.dimension()
     }
 
     pub fn sample_count(&self) -> u32 {

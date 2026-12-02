@@ -1682,6 +1682,55 @@ fn array_view_selects_layers_without_hiding_unrelated_render_targets() {
 }
 
 #[test]
+fn render_target_bindings_compare_view_dimensions_and_selected_layers() {
+    use ringdx::{
+        direct3d11::{Texture1DDesc, Texture2DDesc, TextureBind, TextureUsage},
+        graphics::PixelFormat,
+    };
+    let factory = Factory::new(vec![AdapterDesc::new(1)]).unwrap();
+    let queue = TestRenderer::default();
+    let device = Device::new(factory.enum_adapter(0).unwrap(), &queue);
+    let context = device.immediate_context();
+    let desc = Texture2DDesc {
+        width: 2,
+        height: 1,
+        mip_levels: 1,
+        format: PixelFormat::Abgr8888,
+        bind: TextureBind::RENDER_TARGET,
+        usage: TextureUsage::Default,
+    };
+    let a = device.create_texture_2d_array(desc, 2, None).unwrap();
+    let b = device.create_texture_2d_array(desc, 3, None).unwrap();
+    let a = device.create_render_target_view_at_layer(&a, 0, 1).unwrap();
+    let b = device.create_render_target_view_at_layer(&b, 0, 2).unwrap();
+    context
+        .set_render_target_slots(&[Some(&a), Some(&b)], None)
+        .unwrap();
+
+    let line = device
+        .create_texture_1d(
+            Texture1DDesc {
+                width: desc.width,
+                mip_levels: desc.mip_levels,
+                array_size: 1,
+                format: desc.format,
+                bind: desc.bind,
+                usage: desc.usage,
+            },
+            None,
+        )
+        .unwrap();
+    let plane = device.create_texture_2d(desc, None).unwrap();
+    let line = device.create_render_target_view(&line).unwrap();
+    let plane = device.create_render_target_view(&plane).unwrap();
+    assert_eq!(
+        context.set_render_target_slots(&[Some(&line), Some(&plane)], None),
+        Err(Error::INVALID_ARGUMENT)
+    );
+    assert!(context.render_target().unwrap().same_object(&a));
+}
+
+#[test]
 fn texture_1d_uses_byte_extents_and_rejects_cross_type_copies() {
     use ringdx::{
         direct3d11::{Texture1DDesc, TextureBind, TextureData, TextureResource, TextureUsage},

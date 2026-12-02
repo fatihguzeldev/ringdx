@@ -221,9 +221,7 @@ impl ImmediateContext {
                     .iter()
                     .flatten()
                     .any(|earlier| earlier.1.image().id() == image.id())
-                    || first_target.is_some_and(|first| {
-                        first.1.resource.array_size() != view.1.resource.array_size()
-                    })
+                    || first_target.is_some_and(|first| first.1.dimension() != view.1.dimension())
                 {
                     return Err(Error::INVALID_ARGUMENT);
                 }

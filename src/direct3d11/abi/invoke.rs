@@ -102,7 +102,7 @@ impl Process {
                     let buffer = chain
                         .device()
                         .texture_from_back_buffer(chain.dxgi().get_buffer(args.u32(0))?)?;
-                    self.output(host, args[2], Object::BackBuffer(buffer), iid)?;
+                    self.output(host, args[2], Object::Texture2D(buffer), iid)?;
                     Ok(0)
                 }
                 SwapChainMethod::GetLastPresentCount => {
@@ -137,7 +137,10 @@ impl Process {
             },
             Object::Buffer(buffer) => match slot {
                 3 => self.child_device(host, args, buffer.device()),
-                7 => Ok(1),
+                7 => {
+                    args.count(1)?;
+                    memory::bytes(host, args[0], &1u32.to_le_bytes())
+                }
                 10 => {
                     args.count(1)?;
                     let desc = buffer.desc();
@@ -155,9 +158,11 @@ impl Process {
                 }
                 _ => Err(NOT_IMPLEMENTED),
             },
-            Object::BackBuffer(texture) if slot == 3 => {
-                self.child_device(host, args, texture.device())
-            }
+            Object::Texture2D(_)
+            | Object::Texture3D(_)
+            | Object::RenderTarget(_)
+            | Object::DepthStencil(_)
+            | Object::TextureSrv(_) => self.texture_call(host, object, slot, args),
             Object::CommandList(list) if slot == 3 => self.child_device(host, args, list.device()),
             Object::CommandList(_) if slot == 7 => Ok(0),
             Object::Shader(shader) if slot == 3 => self.child_device(host, args, shader.device()),
@@ -235,7 +240,7 @@ impl Process {
         Ok(0)
     }
 
-    fn child_device(
+    pub(super) fn child_device(
         &mut self,
         host: &mut impl Host,
         args: Arguments<'_>,
@@ -319,6 +324,14 @@ impl Process {
                 memory::bytes(host, args[1], &data)
             }
             DeviceMethod::CreateBuffer => self.create_buffer(host, &device, args),
+            DeviceMethod::CreateTexture1D
+            | DeviceMethod::CreateTexture2D
+            | DeviceMethod::CreateTexture3D => self.create_texture(host, &device, method, args),
+            DeviceMethod::CreateShaderResourceView
+            | DeviceMethod::CreateRenderTargetView
+            | DeviceMethod::CreateDepthStencilView => {
+                self.create_texture_view(host, &device, method, args)
+            }
             DeviceMethod::CreateVertexShader
             | DeviceMethod::CreatePixelShader
             | DeviceMethod::CreateGeometryShader
@@ -442,6 +455,45 @@ impl Process {
                     layout.map(Object::InputLayout),
                     Interface::InputLayout,
                 );
+            }
+            ContextMethod::OMSetRenderTargets => {
+                return self.set_render_targets(host, &context, args);
+            }
+            ContextMethod::OMGetRenderTargets => {
+                return self.get_render_targets(host, &context, args);
+            }
+            ContextMethod::ClearRenderTargetView => {
+                args.count(2)?;
+                let Object::RenderTarget(view) =
+                    self.get(host, args[0], Interface::RenderTargetView)?
+                else {
+                    return Err(Error::INVALID_ARGUMENT);
+                };
+                let bytes = memory::read::<16>(host, args[1])?;
+                let color =
+                    std::array::from_fn(|index| f32::from_bits(memory::at_u32(&bytes, index * 4)));
+                call!(submit clear_render_target_view(&view, color))?;
+            }
+            ContextMethod::ClearDepthStencilView => {
+                args.count(4)?;
+                let Object::DepthStencil(view) =
+                    self.get(host, args[0], Interface::DepthStencilView)?
+                else {
+                    return Err(Error::INVALID_ARGUMENT);
+                };
+                let flags = args.u32(1);
+                if flags & !3 != 0 {
+                    return Err(Error::INVALID_ARGUMENT);
+                }
+                let Object::Immediate(ctx) = &context else {
+                    return Err(NOT_IMPLEMENTED);
+                };
+                ctx.clear_depth_stencil_view(
+                    renderer,
+                    &view,
+                    (flags & 1 != 0).then(|| f32::from_bits(args.u32(2))),
+                    (flags & 2 != 0).then(|| args.u32(3) as u8),
+                )?;
             }
             ContextMethod::GetDevice => {
                 let device = match &context {
@@ -639,7 +691,7 @@ fn encode_topology(topology: Option<Assembly>) -> u32 {
     }
 }
 
-fn decode_usage(usage: u32, access: u32) -> Result<BufferUsage> {
+pub(super) fn decode_usage(usage: u32, access: u32) -> Result<BufferUsage> {
     Ok(match (usage, access) {
         (0, 0) => BufferUsage::Default,
         (1, 0) => BufferUsage::Immutable,
@@ -651,7 +703,7 @@ fn decode_usage(usage: u32, access: u32) -> Result<BufferUsage> {
     })
 }
 
-fn encode_usage(usage: BufferUsage) -> (u32, u32) {
+pub(super) fn encode_usage(usage: BufferUsage) -> (u32, u32) {
     match usage {
         BufferUsage::Default => (0, 0),
         BufferUsage::Immutable => (1, 0),

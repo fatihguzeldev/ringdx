@@ -160,7 +160,7 @@ const fn typed(format: Typed) -> (u32, PixelFormat) {
     (format as u32, PixelFormat::Typed(format))
 }
 
-const TEXTURE_FORMATS: [(u32, PixelFormat); 67] = [
+pub(super) const TEXTURE_FORMATS: [(u32, PixelFormat); 67] = [
     (20, PixelFormat::Z32FloatS8),
     (28, PixelFormat::Abgr8888),
     (40, PixelFormat::Z32Float),

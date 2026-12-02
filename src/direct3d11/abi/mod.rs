@@ -15,6 +15,7 @@ mod invoke;
 mod memory;
 mod queries;
 mod shaders;
+mod textures;
 
 pub use interfaces::{ContextMethod, DeviceMethod, Interface, SwapChainMethod};
 
@@ -67,7 +68,11 @@ enum Object {
     Deferred(Rc<RefCell<DeferredContext>>),
     SwapChain(Rc<RefCell<CreatedSwapChain>>),
     Buffer(Buffer),
-    BackBuffer(Texture2D),
+    Texture2D(Texture2D),
+    Texture3D(super::Texture3D),
+    RenderTarget(super::RenderTargetView),
+    DepthStencil(super::DepthStencilView),
+    TextureSrv(super::ShaderResourceView),
     CommandList(CommandList),
     Query(queries::Query),
     Shader(shaders::Shader),
@@ -90,7 +95,20 @@ impl Object {
             Self::Immediate(_) | Self::Deferred(_) => Interface::DeviceContext,
             Self::SwapChain(_) => Interface::DxgiSwapChain,
             Self::Buffer(_) => Interface::Buffer,
-            Self::BackBuffer(_) => Interface::Texture2D,
+            Self::Texture2D(texture)
+                if matches!(
+                    texture.dimension(),
+                    crate::graphics::modern::TextureDimension::D1
+                        | crate::graphics::modern::TextureDimension::D1Array
+                ) =>
+            {
+                Interface::Texture1D
+            }
+            Self::Texture2D(_) => Interface::Texture2D,
+            Self::Texture3D(_) => Interface::Texture3D,
+            Self::RenderTarget(_) => Interface::RenderTargetView,
+            Self::DepthStencil(_) => Interface::DepthStencilView,
+            Self::TextureSrv(_) => Interface::ShaderResourceView,
             Self::CommandList(_) => Interface::CommandList,
             Self::Query(query) => query.interface(),
             Self::Shader(shader) => shader.interface(),
@@ -124,7 +142,11 @@ impl Object {
             (Self::Adapter(a), Self::Adapter(b)) => a.same_object(b),
             (Self::Deferred(a), Self::Deferred(b)) => Rc::ptr_eq(a, b),
             (Self::SwapChain(a), Self::SwapChain(b)) => Rc::ptr_eq(a, b),
-            (Self::BackBuffer(a), Self::BackBuffer(b)) => a.same_object(b),
+            (Self::Texture2D(a), Self::Texture2D(b)) => a.same_object(b),
+            (Self::Texture3D(a), Self::Texture3D(b)) => a.same_object(b),
+            (Self::RenderTarget(a), Self::RenderTarget(b)) => a.same_object(b),
+            (Self::DepthStencil(a), Self::DepthStencil(b)) => a.same_object(b),
+            (Self::TextureSrv(a), Self::TextureSrv(b)) => a.same_object(b),
             (Self::CommandList(a), Self::CommandList(b)) => a.same_object(b),
             (Self::Query(a), Self::Query(b)) => a.same_object(b),
             (Self::Shader(a), Self::Shader(b)) => a.same_object(b),

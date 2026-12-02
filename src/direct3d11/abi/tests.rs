@@ -322,3 +322,42 @@ fn guest_shader_layout_binding_and_patch_list_use_device_and_context_slots() {
         assert_eq!(u32::from_le_bytes(memory::read(&host, out).unwrap()), 35);
     }
 }
+
+#[test]
+fn guest_texture_upload_reads_the_last_texel_without_requiring_trailing_padding() {
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let mut host = Guest::new(width);
+        let factory = factory();
+        let mut process = Process::new(factory.clone());
+        let mut backend = Backend;
+        let device = Device::new(factory.enum_adapter(0).unwrap(), &backend);
+        let out = host.base + 24;
+        process
+            .output(&mut host, out, Object::Device(device), Interface::Device)
+            .unwrap();
+        let device = memory::pointer(&host, out).unwrap();
+
+        let desc = [2u32, 2, 1, 1, 28, 1, 0, 1, 8, 0, 0]
+            .map(u32::to_le_bytes)
+            .concat();
+        let desc = host.store(64, &desc);
+        let samples = host.store(1000, &[2; 24]);
+        let pointer_len = memory::pointer_bytes(&host);
+        let mut initial = [0; 16];
+        initial[..pointer_len].copy_from_slice(&samples.to_le_bytes()[..pointer_len]);
+        initial[pointer_len..pointer_len + 4].copy_from_slice(&16u32.to_le_bytes());
+        let initial = host.store(128, &initial);
+        ready(process.invoke(&mut host, &mut backend, device, 5, &[desc, initial, out])).unwrap();
+        let texture = memory::pointer(&host, out).unwrap();
+        ready(process.invoke(&mut host, &mut backend, device, 7, &[texture, 0, out])).unwrap();
+        let view = memory::pointer(&host, out).unwrap();
+        ready(process.invoke(&mut host, &mut backend, view, 7, &[out])).unwrap();
+        assert_eq!(memory::pointer(&host, out).unwrap(), texture);
+        let output_desc = host.base + 160;
+        ready(process.invoke(&mut host, &mut backend, texture, 10, &[output_desc])).unwrap();
+        assert_eq!(
+            memory::read_vec(&host, output_desc, 44).unwrap(),
+            memory::read_vec(&host, desc, 44).unwrap()
+        );
+    }
+}

@@ -278,7 +278,7 @@ impl ImmediateContext {
         )
     }
 
-    fn submit_draw(
+    pub(in crate::direct3d11) fn submit_draw(
         &self,
         renderer: &mut impl Renderer,
         range: Range<u32>,
@@ -325,6 +325,6 @@ impl ImmediateContext {
     }
 }
 
-fn range(first: u32, count: u32) -> Result<Range<u32>> {
+pub(in crate::direct3d11) fn range(first: u32, count: u32) -> Result<Range<u32>> {
     Ok(first..first.checked_add(count).ok_or(Error::INVALID_ARGUMENT)?)
 }

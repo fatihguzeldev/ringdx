@@ -14,6 +14,7 @@ use crate::{
 use std::{cell::RefCell, rc::Rc};
 
 mod draw;
+pub(super) use draw::range as draw_range;
 mod output;
 pub use output::{
     BlendDesc, BlendState, DepthStencilDesc, DepthStencilState, RasterizerDesc, RasterizerState,
@@ -82,7 +83,7 @@ impl ContextState {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct Bindings {
     // Only external child handles retain the device. The context keeps their storage alive.
     target: Option<Rc<AttachmentState>>,
@@ -102,12 +103,20 @@ pub(super) struct Bindings {
     prepared: Option<Rc<draw::PreparedDraw>>,
 }
 
+impl Bindings {
+    pub(super) fn discard_prepared(&mut self) {
+        self.prepared = None;
+    }
+}
+
+#[derive(Clone)]
 struct VertexBinding {
     resource: Rc<BufferStorage>,
     stride: u32,
     offset: u32,
 }
 
+#[derive(Clone)]
 struct IndexBinding {
     resource: Rc<BufferStorage>,
     format: IndexWidth,

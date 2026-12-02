@@ -42,7 +42,7 @@ impl ImmediateContext {
             .ok_or(Error::INVALID_CALL)
     }
 
-    fn check_event_query(&self, query: &EventQuery) -> Result<()> {
+    pub(super) fn check_event_query(&self, query: &EventQuery) -> Result<()> {
         self.0.dxgi_device().check_live()?;
         if !self.0.same_object(&query.0) {
             return Err(Error::INVALID_ARGUMENT);

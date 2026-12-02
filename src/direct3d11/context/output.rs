@@ -121,7 +121,7 @@ pub(super) struct StateObjects {
     rasterizer: StateCache<[u32; 5], RasterizerDesc>,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct OutputBindings {
     depth: Option<Rc<DepthStencilDesc>>,
     stencil_ref: u8,

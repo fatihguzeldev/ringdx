@@ -1,18 +1,36 @@
 use super::{
-    Buffer, Device, Error, ImmediateContext, RenderTargetView, Result, Texture2D, TextureData,
+    BlendState, Buffer, DepthStencilState, DepthStencilView, Device, Error, EventQuery,
+    FeatureLevel, ImmediateContext, InputLayout, PixelShader, RasterizerState, RenderTargetView,
+    Result, SamplerState, ShaderResourceView, Texture2D, TextureData, VertexShader,
+    context::{Bindings, ContextState, draw_range},
     texture::TextureUpdate,
 };
-use crate::graphics::{Rect, Renderer};
-use std::rc::Rc;
+use crate::{
+    graphics::{
+        Cull, Rect, Renderer, SignedRect,
+        modern::Viewport,
+        programmable::{Assembly, IndexWidth},
+    },
+    shaders::ShaderStage,
+};
+use std::{ops::Range, rc::Rc};
 
 enum Command {
     Clear(RenderTargetView, [f32; 4]),
     UpdateBuffer(Buffer, Rc<[u8]>),
     UpdateTexture(TextureUpdate),
+    Draw {
+        state: Rc<Bindings>,
+        range: Range<u32>,
+        base_vertex: Option<i32>,
+        instances: Range<u32>,
+    },
+    Event(EventQuery),
 }
 
 pub struct DeferredContext {
-    device: Device,
+    context: ImmediateContext,
+    snapshot: Option<Rc<Bindings>>,
     commands: Vec<Command>,
 }
 
@@ -28,7 +46,11 @@ impl Device {
     pub fn create_deferred_context(&self) -> Result<DeferredContext> {
         self.dxgi_device().check_live()?;
         Ok(DeferredContext {
-            device: self.clone(),
+            context: ImmediateContext(
+                self.clone(),
+                Rc::new(ContextState::new(self.context_state().limits)),
+            ),
+            snapshot: None,
             commands: Vec::new(),
         })
     }
@@ -36,7 +58,7 @@ impl Device {
 
 impl DeferredContext {
     pub fn device(&self) -> Device {
-        self.device.clone()
+        self.context.device()
     }
 
     pub fn clear_render_target_view(
@@ -44,15 +66,15 @@ impl DeferredContext {
         target: &RenderTargetView,
         color: [f32; 4],
     ) -> Result<()> {
-        self.device.dxgi_device().check_live()?;
-        if !self.device.same_object(&target.0) {
+        self.context.0.dxgi_device().check_live()?;
+        if !self.context.0.same_object(&target.0) {
             return Err(Error::INVALID_ARGUMENT);
         }
         self.record(Command::Clear(target.clone(), color))
     }
 
     pub fn update_buffer(&mut self, buffer: &Buffer, bytes: &[u8]) -> Result<()> {
-        let snapshot = buffer.capture_update(&self.device, bytes)?;
+        let snapshot = buffer.capture_update(&self.context.0, bytes)?;
         self.record(Command::UpdateBuffer(buffer.clone(), snapshot))
     }
 
@@ -75,7 +97,7 @@ impl DeferredContext {
         data: TextureData<'_>,
     ) -> Result<()> {
         if let Some(update) =
-            TextureUpdate::capture(&self.device, texture, mip, layer, region, data)?
+            TextureUpdate::capture(&self.context.0, texture, mip, layer, region, data)?
         {
             self.record(Command::UpdateTexture(update))?;
         }
@@ -90,13 +112,148 @@ impl DeferredContext {
         Ok(())
     }
 
+    pub fn end_event(&mut self, event: &EventQuery) -> Result<()> {
+        self.context.check_event_query(event)?;
+        self.record(Command::Event(event.clone()))
+    }
+
+    pub fn draw(&mut self, vertex_count: u32, start_vertex: u32) -> Result<()> {
+        self.record_draw(draw_range(start_vertex, vertex_count)?, None, 0..1)
+    }
+
+    pub fn draw_indexed(
+        &mut self,
+        index_count: u32,
+        start_index: u32,
+        base_vertex: i32,
+    ) -> Result<()> {
+        self.record_draw(
+            draw_range(start_index, index_count)?,
+            Some(base_vertex),
+            0..1,
+        )
+    }
+
+    pub fn draw_instanced(
+        &mut self,
+        vertex_count: u32,
+        instance_count: u32,
+        start_vertex: u32,
+        start_instance: u32,
+    ) -> Result<()> {
+        self.context.0.dxgi_device().check_live()?;
+        if self
+            .context
+            .0
+            .feature_level()
+            .is_some_and(|level| level <= FeatureLevel::Level9_3)
+        {
+            return Err(Error::UNSUPPORTED);
+        }
+        self.record_draw(
+            draw_range(start_vertex, vertex_count)?,
+            None,
+            draw_range(start_instance, instance_count)?,
+        )
+    }
+
+    pub fn draw_indexed_instanced(
+        &mut self,
+        index_count: u32,
+        instance_count: u32,
+        start_index: u32,
+        base_vertex: i32,
+        start_instance: u32,
+    ) -> Result<()> {
+        self.context.0.dxgi_device().check_live()?;
+        if self
+            .context
+            .0
+            .feature_level()
+            .is_some_and(|level| level < FeatureLevel::Level9_3)
+        {
+            return Err(Error::UNSUPPORTED);
+        }
+        self.record_draw(
+            draw_range(start_index, index_count)?,
+            Some(base_vertex),
+            draw_range(start_instance, instance_count)?,
+        )
+    }
+
+    fn record_draw(
+        &mut self,
+        range: Range<u32>,
+        base_vertex: Option<i32>,
+        instances: Range<u32>,
+    ) -> Result<()> {
+        self.context.0.dxgi_device().check_live()?;
+        if range.is_empty() || instances.is_empty() {
+            return Ok(());
+        }
+        let state = self
+            .snapshot
+            .get_or_insert_with(|| Rc::new(self.context.context_state().bindings.borrow().clone()))
+            .clone();
+        self.record(Command::Draw {
+            state,
+            range,
+            base_vertex,
+            instances,
+        })
+    }
+
     pub fn finish_command_list(&mut self) -> Result<CommandList> {
-        self.device.dxgi_device().check_live()?;
+        self.finish_command_list_with_state(false)
+    }
+
+    pub fn finish_command_list_with_state(&mut self, restore_state: bool) -> Result<CommandList> {
+        self.context.0.dxgi_device().check_live()?;
+        if !restore_state {
+            self.clear_state()?;
+        }
         Ok(CommandList(Rc::new(Recording {
-            device: self.device.clone(),
+            device: self.context.device(),
             commands: std::mem::take(&mut self.commands),
         })))
     }
+
+    pub fn topology(&self) -> Option<Assembly> {
+        self.context.topology()
+    }
+}
+
+macro_rules! deferred_bindings {
+    ($(fn $name:ident($($argument:ident: $ty:ty),*);)+) => {
+        impl DeferredContext {
+            $(pub fn $name(&mut self, $($argument: $ty),*) -> Result<()> {
+                self.context.$name($($argument),*)?;
+                self.snapshot = None;
+                Ok(())
+            })+
+        }
+    }
+}
+
+deferred_bindings! {
+    fn set_render_target(target: Option<&RenderTargetView>);
+    fn set_render_targets(target: Option<&RenderTargetView>, depth: Option<&DepthStencilView>);
+    fn set_vertex_buffer(slot: u32, buffer: Option<&Buffer>, stride: u32, offset: u32);
+    fn set_index_buffer(buffer: Option<&Buffer>, format: IndexWidth, offset: u32);
+    fn set_constant_buffer(stage: ShaderStage, slot: u32, buffer: Option<&Buffer>);
+    fn set_viewport(viewport: Option<Viewport>);
+    fn set_topology(topology: Option<Assembly>);
+    fn set_cull_mode(cull: Cull);
+    fn set_vertex_shader(shader: Option<&VertexShader>);
+    fn set_pixel_shader(shader: Option<&PixelShader>);
+    fn set_input_layout(layout: Option<&InputLayout>);
+    fn set_shader_resource(stage: ShaderStage, slot: u32, resource: Option<&ShaderResourceView>);
+    fn set_sampler(stage: ShaderStage, slot: u32, sampler: Option<&SamplerState>);
+    fn set_depth_stencil_state(state: Option<&DepthStencilState>, stencil_reference: u32);
+    fn set_blend_state(state: Option<&BlendState>, blend_factor: Option<[f32; 4]>, sample_mask: u32);
+    fn set_rasterizer_state(state: Option<&RasterizerState>);
+    fn set_scissor_rect(scissor: Option<SignedRect>);
+    fn clear_state();
 }
 
 impl CommandList {
@@ -115,15 +272,50 @@ impl ImmediateContext {
         renderer: &mut impl Renderer,
         commands: &CommandList,
     ) -> Result<()> {
+        self.execute_command_list_with_state(renderer, commands, true)
+    }
+
+    pub fn execute_command_list_with_state(
+        &self,
+        renderer: &mut impl Renderer,
+        commands: &CommandList,
+        restore_state: bool,
+    ) -> Result<()> {
         self.0.dxgi_device().check_renderer(renderer)?;
         if !self.0.same_object(&commands.0.device) {
             return Err(Error::INVALID_ARGUMENT);
         }
-        for command in &commands.0.commands {
+        let mut previous = std::mem::take(&mut *self.context_state().bindings.borrow_mut());
+        let result = self.replay(renderer, &commands.0.commands);
+        *self.context_state().bindings.borrow_mut() = if restore_state {
+            previous.discard_prepared();
+            previous
+        } else {
+            Bindings::default()
+        };
+        result
+    }
+
+    fn replay(&self, renderer: &mut impl Renderer, commands: &[Command]) -> Result<()> {
+        let mut previous_state: Option<&Rc<Bindings>> = None;
+        for command in commands {
             match command {
                 Command::Clear(view, color) => self.clear_view(renderer, view, *color)?,
                 Command::UpdateBuffer(buffer, data) => self.apply_update(buffer, data.clone())?,
                 Command::UpdateTexture(update) => update.execute(self, renderer)?,
+                Command::Event(event) => self.end_event(renderer, event)?,
+                Command::Draw {
+                    state,
+                    range,
+                    base_vertex,
+                    instances,
+                } => {
+                    if previous_state.is_none_or(|previous| !Rc::ptr_eq(previous, state)) {
+                        *self.context_state().bindings.borrow_mut() = state.as_ref().clone();
+                        previous_state = Some(state);
+                    }
+                    self.submit_draw(renderer, range.clone(), *base_vertex, instances.clone())?;
+                }
             }
         }
         Ok(())

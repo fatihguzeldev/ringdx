@@ -12,7 +12,7 @@ use std::rc::Rc;
 const SHADER_RESOURCE_SLOTS: usize = 128;
 pub(super) const SAMPLER_SLOTS: usize = 16;
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct ResourceBindings {
     pub(super) textures: [Vec<Option<Rc<ViewState>>>; 2],
     pub(super) samplers: [[Option<Rc<SamplerDesc>>; SAMPLER_SLOTS]; 2],

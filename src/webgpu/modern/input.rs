@@ -1,0 +1,211 @@
+use crate::graphics::{
+    PixelFormat, RenderError,
+    modern::Draw,
+    programmable::{Assembly, Elements, IndexWidth},
+};
+use std::{
+    ops::Range,
+    rc::{Rc, Weak},
+};
+
+type Result<T> = std::result::Result<T, RenderError>;
+
+pub(super) const INPUT_SLOTS: usize = 32;
+
+#[derive(Debug)]
+struct Scanned {
+    source: Weak<[u8]>,
+    bytes: Range<usize>,
+    width: IndexWidth,
+    restart: bool,
+    bounds: Option<(u32, u32)>,
+}
+
+#[derive(Default)]
+pub(super) struct IndexBounds(Option<Scanned>);
+
+impl IndexBounds {
+    fn get(
+        &mut self,
+        index: &Elements,
+        range: Range<u32>,
+        restart: bool,
+    ) -> Result<Option<(u32, u32)>> {
+        let width = match index.format {
+            IndexWidth::U16 => 2,
+            IndexWidth::U32 => 4,
+        };
+        let offset = index.byte_offset as usize;
+        let end = |n| {
+            (n as usize)
+                .checked_mul(width)
+                .and_then(|n| offset.checked_add(n))
+        };
+        let bytes = end(range.start)
+            .zip(end(range.end))
+            .map(|(a, b)| a..b)
+            .filter(|r| offset.is_multiple_of(width) && r.end <= index.data.len())
+            .ok_or(RenderError::InvalidCall)?;
+        if let Some(cached) = &self.0
+            && std::ptr::addr_eq(cached.source.as_ptr(), Rc::as_ptr(&index.data))
+            && cached.bytes == bytes
+            && cached.width == index.format
+            && cached.restart == restart
+        {
+            return Ok(cached.bounds);
+        }
+        let cut = if width == 2 {
+            u32::from(u16::MAX)
+        } else {
+            u32::MAX
+        };
+        let mut bounds: Option<(u32, u32)> = None;
+        for word in index.data[bytes.clone()].chunks_exact(width) {
+            let value = match width {
+                2 => u32::from(u16::from_le_bytes(word.try_into().unwrap())),
+                _ => u32::from_le_bytes(word.try_into().unwrap()),
+            };
+            if !restart || value != cut {
+                bounds = Some(bounds.map_or((value, value), |(min, max)| {
+                    (min.min(value), max.max(value))
+                }));
+            }
+        }
+        self.0 = Some(Scanned {
+            source: Rc::downgrade(&index.data),
+            bytes,
+            width: index.format,
+            restart,
+            bounds,
+        });
+        Ok(bounds)
+    }
+}
+
+pub(super) fn strip(topology: Assembly) -> bool {
+    matches!(topology, Assembly::LineStrip | Assembly::TriangleStrip)
+}
+
+pub(super) fn validate(
+    draw: &Draw<'_>,
+    limits: &wgpu::Limits,
+    scanned: &mut IndexBounds,
+) -> Result<[u32; INPUT_SLOTS]> {
+    let view = draw.viewport;
+    let extent = limits.max_texture_dimension_2d as f32;
+    if draw.target.sample_count() != 1
+        || !matches!(
+            draw.target.format(),
+            PixelFormat::Argb8888 | PixelFormat::Abgr8888
+        )
+    {
+        return Err(RenderError::Unsupported);
+    }
+    if ![view.x, view.y, view.width, view.height, view.near, view.far]
+        .into_iter()
+        .all(f32::is_finite)
+        || view.x < 0.
+        || view.y < 0.
+        || view.width <= 0.
+        || view.height <= 0.
+        || view.x + view.width > extent
+        || view.y + view.height > extent
+        || !(0. ..=1.).contains(&view.near)
+        || !(view.near..=1.).contains(&view.far)
+        || draw.range.start > draw.range.end
+        || draw.instances.start > draw.instances.end
+    {
+        return Err(RenderError::InvalidCall);
+    }
+
+    let last_vertex = if let Some(idx) = draw.indices {
+        if idx.data.len().next_multiple_of(4) as u64 > limits.max_buffer_size {
+            return Err(RenderError::Unsupported);
+        }
+        let bounds = scanned.get(idx, draw.range.clone(), strip(draw.pipeline.topology))?;
+        if let Some((min, max)) = bounds {
+            let base = i64::from(draw.base_vertex);
+            if i64::from(min) + base < 0 {
+                return Err(RenderError::InvalidCall);
+            }
+            Some(u64::from(
+                u32::try_from(i64::from(max) + base).map_err(|_| RenderError::InvalidCall)?,
+            ))
+        } else {
+            None
+        }
+    } else {
+        if draw.base_vertex != 0 {
+            return Err(RenderError::InvalidCall);
+        }
+        (!draw.range.is_empty()).then(|| u64::from(draw.range.end - 1))
+    };
+
+    let mut strides = [0; INPUT_SLOTS];
+    let mut locations = 0u32;
+    let mut previous = None;
+    for (i, input) in draw.pipeline.inputs.iter().enumerate() {
+        let slot = input.slot as usize;
+        if slot >= INPUT_SLOTS
+            || i >= limits.max_vertex_buffers as usize
+            || previous.is_some_and(|s| s >= slot)
+            || input.attributes.is_empty()
+        {
+            return Err(RenderError::Unsupported);
+        }
+        previous = Some(slot);
+        let buffer = draw
+            .streams
+            .get(slot)
+            .and_then(Option::as_ref)
+            .ok_or(RenderError::InvalidCall)?;
+        let stride = buffer.stride;
+        if buffer.slot != input.slot
+            || buffer.per_instance != input.per_instance
+            || !buffer.byte_offset.is_multiple_of(4)
+            || !stride.is_multiple_of(4)
+            || stride > limits.max_vertex_buffer_array_stride
+            || buffer.data.len().next_multiple_of(4) as u64 > limits.max_buffer_size
+            || buffer.byte_offset as usize >= buffer.data.len()
+        {
+            return Err(RenderError::InvalidCall);
+        }
+        let mut extent = 0;
+        for a in &input.attributes {
+            if a.location >= limits.max_vertex_attributes.min(32)
+                || !a.offset.is_multiple_of(4)
+                || locations & (1 << a.location) != 0
+            {
+                return Err(RenderError::InvalidCall);
+            }
+            locations |= 1 << a.location;
+            extent = extent.max(
+                a.offset
+                    .checked_add(a.format.bytes())
+                    .ok_or(RenderError::InvalidCall)?,
+            );
+        }
+        if extent
+            > if stride == 0 {
+                limits.max_vertex_buffer_array_stride
+            } else {
+                stride
+            }
+        {
+            return Err(RenderError::InvalidCall);
+        }
+        let last = if input.per_instance {
+            (!draw.instances.is_empty()).then(|| u64::from(draw.instances.end - 1))
+        } else {
+            last_vertex
+        };
+        if last.is_some_and(|last| {
+            u64::from(buffer.byte_offset) + last * u64::from(stride) + u64::from(extent)
+                > buffer.data.len() as u64
+        }) {
+            return Err(RenderError::InvalidCall);
+        }
+        strides[i] = stride;
+    }
+    Ok(strides)
+}

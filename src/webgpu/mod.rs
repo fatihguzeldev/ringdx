@@ -4,6 +4,7 @@ mod canvas;
 mod canvas_copy;
 mod composite;
 mod mip;
+mod modern;
 mod prepare;
 mod programmable;
 mod readback;
@@ -104,6 +105,7 @@ pub struct Statistics {
 
 pub struct Renderer {
     limits: wgpu::Limits,
+    fallback_adapter: bool,
     device: wgpu::Device,
     queue: wgpu::Queue,
     fault: Arc<AtomicU8>,
@@ -121,6 +123,7 @@ pub struct Renderer {
     indexed: indexed::Cache,
     batch: Option<Batch>,
     program: programmable::State,
+    modern: modern::State,
     commands: Vec<Command>,
     sampled: HashSet<u64>,
     depth_transfer: std::cell::OnceCell<depth::Transfer>,
@@ -164,6 +167,7 @@ impl Renderer {
             })
             .await
             .map_err(|_| RenderError::Unsupported)?;
+        let fallback_adapter = adapter.get_info().device_type == wgpu::DeviceType::Cpu;
         let fault = Arc::new(AtomicU8::new(0));
         let loss = fault.clone();
         let device_loss = crate::graphics::DeviceLoss::default();
@@ -190,6 +194,7 @@ impl Renderer {
         };
         Ok(Self {
             limits,
+            fallback_adapter,
             indexed: Default::default(),
             device,
             queue,
@@ -207,6 +212,7 @@ impl Renderer {
             pipelines: Default::default(),
             batch: None,
             program: Default::default(),
+            modern: Default::default(),
             commands: Vec::new(),
             sampled: HashSet::new(),
             depth_transfer: Default::default(),
@@ -253,7 +259,9 @@ impl Renderer {
 
     pub fn statistics(&self) -> Statistics {
         Statistics {
-            cached_pipelines: self.pipelines.len() + self.program.cached_pipelines(),
+            cached_pipelines: self.pipelines.len()
+                + self.program.cached_pipelines()
+                + self.modern.cached_pipelines(),
             cached_indexed_bytes: self.indexed.cached_bytes(),
             ..self.stats
         }
@@ -272,6 +280,7 @@ impl Renderer {
             .is_some_and(|b| b.target == id || b.depth_id == Some(id))
             || self.sampled.contains(&id)
             || self.program.pending_use(id)
+            || self.modern.pending_use(id)
     }
     fn prune_images(&mut self) -> Result<()> {
         self.indexed.prune(&self.queue);
@@ -610,6 +619,18 @@ impl Render for Renderer {
             buffer_bytes: self.limits.max_buffer_size,
             multisample_four: true,
         }
+    }
+
+    fn is_fallback_adapter(&self) -> Option<bool> {
+        Some(self.fallback_adapter)
+    }
+
+    fn supports_modern_draw(&self) -> bool {
+        true
+    }
+
+    fn draw_modern(&mut self, draw: &crate::graphics::modern::Draw<'_>) -> Result<()> {
+        self.render_modern(draw)
     }
 
     fn preload_buffer(&mut self, data: &Rc<[u8]>) -> Result<()> {

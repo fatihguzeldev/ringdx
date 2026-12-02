@@ -21,6 +21,11 @@ pub(super) fn span(host: &impl Host, address: u64, len: usize) -> Result<()> {
     Ok(())
 }
 
+pub(super) fn validate_output(host: &impl Host, address: u64, len: usize) -> Result<()> {
+    span(host, address, len)?;
+    host.validate_write(address, len)
+}
+
 pub(super) fn read<const N: usize>(host: &impl Host, address: u64) -> Result<[u8; N]> {
     span(host, address, N)?;
     let mut bytes = [0; N];

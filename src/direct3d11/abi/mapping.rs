@@ -89,7 +89,7 @@ impl Process {
             subresource: args.u32(1),
         };
         let pointer = memory::pointer_bytes(host);
-        memory::span(host, args[4], pointer + 8)?;
+        memory::validate_output(host, args[4], pointer + 8)?;
         if self.mappings.contains_key(&key)
             || !resource.interface.derives(super::Interface::Resource)
         {
@@ -189,9 +189,10 @@ impl Process {
         result.map(|_| 0)
     }
 
-    pub(super) fn release_mappings(&mut self, host: &mut impl Host, id: u64) {
+    pub(super) fn release_orphaned_mappings(&mut self, host: &mut impl Host) {
         self.mappings.retain(|key, mapping| {
-            if key.resource == id || key.context == id {
+            if !self.entries.contains_key(&key.resource) || !self.entries.contains_key(&key.context)
+            {
                 host.release_mapping(mapping.address);
                 false
             } else {

@@ -16,6 +16,7 @@ mod interfaces;
 mod invoke;
 mod mapping;
 mod memory;
+mod private_data;
 mod queries;
 mod shaders;
 mod states;
@@ -54,6 +55,7 @@ pub struct Write<'a> {
 pub trait Host {
     fn pointer_width(&self) -> PointerWidth;
     fn validate_read(&self, address: u64, len: usize) -> Result<()>;
+    fn validate_write(&self, address: u64, len: usize) -> Result<()>;
     fn read(&self, address: u64, bytes: &mut [u8]) -> Result<()>;
     fn interface(&self, address: u64) -> Result<InterfaceRef>;
 
@@ -107,6 +109,16 @@ struct Identity {
 struct IdentityRecord {
     id: u64,
     owner: Option<WeakNative>,
+    data: HashMap<[u8; 16], private_data::Data>,
+}
+
+impl IdentityRecord {
+    fn references(&self) -> impl Iterator<Item = InterfaceRef> {
+        self.data.values().filter_map(|data| match data {
+            private_data::Data::Interface(reference) => Some(*reference),
+            private_data::Data::Bytes(_) => None,
+        })
+    }
 }
 
 impl Object {
@@ -233,6 +245,12 @@ impl Process {
         }
     }
 
+    pub fn retire(mut self, host: &mut impl Host) {
+        for mapping in self.mappings.drain().map(|(_, mapping)| mapping) {
+            host.release_mapping(mapping.address);
+        }
+    }
+
     fn export(&mut self, object: Object, interface: Interface) -> Result<InterfaceRef> {
         use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -256,8 +274,14 @@ impl Process {
                 .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
                 .map_err(|_| Error::OUT_OF_MEMORY)?
                 + 1;
-            self.identities
-                .insert(identity, IdentityRecord { id, owner });
+            self.identities.insert(
+                identity,
+                IdentityRecord {
+                    id,
+                    owner,
+                    data: HashMap::new(),
+                },
+            );
             id
         };
         if let Some(entry) = self.entries.get_mut(&id) {
@@ -285,17 +309,37 @@ impl Process {
     }
 
     fn prune_identities(&mut self) {
+        let mut discarded = Vec::new();
+        self.collect_retired(&mut discarded);
+        while let Some(reference) = discarded.pop() {
+            self.release_one(reference, &mut discarded)
+                .expect("private data retains a valid COM reference");
+        }
+    }
+
+    fn collect_retired(&mut self, discarded: &mut Vec<InterfaceRef>) {
         if self.retired == 0 {
             return;
         }
         let previous = self.identities.len();
         self.identities.retain(|_, record| {
-            record
+            let live = record
                 .owner
                 .as_ref()
-                .is_none_or(|owner| owner.strong_count() != 0)
+                .is_none_or(|owner| owner.strong_count() != 0);
+            if !live {
+                discarded.extend(record.references());
+            }
+            live
         });
         self.retired -= previous - self.identities.len();
+    }
+
+    fn retain_reference(&mut self, reference: InterfaceRef) -> Result<u32> {
+        self.object(reference)?;
+        let entry = self.entries.get_mut(&reference.id).ok_or(POINTER)?;
+        entry.refs = entry.refs.checked_add(1).ok_or(Error::OUT_OF_MEMORY)?;
+        Ok(entry.refs)
     }
 
     fn object(&self, reference: InterfaceRef) -> Result<&Object> {
@@ -308,6 +352,27 @@ impl Process {
     }
 
     fn release(&mut self, reference: InterfaceRef) -> Result<u32> {
+        let mut discarded = Vec::new();
+        let count = self.release_one(reference, &mut discarded)?;
+        if count == 0
+            && matches!(
+                reference.interface,
+                Interface::Device | Interface::DeviceContext | Interface::CommandList
+            )
+        {
+            self.collect_retired(&mut discarded);
+        }
+        while let Some(reference) = discarded.pop() {
+            self.release_one(reference, &mut discarded)?;
+        }
+        Ok(count)
+    }
+
+    fn release_one(
+        &mut self,
+        reference: InterfaceRef,
+        discarded: &mut Vec<InterfaceRef>,
+    ) -> Result<u32> {
         self.object(reference)?;
         let entry = self.entries.get_mut(&reference.id).ok_or(POINTER)?;
         entry.refs -= 1;
@@ -321,15 +386,10 @@ impl Process {
             .as_ref()
             .is_none_or(|owner| owner.strong_count() == 0)
         {
-            self.identities.remove(&identity);
+            let expired = self.identities.remove(&identity).ok_or(POINTER)?;
+            discarded.extend(expired.references());
         } else {
             self.retired += 1;
-        }
-        if matches!(
-            identity.interface,
-            Interface::Device | Interface::DeviceContext | Interface::CommandList
-        ) {
-            self.prune_identities();
         }
         Ok(0)
     }
@@ -419,7 +479,7 @@ impl Process {
     ) -> Result<u64> {
         memory::span(host, address, memory::pointer_bytes(host))?;
         let reference = host.interface(address)?;
-        let object = self.object(reference)?.clone();
+        self.object(reference)?;
         if slot >= reference.interface.slots() {
             return Err(NO_INTERFACE);
         }
@@ -427,25 +487,34 @@ impl Process {
         match slot {
             0 => {
                 args.count(2)?;
-                let iid = memory::iid(host, args[0])?;
-                self.output(host, args[1], object, iid)?;
-                Ok(0)
+                let pointer = memory::pointer_bytes(host);
+                memory::validate_output(host, args[1], pointer)?;
+                let iid = Interface::from_iid(&memory::read(host, args[0])?);
+                let object = self.object(reference)?;
+                if let Some(iid) = iid.filter(|iid| object.vtable(*iid).is_some()) {
+                    self.output(host, args[1], object.clone(), iid)?;
+                    return Ok(0);
+                }
+                self.output_optional(host, args[1], None, Interface::Unknown)?;
+                Err(NO_INTERFACE)
             }
             1 => {
                 args.count(0)?;
-                self.export(object, reference.interface)?;
-                Ok(u64::from(self.entries[&reference.id].refs))
+                self.retain_reference(reference).map(u64::from)
             }
             2 => {
                 args.count(0)?;
-                drop(object);
                 let remaining = self.release(reference)?;
                 if remaining == 0 && !self.mappings.is_empty() {
-                    self.release_mappings(host, reference.id);
+                    self.release_orphaned_mappings(host);
                 }
                 Ok(u64::from(remaining))
             }
             _ => {
+                if let Some(operation) = private_data::Operation::slot(reference.interface, slot) {
+                    return self.private_data(host, reference, operation, args);
+                }
+                let object = self.object(reference)?.clone();
                 let result = self
                     .invoke_method(host, renderer, reference, object, slot, args)
                     .await;
@@ -453,6 +522,9 @@ impl Process {
                     && slot == ContextMethod::ClearState as u32
                 {
                     self.prune_identities();
+                    if !self.mappings.is_empty() {
+                        self.release_orphaned_mappings(host);
+                    }
                 }
                 result
             }

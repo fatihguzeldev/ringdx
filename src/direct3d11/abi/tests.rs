@@ -66,6 +66,9 @@ impl Host for Guest {
     fn validate_read(&self, address: u64, len: usize) -> Result<()> {
         self.range(address, len).map(|_| ())
     }
+    fn validate_write(&self, address: u64, len: usize) -> Result<()> {
+        self.range(address, len).map(|_| ())
+    }
     fn read(&self, address: u64, bytes: &mut [u8]) -> Result<()> {
         bytes.copy_from_slice(&self.memory[self.range(address, bytes.len())?]);
         Ok(())
@@ -811,5 +814,69 @@ fn guest_graphics_state_getters_return_the_still_bound_object_and_descriptor() {
         assert_eq!(memory::pointer(&host, out).unwrap(), sampler);
         ready(process.invoke(&mut host, &mut backend, sampler, 7, &[decoded])).unwrap();
         assert_eq!(memory::read_vec(&host, decoded, raw.len()).unwrap(), raw);
+    }
+}
+
+#[test]
+fn guest_private_data_owns_interface_references_and_reports_output_sizes() {
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let mut host = Guest::new(width);
+        let factory = factory();
+        let mut process = Process::new(factory.clone());
+        let mut backend = Backend;
+        let device = Device::new(factory.enum_adapter(0).unwrap(), &backend);
+        let out = host.base + 24;
+        process
+            .output(&mut host, out, Object::Device(device), Interface::Device)
+            .unwrap();
+        let device = memory::pointer(&host, out).unwrap();
+        ready(process.invoke(&mut host, &mut backend, device, 40, &[out])).unwrap();
+        let context = memory::pointer(&host, out).unwrap();
+        let key = host.store(0, &[0x7a; 16]);
+        let source = host.store(64, b"ringdx");
+        let size = host.store(128, &2u32.to_le_bytes());
+        ready(process.invoke(&mut host, &mut backend, device, 35, &[key, 6, source])).unwrap();
+        assert_eq!(
+            ready(process.invoke(&mut host, &mut backend, device, 34, &[key, size, out])),
+            Err(Error(0x887a0003))
+        );
+        assert_eq!(u32::from_le_bytes(memory::read(&host, size).unwrap()), 6);
+        ready(process.invoke(&mut host, &mut backend, device, 34, &[key, size, out])).unwrap();
+        assert_eq!(memory::read::<6>(&host, out).unwrap(), *b"ringdx");
+
+        let buffer_desc = [16u32, 0, 1, 0, 0, 0].map(u32::to_le_bytes).concat();
+        let buffer_desc = host.store(192, &buffer_desc);
+        ready(process.invoke(&mut host, &mut backend, device, 3, &[buffer_desc, 0, out])).unwrap();
+        let buffer = memory::pointer(&host, out).unwrap();
+        ready(process.invoke(&mut host, &mut backend, context, 6, &[key, buffer])).unwrap();
+        assert_eq!(
+            ready(process.invoke(&mut host, &mut backend, buffer, 2, &[])),
+            Ok(1)
+        );
+        let width = memory::pointer_bytes(&host) as u32;
+        host.store(128, &width.to_le_bytes());
+        ready(process.invoke(&mut host, &mut backend, context, 4, &[key, size, out])).unwrap();
+        assert_eq!(memory::pointer(&host, out).unwrap(), buffer);
+
+        assert_eq!(
+            ready(process.invoke(&mut host, &mut backend, buffer, 2, &[])),
+            Ok(1)
+        );
+        ready(process.invoke(&mut host, &mut backend, context, 6, &[key, 0])).unwrap();
+        assert_eq!(
+            ready(process.invoke(&mut host, &mut backend, buffer, 1, &[])),
+            Err(POINTER)
+        );
+        assert_eq!(
+            ready(process.invoke(&mut host, &mut backend, context, 4, &[key, size, out])),
+            Err(Error(0x887a0002))
+        );
+        assert_eq!(u32::from_le_bytes(memory::read(&host, size).unwrap()), 0);
+
+        assert_eq!(
+            ready(process.invoke(&mut host, &mut backend, device, 0, &[key, out])),
+            Err(NO_INTERFACE)
+        );
+        assert_eq!(memory::pointer(&host, out).unwrap(), 0);
     }
 }

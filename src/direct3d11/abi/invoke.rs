@@ -687,6 +687,7 @@ impl Process {
             }
             ContextMethod::FinishCommandList => {
                 args.count(2)?;
+                memory::validate_output(host, args[1], memory::pointer_bytes(host))?;
                 let Object::Deferred(ctx) = &context else {
                     return Err(Error::INVALID_CALL);
                 };

@@ -78,11 +78,11 @@ impl Process {
     fn check_outputs(&self, host: &impl Host, outputs: Outputs) -> Result<()> {
         for address in [outputs.swap, outputs.device, outputs.context] {
             if address != 0 {
-                memory::span(host, address, memory::pointer_bytes(host))?;
+                memory::validate_output(host, address, memory::pointer_bytes(host))?;
             }
         }
         if outputs.level != 0 {
-            memory::span(host, outputs.level, 4)?;
+            memory::validate_output(host, outputs.level, 4)?;
         }
         Ok(())
     }

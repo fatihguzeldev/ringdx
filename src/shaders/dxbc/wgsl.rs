@@ -638,7 +638,7 @@ fn emit_pixel(result: &mut String, shader: &Shader, varyings: &[Varying<'_>]) {
     emit_program(result, shader);
     if outputs {
         result.push_str("var out: PixelOutputs;\n");
-        for (slot, ty) in targets {
+        for (slot, ty) in targets.clone() {
             writeln!(result, "out.color{slot} = bitcast<{ty}>(o{slot});").unwrap();
         }
         if depth {
@@ -656,14 +656,8 @@ fn emit_pixel(result: &mut String, shader: &Shader, varyings: &[Varying<'_>]) {
         "PixelOutputs"
     } else {
         result.push_str("struct Depth24Outputs {\n");
-        for (slot, _) in shader
-            .program
-            .declared_outputs
-            .iter()
-            .enumerate()
-            .filter(|&(_, &mask)| mask != 0)
-        {
-            writeln!(result, "@location({slot}) color{slot}: {FLOAT},").unwrap();
+        for (slot, ty) in targets.clone() {
+            writeln!(result, "@location({slot}) color{slot}: {ty},").unwrap();
         }
         result.push_str("@builtin(frag_depth) depth: f32,\n}\n");
         "Depth24Outputs"
@@ -680,13 +674,7 @@ fn emit_pixel(result: &mut String, shader: &Shader, varyings: &[Varying<'_>]) {
         writeln!(result, "var out: {depth_result};").unwrap();
         if outputs {
             result.push_str("let colors = dx_pixel_body(biased);\n");
-            for (slot, _) in shader
-                .program
-                .declared_outputs
-                .iter()
-                .enumerate()
-                .filter(|&(_, &mask)| mask != 0)
-            {
+            for (slot, _) in targets {
                 writeln!(result, "out.color{slot} = colors.color{slot};").unwrap();
             }
         } else {

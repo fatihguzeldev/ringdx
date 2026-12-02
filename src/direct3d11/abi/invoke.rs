@@ -160,6 +160,22 @@ impl Process {
             }
             Object::CommandList(list) if slot == 3 => self.child_device(host, args, list.device()),
             Object::CommandList(_) if slot == 7 => Ok(0),
+            Object::Shader(shader) if slot == 3 => self.child_device(host, args, shader.device()),
+            Object::InputLayout(layout) if slot == 3 => {
+                self.child_device(host, args, layout.device())
+            }
+            Object::Query(query) => match slot {
+                3 => self.child_device(host, args, query.device()),
+                7 => {
+                    args.count(0)?;
+                    Ok(query.size().into())
+                }
+                8 => {
+                    args.count(1)?;
+                    memory::bytes(host, args[0], &query.desc())
+                }
+                _ => Err(NOT_IMPLEMENTED),
+            },
             _ => Err(NOT_IMPLEMENTED),
         }
     }
@@ -303,6 +319,26 @@ impl Process {
                 memory::bytes(host, args[1], &data)
             }
             DeviceMethod::CreateBuffer => self.create_buffer(host, &device, args),
+            DeviceMethod::CreateVertexShader
+            | DeviceMethod::CreatePixelShader
+            | DeviceMethod::CreateGeometryShader
+            | DeviceMethod::CreateHullShader
+            | DeviceMethod::CreateDomainShader
+            | DeviceMethod::CreateComputeShader => self.create_shader(host, &device, method, args),
+            DeviceMethod::CreateInputLayout => self.create_input_layout(host, &device, args),
+            DeviceMethod::CreateGeometryShaderWithStreamOutput => {
+                self.create_geometry_with_output(host, &device, args)
+            }
+            DeviceMethod::CreateQuery | DeviceMethod::CreatePredicate => {
+                self.create_query(host, &device, method, args)
+            }
+            DeviceMethod::CheckCounterInfo => {
+                args.count(1)?;
+                memory::bytes(host, args[0], &[0; 12])
+            }
+            DeviceMethod::CreateCounter | DeviceMethod::CheckCounter => {
+                Err(Error::INVALID_ARGUMENT)
+            }
             _ => Err(NOT_IMPLEMENTED),
         }
     }
@@ -372,6 +408,41 @@ impl Process {
             };
         }
         match method {
+            ContextMethod::VSSetShader
+            | ContextMethod::PSSetShader
+            | ContextMethod::GSSetShader
+            | ContextMethod::HSSetShader
+            | ContextMethod::DSSetShader
+            | ContextMethod::CSSetShader => {
+                return self.bind_shader(host, &context, method, args);
+            }
+            ContextMethod::VSGetShader
+            | ContextMethod::PSGetShader
+            | ContextMethod::GSGetShader
+            | ContextMethod::HSGetShader
+            | ContextMethod::DSGetShader
+            | ContextMethod::CSGetShader => {
+                return self.get_shader(host, &context, method, args);
+            }
+            ContextMethod::IASetInputLayout => {
+                args.count(1)?;
+                let layout = self.input_layout(host, args[0])?;
+                call!(set_input_layout(layout.as_ref()))?;
+            }
+            ContextMethod::IAGetInputLayout => {
+                args.count(1)?;
+                let layout = match &context {
+                    Object::Immediate(ctx) => ctx.input_layout(),
+                    Object::Deferred(ctx) => ctx.borrow().state_context().input_layout(),
+                    _ => unreachable!(),
+                };
+                return self.output_optional(
+                    host,
+                    args[0],
+                    layout.map(Object::InputLayout),
+                    Interface::InputLayout,
+                );
+            }
             ContextMethod::GetDevice => {
                 let device = match &context {
                     Object::Immediate(ctx) => ctx.device(),
@@ -399,7 +470,28 @@ impl Process {
             }
             ContextMethod::IASetPrimitiveTopology => {
                 args.count(1)?;
-                call!(set_topology(topology(args.u32(0))?))?;
+                let topology = args.u32(0);
+                if (33..=64).contains(&topology) {
+                    call!(set_patch_topology(Some((topology - 32) as u8)))?;
+                } else {
+                    call!(set_topology(decode_topology(topology)?))?;
+                }
+            }
+            ContextMethod::IAGetPrimitiveTopology => {
+                args.count(1)?;
+                let (patch, topology) = match &context {
+                    Object::Immediate(ctx) => (ctx.patch_topology(), ctx.topology()),
+                    Object::Deferred(ctx) => {
+                        let ctx = ctx.borrow();
+                        (ctx.patch_topology(), ctx.topology())
+                    }
+                    _ => unreachable!(),
+                };
+                let value = patch.map_or_else(
+                    || encode_topology(topology),
+                    |points| u32::from(points) + 32,
+                );
+                return memory::bytes(host, args[0], &value.to_le_bytes());
             }
             ContextMethod::IASetIndexBuffer => {
                 args.count(3)?;
@@ -477,6 +569,13 @@ impl Process {
                 args.count(3)?;
                 call!(submit dispatch([args.u32(0), args.u32(1), args.u32(2)]))?;
             }
+            ContextMethod::Begin
+            | ContextMethod::End
+            | ContextMethod::GetData
+            | ContextMethod::GetPredication
+            | ContextMethod::SetPredication => {
+                return self.query_call(host, renderer, &context, method, args);
+            }
             ContextMethod::FinishCommandList => {
                 args.count(2)?;
                 let Object::Deferred(ctx) = &context else {
@@ -517,7 +616,7 @@ impl Process {
     }
 }
 
-fn topology(value: u32) -> Result<Option<Assembly>> {
+fn decode_topology(value: u32) -> Result<Option<Assembly>> {
     Ok(Some(match value {
         0 => return Ok(None),
         1 => Assembly::Points,
@@ -527,6 +626,17 @@ fn topology(value: u32) -> Result<Option<Assembly>> {
         5 => Assembly::TriangleStrip,
         _ => return Err(Error::INVALID_ARGUMENT),
     }))
+}
+
+fn encode_topology(topology: Option<Assembly>) -> u32 {
+    match topology {
+        None => 0,
+        Some(Assembly::Points) => 1,
+        Some(Assembly::Lines) => 2,
+        Some(Assembly::LineStrip) => 3,
+        Some(Assembly::Triangles) => 4,
+        Some(Assembly::TriangleStrip) => 5,
+    }
 }
 
 fn decode_usage(usage: u32, access: u32) -> Result<BufferUsage> {

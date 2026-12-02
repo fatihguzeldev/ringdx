@@ -258,3 +258,67 @@ fn swap_chain_desc_and_feature_level_list_decode_guest_pointer_width() {
         );
     }
 }
+
+#[test]
+fn guest_shader_layout_binding_and_patch_list_use_device_and_context_slots() {
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let mut host = Guest::new(width);
+        let factory = factory();
+        let mut process = Process::new(factory.clone());
+        let mut backend = Backend;
+        let device = Device::new(factory.enum_adapter(0).unwrap(), &backend);
+        let out = host.base + 24;
+        process
+            .output(&mut host, out, Object::Device(device), Interface::Device)
+            .unwrap();
+        let device = memory::pointer(&host, out).unwrap();
+        ready(process.invoke(&mut host, &mut backend, device, 40, &[out])).unwrap();
+        let context = memory::pointer(&host, out).unwrap();
+        let bytecode = crate::direct3d11::test_dxbc::vertex_shader();
+        let size = bytecode.len() as u64;
+        let bytecode = host.store(192, &bytecode);
+        ready(process.invoke(
+            &mut host,
+            &mut backend,
+            device,
+            12,
+            &[bytecode, size, 0, out],
+        ))
+        .unwrap();
+        let vertex_shader = memory::pointer(&host, out).unwrap();
+        ready(process.invoke(&mut host, &mut backend, context, 11, &[vertex_shader, 0, 0]))
+            .unwrap();
+        ready(process.invoke(&mut host, &mut backend, context, 76, &[out, 0, 0])).unwrap();
+        assert_eq!(memory::pointer(&host, out).unwrap(), vertex_shader);
+
+        let position = host.store(40, b"POSITION\0");
+        let color = host.store(52, b"COLOR\0");
+        let pointer_len = memory::pointer_bytes(&host);
+        let stride = pointer_len + 24;
+        let mut elements = [0; 64];
+        for (index, name) in [position, color].into_iter().enumerate() {
+            let element = &mut elements[index * stride..][..stride];
+            element[..pointer_len].copy_from_slice(&name.to_le_bytes()[..pointer_len]);
+            element[pointer_len + 4..pointer_len + 8].copy_from_slice(&2u32.to_le_bytes());
+            let offset = index as u32 * 16;
+            element[pointer_len + 12..pointer_len + 16].copy_from_slice(&offset.to_le_bytes());
+        }
+        let desc = host.store(64, &elements);
+        ready(process.invoke(
+            &mut host,
+            &mut backend,
+            device,
+            11,
+            &[desc, 2, bytecode, size, out],
+        ))
+        .unwrap();
+        let layout = memory::pointer(&host, out).unwrap();
+        ready(process.invoke(&mut host, &mut backend, context, 17, &[layout])).unwrap();
+        ready(process.invoke(&mut host, &mut backend, context, 78, &[out])).unwrap();
+        assert_eq!(memory::pointer(&host, out).unwrap(), layout);
+
+        ready(process.invoke(&mut host, &mut backend, context, 24, &[35])).unwrap();
+        ready(process.invoke(&mut host, &mut backend, context, 83, &[out])).unwrap();
+        assert_eq!(u32::from_le_bytes(memory::read(&host, out).unwrap()), 35);
+    }
+}

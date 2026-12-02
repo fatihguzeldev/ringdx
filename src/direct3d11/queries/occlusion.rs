@@ -12,7 +12,7 @@ use std::{
 };
 
 #[derive(Clone)]
-pub struct OcclusionPredicate(Device, Rc<RefCell<State>>);
+pub struct OcclusionPredicate(Device, Rc<RefCell<State>>, bool);
 
 enum State {
     Fresh,
@@ -27,6 +27,10 @@ enum State {
 }
 
 impl OcclusionPredicate {
+    pub(in crate::direct3d11) fn predicate_hint(&self) -> bool {
+        self.2
+    }
+
     pub fn device(&self) -> Device {
         self.0.clone()
     }
@@ -40,6 +44,7 @@ impl OcclusionPredicate {
 pub(in crate::direct3d11) struct Predication {
     query: Option<Rc<RefCell<State>>>,
     value: bool,
+    hint: bool,
 }
 
 impl Predication {
@@ -47,6 +52,7 @@ impl Predication {
         Self {
             query: query.map(|query| query.1.clone()),
             value,
+            hint: query.is_some_and(OcclusionPredicate::predicate_hint),
         }
     }
 
@@ -100,6 +106,13 @@ impl ContextState {
 
 impl Device {
     pub fn create_occlusion_predicate(&self) -> Result<OcclusionPredicate> {
+        self.create_occlusion_predicate_with_hint(false)
+    }
+
+    pub(in crate::direct3d11) fn create_occlusion_predicate_with_hint(
+        &self,
+        hint: bool,
+    ) -> Result<OcclusionPredicate> {
         self.dxgi_device().check_live()?;
         if !self.2.occlusion_predicates {
             return Err(Error::UNSUPPORTED);
@@ -107,6 +120,7 @@ impl Device {
         Ok(OcclusionPredicate(
             self.clone(),
             Rc::new(RefCell::new(State::Fresh)),
+            hint,
         ))
     }
 }
@@ -130,7 +144,7 @@ impl ImmediateContext {
         let query = binding
             .query
             .as_ref()
-            .map(|query| OcclusionPredicate(self.0.clone(), query.clone()));
+            .map(|query| OcclusionPredicate(self.0.clone(), query.clone(), binding.hint));
         (query, binding.value)
     }
 

@@ -52,6 +52,10 @@ impl order::Marker for GpuOcclusionCount {
 pub struct EventQuery(Device, Rc<RefCell<Option<order::Issued<BlitCompletion>>>>);
 
 impl EventQuery {
+    pub(super) fn same_object(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.1, &other.1)
+    }
+
     pub fn device(&self) -> Device {
         self.0.clone()
     }

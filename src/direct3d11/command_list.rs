@@ -90,6 +90,10 @@ impl Device {
 }
 
 impl DeferredContext {
+    pub(super) fn state_context(&self) -> &ImmediateContext {
+        &self.context
+    }
+
     pub fn device(&self) -> Device {
         self.context.device()
     }

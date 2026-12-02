@@ -1,0 +1,255 @@
+use super::{
+    ContextMethod, DeviceMethod, Error, Host, Interface, NOT_IMPLEMENTED, Object, Process, Result,
+    Value, Write,
+    memory::{self, Arguments},
+};
+use crate::{
+    direct3d11::{
+        Device, EventQuery, OcclusionPredicate, OcclusionQuery, TimestampDisjointQuery,
+        TimestampQuery,
+    },
+    graphics::Renderer,
+};
+
+#[derive(Clone)]
+pub(super) enum Query {
+    Event(EventQuery),
+    Occlusion(OcclusionQuery),
+    Timestamp(TimestampQuery),
+    TimestampDisjoint(TimestampDisjointQuery),
+    Predicate(OcclusionPredicate),
+}
+
+impl Query {
+    pub(super) fn device(&self) -> Device {
+        match self {
+            Self::Event(query) => query.device(),
+            Self::Occlusion(query) => query.device(),
+            Self::Timestamp(query) => query.device(),
+            Self::TimestampDisjoint(query) => query.device(),
+            Self::Predicate(query) => query.device(),
+        }
+    }
+
+    pub(super) fn interface(&self) -> Interface {
+        if matches!(self, Self::Predicate(..)) {
+            Interface::Predicate
+        } else {
+            Interface::Query
+        }
+    }
+
+    pub(super) fn same_object(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Event(a), Self::Event(b)) => a.same_object(b),
+            (Self::Occlusion(a), Self::Occlusion(b)) => a.same_object(b),
+            (Self::Timestamp(a), Self::Timestamp(b)) => a.same_object(b),
+            (Self::TimestampDisjoint(a), Self::TimestampDisjoint(b)) => a.same_object(b),
+            (Self::Predicate(a), Self::Predicate(b)) => a.same_object(b),
+            _ => false,
+        }
+    }
+
+    pub(super) fn size(&self) -> u32 {
+        match self {
+            Self::Event(_) | Self::Predicate(..) => 4,
+            Self::Occlusion(_) | Self::Timestamp(_) => 8,
+            Self::TimestampDisjoint(_) => 16,
+        }
+    }
+
+    pub(super) fn desc(&self) -> [u8; 8] {
+        let (kind, flags): (u32, u32) = match self {
+            Self::Event(_) => (0, 0),
+            Self::Occlusion(_) => (1, 0),
+            Self::Timestamp(_) => (2, 0),
+            Self::TimestampDisjoint(_) => (3, 0),
+            Self::Predicate(query) => (5, u32::from(query.predicate_hint())),
+        };
+        let mut desc = [0; 8];
+        desc[..4].copy_from_slice(&kind.to_le_bytes());
+        desc[4..].copy_from_slice(&flags.to_le_bytes());
+        desc
+    }
+}
+
+impl Process {
+    pub(super) fn create_query(
+        &mut self,
+        host: &mut impl Host,
+        device: &Device,
+        method: DeviceMethod,
+        args: Arguments<'_>,
+    ) -> Result<u64> {
+        args.count(2)?;
+        let bytes = memory::read::<8>(host, args[0])?;
+        let kind = memory::at_u32(&bytes, 0);
+        let flags = memory::at_u32(&bytes, 4);
+        let query = match (method, kind, flags) {
+            (DeviceMethod::CreateQuery, 0, 0) => Query::Event(device.create_event_query()?),
+            (DeviceMethod::CreateQuery, 1, 0) => Query::Occlusion(device.create_occlusion_query()?),
+            (DeviceMethod::CreateQuery, 2, 0) => Query::Timestamp(device.create_timestamp_query()?),
+            (DeviceMethod::CreateQuery, 3, 0) => {
+                Query::TimestampDisjoint(device.create_timestamp_disjoint_query()?)
+            }
+            (DeviceMethod::CreatePredicate, 5, 0 | 1) => {
+                Query::Predicate(device.create_occlusion_predicate_with_hint(flags != 0)?)
+            }
+            _ => return Err(Error::INVALID_ARGUMENT),
+        };
+        if args[1] == 0 {
+            return Ok(1);
+        }
+        let interface = query.interface();
+        self.output(host, args[1], Object::Query(query), interface)?;
+        Ok(0)
+    }
+
+    pub(super) fn query_call(
+        &mut self,
+        host: &mut impl Host,
+        renderer: &mut impl Renderer,
+        context: &Object,
+        method: ContextMethod,
+        args: Arguments<'_>,
+    ) -> Result<u64> {
+        if method == ContextMethod::GetPredication {
+            args.count(2)?;
+            let (query, value) = match context {
+                Object::Immediate(ctx) => ctx.predication(),
+                Object::Deferred(ctx) => ctx.borrow().predication(),
+                _ => unreachable!(),
+            };
+            let mut writes = Vec::with_capacity(2);
+            let value_bytes = u32::from(value).to_le_bytes();
+            if args[1] != 0 {
+                memory::span(host, args[1], 4)?;
+                writes.push(Write {
+                    address: args[1],
+                    value: Value::Bytes(&value_bytes),
+                });
+            }
+            if args[0] != 0 {
+                memory::span(host, args[0], memory::pointer_bytes(host))?;
+                let reference = query
+                    .map(|query| {
+                        self.export(Object::Query(Query::Predicate(query)), Interface::Predicate)
+                    })
+                    .transpose()?;
+                writes.push(Write {
+                    address: args[0],
+                    value: Value::Interface(reference),
+                });
+            }
+            self.publish(host, &writes)?;
+            return Ok(0);
+        }
+        if method == ContextMethod::SetPredication {
+            args.count(2)?;
+            let query = if args[0] == 0 {
+                None
+            } else {
+                let Object::Query(Query::Predicate(query)) =
+                    self.get(host, args[0], Interface::Predicate)?
+                else {
+                    return Err(Error::INVALID_ARGUMENT);
+                };
+                Some(query)
+            };
+            let value = args.u32(1) != 0;
+            match context {
+                Object::Immediate(ctx) => ctx.set_predication(query.as_ref(), value)?,
+                Object::Deferred(ctx) => ctx.borrow_mut().set_predication(query.as_ref(), value)?,
+                _ => unreachable!(),
+            }
+            return Ok(0);
+        }
+        args.count(if method == ContextMethod::GetData {
+            4
+        } else {
+            1
+        })?;
+        let Object::Query(query) = self.get(host, args[0], Interface::Asynchronous)? else {
+            return Err(Error::INVALID_ARGUMENT);
+        };
+        match (context, method, &query) {
+            (Object::Immediate(ctx), ContextMethod::Begin, Query::Occlusion(query)) => {
+                ctx.begin_occlusion_query(query)?
+            }
+            (Object::Immediate(ctx), ContextMethod::Begin, Query::Predicate(query)) => {
+                ctx.begin_occlusion_predicate(query)?
+            }
+            (Object::Immediate(ctx), ContextMethod::Begin, Query::TimestampDisjoint(query)) => {
+                ctx.begin_timestamp_disjoint(renderer, query)?
+            }
+            (Object::Immediate(ctx), ContextMethod::End, Query::Event(query)) => {
+                ctx.end_event(renderer, query)?
+            }
+            (Object::Immediate(ctx), ContextMethod::End, Query::Occlusion(query)) => {
+                ctx.end_occlusion_query(renderer, query)?
+            }
+            (Object::Immediate(ctx), ContextMethod::End, Query::Predicate(query)) => {
+                ctx.end_occlusion_predicate(renderer, query)?
+            }
+            (Object::Immediate(ctx), ContextMethod::End, Query::Timestamp(query)) => {
+                ctx.end_timestamp(renderer, query)?
+            }
+            (Object::Immediate(ctx), ContextMethod::End, Query::TimestampDisjoint(query)) => {
+                ctx.end_timestamp_disjoint(renderer, query)?
+            }
+            (Object::Deferred(ctx), ContextMethod::Begin, Query::Occlusion(query)) => {
+                ctx.borrow_mut().begin_occlusion_query(query)?
+            }
+            (Object::Deferred(ctx), ContextMethod::Begin, Query::Predicate(query)) => {
+                ctx.borrow_mut().begin_occlusion_predicate(query)?
+            }
+            (Object::Deferred(ctx), ContextMethod::End, Query::Occlusion(query)) => {
+                ctx.borrow_mut().end_occlusion_query(query)?
+            }
+            (Object::Deferred(ctx), ContextMethod::End, Query::Predicate(query)) => {
+                ctx.borrow_mut().end_occlusion_predicate(query)?
+            }
+            (Object::Deferred(ctx), ContextMethod::End, Query::Event(query)) => {
+                ctx.borrow_mut().end_event(query)?
+            }
+            (Object::Deferred(ctx), ContextMethod::End, Query::Timestamp(query)) => {
+                ctx.borrow_mut().end_timestamp(query)?
+            }
+            (Object::Immediate(ctx), ContextMethod::GetData, query) => {
+                let length = if args[1] == 0 { 0 } else { query.size() };
+                if length != args.u32(2) || args.u32(3) & !1 != 0 {
+                    return Err(Error::INVALID_ARGUMENT);
+                }
+                let mut data = [0; 16];
+                let ready = match query {
+                    Query::Event(query) => ctx
+                        .get_event_data(query)?
+                        .then(|| data[..4].copy_from_slice(&1u32.to_le_bytes())),
+                    Query::Occlusion(query) => ctx
+                        .get_occlusion_query_data(query)?
+                        .map(|count| data[..8].copy_from_slice(&count.to_le_bytes())),
+                    Query::Predicate(query) => ctx
+                        .get_occlusion_predicate_data(query)?
+                        .map(|value| data[..4].copy_from_slice(&u32::from(value).to_le_bytes())),
+                    Query::Timestamp(query) => ctx
+                        .get_timestamp_data(query)?
+                        .map(|time| data[..8].copy_from_slice(&time.to_le_bytes())),
+                    Query::TimestampDisjoint(query) => {
+                        ctx.get_timestamp_disjoint_data(query)?.map(|result| {
+                            data[..8].copy_from_slice(&result.frequency.to_le_bytes());
+                            data[8..12].copy_from_slice(&u32::from(result.disjoint).to_le_bytes());
+                        })
+                    }
+                };
+                if ready.is_none() {
+                    return Ok(1);
+                }
+                if length != 0 {
+                    memory::bytes(host, args[1], &data[..length as usize])?;
+                }
+            }
+            _ => return Err(NOT_IMPLEMENTED),
+        }
+        Ok(0)
+    }
+}

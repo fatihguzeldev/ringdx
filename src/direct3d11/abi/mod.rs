@@ -13,6 +13,8 @@ mod creation;
 mod interfaces;
 mod invoke;
 mod memory;
+mod queries;
+mod shaders;
 
 pub use interfaces::{ContextMethod, DeviceMethod, Interface, SwapChainMethod};
 
@@ -67,6 +69,9 @@ enum Object {
     Buffer(Buffer),
     BackBuffer(Texture2D),
     CommandList(CommandList),
+    Query(queries::Query),
+    Shader(shaders::Shader),
+    InputLayout(super::InputLayout),
 }
 
 #[derive(Clone, Copy, Eq, Hash, PartialEq)]
@@ -87,6 +92,9 @@ impl Object {
             Self::Buffer(_) => Interface::Buffer,
             Self::BackBuffer(_) => Interface::Texture2D,
             Self::CommandList(_) => Interface::CommandList,
+            Self::Query(query) => query.interface(),
+            Self::Shader(shader) => shader.interface(),
+            Self::InputLayout(_) => Interface::InputLayout,
         }
     }
 
@@ -118,6 +126,9 @@ impl Object {
             (Self::SwapChain(a), Self::SwapChain(b)) => Rc::ptr_eq(a, b),
             (Self::BackBuffer(a), Self::BackBuffer(b)) => a.same_object(b),
             (Self::CommandList(a), Self::CommandList(b)) => a.same_object(b),
+            (Self::Query(a), Self::Query(b)) => a.same_object(b),
+            (Self::Shader(a), Self::Shader(b)) => a.same_object(b),
+            (Self::InputLayout(a), Self::InputLayout(b)) => a.same_object(b),
             _ => false,
         }
     }
@@ -246,6 +257,27 @@ impl Process {
                 value: Value::Interface(Some(reference)),
             }],
         )
+    }
+
+    fn output_optional(
+        &mut self,
+        host: &mut impl Host,
+        address: u64,
+        object: Option<Object>,
+        interface: Interface,
+    ) -> Result<u64> {
+        memory::span(host, address, memory::pointer_bytes(host))?;
+        let reference = object
+            .map(|object| self.export(object, interface))
+            .transpose()?;
+        self.publish(
+            host,
+            &[Write {
+                address,
+                value: Value::Interface(reference),
+            }],
+        )?;
+        Ok(0)
     }
 
     fn get(&self, host: &impl Host, address: u64, interface: Interface) -> Result<Object> {

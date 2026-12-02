@@ -41,12 +41,20 @@ impl Marker for DisjointMarkers {
 }
 
 impl TimestampQuery {
+    pub(in crate::direct3d11) fn same_object(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.1, &other.1)
+    }
+
     pub fn device(&self) -> Device {
         self.0.clone()
     }
 }
 
 impl TimestampDisjointQuery {
+    pub(in crate::direct3d11) fn same_object(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.1, &other.1)
+    }
+
     pub fn device(&self) -> Device {
         self.0.clone()
     }

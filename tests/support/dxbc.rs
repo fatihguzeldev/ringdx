@@ -1314,6 +1314,18 @@ pub fn constant_pixel_shader() -> Vec<u8> {
 
 #[allow(dead_code)]
 pub fn full_constant_shader(pixel: bool, uavs: u32) -> Vec<u8> {
+    constant_shader_resources(pixel, uavs, &[])
+}
+
+#[allow(dead_code)]
+pub const VERTEX_CAPTURE_SRVS: [u32; 7] = [0, 1, 2, 3, 5, 6, 127];
+
+#[allow(dead_code)]
+pub fn vertex_capture_resource_shader() -> Vec<u8> {
+    constant_shader_resources(false, 0, &VERTEX_CAPTURE_SRVS)
+}
+
+fn constant_shader_resources(pixel: bool, uavs: u32, buffers: &[u32]) -> Vec<u8> {
     let mut code = Vec::new();
     for slot in 0..14 {
         code.extend([
@@ -1325,6 +1337,13 @@ pub fn full_constant_shader(pixel: bool, uavs: u32) -> Vec<u8> {
     }
     for slot in 1..=uavs {
         code.extend([0x0300_009d, 0x0011_e000, slot]);
+    }
+    for &slot in buffers {
+        if slot == 5 {
+            code.extend([0x0400_00a2, 0x0010_7000, slot, 8]); // StructuredBuffer<float2>
+        } else {
+            code.extend([0x0300_00a1, 0x0010_7000, slot]); // ByteAddressBuffer
+        }
     }
     if pixel {
         code.extend([0x0300_1062, 0x0010_10f2, 1, 0x0300_0065, 0x0010_20f2, 0]);
@@ -1342,7 +1361,15 @@ pub fn full_constant_shader(pixel: bool, uavs: u32) -> Vec<u8> {
             1,
         ]);
     }
-    code.extend([0x0200_0068, 1, 0x0500_0036, 0x0010_00f2, 0, 0x4001, 0]);
+    code.extend([
+        0x0200_0068,
+        if buffers.is_empty() { 1 } else { 2 },
+        0x0500_0036,
+        0x0010_00f2,
+        0,
+        0x4001,
+        0,
+    ]);
     for slot in 0..14 {
         code.extend([
             0x0800_0000,
@@ -1365,6 +1392,34 @@ pub fn full_constant_shader(pixel: bool, uavs: u32) -> Vec<u8> {
         13,
         1,
     ]);
+    for &slot in buffers {
+        if slot == 5 {
+            // ld_structured r1.y, l(0), l(4), t5.x
+            code.extend([
+                0x0900_00a7,
+                0x0010_0022,
+                1,
+                0x4001,
+                0,
+                0x4001,
+                4,
+                0x0010_7006,
+                slot,
+            ]);
+        } else {
+            // Read past a one-word view at t6 while its backing allocation holds another word.
+            code.extend([
+                0x0700_00a5,
+                0x0010_0022,
+                1,
+                0x4001,
+                if slot == 6 { 4 } else { 0 },
+                0x0010_7006,
+                slot,
+            ]);
+        }
+        code.extend([0x0700_0000, 0x0010_0022, 0, 0x0010_0e46, 0, 0x0010_0e46, 1]); // add r0.y, r0, r1
+    }
     for slot in 1..=uavs {
         code.extend([0x0700_00a6, 0x0011_e012, slot, 0x4001, 0, 0x4001, slot]);
     }

@@ -1824,6 +1824,16 @@ impl Probe {
 #[wasm_bindgen]
 impl Probe {
     pub async fn verify_d3d11_constant_spill(&mut self) -> Result<(), JsValue> {
+        self.verify_d3d11_constant_spill_internal(false).await
+    }
+
+    pub async fn verify_d3d11_vertex_capture_bindings(&mut self) -> Result<(), JsValue> {
+        self.verify_d3d11_constant_spill_internal(true).await
+    }
+}
+
+impl Probe {
+    async fn verify_d3d11_constant_spill_internal(&mut self, vertex_resources: bool) -> Result<(), JsValue> {
         use ringdx::{
             direct3d11::{
                 BufferBind, BufferDesc, BufferLayout, BufferUsage, CpuAccess, Device,
@@ -1834,7 +1844,7 @@ impl Probe {
                 Cull, modern::{VertexFormat, Viewport},
                 programmable::Assembly,
             },
-            shaders::ShaderStage,
+            shaders::{ShaderStage, dxbc::ResourceStage},
         };
         let renderer = &mut self.renderer;
         let factory = Factory::new(vec![AdapterDesc::new(157)]).map_err(js)?;
@@ -1848,7 +1858,12 @@ impl Probe {
         let staging = device.create_texture_2d(Texture2DDesc {
             bind: TextureBind(0), usage: TextureUsage::Staging(CpuAccess::Read), ..desc
         }, None).map_err(js)?;
-        let vertex = device.create_vertex_shader(&modern_shader_bytes::full_constant_shader(false, 0)).map_err(js)?;
+        let vertex_code = if vertex_resources {
+            modern_shader_bytes::vertex_capture_resource_shader()
+        } else {
+            modern_shader_bytes::full_constant_shader(false, 0)
+        };
+        let vertex = device.create_vertex_shader(&vertex_code).map_err(js)?;
         let pixel = device.create_pixel_shader(&modern_shader_bytes::full_constant_shader(true, 0)).map_err(js)?;
         let layout = device.create_input_layout(&[InputElement {
             semantic: "POSITION", semantic_index: 0, slot: 0, offset: 0,
@@ -1884,6 +1899,92 @@ impl Probe {
         ctx.set_topology(Some(Assembly::Triangles)).map_err(js)?;
         ctx.set_cull_mode(Cull::None).map_err(js)?;
         ctx.set_viewport(Some(Viewport { x:0., y:0., width:2., height:2., near:0., far:1. })).map_err(js)?;
+
+        if vertex_resources {
+            let buffer_with = |layout, value: f32| {
+                let source = [0f32, 0., 0., value, value, 1., 0., 0.];
+                device
+                    .create_storage_buffer(
+                        BufferDesc {
+                            byte_width: size_of_val(&source) as u32,
+                            bind: BufferBind::SHADER_RESOURCE,
+                            usage: BufferUsage::Default,
+                        },
+                        layout,
+                        Some(bytemuck::bytes_of(&source)),
+                    )
+                    .map_err(js)
+            };
+            for slot in modern_shader_bytes::VERTEX_CAPTURE_SRVS {
+                if slot == 127 {
+                    continue;
+                }
+                let (layout, range) = if slot == 5 {
+                    (BufferLayout::Structured { stride: 8 }, 1..2)
+                } else {
+                    (BufferLayout::Raw, 4..5)
+                };
+                let buffer = buffer_with(layout, 1. / 64.)?;
+                let view = device
+                    .create_buffer_shader_resource_view(&buffer, range)
+                    .map_err(js)?;
+                ctx.set_stage_buffer_resource(ResourceStage::Vertex, slot, Some(&view))
+                    .map_err(js)?;
+            }
+            let highest = buffer_with(BufferLayout::Raw, 0.)?;
+            let replacement = buffer_with(BufferLayout::Raw, 2. / 64.)?;
+            let highest_view = device
+                .create_buffer_shader_resource_view(&highest, 4..5)
+                .map_err(js)?;
+            let rtv = device.create_render_target_view(&image).map_err(js)?;
+            ctx.set_render_target(Some(&rtv)).map_err(js)?;
+            ctx.set_pixel_shader(Some(&pixel)).map_err(js)?;
+
+            for (counted, last_slot, green) in [
+                (false, None, 84),
+                (true, None, 84),
+                (true, Some(&highest_view), 92),
+                (true, None, 84),
+            ] {
+                ctx.set_stage_buffer_resource(ResourceStage::Vertex, 127, last_slot)
+                    .map_err(js)?;
+                if last_slot.is_some() {
+                    ctx.copy_buffer_with_renderer(renderer, &highest, &replacement)
+                        .map_err(js)?;
+                }
+                ctx.clear_render_target_view(renderer, &rtv, [0., 0., 1., 1.])
+                    .map_err(js)?;
+                let query = counted
+                    .then(|| device.create_occlusion_query())
+                    .transpose()
+                    .map_err(js)?;
+                if let Some(query) = &query {
+                    ctx.begin_occlusion_query(query).map_err(js)?;
+                }
+                ctx.draw(renderer, 3, 0).map_err(|err| {
+                    js(format!("VS 14 constants + 7 buffers with counted={counted}: {err:?}"))
+                })?;
+                if let Some(query) = &query {
+                    ctx.end_occlusion_query(renderer, query).map_err(js)?;
+                }
+                ctx.copy_texture_2d(renderer, &staging, &image).map_err(js)?;
+                let read = ctx
+                    .map_texture_2d(renderer, &staging, 0, 0, MapMode::Read)
+                    .await
+                    .map_err(js)?;
+                let actual = &read.bytes().unwrap()[..4];
+                if actual != [64, green, 0, 255] {
+                    return Err(js(format!("VS constants + buffers with counted={counted} rendered {actual:?}")));
+                }
+                read.unmap().map_err(js)?;
+                if let Some(query) = &query
+                    && ctx.get_occlusion_query_data(query).map_err(js)? != Some(4)
+                {
+                    return Err(js("VS constants + buffers skipped the numeric query"));
+                }
+            }
+            return Ok(());
+        }
 
         let packed_pixel = device.create_pixel_shader(&modern_shader_bytes::full_constant_shader(true, 5)).map_err(js)?;
         let buffers = (0..5).map(|_| device.create_storage_buffer(

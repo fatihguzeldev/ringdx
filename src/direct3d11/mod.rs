@@ -228,7 +228,9 @@ impl Device {
         dimension: TextureDimension,
     ) -> Result<RenderTargetView> {
         self.0.check_live()?;
-        if !self.same_object(&resource.device) || !resource.is_writable() {
+        if !self.same_object(&resource.device)
+            || !resource.desc().bind.contains(TextureBind::RENDER_TARGET)
+        {
             return Err(Error::INVALID_ARGUMENT);
         }
         self.render_target_attachment(&resource.storage, mip, layers, dimension)

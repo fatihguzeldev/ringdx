@@ -201,7 +201,9 @@ impl Texture2D {
         }
         let (width, height) = self.dimensions();
         let mut bind = TextureBind(0);
-        if self.is_writable() {
+        if self.is_writable()
+            && !matches!(&self.storage, TextureStorage::BackBuffer(buffer) if !buffer.render_target())
+        {
             bind = bind | TextureBind::RENDER_TARGET;
         }
         if matches!(&self.storage, TextureStorage::BackBuffer(buffer) if buffer.shader_input()) {

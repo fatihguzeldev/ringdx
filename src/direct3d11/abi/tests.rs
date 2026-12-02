@@ -4658,7 +4658,7 @@ fn guest_factory_creates_swap_chains_and_reports_live_descriptions() {
                 "usage {usage:#x}"
             );
         }
-        for usage in [0u32, 0x10, 0x40, 0x420] {
+        for usage in [0u32, 0x40, 0x420] {
             host.store(64 + 36, &usage.to_le_bytes());
             assert_eq!(
                 ready(process.invoke(
@@ -4710,6 +4710,58 @@ fn guest_factory_creates_swap_chains_and_reports_live_descriptions() {
         desc[..4].copy_from_slice(&640u32.to_le_bytes());
         desc[4..8].copy_from_slice(&480u32.to_le_bytes());
         assert_eq!(&host.memory[160..160 + size], &desc[..size]);
+        host.store(64 + 36, &0x10u32.to_le_bytes());
+        assert_eq!(
+            ready(process.invoke(
+                &mut host,
+                &mut backend,
+                factory,
+                10,
+                &[device, input, out_chain]
+            )),
+            Ok(0)
+        );
+        let shader_chain = memory::pointer(&host, out_chain).unwrap();
+        let iid = host.store(296, &Interface::Texture2D.iid());
+        let buffer_out = host.base + 48;
+        assert_eq!(
+            ready(process.invoke(
+                &mut host,
+                &mut backend,
+                shader_chain,
+                9,
+                &[0, iid, buffer_out]
+            )),
+            Ok(0)
+        );
+        let buffer = memory::pointer(&host, buffer_out).unwrap();
+        let Object::Texture2D(texture) = process.get(&host, buffer, Interface::Texture2D).unwrap()
+        else {
+            panic!("swap buffer texture")
+        };
+        assert_eq!(
+            texture.desc().bind,
+            super::super::TextureBind::SHADER_RESOURCE
+        );
+        assert!(
+            texture
+                .device()
+                .create_shader_resource_view(&texture, 0, 1)
+                .is_ok()
+        );
+        assert!(matches!(
+            texture.device().create_render_target_view(&texture),
+            Err(Error::INVALID_ARGUMENT)
+        ));
+        drop(texture);
+        assert_eq!(
+            ready(process.invoke(&mut host, &mut backend, buffer, 2, &[])),
+            Ok(0)
+        );
+        assert_eq!(
+            ready(process.invoke(&mut host, &mut backend, shader_chain, 2, &[])),
+            Ok(0)
+        );
         assert_eq!(
             ready(process.invoke(&mut host, &mut backend, chain, 13, &[0, 12, 8, 89, 0])),
             Ok(0)

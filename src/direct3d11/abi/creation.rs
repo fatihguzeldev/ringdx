@@ -295,7 +295,7 @@ pub(super) fn swap_chain_desc(host: &impl Host, address: u64) -> Result<GuestSwa
     if usage & !VALID_USAGE != 0 {
         return Err(Error::INVALID_CALL);
     }
-    if usage & RENDER_TARGET_OUTPUT == 0 || usage & UNORDERED_ACCESS != 0 {
+    if usage & (RENDER_TARGET_OUTPUT | SHADER_INPUT) == 0 || usage & UNORDERED_ACCESS != 0 {
         return Err(Error::UNSUPPORTED);
     }
     let effect = match word(tail + 4) {

@@ -50,7 +50,7 @@ pub struct BackBuffer {
     lease: Rc<BufferGeneration>,
     device: Device,
     index: usize,
-    shader_input: bool,
+    usage: u32,
 }
 
 impl BackBuffer {
@@ -83,7 +83,11 @@ impl BackBuffer {
     }
 
     pub(crate) fn shader_input(&self) -> bool {
-        self.shader_input
+        self.usage & 0x10 != 0
+    }
+
+    pub(crate) fn render_target(&self) -> bool {
+        self.usage & 0x20 != 0
     }
 
     pub fn same_object(&self, other: &Self) -> bool {
@@ -201,7 +205,7 @@ impl SwapChain {
             lease: self.buffers.clone(),
             device: self.device.clone(),
             index,
-            shader_input: self.details.usage & 0x10 != 0,
+            usage: self.details.usage,
         })
     }
 

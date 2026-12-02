@@ -365,6 +365,7 @@ impl HullShader {
                 kind,
                 layout.domain,
                 PhaseSignatures {
+                    geometry_output: None,
                     input: &input,
                     output: produced,
                     patch: &patch,

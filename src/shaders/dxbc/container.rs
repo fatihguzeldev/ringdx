@@ -110,7 +110,7 @@ type TaggedChunk<'a> = (Chunk<'a>, &'a [u8]);
 #[derive(Default)]
 pub(super) struct Parts<'a> {
     pub(super) program: Option<TaggedChunk<'a>>,
-    aon9: Option<TaggedChunk<'a>>,
+    pub(super) aon9: Option<TaggedChunk<'a>>,
     input: Option<TaggedChunk<'a>>,
     output: Option<TaggedChunk<'a>>,
     patch: Option<TaggedChunk<'a>>,
@@ -122,13 +122,10 @@ impl<'a> Container<'a> {
         let (program, _) = parts
             .program
             .ok_or_else(|| ShaderError::unsupported(0, "no tokenized DXBC program"))?;
-        let (input, input_tag) = parts
-            .input
-            .ok_or_else(|| ShaderError::invalid(0, "missing DXBC input signature"))?;
         Ok(Self {
             program,
             aon9: parts.aon9.map(|(part, _)| part),
-            input: signature(input, input_tag)?,
+            input: parts.input_signature()?,
             output: parts.output_signature()?,
             patch: parts
                 .patch
@@ -205,18 +202,35 @@ impl<'a> Parts<'a> {
         Ok(parsed)
     }
 
+    pub(super) fn input_signature(&self) -> Result<Vec<Input>, ShaderError> {
+        let (input, tag) = self
+            .input
+            .ok_or_else(|| ShaderError::invalid(0, "missing DXBC input signature"))?;
+        signature(input, tag)
+    }
+
     pub(super) fn output_signature(&self) -> Result<Vec<Input>, ShaderError> {
+        let [signature, ..] = self.outputs(false)?;
+        Ok(signature)
+    }
+
+    pub(super) fn outputs(&self, geometry: bool) -> Result<[Vec<Input>; 4], ShaderError> {
         let (output, tag) = self
             .output
             .ok_or_else(|| ShaderError::invalid(0, "missing DXBC output signature"))?;
-        signature(output, tag)
+        signatures(output, tag, geometry)
     }
 }
 
 fn signature(part: Chunk<'_>, tag: &[u8]) -> Result<Vec<Input>, ShaderError> {
+    let [signature, ..] = signatures(part, tag, false)?;
+    Ok(signature)
+}
+
+fn signatures(part: Chunk<'_>, tag: &[u8], geometry: bool) -> Result<[Vec<Input>; 4], ShaderError> {
     let count = part.word(0)? as usize;
     let offset = part.word(4)? as usize;
-    if offset < 8 || !offset.is_multiple_of(4) || count > 128 {
+    if offset < 8 || !offset.is_multiple_of(4) || count > if geometry { 512 } else { 128 } {
         return Err(ShaderError::invalid(
             part.offset,
             "invalid DXBC signature header",
@@ -229,17 +243,23 @@ fn signature(part: Chunk<'_>, tag: &[u8]) -> Result<Vec<Input>, ShaderError> {
         .checked_add(count * stride)
         .filter(|&end| end <= part.bytes.len())
         .ok_or_else(|| ShaderError::invalid(part.offset, "truncated DXBC signature entries"))?;
-    let mut result: Vec<Input> = Vec::with_capacity(count);
+    let mut streams: [Vec<Input>; 4] = Default::default();
     for index in 0..count {
         let entry = offset + index * stride + extra;
         let at = part.offset + entry;
-        if extra != 0 && part.word(entry - 4)? != 0 || precision != 0 && part.word(entry + 24)? != 0
+        let stream = if extra != 0 {
+            part.word(entry - 4)? as usize
+        } else {
+            0
+        };
+        if stream >= 4 || !geometry && stream != 0 || precision != 0 && part.word(entry + 24)? != 0
         {
             return Err(ShaderError::unsupported(
                 at,
                 "DXBC signature stream or minimum precision",
             ));
         }
+        let result = &mut streams[stream];
         let name_offset = part.word(entry)? as usize;
         let bytes = part
             .bytes
@@ -329,5 +349,5 @@ fn signature(part: Chunk<'_>, tag: &[u8]) -> Result<Vec<Input>, ShaderError> {
             system_value,
         });
     }
-    Ok(result)
+    Ok(streams)
 }

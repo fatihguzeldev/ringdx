@@ -365,6 +365,43 @@ fn expands_geometry_stream_records_with_restart_and_register_masks() {
 }
 
 #[test]
+fn geometry_stream_signatures_can_alias_physical_output_registers() {
+    use ringdx::shaders::dxbc::{GeometryOutput, GeometryShader};
+
+    let input = fixtures::geometry_multi_stream_shader();
+    let shader = GeometryShader::parse(&input).unwrap();
+    assert_eq!(shader.output_register_count(), 2);
+    assert_eq!(shader.max_vertices(), 7);
+    for (stream, semantic) in ["VALUE0", "COLOR", "VALUE2", "VALUE3"]
+        .into_iter()
+        .enumerate()
+    {
+        let stream = stream as u8;
+        assert_eq!(
+            shader.stream_topology(stream),
+            Some(GeometryOutput::PointList)
+        );
+        assert_eq!(shader.stream_outputs(stream)[1].semantic, semantic);
+        assert_eq!(shader.stream_outputs(stream)[1].location, 1);
+    }
+    let module = naga::front::wgsl::parse_str(shader.source()).unwrap();
+    naga::valid::Validator::new(
+        naga::valid::ValidationFlags::all(),
+        naga::valid::Capabilities::empty(),
+    )
+    .validate(&module)
+    .unwrap();
+    let mut bad_topology = input.clone();
+    let tagged = bad_topology
+        .chunks_exact(4)
+        .position(|word| word == 0x0100_085cu32.to_le_bytes())
+        .unwrap()
+        * 4;
+    bad_topology[tagged..tagged + 4].copy_from_slice(&0x0100_185cu32.to_le_bytes());
+    assert!(GeometryShader::parse(&bad_topology).is_err());
+}
+
+#[test]
 fn geometry_output_limit_counts_declared_components() {
     use ringdx::shaders::dxbc::GeometryShader;
 

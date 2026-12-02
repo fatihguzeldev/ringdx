@@ -107,6 +107,73 @@ pub fn geometry_point_to_quad_shader(max_vertices: u32) -> Vec<u8> {
 }
 
 #[allow(dead_code)]
+pub fn geometry_multi_stream_shader() -> Vec<u8> {
+    let names = ["VALUE0", "COLOR", "VALUE2", "VALUE3"];
+    let mut outputs = words(&[8, 8]);
+    outputs.resize(8 + 8 * 28, 0);
+    let mut instructions = vec![
+        0x0100_085d, // dcl_input_primitive point
+        0x0200_005e,
+        7, // dcl_maxOutputVertexCount
+    ];
+    for (stream, name) in names.into_iter().enumerate() {
+        for (register, (semantic, system)) in
+            [("SV_Position", 1), (name, 0)].into_iter().enumerate()
+        {
+            let entry = 8 + (stream * 2 + register) * 28;
+            let name_offset = outputs.len() as u32;
+            outputs[entry..entry + 28].copy_from_slice(&words(&[
+                stream as u32,
+                name_offset,
+                0,
+                system,
+                3,
+                register as u32,
+                15,
+            ]));
+            outputs.extend_from_slice(semantic.as_bytes());
+            outputs.push(0);
+        }
+        #[rustfmt::skip]
+        instructions.extend([
+            0x0300_008f, 0x0011_0000, stream as u32, // dcl_stream m#
+            0x0100_085c, // dcl_output_topology pointlist
+            0x0400_0067, 0x0010_20f2, 0, 1, // dcl_output_siv o0, position
+            0x0300_0065, 0x0010_20f2, 1, // dcl_output o1.xyzw
+        ]);
+    }
+    outputs.resize(outputs.len().next_multiple_of(4), 0);
+    for (index, stream) in [3u32, 0, 1, 3, 2, 0, 3].into_iter().enumerate() {
+        let [x, y] = [
+            [-0.625f32, 0.625],
+            [0.625, 0.625],
+            [-0.625, -0.625],
+            [0.625, -0.625],
+        ][stream as usize];
+        let color = [
+            u32::from(stream == 0),
+            u32::from(stream == 1),
+            u32::from(stream >= 2),
+        ]
+        .map(|v| (v as f32).to_bits());
+        #[rustfmt::skip]
+        instructions.extend([
+            0x0800_0036, 0x0010_20f2, 0, 0x0000_4002, x.to_bits(), y.to_bits(), 0x3f00_0000, 0x3f80_0000,
+            0x0800_0036, 0x0010_20f2, 1, 0x0000_4002, color[0], color[1], color[2], (10. + index as f32).to_bits(),
+            0x0300_0075, 0x0011_0000, stream, // emit_stream m#
+        ]);
+    }
+    instructions.push(0x0100_003e);
+    let mut program = vec![0x0002_0050, 2 + instructions.len() as u32];
+    program.extend_from_slice(&instructions);
+    dxbc_parts(vec![
+        (b"ISGN", signature(&[], true)),
+        (b"OSG5", outputs),
+        (b"SHEX", words(&program)),
+    ])
+}
+
+#[allow(dead_code)]
 pub fn geometry_adjacency_shader(triangle: bool) -> Vec<u8> {
     let rows = if triangle { 6 } else { 4 };
     let topology = if triangle { 7 } else { 6 };
@@ -1209,6 +1276,10 @@ fn shader_with_patch(
     if !patch.is_empty() {
         parts.push((b"PCSG", signature(patch, version >> 16 == 4)));
     }
+    dxbc_parts(parts)
+}
+
+fn dxbc_parts(parts: Vec<(&[u8; 4], Vec<u8>)>) -> Vec<u8> {
     let count = parts.len();
     let mut data = vec![0; 32 + 4 * count];
     data[..4].copy_from_slice(b"DXBC");

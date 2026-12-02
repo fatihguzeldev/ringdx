@@ -1,6 +1,5 @@
 use super::{
     ComputeConstantBuffer, Input, Shader, ShaderError, Stage, SystemValue,
-    container::Container,
     tokens::{Program, register_count},
     wgsl,
 };
@@ -41,7 +40,7 @@ pub enum GeometryOutput {
 #[derive(Clone, Debug, Default)]
 pub(super) struct GeometryDeclarations {
     pub input: Option<GeometryInput>,
-    pub output: Option<GeometryOutput>,
+    pub outputs: [Option<GeometryOutput>; 4],
     pub max_vertices: Option<u32>,
     pub instances: Option<u32>,
     pub declared_ids: [bool; 2],
@@ -96,23 +95,23 @@ impl StreamOutputSource {
 pub struct GeometryShader {
     shader: Shader,
     source: String,
+    streams: [Vec<Input>; 4],
 }
 
 impl GeometryShader {
     pub fn parse(bytes: &[u8]) -> Result<Self, ShaderError> {
-        let Container {
-            program,
-            aon9,
-            input,
-            output,
-            ..
-        } = Container::parse(bytes)?;
-        if aon9.is_some() {
+        let parts = super::container::Parts::parse(bytes)?;
+        let (program, _) = parts
+            .program
+            .ok_or_else(|| ShaderError::unsupported(0, "no tokenized DXBC program"))?;
+        if parts.aon9.is_some() {
             return Err(ShaderError::invalid(
                 program.offset,
                 "invalid DXBC geometry profile",
             ));
         }
+        let input = parts.input_signature()?;
+        let streams = parts.outputs(true)?;
         if input.iter().any(|param| {
             !matches!(
                 param.system_value,
@@ -121,7 +120,7 @@ impl GeometryShader {
                     | SystemValue::PrimitiveId
                     | SystemValue::GeometryInstanceId
             )
-        }) || output.iter().any(|param| {
+        }) || streams.iter().flatten().any(|param| {
             !matches!(
                 param.system_value,
                 SystemValue::Arbitrary | SystemValue::Position
@@ -135,12 +134,16 @@ impl GeometryShader {
         let shader = Shader {
             stage: Stage::Geometry,
             downlevel: None,
-            program: Program::parse(program, Stage::Geometry, &input, &output, &[])?,
+            program: Program::parse_geometry(program, &input, &streams)?,
             input,
-            output,
+            output: Vec::new(),
         };
         let source = wgsl::emit_geometry(&shader);
-        Ok(Self { shader, source })
+        Ok(Self {
+            shader,
+            source,
+            streams,
+        })
     }
 
     pub fn source(&self) -> &str {
@@ -152,7 +155,7 @@ impl GeometryShader {
     }
 
     pub fn outputs(&self) -> &[Input] {
-        &self.shader.output
+        self.stream_outputs(0)
     }
 
     pub fn version(&self) -> (u8, u8) {
@@ -168,7 +171,31 @@ impl GeometryShader {
     }
 
     pub fn output_topology(&self) -> GeometryOutput {
-        self.shader.program.geometry.output.unwrap()
+        *self
+            .shader
+            .program
+            .geometry
+            .outputs
+            .iter()
+            .flatten()
+            .next()
+            .unwrap()
+    }
+
+    pub fn stream_outputs(&self, stream: u8) -> &[Input] {
+        self.streams
+            .get(usize::from(stream))
+            .map_or(&[], Vec::as_slice)
+    }
+
+    pub fn stream_topology(&self, stream: u8) -> Option<GeometryOutput> {
+        self.shader
+            .program
+            .geometry
+            .outputs
+            .get(usize::from(stream))
+            .copied()
+            .flatten()
     }
 
     pub fn max_vertices(&self) -> u32 {

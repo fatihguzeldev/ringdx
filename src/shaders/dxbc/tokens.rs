@@ -107,6 +107,7 @@ pub(super) struct HullDeclarations {
 }
 
 pub(super) struct PhaseSignatures<'a> {
+    pub geometry_output: Option<&'a [Vec<Input>; 4]>,
     pub input: &'a [Input],
     pub output: &'a [Input],
     pub patch: &'a [Input],
@@ -1244,6 +1245,42 @@ impl Program {
         output: &[Input],
         patch: &[Input],
     ) -> Result<Self, ShaderError> {
+        Self::parse_with_signatures(
+            chunk,
+            stage,
+            PhaseSignatures {
+                input,
+                output,
+                patch,
+                control_output: &[],
+                geometry_output: None,
+            },
+        )
+    }
+
+    pub(super) fn parse_geometry(
+        chunk: Chunk<'_>,
+        input: &[Input],
+        streams: &[Vec<Input>; 4],
+    ) -> Result<Self, ShaderError> {
+        Self::parse_with_signatures(
+            chunk,
+            Stage::Geometry,
+            PhaseSignatures {
+                input,
+                output: &streams[0],
+                patch: &[],
+                control_output: &[],
+                geometry_output: Some(streams),
+            },
+        )
+    }
+
+    fn parse_with_signatures(
+        chunk: Chunk<'_>,
+        stage: Stage,
+        signatures: PhaseSignatures<'_>,
+    ) -> Result<Self, ShaderError> {
         if chunk.bytes.len() > MAX_INSTRUCTIONS * 16 * 4 {
             return Err(ShaderError::unsupported(
                 chunk.offset,
@@ -1300,12 +1337,7 @@ impl Program {
             &words[2..],
             chunk.offset + 8,
             stage,
-            PhaseSignatures {
-                input,
-                output,
-                patch,
-                control_output: &[],
-            },
+            signatures,
             Self {
                 version,
                 ..Default::default()
@@ -1336,6 +1368,7 @@ impl Program {
         offset: usize,
         stage: Stage,
         PhaseSignatures {
+            geometry_output,
             input,
             output,
             patch,
@@ -1355,6 +1388,8 @@ impl Program {
         let mut used_storage = [false; MAX_STORAGE_BINDINGS];
         let mut used_shared = HashSet::new();
         let mut geometry_streams = 0u8;
+        let mut current_stream = 0usize;
+        let mut stream_masks = [[0; MAX_SIGNATURE_REGISTERS]; 4];
         let mut defined = Defined::default();
         let mut flow = Flow::default();
         let mut declarations = true;
@@ -1510,7 +1545,10 @@ impl Program {
                         5 => GeometryOutput::TriangleStrip,
                         _ => return Err(ShaderError::invalid(at, "DXBC geometry output topology")),
                     };
-                    if program.geometry.output.replace(topology).is_some() {
+                    if program.geometry.outputs[current_stream]
+                        .replace(topology)
+                        .is_some()
+                    {
                         return Err(ShaderError::invalid(at, "duplicate DXBC geometry topology"));
                     }
                 }
@@ -1552,6 +1590,7 @@ impl Program {
                         ));
                     }
                     geometry_streams |= 1 << stream;
+                    current_stream = stream as usize;
                 }
                 206 if stage == Stage::Geometry && version.0 == 5 => {
                     let instances = operands.take()?;
@@ -2061,6 +2100,11 @@ impl Program {
                         {
                             (input, &mut program.input_masks, index)
                         }
+                        (File::Output, Register::Output(index)) if stage == Stage::Geometry => (
+                            geometry_output.unwrap()[current_stream].as_slice(),
+                            &mut stream_masks[current_stream],
+                            index,
+                        ),
                         (File::Output, Register::Output(index)) => {
                             (output, &mut output_masks, index)
                         }
@@ -2143,6 +2187,9 @@ impl Program {
                         }
                     }
                     *prior |= mask;
+                    if stage == Stage::Geometry && matches!(operand.register, Register::Output(_)) {
+                        output_masks[register as usize] |= mask;
+                    }
                 }
                 104 => {
                     let len = operands.take()? as usize;
@@ -2201,6 +2248,12 @@ impl Program {
                         }
                         stream
                     } else {
+                        if geometry_streams != 0 {
+                            return Err(ShaderError::invalid(
+                                at,
+                                "DXBC geometry stream instruction required",
+                            ));
+                        }
                         0
                     };
                     program.instructions.push(Step::GeometryOutput {
@@ -2887,14 +2940,49 @@ impl Program {
         }
         if stage == Stage::Geometry {
             let geometry = &program.geometry;
-            let (Some(input), Some(_), Some(vertices)) =
-                (geometry.input, geometry.output, geometry.max_vertices)
-            else {
+            let (Some(input), Some(vertices)) = (geometry.input, geometry.max_vertices) else {
                 return Err(ShaderError::invalid(
                     offset,
                     "missing DXBC geometry declaration",
                 ));
             };
+            let required = if geometry_streams == 0 {
+                1
+            } else {
+                geometry_streams
+            };
+            let declared = geometry
+                .outputs
+                .iter()
+                .enumerate()
+                .fold(0u8, |mask, (stream, topology)| {
+                    mask | (u8::from(topology.is_some()) << stream)
+                });
+            if required != declared
+                || declared.count_ones() > 1
+                    && geometry
+                        .outputs
+                        .iter()
+                        .flatten()
+                        .any(|&topology| topology != GeometryOutput::PointList)
+            {
+                return Err(ShaderError::invalid(
+                    offset,
+                    "inconsistent DXBC geometry stream topologies",
+                ));
+            }
+            for (stream, signature) in geometry_output.unwrap().iter().enumerate() {
+                if declared & (1 << stream) == 0 && !signature.is_empty()
+                    || signature.iter().any(|param| {
+                        stream_masks[stream][param.location as usize] & param.mask != param.mask
+                    })
+                {
+                    return Err(ShaderError::invalid(
+                        offset,
+                        "DXBC geometry stream disagrees with signature",
+                    ));
+                }
+            }
             let components: u32 = output_masks.iter().map(|mask| mask.count_ones()).sum();
             if program
                 .indexed_input

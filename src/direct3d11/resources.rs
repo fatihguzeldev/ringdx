@@ -7,6 +7,7 @@ pub struct BufferBind(pub u32);
 impl BufferBind {
     pub const VERTEX: Self = Self(1);
     pub const INDEX: Self = Self(2);
+    pub const CONSTANT: Self = Self(4);
 
     pub fn contains(self, flags: Self) -> bool {
         self.0 & flags.0 == flags.0
@@ -62,9 +63,17 @@ impl Device {
         if desc.byte_width == 0 || desc.bind.0 == 0 {
             return Err(Error::INVALID_ARGUMENT);
         }
-        if !(BufferBind::VERTEX | BufferBind::INDEX).contains(desc.bind)
-            || u64::from(desc.byte_width) > self.context_state().limits.buffer_bytes
-        {
+        if desc.bind.contains(BufferBind::CONSTANT) {
+            if desc.bind != BufferBind::CONSTANT
+                || desc.byte_width > 65_536
+                || !desc.byte_width.is_multiple_of(16)
+            {
+                return Err(Error::INVALID_ARGUMENT);
+            }
+        } else if !(BufferBind::VERTEX | BufferBind::INDEX).contains(desc.bind) {
+            return Err(Error::UNSUPPORTED);
+        }
+        if u64::from(desc.byte_width) > self.context_state().limits.buffer_bytes {
             return Err(Error::UNSUPPORTED);
         }
         if desc.usage == BufferUsage::Immutable && initial.is_none() {

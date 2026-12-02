@@ -214,6 +214,106 @@ fn geometry_buffers_validate_size_usage_and_device_ownership() {
 }
 
 #[test]
+fn assembler_and_constant_slots_retain_current_objects_and_clear_to_defaults() {
+    use ringdx::{
+        direct3d11::{BufferBind, BufferDesc, BufferUsage},
+        graphics::programmable::IndexWidth,
+        shaders::ShaderStage,
+    };
+
+    let queue = TestRenderer::default();
+    let factory = Factory::new(vec![AdapterDesc::new(1)]).unwrap();
+    let adapter = factory.enum_adapter(0).unwrap();
+    let device = Device::new(adapter.clone(), &queue);
+    let other = Device::new(adapter, &queue);
+    let context = device.immediate_context();
+    let desc = BufferDesc {
+        byte_width: 32,
+        usage: BufferUsage::Default,
+        bind: BufferBind::VERTEX | BufferBind::INDEX,
+    };
+    let geometry = device.create_buffer(desc, None).unwrap();
+    let foreign = other.create_buffer(desc, None).unwrap();
+    let constants = device
+        .create_buffer(
+            BufferDesc {
+                bind: BufferBind::CONSTANT,
+                ..desc
+            },
+            None,
+        )
+        .unwrap();
+    assert!(matches!(
+        device.create_buffer(
+            BufferDesc {
+                bind: BufferBind::CONSTANT,
+                byte_width: 31,
+                ..desc
+            },
+            None
+        ),
+        Err(Error::INVALID_ARGUMENT)
+    ));
+    assert!(matches!(
+        device.create_buffer(
+            BufferDesc {
+                bind: BufferBind::CONSTANT | BufferBind::VERTEX,
+                ..desc
+            },
+            None
+        ),
+        Err(Error::INVALID_ARGUMENT)
+    ));
+
+    context
+        .set_vertex_buffer(31, Some(&geometry), 8, 4)
+        .unwrap();
+    context
+        .set_index_buffer(Some(&geometry), IndexWidth::U16, 2)
+        .unwrap();
+    context
+        .set_constant_buffer(ShaderStage::Pixel, 0, Some(&constants))
+        .unwrap();
+    assert_eq!(
+        context.set_vertex_buffer(31, Some(&foreign), 8, 4),
+        Err(Error::INVALID_ARGUMENT)
+    );
+    assert_eq!(
+        context.set_index_buffer(Some(&constants), IndexWidth::U16, 2),
+        Err(Error::INVALID_ARGUMENT)
+    );
+    assert_eq!(
+        context.set_constant_buffer(ShaderStage::Vertex, 0, Some(&geometry)),
+        Err(Error::INVALID_ARGUMENT)
+    );
+    assert_eq!(
+        context.set_constant_buffer(ShaderStage::Vertex, 14, Some(&constants)),
+        Err(Error::INVALID_ARGUMENT)
+    );
+
+    let (stream, stride, offset) = device.immediate_context().vertex_buffer(31).unwrap();
+    let (index, width, index_offset) = context.index_buffer().unwrap();
+    assert_eq!(
+        (stride, offset, width, index_offset),
+        (8, 4, IndexWidth::U16, 2)
+    );
+    assert!(stream.same_object(&geometry));
+    assert!(index.same_object(&geometry));
+    assert!(
+        context
+            .constant_buffer(ShaderStage::Pixel, 0)
+            .unwrap()
+            .same_object(&constants)
+    );
+    assert!(context.constant_buffer(ShaderStage::Vertex, 0).is_none());
+
+    context.clear_state().unwrap();
+    assert!(context.vertex_buffer(31).is_none());
+    assert!(context.index_buffer().is_none());
+    assert!(context.constant_buffer(ShaderStage::Pixel, 0).is_none());
+}
+
+#[test]
 fn opening_a_legacy_texture_checks_the_backend_and_retains_its_shared_token() {
     use ringdx::{direct3d::programmed as d3d9, graphics::PixelFormat};
 

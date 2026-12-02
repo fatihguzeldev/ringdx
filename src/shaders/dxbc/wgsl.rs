@@ -1,6 +1,6 @@
 use super::{
     ComponentType, Input, SAMPLED_RESOURCE_GROUP, SamplerUse, Shader, ShaderError, ShaderStage,
-    SystemValue, TextureDimension, TextureUse,
+    SystemValue, TEXTURE_LOAD_DEFAULTS_BINDING, TextureDimension, TextureUse,
     tokens::{Compare, Modifier, Op, Register, Source, Step},
 };
 use std::fmt::Write;
@@ -106,7 +106,13 @@ fn evaluate(op: Op, source: &[Source], shader: &Shader, i: usize) -> String {
             } else {
                 "xyz"
             };
-            return format!("bitcast<{BITS}>(dx_load_{lanes}(dx_tex{binding}, {bits}).{swizzle})");
+            let stage = usize::from(stage == ShaderStage::Pixel);
+            let word = lane((texture.slot / u32::BITS) as u8);
+            let bit = texture.slot % u32::BITS;
+            let fallback = format!("f32((dx_load_alpha[{stage}].{word} >> {bit}u) & 1u)");
+            return format!(
+                "bitcast<{BITS}>(dx_load_{lanes}(dx_tex{binding}, {bits}, {fallback}).{swizzle})"
+            );
         }
         let Register::Sampler(sampler) = source[2].register else {
             unreachable!()
@@ -495,6 +501,7 @@ pub(super) fn link(
     vertex: &Shader,
     pixel: &Shader,
     draw_offsets: bool,
+    uses_texture_load: bool,
 ) -> Result<(String, u32), ShaderError> {
     let mut positions = vertex
         .output
@@ -558,14 +565,8 @@ pub(super) fn link(
             writeln!(result, "@group({SAMPLED_RESOURCE_GROUP}) @binding({binding}) var dx_samp{binding}: sampler;").unwrap();
         }
     }
-    if [vertex, pixel].iter().any(|shader| {
-        shader
-            .program
-            .instructions
-            .iter()
-            .filter_map(Step::write)
-            .any(|inst| matches!(inst.operation, Op::Load))
-    }) {
+    if uses_texture_load {
+        writeln!(result, "@group({SAMPLED_RESOURCE_GROUP}) @binding({TEXTURE_LOAD_DEFAULTS_BINDING}) var<uniform> dx_load_alpha: array<{BITS}, 2>;").unwrap();
         for (dimension, count, lanes) in [
             (TextureDimension::D2, 2, "xy"),
             (TextureDimension::D3, 3, "xyz"),
@@ -577,10 +578,11 @@ pub(super) fn link(
                     .iter()
                     .any(|texture| texture.dimension == dimension)
             }) {
-                // D3D requires zero for out-of-range texels, while WGSL may also choose an in-range value.
-                writeln!(result, "fn dx_load_{lanes}(tex: texture_{count}d<f32>, address: {BITS}) -> {FLOAT} {{
-                    if address.w >= textureNumLevels(tex) {{ return {FLOAT}(0.0); }}
-                    if any(address.{lanes} >= textureDimensions(tex, address.w)) {{ return {FLOAT}(0.0); }}
+                // D3D clears present channels and keeps format defaults for missing channels.
+                writeln!(result, "fn dx_load_{lanes}(tex: texture_{count}d<f32>, address: {BITS}, fallback_alpha: f32) -> {FLOAT} {{
+                    let fallback = {FLOAT}(0.0, 0.0, 0.0, fallback_alpha);
+                    if address.w >= textureNumLevels(tex) {{ return fallback; }}
+                    if any(address.{lanes} >= textureDimensions(tex, address.w)) {{ return fallback; }}
                     return textureLoad(tex, vec{count}<i32>(address.{lanes}), i32(address.w));
                 }}").unwrap();
             }

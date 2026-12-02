@@ -44,6 +44,7 @@ pub struct ConstantBuffer {
 }
 
 pub const SAMPLED_RESOURCE_GROUP: u32 = 2;
+pub const TEXTURE_LOAD_DEFAULTS_BINDING: u32 = 288;
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum TextureDimension {
@@ -235,6 +236,7 @@ pub struct Pipeline {
     varying_count: u32,
     vertex_id: bool,
     instance_id: bool,
+    uses_texture_load: bool,
 }
 
 impl Pipeline {
@@ -244,7 +246,15 @@ impl Pipeline {
         }
         let vertex_id = vertex.reads_system_value(SystemValue::VertexId);
         let instance_id = vertex.reads_system_value(SystemValue::InstanceId);
-        let (source, varying_count) = wgsl::link(vertex, pixel, vertex_id || instance_id)?;
+        let uses_texture_load = vertex
+            .program
+            .instructions
+            .iter()
+            .chain(&pixel.program.instructions)
+            .filter_map(tokens::Step::write)
+            .any(|instruction| matches!(instruction.operation, tokens::Op::Load));
+        let (source, varying_count) =
+            wgsl::link(vertex, pixel, vertex_id || instance_id, uses_texture_load)?;
         let constants = vertex
             .program
             .constants
@@ -282,6 +292,7 @@ impl Pipeline {
             varying_count,
             vertex_id,
             instance_id,
+            uses_texture_load,
         })
     }
 
@@ -315,5 +326,9 @@ impl Pipeline {
 
     pub fn uses_instance_id(&self) -> bool {
         self.instance_id
+    }
+
+    pub fn uses_texture_load(&self) -> bool {
+        self.uses_texture_load
     }
 }

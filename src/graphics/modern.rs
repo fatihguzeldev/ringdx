@@ -4,7 +4,8 @@ use super::{
 };
 use crate::shaders::ShaderStage;
 pub use crate::shaders::dxbc::{
-    SAMPLED_RESOURCE_GROUP, SamplePair, SamplerUse, TextureDimension, TextureUse,
+    SAMPLED_RESOURCE_GROUP, SamplePair, SamplerUse, TEXTURE_LOAD_DEFAULTS_BINDING,
+    TextureDimension, TextureUse,
 };
 use std::{ops::Range, rc::Rc};
 
@@ -96,6 +97,7 @@ pub struct Pipeline {
     pub(crate) textures: Vec<TextureUse>,
     pub(crate) samplers: Vec<SamplerUse>,
     pub(crate) sample_pairs: Vec<SamplePair>,
+    pub(crate) uses_texture_load: bool,
     pub(crate) topology: Assembly,
     pub(crate) varying_count: u32,
     pub(crate) draw_ids: [bool; 2],
@@ -124,6 +126,10 @@ impl Pipeline {
 
     pub fn sample_pairs(&self) -> &[SamplePair] {
         &self.sample_pairs
+    }
+
+    pub fn uses_texture_load(&self) -> bool {
+        self.uses_texture_load
     }
 
     pub fn topology(&self) -> Assembly {

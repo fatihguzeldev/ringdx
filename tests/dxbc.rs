@@ -14,6 +14,7 @@ fn links_fxc_level_nine_texture_sample_with_live_bindings() {
     let pixel = Shader::parse(level9::TEXTURE_9_1, ShaderStage::Pixel).unwrap();
     let pipeline = Pipeline::link(&vertex, &pixel).unwrap();
     assert_eq!(pipeline.varying_count(), 2);
+    assert!(!pipeline.uses_texture_load());
     assert_eq!(
         pipeline.sample_pairs(),
         [SamplePair {
@@ -96,20 +97,28 @@ fn samples_cube_and_volume_with_three_coordinates_and_result_swizzle() {
 
 #[test]
 fn loads_two_and_three_dimensional_textures_without_sampler_bindings() {
-    let vertex = Shader::parse(&fixtures::vertex_shader(), ShaderStage::Vertex).unwrap();
+    let vertex = Shader::parse(&fixtures::load_vertex_shader(127), ShaderStage::Vertex).unwrap();
     for (dimension, lanes) in [(3, "xy"), (5, "xyz")] {
         let bytes = fixtures::load_pixel_shader(dimension, [0, 1, u32::MAX, 99]);
         let pixel = Shader::parse(&bytes, ShaderStage::Pixel).unwrap();
         let pipeline = Pipeline::link(&vertex, &pixel).unwrap();
+        assert!(pipeline.uses_texture_load());
         assert!(pipeline.samplers().is_empty());
         assert!(pipeline.sample_pairs().is_empty());
-        assert_eq!(pipeline.textures()[0].slot, 4);
+        assert_eq!(pipeline.textures()[1].slot, 4);
         let source = pipeline.source();
         assert!(source.contains("address.w >= textureNumLevels(tex)"));
         assert!(source.contains(&format!(
             "address.{lanes} >= textureDimensions(tex, address.w)"
         )));
-        assert!(source.contains("0x00000063u)).zyxw"));
+        assert!(
+            source.contains(
+                "@group(2) @binding(288) var<uniform> dx_load_alpha: array<vec4<u32>, 2>;"
+            )
+        );
+        assert!(source.contains("f32((dx_load_alpha[0].w >> 31u) & 1u)"));
+        assert!(source.contains("0x00000063u), f32((dx_load_alpha[1].x >> 4u) & 1u)).zyxw"));
+        assert!(source.contains("vec4<f32>(0.0, 0.0, 0.0, fallback_alpha)"));
         let module = naga::front::wgsl::parse_str(source).unwrap();
         naga::valid::Validator::new(
             naga::valid::ValidationFlags::all(),

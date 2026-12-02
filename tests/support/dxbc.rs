@@ -117,16 +117,31 @@ pub fn conditional_sample_pixel_shader(temporary_coordinates: bool) -> Vec<u8> {
 
 #[allow(dead_code)]
 pub fn load_pixel_shader(dimension: u32, address: [u32; 4]) -> Vec<u8> {
+    load_shader(dimension, address, 4, false)
+}
+
+#[allow(dead_code)]
+pub fn load_vertex_shader(slot: u32) -> Vec<u8> {
+    load_shader(3, [0; 4], slot, true)
+}
+
+fn load_shader(dimension: u32, address: [u32; 4], slot: u32, vertex: bool) -> Vec<u8> {
     let [x, y, z, mip] = address;
+    let mut instructions = vec![0x0400_0058 | dimension << 11, 0x0010_7000, slot, 0x5555];
+    let (version, output) = if vertex {
+        instructions.extend([0x0400_0067, 0x0010_20f2, 0, 1]);
+        (0x0001_0040, ("SV_Position", 1, 0))
+    } else {
+        instructions.extend([0x0300_0065, 0x0010_20f2, 0]);
+        (0x40, ("SV_Target", 0, 0))
+    };
     #[rustfmt::skip]
-    let instructions = [
-        0x0400_0058 | dimension << 11, 0x0010_7000, 4, 0x5555, // dcl_resource t4
-        0x0300_0065, 0x0010_20f2, 0, // dcl_output o0.xyzw
-        // ld o0, l(x,y,z,mip), t4.zyxw
-        0x0a00_002d, 0x0010_20f2, 0, 0x0000_4002, x, y, z, mip, 0x0010_7c66, 4,
+    instructions.extend([
+        // ld o0, l(x,y,z,mip), t[slot].zyxw
+        0x0a00_002d, 0x0010_20f2, 0, 0x0000_4002, x, y, z, mip, 0x0010_7c66, slot,
         0x0100_003e,
-    ];
-    shader(0x40, &[], &[("SV_Target", 0, 0)], &instructions)
+    ]);
+    shader(version, &[], &[output], &instructions)
 }
 
 #[allow(dead_code)]

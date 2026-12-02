@@ -1,15 +1,19 @@
 use super::super::{Renderer, Result, image};
 use crate::{
     graphics::{
-        AddressMode, Image, RenderError,
+        AddressMode, Image, PixelFormat, RenderError,
         modern::{
-            Draw, Filter, Pipeline, SAMPLED_RESOURCE_GROUP, SamplerDesc, TextureDimension,
-            TextureView,
+            Draw, Filter, Pipeline, SAMPLED_RESOURCE_GROUP, SamplerDesc,
+            TEXTURE_LOAD_DEFAULTS_BINDING, TextureDimension, TextureView,
         },
     },
     shaders::{SamplerDimension, ShaderStage},
 };
-use std::rc::{Rc, Weak};
+use std::{
+    num::NonZeroU64,
+    rc::{Rc, Weak},
+};
+use wgpu::util::DeviceExt;
 
 pub(super) const GROUP: u32 = SAMPLED_RESOURCE_GROUP;
 
@@ -48,6 +52,20 @@ pub(super) fn validate(draw: &Draw<'_>, limits: &wgpu::Limits) -> Result<()> {
     }
     if limits.max_bind_groups <= GROUP {
         return Err(RenderError::Unsupported);
+    }
+    if draw.pipeline.uses_texture_load() {
+        let ids = draw.pipeline.uses_vertex_id() || draw.pipeline.uses_instance_id();
+        let mut uniforms = [1 + u32::from(ids), 1];
+        for buffer in draw.pipeline.constant_buffers() {
+            uniforms[stage_index(buffer.stage)] += 1;
+        }
+        if TEXTURE_LOAD_DEFAULTS_BINDING >= limits.max_bindings_per_bind_group
+            || uniforms
+                .into_iter()
+                .any(|count| count > limits.max_uniform_buffers_per_shader_stage)
+        {
+            return Err(RenderError::Unsupported);
+        }
     }
     let mut texture_counts = [0; 2];
     for &binding in textures {
@@ -123,6 +141,18 @@ pub(super) fn layout(device: &wgpu::Device, program: &Pipeline) -> Option<wgpu::
         ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
         count: None,
     }));
+    if program.uses_texture_load() {
+        entries.push(wgpu::BindGroupLayoutEntry {
+            binding: TEXTURE_LOAD_DEFAULTS_BINDING,
+            visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Uniform,
+                has_dynamic_offset: false,
+                min_binding_size: NonZeroU64::new(32),
+            },
+            count: None,
+        });
+    }
     Some(
         device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("Direct3D shader resources"),
@@ -244,6 +274,8 @@ impl Renderer {
         }
         let mut views = Vec::with_capacity(draw.pipeline.textures().len());
         let mut textures = Vec::with_capacity(views.capacity());
+        let mut load_defaults = [[0u32; 4]; 2];
+        let loads = draw.pipeline.uses_texture_load();
         for binding in draw.pipeline.textures() {
             let view = view(draw, binding.stage, binding.slot);
             views.push(view.map(|view| {
@@ -259,6 +291,18 @@ impl Renderer {
                 }
             }));
             let texture = if let Some(view) = view {
+                if loads
+                    && matches!(
+                        view.levels[0].format(),
+                        PixelFormat::R8Unorm
+                            | PixelFormat::Rg8Unorm
+                            | PixelFormat::Xrgb8888
+                            | PixelFormat::Xrgb8888Srgb
+                    )
+                {
+                    let slot = binding.slot as usize;
+                    load_defaults[stage_index(binding.stage)][slot / 32] |= 1 << (slot % 32);
+                }
                 if view.dimension == TextureDimension::D2 && !view.srgb {
                     let (head, rest) = view.levels.split_first().unwrap();
                     self.mip_view(head, rest, 0, false)?.0
@@ -338,6 +382,20 @@ impl Renderer {
                 resource: wgpu::BindingResource::Sampler(sampler),
             },
         ));
+        let load_buffer;
+        if loads {
+            load_buffer = self
+                .device
+                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("Direct3D texture load channel defaults"),
+                    contents: bytemuck::bytes_of(&load_defaults),
+                    usage: wgpu::BufferUsages::UNIFORM,
+                });
+            entries.push(wgpu::BindGroupEntry {
+                binding: TEXTURE_LOAD_DEFAULTS_BINDING,
+                resource: load_buffer.as_entire_binding(),
+            });
+        }
         let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("Direct3D shader resources"),
             layout,

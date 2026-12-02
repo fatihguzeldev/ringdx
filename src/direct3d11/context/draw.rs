@@ -76,6 +76,7 @@ impl ContextState {
             textures: program.textures().to_vec(),
             samplers: program.samplers().to_vec(),
             sample_pairs: program.sample_pairs().to_vec(),
+            uses_texture_load: program.uses_texture_load(),
             constants: program
                 .constant_buffers()
                 .iter()

@@ -78,6 +78,7 @@ pub struct Pipeline {
     pub(crate) constants: Vec<ConstantBuffer>,
     pub(crate) topology: Assembly,
     pub(crate) varying_count: u32,
+    pub(crate) draw_ids: [bool; 2],
 }
 
 impl Pipeline {

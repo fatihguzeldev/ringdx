@@ -96,10 +96,16 @@ impl State {
             })
             .collect();
         let constants = uniforms::layout(device, &program.constants);
-        let layout = constants.as_ref().map(|constants| {
+        let ids = program
+            .draw_ids
+            .into_iter()
+            .any(|read| read)
+            .then(|| self.draw_ids.layout(device));
+        let groups = [constants.as_ref(), ids];
+        let layout = (groups[0].is_some() || groups[1].is_some()).then(|| {
             device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("Direct3D modern bindings"),
-                bind_group_layouts: &[Some(constants)],
+                bind_group_layouts: &groups[..if groups[1].is_some() { 2 } else { 1 }],
                 immediate_size: 0,
             })
         });

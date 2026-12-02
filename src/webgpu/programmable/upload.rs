@@ -3,7 +3,7 @@ use crate::graphics::RenderError;
 use std::rc::Rc;
 
 #[derive(Clone)]
-pub(super) struct Slice {
+pub(in crate::webgpu) struct Slice {
     pub buffer: Rc<wgpu::Buffer>,
     pub offset: u32,
 }
@@ -16,7 +16,7 @@ struct Page {
 
 /// Queue writes precede the batch that consumes them. A page can start over after
 /// submission once every cached logical slice has released its reference.
-pub(super) struct UploadPages {
+pub(in crate::webgpu) struct UploadPages {
     pages: Vec<Page>,
     usage: wgpu::BufferUsages,
     alignment: u32,

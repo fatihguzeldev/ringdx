@@ -47,9 +47,12 @@ pub(super) fn validate(draw: &Draw<'_>, limits: &wgpu::Limits) -> Result<()> {
         }
         *used |= mask;
     }
-    if slots
-        .into_iter()
-        .any(|used| used.count_ones() > limits.max_uniform_buffers_per_shader_stage)
+    let ids = draw.pipeline.draw_ids.into_iter().any(|read| read);
+    if slots[0].count_ones() + u32::from(ids) > limits.max_uniform_buffers_per_shader_stage
+        || slots[1].count_ones() > limits.max_uniform_buffers_per_shader_stage
+        || ids
+            && (limits.max_bind_groups < 2
+                || limits.max_dynamic_uniform_buffers_per_pipeline_layout == 0)
     {
         return Err(RenderError::Unsupported);
     }

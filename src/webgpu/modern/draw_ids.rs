@@ -1,0 +1,130 @@
+use crate::graphics::{RenderError, modern::Draw};
+use crate::webgpu::programmable::upload::{Slice, UploadPages};
+use std::{
+    num::NonZeroU64,
+    rc::{Rc, Weak},
+};
+
+const SIZE: u64 = 16;
+
+pub(super) struct Binding {
+    values: [u32; 2],
+    slice: Slice,
+    pub group: wgpu::BindGroup,
+}
+
+impl Binding {
+    pub(super) fn offset(&self) -> u32 {
+        self.slice.offset
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Cache {
+    layout: Option<wgpu::BindGroupLayout>,
+    pages: Option<UploadPages>,
+    groups: Vec<(Weak<wgpu::Buffer>, wgpu::BindGroup)>,
+    last: Option<Rc<Binding>>,
+}
+
+impl Cache {
+    pub(super) fn layout(&mut self, device: &wgpu::Device) -> &wgpu::BindGroupLayout {
+        self.layout.get_or_insert_with(|| {
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("Direct3D system value offset layout"),
+                entries: &[wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::VERTEX,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: true,
+                        min_binding_size: NonZeroU64::new(SIZE),
+                    },
+                    count: None,
+                }],
+            })
+        })
+    }
+
+    pub(super) fn record(
+        &mut self,
+        device: &wgpu::Device,
+        limits: &wgpu::Limits,
+        draw: &Draw<'_>,
+        uploaded: &mut u64,
+    ) -> Result<Option<Rc<Binding>>, RenderError> {
+        let [vertex, instance] = draw.pipeline.draw_ids;
+        if !(vertex || instance) {
+            return Ok(None);
+        }
+        let first_vertex = if draw.indices.is_some() {
+            draw.base_vertex as u32
+        } else {
+            draw.range.start
+        };
+        let values = [
+            if vertex { first_vertex } else { 0 },
+            if instance { draw.instances.start } else { 0 },
+        ];
+        if let Some(binding) = &self.last
+            && binding.values == values
+        {
+            return Ok(Some(binding.clone()));
+        }
+        let pages = self.pages.get_or_insert_with(|| {
+            UploadPages::new(
+                wgpu::BufferUsages::UNIFORM,
+                limits.min_uniform_buffer_offset_alignment,
+            )
+        });
+        let slice = pages.put(device, bytemuck::bytes_of(&[values[0], values[1], 0, 0]))?;
+        *uploaded += SIZE;
+        let group = if let Some((_, group)) = self
+            .groups
+            .iter()
+            .find(|(buffer, _)| buffer.as_ptr() == Rc::as_ptr(&slice.buffer))
+        {
+            group.clone()
+        } else {
+            self.groups
+                .try_reserve(1)
+                .map_err(|_| RenderError::OutOfMemory)?;
+            let layout = self.layout(device);
+            let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("Direct3D draw system values"),
+                layout,
+                entries: &[wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                        buffer: &slice.buffer,
+                        offset: 0,
+                        size: NonZeroU64::new(SIZE),
+                    }),
+                }],
+            });
+            self.groups
+                .push((Rc::downgrade(&slice.buffer), group.clone()));
+            group
+        };
+        let binding = Rc::new(Binding {
+            values,
+            slice,
+            group,
+        });
+        self.last = Some(binding.clone());
+        Ok(Some(binding))
+    }
+
+    pub(super) fn flush(&mut self, queue: &wgpu::Queue) {
+        if let Some(pages) = &mut self.pages {
+            pages.flush(queue);
+        }
+    }
+
+    pub(super) fn retire(&mut self) {
+        if let Some(pages) = &mut self.pages {
+            pages.retire();
+            self.groups.retain(|(buffer, _)| buffer.strong_count() != 0);
+        }
+    }
+}

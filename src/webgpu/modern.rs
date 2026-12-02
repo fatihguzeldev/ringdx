@@ -1,3 +1,4 @@
+mod draw_ids;
 mod input;
 mod pipeline;
 mod uniforms;
@@ -22,6 +23,7 @@ pub(super) struct State {
     recent: [Option<Rc<Bindings>>; 2],
     scanned: input::IndexBounds,
     uniforms: uniforms::Cache,
+    draw_ids: draw_ids::Cache,
 }
 
 struct Pass {
@@ -86,6 +88,7 @@ struct Command {
     range: Range<u32>,
     base_vertex: i32,
     instances: Range<u32>,
+    ids: Option<Rc<draw_ids::Binding>>,
 }
 
 impl State {
@@ -169,6 +172,12 @@ impl Renderer {
             range: draw.range.clone(),
             base_vertex: draw.base_vertex,
             instances: draw.instances.clone(),
+            ids: self.modern.draw_ids.record(
+                &self.device,
+                &self.limits,
+                draw,
+                &mut self.stats.geometry_bytes_uploaded,
+            )?,
         });
         self.modern
             .pass
@@ -256,6 +265,7 @@ impl Renderer {
         if self.modern.commands.is_empty() && batch.clear.is_none() {
             return;
         }
+        self.modern.draw_ids.flush(&self.queue);
         let mut encoder = self.device.create_command_encoder(&Default::default());
         {
             let colors = [Some(attachment(&batch.color.gpu.view, batch.clear))];
@@ -269,6 +279,7 @@ impl Renderer {
             let mut streams = [None; input::INPUT_SLOTS];
             let mut index_binding = None;
             let mut constants = None;
+            let mut ids = None;
             let mut viewport = None;
             for command in &self.modern.commands {
                 if bindings != Some(Rc::as_ptr(&command.bindings)) {
@@ -277,6 +288,7 @@ impl Renderer {
                         pass.set_pipeline(&current.pipeline);
                         pipeline = Some(&current.pipeline);
                         constants = None;
+                        ids = None;
                     }
                     for (slot, (stream, bound)) in
                         current.streams.iter().zip(&mut streams).enumerate()
@@ -307,6 +319,13 @@ impl Renderer {
                     pass.set_viewport(v.x, v.y, v.width, v.height, v.near, v.far);
                     viewport = Some(v);
                 }
+                if let Some(binding) = &command.ids {
+                    let current = Some(Rc::as_ptr(binding));
+                    if ids != current {
+                        pass.set_bind_group(1, &binding.group, &[binding.offset()]);
+                        ids = current;
+                    }
+                }
                 if command.bindings.index.is_some() {
                     pass.draw_indexed(
                         command.range.clone(),
@@ -324,5 +343,6 @@ impl Renderer {
         self.stats.draws += self.modern.commands.len() as u64;
         self.modern.commands.clear();
         self.modern.prune_bindings();
+        self.modern.draw_ids.retire();
     }
 }

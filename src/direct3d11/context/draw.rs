@@ -66,6 +66,7 @@ impl ContextState {
             inputs: layout.map_or_else(Vec::new, |layout| layout.inputs.clone()),
             topology,
             varying_count: program.varying_count(),
+            draw_ids: [program.uses_vertex_id(), program.uses_instance_id()],
             constants: program
                 .constant_buffers()
                 .iter()

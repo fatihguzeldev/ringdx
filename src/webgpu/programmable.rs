@@ -5,7 +5,7 @@ mod rebase;
 mod reuse;
 mod textures;
 mod uniforms;
-mod upload;
+pub(super) mod upload;
 
 use super::{Renderer, Resident, Result, attachment, image, ops};
 use crate::graphics::{

@@ -361,12 +361,10 @@ impl ComputeShader {
             storage_suffix,
             workgroup_size: shader.program.workgroup_size.unwrap(),
             uses_texture_load: shader.uses_texture_load(),
+            workgroup_storage_bytes: (shader.program.shared_words
+                + shader.program.fence_scratch_words())
+                * 4,
             storage_textures: shader.program.storage_textures,
-            workgroup_storage_bytes: if shader.program.shared_memory.is_empty() {
-                u32::from(!shader.program.uniform_controls.is_empty()) * 4
-            } else {
-                shader.program.shared_words * 4
-            },
             constants: shader.program.constants,
             storage: shader.program.storage,
             counters: shader.program.counters,

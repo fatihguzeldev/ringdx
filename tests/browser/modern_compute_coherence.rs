@@ -81,6 +81,26 @@ impl Probe {
                 return Err(js(format!("Coherent dispatch invocations {measured:?}, wanted {expected:?}")));
             }
         }
+        for (bytecode, expected) in [
+            (modern_shader_bytes::divergent_loop_fence_shader(), [42, 0]),
+            (modern_shader_bytes::divergent_switch_fence_shader(), [42, 77]),
+            (modern_shader_bytes::retired_lane_full_tgsm_fence_shader(), [35, 0]),
+        ] {
+            let mut words = [0u32; 10];
+            let data = make(&words)?;
+            let view = device.create_buffer_unordered_access_view(&data, 0..10).map_err(js)?;
+            let shader = device.create_compute_shader(&bytecode).map_err(js)?;
+            ctx.set_compute_shader(Some(&shader)).map_err(js)?;
+            ctx.set_compute_unordered_access_view(0, Some(&view)).map_err(js)?;
+            ctx.dispatch(renderer, [1, 1, 1]).map_err(js)?;
+            ctx.copy_buffer_with_renderer(renderer, &staged, &data).map_err(js)?;
+            let read = ctx.map_buffer_with_renderer(renderer, &staged, MapMode::Read).await.map_err(js)?;
+            words[..2].copy_from_slice(&expected);
+            if read.bytes().unwrap() != bytemuck::bytes_of(&words) {
+                return Err(js(format!("Scheduled fence expected {expected:?}, got {:?}", read.bytes())));
+            }
+            read.unmap().map_err(js)?;
+        }
         let image = device.create_texture_2d(Texture2DDesc {
             width: 10, height: 1, mip_levels: 1,
             format: PixelFormat::Typed(ringdx::graphics::TypedFormat::R32Uint),

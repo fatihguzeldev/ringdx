@@ -807,6 +807,7 @@ pub(super) struct Program {
     pub global_uav_fence: bool,
     pub uniform_controls: Vec<usize>,
     pub split_fences: BTreeMap<usize, Vec<(usize, bool)>>,
+    pub schedule_fences: bool,
     pub counters: Vec<CounterUse>,
     pub shared_memory: BTreeMap<u32, SharedMemory>,
     pub shared_words: u32,
@@ -815,6 +816,18 @@ pub(super) struct Program {
 }
 
 impl Program {
+    pub(super) fn fence_scratch_words(&self) -> u32 {
+        if self.schedule_fences && !self.fence_scratch_in_shared() {
+            2
+        } else {
+            u32::from(self.shared_words == 0 && !self.uniform_controls.is_empty())
+        }
+    }
+
+    pub(super) fn fence_scratch_in_shared(&self) -> bool {
+        self.schedule_fences && self.shared_words > MAX_SHARED_WORDS - 2
+    }
+
     pub(super) fn has_storage_textures(&self) -> bool {
         self.storage_textures
             .iter()

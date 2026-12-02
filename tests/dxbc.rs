@@ -116,12 +116,26 @@ fn splits_divergent_if_arms_at_pure_memory_fences() {
         .validate(&module)
         .unwrap();
     }
-    assert_eq!(
-        ComputeShader::parse(&fixtures::divergent_loop_fence_shader())
-            .unwrap_err()
-            .reason,
-        "DXBC divergent memory fence inside switch or loop"
-    );
+}
+
+#[test]
+fn schedules_compute_fences_after_divergent_loops_switches_and_returns() {
+    use ringdx::shaders::dxbc::ComputeShader;
+    for (bytecode, shared_bytes) in [
+        (fixtures::divergent_loop_fence_shader(), 8),
+        (fixtures::divergent_switch_fence_shader(), 8),
+        (fixtures::retired_lane_full_tgsm_fence_shader(), 32_768),
+    ] {
+        let shader = ComputeShader::parse(&bytecode).unwrap();
+        assert_eq!(shader.workgroup_storage_bytes(), shared_bytes);
+        let module = naga::front::wgsl::parse_str(shader.source()).unwrap();
+        naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::empty(),
+        )
+        .validate(&module)
+        .unwrap();
+    }
 }
 
 #[test]

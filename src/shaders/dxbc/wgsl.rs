@@ -603,6 +603,18 @@ fn case_label(result: &mut String, values: &[Option<u32>]) {
     result.push_str(": {\n");
 }
 
+fn emit_program_temporaries(result: &mut String, shader: &Shader) {
+    for temp in 0..shader.program.temporaries {
+        writeln!(result, "var r{temp}: {BITS};").unwrap();
+    }
+    for array in &shader.program.temp_arrays {
+        let bank = array.bank;
+        let registers = array.registers;
+        writeln!(result, "var x{bank}: array<{BITS}, {registers}>;").unwrap();
+        writeln!(result, "let x{bank}_count = {registers}u;").unwrap();
+    }
+}
+
 fn emit_program_with_discard(
     result: &mut String,
     shader: &Shader,
@@ -623,9 +635,7 @@ fn emit_program_with_discard(
         }
         result.push_str(");\n");
     }
-    for temp in 0..shader.program.temporaries {
-        writeln!(result, "var r{temp}: {BITS};").unwrap();
-    }
+    emit_program_temporaries(result, shader);
     let mut fence_branches: Vec<_> = shader
         .program
         .split_fences
@@ -637,12 +647,6 @@ fn emit_program_with_discard(
     fence_branches.dedup();
     for branch in &fence_branches {
         writeln!(result, "var dx_fence_branch_{branch}: bool;").unwrap();
-    }
-    for array in &shader.program.temp_arrays {
-        let bank = array.bank;
-        let registers = array.registers;
-        writeln!(result, "var x{bank}: array<{BITS}, {registers}>;").unwrap();
-        writeln!(result, "let x{bank}_count = {registers}u;").unwrap();
     }
     // Inputs and statically addressed constants can be differentiated before a varying branch.
     for (i, step) in shader.program.instructions.iter().enumerate() {

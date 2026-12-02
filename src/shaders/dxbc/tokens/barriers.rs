@@ -195,10 +195,8 @@ pub(super) fn lower_control(program: &mut Program) -> Result<(), ShaderError> {
             ));
         }
         if divergent[returned] {
-            return Err(ShaderError::unsupported(
-                offset,
-                "DXBC memory fence after divergent return",
-            ));
+            program.schedule_fences = true;
+            continue;
         }
         let mut branches = Vec::new();
         for frame in std::iter::successors(scope, |&frame| frames[frame].parent)
@@ -206,14 +204,16 @@ pub(super) fn lower_control(program: &mut Program) -> Result<(), ShaderError> {
             .take_while(|frame| divergent[frame.node])
         {
             if frame.kind != Block::If {
-                return Err(ShaderError::unsupported(
-                    offset,
-                    "DXBC divergent memory fence inside switch or loop",
-                ));
+                program.schedule_fences = true;
+                break;
             }
             branches.push((frame.instruction, frame.alternative));
         }
         program.split_fences.insert(index, branches);
+    }
+    if program.schedule_fences {
+        program.split_fences.clear();
+        return Ok(());
     }
     program.uniform_controls = candidates
         .into_iter()

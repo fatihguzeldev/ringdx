@@ -12,6 +12,7 @@ use crate::shaders::dxbc::{
 use std::fmt::Write;
 
 mod atomic;
+mod fence_schedule;
 mod packed;
 pub(super) use atomic::evaluate as evaluate_atomic;
 
@@ -642,11 +643,8 @@ pub(in crate::shaders::dxbc) fn emit_compute(shader: &Shader) -> (String, std::o
     }
     if !program.shared_memory.is_empty() {
         let operations = atomics.get(&None);
-        let word = if operations.is_some() {
-            "atomic<u32>"
-        } else {
-            "u32"
-        };
+        let atomic_words = operations.is_some() || program.fence_scratch_in_shared();
+        let word = if atomic_words { "atomic<u32>" } else { "u32" };
         writeln!(
             result,
             "var<workgroup> cs_shared: array<{word}, {}>;",
@@ -663,7 +661,7 @@ pub(in crate::shaders::dxbc) fn emit_compute(shader: &Shader) -> (String, std::o
                 &bounds,
                 shared.kind,
                 true,
-                operations.is_some(),
+                atomic_words,
             );
         }
         if let Some(operations) = operations {
@@ -674,6 +672,9 @@ pub(in crate::shaders::dxbc) fn emit_compute(shader: &Shader) -> (String, std::o
                 operations.iter().copied(),
             );
         }
+    }
+    if program.schedule_fences && !program.fence_scratch_in_shared() {
+        result.push_str("var<workgroup> cs_fence_schedule: array<atomic<u32>, 2>;\n");
     }
     if !program.uniform_controls.is_empty() {
         emit_uniform_control(
@@ -695,16 +696,25 @@ pub(in crate::shaders::dxbc) fn emit_compute(shader: &Shader) -> (String, std::o
     .unwrap();
     for builtin in ComputeInput::ALL {
         if program.compute_inputs[builtin as usize] != 0
-            || builtin == ComputeInput::Index && !program.uniform_controls.is_empty()
+            || builtin == ComputeInput::Index
+                && (program.schedule_fences || !program.uniform_controls.is_empty())
         {
             let (attribute, variable, ty) = input(builtin);
             writeln!(result, "@builtin({attribute}) {variable}: {ty},").unwrap();
         }
     }
     result.push_str(") {\n");
-    emit_program(&mut result, shader);
+    emit_compute_body(&mut result, shader);
     result.push_str("}\n");
     (result, srv_source)
+}
+
+fn emit_compute_body(result: &mut String, shader: &Shader) {
+    if shader.program.schedule_fences {
+        fence_schedule::emit(result, shader);
+    } else {
+        emit_program(result, shader);
+    }
 }
 
 fn emit_uniform_control(result: &mut String, shared_words: u32, atomic: bool) {
@@ -763,7 +773,7 @@ fn emit_coherent_groups(result: &mut String, shader: &Shader) {
         "@group(0) @binding({COHERENT_GROUPS_BINDING}) var<uniform> cs_group_counts: vec4<u32>;
 fn cs_guest_group(cs_dispatch: vec3<u32>, cs_group: vec3<u32>, cs_local: vec3<u32>, cs_index: u32) {{"
     ).unwrap();
-    emit_program(result, shader);
+    emit_compute_body(result, shader);
     writeln!(
         result,
         "}}

@@ -673,6 +673,51 @@ pub fn divergent_loop_fence_shader() -> Vec<u8> {
 }
 
 #[allow(dead_code)]
+pub fn divergent_switch_fence_shader() -> Vec<u8> {
+    #[rustfmt::skip]
+    let code = [
+        0x0401_009e, 0x0011_e000, 0, 4,
+        0x0200_005f, 0x0002_4000,
+        0x0400_009b, 2, 1, 1,
+        0x0200_004c, 0x0002_400a, // switch vThreadIDInGroupFlattened
+        0x0300_0006, 0x4001, 0, // case 0
+        0x0900_00a8, 0x0011_e012, 0, 0x4001, 0, 0x4001, 0, 0x4001, 42,
+        0x0100_40be,
+        0x0100_0002,
+        0x0100_000a, // default
+        0x0900_00a8, 0x0011_e012, 0, 0x4001, 1, 0x4001, 0, 0x4001, 77,
+        0x0100_0002,
+        0x0100_0017,
+        0x0100_003e,
+    ];
+    shader(0x0005_0050, &[], &[], &code)
+}
+
+#[allow(dead_code)]
+pub fn retired_lane_full_tgsm_fence_shader() -> Vec<u8> {
+    #[rustfmt::skip]
+    let code = [
+        0x0400_009e, 0x0011_e000, 0, 4,
+        0x0400_009f, 0x0011_f000, 0, 32_768, // Full TGSM, including both scratch words.
+        0x0200_005f, 0x0002_4000,
+        0x0200_0068, 1,
+        0x0400_009b, 2, 1, 1,
+        0x0600_0029, 0x0010_0012, 0, 0x0002_400a, 0x4001, 2, // byte offset
+        0x0600_001e, 0x0010_0022, 0, 0x0002_400a, 0x4001, 17, // payload
+        0x0700_00a6, 0x0011_f012, 0, 0x0010_000a, 0, 0x0010_001a, 0,
+        0x0100_18be, // All lanes must publish their TGSM write before reading.
+        0x0204_003f, 0x0002_400a, // retc_nz vThreadIDInGroupFlattened
+        0x0100_10be, // A pure workgroup-memory fence after lane 1 has exited.
+        0x0700_00a5, 0x0010_0042, 0, 0x4001, 0, 0x0011_f006, 0,
+        0x0700_00a5, 0x0010_0082, 0, 0x4001, 4, 0x0011_f006, 0,
+        0x0700_001e, 0x0010_0012, 0, 0x0010_002a, 0, 0x0010_003a, 0,
+        0x0900_00a8, 0x0011_e012, 0, 0x4001, 0, 0x4001, 0, 0x0010_000a, 0,
+        0x0100_003e,
+    ];
+    shader(0x0005_0050, &[], &[], &code)
+}
+
+#[allow(dead_code)]
 pub fn compute_workgroup_exchange_shader() -> Vec<u8> {
     #[rustfmt::skip]
     let instructions = [

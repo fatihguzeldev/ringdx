@@ -14,7 +14,11 @@ use ringdx::shaders::{
 
 #[test]
 fn parses_full_pixel_constants_with_typed_uav_dimensions() {
-    Shader::parse(&fixtures::constant_shader_typed_dimensions(3), ShaderStage::Pixel).unwrap();
+    Shader::parse(
+        &fixtures::constant_shader_typed_dimensions(3),
+        ShaderStage::Pixel,
+    )
+    .unwrap();
 }
 
 #[test]
@@ -2440,6 +2444,27 @@ fn runtime_this_and_guest_immediate_buffer_keep_separate_bounds() {
     let pixel = Shader::parse(&specialized, ShaderStage::Pixel).unwrap();
     let vertex = Shader::parse(&fixtures::vertex_shader(), ShaderStage::Vertex).unwrap();
     let pipeline = Pipeline::link(&vertex, &pixel).unwrap();
+    let module = naga::front::wgsl::parse_str(pipeline.source()).unwrap();
+    naga::valid::Validator::new(
+        naga::valid::ValidationFlags::all(),
+        naga::valid::Capabilities::empty(),
+    )
+    .validate(&module)
+    .unwrap();
+}
+
+#[test]
+fn supports_uniform_relative_constant_buffer_slots_and_vectors() {
+    let bytes = fixtures::uniform_cb_slot_pixel_shader();
+    let pixel = Shader::parse(&bytes, ShaderStage::Pixel).unwrap();
+    let vertex = Shader::parse(&fixtures::vertex_shader(), ShaderStage::Vertex).unwrap();
+    let pipeline = Pipeline::link(&vertex, &pixel).unwrap();
+    let slots: Vec<_> = pipeline
+        .constant_buffers()
+        .iter()
+        .map(|cb| cb.slot)
+        .collect();
+    assert_eq!(slots, [0, 3, 5]);
     let module = naga::front::wgsl::parse_str(pipeline.source()).unwrap();
     naga::valid::Validator::new(
         naga::valid::ValidationFlags::all(),

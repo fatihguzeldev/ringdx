@@ -1647,7 +1647,18 @@ fn constant_shader_resources(
     }
     if dimensions != 0 {
         // ld r1.z, l(0,0,0,0), t127.xxxx; add r0.z, r0, r1
-        code.extend([0x0a00_002d, 0x0010_0042, 1, 0x4002, 0, 0, 0, 0, 0x0010_7006, 127]);
+        code.extend([
+            0x0a00_002d,
+            0x0010_0042,
+            1,
+            0x4002,
+            0,
+            0,
+            0,
+            0,
+            0x0010_7006,
+            127,
+        ]);
         code.extend([0x0700_0000, 0x0010_0042, 0, 0x0010_0e46, 0, 0x0010_0e46, 1]);
     }
     let output = u32::from(!pixel);
@@ -2408,6 +2419,24 @@ pub fn class_runtime_texture_array_shader(dimension: u32, integer: bool) -> Vec<
         (b"IFCE", metadata),
         (b"SHEX", words(&executable)),
     ])
+}
+
+#[allow(dead_code)]
+pub fn uniform_cb_slot_pixel_shader() -> Vec<u8> {
+    #[rustfmt::skip]
+    let code = [
+        0x0400_0059, 0x0020_8e46, 0, 1,
+        0x0400_0859, 0x0020_8e46, 3, 2,
+        0x0400_0859, 0x0020_8e46, 5, 2,
+        0x0300_0065, 0x0010_20f2, 0,
+        0x0200_0068, 2,
+        0x0800_0036, 0x0010_00f2, 0, 0x4002, 0x3e80_0000, 0, 0, 0x3f80_0000,
+        0x0600_0036, 0x0010_0032, 1, 0x0020_8e46, 0, 0, // cb0[0].xy selects slot and vector
+        0x0b00_0000, 0x0010_20f2, 0, // add o0, cb[r1.x+3][r1.y], r0
+        0x04e0_8e46, 3, 0x0010_000a, 1, 0x0010_001a, 1, 0x0010_0e46, 0,
+        0x0100_003e,
+    ];
+    shader(0x50, &[], &[("SV_Target", 64, 0)], &code)
 }
 
 fn dxbc_parts(parts: Vec<(&[u8; 4], Vec<u8>)>) -> Vec<u8> {

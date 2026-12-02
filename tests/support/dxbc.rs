@@ -721,6 +721,48 @@ pub fn read_only_compute_fence_shader(varying_address: bool) -> Vec<u8> {
 }
 
 #[allow(dead_code)]
+pub fn computed_selector_compute_fence(indexable: bool, varying: bool) -> Vec<u8> {
+    #[rustfmt::skip]
+    let mut code = vec![
+        0x0400_009e, 0x0011_e000, 0, 4,
+        0x0200_005f, 0x0002_4000,
+        0x0200_0068, 1,
+        0x0400_009b, 2, 1, 1,
+    ];
+    if indexable {
+        #[rustfmt::skip]
+        code.extend([
+            0x0400_0069, 0, 2, 1, // x0[2], one component
+            0x0600_0036, 0x0020_3012, 0, 0, 0x4001, 1,
+            0x0600_0036, 0x0020_3012, 0, 1, 0x4001, u32::from(!varying),
+            0x0400_0036, 0x0010_0012, 0, 0x0002_400a,
+            0x0504_001f, 0x0420_300a, 0, 0x0010_000a, 0, // if_nz x0[r0.x].x
+        ]);
+    } else {
+        #[rustfmt::skip]
+        code.extend([
+            0x0400_0036, 0x0010_0012, 0, 0x0002_400a,
+        ]);
+        if varying {
+            code.extend([0x0600_0057, 0x0010_0012, 0, 0x0002_400a, 0x4001, 1]);
+        } else {
+            // Overwrite the varying temporary. The prior definition must not
+            // cause rejection when the new expression always evaluates to zero.
+            code.extend([0x0700_0057, 0x0010_0012, 0, 0x0010_000a, 0, 0x0010_000a, 0]);
+        }
+        code.extend([0x0300_001f, 0x0010_000a, 0]); // if_z r0.x
+    }
+    #[rustfmt::skip]
+    code.extend([
+        0x0100_48be,
+        0x0800_00a8, 0x0011_e012, 0, 0x0002_400a, 0x4001, 0, 0x4001, 77,
+        0x0100_0015,
+        0x0100_003e,
+    ]);
+    shader(0x0005_0050, &[], &[], &code)
+}
+
+#[allow(dead_code)]
 pub fn shared_selector_compute_fence(varying_address: bool) -> Vec<u8> {
     let address = if varying_address { 0x0010_000a } else { 0x4001 };
     #[rustfmt::skip]

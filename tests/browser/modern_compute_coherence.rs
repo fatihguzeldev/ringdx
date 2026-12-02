@@ -197,22 +197,26 @@ impl Probe {
             return Err(js(format!("SRV-selected group barrier chose the wrong groups: {:?}", map.bytes())));
         }
         map.unmap().map_err(js)?;
-        for (varying_address, expected) in [
-            (false, [77u32,77,0,0,0,0,0,0,0,0]),
+        let uniform_output = [77u32,77,0,0,0,0,0,0,0,0];
+        for (selector, bytecode, expected) in [
+            ("shared", modern_shader_bytes::shared_selector_compute_fence(false), uniform_output),
+            ("indexable temporary", modern_shader_bytes::computed_selector_compute_fence(true, false), uniform_output),
+            ("integer cancellation", modern_shader_bytes::computed_selector_compute_fence(false, false), uniform_output),
             // A runtime-disagreeing rendezvous has undefined D3D output. The
             // workgroup must finish rather than stall while waiting for a retired lane.
-            (true, [0;10]),
+            ("varying shared", modern_shader_bytes::shared_selector_compute_fence(true), [0;10]),
+            ("varying indexable temporary", modern_shader_bytes::computed_selector_compute_fence(true, true), [0;10]),
         ] {
             let payload = make(&[0;10])?;
-            let shared_out = device.create_buffer_unordered_access_view(&payload, 0..10).map_err(js)?;
-            let shared_shader = device.create_compute_shader(&modern_shader_bytes::shared_selector_compute_fence(varying_address)).map_err(js)?;
-            ctx.set_compute_shader(Some(&shared_shader)).map_err(js)?;
-            ctx.set_compute_unordered_access_view(0, Some(&shared_out)).map_err(js)?;
+            let output = device.create_buffer_unordered_access_view(&payload, 0..10).map_err(js)?;
+            let shader = device.create_compute_shader(&bytecode).map_err(js)?;
+            ctx.set_compute_shader(Some(&shader)).map_err(js)?;
+            ctx.set_compute_unordered_access_view(0, Some(&output)).map_err(js)?;
             ctx.dispatch(renderer, [1,1,1]).map_err(js)?;
             ctx.copy_buffer_with_renderer(renderer, &staged, &payload).map_err(js)?;
             let read = ctx.map_buffer_with_renderer(renderer, &staged, MapMode::Read).await.map_err(js)?;
             if read.bytes().unwrap() != bytemuck::bytes_of(&expected) {
-                return Err(js(format!("Shared-memory rendezvous expected {expected:?}: {:?}", read.bytes())));
+                return Err(js(format!("Rendezvous from {selector} expected {expected:?}: {:?}", read.bytes())));
             }
             read.unmap().map_err(js)?;
         }

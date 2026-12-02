@@ -119,6 +119,30 @@ fn splits_divergent_if_arms_at_pure_memory_fences() {
 }
 
 #[test]
+fn schedules_workgroup_collectives_selected_by_computed_values() {
+    use ringdx::shaders::dxbc::ComputeShader;
+    for indexable in [false, true] {
+        let shader =
+            ComputeShader::parse(&fixtures::computed_selector_compute_fence(indexable, false))
+                .unwrap_or_else(|error| panic!("indexable={indexable}: {error:?}"));
+        assert_eq!(shader.workgroup_storage_bytes(), 8);
+        let module = naga::front::wgsl::parse_str(shader.source()).unwrap();
+        naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::empty(),
+        )
+        .validate(&module)
+        .unwrap();
+    }
+    assert_eq!(
+        ComputeShader::parse(&fixtures::computed_selector_compute_fence(false, true))
+            .unwrap_err()
+            .reason,
+        "DXBC thread-group barrier requires provably uniform control"
+    );
+}
+
+#[test]
 fn schedules_workgroup_collectives_selected_by_shared_memory() {
     use ringdx::shaders::dxbc::ComputeShader;
     for varying_address in [false, true] {

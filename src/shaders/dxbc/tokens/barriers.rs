@@ -6,7 +6,7 @@ use crate::shaders::ShaderError;
 
 const DIVERGENT: usize = 0;
 const ENTRY: usize = 1;
-const MUTABLE_MEMORY: usize = 2;
+const DEFERRED: usize = 2;
 const TEMP_BASE: usize = 3;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -142,10 +142,15 @@ pub(super) fn lower_control(program: &mut Program) -> Result<(), ShaderError> {
                 // therefore be uniform if every lane uses the same address and inputs.
                 let mutable =
                     resource.is_some_and(|register| !matches!(register, Register::Resource(_)));
-                let value = if mutable {
+                // Prior writes remain in this dependency graph. Even equal integer
+                // operands can leave stale divergence in the destination lane.
+                let same_operands = matches!(inst.operation, Op::Xor | Op::CompareInt(..))
+                    && sources[0].register == sources[1].register
+                    && sources[0].swizzle == sources[1].swizzle;
+                let value = if mutable || same_operands {
                     let value = dependence.node();
                     dependence.link(control, value);
-                    dependence.link(MUTABLE_MEMORY, value);
+                    dependence.link(DEFERRED, value);
                     value
                 } else {
                     control
@@ -192,20 +197,20 @@ pub(super) fn lower_control(program: &mut Program) -> Result<(), ShaderError> {
     }
 
     let divergent = dependence.affected(DIVERGENT);
-    let mutable = dependence.affected(MUTABLE_MEMORY);
-    let uniform = |node: usize| !divergent[node] && !mutable[node];
+    let deferred = dependence.affected(DEFERRED);
+    let uniform = |node: usize| !divergent[node] && !deferred[node];
     for (index, scope, control, returned, rendezvous, offset) in sites {
         if uniform(control) && uniform(returned) {
             continue;
         }
-        if rendezvous && !mutable[control] && !mutable[returned] {
+        if rendezvous && !deferred[control] && !deferred[returned] {
             return Err(ShaderError::unsupported(
                 offset,
                 "DXBC thread-group barrier requires provably uniform control",
             ));
         }
-        // A shared or UAV load can be uniform after a preceding fence. Let the
-        // GPU verify rendezvous dynamically when static control depends on it.
+        // Some selectors cannot be proven uniform from their dependencies.
+        // The scheduler verifies that the lanes agree before releasing a rendezvous.
         if rendezvous || !uniform(returned) {
             program.schedule_fences = true;
             continue;
@@ -252,10 +257,11 @@ impl Dependence {
     }
 
     fn index(&mut self, index: RelativeIndex, to: usize) {
-        if let RelativeRegister::Temp(register) = index.register {
-            self.link(TEMP_BASE + 4 * register as usize + index.lane as usize, to);
-        } else {
-            self.link(DIVERGENT, to);
+        match index.register {
+            RelativeRegister::Temp(register) => {
+                self.link(TEMP_BASE + 4 * register as usize + index.lane as usize, to);
+            }
+            RelativeRegister::IndexableTemp { .. } => self.link(DEFERRED, to),
         }
     }
 
@@ -272,6 +278,7 @@ impl Dependence {
             | Register::Uav(_)
             | Register::GroupShared(_)
             | Register::Rasterizer => {}
+            Register::IndexableTemp { .. } => self.link(DEFERRED, to),
             Register::RelativeConstantBuffer { index, .. } => self.index(index, to),
             Register::LiteralBuffer { index, .. } => {
                 if let RegisterIndex::Relative(index) = index {

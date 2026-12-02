@@ -966,3 +966,111 @@ impl Probe {
         Ok(())
     }
 }
+
+#[wasm_bindgen]
+impl Probe {
+    pub async fn verify_modern_buffer_targets(&mut self) -> Result<(), JsValue> {
+        use ringdx::{
+            direct3d11::{
+                BufferBind, BufferDesc, BufferUsage, CpuAccess, Device, InputElement, MapMode, RasterizerDesc,
+            },
+            dxgi::{AdapterDesc, Factory},
+            graphics::{Cull, SignedRect, TypedFormat as F, modern::{VertexFormat, Viewport}, programmable::Assembly},
+            shaders::dxbc::ResourceStage,
+        };
+
+        let renderer = &mut self.renderer;
+        let factory = Factory::new(vec![AdapterDesc::new(0)]).map_err(js)?;
+        let device = Device::new(factory.enum_adapter(0).map_err(js)?, renderer);
+        let ctx = device.immediate_context();
+        let vs = device.create_vertex_shader(&modern_shader_bytes::position_only_vertex_shader()).map_err(js)?;
+        let position = InputElement {
+            semantic: "POSITION", semantic_index: 0, format: VertexFormat::Float4, slot: 0, offset: 0, per_instance: false,
+        };
+        let layout = device.create_input_layout(&[position], &vs).map_err(js)?;
+        let triangle = [[-1.0f32, 1., 0.5, 1.], [3., 1., 0.5, 1.], [-1., -3., 0.5, 1.]];
+        let vb = device.create_buffer(BufferDesc {
+            byte_width: 48, bind: BufferBind::VERTEX, usage: BufferUsage::Immutable,
+        }, Some(bytemuck::bytes_of(&triangle))).map_err(js)?;
+        let raster = device.create_rasterizer_state(RasterizerDesc {
+            cull: Cull::None, scissor_enable: true, ..RasterizerDesc::default()
+        }).map_err(js)?;
+        ctx.set_rasterizer_state(Some(&raster)).map_err(js)?;
+        ctx.set_vertex_shader(Some(&vs)).map_err(js)?;
+        ctx.set_input_layout(Some(&layout)).map_err(js)?;
+        ctx.set_vertex_buffer(0, Some(&vb), 16, 0).map_err(js)?;
+        ctx.set_topology(Some(Assembly::Triangles)).map_err(js)?;
+        ctx.set_viewport(Some(Viewport { x: 0., y: 0., width: 3., height: 1., near: 0., far: 1. })).map_err(js)?;
+        ctx.set_scissor_rect(Some(SignedRect { left: 1, top: 0, right: 2, bottom: 1 })).map_err(js)?;
+
+        let color = modern_shader_bytes::color_target_pixel_shader([0.5, 0.25, 1., 0.75]);
+        let indexed = modern_shader_bytes::integer_target_pixel_shader(false, [173, 0, 0, 0]);
+        let snorm = modern_shader_bytes::color_target_pixel_shader([-0.5, 0., 0., 1.]);
+        let counted = ringdx::graphics::Renderer::supports_counted_occlusion(renderer)
+            .then(|| device.create_occlusion_query()).transpose().map_err(js)?;
+        for (format, code, expected) in [
+            (F::R8Uint, &indexed, &[173][..]),
+            (F::R16Snorm, &snorm, &[0, 192][..]),
+            (F::Rgba8Unorm, &color, &[128, 64, 255, 191][..]),
+            (F::Bgra8Unorm, &color, &[255, 64, 128, 191][..]),
+            (F::Bgrx8Unorm, &color, &[255, 64, 128, 255][..]),
+        ] {
+            let bytes = format.bytes_per_pixel() as usize;
+            let desc = BufferDesc {
+                byte_width: (7 * bytes) as u32,
+                bind: BufferBind::RENDER_TARGET | BufferBind::SHADER_RESOURCE | BufferBind::VERTEX,
+                usage: BufferUsage::Default,
+            };
+            let mut initial = vec![0x75; desc.byte_width as usize];
+            if format == F::Bgrx8Unorm {
+                for texel in initial.chunks_exact_mut(4) {
+                    texel[3] = 255;
+                }
+            }
+            let buffer = device.create_buffer(desc, Some(&initial)).map_err(js)?;
+            let target = device.create_buffer_render_target_view(&buffer, format, 1..4)
+                .map_err(|error| js(format!("Buffer RTV create {format:?}: {error:?}")))?;
+            let read = device.create_typed_buffer_shader_resource_view(&buffer, format, 0..1).map_err(js)?;
+            let stage = device.create_buffer(BufferDesc {
+                bind: BufferBind(0), usage: BufferUsage::Staging(CpuAccess::Read), ..desc
+            }, None).map_err(js)?;
+            let overlap = device.create_buffer_render_target_view(&buffer, format, 3..6).map_err(js)?;
+            let second = device.create_buffer_render_target_view(&buffer, format, 4..7).map_err(js)?;
+            ctx.set_stage_buffer_resource(ResourceStage::Pixel, 4, Some(&read)).map_err(js)?;
+            if ctx.set_render_target_slots(&[Some(&target), Some(&overlap)], None).is_ok() {
+                return Err(js("Overlapping ranges bound as two buffer render targets"));
+            }
+            ctx.set_render_target_slots(&[Some(&target), Some(&second)], None).map_err(js)?;
+            if ctx.stage_buffer_resource(ResourceStage::Pixel, 4).is_some() {
+                return Err(js("Buffer RTV did not clear the SRV alias"));
+            }
+            ctx.set_render_target(Some(&target)).map_err(js)?;
+            let shader = device.create_pixel_shader(code).map_err(js)?;
+            ctx.set_pixel_shader(Some(&shader)).map_err(js)?;
+            for query in [None, counted.as_ref()] {
+                ctx.update_buffer(&buffer, &initial).map_err(js)?;
+                if let Some(query) = query {
+                    ctx.begin_occlusion_query(query).map_err(js)?;
+                }
+                ctx.draw(renderer, 3, 0).map_err(|error| js(format!("Buffer RTV draw {format:?}: {error:?}")))?;
+                if let Some(query) = query {
+                    ctx.end_occlusion_query(renderer, query).map_err(js)?;
+                }
+                ctx.copy_buffer_with_renderer(renderer, &stage, &buffer).map_err(js)?;
+                let map = ctx.map_buffer_with_renderer(renderer, &stage, MapMode::Read).await.map_err(js)?;
+                let mut wanted = initial.clone();
+                wanted[2 * bytes..3 * bytes].copy_from_slice(expected);
+                if map.bytes().unwrap() != wanted {
+                    return Err(js(format!("Buffer RTV {format:?} counted={}: expected {wanted:?}, got {:?}", query.is_some(), map.bytes())));
+                }
+                map.unmap().map_err(js)?;
+                if let Some(query) = query
+                    && ctx.get_occlusion_query_data(query).map_err(js)? != Some(1)
+                {
+                    return Err(js("Buffer RTV draw did not count its passing sample"));
+                }
+            }
+        }
+        Ok(())
+    }
+}

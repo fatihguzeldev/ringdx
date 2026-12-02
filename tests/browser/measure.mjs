@@ -435,6 +435,7 @@ async function run() {
   await verify(candidate, "verify_modern_indirect_draw");
   await verify(candidate, "verify_modern_outputs");
   await verify(candidate, "verify_d3d11_clip_distances");
+  await verify(candidate, "verify_modern_buffer_targets");
   await verify(candidate, "verify_d3d11_centroid_helper_lanes");
   let geometrySubmissions = 0;
   const submit = GPUQueue.prototype.submit;

@@ -6,6 +6,8 @@ use super::{
     FeatureLevel,
 };
 
+mod format_roles;
+
 // DXGI format IDs in Microsoft's FL11.0 format table. The required 8× set is
 // also required at 4×. The 128-bit RGBA formats add mandatory 4× only.
 pub(super) const REQUIRED_EIGHT_SAMPLE: &[u32] = &[
@@ -24,7 +26,10 @@ const REQUIRED_MULTISAMPLE_RESOLVE: &[u32] = &[
 ];
 
 pub(super) fn formats_qualify(formats: &FormatSupport, level: FeatureLevel) -> bool {
-    sample_paths_qualify(
+    format_roles::qualify(
+        |format| formats.supports(Some(level), format),
+        |format| formats.supports2(Some(level), format),
+    ) && sample_paths_qualify(
         |format| formats.supports(Some(level), format),
         |format| formats.supports_eight_dxgi(format),
     )

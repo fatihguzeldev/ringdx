@@ -386,7 +386,7 @@ impl FormatSupport {
             .any(|(&(dxgi, _), caps)| dxgi == format && caps.eight_samples)
     }
 
-    fn supports2(&self, level: Option<FeatureLevel>, format: u32) -> u32 {
+    pub(super) fn supports2(&self, level: Option<FeatureLevel>, format: u32) -> u32 {
         if level.is_some_and(|level| level < FeatureLevel::Level11_0) {
             return 0;
         }

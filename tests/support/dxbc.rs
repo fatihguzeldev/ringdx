@@ -54,13 +54,18 @@ pub fn geometry_system_ids_shader() -> Vec<u8> {
 
 #[allow(dead_code)]
 pub fn compute_fill_shader() -> Vec<u8> {
+    compute_fill_shader_from(7)
+}
+
+#[allow(dead_code)]
+pub fn compute_fill_shader_from(origin: u32) -> Vec<u8> {
     #[rustfmt::skip]
     let instructions = [
         0x0400_009e, 0x0011_e000, 0, 4, // dcl_uav_structured u0, stride 4
         0x0200_005f, 0x0002_0012, // dcl_input vThreadID.x
         0x0200_0068, 1, // dcl_temps 1
         0x0400_009b, 4, 1, 1, // dcl_thread_group 4, 1, 1
-        0x0600_001e, 0x0010_0012, 0, 0x0002_000a, 0x0000_4001, 7, // iadd r0.x, vThreadID.x, l(7)
+        0x0600_001e, 0x0010_0012, 0, 0x0002_000a, 0x0000_4001, origin, // iadd r0.x, vThreadID.x, l(origin)
         0x0800_00a8, 0x0011_e012, 0, 0x0002_000a, 0x0000_4001, 0, 0x0010_000a, 0,
         0x0100_003e, // ret
     ];
@@ -230,7 +235,7 @@ fn vertex(use_constant: bool, position_name: &str) -> Vec<u8> {
 }
 
 pub fn pixel_shader() -> Vec<u8> {
-    pixel(false)
+    pixel(0)
 }
 
 #[allow(dead_code)]
@@ -407,13 +412,18 @@ pub fn branching_pixel_shader() -> Vec<u8> {
 
 #[allow(dead_code)]
 pub fn constant_pixel_shader() -> Vec<u8> {
-    pixel(true)
+    pixel(1)
 }
 
-fn pixel(use_constant: bool) -> Vec<u8> {
+#[allow(dead_code)]
+pub fn padded_constant_pixel_shader() -> Vec<u8> {
+    pixel(2)
+}
+
+fn pixel(registers: u32) -> Vec<u8> {
     let mut instructions = vec![0x0100_086a]; // dcl_globalFlags refactoringAllowed
-    if use_constant {
-        instructions.extend([0x0400_0059, 0x0020_8e46, 1, 1]); // dcl_constantbuffer cb1[1]
+    if registers != 0 {
+        instructions.extend([0x0400_0059, 0x0020_8e46, 1, registers]); // dcl_constantbuffer cb1
     }
     #[rustfmt::skip]
     instructions.extend([
@@ -421,7 +431,13 @@ fn pixel(use_constant: bool) -> Vec<u8> {
         0x0300_1062, 0x0010_10f2, 1, // dcl_input_ps linear v1.xyzw
         0x0300_0065, 0x0010_20f2, 0, // dcl_output o0.xyzw
     ]);
-    if use_constant {
+    if registers == 2 {
+        #[rustfmt::skip]
+        instructions.extend([
+            0x0b00_0032, 0x0010_20f2, 0, 0x0010_1e46, 1,
+            0x0020_8e46, 1, 0, 0x0020_8e46, 1, 1, // mad o0, v1, cb1[0], cb1[1]
+        ]);
+    } else if registers == 1 {
         // mul o0, v1, cb1[0]
         instructions.extend([
             0x0800_0038,

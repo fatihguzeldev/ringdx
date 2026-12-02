@@ -114,7 +114,8 @@ impl Probe {
             }
             map.unmap().map_err(js)?;
         }
-        verify_gpu_index_draw(&mut self.renderer, &device, &output).await
+        verify_gpu_index_draw(&mut self.renderer, &device, &output).await?;
+        verify_gpu_uniform_draws(&mut self.renderer, &device).await
     }
 }
 
@@ -247,4 +248,166 @@ async fn verify_gpu_index_draw(
         ));
     }
     map.unmap().map_err(js)
+}
+
+async fn verify_gpu_uniform_draws(
+    renderer: &mut Renderer,
+    device: &ringdx::direct3d11::Device,
+) -> Result<(), JsValue> {
+    use ringdx::{
+        direct3d11::{
+            BufferBind, BufferDesc, BufferLayout, BufferUsage, CpuAccess, InputElement, MapMode,
+            Texture2DDesc, TextureBind, TextureUsage,
+        },
+        graphics::{
+            Cull,
+            modern::{VertexFormat, Viewport},
+            programmable::Assembly,
+        },
+        shaders::ShaderStage,
+    };
+
+    let context = device.immediate_context();
+    let uniform = BufferDesc {
+        byte_width: 16,
+        bind: BufferBind::CONSTANT,
+        usage: BufferUsage::Default,
+    };
+    let uniform = device.create_buffer(uniform, None).map_err(js)?;
+    let output = device
+        .create_storage_buffer(
+            BufferDesc {
+                byte_width: 16,
+                bind: BufferBind::UNORDERED_ACCESS,
+                usage: BufferUsage::Default,
+            },
+            BufferLayout::Structured { stride: 4 },
+            None,
+        )
+        .map_err(js)?;
+    let uav = device
+        .create_buffer_unordered_access_view(&output, 0..4)
+        .map_err(js)?;
+    context
+        .set_compute_unordered_access_view(0, Some(&uav))
+        .map_err(js)?;
+    context
+        .set_constant_buffer(ShaderStage::Pixel, 1, Some(&uniform))
+        .map_err(js)?;
+
+    let vertices: [[f32; 8]; 3] = [
+        [-1., 1., 0., 1., 1., 0., 0., 1.],
+        [3., 1., 0., 1., 1., 0., 0., 1.],
+        [-1., -3., 0., 1., 1., 0., 0., 1.],
+    ];
+    let vertex = device
+        .create_buffer(
+            BufferDesc {
+                byte_width: size_of_val(&vertices) as u32,
+                bind: BufferBind::VERTEX,
+                usage: BufferUsage::Immutable,
+            },
+            Some(bytemuck::bytes_of(&vertices)),
+        )
+        .map_err(js)?;
+    let vs = device
+        .create_vertex_shader(&modern_shader_bytes::vertex_shader())
+        .map_err(js)?;
+    let padded = device
+        .create_pixel_shader(&modern_shader_bytes::padded_constant_pixel_shader())
+        .map_err(js)?;
+    let direct = device
+        .create_pixel_shader(&modern_shader_bytes::constant_pixel_shader())
+        .map_err(js)?;
+    let attribute = |semantic, offset| InputElement {
+        semantic,
+        semantic_index: 0,
+        format: VertexFormat::Float4,
+        slot: 0,
+        offset,
+        per_instance: false,
+    };
+    let layout = device
+        .create_input_layout(&[attribute("POSITION", 0), attribute("COLOR", 16)], &vs)
+        .map_err(js)?;
+    context.set_vertex_shader(Some(&vs)).map_err(js)?;
+    context.set_input_layout(Some(&layout)).map_err(js)?;
+    context
+        .set_vertex_buffer(0, Some(&vertex), 32, 0)
+        .map_err(js)?;
+    context.set_cull_mode(Cull::None).map_err(js)?;
+    context
+        .set_topology(Some(Assembly::Triangles))
+        .map_err(js)?;
+    context
+        .set_viewport(Some(Viewport {
+            x: 0.,
+            y: 0.,
+            width: 2.,
+            height: 2.,
+            near: 0.,
+            far: 1.,
+        }))
+        .map_err(js)?;
+
+    let desc = Texture2DDesc {
+        width: 2,
+        height: 2,
+        mip_levels: 1,
+        format: PixelFormat::Abgr8888,
+        bind: TextureBind::RENDER_TARGET,
+        usage: TextureUsage::Default,
+    };
+    let mut targets = Vec::new();
+    for (value, channel, pixel) in [
+        (0.25f32, 64, &padded),
+        (0.5f32, 128, &padded),
+        (1.0f32, 255, &direct),
+    ] {
+        context.set_pixel_shader(Some(pixel)).map_err(js)?;
+        let shader = device
+            .create_compute_shader(&modern_shader_bytes::compute_fill_shader_from(
+                value.to_bits(),
+            ))
+            .map_err(js)?;
+        context.set_compute_shader(Some(&shader)).map_err(js)?;
+        context.dispatch(renderer, [1, 1, 1]).map_err(js)?;
+        context
+            .copy_buffer_with_renderer(renderer, &uniform, &output)
+            .map_err(js)?;
+        let texture = device.create_texture_2d(desc, None).map_err(js)?;
+        let view = device.create_render_target_view(&texture).map_err(js)?;
+        context.set_render_target(Some(&view)).map_err(js)?;
+        context.draw(renderer, 3, 0).map_err(js)?;
+        targets.push((texture, channel));
+    }
+
+    let staging = device
+        .create_texture_2d(
+            Texture2DDesc {
+                bind: TextureBind(0),
+                usage: TextureUsage::Staging(CpuAccess::Read),
+                ..desc
+            },
+            None,
+        )
+        .map_err(js)?;
+    for (texture, channel) in targets {
+        context
+            .copy_texture_2d(renderer, &staging, &texture)
+            .map_err(js)?;
+        let mapped = context
+            .map_texture_2d(renderer, &staging, 0, 0, MapMode::Read)
+            .await
+            .map_err(js)?;
+        let actual = mapped.bytes().unwrap();
+        let expected = [channel, 0, 0, channel];
+        if actual.chunks_exact(4).any(|pixel| pixel != expected) {
+            return Err(js(format!(
+                "GPU constant pixels {actual:?}, expected {expected:?}"
+            )));
+        }
+        mapped.unmap().map_err(js)?;
+    }
+    Ok(())
 }

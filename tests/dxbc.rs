@@ -2594,3 +2594,34 @@ fn class_linkage_keeps_explicitly_declared_uniform_resources() {
     .validate(&module)
     .unwrap();
 }
+
+#[test]
+fn shader_reflects_dynamic_constant_slots_of_linked_classes() {
+    use ringdx::shaders::dxbc::{read_class_linkage, specialize_class_linkage};
+
+    let bytes = fixtures::class_runtime_cb_slot_shader();
+    let linkage = read_class_linkage(&bytes).unwrap().unwrap();
+    let mut bindings = linkage.default_bindings().unwrap();
+    bindings[0].offsets.constant_buffer = 3;
+    bindings[0].offsets.constant_vector = 2;
+    bindings[1].offsets.constant_buffer = 5;
+    bindings[1].offsets.constant_vector = 4;
+    let specialized = specialize_class_linkage(&bytes, &bindings).unwrap();
+    let pixel = Shader::parse(&specialized, ShaderStage::Pixel).unwrap();
+    let vertex = Shader::parse(&fixtures::vertex_shader(), ShaderStage::Vertex).unwrap();
+    let pipeline = Pipeline::link(&vertex, &pixel).unwrap();
+    let mut slots: Vec<_> = pipeline
+        .constant_buffers()
+        .iter()
+        .map(|cb| (cb.slot, cb.registers))
+        .collect();
+    slots.sort_unstable();
+    assert_eq!(slots, [(0, 1), (3, 4), (5, 6)]);
+    let module = naga::front::wgsl::parse_str(pipeline.source()).unwrap();
+    naga::valid::Validator::new(
+        naga::valid::ValidationFlags::all(),
+        naga::valid::Capabilities::empty(),
+    )
+    .validate(&module)
+    .unwrap();
+}

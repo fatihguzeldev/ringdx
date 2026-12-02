@@ -2360,6 +2360,42 @@ pub fn class_runtime_offset_shader(literal_count: u32) -> Vec<u8> {
 }
 
 #[allow(dead_code)]
+pub fn class_runtime_cb_slot_shader() -> Vec<u8> {
+    #[rustfmt::skip]
+    let code = [
+        0x0400_0059, 0x0020_8e46, 0, 1,
+        0x0200_0090, 0,
+        0x0400_0091, 0, 1, 0,
+        0x0500_0092, 0, 1, 0x0002_0001, 0,
+        0x0300_0065, 0x0010_20f2, 0,
+        0x0200_0068, 2,
+        0x0600_0036, 0x0010_0012, 1, 0x0020_800a, 0, 0,
+        0x0500_0078, 0, 0x0021_3000, 0, 0,
+        0x0500_0036, 0x0010_20f2, 0, 0x0010_0e46, 0,
+        0x0500_0036, 0x0010_2082, 0, 0x4001, 0x3f80_0000,
+        0x0100_003e,
+        0x0300_002c, 0x0011_1000, 0,
+        // r0.xy = this[r1.x].xy
+        0x0600_0036, 0x0010_0032, 0, 0x0091_de46, 0x0010_000a, 1,
+        // r0 = cb[r0.x + 0][r0.y + 1], with slots derived from class metadata
+        0x0a00_0036, 0x0010_00f2, 0, 0x06e0_8e46, 0, 0x0010_000a, 0, 1, 0x0010_001a, 0,
+        0x0100_003e,
+    ];
+    #[rustfmt::skip]
+    let metadata = words(&[
+        0, 1, 1, 2, 0, 44, 28, 2, 1, 56, 60, 64, 0x20000, 0, 0, 0, 0x0065_6e4f,
+    ]);
+    let mut executable = vec![0x50, code.len() as u32 + 2];
+    executable.extend(code);
+    dxbc_parts(vec![
+        (b"ISGN", signature(&[], true)),
+        (b"OSGN", signature(&[("SV_Target", 64, 0)], false)),
+        (b"IFCE", metadata),
+        (b"SHEX", words(&executable)),
+    ])
+}
+
+#[allow(dead_code)]
 pub fn class_runtime_texture_array_shader(dimension: u32, integer: bool) -> Vec<u8> {
     #[rustfmt::skip]
     let mut code = vec![

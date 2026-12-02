@@ -380,6 +380,41 @@ impl Probe {
             }
             read.unmap().map_err(js)?;
         }
+        let linkage = device.create_class_linkage().map_err(js)?;
+        let pixel = device
+            .create_pixel_shader_with_linkage(
+                &modern_shader_bytes::class_runtime_cb_slot_shader(),
+                Some(&linkage),
+            )
+            .map_err(js)?;
+        let first = linkage.create_class_instance("One", 3, 2, 0, 0).map_err(js)?;
+        let second = linkage.create_class_instance("One", 5, 4, 0, 0).map_err(js)?;
+        system(&pixel, &[first, second])?;
+        for (slot, register, red) in [(3, 3, 0.25), (5, 5, 0.75)] {
+            let mut data = vec![[1.; 4]; register + 1];
+            data[register] = [red, 0., 0., 1.];
+            let field = constant(&data)?;
+            context
+                .set_constant_buffer(ShaderStage::Pixel, slot, Some(&field))
+                .map_err(js)?;
+        }
+        for (selector, expected) in [(0u32, 64), (1, 191), (2, 0)] {
+            let selection = constant(&[[f32::from_bits(selector), 0., 0., 0.]])?;
+            context
+                .set_constant_buffer(ShaderStage::Pixel, 0, Some(&selection))
+                .map_err(js)?;
+            context.draw(renderer, 3, 0).map_err(js)?;
+            context.copy_texture_2d(renderer, &staging, &target).map_err(js)?;
+            let read = context
+                .map_texture_2d(renderer, &staging, 0, 0, MapMode::Read)
+                .await
+                .map_err(js)?;
+            let pixel = &read.bytes().unwrap()[..4];
+            if pixel != [expected, 0, 0, 255] {
+                return Err(js(format!("Runtime class CB selector {selector} rendered {pixel:?}")));
+            }
+            read.unmap().map_err(js)?;
+        }
         for (slot, filter) in [(2, Filter::Point), (3, Filter::Linear)] {
             let sampler = device
                 .create_sampler_state(SamplerDesc {

@@ -53,6 +53,14 @@ fn depth_words(format: PixelFormat) -> u32 {
     }
 }
 
+pub(super) fn emulates_color(format: PixelFormat) -> bool {
+    use crate::graphics::TypedFormat as F;
+    matches!(
+        format,
+        PixelFormat::Typed(F::Rgba8Snorm | F::Rg8Snorm | F::R8Snorm)
+    )
+}
+
 pub(super) fn packed_four(
     format: crate::graphics::TypedFormat,
     flags: wgpu::TextureFormatFeatureFlags,
@@ -133,8 +141,9 @@ impl Renderer {
         match (image.sample_count(), image.format()) {
             (SAMPLES, _) | (4, PixelFormat::Z24S8) => true,
             (4, PixelFormat::Typed(format)) => {
-                super::typed::Layout::color_attachment(format, self.device.features())
-                    .is_some_and(|(_, flags)| packed_four(format, flags))
+                emulates_color(image.format())
+                    || super::typed::Layout::color_attachment(format, self.device.features())
+                        .is_some_and(|(_, flags)| packed_four(format, flags))
             }
             _ => false,
         }
@@ -376,7 +385,15 @@ impl Renderer {
             _ => color.map(f32::to_bits),
         };
         self.flush()?;
-        let samples = self.software_surface(image)?;
+        let native = if image.sample_count() == 1 && emulates_color(image.format()) {
+            Some(self.software_native_color(image)?)
+        } else {
+            None
+        };
+        let samples = match &native {
+            Some(native) => native.words.clone(),
+            None => self.software_surface(image)?,
+        };
         let groups = (samples.size() / 4).div_ceil(64) as u32;
         let x = groups.min(self.limits.max_compute_workgroups_per_dimension);
         let groups = [x, groups.div_ceil(x)];
@@ -402,6 +419,11 @@ impl Renderer {
             )
         });
         let mut encoder = self.device.create_command_encoder(&Default::default());
+        if let Some(native) = &native
+            && predicate.is_some()
+        {
+            native.read(&mut self.software.native, &self.device, &mut encoder);
+        }
         encode(
             &mut encoder,
             &self.device,
@@ -410,8 +432,15 @@ impl Renderer {
             groups,
             guarded.as_ref(),
         );
+        if let Some(native) = &native {
+            native.write(&mut self.software.native, &self.device, &mut encoder);
+        }
         self.queue.submit([encoder.finish()]);
-        image.mark_gpu_write();
+        if native.is_some() {
+            self.mark(image);
+        } else {
+            image.mark_gpu_write();
+        }
         Ok(())
     }
 

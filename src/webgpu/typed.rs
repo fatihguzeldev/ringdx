@@ -52,6 +52,11 @@ impl Layout {
             .then_some(Self { format, upload })
     }
 
+    pub(super) fn raw(format: F, features: wgpu::Features) -> Option<W> {
+        let layout = Self::select(format, features)?;
+        matches!(layout.upload, Upload::Raw).then_some(layout.format)
+    }
+
     pub(super) fn color_attachment(format: F, features: wgpu::Features) -> Option<(W, Flags)> {
         let layout = Self::select(format, features)?;
         let support = layout.format.guaranteed_format_features(features);

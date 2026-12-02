@@ -61,16 +61,14 @@ fn surface_texture(
     format: wgpu::TextureFormat,
     samples: u32,
 ) -> wgpu::Texture {
-    let mut usage = wgpu::TextureUsages::RENDER_ATTACHMENT
+    let allowed = format
+        .guaranteed_format_features(device.features())
+        .allowed_usages;
+    let mut usage = (allowed & wgpu::TextureUsages::RENDER_ATTACHMENT)
         | wgpu::TextureUsages::TEXTURE_BINDING
         | wgpu::TextureUsages::COPY_DST
         | wgpu::TextureUsages::COPY_SRC;
-    if samples == 1
-        && format
-            .guaranteed_format_features(device.features())
-            .allowed_usages
-            .contains(wgpu::TextureUsages::STORAGE_BINDING)
-    {
+    if samples == 1 && allowed.contains(wgpu::TextureUsages::STORAGE_BINDING) {
         usage |= wgpu::TextureUsages::STORAGE_BINDING;
     }
     let srgb = [COLOR.add_srgb_suffix()];

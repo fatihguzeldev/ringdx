@@ -194,9 +194,9 @@ impl Renderer {
         {
             return Err(RenderError::Unsupported);
         }
-        if draw.targets[0].is_some_and(|image| {
-            !self.uses_packed_samples(image) && !super::native::supports(image.format())
-        }) {
+        if draw.targets[0]
+            .is_some_and(|image| !self.uses_packed_samples(image) && !self.can_bridge_color(image))
+        {
             return Err(RenderError::Unsupported);
         }
         let triangle_count = (draw.range.end - draw.range.start) / 3;

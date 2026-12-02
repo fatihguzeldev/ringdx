@@ -23,7 +23,9 @@ impl Renderer {
         stencil: Option<u8>,
         predicate: &Predicate,
     ) -> Result<()> {
-        if self.uses_packed_samples(target) {
+        if self.uses_packed_samples(target)
+            || crate::webgpu::software::emulates_color(target.format())
+        {
             return if let Some(color) = color {
                 self.clear_software_color(target, color, Some(predicate))
             } else {

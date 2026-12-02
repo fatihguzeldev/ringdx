@@ -1,6 +1,6 @@
-use super::{COLOR, OUTPUT, RASTER, kernel, uniform};
+use super::{COLOR, OUTPUT, RASTER, color_kind, encode, kernel, uniform};
 use crate::{
-    graphics::{Image, PixelFormat, TypedFormat},
+    graphics::{Image, PixelFormat, RenderError, TypedFormat},
     webgpu::{Renderer, Resident, Result},
 };
 use std::{collections::HashMap, rc::Rc};
@@ -21,6 +21,8 @@ pub(super) fn supports(format: PixelFormat) -> bool {
 #[derive(Default)]
 pub(super) struct State {
     colors: HashMap<(wgpu::TextureFormat, u32), ColorTransfer>,
+    import: Option<wgpu::ComputePipeline>,
+    export: Option<wgpu::ComputePipeline>,
 }
 
 struct ColorTransfer {
@@ -33,21 +35,74 @@ pub(super) struct Color<'a> {
     image: &'a Image,
     pub(super) words: wgpu::Buffer,
     size: wgpu::Buffer,
+    raw: Option<RawColor>,
+}
+
+struct RawColor {
+    linear: wgpu::Buffer,
+    pitch: u32,
+    bytes: u32,
 }
 
 impl Renderer {
+    fn raw_color_transfer(&self, image: &Image) -> bool {
+        let PixelFormat::Typed(format) = image.format() else {
+            return false;
+        };
+        image.sample_count() == 1
+            && super::super::typed::Layout::raw(format, self.device.features()).is_some()
+            && color_kind(image.format()).is_some()
+    }
+
+    pub(super) fn can_bridge_color(&self, image: &Image) -> bool {
+        self.raw_color_transfer(image) || supports(image.format())
+    }
+
     pub(super) fn software_native_color<'a>(&mut self, image: &'a Image) -> Result<Color<'a>> {
         let resident = self.realize(image, false)?;
         let words = self.packed_software_buffer(image)?;
+        let raw = if self.raw_color_transfer(image) {
+            let bytes = image.format().bytes_per_pixel();
+            let pitch =
+                (image.width() * bytes).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+            let size = u64::from(pitch) * u64::from(image.height());
+            if size
+                > self
+                    .limits
+                    .max_buffer_size
+                    .min(self.limits.max_storage_buffer_binding_size)
+            {
+                return Err(RenderError::OutOfMemory);
+            }
+            let linear = self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("D3D11 native typed color staging rows"),
+                size,
+                usage: wgpu::BufferUsages::COPY_SRC
+                    | wgpu::BufferUsages::COPY_DST
+                    | wgpu::BufferUsages::STORAGE,
+                mapped_at_creation: false,
+            });
+            Some(RawColor {
+                linear,
+                pitch,
+                bytes,
+            })
+        } else {
+            None
+        };
+        let params = raw
+            .as_ref()
+            .map_or([image.sample_count(), 0], |raw| [raw.pitch / 4, raw.bytes]);
         let size = uniform(
             &self.device,
-            &[image.width(), image.height(), image.sample_count(), 0],
+            &[image.width(), image.height(), params[0], params[1]],
         );
         Ok(Color {
             resident,
             image,
             words,
             size,
+            raw,
         })
     }
 }
@@ -74,6 +129,34 @@ impl Color<'_> {
         device: &wgpu::Device,
         encoder: &mut wgpu::CommandEncoder,
     ) {
+        if let Some(raw) = &self.raw {
+            let texture = &self.resident.gpu.texture;
+            encoder.copy_texture_to_buffer(
+                texture.as_image_copy(),
+                raw.copy_buffer(),
+                texture.size(),
+            );
+            let pipeline = state.import.get_or_insert_with(|| {
+                kernel(
+                    device,
+                    "D3D11 raw color import",
+                    include_str!("native_color_bytes.wgsl"),
+                    "import_texels",
+                )
+            });
+            encode(
+                encoder,
+                device,
+                pipeline,
+                &[&self.words, &raw.linear, &self.size],
+                [
+                    self.image.width().div_ceil(8),
+                    self.image.height().div_ceil(8),
+                ],
+                None,
+            );
+            return;
+        }
         let transfer = self.transfer(state, device);
         // The base linear view exposes stored sRGB codes without a decode/encode round trip.
         let raw = self
@@ -119,6 +202,34 @@ impl Color<'_> {
         device: &wgpu::Device,
         encoder: &mut wgpu::CommandEncoder,
     ) {
+        if let Some(raw) = &self.raw {
+            let pipeline = state.export.get_or_insert_with(|| {
+                kernel(
+                    device,
+                    "D3D11 raw color export",
+                    include_str!("native_color_bytes.wgsl"),
+                    "export_texels",
+                )
+            });
+            encode(
+                encoder,
+                device,
+                pipeline,
+                &[&self.words, &raw.linear, &self.size],
+                [
+                    self.image.width().div_ceil(8 * (4 / raw.bytes).max(1)),
+                    self.image.height().div_ceil(8),
+                ],
+                None,
+            );
+            let texture = &self.resident.gpu.texture;
+            encoder.copy_buffer_to_texture(
+                raw.copy_buffer(),
+                texture.as_image_copy(),
+                texture.size(),
+            );
+            return;
+        }
         let transfer = self.transfer(state, device);
         let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("D3D11 native sample write"),
@@ -142,6 +253,19 @@ impl Color<'_> {
         pass.set_pipeline(&transfer.write);
         pass.set_bind_group(0, &group, &[]);
         pass.draw(0..3, 0..1);
+    }
+}
+
+impl RawColor {
+    fn copy_buffer(&self) -> wgpu::TexelCopyBufferInfo<'_> {
+        wgpu::TexelCopyBufferInfo {
+            buffer: &self.linear,
+            layout: wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(self.pitch),
+                rows_per_image: None,
+            },
+        }
     }
 }
 

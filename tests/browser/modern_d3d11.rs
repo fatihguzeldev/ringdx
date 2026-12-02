@@ -112,7 +112,7 @@ async fn verify_dxbc_draw(
                 | FORMAT_IA_VERTEX_BUFFER
         || device.check_format_support(71).map_err(js)? != bc_roles
         || device.check_format_support(31).map_err(js)?
-            != bc_roles | FORMAT_TEXTURE1D | FORMAT_IA_VERTEX_BUFFER
+            != bc_roles | FORMAT_TEXTURE1D | FORMAT_IA_VERTEX_BUFFER | color_target
     {
         return Err(js("D3D11 format queries differ from actual resource paths"));
     }

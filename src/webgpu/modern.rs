@@ -579,8 +579,9 @@ impl Renderer {
         };
         let bounds = first.bounds();
         let samples = first.sample_count();
-        let packed_565 = draw.targets.iter().flatten().any(|target| {
-            target.format() == PixelFormat::Typed(crate::graphics::TypedFormat::Bgr565Unorm)
+        let software_target = draw.targets.iter().flatten().any(|target| {
+            super::software::emulates_color(target.format())
+                || target.format() == PixelFormat::Typed(crate::graphics::TypedFormat::Bgr565Unorm)
         });
         let capture_stage = draw.tessellation.is_some() || draw.geometry.is_some();
         let captured = indirect.is_some_and(|args| args.captured.is_some());
@@ -595,7 +596,7 @@ impl Renderer {
                 .attachments()
                 .any(|image| self.uses_packed_samples(image))
             || !draw.occlusion_counts.is_empty()
-            || packed_565
+            || software_target
         {
             if indirect.is_some_and(|args| !args.bounds_geometry && args.captured.is_none())
                 || remap.is_some()

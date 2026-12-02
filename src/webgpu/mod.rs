@@ -410,9 +410,15 @@ impl Renderer {
             return Err(RenderError::Unsupported);
         }
         let format = if let PixelFormat::Typed(format) = img.format() {
-            typed::Layout::color_attachment(format, self.device.features())
+            let features = self.device.features();
+            typed::Layout::color_attachment(format, features)
+                .map(|(native, _)| native)
+                .or_else(|| {
+                    software::emulates_color(img.format())
+                        .then(|| typed::Layout::raw(format, features))
+                        .flatten()
+                })
                 .ok_or(RenderError::Unsupported)?
-                .0
         } else {
             image::format(img)?
         };
@@ -775,9 +781,11 @@ impl Render for Renderer {
             let color = layout.is_some();
             let attachment = typed::Layout::color_attachment(format, features);
             let flags = attachment.map_or(Flags::empty(), |(_, flags)| flags);
+            let emulated = software::emulates_color(PixelFormat::Typed(format));
+            let render_target = attachment.is_some() || emulated;
             let software_eight =
-                attachment.is_some() && software::format_supported(PixelFormat::Typed(format));
-            let software_four = attachment.is_some() && software::packed_four(format, flags);
+                render_target && software::format_supported(PixelFormat::Typed(format));
+            let software_four = render_target && software::packed_four(format, flags);
             return TextureSupport {
                 texture_1d: color,
                 texture_2d: color,
@@ -789,8 +797,9 @@ impl Render for Renderer {
                     && compute::typed::support(format, features, true),
                 shader_sample: color && layout.is_some_and(|layout| layout.filterable(features)),
                 mip: color,
-                render_target: attachment.is_some(),
-                blendable: format == crate::graphics::TypedFormat::Bgr565Unorm
+                render_target,
+                blendable: emulated
+                    || format == crate::graphics::TypedFormat::Bgr565Unorm
                     || flags.contains(Flags::BLENDABLE),
                 sample_count_four: flags.contains(Flags::MULTISAMPLE_X4) || software_four,
                 sample_count_eight: software_eight,
@@ -1354,7 +1363,8 @@ impl Render for Renderer {
         if clear.color.is_none() && clear.z.is_none() && clear.stencil.is_none() {
             return Ok(());
         }
-        if self.uses_packed_samples(clear.target) {
+        if self.uses_packed_samples(clear.target) || software::emulates_color(clear.target.format())
+        {
             if clear.depth.is_some() || !clear.rects.is_empty() {
                 return Err(RenderError::Unsupported);
             }

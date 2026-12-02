@@ -1,4 +1,7 @@
-use super::{Device, Error, FeatureLevel, ImmediateContext, Result, qualify_feature_level};
+use super::{
+    Device, Error, FeatureLevel, ImmediateContext, Result, features::qualify_with_formats,
+    queries::FormatSupport,
+};
 use crate::{dxgi, graphics::Renderer};
 
 pub const SDK_VERSION: u32 = 7;
@@ -110,9 +113,9 @@ pub(super) struct Profile {
 }
 
 impl Profile {
-    pub(super) fn for_renderer(renderer: &impl Renderer) -> Self {
+    pub(super) fn for_renderer(renderer: &impl Renderer, formats: FormatSupport) -> Self {
         Self {
-            formats: super::queries::FormatSupport::for_renderer(renderer),
+            formats,
             queue_completion: renderer.supports_queue_completion(),
             timestamp_frequency: renderer.timestamp_frequency().filter(|hz| *hz != 0),
             occlusion_predicates: renderer.supports_occlusion_predicates(),
@@ -152,8 +155,8 @@ pub fn create_device(
     request: DeviceRequest<'_>,
     outputs: DeviceOutputs,
 ) -> Result<CreatedDevice> {
-    let prepared = prepare(factory, renderer, request, |levels| {
-        qualify_feature_level(renderer, levels)
+    let prepared = prepare(factory, renderer, request, |levels, formats| {
+        qualify_with_formats(renderer, levels, formats)
     })?;
     Ok(prepared.finish(renderer, outputs))
 }
@@ -165,8 +168,8 @@ pub async fn create_device_and_swap_chain(
     outputs: DeviceOutputs,
     swap_chain: Option<dxgi::SwapChainDesc>,
 ) -> Result<(CreatedDevice, Option<CreatedSwapChain>)> {
-    prepare(factory, renderer, request, |levels| {
-        qualify_feature_level(renderer, levels)
+    prepare(factory, renderer, request, |levels, formats| {
+        qualify_with_formats(renderer, levels, formats)
     })?
     .finish_with_swap_chain(renderer, outputs, swap_chain)
     .await
@@ -176,13 +179,14 @@ struct Prepared {
     adapter: dxgi::Adapter,
     level: FeatureLevel,
     flags: u32,
+    formats: FormatSupport,
 }
 
 fn prepare(
     factory: &dxgi::Factory,
     renderer: &impl Renderer,
     request: DeviceRequest<'_>,
-    qualify: impl FnOnce(Option<&[u32]>) -> Result<FeatureLevel>,
+    qualify: impl FnOnce(Option<&[u32]>, &FormatSupport) -> Result<FeatureLevel>,
 ) -> Result<Prepared> {
     if request.sdk_version != SDK_VERSION
         || request.flags & !KNOWN_FLAGS != 0
@@ -203,7 +207,8 @@ fn prepare(
     if renderer.device_loss().is_some_and(|loss| loss.is_lost()) {
         return Err(Error::DEVICE_REMOVED);
     }
-    let level = qualify(request.feature_levels)?;
+    let formats = FormatSupport::for_renderer(renderer);
+    let level = qualify(request.feature_levels, &formats)?;
     let adapter = match request.adapter {
         Some(adapter) => adapter.clone(),
         None => factory.enum_adapter(0).map_err(|_| Error::UNSUPPORTED)?,
@@ -212,6 +217,7 @@ fn prepare(
         adapter,
         level,
         flags: request.flags,
+        formats,
     })
 }
 
@@ -220,7 +226,7 @@ impl Prepared {
         let profile = Profile {
             level: Some(self.level),
             flags: self.flags,
-            ..Profile::for_renderer(renderer)
+            ..Profile::for_renderer(renderer, self.formats)
         };
         Device::with_profile(self.adapter.clone(), renderer, profile)
     }

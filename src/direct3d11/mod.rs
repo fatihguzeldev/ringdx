@@ -101,7 +101,12 @@ pub struct Device(
 
 impl Device {
     pub fn new(adapter: dxgi::Adapter, renderer: &impl Renderer) -> Self {
-        Self::with_profile(adapter, renderer, creation::Profile::for_renderer(renderer))
+        let formats = queries::FormatSupport::for_renderer(renderer);
+        Self::with_profile(
+            adapter,
+            renderer,
+            creation::Profile::for_renderer(renderer, formats),
+        )
     }
 
     fn with_profile(

@@ -246,21 +246,40 @@ pub fn qualify_feature_level(
     renderer: &impl Renderer,
     requested: Option<&[u32]>,
 ) -> Result<FeatureLevel> {
-    qualify_with(renderer, &Coverage::RINGDX, requested, |_, formats| {
-        renderer.supports_counted_occlusion()
-            && renderer.supports_d3d11_resource_limits()
-            && renderer.supports_d3d11_compute_limits()
-            && renderer.supports_occlusion_predicates()
-            && renderer.supports_pipeline_statistics()
-            && renderer.timestamp_frequency().is_some_and(|hz| hz != 0)
-            && level11_0::formats_qualify(formats, FeatureLevel::Level11_0)
-    })
+    qualify_with_formats(
+        renderer,
+        requested,
+        &super::queries::FormatSupport::for_renderer(renderer),
+    )
+}
+
+pub(super) fn qualify_with_formats(
+    renderer: &impl Renderer,
+    requested: Option<&[u32]>,
+    formats: &super::queries::FormatSupport,
+) -> Result<FeatureLevel> {
+    qualify_with(
+        renderer,
+        &Coverage::RINGDX,
+        requested,
+        formats,
+        |_, formats| {
+            renderer.supports_counted_occlusion()
+                && renderer.supports_d3d11_resource_limits()
+                && renderer.supports_d3d11_compute_limits()
+                && renderer.supports_occlusion_predicates()
+                && renderer.supports_pipeline_statistics()
+                && renderer.timestamp_frequency().is_some_and(|hz| hz != 0)
+                && level11_0::formats_qualify(formats, FeatureLevel::Level11_0)
+        },
+    )
 }
 
 fn qualify_with(
     renderer: &impl Renderer,
     coverage: &Coverage,
     requested: Option<&[u32]>,
+    formats: &super::queries::FormatSupport,
     additional: impl Fn(FeatureLevel, &super::queries::FormatSupport) -> bool,
 ) -> Result<FeatureLevel> {
     let limits = DeviceLimits {
@@ -270,11 +289,10 @@ fn qualify_with(
     let executable = renderer.is_fallback_adapter() == Some(false)
         && renderer.supports_modern_draw()
         && renderer.supports_queue_completion();
-    let formats = super::queries::FormatSupport::for_renderer(renderer);
     select(requested, |level| {
         executable
             && coverage.qualifies(level, limits)
-            && additional(level, &formats)
+            && additional(level, formats)
             && (level != FeatureLevel::Level9_1
                 || level9_1::formats_qualify(|format| formats.supports(Some(level), format)))
     })

@@ -126,23 +126,25 @@ fn a_qualified_path_still_needs_a_nonfallback_draw_backend() {
     let level = FeatureLevel::Level11_0;
     let coverage = Coverage(level.required_paths());
     let requested = [level as u32];
+    let gpu = Candidate {
+        fallback: Some(false),
+        draws: true,
+    };
+    let formats = super::super::queries::FormatSupport::for_renderer(&gpu);
     for (fallback, draws) in [(Some(true), true), (None, true), (Some(false), false)] {
         assert_eq!(
             qualify_with(
                 &Candidate { fallback, draws },
                 &coverage,
                 Some(&requested),
+                &formats,
                 |_, _| true
             ),
             Err(Error::UNSUPPORTED)
         );
     }
-    let gpu = Candidate {
-        fallback: Some(false),
-        draws: true,
-    };
     assert_eq!(
-        qualify_with(&gpu, &coverage, Some(&requested), |_, _| true),
+        qualify_with(&gpu, &coverage, Some(&requested), &formats, |_, _| true),
         Ok(level)
     );
     assert_eq!(

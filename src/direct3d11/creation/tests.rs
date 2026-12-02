@@ -63,7 +63,7 @@ fn factory() -> dxgi::Factory {
 }
 
 fn prepare_supported(factory: &dxgi::Factory, renderer: &impl Renderer) -> Prepared {
-    prepare(factory, renderer, DeviceRequest::default(), |_| {
+    prepare(factory, renderer, DeviceRequest::default(), |_, _| {
         Ok(FeatureLevel::Level11_0)
     })
     .unwrap()
@@ -88,17 +88,19 @@ fn shader_objects_enforce_the_device_feature_level() {
         (FeatureLevel::Level10_1, [true, true, false]),
         (FeatureLevel::Level11_0, [true, true, true]),
     ] {
-        let device = prepare(&factory, &renderer, DeviceRequest::default(), |_| Ok(level))
-            .unwrap()
-            .finish(
-                &renderer,
-                DeviceOutputs {
-                    device: true,
-                    immediate_context: false,
-                },
-            )
-            .device
-            .unwrap();
+        let device = prepare(&factory, &renderer, DeviceRequest::default(), |_, _| {
+            Ok(level)
+        })
+        .unwrap()
+        .finish(
+            &renderer,
+            DeviceOutputs {
+                device: true,
+                immediate_context: false,
+            },
+        )
+        .device
+        .unwrap();
         assert_eq!(device.feature_level(), Some(level));
         let actual = [
             device.create_vertex_shader(&vertex_4).err(),
@@ -156,7 +158,7 @@ fn bad_adapter_driver_software_sdk_and_flag_requests_are_invalid() {
         },
     ] {
         assert_eq!(
-            prepare(&own, &renderer, options, |_| panic!(
+            prepare(&own, &renderer, options, |_, _| panic!(
                 "invalid input reached qualification"
             ))
             .err(),
@@ -176,7 +178,7 @@ fn an_explicit_adapter_retains_its_factory_instead_of_the_default_inventory() {
         driver_type: DRIVER_UNKNOWN,
         ..Default::default()
     };
-    let prepared = prepare(&default_factory, &renderer, request, |_| {
+    let prepared = prepare(&default_factory, &renderer, request, |_, _| {
         Ok(FeatureLevel::Level11_0)
     })
     .unwrap();
@@ -334,7 +336,7 @@ fn native_level_nine_uses_downlevel_shaders_and_ia_rules() {
 
     let factory = factory();
     let mut renderer = Backend::default();
-    let device = prepare(&factory, &renderer, DeviceRequest::default(), |_| {
+    let device = prepare(&factory, &renderer, DeviceRequest::default(), |_, _| {
         Ok(FeatureLevel::Level9_1)
     })
     .unwrap()
@@ -425,9 +427,11 @@ fn feature_level_nine_volume_limit_does_not_inherit_renderer_capacity() {
         FeatureLevel::Level9_2,
         FeatureLevel::Level9_3,
     ] {
-        let device = prepare(&factory, &renderer, DeviceRequest::default(), |_| Ok(level))
-            .unwrap()
-            .make_device(&renderer);
+        let device = prepare(&factory, &renderer, DeviceRequest::default(), |_, _| {
+            Ok(level)
+        })
+        .unwrap()
+        .make_device(&renderer);
         assert!(device.create_texture_3d(desc, None).is_ok());
         assert_eq!(
             device
@@ -436,7 +440,7 @@ fn feature_level_nine_volume_limit_does_not_inherit_renderer_capacity() {
             Some(Error::UNSUPPORTED)
         );
     }
-    let mid = prepare(&factory, &renderer, DeviceRequest::default(), |_| {
+    let mid = prepare(&factory, &renderer, DeviceRequest::default(), |_, _| {
         Ok(FeatureLevel::Level10_0)
     })
     .unwrap()

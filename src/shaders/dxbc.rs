@@ -732,27 +732,26 @@ impl Shader {
                 "software fragment lowering requires a pixel shader",
             ));
         }
-        if self
-            .program
+        Ok(wgsl::emit_software_fragment(self))
+    }
+
+    pub(crate) fn software_fragment_needs_quad(&self) -> bool {
+        self.program
             .instructions
             .iter()
             .filter_map(tokens::Step::write)
-            .any(|instruction| {
-                matches!(
-                    instruction.operation,
-                    tokens::Op::Sample
-                        | tokens::Op::SampleBias
-                        | tokens::Op::SampleWithHoistedGradient
-                        | tokens::Op::Derivative(_)
-                )
+            .any(|instruction| instruction.operation.needs_quad())
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn software_fragment_needs_coverage(&self) -> bool {
+        self.program.input_coverage
+            || self.software_inputs().any(|(_, read, modes)| {
+                modes
+                    .into_iter()
+                    .enumerate()
+                    .any(|(lane, mode)| read & (1 << lane) != 0 && matches!(mode, 3 | 5))
             })
-        {
-            return Err(ShaderError::unsupported(
-                0,
-                "derivatives in software fragments",
-            ));
-        }
-        Ok(wgsl::emit_software_fragment(self))
     }
 
     #[cfg(target_arch = "wasm32")]

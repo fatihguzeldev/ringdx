@@ -4,15 +4,16 @@ impl Probe {
         use ringdx::{
             direct3d11::{
                 BlendTargetsDesc, BufferBind, BufferDesc, BufferUsage, CpuAccess, DepthStencilDesc,
-                Device, InputElement, MapMode, RasterizerDesc, Texture2D, Texture2DDesc,
-                TextureBind, TextureUsage,
+                Device, InputElement, MapMode, RasterizerDesc, SamplerDesc, Texture2D,
+                Texture2DDesc, TextureBind, TextureData, TextureUsage,
             },
             dxgi::{AdapterDesc, Factory},
             graphics::{
-                BlendFactor, Compare, Cull, SignedRect,
-                modern::{COLOR_TARGET_SLOTS, VertexFormat, Viewport},
+                AddressMode, BlendFactor, Compare, Cull, SignedRect,
+                modern::{COLOR_TARGET_SLOTS, Filter, VertexFormat, Viewport},
                 programmable::{Assembly, Blend, BlendOp},
             },
+            shaders::ShaderStage,
         };
 
         let renderer = &mut self.renderer;
@@ -475,6 +476,112 @@ impl Probe {
             context.set_depth_stencil_state(None, 0).map_err(js)?;
             context.set_blend_state(None, None, 0x55).map_err(js)?;
         }
+        let derivatives = device
+            .create_pixel_shader(&modern_shader_bytes::derivative_pixel_shader(
+                0x50, 123, 125,
+            ))
+            .map_err(js)?;
+        context.set_pixel_shader(Some(&derivatives)).map_err(js)?;
+        context.set_blend_state(None, None, u32::MAX).map_err(js)?;
+        for samples in [4, 8] {
+            let texture = device
+                .create_multisampled_texture_2d(desc, samples)
+                .map_err(js)?;
+            let target = device.create_render_target_view(&texture).map_err(js)?;
+            context
+                .set_render_targets(Some(&target), None)
+                .map_err(js)?;
+            context.draw(renderer, 3, 0).map_err(js)?;
+            context
+                .resolve_texture_2d(renderer, (&textures[0], 0, 0), (&texture, 0, 0))
+                .map_err(js)?;
+            read(renderer, &textures[0], [255, 255, 0, 255])
+                .await
+                .map_err(|err| js(format!("{samples}x pixel derivatives: {err:?}")))?;
+        }
+        let mip0 = [255, 0, 0, 255].repeat(64);
+        let mip1 = [0, 255, 0, 255].repeat(16);
+        let mip2 = [0, 0, 255, 255].repeat(4);
+        let sampled = device
+            .create_texture_2d(
+                Texture2DDesc {
+                    width: 8,
+                    height: 8,
+                    mip_levels: 3,
+                    bind: TextureBind::SHADER_RESOURCE,
+                    ..desc
+                },
+                Some(&[
+                    TextureData {
+                        bytes: &mip0,
+                        row_pitch: 32,
+                    },
+                    TextureData {
+                        bytes: &mip1,
+                        row_pitch: 16,
+                    },
+                    TextureData {
+                        bytes: &mip2,
+                        row_pitch: 8,
+                    },
+                ]),
+            )
+            .map_err(js)?;
+        let sampled = device
+            .create_shader_resource_view(&sampled, 0, 3)
+            .map_err(js)?;
+        let sampler = device
+            .create_sampler_state(SamplerDesc {
+                min: Filter::Point,
+                mag: Filter::Point,
+                mip: Filter::Point,
+                u: AddressMode::Clamp,
+                v: AddressMode::Clamp,
+                w: AddressMode::Clamp,
+                lod_min: 0.,
+                lod_max: f32::MAX,
+            })
+            .map_err(js)?;
+        context
+            .set_shader_resource(ShaderStage::Pixel, 4, Some(&sampled))
+            .map_err(js)?;
+        context
+            .set_sampler(ShaderStage::Pixel, 2, Some(&sampler))
+            .map_err(js)?;
+        let shaders = [false, true].map(|bias| {
+            device
+                .create_pixel_shader(&modern_shader_bytes::varying_mip_pixel_shader(bias))
+                .map_err(js)
+        });
+        let [implicit, biased] = shaders;
+        for samples in [4, 8] {
+            let texture = device
+                .create_multisampled_texture_2d(desc, samples)
+                .map_err(js)?;
+            let target = device.create_render_target_view(&texture).map_err(js)?;
+            context
+                .set_render_targets(Some(&target), None)
+                .map_err(js)?;
+            for (shader, expected) in [(&implicit, [0, 255, 0, 255]), (&biased, [0, 0, 255, 255])] {
+                context
+                    .set_pixel_shader(Some(shader.as_ref().map_err(Clone::clone)?))
+                    .map_err(js)?;
+                context.draw(renderer, 3, 0).map_err(js)?;
+                context
+                    .resolve_texture_2d(renderer, (&textures[0], 0, 0), (&texture, 0, 0))
+                    .map_err(js)?;
+                read(renderer, &textures[0], expected)
+                    .await
+                    .map_err(|err| js(format!("{samples}x mip selection: {err:?}")))?;
+            }
+        }
+        context
+            .set_shader_resource(ShaderStage::Pixel, 4, None)
+            .map_err(js)?;
+        context
+            .set_sampler(ShaderStage::Pixel, 2, None)
+            .map_err(js)?;
+        context.set_pixel_shader(Some(&multi)).map_err(js)?;
         let large = Texture2DDesc {
             width: 1025,
             height: 513,

@@ -701,6 +701,31 @@ pub fn derivative_pixel_shader(version: u32, x: u32, y: u32) -> Vec<u8> {
 }
 
 #[allow(dead_code)]
+pub fn varying_mip_pixel_shader(bias: bool) -> Vec<u8> {
+    #[rustfmt::skip]
+    let mut instructions = vec![
+        0x0200_0068, 1, // dcl_temps 1
+        0x0300_005a, 0x0010_6000, 2,
+        0x0400_1858, 0x0010_7000, 4, 0x5555,
+        0x0400_2064, 0x0010_1032, 0, 1, // dcl_input_ps_siv v0.xy, position
+        0x0300_0065, 0x0010_20f2, 0,
+        0x0700_0038, 0x0010_0032, 0, 0x0010_1e46, 0, 0x0000_4001, 0x3e80_0000,
+        if bias { 0x0b00_004a } else { 0x0900_0045 },
+        0x0010_20f2, 0, 0x0010_0e46, 0, 0x0010_7e46, 4, 0x0010_6000, 2,
+    ];
+    if bias {
+        instructions.extend([0x0000_4001, 0x3f80_0000]);
+    }
+    instructions.push(0x0100_003e);
+    shader(
+        0x50,
+        &[("SV_Position", 1, 0)],
+        &[("SV_Target", 64, 0)],
+        &instructions,
+    )
+}
+
+#[allow(dead_code)]
 pub fn conservative_depth_pixel_shader(greater_equal: bool) -> Vec<u8> {
     let (reg, semantic, name, depth) = if greater_equal {
         (38, 67, "SV_DepthGreaterEqual", 0.75_f32)

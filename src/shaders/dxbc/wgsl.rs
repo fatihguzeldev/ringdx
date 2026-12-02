@@ -66,16 +66,46 @@ fn scoped_constant(stage: Stage, slot: u32) -> String {
     format!("cb_{stage}_{slot}")
 }
 
-fn relative_index(index: RelativeIndex) -> String {
+#[derive(Clone, Copy)]
+struct Registers {
+    stage: Stage,
+    lane: Option<&'static str>,
+}
+
+impl From<Stage> for Registers {
+    fn from(stage: Stage) -> Self {
+        Self { stage, lane: None }
+    }
+}
+
+impl Registers {
+    fn pixel_lane(lane: &'static str) -> Self {
+        Self {
+            stage: Stage::Pixel,
+            lane: Some(lane),
+        }
+    }
+
+    fn local(self, name: impl std::fmt::Display) -> String {
+        match self.lane {
+            Some(lane) => format!("{name}[{lane}]"),
+            None => name.to_string(),
+        }
+    }
+}
+
+fn relative_index(index: RelativeIndex, registers: Registers) -> String {
     let component = lane(index.lane);
     let register = match index.register {
-        RelativeRegister::Temp(register) => format!("r{register}.{component}"),
-        RelativeRegister::IndexableTemp { bank, index } => format!("x{bank}[{index}].{component}"),
+        RelativeRegister::Temp(register) => registers.local(format_args!("r{register}")),
+        RelativeRegister::IndexableTemp { bank, index } => {
+            format!("{}[{index}]", registers.local(format_args!("x{bank}")))
+        }
     };
     if index.base == 0 {
-        register
+        format!("{register}.{component}")
     } else {
-        format!("({register} + {}u)", index.base)
+        format!("({register}.{component} + {}u)", index.base)
     }
 }
 
@@ -120,18 +150,19 @@ fn emit_indexed_read(result: &mut String, prefix: &str, rows: u32) {
 }}").unwrap();
 }
 
-fn register(reg: Register, stage: Stage) -> String {
+fn register(reg: Register, registers: Registers) -> String {
+    let stage = registers.stage;
     match reg {
-        Register::Temp(n) => format!("r{n}"),
+        Register::Temp(n) => registers.local(format_args!("r{n}")),
         Register::IndexableTemp {
             bank,
             index: RegisterIndex::Immediate(index),
-        } => format!("x{bank}[{index}]"),
+        } => format!("{}[{index}]", registers.local(format_args!("x{bank}"))),
         Register::IndexableTemp {
             index: RegisterIndex::Relative(_),
             ..
         } => unreachable!(),
-        Register::Input(n) => format!("v{n}"),
+        Register::Input(n) => registers.local(format_args!("v{n}")),
         Register::IndexedInput {
             vertex: RegisterIndex::Immediate(vertex),
             register: RegisterIndex::Immediate(register),
@@ -150,7 +181,7 @@ fn register(reg: Register, stage: Stage) -> String {
             let prefix = indexed_input_prefix(stage, control_output);
             let vertex = match vertex {
                 RegisterIndex::Immediate(vertex) => format!("{vertex}u"),
-                RegisterIndex::Relative(vertex) => relative_index(vertex),
+                RegisterIndex::Relative(vertex) => relative_index(vertex, registers),
             };
             let (slot, range) = match register {
                 RegisterIndex::Immediate(slot) => (
@@ -158,7 +189,7 @@ fn register(reg: Register, stage: Stage) -> String {
                     format!("vec2<u32>({slot}u, {}u)", slot + 1),
                 ),
                 RegisterIndex::Relative(index) => (
-                    relative_index(index),
+                    relative_index(index, registers),
                     format!("{prefix}_range_{}", index.base),
                 ),
             };
@@ -172,7 +203,7 @@ fn register(reg: Register, stage: Stage) -> String {
         }
         Register::PatchInput(RegisterIndex::Relative(index)) => {
             let prefix = indexed_input_prefix(stage, false);
-            let slot = relative_index(index);
+            let slot = relative_index(index, registers);
             let base = index.base;
             format!(
                 "{prefix}_read_patch({prefix}_patch_base, {prefix}_patch_stride, {slot}, {prefix}_patch_range_{base})"
@@ -202,16 +233,16 @@ fn register(reg: Register, stage: Stage) -> String {
             format!("hull_patch[hull_patch_base + {n}u]")
         }
         Register::RelativeOutput(_) => unreachable!(),
-        Register::Output(n) => format!("o{n}"),
-        Register::OutputDepth(_) => "o_depth".into(),
-        Register::InputCoverage => "vec4<u32>(input_coverage)".into(),
-        Register::OutputCoverage => "o_coverage".into(),
+        Register::Output(n) => registers.local(format_args!("o{n}")),
+        Register::OutputDepth(_) => registers.local("o_depth"),
+        Register::InputCoverage => format!("{BITS}({})", registers.local("input_coverage")),
+        Register::OutputCoverage => registers.local("o_coverage"),
         Register::ConstantBuffer { slot, register } => {
             format!("{}[{register}]", scoped_constant(stage, slot))
         }
         Register::RelativeConstantBuffer { slot, index } => {
             let name = scoped_constant(stage, slot);
-            format!("dx_read_{name}({})", relative_index(index))
+            format!("dx_read_{name}({})", relative_index(index, registers))
         }
         Register::Immediate([x, y, z, w]) => {
             format!("vec4<u32>(0x{x:08x}u, 0x{y:08x}u, 0x{z:08x}u, 0x{w:08x}u)")
@@ -228,18 +259,20 @@ fn register(reg: Register, stage: Stage) -> String {
     }
 }
 
-fn source_bits(src: Source, stage: Stage) -> String {
+fn source_bits(src: Source, registers: impl Into<Registers>) -> String {
+    let registers = registers.into();
     let value = match src.register {
         Register::IndexableTemp {
             bank,
             index: RegisterIndex::Relative(index),
         } => {
-            let index = relative_index(index);
+            let index = relative_index(index, registers);
+            let array = registers.local(format_args!("x{bank}"));
             format!(
-                "select({BITS}(0u), x{bank}[min({index}, x{bank}_count - 1u)], {index} < x{bank}_count)"
+                "select({BITS}(0u), {array}[min({index}, x{bank}_count - 1u)], {index} < x{bank}_count)"
             )
         }
-        register_value => register(register_value, stage),
+        register_value => register(register_value, registers),
     };
     let value = if src.swizzle == [0, 1, 2, 3] {
         value
@@ -255,24 +288,23 @@ fn source_bits(src: Source, stage: Stage) -> String {
     }
 }
 
-fn evaluate(instruction: &Instruction, shader: &Shader, i: usize) -> String {
+fn evaluate(instruction: &Instruction, shader: &Shader, i: usize, registers: Registers) -> String {
     let op = instruction.operation;
     let source = &instruction.sources[..instruction.source_count];
     let mask = instruction.mask;
-    let stage = shader.stage;
     if matches!(op, Op::LoadRaw | Op::LoadStructured) {
-        return compute::storage_load(shader, source, mask);
+        return compute::storage_load(shader, source, mask, registers);
     }
     if matches!(op, Op::LoadTyped) {
-        return compute::load_image(source);
+        return compute::load_image(source, registers);
     }
     if op.loads_texture() || op.samples() {
-        return textures::evaluate(instruction, shader, i);
+        return textures::evaluate(instruction, shader, i, registers);
     }
     let [a, b, c] = std::array::from_fn(|i| {
         source
             .get(i)
-            .map(|&src| source_bits(src, stage))
+            .map(|&src| source_bits(src, registers))
             .unwrap_or_default()
     });
     match op {
@@ -326,17 +358,29 @@ fn evaluate(instruction: &Instruction, shader: &Shader, i: usize) -> String {
     let (a, b, c) = (fp(a), fp(b), fp(c));
     let value = match op {
         Op::Add => format!("{a} + {b}"),
-        Op::Derivative(derivative) => {
-            let builtin = match derivative {
-                Derivative::X => "dpdx",
-                Derivative::Y => "dpdy",
-                Derivative::XCoarse => "dpdxCoarse",
-                Derivative::XFine => "dpdxFine",
-                Derivative::YCoarse => "dpdyCoarse",
-                Derivative::YFine => "dpdyFine",
-            };
-            format!("{builtin}({a})")
-        }
+        Op::Derivative(derivative) => match registers.lane {
+            Some(lane) => {
+                let (pair, stride) = match derivative {
+                    Derivative::X | Derivative::XCoarse => ("0u", 1),
+                    Derivative::Y | Derivative::YCoarse => ("0u", 2),
+                    Derivative::XFine => ("dx_lane & 2u", 1),
+                    Derivative::YFine => ("dx_lane & 1u", 2),
+                };
+                debug_assert_eq!(lane, "dx_lane");
+                format!("(dx_quad_values[({pair}) + {stride}u] - dx_quad_values[{pair}])")
+            }
+            None => {
+                let builtin = match derivative {
+                    Derivative::X => "dpdx",
+                    Derivative::Y => "dpdy",
+                    Derivative::XCoarse => "dpdxCoarse",
+                    Derivative::XFine => "dpdxFine",
+                    Derivative::YCoarse => "dpdyCoarse",
+                    Derivative::YFine => "dpdyFine",
+                };
+                format!("{builtin}({a})")
+            }
+        },
         Op::Div => format!("{a} / {b}"),
         Op::Dot(count) => {
             let suffix = &[".xy", ".xyz", ""][usize::from(count - 2)];
@@ -364,6 +408,7 @@ fn capture_destination(
     register: Register,
     i: usize,
     suffix: &str,
+    registers: Registers,
 ) -> Option<String> {
     if let Register::IndexableTemp {
         index: RegisterIndex::Relative(index),
@@ -372,7 +417,7 @@ fn capture_destination(
     | Register::RelativeOutput(index) = register
     {
         let name = format!("dx_write_index{i}{suffix}");
-        writeln!(result, "let {name} = {};", relative_index(index)).unwrap();
+        writeln!(result, "let {name} = {};", relative_index(index, registers)).unwrap();
         Some(name)
     } else {
         None
@@ -382,7 +427,7 @@ fn capture_destination(
 fn emit_write(
     result: &mut String,
     (destination, mask): (Register, u8),
-    stage: Stage,
+    registers: Registers,
     expression: String,
     saturate: bool,
     local: std::fmt::Arguments<'_>,
@@ -396,7 +441,7 @@ fn emit_write(
     let destination = if let Some(index) = index {
         let (destination, valid) = match destination {
             Register::IndexableTemp { bank, .. } => (
-                format!("x{bank}[{index}]"),
+                format!("{}[{index}]", registers.local(format_args!("x{bank}"))),
                 format!("{index} < x{bank}_count"),
             ),
             Register::RelativeOutput(relative) => {
@@ -411,7 +456,7 @@ fn emit_write(
         writeln!(result, "let {local} = {expression};\nif {valid} {{").unwrap();
         destination
     } else {
-        register(destination, stage)
+        register(destination, registers)
     };
     if mask == 15 {
         if index.is_some() {
@@ -460,76 +505,7 @@ fn emit_program_with_discard(result: &mut String, shader: &Shader, discard: &str
         format!("{bits}.x {sign} 0u")
     };
     for (i, step) in shader.program.instructions.iter().enumerate() {
-        let instruction = match step {
-            Step::Write(instruction) => instruction,
-            Step::SinCos {
-                sine,
-                cosine,
-                source,
-                saturate,
-            } => {
-                let angle = source_bits(*source, shader.stage);
-                writeln!(result, "let angle{i} = dx_float({angle});").unwrap();
-                let outputs = [("sin", sine), ("cos", cosine)];
-                let indices = outputs.map(|(name, target)| {
-                    target.and_then(|(register, _)| capture_destination(result, register, i, name))
-                });
-                for ((builtin, target), index) in outputs.into_iter().zip(&indices) {
-                    if let Some(target) = target {
-                        let expression =
-                            format!("dx_flush_denorm(bitcast<{BITS}>({builtin}(angle{i})))");
-                        emit_write(
-                            result,
-                            *target,
-                            shader.stage,
-                            expression,
-                            *saturate,
-                            format_args!("value{i}_{builtin}"),
-                            index.as_deref(),
-                        );
-                    }
-                }
-                continue;
-            }
-            Step::IntegerMultiply {
-                high,
-                low,
-                sources,
-                signed,
-            } => {
-                let a = source_bits(sources[0], shader.stage);
-                let b = source_bits(sources[1], shader.stage);
-                writeln!(result, "let dx_mul_a{i} = {a};\nlet dx_mul_b{i} = {b};").unwrap();
-                let high_index =
-                    high.and_then(|(register, _)| capture_destination(result, register, i, "_hi"));
-                let low_index =
-                    low.and_then(|(register, _)| capture_destination(result, register, i, "_lo"));
-                if let Some(target) = high {
-                    let expression = format!("dx_mul_high(dx_mul_a{i}, dx_mul_b{i}, {signed})");
-                    emit_write(
-                        result,
-                        *target,
-                        shader.stage,
-                        expression,
-                        false,
-                        format_args!("value{i}_hi"),
-                        high_index.as_deref(),
-                    );
-                }
-                if let Some(target) = low {
-                    let expression = format!("dx_mul_a{i} * dx_mul_b{i}");
-                    emit_write(
-                        result,
-                        *target,
-                        shader.stage,
-                        expression,
-                        false,
-                        format_args!("value{i}_lo"),
-                        low_index.as_deref(),
-                    );
-                }
-                continue;
-            }
+        match step {
             Step::If { condition, nonzero } => {
                 writeln!(result, "if {} {{", test(*condition, *nonzero)).unwrap();
                 continue;
@@ -562,113 +538,199 @@ fn emit_program_with_discard(result: &mut String, shader: &Shader, discard: &str
                 writeln!(result, "if {} {{ {discard} }}", test(*condition, *nonzero)).unwrap();
                 continue;
             }
-            Step::GeometryOutput { emit, cut, stream } => {
-                if *emit {
-                    writeln!(result, "geom_count = geom_emit(geom_invocation, geom_count, {stream}u, geom_restart[{stream}], &geom_registers);").unwrap();
-                    result.push_str("if geom_count == geom_max_vertices { geom_counts[geom_invocation] = geom_count; return; }\n");
-                    writeln!(result, "geom_restart[{stream}] = false;").unwrap();
-                }
-                if *cut {
-                    writeln!(result, "geom_restart[{stream}] = true;").unwrap();
-                }
-                continue;
-            }
-            Step::Barrier { shared, storage } => {
-                if *shared {
-                    result.push_str("workgroupBarrier();\n");
-                }
-                if *storage {
-                    result.push_str("storageBarrier();\n");
-                }
-                continue;
-            }
-            Step::Counter {
-                slot,
-                increment,
-                destination,
-            } => {
-                let function = if *increment {
-                    "cs_increment"
-                } else {
-                    "cs_decrement"
-                };
-                if let Some(destination) = destination {
-                    let index = capture_destination(result, destination.0, i, "");
-                    writeln!(result, "let counter_old{i} = {function}({slot}u);").unwrap();
-                    emit_write(
-                        result,
-                        *destination,
-                        shader.stage,
-                        format!("{BITS}(counter_old{i})"),
-                        false,
-                        format_args!("value{i}"),
-                        index.as_deref(),
-                    );
-                } else {
-                    writeln!(result, "{function}({slot}u);").unwrap();
-                }
-                continue;
-            }
-            Step::Atomic(atomic) => {
-                let expression = compute::evaluate_atomic(result, atomic, i, shader.stage);
-                if let Some(destination) = atomic.destination {
-                    let index = capture_destination(result, destination.0, i, "");
-                    writeln!(result, "let atomic_old{i} = {expression};").unwrap();
-                    emit_write(
-                        result,
-                        destination,
-                        shader.stage,
-                        format!("{BITS}(atomic_old{i})"),
-                        false,
-                        format_args!("value{i}"),
-                        index.as_deref(),
-                    );
-                } else {
-                    writeln!(result, "{expression};").unwrap();
-                }
-                continue;
-            }
-            Step::StoreTyped {
-                slot,
-                address,
-                value,
-            } => {
-                let address = source_bits(*address, shader.stage);
-                let value = source_bits(*value, shader.stage);
-                writeln!(result, "cs_write_image{slot}({address}, {value});").unwrap();
-                continue;
-            }
-            Step::Store {
-                storage,
-                address,
-                offset,
-                value,
-                mask,
-            } => {
-                let (address, offset) = compute::storage_address(shader.stage, *address, *offset);
-                let value = source_bits(*value, shader.stage);
-                writeln!(
-                    result,
-                    "cs_store{}({address}, {offset}, {value}, {}u);",
-                    compute::storage_label(*storage),
-                    mask.count_ones()
-                )
-                .unwrap();
-                continue;
-            }
-        };
-        let expr = evaluate(instruction, shader, i);
-        let index = capture_destination(result, instruction.destination, i, "");
-        emit_write(
-            result,
-            (instruction.destination, instruction.mask),
-            shader.stage,
-            expr,
-            instruction.saturate,
-            format_args!("value{i}"),
-            index.as_deref(),
-        );
+            _ => emit_action(result, shader, i, step, shader.stage.into()),
+        }
     }
+}
+
+fn emit_action(result: &mut String, shader: &Shader, i: usize, step: &Step, registers: Registers) {
+    let instruction = match step {
+        Step::Write(instruction) => instruction,
+        Step::SinCos {
+            sine,
+            cosine,
+            source,
+            saturate,
+        } => {
+            let angle = source_bits(*source, registers);
+            writeln!(result, "let angle{i} = dx_float({angle});").unwrap();
+            let outputs = [("sin", sine), ("cos", cosine)];
+            let indices = outputs.map(|(name, target)| {
+                target.and_then(|(register, _)| {
+                    capture_destination(result, register, i, name, registers)
+                })
+            });
+            for ((builtin, target), index) in outputs.into_iter().zip(&indices) {
+                if let Some(target) = target {
+                    let expression =
+                        format!("dx_flush_denorm(bitcast<{BITS}>({builtin}(angle{i})))");
+                    emit_write(
+                        result,
+                        *target,
+                        registers,
+                        expression,
+                        *saturate,
+                        format_args!("value{i}_{builtin}"),
+                        index.as_deref(),
+                    );
+                }
+            }
+            return;
+        }
+        Step::IntegerMultiply {
+            high,
+            low,
+            sources,
+            signed,
+        } => {
+            let a = source_bits(sources[0], registers);
+            let b = source_bits(sources[1], registers);
+            writeln!(result, "let dx_mul_a{i} = {a};\nlet dx_mul_b{i} = {b};").unwrap();
+            let high_index = high.and_then(|(register, _)| {
+                capture_destination(result, register, i, "_hi", registers)
+            });
+            let low_index = low.and_then(|(register, _)| {
+                capture_destination(result, register, i, "_lo", registers)
+            });
+            if let Some(target) = high {
+                let expression = format!("dx_mul_high(dx_mul_a{i}, dx_mul_b{i}, {signed})");
+                emit_write(
+                    result,
+                    *target,
+                    registers,
+                    expression,
+                    false,
+                    format_args!("value{i}_hi"),
+                    high_index.as_deref(),
+                );
+            }
+            if let Some(target) = low {
+                let expression = format!("dx_mul_a{i} * dx_mul_b{i}");
+                emit_write(
+                    result,
+                    *target,
+                    registers,
+                    expression,
+                    false,
+                    format_args!("value{i}_lo"),
+                    low_index.as_deref(),
+                );
+            }
+            return;
+        }
+        Step::GeometryOutput { emit, cut, stream } => {
+            if *emit {
+                writeln!(result, "geom_count = geom_emit(geom_invocation, geom_count, {stream}u, geom_restart[{stream}], &geom_registers);").unwrap();
+                result.push_str("if geom_count == geom_max_vertices { geom_counts[geom_invocation] = geom_count; return; }\n");
+                writeln!(result, "geom_restart[{stream}] = false;").unwrap();
+            }
+            if *cut {
+                writeln!(result, "geom_restart[{stream}] = true;").unwrap();
+            }
+            return;
+        }
+        Step::Barrier { shared, storage } => {
+            if *shared {
+                result.push_str("workgroupBarrier();\n");
+            }
+            if *storage {
+                result.push_str("storageBarrier();\n");
+            }
+            return;
+        }
+        Step::Counter {
+            slot,
+            increment,
+            destination,
+        } => {
+            let function = if *increment {
+                "cs_increment"
+            } else {
+                "cs_decrement"
+            };
+            if let Some(destination) = destination {
+                let index = capture_destination(result, destination.0, i, "", registers);
+                writeln!(result, "let counter_old{i} = {function}({slot}u);").unwrap();
+                emit_write(
+                    result,
+                    *destination,
+                    registers,
+                    format!("{BITS}(counter_old{i})"),
+                    false,
+                    format_args!("value{i}"),
+                    index.as_deref(),
+                );
+            } else {
+                writeln!(result, "{function}({slot}u);").unwrap();
+            }
+            return;
+        }
+        Step::Atomic(atomic) => {
+            let expression = compute::evaluate_atomic(result, atomic, i, registers);
+            if let Some(destination) = atomic.destination {
+                let index = capture_destination(result, destination.0, i, "", registers);
+                writeln!(result, "let atomic_old{i} = {expression};").unwrap();
+                emit_write(
+                    result,
+                    destination,
+                    registers,
+                    format!("{BITS}(atomic_old{i})"),
+                    false,
+                    format_args!("value{i}"),
+                    index.as_deref(),
+                );
+            } else {
+                writeln!(result, "{expression};").unwrap();
+            }
+            return;
+        }
+        Step::StoreTyped {
+            slot,
+            address,
+            value,
+        } => {
+            let address = source_bits(*address, registers);
+            let value = source_bits(*value, registers);
+            writeln!(result, "cs_write_image{slot}({address}, {value});").unwrap();
+            return;
+        }
+        Step::Store {
+            storage,
+            address,
+            offset,
+            value,
+            mask,
+        } => {
+            let (address, offset) = compute::storage_address(registers, *address, *offset);
+            let value = source_bits(*value, registers);
+            writeln!(
+                result,
+                "cs_store{}({address}, {offset}, {value}, {}u);",
+                compute::storage_label(*storage),
+                mask.count_ones()
+            )
+            .unwrap();
+            return;
+        }
+        Step::If { .. }
+        | Step::Else
+        | Step::EndIf
+        | Step::Loop
+        | Step::EndLoop
+        | Step::LoopJump { .. }
+        | Step::Discard { .. } => unreachable!(),
+    };
+    let expr = evaluate(instruction, shader, i, registers);
+    let index = capture_destination(result, instruction.destination, i, "", registers);
+    emit_write(
+        result,
+        (instruction.destination, instruction.mask),
+        registers,
+        expr,
+        instruction.saturate,
+        format_args!("value{i}"),
+        index.as_deref(),
+    );
 }
 
 fn emit_unpack(result: &mut String, param: &Input, value: &str, mask: u8, source_mask: u8) {
@@ -854,6 +916,9 @@ fn emit_pixel(result: &mut String, shader: &Shader, varyings: &[Varying<'_>], pu
         builtin_params.push_str(", input_coverage: u32");
         builtin_inputs.push_str(", @builtin(sample_mask) raster_coverage: u32");
         builtin_args.push_str(", raster_coverage & dx_input_sample_mask");
+    }
+    if shader.software_fragment_needs_quad() {
+        result.push_str("@diagnostic(off, derivative_uniformity)\n");
     }
     writeln!(
         result,

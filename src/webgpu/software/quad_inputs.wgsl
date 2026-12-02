@@ -1,0 +1,54 @@
+    let point = pixel / 256;
+    let base = point & vec2<i32>(~1);
+    let offset = point - base;
+    let lane_id = u32(offset.x + 2 * offset.y);
+    let samples = draw_params.geometry.w;
+    var inputs: array<array<vec4<u32>, 32>, 4>;
+    var coverage: vec4<u32>;
+    for (var lane = 0u; lane < 4u; lane++) {
+        if lane == lane_id {
+            inputs[lane] = current.registers;
+            coverage[lane] = input_coverage;
+            continue;
+        }
+        let neighbor = base + vec2<i32>(i32(lane & 1u), i32(lane >> 1u));
+        let center = neighbor * 256 + 128;
+        var centroid_at = center;
+        if SOFTWARE_QUAD_COVERAGE {
+            coverage[lane] = software_neighbor_coverage(primitives[item], neighbor, samples);
+            if coverage[lane] != 0u && coverage[lane] != (1u << samples) - 1u {
+                centroid_at = raster_sample(neighbor, samples, firstTrailingBit(coverage[lane]));
+            }
+        }
+        inputs[lane] = software_fragment_inputs(
+            row, triangle, reciprocal, center, centroid_at, center + sample - pixel, front_facing, sample_index
+        ).registers;
+    }
+    return dx_software_fragment(inputs, current.depth, coverage, lane_id);
+}
+
+fn software_neighbor_coverage(primitive: SoftwarePrimitive, pixel: vec2<i32>, samples: u32) -> u32 {
+    let start = vec2<i32>(i32(draw_params.scissor.x), i32(draw_params.row_bounds.z));
+    let end = vec2<i32>(i32(draw_params.scissor.z), i32(draw_params.row_bounds.w));
+    if any(pixel < start) || any(pixel >= end) {
+        return 0u;
+    }
+    let center = pixel * 256 + 128;
+    let line_mode = software_line_mode();
+    let centered = (SOFTWARE_CORNERS == 2u || software_wireframe()) && line_mode != LINE_QUADRILATERAL;
+    var mask = 0u;
+    if centered {
+        let a = (primitive.polygon[0].xy + primitive.polygon[3].xy) / 2;
+        let b = (primitive.polygon[1].xy + primitive.polygon[2].xy) / 2;
+        if (line_mode == LINE_ALIASED && line_exit_diamond(a, b, center))
+            || (line_mode == LINE_ANTIALIASED && line_alpha(primitive.polygon, center) > 0.0) {
+            mask = (1u << samples) - 1u;
+        }
+    } else {
+        for (var i = 2u; i < primitive.lengths.x; i++) {
+            let triangle = raster_triangle(primitive.polygon[0], primitive.polygon[i - 1u], primitive.polygon[i]);
+            mask |= raster_coverage(triangle, pixel, samples);
+        }
+    }
+    return mask & draw_params.draw_state.z;
+}

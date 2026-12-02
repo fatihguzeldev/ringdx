@@ -4,6 +4,8 @@ use super::{
 use crate::shaders::dxbc::Shader;
 use std::fmt::Write;
 
+mod quad;
+
 pub(in crate::shaders::dxbc) fn emit_software_fragment(shader: &Shader) -> String {
     let mut source = String::new();
     emit_constants(&mut source, shader);
@@ -17,37 +19,47 @@ pub(in crate::shaders::dxbc) fn emit_software_fragment(shader: &Shader) -> Strin
     colors: array<{BITS}, 8>,
     depth: f32,
     coverage: u32,
-}}
-fn dx_software_fragment(inputs: array<{BITS}, 32>, interpolated_depth: f32, input_coverage: u32) -> DxSoftwareFragment {{"
+}}"
     )
     .unwrap();
-    emit_registers(&mut source, shader);
-    for (slot, &read) in shader.program.input_read.iter().enumerate() {
-        if read != 0 {
-            writeln!(source, "v{slot} = inputs[{slot}];").unwrap();
+    let (lane, survives) = if shader.software_fragment_needs_quad() {
+        quad::emit(&mut source, shader);
+        ("[dx_active]", "(dx_survives & (1u << dx_active)) != 0u")
+    } else {
+        writeln!(source, "fn dx_software_fragment(inputs: array<{BITS}, 32>, interpolated_depth: f32, input_coverage: u32) -> DxSoftwareFragment {{").unwrap();
+        emit_registers(&mut source, shader);
+        for (slot, &read) in shader.program.input_read.iter().enumerate() {
+            if read != 0 {
+                writeln!(source, "v{slot} = inputs[{slot}];").unwrap();
+            }
         }
-    }
-    emit_program_with_discard(
-        &mut source,
-        shader,
-        "var discarded: DxSoftwareFragment; return discarded;",
-    );
-    source.push_str("var out: DxSoftwareFragment;\nout.survives = true;\n");
+        emit_program_with_discard(
+            &mut source,
+            shader,
+            "var discarded: DxSoftwareFragment; return discarded;",
+        );
+        ("", "true")
+    };
+    writeln!(
+        source,
+        "var out: DxSoftwareFragment;\nout.survives = {survives};"
+    )
+    .unwrap();
     for (slot, &mask) in shader.program.declared_outputs.iter().enumerate() {
         if mask != 0 {
-            writeln!(source, "out.colors[{slot}] = o{slot};").unwrap();
+            writeln!(source, "out.colors[{slot}] = o{slot}{lane};").unwrap();
         }
     }
-    source.push_str(if shader.program.depth_output.is_some() {
-        "out.depth = bitcast<f32>(o_depth.x);\n"
+    if shader.program.depth_output.is_some() {
+        writeln!(source, "out.depth = bitcast<f32>(o_depth{lane}.x);").unwrap();
     } else {
-        "out.depth = interpolated_depth;\n"
-    });
-    source.push_str(if shader.program.output_coverage {
-        "out.coverage = o_coverage.x;\n"
+        source.push_str("out.depth = interpolated_depth;\n");
+    }
+    if shader.program.output_coverage {
+        writeln!(source, "out.coverage = o_coverage{lane}.x;").unwrap();
     } else {
-        "out.coverage = 0xffffffffu;\n"
-    });
+        source.push_str("out.coverage = 0xffffffffu;\n");
+    }
     source.push_str("return out;\n}\n");
     crate::shaders::dxbc::emit_pixel_storage_fallback(&mut source, shader);
     source

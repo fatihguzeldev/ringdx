@@ -1,4 +1,4 @@
-use super::{BITS, FLOAT, lane, source_bits};
+use super::{BITS, FLOAT, Registers, lane, source_bits};
 use crate::shaders::dxbc::{
     ComponentType, SAMPLED_RESOURCE_GROUP, SamplerUse, Shader, Stage,
     TEXTURE_LOAD_DEFAULTS_BINDING, TextureDimension, TextureUse, texture_load_vectors,
@@ -85,13 +85,18 @@ fn spatial_offset(dimension: TextureDimension, [x, y, z]: [i8; 3]) -> [i8; 3] {
     }
 }
 
-pub(super) fn evaluate(inst: &Instruction, shader: &Shader, i: usize) -> String {
+pub(super) fn evaluate(
+    inst: &Instruction,
+    shader: &Shader,
+    i: usize,
+    registers: Registers,
+) -> String {
     let op = inst.operation;
     let source = &inst.sources;
     let texture = sampled_texture(source, shader);
     let binding = texture.binding();
     let swizzle: String = source[1].swizzle.into_iter().map(lane).collect();
-    let mut bits = source_bits(source[0], shader.stage);
+    let mut bits = source_bits(source[0], registers);
     if op.loads_texture() {
         if let Some(offset) = inst.texture_offset {
             let [x, y, z] = spatial_offset(texture.dimension, offset).map(|value| value as u32);
@@ -105,7 +110,7 @@ pub(super) fn evaluate(inst: &Instruction, shader: &Shader, i: usize) -> String 
         let name = load_helper_name(texture);
         let mut sample = String::new();
         if texture.dimension.is_multisampled() {
-            write!(sample, ", {}.x", source_bits(source[2], shader.stage)).unwrap();
+            write!(sample, ", {}.x", source_bits(source[2], registers)).unwrap();
         }
         if texture.dimension == D2MsArray {
             let metadata = stage + 2;
@@ -138,11 +143,30 @@ pub(super) fn evaluate(inst: &Instruction, shader: &Shader, i: usize) -> String 
     });
     let uv = coordinates(&bits, texture.dimension, "0.5");
     let access = match op {
+        Op::Sample | Op::SampleBias | Op::SampleWithHoistedGradient if registers.lane.is_some() => {
+            let gradient = |lane| {
+                coordinates(
+                    &format!("bitcast<{BITS}>(dx_quad_values[{lane}] - dx_quad_values[0])"),
+                    texture.dimension,
+                    "0.0",
+                )
+            };
+            let (dx, dy) = (gradient(1), gradient(2));
+            let bias = if matches!(op, Op::SampleBias) {
+                let detail = source_bits(source[3], registers);
+                format!(" * exp2(clamp(bitcast<{FLOAT}>({detail}).x, -16.0, 15.99))")
+            } else {
+                String::new()
+            };
+            format!(
+                "textureSampleGrad(dx_tex{binding}, dx_samp{sampler}, {uv}{layer}, {dx}{bias}, {dy}{bias}{offset})"
+            )
+        }
         Op::Sample => {
             format!("textureSample(dx_tex{binding}, dx_samp{sampler}, {uv}{layer}{offset})")
         }
         Op::SampleBias | Op::SampleLevel => {
-            let detail = source_bits(source[3], shader.stage);
+            let detail = source_bits(source[3], registers);
             let builtin = if matches!(op, Op::SampleBias) {
                 "textureSampleBias"
             } else {
@@ -154,11 +178,7 @@ pub(super) fn evaluate(inst: &Instruction, shader: &Shader, i: usize) -> String 
         }
         Op::SampleGradient => {
             let [dx, dy] = [source[3], source[4]].map(|gradient| {
-                coordinates(
-                    &source_bits(gradient, shader.stage),
-                    texture.dimension,
-                    "0.0",
-                )
+                coordinates(&source_bits(gradient, registers), texture.dimension, "0.0")
             });
             format!(
                 "textureSampleGrad(dx_tex{binding}, dx_samp{sampler}, {uv}{layer}, {dx}, {dy}{offset})"

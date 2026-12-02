@@ -1,4 +1,4 @@
-use super::{Shader, Stage, storage_label};
+use super::{Registers, Shader, storage_label};
 use crate::shaders::dxbc::{
     StorageKind,
     tokens::{Atomic, AtomicOp, AtomicTarget, Step, Storage},
@@ -45,10 +45,10 @@ pub(in crate::shaders::dxbc::wgsl) fn evaluate(
     result: &mut String,
     inst: &Atomic,
     i: usize,
-    stage: Stage,
+    registers: Registers,
 ) -> String {
     let operation = name(inst.operation);
-    let address = source_bits(inst.address, stage);
+    let address = source_bits(inst.address, registers);
     writeln!(result, "let atomic_address{i} = {address};").unwrap();
     let (target, span) = match inst.target {
         AtomicTarget::Buffer(storage) => {
@@ -72,10 +72,10 @@ pub(in crate::shaders::dxbc::wgsl) fn evaluate(
             format!("cs_image_range{slot}(atomic_address{i})"),
         ),
     };
-    let value = source_bits(inst.value, stage);
+    let value = source_bits(inst.value, registers);
     let compare = inst.compare.map_or_else(
         || "0u".into(),
-        |compare| format!("{}.x", source_bits(compare, stage)),
+        |compare| format!("{}.x", source_bits(compare, registers)),
     );
     format!("cs_atomic_{operation}{target}({span}, {value}.x, {compare})")
 }

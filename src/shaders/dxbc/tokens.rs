@@ -433,6 +433,11 @@ impl Op {
         matches!(self, Self::Sample | Self::SampleBias)
     }
 
+    pub(super) fn needs_quad(self) -> bool {
+        self.implicit_sample()
+            || matches!(self, Self::Derivative(_) | Self::SampleWithHoistedGradient)
+    }
+
     pub(super) fn loads_texture(self) -> bool {
         matches!(self, Self::Load | Self::LoadMs)
     }
@@ -2741,20 +2746,15 @@ impl Program {
                             ));
                         }
                     }
-                    if operation.implicit_sample() && flow.active() {
-                        if !matches!(operation, Op::Sample)
-                            || !matches!(
-                                sources[0].register,
-                                Register::Immediate(_)
-                                    | Register::Input(_)
-                                    | Register::ConstantBuffer { .. }
-                            )
-                        {
-                            return Err(ShaderError::unsupported(
-                                at,
-                                "DXBC sample inside a branch",
-                            ));
-                        }
+                    if matches!(operation, Op::Sample)
+                        && flow.active()
+                        && matches!(
+                            sources[0].register,
+                            Register::Immediate(_)
+                                | Register::Input(_)
+                                | Register::ConstantBuffer { .. }
+                        )
+                    {
                         operation = Op::SampleWithHoistedGradient;
                     }
                     if matches!(operation, Op::Select)

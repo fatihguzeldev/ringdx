@@ -25,7 +25,7 @@ struct SoftwareParams {
     constant_color: vec4<f32>,
     assembly: vec4<u32>,
     raster_state: vec4<u32>,
-    attachment_origin: vec4<u32>,
+    row_bounds: vec4<u32>,
     targets: array<SoftwareColorTarget, SOFTWARE_COLOR_SLOTS>,
 }
 
@@ -198,8 +198,8 @@ fn software_pixel(at: vec2<u32>) -> u32 {
     let center = vec2<i32>(pixel) * 256 + 128;
     let samples = draw_params.geometry.w;
     let full_mask = (1u << samples) - 1u;
-    let base = (pixel.x + (pixel.y - draw_params.attachment_origin.y) * draw_params.draw_state.x) * samples;
-    let color_base = (pixel.x + (pixel.y - draw_params.attachment_origin.x) * draw_params.draw_state.x) * samples;
+    let base = (pixel.x + (pixel.y - draw_params.row_bounds.y) * draw_params.draw_state.x) * samples;
+    let color_base = (pixel.x + (pixel.y - draw_params.row_bounds.x) * draw_params.draw_state.x) * samples;
     let first_target = draw_params.targets[0];
     let single_color = SOFTWARE_COLOR_SLOTS == 1u && first_target.packing.w != 0u;
     let alpha_to_coverage = draw_params.raster_state.w != 0u;
@@ -318,7 +318,7 @@ fn software_pixel(at: vec2<u32>) -> u32 {
         let sample_frequency = SOFTWARE_SAMPLE_FREQUENCY;
         var pixel_result: DxSoftwareFragment;
         if !sample_frequency {
-            pixel_result = software_fragment(row, representative, original_w, center, centroid, center, front_facing, 0u, input_coverage);
+            pixel_result = software_fragment(item, row, representative, original_w, center, centroid, center, front_facing, 0u, input_coverage);
             if !pixel_result.survives { continue; }
             covered &= pixel_result.coverage;
             if covered == 0u { continue; }
@@ -343,7 +343,7 @@ fn software_pixel(at: vec2<u32>) -> u32 {
             }
             let location = select(raster_sample(vec2<i32>(pixel), samples, index), center, center_sampled_line);
             if sample_frequency {
-                let result = software_fragment(row, triangle, original_w, center, centroid, location, front_facing, index, input_coverage);
+                let result = software_fragment(item, row, triangle, original_w, center, centroid, location, front_facing, index, input_coverage);
                 var color = result.colors[0];
                 if alpha_line { color = line_color(color, coverage_alpha); }
                 if !result.survives || (result.coverage & bit) == 0u

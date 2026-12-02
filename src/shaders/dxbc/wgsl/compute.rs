@@ -1,8 +1,10 @@
-use super::{BITS, emit_constants, emit_numeric_helpers, emit_program, lane, source_bits};
+use super::{
+    BITS, Registers, emit_constants, emit_numeric_helpers, emit_program, lane, source_bits,
+};
 use crate::shaders::dxbc::{
     BUFFER_SRV_SLOTS, EXTENDED_STAGE_SRV_GROUP, STORAGE_BOUNDS_BINDING, STORAGE_COUNTERS_BINDING,
-    STORAGE_TEXTURE_ATOMIC_META_BASE, Shader, Stage, StorageAccess,
-    StorageKind, StorageTextureUse, StorageUse, TextureComponent, TextureDimension,
+    STORAGE_TEXTURE_ATOMIC_META_BASE, Shader, Stage, StorageAccess, StorageKind, StorageTextureUse,
+    StorageUse, TextureComponent, TextureDimension,
     tokens::{AtomicOp, ComputeInput, Register, Source, Storage},
 };
 use std::fmt::Write;
@@ -29,24 +31,29 @@ pub(super) fn input_vector(kind: ComputeInput) -> String {
 }
 
 pub(super) fn storage_address(
-    stage: Stage,
+    registers: Registers,
     address: Source,
     offset: Option<Source>,
 ) -> (String, String) {
     (
-        format!("{}.x", source_bits(address, stage)),
+        format!("{}.x", source_bits(address, registers)),
         offset.map_or_else(
             || "0u".into(),
-            |offset| format!("{}.x", source_bits(offset, stage)),
+            |offset| format!("{}.x", source_bits(offset, registers)),
         ),
     )
 }
 
-pub(super) fn storage_load(shader: &Shader, sources: &[Source], mask: u8) -> String {
+pub(super) fn storage_load(
+    shader: &Shader,
+    sources: &[Source],
+    mask: u8,
+    registers: Registers,
+) -> String {
     let resource = sources.last().unwrap();
     let binding = storage_label(shader.program.storage_at(resource.register).unwrap());
     let (address, offset) = storage_address(
-        shader.stage,
+        registers,
         sources[0],
         (sources.len() == 3).then(|| sources[1]),
     );
@@ -360,11 +367,11 @@ pub(in crate::shaders::dxbc) fn emit_compute(shader: &Shader) -> String {
     result
 }
 
-pub(super) fn load_image(sources: &[Source]) -> String {
+pub(super) fn load_image(sources: &[Source], registers: Registers) -> String {
     let Register::Uav(slot) = sources[1].register else {
         unreachable!("validated typed UAV load");
     };
-    let address = source_bits(sources[0], Stage::Compute);
+    let address = source_bits(sources[0], registers);
     let swizzle: String = sources[1].swizzle.into_iter().map(lane).collect();
     format!("cs_read_image{slot}({address}).{swizzle}")
 }

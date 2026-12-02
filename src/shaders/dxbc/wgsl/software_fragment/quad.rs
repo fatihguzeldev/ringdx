@@ -1,0 +1,139 @@
+use super::super::{BITS, FLOAT, Registers, emit_action, source_bits};
+use crate::shaders::dxbc::{
+    Shader,
+    tokens::{Op, Source, Step},
+};
+use std::fmt::Write;
+
+pub(super) fn emit(result: &mut String, shader: &Shader) {
+    writeln!(result, "fn dx_software_fragment(inputs: array<array<{BITS}, 32>, 4>, interpolated_depth: f32, input_coverage: vec4<u32>, dx_active: u32) -> DxSoftwareFragment {{").unwrap();
+    for (slot, &read) in shader.program.input_read.iter().enumerate() {
+        if read != 0 {
+            writeln!(result, "let v{slot} = array(inputs[0][{slot}], inputs[1][{slot}], inputs[2][{slot}], inputs[3][{slot}]);").unwrap();
+        }
+    }
+    for (slot, &mask) in shader.program.declared_outputs.iter().enumerate() {
+        if mask != 0 {
+            writeln!(result, "var o{slot}: array<{BITS}, 4>;").unwrap();
+        }
+    }
+    if shader.program.depth_output.is_some() {
+        writeln!(result, "var o_depth: array<{BITS}, 4>;").unwrap();
+    }
+    if shader.program.output_coverage {
+        writeln!(result, "var o_coverage = array({BITS}(0xffffffffu), {BITS}(0xffffffffu), {BITS}(0xffffffffu), {BITS}(0xffffffffu));").unwrap();
+    }
+    for temp in 0..shader.program.temporaries {
+        writeln!(result, "var r{temp}: array<{BITS}, 4>;").unwrap();
+    }
+    for array in &shader.program.temp_arrays {
+        let bank = array.bank;
+        let registers = array.registers;
+        writeln!(result, "var x{bank}: array<array<{BITS}, {registers}>, 4>;").unwrap();
+        writeln!(result, "let x{bank}_count = {registers}u;").unwrap();
+    }
+    result.push_str("var dx_mask = 15u;\nvar dx_survives = 15u;\n");
+    let registers = Registers::pixel_lane("dx_lane");
+    let mut branches = Vec::new();
+    let mut loops = Vec::new();
+    // Keep all four register files through reconvergence. A discarded or
+    // uncovered lane can contribute derivatives, while only the owner can
+    // modify a UAV.
+    for (i, step) in shader.program.instructions.iter().enumerate() {
+        let live = || {
+            loops
+                .last()
+                .map_or("15u".to_owned(), |index| format!("dx_current{index}"))
+        };
+        match *step {
+            Step::If { condition, nonzero } => {
+                result.push_str("{\n");
+                writeln!(result, "let dx_parent{i} = dx_mask;").unwrap();
+                condition_mask(result, i, condition, nonzero, registers);
+                writeln!(result, "dx_mask = dx_condition{i};").unwrap();
+                branches.push(i);
+            }
+            Step::Else => {
+                let branch = branches.last().unwrap();
+                writeln!(
+                    result,
+                    "dx_mask = dx_parent{branch} & ~dx_condition{branch} & {};",
+                    live()
+                )
+                .unwrap();
+            }
+            Step::EndIf => {
+                let branch = branches.pop().unwrap();
+                writeln!(result, "dx_mask = dx_parent{branch} & {};\n}}", live()).unwrap();
+            }
+            Step::Loop => {
+                writeln!(result, "{{\nlet dx_before{i} = dx_mask;\nvar dx_pending{i} = dx_mask;\nwhile dx_pending{i} != 0u {{\nvar dx_current{i} = dx_pending{i};\ndx_mask = dx_current{i};").unwrap();
+                loops.push(i);
+            }
+            Step::EndLoop => {
+                let index = loops.pop().unwrap();
+                writeln!(result, "}}\ndx_mask = dx_before{index};\n}}").unwrap();
+            }
+            Step::LoopJump {
+                exit_loop,
+                condition,
+            } => {
+                if let Some((condition, nonzero)) = condition {
+                    condition_mask(result, i, condition, nonzero, registers);
+                } else {
+                    writeln!(result, "let dx_condition{i} = dx_mask;").unwrap();
+                }
+                let index = loops.last().unwrap();
+                if exit_loop {
+                    writeln!(result, "dx_pending{index} &= ~dx_condition{i};").unwrap();
+                }
+                writeln!(
+                    result,
+                    "dx_current{index} &= ~dx_condition{i};\ndx_mask &= ~dx_condition{i};"
+                )
+                .unwrap();
+            }
+            Step::Discard { condition, nonzero } => {
+                condition_mask(result, i, condition, nonzero, registers);
+                writeln!(result, "dx_survives &= ~dx_condition{i};").unwrap();
+            }
+            Step::Atomic(_)
+            | Step::Counter { .. }
+            | Step::Store { .. }
+            | Step::StoreTyped { .. } => {
+                result.push_str("if (dx_mask & dx_survives & (1u << dx_active)) != 0u {\nlet dx_lane = dx_active;\n");
+                emit_action(result, shader, i, step, registers);
+                result.push_str("}\n");
+            }
+            _ => {
+                result.push_str("{\n");
+                if let Some(inst) = step.write().filter(|inst| inst.operation.needs_quad()) {
+                    // Snapshot first so a destination alias cannot change
+                    // another lane's derivative while the instruction runs.
+                    let bits = source_bits(inst.sources[0], registers);
+                    let value = if matches!(inst.operation, Op::Derivative(_)) {
+                        format!("dx_float({bits})")
+                    } else {
+                        format!("bitcast<{FLOAT}>({bits})")
+                    };
+                    writeln!(result, "var dx_quad_values: array<{FLOAT}, 4>;\nfor (var dx_lane = 0u; dx_lane < 4u; dx_lane++) {{\ndx_quad_values[dx_lane] = {value};\n}}").unwrap();
+                }
+                result.push_str("for (var dx_lane = 0u; dx_lane < 4u; dx_lane++) {\nif (dx_mask & (1u << dx_lane)) != 0u {\n");
+                emit_action(result, shader, i, step, registers);
+                result.push_str("}\n}\n}\n");
+            }
+        }
+    }
+}
+
+fn condition_mask(
+    result: &mut String,
+    index: usize,
+    condition: Source,
+    nonzero: bool,
+    registers: Registers,
+) {
+    let bits = source_bits(condition, registers);
+    let test = if nonzero { "!=" } else { "==" };
+    writeln!(result, "var dx_condition{index} = 0u;\nfor (var dx_lane = 0u; dx_lane < 4u; dx_lane++) {{\nif {bits}.x {test} 0u {{ dx_condition{index} |= 1u << dx_lane; }}\n}}\ndx_condition{index} &= dx_mask;").unwrap();
+}

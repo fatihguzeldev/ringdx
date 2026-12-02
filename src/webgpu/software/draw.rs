@@ -113,7 +113,11 @@ impl Program {
             );
         }
         fragment.push_str("
-fn software_fragment(row:u32, triangle:RasterTriangle, reciprocal:vec3<f32>, pixel:vec2<i32>, centroid:vec2<i32>, sample:vec2<i32>, front_facing:bool, sample_index:u32, input_coverage:u32) -> DxSoftwareFragment {
+struct SoftwareFragmentInputs {
+    registers: array<vec4<u32>, 32>,
+    depth: f32,
+}
+fn software_fragment_inputs(row:u32, triangle:RasterTriangle, reciprocal:vec3<f32>, pixel:vec2<i32>, centroid:vec2<i32>, sample:vec2<i32>, front_facing:bool, sample_index:u32) -> SoftwareFragmentInputs {
     let center = raster_interpolate(triangle, pixel, reciprocal);
     let at_centroid = raster_interpolate(triangle, centroid, reciprocal);
     let at_sample = raster_interpolate(triangle, sample, reciprocal);
@@ -176,9 +180,23 @@ fn software_fragment(row:u32, triangle:RasterTriangle, reciprocal:vec3<f32>, pix
                 }
             }
         }
-        fragment.push_str(
-            "return dx_software_fragment(values, at_sample.position.z, input_coverage);\n}\n",
-        );
+        fragment.push_str("
+    return SoftwareFragmentInputs(values, at_sample.position.z);
+}
+fn software_fragment(item:u32, row:u32, triangle:RasterTriangle, reciprocal:vec3<f32>, pixel:vec2<i32>, centroid:vec2<i32>, sample:vec2<i32>, front_facing:bool, sample_index:u32, input_coverage:u32) -> DxSoftwareFragment {
+    let current = software_fragment_inputs(row, triangle, reciprocal, pixel, centroid, sample, front_facing, sample_index);
+");
+        if let Some(pixel) = &stages.pixel
+            && pixel.software_fragment_needs_quad()
+        {
+            let coverage = pixel.software_fragment_needs_coverage();
+            writeln!(fragment, "{}", include_str!("quad_inputs.wgsl")).unwrap();
+            writeln!(fragment, "const SOFTWARE_QUAD_COVERAGE = {coverage};").unwrap();
+        } else {
+            fragment.push_str(
+                "return dx_software_fragment(current.registers, current.depth, input_coverage);\n}\n",
+            );
+        }
         let color_slots = draw
             .pipeline
             .pixel_target_write_masks()
@@ -330,14 +348,8 @@ impl<'a> ColorBindings<'a> {
         }
     }
 
-    fn append_params(
-        &self,
-        words: &mut Vec<u32>,
-        draw: &Draw<'_>,
-        slots: usize,
-        origins: [u32; 2],
-    ) {
-        words.extend([origins[0], origins[1], 0, 0]);
+    fn append_params(&self, words: &mut Vec<u32>, draw: &Draw<'_>, slots: usize, rows: [u32; 4]) {
+        words.extend(rows);
         let blend = |equation: Option<Blend>| {
             equation.map_or([0; 4], |value| {
                 [
@@ -858,7 +870,12 @@ impl Renderer {
                 (&buffers.output, vertex_count, 0)
             };
             let configuration = |tile: Rect| {
-                let origins = [colors.binding(tile.top, &empty).1, depth.at(tile.top).1];
+                let rows = [
+                    colors.binding(tile.top, &empty).1,
+                    depth.at(tile.top).1,
+                    scissor.top,
+                    scissor.bottom,
+                ];
                 uniform(
                     &self.device,
                     &params(
@@ -872,7 +889,7 @@ impl Renderer {
                             first_captured,
                             u32::from(captured.is_some() || assemble),
                         ],
-                        (&colors, origins),
+                        (&colors, rows),
                     ),
                 )
             };
@@ -1051,7 +1068,7 @@ fn params(
     program: &Program,
     count: bool,
     [primitives, first, bounded]: [u32; 3],
-    (colors, origins): (&ColorBindings<'_>, [u32; 2]),
+    (colors, rows): (&ColorBindings<'_>, [u32; 4]),
 ) -> Vec<u32> {
     let samples = attachment.map_or(1, Image::sample_count);
     let viewport = draw.viewport;
@@ -1127,6 +1144,6 @@ fn params(
         draw.line_rasterization as u32 | (u32::from(draw.raster.fill == FillMode::Wireframe) << 2),
         u32::from(draw.alpha_to_coverage && samples > 1 && !draw.pipeline.writes_coverage()),
     ]);
-    colors.append_params(&mut words, draw, program.color_slots, origins);
+    colors.append_params(&mut words, draw, program.color_slots, rows);
     words
 }

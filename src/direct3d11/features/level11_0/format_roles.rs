@@ -1,4 +1,4 @@
-use super::super::queries::*;
+use crate::direct3d11::queries::*;
 
 const CPU_LOCKABLE_MIP_CHAIN: u32 = FORMAT_MIP | FORMAT_CPU_LOCKABLE;
 const ALL_TEXTURE_DIMENSIONS: u32 =

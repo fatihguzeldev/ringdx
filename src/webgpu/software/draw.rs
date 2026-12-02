@@ -289,7 +289,7 @@ fn software_fragment_inputs(row:u32, triangle:RasterTriangle, reciprocal:vec3<f3
         {
             writeln!(fragment, "\nfn software_primitive_id(row: u32) -> u32 {{ return software_vertex(row, 0u, {}u)[{}u]; }}", output.location, output.mask.trailing_zeros()).unwrap();
         } else {
-            fragment.push_str("\nfn software_primitive_id(row: u32) -> u32 {\n    switch draw_params.primitive_ids.y {\n        case 1u: { return captured_arguments[3] + draw_params.assembly.x + row; }\n        case 2u: { return captured_arguments[4u + draw_params.assembly.x + row]; }\n        case 3u: { return 0u; }\n        default: { return draw_params.primitive_ids.x + row; }\n    }\n}\n");
+            fragment.push_str("\nfn software_primitive_id(row: u32) -> u32 {\n    switch draw_params.primitive_ids.y {\n        case 1u: { return captured_arguments[3] + draw_params.assembly.x + row; }\n        case 2u: { return captured_arguments[4u + draw_params.assembly.x + row]; }\n        case 3u: { return 0u; }\n        default: { return (draw_params.primitive_ids.x + row) % draw_params.primitive_ids.z; }\n    }\n}\n");
         }
         if pulls_interpolation {
             pull_interpolation::emit(&mut fragment, pull_lanes);
@@ -1158,6 +1158,7 @@ impl Renderer {
                             u32::from(captured.is_some() || assemble),
                             primitive_base,
                             primitive_source,
+                            units,
                         ],
                         (&colors, rows),
                     ),
@@ -1384,7 +1385,7 @@ fn params(
     attachment: Option<&Image>,
     program: &Program,
     count: bool,
-    [primitives, first, bounded, primitive_base, primitive_source]: [u32; 5],
+    [primitives, first, bounded, primitive_base, primitive_source, primitives_per_instance]: [u32; 6],
     (colors, rows): (&ColorBindings<'_>, [u32; 4]),
 ) -> Vec<u32> {
     let samples = attachment.map_or(1, Image::sample_count);
@@ -1464,7 +1465,7 @@ fn params(
                 << 1)
             | (u32::from(draw.raster_enabled) << 2),
     ]);
-    words.extend([primitive_base, primitive_source, 0, 0]);
+    words.extend([primitive_base, primitive_source, primitives_per_instance, 0]);
     colors.append_params(&mut words, draw, program.color_slots, rows);
     words
 }

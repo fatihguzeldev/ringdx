@@ -291,7 +291,7 @@ impl ImmediateContext {
         if state.is_some_and(|state| !self.0.same_object(&state.0)) {
             return Err(Error::INVALID_ARGUMENT);
         }
-        self.0.context_state().update(|bindings| {
+        self.context_state().update(|bindings| {
             let output = &mut bindings.output;
             let changed = replace(
                 &mut output.depth,
@@ -305,7 +305,7 @@ impl ImmediateContext {
     }
 
     pub fn depth_stencil_state(&self) -> (Option<DepthStencilState>, u32) {
-        let bindings = self.0.context_state().bindings.borrow();
+        let bindings = self.context_state().bindings.borrow();
         let output = &bindings.output;
         (
             output
@@ -329,7 +329,7 @@ impl ImmediateContext {
         {
             return Err(Error::INVALID_ARGUMENT);
         }
-        self.0.context_state().update(|bindings| {
+        self.context_state().update(|bindings| {
             let output = &mut bindings.output;
             let changed = replace(
                 &mut output.blend,
@@ -344,7 +344,7 @@ impl ImmediateContext {
     }
 
     pub fn blend_state(&self) -> (Option<BlendState>, [f32; 4], u32) {
-        let bindings = self.0.context_state().bindings.borrow();
+        let bindings = self.context_state().bindings.borrow();
         let output = &bindings.output;
         (
             output
@@ -361,7 +361,7 @@ impl ImmediateContext {
         if state.is_some_and(|state| !self.0.same_object(&state.0)) {
             return Err(Error::INVALID_ARGUMENT);
         }
-        self.0.context_state().update(|bindings| {
+        self.context_state().update(|bindings| {
             let previous_cull_override = bindings.cull.take();
             replace(
                 &mut bindings.output.rasterizer,
@@ -373,7 +373,7 @@ impl ImmediateContext {
     }
 
     pub fn rasterizer_state(&self) -> Option<RasterizerState> {
-        let bindings = self.0.context_state().bindings.borrow();
+        let bindings = self.context_state().bindings.borrow();
         Some(RasterizerState(
             self.0.clone(),
             bindings.output.rasterizer.clone()?,
@@ -385,13 +385,12 @@ impl ImmediateContext {
         if scissor.is_some_and(|rect| rect.left > rect.right || rect.top > rect.bottom) {
             return Err(Error::INVALID_ARGUMENT);
         }
-        self.0
-            .context_state()
+        self.context_state()
             .update(|bindings| replace(&mut bindings.output.scissor, scissor, PartialEq::eq));
         Ok(())
     }
 
     pub fn scissor_rect(&self) -> Option<SignedRect> {
-        self.0.context_state().bindings.borrow().output.scissor
+        self.context_state().bindings.borrow().output.scissor
     }
 }

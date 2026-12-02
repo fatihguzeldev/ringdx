@@ -44,7 +44,7 @@ impl ImmediateContext {
         if slot >= SHADER_RESOURCE_SLOTS || view.is_some_and(|view| !self.0.same_object(&view.0)) {
             return Err(Error::INVALID_ARGUMENT);
         }
-        let state = self.0.context_state();
+        let state = self.context_state();
         let mut bindings = state.bindings.borrow_mut();
         let view = view
             .filter(|view| {
@@ -78,7 +78,7 @@ impl ImmediateContext {
     }
 
     pub fn shader_resource(&self, stage: ShaderStage, slot: u32) -> Option<ShaderResourceView> {
-        let bindings = self.0.context_state().bindings.borrow();
+        let bindings = self.context_state().bindings.borrow();
         let view = bindings.resources.textures[stage_index(stage)]
             .get(slot as usize)?
             .clone()?;
@@ -98,7 +98,7 @@ impl ImmediateContext {
         {
             return Err(Error::INVALID_ARGUMENT);
         }
-        self.0.context_state().update(|bindings| {
+        self.context_state().update(|bindings| {
             replace(
                 &mut bindings.resources.samplers[stage_index(stage)][slot as usize],
                 sampler.map(|sampler| sampler.1.clone()),
@@ -109,7 +109,7 @@ impl ImmediateContext {
     }
 
     pub fn sampler(&self, stage: ShaderStage, slot: u32) -> Option<SamplerState> {
-        let bindings = self.0.context_state().bindings.borrow();
+        let bindings = self.context_state().bindings.borrow();
         let sampler = bindings.resources.samplers[stage_index(stage)]
             .get(slot as usize)?
             .clone()?;

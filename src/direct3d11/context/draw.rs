@@ -293,7 +293,7 @@ impl ImmediateContext {
             .0
             .feature_level()
             .is_some_and(|level| level <= FeatureLevel::Level9_3);
-        let Some(prepared) = self.0.context_state().prepared(downlevel)? else {
+        let Some(prepared) = self.context_state().prepared(downlevel)? else {
             return Ok(());
         };
         let indices = if base_vertex.is_some() {

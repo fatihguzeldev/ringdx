@@ -187,7 +187,7 @@ impl ImmediateContext {
             MappingBytes::Write(copy_bytes(desc.byte_width, initial)?)
         };
         buffer.1.mapped.set(true);
-        self.0.context_state().buffer_updated(&buffer.1);
+        self.context_state().buffer_updated(&buffer.1);
         Ok(BufferMapping {
             buffer: buffer.clone(),
             mode,
@@ -249,7 +249,7 @@ impl ImmediateContext {
 
     fn replace_buffer_bytes(&self, buffer: &Buffer, replacement: Rc<[u8]>) {
         *buffer.1.bytes.borrow_mut() = replacement;
-        self.0.context_state().buffer_updated(&buffer.1);
+        self.context_state().buffer_updated(&buffer.1);
     }
 }
 

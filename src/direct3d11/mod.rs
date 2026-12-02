@@ -77,7 +77,7 @@ impl Device {
     }
 
     pub fn immediate_context(&self) -> ImmediateContext {
-        ImmediateContext(self.clone())
+        ImmediateContext(self.clone(), self.1.clone())
     }
 
     fn context_state(&self) -> &context::ContextState {
@@ -270,15 +270,19 @@ impl RenderTargetView {
 }
 
 #[derive(Clone)]
-pub struct ImmediateContext(Device);
+pub struct ImmediateContext(Device, Rc<context::ContextState>);
 
 impl ImmediateContext {
+    fn context_state(&self) -> &context::ContextState {
+        &self.1
+    }
+
     pub fn device(&self) -> Device {
         self.0.clone()
     }
 
     pub fn same_object(&self, other: &Self) -> bool {
-        self.0.same_object(&other.0)
+        Rc::ptr_eq(&self.1, &other.1)
     }
 
     pub fn clear_render_target_view(

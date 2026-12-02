@@ -154,7 +154,7 @@ impl ImmediateContext {
                 return Err(Error::INVALID_ARGUMENT);
             }
         }
-        self.0.context_state().update(|bindings| {
+        self.context_state().update(|bindings| {
             let removed =
                 target.is_some_and(|view| bindings.resources.unbind_overlapping(view.1.image()));
             let target_changed = replace(
@@ -177,7 +177,7 @@ impl ImmediateContext {
     }
 
     pub fn render_targets(&self) -> (Option<RenderTargetView>, Option<DepthStencilView>) {
-        let bound = self.0.context_state().bindings.borrow();
+        let bound = self.context_state().bindings.borrow();
         (
             bound
                 .target
@@ -197,7 +197,7 @@ impl ImmediateContext {
         stride: u32,
         offset: u32,
     ) -> Result<()> {
-        let state = self.0.context_state();
+        let state = self.context_state();
         let resource = self.bind_buffer(buffer, BufferBind::VERTEX)?;
         let slots = self.0.feature_level().map_or(VERTEX_SLOTS, |level| {
             level.minimum_limits().streams as usize
@@ -223,7 +223,7 @@ impl ImmediateContext {
     }
 
     pub fn vertex_buffer(&self, slot: u32) -> Option<(Buffer, u32, u32)> {
-        let bindings = self.0.context_state().bindings.borrow();
+        let bindings = self.context_state().bindings.borrow();
         let bound = bindings.vertex.get(slot as usize)?.as_ref()?;
         Some((
             Buffer(self.0.clone(), bound.resource.clone()),
@@ -259,7 +259,7 @@ impl ImmediateContext {
             format,
             offset,
         });
-        self.0.context_state().update(|bindings| {
+        self.context_state().update(|bindings| {
             replace(&mut bindings.index, binding, |a, b| {
                 a.format == b.format && a.offset == b.offset && Rc::ptr_eq(&a.resource, &b.resource)
             })
@@ -268,7 +268,7 @@ impl ImmediateContext {
     }
 
     pub fn index_buffer(&self) -> Option<(Buffer, IndexWidth, u32)> {
-        let bindings = self.0.context_state().bindings.borrow();
+        let bindings = self.context_state().bindings.borrow();
         let bound = bindings.index.as_ref()?;
         Some((
             Buffer(self.0.clone(), bound.resource.clone()),
@@ -287,7 +287,7 @@ impl ImmediateContext {
         if slot as usize >= CONSTANT_SLOTS {
             return Err(Error::INVALID_ARGUMENT);
         }
-        self.0.context_state().update(|bindings| {
+        self.context_state().update(|bindings| {
             replace(
                 &mut bindings.constants[stage_index(stage)][slot as usize],
                 resource,
@@ -298,7 +298,7 @@ impl ImmediateContext {
     }
 
     pub fn constant_buffer(&self, stage: ShaderStage, slot: u32) -> Option<Buffer> {
-        let bindings = self.0.context_state().bindings.borrow();
+        let bindings = self.context_state().bindings.borrow();
         let resource = bindings.constants[stage_index(stage)]
             .get(slot as usize)?
             .clone()?;
@@ -349,38 +349,35 @@ impl ImmediateContext {
         }) {
             return Err(Error::INVALID_ARGUMENT);
         }
-        self.0
-            .context_state()
+        self.context_state()
             .update(|bindings| replace(&mut bindings.viewport, viewport, PartialEq::eq));
         Ok(())
     }
 
     pub fn viewport(&self) -> Option<Viewport> {
-        self.0.context_state().bindings.borrow().viewport
+        self.context_state().bindings.borrow().viewport
     }
 
     pub fn set_topology(&self, topology: Option<Assembly>) -> Result<()> {
         self.0.dxgi_device().check_live()?;
-        self.0
-            .context_state()
+        self.context_state()
             .update(|bindings| replace(&mut bindings.topology, topology, PartialEq::eq));
         Ok(())
     }
 
     pub fn topology(&self) -> Option<Assembly> {
-        self.0.context_state().bindings.borrow().topology
+        self.context_state().bindings.borrow().topology
     }
 
     pub fn set_cull_mode(&self, cull: Cull) -> Result<()> {
         self.0.dxgi_device().check_live()?;
-        self.0
-            .context_state()
+        self.context_state()
             .update(|bindings| replace(&mut bindings.cull, Some(cull), PartialEq::eq));
         Ok(())
     }
 
     pub fn cull_mode(&self) -> Cull {
-        let bindings = self.0.context_state().bindings.borrow();
+        let bindings = self.context_state().bindings.borrow();
         bindings.cull.unwrap_or_else(|| {
             bindings
                 .output
@@ -399,8 +396,7 @@ impl ImmediateContext {
     pub fn vertex_shader(&self) -> Option<VertexShader> {
         Some(VertexShader(
             self.0.clone(),
-            self.0
-                .context_state()
+            self.context_state()
                 .bindings
                 .borrow()
                 .vertex_shader
@@ -417,8 +413,7 @@ impl ImmediateContext {
     pub fn pixel_shader(&self) -> Option<PixelShader> {
         Some(PixelShader(
             self.0.clone(),
-            self.0
-                .context_state()
+            self.context_state()
                 .bindings
                 .borrow()
                 .pixel_shader
@@ -435,7 +430,7 @@ impl ImmediateContext {
         if shader.is_some_and(|(device, _)| !self.0.same_object(device)) {
             return Err(Error::INVALID_ARGUMENT);
         }
-        self.0.context_state().update(|bindings| {
+        self.context_state().update(|bindings| {
             replace(
                 slot(bindings),
                 shader.map(|(_, program)| program.clone()),
@@ -450,7 +445,7 @@ impl ImmediateContext {
         if layout.is_some_and(|layout| !self.0.same_object(&layout.0)) {
             return Err(Error::INVALID_ARGUMENT);
         }
-        self.0.context_state().update(|bindings| {
+        self.context_state().update(|bindings| {
             replace(
                 &mut bindings.layout,
                 layout.map(|layout| layout.1.clone()),
@@ -463,13 +458,13 @@ impl ImmediateContext {
     pub fn input_layout(&self) -> Option<InputLayout> {
         Some(InputLayout(
             self.0.clone(),
-            self.0.context_state().bindings.borrow().layout.clone()?,
+            self.context_state().bindings.borrow().layout.clone()?,
         ))
     }
 
     pub fn clear_state(&self) -> Result<()> {
         self.0.dxgi_device().check_live()?;
-        *self.0.context_state().bindings.borrow_mut() = Bindings::default();
+        *self.context_state().bindings.borrow_mut() = Bindings::default();
         Ok(())
     }
 }

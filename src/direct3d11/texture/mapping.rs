@@ -71,7 +71,7 @@ impl ImmediateContext {
         let native = image
             .lock_region(image.bounds(), discard)
             .map_err(image_error)?;
-        self.0.context_state().texture_mapped(image);
+        self.context_state().texture_mapped(image);
         Ok(TextureMapping {
             device: self.0.clone(),
             native,

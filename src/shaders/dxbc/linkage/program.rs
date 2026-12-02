@@ -1,5 +1,5 @@
 use super::{
-    ClassBinding, ClassLinkage, MAX_INTERFACES,
+    ClassBinding, ClassLinkage, MAX_INTERFACES, ReservedSlots,
     program_resources::{KnownTemps, ResourceDecls, immediate_index},
 };
 use crate::shaders::{
@@ -119,6 +119,22 @@ pub fn specialize_class_linkage(
         .add_missing(&mut expansion.words, expansion.required_temps);
     expansion.words[1] = expansion.words.len() as u32;
     parts.with_specialized_program(bytes, &expansion.words)
+}
+
+pub(super) fn reserved_slots(chunk: Chunk<'_>) -> Result<ReservedSlots, ShaderError> {
+    let (_, words) = decode(chunk)?;
+    let program = Program::parse(&words[2..], chunk.offset + 8)?;
+    let mut reserved = ReservedSlots::default();
+    for packet in program.main {
+        match (packet.opcode(), packet.words) {
+            (88 | 161 | 162, &[_, 0x0010_7000, slot, ..]) if slot < 128 => {
+                reserved.textures |= 1u128 << slot;
+            }
+            (90, &[_, 0x0010_6000, slot]) if slot < 16 => reserved.samplers |= 1u128 << slot,
+            _ => {}
+        }
+    }
+    Ok(reserved)
 }
 
 fn decode(chunk: Chunk<'_>) -> Result<(u32, Vec<u32>), ShaderError> {

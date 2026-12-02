@@ -53,6 +53,13 @@ pub struct ClassLinkage {
     pub instances: Vec<ClassInstance>,
     slot_ends: Vec<u32>,
     tables: Vec<Vec<(u32, u32)>>,
+    reserved: ReservedSlots,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct ReservedSlots {
+    textures: u128,
+    samplers: u128,
 }
 
 impl ClassLinkage {
@@ -62,15 +69,27 @@ impl ClassLinkage {
 
     pub fn default_bindings(&self) -> Option<Vec<ClassBinding>> {
         let mut result = Vec::with_capacity(self.interface_slot_count() as usize);
+        let mut types = HashMap::new();
+        let mut occupied = self.reserved;
         for (&end, choices) in self.slot_ends.iter().zip(&self.tables) {
             let &(type_id, _) = choices.first()?;
-            result.resize(
-                end as usize,
-                ClassBinding {
-                    type_id,
-                    offsets: ClassOffsets::default(),
-                },
-            );
+            let ty = self.types.get(type_id as usize)?;
+            let offsets = *types.entry(type_id).or_insert_with(|| ClassOffsets {
+                texture: reserve_range(
+                    &mut occupied.textures,
+                    self.reserved.textures,
+                    ty.textures,
+                    128,
+                ),
+                sampler: reserve_range(
+                    &mut occupied.samplers,
+                    self.reserved.samplers,
+                    ty.samplers,
+                    16,
+                ),
+                ..ClassOffsets::default()
+            });
+            result.resize(end as usize, ClassBinding { type_id, offsets });
         }
         Some(result)
     }
@@ -217,12 +236,36 @@ impl ClassLinkage {
             instances,
             tables,
             slot_ends,
+            reserved: ReservedSlots::default(),
         })
     }
 }
 
 pub fn read_class_linkage(bytes: &[u8]) -> Result<Option<ClassLinkage>, ShaderError> {
-    Parts::parse(bytes)?.class_linkage()
+    let parts = Parts::parse(bytes)?;
+    let Some(mut linkage) = parts.class_linkage()? else {
+        return Ok(None);
+    };
+    if linkage.interface_slot_count() != 0
+        && let Some((program, _)) = parts.program
+    {
+        linkage.reserved = program::reserved_slots(program)?;
+    }
+    Ok(Some(linkage))
+}
+
+fn reserve_range(occupied: &mut u128, reserved: u128, count: u32, capacity: u32) -> u32 {
+    if count == 0 || count > capacity {
+        return 0;
+    }
+    let range = u128::MAX >> (128 - count);
+    let find = |slots| (0..=capacity - count).find(|&base| slots & (range << base) == 0);
+    // Under pressure, two class types may share an offset if their shader resource types match.
+    let base = find(*occupied)
+        .or_else(|| find(reserved))
+        .unwrap_or_default();
+    *occupied |= range << base;
+    base
 }
 
 fn region(chunk: Chunk<'_>, offset: usize, length: usize) -> Result<&[u8], ShaderError> {

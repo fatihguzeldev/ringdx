@@ -2,6 +2,7 @@ use super::{
     Cull, Image,
     programmable::{Assembly, Elements, Stream},
 };
+use crate::shaders::ShaderStage;
 use std::{ops::Range, rc::Rc};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -53,11 +54,28 @@ pub struct VertexInput {
     pub per_instance: bool,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ConstantBuffer {
+    pub stage: ShaderStage,
+    pub slot: u32,
+    pub registers: u32,
+}
+
+impl ConstantBuffer {
+    pub const fn binding(self) -> u32 {
+        match self.stage {
+            ShaderStage::Vertex => self.slot,
+            ShaderStage::Pixel => 14 + self.slot,
+        }
+    }
+}
+
 #[derive(Debug)]
 pub struct Pipeline {
     pub source: Rc<str>,
     /// Active streams in ascending guest slot order.
     pub inputs: Vec<VertexInput>,
+    pub constants: Vec<ConstantBuffer>,
     pub topology: Assembly,
 }
 
@@ -76,6 +94,7 @@ pub struct Draw<'a> {
     pub pipeline: &'a Rc<Pipeline>,
     /// Slots are indexed by the guest binding slot, including unbound slots.
     pub streams: &'a [Option<Stream>],
+    pub constants: [&'a [Option<Rc<[u8]>>]; 2],
     pub indices: Option<&'a Elements>,
     pub range: Range<u32>,
     pub base_vertex: i32,

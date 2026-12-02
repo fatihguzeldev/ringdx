@@ -56,7 +56,7 @@ impl Device {
             || plane.kind() != SurfaceKind::Plain
             || plane.pool() != Pool::SystemMemory
             || attachment.kind() != SurfaceKind::Depth
-            || !attachment.image.format().attachment_depth()
+            || !super::caps::depth_target(attachment.image.format())
             || attachment.pool() != Pool::Default
             || stencil && attachment.image.format() != F::Z24S8
         {

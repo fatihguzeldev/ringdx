@@ -98,7 +98,7 @@ impl Renderer {
         stencil: bool,
         words: &[u32],
     ) -> Result<()> {
-        if !target.format().attachment_depth()
+        if !matches!(target.format(), PixelFormat::Z16 | PixelFormat::Z24S8)
             || (stencil && target.format() != PixelFormat::Z24S8)
             || rect.left >= rect.right
             || rect.top >= rect.bottom

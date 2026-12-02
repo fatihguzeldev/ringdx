@@ -86,7 +86,13 @@ impl SurfaceDesc {
         {
             return Err(Error::InvalidParams);
         }
-        if depth_format(self.format) != (self.role == Role::Depth)
+        if matches!(
+            self.format,
+            PixelFormat::Compressed(_)
+                | PixelFormat::Typed(_)
+                | PixelFormat::Z32Float
+                | PixelFormat::Z32FloatS8
+        ) || depth_format(self.format) != (self.role == Role::Depth)
             || (self.render_target && depth_format(self.format))
             || (self.format.is_bump() && (self.role != Role::Texture || self.render_target))
         {

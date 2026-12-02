@@ -78,7 +78,9 @@ impl PresentationParameters {
             || self.windowed && self.refresh_hz != 0
             || !matches!(self.interval, 0 | 1 | 2 | 4 | 8 | 0x80000000)
             || self.windowed && matches!(self.interval, 2 | 4 | 8)
-            || self.auto_depth.is_some_and(|f| !f.attachment_depth())
+            || self
+                .auto_depth
+                .is_some_and(|format| !caps::depth_target(format))
             || self.multisample != 0
                 && (self.swap_effect != SwapEffect::Discard || self.flags & 1 != 0)
             || self.multisample == 4 && self.quality != 0
@@ -668,6 +670,9 @@ impl Device {
         self.factory
             .limits()
             .check_extent(TextureKind::Texture2D, width, height, 1)?;
+        if matches!(format, PixelFormat::Typed(_) | PixelFormat::Compressed(_)) {
+            return Err(Error::INVALID_CALL);
+        }
         let usage = match kind {
             SurfaceKind::Plain
                 if pool != Pool::Managed
@@ -679,7 +684,7 @@ impl Device {
             SurfaceKind::RenderTarget if pool == Pool::Default && caps::target(format) => {
                 Usage(Usage::RENDER_TARGET)
             }
-            SurfaceKind::Depth if pool == Pool::Default && format.attachment_depth() => {
+            SurfaceKind::Depth if pool == Pool::Default && caps::depth_target(format) => {
                 Usage(Usage::DEPTH_STENCIL)
             }
             _ => return Err(Error::INVALID_CALL),
@@ -793,6 +798,33 @@ mod tests {
     fn params() -> PresentationParameters {
         PresentationParameters::windowed(8, 4, PixelFormat::Argb8888)
     }
+    #[test]
+    fn modern_formats_cannot_be_allocated_as_legacy_surfaces() {
+        let mut device = Factory::new(Version::D3d9Ex)
+            .create_device(1, 1, params())
+            .unwrap();
+        for format in [
+            PixelFormat::Typed(crate::graphics::TypedFormat::R32Float),
+            PixelFormat::Compressed(crate::graphics::CompressedFormat::Bc1Unorm),
+        ] {
+            assert!(matches!(
+                device.create_surface(4, 4, format, SurfaceKind::Plain, Pool::SystemMemory, true),
+                Err(Error::INVALID_CALL)
+            ));
+        }
+        assert!(matches!(
+            device.create_surface(
+                4,
+                4,
+                PixelFormat::Z32Float,
+                SurfaceKind::Depth,
+                Pool::Default,
+                false
+            ),
+            Err(Error::INVALID_CALL)
+        ));
+    }
+
     #[test]
     fn ex_reset_rebinds_the_framebuffer_and_preserves_depth_range_and_render_state() {
         let mut d = Factory::new(Version::D3d9Ex)

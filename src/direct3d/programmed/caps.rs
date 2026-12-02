@@ -27,8 +27,12 @@ pub(super) fn target(format: PixelFormat) -> bool {
         PixelFormat::Argb8888 | PixelFormat::Abgr8888 | PixelFormat::Xrgb8888
     )
 }
+pub(super) fn depth_target(format: PixelFormat) -> bool {
+    matches!(format, PixelFormat::Z16 | PixelFormat::Z24S8)
+}
+
 fn valid_attachment(format: PixelFormat, version: Version) -> bool {
-    (target(format) || format.attachment_depth())
+    (target(format) || depth_target(format))
         && !(version == Version::D3d8 && format == PixelFormat::Abgr8888)
 }
 pub(super) fn check_multisample(
@@ -122,7 +126,7 @@ impl Factory {
         depth: PixelFormat,
     ) -> Result<()> {
         self.check_device_type(adapter, devtype, display, Some(render), true)?;
-        if !depth.attachment_depth() {
+        if !depth_target(depth) {
             return Err(Error::NOT_AVAILABLE);
         }
         Ok(())

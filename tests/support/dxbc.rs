@@ -1470,15 +1470,37 @@ pub fn buffer_tessellation_shaders() -> (Vec<u8>, Vec<u8>) {
     triangle_tessellation_pair(1., false, false, false, Some(ExtendedResource::Buffer))
 }
 
+#[allow(dead_code)]
+pub fn typed_buffer_tessellation_shaders() -> (Vec<u8>, Vec<u8>) {
+    triangle_tessellation_pair(1., false, false, false, Some(ExtendedResource::TypedBuffer))
+}
+
 #[derive(Clone, Copy)]
 enum ExtendedResource {
     Buffer,
+    TypedBuffer,
     Texture,
     Multisample(u32),
 }
 
 const RAW_T4: [u32; 3] = [0x0300_00a1, 0x0010_7000, 4];
 const STRUCTURED_T4: [u32; 4] = [0x0400_00a2, 0x0010_7000, 4, 24];
+const TYPED_BUFFER_T4: [u32; 4] = [0x0400_0858, 0x0010_7000, 4, 0x5555];
+
+fn typed_buffer_load(destination: u32, output: u32, element: u32) -> [u32; 10] {
+    [
+        0x0a00_002d,
+        destination,
+        output,
+        0x0000_4002,
+        element,
+        0,
+        0,
+        0,
+        0x0010_7006,
+        4,
+    ]
+}
 
 fn raw_load(destination: u32, register: u32, offset: u32) -> [u32; 7] {
     [
@@ -1619,6 +1641,9 @@ fn triangle_tessellation_pair(
                 hull.splice(color..color + 7, structured_load(0x0010_20f2, 1, 0, 4));
             }
             ExtendedResource::Multisample(_) => unreachable!(),
+            ExtendedResource::TypedBuffer => {
+                hull.splice(color + 7..color + 7, typed_buffer_load(0x0010_2022, 1, 0));
+            }
         }
         let factor = hull
             .windows(3)
@@ -1646,6 +1671,18 @@ fn triangle_tessellation_pair(
                 );
             }
             ExtendedResource::Multisample(_) => unreachable!(),
+            ExtendedResource::TypedBuffer => {
+                hull.splice(factor..factor + 5, typed_buffer_load(0x0010_2012, 0, 1));
+                hull.splice(6..6, TYPED_BUFFER_T4);
+                domain.splice(2..2, TYPED_BUFFER_T4);
+                let ret = domain.len() - 1;
+                domain.splice(
+                    ret..ret,
+                    typed_buffer_load(0x0010_2012, 1, 0)
+                        .into_iter()
+                        .chain(typed_buffer_load(0x0010_2042, 1, 7)),
+                );
+            }
         }
     }
     if primitive_id {
@@ -1878,6 +1915,11 @@ pub fn buffer_geometry_shader() -> Vec<u8> {
     control_point_geometry_shader(3, 3, Some(ExtendedResource::Buffer))
 }
 
+#[allow(dead_code)]
+pub fn typed_buffer_geometry_shader() -> Vec<u8> {
+    control_point_geometry_shader(3, 3, Some(ExtendedResource::TypedBuffer))
+}
+
 fn control_point_geometry_shader(
     rows: u32,
     primitive: u32,
@@ -1903,6 +1945,7 @@ fn control_point_geometry_shader(
         Some(ExtendedResource::Multisample(samples)) => {
             program.extend([0x0400_2058 | samples << 16, 0x0010_7000, 4, 0x5555]);
         }
+        Some(ExtendedResource::TypedBuffer) => program.extend(TYPED_BUFFER_T4),
         None => {}
     }
     for vertex in [0, 1, rows - 1] {
@@ -1941,6 +1984,9 @@ fn control_point_geometry_shader(
                 0x4001,
                 2, // ld_ms o1.z, l(0,0,0,0), t4.xxxx, sample2
             ]),
+            Some(ExtendedResource::TypedBuffer) => {
+                program.extend(typed_buffer_load(0x0010_2042, 1, 0))
+            }
             None => {}
         }
         program.push(0x0100_0013);

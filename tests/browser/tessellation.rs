@@ -472,35 +472,43 @@ impl Probe {
 #[wasm_bindgen]
 impl Probe {
     pub async fn verify_d3d11_extended_stage_textures(&mut self) -> Result<(), JsValue> {
-        self.verify_extended_stage_resources(false).await?;
-        self.verify_extended_stage_resources(true).await
+        self.verify_extended_stage_resources(StageResources::Textures).await?;
+        self.verify_extended_stage_resources(StageResources::UntypedBuffers).await?;
+        self.verify_extended_stage_resources(StageResources::TypedBuffers).await
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum StageResources {
+    Textures,
+    UntypedBuffers,
+    TypedBuffers,
+}
+
 impl Probe {
-    async fn verify_extended_stage_resources(&mut self, buffer_srvs: bool) -> Result<(), JsValue> {
+    async fn verify_extended_stage_resources(&mut self, resource: StageResources) -> Result<(), JsValue> {
         use ringdx::{
             direct3d11::{BufferBind, BufferDesc, BufferLayout, BufferUsage, CpuAccess, Device, InputElement,
                 MapMode, SamplerDesc, Texture2DDesc, TextureBind, TextureData, TextureUsage},
             dxgi::{AdapterDesc, Factory},
-            graphics::{AddressMode, Cull, modern::{Filter, TextureAspect, VertexFormat, Viewport}},
+            graphics::{AddressMode, Cull, TypedFormat, modern::{Filter, TextureAspect, VertexFormat, Viewport}},
             shaders::dxbc::ResourceStage,
         };
         let renderer = &mut self.renderer;
         let factory = Factory::new(vec![AdapterDesc::new(114)]).map_err(js)?;
         let device = Device::new(factory.enum_adapter(0).map_err(js)?, renderer);
         let context = device.immediate_context();
-        let (hull, domain) = if buffer_srvs {
-            modern_shader_bytes::buffer_tessellation_shaders()
-        } else {
-            modern_shader_bytes::sampled_tessellation_shaders()
+        let (hull, domain) = match resource {
+            StageResources::Textures => modern_shader_bytes::sampled_tessellation_shaders(),
+            StageResources::UntypedBuffers => modern_shader_bytes::buffer_tessellation_shaders(),
+            StageResources::TypedBuffers => modern_shader_bytes::typed_buffer_tessellation_shaders(),
         };
         let hull = device.create_hull_shader(&hull).map_err(js)?;
         let domain = device.create_domain_shader(&domain).map_err(js)?;
-        let geometry = if buffer_srvs {
-            modern_shader_bytes::buffer_geometry_shader()
-        } else {
-            modern_shader_bytes::sampled_geometry_shader()
+        let geometry = match resource {
+            StageResources::Textures => modern_shader_bytes::sampled_geometry_shader(),
+            StageResources::UntypedBuffers => modern_shader_bytes::buffer_geometry_shader(),
+            StageResources::TypedBuffers => modern_shader_bytes::typed_buffer_geometry_shader(),
         };
         let geometry = device.create_geometry_shader(&geometry).map_err(js)?;
         let vertex = device.create_vertex_shader(&modern_shader_bytes::geometry_vertex_shader()).map_err(js)?;
@@ -519,7 +527,15 @@ impl Probe {
         let source = device.create_buffer(BufferDesc {
             byte_width: size_of_val(&vertices) as u32, bind: BufferBind::VERTEX, usage: BufferUsage::Immutable,
         }, Some(bytemuck::bytes_of(&vertices))).map_err(js)?;
-        if buffer_srvs {
+        if resource == StageResources::TypedBuffers {
+            let buffer = device.create_buffer(BufferDesc {
+                byte_width: 16, bind: BufferBind::SHADER_RESOURCE, usage: BufferUsage::Default,
+            }, Some(bytemuck::bytes_of(&[7f32, 1., 1., 9.]))).map_err(js)?;
+            let view = device.create_typed_buffer_shader_resource_view(&buffer, TypedFormat::R32Float, 1..3).map_err(js)?;
+            for stage in [ResourceStage::Hull, ResourceStage::Domain, ResourceStage::Geometry] {
+                context.set_stage_buffer_resource(stage, 4, Some(&view)).map_err(js)?;
+            }
+        } else if resource == StageResources::UntypedBuffers {
             let hull = [
                 [1f32; 6],
                 [0., 0., 1., 0., 1., 0.],
@@ -585,7 +601,7 @@ impl Probe {
             (Some(&geometry), true, [255, 255, 255, 0]),
             (None, false, [0, 255, 0, 255]),
         ];
-        for (gs, bound, expected) in draws.into_iter().take(2 + usize::from(buffer_srvs)) {
+        for (gs, bound, expected) in draws.into_iter().take(2 + usize::from(resource != StageResources::Textures)) {
             context.set_geometry_shader(gs).map_err(js)?;
             if !bound {
                 context.set_stage_buffer_resource(ResourceStage::Domain, 4, None).map_err(js)?;
@@ -596,11 +612,11 @@ impl Probe {
             let map = context.map_texture_2d(renderer, &staging, 0, 0, MapMode::Read).await.map_err(js)?;
             let offset = map.row_pitch() as usize + 4;
             if map.bytes().unwrap()[offset..offset+4] != expected {
-                return Err(js(format!("Extended-stage resource commands (buffer {buffer_srvs}, GS {}, DS bound {bound}): {:?}, expected {expected:?}", gs.is_some(), &map.bytes().unwrap()[offset..offset+4])));
+                return Err(js(format!("Extended-stage resource commands ({resource:?}, GS {}, DS bound {bound}): {:?}, expected {expected:?}", gs.is_some(), &map.bytes().unwrap()[offset..offset+4])));
             }
             map.unmap().map_err(js)?;
         }
-        if !buffer_srvs {
+        if resource == StageResources::Textures {
             let depth = device.create_typeless_depth_texture_2d(Texture2DDesc {
                 format: PixelFormat::Z32Float,
                 bind: TextureBind::DEPTH_STENCIL | TextureBind::SHADER_RESOURCE,

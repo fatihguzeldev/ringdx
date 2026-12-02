@@ -1,0 +1,208 @@
+use super::{Error, Host, POINTER, Process, Result, memory};
+use crate::graphics::{PointerWidth, Renderer};
+
+#[derive(Clone, Copy, Debug)]
+pub enum Frame {
+    X86 {
+        stack_pointer: u32,
+    },
+    X64 {
+        stack_pointer: u64,
+        integer: [u64; 4],
+        xmm_low_word: [u32; 4],
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ReturnValue {
+    HResult(u32),
+    Unsigned(u32),
+    Float(f32),
+    Void,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Completion {
+    pub value: ReturnValue,
+    pub x86_stack_argument_bytes: u32,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum Export {
+    D3D11CreateDevice,
+    D3D11CreateDeviceAndSwapChain,
+    CreateDxgiFactory,
+    CreateDxgiFactory1,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum ReturnKind {
+    HResult,
+    Unsigned,
+    Float,
+    Void,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Signature {
+    args: u8,
+    pub(super) float_arguments: u16,
+    result: ReturnKind,
+}
+
+impl Signature {
+    pub(super) const fn new(args: u8, result: ReturnKind) -> Self {
+        Self {
+            args,
+            float_arguments: 0,
+            result,
+        }
+    }
+
+    fn complete(self, frame: Frame, result: Result<u64>) -> Result<Completion> {
+        let value = match self.result {
+            ReturnKind::HResult => {
+                ReturnValue::HResult(result.unwrap_or_else(|error| error.0.into()) as u32)
+            }
+            ReturnKind::Unsigned => ReturnValue::Unsigned(result? as u32),
+            ReturnKind::Float => ReturnValue::Float(f32::from_bits(result? as u32)),
+            ReturnKind::Void => {
+                result?;
+                ReturnValue::Void
+            }
+        };
+        Ok(Completion {
+            value,
+            x86_stack_argument_bytes: if matches!(frame, Frame::X86 { .. }) {
+                u32::from(self.args) * 4
+            } else {
+                0
+            },
+        })
+    }
+}
+
+impl Frame {
+    fn receiver(self, host: &impl Host) -> Result<u64> {
+        match (self, host.pointer_width()) {
+            (Self::X86 { stack_pointer }, PointerWidth::Bits32) => {
+                memory::pointer(host, u64::from(stack_pointer) + 4)
+            }
+            (Self::X64 { integer, .. }, PointerWidth::Bits64) => Ok(integer[0]),
+            _ => Err(Error::INVALID_ARGUMENT),
+        }
+    }
+
+    fn args(
+        self,
+        host: &impl Host,
+        signature: Signature,
+        receiver: Option<u64>,
+    ) -> Result<[u64; 12]> {
+        let count = usize::from(signature.args);
+        let mut words = [0; 12];
+        let first = usize::from(receiver.is_some());
+        words[0] = receiver.unwrap_or(0);
+        let (stack, bytes, stack_start) = match (self, host.pointer_width()) {
+            (Self::X86 { stack_pointer }, PointerWidth::Bits32) => {
+                (u64::from(stack_pointer), 4, first)
+            }
+            (
+                Self::X64 {
+                    stack_pointer,
+                    integer,
+                    xmm_low_word,
+                },
+                PointerWidth::Bits64,
+            ) => {
+                let registers = count.min(4);
+                for position in first..registers {
+                    words[position] = if signature.float_arguments & (1 << position) != 0 {
+                        xmm_low_word[position].into()
+                    } else {
+                        integer[position]
+                    };
+                }
+                (stack_pointer, 8, registers)
+            }
+            _ => return Err(Error::INVALID_ARGUMENT),
+        };
+        if stack_start != count {
+            let mut raw = [0; 12 * 8];
+            let address = stack
+                .checked_add(((stack_start + 1) * bytes) as u64)
+                .ok_or(POINTER)?;
+            let len = (count - stack_start) * bytes;
+            memory::span(host, address, len)?;
+            host.read(address, &mut raw[..len])?;
+            for (word, chunk) in words[stack_start..count]
+                .iter_mut()
+                .zip(raw[..len].chunks_exact(bytes))
+            {
+                let mut value = [0; 8];
+                value[..bytes].copy_from_slice(chunk);
+                *word = u64::from_le_bytes(value);
+            }
+        }
+        Ok(words)
+    }
+}
+
+impl Process {
+    pub async fn invoke_frame(
+        &mut self,
+        host: &mut impl Host,
+        renderer: &mut impl Renderer,
+        slot: u32,
+        frame: Frame,
+    ) -> Result<Completion> {
+        let address = frame.receiver(host)?;
+        memory::span(host, address, memory::pointer_bytes(host))?;
+        let reference = host.interface(address)?;
+        self.object(reference)?;
+        let signature = reference
+            .interface
+            .signature(slot)
+            .ok_or(super::NO_INTERFACE)?;
+        let words = frame.args(host, signature, Some(address))?;
+        let result = self
+            .invoke(
+                host,
+                renderer,
+                address,
+                slot,
+                &words[1..usize::from(signature.args)],
+            )
+            .await;
+        signature.complete(frame, result)
+    }
+
+    pub async fn invoke_export(
+        &mut self,
+        host: &mut impl Host,
+        renderer: &mut impl Renderer,
+        export: Export,
+        frame: Frame,
+    ) -> Result<Completion> {
+        let count = match export {
+            Export::D3D11CreateDevice => 10,
+            Export::D3D11CreateDeviceAndSwapChain => 12,
+            Export::CreateDxgiFactory | Export::CreateDxgiFactory1 => 2,
+        };
+        let signature = Signature::new(count, ReturnKind::HResult);
+        let words = frame.args(host, signature, None)?;
+        let result = match export {
+            Export::D3D11CreateDevice => {
+                self.d3d11_create_device(host, renderer, words[..10].try_into().unwrap())
+            }
+            Export::D3D11CreateDeviceAndSwapChain => {
+                self.d3d11_create_device_and_swap_chain(host, renderer, words)
+                    .await
+            }
+            Export::CreateDxgiFactory | Export::CreateDxgiFactory1 => {
+                self.create_dxgi_factory(host, words[0], words[1])
+            }
+        };
+        signature.complete(frame, result.map(|()| 0))
+    }
+}

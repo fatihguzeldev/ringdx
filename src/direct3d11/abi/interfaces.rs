@@ -39,7 +39,7 @@ macro_rules! interfaces {
                 }
             }
 
-            fn base(self) -> Option<Self> {
+            pub(super) fn base(self) -> Option<Self> {
                 Some(match self {
                     Self::Unknown => return None,
                     $(Self::$name => Self::$parent,)+

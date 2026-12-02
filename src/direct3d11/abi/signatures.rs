@@ -1,0 +1,265 @@
+use super::{
+    Interface,
+    frame::{ReturnKind, Signature},
+};
+
+const fn h(args: u8) -> Signature {
+    Signature::new(args, ReturnKind::HResult)
+}
+const fn u(args: u8) -> Signature {
+    Signature::new(args, ReturnKind::Unsigned)
+}
+const fn v(args: u8) -> Signature {
+    Signature::new(args, ReturnKind::Void)
+}
+const fn f(args: u8) -> Signature {
+    Signature::new(args, ReturnKind::Float)
+}
+
+const fn with_float(mut signature: Signature, position: u8) -> Signature {
+    signature.float_arguments = 1 << position;
+    signature
+}
+
+impl Interface {
+    pub(super) fn signature(self, slot: u32) -> Option<Signature> {
+        if let Some(base) = self.base() {
+            if slot < base.slots() {
+                return base.signature(slot);
+            }
+            return self
+                .own_signatures()
+                .get((slot - base.slots()) as usize)
+                .copied();
+        }
+        self.own_signatures().get(slot as usize).copied()
+    }
+
+    // Argument counts include the COM receiver and follow the SDK vtable order.
+    fn own_signatures(self) -> &'static [Signature] {
+        match self {
+            Self::Unknown => const { &[h(3), u(1), u(1)] },
+            Self::DeviceChild => const { &[v(2), h(4), h(4), h(3)] },
+            Self::DepthStencilState => const { &[v(2)] },
+            Self::BlendState => const { &[v(2)] },
+            Self::RasterizerState => const { &[v(2)] },
+            Self::Resource => const { &[v(2), v(2), u(1)] },
+            Self::Buffer => const { &[v(2)] },
+            Self::Texture1D => const { &[v(2)] },
+            Self::Texture2D => const { &[v(2)] },
+            Self::Texture3D => const { &[v(2)] },
+            Self::View => const { &[v(2)] },
+            Self::ShaderResourceView => const { &[v(2)] },
+            Self::RenderTargetView => const { &[v(2)] },
+            Self::DepthStencilView => const { &[v(2)] },
+            Self::UnorderedAccessView => const { &[v(2)] },
+            Self::VertexShader => const { &[] },
+            Self::HullShader => const { &[] },
+            Self::DomainShader => const { &[] },
+            Self::GeometryShader => const { &[] },
+            Self::PixelShader => const { &[] },
+            Self::ComputeShader => const { &[] },
+            Self::InputLayout => const { &[] },
+            Self::SamplerState => const { &[v(2)] },
+            Self::Asynchronous => const { &[u(1)] },
+            Self::Query => const { &[v(2)] },
+            Self::Predicate => const { &[] },
+            Self::Counter => const { &[v(2)] },
+            Self::ClassInstance => const { &[v(2), v(2), v(3), v(3)] },
+            Self::ClassLinkage => const { &[h(4), h(7)] },
+            Self::CommandList => const { &[u(1)] },
+            Self::DeviceContext => {
+                const {
+                    &[
+                        v(4),
+                        v(4),
+                        v(4),
+                        v(4),
+                        v(4),
+                        v(4),
+                        v(3),
+                        h(6),
+                        v(3),
+                        v(4),
+                        v(2),
+                        v(6),
+                        v(4),
+                        v(6),
+                        v(5),
+                        v(4),
+                        v(4),
+                        v(2),
+                        v(4),
+                        v(4),
+                        v(2),
+                        v(2),
+                        h(5),
+                        v(3),
+                        v(4),
+                        v(4),
+                        v(4),
+                        v(8),
+                        v(4),
+                        v(3),
+                        v(4),
+                        v(1),
+                        v(3),
+                        v(3),
+                        v(4),
+                        v(3),
+                        v(2),
+                        v(3),
+                        v(3),
+                        v(9),
+                        v(3),
+                        v(7),
+                        v(4),
+                        v(3),
+                        v(3),
+                        v(3),
+                        with_float(v(5), 3),
+                        v(2),
+                        with_float(v(3), 2),
+                        f(2),
+                        v(6),
+                        v(3),
+                        v(4),
+                        v(4),
+                        v(4),
+                        v(4),
+                        v(4),
+                        v(4),
+                        v(4),
+                        v(4),
+                        v(4),
+                        v(5),
+                        v(4),
+                        v(4),
+                        v(4),
+                        v(4),
+                        v(4),
+                        v(4),
+                        v(4),
+                        v(4),
+                        v(4),
+                        v(2),
+                        v(6),
+                        v(4),
+                        v(4),
+                        v(4),
+                        v(2),
+                        v(4),
+                        v(4),
+                        v(3),
+                        v(4),
+                        v(4),
+                        v(4),
+                        v(7),
+                        v(4),
+                        v(3),
+                        v(3),
+                        v(2),
+                        v(3),
+                        v(3),
+                        v(4),
+                        v(4),
+                        v(4),
+                        v(4),
+                        v(4),
+                        v(4),
+                        v(4),
+                        v(4),
+                        v(4),
+                        v(4),
+                        v(4),
+                        v(4),
+                        v(4),
+                        v(1),
+                        v(1),
+                        u(1),
+                        u(1),
+                        h(3),
+                    ]
+                }
+            }
+            Self::Device => {
+                const {
+                    &[
+                        h(4),
+                        h(4),
+                        h(4),
+                        h(4),
+                        h(4),
+                        h(4),
+                        h(4),
+                        h(4),
+                        h(6),
+                        h(5),
+                        h(5),
+                        h(10),
+                        h(5),
+                        h(5),
+                        h(5),
+                        h(5),
+                        h(2),
+                        h(3),
+                        h(3),
+                        h(3),
+                        h(3),
+                        h(3),
+                        h(3),
+                        h(3),
+                        h(3),
+                        h(4),
+                        h(3),
+                        h(4),
+                        v(2),
+                        h(10),
+                        h(4),
+                        h(4),
+                        h(4),
+                        h(3),
+                        u(1),
+                        u(1),
+                        h(1),
+                        v(2),
+                        h(2),
+                        u(1),
+                    ]
+                }
+            }
+            Self::DxgiObject => const { &[h(4), h(3), h(4), h(3)] },
+            Self::DxgiDeviceSubObject => const { &[h(3)] },
+            Self::DxgiResource => const { &[h(2), h(2), h(2), h(2)] },
+            Self::DxgiSurface => const { &[h(2), h(3), h(1)] },
+            Self::DxgiSurface1 => const { &[h(3), h(2)] },
+            Self::DxgiAdapter => const { &[h(3), h(2), h(3)] },
+            Self::DxgiOutput => {
+                const {
+                    &[
+                        h(2),
+                        h(5),
+                        h(4),
+                        h(1),
+                        h(3),
+                        v(1),
+                        h(2),
+                        h(2),
+                        h(2),
+                        h(2),
+                        h(2),
+                        h(2),
+                    ]
+                }
+            }
+            Self::DxgiSwapChain => {
+                const { &[h(3), h(4), h(3), h(3), h(2), h(6), h(2), h(2), h(2), h(2)] }
+            }
+            Self::DxgiFactory => const { &[h(3), h(3), h(2), h(4), h(3)] },
+            Self::DxgiDevice => const { &[h(2), h(6), h(4), h(2), h(2)] },
+            Self::DxgiFactory1 => const { &[h(3), u(1)] },
+            Self::DxgiAdapter1 => const { &[h(2)] },
+            Self::DxgiDevice1 => const { &[h(2), h(2)] },
+        }
+    }
+}

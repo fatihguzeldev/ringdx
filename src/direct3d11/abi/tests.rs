@@ -1012,3 +1012,139 @@ fn guest_compute_sampled_bindings_keep_native_identity() {
         }
     }
 }
+
+#[test]
+fn native_frames_decode_stdcall_cleanup_x64_home_slots_and_float_registers() {
+    #[derive(Default)]
+    struct Capture(Option<(Option<f32>, Option<u8>)>);
+    impl Renderer for Capture {
+        fn draw(&mut self, _: Draw<'_>) -> std::result::Result<(), RenderError> {
+            unreachable!()
+        }
+        fn clear(&mut self, _: Clear<'_>) -> std::result::Result<(), RenderError> {
+            unreachable!()
+        }
+        fn clear_depth_stencil(
+            &mut self,
+            _: &crate::graphics::Image,
+            depth: Option<f32>,
+            stencil: Option<u8>,
+        ) -> std::result::Result<(), RenderError> {
+            self.0 = Some((depth, stencil));
+            Ok(())
+        }
+    }
+    fn frame(host: &mut Guest, args: &[u64], float: Option<usize>) -> Frame {
+        let mut contents = [0; 128];
+        let bytes = memory::pointer_bytes(host);
+        if bytes == 4 {
+            for (index, value) in args.iter().enumerate() {
+                contents[(index + 1) * bytes..][..bytes]
+                    .copy_from_slice(&value.to_le_bytes()[..bytes]);
+            }
+            return Frame::X86 {
+                stack_pointer: host.store(448, &contents) as u32,
+            };
+        }
+        let mut integer = [0; 4];
+        let mut xmm_low_word = [0; 4];
+        for (index, &value) in args.iter().enumerate() {
+            if index >= 4 {
+                contents[(index + 1) * bytes..][..bytes].copy_from_slice(&value.to_le_bytes());
+            } else if float == Some(index) {
+                integer[index] = u64::from(f32::NAN.to_bits());
+                xmm_low_word[index] = value as u32;
+            } else {
+                integer[index] = value;
+            }
+        }
+        Frame::X64 {
+            stack_pointer: host.store(448, &contents),
+            integer,
+            xmm_low_word,
+        }
+    }
+
+    use crate::direct3d11::{Texture2DDesc, TextureBind, TextureUsage};
+    use crate::graphics::PixelFormat;
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let mut host = Guest::new(width);
+        let factory = factory();
+        let mut renderer = Capture::default();
+        let mut process = Process::new(factory.clone());
+        let device = Device::new(factory.enum_adapter(0).unwrap(), &renderer);
+        let depth = device
+            .create_texture_2d(
+                Texture2DDesc {
+                    width: 2,
+                    height: 2,
+                    mip_levels: 1,
+                    format: PixelFormat::Z24S8,
+                    bind: TextureBind::DEPTH_STENCIL,
+                    usage: TextureUsage::Default,
+                },
+                None,
+            )
+            .unwrap();
+        let depth = device.create_depth_stencil_view(&depth, 0).unwrap();
+        let out = host.base + 24;
+        process
+            .output(
+                &mut host,
+                out,
+                Object::DepthStencil(depth),
+                Interface::DepthStencilView,
+            )
+            .unwrap();
+        let depth = memory::pointer(&host, out).unwrap();
+        process
+            .output(&mut host, out, Object::Device(device), Interface::Device)
+            .unwrap();
+        let device = memory::pointer(&host, out).unwrap();
+        let call = frame(&mut host, &[device, out], None);
+        let result = ready(process.invoke_frame(&mut host, &mut renderer, 40, call)).unwrap();
+        assert_eq!(result.value, ReturnValue::Void);
+        assert_eq!(
+            result.x86_stack_argument_bytes,
+            u32::from(width == PointerWidth::Bits32) * 8
+        );
+        let context = memory::pointer(&host, out).unwrap();
+        let call = frame(
+            &mut host,
+            &[context, depth, 3, 0.375f32.to_bits().into(), 73],
+            Some(3),
+        );
+        let result = ready(process.invoke_frame(&mut host, &mut renderer, 53, call)).unwrap();
+        assert_eq!(result.value, ReturnValue::Void);
+        assert_eq!(
+            result.x86_stack_argument_bytes,
+            u32::from(width == PointerWidth::Bits32) * 20
+        );
+        assert_eq!(renderer.0, Some((Some(0.375), Some(73))));
+
+        let call = frame(&mut host, &[0, 1, 0, 0, 0, 0, 6, out, 0, 0], None);
+        let result =
+            ready(process.invoke_export(&mut host, &mut renderer, Export::D3D11CreateDevice, call))
+                .unwrap();
+        assert_eq!(
+            result.value,
+            ReturnValue::HResult(Error::INVALID_ARGUMENT.0)
+        );
+        assert_eq!(
+            result.x86_stack_argument_bytes,
+            u32::from(width == PointerWidth::Bits32) * 40
+        );
+    }
+    for &interface in Interface::ALL {
+        for slot in 0..interface.slots() {
+            assert!(
+                interface.signature(slot).is_some(),
+                "{interface:?} slot {slot}"
+            );
+        }
+        assert!(
+            interface.signature(interface.slots()).is_none(),
+            "{interface:?}"
+        );
+    }
+}

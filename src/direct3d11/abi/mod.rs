@@ -12,6 +12,7 @@ use super::creation::CreatedSwapChain;
 
 mod bindings;
 mod creation;
+mod frame;
 mod interfaces;
 mod invoke;
 mod mapping;
@@ -19,11 +20,13 @@ mod memory;
 mod private_data;
 mod queries;
 mod shaders;
+mod signatures;
 mod states;
 mod textures;
 mod transfers;
 mod uav;
 
+pub use frame::{Completion, Export, Frame, ReturnValue};
 pub use interfaces::{ContextMethod, DeviceMethod, Interface, SwapChainMethod};
 
 const POINTER: Error = Error(0x8000_4003);

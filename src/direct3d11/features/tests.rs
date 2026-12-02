@@ -1,4 +1,5 @@
 use super::*;
+use crate::graphics::{Clear, Draw, RenderError};
 
 const LIMITS: DeviceLimits = DeviceLimits {
     texture_2d: 16_384,
@@ -76,9 +77,58 @@ fn numeric_limits_and_mandatory_format_paths_are_independent_gates() {
         ..LIMITS
     };
     assert!(!complete.qualifies(v11, limits));
+    let limits = DeviceLimits {
+        buffer_bytes: (128 << 20) - 1,
+        ..LIMITS
+    };
+    assert!(!complete.qualifies(v11, limits));
     let missing_formats = Coverage(v11.required_paths() & !Path::CoreResourcesAndFormats.bit());
     assert!(!missing_formats.qualifies(v11, LIMITS));
     assert!(!Coverage::RINGDX.qualifies(FeatureLevel::Level9_1, LIMITS));
+}
+
+#[test]
+fn a_qualified_path_still_needs_a_nonfallback_draw_backend() {
+    struct Candidate {
+        fallback: Option<bool>,
+        draws: bool,
+    }
+    impl Renderer for Candidate {
+        fn is_fallback_adapter(&self) -> Option<bool> {
+            self.fallback
+        }
+        fn supports_modern_draw(&self) -> bool {
+            self.draws
+        }
+        fn device_limits(&self) -> DeviceLimits {
+            LIMITS
+        }
+        fn draw(&mut self, _: Draw<'_>) -> std::result::Result<(), RenderError> {
+            unreachable!()
+        }
+        fn clear(&mut self, _: Clear<'_>) -> std::result::Result<(), RenderError> {
+            unreachable!()
+        }
+    }
+
+    let level = FeatureLevel::Level11_0;
+    let coverage = Coverage(level.required_paths());
+    let requested = [level as u32];
+    for (fallback, draws) in [(Some(true), true), (None, true), (Some(false), false)] {
+        assert_eq!(
+            qualify_with(&Candidate { fallback, draws }, &coverage, Some(&requested)),
+            Err(Error::UNSUPPORTED)
+        );
+    }
+    let gpu = Candidate {
+        fallback: Some(false),
+        draws: true,
+    };
+    assert_eq!(qualify_with(&gpu, &coverage, Some(&requested)), Ok(level));
+    assert_eq!(
+        qualify_feature_level(&gpu, Some(&requested)),
+        Err(Error::UNSUPPORTED)
+    );
 }
 
 #[test]

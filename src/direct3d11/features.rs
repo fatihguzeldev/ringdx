@@ -164,6 +164,7 @@ impl Coverage {
             && available.texture_3d >= required.texture_3d
             && available.streams >= required.streams
             && available.render_targets >= required.render_targets
+            && (level < FeatureLevel::Level11_0 || available.buffer_bytes >= 128 << 20)
             && (level < FeatureLevel::Level10_1 || available.multisample_four)
             && level.required_paths() & !self.0 == 0
     }
@@ -182,10 +183,19 @@ pub fn qualify_feature_level(
     renderer: &impl Renderer,
     requested: Option<&[u32]>,
 ) -> Result<FeatureLevel> {
+    qualify_with(renderer, &Coverage::RINGDX, requested)
+}
+
+fn qualify_with(
+    renderer: &impl Renderer,
+    coverage: &Coverage,
+    requested: Option<&[u32]>,
+) -> Result<FeatureLevel> {
     let limits = renderer.device_limits();
-    let hardware = renderer.is_fallback_adapter() == Some(false);
+    let executable =
+        renderer.is_fallback_adapter() == Some(false) && renderer.supports_modern_draw();
     select(requested, |level| {
-        hardware && Coverage::RINGDX.qualifies(level, limits)
+        executable && coverage.qualifies(level, limits)
     })
 }
 

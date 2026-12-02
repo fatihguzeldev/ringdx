@@ -33,6 +33,10 @@ impl Renderer for Backend {
         Some(false)
     }
 
+    fn supports_modern_draw(&self) -> bool {
+        true
+    }
+
     fn device_limits(&self) -> DeviceLimits {
         DeviceLimits {
             texture_2d: 16_384,

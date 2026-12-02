@@ -58,9 +58,9 @@ impl Renderer {
         });
 
         // Pop this operation's scopes before yielding to other guest work.
-        let internal = JsFuture::from(device.pop_error_scope());
-        let memory = JsFuture::from(device.pop_error_scope());
-        let validation = JsFuture::from(device.pop_error_scope());
+        let internal = JsFuture::from(scoped.pop_error_scope());
+        let memory = JsFuture::from(scoped.pop_error_scope());
+        let validation = JsFuture::from(scoped.pop_error_scope());
         allocation?;
         let internal = internal.await.map_err(|_| RenderError::Unsupported)?;
         let memory = memory.await.map_err(|_| RenderError::Unsupported)?;

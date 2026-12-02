@@ -10,6 +10,10 @@ extern "C" {
     pub(super) type ScopeDevice;
     #[wasm_bindgen(method, js_name = pushErrorScope)]
     pub(super) fn push_error_scope(this: &ScopeDevice, filter: &str);
+    #[wasm_bindgen(method, js_name = popErrorScope)]
+    pub(super) fn pop_error_scope(
+        this: &ScopeDevice,
+    ) -> js_sys::Promise<js_sys::JsNullable<JsValue>>;
 
     type ErrorEvent;
     #[wasm_bindgen(method, getter)]

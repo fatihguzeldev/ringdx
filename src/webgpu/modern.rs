@@ -494,7 +494,7 @@ impl Renderer {
                 raster: draw.raster.clone(),
                 ..*draw
             };
-            input::validate(&capture, &self.limits, &mut self.modern.scanned, 32)?;
+            input::validate(&capture, &self.limits, &mut self.modern.scanned, 32, false)?;
             return self.run_geometry(&capture, geometry, scopes, false);
         }
         let Some(first) = draw.attachments().next() else {
@@ -609,10 +609,7 @@ impl Renderer {
         };
         let physical_streams = self.limits.max_vertex_buffers;
         if let Some(geometry) = draw.geometry {
-            let inputs = input::validate(draw, &self.limits, &mut self.modern.scanned, 32, false)?;
-            if inputs.repair {
-                return Err(RenderError::Unsupported);
-            }
+            input::validate(draw, &self.limits, &mut self.modern.scanned, 32, false)?;
             return self.run_geometry(draw, geometry, scopes, true);
         }
         let overflow = draw.pipeline.inputs.len() > physical_streams as usize;

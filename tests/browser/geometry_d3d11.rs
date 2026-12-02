@@ -6,13 +6,13 @@ impl Probe {
     ) -> Result<(), JsValue> {
         use ringdx::{
             direct3d11::{
-                BufferBind, BufferDesc, BufferUsage, CpuAccess, Device, InputElement, MapMode,
-                Texture2DDesc, TextureBind, TextureUsage,
+                BufferBind, BufferDesc, BufferLayout, BufferUsage, CpuAccess, Device, InputElement,
+                MapMode, Texture2DDesc, TextureBind, TextureUsage,
             },
             graphics::{
                 Cull,
                 modern::{VertexFormat, Viewport},
-                programmable::Assembly,
+                programmable::{Assembly, IndexWidth},
             },
         };
 
@@ -234,6 +234,60 @@ impl Probe {
             .await
             .map_err(js)?;
         verify_pixels(&map)?;
+        map.unmap().map_err(js)?;
+        let index_desc = BufferDesc {
+            byte_width: 4,
+            usage: BufferUsage::Default,
+            bind: BufferBind::INDEX,
+        };
+        let index = device.create_buffer(index_desc, None).map_err(js)?;
+        let writer = device
+            .create_storage_buffer(
+                BufferDesc {
+                    bind: BufferBind::UNORDERED_ACCESS,
+                    ..index_desc
+                },
+                BufferLayout::Structured { stride: 4 },
+                None,
+            )
+            .map_err(js)?;
+        let uav = device
+            .create_buffer_unordered_access_view(&writer, 0..1)
+            .map_err(js)?;
+        let produce = device
+            .create_compute_shader(&modern_shader_bytes::compute_fill_shader_from(1 << 30))
+            .map_err(js)?;
+        context.set_compute_shader(Some(&produce)).map_err(js)?;
+        context
+            .set_compute_unordered_access_view(0, Some(&uav))
+            .map_err(js)?;
+        context.dispatch(renderer, [1, 1, 1]).map_err(js)?;
+        context
+            .copy_buffer_with_renderer(renderer, &index, &writer)
+            .map_err(js)?;
+        context
+            .set_vertex_buffer(0, Some(&buffer), 28, 0)
+            .map_err(js)?;
+        context
+            .set_index_buffer(Some(&index), IndexWidth::U32, 0)
+            .map_err(js)?;
+        context
+            .clear_render_target_view(renderer, &target, [0., 0., 1., 1.])
+            .map_err(js)?;
+        context.draw_indexed(renderer, 1, 0, 0).map_err(js)?;
+        context
+            .copy_texture_2d(renderer, &readback, &output)
+            .map_err(js)?;
+        let map = context
+            .map_texture_2d(renderer, &readback, 0, 0, MapMode::Read)
+            .await
+            .map_err(js)?;
+        let offset = 5 * map.row_pitch() as usize + 4;
+        if map.bytes().unwrap()[offset..offset + 4] != [255, 0, 0, 255] {
+            return Err(js(
+                "geometry assembler did not apply 32-bit byte address wrap to GPU indices",
+            ));
+        }
         map.unmap().map_err(js)?;
         Ok(())
     }

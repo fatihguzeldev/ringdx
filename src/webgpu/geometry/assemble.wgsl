@@ -8,7 +8,7 @@ struct Params {
 }
 
 @group(0) @binding(0) var<storage, read> source: array<u32>;
-@group(0) @binding(1) var<storage, read> indices: array<u32>;
+@group(0) @binding(1) var<storage, read> dx_ia_indices: array<u32>;
 @group(0) @binding(2) var<storage, read_write> capture: array<vec4<u32>>;
 @group(0) @binding(3) var<uniform> params: Params;
 
@@ -17,17 +17,26 @@ fn index_at(corner: u32) -> vec2<u32> {
     if width == 0u {
         return vec2<u32>(params.draw.x + corner, corner);
     }
-    let offset = params.index.x + (params.draw.x + corner) * width;
-    var index = indices[offset / 4u];
-    if width == 2u {
-        index = (index >> ((offset % 4u) * 8u)) & 0xffffu;
-    }
+    let index = dx_ia_index(params.draw.x + corner, vec4<u32>(
+        params.index.x, width, params.index.w, params.index.x
+    ));
     return vec2<u32>(index + params.draw.y, index);
 }
 
-fn field_value(start: u32, words: u32, format: u32) -> vec4<u32> {
+fn field_value(address: u32, words: u32, format: u32) -> vec4<u32> {
     let one = select(1u, 0x3f800000u, format == 4u || format == 5u);
-    var result = vec4<u32>(0u, 0u, 0u, one);
+    var components = words;
+    if format == 1u || format == 2u {
+        components = 4u;
+    } else if format == 3u || format == 4u {
+        components *= 2u;
+    }
+    var result = vec4<u32>(0u, 0u, 0u, select(one, 0u, components == 4u));
+    let size = words * 4u;
+    if address < params.stream.x || size > params.stream.w || address > params.stream.w - size {
+        return result;
+    }
+    let start = address / 4u;
     if format == 0u || format == 5u {
         for (var i = 0u; i < words; i += 1u) {
             result[i] = source[start + i];

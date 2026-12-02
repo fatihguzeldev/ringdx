@@ -149,17 +149,18 @@ pub(super) fn validate(
         |index| matches!(&index.data, BufferData::Device(memory) if !memory.is_initial_zero()),
     );
     let gather = may_gather && gpu_indices;
+    let pulls_attributes = draw.geometry.is_some();
     let mut vertices = if let Some(idx) = draw.indices {
         if u64::from(idx.data.size()).next_multiple_of(4) > limits.max_buffer_size {
             return Err(RenderError::Unsupported);
         }
-        if gather {
+        if gather || pulls_attributes {
             let alignment = if idx.format == IndexWidth::U16 { 2 } else { 4 };
             if !idx.byte_offset.is_multiple_of(alignment) {
                 return Err(RenderError::InvalidCall);
             }
         }
-        let bounds = if gather {
+        let bounds = if gather || pulls_attributes {
             None
         } else {
             scanned.get(idx, draw.range.clone(), strip(topology))?
@@ -263,6 +264,7 @@ pub(super) fn validate(
         vertices.end = vertex_capacity;
     }
     if !gather
+        && !pulls_attributes
         && repair
         && gpu_indices
         && inputs.iter().any(|input| {

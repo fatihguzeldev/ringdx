@@ -146,12 +146,15 @@ impl Renderer {
             raster,
         };
         let mut first = 0;
-        while first < total {
+        let result = loop {
+            if first == total {
+                break Ok(());
+            }
             let first_primitive = first % u64::from(primitive_count);
             let count = (total - first)
                 .min(max_primitives)
                 .min(u64::from(u32::MAX) - first_primitive + 1);
-            self.run_geometry_page(
+            if let Err(error) = self.run_geometry_page(
                 draw,
                 geometry,
                 &scratch,
@@ -163,10 +166,13 @@ impl Renderer {
                 },
                 scopes,
                 rasterize,
-            )?;
+            ) {
+                break Err(error);
+            }
             first += count;
-        }
-        Ok(())
+        };
+        self.release_compute_bindings(&plan.capture);
+        result
     }
 
     fn run_geometry_page(
@@ -338,7 +344,7 @@ impl Renderer {
                 })
             })
             .clone();
-        let (indices, offset, width) = if let Some(indices) = draw.indices {
+        let (indices, offset, width, index_len) = if let Some(indices) = draw.indices {
             let width = match indices.format {
                 IndexWidth::U16 => 2,
                 IndexWidth::U32 => 4,
@@ -347,9 +353,10 @@ impl Renderer {
                 self.geometry_source(&indices.data)?,
                 indices.byte_offset,
                 width,
+                indices.data.size(),
             )
         } else {
-            (empty.clone(), 0, 0)
+            (empty.clone(), 0, 0, 0)
         };
         let sources: Vec<_> = geometry
             .pipeline
@@ -366,7 +373,10 @@ impl Renderer {
             kernel(
                 &self.device,
                 "Direct3D geometry input assembly",
-                include_str!("geometry/assemble.wgsl"),
+                concat!(
+                    include_str!("../graphics/ia_index.wgsl"),
+                    include_str!("geometry/assemble.wgsl")
+                ),
                 "assemble",
                 None,
             )
@@ -401,15 +411,15 @@ impl Renderer {
                 geometry.pipeline.input_register_count() + 1,
                 records,
             ];
-            params[3] = [offset, width, page.first_instance, 0];
+            params[3] = [offset, width, page.first_instance, index_len];
             params[4] = [0, groups[0] * THREADS, 1, 0];
             put(&empty, &params);
             for (input, stream, gpu) in sources {
                 params[2] = [
-                    stream.byte_offset / 4,
-                    stream.stride / 4,
+                    stream.byte_offset,
+                    stream.stride,
                     u32::from(input.per_instance),
-                    0,
+                    stream.data.size(),
                 ];
                 let attrs = input.attributes.iter().filter(|attribute| {
                     attribute.location < geometry.pipeline.input_register_count()
@@ -429,7 +439,7 @@ impl Renderer {
                     };
                     params[5 + i] = [
                         attribute.location,
-                        attribute.offset / 4,
+                        attribute.offset,
                         attribute.format.bytes() / 4,
                         format,
                     ];

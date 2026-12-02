@@ -228,6 +228,12 @@ impl Renderer {
         })
     }
 
+    pub(super) fn release_compute_bindings(&mut self, shader: &Rc<ComputeShader>) {
+        if let Some(compiled) = self.compute.pipelines.get_mut(&Rc::as_ptr(shader)) {
+            compiled.last = None;
+        }
+    }
+
     pub(super) fn flush_compute(&mut self) {
         if self.compute.commands.is_empty() {
             return;

@@ -118,12 +118,13 @@ fn software_setup(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_wor
     }
     let unit_bias = bitcast<i32>(draw_params.assembly.z);
     let slope_bias = draw_params.depth_range.w;
-    if clipped.len >= 3u && (unit_bias != 0 || slope_bias != 0.0) {
+    let wireframe = software_wireframe();
+    if clipped.len >= 2u && (unit_bias != 0 || slope_bias != 0.0) {
         var maximum_depth = 0.0;
         for (var i = 0u; i < clipped.len; i++) {
-            maximum_depth = max(maximum_depth, result.polygon[i].z);
+            maximum_depth = max(maximum_depth, abs(result.polygon[i].z));
         }
-        var slope = 0.0;
+        var slope = bitcast<f32>(select(0u, 0x7f800000u, wireframe && slope_bias != 0.0));
         if slope_bias != 0.0 {
             for (var i = 2u; i < clipped.len; i++) {
                 let value = raster_depth_slope(result.polygon[0], result.polygon[i - 1u], result.polygon[i]);
@@ -141,7 +142,14 @@ fn software_setup(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_wor
         for (var i = 0u; i < clipped.len; i++) { result.polygon[i].z += bias; }
     }
     result.bounds = vec4<i32>(minimum, maximum);
-    primitives[row] = result;
+    if wireframe {
+        let edges = wireframe_edges(result);
+        for (var edge = 0u; edge < 3u; edge++) {
+            primitives[row * 3u + edge] = edges[edge];
+        }
+    } else {
+        primitives[row] = result;
+    }
 }
 
 fn software_stencil(clockwise: bool) -> RasterStencil {
@@ -219,9 +227,12 @@ fn software_pixel(at: vec2<u32>) -> u32 {
         }
     }
     var passed = 0u;
-    let count = primitive_count();
-    for (var row = 0u; row < count; row++) {
-        let primitive = primitives[row];
+    let wireframe = software_wireframe();
+    let edges = select(1u, 3u, wireframe);
+    let count = primitive_count() * edges;
+    for (var item = 0u; item < count; item++) {
+        let primitive = primitives[item];
+        let row = item / edges;
         if primitive.lengths.x < 3u
             || any(center + 128 < primitive.bounds.xy)
             || any(center - 128 > primitive.bounds.zw) {
@@ -237,8 +248,8 @@ fn software_pixel(at: vec2<u32>) -> u32 {
         var triangle_for_sample: array<u32, 8>;
         var representative: RasterTriangle;
         var coverage_alpha = 1.0;
-        let line_mode = draw_params.raster_state.z;
-        let center_sampled_line = SOFTWARE_CORNERS == 2u && line_mode != LINE_QUADRILATERAL;
+        let line_mode = software_line_mode();
+        let center_sampled_line = (SOFTWARE_CORNERS == 2u || wireframe) && line_mode != LINE_QUADRILATERAL;
         let alpha_line = center_sampled_line && line_mode == LINE_ANTIALIASED;
         if center_sampled_line {
             if line_mode == LINE_ALIASED {
@@ -255,7 +266,7 @@ fn software_pixel(at: vec2<u32>) -> u32 {
             for (var i = 2u; i < primitive.lengths.x; i++) {
                 let triangle = raster_triangle(primitive.polygon[0], primitive.polygon[i - 1u], primitive.polygon[i]);
                 let cull = draw_params.draw_state.y;
-                if SOFTWARE_CORNERS == 3u
+                if SOFTWARE_CORNERS == 3u && !wireframe
                     && ((cull == 1u && triangle.clockwise) || (cull == 2u && !triangle.clockwise)) {
                     continue;
                 }
@@ -278,7 +289,8 @@ fn software_pixel(at: vec2<u32>) -> u32 {
             raster_sample(vec2<i32>(pixel), samples, firstTrailingBit(covered)),
             center, center_sampled_line || covered == full_mask
         );
-        let facing = select(draw_params.raster_state.y == 0u, representative.clockwise, SOFTWARE_CORNERS == 3u);
+        var facing = select(draw_params.raster_state.y == 0u, representative.clockwise, SOFTWARE_CORNERS == 3u);
+        if wireframe { facing = primitive.lengths.y != 0u; }
         let front_facing = facing != (draw_params.raster_state.y != 0u);
         let stencil = software_stencil(facing);
         let depth_state = RasterDepthStencil(depth_format, draw_params.depth_state.y, draw_params.depth_state.z != 0u, stencil);

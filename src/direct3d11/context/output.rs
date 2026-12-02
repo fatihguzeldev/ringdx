@@ -4,7 +4,7 @@ use crate::{
     graphics::{
         BlendFactor, Compare, Cull, Rect, SignedRect, StencilState,
         modern::{COLOR_TARGET_SLOTS, DepthReadOnly, TextureAspect},
-        programmable::Raster,
+        programmable::{FillMode, Raster},
     },
 };
 use std::rc::Rc;
@@ -60,6 +60,7 @@ impl Default for RasterizerDesc {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RasterizerOptions {
+    pub fill: FillMode,
     pub depth_clip_enable: bool,
     pub depth_bias_clamp: f32,
     pub multisample_enable: bool,
@@ -69,6 +70,7 @@ pub struct RasterizerOptions {
 impl Default for RasterizerOptions {
     fn default() -> Self {
         Self {
+            fill: FillMode::Solid,
             depth_clip_enable: true,
             depth_bias_clamp: 0.0,
             multisample_enable: false,
@@ -146,7 +148,7 @@ impl RasterizerState {
 pub(super) struct StateObjects {
     depth: StateCache<DepthStencilDesc, DepthStencilDesc>,
     blend: StateCache<BlendTargetsDesc, BlendTargetsDesc>,
-    rasterizer: StateCache<[u32; 9], RasterizerConfig>,
+    rasterizer: StateCache<[u32; 10], RasterizerConfig>,
 }
 
 #[derive(Clone, Default)]
@@ -190,6 +192,7 @@ impl OutputBindings {
         let blend = self.blend.as_deref().copied().unwrap_or_default();
         let mut raster = Raster {
             cull: cull_override.unwrap_or(rasterizer.cull),
+            fill: options.fill,
             depth_bias: if depth.is_some() {
                 rasterizer.depth_bias
             } else {
@@ -350,7 +353,10 @@ impl Device {
         options: RasterizerOptions,
     ) -> Result<RasterizerState> {
         self.dxgi_device().check_live()?;
-        if !desc.slope_scaled_depth_bias.is_finite() || !options.depth_bias_clamp.is_finite() {
+        if options.fill == FillMode::Points
+            || !desc.slope_scaled_depth_bias.is_finite()
+            || !options.depth_bias_clamp.is_finite()
+        {
             return Err(Error::INVALID_ARGUMENT);
         }
         if self.is_downlevel() && options.depth_bias_clamp != 0.0 {
@@ -367,6 +373,7 @@ impl Device {
             depth_key(options.depth_bias_clamp),
             u32::from(options.multisample_enable),
             u32::from(options.antialiased_line_enable),
+            options.fill as u32,
         ];
         let desc = self
             .context_state()

@@ -416,7 +416,7 @@ impl Renderer {
             Assembly::Triangles => (3, false),
             Assembly::TriangleStrip => (3, true),
         };
-        if draw.geometry.is_some() || draw.raster.fill != FillMode::Solid {
+        if draw.geometry.is_some() || draw.raster.fill == FillMode::Points {
             return Err(RenderError::Unsupported);
         }
         let mut color_layouts = [None; COLOR_TARGET_SLOTS];
@@ -598,7 +598,12 @@ impl Renderer {
             .then(|| PrimitiveAssembly::raster(self, draw, length * corners, corners))
             .transpose()?;
         let output_bytes = program.output_registers * 16;
-        let primitives = self.geometry_buffer(length, PRIMITIVE_BYTES)?;
+        let edges = if draw.raster.fill == FillMode::Wireframe && corners == 3 {
+            3
+        } else {
+            1
+        };
+        let primitives = self.geometry_buffer(length * edges, PRIMITIVE_BYTES)?;
         let capture_buffers = program
             .capture
             .as_ref()
@@ -1025,7 +1030,7 @@ fn params(
     words.extend([
         u32::from(draw.depth_clip_enable),
         u32::from(draw.front_counter_clockwise),
-        draw.line_rasterization as u32,
+        draw.line_rasterization as u32 | (u32::from(draw.raster.fill == FillMode::Wireframe) << 2),
         u32::from(draw.alpha_to_coverage && samples > 1 && !draw.pipeline.writes_coverage()),
     ]);
     colors.append_params(&mut words, draw, program.color_slots, scissor.top);

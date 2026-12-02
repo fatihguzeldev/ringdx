@@ -50,7 +50,7 @@ impl Probe {
             graphics::{
                 Compare, Cull, StencilOp, StencilState,
                 modern::{VertexFormat, Viewport},
-                programmable::{Assembly, IndexWidth},
+                programmable::{Assembly, FillMode, IndexWidth},
             },
             shaders::ShaderStage,
         };
@@ -993,6 +993,74 @@ impl Probe {
             read.unmap().map_err(js)?;
         }
         ctx.set_index_buffer(None, IndexWidth::U16, 0).map_err(js)?;
+        let [a, b, c] = [
+            [-1.75_f32, 0.60, 0.5, 1., 0., 1., 0., 1.],
+            [0.65, 0.70, 0.5, 1., 0., 1., 0., 1.],
+            [0.28, -0.70, 0.5, 1., 0., 1., 0., 1.],
+        ];
+        let make_buffer = |vertices: &[[f32; 8]]| {
+            device
+                .create_buffer(
+                    BufferDesc {
+                        byte_width: size_of_val(vertices) as u32,
+                        bind: BufferBind::VERTEX,
+                        usage: BufferUsage::Immutable,
+                    },
+                    Some(bytemuck::cast_slice(vertices)),
+                )
+                .map_err(js)
+        };
+        let triangle = make_buffer(&[a, b, c])?;
+        let edges = make_buffer(&[a, b, b, c, c, a])?;
+        ctx.set_render_targets(Some(&rtv), None).map_err(js)?;
+        let mut baseline = None;
+        for (topology, fill, source, vertices) in [
+            (Assembly::Lines, FillMode::Solid, &edges, 6),
+            (Assembly::Triangles, FillMode::Wireframe, &triangle, 3),
+        ] {
+            let state = device
+                .create_rasterizer_state_with_options(
+                    RasterizerDesc {
+                        cull: Cull::None,
+                        ..Default::default()
+                    },
+                    RasterizerOptions {
+                        fill,
+                        multisample_enable: true,
+                        ..Default::default()
+                    },
+                )
+                .map_err(js)?;
+            ctx.set_rasterizer_state(Some(&state)).map_err(js)?;
+            ctx.set_topology(Some(topology)).map_err(js)?;
+            ctx.set_vertex_buffer(0, Some(source), 32, 0).map_err(js)?;
+            ctx.clear_render_target_view(renderer, &rtv, [1., 0., 0., 1.])
+                .map_err(js)?;
+            ctx.begin_occlusion_query(&query).map_err(js)?;
+            ctx.draw(renderer, vertices, 0).map_err(js)?;
+            ctx.end_occlusion_query(renderer, &query).map_err(js)?;
+            ctx.resolve_texture_2d(renderer, (&resolved, 0, 0), (&multisample, 0, 0))
+                .map_err(js)?;
+            ctx.copy_texture_2d(renderer, &staging, &resolved)
+                .map_err(js)?;
+            let read = ctx
+                .map_texture_2d(renderer, &staging, 0, 0, MapMode::Read)
+                .await
+                .map_err(js)?;
+            let actual = read.bytes().unwrap().to_vec();
+            let count = ctx.get_occlusion_query_data(&query).map_err(js)?;
+            if let Some(expected) = &baseline {
+                if expected != &(actual, count) {
+                    return Err(js("clipped wireframe rasterized a generated edge"));
+                }
+            } else {
+                if count.is_none_or(|count| count == 0) {
+                    return Err(js("wireframe reference had no visible samples"));
+                }
+                baseline = Some((actual, count));
+            }
+            read.unmap().map_err(js)?;
+        }
         ctx.set_topology(Some(Assembly::Triangles)).map_err(js)?;
         ctx.set_vertex_buffer(0, Some(&buffer), 32, 0).map_err(js)?;
         ctx.set_rasterizer_state(None).map_err(js)?;

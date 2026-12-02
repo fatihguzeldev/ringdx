@@ -2,6 +2,10 @@ const LINE_ALIASED = 0u;
 const LINE_ANTIALIASED = 1u;
 const LINE_QUADRILATERAL = 2u;
 
+fn software_line_mode() -> u32 {
+    return draw_params.raster_state.z & 3u;
+}
+
 fn raster_line(a: vec4<f32>, b: vec4<f32>, depth_clip: bool) -> SoftwarePrimitive {
     var result: SoftwarePrimitive;
     if !all(abs(a) <= vec4<f32>(3.402823466e+38))
@@ -24,9 +28,14 @@ fn raster_line(a: vec4<f32>, b: vec4<f32>, depth_clip: bool) -> SoftwarePrimitiv
     if start.position.w <= 0.0 || end.position.w <= 0.0 { return result; }
     let first = raster_project(start, draw_params.viewport, draw_params.depth_range.xy);
     let last = raster_project(end, draw_params.viewport, draw_params.depth_range.xy);
+    return raster_projected_line(first, last);
+}
+
+fn raster_projected_line(first: RasterVertex, last: RasterVertex) -> SoftwarePrimitive {
+    var result: SoftwarePrimitive;
     let delta = last.xy - first.xy;
     if all(delta == vec2<i32>(0)) { return result; }
-    let radius = select(128.0, 1.4 * 128.0, draw_params.raster_state.z == LINE_QUADRILATERAL);
+    let radius = select(128.0, 1.4 * 128.0, software_line_mode() == LINE_QUADRILATERAL);
     let normal = normalize(vec2<f32>(vec2<i32>(-delta.y, delta.x)));
     let offset = vec2<i32>(round(normal * radius));
     result.polygon[0] = first;
@@ -40,6 +49,43 @@ fn raster_line(a: vec4<f32>, b: vec4<f32>, depth_clip: bool) -> SoftwarePrimitiv
     result.bounds = vec4<i32>(min(first.xy, last.xy) - abs(offset), max(first.xy, last.xy) + abs(offset));
     result.lengths.x = 4u;
     return result;
+}
+
+fn software_wireframe() -> bool {
+    return SOFTWARE_CORNERS == 3u && (draw_params.raster_state.z & 4u) != 0u;
+}
+
+fn wireframe_edges(polygon: SoftwarePrimitive) -> array<SoftwarePrimitive, 3> {
+    var edges: array<SoftwarePrimitive, 3>;
+    let count = polygon.lengths.x;
+    if count < 2u { return edges; }
+    var clockwise = draw_params.raster_state.y != 0u;
+    for (var i = 2u; i < count; i++) {
+        let area = raster_edge(polygon.polygon[0].xy, polygon.polygon[i - 1u].xy, polygon.polygon[i].xy);
+        if any(area != vec2<u32>(0u)) {
+            clockwise = bitcast<i32>(area.y) >= 0;
+            break;
+        }
+    }
+    let cull = draw_params.draw_state.y;
+    if (cull == 1u && clockwise) || (cull == 2u && !clockwise) { return edges; }
+    var previous = polygon.polygon[count - 1u];
+    for (var i = 0u; i < count; i++) {
+        let current = polygon.polygon[i];
+        for (var missing = 0u; missing < 3u; missing++) {
+            if previous.weights[missing] == 0.0 && current.weights[missing] == 0.0 {
+                let edge = (missing + 1u) % 3u;
+                let line = raster_projected_line(previous, current);
+                if line.lengths.x != 0u {
+                    edges[edge] = line;
+                    edges[edge].lengths.y = u32(clockwise);
+                }
+                break;
+            }
+        }
+        previous = current;
+    }
+    return edges;
 }
 
 fn line_fraction_before(a: vec2<i32>, b: vec2<i32>) -> bool {

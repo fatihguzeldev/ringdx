@@ -14,7 +14,7 @@ use crate::graphics::{
     modern::{
         BufferData, BufferMemory, COLOR_TARGET_SLOTS, Draw, Pipeline, Viewport, WeakBufferMemory,
     },
-    programmable::{Assembly, IndexWidth},
+    programmable::{Assembly, FillMode, IndexWidth},
 };
 use std::{
     collections::{HashMap, HashSet},
@@ -610,10 +610,16 @@ impl Renderer {
             Assembly::Lines | Assembly::LineStrip
         ) && draw.line_rasterization
             != crate::graphics::modern::LineRasterization::Aliased;
+        let wireframe = draw.raster.fill == FillMode::Wireframe
+            && matches!(
+                draw.pipeline.topology,
+                Assembly::Triangles | Assembly::TriangleStrip
+            );
         if first_attachment.is_none()
             || (wide_varyings && !capture_stage && !captured)
             || software_depth_clip
             || software_lines
+            || wireframe
             || draw
                 .attachments()
                 .any(|image| self.uses_packed_samples(image))

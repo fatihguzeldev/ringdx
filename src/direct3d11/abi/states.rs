@@ -11,7 +11,7 @@ use crate::{
     graphics::{
         AddressMode, BlendFactor, Compare, Cull, StencilOp, StencilState,
         modern::Filter,
-        programmable::{Blend, BlendOp},
+        programmable::{Blend, BlendOp, FillMode},
     },
 };
 
@@ -265,9 +265,11 @@ fn encode_depth(desc: DepthStencilDesc) -> Vec<u8> {
 fn raster_desc(host: &impl Host, address: u64) -> Result<(RasterizerDesc, RasterizerOptions)> {
     let desc = memory::read::<40>(host, address)?;
     let word = |offset| memory::at_u32(&desc, offset);
-    if word(0) != 3 {
-        return Err(Error::UNSUPPORTED);
-    }
+    let fill = match word(0) {
+        2 => FillMode::Wireframe,
+        3 => FillMode::Solid,
+        _ => return Err(Error::INVALID_ARGUMENT),
+    };
     let ccw = word(8) != 0;
     let cull = match (word(4), ccw) {
         (1, _) => Cull::None,
@@ -284,6 +286,7 @@ fn raster_desc(host: &impl Host, address: u64) -> Result<(RasterizerDesc, Raster
             scissor_enable: word(28) != 0,
         },
         RasterizerOptions {
+            fill,
             depth_clip_enable: word(24) != 0,
             depth_bias_clamp: f32::from_bits(word(16)),
             multisample_enable: word(32) != 0,
@@ -299,7 +302,11 @@ fn encode_raster(desc: RasterizerDesc, options: RasterizerOptions) -> Vec<u8> {
         (Cull::CounterClockwise, false) | (Cull::Clockwise, true) => 3,
     };
     [
-        3,
+        match options.fill {
+            FillMode::Solid => 3,
+            FillMode::Wireframe => 2,
+            FillMode::Points => unreachable!(),
+        },
         cull,
         u32::from(desc.front_counter_clockwise),
         desc.depth_bias as u32,

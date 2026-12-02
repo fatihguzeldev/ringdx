@@ -393,7 +393,7 @@ fn guest_rasterizer_depth_options_round_trip_and_share_com_identity() {
         let device = memory::pointer(&host, out).unwrap();
         for (clip, clamp, multisample, line_antialias) in [(0, -0.125_f32, 0, 1), (1, 0.25, 1, 0)] {
             let words = [
-                3u32,
+                if line_antialias == 0 { 3u32 } else { 2u32 },
                 3,
                 0,
                 20,

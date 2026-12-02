@@ -261,13 +261,12 @@ impl Device {
             } else {
                 requirements.texture_2d
             });
-            if level <= FeatureLevel::Level9_3 {
-                if desc.bind.0 == 0 && !staging
+            if level <= FeatureLevel::Level9_3
+                && (desc.bind.0 == 0 && !staging
                     || (desc.mip_levels > 1 || cube)
-                        && (!desc.width.is_power_of_two() || !desc.height.is_power_of_two())
-                {
-                    return Err(Error::INVALID_ARGUMENT);
-                }
+                        && (!desc.width.is_power_of_two() || !desc.height.is_power_of_two()))
+            {
+                return Err(Error::INVALID_ARGUMENT);
             }
         }
         if desc.width > max_extent || desc.height > max_extent {

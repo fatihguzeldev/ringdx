@@ -94,6 +94,7 @@ fn software_color_merge_source_validates_with_core_wgsl() {
     let source = concat!(
         include_str!("../src/webgpu/software_raster.wgsl"),
         include_str!("../src/webgpu/software_output.wgsl"),
+        include_str!("../src/webgpu/normalized_color.wgsl"),
         include_str!("../src/webgpu/software_color.wgsl"),
         include_str!("support/software_color.wgsl"),
     );
@@ -111,6 +112,7 @@ fn integrated_software_draw_accepts_core_wgsl() {
     let source = concat!(
         include_str!("../src/webgpu/software_raster.wgsl"),
         include_str!("../src/webgpu/software_output.wgsl"),
+        include_str!("../src/webgpu/normalized_color.wgsl"),
         include_str!("../src/webgpu/software_color.wgsl"),
         "
 struct DxSoftwareFragment { survives: bool, colors: array<vec4<u32>,8>, depth: f32 }

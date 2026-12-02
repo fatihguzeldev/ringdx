@@ -2,16 +2,20 @@
 @group(0) @binding(1) var expanded: texture_storage_2d<EXPANDED_FORMAT, write>;
 @group(0) @binding(2) var<uniform> shape: vec4<u32>;
 
+fn expand_lane(bits: u32) -> f32 {
+    if shape.x == 0u { return normalized_color_ratio(bits, 65535u); }
+    let signed = max(-32767, (bitcast<i32>(bits << 16u) >> 16u));
+    let magnitude = normalized_color_ratio(u32(abs(signed)), 32767u);
+    return select(magnitude, -magnitude, signed < 0);
+}
+
 @compute @workgroup_size(8, 8)
 fn normalize(@builtin(global_invocation_id) id: vec3<u32>) {
     if any(id.xy >= textureDimensions(expanded)) { return; }
     let pixel = vec2<i32>(id.xy);
     let bits = textureLoad(packed, pixel, 0);
-    let signed = bitcast<vec4<i32>>(bits << vec4<u32>(16u)) >> vec4<u32>(16u);
-    let norm = select(
-        vec4<f32>(bits) / 65535.0,
-        vec4<f32>(max(signed, vec4<i32>(-32767))) / 32767.0,
-        shape.x != 0u
+    let norm = vec4<f32>(
+        expand_lane(bits.r), expand_lane(bits.g), expand_lane(bits.b), expand_lane(bits.a)
     );
     let values = select(
         vec4<f32>(0.0, 0.0, 0.0, 1.0),

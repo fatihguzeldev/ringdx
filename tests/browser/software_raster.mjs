@@ -6,7 +6,7 @@ export async function verifySoftwareRaster(coverage, output, color, fragment) {
     const paths = [
       ["software-raster-oracle.wgsl"],
       ["software-output.wgsl", "software-output-oracle.wgsl"],
-      ["software-output.wgsl", "software-color.wgsl", "software-color-oracle.wgsl"],
+      ["software-output.wgsl", "normalized-color.wgsl", "software-color.wgsl", "software-color-oracle.wgsl"],
       ["software-output.wgsl", "software-fragment-oracle.wgsl"],
     ];
     const [rasterSource, outputSource, colorSource, fragmentOracle] = await Promise.all(paths.map(async (paths) => {

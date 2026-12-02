@@ -104,10 +104,13 @@ fn raster_decode_channel(bits: u32, width: u32, lane: u32, kind: u32) -> f32 {
         case RASTER_COLOR_UFLOAT: { return raster_decode_float16(bits << (15u - width)); }
         case RASTER_COLOR_SNORM: {
             let maximum = i32(raster_width_mask(width - 1u));
-            return f32(max(-maximum, raster_sign_extend(bits, width))) / f32(maximum);
+            let signed_bits = max(-maximum, raster_sign_extend(bits, width));
+            let magnitude = normalized_color_ratio(u32(abs(signed_bits)), u32(maximum));
+            return select(magnitude, -magnitude, signed_bits < 0);
         }
         default: {
-            let value = f32(bits & raster_width_mask(width)) / f32(raster_width_mask(width));
+            let maximum = raster_width_mask(width);
+            let value = normalized_color_ratio(bits & maximum, maximum);
             if kind == RASTER_COLOR_SRGB && lane < 3u { return raster_srgb_decode(value); }
             return value;
         }

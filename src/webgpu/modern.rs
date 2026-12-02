@@ -230,14 +230,46 @@ impl Renderer {
                 .iter()
                 .skip(self.limits.max_color_attachments as usize)
                 .any(Option::is_some)
-            || draw
-                .targets
-                .iter()
-                .flatten()
-                .any(|image| !image.format().rgba8_target())
-            || draw.targets.iter().flatten().count() * COLOR_ATTACHMENT_COST as usize
-                > self.limits.max_color_attachment_bytes_per_sample as usize
         {
+            return Err(RenderError::Unsupported);
+        }
+        let features = self.device.features();
+        let mut colors = [None; COLOR_TARGET_SLOTS];
+        let mut attachment_bytes = 0u32;
+        for (slot, target) in draw.targets.iter().enumerate() {
+            let Some(target) = target else {
+                continue;
+            };
+            let pixel = target.format();
+            let format = if let PixelFormat::Typed(typed) = pixel {
+                crate::webgpu::typed::Layout::color_attachment(typed, features)
+                    .ok_or(RenderError::Unsupported)?
+                    .0
+            } else if pixel.rgba8_target() {
+                if pixel.is_srgb() {
+                    image::COLOR.add_srgb_suffix()
+                } else {
+                    image::COLOR
+                }
+            } else {
+                return Err(RenderError::Unsupported);
+            };
+            let flags = format.guaranteed_format_features(features).flags;
+            if draw.raster.blend.is_some()
+                && !flags.contains(wgpu::TextureFormatFeatureFlags::BLENDABLE)
+            {
+                return Err(RenderError::Unsupported);
+            }
+            let alignment = format
+                .target_component_alignment()
+                .ok_or(RenderError::Unsupported)?;
+            let byte_cost = format
+                .target_pixel_byte_cost()
+                .ok_or(RenderError::Unsupported)?;
+            attachment_bytes = attachment_bytes.next_multiple_of(alignment) + byte_cost;
+            colors[slot] = Some(format);
+        }
+        if attachment_bytes > self.limits.max_color_attachment_bytes_per_sample {
             return Err(RenderError::Unsupported);
         }
         for attachment in draw.attachments() {
@@ -304,7 +336,7 @@ impl Renderer {
         }
         uniforms::validate(draw, &self.limits)?;
         textures::validate(draw, &self.limits, self.device.features())?;
-        let key = pipeline::Key::new(draw, validated.strides, depth_format, samples);
+        let key = pipeline::Key::new(draw, validated.strides, depth_format, samples, colors);
         let writable = key.write_masks;
         let bindings = if let Some(recent) = self
             .modern

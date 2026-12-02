@@ -27,7 +27,7 @@ impl GpuImage {
     ) -> Self {
         let texture = surface_texture(device, extent(width, height), format, 1);
         let view = texture.create_view(&Default::default());
-        let sampled = (!format.is_depth_stencil_format()).then(|| shaders.texture(device, &view));
+        let sampled = (format == COLOR).then(|| shaders.texture(device, &view));
         Self {
             texture,
             view,
@@ -204,6 +204,17 @@ pub(super) fn upload(
                         );
                         packed.len() as u64
                     }
+                }
+                PixelFormat::Typed(_) => {
+                    write(
+                        queue,
+                        target,
+                        bytes,
+                        pitch as u32,
+                        width as u32,
+                        height as u32,
+                    );
+                    bytes.len() as u64
                 }
                 pixel_format => {
                     let mut bgra = Vec::new();

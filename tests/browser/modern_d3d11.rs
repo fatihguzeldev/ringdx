@@ -61,9 +61,12 @@ async fn verify_dxbc_draw(
     let device = Device::new(adapter, renderer);
     use direct3d11::queries::*;
     let rgba8 = 28;
-    let sampled_2d = FORMAT_TEXTURE2D | FORMAT_SHADER_LOAD | FORMAT_SHADER_SAMPLE | FORMAT_CPU_LOCKABLE;
-    let color_target = FORMAT_RENDER_TARGET | FORMAT_BLENDABLE
-        | FORMAT_MULTISAMPLE_RENDERTARGET | FORMAT_MULTISAMPLE_RESOLVE;
+    let sampled_2d =
+        FORMAT_TEXTURE2D | FORMAT_SHADER_LOAD | FORMAT_SHADER_SAMPLE | FORMAT_CPU_LOCKABLE;
+    let color_target = FORMAT_RENDER_TARGET
+        | FORMAT_BLENDABLE
+        | FORMAT_MULTISAMPLE_RENDERTARGET
+        | FORMAT_MULTISAMPLE_RESOLVE;
     let rgba_roles = sampled_2d
         | color_target
         | FORMAT_TEXTURE3D
@@ -866,25 +869,93 @@ async fn verify_bc_mip_sampling(
     }
     map.unmap().map_err(js)?;
 
-
-    let signed = device.create_texture_2d(Texture2DDesc {
-        width: 2, height: 2, mip_levels: 1,
-        format: PixelFormat::Typed(TypedFormat::Rgba8Snorm),
-        bind: TextureBind::SHADER_RESOURCE,
-        usage: TextureUsage::Immutable,
-    }, Some(&[TextureData { bytes: &[0x81, 127, 0, 127].repeat(4), row_pitch: 8 }])).map_err(js)?;
-    let signed = device.create_shader_resource_view(&signed, 0, 1).map_err(js)?;
-    context.set_shader_resource(ShaderStage::Pixel, 0, Some(&signed)).map_err(js)?;
+    let signed = device
+        .create_texture_2d(
+            Texture2DDesc {
+                width: 2,
+                height: 2,
+                mip_levels: 1,
+                format: PixelFormat::Typed(TypedFormat::Rgba8Snorm),
+                bind: TextureBind::SHADER_RESOURCE,
+                usage: TextureUsage::Immutable,
+            },
+            Some(&[TextureData {
+                bytes: &[0x81, 127, 0, 127].repeat(4),
+                row_pitch: 8,
+            }]),
+        )
+        .map_err(js)?;
+    let signed = device
+        .create_shader_resource_view(&signed, 0, 1)
+        .map_err(js)?;
+    context
+        .set_shader_resource(ShaderStage::Pixel, 0, Some(&signed))
+        .map_err(js)?;
     context.draw(renderer, 3, 0).map_err(js)?;
-    context.copy_texture_2d(renderer, &readback, &color).map_err(js)?;
-    let map = context.map_texture_2d(renderer, &readback, 0, 0, MapMode::Read).await.map_err(js)?;
+    context
+        .copy_texture_2d(renderer, &readback, &color)
+        .map_err(js)?;
+    let map = context
+        .map_texture_2d(renderer, &readback, 0, 0, MapMode::Read)
+        .await
+        .map_err(js)?;
     let offset = ((height * 3 / 4) * map.row_pitch() + width / 8 * 4) as usize;
     let pixel = &map.bytes().unwrap()[offset..][..4];
     if pixel != [0, 255, 0, 255] {
-        return Err(js(format!("Signed normalized texture was not sampled as signed: {pixel:?}")));
+        return Err(js(format!(
+            "Signed normalized texture was not sampled as signed: {pixel:?}"
+        )));
     }
     map.unmap().map_err(js)?;
-    context.set_render_target(Some(restore_target)).map_err(js)?;
+    let float_desc = Texture2DDesc {
+        format: PixelFormat::Typed(TypedFormat::Rgba16Float),
+        bind: TextureBind::RENDER_TARGET | TextureBind::SHADER_RESOURCE,
+        ..color_desc
+    };
+    let float_target = device.create_texture_2d(float_desc, None).map_err(js)?;
+    let float_view = device
+        .create_render_target_view(&float_target)
+        .map_err(js)?;
+    let float_readback = device
+        .create_texture_2d(
+            Texture2DDesc {
+                bind: TextureBind(0),
+                usage: TextureUsage::Staging(CpuAccess::Read),
+                ..float_desc
+            },
+            None,
+        )
+        .map_err(js)?;
+    context.set_render_target(Some(&float_view)).map_err(js)?;
+    context
+        .clear_render_target_view(renderer, &float_view, [2.5, -0.75, 0.125, 1.5])
+        .map_err(js)?;
+    context.draw(renderer, 3, 0).map_err(js)?;
+    context
+        .copy_texture_2d(renderer, &float_readback, &float_target)
+        .map_err(js)?;
+    let map = context
+        .map_texture_2d(renderer, &float_readback, 0, 0, MapMode::Read)
+        .await
+        .map_err(js)?;
+    let offset = |x, y| (y * map.row_pitch() + x * 8) as usize;
+    let bytes = map.bytes().unwrap();
+    let touched = &bytes[offset(width / 8, height * 3 / 4)..][..8];
+    let untouched = &bytes[offset(width * 7 / 8, height * 3 / 4)..][..8];
+    let encode = |values: [f32; 4]| {
+        values
+            .map(|v| half::f16::from_f32(v).to_bits().to_le_bytes())
+            .concat()
+    };
+    if touched != encode([-1.0, 1.0, 0.0, 1.0]) || untouched != encode([2.5, -0.75, 0.125, 1.5]) {
+        return Err(js(format!(
+            "Typed float attachment changed native values: {touched:?} {untouched:?}"
+        )));
+    }
+    map.unmap().map_err(js)?;
+    context
+        .set_render_target(Some(restore_target))
+        .map_err(js)?;
     Ok(())
 }
 
@@ -896,7 +967,9 @@ async fn verify_multisample_resolve(
 
     let context = device.immediate_context();
     let desc = Texture2DDesc {
-        width: 2, height: 2, mip_levels: 1,
+        width: 2,
+        height: 2,
+        mip_levels: 1,
         format: PixelFormat::Abgr8888Srgb,
         bind: TextureBind::RENDER_TARGET,
         usage: TextureUsage::Default,
@@ -904,17 +977,35 @@ async fn verify_multisample_resolve(
     let source = device.create_multisampled_texture_2d(desc, 4).map_err(js)?;
     let target = device.create_render_target_view(&source).map_err(js)?;
     let result = device.create_texture_2d(desc, None).map_err(js)?;
-    let staging = device.create_texture_2d(Texture2DDesc {
-        bind: TextureBind(0),
-        usage: TextureUsage::Staging(CpuAccess::Read),
-        ..desc
-    }, None).map_err(js)?;
-    context.clear_render_target_view(renderer, &target, [0.25, 0.5, 0.75, 1.0]).map_err(js)?;
-    context.resolve_texture_2d(renderer, (&result, 0, 0), (&source, 0, 0)).map_err(js)?;
-    context.copy_texture_2d(renderer, &staging, &result).map_err(js)?;
-    let mapped = context.map_texture_2d(renderer, &staging, 0, 0, MapMode::Read).await.map_err(js)?;
+    let staging = device
+        .create_texture_2d(
+            Texture2DDesc {
+                bind: TextureBind(0),
+                usage: TextureUsage::Staging(CpuAccess::Read),
+                ..desc
+            },
+            None,
+        )
+        .map_err(js)?;
+    context
+        .clear_render_target_view(renderer, &target, [0.25, 0.5, 0.75, 1.0])
+        .map_err(js)?;
+    context
+        .resolve_texture_2d(renderer, (&result, 0, 0), (&source, 0, 0))
+        .map_err(js)?;
+    context
+        .copy_texture_2d(renderer, &staging, &result)
+        .map_err(js)?;
+    let mapped = context
+        .map_texture_2d(renderer, &staging, 0, 0, MapMode::Read)
+        .await
+        .map_err(js)?;
     for pixel in mapped.bytes().unwrap().chunks_exact(4) {
-        if pixel.iter().zip([137u8, 188, 225, 255]).any(|(&actual, expected)| actual.abs_diff(expected) > 1) {
+        if pixel
+            .iter()
+            .zip([137u8, 188, 225, 255])
+            .any(|(&actual, expected)| actual.abs_diff(expected) > 1)
+        {
             return Err(js(format!("4x sRGB resolve readback differed: {pixel:?}")));
         }
     }

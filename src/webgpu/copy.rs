@@ -25,7 +25,10 @@ impl Renderer {
                 && !source.format().rgba8_target()
                 && !matches!(
                     source.format(),
-                    PixelFormat::Rgb555 | PixelFormat::Rgb565 | PixelFormat::Bgr24
+                    PixelFormat::Rgb555
+                        | PixelFormat::Rgb565
+                        | PixelFormat::Bgr24
+                        | PixelFormat::Typed(_)
                 )
         {
             return Err(RenderError::Unsupported);
@@ -71,7 +74,7 @@ impl Renderer {
                 mip_level_count: 1,
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
-                format: image::COLOR,
+                format: src.texture.format(),
                 usage: wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST,
                 view_formats: &[],
             });

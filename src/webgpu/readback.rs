@@ -18,7 +18,12 @@ impl Renderer {
         let revision = image.revision();
         let depth = image.format() == PixelFormat::Z16;
 
-        let row = image.width() * if depth { 2 } else { 4 };
+        let pixel_bytes = if depth || matches!(image.format(), PixelFormat::Typed(_)) {
+            image.format().bytes_per_pixel()
+        } else {
+            4
+        };
+        let row = image.width() * pixel_bytes;
         let pitch = row.next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
         let size = u64::from(pitch) * u64::from(image.height());
         if size > self.limits.max_buffer_size {

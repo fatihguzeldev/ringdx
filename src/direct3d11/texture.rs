@@ -248,18 +248,7 @@ impl Device {
                         || !matches!(format, PixelFormat::A8Unorm | PixelFormat::Rg8Unorm))
                     && (TextureBind::SHADER_RESOURCE | TextureBind::RENDER_TARGET)
                         .contains(desc.bind) => {}
-            PixelFormat::Typed(format)
-                if staging
-                    || typed_available(self.feature_level(), format)
-                        && TextureBind::SHADER_RESOURCE.contains(desc.bind)
-                        && self.2.formats.texture_roles(desc.format)
-                            & (super::queries::FORMAT_SHADER_LOAD
-                                | super::queries::FORMAT_SHADER_SAMPLE)
-                            != 0
-                        && (dimension != TextureDimension::Cube
-                            || self.2.formats.texture_roles(desc.format)
-                                & super::queries::FORMAT_TEXTURECUBE
-                                != 0) => {}
+            PixelFormat::Typed(_) if staging || self.supports_typed_2d(desc, dimension) => {}
             PixelFormat::Compressed(format)
                 if compressed_available(self.feature_level(), format)
                     && desc.width.is_multiple_of(4)
@@ -303,6 +292,26 @@ impl Device {
             device: self.clone(),
             storage: TextureStorage::Owned(Rc::new(allocation)),
         })
+    }
+
+    fn supports_typed_2d(&self, desc: Texture2DDesc, dimension: TextureDimension) -> bool {
+        use super::queries::{
+            FORMAT_RENDER_TARGET, FORMAT_SHADER_LOAD, FORMAT_SHADER_SAMPLE, FORMAT_TEXTURE2D,
+            FORMAT_TEXTURECUBE,
+        };
+
+        let PixelFormat::Typed(format) = desc.format else {
+            return false;
+        };
+        let roles = self.2.formats.texture_roles(desc.format);
+        typed_available(self.feature_level(), format)
+            && (TextureBind::SHADER_RESOURCE | TextureBind::RENDER_TARGET).contains(desc.bind)
+            && roles & FORMAT_TEXTURE2D != 0
+            && (!desc.bind.contains(TextureBind::SHADER_RESOURCE)
+                || roles & (FORMAT_SHADER_LOAD | FORMAT_SHADER_SAMPLE) != 0)
+            && (!desc.bind.contains(TextureBind::RENDER_TARGET)
+                || roles & FORMAT_RENDER_TARGET != 0)
+            && (dimension != TextureDimension::Cube || roles & FORMAT_TEXTURECUBE != 0)
     }
 }
 

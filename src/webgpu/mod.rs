@@ -210,7 +210,9 @@ impl Renderer {
                     & (wgpu::Features::TIMESTAMP_QUERY
                         | wgpu::Features::TEXTURE_COMPRESSION_BC
                         | wgpu::Features::TEXTURE_COMPRESSION_BC_SLICED_3D
-                        | wgpu::Features::FLOAT32_FILTERABLE),
+                        | wgpu::Features::FLOAT32_FILTERABLE
+                        | wgpu::Features::FLOAT32_BLENDABLE
+                        | wgpu::Features::RG11B10UFLOAT_RENDERABLE),
                 required_limits: limits,
                 ..Default::default()
             })
@@ -372,7 +374,13 @@ impl Renderer {
         if img.width() > limit || img.height() > limit {
             return Err(RenderError::Unsupported);
         }
-        let format = image::format(img)?;
+        let format = if let PixelFormat::Typed(format) = img.format() {
+            typed::Layout::color_attachment(format, self.device.features())
+                .ok_or(RenderError::Unsupported)?
+                .0
+        } else {
+            image::format(img)?
+        };
         let multisampled = img.sample_count() != 1;
         if multisampled && !overwrite && img.revision() != 0 {
             // Sample contents cannot be restored from resolved CPU bytes.
@@ -660,6 +668,7 @@ fn renderable(format: PixelFormat) -> bool {
 fn color_mask(target: &Image) -> wgpu::ColorWrites {
     use wgpu::ColorWrites as W;
     match target.format() {
+        PixelFormat::Typed(_) => W::ALL,
         PixelFormat::Argb8888
         | PixelFormat::Abgr8888
         | PixelFormat::Argb8888Srgb
@@ -713,9 +722,12 @@ impl Render for Renderer {
         use crate::graphics::modern::TextureSupport;
 
         if let PixelFormat::Typed(format) = format {
+            use wgpu::TextureFormatFeatureFlags as Flags;
             let features = self.device.features();
             let layout = typed::Layout::select(format, features);
             let color = layout.is_some() && !format.is_integer();
+            let attachment = typed::Layout::color_attachment(format, features);
+            let flags = attachment.map_or(Flags::empty(), |(_, flags)| flags);
             return TextureSupport {
                 texture_2d: color,
                 texture_3d: color && self.limits.max_texture_dimension_3d != 0,
@@ -723,6 +735,12 @@ impl Render for Renderer {
                 shader_load: color,
                 shader_sample: color && layout.is_some_and(|layout| layout.filterable(features)),
                 mip: color,
+                render_target: attachment.is_some(),
+                blendable: flags.contains(Flags::BLENDABLE),
+                sample_count_four: flags
+                    .contains(Flags::MULTISAMPLE_X4 | Flags::MULTISAMPLE_RESOLVE),
+                multisample_resolve: flags
+                    .contains(Flags::MULTISAMPLE_X4 | Flags::MULTISAMPLE_RESOLVE),
                 cpu_lockable: true,
                 ..Default::default()
             };
@@ -1132,6 +1150,30 @@ impl Render for Renderer {
             return Err(RenderError::InvalidCall);
         }
         if clear.color.is_none() && clear.z.is_none() && clear.stencil.is_none() {
+            return Ok(());
+        }
+        if matches!(clear.target.format(), PixelFormat::Typed(_)) {
+            if clear.depth.is_some() || !clear.rects.is_empty() {
+                return Err(RenderError::Unsupported);
+            }
+            let [r, g, b, a] = clear.color.ok_or(RenderError::InvalidCall)?;
+            self.flush()?;
+            let resource = self.realize(clear.target, true)?;
+            let color = wgpu::Color {
+                r: r.into(),
+                g: g.into(),
+                b: b.into(),
+                a: a.into(),
+            };
+            let mut encoder = self.device.create_command_encoder(&Default::default());
+            drop(encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                color_attachments: &[Some(resource.color_attachment(Some(color)))],
+                ..Default::default()
+            }));
+            self.queue.submit([encoder.finish()]);
+            self.stats.batches += 1;
+            self.stats.render_passes += 1;
+            resource.revision.set(clear.target.mark_gpu_write());
             return Ok(());
         }
         if let Some(z) = clear.depth

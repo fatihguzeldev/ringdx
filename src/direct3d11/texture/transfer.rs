@@ -23,6 +23,13 @@ impl ImmediateContext {
         {
             return Ok(());
         }
+        if matches!(view.1.resource.desc.format, PixelFormat::Typed(_))
+            && self.0.2.formats.texture_roles(view.1.resource.desc.format)
+                & crate::direct3d11::queries::FORMAT_MIP_AUTOGEN
+                == 0
+        {
+            return Err(Error::UNSUPPORTED);
+        }
         let layer_count = view.1.resource.layers as usize;
         let levels = &view.1.levels;
         for (source, dest) in levels.iter().zip(levels.iter().skip(layer_count)) {
@@ -136,11 +143,12 @@ impl ImmediateContext {
         region: Rect,
         [x, y]: [u32; 2],
     ) -> Result<()> {
-        if matches!(
-            source.format(),
-            PixelFormat::Compressed(_) | PixelFormat::Typed(_)
-        ) {
-            // Shader sampling creates separate GPU views of these CPU-owned blocks.
+        if matches!(source.format(), PixelFormat::Compressed(_))
+            || matches!(source.format(), PixelFormat::Typed(_))
+                && source.cpu_is_current()
+                && dest.cpu_is_current()
+        {
+            // CPU-current planes can copy native bytes without staging through the GPU.
             let to = copy_region(region, [x, y]);
             let src = source.region_layout(region).map_err(image_error)?;
             let dst = dest.region_layout(to).map_err(image_error)?;

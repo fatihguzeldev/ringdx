@@ -247,6 +247,13 @@ impl Renderer {
             _ if image::format(head)? == COLOR => None,
             _ => return Err(RenderError::Unsupported),
         };
+        if dimension == SamplerDimension::D2
+            && images.len() == 1
+            && matches!(upload, Some(DirectUpload::Typed(_)))
+            && self.images.contains_key(&head.id())
+        {
+            return Ok(self.gpu(head)?.view);
+        }
         let standalone = dimension == SamplerDimension::D2 && images.len() == 1 && upload.is_none();
         if standalone && !srgb {
             return Ok(self.gpu(head)?.view);
@@ -318,7 +325,7 @@ impl Renderer {
                 levels += 1;
             }
             // A source subresource may be the output of an earlier queued pass.
-            if upload.is_none() {
+            if upload.is_none() || images.iter().any(|image| !image.cpu_is_current()) {
                 self.flush()?;
             }
             let color_views = [COLOR.add_srgb_suffix()];
@@ -336,18 +343,7 @@ impl Renderer {
                 usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
                 view_formats: if upload.is_some() { &[] } else { &color_views },
             });
-            if let Some(upload) = upload {
-                for (plane, mip, layer, _) in planes {
-                    let mut to = texture.as_image_copy();
-                    to.mip_level = mip;
-                    to.origin.z = layer;
-                    let bytes = upload.upload(&self.queue, plane, to)?;
-                    self.stats.texture_bytes_uploaded += bytes;
-                    self.stats.texture_uploads += 1;
-                }
-            } else {
-                self.copy_sample_planes(&texture, planes, bytes <= CACHE_BYTES)?;
-            }
+            self.copy_sample_planes(&texture, planes, bytes <= CACHE_BYTES, upload)?;
             texture.create_view(&wgpu::TextureViewDescriptor {
                 format: Some(format),
                 dimension: Some(view_dimension),
@@ -370,6 +366,7 @@ impl Renderer {
         texture: &wgpu::Texture,
         planes: Vec<(&Image, u32, u32, wgpu::Extent3d)>,
         cacheable: bool,
+        upload: Option<DirectUpload>,
     ) -> Result<()> {
         let volume = texture.dimension() == wgpu::TextureDimension::D3;
         let mut encoder = None;
@@ -378,6 +375,14 @@ impl Renderer {
             let mut to = texture.as_image_copy();
             to.mip_level = mip;
             to.origin.z = layer;
+            if let Some(upload) = upload
+                && plane.cpu_is_current()
+            {
+                let bytes = upload.upload(&self.queue, plane, to)?;
+                self.stats.texture_bytes_uploaded += bytes;
+                self.stats.texture_uploads += 1;
+                continue;
+            }
             // Budgeted or noncacheable subresources keep their independently evictable GPU backing.
             if volume
                 && cacheable
@@ -407,7 +412,12 @@ impl Renderer {
             if volume {
                 // A 2D-to-3D texture copy can lose nonzero z slices on Metal.
                 // Consecutive GPU copies reuse one buffer, sized for the largest remaining mip.
-                let pitch = (extent.width * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+                let block = texture
+                    .format()
+                    .block_copy_size(None)
+                    .ok_or(RenderError::Unsupported)?;
+                let pitch =
+                    (extent.width * block).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
                 let size = u64::from(pitch) * u64::from(extent.height);
                 if size > self.limits.max_buffer_size {
                     return Err(RenderError::OutOfMemory);

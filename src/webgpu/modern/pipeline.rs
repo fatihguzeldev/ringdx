@@ -31,6 +31,7 @@ impl Key {
         strides: [u32; INPUT_SLOTS],
         depth: Option<wgpu::TextureFormat>,
         samples: u32,
+        colors: [Option<wgpu::TextureFormat>; COLOR_TARGET_SLOTS],
     ) -> Self {
         let mut raster = draw.raster.clone();
         let triangle = matches!(
@@ -46,16 +47,6 @@ impl Key {
                 draw.color_outputs[slot].write_mask
                     & output_masks[slot]
                     & super::super::color_mask(target).bits() as u8
-            })
-        });
-        let colors = draw.targets.map(|target| {
-            target.map(|target| {
-                let color = super::super::image::COLOR;
-                if target.format().is_srgb() {
-                    color.add_srgb_suffix()
-                } else {
-                    color
-                }
             })
         });
         Self {

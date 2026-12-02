@@ -50,6 +50,20 @@ impl Layout {
             .then_some(Self { format, upload })
     }
 
+    pub(super) fn color_attachment(format: F, features: wgpu::Features) -> Option<(W, Flags)> {
+        let layout = Self::select(format, features)?;
+        let support = layout.format.guaranteed_format_features(features);
+        if format.is_integer()
+            || !matches!(layout.upload, Upload::Raw)
+            || !support
+                .allowed_usages
+                .contains(wgpu::TextureUsages::RENDER_ATTACHMENT)
+        {
+            return None;
+        }
+        Some((layout.format, support.flags))
+    }
+
     pub(super) const fn format(self) -> W {
         self.format
     }

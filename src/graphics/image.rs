@@ -438,6 +438,7 @@ impl Image {
                     | PixelFormat::Argb8888Srgb
                     | PixelFormat::Abgr8888Srgb
                     | PixelFormat::A8Unorm
+                    | PixelFormat::Typed(_)
                     | PixelFormat::Z16
                     | PixelFormat::Z24S8
             )

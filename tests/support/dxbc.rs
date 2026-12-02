@@ -1166,3 +1166,66 @@ fn triangle_tessellation_pair(factor: f32, primitive_id: bool) -> (Vec<u8>, Vec<
         shader_with_patch(0x0004_0050, &signature, &signature, &patch, &domain),
     )
 }
+
+#[allow(dead_code)]
+pub fn compute_counter_shader(order_preserving: bool, consume: bool) -> Vec<u8> {
+    let mut instructions = vec![
+        0x0400_009e | (u32::from(order_preserving) << 23),
+        0x0011_e000,
+        0,
+        4,
+        0x0400_009e,
+        0x0011_e000,
+        1,
+        4,
+        0x0200_0068,
+        2,
+        0x0400_009b,
+        1,
+        1,
+        1,
+        0x0500_00b2 + u32::from(consume),
+        0x0010_0012,
+        0,
+        0x0011_e000,
+        0,
+    ];
+    if consume {
+        // Load the element at the decremented index into the separate output UAV.
+        instructions.extend([
+            0x0900_00a7,
+            0x0010_0012,
+            1,
+            0x0010_000a,
+            0,
+            0x0000_4001,
+            0,
+            0x0011_e006,
+            0,
+            0x0900_00a8,
+            0x0011_e012,
+            1,
+            0x0000_4001,
+            0,
+            0x0000_4001,
+            0,
+            0x0010_000a,
+            1,
+        ]);
+    } else {
+        // Store a marker at the allocated index.
+        instructions.extend([
+            0x0900_00a8,
+            0x0011_e012,
+            0,
+            0x0010_000a,
+            0,
+            0x0000_4001,
+            0,
+            0x0000_4001,
+            42,
+        ]);
+    }
+    instructions.push(0x0100_003e);
+    shader(0x0005_0050, &[], &[], &instructions)
+}

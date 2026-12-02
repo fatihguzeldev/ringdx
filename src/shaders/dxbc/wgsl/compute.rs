@@ -1,6 +1,7 @@
 use super::{BITS, emit_constants, emit_numeric_helpers, emit_program, lane, source_bits};
 use crate::shaders::dxbc::{
-    STORAGE_BOUNDS_BINDING, Shader, Stage, StorageAccess, StorageKind, StorageUse,
+    STORAGE_BOUNDS_BINDING, STORAGE_COUNTERS_BINDING, Shader, Stage, StorageAccess, StorageKind,
+    StorageUse,
     tokens::{ComputeInput, Source, Storage},
 };
 use std::fmt::Write;
@@ -179,6 +180,24 @@ pub(in crate::shaders::dxbc) fn emit_compute(shader: &Shader) -> String {
                 );
             }
         }
+    }
+    if program
+        .counters
+        .iter()
+        .any(|counter| counter.increment.is_some())
+    {
+        writeln!(result, "@group(0) @binding({STORAGE_COUNTERS_BINDING}) var<storage, read_write> cs_counters: array<atomic<u32>, 8>;").unwrap();
+        result.push_str(
+            "fn cs_increment(slot: u32) -> u32 {
+    if cs_bounds[128u + slot].y == 0u { return 0u; }
+    return atomicAdd(&cs_counters[slot], 1u);
+}
+fn cs_decrement(slot: u32) -> u32 {
+    if cs_bounds[128u + slot].y == 0u { return 0u; }
+    return atomicSub(&cs_counters[slot], 1u) - 1u;
+}
+",
+        );
     }
     if !program.shared_memory.is_empty() {
         let operations = atomics.get(&None);

@@ -92,6 +92,20 @@ pub struct ConstantBuffer {
 }
 
 pub const STORAGE_BOUNDS_BINDING: u32 = 150;
+pub const STORAGE_COUNTERS_BINDING: u32 = 151;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CounterMode {
+    Append,
+    Counter,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct CounterUse {
+    pub slot: u32,
+    pub mode: CounterMode,
+    pub increment: Option<bool>,
+}
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum StorageKind {
@@ -138,6 +152,7 @@ pub struct ComputeShader {
     workgroup_storage_bytes: u32,
     constants: Vec<ComputeConstantBuffer>,
     storage: Vec<StorageUse>,
+    counters: Vec<CounterUse>,
 }
 
 impl ComputeShader {
@@ -172,6 +187,7 @@ impl ComputeShader {
             },
             constants: shader.program.constants,
             storage: shader.program.storage,
+            counters: shader.program.counters,
         })
     }
 
@@ -193,6 +209,10 @@ impl ComputeShader {
 
     pub fn storage_buffers(&self) -> &[StorageUse] {
         &self.storage
+    }
+
+    pub fn counters(&self) -> &[CounterUse] {
+        &self.counters
     }
 }
 
@@ -330,6 +350,7 @@ impl Shader {
                 workgroup_storage_bytes: 0,
                 constants: self.program.constants.clone(),
                 storage: vec![wgsl::CAPTURE_INPUT, wgsl::CAPTURE_OUTPUT],
+                counters: Vec::new(),
             },
             input_registers: input_registers as u32,
             output_registers: output_registers as u32,

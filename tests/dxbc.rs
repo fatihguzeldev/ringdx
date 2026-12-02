@@ -1425,3 +1425,39 @@ fn integer_texture_probe_links_signed_and_unsigned_comparisons() {
         .unwrap();
     }
 }
+
+#[test]
+fn structured_uav_counters_reflect_order_and_lower_scalar_wrap() {
+    use ringdx::shaders::dxbc::{ComputeShader, CounterMode, CounterUse};
+
+    for (preserve, consume, mode) in [
+        (false, false, CounterMode::Append),
+        (false, true, CounterMode::Append),
+        (true, false, CounterMode::Counter),
+        (true, true, CounterMode::Counter),
+    ] {
+        let shader =
+            ComputeShader::parse(&fixtures::compute_counter_shader(preserve, consume)).unwrap();
+        assert_eq!(
+            shader.counters(),
+            &[CounterUse {
+                slot: 0,
+                mode,
+                increment: Some(!consume)
+            }]
+        );
+        assert!(shader.source().contains("@binding(151)"));
+        assert!(shader.source().contains(if consume {
+            "cs_decrement(0u)"
+        } else {
+            "cs_increment(0u)"
+        }));
+        let module = naga::front::wgsl::parse_str(shader.source()).unwrap();
+        naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::empty(),
+        )
+        .validate(&module)
+        .unwrap();
+    }
+}

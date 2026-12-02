@@ -1,6 +1,7 @@
 use super::{
-    ComputeConstantBuffer, Input, SamplePair, SamplerUse, ShaderError, Stage, StorageAccess,
-    StorageKind, StorageUse, SystemValue, TextureComponent, TextureDimension, TextureUse,
+    ComputeConstantBuffer, CounterMode, CounterUse, Input, SamplePair, SamplerUse, ShaderError,
+    Stage, StorageAccess, StorageKind, StorageUse, SystemValue, TextureComponent, TextureDimension,
+    TextureUse,
     container::Chunk,
     geometry::{GeometryDeclarations, GeometryInput, GeometryOutput},
     tessellation::{DomainDeclarations, HullPhaseKind, TessellationDomain},
@@ -448,6 +449,11 @@ pub(super) enum Step {
         mask: u8,
     },
     Atomic(Atomic),
+    Counter {
+        slot: u32,
+        increment: bool,
+        destination: Option<(Register, u8)>,
+    },
     GeometryOutput {
         emit: bool,
         cut: bool,
@@ -510,6 +516,7 @@ pub(super) struct Program {
     pub compute_inputs: [u8; 4],
     pub workgroup_size: Option<[u32; 3]>,
     pub storage: Vec<StorageUse>,
+    pub counters: Vec<CounterUse>,
     pub shared_memory: BTreeMap<u32, SharedMemory>,
     pub shared_words: u32,
     pub input_read: [u8; MAX_SIGNATURE_REGISTERS],
@@ -1543,8 +1550,10 @@ impl Program {
                     program.shared_words += words;
                 }
                 157..=158 | 161..=162 if stage == Stage::Compute => {
+                    const ORDER_PRESERVING_COUNTER: u32 = 1 << 23;
                     let operand = operands.operand()?;
-                    if controls != 0
+                    let counter = code == 158 && controls == ORDER_PRESERVING_COUNTER;
+                    if controls != 0 && !counter
                         || !matches!(operand.selection, Selection::Empty)
                         || !matches!(operand.modifier, Modifier::Identity)
                     {
@@ -1581,6 +1590,13 @@ impl Program {
                         ));
                     }
                     program.storage.push(StorageUse { slot, access, kind });
+                    if counter {
+                        program.counters.push(CounterUse {
+                            slot,
+                            mode: CounterMode::Counter,
+                            increment: None,
+                        });
+                    }
                 }
                 95 if stage == Stage::Compute => {
                     let operand = operands.operand()?;
@@ -2206,6 +2222,56 @@ impl Program {
                         mask,
                     });
                 }
+                178..=179 if stage == Stage::Compute && controls == 0 => {
+                    declarations = false;
+                    let destination = operands.optional_destination(at)?;
+                    let operand = operands.operand()?;
+                    let Some(Storage::External(storage)) = program.storage_at(operand.register)
+                    else {
+                        return Err(ShaderError::invalid(at, "undeclared DXBC counter UAV"));
+                    };
+                    if destination.is_some_and(|(_, mask)| mask.count_ones() != 1)
+                        || !matches!(operand.selection, Selection::Empty)
+                        || !matches!(operand.modifier, Modifier::Identity)
+                        || storage.access != StorageAccess::ReadWrite
+                        || !matches!(storage.kind, StorageKind::Structured { .. })
+                    {
+                        return Err(ShaderError::invalid(at, "invalid DXBC counter operand"));
+                    }
+                    let increment = code == 178;
+                    let slot = storage.slot;
+                    if let Some(counter) = program
+                        .counters
+                        .iter_mut()
+                        .find(|counter| counter.slot == slot)
+                    {
+                        if counter
+                            .increment
+                            .replace(increment)
+                            .is_some_and(|prior| prior != increment)
+                        {
+                            return Err(ShaderError::invalid(
+                                at,
+                                "DXBC shader increments and decrements one counter",
+                            ));
+                        }
+                    } else {
+                        program.counters.push(CounterUse {
+                            slot,
+                            mode: CounterMode::Append,
+                            increment: Some(increment),
+                        });
+                    }
+                    if let Some(destination) = destination {
+                        program.write_destination(&mut defined, destination, &output_masks, at)?;
+                    }
+                    used_storage[storage.bounds_index() as usize] = true;
+                    program.instructions.push(Step::Counter {
+                        slot,
+                        increment,
+                        destination,
+                    });
+                }
                 169..=177 | 180..=189 if stage == Stage::Compute && controls == 0 => {
                     declarations = false;
                     let operation = AtomicOp::decode(code);
@@ -2531,6 +2597,23 @@ impl Program {
             return Err(ShaderError::invalid(
                 offset,
                 "missing DXBC thread group declaration",
+            ));
+        }
+        if program.instructions.iter().any(|instruction| {
+            let Step::Atomic(atomic) = instruction else {
+                return false;
+            };
+            let Storage::External(storage) = atomic.storage else {
+                return false;
+            };
+            program
+                .counters
+                .iter()
+                .any(|counter| counter.slot == storage.slot && counter.mode == CounterMode::Append)
+        }) {
+            return Err(ShaderError::invalid(
+                offset,
+                "DXBC append UAV has a non-counter atomic operation",
             ));
         }
         if stage == Stage::Geometry {

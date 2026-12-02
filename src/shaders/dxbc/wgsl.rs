@@ -560,6 +560,33 @@ fn emit_program_with_discard(result: &mut String, shader: &Shader, discard: &str
                 }
                 continue;
             }
+            Step::Counter {
+                slot,
+                increment,
+                destination,
+            } => {
+                let function = if *increment {
+                    "cs_increment"
+                } else {
+                    "cs_decrement"
+                };
+                if let Some(destination) = destination {
+                    let index = capture_destination(result, destination.0, i, "");
+                    writeln!(result, "let counter_old{i} = {function}({slot}u);").unwrap();
+                    emit_write(
+                        result,
+                        *destination,
+                        shader.stage,
+                        format!("{BITS}(counter_old{i})"),
+                        false,
+                        format_args!("value{i}"),
+                        index.as_deref(),
+                    );
+                } else {
+                    writeln!(result, "{function}({slot}u);").unwrap();
+                }
+                continue;
+            }
             Step::Atomic(atomic) => {
                 let expression = compute::evaluate_atomic(result, atomic, i);
                 if let Some(destination) = atomic.destination {

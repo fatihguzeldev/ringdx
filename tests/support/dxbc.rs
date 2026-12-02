@@ -1562,7 +1562,7 @@ fn constant_shader_resources(
     }
     code.extend([
         0x0200_0068,
-        if buffers.is_empty() && dimensions == 0 && atomics == 0 {
+        if buffers.is_empty() && dimensions == 0 && atomics.is_empty() {
             1
         } else {
             2
@@ -3819,7 +3819,11 @@ pub fn compute_typed_texture_atomics(component: u32) -> Vec<u8> {
 }
 
 #[allow(dead_code)]
-pub fn compute_typed_texture_atomics_at(component: u32, dimension: u32, [x, y, z]: [u32; 3]) -> Vec<u8> {
+pub fn compute_typed_texture_atomics_at(
+    component: u32,
+    dimension: u32,
+    [x, y, z]: [u32; 3],
+) -> Vec<u8> {
     #[rustfmt::skip]
     let mut instructions = vec![
         0x0400_009c | dimension << 11, 0x0011_e000, 3, component, // typed texture u3

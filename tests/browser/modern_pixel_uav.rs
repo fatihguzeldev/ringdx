@@ -292,6 +292,8 @@ impl Probe {
             BufferLayout::Structured {stride: 16}, None,
         ).map_err(js)?;
         let typed_result = device.create_buffer_unordered_access_view(&typed_readback, 0..4).map_err(js)?;
+        let raw_readback = make_buffer(BufferLayout::Raw).map_err(js)?;
+        let raw_result = device.create_buffer_unordered_access_view(&raw_readback, 4..8).map_err(js)?;
         for (array, target, written, changed_layer) in [
             (false, Some(&rtv), 99u32, 0u32),
             (true, None, 7u32, 2u32),
@@ -322,17 +324,37 @@ impl Probe {
                 Some((&targets[..usize::from(target.is_some())], None)),
                 Some((1, &[
                     OutputUavSlot {view: Some(OutputUav::Buffer(&typed_result)), initial_count: u32::MAX},
-                    OutputUavSlot {view: None, initial_count: u32::MAX},
+                    OutputUavSlot {view: Some(OutputUav::Buffer(&raw_result)), initial_count: u32::MAX},
                     OutputUavSlot {view: Some(OutputUav::Texture(&view)), initial_count: u32::MAX},
                 ])),
             ).map_err(js)?;
+            let count = array.then(|| device.create_occlusion_query()).transpose().map_err(js)?;
+            if let Some(query) = &count {
+                context.begin_occlusion_query(query).map_err(js)?;
+            }
             context.draw(renderer, 3, 0).map_err(js)?;
+            if let Some(query) = &count {
+                context.end_occlusion_query(renderer, query).map_err(js)?;
+            }
             context.copy_buffer_with_renderer(renderer, &stage_buf, &typed_readback).map_err(js)?;
             let map = context.map_buffer_with_renderer(renderer, &stage_buf, MapMode::Read).await.map_err(js)?;
             if &map.bytes().unwrap()[..16] != bytemuck::bytes_of(&[written, 0, 0, 1u32]) {
                 return Err(js(format!("Pixel typed UAV load disagreed with store/atomic: {:?}", map.bytes())));
             }
             map.unmap().map_err(js)?;
+            context.copy_buffer_with_renderer(renderer, &stage_buf, &raw_readback).map_err(js)?;
+            let map = context.map_buffer_with_renderer(renderer, &stage_buf, MapMode::Read).await.map_err(js)?;
+            let mut expected = guarded;
+            expected[4] = written;
+            if map.bytes().unwrap() != bytemuck::bytes_of(&expected) {
+                return Err(js("Mixed pixel texture UAV and structured/raw views lost data or shifted the raw range"));
+            }
+            map.unmap().map_err(js)?;
+            if let Some(query) = &count
+                && context.get_occlusion_query_data(query).map_err(js)? != Some(1)
+            {
+                return Err(js("Targetless mixed texture UAV and raw/structured output lost a passing sample"));
+            }
             context.copy_texture_2d(renderer, &staging, &texture).map_err(js)?;
             for layer in 0..texture.array_size() {
                 let map = context.map_texture_2d(renderer, &staging, 0, layer, MapMode::Read).await.map_err(js)?;

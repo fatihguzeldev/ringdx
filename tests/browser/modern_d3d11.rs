@@ -41,8 +41,17 @@ async fn verify_dxbc_draw(
     };
     let factory = dxgi::Factory::new(vec![dxgi::AdapterDesc::new(78)]).map_err(js)?;
     let adapter = factory.enum_adapter(0).map_err(js)?;
+    use direct3d11::creation::{DeviceOutputs, DeviceRequest, create_device};
     if !matches!(
-        direct3d11::qualify_feature_level(renderer, None),
+        create_device(
+            &factory,
+            renderer,
+            DeviceRequest::default(),
+            DeviceOutputs {
+                device: true,
+                immediate_context: true,
+            }
+        ),
         Err(direct3d11::Error::UNSUPPORTED)
     ) {
         return Err(js(
@@ -328,8 +337,9 @@ async fn verify_dxbc_texture(
 ) -> Result<(), JsValue> {
     use ringdx::{
         direct3d11::{
-            BlendDesc, BufferBind, BufferDesc, BufferUsage, DepthStencilDesc, InputElement,
-            RasterizerDesc, Texture2DDesc, TextureBind, TextureData, TextureUsage,
+            BlendDesc, BufferBind, BufferDesc, BufferUsage, CpuAccess, DepthStencilDesc,
+            InputElement, MapMode, RasterizerDesc, Texture2DDesc, TextureBind, TextureData,
+            TextureUsage,
         },
         graphics::{
             AddressMode, BlendFactor, Compare, Cull, SignedRect, StencilOp, StencilState,
@@ -614,5 +624,52 @@ async fn verify_dxbc_texture(
     context.draw(renderer, 3, 3).map_err(js)?;
     chain.present(renderer, 0, 0).await.map_err(js)?;
     capture.call0(&JsValue::NULL)?;
+
+    for (format, expected) in [
+        (PixelFormat::R8Unorm, &b"\x40"[..]),
+        (PixelFormat::Rg8Unorm, &b"\x40\x80"[..]),
+        (PixelFormat::A8Unorm, &b"\xbf"[..]),
+    ] {
+        let desc = Texture2DDesc {
+            width: 2,
+            height: 1,
+            mip_levels: 1,
+            format,
+            bind: TextureBind::RENDER_TARGET,
+            usage: TextureUsage::Default,
+        };
+        let texture = device.create_texture_2d(desc, None).map_err(js)?;
+        let view = device.create_render_target_view(&texture).map_err(js)?;
+        context
+            .clear_render_target_view(renderer, &view, [0.25, 0.5, 1., 0.75])
+            .map_err(js)?;
+        let staging = device
+            .create_texture_2d(
+                Texture2DDesc {
+                    bind: TextureBind(0),
+                    usage: TextureUsage::Staging(CpuAccess::READ),
+                    ..desc
+                },
+                None,
+            )
+            .map_err(js)?;
+        context
+            .copy_texture_2d(renderer, &staging, &texture)
+            .map_err(js)?;
+        let map = context
+            .map_texture_2d(renderer, &staging, 0, 0, MapMode::Read)
+            .await
+            .map_err(js)?;
+        if map.bytes().is_none_or(|bytes| {
+            bytes[..expected.len() * 2]
+                .chunks_exact(expected.len())
+                .any(|pixel| pixel != expected)
+        }) {
+            return Err(js(format!(
+                "D3D11 packed color readback differs for {format:?}"
+            )));
+        }
+        map.unmap().map_err(js)?;
+    }
     Ok(())
 }

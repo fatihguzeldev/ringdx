@@ -421,6 +421,11 @@ impl Renderer {
             typed::Layout::color_attachment(format, features)
                 .map(|(native, _)| native)
                 .or_else(|| {
+                    typed::Layout::select(format, features)
+                        .filter(|layout| layout.rgb32_alpha().is_some())
+                        .map(typed::Layout::format)
+                })
+                .or_else(|| {
                     software::emulates_color(img.format())
                         .then(|| typed::Layout::raw_surface(format, features))
                         .flatten()
@@ -820,7 +825,7 @@ impl Render for Renderer {
                 mip: color,
                 mip_autogen: mip::generation_format(PixelFormat::Typed(format), features).is_some(),
                 render_target,
-                blendable: emulated
+                blendable: emulated && !format.is_integer()
                     || format.packed16_channels().is_some()
                     || flags.contains(Flags::BLENDABLE),
                 sample_count_four: flags.contains(Flags::MULTISAMPLE_X4) || software_four,

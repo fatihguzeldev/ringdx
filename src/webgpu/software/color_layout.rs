@@ -34,6 +34,9 @@ impl ColorLayout {
                 F::Rgba32Float => (Float, [32; 4]),
                 F::Rgba32Uint => (Uint, [32; 4]),
                 F::Rgba32Sint => (Sint, [32; 4]),
+                F::Rgb32Float => (Float, [32, 32, 32, 0]),
+                F::Rgb32Uint => (Uint, [32, 32, 32, 0]),
+                F::Rgb32Sint => (Sint, [32, 32, 32, 0]),
                 F::Rgba16Float => (Half, [16; 4]),
                 F::Rgba16Unorm => (Unorm, [16; 4]),
                 F::Rgba16Snorm => (Snorm, [16; 4]),
@@ -70,7 +73,7 @@ impl ColorLayout {
                 F::R8Snorm => (Snorm, [8, 0, 0, 0]),
                 F::R8Uint => (Uint, [8, 0, 0, 0]),
                 F::R8Sint => (Sint, [8, 0, 0, 0]),
-                F::Rgb32Float | F::Rgb32Uint | F::Rgb32Sint | F::Rgb9E5Float => return None,
+                F::Rgb9E5Float => return None,
             },
             _ => return None,
         };

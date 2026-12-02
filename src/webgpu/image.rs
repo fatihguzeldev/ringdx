@@ -234,14 +234,23 @@ pub(super) fn upload(
                 PixelFormat::Z32Float | PixelFormat::Z32FloatS8 => {
                     return Err(RenderError::Unsupported);
                 }
-                PixelFormat::Typed(format) if format.packed16_channels().is_some() => {
+                PixelFormat::Typed(format)
+                    if format.packed16_channels().is_some() || format.is_rgb32() =>
+                {
                     let row_bytes = width * 16;
                     let mut converted = Vec::new();
                     converted
                         .try_reserve_exact(row_bytes * height)
                         .map_err(|_| RenderError::OutOfMemory)?;
+                    let alpha = super::typed::Layout::select(format, device.features())
+                        .and_then(super::typed::Layout::rgb32_alpha);
                     for row in bytes.chunks(pitch) {
-                        super::typed::append_packed16(format, &row[..width * 2], &mut converted);
+                        let row = &row[..width * block];
+                        if let Some(alpha) = alpha {
+                            super::typed::append_rgb32(row, alpha, &mut converted);
+                        } else {
+                            super::typed::append_packed16(format, row, &mut converted);
+                        }
                     }
                     write(
                         queue,

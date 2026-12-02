@@ -478,8 +478,7 @@ impl Device {
             return Err(Error::UNSUPPORTED);
         };
         if self.feature_level().is_some_and(|level| level < minimum)
-            || bind == BufferBind::UNORDERED_ACCESS
-                && (lane_bytes < 4 || format.bytes_per_pixel() == 12)
+            || bind == BufferBind::UNORDERED_ACCESS && (lane_bytes < 4 || format.is_rgb32())
         {
             return Err(Error::UNSUPPORTED);
         }

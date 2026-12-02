@@ -1,13 +1,19 @@
+struct ColorTransfer {
+    shape: vec4<u32>,
+    packing: vec4<u32>,
+}
+
 @group(0) @binding(0) var<storage, read_write> packed: array<u32>;
 @group(0) @binding(1) var<storage, read_write> linear: array<u32>;
-@group(0) @binding(2) var<uniform> shape: vec4<u32>;
+@group(0) @binding(2) var<uniform> params: ColorTransfer;
 
 @compute @workgroup_size(8, 8)
 fn import_texels(@builtin(global_invocation_id) id: vec3<u32>) {
+    let shape = params.shape;
     if any(id.xy >= shape.xy) { return; }
     let offset = id.x * shape.w;
     let texel = id.y * shape.z + offset / 4u;
-    let words = max(1u, shape.w / 4u);
+    let words = params.packing.x;
     let destination = (id.x + id.y * shape.x) * words;
     if shape.w < 4u {
         let mask = (1u << (8u * shape.w)) - 1u;
@@ -21,12 +27,13 @@ fn import_texels(@builtin(global_invocation_id) id: vec3<u32>) {
 
 @compute @workgroup_size(8, 8)
 fn export_texels(@builtin(global_invocation_id) id: vec3<u32>) {
+    let shape = params.shape;
     let group = max(1u, 4u / shape.w);
     let x = id.x * group;
     if x >= shape.x || id.y >= shape.y { return; }
     let offset = x * shape.w;
     let texel = id.y * shape.z + offset / 4u;
-    let words = max(1u, shape.w / 4u);
+    let words = params.packing.x;
     let source = (x + id.y * shape.x) * words;
     if shape.w < 4u {
         let mask = (1u << (shape.w * 8u)) - 1u;
@@ -38,6 +45,9 @@ fn export_texels(@builtin(global_invocation_id) id: vec3<u32>) {
     } else {
         for (var word = 0u; word < words; word++) {
             linear[texel + word] = packed[source + word];
+        }
+        if words < shape.w / 4u {
+            linear[texel + words] = params.packing.y;
         }
     }
 }

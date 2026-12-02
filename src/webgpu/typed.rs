@@ -75,6 +75,13 @@ impl Layout {
         }
     }
 
+    pub(super) fn rgb32_alpha(self) -> Option<[u8; 4]> {
+        match self.upload {
+            Upload::Rgb32 { alpha } => Some(alpha),
+            _ => None,
+        }
+    }
+
     pub(super) fn color_attachment(format: F, features: wgpu::Features) -> Option<(W, Flags)> {
         let layout = Self::select(format, features)?;
         let support = layout.format.guaranteed_format_features(features);
@@ -136,12 +143,7 @@ impl Layout {
                             let row = &row[..source_bytes];
                             match upload {
                                 Upload::Raw => unreachable!("raw upload returned before expansion"),
-                                Upload::Rgb32 { alpha } => {
-                                    for pixel in row.chunks_exact(12) {
-                                        decoded.extend_from_slice(pixel);
-                                        decoded.extend_from_slice(&alpha);
-                                    }
-                                }
+                                Upload::Rgb32 { alpha } => append_rgb32(row, alpha, &mut decoded),
                                 Upload::Packed16(format) => {
                                     append_packed16(format, row, &mut decoded);
                                 }
@@ -216,6 +218,13 @@ fn raw_format(format: F) -> Option<W> {
         | F::Bgra5551Unorm
         | F::Bgra4444Unorm => return None,
     })
+}
+
+pub(super) fn append_rgb32(row: &[u8], alpha: [u8; 4], decoded: &mut Vec<u8>) {
+    for pixel in row.chunks_exact(12) {
+        decoded.extend_from_slice(pixel);
+        decoded.extend_from_slice(&alpha);
+    }
 }
 
 pub(super) fn append_packed16(format: F, row: &[u8], decoded: &mut Vec<u8>) {

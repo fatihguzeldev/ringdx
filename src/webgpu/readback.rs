@@ -25,7 +25,8 @@ impl Renderer {
             PixelFormat::Typed(format) if format.packed16_channels().is_some() => Some(format),
             _ => None,
         };
-        let pixel_bytes = if packed16.is_some() {
+        let rgb32 = matches!(image.format(), PixelFormat::Typed(format) if format.is_rgb32());
+        let pixel_bytes = if packed16.is_some() || rgb32 {
             16
         } else if depth || matches!(image.format(), PixelFormat::Typed(_)) {
             image.format().bytes_per_pixel()
@@ -98,6 +99,10 @@ impl Renderer {
                     });
                     let bits = format.encode_packed16(color);
                     dest.copy_from_slice(&bits.to_le_bytes());
+                }
+            } else if rgb32 {
+                for (raw, dest) in src.chunks_exact(16).zip(dst.chunks_exact_mut(12)) {
+                    dest.copy_from_slice(&raw[..12]);
                 }
             } else if green != 0 {
                 for (p, q) in src

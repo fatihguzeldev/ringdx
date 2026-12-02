@@ -135,7 +135,10 @@ pub(super) fn emulates_color(format: PixelFormat) -> bool {
     matches!(
         format,
         PixelFormat::Typed(
-            F::Rgba8Snorm
+            F::Rgb32Float
+                | F::Rgb32Uint
+                | F::Rgb32Sint
+                | F::Rgba8Snorm
                 | F::Rg8Snorm
                 | F::R8Snorm
                 | F::Rgba16Unorm
@@ -623,7 +626,11 @@ impl Renderer {
             layout.words(),
             bytes,
             match source.format() {
-                PixelFormat::Typed(packed) if packed.packed16_channels().is_some() => 2,
+                PixelFormat::Typed(packed)
+                    if packed.packed16_channels().is_some() || packed.is_rgb32() =>
+                {
+                    2
+                }
                 _ => u32::from(format == super::image::COLOR),
             },
             source.sample_count(),

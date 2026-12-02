@@ -47,7 +47,9 @@ impl Renderer {
             return false;
         };
         image.sample_count() == 1
-            && super::super::typed::Layout::raw_surface(format, self.device.features()).is_some()
+            && (format.is_rgb32()
+                || super::super::typed::Layout::raw_surface(format, self.device.features())
+                    .is_some())
             && color_kind(image.format()).is_some()
     }
 
@@ -68,18 +70,34 @@ impl Renderer {
     pub(super) fn software_native_color<'a>(&mut self, image: &'a Image) -> Result<Color<'a>> {
         let resident = self.realize(image, false)?;
         let raw = self.raw_color_transfer(image).then(|| {
-            let bytes = image.format().bytes_per_pixel();
+            let bytes = resident.gpu.texture.format().block_copy_size(None).unwrap();
             let pitch =
                 (image.width() * bytes).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
             (bytes, pitch)
         });
         let packed = self.allocate_packed_surface(image, raw.map_or(0, |(_, pitch)| pitch))?;
+        let color =
+            ColorLayout::select(image.format()).ok_or(crate::graphics::RenderError::Unsupported)?;
         let uniforms = SlabUniforms::new(&self.device, &packed, |slab| {
             let [lanes, row] = raw
                 .map_or([image.sample_count(), slab.first_row], |(bytes, pitch)| {
                     [pitch / 4, bytes]
                 });
-            [image.width(), slab.rows, lanes, row]
+            let alpha = if color.kind == Kind::Float {
+                1.0f32.to_bits()
+            } else {
+                1
+            };
+            [
+                image.width(),
+                slab.rows,
+                lanes,
+                row,
+                color.words(),
+                alpha,
+                0,
+                0,
+            ]
         });
         let raw = raw.map(|(bytes, pitch)| RawColor {
             linear: self.packed_buffer(u64::from(pitch) * u64::from(packed.slab_at(0).rows)),

@@ -2821,9 +2821,14 @@ pub fn multisampled_vertex_shader(samples: u32) -> Vec<u8> {
 
 #[allow(dead_code)]
 pub fn compute_ms_load_shader(samples: u32, sample: u32) -> Vec<u8> {
+    compute_typed_ms_load_shader(samples, sample, 0x5555)
+}
+
+#[allow(dead_code)]
+pub fn compute_typed_ms_load_shader(samples: u32, sample: u32, component: u32) -> Vec<u8> {
     #[rustfmt::skip]
     let program = [
-        0x0400_2058 | samples << 16, 0x0010_7000, 4, 0x5555,
+        0x0400_2058 | samples << 16, 0x0010_7000, 4, component,
         0x0400_009e, 0x0011_e000, 0, 16, // dcl_uav_structured u0, stride=16
         0x0200_0068, 1,
         0x0400_009b, 1, 1, 1,

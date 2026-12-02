@@ -91,6 +91,10 @@ impl TypedFormat {
             })
     }
 
+    pub(crate) const fn is_rgb32(self) -> bool {
+        matches!(self, Self::Rgb32Float | Self::Rgb32Uint | Self::Rgb32Sint)
+    }
+
     pub const fn is_integer(self) -> bool {
         matches!(
             self,

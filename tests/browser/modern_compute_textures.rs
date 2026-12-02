@@ -264,6 +264,127 @@ impl Probe {
             }
             map.unmap().map_err(js)?;
         }
-        Ok(())
+        verify_rgb32_multisample(renderer, &device, &output, &staging).await
     }
+}
+
+async fn verify_rgb32_multisample(
+    renderer: &mut Renderer,
+    device: &ringdx::direct3d11::Device,
+    output: &ringdx::direct3d11::Buffer,
+    staging: &ringdx::direct3d11::Buffer,
+) -> Result<(), JsValue> {
+    use ringdx::{
+        direct3d11::{
+            BufferBind, BufferDesc, BufferUsage, CpuAccess, InputElement, MapMode, Texture2DDesc,
+            TextureBind, TextureData, TextureUsage,
+            queries::{FORMAT_BLENDABLE, FORMAT_MULTISAMPLE_LOAD, FORMAT_MULTISAMPLE_RESOLVE, FORMAT_TYPED_UAV},
+        },
+        graphics::{BlendFactor, Cull, Rect, TypedFormat, modern::{ColorOutput, VertexFormat, Viewport}, programmable::{Assembly, Blend, BlendOp}},
+    };
+
+    let ctx = device.immediate_context();
+    let alpha = Blend { source: BlendFactor::DstAlpha, destination: BlendFactor::Zero, op: BlendOp::Add };
+    let rgb_blend = device.create_blend_state(ColorOutput {
+        blend: Some([alpha; 2]), ..Default::default()
+    }).map_err(js)?;
+    let vertex = device.create_vertex_shader(&modern_shader_bytes::position_only_vertex_shader()).map_err(js)?;
+    let layout = device.create_input_layout(&[InputElement {
+        semantic: "POSITION", semantic_index: 0, offset: 0,
+        format: VertexFormat::Float4, slot: 0, per_instance: false,
+    }], &vertex).map_err(js)?;
+    let triangle = [[-1f32, 1., 0.5, 1.], [3., 1., 0.5, 1.], [-1., -3., 0.5, 1.]];
+    let buffer = device.create_buffer(BufferDesc {
+        byte_width: size_of_val(&triangle) as u32, bind: BufferBind::VERTEX, usage: BufferUsage::Immutable,
+    }, Some(bytemuck::bytes_of(&triangle))).map_err(js)?;
+    ctx.set_vertex_shader(Some(&vertex)).map_err(js)?;
+    ctx.set_input_layout(Some(&layout)).map_err(js)?;
+    ctx.set_vertex_buffer(0, Some(&buffer), 16, 0).map_err(js)?;
+    ctx.set_cull_mode(Cull::None).map_err(js)?;
+    ctx.set_topology(Some(Assembly::Triangles)).map_err(js)?;
+    ctx.set_viewport(Some(Viewport { x: 0., y: 0., width: 3., height: 2., near: 0., far: 1. })).map_err(js)?;
+
+    let initial = [0.25f32, 0.5, -1., 0.];
+    let drawn = [1.25f32, -0.5, 3., 0.];
+    for (kind, component, values, before, after) in [
+        (TypedFormat::Rgb32Float, 0x5555, initial, [0.25f32, 0.5, -1., 1.].map(f32::to_bits),
+            [1.25f32, -0.5, 3., 1.].map(f32::to_bits)),
+        (TypedFormat::Rgb32Uint, 0x4444, [17., 31., 47., 53.], [17, 31, 47, 1], [0xfedc_ba98, 7, 9, 1]),
+        (TypedFormat::Rgb32Sint, 0x3333, [-17., 31., -47., 53.], [(-17i32) as u32, 31, (-47i32) as u32, 1],
+            [i32::MIN as u32, 7, (-9i32) as u32, 1]),
+    ] {
+        let integer = kind.is_integer();
+        let roles = device.check_format_support(kind as u32).map_err(js)?;
+        let roles_mask = FORMAT_MULTISAMPLE_LOAD | FORMAT_MULTISAMPLE_RESOLVE | FORMAT_BLENDABLE | FORMAT_TYPED_UAV;
+        let expected_roles = FORMAT_MULTISAMPLE_LOAD | if integer { 0 } else {FORMAT_MULTISAMPLE_RESOLVE | FORMAT_BLENDABLE};
+        if roles & roles_mask != expected_roles {
+            return Err(js(format!("{kind:?} multisample role mask {roles:#x}")));
+        }
+        let code = if integer {
+            modern_shader_bytes::integer_target_pixel_shader(component == 0x3333, [after[0], after[1], after[2], 99])
+        } else {
+            modern_shader_bytes::color_target_pixel_shader(drawn)
+        };
+        let pixel = device.create_pixel_shader(&code).map_err(js)?;
+        ctx.set_pixel_shader(Some(&pixel)).map_err(js)?;
+        let desc = Texture2DDesc {
+            width: 3, height: 2, mip_levels: 1, format: PixelFormat::Typed(kind),
+            bind: TextureBind::RENDER_TARGET | TextureBind::SHADER_RESOURCE, usage: TextureUsage::Default,
+        };
+        for samples in [4, 8] {
+            let image = device.create_multisampled_texture_2d(desc, samples).map_err(js)?;
+            let view = device.create_render_target_view(&image).map_err(js)?;
+            ctx.clear_render_target_view(renderer, &view, values).map_err(js)?;
+            ctx.set_render_target(Some(&view)).map_err(js)?;
+            ctx.set_blend_state(None, None, 1 << 1).map_err(js)?;
+            ctx.draw(renderer, 3, 0).map_err(js)?;
+            ctx.set_render_target(None).map_err(js)?;
+            let srv = device.create_shader_resource_view(&image, 0, 1).map_err(js)?;
+            ctx.set_compute_texture_resource(4, Some(&srv)).map_err(js)?;
+            for (sample, expected) in [(1, after), (2, before), (samples, [0, 0, 0, before[3]])] {
+                let code = modern_shader_bytes::compute_typed_ms_load_shader(samples, sample, component);
+                let shader = device.create_compute_shader(&code).map_err(js)?;
+                ctx.set_compute_shader(Some(&shader)).map_err(js)?;
+                ctx.dispatch(renderer, [1, 1, 1]).map_err(js)?;
+                ctx.copy_buffer_with_renderer(renderer, staging, output).map_err(js)?;
+                let map = ctx.map_buffer_with_renderer(renderer, staging, MapMode::Read).await.map_err(js)?;
+                if map.bytes().unwrap() != bytemuck::bytes_of(&expected) {
+                    return Err(js(format!("{kind:?} {samples}x sample {sample}: {:?}", map.bytes())));
+                }
+                map.unmap().map_err(js)?;
+            }
+            if integer { continue; }
+            let resolved = device.create_texture_2d(desc, None).map_err(js)?;
+            ctx.resolve_texture_2d(renderer, (&resolved, 0, 0), (&image, 0, 0)).map_err(js)?;
+            let readback = device.create_texture_2d(Texture2DDesc {
+                bind: TextureBind(0), usage: TextureUsage::Staging(CpuAccess::Read), ..desc
+            }, None).map_err(js)?;
+            let check = async |renderer: &mut Renderer, colors: [[u32; 3]; 6]| {
+                ctx.copy_texture_2d(renderer, &readback, &resolved).map_err(js)?;
+                let map = ctx.map_texture_2d(renderer, &readback, 0, 0, MapMode::Read).await.map_err(js)?;
+                if map.bytes().unwrap().len() != map.row_pitch() as usize * 2
+                    || !map.bytes().unwrap().chunks_exact(map.row_pitch() as usize).zip(colors.chunks_exact(3))
+                    .all(|(actual, expected)| &actual[..36] == bytemuck::cast_slice(expected)) {
+                    return Err(js(format!("RGB32F {samples}x packed readback: {:?}", map.bytes())));
+                }
+                map.unmap().map_err(js)
+            };
+            let average = std::array::from_fn(|lane| (initial[lane] + (drawn[lane] - initial[lane]) / samples as f32).to_bits());
+            check(renderer, [average; 6]).await?;
+            let target = device.create_render_target_view(&resolved).map_err(js)?;
+            ctx.set_render_target(Some(&target)).map_err(js)?;
+            ctx.set_blend_state(Some(&rgb_blend), None, u32::MAX).map_err(js)?;
+            ctx.draw(renderer, 3, 0).map_err(js)?;
+            ctx.set_render_target(None).map_err(js)?;
+            let patch = [3f32.to_bits(), 4f32.to_bits(), 5f32.to_bits()];
+            let region = Rect { left: 1, top: 1, right: 2, bottom: 2 };
+            ctx.update_texture_2d(renderer, &resolved, 0, Some(region), TextureData {
+                bytes: bytemuck::bytes_of(&patch), row_pitch: 12,
+            }).map_err(js)?;
+            let mut updated = [after[..3].try_into().unwrap(); 6];
+            updated[4] = patch;
+            check(renderer, updated).await?;
+        }
+    }
+    Ok(())
 }

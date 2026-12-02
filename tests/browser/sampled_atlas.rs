@@ -352,6 +352,44 @@ impl Probe {
         check(renderer, expected + (1 - 4) * 4, true).await?;
         ctx.set_shader_resource(ShaderStage::Pixel, 0, Some(&compressed))
             .map_err(js)?;
-        check(renderer, expected + (1 - 4) * 4 + (1 - 2), true).await
+        check(renderer, expected + (1 - 4) * 4 + (1 - 2), true).await?;
+
+        let pixel = device
+            .create_pixel_shader(&modern_shader_bytes::compressed_atlas_pixel_shader())
+            .map_err(js)?;
+        ctx.set_pixel_shader(Some(&pixel)).map_err(js)?;
+        let width = 1024;
+        let red = red_block.repeat((width * width / 16) as usize);
+        let green = [0xe0, 0x07, 0, 0, 0, 0, 0, 0].repeat((width * width / 16) as usize);
+        let mut sources = Vec::with_capacity(64);
+        for slot in 0..64 {
+            let texture = device
+                .create_texture_2d(
+                    Texture2DDesc {
+                        width,
+                        height: width,
+                        format: PixelFormat::Compressed(CompressedFormat::Bc1Unorm),
+                        bind: TextureBind::SHADER_RESOURCE,
+                        usage: TextureUsage::Default,
+                        ..target_desc
+                    },
+                    Some(&[TextureData {
+                        bytes: if slot % 2 == 0 { &red } else { &green },
+                        row_pitch: width * 2,
+                    }]),
+                )
+                .map_err(js)?;
+            let view = device
+                .create_shader_resource_view(&texture, 0, 1)
+                .map_err(js)?;
+            ctx.set_shader_resource(ShaderStage::Pixel, slot, Some(&view))
+                .map_err(js)?;
+            sources.push(texture);
+        }
+        check(renderer, 32 * 32, false).await?;
+        ctx.copy_texture_2d(renderer, &sources[63], &sources[0])
+            .map_err(js)?;
+        check(renderer, 32 * 32 + 64, false).await?;
+        check(renderer, 32 * 32 + 64, true).await
     }
 }

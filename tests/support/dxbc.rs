@@ -5063,3 +5063,27 @@ pub fn wide_sampled_atlas_shader() -> Vec<u8> {
     code.extend([0x0500_0036, 0x0010_20f2, 0, 0x0010_0e46, 0, 0x0100_003e]);
     shader(0x50, &[], &[("SV_Target", 64, 0)], &code)
 }
+
+#[allow(dead_code)]
+pub fn compressed_atlas_pixel_shader() -> Vec<u8> {
+    let mut code = Vec::new();
+    for slot in 0..64 {
+        code.extend([0x0400_1858, 0x0010_7000, slot, 0x5555]);
+    }
+    #[rustfmt::skip]
+    code.extend([
+        0x0300_0065, 0x0010_20f2, 0,
+        0x0200_0068, 2,
+        0x0800_0036, 0x0010_00f2, 0, 0x4002, 0, 0, 0, 0x3f80_0000,
+    ]);
+    for slot in 0..64 {
+        #[rustfmt::skip]
+        code.extend([
+            0x0a00_002d, 0x0010_0012, 1, 0x4002, 0, 0, 0, 0, 0x0010_7e46, slot,
+            0x0900_0032, 0x0010_0012, 0, 0x0010_000a, 1, 0x4001,
+            ((slot + 1) as f32).to_bits(), 0x0010_000a, 0,
+        ]);
+    }
+    code.extend([0x0500_0036, 0x0010_20f2, 0, 0x0010_0e46, 0, 0x0100_003e]);
+    shader(0x50, &[], &[("SV_Target", 64, 0)], &code)
+}

@@ -277,7 +277,9 @@ impl State {
             })
             .collect();
         let constants = uniforms::layout(device, &program.constants, key.storage_constants);
-        let textures = textures::layout(device, program, key.storage_formats.as_ref());
+        let textures = self
+            .texture_cache
+            .layout(device, program, key.storage_formats.as_ref());
         let ids = (program.uses_vertex_id() || program.uses_instance_id())
             .then(|| self.draw_ids.layout(device).clone());
         let auxiliary = if key.pulled {

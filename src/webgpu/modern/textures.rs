@@ -447,14 +447,6 @@ fn validate_depth_view(
     Ok(())
 }
 
-pub(super) fn layout(
-    device: &wgpu::Device,
-    program: &Pipeline,
-    formats: Option<&typed::Formats>,
-) -> Option<wgpu::BindGroupLayout> {
-    resource_layout(device, program.into(), visibility, formats)
-}
-
 pub(in crate::webgpu) fn compute_layout(
     device: &wgpu::Device,
     program: &ComputeShader,
@@ -511,6 +503,15 @@ fn resource_layout(
     visibility: fn(ResourceStage) -> wgpu::ShaderStages,
     formats: Option<&typed::Formats>,
 ) -> Option<wgpu::BindGroupLayout> {
+    let entries = resource_entries(program, visibility, formats)?;
+    Some(create_layout(device, &entries))
+}
+
+fn resource_entries(
+    program: Resources<'_>,
+    visibility: fn(ResourceStage) -> wgpu::ShaderStages,
+    formats: Option<&typed::Formats>,
+) -> Option<Vec<wgpu::BindGroupLayoutEntry>> {
     let textures = program.textures;
     let samplers = program.samplers;
     if textures.is_empty()
@@ -577,18 +578,24 @@ fn resource_layout(
             wgpu::ShaderStages::FRAGMENT,
         );
     }
-    Some(
-        device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("Direct3D shader resources"),
-            entries: &entries,
-        }),
-    )
+    Some(entries)
+}
+
+fn create_layout(
+    device: &wgpu::Device,
+    entries: &[wgpu::BindGroupLayoutEntry],
+) -> wgpu::BindGroupLayout {
+    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("Direct3D shader resources"),
+        entries,
+    })
 }
 
 struct View {
     source: Weak<[Image]>,
     revisions: Vec<(u64, u64)>,
     depth: u32,
+    dimension: TextureDimension,
     srgb: bool,
     aspect: TextureAspect,
 }
@@ -650,6 +657,7 @@ impl Bindings {
                     (Some(old), Some(new)) => {
                         std::ptr::addr_eq(old.source.as_ptr(), Rc::as_ptr(&new.levels))
                             && old.depth == new.depth_or_array_layers
+                            && old.dimension == new.dimension
                             && old.srgb == new.srgb
                             && old.aspect == new.aspect
                             && old
@@ -687,10 +695,40 @@ pub(super) struct Cache {
     specialized: HashMap<SampleArrays, SampleArrayProgram>,
     zero: HashMap<(TextureDimension, TextureComponent), wgpu::TextureView>,
     samplers: Vec<(SamplerBinding, wgpu::Sampler)>,
+    sampled_layouts: HashMap<Vec<wgpu::BindGroupLayoutEntry>, wgpu::BindGroupLayout>,
     groups: [Option<(wgpu::BindGroupLayout, Rc<Bindings>)>; 2],
 }
 
 impl Cache {
+    pub(super) fn layout(
+        &mut self,
+        device: &wgpu::Device,
+        pipeline: &Pipeline,
+        formats: Option<&typed::Formats>,
+    ) -> Option<wgpu::BindGroupLayout> {
+        let program: Resources<'_> = pipeline.into();
+        let entries = resource_entries(program, visibility, formats)?;
+        if !program.pixel_uavs.is_empty()
+            || !program.pixel_storage.is_empty()
+            || program
+                .buffer_srvs
+                .iter()
+                .any(|declarations| !declarations.is_empty())
+        {
+            return Some(create_layout(device, &entries));
+        }
+
+        if let Some(layout) = self.sampled_layouts.get(&entries) {
+            return Some(layout.clone());
+        }
+        if self.sampled_layouts.len() >= 64 {
+            self.sampled_layouts.clear();
+        }
+        let layout = create_layout(device, &entries);
+        self.sampled_layouts.insert(entries, layout.clone());
+        Some(layout)
+    }
+
     pub(super) fn retain(&mut self, mut keep: impl FnMut(&Bindings) -> bool) {
         for entry in &mut self.groups {
             if entry.as_ref().is_some_and(|(_, group)| !keep(group)) {
@@ -1015,6 +1053,7 @@ impl Renderer {
                 View {
                     source: Rc::downgrade(&view.levels),
                     depth: view.depth_or_array_layers,
+                    dimension: view.dimension,
                     srgb: view.srgb,
                     aspect: view.aspect,
                     revisions: view

@@ -112,12 +112,33 @@ async function verifyModernD3d11(probe) {
   const anisotropicSamplers = new WeakMap();
   const anisotropicGroups = new WeakMap();
   const anisotropicBinds = [];
+  const createLayout = GPUDevice.prototype.createBindGroupLayout;
+  const layoutSignatures = new WeakMap();
+  const physicalBindings = [];
+  const duplicated = [];
+  GPUDevice.prototype.createBindGroupLayout = function (descriptor) {
+    const result = createLayout.call(this, descriptor);
+    layoutSignatures.set(result, JSON.stringify(descriptor.entries));
+    return result;
+  };
   const group = GPUDevice.prototype.createBindGroup;
   const sampler = GPUDevice.prototype.createSampler;
   GPUDevice.prototype.createBindGroup = function (descriptor) {
     const result = group.call(this, descriptor);
     if (descriptor.label === "Direct3D shader resources") {
       resourceGroups++;
+      const signature = layoutSignatures.get(descriptor.layout);
+      const bindings = [...descriptor.entries].map(entry => entry.resource);
+      if (signature && bindings.length === 2) {
+        const seen = physicalBindings.find(old => old.signature === signature &&
+          old.bindings.every((resource, index) => resource === bindings[index]));
+        if (seen && seen.layout !== descriptor.layout) {
+          duplicated.push([descriptor.entries[0].binding, descriptor.entries[1].binding]);
+        } else {
+          physicalBindings.push({signature, layout: descriptor.layout, bindings});
+        }
+      }
+
       for (const entry of descriptor.entries) {
         const max = anisotropicSamplers.get(entry.resource);
         if (max !== undefined) anisotropicGroups.set(result, max);
@@ -195,8 +216,10 @@ async function verifyModernD3d11(probe) {
     GPUCommandEncoder.prototype.beginRenderPass = begin;
     GPUDevice.prototype.createBindGroup = group;
     GPUDevice.prototype.createSampler = sampler;
+    GPUDevice.prototype.createBindGroupLayout = createLayout;
     for (const undo of restore) undo();
   }
+  if (duplicated.length > 0) throw Error("Redundant sampled layouts for the same bindings " + JSON.stringify(duplicated));
   if (checks !== colors.length) throw Error("D3D11 draw fixtures missed a frame");
   const expectedAnisotropic = [4, 16].map(max => [max, "linear", "linear", "linear"]);
   if (JSON.stringify(anisotropic) !== JSON.stringify(expectedAnisotropic) ||

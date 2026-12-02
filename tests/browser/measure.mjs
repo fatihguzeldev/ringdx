@@ -232,7 +232,8 @@ async function run() {
     const context = new OffscreenCanvas(4, 4).getContext("2d");
     context.drawImage(wide, 0, 0);
     const data = context.getImageData(0, 0, 4, 4).data;
-    if (data.some((value, i) => value !== [128, 64, 32, 255][i % 4]))
+    const expected = [wideFrames === 0 ? 128 : 223, 128, 64, 255];
+    if (data.some((value, i) => value !== expected[i % 4]))
       throw Error("D3D11 16-stream pixels differ: " + data);
     wideFrames++;
   });

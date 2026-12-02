@@ -65,7 +65,7 @@ async fn verify_vertex_streams(
         let vertex_shader = device.create_vertex_shader(
             &modern_shader_bytes::wide_vertex_shader(&SEMANTICS),
         ).map_err(js)?;
-        let pixel_shader = device.create_pixel_shader(&modern_shader_bytes::pixel_shader()).map_err(js)?;
+        let pixel_shader = device.create_pixel_shader(&modern_shader_bytes::flat_pixel_shader()).map_err(js)?;
         context.set_vertex_shader(Some(&vertex_shader)).map_err(js)?;
         context.set_pixel_shader(Some(&pixel_shader)).map_err(js)?;
 
@@ -84,13 +84,13 @@ async fn verify_vertex_streams(
         context.set_vertex_buffer(0, Some(&position), 16, 0).map_err(js)?;
         context.set_index_buffer(Some(&indices), IndexWidth::U16, 0).map_err(js)?;
         for slot in 1..=14 {
-            let color = [0., 1.0f32 / 16.0, 0.5 / 16.0, 0.25 / 16.0, 1.0 / 16.0];
+            let color = [0., 0.5f32 / 16.0, 0.5 / 16.0, 0.25 / 16.0, 1.0 / 16.0];
             let buffer = make(BufferBind::VERTEX, bytemuck::bytes_of(&color))?;
             context.set_vertex_buffer(slot, Some(&buffer), 0, 4).map_err(js)?;
         }
         let rows: [[f32; 5]; 5] = [
-            [0.; 5], [0.; 5], [0., 0.125, 0.0625, 0.03125, 0.125],
-            [0., 0.125, 0.0625, 0.03125, 0.125], [0., 0.125, 0.0625, 0.03125, 0.125],
+            [0.; 5], [0.; 5], [0., 0.0625, 0.0625, 0.03125, 0.125],
+            [0., 0.0625, 0.0625, 0.03125, 0.125], [0., 0.0625, 0.0625, 0.03125, 0.125],
         ];
         let buffer = make(BufferBind::VERTEX, bytemuck::bytes_of(&rows))?;
         context.set_vertex_buffer(15, Some(&buffer), 20, 4).map_err(js)?;

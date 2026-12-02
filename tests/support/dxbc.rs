@@ -346,7 +346,7 @@ pub fn varying_shaders(count: u32) -> (Vec<u8>, Vec<u8>) {
 #[allow(dead_code)]
 pub fn wide_vertex_shader(semantics: &[&str]) -> Vec<u8> {
     assert!((2..=16).contains(&semantics.len()));
-    let inputs: Vec<_> = semantics
+    let mut inputs: Vec<_> = semantics
         .iter()
         .zip(0..)
         .map(|(&name, i)| (name, 0, i))
@@ -355,15 +355,29 @@ pub fn wide_vertex_shader(semantics: &[&str]) -> Vec<u8> {
     for (_, _, input) in &inputs {
         instructions.extend([0x0300_005f, 0x0010_10f2, *input]); // dcl_input vN.xyzw
     }
+    let vertex_id = inputs.len() as u32;
+    let instance_id = vertex_id + 1;
+    inputs.push(("SV_VertexID", 6, vertex_id));
+    inputs.push(("SV_InstanceID", 8, instance_id));
+    instructions.extend([
+        0x0400_0060,
+        0x0010_1012,
+        vertex_id,
+        6, // dcl_input_sgv vertex_id
+        0x0400_0060,
+        0x0010_1012,
+        instance_id,
+        8, // dcl_input_sgv instance_id
+    ]);
     #[rustfmt::skip]
     instructions.extend([
         0x0400_0067, 0x0010_20f2, 0, 1, // dcl_output_siv o0.xyzw, position
         0x0300_0065, 0x0010_20f2, 1,    // dcl_output o1.xyzw
-        0x0200_0068, 1,                 // dcl_temps 1
+        0x0200_0068, 2,                 // dcl_temps 1
         0x0500_0036, 0x0010_20f2, 0, 0x0010_1e46, 0, // mov o0, v0
         0x0500_0036, 0x0010_00f2, 0, 0x0010_1e46, 1, // mov r0, v1
     ]);
-    for (_, _, input) in &inputs[2..] {
+    for (_, _, input) in &inputs[2..semantics.len()] {
         instructions.extend([
             0x0700_0000,
             0x0010_00f2,
@@ -374,6 +388,13 @@ pub fn wide_vertex_shader(semantics: &[&str]) -> Vec<u8> {
             *input,
         ]); // add r0, r0, vN
     }
+    #[rustfmt::skip]
+    instructions.extend([
+        0x0500_0056, 0x0010_0012, 1, 0x0010_100a, vertex_id, // utof r1.x, vertex id
+        0x0500_0056, 0x0010_0022, 1, 0x0010_100a, instance_id, // utof r1.y, instance id
+        // mad r0.xy, r1.xy, l(0.125), r0.xy
+        0x0900_0032, 0x0010_0032, 0, 0x0010_0e46, 1, 0x0000_4001, 0x3e00_0000, 0x0010_0e46, 0,
+    ]);
     instructions.extend([0x0500_0036, 0x0010_20f2, 1, 0x0010_0e46, 0, 0x0100_003e]);
     shader(
         0x0001_0040,

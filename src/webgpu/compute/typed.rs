@@ -30,7 +30,11 @@ impl Format {
             | PixelFormat::Rg8Unorm
             | PixelFormat::A8Unorm => W::Bgra8Unorm,
             PixelFormat::Typed(format) if format.packed16_channels().is_none() => {
-                typed::Layout::resident_format(format, features)?
+                let resident = typed::Layout::resident_format(format, features)?;
+                if resident.block_copy_size(None) != Some(value.bytes_per_pixel()) {
+                    return None;
+                }
+                resident
             }
             _ => return None,
         };

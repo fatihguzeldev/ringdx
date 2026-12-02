@@ -1236,6 +1236,59 @@ pub fn constant_pixel_shader() -> Vec<u8> {
 }
 
 #[allow(dead_code)]
+pub fn full_constant_shader(pixel: bool) -> Vec<u8> {
+    let mut code = Vec::new();
+    for slot in 0..14 {
+        code.extend([0x0400_0059, 0x0020_8e46, slot, 1]);
+    }
+    if pixel {
+        code.extend([0x0300_1062, 0x0010_10f2, 1, 0x0300_0065, 0x0010_20f2, 0]);
+    } else {
+        code.extend([
+            0x0300_005f,
+            0x0010_10f2,
+            0,
+            0x0400_0067,
+            0x0010_20f2,
+            0,
+            1,
+            0x0300_0065,
+            0x0010_20f2,
+            1,
+        ]);
+    }
+    code.extend([0x0200_0068, 1, 0x0500_0036, 0x0010_00f2, 0, 0x4001, 0]);
+    for slot in 0..14 {
+        code.extend([
+            0x0800_0000,
+            0x0010_00f2,
+            0,
+            0x0010_0e46,
+            0,
+            0x0020_8e46,
+            slot,
+            0,
+        ]);
+    }
+    let output = u32::from(!pixel);
+    code.extend([0x0500_0036, 0x0010_20f2, output, 0x0010_0e46, 0]);
+    code.extend([0x0500_0036, 0x0010_2082, output, 0x4001, 0x3f80_0000]);
+    if pixel {
+        code.extend([0x0500_0036, 0x0010_2022, 0, 0x0010_1556, 1]);
+        code.push(0x0100_003e);
+        shader(0x50, &[("COLOR", 0, 1)], &[("SV_Target", 64, 0)], &code)
+    } else {
+        code.extend([0x0500_0036, 0x0010_20f2, 0, 0x0010_1e46, 0, 0x0100_003e]);
+        shader(
+            0x0001_0050,
+            &[("POSITION", 0, 0)],
+            &[("SV_Position", 1, 0), ("COLOR", 0, 1)],
+            &code,
+        )
+    }
+}
+
+#[allow(dead_code)]
 pub fn padded_constant_pixel_shader() -> Vec<u8> {
     pixel(2)
 }

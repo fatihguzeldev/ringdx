@@ -4,6 +4,7 @@ use super::{
     InputLayout, OcclusionPredicate, PixelShader, RasterizerState, RenderTargetView, Result,
     SamplerState, ShaderResourceView, Texture2D, TextureData, TimestampQuery, VertexShader,
     context::{Bindings, ContextState, draw_range},
+    resources::BufferStorage,
     texture::TextureUpdate,
 };
 use crate::{
@@ -34,7 +35,7 @@ enum Work {
         instances: Range<u32>,
     },
     Dispatch([u32; 3]),
-    DispatchIndirect(Buffer, u32),
+    DispatchIndirect(Rc<BufferStorage>, u32),
 }
 
 pub struct DeferredContext {
@@ -248,7 +249,7 @@ impl DeferredContext {
     pub fn dispatch_indirect(&mut self, arguments: &Buffer, byte_offset: u32) -> Result<()> {
         self.context.0.check_compute()?;
         arguments.check_indirect(&self.context.0, byte_offset, 12)?;
-        self.record_work(Work::DispatchIndirect(arguments.clone(), byte_offset))
+        self.record_work(Work::DispatchIndirect(arguments.1.clone(), byte_offset))
     }
 
     fn record_draw(
@@ -433,7 +434,8 @@ impl ImmediateContext {
                         }
                         Work::Dispatch(groups) => self.dispatch(renderer, *groups)?,
                         Work::DispatchIndirect(buffer, offset) => {
-                            self.dispatch_indirect(renderer, buffer, *offset)?;
+                            let arguments = Buffer(self.0.clone(), buffer.clone());
+                            self.dispatch_indirect(renderer, &arguments, *offset)?;
                         }
                     }
                 }

@@ -15,7 +15,10 @@ use crate::{
         ShaderStage,
         dxbc::{ComputeShader, SystemValue},
     },
-    webgpu::{Renderer, Result},
+    webgpu::{
+        Renderer, Result,
+        geometry::{Page, PrimitiveAssembly},
+    },
 };
 use std::{
     collections::HashMap,
@@ -181,11 +184,12 @@ impl Renderer {
         scopes: &[BufferMemory],
         captured: Option<(&wgpu::Buffer, &wgpu::Buffer)>,
     ) -> Result<()> {
-        let corners = match draw.pipeline.topology {
-            Assembly::Points => 1,
-            Assembly::Lines => 2,
-            Assembly::Triangles => 3,
-            _ => return Err(RenderError::Unsupported),
+        let (corners, strip) = match draw.pipeline.topology {
+            Assembly::Points => (1, false),
+            Assembly::Lines => (2, false),
+            Assembly::LineStrip => (2, true),
+            Assembly::Triangles => (3, false),
+            Assembly::TriangleStrip => (3, true),
         };
         if draw.geometry.is_some()
             || draw.raster.fill != FillMode::Solid
@@ -222,8 +226,20 @@ impl Renderer {
         {
             return Err(RenderError::Unsupported);
         }
-        let primitive_count = (draw.range.end - draw.range.start) / corners;
-        let total = primitive_count
+        let vertex_count = draw.range.end - draw.range.start;
+        if vertex_count < corners {
+            return Ok(());
+        }
+        let indexed = captured.is_none() && draw.indices.is_some();
+        let assemble = captured.is_none() && (indexed || strip);
+        let units = if indexed {
+            vertex_count
+        } else if strip {
+            vertex_count - corners + 1
+        } else {
+            vertex_count / corners
+        };
+        let total = units
             .checked_mul(draw.instances.end - draw.instances.start)
             .ok_or(RenderError::Unsupported)?;
         if total == 0 {
@@ -313,11 +329,22 @@ impl Renderer {
         // The post-stage draw is conservatively sized on the CPU. The kernel
         // uses the produced GPU count and larger pages avoid one workgroup
         // grid over the whole scissor for each 128 possible empty primitives.
-        let length = total.min(if captured.is_some() {
+        let indexed_list = indexed && !strip;
+        let page_length = total.min(if captured.is_some() {
             8192
+        } else if indexed_list {
+            PAGE_PRIMITIVES * corners
         } else {
             PAGE_PRIMITIVES
         });
+        let length = if indexed_list {
+            page_length.div_ceil(corners)
+        } else {
+            page_length
+        };
+        let assembly = assemble
+            .then(|| PrimitiveAssembly::raster(self, draw, length * corners, corners))
+            .transpose()?;
         let output_bytes = program.output_registers * 16;
         let primitives = self.geometry_buffer(length, PRIMITIVE_BYTES)?;
         let capture_buffers = program
@@ -399,8 +426,19 @@ impl Renderer {
         if let Some(native) = &native_depth {
             native.read(&mut self.software.native_depth, &self.device, &mut encoder);
         }
-        for first in (0..total).step_by(length as usize) {
-            let primitives_on_page = (total - first).min(length);
+        let mut first = 0;
+        while first < total {
+            let first_on_instance = first % units;
+            let mut page_units = (total - first).min(page_length);
+            if assemble {
+                page_units = page_units.min(units - first_on_instance);
+            }
+            let primitives_on_page = if indexed_list {
+                page_units.div_ceil(corners)
+            } else {
+                page_units
+            };
+            let assembled_count;
             let (output, vertex_count, first_captured) = if let Some((output, vertex_count)) =
                 captured
             {
@@ -408,15 +446,37 @@ impl Renderer {
             } else {
                 let capture = program.capture.as_ref().unwrap();
                 let buffers = capture_buffers.as_ref().unwrap();
+                let vertices = primitives_on_page * corners;
+                let expanded;
+                let (input, capture_start, vertex_count) = if let Some(assembly) = &assembly {
+                    assembled_count = assembly.encode(
+                        self,
+                        &mut encoder,
+                        draw,
+                        &Page {
+                            count: page_units,
+                            first_primitive: first_on_instance,
+                            first_instance: 0,
+                            primitives_per_instance: units,
+                        },
+                    );
+                    let instance = draw.instances.start + first / units;
+                    expanded = Draw {
+                        instances: instance..instance + 1,
+                        ..assembly.draw(draw, vertices)
+                    };
+                    (&expanded, 0, &assembled_count)
+                } else {
+                    (draw, first, &empty_count)
+                };
                 self.assemble_raster_vertices(
                     &mut encoder,
-                    draw,
+                    input,
                     capture.registers,
                     corners,
-                    [primitives_on_page, first],
+                    [primitives_on_page, capture_start],
                     &buffers.input,
                 )?;
-                let vertices = primitives_on_page * corners;
                 let view = |buffer: &BufferMemory, bytes| {
                     Some(StorageView {
                         counter: None,
@@ -437,7 +497,7 @@ impl Renderer {
                     storage_textures: &[],
                 })?
                 .encode(&mut encoder);
-                (&buffers.output, &empty_count, 0)
+                (&buffers.output, vertex_count, 0)
             };
             let words = params(
                 draw,
@@ -446,7 +506,7 @@ impl Renderer {
                 primitives_on_page,
                 &program,
                 !scopes.is_empty() || !draw.occlusion_counts.is_empty(),
-                [first_captured, u32::from(captured.is_some())],
+                [first_captured, u32::from(captured.is_some() || assemble)],
             );
             let config = uniform(&self.device, &words);
             let mut pass = encoder.begin_compute_pass(&Default::default());
@@ -488,6 +548,7 @@ impl Renderer {
             } else {
                 pass.dispatch_workgroups(workgroups[0], workgroups[1], workgroups[2]);
             }
+            first += page_units;
         }
         if let Some(native) = &native_color {
             native.write(&mut self.software.native, &self.device, &mut encoder);

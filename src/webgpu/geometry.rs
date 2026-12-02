@@ -20,7 +20,8 @@ mod passthrough;
 mod primitive_assembly;
 mod stream_output;
 
-use primitive_assembly::{INDEXED_ASSEMBLY_PAGE, PrimitiveAssembly};
+use primitive_assembly::INDEXED_ASSEMBLY_PAGE;
+pub(super) use primitive_assembly::PrimitiveAssembly;
 
 const THREADS: u32 = 64;
 const SCRATCH_BYTES: u64 = 32 << 20;

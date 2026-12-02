@@ -50,7 +50,7 @@ impl Probe {
             graphics::{
                 Compare, Cull, StencilOp, StencilState,
                 modern::{VertexFormat, Viewport},
-                programmable::Assembly,
+                programmable::{Assembly, IndexWidth},
             },
             shaders::ShaderStage,
         };
@@ -869,6 +869,46 @@ impl Probe {
             }
             read.unmap().map_err(js)?;
         }
+        let indices: [u16; 10] = [0, 1, u16::MAX, 1, 0, 0, u16::MAX, 0, 1, 0];
+        let indices = device
+            .create_buffer(
+                BufferDesc {
+                    byte_width: size_of_val(&indices) as u32,
+                    bind: BufferBind::INDEX,
+                    usage: BufferUsage::Immutable,
+                },
+                Some(bytemuck::bytes_of(&indices)),
+            )
+            .map_err(js)?;
+        ctx.set_rasterizer_state(None).map_err(js)?;
+        ctx.set_index_buffer(Some(&indices), IndexWidth::U16, 0)
+            .map_err(js)?;
+        for (topology, first, count, expected) in [
+            (Assembly::LineStrip, 0, 16, [green, green, red, red]),
+            (Assembly::Lines, 5, 8, [green, red, red, red]),
+        ] {
+            ctx.set_topology(Some(topology)).map_err(js)?;
+            ctx.clear_render_target_view(renderer, &rtv, [1., 0., 0., 1.])
+                .map_err(js)?;
+            ctx.begin_occlusion_query(&query).map_err(js)?;
+            ctx.draw_indexed(renderer, 5, first, 0).map_err(js)?;
+            ctx.end_occlusion_query(renderer, &query).map_err(js)?;
+            ctx.resolve_texture_2d(renderer, (&resolved, 0, 0), (&multisample, 0, 0))
+                .map_err(js)?;
+            ctx.copy_texture_2d(renderer, &staging, &resolved)
+                .map_err(js)?;
+            let read = ctx
+                .map_texture_2d(renderer, &staging, 0, 0, MapMode::Read)
+                .await
+                .map_err(js)?;
+            if read.bytes().unwrap() != bytemuck::bytes_of(&expected)
+                || ctx.get_occlusion_query_data(&query).map_err(js)? != Some(count)
+            {
+                return Err(js(format!("8x indexed {topology:?} cut handling differed")));
+            }
+            read.unmap().map_err(js)?;
+        }
+        ctx.set_index_buffer(None, IndexWidth::U16, 0).map_err(js)?;
         ctx.set_topology(Some(Assembly::Triangles)).map_err(js)?;
         ctx.set_vertex_buffer(0, Some(&buffer), 32, 0).map_err(js)?;
         ctx.set_rasterizer_state(None).map_err(js)?;

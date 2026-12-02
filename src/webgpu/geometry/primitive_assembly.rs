@@ -1,13 +1,13 @@
 use super::{Page, Renderer, Result, bind, encode, kernel};
 use crate::graphics::{
     modern::{BufferData, Draw, IndexBuffer},
-    programmable::IndexWidth,
+    programmable::{Assembly, IndexWidth},
 };
 use wgpu::{BufferUsages as Usage, util::DeviceExt};
 
 pub(super) const INDEXED_ASSEMBLY_PAGE: u32 = 8192;
 
-pub(super) struct PrimitiveAssembly {
+pub(in crate::webgpu) struct PrimitiveAssembly {
     indices: IndexBuffer,
     source: wgpu::Buffer,
     expanded: wgpu::Buffer,
@@ -19,6 +19,25 @@ pub(super) struct PrimitiveAssembly {
 }
 
 impl PrimitiveAssembly {
+    pub(in crate::webgpu) fn raster(
+        renderer: &mut Renderer,
+        draw: &Draw<'_>,
+        max_vertices: u32,
+        corners: u32,
+    ) -> Result<Self> {
+        let strip = matches!(
+            draw.pipeline.topology,
+            Assembly::LineStrip | Assembly::TriangleStrip
+        );
+        Self::new(
+            renderer,
+            draw,
+            None,
+            max_vertices,
+            [corners, u32::from(strip)],
+        )
+    }
+
     pub(super) fn new(
         renderer: &mut Renderer,
         draw: &Draw<'_>,
@@ -73,7 +92,7 @@ impl PrimitiveAssembly {
         })
     }
 
-    pub(super) fn draw<'a>(&'a self, source: &Draw<'a>, vertices: u32) -> Draw<'a> {
+    pub(in crate::webgpu) fn draw<'a>(&'a self, source: &Draw<'a>, vertices: u32) -> Draw<'a> {
         Draw {
             indices: Some(&self.indices),
             base_vertex: if source.indices.is_some() {
@@ -89,7 +108,7 @@ impl PrimitiveAssembly {
         }
     }
 
-    pub(super) fn encode(
+    pub(in crate::webgpu) fn encode(
         &self,
         renderer: &mut Renderer,
         encoder: &mut wgpu::CommandEncoder,

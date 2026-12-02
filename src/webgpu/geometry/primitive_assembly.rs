@@ -1,16 +1,20 @@
-use super::{Page, Renderer, Result, Usage, bind, encode, kernel};
+use super::{Page, Renderer, Result, bind, encode, kernel};
 use crate::graphics::{
     modern::{BufferData, Draw, IndexBuffer},
     programmable::IndexWidth,
 };
-use wgpu::util::DeviceExt;
+use wgpu::{BufferUsages as Usage, util::DeviceExt};
+
+pub(super) const INDEXED_ASSEMBLY_PAGE: u32 = 8192;
 
 pub(super) struct PrimitiveAssembly {
-    pub(super) indices: IndexBuffer,
+    indices: IndexBuffer,
     source: wgpu::Buffer,
     expanded: wgpu::Buffer,
     bounds: wgpu::Buffer,
     pending: wgpu::Buffer,
+    corners: u32,
+    flags: u32,
     arguments: wgpu::Buffer,
 }
 
@@ -20,12 +24,13 @@ impl PrimitiveAssembly {
         draw: &Draw<'_>,
         bounds: Option<&wgpu::Buffer>,
         max_vertices: u32,
+        [corners, flags]: [u32; 2],
     ) -> Result<Self> {
         let bounds = bounds.cloned().unwrap_or_else(|| {
             renderer
                 .device
                 .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                    label: Some("Direct3D passthrough count"),
+                    label: Some("Direct3D primitive assembly count"),
                     contents: bytemuck::bytes_of(&(draw.range.end - draw.range.start)),
                     usage: Usage::STORAGE,
                 })
@@ -53,13 +58,35 @@ impl PrimitiveAssembly {
             source,
             expanded,
             bounds,
-            pending: buffer("Direct3D partial primitive", 32 * 4, Usage::STORAGE),
+            pending: buffer(
+                "Direct3D partial primitive and prefix",
+                33 * 4,
+                Usage::STORAGE,
+            ),
+            corners,
+            flags,
             arguments: buffer(
-                "Direct3D assembled passthrough arguments",
+                "Direct3D primitive assembly arguments",
                 16,
                 Usage::STORAGE | Usage::INDIRECT,
             ),
         })
+    }
+
+    pub(super) fn draw<'a>(&'a self, source: &Draw<'a>, vertices: u32) -> Draw<'a> {
+        Draw {
+            indices: Some(&self.indices),
+            base_vertex: if source.indices.is_some() {
+                source.base_vertex
+            } else {
+                source.range.start as i32
+            },
+            range: 0..vertices,
+            instances: source.instances.clone(),
+            raster: source.raster.clone(),
+            predicate: None,
+            ..*source
+        }
     }
 
     pub(super) fn encode(
@@ -68,8 +95,6 @@ impl PrimitiveAssembly {
         encoder: &mut wgpu::CommandEncoder,
         draw: &Draw<'_>,
         page: &Page,
-        corners: u32,
-        strip: bool,
     ) -> wgpu::Buffer {
         let (offset, width, length) = draw.indices.map_or((0, 0, 0), |indices| {
             let width = match indices.format {
@@ -79,31 +104,33 @@ impl PrimitiveAssembly {
             (indices.byte_offset, width, indices.data.size())
         });
         let params = [
-            [draw.range.start, page.first_primitive, page.count, corners],
-            [offset, width, length, u32::from(strip)],
+            [
+                draw.range.start,
+                page.first_primitive,
+                page.count,
+                self.corners,
+            ],
+            [offset, width, length, self.flags],
         ];
         let params = renderer
             .device
             .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("Direct3D passthrough assembly page"),
+                label: Some("Direct3D primitive assembly page"),
                 contents: bytemuck::bytes_of(&params),
                 usage: Usage::UNIFORM,
             });
-        let pipeline = renderer
-            .geometry
-            .passthrough_assembly
-            .get_or_insert_with(|| {
-                kernel(
-                    &renderer.device,
-                    "Direct3D passthrough primitive assembly",
-                    concat!(
-                        include_str!("../../../graphics/ia_index.wgsl"),
-                        include_str!("assembly.wgsl"),
-                    ),
-                    "assemble_primitives",
-                    None,
-                )
-            });
+        let pipeline = renderer.geometry.primitive_assembly.get_or_insert_with(|| {
+            kernel(
+                &renderer.device,
+                "Direct3D primitive assembly",
+                concat!(
+                    include_str!("../../graphics/ia_index.wgsl"),
+                    include_str!("primitive_assembly.wgsl"),
+                ),
+                "assemble_primitives",
+                None,
+            )
+        });
         let group = bind(
             &renderer.device,
             &pipeline.get_bind_group_layout(0),

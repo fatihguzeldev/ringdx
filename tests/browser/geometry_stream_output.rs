@@ -622,7 +622,8 @@ impl Probe {
         ], &[4], false).map_err(js)?;
         let mut distinct = vertices;
         for (index, row) in distinct.iter_mut().enumerate() {
-            row[6] = 10.0 + index as f32;
+            row[3] = 10.0 + index as f32;
+            row[6] = row[3];
         }
         let input = buffer(bytemuck::bytes_of(&distinct), BufferBind::VERTEX)?;
         let mut strip = vec![u16::MAX; 8202];
@@ -664,6 +665,33 @@ impl Probe {
             }
             map.unmap().map_err(js)?;
         }
+        let strip_geometry = device.create_geometry_shader_with_stream_output(
+            &modern_shader_bytes::tessellated_triangle_geometry_shader(), &[
+                StreamOutputElement { first_component: 0, components: 1, output_slot: 0, ..elements[2] },
+                StreamOutputElement { output_slot: 0, ..elements[2] },
+            ], &[8], false).map_err(js)?;
+        context.set_geometry_shader(Some(&strip_geometry)).map_err(js)?;
+        context.set_topology(Some(Assembly::TriangleStrip)).map_err(js)?;
+        context.set_index_buffer(Some(&strip), IndexWidth::U16, 4).map_err(js)?;
+        let target = buffer(bytemuck::bytes_of(&[marker; 38]), BufferBind::STREAM_OUTPUT)?;
+        let staging = device.create_buffer(BufferDesc {
+            byte_width: 152, bind: BufferBind(0), usage: BufferUsage::Staging(CpuAccess::Read),
+        }, None).map_err(js)?;
+        context.set_stream_output_targets(&[Some(StreamOutputTarget { buffer: &target, offset: 0 })]).map_err(js)?;
+        context.draw_indexed_instanced(renderer, 8197, 2, 3, -1, 0).map_err(js)?;
+        context.set_stream_output_targets(&[]).map_err(js)?;
+        context.copy_buffer_with_renderer(renderer, &staging, &target).map_err(js)?;
+        let map = context.map_buffer_with_renderer(renderer, &staging, MapMode::Read).await.map_err(js)?;
+        let mut expected = [[marker; 2]; 19];
+        for vertex in 0..18 {
+            let order = [11f32, 12., 13., 12., 14., 13., 10., 11., 12.];
+            expected[vertex] = [order[vertex % 9].to_bits(), ((vertex % 9 / 3) as f32).to_bits()];
+        }
+        if map.bytes().unwrap() != bytemuck::bytes_of(&expected) {
+            return Err(js(format!("Indexed strip Geometry Shader vertices or PrimitiveID: {:x?}", map.bytes().unwrap())));
+        }
+        map.unmap().map_err(js)?;
+
         let texture = device.create_texture_2d(Texture2DDesc {
             width: 2, height: 2, mip_levels: 2, format: PixelFormat::Xrgb8888,
             bind: TextureBind::SHADER_RESOURCE, usage: TextureUsage::Default,

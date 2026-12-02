@@ -23,10 +23,11 @@ fn assemble_primitives(@builtin(global_invocation_id) id: vec3u) {
     let first = params.draw.y;
     let corners = params.draw.w;
     let width = params.index.y;
+    let geometry_ids = (params.index.w & 2u) != 0u;
     if width == 0u {
         let count = min(params.draw.z, draw_count - min(draw_count, first + corners - 1u));
         if id.x == 0u {
-            arguments = vec4u(count * corners, 1u, 0u, 0u);
+            arguments = vec4u(count * corners, 1u, 0u, select(0u, first, geometry_ids));
         }
         if id.x < count {
             let index = first + id.x;
@@ -40,7 +41,8 @@ fn assemble_primitives(@builtin(global_invocation_id) id: vec3u) {
     }
 
     let cut = select(65535u, 0xffffffffu, width == 4u);
-    let strip = params.index.w != 0u;
+    let strip = (params.index.w & 1u) != 0u;
+    let previous = select(pending[32], 0u, first == 0u);
     let count = min(params.draw.z, draw_count - min(draw_count, first));
     var length = select(pending[0], 0u, first == 0u);
     var vertices: array<u32, 32>;
@@ -78,5 +80,6 @@ fn assemble_primitives(@builtin(global_invocation_id) id: vec3u) {
     for (var i = 0u; i < min(length, corners - 1u); i += 1u) {
         pending[i + 1u] = vertices[i];
     }
-    arguments = vec4u(written, 1u, 0u, 0u);
+    pending[32] = previous + written / corners;
+    arguments = vec4u(written, 1u, 0u, select(0u, previous, geometry_ids));
 }

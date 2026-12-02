@@ -3,10 +3,10 @@ use crate::{
     graphics::{
         RenderError,
         modern::{
-            BufferData, BufferMemory, Dispatch, DispatchGroups, Draw, GeometryDraw, StorageView,
-            VertexFormat, VertexInput, VertexStream,
+            BufferData, BufferMemory, Dispatch, DispatchGroups, Draw, GeometryDraw, InputTopology,
+            StorageView, VertexFormat, VertexInput, VertexStream,
         },
-        programmable::IndexWidth,
+        programmable::{Assembly, IndexWidth},
     },
     shaders::dxbc::{GEOMETRY_CONSTANT_BINDING_BASE, GeometryOutput, GeometryShader},
 };
@@ -17,7 +17,10 @@ use std::{
 use wgpu::util::DeviceExt;
 
 mod passthrough;
+mod primitive_assembly;
 mod stream_output;
+
+use primitive_assembly::{INDEXED_ASSEMBLY_PAGE, PrimitiveAssembly};
 
 const THREADS: u32 = 64;
 const SCRATCH_BYTES: u64 = 32 << 20;
@@ -43,6 +46,12 @@ pub(super) struct CapturedGeometry<'a> {
     pub(super) patch_count: u32,
 }
 
+struct GeometryPageSource<'a> {
+    bounds: Option<&'a wgpu::Buffer>,
+    captured: Option<CapturedGeometry<'a>>,
+    assembly: Option<&'a PrimitiveAssembly>,
+}
+
 struct Scratch {
     vertex_input: wgpu::Buffer,
     vertex_output: wgpu::Buffer,
@@ -62,7 +71,7 @@ pub(super) struct State {
     assemble: Option<wgpu::ComputePipeline>,
     strips: Option<Strips>,
     passthrough_count: Option<wgpu::ComputePipeline>,
-    passthrough_assembly: Option<wgpu::ComputePipeline>,
+    primitive_assembly: Option<wgpu::ComputePipeline>,
     stream_output: Option<stream_output::State>,
     empty: Option<wgpu::Buffer>,
     programs: HashMap<*const GeometryShader, Compiled>,
@@ -126,12 +135,24 @@ impl Renderer {
             return self.run_passthrough(draw, geometry, scopes, rasterize, bounds, captured);
         };
         let corners = shader.input_primitive().vertices();
-        let primitive_count = (draw.range.end - draw.range.start) / corners;
-        if primitive_count == 0 {
+        let valid_vertices = draw.range.end - draw.range.start;
+        if valid_vertices < corners {
             return Ok(());
         }
-        let total =
-            u64::from(primitive_count) * u64::from(draw.instances.end - draw.instances.start);
+        let strip = matches!(
+            plan.topology(),
+            InputTopology::Regular(Assembly::LineStrip | Assembly::TriangleStrip)
+        );
+        let indexed = captured.is_none() && draw.indices.is_some();
+        let assemble = strip || indexed;
+        let units = if indexed {
+            valid_vertices
+        } else if strip {
+            valid_vertices - corners + 1
+        } else {
+            valid_vertices / corners
+        };
+        let total = u64::from(units) * u64::from(draw.instances.end - draw.instances.start);
         let registers = shader.output_register_count();
         let factor = match shader.output_topology() {
             GeometryOutput::PointList => 1,
@@ -156,10 +177,16 @@ impl Renderer {
             .limits
             .max_buffer_size
             .min(self.limits.max_storage_buffer_binding_size);
-        let primitive_bytes = u64::from(bytes.iter().sum::<u32>());
+        let primitive_bytes =
+            u64::from(bytes.iter().sum::<u32>() + u32::from(assemble) * corners * 4);
         let max_primitives = (SCRATCH_BYTES.max(primitive_bytes) / primitive_bytes)
             .min(per_buffer_limit / u64::from(*bytes.iter().max().unwrap()))
             .min(total);
+        let max_primitives = if indexed {
+            max_primitives.min(u64::from(INDEXED_ASSEMBLY_PAGE))
+        } else {
+            max_primitives
+        };
         if max_primitives == 0 {
             return Err(RenderError::Unsupported);
         }
@@ -196,13 +223,30 @@ impl Renderer {
             arguments,
             raster,
         };
+        let assembly = if assemble {
+            let guarded = self.guard_geometry_count(draw, bounds)?;
+            Some(PrimitiveAssembly::new(
+                self,
+                draw,
+                guarded.as_ref().or(bounds),
+                max_primitives as u32 * corners,
+                [corners, 2 | u32::from(strip)],
+            )?)
+        } else {
+            None
+        };
         let mut first = 0;
         let result = loop {
             if first == total {
                 break Ok(());
             }
-            let first_primitive = first % u64::from(primitive_count);
-            let count = (total - first)
+            let first_primitive = first % u64::from(units);
+            let available = if assemble {
+                u64::from(units) - first_primitive
+            } else {
+                total - first
+            };
+            let count = available
                 .min(max_primitives)
                 .min(u64::from(u32::MAX) - first_primitive + 1);
             if let Err(error) = self.run_geometry_page(
@@ -212,11 +256,18 @@ impl Renderer {
                 Page {
                     count: count as u32,
                     first_primitive: first_primitive as u32,
-                    first_instance: (first / u64::from(primitive_count)) as u32,
-                    primitives_per_instance: primitive_count,
+                    first_instance: (first / u64::from(units)) as u32,
+                    primitives_per_instance: units,
                 },
                 scopes,
-                (rasterize, bounds, captured),
+                (
+                    rasterize,
+                    GeometryPageSource {
+                        bounds,
+                        captured,
+                        assembly: assembly.as_ref(),
+                    },
+                ),
             ) {
                 break Err(error);
             }
@@ -235,7 +286,14 @@ impl Renderer {
         scratch: &Scratch,
         page: Page,
         scopes: &[BufferMemory],
-        (rasterize, bounds, captured): (bool, Option<&wgpu::Buffer>, Option<CapturedGeometry<'_>>),
+        (
+            rasterize,
+            GeometryPageSource {
+                bounds,
+                captured,
+                assembly,
+            },
+        ): (bool, GeometryPageSource<'_>),
     ) -> Result<()> {
         let plan = geometry.pipeline;
         let shader = plan.stage.shader().unwrap();
@@ -251,12 +309,23 @@ impl Renderer {
         // Raster must consume the previous page before this page can reuse its buffers.
         self.flush()?;
         let mut encoder = self.device.create_command_encoder(&Default::default());
+        let arguments = assembly.map(|assembly| assembly.encode(self, &mut encoder, draw, &page));
+        let assembled = assembly.map(|assembly| assembly.draw(draw, page.count * corners));
+        let page = if assembly.is_some() {
+            Page {
+                first_primitive: 0,
+                primitives_per_instance: page.count,
+                ..page
+            }
+        } else {
+            page
+        };
         let source_vertices = if let Some(captured) = captured {
             captured.vertices
         } else {
             self.capture_geometry_inputs(
                 &mut encoder,
-                draw,
+                assembled.as_ref().unwrap_or(draw),
                 geometry,
                 &page,
                 corners,
@@ -268,26 +337,16 @@ impl Renderer {
             )?;
             &scratch.vertex_output
         };
-        let draw_gate = match (bounds, draw.predicate) {
-            (Some(_), _) => 1,
-            (None, Some(_)) => 2,
-            (None, None) => 0,
+        let (draw_gate, guarded_bounds) = if let Some(arguments) = arguments {
+            (3, Some(arguments))
+        } else {
+            let gate = match (bounds, draw.predicate) {
+                (Some(_), _) => 1,
+                (None, Some(_)) => 2,
+                (None, None) => 0,
+            };
+            (gate, self.guard_geometry_count(draw, bounds)?)
         };
-        let valid_vertices = [draw.range.end - draw.range.start];
-        let guarded_bounds = draw
-            .predicate
-            .map(|predicate| {
-                use super::predication::Arguments;
-                let bounds = bounds.map_or(Arguments::Direct(&valid_vertices), |buffer| {
-                    Arguments::Indirect {
-                        buffer,
-                        offset: 0,
-                        count: 1,
-                    }
-                });
-                self.guard_arguments(predicate, bounds)
-            })
-            .transpose()?;
         let bounds = guarded_bounds.as_ref().or(bounds);
         let draw_bounds = bounds.or(self.geometry.empty.as_ref()).unwrap().clone();
         let patches = captured.map_or_else(
@@ -391,6 +450,28 @@ impl Renderer {
                 &scratch.raster,
             )),
         )
+    }
+
+    fn guard_geometry_count(
+        &mut self,
+        draw: &Draw<'_>,
+        bounds: Option<&wgpu::Buffer>,
+    ) -> Result<Option<wgpu::Buffer>> {
+        use super::predication::Arguments;
+
+        let valid_vertices = [draw.range.end - draw.range.start];
+        draw.predicate
+            .map(|predicate| {
+                let bounds = bounds.map_or(Arguments::Direct(&valid_vertices), |buffer| {
+                    Arguments::Indirect {
+                        buffer,
+                        offset: 0,
+                        count: 1,
+                    }
+                });
+                self.guard_arguments(predicate, bounds)
+            })
+            .transpose()
     }
 
     fn capture_geometry_inputs(

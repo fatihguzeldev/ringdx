@@ -1,8 +1,7 @@
 use super::{
     CapturedGeometry, Page, Renderer, Result, SCRATCH_BYTES, THREADS, bind, encode, kernel,
+    primitive_assembly::{INDEXED_ASSEMBLY_PAGE, PrimitiveAssembly},
 };
-
-mod assembly;
 
 use crate::{
     graphics::{
@@ -12,10 +11,7 @@ use crate::{
     },
     webgpu::{modern::IndirectRaster, predication::Arguments},
 };
-use assembly::PrimitiveAssembly;
 use wgpu::{BufferUsages as Usage, util::DeviceExt};
-
-const INDEXED_ASSEMBLY_PAGE: u32 = 8192;
 
 impl Renderer {
     pub(super) fn run_passthrough(
@@ -147,21 +143,19 @@ impl Renderer {
             per_instance: false,
         })];
         let assembly = assemble_primitives
-            .then(|| PrimitiveAssembly::new(self, draw, bounds, max_patches * corners))
+            .then(|| {
+                PrimitiveAssembly::new(
+                    self,
+                    draw,
+                    bounds,
+                    max_patches * corners,
+                    [corners, u32::from(strip)],
+                )
+            })
             .transpose()?;
-        let assembled = assembly.as_ref().map(|assembly| Draw {
-            indices: Some(&assembly.indices),
-            base_vertex: if indexed {
-                draw.base_vertex
-            } else {
-                draw.range.start as i32
-            },
-            range: 0..max_patches * corners,
-            instances: draw.instances.clone(),
-            raster: draw.raster.clone(),
-            predicate: None,
-            ..*draw
-        });
+        let assembled = assembly
+            .as_ref()
+            .map(|assembly| assembly.draw(draw, max_patches * corners));
         let result = (|| {
             for instance in 0..(draw.instances.end - draw.instances.start) {
                 for first in (0..units).step_by(max_patches as usize) {
@@ -175,7 +169,7 @@ impl Renderer {
                         primitives_per_instance: units,
                     };
                     let arguments = if let Some(assembly) = &assembly {
-                        assembly.encode(self, &mut encoder, draw, &page, corners, strip)
+                        assembly.encode(self, &mut encoder, draw, &page)
                     } else {
                         self.passthrough_arguments(&mut encoder, bounds, [first, count, corners, 0])
                     };

@@ -184,8 +184,14 @@ pub(super) fn link_raster(
         GeometryStage::Shader(geometry) => {
             let compatible = match (topology, geometry.input_primitive()) {
                 (InputTopology::Regular(Assembly::Points), GeometryInput::Point)
-                | (InputTopology::Regular(Assembly::Lines), GeometryInput::Line)
-                | (InputTopology::Regular(Assembly::Triangles), GeometryInput::Triangle) => true,
+                | (
+                    InputTopology::Regular(Assembly::Lines | Assembly::LineStrip),
+                    GeometryInput::Line,
+                )
+                | (
+                    InputTopology::Regular(Assembly::Triangles | Assembly::TriangleStrip),
+                    GeometryInput::Triangle,
+                ) => true,
                 (InputTopology::Patch(expected), GeometryInput::Patch(declared)) => {
                     expected == declared
                 }

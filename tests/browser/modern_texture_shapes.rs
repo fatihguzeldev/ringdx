@@ -815,6 +815,109 @@ async fn verify_comparison_sampler(
             map.unmap().map_err(js)?;
         }
     }
+    let sampler_point = device
+        .create_sampler_state_with_options(
+            SamplerDesc {
+                min: Filter::Point,
+                mag: Filter::Point,
+                mip: Filter::Point,
+                ..sampler
+            },
+            state,
+        )
+        .map_err(js)?;
+    let values = [
+        true, false, true, false, false, false, false, true, false, true, true, true,
+    ]
+    .map(|far| if far { [255, 255] } else { [0, 0] });
+    let faces = values.each_ref().map(|bytes| TextureData {
+        bytes,
+        row_pitch: 2,
+    });
+    let cubes = device
+        .create_cube_texture_array(
+            Texture2DDesc {
+                width: 1,
+                height: 1,
+                mip_levels: 1,
+                format: PixelFormat::Typed(TypedFormat::R16Unorm),
+                bind: TextureBind::SHADER_RESOURCE,
+                usage: TextureUsage::Default,
+            },
+            2,
+            Some(&faces),
+        )
+        .map_err(js)?;
+    use ringdx::graphics::modern::TextureDimension;
+    let first = device
+        .create_shader_resource_view_at_layers(&cubes, TextureDimension::Cube, 0, 1, 0, 6)
+        .map_err(js)?;
+    let array = device
+        .create_shader_resource_view_at_layers(&cubes, TextureDimension::CubeArray, 0, 1, 0, 12)
+        .map_err(js)?;
+    context.set_render_target(Some(&rtv)).map_err(js)?;
+    for (code, view, state, expected) in [
+        (
+            shader::comparison_pixel_shader(6, [1., 0., 0., 0.], 0.5, true),
+            &first,
+            &sampler_point,
+            [255; 4],
+        ),
+        (
+            shader::comparison_pixel_shader(6, [1., 0., 1., 0.], 0.5, true),
+            &first,
+            &sampler_point,
+            [0; 4],
+        ),
+        (
+            shader::comparison_pixel_shader(6, [1., 0., 1., 0.], 0.5, false),
+            &first,
+            &plain,
+            [128; 4],
+        ),
+        (
+            shader::comparison_pixel_shader(6, [1., 1., 1., 0.], 0.5, true),
+            &first,
+            &plain,
+            [191; 4],
+        ),
+        (
+            shader::comparison_pixel_shader(10, [1., 0., 0., 1.], 0.5, true),
+            &array,
+            &sampler_point,
+            [0; 4],
+        ),
+        (
+            shader::mixed_comparison_cube_pixel_shader(),
+            &first,
+            &plain,
+            [0, 0, 0, 255],
+        ),
+    ] {
+        let pixel = device.create_pixel_shader(&code).map_err(js)?;
+        context.set_pixel_shader(Some(&pixel)).map_err(js)?;
+        context
+            .set_shader_resource(ShaderStage::Pixel, 4, Some(view))
+            .map_err(js)?;
+        context
+            .set_sampler(ShaderStage::Pixel, 2, Some(state))
+            .map_err(js)?;
+        context.draw(renderer, 3, 0).map_err(js)?;
+        context
+            .copy_texture_2d(renderer, &staging, &output)
+            .map_err(js)?;
+        let map = context
+            .map_texture_2d(renderer, &staging, 0, 0, MapMode::Read)
+            .await
+            .map_err(js)?;
+        if map.bytes().unwrap()[..4] != expected {
+            return Err(js(format!(
+                "D3D11 cube comparison produced {:?}, expected {expected:?}",
+                &map.bytes().unwrap()[..4]
+            )));
+        }
+        map.unmap().map_err(js)?;
+    }
     Ok(())
 }
 

@@ -125,6 +125,8 @@ struct ProgramKey {
     pipeline_statistics: bool,
     color_attachment: bool,
     depth_attachment: bool,
+    forced_samples: u32,
+    logic: bool,
     inline_vertex: Option<inline::Mode>,
     shared_depth: bool,
     shared_tessellation: bool,
@@ -879,8 +881,10 @@ fn software_fragment(primitive:SoftwarePrimitive, row:u32, triangle:RasterTriang
              const SOFTWARE_CORNERS = {corners}u;
              const SOFTWARE_COLOR_SLOTS = {color_slots}u;
              const SOFTWARE_COLOR_ATTACHMENT = {};
-             const SOFTWARE_DEPTH_ATTACHMENT = {};",
-            key.color_attachment, key.depth_attachment,
+             const SOFTWARE_DEPTH_ATTACHMENT = {};
+             const SOFTWARE_FORCED_SAMPLES = {}u;
+             const SOFTWARE_OUTPUT_LOGIC = {};",
+            key.color_attachment, key.depth_attachment, key.forced_samples, key.logic,
         )
         .unwrap();
         let raster = include_str!("draw.wgsl");
@@ -1929,6 +1933,8 @@ impl Renderer {
             pipeline: Rc::as_ptr(draw.pipeline),
             color_attachment: has_color_attachment(draw),
             depth_attachment: draw.depth.is_some(),
+            forced_samples: draw.raster.forced_sample_count,
+            logic: draw.raster.logic_op.is_some(),
             storage_layout,
             buffer_arena,
             separate_constants: constant_storage.separate,
@@ -2942,8 +2948,7 @@ fn params(
         u32::from(draw.alpha_to_coverage && samples > 1 && !draw.pipeline.writes_coverage())
             | (u32::from(draw.sample_pattern == crate::graphics::modern::SamplePattern::Center)
                 << 1)
-            | (u32::from(draw.raster_enabled) << 2)
-            | (draw.raster.forced_sample_count << 8),
+            | (u32::from(draw.raster_enabled) << 2),
     ]);
     words.extend([
         primitive_base,

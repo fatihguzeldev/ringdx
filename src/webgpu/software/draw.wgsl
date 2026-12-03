@@ -198,7 +198,7 @@ fn software_color_state(attachment: SoftwareColorTarget) -> RasterColorState {
 }
 
 fn software_forced_samples() -> u32 {
-    return draw_params.raster_state.w >> 8u;
+    return SOFTWARE_FORCED_SAMPLES;
 }
 
 fn software_coverage_samples() -> u32 {
@@ -495,7 +495,7 @@ fn software_shade_primitive(
             let index = firstTrailingBit(covered_samples);
             covered_samples &= covered_samples - 1u;
             let input = shader_colors[0][select(0u, index, sample_frequency)];
-            (*state).colors[index] = raster_color_sample((*state).colors[index], input, color_state);
+            (*state).colors[index] = raster_color_sample((*state).colors[index], input, color_state, SOFTWARE_OUTPUT_LOGIC);
         }
     } else if SOFTWARE_COLOR_ATTACHMENT && SOFTWARE_COLOR_SLOTS > 1u && visible != 0u {
         for (var slot = 0u; slot < SOFTWARE_COLOR_SLOTS; slot++) {
@@ -508,7 +508,7 @@ fn software_shade_primitive(
                 covered_samples &= covered_samples - 1u;
                 let destination = software_read_color(attachment, color_base + index);
                 let input = shader_colors[slot][select(0u, index, sample_frequency)];
-                software_write_color(attachment, color_base + index, raster_color_sample(destination, input, state));
+                software_write_color(attachment, color_base + index, raster_color_sample(destination, input, state, SOFTWARE_OUTPUT_LOGIC));
             }
         }
     }

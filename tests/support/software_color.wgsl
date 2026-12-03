@@ -35,7 +35,7 @@ fn color_oracle(@builtin(global_invocation_id) at: vec3<u32>) {
     for (var primitive = 0u; primitive < 2u; primitive++) {
         let op = input.operations[primitive];
         let state = RasterColorState(
-            format, op.controls.z, (op.controls.w & 1u) != 0u,
+            format, op.controls.z, (op.controls.w & 1u) != 0u, 0u,
             RasterBlend(op.rgb.x, op.rgb.y, op.rgb.z),
             RasterBlend(op.alpha.x, op.alpha.y, op.alpha.z), op.factor
         );

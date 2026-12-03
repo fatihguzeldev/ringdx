@@ -171,7 +171,7 @@ fn raster_logic_op(source: u32, dest: u32, op: u32) -> u32 {
     }
 }
 
-fn raster_color_sample(before: vec4<u32>, shader: vec4<u32>, state: RasterColorState) -> vec4<u32> {
+fn raster_color_sample(before: vec4<u32>, shader: vec4<u32>, state: RasterColorState, logic: bool) -> vec4<u32> {
     let kind = state.format.kind;
     let widths = state.format.widths;
     var source = shader;
@@ -203,7 +203,10 @@ fn raster_color_sample(before: vec4<u32>, shader: vec4<u32>, state: RasterColorS
     for (var lane = 0u; lane < 4u; lane++) {
         if (write_mask & (1u << lane)) != 0u && widths[lane] != 0u {
             let encoded = raster_encode_channel(source[lane], widths[lane], lane, kind);
-            result[lane] = raster_logic_op(encoded, before[lane], state.logic) & (0xffffffffu >> (32u - widths[lane]));
+            result[lane] = encoded;
+            if logic {
+                result[lane] = raster_logic_op(encoded, before[lane], state.logic) & (0xffffffffu >> (32u - widths[lane]));
+            }
         }
     }
     return result;
@@ -216,7 +219,7 @@ fn raster_merge_fragment_color(visible: u32, shader: array<vec4<u32>, 8>, per_sa
         let index = firstTrailingBit(remaining);
         remaining &= remaining - 1u;
         let input = shader[select(0u, index, per_sample)];
-        (*samples)[index] = raster_color_sample((*samples)[index], input, state);
+        (*samples)[index] = raster_color_sample((*samples)[index], input, state, state.logic != 0u);
     }
 }
 

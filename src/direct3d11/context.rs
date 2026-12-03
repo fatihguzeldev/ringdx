@@ -706,12 +706,8 @@ impl ImmediateContext {
         range: Option<[u32; 2]>,
     ) -> Result<()> {
         self.0.dxgi_device().check_live()?;
-        if stage == ConstantStage::Compute
-            && self
-                .execution_feature_level()
-                .is_some_and(|level| level < FeatureLevel::Level11_0)
-        {
-            return Err(Error::UNSUPPORTED);
+        if stage == ConstantStage::Compute {
+            self.check_compute()?;
         }
         if slot >= CONSTANT_SLOTS as u32
             || buffer.is_some_and(|buffer| {

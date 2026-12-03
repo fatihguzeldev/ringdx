@@ -580,6 +580,17 @@ impl UavClear {
 }
 
 impl ImmediateContext {
+    pub(super) fn check_compute(&self) -> Result<()> {
+        self.0.dxgi_device().check_live()?;
+        if self
+            .execution_feature_level()
+            .is_some_and(|level| level < FeatureLevel::Level11_0)
+        {
+            return Err(Error::UNSUPPORTED);
+        }
+        Ok(())
+    }
+
     pub fn set_compute_shader(&self, shader: Option<&ComputeShader>) -> Result<()> {
         self.set_compute_shader_classes(shader, &[])
     }
@@ -589,7 +600,7 @@ impl ImmediateContext {
         shader: Option<&ComputeShader>,
         instances: &[ClassInstance],
     ) -> Result<()> {
-        self.0.check_compute()?;
+        self.check_compute()?;
         let shader = ShaderProgram::bind(
             &self.0,
             shader.map(|shader| (&shader.0, &shader.1)),
@@ -621,7 +632,7 @@ impl ImmediateContext {
         slot: u32,
         view: Option<&BufferShaderResourceView>,
     ) -> Result<()> {
-        self.0.check_compute()?;
+        self.check_compute()?;
         let slot = slot as usize;
         if slot >= RESOURCES || view.is_some_and(|view| !self.0.same_object(&view.0)) {
             return Err(Error::INVALID_ARGUMENT);
@@ -653,7 +664,7 @@ impl ImmediateContext {
         slot: u32,
         view: Option<&ShaderResourceView>,
     ) -> Result<()> {
-        self.0.check_compute()?;
+        self.check_compute()?;
         let slot = slot as usize;
         if slot >= RESOURCES || view.is_some_and(|view| !self.0.same_object(&view.0)) {
             return Err(Error::INVALID_ARGUMENT);
@@ -679,7 +690,7 @@ impl ImmediateContext {
     }
 
     pub fn set_compute_sampler(&self, slot: u32, sampler: Option<&SamplerState>) -> Result<()> {
-        self.0.check_compute()?;
+        self.check_compute()?;
         if slot as usize >= SAMPLERS
             || sampler.is_some_and(|sampler| !self.0.same_object(&sampler.0))
         {
@@ -735,7 +746,7 @@ impl ImmediateContext {
         view: Option<&BufferUnorderedAccessView>,
         initial_count: u32,
     ) -> Result<Option<BufferMemory>> {
-        self.0.check_compute()?;
+        self.check_compute()?;
         let slot = slot as usize;
         if slot >= OUTPUTS || view.is_some_and(|view| !self.0.same_object(&view.0)) {
             return Err(Error::INVALID_ARGUMENT);
@@ -779,7 +790,7 @@ impl ImmediateContext {
         view: &BufferUnorderedAccessView,
         clear: UavClear,
     ) -> Result<()> {
-        self.0.check_compute()?;
+        self.check_compute()?;
         if !self.0.same_object(&view.0) {
             return Err(Error::INVALID_ARGUMENT);
         }
@@ -831,7 +842,7 @@ impl ImmediateContext {
         rects: &[crate::graphics::Rect],
     ) -> Result<()> {
         self.0.dxgi_device().check_renderer(renderer)?;
-        self.0.check_compute()?;
+        self.check_compute()?;
         if !self.0.same_object(&view.0) {
             return Err(Error::INVALID_ARGUMENT);
         }
@@ -875,7 +886,7 @@ impl ImmediateContext {
         byte_offset: u32,
         view: &'a BufferUnorderedAccessView,
     ) -> Result<&'a BufferMemory> {
-        self.0.check_compute()?;
+        self.check_compute()?;
         if !self.0.same_object(&view.0)
             || !self.0.same_object(&destination.0)
             || destination.desc().usage == BufferUsage::Immutable
@@ -923,7 +934,7 @@ impl ImmediateContext {
     }
 
     pub fn dispatch(&self, renderer: &mut impl Renderer, groups: [u32; 3]) -> Result<()> {
-        self.0.check_compute()?;
+        self.check_compute()?;
         self.0.dxgi_device().check_renderer(renderer)?;
         if groups.into_iter().any(|count| count > 65_535) {
             return Err(Error::INVALID_ARGUMENT);
@@ -940,7 +951,7 @@ impl ImmediateContext {
         arguments: &Buffer,
         byte_offset: u32,
     ) -> Result<()> {
-        self.0.check_compute()?;
+        self.check_compute()?;
         self.0.dxgi_device().check_renderer(renderer)?;
         arguments.check_indirect(&self.0, byte_offset, 12)?;
         self.submit_dispatch(

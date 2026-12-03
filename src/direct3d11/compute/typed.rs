@@ -263,7 +263,7 @@ impl ImmediateContext {
         view: &TextureUnorderedAccessView,
         clear: UavClear,
     ) -> Result<()> {
-        self.0.check_compute()?;
+        self.check_compute()?;
         if !self.0.same_object(&view.0)
             || matches!((clear, view.format()), (UavClear::Float(_), PixelFormat::Typed(format)) if format.is_integer())
         {
@@ -312,7 +312,7 @@ impl ImmediateContext {
         rects: &[crate::graphics::Rect],
     ) -> Result<()> {
         self.0.dxgi_device().check_renderer(renderer)?;
-        self.0.check_compute()?;
+        self.check_compute()?;
         if !self.0.same_object(&view.0) {
             return Err(Error::INVALID_ARGUMENT);
         }
@@ -352,7 +352,7 @@ impl ImmediateContext {
         slot: u32,
         view: Option<&TextureUnorderedAccessView>,
     ) -> Result<()> {
-        self.0.check_compute()?;
+        self.check_compute()?;
         let slot = slot as usize;
         if slot >= OUTPUTS || view.is_some_and(|view| !self.0.same_object(&view.0)) {
             return Err(Error::INVALID_ARGUMENT);

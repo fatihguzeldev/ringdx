@@ -240,7 +240,7 @@ impl ImmediateContext {
     }
 
     fn check_sampling_stage(&self, stage: ResourceStage) -> Result<bool> {
-        let level = self.0.feature_level();
+        let level = self.execution_feature_level();
         let downlevel = level.is_some_and(|level| level <= FeatureLevel::Level9_3);
         match stage {
             ResourceStage::Compute => return Err(Error::INVALID_ARGUMENT),

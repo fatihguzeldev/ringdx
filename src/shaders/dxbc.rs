@@ -810,8 +810,9 @@ impl Shader {
         instance_steps: &[u32],
         paged: bool,
         index_arity: u32,
+        remap_instance: bool,
     ) -> String {
-        wgsl::vertex_pull::emit_raw(self, inputs, instance_steps, paged, index_arity)
+        wgsl::vertex_pull::emit_raw(self, inputs, instance_steps, paged, index_arity, remap_instance)
     }
 
     pub fn vertex_capture(&self) -> Result<VertexCapture, ShaderError> {

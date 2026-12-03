@@ -77,7 +77,9 @@ struct CachedIndirect<T> {
 #[derive(Clone)]
 struct IndirectGpuPacket {
     ids: Rc<draw_ids::Binding>,
-    nonindexed: Option<wgpu::Buffer>,
+    arguments: Option<wgpu::Buffer>,
+    lookup_indices: bool,
+    remap_instance: bool,
 }
 
 struct ColorAttachment {
@@ -221,6 +223,7 @@ pub(super) struct IndirectRaster {
 pub(super) struct RawPull {
     mode: input::pull::RawMode,
     index_arity: u32,
+    remap_instance: bool,
 }
 
 enum IndirectRoute {
@@ -489,20 +492,18 @@ impl Renderer {
                 IndirectRoute::Cpu
             });
         }
-        if !self
+        let remap_instance = !self
             .features
-            .contains(wgpu::Features::INDIRECT_FIRST_INSTANCE)
-        {
-            return Ok(IndirectRoute::Cpu);
-        }
-        if !input::needs_indirect_packing(draw, &self.limits) {
+            .contains(wgpu::Features::INDIRECT_FIRST_INSTANCE);
+        let needs_packing = input::needs_indirect_packing(draw, &self.limits);
+        if !(needs_packing || remap_instance) {
             return Ok(IndirectRoute::Gpu(None));
         }
         // The ordinary packer can limit uploads to the exact CPU-known draw range.
-        if arguments.cpu_contents().is_some() || arguments.is_initial_zero() {
+        if (!remap_instance && arguments.cpu_contents().is_some()) || arguments.is_initial_zero() {
             return Ok(IndirectRoute::Cpu);
         }
-        let index_arity = if draw
+        let index_arity = if needs_packing && draw
             .indices
             .is_some_and(|index| index.data.host().is_none())
         {
@@ -516,7 +517,7 @@ impl Renderer {
             0
         };
         let mode = self.raw_pull_mode(draw, index_arity).and_then(|mode| {
-            let pull = RawPull { mode, index_arity };
+            let pull = RawPull { mode, index_arity, remap_instance };
             let (limits, atlas) = self.raw_shader_textures(draw, Some(pull));
             textures::validate(draw, &limits, self.features, atlas)?;
             uniforms::storage_bindings(
@@ -742,19 +743,17 @@ impl Renderer {
     ) -> Result<()> {
         let buffer = self.realize_buffer_memory(arguments)?;
         let lookup = raw_pull.is_some_and(|pull| pull.index_arity != 0);
+        let remap_instance = raw_pull.is_some_and(|pull| pull.remap_instance);
         let gpu_packet = if raw_pull.is_some()
             || draw.pipeline.uses_vertex_id()
             || draw.pipeline.uses_instance_id()
         {
-            Some(self.prepare_indirect_gpu_packet(key, &buffer, lookup)?)
+            Some(self.prepare_indirect_gpu_packet(key, &buffer, lookup, remap_instance)?)
         } else {
             None
         };
         let ids = gpu_packet.as_ref().map(|packet| packet.ids.clone());
-        let (buffer, offset) = if let Some(packet) = gpu_packet
-            .and_then(|packet| packet.nonindexed)
-            .filter(|_| lookup)
-        {
+        let (buffer, offset) = if let Some(packet) = gpu_packet.and_then(|packet| packet.arguments) {
             (packet, 0)
         } else {
             (buffer, u64::from(key.offset))
@@ -781,10 +780,13 @@ impl Renderer {
         key: IndirectPacketKey,
         source: &wgpu::Buffer,
         lookup_indices: bool,
+        remap_instance: bool,
     ) -> Result<IndirectGpuPacket> {
         if let Some(cached) =
             self.modern.indirect_gpu.iter().flatten().find(|entry| {
-                entry.key == key && (!lookup_indices || entry.value.nonindexed.is_some())
+                entry.key == key
+                    && entry.value.lookup_indices == lookup_indices
+                    && entry.value.remap_instance == remap_instance
             })
         {
             return Ok(cached.value.clone());
@@ -800,26 +802,33 @@ impl Renderer {
         let base = if key.size == 20 { 12 } else { 8 };
         let mut encoder = self.device.create_command_encoder(&Default::default());
         encoder.copy_buffer_to_buffer(source, u64::from(key.offset) + base, &values, 0, 8);
-        let nonindexed = lookup_indices.then(|| {
+        let arguments = (lookup_indices || remap_instance).then(|| {
+            let size = if lookup_indices { 16 } else { u64::from(key.size) };
             let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("Direct3D indirect index lookup arguments"),
-                size: 16,
+                label: Some("Direct3D remapped indirect arguments"),
+                size,
                 usage: wgpu::BufferUsages::INDIRECT
                     | wgpu::BufferUsages::STORAGE
                     | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             });
             let start = u64::from(key.offset);
-            encoder.copy_buffer_to_buffer(source, start, &buffer, 0, 12);
-            encoder.copy_buffer_to_buffer(source, start + 16, &buffer, 12, 4);
-            encoder.copy_buffer_to_buffer(source, start, &values, 8, 4);
-            encoder.copy_buffer_to_buffer(source, start + 8, &values, 12, 4);
+            encoder.copy_buffer_to_buffer(source, start, &buffer, 0, size - 4);
+            if lookup_indices {
+                if !remap_instance {
+                    encoder.copy_buffer_to_buffer(source, start + 16, &buffer, 12, 4);
+                }
+                encoder.copy_buffer_to_buffer(source, start, &values, 8, 4);
+                encoder.copy_buffer_to_buffer(source, start + 8, &values, 12, 4);
+            }
             buffer
         });
         self.queue.submit([encoder.finish()]);
         let packet = IndirectGpuPacket {
             ids: self.modern.draw_ids.gpu_binding(&self.device, &values),
-            nonindexed,
+            arguments,
+            lookup_indices,
+            remap_instance,
         };
         self.modern.indirect_gpu.rotate_right(1);
         self.modern.indirect_gpu[0] = Some(CachedIndirect {

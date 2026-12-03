@@ -46,6 +46,7 @@ pub(in crate::shaders) fn emit_raw(
     instance_steps: &[u32],
     paged: bool,
     index_arity: u32,
+    remap_instance: bool,
 ) -> String {
     let mut source = String::from(include_str!("../../../graphics/ia_vertex.wgsl"));
     if !shader.reads_system_value(SystemValue::VertexId)
@@ -77,8 +78,13 @@ pub(in crate::shaders) fn emit_raw(
     }
     source.push_str(
         "@vertex fn vertex_raw_pulled(@builtin(vertex_index) vertex: u32, \
-         @builtin(instance_index) instance: u32) -> LinkedVaryings {\n",
+         @builtin(instance_index) physical_instance: u32) -> LinkedVaryings {\n",
     );
+    if remap_instance {
+        source.push_str("let instance = physical_instance + dx_draw_offsets.y;\n");
+    } else {
+        source.push_str("let instance = physical_instance;\n");
+    }
     if index_arity != 0 {
         source.push_str(
             "let lookup = dx_raw_list_index(vertex);\n\

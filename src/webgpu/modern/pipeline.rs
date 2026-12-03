@@ -238,6 +238,7 @@ impl State {
                     &program.instance_steps,
                     pull.mode.paged(),
                     pull.index_arity,
+                    pull.remap_instance,
                 ));
             } else {
                 source.to_mut().push_str(&vertex.vertex_pull_source(

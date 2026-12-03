@@ -325,7 +325,8 @@ async function verifyLimitedAtomicPaging(setup) {
     return requestDevice.call(this, {
       ...options,
       requiredFeatures: (options.requiredFeatures || []).filter(feature =>
-        feature !== "bgra8unorm-storage" && feature !== "rg11b10ufloat-renderable"),
+        feature !== "bgra8unorm-storage" && feature !== "rg11b10ufloat-renderable" &&
+        feature !== "indirect-first-instance"),
       requiredLimits: {
         ...options.requiredLimits,
         maxBufferSize: 256 << 20,

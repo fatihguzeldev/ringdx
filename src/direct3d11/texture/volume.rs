@@ -225,8 +225,11 @@ impl Device {
             sample_pattern: super::SamplePattern::Default,
             guest_generate_mips: None,
             guest_resource_clamp: false,
+            gdi_compatible: false,
             min_lod: Default::default(),
             shared: None,
+            shared_handle: None,
+            shared_read_only: false,
             dimension: TextureDimension::D3,
             layers: desc.depth,
         };

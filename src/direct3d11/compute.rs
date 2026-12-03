@@ -317,6 +317,14 @@ impl ComputeBindings {
         }
     }
 
+    pub(super) fn unbind_texture_output_image(&mut self, image: &crate::graphics::Image) {
+        for output in &mut self.texture_outputs {
+            if output.as_ref().is_some_and(|view| view.covers(image)) {
+                *output = None;
+            }
+        }
+    }
+
     pub(super) fn unbind_attachment_output(&mut self, attachment: &AttachmentState) {
         for output in &mut self.texture_outputs {
             if output
@@ -951,6 +959,12 @@ impl ImmediateContext {
                 return Err(Error::INVALID_CALL);
             }
             if let Some(view) = &compute.texture_outputs[slot] {
+                if view
+                    .keyed_state()
+                    .is_some_and(|keyed| !keyed.allows(self.0.context_state()))
+                {
+                    return Err(Error::INVALID_CALL);
+                }
                 storage_textures[slot] = Some(StorageTexture {
                     images: &view.images,
                     dimension: view.dimension,
@@ -966,6 +980,9 @@ impl ImmediateContext {
                     let ShaderResource::Texture(view) = resource else {
                         return Err(Error::INVALID_CALL);
                     };
+                    if let Some(allocation) = view.allocation() {
+                        allocation.check_keyed_access(self.0.context_state(), false)?;
+                    }
                     textures[slot] = Some(view.texture_view());
                 }
             }

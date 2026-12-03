@@ -61,7 +61,7 @@ pub use resources::{
 };
 pub use sampler::{SamplerDesc, SamplerOptions, SamplerState};
 pub use shader::{InputElement, InputLayout, PixelShader, VertexShader};
-pub use sharing::SharedTextures;
+pub use sharing::{KeyedMutex, PendingKeyedAcquire, SharedTextures};
 pub use stream_output::{STREAM_OUTPUT_APPEND, StreamOutputElement, StreamOutputTarget};
 pub use tessellation::{DomainShader, HullShader};
 pub use texture::{
@@ -297,6 +297,10 @@ enum TextureStorage {
 }
 
 impl Texture2D {
+    pub fn is_gdi_compatible(&self) -> bool {
+        matches!(&self.storage, TextureStorage::Owned(allocation) if allocation.gdi_compatible)
+    }
+
     pub fn device(&self) -> Device {
         self.device.clone()
     }
@@ -586,6 +590,9 @@ impl ImmediateContext {
         target: &RenderTargetView,
         color: [f32; 4],
     ) -> Result<()> {
+        if let Some(texture) = target.1.texture() {
+            texture.check_keyed_access(self.0.context_state(), true)?;
+        }
         let predicate = self.active_predication()?;
         if let Some(buffer) = target.1.buffer() {
             if buffer.owner.is_mapped() {

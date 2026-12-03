@@ -66,6 +66,7 @@ pub(super) struct PreparedDraw {
     constants: [[Option<modern::BufferData>; CONSTANT_SLOTS]; 2],
     textures: [Vec<Option<modern::TextureView>>; DRAW_RESOURCE_STAGES],
     rotating_srvs: Vec<(Rc<crate::direct3d11::texture::ViewState>, usize)>,
+    keyed_resources: Vec<Rc<crate::dxgi::KeyedState>>,
     shader_resources: [Vec<Option<modern::StorageView>>; DRAW_RESOURCE_STAGES],
     pixel_uavs: [Option<modern::StorageView>; super::om_uav::UAV_SLOTS],
     pixel_storage_textures: Vec<Option<modern::StorageTextureView>>,
@@ -298,6 +299,7 @@ impl ContextState {
                 .iter()
                 .all(|(view, slot)| view.back_buffer_slot() == Some(*slot))
         {
+            prepared.check_keyed(self)?;
             return Ok(Some(prepared.clone()));
         }
         let stream_output = bindings
@@ -425,6 +427,13 @@ impl ContextState {
         ];
         let mut textures: [Vec<_>; DRAW_RESOURCE_STAGES] = Default::default();
         let mut rotating_srvs = Vec::new();
+        let mut keyed_resources: Vec<_> = bindings
+            .targets
+            .iter()
+            .flatten()
+            .chain(bindings.depth.iter())
+            .filter_map(|view| view.texture()?.keyed_state().cloned())
+            .collect();
         for texture in pipeline
             .textures()
             .iter()
@@ -453,6 +462,12 @@ impl ContextState {
                     textures[stage].resize(slot + 1, None);
                 }
                 textures[stage][slot] = Some(view.texture_view());
+                if let Some(keyed) = view
+                    .allocation()
+                    .and_then(|allocation| allocation.keyed_state())
+                {
+                    keyed_resources.push(keyed.clone());
+                }
                 if let Some(physical_slot) = view.back_buffer_slot() {
                     rotating_srvs.push((view.clone(), physical_slot));
                 }
@@ -509,6 +524,9 @@ impl ContextState {
                     pixel_storage_textures.resize(slot + 1, None);
                 }
                 pixel_storage_textures[slot] = Some(view);
+                if let Some(keyed) = bindings.om.keyed_texture(slot) {
+                    keyed_resources.push(keyed.clone());
+                }
             }
         }
         let mut samplers = [[None; SAMPLER_SLOTS]; DRAW_RESOURCE_STAGES];
@@ -611,6 +629,7 @@ impl ContextState {
             constants,
             textures,
             rotating_srvs,
+            keyed_resources,
             shader_resources,
             pixel_uavs,
             pixel_storage_textures,
@@ -634,6 +653,7 @@ impl ContextState {
                     .unwrap_or_default(),
             ),
         });
+        prepared.check_keyed(self)?;
         bindings.prepared = Some(prepared.clone());
         Ok(Some(prepared))
     }
@@ -939,6 +959,17 @@ impl ImmediateContext {
 }
 
 impl PreparedDraw {
+    fn check_keyed(&self, context: &ContextState) -> Result<()> {
+        if self
+            .keyed_resources
+            .iter()
+            .any(|keyed| !keyed.allows(context))
+        {
+            return Err(Error::INVALID_CALL);
+        }
+        Ok(())
+    }
+
     fn texture_bindings(&self, stage: dxbc::ResourceStage) -> modern::TextureBindings<'_> {
         let stage = resource_index(stage).unwrap();
         modern::TextureBindings {

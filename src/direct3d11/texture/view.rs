@@ -51,7 +51,7 @@ impl ViewState {
         }
     }
 
-    pub(super) fn allocation(&self) -> Option<&Allocation> {
+    pub(in crate::direct3d11) fn allocation(&self) -> Option<&Allocation> {
         match &self.resource {
             ViewResource::Owned { allocation, .. } => Some(allocation),
             ViewResource::BackBuffer { .. } => None,

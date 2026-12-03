@@ -21,6 +21,14 @@ pub(in crate::direct3d11) struct TypedView {
 }
 
 impl TypedView {
+    pub(in crate::direct3d11) fn keyed_state(&self) -> Option<&Rc<crate::dxgi::KeyedState>> {
+        self.allocation.keyed_state()
+    }
+
+    pub(in crate::direct3d11) fn covers(&self, image: &Image) -> bool {
+        self.images.iter().any(|bound| bound.id() == image.id())
+    }
+
     pub(in crate::direct3d11) fn packet(&self) -> StorageTextureView {
         StorageTextureView {
             images: self.images.clone(),
@@ -284,6 +292,9 @@ impl ImmediateContext {
     ) -> Result<()> {
         self.0.dxgi_device().check_renderer(renderer)?;
         self.check_clear_texture_uav(view, clear)?;
+        view.1
+            .allocation
+            .check_keyed_access(self.0.context_state(), true)?;
         let mut values = clear.words();
         let format = match view.format() {
             PixelFormat::Typed(format) => format,

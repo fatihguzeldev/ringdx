@@ -357,6 +357,9 @@ impl ImmediateContext {
         if depth.is_none() && stencil.is_none() {
             return Ok(());
         }
+        if let Some(texture) = view.1.texture() {
+            texture.check_keyed_access(self.0.context_state(), true)?;
+        }
         let depth = depth.map(|z| z.clamp(0.0, 1.0));
         let predicate = self.active_predication()?;
         for image in view.1.images() {

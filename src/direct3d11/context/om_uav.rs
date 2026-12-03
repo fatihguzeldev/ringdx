@@ -62,6 +62,20 @@ impl OutputUavs {
         changed
     }
 
+    pub(in crate::direct3d11) fn unbind_texture_image(
+        &mut self,
+        image: &crate::graphics::Image,
+    ) -> bool {
+        let mut changed = false;
+        for slot in &mut self.0 {
+            if matches!(slot, Some(UavBinding::Texture(bound)) if bound.covers(image)) {
+                *slot = None;
+                changed = true;
+            }
+        }
+        changed
+    }
+
     pub(super) fn buffer_packet(
         &self,
         usage: StorageUse,
@@ -79,6 +93,13 @@ impl OutputUavs {
             Some(UavBinding::Texture(view)) => Ok(Some(view.packet())),
             Some(UavBinding::Buffer(_)) => Err(Error::INVALID_CALL),
             None => Ok(None),
+        }
+    }
+
+    pub(super) fn keyed_texture(&self, slot: usize) -> Option<&Rc<crate::dxgi::KeyedState>> {
+        match self.0[slot].as_ref()? {
+            UavBinding::Texture(view) => view.keyed_state(),
+            UavBinding::Buffer(_) => None,
         }
     }
 

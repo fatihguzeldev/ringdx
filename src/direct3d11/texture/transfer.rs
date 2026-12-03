@@ -308,6 +308,8 @@ impl ImmediateContext {
         {
             return Err(Error::UNSUPPORTED);
         }
+        dest.check_keyed_access(true)?;
+        source.check_keyed_access(false)?;
         Ok(())
     }
 }

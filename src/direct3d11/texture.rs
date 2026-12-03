@@ -95,8 +95,11 @@ pub(super) struct Allocation {
     pub(super) sample_pattern: SamplePattern,
     pub(super) guest_generate_mips: Option<bool>,
     pub(super) guest_resource_clamp: bool,
+    pub(super) gdi_compatible: bool,
     pub(super) min_lod: std::cell::Cell<f32>,
     pub(super) shared: Option<Rc<super::sharing::SharedTexture>>,
+    pub(super) shared_handle: Option<crate::direct3d::programmed::SharedToken>,
+    pub(super) shared_read_only: bool,
     dimension: TextureDimension,
     layers: u32,
 }
@@ -224,21 +227,30 @@ impl Device {
     pub(super) fn adopt_shared_texture(
         &self,
         shared: Rc<super::sharing::SharedTexture>,
+        handle: crate::direct3d::programmed::SharedToken,
+        read_only: bool,
     ) -> Texture2D {
+        let mut desc = shared.desc;
+        if read_only {
+            desc.bind.0 &= TextureBind::SHADER_RESOURCE.0;
+        }
         Texture2D {
             device: self.clone(),
             storage: TextureStorage::Owned(Rc::new(Allocation {
-                desc: shared.desc,
+                desc,
                 levels: vec![shared.image.clone()],
                 typeless_depth: shared.depth,
                 typeless_color: shared.family,
                 sample_pattern: shared.sample_pattern,
                 guest_generate_mips: Some(false),
                 guest_resource_clamp: false,
+                gdi_compatible: false,
                 min_lod: Default::default(),
                 dimension: TextureDimension::D2,
                 layers: 1,
                 shared: Some(shared),
+                shared_handle: Some(handle),
+                shared_read_only: read_only,
             })),
         }
     }
@@ -547,8 +559,11 @@ impl Device {
             sample_pattern: pattern,
             guest_generate_mips: None,
             guest_resource_clamp: false,
+            gdi_compatible: false,
             min_lod: Default::default(),
             shared: None,
+            shared_handle: None,
+            shared_read_only: false,
             dimension,
             layers,
         };
@@ -693,6 +708,7 @@ impl ImmediateContext {
         else {
             return Ok(());
         };
+        texture.check_keyed_access(true)?;
         self.update_image(renderer, image, region, &rows)
     }
 
@@ -738,6 +754,7 @@ impl ImmediateContext {
 
 pub(super) struct TextureUpdate {
     image: Image,
+    shared_storage: Option<TextureStorage>,
     region: Rect,
     bytes: Vec<u8>,
     row_pitch: u32,
@@ -770,6 +787,7 @@ impl TextureUpdate {
         rows.copy_into(&mut bytes, rows.row_bytes);
         Ok(Some(Self {
             image: image.clone(),
+            shared_storage: texture.shared_token().map(|_| texture.storage.clone()),
             region,
             bytes,
             row_pitch: rows.row_bytes as u32,
@@ -781,6 +799,9 @@ impl TextureUpdate {
         context: &ImmediateContext,
         renderer: &mut impl Renderer,
     ) -> Result<()> {
+        if let Some(storage) = &self.shared_storage {
+            storage.check_keyed_access(context.0.context_state(), true)?;
+        }
         let rows = Rows::new(
             self.region.right - self.region.left,
             self.region.bottom - self.region.top,

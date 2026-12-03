@@ -4,6 +4,7 @@ use super::{
     VertexShader, resources::BufferStorage, shader::LayoutState,
 };
 use crate::{
+    dxgi::KeyedState,
     graphics::{
         Cull, DeviceLimits, Image,
         modern::InputTopology,
@@ -17,7 +18,7 @@ use crate::{
 };
 use std::{
     cell::{OnceCell, RefCell},
-    rc::Rc,
+    rc::{Rc, Weak},
 };
 
 mod draw;
@@ -37,6 +38,7 @@ pub(super) const CONSTANT_SLOTS: usize = 14;
 
 pub(super) struct ContextState {
     pub(super) bindings: RefCell<Bindings>,
+    keyed_resources: RefCell<Vec<Weak<KeyedState>>>,
     pub(super) samplers: super::sampler::SamplerCache,
     output_states: output::StateObjects,
     pub(super) limits: DeviceLimits,
@@ -55,6 +57,7 @@ impl ContextState {
     pub(super) fn new(limits: DeviceLimits) -> Self {
         Self {
             bindings: RefCell::default(),
+            keyed_resources: RefCell::default(),
             samplers: Default::default(),
             output_states: Default::default(),
             limits,
@@ -74,6 +77,43 @@ impl ContextState {
         if change(&mut bindings) {
             bindings.prepared = None;
         }
+    }
+
+    pub(super) fn track_keyed(&self, backing: &Rc<KeyedState>) -> Result<()> {
+        let mut resources = self.keyed_resources.borrow_mut();
+        resources.retain(|resource| resource.strong_count() != 0);
+        if resources
+            .iter()
+            .all(|resource| resource.as_ptr() != Rc::as_ptr(backing))
+        {
+            resources.try_reserve(1).map_err(|_| Error::OUT_OF_MEMORY)?;
+            resources.push(Rc::downgrade(backing));
+        }
+        Ok(())
+    }
+
+    pub(super) fn unbind_shared_image(&self, image: &Image) {
+        self.update(|bindings| {
+            let mut changed = bindings.resources.unbind_if(|view| view.covers(image));
+            bindings
+                .compute
+                .unbind_texture_if(|view| view.covers(image));
+            bindings.compute.unbind_texture_output_image(image);
+            changed |= bindings.om.unbind_texture_image(image);
+            for target in bindings
+                .targets
+                .iter_mut()
+                .chain(std::iter::once(&mut bindings.depth))
+            {
+                if target.as_ref().is_some_and(|target| {
+                    target.images().iter().any(|bound| bound.id() == image.id())
+                }) {
+                    *target = None;
+                    changed = true;
+                }
+            }
+            changed
+        });
     }
 
     pub(super) fn texture_mapped(&self, image: &Image) {
@@ -112,6 +152,19 @@ impl ContextState {
                     .flatten()
                     .any(|bound| Rc::ptr_eq(bound, resource))
         });
+    }
+}
+
+impl Drop for ContextState {
+    fn drop(&mut self) {
+        for backing in self
+            .keyed_resources
+            .get_mut()
+            .iter()
+            .filter_map(Weak::upgrade)
+        {
+            backing.owner_retired();
+        }
     }
 }
 

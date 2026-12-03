@@ -1,19 +1,26 @@
 use super::{
     DepthTextureFormat, Device, Error, Image, Result, SamplePattern, Texture2D, Texture2DDesc,
-    TextureStorage, TextureUsage,
+    TextureStorage, TextureUsage, context::ContextState,
 };
 use crate::{
     direct3d::programmed::{SharedToken, new_shared_token},
-    graphics::{DeviceLoss, modern::TextureDimension},
+    dxgi::{self, KeyedOwner, KeyedState, KeyedWait},
+    graphics::{DeviceLoss, Renderer, modern::TextureDimension},
 };
 use std::{
     cell::RefCell,
     collections::HashMap,
+    future::Future,
     rc::{Rc, Weak},
 };
 
 #[derive(Clone, Default)]
-pub struct SharedTextures(Rc<RefCell<HashMap<SharedToken, Weak<SharedTexture>>>>);
+pub struct SharedTextures(Rc<RefCell<HashMap<SharedToken, SharedHandle>>>);
+
+struct SharedHandle {
+    backing: Weak<SharedTexture>,
+    read_only: bool,
+}
 
 pub(super) struct SharedTexture {
     pub(super) desc: Texture2DDesc,
@@ -21,18 +28,26 @@ pub(super) struct SharedTexture {
     pub(super) family: Option<super::texture::ColorFamily>,
     pub(super) depth: Option<DepthTextureFormat>,
     pub(super) sample_pattern: SamplePattern,
-    token: SharedToken,
+    pub(super) keyed: Option<Rc<KeyedState>>,
     adapter: u64,
     backend: Option<DeviceLoss>,
 }
 
 impl SharedTextures {
     pub fn export(&self, texture: &mut Texture2D) -> Result<()> {
-        self.check_or_export(texture, true)
+        self.check_or_export(texture, false, true)
+    }
+
+    pub fn export_keyed(&self, texture: &mut Texture2D) -> Result<()> {
+        self.check_or_export(texture, true, true)
     }
 
     pub(super) fn validate_export(&self, texture: &mut Texture2D) -> Result<()> {
-        self.check_or_export(texture, false)
+        self.check_or_export(texture, false, false)
+    }
+
+    pub(super) fn validate_keyed_export(&self, texture: &mut Texture2D) -> Result<()> {
+        self.check_or_export(texture, true, false)
     }
 
     #[cfg(test)]
@@ -40,7 +55,7 @@ impl SharedTextures {
         self.0.borrow().len()
     }
 
-    fn check_or_export(&self, texture: &mut Texture2D, export: bool) -> Result<()> {
+    fn check_or_export(&self, texture: &mut Texture2D, keyed: bool, export: bool) -> Result<()> {
         let device = texture.device.dxgi_device();
         device.check_live()?;
         if texture.dimension() != TextureDimension::D2 {
@@ -55,6 +70,7 @@ impl SharedTextures {
             || allocation.levels[0].sample_count() != 1
             || allocation.desc.usage != TextureUsage::Default
             || allocation.shared.is_some()
+            || keyed && allocation.gdi_compatible
         {
             return Err(Error::INVALID_ARGUMENT);
         }
@@ -63,7 +79,7 @@ impl SharedTextures {
         }
         let mut registry = self.0.borrow_mut();
         if registry.len() == registry.capacity() {
-            registry.retain(|_, entry| entry.strong_count() != 0);
+            registry.retain(|_, entry| entry.backing.strong_count() != 0);
         }
         registry.try_reserve(1).map_err(|_| Error::OUT_OF_MEMORY)?;
         let token = new_shared_token().map_err(|_| Error::OUT_OF_MEMORY)?;
@@ -73,17 +89,56 @@ impl SharedTextures {
             family: allocation.typeless_color,
             depth,
             sample_pattern: allocation.sample_pattern,
-            token,
+            keyed: keyed.then(|| Rc::new(KeyedState::new(device.backend().cloned()))),
             adapter: device.adapter().desc().luid,
             backend: device.backend().cloned(),
         });
-        registry.insert(token, Rc::downgrade(&shared));
+        if let Some(keyed) = &shared.keyed {
+            texture.device.context_state().track_keyed(keyed)?;
+        }
+        registry.insert(
+            token,
+            SharedHandle {
+                backing: Rc::downgrade(&shared),
+                read_only: false,
+            },
+        );
+        allocation.shared_handle = Some(token);
         allocation.shared = Some(shared);
         Ok(())
     }
 
+    pub fn export_read_only(&self, texture: &Texture2D) -> Result<SharedToken> {
+        texture.device.dxgi_device().check_live()?;
+        let token = texture.shared_token().ok_or(Error::INVALID_ARGUMENT)?;
+        let mut registry = self.0.borrow_mut();
+        let shared = registry
+            .get(&token)
+            .filter(|entry| !entry.read_only)
+            .and_then(|entry| entry.backing.upgrade())
+            .ok_or(Error::INVALID_ARGUMENT)?;
+        if registry.len() == registry.capacity() {
+            registry.retain(|_, entry| entry.backing.strong_count() != 0);
+        }
+        registry.try_reserve(1).map_err(|_| Error::OUT_OF_MEMORY)?;
+        let token = new_shared_token().map_err(|_| Error::OUT_OF_MEMORY)?;
+        registry.insert(
+            token,
+            SharedHandle {
+                backing: Rc::downgrade(&shared),
+                read_only: true,
+            },
+        );
+        Ok(token)
+    }
+
     pub fn open(&self, device: &Device, token: SharedToken) -> Result<Option<Texture2D>> {
-        let Some(shared) = self.0.borrow().get(&token).and_then(Weak::upgrade) else {
+        let Some((shared, read_only)) = self.0.borrow().get(&token).and_then(|entry| {
+            entry
+                .backing
+                .upgrade()
+                .map(|backing| (backing, entry.read_only))
+        }) else {
             return Ok(None);
         };
         let dxgi = device.dxgi_device();
@@ -91,18 +146,308 @@ impl SharedTextures {
             return Err(Error::INVALID_ARGUMENT);
         }
         dxgi.check_backend(shared.backend.as_ref())?;
-        Ok(Some(device.adopt_shared_texture(shared)))
+        if let Some(keyed) = &shared.keyed {
+            device.context_state().track_keyed(keyed)?;
+        }
+        Ok(Some(device.adopt_shared_texture(shared, token, read_only)))
     }
 }
 
 impl Texture2D {
     pub fn shared_token(&self) -> Option<SharedToken> {
         match &self.storage {
-            TextureStorage::Owned(allocation) => {
-                allocation.shared.as_ref().map(|shared| shared.token)
-            }
+            TextureStorage::Owned(allocation) => allocation.shared_handle,
             TextureStorage::Shared(lease) => Some(lease.token()),
             TextureStorage::BackBuffer(_) => None,
         }
+    }
+
+    pub fn keyed_mutex(&self) -> Option<KeyedMutex> {
+        let TextureStorage::Owned(allocation) = &self.storage else {
+            return None;
+        };
+        let shared = allocation.shared.as_ref()?;
+        Some(KeyedMutex {
+            texture: self.clone(),
+            state: shared.keyed.as_ref()?.clone(),
+        })
+    }
+
+    pub fn is_shared_read_only(&self) -> bool {
+        matches!(&self.storage, TextureStorage::Owned(owned) if owned.shared_read_only)
+    }
+
+    pub(crate) fn check_keyed_access(&self, writing: bool) -> Result<()> {
+        self.storage
+            .check_keyed_access(self.device.context_state(), writing)
+    }
+}
+
+impl TextureStorage {
+    pub(super) fn keyed_state(&self) -> Option<&Rc<KeyedState>> {
+        match self {
+            Self::Owned(allocation) => allocation.keyed_state(),
+            _ => None,
+        }
+    }
+
+    pub(super) fn check_keyed_access(&self, context: &ContextState, writing: bool) -> Result<()> {
+        if let Self::Owned(allocation) = self {
+            allocation.check_keyed_access(context, writing)?;
+        }
+        Ok(())
+    }
+}
+
+impl super::texture::Allocation {
+    pub(super) fn keyed_state(&self) -> Option<&Rc<KeyedState>> {
+        self.shared.as_ref()?.keyed.as_ref()
+    }
+
+    pub(super) fn check_keyed_access(&self, context: &ContextState, writing: bool) -> Result<()> {
+        if writing && self.shared_read_only {
+            return Err(Error(0x8007_0005));
+        }
+        if let Some(keyed) = self.keyed_state()
+            && !keyed.allows(context)
+        {
+            return Err(Error::INVALID_CALL);
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone)]
+pub struct KeyedMutex {
+    texture: Texture2D,
+    state: Rc<KeyedState>,
+}
+
+pub struct PendingKeyedAcquire {
+    wait: KeyedWait,
+    _device: Device,
+}
+
+impl PendingKeyedAcquire {
+    pub async fn wait(self, deadline: impl Future<Output = ()>) -> dxgi::Result<()> {
+        self.wait.wait(deadline).await
+    }
+}
+
+impl KeyedMutex {
+    fn owner(&self) -> KeyedOwner {
+        Rc::<ContextState>::downgrade(&self.texture.device.1)
+    }
+
+    pub fn try_acquire(&self, key: u64) -> dxgi::Result<()> {
+        self.state.try_acquire(&self.owner(), key)
+    }
+
+    pub fn begin_acquire(&self, key: u64) -> dxgi::Result<Option<PendingKeyedAcquire>> {
+        Ok(self
+            .state
+            .begin(&self.owner(), key)?
+            .map(|wait| PendingKeyedAcquire {
+                wait,
+                _device: self.texture.device(),
+            }))
+    }
+
+    pub async fn acquire(&self, key: u64, deadline: impl Future<Output = ()>) -> dxgi::Result<()> {
+        match self.begin_acquire(key)? {
+            Some(wait) => wait.wait(deadline).await,
+            None => Ok(()),
+        }
+    }
+
+    pub fn release(&self, renderer: &mut impl Renderer, key: u64) -> dxgi::Result<()> {
+        let device = &self.texture.device;
+        self.state.release(
+            &self.owner(),
+            key,
+            || {
+                device.dxgi_device().check_renderer(renderer)?;
+                // Every alias uses this queue. The submit precedes all work from the next owner.
+                renderer
+                    .submit_pending()
+                    .map_err(|error| device.dxgi_device().render_error(error))
+            },
+            || {
+                device
+                    .context_state()
+                    .unbind_shared_image(self.texture.image())
+            },
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        direct3d11::{TextureBind, TextureData},
+        graphics::{Clear, Draw, PixelFormat, RenderError},
+    };
+
+    #[derive(Default)]
+    struct Backend {
+        loss: DeviceLoss,
+        submissions: usize,
+    }
+
+    impl Renderer for Backend {
+        fn device_loss(&self) -> Option<DeviceLoss> {
+            Some(self.loss.clone())
+        }
+
+        fn draw(&mut self, _: Draw<'_>) -> std::result::Result<(), RenderError> {
+            panic!("unexpected legacy draw")
+        }
+
+        fn clear(&mut self, clear: Clear<'_>) -> std::result::Result<(), RenderError> {
+            let rgba = clear.color.unwrap();
+            let pixel = [rgba[2], rgba[1], rgba[0], rgba[3]].map(|value| (value * 255.) as u8);
+            clear
+                .target
+                .try_write(|bytes| bytes.copy_from_slice(&pixel))
+                .map_err(|_| RenderError::InvalidCall)
+        }
+
+        fn submit_pending(&mut self) -> std::result::Result<(), RenderError> {
+            self.submissions += 1;
+            Ok(())
+        }
+    }
+
+    fn setup() -> (Backend, Device, Device, SharedTextures, Texture2D) {
+        let backend = Backend::default();
+        let factory = dxgi::Factory::new(vec![dxgi::AdapterDesc::new(1)]).unwrap();
+        let adapter = factory.enum_adapter(0).unwrap();
+        let a = Device::new(adapter.clone(), &backend);
+        let b = Device::new(adapter, &backend);
+        let registry = SharedTextures::default();
+        let desc = Texture2DDesc {
+            width: 1,
+            height: 1,
+            mip_levels: 1,
+            format: PixelFormat::Argb8888,
+            bind: TextureBind::RENDER_TARGET | TextureBind::SHADER_RESOURCE,
+            usage: TextureUsage::Default,
+        };
+        let data = TextureData {
+            bytes: &[0; 4],
+            row_pitch: 4,
+        };
+        let mut texture = a.create_texture_2d(desc, Some(&[data])).unwrap();
+        registry.export_keyed(&mut texture).unwrap();
+        (backend, a, b, registry, texture)
+    }
+
+    #[test]
+    fn release_unbinds_aliased_views_and_seals_before_the_next_owner_draws() {
+        let (mut renderer, a, b, registry, texture) = setup();
+        let token = texture.shared_token().unwrap();
+        let same_device = registry.open(&a, token).unwrap().unwrap();
+        let other_device = registry.open(&b, token).unwrap().unwrap();
+        let context = a.immediate_context();
+        let a_target = a.create_render_target_view(&same_device).unwrap();
+        let b_target = b.create_render_target_view(&other_device).unwrap();
+        let a_mutex = texture.keyed_mutex().unwrap();
+        let b_mutex = other_device.keyed_mutex().unwrap();
+        let key = 0xf102_0304_0506_0708;
+        assert_eq!(texture.image().id(), other_device.image().id());
+        assert_eq!(
+            context.clear_render_target_view(&mut renderer, &a_target, [1., 0., 0., 1.]),
+            Err(Error::INVALID_CALL)
+        );
+        a_mutex.try_acquire(0).unwrap();
+        context.set_render_target(Some(&a_target)).unwrap();
+        context
+            .clear_render_target_view(&mut renderer, &a_target, [1., 0., 0., 1.])
+            .unwrap();
+        assert_eq!(
+            b_mutex.release(&mut renderer, key),
+            Err(dxgi::Error(0x8000_4005))
+        );
+        assert!(context.render_target().is_some());
+        assert_eq!(renderer.submissions, 0);
+        a_mutex.release(&mut renderer, key).unwrap();
+        assert!(context.render_target().is_none());
+        assert_eq!(renderer.submissions, 1);
+        b_mutex.try_acquire(key).unwrap();
+        b.immediate_context()
+            .clear_render_target_view(&mut renderer, &b_target, [0., 1., 0., 1.])
+            .unwrap();
+        assert_eq!(
+            a_mutex.release(&mut renderer, 0),
+            Err(dxgi::Error(0x8000_4005))
+        );
+        context.draw(&mut renderer, 3, 0).unwrap();
+        assert_eq!(
+            texture
+                .image()
+                .try_read(|bytes| <[u8; 4]>::try_from(bytes).unwrap())
+                .unwrap(),
+            [0, 255, 0, 255]
+        );
+        b_mutex.release(&mut renderer, 0).unwrap();
+    }
+
+    #[test]
+    fn replay_checks_current_ownership_and_read_only_rights() {
+        let (mut renderer, a, b, registry, texture) = setup();
+        let context = a.immediate_context();
+        let mut recording = a.create_deferred_context().unwrap();
+        recording
+            .update_texture_2d(
+                &texture,
+                0,
+                None,
+                TextureData {
+                    bytes: &[19, 23, 29, 31],
+                    row_pitch: 4,
+                },
+            )
+            .unwrap();
+        let list = recording.finish_command_list().unwrap();
+        let a_mutex = texture.keyed_mutex().unwrap();
+        assert_eq!(
+            context.execute_command_list(&mut renderer, &list),
+            Err(Error::INVALID_CALL)
+        );
+        a_mutex.try_acquire(0).unwrap();
+        context.execute_command_list(&mut renderer, &list).unwrap();
+        a_mutex.release(&mut renderer, 17).unwrap();
+
+        let readonly_token = registry.export_read_only(&texture).unwrap();
+        let readonly = registry.open(&b, readonly_token).unwrap().unwrap();
+        assert!(readonly.is_shared_read_only());
+        assert_eq!(readonly.shared_token(), Some(readonly_token));
+        assert_eq!(
+            registry.export_read_only(&readonly),
+            Err(Error::INVALID_ARGUMENT)
+        );
+        readonly.keyed_mutex().unwrap().try_acquire(17).unwrap();
+        let update = TextureData {
+            bytes: &[1, 2, 3, 4],
+            row_pitch: 4,
+        };
+        assert_eq!(
+            b.immediate_context()
+                .update_texture_2d(&mut renderer, &readonly, 0, None, update),
+            Err(Error(0x8007_0005))
+        );
+        assert_eq!(
+            readonly
+                .image()
+                .try_read(|bytes| <[u8; 4]>::try_from(bytes).unwrap())
+                .unwrap(),
+            [19, 23, 29, 31]
+        );
+        readonly
+            .keyed_mutex()
+            .unwrap()
+            .release(&mut renderer, 0)
+            .unwrap();
     }
 }

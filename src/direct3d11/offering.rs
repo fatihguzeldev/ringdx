@@ -428,3 +428,6 @@ impl Drop for Reclaim<'_> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

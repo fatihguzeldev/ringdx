@@ -471,6 +471,13 @@ impl AttachmentState {
         }
     }
 
+    fn is_offered(&self) -> bool {
+        self.buffer().map_or_else(
+            || self.images().iter().any(Image::is_offered),
+            |buffer| buffer.owner.is_offered(),
+        )
+    }
+
     fn sample_pattern(&self) -> SamplePattern {
         self.texture()
             .map_or(SamplePattern::Default, TextureStorage::sample_pattern)

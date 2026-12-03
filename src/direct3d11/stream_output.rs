@@ -147,6 +147,9 @@ impl Device {
             {
                 return Err(Error::INVALID_ARGUMENT);
             }
+            if target.buffer.1.is_offered() {
+                return Err(Error::INVALID_CALL);
+            }
             targets[slot] = Some((target.buffer.1.clone(), target.offset));
         }
         Ok(targets)

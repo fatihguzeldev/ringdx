@@ -35,6 +35,10 @@ pub(super) struct ResourceBindings {
 }
 
 impl ResourceBindings {
+    pub(super) fn unbind_offered(&mut self) {
+        self.unbind_matching(ShaderResource::is_offered);
+    }
+
     pub(super) fn unbind_if(&mut self, overlaps: impl Fn(&ViewState) -> bool) -> bool {
         self.unbind_matching(
             |resource| matches!(resource, ShaderResource::Texture(view) if overlaps(view)),
@@ -124,6 +128,9 @@ impl ImmediateContext {
         let slot = slot as usize;
         if slot >= SHADER_RESOURCE_SLOTS {
             return Err(Error::INVALID_ARGUMENT);
+        }
+        if view.as_ref().is_some_and(ShaderResource::is_offered) {
+            return Err(Error::INVALID_CALL);
         }
         let mut bindings = self.context_state().bindings.borrow_mut();
         let view = view.filter(|view| match view {

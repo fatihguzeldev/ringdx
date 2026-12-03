@@ -204,6 +204,50 @@ pub(super) struct Bindings {
 }
 
 impl Bindings {
+    pub(super) fn unbind_offered(&mut self) {
+        self.resources.unbind_offered();
+        self.compute.unbind_offered();
+        self.om.unbind_offered();
+        for target in self
+            .targets
+            .iter_mut()
+            .chain(std::iter::once(&mut self.depth))
+        {
+            if target.as_ref().is_some_and(|target| target.is_offered()) {
+                *target = None;
+            }
+        }
+        for buffer in &mut self.stream_outputs {
+            if buffer.as_ref().is_some_and(|buffer| buffer.is_offered()) {
+                *buffer = None;
+            }
+        }
+        for binding in &mut self.vertex {
+            if binding
+                .as_ref()
+                .is_some_and(|binding| binding.resource.is_offered())
+            {
+                *binding = None;
+            }
+        }
+        if self
+            .index
+            .as_ref()
+            .is_some_and(|binding| binding.resource.is_offered())
+        {
+            self.index = None;
+        }
+        for binding in self.constants.iter_mut().flatten() {
+            if binding
+                .as_ref()
+                .is_some_and(|binding| binding.resource.is_offered())
+            {
+                *binding = None;
+            }
+        }
+        self.discard_prepared();
+    }
+
     pub(super) fn texture_output_overlaps(&self, view: &super::texture::ViewState) -> bool {
         self.compute.writes_texture(view)
             || self.om.writes_texture(view)
@@ -424,6 +468,15 @@ impl ImmediateContext {
             || depth.is_some_and(|view| !self.0.same_object(&view.0))
         {
             return Err(Error::INVALID_ARGUMENT);
+        }
+        if targets
+            .iter()
+            .flatten()
+            .map(|target| &target.1)
+            .chain(depth.map(|depth| &depth.1))
+            .any(|view| view.is_offered())
+        {
+            return Err(Error::INVALID_CALL);
         }
         let first_target = targets.iter().flatten().next().copied();
         let common = first_target
@@ -670,6 +723,9 @@ impl ImmediateContext {
         {
             return Err(Error::INVALID_ARGUMENT);
         }
+        if buffer.is_some_and(|buffer| buffer.1.is_offered()) {
+            return Err(Error::INVALID_CALL);
+        }
         Ok(())
     }
 
@@ -698,6 +754,9 @@ impl ImmediateContext {
             !self.0.same_object(&buffer.0) || !buffer.desc().bind.contains(flags)
         }) {
             return Err(Error::INVALID_ARGUMENT);
+        }
+        if buffer.is_some_and(|buffer| buffer.1.is_offered()) {
+            return Err(Error::INVALID_CALL);
         }
         Ok(buffer.map(|buffer| buffer.1.clone()))
     }

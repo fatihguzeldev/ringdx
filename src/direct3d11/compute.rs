@@ -141,6 +141,13 @@ pub(super) enum UavBinding {
 }
 
 impl UavBinding {
+    pub(super) fn is_offered(&self) -> bool {
+        match self {
+            Self::Buffer(view) => view.storage.is_offered(),
+            Self::Texture(view) => view.is_offered(),
+        }
+    }
+
     pub(super) fn from_view(view: super::OutputUav<'_>, device: &Device) -> Result<Self> {
         match view {
             super::OutputUav::Buffer(view) if device.same_object(&view.0) => {
@@ -272,6 +279,13 @@ pub(super) enum ShaderResource {
 }
 
 impl ShaderResource {
+    pub(super) fn is_offered(&self) -> bool {
+        match self {
+            Self::Buffer(view) => view.storage.is_offered(),
+            Self::Texture(view) => view.is_offered(),
+        }
+    }
+
     pub(super) fn same_view(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::Buffer(a), Self::Buffer(b)) => Rc::ptr_eq(a, b),
@@ -291,6 +305,24 @@ pub(super) struct ComputeBindings {
 }
 
 impl ComputeBindings {
+    pub(super) fn unbind_offered(&mut self) {
+        for slot in &mut self.resources {
+            if slot.as_ref().is_some_and(ShaderResource::is_offered) {
+                *slot = None;
+            }
+        }
+        for slot in &mut self.outputs {
+            if slot.as_ref().is_some_and(|view| view.storage.is_offered()) {
+                *slot = None;
+            }
+        }
+        for slot in &mut self.texture_outputs {
+            if slot.as_ref().is_some_and(|view| view.is_offered()) {
+                *slot = None;
+            }
+        }
+    }
+
     pub(super) fn unbind_buffer(&mut self, resource: &Rc<BufferStorage>) {
         for input in &mut self.resources {
             if matches!(input, Some(ShaderResource::Buffer(view)) if Rc::ptr_eq(&view.storage, resource))
@@ -594,6 +626,9 @@ impl ImmediateContext {
         if slot >= RESOURCES || view.is_some_and(|view| !self.0.same_object(&view.0)) {
             return Err(Error::INVALID_ARGUMENT);
         }
+        if view.is_some_and(|view| view.1.storage.is_offered()) {
+            return Err(Error::INVALID_CALL);
+        }
         let mut state = self.context_state().bindings.borrow_mut();
         let view = view.filter(|view| !state.streams_to(&view.1.storage));
         let view = view.filter(|view| !state.writes_buffer(&view.1.storage));
@@ -622,6 +657,9 @@ impl ImmediateContext {
         let slot = slot as usize;
         if slot >= RESOURCES || view.is_some_and(|view| !self.0.same_object(&view.0)) {
             return Err(Error::INVALID_ARGUMENT);
+        }
+        if view.is_some_and(|view| view.1.is_offered()) {
+            return Err(Error::INVALID_CALL);
         }
         let mut state = self.context_state().bindings.borrow_mut();
         let view = view.filter(|view| !state.texture_output_overlaps(&view.1));
@@ -701,6 +739,9 @@ impl ImmediateContext {
         let slot = slot as usize;
         if slot >= OUTPUTS || view.is_some_and(|view| !self.0.same_object(&view.0)) {
             return Err(Error::INVALID_ARGUMENT);
+        }
+        if view.is_some_and(|view| view.1.storage.is_offered()) {
+            return Err(Error::INVALID_CALL);
         }
         let mut state = self.context_state().bindings.borrow_mut();
         if let Some(view) = view {

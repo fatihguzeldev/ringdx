@@ -65,6 +65,10 @@ impl ViewState {
         }
     }
 
+    pub(in crate::direct3d11) fn is_offered(&self) -> bool {
+        self.levels().iter().any(Image::is_offered)
+    }
+
     pub(in crate::direct3d11) fn back_buffer_slot(&self) -> Option<usize> {
         match &self.resource {
             ViewResource::BackBuffer { buffer, .. } => Some(buffer.physical_index()),

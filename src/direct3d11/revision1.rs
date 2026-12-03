@@ -141,7 +141,7 @@ impl ImmediateContext {
         let mut bindings = context.bindings.borrow_mut();
         bindings.discard_prepared();
         let mut loaded = std::mem::take(&mut *next.1.inactive.borrow_mut());
-        loaded.discard_prepared();
+        loaded.unbind_offered();
         *previous.1.inactive.borrow_mut() = std::mem::replace(&mut *bindings, loaded);
         context.active_context.replace(Some(next.1.clone()));
     }

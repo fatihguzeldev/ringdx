@@ -36,6 +36,14 @@ type Counters = [Option<(BufferMemory, u32)>; UAV_SLOTS];
 pub(in crate::direct3d11) struct OutputUavs([Option<UavBinding>; UAV_SLOTS]);
 
 impl OutputUavs {
+    pub(super) fn unbind_offered(&mut self) {
+        for slot in &mut self.0 {
+            if slot.as_ref().is_some_and(UavBinding::is_offered) {
+                *slot = None;
+            }
+        }
+    }
+
     pub(in crate::direct3d11) fn unbind_buffer(&mut self, resource: &Rc<BufferStorage>) -> bool {
         let mut changed = false;
         for slot in &mut self.0 {
@@ -177,6 +185,9 @@ impl ImmediateContext {
                     continue;
                 };
                 let view = UavBinding::from_view(view, &self.0)?;
+                if view.is_offered() {
+                    return Err(Error::INVALID_CALL);
+                }
                 let index = start + index;
                 if outputs[..index]
                     .iter()

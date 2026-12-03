@@ -102,7 +102,11 @@ pub(super) struct BufferStorage {
 
 impl BufferStorage {
     pub(super) fn is_mapped(&self) -> bool {
-        self.mapped.get() || self.memory.is_offered()
+        self.mapped.get() || self.is_offered()
+    }
+
+    pub(super) fn is_offered(&self) -> bool {
+        self.memory.is_offered()
     }
 
     pub(super) fn snapshot(&self) -> Result<Rc<[u8]>> {

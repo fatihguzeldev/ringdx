@@ -21,6 +21,10 @@ pub(in crate::direct3d11) struct TypedView {
 }
 
 impl TypedView {
+    pub(super) fn is_offered(&self) -> bool {
+        self.images.iter().any(Image::is_offered)
+    }
+
     pub(in crate::direct3d11) fn keyed_state(&self) -> Option<&Rc<crate::dxgi::KeyedState>> {
         self.allocation.keyed_state()
     }
@@ -352,6 +356,9 @@ impl ImmediateContext {
         let slot = slot as usize;
         if slot >= OUTPUTS || view.is_some_and(|view| !self.0.same_object(&view.0)) {
             return Err(Error::INVALID_ARGUMENT);
+        }
+        if view.is_some_and(|view| view.1.is_offered()) {
+            return Err(Error::INVALID_CALL);
         }
         let mut state = self.context_state().bindings.borrow_mut();
         if let Some(view) = view {

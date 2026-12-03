@@ -1801,7 +1801,8 @@ mod extended_uav_tests {
             .unwrap();
         let mut banks = [0; UAV_SLOTS];
         banks[63] = 1;
-        let source = shader.specialize_software_uav_arena(&source, &PackedUavs { banks, count: 2 });
+        let source =
+            shader.specialize_software_uav_arena(&source, &PackedUavs { banks, count: 2 }, &[]);
         let shader = naga::front::wgsl::parse_str(&source)
             .unwrap_or_else(|error| panic!("{}", error.emit_to_string(&source)));
         naga::valid::Validator::new(

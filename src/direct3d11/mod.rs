@@ -11,7 +11,7 @@ use std::{ops::Range, rc::Rc};
 #[cfg(test)]
 #[allow(dead_code)]
 #[path = "../../tests/support/dxbc.rs"]
-mod test_dxbc;
+pub(crate) mod test_dxbc;
 
 type WeakNative = std::rc::Weak<dyn std::any::Any>;
 

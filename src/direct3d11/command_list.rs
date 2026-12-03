@@ -825,6 +825,7 @@ deferred_bindings! {
     fn set_vertex_buffer(slot: u32, buffer: Option<&Buffer>, stride: u32, offset: u32);
     fn set_index_buffer(buffer: Option<&Buffer>, format: IndexWidth, offset: u32);
     fn set_constant_buffer(stage: ShaderStage, slot: u32, buffer: Option<&Buffer>);
+    fn set_constant_buffer_range(stage: super::ConstantStage, slot: u32, buffer: Option<&Buffer>, range: Option<[u32; 2]>);
     fn set_viewport(viewport: Option<Viewport>);
     fn set_viewports(viewports: &[Viewport]);
     fn set_topology(topology: Option<Assembly>);

@@ -284,7 +284,6 @@ impl ShaderResource {
 #[derive(Clone, Default)]
 pub(super) struct ComputeBindings {
     pub(super) shader: Option<BoundShader<dxbc::ComputeShader>>,
-    constants: [Option<Rc<BufferStorage>>; CONSTANTS],
     resources: Vec<Option<ShaderResource>>,
     samplers: [Option<Rc<SamplerBinding>>; SAMPLERS],
     outputs: [Option<Rc<View>>; OUTPUTS],
@@ -577,28 +576,12 @@ impl ImmediateContext {
     }
 
     pub fn set_compute_constant_buffer(&self, slot: u32, buffer: Option<&Buffer>) -> Result<()> {
-        self.0.check_compute()?;
-        if buffer.is_some_and(|buffer| {
-            !self.0.same_object(&buffer.0) || !buffer.desc().bind.contains(BufferBind::CONSTANT)
-        }) {
-            return Err(Error::INVALID_ARGUMENT);
-        }
-        let mut bindings = self.context_state().bindings.borrow_mut();
-        let target = bindings
-            .compute
-            .constants
-            .get_mut(slot as usize)
-            .ok_or(Error::INVALID_ARGUMENT)?;
-        *target = buffer.map(|buffer| buffer.1.clone());
-        Ok(())
+        self.set_constant_buffer_range(super::ConstantStage::Compute, slot, buffer, None)
     }
 
     pub fn compute_constant_buffer(&self, slot: u32) -> Option<Buffer> {
-        let bindings = self.context_state().bindings.borrow();
-        Some(Buffer(
-            self.0.clone(),
-            bindings.compute.constants.get(slot as usize)?.clone()?,
-        ))
+        self.constant_buffer_range(super::ConstantStage::Compute, slot)
+            .map(|(buffer, _)| buffer)
     }
 
     pub fn set_compute_shader_resource(
@@ -912,11 +895,9 @@ impl ImmediateContext {
         let mut constants = std::array::from_fn::<_, CONSTANTS, _>(|_| None);
         for reflected in shader.constant_buffers() {
             let slot = reflected.slot as usize;
-            if let Some(buffer) = &compute.constants[slot] {
-                if buffer.is_mapped() {
-                    return Err(Error::INVALID_CALL);
-                }
-                constants[slot] = Some(buffer.memory.clone());
+            if let Some(buffer) = &bindings.constants[super::ConstantStage::Compute as usize][slot]
+            {
+                constants[slot] = Some(buffer.memory()?);
             }
         }
         let mut shader_resources = std::array::from_fn::<_, RESOURCES, _>(|_| None);

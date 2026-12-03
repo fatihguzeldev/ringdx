@@ -1,9 +1,7 @@
 use super::{
-    Buffer, BufferBind, ClassInstance, ClassLinkage, Device, Error, FeatureLevel, ImmediateContext,
-    Result,
+    Buffer, ClassInstance, ClassLinkage, Device, Error, FeatureLevel, ImmediateContext, Result,
     class_linkage::{BoundShader, ShaderProgram},
-    context::{CONSTANT_SLOTS, replace},
-    resources::BufferStorage,
+    context::replace,
     shader::shader_error,
 };
 use crate::{graphics::modern::InputTopology, shaders::dxbc};
@@ -75,7 +73,6 @@ shader_handles! {
 pub(super) struct TessellationBindings {
     pub(super) hull: Option<BoundShader<dxbc::HullShader>>,
     pub(super) domain: Option<BoundShader<dxbc::DomainShader>>,
-    pub(super) constants: [[Option<Rc<BufferStorage>>; CONSTANT_SLOTS]; 2],
 }
 
 impl Device {
@@ -118,55 +115,21 @@ impl ImmediateContext {
     }
 
     pub fn set_hull_constant_buffer(&self, slot: u32, buffer: Option<&Buffer>) -> Result<()> {
-        self.set_tessellation_constant_buffer(0, slot, buffer)
+        self.set_constant_buffer_range(super::ConstantStage::Hull, slot, buffer, None)
     }
 
     pub fn set_domain_constant_buffer(&self, slot: u32, buffer: Option<&Buffer>) -> Result<()> {
-        self.set_tessellation_constant_buffer(1, slot, buffer)
+        self.set_constant_buffer_range(super::ConstantStage::Domain, slot, buffer, None)
     }
 
     pub fn hull_constant_buffer(&self, slot: u32) -> Option<Buffer> {
-        self.tessellation_constant_buffer(0, slot)
+        self.constant_buffer_range(super::ConstantStage::Hull, slot)
+            .map(|(buffer, _)| buffer)
     }
 
     pub fn domain_constant_buffer(&self, slot: u32) -> Option<Buffer> {
-        self.tessellation_constant_buffer(1, slot)
-    }
-
-    fn set_tessellation_constant_buffer(
-        &self,
-        stage: usize,
-        slot: u32,
-        buffer: Option<&Buffer>,
-    ) -> Result<()> {
-        self.0.dxgi_device().check_live()?;
-        let slot = slot as usize;
-        if slot >= CONSTANT_SLOTS
-            || buffer.is_some_and(|buffer| {
-                !self.0.same_object(&buffer.0) || !buffer.desc().bind.contains(BufferBind::CONSTANT)
-            })
-        {
-            return Err(Error::INVALID_ARGUMENT);
-        }
-        let buffer = buffer.map(|buffer| buffer.1.clone());
-        self.context_state().update(|bindings| {
-            replace(
-                &mut bindings.tessellation.constants[stage][slot],
-                buffer,
-                Rc::ptr_eq,
-            )
-        });
-        Ok(())
-    }
-
-    fn tessellation_constant_buffer(&self, stage: usize, slot: u32) -> Option<Buffer> {
-        let bindings = self.context_state().bindings.borrow();
-        Some(Buffer(
-            self.0.clone(),
-            bindings.tessellation.constants[stage]
-                .get(slot as usize)?
-                .clone()?,
-        ))
+        self.constant_buffer_range(super::ConstantStage::Domain, slot)
+            .map(|(buffer, _)| buffer)
     }
 }
 

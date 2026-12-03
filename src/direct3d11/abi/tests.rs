@@ -9,6 +9,9 @@ use std::{
     task::{Context, Poll, Waker},
 };
 
+#[path = "tests_revision1.rs"]
+mod revision1;
+
 #[path = "tests_dxgi.rs"]
 mod dxgi_surfaces;
 

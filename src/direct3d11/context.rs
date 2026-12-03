@@ -8,7 +8,7 @@ use crate::{
     graphics::{
         Cull, DeviceLimits, Image,
         modern::InputTopology,
-        modern::{COLOR_TARGET_SLOTS, RASTER_REGION_SLOTS, Viewport},
+        modern::{BufferData, BufferMemory, COLOR_TARGET_SLOTS, RASTER_REGION_SLOTS, Viewport},
         programmable::{Assembly, IndexWidth},
     },
     shaders::{
@@ -137,24 +137,11 @@ impl ContextState {
                     .as_ref()
                     .is_some_and(|bound| Rc::ptr_eq(&bound.resource, resource))
                 || bindings
-                    .geometry
-                    .constants
-                    .iter()
-                    .flatten()
-                    .any(|bound| Rc::ptr_eq(bound, resource))
-                || bindings
-                    .tessellation
                     .constants
                     .iter()
                     .flatten()
                     .flatten()
-                    .any(|bound| Rc::ptr_eq(bound, resource))
-                || bindings
-                    .constants
-                    .iter()
-                    .flatten()
-                    .flatten()
-                    .any(|bound| Rc::ptr_eq(bound, resource))
+                    .any(|bound| Rc::ptr_eq(&bound.resource, resource))
         });
     }
 }
@@ -187,7 +174,7 @@ pub(super) struct Bindings {
     output: output::OutputBindings,
     vertex: [Option<VertexBinding>; VERTEX_SLOTS],
     index: Option<IndexBinding>,
-    constants: [[Option<Rc<BufferStorage>>; CONSTANT_SLOTS]; 2],
+    pub(super) constants: [[Option<ConstantBinding>; CONSTANT_SLOTS]; 6],
     viewports: Rc<[Viewport]>,
     pub(super) topology: Option<InputTopology>,
     cull: Option<Cull>,
@@ -323,6 +310,48 @@ struct IndexBinding {
     resource: Rc<BufferStorage>,
     format: IndexWidth,
     offset: u32,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ConstantStage {
+    Vertex,
+    Pixel,
+    Geometry,
+    Hull,
+    Domain,
+    Compute,
+}
+
+impl From<ShaderStage> for ConstantStage {
+    fn from(stage: ShaderStage) -> Self {
+        match stage {
+            ShaderStage::Vertex => Self::Vertex,
+            ShaderStage::Pixel => Self::Pixel,
+        }
+    }
+}
+
+#[derive(Clone)]
+pub(super) struct ConstantBinding {
+    resource: Rc<BufferStorage>,
+    range: Option<[u32; 2]>,
+    view: Option<BufferMemory>,
+}
+
+impl ConstantBinding {
+    pub(super) fn draw_data(&self) -> Result<BufferData> {
+        match &self.view {
+            Some(_) => self.memory().map(BufferData::Device),
+            None => self.resource.draw_data(),
+        }
+    }
+
+    pub(super) fn memory(&self) -> Result<BufferMemory> {
+        if self.resource.is_mapped() {
+            return Err(Error::INVALID_CALL);
+        }
+        Ok(self.view.as_ref().unwrap_or(&self.resource.memory).clone())
+    }
 }
 
 fn stage_index(stage: ShaderStage) -> usize {
@@ -556,26 +585,88 @@ impl ImmediateContext {
         slot: u32,
         buffer: Option<&Buffer>,
     ) -> Result<()> {
-        let resource = self.bind_buffer(buffer, BufferBind::CONSTANT)?;
-        if slot as usize >= CONSTANT_SLOTS {
-            return Err(Error::INVALID_ARGUMENT);
-        }
+        self.set_constant_buffer_range(stage.into(), slot, buffer, None)
+    }
+
+    pub fn constant_buffer(&self, stage: ShaderStage, slot: u32) -> Option<Buffer> {
+        self.constant_buffer_range(stage.into(), slot)
+            .map(|(buffer, _)| buffer)
+    }
+
+    pub fn set_constant_buffer_range(
+        &self,
+        stage: ConstantStage,
+        slot: u32,
+        buffer: Option<&Buffer>,
+        range: Option<[u32; 2]>,
+    ) -> Result<()> {
+        self.check_constant_buffer_range(stage, slot, buffer, range)?;
+        let range = buffer.and(range);
         self.context_state().update(|bindings| {
-            replace(
-                &mut bindings.constants[stage_index(stage)][slot as usize],
-                resource,
-                Rc::ptr_eq,
-            )
+            let destination = &mut bindings.constants[stage as usize][slot as usize];
+            if match (destination.as_ref(), buffer) {
+                (None, None) => true,
+                (Some(old), Some(new)) => Rc::ptr_eq(&old.resource, &new.1) && old.range == range,
+                _ => false,
+            } {
+                return false;
+            }
+            *destination = buffer.map(|buffer| ConstantBinding {
+                resource: buffer.1.clone(),
+                range,
+                view: range.map(|[first, count]| {
+                    buffer
+                        .1
+                        .memory
+                        .constant_view(first.saturating_mul(16), count * 16)
+                }),
+            });
+            stage != ConstantStage::Compute
         });
         Ok(())
     }
 
-    pub fn constant_buffer(&self, stage: ShaderStage, slot: u32) -> Option<Buffer> {
+    pub(in crate::direct3d11) fn check_constant_buffer_range(
+        &self,
+        stage: ConstantStage,
+        slot: u32,
+        buffer: Option<&Buffer>,
+        range: Option<[u32; 2]>,
+    ) -> Result<()> {
+        self.0.dxgi_device().check_live()?;
+        if stage == ConstantStage::Compute
+            && self
+                .execution_feature_level()
+                .is_some_and(|level| level < FeatureLevel::Level11_0)
+        {
+            return Err(Error::UNSUPPORTED);
+        }
+        if slot >= CONSTANT_SLOTS as u32
+            || buffer.is_some_and(|buffer| {
+                !self.0.same_object(&buffer.0) || buffer.desc().bind != BufferBind::CONSTANT
+            })
+            || range.is_some_and(|[first, count]| {
+                !first.is_multiple_of(16) || !count.is_multiple_of(16) || count > 4096
+            })
+        {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        Ok(())
+    }
+
+    pub fn constant_buffer_range(
+        &self,
+        stage: ConstantStage,
+        slot: u32,
+    ) -> Option<(Buffer, [u32; 2])> {
         let bindings = self.context_state().bindings.borrow();
-        let resource = bindings.constants[stage_index(stage)]
+        let binding = bindings.constants[stage as usize]
             .get(slot as usize)?
-            .clone()?;
-        Some(Buffer(self.0.clone(), resource))
+            .as_ref()?;
+        Some((
+            Buffer(self.0.clone(), binding.resource.clone()),
+            binding.range.unwrap_or([0, 4096]),
+        ))
     }
 
     fn bind_buffer(

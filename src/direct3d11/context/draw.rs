@@ -577,7 +577,7 @@ impl ContextState {
                         plan.capture.constant_buffers(),
                     )?,
                     geometry_constants: capture_constants(
-                        &bindings.geometry.constants,
+                        &bindings.constants[super::ConstantStage::Geometry as usize],
                         plan.stage
                             .shader()
                             .map_or(&[], |shader| shader.constant_buffers()),
@@ -595,11 +595,11 @@ impl ContextState {
                         plan.capture.constant_buffers(),
                     )?,
                     hull_constants: capture_constants(
-                        &bindings.tessellation.constants[0],
+                        &bindings.constants[super::ConstantStage::Hull as usize],
                         plan.hull.constant_buffers(),
                     )?,
                     domain_constants: capture_constants(
-                        &bindings.tessellation.constants[1],
+                        &bindings.constants[super::ConstantStage::Domain as usize],
                         plan.domain.constant_buffers(),
                     )?,
                     plan,
@@ -1069,17 +1069,14 @@ impl PreparedDraw {
 }
 
 fn capture_constants(
-    memory: &[Option<Rc<super::super::resources::BufferStorage>>; CONSTANT_SLOTS],
+    memory: &[Option<super::ConstantBinding>; CONSTANT_SLOTS],
     constants: &[dxbc::ComputeConstantBuffer],
 ) -> Result<[Option<modern::BufferMemory>; CONSTANT_SLOTS]> {
     let mut result = std::array::from_fn(|_| None);
     for constant in constants {
         let slot = constant.slot as usize;
         if let Some(bound) = &memory[slot] {
-            if bound.is_mapped() {
-                return Err(Error::INVALID_CALL);
-            }
-            result[slot] = Some(bound.memory.clone());
+            result[slot] = Some(bound.memory()?);
         }
     }
     Ok(result)

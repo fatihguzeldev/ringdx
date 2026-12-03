@@ -296,10 +296,7 @@ impl Device {
             return Err(Error::INVALID_ARGUMENT);
         }
         if desc.bind.contains(BufferBind::CONSTANT) {
-            if desc.bind != BufferBind::CONSTANT
-                || desc.byte_width > 65_536
-                || !desc.byte_width.is_multiple_of(16)
-            {
+            if desc.bind != BufferBind::CONSTANT || !desc.byte_width.is_multiple_of(16) {
                 return Err(Error::INVALID_ARGUMENT);
             }
         } else if !(BufferBind::VERTEX

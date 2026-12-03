@@ -905,8 +905,13 @@ impl Renderer {
                     .get(constant.slot as usize)
                     .and_then(Option::as_ref);
                 let size = u64::from(constant.registers) * 16;
-                let buffer = self.compute_uniform(memory, size)?;
-                Ok((constant.slot + GEOMETRY_CONSTANT_BINDING_BASE, size, buffer))
+                let (buffer, offset) = self.compute_uniform_binding(memory, size)?;
+                Ok((
+                    constant.slot + GEOMETRY_CONSTANT_BINDING_BASE,
+                    size,
+                    buffer,
+                    offset,
+                ))
             })
             .collect::<Result<Vec<_>>>()?;
         let (layout, pipeline) = (&program.layout, &program.pipeline);
@@ -937,18 +942,16 @@ impl Renderer {
                     resource: buffer.as_entire_binding(),
                 })
                 .collect();
-            entries.extend(
-                uniforms
-                    .iter()
-                    .map(|(binding, size, buffer)| wgpu::BindGroupEntry {
-                        binding: *binding,
-                        resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                            buffer,
-                            offset: 0,
-                            size: std::num::NonZeroU64::new(*size),
-                        }),
+            entries.extend(uniforms.iter().map(|(binding, size, buffer, offset)| {
+                wgpu::BindGroupEntry {
+                    binding: *binding,
+                    resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                        buffer,
+                        offset: *offset,
+                        size: std::num::NonZeroU64::new(*size),
                     }),
-            );
+                }
+            }));
             if shader.uses_primitive_id() {
                 entries.push(wgpu::BindGroupEntry {
                     binding: 19,

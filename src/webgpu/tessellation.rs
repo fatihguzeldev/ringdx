@@ -806,11 +806,12 @@ impl Renderer {
             .map(|constant| {
                 let size = u64::from(constant.registers) * 16;
                 let memory = buffers.get(constant.slot as usize).and_then(Option::as_ref);
-                let buffer = self.compute_uniform(memory, size)?;
+                let (buffer, offset) = self.compute_uniform_binding(memory, size)?;
                 Ok(Constant {
                     binding: first + constant.slot,
                     size,
                     buffer,
+                    offset,
                 })
             })
             .collect()
@@ -821,6 +822,7 @@ struct Constant {
     binding: u32,
     size: u64,
     buffer: wgpu::Buffer,
+    offset: u64,
 }
 
 impl Compiled {
@@ -953,7 +955,7 @@ impl Stage {
                 binding: constant.binding,
                 resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
                     buffer: &constant.buffer,
-                    offset: 0,
+                    offset: constant.offset,
                     size: std::num::NonZeroU64::new(constant.size),
                 }),
             }))

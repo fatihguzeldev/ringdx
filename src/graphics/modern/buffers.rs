@@ -16,6 +16,7 @@ struct Contents {
     zero_on_create: bool,
     revision: Cell<u64>,
     cpu: RefCell<Option<Rc<[u8]>>>,
+    constant_view: Option<(BufferMemory, u32)>,
     #[cfg(any(test, target_arch = "wasm32"))]
     indirect: Option<RefCell<Option<Box<KnownWords>>>>,
 }
@@ -70,6 +71,7 @@ impl BufferMemory {
             zero_on_create,
             revision: Cell::new(0),
             cpu: RefCell::new(cpu),
+            constant_view: None,
             #[cfg(any(test, target_arch = "wasm32"))]
             indirect: _indirect.then(|| RefCell::new(None)),
         }))
@@ -84,11 +86,46 @@ impl BufferMemory {
     }
 
     pub fn revision(&self) -> u64 {
-        self.0.revision.get()
+        self.0
+            .constant_view
+            .as_ref()
+            .map_or_else(|| self.0.revision.get(), |(source, _)| source.revision())
     }
 
     pub fn cpu_contents(&self) -> Option<Rc<[u8]>> {
+        if let Some((source, offset)) = &self.0.constant_view {
+            if self.size() == 0 {
+                return Some(Rc::from([]));
+            }
+            let bytes = source.cpu_contents()?;
+            return Some(Rc::from(
+                &bytes[*offset as usize..(*offset + self.size()) as usize],
+            ));
+        }
         self.0.cpu.borrow().clone()
+    }
+
+    pub(crate) fn constant_view(&self, offset: u32, limit: u32) -> Self {
+        debug_assert!(self.0.constant_view.is_none());
+        let available = self.size().saturating_sub(offset);
+        Self(Rc::new(Contents {
+            id: NEXT_BUFFER.fetch_add(1, Ordering::Relaxed),
+            size: available.min(limit),
+            zero_on_create: false,
+            revision: Cell::new(0),
+            cpu: RefCell::default(),
+            constant_view: Some((self.clone(), offset)),
+            #[cfg(any(test, target_arch = "wasm32"))]
+            indirect: None,
+        }))
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn constant_source(&self) -> Option<(&BufferMemory, u32)> {
+        self.0
+            .constant_view
+            .as_ref()
+            .map(|(source, offset)| (source, *offset))
     }
 
     pub fn downgrade(&self) -> WeakBufferMemory {

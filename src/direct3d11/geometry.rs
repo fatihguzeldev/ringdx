@@ -1,8 +1,6 @@
 use super::{
-    Buffer, BufferBind, ClassInstance, ClassLinkage, Device, Error, FeatureLevel, ImmediateContext,
-    Result,
+    Buffer, ClassInstance, ClassLinkage, Device, Error, FeatureLevel, ImmediateContext, Result,
     class_linkage::{BoundShader, ShaderProgram},
-    resources::BufferStorage,
     shader::shader_error,
     stream_output,
 };
@@ -36,7 +34,6 @@ impl GeometryShader {
 #[derive(Clone, Default)]
 pub(super) struct GeometryBindings {
     pub(super) shader: Option<BoundShader<Program>>,
-    pub(super) constants: [Option<Rc<BufferStorage>>; super::context::CONSTANT_SLOTS],
 }
 
 impl Device {
@@ -214,30 +211,12 @@ impl ImmediateContext {
     }
 
     pub fn set_geometry_constant_buffer(&self, slot: u32, buffer: Option<&Buffer>) -> Result<()> {
-        self.0.dxgi_device().check_live()?;
-        if slot as usize >= super::context::CONSTANT_SLOTS
-            || buffer.is_some_and(|buffer| {
-                !self.0.same_object(&buffer.0) || !buffer.desc().bind.contains(BufferBind::CONSTANT)
-            })
-        {
-            return Err(Error::INVALID_ARGUMENT);
-        }
-        self.context_state().update(|bindings| {
-            super::context::replace(
-                &mut bindings.geometry.constants[slot as usize],
-                buffer.map(|buffer| buffer.1.clone()),
-                Rc::ptr_eq,
-            )
-        });
-        Ok(())
+        self.set_constant_buffer_range(super::ConstantStage::Geometry, slot, buffer, None)
     }
 
     pub fn geometry_constant_buffer(&self, slot: u32) -> Option<Buffer> {
-        let bindings = self.context_state().bindings.borrow();
-        Some(Buffer(
-            self.0.clone(),
-            bindings.geometry.constants.get(slot as usize)?.clone()?,
-        ))
+        self.constant_buffer_range(super::ConstantStage::Geometry, slot)
+            .map(|(buffer, _)| buffer)
     }
 
     pub fn geometry_shader(&self) -> Option<GeometryShader> {

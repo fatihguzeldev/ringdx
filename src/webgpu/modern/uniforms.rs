@@ -279,7 +279,9 @@ impl Source {
             BufferData::Device(memory) => Self::Device {
                 owner: memory.downgrade(),
                 id: memory.id(),
-                padded_revision: (u64::from(memory.size()) < size).then(|| memory.revision()),
+                padded_revision: (u64::from(memory.size()) < size
+                    || memory.constant_source().is_some())
+                .then(|| memory.revision()),
             },
         }
     }
@@ -408,14 +410,20 @@ impl Renderer {
             .map(|&binding| {
                 let size = bytes(binding);
                 match data(draw, binding) {
-                    Some(BufferData::Host(bytes)) => self.modern.uniforms.upload(
-                        &self.device,
-                        bytes,
-                        size,
-                        &mut self.stats.geometry_bytes_uploaded,
-                    ),
-                    Some(BufferData::Device(memory)) => self.compute_uniform(Some(memory), size),
-                    None => self.compute_uniform(None, size),
+                    Some(BufferData::Host(bytes)) => self
+                        .modern
+                        .uniforms
+                        .upload(
+                            &self.device,
+                            bytes,
+                            size,
+                            &mut self.stats.geometry_bytes_uploaded,
+                        )
+                        .map(|buffer| (buffer, 0)),
+                    Some(BufferData::Device(memory)) => {
+                        self.compute_uniform_binding(Some(memory), size)
+                    }
+                    None => self.compute_uniform_binding(None, size),
                 }
             })
             .collect::<Result<Vec<_>>>()?;
@@ -424,11 +432,11 @@ impl Renderer {
             .constants
             .iter()
             .zip(&buffers)
-            .map(|(&binding, buffer)| wgpu::BindGroupEntry {
+            .map(|(&binding, (buffer, offset))| wgpu::BindGroupEntry {
                 binding: binding.binding(),
                 resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
                     buffer,
-                    offset: 0,
+                    offset: *offset,
                     size: NonZeroU64::new(bytes(binding)),
                 }),
             })

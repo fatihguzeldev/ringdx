@@ -278,15 +278,16 @@ impl Renderer {
                 .constants
                 .get(constant.slot as usize)
                 .and_then(Option::as_ref);
-            let buffer = self.compute_uniform(memory, size)?;
             if packed_constants & (1 << constant.slot) != 0 {
+                let buffer = self.compute_uniform(memory, size)?;
                 arena_constants.push((buffer, size));
                 continue;
             }
+            let (buffer, offset) = self.compute_uniform_binding(memory, size)?;
             buffers.push(BoundBuffer {
                 binding: constant.slot,
                 buffer,
-                offset: 0,
+                offset,
                 size,
             });
         }
@@ -669,12 +670,31 @@ impl Renderer {
         self.compute.extra_ordered_passes = 0;
     }
 
+    pub(super) fn compute_uniform_binding(
+        &mut self,
+        memory: Option<&BufferMemory>,
+        size: u64,
+    ) -> Result<(wgpu::Buffer, u64)> {
+        if let Some(memory) = memory
+            && u64::from(memory.size()) >= size
+            && let Some((source, offset)) = memory.constant_source()
+            && offset.is_multiple_of(
+                self.limits
+                    .min_uniform_buffer_offset_alignment
+                    .max(self.limits.min_storage_buffer_offset_alignment),
+            )
+        {
+            return Ok((self.realize_buffer_memory(source)?, u64::from(offset)));
+        }
+        Ok((self.compute_uniform(memory, size)?, 0))
+    }
+
     pub(super) fn compute_uniform(
         &mut self,
         memory: Option<&BufferMemory>,
         size: u64,
     ) -> Result<wgpu::Buffer> {
-        let Some(memory) = memory else {
+        let Some(memory) = memory.filter(|memory| memory.size() != 0) else {
             if self
                 .compute
                 .zero_uniform
@@ -693,7 +713,7 @@ impl Renderer {
             }
             return Ok(self.compute.zero_uniform.as_ref().unwrap().clone());
         };
-        if u64::from(memory.size()) >= size {
+        if u64::from(memory.size()) >= size && memory.constant_source().is_none() {
             return self.realize_buffer_memory(memory);
         }
         if let Some(padded) = self.compute.padded.iter().find(|item| {
@@ -701,7 +721,8 @@ impl Renderer {
         }) {
             return Ok(padded.buffer.clone());
         }
-        let source = self.realize_buffer_memory(memory)?;
+        let (source, offset) = memory.constant_source().unwrap_or((memory, 0));
+        let source = self.realize_buffer_memory(source)?;
         self.flush()?;
         let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Direct3D padded compute uniform"),
@@ -713,7 +734,13 @@ impl Renderer {
             mapped_at_creation: false,
         });
         let mut encoder = self.device.create_command_encoder(&Default::default());
-        encoder.copy_buffer_to_buffer(&source, 0, &buffer, 0, u64::from(memory.size()));
+        encoder.copy_buffer_to_buffer(
+            &source,
+            u64::from(offset),
+            &buffer,
+            0,
+            u64::from(memory.size()).min(size),
+        );
         self.queue.submit([encoder.finish()]);
         if self.compute.padded.len() >= 16 {
             self.compute.padded.clear();

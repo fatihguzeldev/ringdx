@@ -728,19 +728,28 @@ impl Renderer {
         self.compute.extra_ordered_passes = 0;
     }
 
+    pub(super) fn direct_uniform_range<'a>(
+        &self,
+        memory: &'a BufferMemory,
+        size: u64,
+    ) -> Option<(&'a BufferMemory, u32)> {
+        let (source, offset) = memory.constant_source()?;
+        (u64::from(memory.size()) >= size
+            && offset.is_multiple_of(
+                self.limits
+                    .min_uniform_buffer_offset_alignment
+                    .max(self.limits.min_storage_buffer_offset_alignment),
+            ))
+        .then_some((source, offset))
+    }
+
     pub(super) fn compute_uniform_binding(
         &mut self,
         memory: Option<&BufferMemory>,
         size: u64,
     ) -> Result<(wgpu::Buffer, u64)> {
-        if let Some(memory) = memory
-            && u64::from(memory.size()) >= size
-            && let Some((source, offset)) = memory.constant_source()
-            && offset.is_multiple_of(
-                self.limits
-                    .min_uniform_buffer_offset_alignment
-                    .max(self.limits.min_storage_buffer_offset_alignment),
-            )
+        if let Some((source, offset)) =
+            memory.and_then(|memory| self.direct_uniform_range(memory, size))
         {
             return Ok((self.realize_buffer_memory(source)?, u64::from(offset)));
         }

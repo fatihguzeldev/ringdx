@@ -108,7 +108,7 @@ async function run() {
       if (counts[key] !== 0) throw Error(`${name}: unexpected ${key} = ${counts[key]}`);
     }
     if (!counts.renderPasses || !counts.constantGroupBinds ||
-        (!mode && counts.constantBindGroups)) {
+        counts.constantBindGroups) {
       throw Error(`${name}: unexpected pass/binding counts: ${JSON.stringify(counts)}`);
     }
     const ringdx = Array.from({ length: draws }, (_, draw) => {

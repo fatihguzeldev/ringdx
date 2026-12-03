@@ -266,10 +266,28 @@ struct Upload {
     buffer: wgpu::Buffer,
 }
 
+#[derive(PartialEq, Eq, Hash)]
+struct ResolvedBinding {
+    slot: u32,
+    buffer: wgpu::Buffer,
+    offset: u64,
+    size: u64,
+}
+
+#[derive(PartialEq, Eq, Hash)]
+struct ResolvedGroup {
+    layout: wgpu::BindGroupLayout,
+    bindings: Vec<ResolvedBinding>,
+}
+
+const RANGED_GROUP_LIMIT: usize = 64;
+
 #[derive(Default)]
 pub(super) struct Cache {
     buffers: HashMap<(*const u8, u64), Upload>,
     groups: [Option<(wgpu::BindGroupLayout, Rc<Bindings>)>; 2],
+    // A guest can recreate a view every draw while repeatedly binding the same GPU ranges.
+    ranged_groups: HashMap<ResolvedGroup, Rc<Bindings>>,
 }
 
 pub(super) struct Bindings {
@@ -291,7 +309,10 @@ impl Source {
         match data {
             BufferData::Host(bytes) => Self::Host(Rc::downgrade(bytes)),
             BufferData::Device(memory) => Self::Device {
-                owner: memory.downgrade(),
+                owner: memory
+                    .constant_source()
+                    .map_or(memory, |(source, _)| source)
+                    .downgrade(),
                 id: memory.id(),
                 padded_revision: (u64::from(memory.size()) < size
                     || memory.constant_source().is_some())
@@ -347,6 +368,7 @@ impl Bindings {
 
 impl Cache {
     pub(super) fn prune_bindings(&mut self) {
+        self.ranged_groups.retain(|_, binding| binding.live());
         for entry in &mut self.groups {
             if entry.as_ref().is_some_and(|(_, binding)| !binding.live()) {
                 *entry = None;
@@ -417,49 +439,77 @@ impl Renderer {
         {
             return Ok(bindings.clone());
         }
+        let mut has_range = false;
+        let mut needs_padding = false;
         let buffers = draw
             .pipeline
             .constants
             .iter()
             .map(|&binding| {
                 let size = bytes(binding);
-                match data(draw, binding) {
-                    Some(BufferData::Host(bytes)) => self
-                        .modern
-                        .uniforms
-                        .upload(
+                let (buffer, offset) = match data(draw, binding) {
+                    Some(BufferData::Host(bytes)) => {
+                        let buffer = self.modern.uniforms.upload(
                             &self.device,
                             bytes,
                             size,
                             &mut self.stats.geometry_bytes_uploaded,
-                        )
-                        .map(|buffer| (buffer, 0)),
-                    Some(BufferData::Device(memory)) => {
-                        self.compute_uniform_binding(Some(memory), size)
+                        )?;
+                        (buffer, 0)
                     }
-                    None => self.compute_uniform_binding(None, size),
-                }
+                    Some(BufferData::Device(memory)) => {
+                        if let Some((source, offset)) = self.direct_uniform_range(memory, size) {
+                            has_range = true;
+                            (self.realize_buffer_memory(source)?, u64::from(offset))
+                        } else {
+                            needs_padding |= memory.constant_source().is_some()
+                                || u64::from(memory.size()) < size;
+                            (self.compute_uniform(Some(memory), size)?, 0)
+                        }
+                    }
+                    None => (self.compute_uniform(None, size)?, 0),
+                };
+                Ok(ResolvedBinding {
+                    slot: binding.binding(),
+                    buffer,
+                    offset,
+                    size,
+                })
             })
             .collect::<Result<Vec<_>>>()?;
-        let entries: Vec<_> = draw
-            .pipeline
-            .constants
-            .iter()
-            .zip(&buffers)
-            .map(|(&binding, (buffer, offset))| wgpu::BindGroupEntry {
-                binding: binding.binding(),
-                resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                    buffer,
-                    offset: *offset,
-                    size: NonZeroU64::new(bytes(binding)),
-                }),
+        let resolved = ResolvedGroup {
+            layout: layout.clone(),
+            bindings: buffers,
+        };
+        // Keep revision-specific padding in the existing cache.
+        let cache_ranges = has_range && !needs_padding;
+        let cached = if cache_ranges {
+            self.modern.uniforms.ranged_groups.get(&resolved)
+        } else {
+            None
+        };
+        let group = if let Some(cached) = cached {
+            cached.group.clone()
+        } else {
+            let entries: Vec<_> = resolved
+                .bindings
+                .iter()
+                .map(|binding| wgpu::BindGroupEntry {
+                    binding: binding.slot,
+                    resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                        buffer: &binding.buffer,
+                        offset: binding.offset,
+                        size: NonZeroU64::new(binding.size),
+                    }),
+                })
+                .collect();
+            self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("Direct3D constant buffer bindings"),
+                layout,
+                entries: &entries,
             })
-            .collect();
-        let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("Direct3D constant buffer bindings"),
-            layout,
-            entries: &entries,
-        });
+        };
+        let cache_group = cache_ranges && cached.is_none();
         let bound = draw
             .pipeline
             .constants
@@ -467,6 +517,13 @@ impl Renderer {
             .map(|&binding| data(draw, binding).map(|data| Source::new(data, bytes(binding))))
             .collect();
         let bindings = Rc::new(Bindings { group, bound });
+        if cache_group {
+            let groups = &mut self.modern.uniforms.ranged_groups;
+            if groups.len() == RANGED_GROUP_LIMIT {
+                groups.clear();
+            }
+            groups.insert(resolved, bindings.clone());
+        }
         self.modern.uniforms.groups.rotate_right(1);
         self.modern.uniforms.groups[0] = Some((layout.clone(), bindings.clone()));
         Ok(bindings)

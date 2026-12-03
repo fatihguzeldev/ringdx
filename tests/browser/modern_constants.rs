@@ -397,25 +397,37 @@ impl Probe {
             };
             record[..16].copy_from_slice(bytemuck::bytes_of(&color));
         }
-        let ring = device
-            .create_buffer(
-                BufferDesc {
-                    byte_width: RANGES * alignment,
-                    bind: BufferBind::CONSTANT,
-                    usage: BufferUsage::Default,
-                },
-                Some(&data),
-            )
-            .map_err(js)?;
-        let bind = |range| {
+        let ring_desc = BufferDesc {
+            byte_width: RANGES * alignment,
+            bind: BufferBind::CONSTANT,
+            usage: BufferUsage::Default,
+        };
+        let ring = device.create_buffer(ring_desc, Some(&data)).map_err(js)?;
+        let bind = |ring: &ringdx::direct3d11::Buffer, range| {
             context
                 .set_constant_buffer_range(
                     ConstantStage::Vertex,
                     1,
-                    Some(&ring),
+                    Some(ring),
                     Some([range * alignment / 16, 16]),
                 )
                 .map_err(js)
+        };
+        let verify = async |renderer: &mut Renderer, expected: [u8; 4]| -> Result<(), JsValue> {
+            context
+                .copy_texture_2d(renderer, &staging, &output)
+                .map_err(js)?;
+            let map = context
+                .map_texture_2d(renderer, &staging, 0, 0, MapMode::Read)
+                .await
+                .map_err(js)?;
+            let actual = &map.bytes().unwrap()[..4];
+            if actual != expected {
+                return Err(js(format!(
+                    "Constant range produced {actual:?}, expected {expected:?}"
+                )));
+            }
+            map.unmap().map_err(js)
         };
         let now = || {
             clock
@@ -427,7 +439,7 @@ impl Probe {
         for (mode, expected) in [(0, [255, 0, 0, 255]), (1, [0, 255, 0, 255])] {
             let range = |draw: u32| if mode == 0 { 0 } else { draw % RANGES };
             for draw in 0..2 * RANGES {
-                bind(range(draw))?;
+                bind(&ring, range(draw))?;
                 context.draw(renderer, 3, 0).map_err(js)?;
             }
             renderer.wait().await.map_err(js)?;
@@ -435,7 +447,7 @@ impl Probe {
             phase.call1(&JsValue::UNDEFINED, &JsValue::from(mode))?;
             for draw in 0..DRAWS {
                 let start = now()?;
-                bind(range(draw))?;
+                bind(&ring, range(draw))?;
                 let bound = now()?;
                 context.draw(renderer, 3, 0).map_err(js)?;
                 let encoded = now()?;
@@ -454,20 +466,22 @@ impl Probe {
                     "Warm aligned constant ranges changed the draw, pipeline or transfer count",
                 ));
             }
-            context
-                .copy_texture_2d(renderer, &staging, &output)
-                .map_err(js)?;
-            let map = context
-                .map_texture_2d(renderer, &staging, 0, 0, MapMode::Read)
-                .await
-                .map_err(js)?;
-            if map.bytes().unwrap()[..4] != expected {
-                return Err(js(format!(
-                    "Constant range mode {mode} produced {:?}",
-                    &map.bytes().unwrap()[..4]
-                )));
-            }
-            map.unmap().map_err(js)?;
+            verify(renderer, expected).await?;
+        }
+
+        // Exercise both an updated revision and a different backing at an already cached offset.
+        let replacement = device.create_buffer(ring_desc, Some(&data)).map_err(js)?;
+        let start = ((RANGES - 1) * alignment) as usize;
+        data[start..start + 16].copy_from_slice(bytemuck::bytes_of(&[0f32, 0., 1., 1.]));
+        context.update_buffer(&ring, &data).map_err(js)?;
+        for (source, expected) in [
+            (&ring, [0, 0, 255, 255]),
+            (&replacement, [0, 255, 0, 255]),
+            (&ring, [0, 0, 255, 255]),
+        ] {
+            bind(source, RANGES - 1)?;
+            context.draw(renderer, 3, 0).map_err(js)?;
+            verify(renderer, expected).await?;
         }
         Ok(samples)
     }

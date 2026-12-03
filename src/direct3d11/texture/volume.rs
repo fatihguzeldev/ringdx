@@ -229,7 +229,7 @@ impl Device {
             min_lod: Default::default(),
             shared: None,
             shared_handle: None,
-            shared_read_only: false,
+            shared_access: crate::direct3d11::SharedResourceAccess::READ_WRITE,
             dimension: TextureDimension::D3,
             layers: desc.depth,
         };

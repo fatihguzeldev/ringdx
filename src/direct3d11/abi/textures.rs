@@ -21,6 +21,8 @@ const SHARED: u32 = 2;
 const RESOURCE_CLAMP: u32 = 0x80;
 const SHARED_KEYED_MUTEX: u32 = 0x100;
 const GDI_COMPATIBLE: u32 = 0x200;
+const SHARED_NTHANDLE: u32 = 0x800;
+const NT_KEYED: u32 = SHARED_NTHANDLE | SHARED_KEYED_MUTEX;
 
 impl Process {
     pub(super) fn create_texture(
@@ -44,7 +46,7 @@ impl Process {
         }
         let generate_mips = descriptor.generate_mips()?;
         let resource_clamp = descriptor.resource_clamp()?;
-        let sharing = descriptor.options().0 & (SHARED | SHARED_KEYED_MUTEX);
+        let sharing = descriptor.options().0 & (SHARED | NT_KEYED);
         let gdi_compatible = descriptor.options().0 & GDI_COMPATIBLE != 0;
         if gdi_compatible && !host.dxgi_gdi_available() {
             return Err(crate::dxgi::Error::UNSUPPORTED.into());
@@ -71,7 +73,7 @@ impl Process {
                 ..
             }) => {
                 if typeless_depth.is_some() && !staging_depth {
-                    if misc & !(4 | SHARED | RESOURCE_CLAMP | SHARED_KEYED_MUTEX) != 0 {
+                    if misc & !(4 | SHARED | RESOURCE_CLAMP | NT_KEYED) != 0 {
                         return Err(Error::UNSUPPORTED);
                     }
                     let mut texture = device.create_typeless_depth_texture_2d_with_pattern(
@@ -154,6 +156,8 @@ impl Process {
                 unreachable!()
             };
             match (sharing, address == 0) {
+                (NT_KEYED, true) => self.shared_textures.validate_nt_sharing(texture)?,
+                (NT_KEYED, false) => self.shared_textures.enable_nt_sharing(texture)?,
                 (SHARED_KEYED_MUTEX, true) => {
                     self.shared_textures.validate_keyed_export(texture)?
                 }
@@ -457,6 +461,7 @@ impl Process {
                 };
                 let misc = cube
                     | sharing
+                    | (u32::from(texture.shares_nt_backing()) * SHARED_NTHANDLE)
                     | (u32::from(texture.is_gdi_compatible()) * GDI_COMPATIBLE)
                     | match &texture.storage {
                         TextureStorage::Owned(allocation) => {
@@ -848,8 +853,10 @@ fn read_2d(host: &impl Host, address: u64) -> Result<Two> {
     if misc & SHARED_KEYED_MUTEX != 0 && misc & (SHARED | GDI_COMPATIBLE) != 0 {
         return Err(Error::INVALID_ARGUMENT);
     }
-    if misc & !(4 | GENERATE_MIPS | SHARED | RESOURCE_CLAMP | SHARED_KEYED_MUTEX | GDI_COMPATIBLE)
-        != 0
+    if misc & SHARED_NTHANDLE != 0 && misc & SHARED_KEYED_MUTEX == 0 {
+        return Err(Error::INVALID_ARGUMENT);
+    }
+    if misc & !(4 | GENERATE_MIPS | SHARED | RESOURCE_CLAMP | NT_KEYED | GDI_COMPATIBLE) != 0
         || misc & SHARED != 0 && misc & !GDI_COMPATIBLE != SHARED
     {
         return Err(Error::UNSUPPORTED);

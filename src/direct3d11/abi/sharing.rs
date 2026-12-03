@@ -76,7 +76,7 @@ impl Process {
                             || texture.is_shared_read_only()
                             || matches!(&texture.storage, TextureStorage::BackBuffer(buffer) if !buffer.is_writable()),
                         matches!(texture.storage, TextureStorage::BackBuffer(_)),
-                        texture.shared_token().is_some(),
+                        texture.shared_token().is_some() || texture.shares_nt_backing(),
                     ),
                     Object::Texture3D(texture) => (
                         texture.desc().bind.0,

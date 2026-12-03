@@ -8,14 +8,20 @@ use crate::{
     graphics::{DeviceLoss, Renderer, modern::TextureDimension},
 };
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::HashMap,
     future::Future,
     rc::{Rc, Weak},
 };
 
+mod nt;
+pub use nt::{SharedResourceAccess, SharedResourceHandle};
+
 #[derive(Clone, Default)]
-pub struct SharedTextures(Rc<RefCell<HashMap<SharedToken, SharedHandle>>>);
+pub struct SharedTextures {
+    legacy: Rc<RefCell<HashMap<SharedToken, SharedHandle>>>,
+    named: nt::Namespace,
+}
 
 struct SharedHandle {
     backing: Weak<SharedTexture>,
@@ -30,33 +36,48 @@ pub(super) struct SharedTexture {
     pub(super) sample_pattern: SamplePattern,
     pub(super) gdi_compatible: bool,
     pub(super) keyed: Option<Rc<KeyedState>>,
-    adapter: u64,
+    adapter: dxgi::Adapter,
     backend: Option<DeviceLoss>,
+    nt_exported: Option<Cell<bool>>,
 }
 
 impl SharedTextures {
     pub fn export(&self, texture: &mut Texture2D) -> Result<()> {
-        self.check_or_export(texture, false, true)
+        self.check_or_export(texture, false, false, true)
     }
 
     pub fn export_keyed(&self, texture: &mut Texture2D) -> Result<()> {
-        self.check_or_export(texture, true, true)
+        self.check_or_export(texture, true, false, true)
     }
 
     pub(super) fn validate_export(&self, texture: &mut Texture2D) -> Result<()> {
-        self.check_or_export(texture, false, false)
+        self.check_or_export(texture, false, false, false)
     }
 
     pub(super) fn validate_keyed_export(&self, texture: &mut Texture2D) -> Result<()> {
-        self.check_or_export(texture, true, false)
+        self.check_or_export(texture, true, false, false)
+    }
+
+    pub fn enable_nt_sharing(&self, texture: &mut Texture2D) -> Result<()> {
+        self.check_or_export(texture, true, true, true)
+    }
+
+    pub(super) fn validate_nt_sharing(&self, texture: &mut Texture2D) -> Result<()> {
+        self.check_or_export(texture, true, true, false)
     }
 
     #[cfg(test)]
     pub(super) fn registered_handles(&self) -> usize {
-        self.0.borrow().len()
+        self.legacy.borrow().len()
     }
 
-    fn check_or_export(&self, texture: &mut Texture2D, keyed: bool, export: bool) -> Result<()> {
+    fn check_or_export(
+        &self,
+        texture: &mut Texture2D,
+        keyed: bool,
+        nt: bool,
+        export: bool,
+    ) -> Result<()> {
         let device = texture.device.dxgi_device();
         device.check_live()?;
         if texture.dimension() != TextureDimension::D2 {
@@ -78,12 +99,16 @@ impl SharedTextures {
         if !export {
             return Ok(());
         }
-        let mut registry = self.0.borrow_mut();
-        if registry.len() == registry.capacity() {
-            registry.retain(|_, entry| entry.backing.strong_count() != 0);
-        }
-        registry.try_reserve(1).map_err(|_| Error::OUT_OF_MEMORY)?;
-        let token = new_shared_token().map_err(|_| Error::OUT_OF_MEMORY)?;
+        let mut registry = (!nt).then(|| self.legacy.borrow_mut());
+        let token = if let Some(registry) = registry.as_mut() {
+            if registry.len() == registry.capacity() {
+                registry.retain(|_, entry| entry.backing.strong_count() != 0);
+            }
+            registry.try_reserve(1).map_err(|_| Error::OUT_OF_MEMORY)?;
+            Some(new_shared_token().map_err(|_| Error::OUT_OF_MEMORY)?)
+        } else {
+            None
+        };
         let shared = Rc::new(SharedTexture {
             desc: allocation.desc,
             image: allocation.levels[0].clone(),
@@ -92,20 +117,23 @@ impl SharedTextures {
             sample_pattern: allocation.sample_pattern,
             gdi_compatible: allocation.gdi_compatible,
             keyed: keyed.then(|| Rc::new(KeyedState::new(device.backend().cloned()))),
-            adapter: device.adapter().desc().luid,
+            adapter: device.adapter().clone(),
             backend: device.backend().cloned(),
+            nt_exported: nt.then(Cell::default),
         });
         if let Some(keyed) = &shared.keyed {
             texture.device.context_state().track_keyed(keyed)?;
         }
-        registry.insert(
-            token,
-            SharedHandle {
-                backing: Rc::downgrade(&shared),
-                read_only: false,
-            },
-        );
-        allocation.shared_handle = Some(token);
+        if let Some((mut registry, token)) = registry.zip(token) {
+            registry.insert(
+                token,
+                SharedHandle {
+                    backing: Rc::downgrade(&shared),
+                    read_only: false,
+                },
+            );
+        }
+        allocation.shared_handle = token;
         allocation.shared = Some(shared);
         Ok(())
     }
@@ -113,7 +141,7 @@ impl SharedTextures {
     pub fn export_read_only(&self, texture: &Texture2D) -> Result<SharedToken> {
         texture.device.dxgi_device().check_live()?;
         let token = texture.shared_token().ok_or(Error::INVALID_ARGUMENT)?;
-        let mut registry = self.0.borrow_mut();
+        let mut registry = self.legacy.borrow_mut();
         let shared = registry
             .get(&token)
             .filter(|entry| !entry.read_only)
@@ -135,7 +163,7 @@ impl SharedTextures {
     }
 
     pub fn open(&self, device: &Device, token: SharedToken) -> Result<Option<Texture2D>> {
-        let Some((shared, read_only)) = self.0.borrow().get(&token).and_then(|entry| {
+        let Some((shared, read_only)) = self.legacy.borrow().get(&token).and_then(|entry| {
             entry
                 .backing
                 .upgrade()
@@ -144,18 +172,32 @@ impl SharedTextures {
             return Ok(None);
         };
         let dxgi = device.dxgi_device();
-        if dxgi.adapter().desc().luid != shared.adapter {
+        if dxgi.adapter().desc().luid != shared.adapter.desc().luid {
             return Err(Error::INVALID_ARGUMENT);
         }
         dxgi.check_backend(shared.backend.as_ref())?;
         if let Some(keyed) = &shared.keyed {
             device.context_state().track_keyed(keyed)?;
         }
-        Ok(Some(device.adopt_shared_texture(shared, token, read_only)))
+        let access = if read_only {
+            SharedResourceAccess::READ
+        } else {
+            SharedResourceAccess::READ_WRITE
+        };
+        Ok(Some(device.adopt_shared_texture(
+            shared,
+            Some(token),
+            access,
+        )))
     }
 }
 
 impl Texture2D {
+    pub fn shares_nt_backing(&self) -> bool {
+        matches!(&self.storage, TextureStorage::Owned(allocation)
+            if allocation.shared.as_ref().is_some_and(|shared| shared.nt_exported.is_some()))
+    }
+
     pub fn shared_token(&self) -> Option<SharedToken> {
         match &self.storage {
             TextureStorage::Owned(allocation) => allocation.shared_handle,
@@ -176,7 +218,7 @@ impl Texture2D {
     }
 
     pub fn is_shared_read_only(&self) -> bool {
-        matches!(&self.storage, TextureStorage::Owned(owned) if owned.shared_read_only)
+        matches!(&self.storage, TextureStorage::Owned(owned) if !owned.shared_access.writable())
     }
 
     pub(crate) fn check_keyed_access(&self, writing: bool) -> Result<()> {
@@ -207,7 +249,7 @@ impl super::texture::Allocation {
     }
 
     pub(super) fn check_keyed_access(&self, context: &ContextState, writing: bool) -> Result<()> {
-        if writing && self.shared_read_only {
+        if writing && !self.shared_access.writable() || !writing && !self.shared_access.readable() {
             return Err(Error(0x8007_0005));
         }
         if let Some(keyed) = self.keyed_state()

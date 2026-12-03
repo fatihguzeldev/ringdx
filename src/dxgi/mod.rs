@@ -34,6 +34,8 @@ impl Error {
     pub const NOT_CURRENTLY_AVAILABLE: Self = Self(0x887a0022);
     pub const WAS_STILL_DRAWING: Self = Self(0x887a000a);
     pub const OUT_OF_MEMORY: Self = Self(0x8007000e);
+    pub const INVALID_HANDLE: Self = Self(0x80070006);
+    pub const NAME_ALREADY_EXISTS: Self = Self(0x887a002c);
     pub const INVALID_ARGUMENT: Self = Self(0x80070057);
 }
 

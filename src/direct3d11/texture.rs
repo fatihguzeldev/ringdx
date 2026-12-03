@@ -99,7 +99,7 @@ pub(super) struct Allocation {
     pub(super) min_lod: std::cell::Cell<f32>,
     pub(super) shared: Option<Rc<super::sharing::SharedTexture>>,
     pub(super) shared_handle: Option<crate::direct3d::programmed::SharedToken>,
-    pub(super) shared_read_only: bool,
+    pub(super) shared_access: super::sharing::SharedResourceAccess,
     dimension: TextureDimension,
     layers: u32,
 }
@@ -230,12 +230,14 @@ impl Device {
     pub(super) fn adopt_shared_texture(
         &self,
         shared: Rc<super::sharing::SharedTexture>,
-        handle: crate::direct3d::programmed::SharedToken,
-        read_only: bool,
+        handle: Option<crate::direct3d::programmed::SharedToken>,
+        access: super::sharing::SharedResourceAccess,
     ) -> Texture2D {
         let mut desc = shared.desc;
-        if read_only {
+        if !access.writable() {
             desc.bind.0 &= TextureBind::SHADER_RESOURCE.0;
+        } else if !access.readable() {
+            desc.bind.0 &= !(TextureBind::SHADER_RESOURCE.0 | TextureBind::UNORDERED_ACCESS.0);
         }
         Texture2D {
             device: self.clone(),
@@ -247,13 +249,13 @@ impl Device {
                 sample_pattern: shared.sample_pattern,
                 guest_generate_mips: Some(false),
                 guest_resource_clamp: false,
-                gdi_compatible: shared.gdi_compatible && !read_only,
+                gdi_compatible: shared.gdi_compatible && access.writable() && access.readable(),
                 min_lod: Default::default(),
                 dimension: TextureDimension::D2,
                 layers: 1,
                 shared: Some(shared),
-                shared_handle: Some(handle),
-                shared_read_only: read_only,
+                shared_handle: handle,
+                shared_access: access,
             })),
         }
     }
@@ -566,7 +568,7 @@ impl Device {
             min_lod: Default::default(),
             shared: None,
             shared_handle: None,
-            shared_read_only: false,
+            shared_access: super::sharing::SharedResourceAccess::READ_WRITE,
             dimension,
             layers,
         };

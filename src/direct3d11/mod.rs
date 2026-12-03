@@ -61,7 +61,9 @@ pub use resources::{
 };
 pub use sampler::{SamplerDesc, SamplerOptions, SamplerState};
 pub use shader::{InputElement, InputLayout, PixelShader, VertexShader};
-pub use sharing::{KeyedMutex, PendingKeyedAcquire, SharedTextures};
+pub use sharing::{
+    KeyedMutex, PendingKeyedAcquire, SharedResourceAccess, SharedResourceHandle, SharedTextures,
+};
 pub use stream_output::{STREAM_OUTPUT_APPEND, StreamOutputElement, StreamOutputTarget};
 pub use tessellation::{DomainShader, HullShader};
 pub use texture::{

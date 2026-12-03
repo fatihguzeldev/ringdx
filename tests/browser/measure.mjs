@@ -847,6 +847,16 @@ async function run() {
     GPUBuffer.prototype.mapAsync = dxgiMapAsync;
   }
   if (dxgiMaps !== 2) throw Error("DXGI output copy fixture expected just the explicit result map");
+  GPUBuffer.prototype.mapAsync = function (...args) {
+    dxgiMaps++;
+    return dxgiMapAsync.apply(this, args);
+  };
+  try {
+    await verify(candidate, "verify_dxgi_desktop_duplication", () => dxgiMaps);
+  } finally {
+    GPUBuffer.prototype.mapAsync = dxgiMapAsync;
+  }
+  if (dxgiMaps !== 3) throw Error("DXGI desktop duplication expected just the explicit staging map");
   const flipCanvas = document.createElement("canvas");
   flipCanvas.width = 4;
   flipCanvas.height = 2;
@@ -875,7 +885,7 @@ async function run() {
   } finally {
     GPUBuffer.prototype.mapAsync = dxgiMapAsync;
   }
-  if (observedFlips !== flipFrames.length || dxgiMaps !== 2) {
+  if (observedFlips !== flipFrames.length || dxgiMaps !== 3) {
     throw Error("DXGI flip fixture missed the frame or performed a readback");
   }
   await verifyModernD3d11(candidate);

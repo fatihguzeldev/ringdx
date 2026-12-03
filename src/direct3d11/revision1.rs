@@ -189,8 +189,8 @@ impl ClearTarget {
                 true,
             ),
             Self::Texture(view) => {
-                let image = &view.1.images[0];
-                (image.width(), image.height(), view.format(), false)
+                let (width, height) = view.dimensions();
+                (width, height, view.format(), false)
             }
         };
         let clipped;

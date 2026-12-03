@@ -105,6 +105,11 @@ impl TextureUnorderedAccessView {
         self.1.mip
     }
 
+    pub(in crate::direct3d11) fn dimensions(&self) -> (u32, u32) {
+        let image = &self.1.images[0];
+        (image.width(), image.height())
+    }
+
     pub fn format(&self) -> PixelFormat {
         self.1.images[0].format()
     }

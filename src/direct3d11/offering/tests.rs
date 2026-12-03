@@ -218,3 +218,45 @@ fn ordinary_offers_prune_released_allocations_without_pressure() {
     }
     assert!(registry.offers.records.borrow().len() <= 3);
 }
+
+#[test]
+fn host_pressure_ignores_an_equal_luid_from_another_virtual_session() {
+    let mut renderer = Backend::default();
+    let target = device(&renderer);
+    let foreign = device(&renderer);
+    let target_buffer = buffer(&target, BufferUsage::Default);
+    let foreign_buffer = buffer(&foreign, BufferUsage::Default);
+    let registry = super::super::SharedTextures::default();
+    registry
+        .offer_resources(
+            &foreign,
+            &mut renderer,
+            &[OfferResource::Buffer(foreign_buffer.clone())],
+            OfferPriority::Low,
+        )
+        .unwrap();
+    registry
+        .offer_resources(
+            &target,
+            &mut renderer,
+            &[OfferResource::Buffer(target_buffer.clone())],
+            OfferPriority::High,
+        )
+        .unwrap();
+    assert_eq!(
+        registry
+            .offers
+            .discard(&mut renderer, 32, Some(target.dxgi_device().adapter())),
+        Ok(16)
+    );
+    assert_eq!(renderer.discarded, [target_buffer.1.memory.id()]);
+    assert_eq!(
+        ready(registry.reclaim_resources(
+            &foreign,
+            &mut renderer,
+            &[OfferResource::Buffer(foreign_buffer)]
+        ))
+        .unwrap(),
+        [false]
+    );
+}

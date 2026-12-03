@@ -1,7 +1,48 @@
 use super::{Renderer, Result, depth, image};
 use crate::graphics::{Image, PixelFormat, RenderError};
 
+pub(super) type QueryReadback<T> = Box<dyn FnOnce(Result<T>) + Send>;
+
 impl Renderer {
+    pub(super) fn query_snapshot<const N: usize, T: 'static>(
+        &self,
+        source: wgpu::Buffer,
+        decode: fn([u8; N]) -> T,
+    ) -> impl FnOnce(QueryReadback<T>) + use<N, T> {
+        let device = self.device.clone();
+        let queue = self.queue.clone();
+        move |complete| {
+            let staging = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("Direct3D query readback"),
+                size: N as u64,
+                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                mapped_at_creation: false,
+            });
+            let mut encoder = device.create_command_encoder(&Default::default());
+            encoder.copy_buffer_to_buffer(&source, 0, &staging, 0, N as u64);
+            queue.submit([encoder.finish()]);
+            let data = staging.clone();
+            staging
+                .slice(..)
+                .map_async(wgpu::MapMode::Read, move |status| {
+                    let mapped = status.is_ok();
+                    let value = status.map_err(|_| RenderError::DeviceLost).and_then(|()| {
+                        let bytes = data
+                            .slice(..)
+                            .get_mapped_range()
+                            .map_err(|_| RenderError::DeviceLost)?;
+                        let mut value = [0; N];
+                        value.copy_from_slice(&bytes);
+                        Ok(value)
+                    });
+                    if mapped {
+                        data.unmap();
+                    }
+                    complete(value.map(decode));
+                });
+        }
+    }
+
     pub async fn readback(&mut self, image: &Image) -> Result<()> {
         self.live()?;
         if image.format().is_depth() && image.sample_count() != 1 {

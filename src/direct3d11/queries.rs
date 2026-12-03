@@ -39,7 +39,11 @@ impl order::Marker for BlitCompletion {
 
 impl order::Marker for GpuTimestamp {
     fn ready(&self) -> bool {
-        self.read().is_some()
+        self.ready()
+    }
+
+    fn observe(&self) {
+        self.request_read();
     }
 }
 

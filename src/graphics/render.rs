@@ -877,18 +877,6 @@ pub trait Renderer {
     }
 }
 
-/// A timestamp published once the GPU has reached a marker and its value is readable.
-#[derive(Clone, Default, Debug)]
-pub struct GpuTimestamp(std::sync::Arc<std::sync::OnceLock<Result<u64, RenderError>>>);
-impl GpuTimestamp {
-    pub fn finish(&self, value: Result<u64, RenderError>) {
-        let _ = self.0.set(value);
-    }
-    pub fn read(&self) -> Option<Result<u64, RenderError>> {
-        self.0.get().copied()
-    }
-}
-
 #[cfg(target_arch = "wasm32")]
 type QueryCompletion<T> = Box<dyn FnOnce(Result<T, RenderError>) + Send>;
 #[cfg(target_arch = "wasm32")]
@@ -998,6 +986,14 @@ macro_rules! gpu_query {
             }
         }
     };
+}
+
+gpu_query!(GpuTimestamp, u64);
+
+impl GpuTimestamp {
+    pub(crate) fn error(&self) -> Option<RenderError> {
+        self.0.result.value.get()?.as_ref().err().copied()
+    }
 }
 
 gpu_query!(GpuOcclusionCount, u64);

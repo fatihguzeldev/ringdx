@@ -278,19 +278,17 @@ impl Process {
                 }
                 if length == 0 {
                     let ready = match &query {
-                        Query::Occlusion(query) => Some(ctx.occlusion_query_ready(query)?),
-                        Query::Predicate(query) => Some(ctx.occlusion_predicate_ready(query)?),
+                        Query::Event(query) => ctx.get_event_data(query)?,
+                        Query::Occlusion(query) => ctx.occlusion_query_ready(query)?,
+                        Query::Predicate(query) => ctx.occlusion_predicate_ready(query)?,
                         Query::StreamOutputStatistics(query) => {
-                            Some(ctx.stream_output_statistics_ready(query)?)
+                            ctx.stream_output_statistics_ready(query)?
                         }
-                        Query::PipelineStatistics(query) => {
-                            Some(ctx.pipeline_statistics_ready(query)?)
-                        }
-                        _ => None,
+                        Query::PipelineStatistics(query) => ctx.pipeline_statistics_ready(query)?,
+                        Query::Timestamp(query) => ctx.timestamp_ready(query)?,
+                        Query::TimestampDisjoint(query) => ctx.timestamp_disjoint_ready(query)?,
                     };
-                    if let Some(ready) = ready {
-                        return Ok(u64::from(!ready));
-                    }
+                    return Ok(u64::from(!ready));
                 }
                 let mut data = [0; PipelineStatistics::SIZE];
                 let ready = match query {

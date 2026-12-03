@@ -214,17 +214,33 @@ impl Device {
                 end,
                 frequency,
             } => {
-                let Some(t) = end.read().transpose()? else {
+                if let Some(error) = end
+                    .error()
+                    .or_else(|| begin.as_ref().and_then(|b| b.error()))
+                {
+                    return Err(error.into());
+                }
+                if !end.ready() || begin.as_ref().is_some_and(|b| !b.ready()) {
                     return Ok(false);
-                };
+                }
+                if output.is_none() {
+                    return Ok(true);
+                }
                 match q.kind {
-                    QueryType::Timestamp => t,
-                    QueryType::TimestampFrequency => *frequency,
-                    QueryType::TimestampDisjoint => {
-                        let Some(first) = begin.as_ref().and_then(|b| b.read()).transpose()? else {
+                    QueryType::Timestamp => {
+                        let Some(t) = end.read().transpose()? else {
                             return Ok(false);
                         };
-                        u64::from(t < first)
+                        t
+                    }
+                    QueryType::TimestampFrequency => *frequency,
+                    QueryType::TimestampDisjoint => {
+                        let t = end.read().transpose()?;
+                        let first = begin.as_ref().and_then(|b| b.read()).transpose()?;
+                        let Some((last, first)) = t.zip(first) else {
+                            return Ok(false);
+                        };
+                        u64::from(last < first)
                     }
                     _ => return Err(Error::INVALID_CALL),
                 }

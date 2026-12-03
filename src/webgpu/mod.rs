@@ -163,7 +163,7 @@ pub struct Renderer {
     vertex_stream: Stream,
     index_stream: Stream,
     prepared_slots: stream::PreparedSlots,
-    timestamps: std::cell::OnceCell<timestamp::Storage>,
+    timestamps: std::cell::OnceCell<wgpu::QuerySet>,
     patch_pipeline: std::cell::OnceCell<wgpu::ComputePipeline>,
     stats: Statistics,
 }

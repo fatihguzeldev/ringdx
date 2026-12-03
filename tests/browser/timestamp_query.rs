@@ -1,6 +1,6 @@
 #[wasm_bindgen]
 impl Probe {
-    pub async fn verify_timestamp_queries(&mut self) -> Result<(), JsValue> {
+    pub async fn verify_timestamp_queries(&mut self, query_reads: &js_sys::Function) -> Result<(), JsValue> {
         use d3d::programmed::{Factory, PresentationParameters, QueryIssue, QueryType, Version};
         let d = Factory::new(Version::D3d9)
             .create_device(
@@ -10,6 +10,8 @@ impl Probe {
             )
             .map_err(js)?;
         let backend = &mut self.renderer;
+        let count_reads = || query_reads.call0(&JsValue::UNDEFINED).map(|value| value.as_f64().unwrap());
+        let starting_reads = count_reads()?;
         if !d.query_supported(backend, QueryType::Timestamp) {
             if d.create_timer_query(backend, QueryType::Timestamp).is_ok() {
                 return Err(js("timestamp probe and creation disagree"));
@@ -33,6 +35,10 @@ impl Probe {
         for q in [&mut begin, &mut frequency, &mut end, &mut interval] {
             d.issue_timer(backend, q, QueryIssue::End).map_err(js)?
         }
+        backend.wait().await.map_err(js)?;
+        if !d.timer_data(&interval, None).map_err(js)? || count_reads()? != starting_reads {
+            return Err(js("D3D9 timestamp readiness mapped a CPU staging buffer"));
+        }
         let mut ticks = [0; 3];
         let mut valid = [0xff; 4];
         for _ in 0..32 {
@@ -44,7 +50,9 @@ impl Probe {
                 *dst = u64::from_le_bytes(value);
             }
             if ready {
-                if ticks[0] > ticks[2] || ticks[1] == 0 || valid != [0; 4] {
+                if ticks[0] > ticks[2] || ticks[1] == 0 || valid != [0; 4]
+                    || count_reads()? != starting_reads + 4.0
+                {
                     return Err(js(("invalid GPU clock", ticks, valid)));
                 }
                 // Issue again after all mappings have retired, keeping the first query alive.
@@ -107,10 +115,12 @@ impl LossProbe {
 
 #[wasm_bindgen]
 impl Probe {
-    pub async fn verify_d3d11_timestamps(&mut self) -> Result<(), JsValue> {
+    pub async fn verify_d3d11_timestamps(&mut self, query_reads: &js_sys::Function) -> Result<(), JsValue> {
         use ringdx::{direct3d11, dxgi, graphics::Renderer as _};
 
         let backend = &mut self.renderer;
+        let count_reads = || query_reads.call0(&JsValue::UNDEFINED).map(|value| value.as_f64().unwrap());
+        let starting_reads = count_reads()?;
         let factory = dxgi::Factory::new(vec![dxgi::AdapterDesc::new(0)]).map_err(js)?;
         let device = direct3d11::Device::new(factory.enum_adapter(0).map_err(js)?, backend);
         let Some(frequency) = backend.timestamp_frequency() else {
@@ -131,6 +141,10 @@ impl Probe {
         let commands = deferred.finish_command_list().map_err(js)?;
         context.execute_command_list(backend, &commands).map_err(js)?;
         context.end_timestamp_disjoint(backend, &interval).map_err(js)?;
+        backend.wait().await.map_err(js)?;
+        if count_reads()? != starting_reads {
+            return Err(js("Issuing timestamp queries mapped a CPU staging buffer"));
+        }
         for _ in 0..32 {
             backend.wait().await.map_err(js)?;
             if let (Some(first), Some(last), Some(interval)) = (
@@ -138,6 +152,9 @@ impl Probe {
                 context.get_timestamp_data(&second).map_err(js)?,
                 context.get_timestamp_disjoint_data(&interval).map_err(js)?,
             ) {
+                if count_reads()? != starting_reads + 4.0 {
+                    return Err(js("Observing four timestamp markers did not map each value exactly once"));
+                }
                 return if first <= last && interval.frequency == frequency && !interval.disjoint {
                     Ok(())
                 } else {

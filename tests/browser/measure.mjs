@@ -382,8 +382,6 @@ async function run() {
   const d3d11Limits = candidate.modern_d3d11_limits();
   for (const check of [
     "verify_programmable",
-    "verify_timestamp_queries",
-    "verify_d3d11_timestamps",
     "verify_depth",
     "verify_background_depth",
     "verify_texture_keys",
@@ -579,6 +577,8 @@ async function run() {
     return mapAsync.apply(this, args);
   };
   try {
+    await verify(candidate, "verify_timestamp_queries", () => queryReads);
+    await verify(candidate, "verify_d3d11_timestamps", () => queryReads);
     await verify(candidate, "verify_d3d11_predication", () => queryReads);
   } finally {
     GPUBuffer.prototype.mapAsync = mapAsync;

@@ -33,10 +33,14 @@ pub(super) struct DisjointMarkers {
 
 impl Marker for DisjointMarkers {
     fn ready(&self) -> bool {
-        matches!(
-            (self.first.read(), self.last.read()),
-            (Some(Err(_)), _) | (_, Some(Err(_))) | (Some(Ok(_)), Some(Ok(_)))
-        )
+        self.first.error().is_some()
+            || self.last.error().is_some()
+            || self.first.ready() && self.last.ready()
+    }
+
+    fn observe(&self) {
+        self.first.request_read();
+        self.last.request_read();
     }
 }
 
@@ -120,6 +124,18 @@ impl ImmediateContext {
         self.read_timestamp(marker)
     }
 
+    pub(in crate::direct3d11) fn timestamp_ready(&self, query: &TimestampQuery) -> Result<bool> {
+        self.check_query_owner(&query.0)?;
+        let active = query.1.borrow();
+        let issued = active.as_ref().ok_or(Error::INVALID_CALL)?;
+        Ok(self
+            .context_state()
+            .query_order
+            .borrow_mut()
+            .timestamp
+            .available(issued))
+    }
+
     pub fn begin_timestamp_disjoint(
         &self,
         renderer: &mut impl Renderer,
@@ -192,6 +208,23 @@ impl ImmediateContext {
                         disjoint: markers.changed_frequency || first > last,
                     }))
             }
+        }
+    }
+
+    pub(in crate::direct3d11) fn timestamp_disjoint_ready(
+        &self,
+        query: &TimestampDisjointQuery,
+    ) -> Result<bool> {
+        self.check_query_owner(&query.0)?;
+        match &*query.1.borrow() {
+            Interval::Fresh => Err(Error::INVALID_CALL),
+            Interval::Active { .. } => Ok(false),
+            Interval::Pending(issued) => Ok(self
+                .context_state()
+                .query_order
+                .borrow_mut()
+                .disjoint
+                .available(issued)),
         }
     }
 

@@ -763,6 +763,7 @@ impl Renderer {
             return self.render_modern_draw(draw, scopes, Some(&indirect));
         }
 
+        // A pixel UAV fence orders the issuing invocation, so each layer can replay serially.
         // Pin one argument packet before the first layer can publish a UAV or SO write.
         self.flush()?;
         let size = if draw.indices.is_some() { 20 } else { 16 };

@@ -1254,11 +1254,7 @@ impl Renderer {
         let Some(SoftwareStages { vertex, .. }) = &draw.pipeline.software else {
             return None;
         };
-        if draw.raster.fill == FillMode::Points
-            || draw.render_layers.layer_count() > 1
-                && routes_output_layers(draw)
-                && draw.pipeline.requires_serial_pixel_fences()
-        {
+        if draw.raster.fill == FillMode::Points {
             return None;
         }
         let storage_textures = if draw.pipeline.pixel_storage_textures.is_empty() {

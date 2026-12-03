@@ -747,3 +747,279 @@ impl Probe {
         Ok(())
     }
 }
+
+#[wasm_bindgen]
+impl Probe {
+    pub async fn verify_opaque_layered_pixel_fences(
+        &mut self,
+        maps: &js_sys::Function,
+    ) -> Result<(), JsValue> {
+        use ringdx::{
+            direct3d11::{
+                BufferBind, BufferDesc, BufferLayout, BufferUsage, CpuAccess, Device, InputElement,
+                MapMode, OutputUav, OutputUavSlot, Texture2DDesc, TextureBind, TextureUsage,
+            },
+            dxgi::{AdapterDesc, Factory},
+            graphics::{
+                Cull, TypedFormat,
+                modern::{VertexFormat, Viewport},
+                programmable::Assembly,
+            },
+        };
+        let renderer = &mut self.renderer;
+        let factory = Factory::new(vec![AdapterDesc::new(289)]).map_err(js)?;
+        let device = Device::new(factory.enum_adapter(0).map_err(js)?, renderer);
+        let context = device.immediate_context();
+        let vertices = [
+            [0f32, 0., 0.5, 0., 0., 0., 1.],
+            [0., 0., 0.5, 0., 0., 0., 0.],
+        ];
+        let vertex = device
+            .create_buffer(
+                BufferDesc {
+                    byte_width: size_of_val(&vertices) as u32,
+                    bind: BufferBind::VERTEX,
+                    usage: BufferUsage::Immutable,
+                },
+                Some(bytemuck::bytes_of(&vertices)),
+            )
+            .map_err(js)?;
+        let vs = device
+            .create_vertex_shader(&modern_shader_bytes::geometry_vertex_shader())
+            .map_err(js)?;
+        let input = device
+            .create_input_layout(
+                &[
+                    InputElement {
+                        semantic: "POSITION",
+                        semantic_index: 0,
+                        format: VertexFormat::Float3,
+                        slot: 0,
+                        offset: 0,
+                        per_instance: false,
+                    },
+                    InputElement {
+                        semantic: "COLOR",
+                        semantic_index: 0,
+                        format: VertexFormat::Float4,
+                        slot: 0,
+                        offset: 12,
+                        per_instance: false,
+                    },
+                ],
+                &vs,
+            )
+            .map_err(js)?;
+        let gs = device
+            .create_geometry_shader(&modern_shader_bytes::geometry_render_target_index_shader())
+            .map_err(js)?;
+        let pixel = device
+            .create_pixel_shader(&modern_shader_bytes::layered_fenced_pixel_uav_shader())
+            .map_err(js)?;
+        context.set_vertex_shader(Some(&vs)).map_err(js)?;
+        context.set_input_layout(Some(&input)).map_err(js)?;
+        context
+            .set_vertex_buffer(0, Some(&vertex), 28, 0)
+            .map_err(js)?;
+        context.set_geometry_shader(Some(&gs)).map_err(js)?;
+        context.set_pixel_shader(Some(&pixel)).map_err(js)?;
+        context.set_cull_mode(Cull::None).map_err(js)?;
+        context.set_topology(Some(Assembly::Points)).map_err(js)?;
+        context
+            .set_viewport(Some(Viewport {
+                x: 0.,
+                y: 0.,
+                width: 1.,
+                height: 1.,
+                near: 0.,
+                far: 1.,
+            }))
+            .map_err(js)?;
+
+        let buffer = device
+            .create_storage_buffer(
+                BufferDesc {
+                    byte_width: 8,
+                    bind: BufferBind::UNORDERED_ACCESS,
+                    usage: BufferUsage::Default,
+                },
+                BufferLayout::Raw,
+                Some(bytemuck::bytes_of(&[0u32; 2])),
+            )
+            .map_err(js)?;
+        let raw = device
+            .create_buffer_unordered_access_view(&buffer, 0..2)
+            .map_err(js)?;
+        let staging = device
+            .create_buffer(
+                BufferDesc {
+                    byte_width: 8,
+                    bind: BufferBind(0),
+                    usage: BufferUsage::Staging(CpuAccess::Read),
+                },
+                None,
+            )
+            .map_err(js)?;
+        let color_desc = Texture2DDesc {
+            width: 1,
+            height: 1,
+            mip_levels: 1,
+            format: PixelFormat::Abgr8888,
+            bind: TextureBind::RENDER_TARGET,
+            usage: TextureUsage::Default,
+        };
+        let color = device
+            .create_texture_2d_array(color_desc, 3, None)
+            .map_err(js)?;
+        let target = device
+            .create_render_target_view_at_layers(&color, 0, 1..3)
+            .map_err(js)?;
+        let color_stage = device
+            .create_texture_2d(
+                Texture2DDesc {
+                    bind: TextureBind(0),
+                    usage: TextureUsage::Staging(CpuAccess::Read),
+                    ..color_desc
+                },
+                None,
+            )
+            .map_err(js)?;
+        let typed_desc = Texture2DDesc {
+            width: 2,
+            format: PixelFormat::Typed(TypedFormat::R32Uint),
+            bind: TextureBind::UNORDERED_ACCESS,
+            ..color_desc
+        };
+        let typed = device.create_texture_2d(typed_desc, None).map_err(js)?;
+        let typed_view = device
+            .create_texture_unordered_access_view(&typed, 0)
+            .map_err(js)?;
+        let typed_stage = device
+            .create_texture_2d(
+                Texture2DDesc {
+                    bind: TextureBind(0),
+                    usage: TextureUsage::Staging(CpuAccess::Read),
+                    ..typed_desc
+                },
+                None,
+            )
+            .map_err(js)?;
+        context
+            .set_output_merger(
+                Some((&[Some(&target)], None)),
+                Some((
+                    1,
+                    &[
+                        OutputUavSlot {
+                            view: Some(OutputUav::Buffer(&raw)),
+                            initial_count: u32::MAX,
+                        },
+                        OutputUavSlot {
+                            view: Some(OutputUav::Texture(&typed_view)),
+                            initial_count: u32::MAX,
+                        },
+                    ],
+                )),
+            )
+            .map_err(js)?;
+        let packet = device
+            .create_indirect_buffer(
+                BufferDesc {
+                    byte_width: 16,
+                    bind: BufferBind::UNORDERED_ACCESS,
+                    usage: BufferUsage::Default,
+                },
+                Some(BufferLayout::Structured { stride: 4 }),
+                Some(bytemuck::bytes_of(&[0u32, 1, 0, 0])),
+            )
+            .map_err(js)?;
+        let count = device
+            .create_buffer_unordered_access_view(&packet, 0..1)
+            .map_err(js)?;
+        let producer = device
+            .create_compute_shader(&modern_shader_bytes::compute_add_structured_word(2))
+            .map_err(js)?;
+        context.set_compute_shader(Some(&producer)).map_err(js)?;
+        context
+            .set_compute_unordered_access_view(0, Some(&count))
+            .map_err(js)?;
+        context.dispatch(renderer, [1, 1, 1]).map_err(js)?;
+        context
+            .set_compute_unordered_access_view(0, None)
+            .map_err(js)?;
+
+        let map_count = || {
+            maps.call0(&JsValue::UNDEFINED)
+                .map(|count| count.as_f64().unwrap())
+        };
+        let requested = map_count()?;
+        let reads = renderer.statistics().readbacks;
+        context
+            .draw_instanced_indirect_with_readback(renderer, &packet, 0)
+            .await
+            .map_err(|err| js(format!("Layered fenced pixel draw: {err:?}")))?;
+        renderer.wait().await.map_err(js)?;
+        if renderer.statistics().readbacks != reads || map_count()? != requested {
+            return Err(js(
+                "Layered pixel fence mapped opaque arguments or UAV data",
+            ));
+        }
+        context
+            .copy_buffer_with_renderer(renderer, &staging, &buffer)
+            .map_err(js)?;
+        let mapped = context
+            .map_buffer_with_renderer(renderer, &staging, MapMode::Read)
+            .await
+            .map_err(js)?;
+        if mapped.bytes().unwrap() != bytemuck::bytes_of(&[2u32, 35]) {
+            return Err(js(format!(
+                "Layered pixel fence missed an arrival or publication: {:?}",
+                mapped.bytes()
+            )));
+        }
+        mapped.unmap().map_err(js)?;
+        context
+            .copy_texture_2d(renderer, &typed_stage, &typed)
+            .map_err(js)?;
+        let mapped = context
+            .map_texture_2d(renderer, &typed_stage, 0, 0, MapMode::Read)
+            .await
+            .map_err(js)?;
+        if mapped.bytes().unwrap()[..8] != *bytemuck::bytes_of(&[17u32, 18]) {
+            return Err(js(format!(
+                "Layered pixel fence missed typed writes: {:?}",
+                mapped.bytes()
+            )));
+        }
+        mapped.unmap().map_err(js)?;
+        for (layer, expected) in [[0; 4], [0, 255, 0, 255], [0, 255, 0, 255]]
+            .into_iter()
+            .enumerate()
+        {
+            context
+                .copy_texture_region_at_layer(
+                    renderer,
+                    (&color_stage, 0, 0, [0, 0]),
+                    (&color, 0, layer as u32, None),
+                )
+                .map_err(js)?;
+            let mapped = context
+                .map_texture_2d(renderer, &color_stage, 0, 0, MapMode::Read)
+                .await
+                .map_err(js)?;
+            if mapped.bytes().unwrap()[..4] != expected {
+                return Err(js(format!(
+                    "Layered pixel fence misrouted color layer {layer}: {:?}",
+                    mapped.bytes()
+                )));
+            }
+            mapped.unmap().map_err(js)?;
+        }
+        if renderer.statistics().readbacks != reads + 5 || map_count()? != requested + 5. {
+            return Err(js(
+                "Explicit layered pixel observations did not map exactly once per resource",
+            ));
+        }
+        Ok(())
+    }
+}

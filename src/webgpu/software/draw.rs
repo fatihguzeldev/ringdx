@@ -244,10 +244,19 @@ fn inline_vertex_samples<'a>(
     }
 }
 
-pub(in crate::webgpu) fn writes_from_vertex_stage(draw: &Draw<'_>) -> bool {
-    draw.pipeline.software.as_ref().is_some_and(|stages| {
-        matches!(&stages.vertex, SoftwareVertex::Guest(shader) if shader.has_unordered_access())
-    })
+fn vertex_uav_shader<'a>(draw: &Draw<'a>) -> Option<&'a Shader> {
+    draw.tessellation
+        .and_then(|pass| pass.pipeline.resident.as_ref())
+        .or_else(|| {
+            draw.geometry
+                .and_then(|pass| pass.pipeline.resident.as_ref())
+        })
+        .map(|pass| pass.vertex.as_ref())
+        .or_else(|| match &draw.pipeline.software.as_ref()?.vertex {
+            SoftwareVertex::Guest(shader) => Some(shader.as_ref()),
+            SoftwareVertex::Captured { .. } => None,
+        })
+        .filter(|shader| shader.has_unordered_access())
 }
 
 fn geometry_uav_shader<'a>(draw: &Draw<'a>) -> Option<&'a Shader> {
@@ -265,7 +274,7 @@ fn tessellation_uav_shaders<'a>(draw: &Draw<'a>) -> impl Iterator<Item = &'a Sha
 }
 
 pub(in crate::webgpu) fn writes_before_raster(draw: &Draw<'_>) -> bool {
-    writes_from_vertex_stage(draw)
+    vertex_uav_shader(draw).is_some()
         || geometry_uav_shader(draw).is_some()
         || draw.tessellation.is_some_and(|pass| {
             pass.pipeline.hull.has_unordered_access() || pass.pipeline.domain.has_unordered_access()
@@ -789,8 +798,7 @@ fn software_region(index: u32) -> SoftwareRegion {{ return draw_regions[index]; 
             fragment = shader.specialize_software_uav_arena(
                 &fragment,
                 packed,
-                &inline_vertex
-                    .filter(|shader| key.ordered_vertices && shader.has_unordered_access())
+                &vertex_uav_shader(draw)
                     .into_iter()
                     .chain(geometry_uav_shader(draw))
                     .chain(tessellation_uav_shaders(draw))
@@ -1622,7 +1630,10 @@ impl Renderer {
                     == crate::graphics::modern::InputTopology::Adjacency(
                         crate::graphics::modern::Adjacency::TriangleStrip,
                     );
-                let bytes = shader.resident_raster_words(indexed, adjacency_tail) * 4;
+                let bytes = shader.resident_raster_words(
+                    indexed || vertex.has_unordered_access(),
+                    adjacency_tail,
+                ) * 4;
                 if self.resident_mesh_group_limit(u64::from(bytes)) == 0
                     || !geometry_constants_fit()
                 {

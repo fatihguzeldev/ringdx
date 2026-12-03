@@ -18,7 +18,7 @@ pub(in crate::shaders::dxbc) fn supports(
     domain: &Shader,
 ) -> bool {
     (1.0..=64.0).contains(&layout.maximum_tessellation_factor)
-        && supports_read_only_stage(vertex)
+        && vertex.supports_software_inline_vertex()
         && domain.program.storage_textures.is_empty()
         && domain.output.iter().all(|output| {
             matches!(
@@ -29,15 +29,6 @@ pub(in crate::shaders::dxbc) fn supports(
                     | SystemValue::CullDistance
             )
         })
-}
-
-fn supports_read_only_stage(shader: &Shader) -> bool {
-    shader.program.storage_textures.is_empty()
-        && shader
-            .program
-            .storage
-            .iter()
-            .all(|buffer| buffer.access == StorageAccess::ReadOnly)
 }
 
 pub(in crate::shaders::dxbc) fn supports_hull(phases: &[HullPhase]) -> bool {
@@ -192,6 +183,12 @@ pub(in crate::shaders::dxbc) fn link(
         }
     }
     source.push_str("}\n");
+    writeln!(
+        source,
+        "const RESIDENT_EFFECTFUL_VERTEX = {};",
+        vertex.has_unordered_access()
+    )
+    .unwrap();
     source.push_str(include_str!("../../../webgpu/tessellation/mesh.wgsl"));
     source.push_str(include_str!(
         "../../../graphics/tessellation_unit_triangle.wgsl"

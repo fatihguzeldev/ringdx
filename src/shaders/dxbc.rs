@@ -1088,7 +1088,11 @@ impl Shader {
 impl Shader {
     #[cfg(target_arch = "wasm32")]
     pub(crate) fn resident_buffer_srvs(&self) -> &[StorageUse] {
-        &self.program.storage
+        let end = self
+            .program
+            .storage
+            .partition_point(|buffer| buffer.access == StorageAccess::ReadOnly);
+        &self.program.storage[..end]
     }
 
     pub(crate) fn sampled_resources(&self) -> SampledResources<'_> {
@@ -1114,7 +1118,12 @@ impl Shader {
         } = container::Container::parse(bytes)?;
         let program_offset = program.offset;
         let downlevel = aon9.map(|part| part.downlevel_profile(stage)).transpose()?;
-        let program = tokens::Program::parse(program, stage.into(), &input, &output, &[])?;
+        let mut program = tokens::Program::parse(program, stage.into(), &input, &output, &[])?;
+        if stage == ShaderStage::Vertex {
+            program
+                .storage
+                .sort_by_key(|buffer| buffer.access == StorageAccess::ReadWrite);
+        }
         if downlevel.is_some() && program.version != (4, 0) {
             return Err(ShaderError::invalid(
                 program_offset,

@@ -2128,6 +2128,8 @@ impl Probe {
         ctx.set_input_layout(Some(&input)).map_err(js)?;
         ctx.set_geometry_shader(Some(&gs)).map_err(js)?;
         ctx.draw_instanced_indirect(renderer, &packet, 0).map_err(js)?;
+        ctx.set_vertex_shader(Some(&vs)).map_err(js)?;
+        ctx.draw_instanced_indirect(renderer, &packet, 0).map_err(js)?;
         ctx.set_geometry_shader(None).map_err(js)?;
         let (hs, ds) = modern_shader_bytes::atomic_tessellation_shaders();
         let hs = device.create_hull_shader(&hs).map_err(js)?;
@@ -2163,7 +2165,7 @@ impl Probe {
             .map_buffer_with_renderer(renderer, &staging, MapMode::Read)
             .await
             .map_err(js)?;
-        if observed.bytes() != Some(bytemuck::bytes_of(&[9u32, 14])) {
+        if observed.bytes() != Some(bytemuck::bytes_of(&[19u32, 14])) {
             return Err(js(format!(
                 "Pre-raster UAV atomics executed an unexpected number of times: {:?}",
                 observed.bytes()

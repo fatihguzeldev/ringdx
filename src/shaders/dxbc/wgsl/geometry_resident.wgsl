@@ -19,7 +19,7 @@ fn resident_indexed_primitive(start: u32, local: u32, instance: u32, tail: bool)
     for (var corner = 0u; corner < dx_geom_corners; corner++) {
         let row = dx_ia_corner(start, local, corner, dx_geom_corners,
             dx_geom_corners, dx_geom_flags, tail);
-        dx_demand_vertex(inline_index(row), instance, corner);
+        resident_bind_vertex(row, instance, corner);
     }
     resident_geometry(resident_next_id);
     resident_next_id++;
@@ -31,7 +31,10 @@ fn resident_indexed_row(row: u32, instance: u32) {
         resident_run = 0u;
         resident_next_id = 0u;
     }
-    resident_accepted = u32(inline_index(row) != inline_cut());
+    var raw = row;
+    if SOFTWARE_INLINE_INDEXED { raw = inline_index(row); }
+    let cut = SOFTWARE_INLINE_INDEXED && (GEOMETRY_STRIP || !RESIDENT_EFFECTFUL_VERTEX) && raw == inline_cut();
+    resident_accepted = u32(!cut);
     if resident_accepted == 0u {
         if GEOMETRY_ADJACENCY_TAIL && resident_run >= dx_geom_corners {
             resident_indexed_primitive(row - resident_run, (resident_run - dx_geom_corners) / 2u,
@@ -40,6 +43,7 @@ fn resident_indexed_row(row: u32, instance: u32) {
         resident_run = 0u;
         return;
     }
+    resident_shade_vertex(row, raw, instance);
     resident_run++;
     let start = row + 1u - resident_run;
     if GEOMETRY_ADJACENCY_TAIL {
@@ -59,7 +63,7 @@ fn software_begin_workgroup(lane: u32) {
     resident_lane = lane;
     if lane == 0u {
         let count = captured_arguments[0];
-        resident_shape = vec2u(select(dx_geom_count(count), count, SOFTWARE_INLINE_INDEXED), captured_arguments[1]);
+        resident_shape = vec2u(select(dx_geom_count(count), count, SOFTWARE_INLINE_INDEXED || RESIDENT_EFFECTFUL_VERTEX), captured_arguments[1]);
     }
 }
 
@@ -80,7 +84,7 @@ fn software_raster_begin(row: u32, instance: u32) -> u32 {
     if resident_lane == 0u {
         reset_geometry_output();
         resident_input_primitives = 0u;
-        if SOFTWARE_INLINE_INDEXED {
+        if SOFTWARE_INLINE_INDEXED || RESIDENT_EFFECTFUL_VERTEX {
             resident_indexed_row(row, instance);
         } else {
             dx_geom_assemble(row, instance, primitive_count());

@@ -217,7 +217,7 @@ pub(in crate::shaders::dxbc) fn supports_resident_raster(
     stream: u8,
 ) -> bool {
     supports_resident_geometry(geometry, topology, stream)
-        && demand_stage_uses_read_only_resources(vertex)
+        && vertex.supports_software_inline_vertex()
 }
 
 pub(in crate::shaders::dxbc) fn supports_resident_geometry(
@@ -294,14 +294,55 @@ pub(in crate::shaders::dxbc) fn resident_raster(
     pack_constants(&mut producer, &[vertex, geometry], 66);
     super::software_fragment::emit_inline_vertex_buffers(
         &mut producer,
-        &vertex.program.storage,
+        vertex.resident_buffer_srvs(),
         vertex_buffers,
     );
     emit_geometry_srvs(&mut producer, geometry, geometry_buffers);
-    let extra_tail = indexed && topology == InputTopology::Adjacency(Adjacency::TriangleStrip);
+    append_resident_vertex(&mut producer, vertex, geometry);
+    let extra_tail = (indexed || vertex.has_unordered_access())
+        && topology == InputTopology::Adjacency(Adjacency::TriangleStrip);
     emit_resident_output(&mut producer, geometry, extra_tail, stream, "resident_base");
     producer.push_str(include_str!("geometry_resident.wgsl"));
     (fragment, producer)
+}
+
+fn append_resident_vertex(producer: &mut String, vertex: &Shader, geometry: &Shader) {
+    let effectful = vertex.has_unordered_access();
+    writeln!(producer, "const RESIDENT_EFFECTFUL_VERTEX = {effectful};").unwrap();
+    if !effectful {
+        producer.push_str(
+            "
+fn resident_shade_vertex(row: u32, raw: u32, instance: u32) {}
+fn resident_bind_vertex(row: u32, instance: u32, corner: u32) {
+    var raw = row;
+    if SOFTWARE_INLINE_INDEXED { raw = inline_index(row); }
+    dx_demand_vertex(raw, instance, corner);
+}
+",
+        );
+        return;
+    }
+    let stride = crate::shaders::dxbc::geometry::input_register_count(&geometry.program);
+    writeln!(
+        producer,
+        "
+// Triangle adjacency strips can retain eight preceding vertices plus the current row.
+var<private> resident_vertices: array<array<vec4u, {stride}>, 9>;
+fn resident_shade_vertex(row: u32, raw: u32, instance: u32) {{
+    let output = software_inline_vertex(raw, instance);
+    for (var slot = 0u; slot < {stride}u; slot++) {{
+        resident_vertices[row % 9u][slot] = output[slot];
+    }}
+}}
+fn resident_bind_vertex(row: u32, instance: u32, corner: u32) {{
+    for (var slot = 0u; slot < {stride}u; slot++) {{
+        geom_input[corner * {stride}u + slot] = resident_vertices[row % 9u][slot];
+    }}
+}}
+",
+        stride = stride.max(1)
+    )
+    .unwrap();
 }
 
 pub(super) fn emit_composed_resident(

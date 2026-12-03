@@ -250,12 +250,13 @@ impl ContextState {
         let ds = tessellation
             .as_ref()
             .and_then(|plan| plan.domain.uav_shader());
-        if gs.is_some() || !hs.is_empty() || ds.is_some() {
+        if vertex.has_unordered_access() || gs.is_some() || !hs.is_empty() || ds.is_some() {
             raster.pixel_uavs = dxbc::merge_graphics_uavs(
                 raster
                     .pixel_uavs
                     .iter()
                     .copied()
+                    .chain(vertex.buffer_uavs())
                     .chain(gs.into_iter().flat_map(dxbc::Shader::buffer_uavs))
                     .chain(hs.iter().copied())
                     .chain(ds.into_iter().flat_map(dxbc::Shader::buffer_uavs)),

@@ -31,7 +31,7 @@ fn primitive_count() -> u32 { return captured_arguments[0] / PATCH_CORNERS; }
 fn software_begin_workgroup(lane: u32) {
     resident_lane = lane;
     if lane == 0u {
-        let rows = select(primitive_count(), captured_arguments[0], SOFTWARE_INLINE_INDEXED);
+        let rows = select(primitive_count(), captured_arguments[0], SOFTWARE_INLINE_INDEXED || RESIDENT_EFFECTFUL_VERTEX);
         resident_shape = vec2u(rows, captured_arguments[1]);
     }
 }
@@ -69,6 +69,10 @@ fn resident_prepare_mesh(row: u32, instance: u32) -> u32 {
         let raw = select(row * PATCH_CORNERS + input_point, resident_input_indices[input_point], SOFTWARE_INLINE_INDEXED);
         dx_demand_vertex(raw, instance, input_point);
     }
+    return resident_generate_mesh();
+}
+
+fn resident_generate_mesh() -> u32 {
     dx_demand_hull(resident_patch_id);
     var mesh = Mesh(0u, 0u, 0u);
     fixed_domain(&mesh, 0u);
@@ -78,6 +82,21 @@ fn resident_prepare_mesh(row: u32, instance: u32) -> u32 {
 }
 
 fn resident_prepare_patch(row: u32, instance: u32) -> u32 {
+    if RESIDENT_EFFECTFUL_VERTEX {
+        if row == 0u {
+            resident_input_count = 0u;
+            resident_next_patch = 0u;
+        }
+        var raw = row;
+        if SOFTWARE_INLINE_INDEXED { raw = inline_index(row); }
+        dx_demand_vertex(raw, instance, resident_input_count);
+        resident_input_count++;
+        if resident_input_count != PATCH_CORNERS { return 0u; }
+        resident_input_count = 0u;
+        resident_patch_id = resident_next_patch;
+        resident_next_patch++;
+        return resident_generate_mesh();
+    }
     if SOFTWARE_INLINE_INDEXED {
         if !resident_assemble_index(row) { return 0u; }
     } else {

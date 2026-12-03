@@ -929,9 +929,8 @@ impl Renderer {
     ) -> Result<()> {
         let layer_count = draw.render_layers.layer_count();
         if super::software::writes_before_raster(draw)
-            && (super::software::writes_from_vertex_stage(draw)
-                && (draw.geometry.is_some() || draw.tessellation.is_some())
-                || layer_count > 1 && super::software::routes_output_layers(draw))
+            && layer_count > 1
+            && super::software::routes_output_layers(draw)
         {
             return Err(RenderError::Unsupported);
         }

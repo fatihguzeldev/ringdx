@@ -23,7 +23,10 @@ pub(in crate::shaders::dxbc) fn supports(
         && domain.output.iter().all(|output| {
             matches!(
                 output.system_value,
-                SystemValue::Arbitrary | SystemValue::Position
+                SystemValue::Arbitrary
+                    | SystemValue::Position
+                    | SystemValue::ClipDistance
+                    | SystemValue::CullDistance
             )
         })
 }

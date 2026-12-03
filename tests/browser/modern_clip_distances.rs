@@ -1,8 +1,8 @@
 #[wasm_bindgen]
 impl Probe {
-    pub async fn verify_d3d11_clip_distances(&mut self) -> Result<(), JsValue> {
+    pub async fn verify_d3d11_clip_distances(&mut self, map_requests: &js_sys::Function) -> Result<(), JsValue> {
         use ringdx::{
-            direct3d11::{BufferBind, BufferDesc, BufferUsage, CpuAccess, Device, InputElement, MapMode, Texture2DDesc, TextureBind, TextureUsage},
+            direct3d11::{BufferBind, BufferDesc, BufferLayout, BufferUsage, CpuAccess, Device, InputElement, MapMode, Texture2DDesc, TextureBind, TextureUsage},
             dxgi::{AdapterDesc, Factory},
             graphics::{Cull, modern::{VertexFormat, Viewport}, programmable::Assembly},
         };
@@ -34,6 +34,16 @@ impl Probe {
             bind: TextureBind(0), usage: TextureUsage::Staging(CpuAccess::Read), ..desc
         }, None).map_err(|err| js(format!("resource: {err:?}")))?;
         ctx.set_render_target(Some(&target)).map_err(|err| js(format!("target binding: {err:?}")))?;
+        let packet = device.create_indirect_buffer(BufferDesc {
+            byte_width: 16, bind: BufferBind::UNORDERED_ACCESS, usage: BufferUsage::Default,
+        }, Some(BufferLayout::Structured { stride: 4 }), Some(bytemuck::bytes_of(&[0u32, 1, 0, 0]))).map_err(js)?;
+        let count = device.create_buffer_unordered_access_view(&packet, 0..1).map_err(js)?;
+        let produce = device.create_compute_shader(&modern_shader_bytes::compute_add_structured_word(3)).map_err(js)?;
+        ctx.set_compute_shader(Some(&produce)).map_err(js)?;
+        ctx.set_compute_unordered_access_view(0, Some(&count)).map_err(js)?;
+        ctx.dispatch(renderer, [1, 1, 1]).map_err(js)?;
+        ctx.set_compute_unordered_access_view(0, None).map_err(js)?;
+        let maps = || map_requests.call0(&JsValue::UNDEFINED).map(|result| result.as_f64());
         let visible = [[0,0,0,0], [0,0,0,0], [64,255,128,255], [191,255,128,255]];
         for (geometry, tessellation, clip, cull, expected) in [
             (None, false, -1.0, 0.5, visible),
@@ -42,6 +52,8 @@ impl Probe {
             (Some(&gs), true, -1.0, 0.5, visible),
             (None, false, -1.0, -1.0, [[0;4];4]),
             (None, false, f32::NAN, 0.5, [[0;4];4]),
+            (None, true, -1.0, -1.0, [[0;4];4]),
+            (Some(&gs), true, -1.0, -1.0, [[0;4];4]),
         ] {
             ctx.set_geometry_shader(geometry).map_err(js)?;
             ctx.set_hull_shader(tessellation.then_some(&hs)).map_err(js)?;
@@ -61,16 +73,44 @@ impl Probe {
                 byte_width: size_of_val(&vertices) as u32, bind: BufferBind::VERTEX, usage: BufferUsage::Immutable,
             }, Some(bytemuck::bytes_of(&vertices))).map_err(js)?;
             ctx.set_vertex_buffer(0, Some(&source), 32, 0).map_err(js)?;
-            ctx.clear_render_target_view(renderer, &target, [0.;4]).map_err(js)?;
-            ctx.draw(renderer, 3, 0).map_err(|err| js(format!("draw: {err:?}")))?;
-            ctx.copy_texture_2d(renderer, &staging, &image).map_err(|err| js(format!("copy: {err:?}")))?;
-            let result = ctx.map_texture_2d(renderer, &staging, 0, 0, MapMode::Read).await.map_err(|err| js(format!("map: {err:?}")))?;
-            let actual = &result.bytes().unwrap()[..16];
-            if actual != expected.as_flattened() {
-                return Err(js(format!("Distances with GS={} tessellation={tessellation} clip={clip} cull={cull}: {actual:?}, expected {expected:?}", geometry.is_some())));
+            for opaque in [false, true] {
+                ctx.clear_render_target_view(renderer, &target, [0.;4]).map_err(js)?;
+                if opaque {
+                    let stats = device.create_pipeline_statistics_query().map_err(js)?;
+                    ctx.begin_pipeline_statistics(&stats).map_err(js)?;
+                    let reads = renderer.statistics().readbacks;
+                    let before = maps()?;
+                    ctx.draw_instanced_indirect_with_readback(renderer, &packet, 0).await
+                        .map_err(|error| js(format!("Opaque distance draw with tessellation={tessellation}: {error:?}")))?;
+                    ctx.end_pipeline_statistics(renderer, &stats).map_err(js)?;
+                    renderer.wait().await.map_err(js)?;
+                    if reads != renderer.statistics().readbacks || before != maps()? {
+                        return Err(js("Distance raster mapped opaque state"));
+                    }
+                    let measured = observe_query(renderer, || ctx.get_pipeline_statistics(&stats)).await?;
+                    if measured.is_none_or(|stats| stats.ia_vertices != 3
+                        || stats.hs_invocations != u64::from(tessellation)
+                        || stats.gs_invocations != u64::from(geometry.is_some())
+                        || (stats.ps_invocations != 0) != (expected == visible))
+                    {
+                        return Err(js(format!("Opaque distance draw measured incorrect pipeline statistics: {measured:?}")));
+                    }
+                } else {
+                    ctx.draw(renderer, 3, 0).map_err(|err| js(format!("draw: {err:?}")))?;
+                }
+                ctx.copy_texture_2d(renderer, &staging, &image).map_err(|err| js(format!("copy: {err:?}")))?;
+                let result = ctx.map_texture_2d(renderer, &staging, 0, 0, MapMode::Read).await.map_err(|err| js(format!("map: {err:?}")))?;
+                let actual = &result.bytes().unwrap()[..16];
+                if actual != expected.as_flattened() {
+                    return Err(js(format!("Distances with GS={} tessellation={tessellation} opaque={opaque} clip={clip} cull={cull}: {actual:?}, expected {expected:?}", geometry.is_some())));
+                }
+                result.unmap().map_err(js)?;
             }
-            result.unmap().map_err(js)?;
         }
+        ctx.set_geometry_shader(None).map_err(js)?;
+        ctx.set_hull_shader(None).map_err(js)?;
+        ctx.set_domain_shader(None).map_err(js)?;
+        ctx.set_topology(Some(Assembly::Triangles)).map_err(js)?;
         let msaa = device.create_multisampled_texture_2d(desc, 4).map_err(js)?;
         let ms_target = device.create_render_target_view(&msaa).map_err(js)?;
         let red = device.create_pixel_shader(&modern_shader_bytes::color_target_pixel_shader([1.,0.,0.,1.])).map_err(js)?;

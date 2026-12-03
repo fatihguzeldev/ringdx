@@ -1184,7 +1184,6 @@ impl Renderer {
                 );
             let workspace_bytes = shader.resident_raster_words(indexed, adjacency_tail) * 4;
             let supported = draw.pipeline_statistics.is_empty()
-                && draw.raster.fill == FillMode::Solid
                 && !draw.pipeline.requires_serial_pixel_fences()
                 && draw.render_layers.layer_count() == 1
                 && draw.buffer_targets.iter().all(Option::is_none)
@@ -1214,8 +1213,7 @@ impl Renderer {
             let pooled = geometry_bytes != 0 || tessellation.pipeline.hull.resident_uses_pool();
             let workspace_bytes =
                 crate::webgpu::tessellation::RESIDENT_MESH_BYTES + u64::from(geometry_bytes);
-            if draw.raster.fill != FillMode::Solid
-                || pixel.is_none()
+            if pixel.is_none()
                 || draw.pipeline.requires_serial_pixel_fences()
                 || pooled && self.resident_mesh_group_limit(workspace_bytes) == 0
             {

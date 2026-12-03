@@ -9,7 +9,6 @@ var<private> inline_current_id: u32;
 var<private> inline_count_clipping: bool;
 var<private> inline_accepted: bool;
 var<private> inline_emitted: bool;
-var<private> inline_edges: array<SoftwarePrimitive, 3>;
 
 fn primitive_count() -> u32 {
     let count = captured_arguments[0];
@@ -96,15 +95,8 @@ fn inline_build_primitive(row: u32, instance: u32) -> SoftwarePrimitive {
 }
 
 
-fn software_raster_begin(row: u32, instance: u32) -> u32 {
-    if !software_wireframe() { return 1u; }
-    let triangle = inline_build_primitive(row, instance);
-    if triangle.lengths.x == 0u { return 0u; }
-    inline_edges = wireframe_edges(triangle);
-    return 3u;
-}
+fn software_raster_begin(row: u32, instance: u32) -> u32 { return 1u; }
 
 fn software_raster_primitive(item: u32, row: u32, instance: u32, subprimitive: u32) -> SoftwarePrimitive {
-    if software_wireframe() { return inline_edges[subprimitive]; }
     return inline_build_primitive(row, instance);
 }

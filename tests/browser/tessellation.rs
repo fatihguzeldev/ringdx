@@ -1340,8 +1340,8 @@ impl Probe {
     pub async fn verify_opaque_tessellation_statistics(&mut self) -> Result<(), JsValue> {
         use ringdx::{
             direct3d11::{BufferBind, BufferDesc, BufferLayout, BufferUsage, Device,
-                Texture2DDesc, TextureBind, TextureUsage},
-            graphics::{Cull, modern::Viewport},
+                RasterizerDesc, RasterizerOptions, Texture2DDesc, TextureBind, TextureUsage},
+            graphics::{Cull, modern::Viewport, programmable::FillMode},
         };
         let renderer = &mut self.renderer;
         let factory = ringdx::dxgi::Factory::new(vec![ringdx::dxgi::AdapterDesc::new(93)]).map_err(js)?;
@@ -1365,10 +1365,18 @@ impl Probe {
         context.set_patch_topology(Some(3)).map_err(js)?;
         context.set_cull_mode(Cull::None).map_err(js)?;
         context.set_viewport(Some(Viewport { x: 0., y: 0., width: 8., height: 8., near: 0., far: 1. })).map_err(js)?;
-        for (factor, (hs, ds)) in [
-            (2, modern_shader_bytes::varying_triangle_tessellation_shaders()),
-            (9, modern_shader_bytes::varying_large_triangle_tessellation_shaders()),
+        let outline = device.create_rasterizer_state_with_options(
+            RasterizerDesc { cull: Cull::None, ..Default::default() },
+            RasterizerOptions { fill: FillMode::Wireframe, multisample_enable: true, ..Default::default() },
+        ).map_err(js)?;
+        for (factor, wireframe, (hs, ds)) in [
+            (2, false, modern_shader_bytes::varying_triangle_tessellation_shaders()),
+            (9, false, modern_shader_bytes::varying_large_triangle_tessellation_shaders()),
+            (2, true, modern_shader_bytes::varying_triangle_tessellation_shaders()),
         ] {
+            if wireframe {
+                context.set_rasterizer_state(Some(&outline)).map_err(js)?;
+            }
             let arguments = device.create_indirect_buffer(
                 BufferDesc { byte_width: 20, bind: BufferBind::UNORDERED_ACCESS, usage: BufferUsage::Default },
                 Some(BufferLayout::Structured { stride: 4 }),

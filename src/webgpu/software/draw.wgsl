@@ -308,7 +308,14 @@ fn software_pixel(at: vec2<u32>) -> u32 {
         for (var emitted = 0u; emitted < emitted_count; emitted++) {
             let primitive = software_raster_output(item, row, instance, subprimitive, emitted);
             if pixel_live {
-                software_shade_primitive(primitive, row, pixel, color_base, &colors, &depths, &passed);
+                if SOFTWARE_INLINE_VERTEX && wireframe && primitive.lengths.x != 0u {
+                    let outline = wireframe_edges(primitive);
+                    for (var edge = 0u; edge < 3u; edge++) {
+                        software_shade_primitive(outline[edge], row, pixel, color_base, &colors, &depths, &passed);
+                    }
+                } else {
+                    software_shade_primitive(primitive, row, pixel, color_base, &colors, &depths, &passed);
+                }
             }
         }
         continuing {

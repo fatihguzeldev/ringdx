@@ -485,3 +485,101 @@ fn submit_restricted_window(
         })
         .map_err(js)
 }
+
+#[wasm_bindgen]
+impl Probe {
+    pub async fn measure_dxgi_desktop_capture(
+        &mut self,
+        canvas: web_sys::HtmlCanvasElement,
+        warm: u32,
+        samples: u32,
+        now: &js_sys::Function,
+    ) -> Result<js_sys::Float64Array, JsValue> {
+        if canvas.width() == 0 || canvas.height() == 0 || samples == 0 {
+            return Err(js("invalid DXGI capture measurement"));
+        }
+        let window = 1770;
+        let extent = [canvas.width(), canvas.height()];
+        let renderer = &mut self.renderer;
+        renderer
+            .register_present_window(window, canvas)
+            .map_err(js)?;
+        let measured = measure_gpu_capture(renderer, window, extent, [warm, samples], now).await;
+        let retired = renderer.unregister_present_window(window).map_err(js);
+        let rows = measured?;
+        retired?;
+        Ok(js_sys::Float64Array::from(rows.as_slice()))
+    }
+}
+
+async fn measure_gpu_capture(
+    renderer: &mut Renderer,
+    window: u64,
+    [width, height]: [u32; 2],
+    [warm, samples]: [u32; 2],
+    now: &js_sys::Function,
+) -> Result<Vec<f64>, JsValue> {
+    use ringdx::{
+        graphics::{Clear, Image, Rect, Renderer as _},
+        webgpu::WindowOutputSlice,
+    };
+    let clock = || -> Result<f64, JsValue> {
+        now.call0(&JsValue::UNDEFINED)?
+            .as_f64()
+            .ok_or_else(|| js("DXGI capture clock returned no timestamp"))
+    };
+    let image = Image::new(width, height, PixelFormat::Argb8888).map_err(js)?;
+    let viewport = Rect {
+        left: 0,
+        top: 0,
+        right: width,
+        bottom: height,
+    };
+    renderer
+        .clear(Clear {
+            target: &image,
+            depth: None,
+            rects: &[viewport],
+            color: Some([0., 0.5, 1., 1.]),
+            z: None,
+            stencil: None,
+        })
+        .map_err(js)?;
+    renderer
+        .set_present_window_slices(
+            Some(window),
+            &[WindowOutputSlice {
+                monitor: 11,
+                viewport,
+            }],
+        )
+        .map_err(js)?;
+    let initial_reads = renderer.statistics().readbacks;
+    let mut copied = 0;
+    let mut rows = Vec::with_capacity(samples as usize * 2 + 2);
+    for frame in 0..warm.saturating_add(samples) {
+        let begin = clock()?;
+        let capture = renderer
+            .request_present_window_slice(Some(window), 11)
+            .await
+            .map_err(js)?;
+        submit_restricted_window(renderer, &image, window, 11)?;
+        let preparation = clock()? - begin;
+        capture.available().wait().await;
+        let snapshot = capture
+            .frame()
+            .ok_or_else(|| js("DXGI capture did not publish"))?
+            .map_err(js)?;
+        renderer.wait().await.map_err(js)?;
+        let retired = clock()? - begin;
+        if frame >= warm {
+            rows.extend([preparation, retired]);
+            copied += snapshot.copied_bytes();
+        }
+    }
+    rows.extend([
+        copied as f64,
+        (renderer.statistics().readbacks - initial_reads) as f64,
+    ]);
+    Ok(rows)
+}

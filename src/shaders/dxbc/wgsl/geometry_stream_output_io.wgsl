@@ -125,4 +125,3 @@ fn dx_capture_emit(
     if dx_geom_arity >= 2u { dx_capture_previous = *values; }
     return count + 1u;
 }
-

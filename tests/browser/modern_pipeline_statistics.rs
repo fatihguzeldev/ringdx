@@ -47,8 +47,23 @@ impl Probe {
         context.execute_command_list(renderer, &commands).map_err(js)?;
         context.end_pipeline_statistics(renderer, &outer).map_err(js)?;
 
+        let invalidate = device.create_compute_shader(&modern_shader_bytes::compute_add_structured_word(65_534))
+            .map_err(js)?;
+        context.set_compute_shader(Some(&invalidate)).map_err(js)?;
+        context.set_compute_unordered_access_view(0, Some(&destination)).map_err(js)?;
+        context.dispatch(renderer, [1, 1, 1]).map_err(js)?;
+        context.set_compute_unordered_access_view(0, None).map_err(js)?;
+        context.set_compute_shader(Some(&measured)).map_err(js)?;
+        let rejected = device.create_pipeline_statistics_query().map_err(js)?;
+        let readbacks = renderer.statistics().readbacks;
+        context.begin_pipeline_statistics(&rejected).map_err(js)?;
+        context.dispatch_indirect(renderer, &args, 4).map_err(js)?;
+        context.end_pipeline_statistics(renderer, &rejected).map_err(js)?;
         renderer.wait().await.map_err(js)?;
-        for (query, cs_invocations) in [(&outer, 240), (&inner, 120)] {
+        if renderer.statistics().readbacks != readbacks {
+            return Err(js("Indirect dispatch validation read back its argument packet"));
+        }
+        for (query, cs_invocations) in [(&outer, 240), (&inner, 120), (&rejected, 0)] {
             let actual = observe_query(renderer, || context.get_pipeline_statistics(query)).await?;
             let expected = PipelineStatistics { cs_invocations, ..Default::default() };
             if actual != Some(expected) {

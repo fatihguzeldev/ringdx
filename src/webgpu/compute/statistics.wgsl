@@ -18,6 +18,7 @@ fn multiply(count: vec2<u32>, factor: u32) -> vec2<u32> {
 
 @compute @workgroup_size(1)
 fn add_compute_invocations() {
+    if any(arguments.xyz > vec3u(65535u)) { return; }
     let count = multiply(multiply(multiply(vec2<u32>(arguments.x, 0u), arguments.y), arguments.z), arguments.w);
     let previous = counters[10];
     let low = previous.x + count.x;

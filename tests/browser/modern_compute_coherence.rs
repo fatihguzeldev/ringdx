@@ -93,7 +93,8 @@ impl Probe {
         let device = Device::new(factory.enum_adapter(0).map_err(js)?, renderer);
         let context = device.immediate_context();
         let [width, height] = [113, 19];
-        let groups = width * height * depth;
+        let invalid = mode == 3;
+        let groups = if invalid { 0 } else { width * height * depth };
         let words = groups * 2 + 1;
         let desc = BufferDesc {
             byte_width: words * 4, bind: BufferBind::UNORDERED_ACCESS, usage: BufferUsage::Default,
@@ -108,13 +109,18 @@ impl Probe {
         let before_maps = count_maps()?;
         let readbacks = renderer.statistics().readbacks;
         let opaque = mode == 2;
+        let packet = if invalid {
+            [u32::MAX, 65_536, 1, 1]
+        } else {
+            [u32::MAX, if opaque { 0 } else { width }, height, depth]
+        };
         let arguments = (mode != 0).then(|| device.create_indirect_buffer(
             BufferDesc {
                 byte_width: 16, bind: if opaque { BufferBind::UNORDERED_ACCESS } else { BufferBind(0) },
                 usage: BufferUsage::Default,
             },
             opaque.then_some(BufferLayout::Structured { stride: 4 }),
-            Some(bytemuck::bytes_of(&[u32::MAX, if opaque { 0 } else { width }, height, depth])),
+            Some(bytemuck::bytes_of(&packet)),
         )).transpose().map_err(js)?;
         if let Some(args) = arguments.as_ref().filter(|_| opaque) {
             let producer = device.create_compute_shader(&modern_shader_bytes::compute_add_structured_word(width)).map_err(js)?;

@@ -856,6 +856,7 @@ async function run() {
       GPUComputePassEncoder.prototype.setBindGroup = setBindGroup;
       GPUComputePassEncoder.prototype.dispatchWorkgroupsIndirect = dispatchIndirect;
     }
+    await verify(candidate, "verify_d3d11_coherent_compute_ranges", 3, 1, () => mapRequests);
     await verify(candidate, "verify_d3d11_occlusion", () => mapRequests);
     await verify(candidate, "verify_d3d11_clip_distances", () => mapRequests);
     await verifyFactorTwo(candidate, () => mapRequests);

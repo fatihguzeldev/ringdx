@@ -541,6 +541,9 @@ impl Renderer {
                 if coherent_groups {
                     let mut dimensions = [0; 3];
                     if buffer.read_known_words(offset, &mut dimensions) {
+                        if dimensions.into_iter().any(|count| count > 65_535) {
+                            return Ok(Workgroups::Direct([0; 3]));
+                        }
                         return Ok(Workgroups::Direct(dimensions));
                     }
                 }

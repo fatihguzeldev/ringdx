@@ -978,6 +978,7 @@ async function run() {
   await verify(candidate, "verify_software_msaa");
   await verify(candidate, "verify_d3d11_forced_sampling_and_logic");
   await verify(candidate, "verify_d3d11_opaque_vertex_uav");
+  await verify(candidate, "verify_d3d11_ordered_attachment_layers");
   await verify(candidate, "verify_d3d11_extended_uav_slots", false);
   await verifyMultibankUavs(setup);
   await verifyCountedUavBindings(candidate);

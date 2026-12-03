@@ -6458,20 +6458,25 @@ fn vertex_uav_program(effect: PreRasterEffect) -> Vec<u8> {
 
 #[allow(dead_code)]
 pub fn atomic_geometry_shader() -> Vec<u8> {
-    geometry_uav_program(PreRasterEffect::Raw)
+    geometry_uav_program(PreRasterEffect::Raw, None)
 }
 
 #[allow(dead_code)]
 pub fn counted_geometry_shader() -> Vec<u8> {
-    geometry_uav_program(PreRasterEffect::Counted)
+    geometry_uav_program(PreRasterEffect::Counted, None)
 }
 
 #[allow(dead_code)]
 pub fn typed_uav_geometry_shader() -> Vec<u8> {
-    geometry_uav_program(PreRasterEffect::Typed)
+    geometry_uav_program(PreRasterEffect::Typed, None)
 }
 
-fn geometry_uav_program(effect: PreRasterEffect) -> Vec<u8> {
+#[allow(dead_code)]
+pub fn layered_atomic_geometry_shader() -> Vec<u8> {
+    geometry_uav_program(PreRasterEffect::Raw, Some(1))
+}
+
+fn geometry_uav_program(effect: PreRasterEffect, layer: Option<u32>) -> Vec<u8> {
     #[rustfmt::skip]
     let mut words = vec![
         0x0100_185d, // triangle input
@@ -6483,29 +6488,40 @@ fn geometry_uav_program(effect: PreRasterEffect) -> Vec<u8> {
         0x0200_0068, 1, // dcl_temps
         0x0900_00b4, 0x0010_0012, 0, 0x0011_e000, 1, 0x4001, 0, 0x4001, 1, // increment once per GS invocation
     ];
+    if layer.is_some() {
+        words.splice(
+            13..13,
+            [0x0300_0065, 0x0010_20f2, 1, 0x0400_0067, 0x0010_2012, 2, 4],
+        );
+    }
     for row in 0..3 {
-        words.extend([
-            0x0600_0036,
-            0x0010_20f2,
-            0,
-            0x0020_1e46,
-            row,
-            0,
-            0x0100_0013,
-        ]);
+        words.extend([0x0600_0036, 0x0010_20f2, 0, 0x0020_1e46, row, 0]);
+        if let Some(layer) = layer {
+            words.extend([
+                0x0800_0036,
+                0x0010_20f2,
+                1,
+                0x4002,
+                0,
+                1f32.to_bits(),
+                0,
+                1f32.to_bits(),
+            ]);
+            words.extend([0x0500_0036, 0x0010_2012, 2, 0x4001, layer]);
+        }
+        words.push(0x0100_0013);
     }
     words.push(0x0100_003e);
+    let mut output = vec![("SV_Position", 1, 0)];
+    if layer.is_some() {
+        output.extend([("COLOR", 0, 1), ("SV_RenderTargetArrayIndex", 4, 2)]);
+    }
     let words = match effect {
         PreRasterEffect::Counted => use_structure_counter(words),
         PreRasterEffect::Typed => use_texture_atomics(words),
         PreRasterEffect::Raw => words,
     };
-    shader(
-        0x0002_0050,
-        &[("SV_Position", 1, 0)],
-        &[("SV_Position", 1, 0)],
-        &words,
-    )
+    shader(0x0002_0050, &[("SV_Position", 1, 0)], &output, &words)
 }
 
 fn use_structure_counter(mut words: Vec<u32>) -> Vec<u32> {

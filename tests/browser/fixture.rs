@@ -38,6 +38,7 @@ mod browser {
     include!("process_readback.rs");
     include!("draw_uploads.rs");
     include!("dxgi_d3d11.rs");
+    include!("dxgi_media.rs");
     include!("modern_d3d11.rs");
     include!("d3d11_feature_level.rs");
     include!("mips_d3d11.rs");

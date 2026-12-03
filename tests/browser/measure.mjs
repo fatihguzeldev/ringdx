@@ -32,6 +32,54 @@ async function measureDrawUploads(probe) {
   }
 }
 
+async function verifyDxgiMedia(probe) {
+  const canvas = document.createElement("canvas");
+  canvas.width = 4;
+  canvas.height = 2;
+  const capture = new OffscreenCanvas(4, 2).getContext("2d");
+  const levels = [[0, 0, 255, 0, 0, 0, 255, 0], [0, 0, 0, 0, 16, 16, 235, 235]];
+  const map = GPUBuffer.prototype.mapAsync;
+  const render = GPUCommandEncoder.prototype.beginRenderPass;
+  const copy = GPUCommandEncoder.prototype.copyTextureToTexture;
+  let maps = 0;
+  let passes = 0;
+  let copies = 0;
+  let frames = 0;
+  GPUBuffer.prototype.mapAsync = function (...args) {
+    maps++;
+    return map.apply(this, args);
+  };
+  GPUCommandEncoder.prototype.beginRenderPass = function (...args) {
+    if (this.label === "DXGI video composite") passes++;
+    return render.apply(this, args);
+  };
+  GPUCommandEncoder.prototype.copyTextureToTexture = function (...args) {
+    if (this.label === "DXGI video composite") copies++;
+    return copy.apply(this, args);
+  };
+  try {
+    await verify(probe, "verify_dxgi_media", canvas, (frame) => {
+      capture.drawImage(canvas, 0, 0);
+      const bytes = capture.getImageData(0, 0, 4, 2).data;
+      for (let offset = 0; offset < bytes.length; offset += 4) {
+        const gray = levels[frame]?.[offset / 4];
+        const expected = frame === 2 ? [255, 68, 128, 255] : [gray, gray, gray, 255];
+        if (expected.some((channel, component) => Math.abs(channel - bytes[offset + component]) > 1)) {
+          throw Error(`DXGI media frame ${frame}, pixel ${offset / 4} expected ${expected}, got ${bytes.slice(offset, offset + 4)}`);
+        }
+      }
+      frames++;
+    }, () => maps);
+  } finally {
+    GPUBuffer.prototype.mapAsync = map;
+    GPUCommandEncoder.prototype.beginRenderPass = render;
+    GPUCommandEncoder.prototype.copyTextureToTexture = copy;
+  }
+  if (frames !== 3 || passes !== 3 || copies !== 0 || maps !== 0) {
+    throw Error(`DXGI media measured ${frames} frames, ${passes} passes, ${copies} copies, ${maps} maps`);
+  }
+}
+
 async function verifyDxgiD3d11(probe) {
   const canvas = document.createElement("canvas");
   canvas.width = 4;
@@ -723,6 +771,7 @@ async function run() {
     }
   }
   await verifyDxgiD3d11(candidate);
+  await verifyDxgiMedia(candidate);
   const dxgiMapAsync = GPUBuffer.prototype.mapAsync;
   let dxgiMaps = 0;
   GPUBuffer.prototype.mapAsync = function (...args) {

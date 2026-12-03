@@ -186,16 +186,19 @@ pub(in crate::shaders::dxbc) fn supports_resident_raster(
     vertex: &Shader,
     geometry: &Shader,
     topology: InputTopology,
+    stream: u8,
 ) -> bool {
-    supports_resident_geometry(geometry, topology) && demand_stage_uses_only_constants(vertex)
+    supports_resident_geometry(geometry, topology, stream)
+        && demand_stage_uses_only_constants(vertex)
 }
 
 pub(in crate::shaders::dxbc) fn supports_resident_geometry(
     geometry: &Shader,
     topology: InputTopology,
+    stream: u8,
 ) -> bool {
-    eligible(geometry, topology)
-        && geometry.program.geometry.outputs[0].is_some()
+    !matches!(topology, InputTopology::Patch(_))
+        && geometry.program.geometry.outputs[usize::from(stream)].is_some()
         && geometry.program.storage_textures.is_empty()
         && geometry.program.textures.is_empty()
         && geometry.program.samplers.is_empty()
@@ -229,8 +232,7 @@ pub(in crate::shaders::dxbc) fn resident_raster(
     vertex: &Shader,
     geometry: &Shader,
     pixel: Option<&Shader>,
-    topology: InputTopology,
-    indexed: bool,
+    (topology, indexed, stream): (InputTopology, bool, u8),
     (arena, geometry_buffers, packed_constants): (PixelBufferArena, PixelBufferArena, u32),
 ) -> (String, String) {
     let empty = Shader::empty_pixel();
@@ -248,7 +250,7 @@ pub(in crate::shaders::dxbc) fn resident_raster(
         vertex,
         geometry,
         topology,
-        topology_arity(geometry.program.geometry.outputs[0].unwrap()),
+        topology_arity(geometry.program.geometry.outputs[usize::from(stream)].unwrap()),
         true,
     );
     pack_constants(&mut producer, &[vertex, geometry], 66);
@@ -258,6 +260,7 @@ pub(in crate::shaders::dxbc) fn resident_raster(
         &mut producer,
         geometry,
         extra_tail,
+        stream,
         "resident_outputs",
         "resident_base",
     );
@@ -270,15 +273,18 @@ pub(super) fn emit_composed_resident(
     geometry: &Shader,
     topology: InputTopology,
     domain: &Shader,
+    stream: u8,
     geometry_buffers: PixelBufferArena,
 ) {
-    emit_domain_geometry(producer, geometry, topology, domain);
+    let output = geometry.program.geometry.outputs[usize::from(stream)].unwrap();
+    emit_domain_geometry(producer, geometry, topology, domain, output);
     pack_constants(producer, &[geometry], 66);
     emit_geometry_srvs(producer, geometry, geometry_buffers);
     emit_resident_output(
         producer,
         geometry,
         false,
+        stream,
         "resident_mesh_pool",
         "resident_base + POOL_MESH_WORDS",
     );
@@ -290,14 +296,11 @@ pub(super) fn emit_domain_geometry(
     geometry: &Shader,
     topology: InputTopology,
     domain: &Shader,
+    output: GeometryOutput,
 ) {
     emit_constants(producer, geometry);
-    let (input_stride, _) = emit_geometry_program(
-        producer,
-        geometry,
-        topology,
-        topology_arity(geometry.program.geometry.outputs[0].unwrap()),
-    );
+    let (input_stride, _) =
+        emit_geometry_program(producer, geometry, topology, topology_arity(output));
     producer.push_str("fn geometry_capture_domain(corner: u32) {\n");
     for (slot, &mask) in domain
         .program
@@ -331,6 +334,7 @@ fn emit_resident_output(
     producer: &mut String,
     geometry: &Shader,
     extra_tail: bool,
+    stream: u8,
     storage: &str,
     base: &str,
 ) {
@@ -339,7 +343,8 @@ fn emit_resident_output(
     let components = resident_components(geometry);
     writeln!(
         producer,
-        "const RESIDENT_WORDS = {words}u;\n\
+        "const GEOMETRY_RASTER_STREAM = {stream}u;\n\
+        const RESIDENT_WORDS = {words}u;\n\
         const RESIDENT_COMPONENTS = {components}u;\nconst RESIDENT_PRIMITIVES = {}u;",
         vertices * components
     )

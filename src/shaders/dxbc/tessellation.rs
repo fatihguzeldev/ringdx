@@ -685,6 +685,7 @@ impl HullShader {
         geometry: Option<(
             &super::GeometryShader,
             crate::graphics::modern::InputTopology,
+            u8,
             super::PixelBufferArena,
         )>,
     ) -> Result<Option<(String, String)>, ShaderError> {
@@ -708,7 +709,8 @@ impl HullShader {
                 buffers: &self.storage,
             },
             (buffer_arena, stage_buffers, coalesced_constants),
-            geometry.map(|(shader, topology, mode)| (&shader.shader, topology, mode)),
+            geometry
+                .map(|(shader, topology, stream, mode)| (&shader.shader, topology, stream, mode)),
             false,
         )))
     }

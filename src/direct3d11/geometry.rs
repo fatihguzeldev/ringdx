@@ -291,18 +291,16 @@ pub(super) fn link(
         None
     };
     #[cfg(target_arch = "wasm32")]
-    let resident_vertex = if program
+    let resident_vertex = program
         .stream_output
         .as_ref()
-        .is_none_or(|layout| layout.rasterized_stream == Some(0))
-        && stage
-            .shader()
-            .is_some_and(|shader| shader.supports_resident_raster(vertex, topology))
-    {
-        Some(Rc::new(vertex.clone()))
-    } else {
-        None
-    };
+        .map_or(Some(0), |layout| layout.rasterized_stream)
+        .filter(|&stream| {
+            stage
+                .shader()
+                .is_some_and(|shader| shader.supports_resident_raster(vertex, topology, stream))
+        })
+        .map(|_| Rc::new(vertex.clone()));
     Ok((
         raster,
         modern::GeometryPipeline {
@@ -374,7 +372,10 @@ pub(super) fn link_raster(
                     return Err(Error::INVALID_ARGUMENT);
                 }
             }
-            let topology = match geometry.output_topology() {
+            let topology = match raster_stream
+                .and_then(|stream| geometry.stream_topology(stream))
+                .unwrap_or_else(|| geometry.output_topology())
+            {
                 GeometryOutput::PointList => Assembly::Points,
                 GeometryOutput::LineStrip => Assembly::Lines,
                 GeometryOutput::TriangleStrip => Assembly::Triangles,

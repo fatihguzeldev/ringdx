@@ -596,7 +596,13 @@ fn software_region(index: u32) -> SoftwareRegion {{ return draw_regions[index]; 
                 let (fragment, producer) = shader.resident_raster_source(
                     vertex,
                     pixel.as_deref(),
-                    (pipeline.topology, draw.indices.is_some()),
+                    (
+                        pipeline.topology,
+                        draw.indices.is_some(),
+                        pipeline
+                            .rasterized_stream()
+                            .ok_or(RenderError::InvalidCall)?,
+                    ),
                     (
                         key.buffer_arena[1],
                         key.buffer_arena[4],
@@ -634,6 +640,7 @@ fn software_region(index: u32) -> SoftwareRegion {{ return draw_regions[index]; 
                             (
                                 geometry.pipeline.stage.shader().unwrap().as_ref(),
                                 geometry.pipeline.topology,
+                                geometry.pipeline.rasterized_stream().unwrap(),
                                 key.buffer_arena[4],
                             )
                         }),
@@ -1288,9 +1295,9 @@ impl Renderer {
                     crate::graphics::modern::Adjacency::TriangleStrip,
                 );
             let workspace_bytes = shader.resident_raster_words(indexed, adjacency_tail) * 4;
-            let supported = (pipeline.stream_output().is_none()
-                || draw.pipeline_statistics.is_empty())
-                && (pipeline.stream_output().is_none() || self.can_encode_geometry_stream(draw))
+            let captures_stream_output = geometry.captures_stream_output();
+            let supported = (!captures_stream_output || draw.pipeline_statistics.is_empty())
+                && (!captures_stream_output || self.can_encode_geometry_stream(draw))
                 && geometry_constants_fit()
                 && self.resident_mesh_group_limit(u64::from(workspace_bytes)) != 0;
             Some(supported.then_some((vertex, workspace_bytes))?)
@@ -1301,11 +1308,11 @@ impl Renderer {
             let geometry_bytes = if let Some(geometry) = draw.geometry {
                 let pipeline = geometry.pipeline;
                 let shader = pipeline.stage.shader()?;
-                if pipeline.stream_output().is_some_and(|layout| {
-                    layout.rasterized_stream != Some(0) || !self.can_encode_geometry_stream(draw)
-                }) || !shader.supports_composed_raster(pipeline.topology)
+                let stream = pipeline.rasterized_stream()?;
+                if (geometry.captures_stream_output() && !self.can_encode_geometry_stream(draw))
+                    || !shader.supports_composed_raster(pipeline.topology, stream)
                     || !geometry_constants_fit()
-                    || pipeline.stream_output().is_some() && !draw.pipeline_statistics.is_empty()
+                    || geometry.captures_stream_output() && !draw.pipeline_statistics.is_empty()
                 {
                     return None;
                 }
@@ -1830,7 +1837,7 @@ impl Renderer {
             && let Some((source, offset)) = inline_arguments
             && let Some(geometry) = draw
                 .geometry
-                .filter(|geometry| geometry.pipeline.stream_output().is_some())
+                .filter(|geometry| geometry.captures_stream_output())
         {
             // Stream output can overwrite the application's indirect buffer before raster replay.
             for output in geometry.stream_outputs.iter().flatten() {

@@ -1,12 +1,18 @@
 var<private> geometry_vertices: u32;
 var<private> geometry_primitives: u32;
+var<private> geometry_other_primitives: u32;
 var<private> geometry_strip_length: u32;
 var<private> geometry_selected: vec3u;
 
 fn geom_finish(_invocation: u32, _count: u32) {}
 
-fn geom_emit(_invocation: u32, count: u32, _stream: u32, restart: bool,
+fn geom_emit(_invocation: u32, count: u32, stream: u32, restart: bool,
              values: ptr<function, DemandOutputs>) -> u32 {
+    // A geometry shader with multiple streams can emit only points.
+    if stream != GEOMETRY_RASTER_STREAM {
+        geometry_other_primitives++;
+        return count + 1u;
+    }
     if restart { geometry_strip_length = 0u; }
     geometry_strip_length++;
     let base = geometry_storage_base();
@@ -24,6 +30,7 @@ fn geom_emit(_invocation: u32, count: u32, _stream: u32, restart: bool,
 fn reset_geometry_output() {
     geometry_vertices = 0u;
     geometry_primitives = 0u;
+    geometry_other_primitives = 0u;
 }
 
 fn resident_geometry(primitive: u32) {

@@ -28,3 +28,7 @@ fn software_raster_output(item: u32, row: u32, instance: u32, subprimitive: u32,
 }
 
 fn software_geometry_invocations_per_input() -> u32 { return dx_geom_instances; }
+
+fn software_geometry_primitives(rasterized: u32) -> u32 {
+    return rasterized + geometry_other_primitives;
+}

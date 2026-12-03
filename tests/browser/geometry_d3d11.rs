@@ -1582,3 +1582,94 @@ impl Probe {
         map.unmap().map_err(js)
     }
 }
+
+#[wasm_bindgen]
+impl Probe {
+    pub async fn verify_gpu_geometry_raster_stream(&mut self, tessellated: bool) -> Result<(), JsValue> {
+        use ringdx::{
+            direct3d11::{BufferBind, BufferDesc, BufferLayout, BufferUsage, CpuAccess, Device, MapMode,
+                Texture2DDesc, TextureBind, TextureUsage},
+            graphics::{Cull, modern::Viewport, programmable::Assembly},
+        };
+        let renderer = &mut self.renderer;
+        let factory = ringdx::dxgi::Factory::new(vec![ringdx::dxgi::AdapterDesc::new(198)]).map_err(js)?;
+        let device = Device::new(factory.enum_adapter(0).map_err(js)?, renderer);
+        let context = device.immediate_context();
+        let code = modern_shader_bytes::geometry_multi_stream_shader_with_input(tessellated);
+        let vertex_code = if tessellated { modern_shader_bytes::terminal_vertex_id_patch_input(0) }
+            else { modern_shader_bytes::terminal_vertex_id_geometry_input(0) };
+        let vertex = device.create_vertex_shader(&vertex_code).map_err(js)?;
+        context.set_vertex_shader(Some(&vertex)).map_err(js)?;
+        if tessellated {
+            let (hull, domain) = modern_shader_bytes::triangle_tessellation_shaders(1.0);
+            let hull = device.create_hull_shader(&hull).map_err(js)?;
+            let domain = device.create_domain_shader(&domain).map_err(js)?;
+            context.set_hull_shader(Some(&hull)).map_err(js)?;
+            context.set_domain_shader(Some(&domain)).map_err(js)?;
+            context.set_patch_topology(Some(3)).map_err(js)?;
+        } else {
+            context.set_topology(Some(Assembly::Points)).map_err(js)?;
+        }
+        context.set_cull_mode(Cull::None).map_err(js)?;
+        context.set_viewport(Some(Viewport { x: 0., y: 0., width: 8., height: 8., near: 0., far: 1. })).map_err(js)?;
+        let desc = Texture2DDesc { width: 8, height: 8, mip_levels: 1, format: PixelFormat::Abgr8888,
+            bind: TextureBind::RENDER_TARGET, usage: TextureUsage::Default };
+        let output = device.create_texture_2d(desc, None).map_err(js)?;
+        let target = device.create_render_target_view(&output).map_err(js)?;
+        let readback = device.create_texture_2d(Texture2DDesc { bind: TextureBind(0),
+            usage: TextureUsage::Staging(CpuAccess::Read), ..desc }, None).map_err(js)?;
+        context.set_render_target(Some(&target)).map_err(js)?;
+        let arguments = device.create_indirect_buffer(BufferDesc { byte_width: 16, bind: BufferBind::UNORDERED_ACCESS,
+            usage: BufferUsage::Default }, Some(BufferLayout::Structured { stride: 4 }),
+            Some(bytemuck::bytes_of(&[0u32, 1, 0, 0]))).map_err(js)?;
+        let count = device.create_buffer_unordered_access_view(&arguments, 0..1).map_err(js)?;
+        let produce = device.create_compute_shader(&modern_shader_bytes::compute_add_structured_word(
+            if tessellated { 3 } else { 1 },
+        )).map_err(js)?;
+        context.set_compute_shader(Some(&produce)).map_err(js)?;
+        context.set_compute_unordered_access_view(0, Some(&count)).map_err(js)?;
+        context.dispatch(renderer, [1, 1, 1]).map_err(js)?;
+        context.set_compute_unordered_access_view(0, None).map_err(js)?;
+        for (stream, expected) in [(None, [255, 0, 0, 255]), (Some(1), [0, 255, 0, 255])] {
+            let geometry = if let Some(stream) = stream {
+                device.create_geometry_shader_with_streams(&code, &[], &[], Some(stream))
+            } else {
+                device.create_geometry_shader(&code)
+            }.map_err(js)?;
+            context.set_geometry_shader(Some(&geometry)).map_err(js)?;
+            let pixel_code = if stream.is_some() { modern_shader_bytes::flat_pixel_shader() }
+                else { modern_shader_bytes::color_target_pixel_shader([1., 0., 0., 1.]) };
+            let pixel = device.create_pixel_shader(&pixel_code).map_err(js)?;
+            context.set_pixel_shader(Some(&pixel)).map_err(js)?;
+            context.clear_render_target_view(renderer, &target, [0., 0., 1., 1.]).map_err(js)?;
+            let statistics = device.create_pipeline_statistics_query().map_err(js)?;
+            context.begin_pipeline_statistics(&statistics).map_err(js)?;
+            let reads = renderer.statistics().readbacks;
+            context.draw_instanced_indirect(renderer, &arguments, 0).map_err(js)?;
+            context.end_pipeline_statistics(renderer, &statistics).map_err(js)?;
+            if renderer.statistics().readbacks != reads {
+                return Err(js("GPU-selected geometry raster stream read back indirect arguments"));
+            }
+            context.copy_texture_2d(renderer, &readback, &output).map_err(js)?;
+            let map = context.map_texture_2d(renderer, &readback, 0, 0, MapMode::Read).await.map_err(js)?;
+            let bytes = map.bytes().unwrap();
+            let pitch = map.row_pitch() as usize;
+            for (index, (x, y)) in [(1, 1), (6, 1), (1, 6), (6, 6)].into_iter().enumerate() {
+                let actual = &bytes[y * pitch + 4 * x..y * pitch + 4 * x + 4];
+                let correct = if index == stream.unwrap_or(0) as usize { expected } else { [0, 0, 255, 255] };
+                if actual != correct {
+                    return Err(js(format!("Geometry raster stream {stream:?}, tessellated={tessellated}, output {index}: {actual:?}")));
+                }
+            }
+            map.unmap().map_err(js)?;
+            let actual = observe_query(renderer, || context.get_pipeline_statistics(&statistics)).await?;
+            let clipped = if stream.is_some() { 1 } else { 2 };
+            if !actual.is_some_and(|value| value.gs_invocations == 1 && value.gs_primitives == 7
+                && value.clipping_invocations == clipped && value.clipping_primitives == clipped)
+            {
+                return Err(js(format!("Geometry raster stream {stream:?}, tessellated={tessellated}: {actual:?}")));
+            }
+        }
+        Ok(())
+    }
+}

@@ -196,16 +196,18 @@ impl GeometryShader {
         &self,
         vertex: &Shader,
         topology: crate::graphics::modern::InputTopology,
+        stream: u8,
     ) -> bool {
-        wgsl::geometry_demand::supports_resident_raster(vertex, &self.shader, topology)
+        wgsl::geometry_demand::supports_resident_raster(vertex, &self.shader, topology, stream)
     }
 
     #[cfg(target_arch = "wasm32")]
     pub(crate) fn supports_composed_raster(
         &self,
         topology: crate::graphics::modern::InputTopology,
+        stream: u8,
     ) -> bool {
-        wgsl::geometry_demand::supports_resident_geometry(&self.shader, topology)
+        wgsl::geometry_demand::supports_resident_geometry(&self.shader, topology, stream)
     }
 
     #[cfg(target_arch = "wasm32")]
@@ -218,15 +220,14 @@ impl GeometryShader {
         &self,
         vertex: &Shader,
         pixel: Option<&Shader>,
-        (topology, indexed): (crate::graphics::modern::InputTopology, bool),
+        (topology, indexed, stream): (crate::graphics::modern::InputTopology, bool, u8),
         buffers: (super::PixelBufferArena, super::PixelBufferArena, u32),
     ) -> (String, String) {
         wgsl::geometry_demand::resident_raster(
             vertex,
             &self.shader,
             pixel,
-            topology,
-            indexed,
+            (topology, indexed, stream),
             buffers,
         )
     }

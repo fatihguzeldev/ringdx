@@ -7,7 +7,8 @@ fn measure_geometry_row(row: u32, instance: u32) {
         software_add_statistic(2u, input * dx_geom_corners);
         software_add_statistic(3u, input * dx_geom_instances);
     }
-    if count != 0u { software_add_statistic(4u, count); }
+    let total = count + geometry_other_primitives;
+    if total != 0u { software_add_statistic(4u, total); }
     for (var primitive = 0u; primitive < count; primitive++) {
         _ = software_raster_primitive(row, row, instance, primitive);
     }

@@ -334,6 +334,20 @@ pub struct GeometryDraw<'a> {
     pub queries: &'a [StreamOutputQueryScope],
 }
 
+#[cfg(target_arch = "wasm32")]
+impl GeometryDraw<'_> {
+    pub(crate) fn captures_stream_output(&self) -> bool {
+        self.pipeline.stream_output().is_some_and(|layout| {
+            !self.queries.is_empty()
+                || layout
+                    .slots
+                    .iter()
+                    .zip(self.stream_outputs)
+                    .any(|(slot, target)| slot.is_some() && target.is_some())
+        })
+    }
+}
+
 #[derive(Debug)]
 pub struct TessellationPipeline {
     pub(crate) hull: Rc<crate::shaders::dxbc::HullShader>,

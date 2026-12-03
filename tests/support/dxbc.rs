@@ -299,11 +299,15 @@ pub fn geometry_point_to_quad_shader(max_vertices: u32) -> Vec<u8> {
 
 #[allow(dead_code)]
 pub fn geometry_multi_stream_shader() -> Vec<u8> {
+    geometry_multi_stream_shader_with_input(false)
+}
+
+pub fn geometry_multi_stream_shader_with_input(triangle: bool) -> Vec<u8> {
     let names = ["VALUE0", "COLOR", "VALUE2", "VALUE3"];
     let mut outputs = words(&[8, 8]);
     outputs.resize(8 + 8 * 28, 0);
     let mut instructions = vec![
-        0x0100_085d, // dcl_input_primitive point
+        if triangle { 0x0100_185d } else { 0x0100_085d }, // dcl_input_primitive
         0x0200_005e,
         7, // dcl_maxOutputVertexCount
     ];

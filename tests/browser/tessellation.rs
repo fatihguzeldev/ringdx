@@ -163,13 +163,21 @@ impl Probe {
             let mut positions = Vec::new();
             for patch in 0..patches {
                 let depth = 0.875 - 0.5 * patch as f32 / patches as f32;
-                for (x, y) in [(-0.5, -0.5), (0.5, -0.5), (-0.5, 0.5)] {
-                    positions.extend([x, y, depth, 0.0, 0.0, 1.0, 0.0, 1.0]);
+                let triangle = if factor == 1 {
+                    // The left-plane intersection can retain identity weights after
+                    // rounding while moving the first corner from NDC x=-2 to x=-1.
+                    [[-2.0e-20, -0.25e-20, 0.5e-20, 1.0e-20], [-1., 0.5, 0.5, 1.], [0., 0.5e30, 0.5e30, 1.0e30]]
+                } else {
+                    [[-0.5, -0.5, depth, 1.], [0.5, -0.5, depth, 1.], [-0.5, 0.5, depth, 1.]]
+                };
+                for point in triangle {
+                    positions.extend(point);
+                    positions.extend([0.0, 1.0, 0.0, 1.0]);
                 }
             }
             let input = device.create_input_layout(&[
                 InputElement { semantic: "POSITION", semantic_index: 0, slot: 0, offset: 0,
-                    format: VertexFormat::Float3, per_instance: false },
+                    format: if factor == 1 { VertexFormat::Float4 } else { VertexFormat::Float3 }, per_instance: false },
                 InputElement { semantic: "COLOR", semantic_index: 0, slot: 0, offset: 16,
                     format: VertexFormat::Float4, per_instance: false },
             ], &vertex).map_err(js)?;
@@ -180,10 +188,10 @@ impl Probe {
             context.set_vertex_buffer(0, Some(&buffer), 32, 0).map_err(js)?;
             context.set_input_layout(Some(&input)).map_err(js)?;
         }
-        let (hull, domain) = if factor == 64 {
-            modern_shader_bytes::varying_maximum_triangle_tessellation_shaders()
-        } else {
-            modern_shader_bytes::varying_large_triangle_tessellation_shaders()
+        let (hull, domain) = match factor {
+            1 => modern_shader_bytes::pooled_unit_triangle_tessellation_shaders(),
+            64 => modern_shader_bytes::varying_maximum_triangle_tessellation_shaders(),
+            _ => modern_shader_bytes::varying_large_triangle_tessellation_shaders(),
         };
         let hull = device.create_hull_shader(&hull).map_err(js)?;
         let domain = device.create_domain_shader(&domain).map_err(js)?;

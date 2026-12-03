@@ -56,6 +56,16 @@ fn shared_vertex_index(corner: u32) -> u32 {
     return primitive_page.workspace[shared_patch_base + 2u * MAX_POINTS + id];
 }
 
+fn shared_projection_bits(vertex: RasterVertex) -> vec4u {
+    return vec4u(bitcast<vec2u>(vertex.xy), bitcast<u32>(vertex.z), bitcast<u32>(vertex.reciprocal_w));
+}
+
+fn shared_load_projection(corner: u32) -> vec4u {
+    let at = shared_patch_base + shared_projection_word() + 4u * shared_vertex_index(corner);
+    return vec4u(primitive_page.workspace[at], primitive_page.workspace[at + 1u],
+        primitive_page.workspace[at + 2u], primitive_page.workspace[at + 3u]);
+}
+
 fn shared_vertex(corner: u32, slot: u32) -> vec4u {
     let address = shared_patch_base + shared_vertices_word() + shared_vertex_index(corner) * SHARED_VERTEX_WORDS + 4u * slot;
     if slot >= RESIDENT_DOMAIN_REGISTERS { return vec4u(0u); }
@@ -103,7 +113,7 @@ fn software_shared_mesh(@builtin(local_invocation_index) lane: u32, @builtin(wor
             let position = bitcast<vec4f>(domain_output[draw_params.geometry.z]);
             let projected = raster_project(RasterClipVertex(position, vec3f()), region.viewport, region.depth.xy);
             let at = base + shared_projection_word() + vertex * 4u;
-            let bits = vec4u(bitcast<vec2u>(projected.xy), bitcast<u32>(projected.z), bitcast<u32>(projected.reciprocal_w));
+            let bits = shared_projection_bits(projected);
             for (var component = 0u; component < 4u; component++) {
                 primitive_page.workspace[at + component] = bits[component];
             }
@@ -137,10 +147,13 @@ fn software_shared_bounds(@builtin(global_invocation_id) id: vec3u) {
     if format.y == SHARED_BOUNDS_WORDS {
         let unbiased = draw_params.assembly.z == 0u && draw_params.depth_range.w == 0.0;
         var reuse_vertices = primitive.lengths.x == 3u && unbiased;
-        for (var corner = 0u; corner < 3u; corner++) {
-            let weights = bitcast<vec3u>(primitive.polygon[corner].weights);
+        // A clip intersection can snap the position while its weights round to an original corner.
+        for (var corner = 0u; corner < 3u && reuse_vertices; corner++) {
+            let vertex = primitive.polygon[corner];
+            let weights = bitcast<vec3u>(vertex.weights);
             let original = bitcast<vec3u>(SHARED_TRIANGLE_WEIGHTS[corner]);
-            reuse_vertices = reuse_vertices && all(weights == original);
+            reuse_vertices = all(weights == original)
+                && all(shared_projection_bits(vertex) == shared_load_projection(corner));
         }
         primitive_page.workspace[address + 4u] = u32(reuse_vertices);
         return;
@@ -185,11 +198,9 @@ fn shared_projected_triangle(row: u32, bounds: vec4i) -> SoftwarePrimitive {
     primitive.bounds = bounds;
     primitive.lengths = vec4u(3u, 0u, 0u, software_primitive_id(row));
     for (var corner = 0u; corner < 3u; corner++) {
-        let at = shared_patch_base + shared_projection_word() + 4u * shared_vertex_index(corner);
+        let bits = shared_load_projection(corner);
         primitive.polygon[corner] = RasterVertex(
-            bitcast<vec2i>(vec2u(primitive_page.workspace[at], primitive_page.workspace[at + 1u])),
-            bitcast<f32>(primitive_page.workspace[at + 2u]),
-            bitcast<f32>(primitive_page.workspace[at + 3u]),
+            bitcast<vec2i>(bits.xy), bitcast<f32>(bits.z), bitcast<f32>(bits.w),
             SHARED_TRIANGLE_WEIGHTS[corner],
         );
     }

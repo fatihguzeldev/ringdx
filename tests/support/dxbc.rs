@@ -3740,6 +3740,11 @@ pub fn varying_triangle_tessellation_shaders() -> (Vec<u8>, Vec<u8>) {
 }
 
 #[allow(dead_code)]
+pub fn pooled_unit_triangle_tessellation_shaders() -> (Vec<u8>, Vec<u8>) {
+    triangle_tessellation_program(1., Some(64.), false, false, false, None, false)
+}
+
+#[allow(dead_code)]
 pub fn varying_large_triangle_tessellation_shaders() -> (Vec<u8>, Vec<u8>) {
     triangle_tessellation_program(9., Some(64.), false, false, false, None, false)
 }

@@ -398,9 +398,18 @@ pub fn geometry_adjacency_shader(triangle: bool) -> Vec<u8> {
 
 #[allow(dead_code)]
 pub fn geometry_system_ids_shader() -> Vec<u8> {
+    geometry_system_ids_for_input(1)
+}
+
+#[allow(dead_code)]
+pub fn geometry_line_system_ids_shader() -> Vec<u8> {
+    geometry_system_ids_for_input(2)
+}
+
+fn geometry_system_ids_for_input(primitive: u32) -> Vec<u8> {
     #[rustfmt::skip]
     let instructions = [
-        0x0100_085d, // dcl_input_primitive point
+        0x0100_005d | primitive << 11, // dcl_input_primitive
         0x0100_085c, // dcl_output_topology pointlist
         0x0200_005e, 1, // dcl_maxOutputVertexCount 1
         0x0200_00ce, 2, // dcl_gs_instance_count 2
@@ -414,6 +423,27 @@ pub fn geometry_system_ids_shader() -> Vec<u8> {
         0x0100_003e,
     ];
     shader(0x0002_0050, &[], &[("VALUE", 0, 0)], &instructions)
+}
+
+#[allow(dead_code)]
+pub fn geometry_input_corner_shader(primitive: u32, width: u32, corner: u32) -> Vec<u8> {
+    #[rustfmt::skip]
+    let instructions = [
+        0x0100_005d | primitive << 11,
+        0x0100_085c, // dcl_output_topology pointlist
+        0x0200_005e, 1,
+        0x0500_0061, 0x0020_10f2, width, 0, 1,
+        0x0400_0067, 0x0010_20f2, 0, 1,
+        0x0600_0036, 0x0010_20f2, 0, 0x0020_1e46, corner, 0,
+        0x0100_0013,
+        0x0100_003e,
+    ];
+    shader(
+        0x0002_0050,
+        &[("SV_Position", 1, 0)],
+        &[("SV_Position", 1, 0)],
+        &instructions,
+    )
 }
 
 #[allow(dead_code)]

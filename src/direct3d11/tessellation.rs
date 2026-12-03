@@ -225,6 +225,8 @@ pub(super) fn link(
             stream_output: geometry.stream_output.clone(),
             #[cfg(target_arch = "wasm32")]
             demand: None,
+            #[cfg(target_arch = "wasm32")]
+            capture_demand: None,
         };
         return Ok((raster, plan, Some(geometry)));
     }

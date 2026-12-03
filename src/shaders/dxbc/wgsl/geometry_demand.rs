@@ -1,9 +1,13 @@
 use super::{
     demand_stage_is_resource_free, demand_vertex_has_only_ids, emit_constants,
-    emit_demand_vertex_body, emit_indexed_input, emit_program,
+    emit_demand_vertex_body, emit_indexed_input, emit_numeric_helpers, emit_program,
 };
-use crate::shaders::dxbc::{
-    GeometryInput, GeometryOutput, Input, Shader, ShaderError, Stage, SystemValue, tokens::Step,
+use crate::{
+    graphics::{
+        modern::{Adjacency, InputTopology},
+        programmable::Assembly,
+    },
+    shaders::dxbc::{GeometryOutput, Input, Shader, ShaderError, Stage, SystemValue, tokens::Step},
 };
 use std::fmt::Write;
 
@@ -12,36 +16,29 @@ pub(in crate::shaders::dxbc) fn link(
     geometry: &Shader,
     outputs: &[Input],
     pixel: Option<&Shader>,
-) -> Result<Option<(String, u32)>, ShaderError> {
+    input: InputTopology,
+) -> Result<Option<(String, u32, u32)>, ShaderError> {
     let gs = &geometry.program;
     let Some(topology) = gs.geometry.outputs[0] else {
         return Ok(None);
     };
-    if gs.geometry.input != Some(GeometryInput::Point)
-        || gs.geometry.outputs[1..].iter().any(Option::is_some)
+    if !eligible(vertex, geometry, input)
         || outputs.iter().any(|output| {
             !matches!(
                 output.system_value,
                 SystemValue::Arbitrary | SystemValue::Position
             )
         })
-        || !demand_vertex_has_only_ids(vertex)
-        || !demand_stage_is_resource_free(vertex)
-        || !demand_stage_is_resource_free(geometry)
     {
         return Ok(None);
     }
-    let arity = match topology {
-        GeometryOutput::PointList => 1,
-        GeometryOutput::LineStrip => 2,
-        GeometryOutput::TriangleStrip => 3,
-    };
+    let arity = topology_arity(topology);
     let max_vertices = gs.geometry.max_vertices.unwrap();
     let per_invocation = emit_bound(gs, max_vertices).saturating_sub(arity - 1) * arity;
     if per_invocation == 0 {
         return Ok(None);
     }
-    let vertices_per_point = per_invocation * gs.geometry.instances.unwrap_or(1);
+    let vertices_per_primitive = per_invocation * gs.geometry.instances.unwrap_or(1);
     let captured = Shader::from_captured_outputs(outputs)?;
     let empty_pixel = Shader::empty_pixel();
     let pixel = pixel.unwrap_or(&empty_pixel);
@@ -52,48 +49,22 @@ pub(in crate::shaders::dxbc) fn link(
         pixel.uses_texture_load(),
         &[&captured, pixel, vertex, geometry],
     )?;
-    emit_constants(&mut result, vertex);
-    emit_constants(&mut result, geometry);
-    let input_stride = crate::shaders::dxbc::geometry::input_register_count(gs);
-    let input_array = input_stride.max(1);
-    let output_registers = crate::shaders::dxbc::geometry::output_register_count(gs).max(1);
-    writeln!(
-        result,
-        "const geom_max_vertices = {max_vertices}u;
-const dx_geom_arity = {arity}u;
-const dx_geom_candidates = {per_invocation}u;
-alias DemandOutputs = array<vec4u, {output_registers}>;
-var<private> geom_input: array<vec4u, {input_array}>;"
-    )
-    .unwrap();
+    writeln!(result, "const dx_geom_candidates = {per_invocation}u;").unwrap();
+    let input_overlap = emit_stages(&mut result, vertex, geometry, input, arity);
     result.push_str(include_str!("geometry_demand.wgsl"));
-    emit_indexed_input(&mut result, Stage::Geometry, 1, &gs.indexed_input);
-    emit_vertex(&mut result, vertex, input_stride);
-    writeln!(
-        result,
-        "fn dx_demand_geometry(geom_primitive: u32, geom_instance: u32) {{
-    let geom_invocation = 0u;
-    let geom_input_base = 0u;
-    let geom_input_stride = {input_stride}u;
-    var geom_registers: DemandOutputs;
-    var geom_restart = array<bool, 4>(true, true, true, true);
-    var geom_count = 0u;"
-    )
-    .unwrap();
-    emit_program(&mut result, geometry);
     result.push_str(
-        "}
-@vertex fn vertex_demand(
+        "@vertex fn vertex_demand(
     @builtin(vertex_index) candidate: u32, @builtin(instance_index) source: u32,
 ) -> LinkedVaryings {
     let next_item = u32(candidate >= dx_geom_params.y);
     let linear = source * dx_geom_params.w + next_item;
     let local = candidate - next_item * dx_geom_params.y;
-    let vertex_count = max(dx_geom_params.x, 1u);
-    let vertex = linear % vertex_count;
-    dx_demand_vertex(vertex, linear / vertex_count);
+    let count = dx_geom_count(dx_geom_params.x);
+    let primitive = linear % count;
+    let instance = linear / count;
+    dx_geom_assemble(primitive, instance, count);
     dx_geom_target = local % dx_geom_candidates;
-    dx_demand_geometry(vertex, local / dx_geom_candidates);
+    dx_demand_geometry(primitive, local / dx_geom_candidates);
     if !dx_geom_valid {
         var inactive: LinkedVaryings;
         inactive.position = vec4f(2.0, 2.0, 0.0, 1.0);
@@ -105,7 +76,116 @@ var<private> geom_input: array<vec4u, {input_array}>;"
         write!(result, "dx_geom_selected[{}u],", input.location).unwrap();
     }
     result.push_str(");\n}\n");
-    Ok(Some((result, vertices_per_point)))
+    Ok(Some((result, vertices_per_primitive, input_overlap)))
+}
+
+pub(in crate::shaders::dxbc) fn stream_output(
+    vertex: &Shader,
+    geometry: &Shader,
+    input: InputTopology,
+) -> Option<String> {
+    let topology = geometry.program.geometry.outputs[0]?;
+    if !eligible(vertex, geometry, input) {
+        return None;
+    }
+    let mut result = String::new();
+    emit_numeric_helpers(&mut result, &[vertex, geometry]);
+    emit_stages(
+        &mut result,
+        vertex,
+        geometry,
+        input,
+        topology_arity(topology),
+    );
+    result.push_str(include_str!("geometry_stream_demand.wgsl"));
+    Some(result)
+}
+
+fn eligible(vertex: &Shader, geometry: &Shader, input: InputTopology) -> bool {
+    !matches!(input, InputTopology::Patch(_))
+        && geometry.program.geometry.outputs[1..]
+            .iter()
+            .all(Option::is_none)
+        && demand_vertex_has_only_ids(vertex)
+        && demand_stage_is_resource_free(vertex)
+        && demand_stage_is_resource_free(geometry)
+}
+
+fn topology_arity(topology: GeometryOutput) -> u32 {
+    match topology {
+        GeometryOutput::PointList => 1,
+        GeometryOutput::LineStrip => 2,
+        GeometryOutput::TriangleStrip => 3,
+    }
+}
+
+fn emit_stages(
+    result: &mut String,
+    vertex: &Shader,
+    geometry: &Shader,
+    input: InputTopology,
+    arity: u32,
+) -> u32 {
+    emit_constants(result, vertex);
+    emit_constants(result, geometry);
+    let gs = &geometry.program;
+    let max_vertices = gs.geometry.max_vertices.unwrap();
+    let instances = gs.geometry.instances.unwrap_or(1);
+    let input_stride = crate::shaders::dxbc::geometry::input_register_count(gs);
+    let input_corners = input.input_corners();
+    let [input_overlap, input_flags] = match input {
+        InputTopology::Regular(Assembly::LineStrip) => [1, 1],
+        InputTopology::Regular(Assembly::TriangleStrip) => [2, 1],
+        InputTopology::Adjacency(Adjacency::LineStrip) => [3, 5],
+        InputTopology::Adjacency(Adjacency::TriangleStrip) => [4, 9],
+        _ => [0, 0],
+    };
+    let input_step = input_corners - input_overlap;
+    let input_array = (input_stride * input_corners).max(1);
+    let output_registers = crate::shaders::dxbc::geometry::output_register_count(gs).max(1);
+    writeln!(
+        result,
+        "const geom_max_vertices = {max_vertices}u;
+const dx_geom_arity = {arity}u;
+const dx_geom_instances = {instances}u;
+const dx_geom_corners = {input_corners}u;
+const dx_geom_overlap = {input_overlap}u;
+const dx_geom_step = {input_step}u;
+const dx_geom_flags = {input_flags}u;
+alias DemandOutputs = array<vec4u, {output_registers}>;
+var<private> geom_input: array<vec4u, {input_array}>;"
+    )
+    .unwrap();
+    result.push_str(include_str!("../../../graphics/ia_primitive.wgsl"));
+    emit_indexed_input(result, Stage::Geometry, input_corners, &gs.indexed_input);
+    emit_vertex(result, vertex, input_stride);
+    writeln!(
+        result,
+        "fn dx_demand_geometry(geom_primitive: u32, geom_instance: u32) {{
+    let geom_invocation = 0u;
+    let geom_input_base = 0u;
+    let geom_input_stride = {input_stride}u;
+    var geom_registers: DemandOutputs;
+    var geom_restart = array<bool, 4>(true, true, true, true);
+    var geom_count = 0u;"
+    )
+    .unwrap();
+    emit_program(result, geometry);
+    result.push_str(
+        "}
+fn dx_geom_count(vertices: u32) -> u32 {
+    return (vertices - min(vertices, dx_geom_overlap)) / dx_geom_step;
+}
+fn dx_geom_assemble(primitive: u32, instance: u32, count: u32) {
+    for (var corner = 0u; corner < dx_geom_corners; corner++) {
+        let vertex = dx_ia_corner(0u, primitive, corner,
+            dx_geom_corners, dx_geom_corners, dx_geom_flags, primitive + 1u == count);
+        dx_demand_vertex(vertex, instance, corner);
+    }
+}
+",
+    );
+    input_overlap
 }
 
 fn emit_bound(program: &crate::shaders::dxbc::tokens::Program, declared: u32) -> u32 {
@@ -126,7 +206,7 @@ fn emit_bound(program: &crate::shaders::dxbc::tokens::Program, declared: u32) ->
 }
 
 fn emit_vertex(result: &mut String, vertex: &Shader, input_stride: u32) {
-    result.push_str("fn dx_demand_vertex(vertex_id: u32, instance_id: u32) {\n");
+    result.push_str("fn dx_demand_vertex(vertex_id: u32, instance_id: u32, corner: u32) {\n");
     emit_demand_vertex_body(result, vertex);
     for (register, mask) in vertex
         .program
@@ -136,7 +216,11 @@ fn emit_vertex(result: &mut String, vertex: &Shader, input_stride: u32) {
         .take(input_stride as usize)
     {
         if *mask != 0 {
-            writeln!(result, "geom_input[{register}u] = o{register};").unwrap();
+            writeln!(
+                result,
+                "geom_input[corner * {input_stride}u + {register}u] = o{register};"
+            )
+            .unwrap();
         }
     }
     result.push_str("}\n");

@@ -163,6 +163,7 @@ impl PrimitiveAssembly {
                 "Direct3D primitive assembly",
                 concat!(
                     include_str!("../../graphics/ia_index.wgsl"),
+                    include_str!("../../graphics/ia_primitive.wgsl"),
                     include_str!("primitive_assembly.wgsl"),
                 ),
                 "assemble_primitives",

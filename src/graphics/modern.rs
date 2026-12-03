@@ -228,6 +228,8 @@ pub struct GeometryPipeline {
     pub(crate) stream_output: Option<Rc<StreamOutputLayout>>,
     #[cfg(target_arch = "wasm32")]
     pub(crate) demand: Option<DemandExpansion>,
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) capture_demand: Option<Rc<str>>,
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -259,6 +261,11 @@ impl DemandExpansion {
             input_overlap: 0,
             mesh_source: None,
         }
+    }
+
+    pub(crate) fn with_input_overlap(mut self, input_overlap: u32) -> Self {
+        self.input_overlap = input_overlap;
+        self
     }
 }
 

@@ -6,10 +6,11 @@ impl Probe {
     ) -> Result<(), JsValue> {
         use ringdx::{
             direct3d11::{
-                BufferBind, BufferDesc, BufferLayout, BufferUsage, CpuAccess, Device, MapMode,
+                Adjacency, BufferBind, BufferDesc, BufferLayout, BufferUsage, CpuAccess, Device,
+                MapMode, STREAM_OUTPUT_APPEND, StreamOutputElement, StreamOutputTarget,
                 Texture2DDesc, TextureBind, TextureUsage,
             },
-            graphics::{Cull, modern::Viewport, programmable::Assembly},
+            graphics::{Cull, StreamOutputStatistics, modern::Viewport, programmable::Assembly},
         };
 
         let renderer = &mut self.renderer;
@@ -146,6 +147,157 @@ impl Probe {
             }
             map.unmap().map_err(js)?;
         }
+
+        let blue = [0., 0., 1., 1.];
+        let solid = device
+            .create_pixel_shader(&modern_shader_bytes::color_target_pixel_shader([0., 1., 0., 1.]))
+            .map_err(js)?;
+        context.set_pixel_shader(Some(&solid)).map_err(js)?;
+        for (topology, adjacency, [kind, corners, corner, terminal, count, removed]) in [
+            (Some(Assembly::Lines), None, [2, 2, 0, 8192, 8194, 1]),
+            (Some(Assembly::LineStrip), None, [2, 2, 1, 4097, 4098, 1]),
+            (Some(Assembly::Triangles), None, [3, 3, 2, 12290, 12291, 1]),
+            (Some(Assembly::TriangleStrip), None, [3, 3, 2, 4098, 4099, 1]),
+            (None, Some(Adjacency::LineList), [6, 4, 3, 16387, 16388, 1]),
+            (None, Some(Adjacency::LineStrip), [6, 4, 3, 4098, 4099, 1]),
+            (None, Some(Adjacency::TriangleList), [7, 6, 5, 24581, 24582, 1]),
+            // The odd trailing vertex does not feed the final, complete adjacency primitive.
+            (None, Some(Adjacency::TriangleStrip), [7, 6, 3, 8197, 8199, 2]),
+        ] {
+            let vertex = device.create_vertex_shader(
+                &modern_shader_bytes::terminal_vertex_id_geometry_input(terminal),
+            ).map_err(js)?;
+            let geometry = device.create_geometry_shader(
+                &modern_shader_bytes::geometry_input_corner_shader(kind, corners, corner),
+            ).map_err(js)?;
+            context.set_vertex_shader(Some(&vertex)).map_err(js)?;
+            context.set_geometry_shader(Some(&geometry)).map_err(js)?;
+            if let Some(adjacency) = adjacency {
+                context.set_adjacency_topology(Some(adjacency)).map_err(js)?;
+            } else {
+                context.set_topology(topology).map_err(js)?;
+            }
+            let arguments = make_arguments(0, u32::MAX, u32::MAX)?;
+            let count_view = device.create_buffer_unordered_access_view(&arguments, 1..2).map_err(js)?;
+            for (delta, visible) in [(count, true), (0u32.wrapping_sub(removed), false)] {
+                let producer = device.create_compute_shader(
+                    &modern_shader_bytes::compute_add_structured_word(delta),
+                ).map_err(js)?;
+                context.set_compute_shader(Some(&producer)).map_err(js)?;
+                context.set_compute_unordered_access_view(0, Some(&count_view)).map_err(js)?;
+                context.dispatch(renderer, [1, 1, 1]).map_err(js)?;
+                context.set_compute_unordered_access_view(0, None).map_err(js)?;
+                context.clear_render_target_view(renderer, &target, blue).map_err(js)?;
+                let reads = renderer.statistics().readbacks;
+                context.draw_instanced_indirect(renderer, &arguments, 4).map_err(js)?;
+                if renderer.statistics().readbacks != reads {
+                    return Err(js("Geometry IA expansion read back its arguments"));
+                }
+                context.copy_texture_2d(renderer, &readback, &output).map_err(js)?;
+                let map = context.map_texture_2d(renderer, &readback, 0, 0, MapMode::Read).await.map_err(js)?;
+                let pitch = map.row_pitch() as usize;
+                let found = map.bytes().unwrap().chunks(pitch).take(8)
+                    .flat_map(|row| row[..32].chunks_exact(4))
+                    .any(|pixel| pixel == [0, 255, 0, 255]);
+                map.unmap().map_err(js)?;
+                if found != visible {
+                    return Err(js(format!("Indirect geometry lost or duplicated terminal input ({topology:?}, {adjacency:?}, {visible})")));
+                }
+            }
+        }
+
+        let stream_shader = device.create_geometry_shader_with_stream_output(
+            &modern_shader_bytes::geometry_line_system_ids_shader(),
+            &[StreamOutputElement { semantic: Some("VALUE"), semantic_index: 0, first_component: 0,
+                components: 4, output_slot: 0 }],
+            &[16],
+            false,
+        ).map_err(js)?;
+        let vertex = device.create_vertex_shader(
+            &modern_shader_bytes::terminal_vertex_id_geometry_input(2),
+        ).map_err(js)?;
+        context.set_vertex_shader(Some(&vertex)).map_err(js)?;
+        context.set_geometry_shader(Some(&stream_shader)).map_err(js)?;
+        context.set_topology(Some(Assembly::Lines)).map_err(js)?;
+        let untouched = 0xa5a5_a5a5u32;
+        let feedback = device.create_buffer(BufferDesc {
+            byte_width: 64,
+            bind: BufferBind::VERTEX | BufferBind::STREAM_OUTPUT,
+            usage: BufferUsage::Default,
+        }, Some(bytemuck::bytes_of(&[untouched; 16]))).map_err(js)?;
+        let staging = device.create_buffer(BufferDesc {
+            byte_width: 64,
+            bind: BufferBind(0),
+            usage: BufferUsage::Staging(CpuAccess::Read),
+        }, None).map_err(js)?;
+        context.set_stream_output_targets(&[Some(StreamOutputTarget { buffer: &feedback, offset: 16 })]).map_err(js)?;
+        let arguments = make_arguments(0, 17, 9)?;
+        let count_view = device.create_buffer_unordered_access_view(&arguments, 1..2).map_err(js)?;
+        let producer = device.create_compute_shader(&modern_shader_bytes::compute_add_structured_word(8196)).map_err(js)?;
+        context.set_compute_shader(Some(&producer)).map_err(js)?;
+        context.set_compute_unordered_access_view(0, Some(&count_view)).map_err(js)?;
+        context.dispatch(renderer, [1, 1, 1]).map_err(js)?;
+        context.set_compute_unordered_access_view(0, None).map_err(js)?;
+        let statistics = device.create_stream_output_statistics(None).map_err(js)?;
+        let overflow = device.create_stream_output_overflow_predicate(None).map_err(js)?;
+        context.begin_stream_output_statistics(&statistics).map_err(js)?;
+        context.begin_occlusion_predicate(&overflow).map_err(js)?;
+        let reads = renderer.statistics().readbacks;
+        context.draw_instanced_indirect(renderer, &arguments, 4)
+            .map_err(|error| js(format!("Opaque stream output draw: {error:?}")))?;
+        if renderer.statistics().readbacks != reads {
+            return Err(js("Indirect stream output read back GPU control data"));
+        }
+        context.end_stream_output_statistics(renderer, &statistics).map_err(js)?;
+        context.end_occlusion_predicate(renderer, &overflow).map_err(js)?;
+        context.set_stream_output_targets(&[Some(StreamOutputTarget {
+            buffer: &feedback, offset: STREAM_OUTPUT_APPEND,
+        })]).map_err(js)?;
+
+        // The consumer uses GPU state before the application observes either result.
+        let reads = renderer.statistics().readbacks;
+        context.set_predication(Some(&overflow), true)
+            .map_err(|error| js(format!("Stream-output overflow predication: {error:?}")))?;
+        context.draw_instanced_indirect(renderer, &arguments, 4)
+            .map_err(|error| js(format!("Predicated stream output draw: {error:?}")))?;
+        context.set_predication(None, false).map_err(js)?;
+        context.set_stream_output_targets(&[]).map_err(js)?;
+        context.set_vertex_buffer(0, Some(&feedback), 16, 16).map_err(js)?;
+        context.set_geometry_shader(Some(&geometry)).map_err(js)?;
+        context.set_topology(Some(Assembly::Points)).map_err(js)?;
+        context.clear_render_target_view(renderer, &target, blue).map_err(js)?;
+        context.draw_auto(renderer)
+            .map_err(|error| js(format!("DrawAuto from the indirect stream-output cursor: {error:?}")))?;
+        if renderer.statistics().readbacks != reads {
+            return Err(js("Predicated stream output or DrawAuto read back GPU control data"));
+        }
+        context.copy_buffer_with_renderer(renderer, &staging, &feedback).map_err(js)?;
+        let map = context.map_buffer_with_renderer(renderer, &staging, MapMode::Read).await.map_err(js)?;
+        let expected = [
+            untouched, untouched, untouched, untouched,
+            0, 0, 0, 0,
+            0, 1, 0, 0,
+            1, 0, 0, 0,
+        ];
+        if map.bytes().unwrap() != bytemuck::bytes_of(&expected) {
+            return Err(js(format!("Opaque stream output wrote the wrong ordered prefix: {:?}", map.bytes())));
+        }
+        map.unmap().map_err(js)?;
+        renderer.wait().await.map_err(js)?;
+        let measured = context.get_stream_output_statistics_data(&statistics).map_err(js)?;
+        let overflowed = context.get_occlusion_predicate_data(&overflow).map_err(js)?;
+        if measured != Some(StreamOutputStatistics {
+            primitives_written: 3, primitives_storage_needed: 8196,
+        }) || overflowed != Some(true) {
+            return Err(js(format!("Opaque stream output measured {measured:?} and overflow {overflowed:?}")));
+        }
+        context.copy_texture_2d(renderer, &readback, &output).map_err(js)?;
+        let map = context.map_texture_2d(renderer, &readback, 0, 0, MapMode::Read).await.map_err(js)?;
+        let offset = 5 * map.row_pitch() as usize + 3 * 4;
+        if map.bytes().unwrap()[offset..offset + 4] != [0, 255, 0, 255] {
+            return Err(js("DrawAuto did not consume the GPU-authored stream output cursor"));
+        }
+        map.unmap().map_err(js)?;
         Ok(())
     }
 

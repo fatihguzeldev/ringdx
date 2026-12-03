@@ -602,7 +602,8 @@ impl Renderer {
         if inline_software {
             return Some(self.render_inline_software_indirect(draw, arguments, key, scopes));
         }
-        self.render_expanded_indirect(draw, arguments, key, scopes)
+        self.render_geometry_stream_indirect(draw, arguments, key.offset)
+            .or_else(|| self.render_expanded_indirect(draw, arguments, key, scopes))
     }
 
     fn render_cached_indirect(

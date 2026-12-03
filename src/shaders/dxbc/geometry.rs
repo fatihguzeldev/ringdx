@@ -169,8 +169,18 @@ impl GeometryShader {
         &self,
         vertex: &Shader,
         pixel: Option<&Shader>,
-    ) -> Result<Option<(String, u32)>, ShaderError> {
-        wgsl::geometry_demand::link(vertex, &self.shader, self.outputs(), pixel)
+        topology: crate::graphics::modern::InputTopology,
+    ) -> Result<Option<(String, u32, u32)>, ShaderError> {
+        wgsl::geometry_demand::link(vertex, &self.shader, self.outputs(), pixel, topology)
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn capture_demand(
+        &self,
+        vertex: &Shader,
+        topology: crate::graphics::modern::InputTopology,
+    ) -> Option<String> {
+        wgsl::geometry_demand::stream_output(vertex, &self.shader, topology)
     }
 
     pub fn inputs(&self) -> &[Input] {

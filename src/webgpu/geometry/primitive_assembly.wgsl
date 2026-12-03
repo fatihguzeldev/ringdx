@@ -22,34 +22,10 @@ fn index_at(row: u32) -> u32 {
 }
 
 fn write_primitive(dst: u32, start: u32, primitive: u32, tail: bool) {
-    let flags = params.index.w;
-    let strip = (flags & 1u) != 0u;
-    let adjacency = flags & 12u;
     let width = input_width();
     let corners = params.draw.w;
-    let odd = (primitive & 1u) != 0u;
-    let first = start + select(primitive * width, primitive, strip);
-    if strip && adjacency == 8u {
-        let base = start + primitive * 2u;
-        let previous = select(base - 2u, base + 1u, primitive == 0u);
-        let next = select(base + 6u, base + 5u, tail);
-        var rows = array<u32, 6>(base, previous, base + 2u, next, base + 4u, base + 3u);
-        if odd {
-            rows = array<u32, 6>(base, base + 3u, base + 4u, next, base + 2u, previous);
-        }
-        for (var i = 0u; i < corners; i += 1u) {
-            expanded[dst + i] = index_at(rows[select(i * 2u, i, corners == width)]);
-        }
-        return;
-    }
     for (var i = 0u; i < corners; i += 1u) {
-        var lane = i;
-        if width != corners {
-            lane = select(i * 2u, i + 1u, adjacency == 4u);
-        } else if strip && width == 3u && odd && i > 0u {
-            lane = 3u - i;
-        }
-        expanded[dst + i] = index_at(first + lane);
+        expanded[dst + i] = index_at(dx_ia_corner(start, primitive, i, width, corners, params.index.w, tail));
     }
 }
 

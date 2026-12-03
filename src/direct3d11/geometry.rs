@@ -259,19 +259,36 @@ pub(super) fn link(
     let capture = vertex.vertex_capture().map_err(shader_error)?;
     let (raster, stage) = link_raster(vertex.outputs(), program, pixel, topology)?;
     #[cfg(target_arch = "wasm32")]
-    let demand = if topology == InputTopology::Regular(Assembly::Points)
-        && inputs.is_empty()
+    let demand = if inputs.is_empty()
         && program.stream_output.is_none()
         && let Some(shader) = stage.shader()
-        && let Some((source, vertices_per_point)) =
-            shader.link_demand(vertex, pixel).map_err(shader_error)?
+        && let Some((source, vertices_per_primitive, input_overlap)) = shader
+            .link_demand(vertex, pixel, topology)
+            .map_err(shader_error)?
     {
-        Some(modern::DemandExpansion::new(
-            &raster,
-            source,
-            vertices_per_point,
-            1,
-        ))
+        Some(
+            modern::DemandExpansion::new(
+                &raster,
+                source,
+                vertices_per_primitive,
+                topology.input_corners(),
+            )
+            .with_input_overlap(input_overlap),
+        )
+    } else {
+        None
+    };
+    #[cfg(target_arch = "wasm32")]
+    let capture_demand = if inputs.is_empty()
+        && program
+            .stream_output
+            .as_ref()
+            .is_some_and(|layout| layout.rasterized_stream.is_none())
+    {
+        stage
+            .shader()
+            .and_then(|shader| shader.capture_demand(vertex, topology))
+            .map(Rc::from)
     } else {
         None
     };
@@ -287,6 +304,8 @@ pub(super) fn link(
             stream_output: program.stream_output.clone(),
             #[cfg(target_arch = "wasm32")]
             demand,
+            #[cfg(target_arch = "wasm32")]
+            capture_demand,
         },
     ))
 }

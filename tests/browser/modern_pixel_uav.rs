@@ -2274,22 +2274,25 @@ impl Probe {
             dxgi::{AdapterDesc, Factory},
             graphics::{Cull, modern::{VertexFormat, Viewport}, programmable::Assembly},
         };
+        let failure = |phase| move |error: ringdx::direct3d11::Error| {
+            js(format!("Ordered attachment {phase}: {error:?}"))
+        };
         let renderer = &mut self.renderer;
         let factory = Factory::new(vec![AdapterDesc::new(302)]).map_err(js)?;
         let device = Device::new(factory.enum_adapter(0).map_err(js)?, renderer);
         let context = device.immediate_context();
-        let vertex = device.create_vertex_shader(&modern_shader_bytes::position_only_vertex_shader()).map_err(js)?;
+        let vertex = device.create_vertex_shader(&modern_shader_bytes::position_only_vertex_shader()).map_err(failure("vertex shader creation"))?;
         let bytecode = modern_shader_bytes::layered_atomic_geometry_shader();
         let output = [StreamOutputElement {
             semantic: Some("SV_Position"), semantic_index: 0, first_component: 0,
             components: 4, output_slot: 0,
         }];
-        let geometry = device.create_geometry_shader_with_stream_output(&bytecode, &output, &[16], true).map_err(js)?;
-        let capture_only = device.create_geometry_shader_with_stream_output(&bytecode, &output, &[16], false).map_err(js)?;
-        let capture_vertex = device.create_vertex_shader(&modern_shader_bytes::atomic_vertex_shader()).map_err(js)?;
+        let geometry = device.create_geometry_shader_with_stream_output(&bytecode, &output, &[16], true).map_err(failure("rasterizing geometry shader creation"))?;
+        let capture_only = device.create_geometry_shader_with_stream_output(&bytecode, &output, &[16], false).map_err(failure("capture-only geometry shader creation"))?;
+        let capture_vertex = device.create_vertex_shader(&modern_shader_bytes::atomic_vertex_shader()).map_err(failure("atomic vertex shader creation"))?;
         let passthrough = device.create_geometry_shader_with_stream_output(
             &modern_shader_bytes::position_only_vertex_shader(), &output, &[16], false,
-        ).map_err(js)?;
+        ).map_err(failure("passthrough stage creation"))?;
         let pixel = device.create_pixel_shader(&modern_shader_bytes::flat_pixel_shader()).map_err(js)?;
         let input = device.create_input_layout(&[InputElement {
             semantic: "POSITION", semantic_index: 0, format: VertexFormat::Float4,
@@ -2314,27 +2317,27 @@ impl Probe {
 
         let desc = Texture2DDesc { width: 96, height: 96, mip_levels: 1, format: PixelFormat::Abgr8888,
             bind: TextureBind::RENDER_TARGET, usage: TextureUsage::Default };
-        let layered = device.create_texture_2d_array(desc, 3, None).map_err(js)?;
-        let full = device.create_render_target_view_at_layers(&layered, 0, 0..3).map_err(js)?;
-        context.clear_render_target_view(renderer, &full, [0., 0., 1., 1.]).map_err(js)?;
-        let target = device.create_render_target_view_at_layers(&layered, 0, 1..3).map_err(js)?;
+        let layered = device.create_texture_2d_array(desc, 3, None).map_err(failure("array texture creation"))?;
+        let full = device.create_render_target_view_at_layers(&layered, 0, 0..3).map_err(failure("full array view creation"))?;
+        context.clear_render_target_view(renderer, &full, [0., 0., 1., 1.]).map_err(failure("full array clear"))?;
+        let target = device.create_render_target_view_at_layers(&layered, 0, 1..3).map_err(failure("subset view creation"))?;
         let counter = device.create_storage_buffer(BufferDesc {
             byte_width: 4, bind: BufferBind::UNORDERED_ACCESS, usage: BufferUsage::Default,
         }, BufferLayout::Raw, None).map_err(js)?;
-        let view = device.create_buffer_unordered_access_view(&counter, 0..1).map_err(js)?;
+        let view = device.create_buffer_unordered_access_view(&counter, 0..1).map_err(failure("counter view creation"))?;
         context.set_output_merger(Some((&[Some(&target)], None)), Some((1, &[OutputUavSlot {
             view: Some(OutputUav::Buffer(&view)), initial_count: u32::MAX,
-        }]))).map_err(js)?;
-        let statistics = device.create_pipeline_statistics_query().map_err(js)?;
+        }]))).map_err(failure("output-merger setup"))?;
+        let statistics = device.create_pipeline_statistics_query().map_err(failure("statistics creation"))?;
         let before = renderer.statistics().readbacks;
-        context.begin_pipeline_statistics(&statistics).map_err(js)?;
-        context.draw(renderer, 3, 0).map_err(js)?;
-        context.end_pipeline_statistics(renderer, &statistics).map_err(js)?;
+        context.begin_pipeline_statistics(&statistics).map_err(failure("statistics begin"))?;
+        context.draw(renderer, 3, 0).map_err(failure("geometry raster and capture draw"))?;
+        context.end_pipeline_statistics(renderer, &statistics).map_err(failure("statistics end"))?;
         context.set_geometry_shader(Some(&capture_only)).map_err(js)?;
-        context.draw(renderer, 3, 0).map_err(js)?;
+        context.draw(renderer, 3, 0).map_err(failure("geometry capture-only draw"))?;
         context.set_vertex_shader(Some(&capture_vertex)).map_err(js)?;
         context.set_geometry_shader(Some(&passthrough)).map_err(js)?;
-        context.draw(renderer, 3, 0).map_err(js)?;
+        context.draw(renderer, 3, 0).map_err(failure("vertex passthrough capture draw"))?;
         renderer.wait().await.map_err(js)?;
         if renderer.statistics().readbacks != before {
             return Err(js("Ordered array attachment draw mapped its producer packet"));
@@ -2350,7 +2353,7 @@ impl Probe {
         let staging = device.create_buffer(BufferDesc {
             byte_width: 4, bind: BufferBind(0), usage: BufferUsage::Staging(CpuAccess::Read),
         }, None).map_err(js)?;
-        context.copy_buffer_with_renderer(renderer, &staging, &counter).map_err(js)?;
+        context.copy_buffer_with_renderer(renderer, &staging, &counter).map_err(failure("counter copy"))?;
         let map = context.map_buffer_with_renderer(renderer, &staging, MapMode::Read).await.map_err(js)?;
         if map.bytes() != Some(&5u32.to_le_bytes()) {
             return Err(js(format!("Layered output repeated the geometry producer: {:?}", map.bytes())));
@@ -2360,7 +2363,7 @@ impl Probe {
             byte_width: 144, bind: BufferBind(0), usage: BufferUsage::Staging(CpuAccess::Read),
         }, None).map_err(js)?;
         context.set_stream_output_targets(&[]).map_err(js)?;
-        context.copy_buffer_with_renderer(renderer, &staging, &streamed).map_err(js)?;
+        context.copy_buffer_with_renderer(renderer, &staging, &streamed).map_err(failure("stream-output copy"))?;
         let map = context.map_buffer_with_renderer(renderer, &staging, MapMode::Read).await.map_err(js)?;
         for copy in map.bytes().unwrap().chunks_exact(48) {
             if copy != bytemuck::bytes_of(&points) {
@@ -2375,8 +2378,8 @@ impl Probe {
         for (layer, expected) in [[0, 0, 255, 255], [0, 0, 255, 255], [0, 255, 0, 255]].into_iter().enumerate() {
             context.copy_texture_region_at_layer(renderer,
                 (&staging, 0, 0, [0, 0]), (&layered, 0, layer as u32, None),
-            ).map_err(js)?;
-            let map = context.map_texture_2d(renderer, &staging, 0, 0, MapMode::Read).await.map_err(js)?;
+            ).map_err(failure("staging layer copy"))?;
+            let map = context.map_texture_2d(renderer, &staging, 0, 0, MapMode::Read).await.map_err(failure("staging layer read"))?;
             let sample = 70 * map.row_pitch() as usize + 5 * 4;
             if map.bytes().unwrap()[sample..sample + 4] != expected {
                 return Err(js(format!("Ordered attachment layer {layer} has wrong pixels: {:?}", &map.bytes().unwrap()[sample..sample + 4])));

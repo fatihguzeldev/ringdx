@@ -312,10 +312,12 @@ impl State {
             || program.uses_vertex_id()
             || program.uses_instance_id())
         .then(|| {
-            self.draw_ids.layout_with_mesh(
-                device,
-                key.demand_vertex == Some(super::demand::Vertex::Mesh),
-            ).clone()
+            self.draw_ids
+                .layout_with_mesh(
+                    device,
+                    key.demand_vertex == Some(super::demand::Vertex::Mesh),
+                )
+                .clone()
         });
         let auxiliary = if let Some(pull) = key.raw_pull {
             Some(

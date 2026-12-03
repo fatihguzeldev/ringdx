@@ -737,9 +737,7 @@ pub(crate) const SAMPLED_TEXTURE_BINDING_COUNT: usize =
 
 const fn resource_binding_base(stage: ResourceStage) -> u32 {
     match stage {
-        ResourceStage::Pixel
-        | ResourceStage::Compute
-        | ResourceStage::Geometry => 0,
+        ResourceStage::Pixel | ResourceStage::Compute | ResourceStage::Geometry => 0,
         ResourceStage::Hull => HULL_SAMPLED_BASE,
         ResourceStage::Domain => DOMAIN_SAMPLED_BASE,
         ResourceStage::Vertex => SAMPLED_STAGE_BINDINGS,
@@ -834,7 +832,14 @@ impl Shader {
         index_arity: u32,
         remap_instance: bool,
     ) -> String {
-        wgsl::vertex_pull::emit_raw(self, inputs, instance_steps, paged, index_arity, remap_instance)
+        wgsl::vertex_pull::emit_raw(
+            self,
+            inputs,
+            instance_steps,
+            paged,
+            index_arity,
+            remap_instance,
+        )
     }
 
     pub fn vertex_capture(&self) -> Result<VertexCapture, ShaderError> {

@@ -37,7 +37,11 @@ impl Cache {
         device: &wgpu::Device,
         mesh: bool,
     ) -> &wgpu::BindGroupLayout {
-        let layout = if mesh { &mut self.demand_mesh_layout } else { &mut self.layout };
+        let layout = if mesh {
+            &mut self.demand_mesh_layout
+        } else {
+            &mut self.layout
+        };
         layout.get_or_insert_with(|| {
             let entries = [
                 wgpu::BindGroupLayoutEntry {
@@ -155,8 +159,14 @@ impl Cache {
         mesh: Option<&wgpu::Buffer>,
     ) -> Rc<Binding> {
         let entries = [
-            wgpu::BindGroupEntry { binding: 0, resource: values.as_entire_binding() },
-            wgpu::BindGroupEntry { binding: 1, resource: mesh.unwrap_or(values).as_entire_binding() },
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: values.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: mesh.unwrap_or(values).as_entire_binding(),
+            },
         ];
         let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("Direct3D indirect draw system values"),

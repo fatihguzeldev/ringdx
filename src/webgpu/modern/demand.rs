@@ -91,7 +91,11 @@ impl Renderer {
             Ok(None) => {}
         }
         Some((|| {
-            let mesh = demand.mesh_source.as_ref().map(|_| self.demand_mesh(demand)).transpose()?;
+            let mesh = demand
+                .mesh_source
+                .as_ref()
+                .map(|_| self.demand_mesh(demand))
+                .transpose()?;
             let packet = prepare(self, layout, mesh.as_ref())?;
             self.render_modern_draw(&native, scopes, Some(&packet))
         })())
@@ -107,18 +111,15 @@ impl Renderer {
     ) -> Result<IndirectRaster> {
         let predicate = draw.predicate;
         if predicate.is_none()
-            && let Some(entry) = self
-                .modern
-                .demand
-                .recent
-                .iter()
-                .flatten()
-                .find(|entry| entry.key == key && entry.layout == layout && entry.mesh.as_ref() == mesh)
+            && let Some(entry) = self.modern.demand.recent.iter().flatten().find(|entry| {
+                entry.key == key && entry.layout == layout && entry.mesh.as_ref() == mesh
+            })
         {
             return Ok(entry.packet.clone());
         }
         let source = self.realize_buffer_memory(arguments)?;
-        let packet = self.prepare_demand(&source, u64::from(key.offset), layout, mesh, predicate)?;
+        let packet =
+            self.prepare_demand(&source, u64::from(key.offset), layout, mesh, predicate)?;
         if predicate.is_none() {
             self.modern.demand.recent.rotate_right(1);
             self.modern.demand.recent[0] = Some(Cached {
@@ -143,7 +144,11 @@ impl Renderer {
         let (source, offset) = if let Some(predicate) = predicate {
             guarded = self.guard_arguments(
                 predicate,
-                super::super::predication::Arguments::Indirect { buffer: source, offset, count: 4 },
+                super::super::predication::Arguments::Indirect {
+                    buffer: source,
+                    offset,
+                    count: 4,
+                },
             )?;
             (&guarded, 0)
         } else {
@@ -183,48 +188,53 @@ impl Renderer {
                 ]),
                 usage: wgpu::BufferUsages::UNIFORM,
             });
-        let pipeline = self.modern.demand.pipelines[usize::from(mesh.is_some())].get_or_insert_with(|| {
-            let module = self
-                .device
-                .create_shader_module(wgpu::ShaderModuleDescriptor {
-                    label: Some("Direct3D shader expansion indirect draws"),
-                    source: wgpu::ShaderSource::Wgsl(include_str!("demand.wgsl").into()),
-                });
-            self.device
-                .create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                    label: Some("Direct3D shader expansion indirect draws"),
-                    module: &module,
-                    entry_point: Some(if mesh.is_some() { "prepare_mesh_draws" } else { "prepare_draws" }),
-                    layout: None,
-                    compilation_options: Default::default(),
-                    cache: None,
-                })
-        });
+        let pipeline = self.modern.demand.pipelines[usize::from(mesh.is_some())]
+            .get_or_insert_with(|| {
+                let module = self
+                    .device
+                    .create_shader_module(wgpu::ShaderModuleDescriptor {
+                        label: Some("Direct3D shader expansion indirect draws"),
+                        source: wgpu::ShaderSource::Wgsl(include_str!("demand.wgsl").into()),
+                    });
+                self.device
+                    .create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                        label: Some("Direct3D shader expansion indirect draws"),
+                        module: &module,
+                        entry_point: Some(if mesh.is_some() {
+                            "prepare_mesh_draws"
+                        } else {
+                            "prepare_draws"
+                        }),
+                        layout: None,
+                        compilation_options: Default::default(),
+                        cache: None,
+                    })
+            });
         let entries = [
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                        buffer: source,
-                        offset: base,
-                        size: NonZeroU64::new(relative + 16),
-                    }),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: params.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: command.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 3,
-                    resource: dimensions.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 4,
-                    resource: mesh.unwrap_or(&dimensions).as_entire_binding(),
-                },
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                    buffer: source,
+                    offset: base,
+                    size: NonZeroU64::new(relative + 16),
+                }),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: params.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 2,
+                resource: command.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 3,
+                resource: dimensions.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 4,
+                resource: mesh.unwrap_or(&dimensions).as_entire_binding(),
+            },
         ];
         let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("Direct3D shader expansion indirect resources"),
@@ -242,12 +252,20 @@ impl Renderer {
         Ok(IndirectRaster {
             buffer: command,
             offset: 0,
-            ids: Some(self.modern.draw_ids.gpu_binding_with_mesh(&self.device, &dimensions, mesh)),
+            ids: Some(
+                self.modern
+                    .draw_ids
+                    .gpu_binding_with_mesh(&self.device, &dimensions, mesh),
+            ),
             bounds_geometry: false,
             captured: None,
             primitive_ids: CapturedPrimitiveIds::default(),
             raw_pull: None,
-            demand_vertex: Some(if mesh.is_some() { Vertex::Mesh } else { Vertex::Procedural }),
+            demand_vertex: Some(if mesh.is_some() {
+                Vertex::Mesh
+            } else {
+                Vertex::Procedural
+            }),
             inline_software: false,
             output_layer: [0; 2],
         })

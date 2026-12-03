@@ -136,6 +136,56 @@ impl ImmediateContext {
         allow_overlap: bool,
     ) -> Result<()> {
         self.check_copy(renderer, dest, source)?;
+        if let PixelFormat::Video(format) = source.format() {
+            let (super::TextureStorage::Owned(dest), super::TextureStorage::Owned(source)) =
+                (&dest.storage, &source.storage)
+            else {
+                return Err(Error::INVALID_ARGUMENT);
+            };
+            let source_bounds = Rect {
+                left: 0,
+                top: 0,
+                right: (source.desc.width >> source_mip.min(31)).max(1),
+                bottom: (source.desc.height >> source_mip.min(31)).max(1),
+            };
+            let region = region.unwrap_or(source_bounds);
+            if source_mip >= source.desc.mip_levels
+                || dest_mip >= dest.desc.mip_levels
+                || source_layer >= source.layers
+                || dest_layer >= dest.layers
+                || region.right > source_bounds.right
+                || region.bottom > source_bounds.bottom
+            {
+                return Err(Error::INVALID_ARGUMENT);
+            }
+            if region.left >= region.right || region.top >= region.bottom {
+                return Ok(());
+            }
+            let mut copy = [None, None];
+            for (index, operation) in copy.iter_mut().enumerate().take(format.plane_count()) {
+                let plane = format.plane(index).unwrap();
+                let [x, y] = origin;
+                if !x.is_multiple_of(plane.horizontal_divisor)
+                    || !y.is_multiple_of(plane.vertical_divisor)
+                {
+                    return Err(Error::INVALID_ARGUMENT);
+                }
+                let origin = [x / plane.horizontal_divisor, y / plane.vertical_divisor];
+                let region = plane.rectangle(region).ok_or(Error::INVALID_ARGUMENT)?;
+                let to = &dest
+                    .video_plane_images(index, dest_mip, dest_layer..dest_layer + 1)
+                    .unwrap()[0];
+                let from = &source
+                    .video_plane_images(index, source_mip, source_layer..source_layer + 1)
+                    .unwrap()[0];
+                validate_copy(to, from, region, origin, allow_overlap)?;
+                *operation = Some((to, from, region, origin));
+            }
+            for (to, from, rect, origin) in copy.into_iter().flatten() {
+                self.copy_image(renderer, to, from, rect, origin)?;
+            }
+            return Ok(());
+        }
         if source.sample_count() > 1 && dest.sample_pattern() != source.sample_pattern() {
             return Err(Error::INVALID_ARGUMENT);
         }

@@ -763,13 +763,18 @@ impl ImmediateContext {
         data: TextureData<'_>,
     ) -> Result<()> {
         self.0.dxgi_device().check_renderer(renderer)?;
-        let Some((image, region, rows)) =
-            texture_update(&self.0, texture, mip, layer, region, data)?
-        else {
+        let updates = texture_update(&self.0, texture, mip, layer, region, data)?;
+        if updates[0].is_none() {
             return Ok(());
-        };
+        }
         texture.check_keyed_access(true)?;
-        self.update_image(renderer, image, region, &rows)
+        if updates.iter().flatten().any(|(image, _, _)| image.leased()) {
+            return Err(Error::INVALID_CALL);
+        }
+        for (image, region, rows) in updates.into_iter().flatten() {
+            self.update_image(renderer, image, region, &rows)?;
+        }
+        Ok(())
     }
 
     fn update_image(
@@ -813,8 +818,13 @@ impl ImmediateContext {
 }
 
 pub(super) struct TextureUpdate {
-    image: Image,
+    first: PlaneUpdate,
+    second: Option<Box<PlaneUpdate>>,
     shared_storage: Option<TextureStorage>,
+}
+
+struct PlaneUpdate {
+    image: Image,
     region: Rect,
     bytes: Vec<u8>,
     row_pitch: u32,
@@ -830,27 +840,15 @@ impl TextureUpdate {
         data: TextureData<'_>,
     ) -> Result<Option<Self>> {
         device.dxgi_device().check_live()?;
-        let Some((image, region, rows)) =
-            texture_update(device, texture, mip, layer, region, data)?
-        else {
+        let [first, second] = texture_update(device, texture, mip, layer, region, data)?;
+        let Some(first) = first else {
             return Ok(None);
         };
-        let len = rows
-            .row_bytes
-            .checked_mul(rows.height)
-            .ok_or(Error::OUT_OF_MEMORY)?;
-        let mut bytes = Vec::new();
-        bytes
-            .try_reserve_exact(len)
-            .map_err(|_| Error::OUT_OF_MEMORY)?;
-        bytes.resize(len, 0);
-        rows.copy_into(&mut bytes, rows.row_bytes);
         Ok(Some(Self {
-            image: image.clone(),
-            shared_storage: texture.shared_token().map(|_| texture.storage.clone()),
-            region,
-            bytes,
-            row_pitch: rows.row_bytes as u32,
+            first: PlaneUpdate::capture(first)?,
+            second: second.map(PlaneUpdate::capture).transpose()?.map(Box::new),
+            shared_storage: matches!(&texture.storage, TextureStorage::Owned(allocation) if allocation.shared.is_some())
+                .then(|| texture.storage.clone()),
         }))
     }
 
@@ -862,6 +860,42 @@ impl TextureUpdate {
         if let Some(storage) = &self.shared_storage {
             storage.check_keyed_access(context.0.context_state(), true)?;
         }
+        let planes = || std::iter::once(&self.first).chain(self.second.as_deref());
+        if planes().any(|plane| plane.image.leased()) {
+            return Err(Error::INVALID_CALL);
+        }
+        for plane in planes() {
+            plane.execute(context, renderer)?;
+        }
+        Ok(())
+    }
+}
+
+impl PlaneUpdate {
+    fn capture((image, region, rows): (&Image, Rect, Rows<'_>)) -> Result<Self> {
+        let len = rows
+            .row_bytes
+            .checked_mul(rows.height)
+            .ok_or(Error::OUT_OF_MEMORY)?;
+        let mut bytes = Vec::new();
+        bytes
+            .try_reserve_exact(len)
+            .map_err(|_| Error::OUT_OF_MEMORY)?;
+        bytes.resize(len, 0);
+        rows.copy_into(&mut bytes, rows.row_bytes);
+        Ok(Self {
+            image: image.clone(),
+            region,
+            bytes,
+            row_pitch: rows.row_bytes as u32,
+        })
+    }
+
+    pub(super) fn execute(
+        &self,
+        context: &ImmediateContext,
+        renderer: &mut impl Renderer,
+    ) -> Result<()> {
         let rows = Rows::new(
             self.region.right - self.region.left,
             self.region.bottom - self.region.top,
@@ -875,6 +909,8 @@ impl TextureUpdate {
     }
 }
 
+type TextureUpdates<'image, 'data> = [Option<(&'image Image, Rect, Rows<'data>)>; 2];
+
 fn texture_update<'a, 'b>(
     device: &Device,
     texture: &'a Texture2D,
@@ -882,7 +918,7 @@ fn texture_update<'a, 'b>(
     layer: u32,
     region: Option<Rect>,
     mut data: TextureData<'b>,
-) -> Result<Option<(&'a Image, Rect, Rows<'b>)>> {
+) -> Result<TextureUpdates<'a, 'b>> {
     if !device.same_object(&texture.device)
         || texture.desc().usage != TextureUsage::Default
         || texture.format().is_depth()
@@ -890,8 +926,11 @@ fn texture_update<'a, 'b>(
     {
         return Err(Error::INVALID_ARGUMENT);
     }
-    if !matches!(texture.storage, TextureStorage::Owned(_)) {
+    let TextureStorage::Owned(allocation) = &texture.storage else {
         return Err(Error::UNSUPPORTED);
+    };
+    if let PixelFormat::Video(format) = texture.format() {
+        return allocation.video_texture_updates(format, mip, layer, region, data);
     }
     let image = texture
         .storage
@@ -900,7 +939,7 @@ fn texture_update<'a, 'b>(
     let bounds = image.bounds();
     let region = region.unwrap_or(bounds);
     if region.left >= region.right || region.top >= region.bottom {
-        return Ok(None);
+        return Ok([None, None]);
     }
     if region.right > bounds.right || region.bottom > bounds.bottom {
         return Err(Error::INVALID_ARGUMENT);
@@ -914,11 +953,14 @@ fn texture_update<'a, 'b>(
             .row_bytes(width)
             .ok_or(Error::INVALID_ARGUMENT)?;
     }
-    Ok(Some((
-        image,
-        region,
-        Rows::new(width, height, image.format(), data)?,
-    )))
+    Ok([
+        Some((
+            image,
+            region,
+            Rows::new(width, height, image.format(), data)?,
+        )),
+        None,
+    ])
 }
 
 fn write_rows(image: &Image, region: Rect, rows: &Rows<'_>) -> Result<()> {

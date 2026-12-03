@@ -406,6 +406,15 @@ fn transfer_span(
     row: u32,
     slice: u32,
 ) -> Result<usize> {
+    if let PixelFormat::Video(format) = format {
+        if depth != 1 {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        return format
+            .data_size(width, height, row)
+            .map(|bytes| bytes as usize)
+            .ok_or(Error::INVALID_ARGUMENT);
+    }
     let last = format.row_bytes(width).ok_or(Error::INVALID_ARGUMENT)?;
     if last > row {
         return Err(Error::INVALID_ARGUMENT);

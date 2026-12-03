@@ -1,9 +1,9 @@
 use super::{
-    Allocation, Device, Error, Result, Texture2DDesc, TextureBind, TextureData, TextureUsage,
-    allocate_image,
+    Allocation, Device, Error, Result, Rows, Texture2DDesc, TextureBind, TextureData,
+    TextureUpdates, TextureUsage, allocate_image,
 };
 use crate::graphics::{
-    Image, PixelFormat, VideoFormat, VideoView,
+    Image, PixelFormat, Rect, VideoFormat, VideoView,
     modern::{SamplePattern, TextureDimension},
 };
 use std::ops::Range;
@@ -37,6 +37,61 @@ impl Device {
 }
 
 impl Allocation {
+    pub(super) fn video_texture_updates<'image, 'data>(
+        &'image self,
+        format: VideoFormat,
+        mip: u32,
+        layer: u32,
+        region: Option<Rect>,
+        data: TextureData<'data>,
+    ) -> Result<TextureUpdates<'image, 'data>> {
+        if mip >= self.desc.mip_levels || layer >= self.layers {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        let bounds = Rect {
+            left: 0,
+            top: 0,
+            right: (self.desc.width >> mip).max(1),
+            bottom: (self.desc.height >> mip).max(1),
+        };
+        let region = region.unwrap_or(bounds);
+        if region.left >= region.right || region.top >= region.bottom {
+            return Ok([None, None]);
+        }
+        if region.right > bounds.right || region.bottom > bounds.bottom {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        let width = region.right - region.left;
+        let height = region.bottom - region.top;
+        let needed = format
+            .data_size(width, height, data.row_pitch)
+            .ok_or(Error::INVALID_ARGUMENT)?;
+        if data.bytes.len() < needed as usize {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        let mut updates = [None, None];
+        for (index, slot) in updates.iter_mut().enumerate().take(format.plane_count()) {
+            let image = &self
+                .video_plane_images(index, mip, layer..layer + 1)
+                .unwrap()[0];
+            let plane = format.plane(index).unwrap();
+            let rect = plane.rectangle(region).ok_or(Error::INVALID_ARGUMENT)?;
+            let source = format.plane_data(index, height, data.row_pitch).unwrap();
+            let [w, h] = plane.extent(width, height);
+            let rows = Rows::new(
+                w,
+                h,
+                plane.format,
+                TextureData {
+                    bytes: &data.bytes[source.offset as usize..],
+                    row_pitch: source.pitch,
+                },
+            )?;
+            *slot = Some((image, rect, rows));
+        }
+        Ok(updates)
+    }
+
     pub(in crate::direct3d11) fn video_view_format(
         &self,
         requested: PixelFormat,

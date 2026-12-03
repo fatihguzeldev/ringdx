@@ -20,6 +20,88 @@ struct DisplayParams {
 }
 @group(1) @binding(0) var<uniform> display: DisplayParams;
 
+struct VideoParams {
+    source: vec4u,
+    destination: vec4u,
+    extent_and_flags: vec4u,
+    chroma_and_canvas: vec4u,
+}
+@group(0) @binding(6) var video_chroma: texture_2d<f32>;
+@group(0) @binding(7) var<uniform> video: VideoParams;
+
+@group(0) @binding(8) var video_luma_raw: texture_2d<u32>;
+@group(0) @binding(9) var video_chroma_raw: texture_2d<u32>;
+
+struct VideoCoordinates {
+    luma: vec2i,
+    chroma: vec2i,
+    weight: vec2f,
+}
+
+fn video_coordinates(position: vec2f) -> VideoCoordinates {
+    let destination = position * vec2f(video.extent_and_flags.xy) / vec2f(video.chroma_and_canvas.zw);
+    let point = (destination - vec2f(bitcast<vec2i>(video.destination.xy))) / vec2f(video.destination.zw);
+    if any(point < vec2f(0.0)) || any(point >= vec2f(1.0)) { discard; }
+    let source = vec2f(video.source.xy) + point * vec2f(video.source.zw);
+    let luma = min(vec2u(floor(source)), video.source.xy + video.source.zw - 1u);
+    let chroma = (source - 0.5 - bitcast<vec2f>(video.chroma_and_canvas.xy)) * 0.5;
+    return VideoCoordinates(vec2i(luma), vec2i(floor(chroma)), fract(chroma));
+}
+
+fn video_color(luma: f32, chroma: vec2f) -> vec4f {
+    let ten_bit = video.extent_and_flags.w != 0u;
+    let packed_scale = select(255.0, 65535.0 / 64.0, ten_bit);
+    let center = select(128.0, 512.0, ten_bit);
+    let maximum = select(255.0, 1023.0, ten_bit);
+    let luma_code = luma * packed_scale;
+    let chroma_code = chroma * packed_scale - center;
+    var y = luma_code / maximum;
+    var cbcr = chroma_code / maximum;
+    if (video.extent_and_flags.z & 5u) != 0u {
+        let shift = select(1.0, 4.0, ten_bit);
+        y = (luma_code - 16.0 * shift) / (219.0 * shift);
+        cbcr = chroma_code / (224.0 * shift);
+    }
+    let bt709 = (video.extent_and_flags.z & 2u) != 0u;
+    let coefficients = select(vec4f(1.402, -0.344136, -0.714136, 1.772),
+                              vec4f(1.5748, -0.187324, -0.468124, 1.8556), bt709);
+    let rgb = vec3f(y + coefficients.x * cbcr.y,
+                    y + dot(coefficients.yz, cbcr),
+                    y + coefficients.w * cbcr.x);
+    return vec4f(rgb, 1.0);
+}
+
+fn video_chroma_samples(coordinates: VideoCoordinates, extent: vec2u) -> array<vec2i, 4> {
+    let low = clamp(coordinates.chroma, vec2i(0), vec2i(extent) - 1);
+    let high = clamp(coordinates.chroma + 1, vec2i(0), vec2i(extent) - 1);
+    return array<vec2i, 4>(low, vec2i(high.x, low.y), vec2i(low.x, high.y), high);
+}
+
+fn video_bilinear(values: array<vec2f, 4>, weight: vec2f) -> vec2f {
+    return mix(mix(values[0], values[1], weight.x), mix(values[2], values[3], weight.x), weight.y);
+}
+
+@fragment fn present_video(@builtin(position) position: vec4f) -> @location(0) vec4f {
+    let coordinates = video_coordinates(position.xy);
+    let samples = video_chroma_samples(coordinates, textureDimensions(video_chroma));
+    let chroma = array<vec2f, 4>(textureLoad(video_chroma, samples[0], 0).rg,
+                                textureLoad(video_chroma, samples[1], 0).rg,
+                                textureLoad(video_chroma, samples[2], 0).rg,
+                                textureLoad(video_chroma, samples[3], 0).rg);
+    return video_color(textureLoad(layer, coordinates.luma, 0).r, video_bilinear(chroma, coordinates.weight));
+}
+
+@fragment fn present_video_raw(@builtin(position) position: vec4f) -> @location(0) vec4f {
+    let coordinates = video_coordinates(position.xy);
+    let samples = video_chroma_samples(coordinates, textureDimensions(video_chroma_raw));
+    let chroma = array<vec2f, 4>(vec2f(textureLoad(video_chroma_raw, samples[0], 0).rg),
+                                vec2f(textureLoad(video_chroma_raw, samples[1], 0).rg),
+                                vec2f(textureLoad(video_chroma_raw, samples[2], 0).rg),
+                                vec2f(textureLoad(video_chroma_raw, samples[3], 0).rg));
+    let luma = f32(textureLoad(video_luma_raw, coordinates.luma, 0).r);
+    return video_color(luma / 65535.0, video_bilinear(chroma, coordinates.weight) / 65535.0);
+}
+
 fn display_coordinates(uv: vec2f, rotation: u32) -> vec2f {
     switch rotation {
         case 2u: { return vec2f(uv.y, 1.0 - uv.x); }

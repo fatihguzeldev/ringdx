@@ -64,7 +64,7 @@ pub(super) fn display_copy_pipeline(
     layer_pipeline_with_layout(d, "copy_display", format, Some(&layout))
 }
 
-fn layer_pipeline_with_layout(
+pub(super) fn layer_pipeline_with_layout(
     d: &wgpu::Device,
     entry: &str,
     format: wgpu::TextureFormat,

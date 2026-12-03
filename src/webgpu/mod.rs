@@ -31,6 +31,7 @@ mod stream;
 mod tessellation;
 mod typed;
 mod unordered_clear;
+mod video;
 use stream::Stream;
 
 use crate::graphics::{
@@ -1292,6 +1293,18 @@ impl Render for Renderer {
         metadata: crate::graphics::FlipPresentation<'_>,
     ) -> Result<Option<crate::graphics::BlitCompletion>> {
         self.queue_flip(image, metadata).map(Some)
+    }
+    fn supports_decode_presentation(&self, ten_bit: bool) -> bool {
+        self.outputs
+            .current()
+            .is_some_and(|output| output.clock.is_some())
+            && (!ten_bit || video::supports_p010(self.device.features()))
+    }
+    fn present_decode_image(
+        &mut self,
+        metadata: crate::graphics::VideoPresentation<'_>,
+    ) -> Result<Option<crate::graphics::BlitCompletion>> {
+        self.queue_decode(metadata).map(Some)
     }
     fn with_present_window<T>(
         &mut self,

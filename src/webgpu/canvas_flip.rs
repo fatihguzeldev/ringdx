@@ -2,12 +2,14 @@ use super::{
     Renderer, Result,
     canvas::{CanvasTarget, CanvasTransform, submit_display},
     refresh::Clock,
+    video::{self, VideoCanvas, VideoSource},
 };
 use crate::graphics::{
     BlitCompletion, DeviceLoss, FlipPresentation, FlipStatistics, Image, PixelFormat,
-    PresentationTransform, RenderError, flip_timeline::FlipTimeline,
+    PresentationTransform, RenderError, VideoPresentation, flip_timeline::FlipTimeline,
 };
 use std::{
+    any::Any,
     cell::{Cell, RefCell},
     rc::{Rc, Weak},
 };
@@ -23,12 +25,17 @@ struct TimedOutput {
     pending: RefCell<FlipTimeline<Frame>>,
     running: Cell<bool>,
     cache: RefCell<Option<CanvasTransform>>,
+    video_cache: RefCell<VideoCanvas>,
     closed: BlitCompletion,
 }
 
+enum Source {
+    Rgba(wgpu::TextureView, PixelFormat),
+    Video(VideoSource),
+}
+
 struct Frame {
-    source: wgpu::TextureView,
-    format: PixelFormat,
+    source: Source,
     retire: BlitCompletion,
     rotation: u32,
     gamma: Option<Rc<[[u16; 256]; 3]>>,
@@ -39,6 +46,7 @@ struct Frame {
     restricted_output: Option<u64>,
     statistics: Option<FlipStatistics>,
     window_lease: Option<Rc<()>>,
+    surface_lease: Option<Rc<dyn Any>>,
 }
 
 impl FlipPump {
@@ -52,15 +60,16 @@ impl FlipPump {
             pending: RefCell::default(),
             running: Cell::default(),
             cache: RefCell::default(),
+            video_cache: RefCell::default(),
             closed: BlitCompletion::default(),
         }))
     }
 
     fn push(
         &self,
-        source: wgpu::TextureView,
-        format: PixelFormat,
+        source: Source,
         metadata: FlipPresentation<'_>,
+        surface_lease: Option<Rc<dyn Any>>,
     ) -> Result<BlitCompletion> {
         let retire = BlitCompletion::default();
         let output = &self.0;
@@ -85,7 +94,6 @@ impl FlipPump {
             metadata.interval,
             Frame {
                 source,
-                format,
                 retire: retire.clone(),
                 rotation: metadata.rotation,
                 gamma: metadata.gamma.cloned(),
@@ -96,6 +104,7 @@ impl FlipPump {
                 restricted_output: metadata.restricted_output,
                 statistics: metadata.statistics.cloned(),
                 window_lease: metadata.window_lease.cloned(),
+                surface_lease,
             },
         );
         if let Some(mut restart) = restart {
@@ -157,10 +166,11 @@ async fn drive(output: Weak<TimedOutput>) {
 
 impl TimedOutput {
     fn advance(&self) {
-        let frame = self
-            .pending
-            .borrow_mut()
-            .step(|discarded| self.retire(discarded));
+        let mut obsolete = Vec::new();
+        let frame = self.pending.borrow_mut().step(|frame| obsolete.push(frame));
+        for frame in obsolete {
+            self.retire(frame);
+        }
         let Some(frame) = frame else {
             return;
         };
@@ -173,27 +183,36 @@ impl TimedOutput {
             if visible { frame.alpha } else { 3 },
         ) {
             let result = if visible {
-                submit_display(
-                    &self.device,
-                    &self.queue,
-                    target,
-                    &frame.source,
-                    frame.format,
-                    FlipPresentation {
-                        interval: 0,
-                        restart: false,
-                        rotation: frame.rotation,
-                        gamma: frame.gamma.as_ref(),
-                        layout: frame.layout,
-                        background: frame.background,
-                        alpha: frame.alpha,
-                        scaling: frame.scaling,
-                        restricted_output: frame.restricted_output,
-                        statistics: None,
-                        window_lease: None,
-                    },
-                    &mut self.cache.borrow_mut(),
-                )
+                match &frame.source {
+                    Source::Rgba(view, format) => submit_display(
+                        &self.device,
+                        &self.queue,
+                        target,
+                        view,
+                        *format,
+                        FlipPresentation {
+                            interval: 0,
+                            restart: false,
+                            rotation: frame.rotation,
+                            gamma: frame.gamma.as_ref(),
+                            layout: frame.layout,
+                            background: frame.background,
+                            alpha: frame.alpha,
+                            scaling: frame.scaling,
+                            restricted_output: frame.restricted_output,
+                            statistics: None,
+                            window_lease: None,
+                        },
+                        &mut self.cache.borrow_mut(),
+                    ),
+                    Source::Video(source) => video::submit_video_display(
+                        &self.device,
+                        &self.queue,
+                        target,
+                        source,
+                        &mut self.video_cache.borrow_mut(),
+                    ),
+                }
             } else {
                 self.blackout(target);
                 Ok(())
@@ -235,10 +254,11 @@ impl TimedOutput {
         let loss = self.loss.clone();
         self.queue
             .on_submitted_work_done(move || receipt.complete());
-        if let Some(lease) = frame.window_lease {
+        let leases = (frame.window_lease, frame.surface_lease);
+        if leases.0.is_some() || leases.1.is_some() {
             wasm_bindgen_futures::spawn_local(async move {
                 let _ = loss.while_live(frame.retire.wait()).await;
-                drop(lease);
+                drop(leases);
             });
         }
     }
@@ -253,20 +273,67 @@ impl Renderer {
         if image.sample_count() != 1 || metadata.rotation > 4 || metadata.interval > 4 {
             return Err(RenderError::InvalidCall);
         }
+        let resident = self.realize(image, false)?;
+        self.enqueue_flip(
+            Source::Rgba(resident.gpu.view.clone(), image.format()),
+            metadata,
+            None,
+        )
+    }
+
+    pub(super) fn queue_decode(&mut self, video: VideoPresentation<'_>) -> Result<BlitCompletion> {
+        if video.interval > 4 || video.luma.sample_count() != 1 || video.chroma.sample_count() != 1
+        {
+            return Err(RenderError::InvalidCall);
+        }
+        let luma = self.realize(video.luma, false)?;
+        let chroma = self.realize(video.chroma, false)?;
+        let source = VideoSource::new(
+            luma.gpu.view.clone(),
+            chroma.gpu.view.clone(),
+            luma.gpu.texture.format() == wgpu::TextureFormat::R16Uint,
+            &video,
+        );
+        self.enqueue_flip(
+            Source::Video(source),
+            FlipPresentation {
+                interval: video.interval,
+                restart: video.restart,
+                rotation: 0,
+                gamma: None,
+                layout: PresentationTransform::default(),
+                alpha: 3,
+                background: [0.0, 0.0, 0.0, 1.0],
+                scaling: 0,
+                restricted_output: video.restricted_output,
+                statistics: Some(video.statistics),
+                window_lease: None,
+            },
+            Some(video.surface_lease),
+        )
+    }
+
+    fn enqueue_flip(
+        &mut self,
+        source: Source,
+        metadata: FlipPresentation<'_>,
+        surface_lease: Option<Rc<dyn Any>>,
+    ) -> Result<BlitCompletion> {
         let output = self.outputs.current().ok_or(RenderError::Unsupported)?;
         let clock = output.clock.clone().ok_or(RenderError::Unsupported)?;
         output.target.supported_alpha(metadata.alpha)?;
-        let resident = self.realize(image, false)?;
         self.flush()?;
         let output = self.outputs.current().ok_or(RenderError::Unsupported)?;
         if output.flip.is_none() {
             let pump = FlipPump::new(self, output.target.clone(), clock);
             self.outputs.current_mut().unwrap().flip = Some(pump);
         }
-        self.outputs.current().unwrap().flip.as_ref().unwrap().push(
-            resident.gpu.view.clone(),
-            image.format(),
-            metadata,
-        )
+        self.outputs
+            .current()
+            .unwrap()
+            .flip
+            .as_ref()
+            .unwrap()
+            .push(source, metadata, surface_lease)
     }
 }

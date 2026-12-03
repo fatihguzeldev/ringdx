@@ -522,7 +522,11 @@ impl SwapChain {
                 receipt: pending.clone(),
                 _source: displayed.clone(),
                 _window_lease: self.buffers.window_lease.clone(),
-                _surface_lease: self.surface_lease.clone(),
+                _surface_lease: self
+                    .surface_lease
+                    .as_ref()
+                    .filter(|_| !renderer.retains_flip_surface())
+                    .cloned(),
                 independent,
             });
         }

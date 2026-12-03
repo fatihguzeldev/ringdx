@@ -1310,6 +1310,10 @@ impl Render for Renderer {
         output.target.supported_alpha(alpha)
     }
 
+    fn retains_flip_surface(&self) -> bool {
+        true
+    }
+
     fn present_flip_image(
         &mut self,
         image: &Image,

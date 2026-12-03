@@ -179,6 +179,23 @@ struct TrimBackend {
     pending: BlitCompletion,
 }
 impl Renderer for TrimBackend {
+    fn with_present_window<T>(
+        &mut self,
+        _: u64,
+        _: u64,
+        present: impl FnOnce(&mut Self) -> std::result::Result<T, RenderError>,
+    ) -> std::result::Result<T, RenderError> {
+        present(self)
+    }
+    fn preload(&mut self, _: &crate::graphics::Image) -> std::result::Result<(), RenderError> {
+        Ok(())
+    }
+    fn present_image(
+        &mut self,
+        _: &crate::graphics::Image,
+    ) -> std::result::Result<(), RenderError> {
+        Ok(())
+    }
     fn submit_pending(&mut self) -> std::result::Result<(), RenderError> {
         self.submissions.set(self.submissions.get() + 1);
         Ok(())
@@ -220,4 +237,46 @@ fn trim_flushes_before_coalescing_without_waiting_for_the_queue() {
     renderer.pending = BlitCompletion::default();
     device.trim(&mut renderer).unwrap();
     assert_eq!((renderer.submissions.get(), renderer.cleanup.get()), (3, 2));
+}
+
+#[test]
+fn generic_flip_retains_the_broker_surface_without_a_backend_owner() {
+    struct Target(Rc<Cell<bool>>);
+    impl dxgi::CoreWindowLease for Target {
+        fn window(&self) -> u64 {
+            1753
+        }
+    }
+    impl Drop for Target {
+        fn drop(&mut self) {
+            self.0.set(true);
+        }
+    }
+
+    let factory = dxgi::Factory::new(vec![dxgi::AdapterDesc::new(1)]).unwrap();
+    let mut renderer = TrimBackend::default();
+    let device = dxgi::Device::new(factory.enum_adapter(0).unwrap(), &renderer);
+    let desc = dxgi::SwapChainDesc {
+        width: 4,
+        height: 4,
+        format: PixelFormat::Abgr8888,
+        buffer_count: 2,
+        effect: dxgi::SwapEffect::FlipSequential,
+        output: dxgi::Output::Window {
+            handle: 1753,
+            extent: [4, 4],
+        },
+    };
+    let mut chain = ready(factory.create_swap_chain(&device, &mut renderer, desc)).unwrap();
+    let retired = Rc::new(Cell::new(false));
+    chain.retain_core_window(Box::new(Target(retired.clone())));
+    assert_eq!(
+        ready(chain.present(&mut renderer, 0, 0)),
+        Ok(dxgi::PresentStatus::Presented)
+    );
+    drop(chain);
+    assert!(!retired.get());
+    renderer.pending.complete();
+    ready(factory.create_swap_chain(&device, &mut renderer, desc)).unwrap();
+    assert!(retired.get());
 }

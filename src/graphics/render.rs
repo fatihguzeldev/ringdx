@@ -623,6 +623,11 @@ pub trait Renderer {
         Ok(())
     }
 
+    /// Whether queued flip submissions take ownership of the host surface through retirement.
+    fn retains_flip_surface(&self) -> bool {
+        false
+    }
+
     /// Submit a flip-model frame for a later compositor opportunity. The receipt
     /// retains its source until GPU preparation and the compositor have retired it.
     fn present_flip_image(

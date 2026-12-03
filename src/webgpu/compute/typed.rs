@@ -202,7 +202,7 @@ pub(in crate::webgpu) fn support(value: PixelFormat, features: wgpu::Features, r
     Format::select(value, features).is_some_and(|format| format.supports(features, read))
 }
 
-use crate::shaders::dxbc::{UAV_SLOTS, storage_texture_binding};
+use crate::shaders::dxbc::{UAV_SLOTS, storage_texture_binding, storage_texture_metadata_slots};
 
 type Formats = [Option<Format>; UAV_SLOTS];
 
@@ -1068,11 +1068,12 @@ impl<'a> Inputs<'a> {
             views.push((binding.slot, gpu));
         }
         let metadata = (self.uniform_count() != 0).then(|| {
+            let words = storage_texture_metadata_slots(bindings) * 2;
             renderer
                 .device
                 .create_buffer_init(&wgpu::util::BufferInitDescriptor {
                     label: Some("Direct3D typed UAV metadata"),
-                    contents: bytemuck::bytes_of(&metadata),
+                    contents: bytemuck::cast_slice(&metadata[..words]),
                     usage: wgpu::BufferUsages::UNIFORM,
                 })
         });
@@ -1439,7 +1440,7 @@ pub(in crate::webgpu) fn extend_layout(
             ..super::buffer_layout(
                 STORAGE_TEXTURE_METADATA,
                 wgpu::BufferBindingType::Uniform,
-                size_of::<atomic::Metadata>() as u64,
+                (storage_texture_metadata_slots(bindings) * 2 * size_of::<[u32; 4]>()) as u64,
             )
         });
     }

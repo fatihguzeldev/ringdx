@@ -315,6 +315,15 @@ pub struct StorageTextureUse {
     atomic_ops: u16,
 }
 
+pub(crate) fn storage_texture_metadata_slots(bindings: &[StorageTextureUse]) -> usize {
+    bindings
+        .iter()
+        .map(|binding| binding.slot as usize + 1)
+        .max()
+        .unwrap_or(0)
+        .max(LEGACY_UAV_SLOTS)
+}
+
 impl StorageTextureUse {
     pub fn atomic(self) -> bool {
         self.atomic_ops != 0

@@ -1103,7 +1103,8 @@ pub(in crate::shaders::dxbc) fn emit_storage_textures(
             .any(|binding| binding.dimensions_only() && formats[binding.slot as usize].is_some())
     {
         let metadata = STORAGE_TEXTURE_METADATA;
-        writeln!(result, "@group({group}) @binding({metadata}) var<uniform> cs_image_metadata: array<{BITS}, {}>;", UAV_SLOTS * 2).unwrap();
+        let metadata_words = super::super::storage_texture_metadata_slots(bindings) * 2;
+        writeln!(result, "@group({group}) @binding({metadata}) var<uniform> cs_image_metadata: array<{BITS}, {metadata_words}>;").unwrap();
     }
     for arena in 0..count {
         let binding = STORAGE_TEXTURE_ATOMIC_DATA_BASE + arena;

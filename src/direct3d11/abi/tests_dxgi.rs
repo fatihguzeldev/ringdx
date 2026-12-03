@@ -579,3 +579,85 @@ fn versioned_shared_resource_calls_preserve_rights_and_guest_identity() {
         assert!(process.get(&host, opened, Interface::Texture2D).is_ok());
     }
 }
+
+#[test]
+fn desktop_duplication_admits_four_processes_across_factories_in_the_same_session() {
+    let adapter = dxgi::AdapterDesc::new(1);
+    let output = |handle| dxgi::MonitorDesc {
+        adapter_luid: adapter.luid,
+        handle,
+        device_name: [0; 32],
+        desktop_rect: [0, 0, 2, 2],
+        attached_to_desktop: true,
+        rotation: 1,
+    };
+    let registry = dxgi::AdapterRegistry::new(vec![dxgi::AdapterSnapshot::new(
+        adapter,
+        vec![output(19), output(20)],
+    )])
+    .unwrap();
+    let desktop = Rc::new(TestDesktop::default());
+    let mut backend = Backend;
+    let mut processes = Vec::new();
+    for _ in 0..5 {
+        let factory = registry.create_factory();
+        let adapter = factory.enum_adapter(0).unwrap();
+        let mut process = Process::new(factory);
+        let mut guest = Guest::new(PointerWidth::Bits64);
+        guest.desktop = Some(desktop.clone());
+        let device = Device::new(adapter.clone(), &backend);
+        let device_out = guest.base + 8;
+        process
+            .output(
+                &mut guest,
+                device_out,
+                Object::Device(device),
+                Interface::Device,
+            )
+            .unwrap();
+        for (index, offset) in [(0, 16), (1, 24)] {
+            let output = guest.base + offset;
+            process
+                .output(
+                    &mut guest,
+                    output,
+                    Object::Monitor(adapter.enum_output(index).unwrap()),
+                    Interface::DxgiOutput1,
+                )
+                .unwrap();
+        }
+        processes.push((process, guest));
+    }
+    let duplicate =
+        |(process, guest): &mut (Process, Guest), backend: &mut Backend, offset, result| {
+            let device = address(guest, 8);
+            let output = address(guest, offset);
+            let destination = guest.base + result;
+            ready(process.invoke(guest, backend, output, 22, &[device, destination]))
+        };
+    for application in &mut processes[..4] {
+        duplicate(application, &mut backend, 16, 32).unwrap();
+    }
+    duplicate(&mut processes[0], &mut backend, 24, 40).unwrap();
+    assert_eq!(
+        duplicate(&mut processes[4], &mut backend, 16, 32),
+        Err(dxgi::Error::NOT_CURRENTLY_AVAILABLE.into())
+    );
+    let (process, guest) = &mut processes[0];
+    let first = address(guest, 32);
+    assert_eq!(
+        ready(process.invoke(guest, &mut backend, first, 2, &[])),
+        Ok(0)
+    );
+    assert_eq!(
+        duplicate(&mut processes[4], &mut backend, 16, 32),
+        Err(dxgi::Error::NOT_CURRENTLY_AVAILABLE.into())
+    );
+    let (process, guest) = &mut processes[0];
+    let last = address(guest, 40);
+    assert_eq!(
+        ready(process.invoke(guest, &mut backend, last, 2, &[])),
+        Ok(0)
+    );
+    duplicate(&mut processes[4], &mut backend, 16, 32).unwrap();
+}

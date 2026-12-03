@@ -1,4 +1,5 @@
 fn software_add_statistic(index: u32, value: u32) {
+    if value == 0u { return; }
     let word = index * 2u;
     let prior = atomicAdd(&primitive_page.statistics[word], value);
     if prior > 0xffffffffu - value {

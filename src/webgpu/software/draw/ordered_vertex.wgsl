@@ -4,6 +4,7 @@ struct OrderedVertexCursor {
     ordinal: u32,
     run: u32,
     primitive: u32,
+    vertices: u32,
 }
 
 fn ordered_vertex_next(
@@ -27,6 +28,7 @@ fn ordered_vertex_next(
         }
         let slot = (*cursor).run % corners;
         inline_shade(vertex, slot, instance);
+        (*cursor).vertices += 1u;
         (*cursor).run += 1u;
         if (*cursor).run < corners {
             continue;

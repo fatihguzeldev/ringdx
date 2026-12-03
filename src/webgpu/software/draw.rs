@@ -1038,7 +1038,7 @@ fn software_fragment(primitive:SoftwarePrimitive, row:u32, triangle:RasterTriang
         } else {
             (
                 std::borrow::Cow::Borrowed(raster),
-                "fn software_count_clipping(invocations: u32, primitives: u32) {}\nfn software_count_pixel() {}\nfn software_count_input(rows: u32) {}",
+                "fn software_add_statistic(index: u32, value: u32) {}\nfn software_count_clipping(invocations: u32, primitives: u32) {}\nfn software_count_pixel() {}\nfn software_count_input(rows: u32) {}",
             )
         };
         let uses_workspace = key
@@ -1106,6 +1106,21 @@ fn software_fragment(primitive:SoftwarePrimitive, row:u32, triangle:RasterTriang
             .unwrap();
             if key.ordered_vertices {
                 let lanes = ordered_raster_lanes(draw, ordered_atomics);
+                writeln!(
+                    fragment,
+                    "const SOFTWARE_ORDERED_STATISTICS = {};",
+                    key.pipeline_statistics
+                )
+                .unwrap();
+                match key.inline_vertex {
+                    Some(inline::Mode::Geometry { .. }) => {
+                        fragment.push_str(include_str!("draw/ordered_geometry_statistics.wgsl"))
+                    }
+                    Some(inline::Mode::Tessellation { .. }) => {
+                        fragment.push_str(include_str!("draw/ordered_tessellation_statistics.wgsl"))
+                    }
+                    _ => {}
+                }
                 writeln!(fragment,
                     "const ORDERED_RASTER_LANES = {lanes}u;\nfn software_begin_ordered(lane: u32) {{ software_begin_workgroup(lane); {workspace} }}",
                 ).unwrap();
@@ -1153,7 +1168,8 @@ fn software_fragment(primitive:SoftwarePrimitive, row:u32, triangle:RasterTriang
         } else {
             std::borrow::Cow::Borrowed(include_str!("draw/captured_vertices.wgsl"))
         };
-        let inline_statistics = key.inline_vertex.is_some() && key.pipeline_statistics;
+        let inline_statistics =
+            key.inline_vertex.is_some() && key.pipeline_statistics && !key.ordered_vertices;
         let statistics_entry = match key.inline_vertex.filter(|_| inline_statistics) {
             Some(inline::Mode::Geometry { .. }) => include_str!("draw/geometry_statistics.wgsl"),
             Some(inline::Mode::Tessellation { .. }) => {
@@ -2104,7 +2120,6 @@ impl Renderer {
         let ordered_vertices = writes_before_raster(draw);
         if ordered_vertices
             && (inline_mode.is_none()
-                || !draw.pipeline_statistics.is_empty()
                 || output_layer != [0; 2]
                 || draw
                     .geometry
@@ -2587,10 +2602,12 @@ impl Renderer {
         let resident_tile = resident_tile_width(&self.limits);
         let workgroups =
             |rows: u32| raster_workgroups(width, rows, serial, pool_groups, resident_tile);
-        let measure_mesh = matches!(
-            inline_mode,
-            Some(inline::Mode::Tessellation { .. } | inline::Mode::Geometry { .. })
-        ) && first_layer
+        let measure_mesh = !ordered_vertices
+            && matches!(
+                inline_mode,
+                Some(inline::Mode::Tessellation { .. } | inline::Mode::Geometry { .. })
+            )
+            && first_layer
             && !draw.pipeline_statistics.is_empty();
         let mesh_measure_groups = if measure_mesh {
             if mesh_pool {

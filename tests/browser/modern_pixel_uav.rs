@@ -2308,11 +2308,22 @@ impl Probe {
         context.set_output_merger(Some((&[Some(&target)], None)), Some((1, &[OutputUavSlot {
             view: Some(OutputUav::Buffer(&view)), initial_count: u32::MAX,
         }]))).map_err(js)?;
+        let statistics = device.create_pipeline_statistics_query().map_err(js)?;
         let before = renderer.statistics().readbacks;
+        context.begin_pipeline_statistics(&statistics).map_err(js)?;
         context.draw(renderer, 3, 0).map_err(js)?;
+        context.end_pipeline_statistics(renderer, &statistics).map_err(js)?;
         renderer.wait().await.map_err(js)?;
         if renderer.statistics().readbacks != before {
             return Err(js("Ordered array attachment draw mapped its producer packet"));
+        }
+        let result = observe_query(renderer, || context.get_pipeline_statistics(&statistics))
+            .await?
+            .ok_or_else(|| js("Ordered geometry statistics did not publish"))?;
+        if result.ia_vertices != 3 || result.ia_primitives != 1 || result.vs_invocations != 3
+            || result.gs_invocations != 1 || result.gs_primitives != 1 || result.ps_invocations == 0
+        {
+            return Err(js(format!("Ordered geometry statistics duplicated retained work: {result:?}")));
         }
         let staging = device.create_buffer(BufferDesc {
             byte_width: 4, bind: BufferBind(0), usage: BufferUsage::Staging(CpuAccess::Read),

@@ -12,6 +12,7 @@ fn software_draw(@builtin(local_invocation_index) lane: u32) {
         loop {
             workgroupBarrier();
             if lane == 0u {
+                inline_count_clipping = SOFTWARE_ORDERED_STATISTICS;
                 ordered_produced = ordered_vertex_next(&cursor, index_count, instance, SOFTWARE_INLINE_INDEXED, SOFTWARE_INLINE_STRIP, SOFTWARE_CORNERS);
                 if ordered_produced && (draw_params.raster_state.w & 4u) != 0u {
                     ordered_row = inline_current_id;
@@ -24,6 +25,11 @@ fn software_draw(@builtin(local_invocation_index) lane: u32) {
                 let row = workgroupUniformLoad(&ordered_row);
                 ordered_consume_primitive(primitive, row, lane);
             }
+        }
+        if SOFTWARE_ORDERED_STATISTICS && lane == 0u {
+            software_add_statistic(0u, cursor.vertices);
+            software_add_statistic(1u, cursor.primitive);
+            software_add_statistic(2u, cursor.vertices);
         }
     }
 }

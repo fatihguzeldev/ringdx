@@ -82,6 +82,7 @@ fn resident_generate_mesh() -> u32 {
 }
 
 fn resident_prepare_patch(row: u32, instance: u32) -> u32 {
+    resident_patch_complete = false;
     if RESIDENT_EFFECTFUL_VERTEX {
         if row == 0u {
             resident_input_count = 0u;
@@ -89,18 +90,21 @@ fn resident_prepare_patch(row: u32, instance: u32) -> u32 {
         }
         var raw = row;
         if SOFTWARE_INLINE_INDEXED { raw = inline_index(row); }
+        resident_index_accepted = true;
         dx_demand_vertex(raw, instance, resident_input_count);
         resident_input_count++;
         if resident_input_count != PATCH_CORNERS { return 0u; }
         resident_input_count = 0u;
         resident_patch_id = resident_next_patch;
         resident_next_patch++;
+        resident_patch_complete = true;
         return resident_generate_mesh();
     }
     if SOFTWARE_INLINE_INDEXED {
         if !resident_assemble_index(row) { return 0u; }
     } else {
         resident_patch_id = row;
+        resident_patch_complete = true;
     }
     return resident_prepare_mesh(row, instance);
 }

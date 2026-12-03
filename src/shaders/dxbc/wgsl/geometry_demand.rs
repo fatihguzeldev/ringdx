@@ -190,6 +190,7 @@ fn finish_stream_output(result: &mut String, fetch: bool) {
         result.push_str(include_str!("geometry_stream_index.wgsl"));
     }
     result.push_str(include_str!("../../../graphics/stream_output_demand.wgsl"));
+    result.push_str(include_str!("geometry_stream_output_io.wgsl"));
     result.push_str(include_str!("geometry_stream_output.wgsl"));
     result.push_str(include_str!("geometry_stream_demand.wgsl"));
 }

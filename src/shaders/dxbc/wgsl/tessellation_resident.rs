@@ -273,6 +273,7 @@ fn resident_eval_domain(point: u32) {
             7,
         );
         source.push_str(include_str!("../../../graphics/stream_output_demand.wgsl"));
+        source.push_str(include_str!("geometry_stream_output_io.wgsl"));
         source.push_str(include_str!("geometry_stream_output.wgsl"));
         if !fetch_vertex {
             source.push_str(include_str!("../../../graphics/ia_index.wgsl"));

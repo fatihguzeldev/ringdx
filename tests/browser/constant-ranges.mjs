@@ -34,13 +34,15 @@ async function run() {
     [GPUQueue.prototype, "writeBuffer", "bufferWrites"],
     [GPUQueue.prototype, "writeTexture", "textureWrites"],
     [GPUCommandEncoder.prototype, "copyBufferToBuffer", "bufferCopies"],
+    [GPUCommandEncoder.prototype, "copyTextureToTexture", "textureCopies"],
     [GPUCommandEncoder.prototype, "beginRenderPass", "renderPasses"],
     [GPUCommandEncoder.prototype, "beginComputePass", "computePasses"],
     [GPUBuffer.prototype, "mapAsync", "mapRequests"],
   ];
-  const counters = Array.from({ length: 2 }, () => ({
+  const counters = Array.from({ length: 5 }, () => ({
     ...Object.fromEntries(operations.map(([, , key]) => [key, 0])),
     bufferBytesCopied: 0,
+    textureBytesCopied: 0,
   }));
   let phase = -1;
   const restore = operations.map(([owner, method, key, matches]) => {
@@ -49,16 +51,36 @@ async function run() {
       if (phase >= 0 && (!matches || matches(...args))) {
         counters[phase][key]++;
         if (key === "bufferCopies") counters[phase].bufferBytesCopied += args[4];
+        if (key === "textureCopies") {
+          const extent = args[2];
+          counters[phase].textureBytesCopied +=
+            extent.width * (extent.height ?? 1) * (extent.depthOrArrayLayers ?? 1) * 4;
+        }
       }
       return original.apply(this, args);
     };
     return () => { owner[method] = original; };
   });
-  let timings;
+  const canvas = document.createElement("canvas");
+  canvas.width = canvas.height = 64;
+  const pixels = new OffscreenCanvas(canvas.width, canvas.height).getContext("2d");
+  const capture = mode => {
+    pixels.drawImage(canvas, 0, 0);
+    for (const [x, y, expected] of [
+      [1, 1, "0,255,0,255"],
+      [63, 63, mode === 3 ? "0,0,255,255" : "0,255,0,255"],
+    ]) {
+      const actual = String(pixels.getImageData(x, y, 1, 1).data);
+      if (actual !== expected) throw Error(`Mode ${mode} output at ${x},${y}: ${actual}`);
+    }
+  };
+  const clock = () => performance.now();
+  const mark = mode => { phase = mode; };
+  let timings, clears, presents;
   try {
-    timings = await probe.measure_d3d11_constant_ranges(
-      alignment, () => performance.now(), mode => { phase = mode; },
-    );
+    timings = await probe.measure_d3d11_constant_ranges(alignment, clock, mark);
+    clears = await probe.measure_d3d11_clear_views(canvas, clock, mark, capture);
+    presents = await probe.measure_d3d11_shared_present(canvas, clock, mark, capture);
   } finally {
     for (const undo of restore) undo();
     probe.free();
@@ -69,7 +91,7 @@ async function run() {
     const counts = counters[mode];
     for (const key of [
       "bufferAllocations", "pipelineVariants", "bufferWrites", "textureWrites",
-      "bufferCopies", "bufferBytesCopied", "computePasses", "mapRequests",
+      "bufferCopies", "bufferBytesCopied", "textureCopies", "computePasses", "mapRequests",
     ]) {
       if (counts[key] !== 0) throw Error(`${name}: unexpected ${key} = ${counts[key]}`);
     }
@@ -89,6 +111,22 @@ async function run() {
       },
     };
   });
+  for (const [mode, name] of [[2, "full-clear-view"], [3, "partial-clear-view"], [4, "keyed-shared-present"]]) {
+    const counts = counters[mode];
+    if (counts.bufferWrites || counts.textureWrites || counts.mapRequests) {
+      throw Error(`${name}: unexpected transfers: ${JSON.stringify(counts)}`);
+    }
+    const entries = mode === 4 ? 32 : 256;
+    const ringdx = Array.from({ length: entries }, (_, item) =>
+      mode === 4
+        ? [presents[item * 2], presents[item * 2 + 1]]
+        : [clears[(mode - 2) * entries + item]],
+    );
+    scenarios.push({
+      name, ringdx, stats: { operations: entries, uploadBytes: 0, ...counts },
+      timingFields: mode === 4 ? ["acceptMs", "gpuCompleteMs"] : ["clearEncodeUs"],
+    });
+  }
   return {
     browser: navigator.userAgent,
     adapter: { vendor: adapter.info.vendor, architecture: adapter.info.architecture },

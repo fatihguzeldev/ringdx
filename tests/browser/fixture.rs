@@ -62,6 +62,7 @@ mod browser {
     include!("modern_null_input.rs");
     include!("modern_vertex_bounds.rs");
     include!("modern_constants.rs");
+    include!("modern_clear_present.rs");
     include!("modern_uniform_indexing.rs");
     include!("class_linkage.rs");
     include!("modern_streams.rs");

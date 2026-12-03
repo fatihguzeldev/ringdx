@@ -98,6 +98,8 @@ interfaces! {
     DxgiSurface2 = ("IDXGISurface2", 0xaba4_96dd_b617_4cb8_a866_bc44_d7eb_1fa2, 14, DxgiSurface1),
     DxgiAdapter = ("IDXGIAdapter", 0x2411_e7e1_12ac_4ccf_bd14_9798_e853_4dc0, 10, DxgiObject),
     DxgiOutput = ("IDXGIOutput", 0xae02_eedb_c735_4690_8d52_5a8d_c202_13aa, 19, DxgiObject),
+    DxgiOutput1 = ("IDXGIOutput1", 0x00cd_dea8_939b_4b83_a340_a685_2266_66cc, 23, DxgiOutput),
+    DxgiOutputDuplication = ("IDXGIOutputDuplication", 0x191c_fac3_a341_470d_b26e_a864_f428_319c, 15, DxgiObject),
     DxgiSwapChain = ("IDXGISwapChain", 0x310d_36a0_d2e7_4c0a_aa04_6a9d_23b8_886a, 18, DxgiDeviceSubObject),
     DxgiFactory = ("IDXGIFactory", 0x7b71_66ec_21c7_44ae_b21a_c9ae_321a_e369, 12, DxgiObject),
     DxgiDevice = ("IDXGIDevice", 0x54ec_77fa_1377_44e6_8c32_88fd_5f44_c84c, 12, DxgiObject),

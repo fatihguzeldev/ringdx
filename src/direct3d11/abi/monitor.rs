@@ -102,14 +102,22 @@ impl Process {
                 args.count(1)?;
                 description(host, monitor, args[0])
             }
-            8 => {
+            8 | 19 => {
                 args.count(4)?;
-                display_modes(host, monitor, args)
+                display_modes(host, monitor, args, slot == 19)
             }
-            9 => {
+            9 | 20 => {
                 args.count(3)?;
+                let revised = slot == 20;
+                if revised {
+                    let bytes = memory::read::<32>(host, args[0])?;
+                    if memory::at_u32(&bytes, 28) != 0 {
+                        return Err(dxgi::Error::NOT_FOUND.into());
+                    }
+                }
                 let mut input = read_mode(host, args[0])?;
-                memory::validate_output(host, args[1], 28)?;
+                let size = if revised { 32 } else { 28 };
+                memory::validate_output(host, args[1], size)?;
                 let device = if args[2] != 0 {
                     let Object::Device(device) = self.get(host, args[2], Interface::Unknown)?
                     else {
@@ -152,7 +160,9 @@ impl Process {
                 };
                 input.format = Some(format);
                 let mode = dxgi::closest_mode(catalog, input, current)?;
-                memory::bytes(host, args[1], &encode_mode(mode)?)
+                let mut bytes = [0; 32];
+                bytes[..28].copy_from_slice(&encode_mode(mode)?);
+                memory::bytes(host, args[1], &bytes[..size])
             }
             10 => {
                 args.count(0)?;
@@ -199,12 +209,19 @@ impl Process {
                 monitor.read_gamma(&mut bytes)?;
                 memory::bytes(host, args[0], &bytes)
             }
-            16 | 17 => {
+            16 | 17 | 21 => {
                 args.count(1)?;
-                let Object::Texture2D(texture) = self.get(host, args[0], Interface::DxgiSurface)?
-                else {
+                let interface = if slot == 21 {
+                    Interface::Unknown
+                } else {
+                    Interface::DxgiSurface
+                };
+                let Object::Texture2D(texture) = self.get(host, args[0], interface)? else {
                     return Err(Error::INVALID_CALL);
                 };
+                if slot == 21 && !super::surface::has_surface(&texture) {
+                    return Err(Error::INVALID_CALL);
+                }
                 let device = texture.device();
                 device.dxgi_device().check_renderer(renderer)?;
                 if slot == 16 {
@@ -323,11 +340,20 @@ fn display_catalog(
     .collect()
 }
 
-fn display_modes(host: &mut impl Host, monitor: &Monitor, args: Arguments<'_>) -> Result<u64> {
+fn display_modes(
+    host: &mut impl Host,
+    monitor: &Monitor,
+    args: Arguments<'_>,
+    revised: bool,
+) -> Result<u64> {
     memory::validate_output(host, args[2], 4)?;
     let format = super::textures::format(args.u32(0))?;
     let output = output_description(host, monitor)?;
-    let modes = dxgi::matching_modes(display_catalog(host, monitor, output)?, format, args.u32(1))?;
+    let flags = args.u32(1);
+    if flags & !(if revised { 15 } else { 3 }) != 0 {
+        return Err(Error::INVALID_CALL);
+    }
+    let modes = dxgi::matching_modes(display_catalog(host, monitor, output)?, format, flags & 3)?;
     let count = u32::try_from(modes.len()).map_err(|_| Error::OUT_OF_MEMORY)?;
     let count_bytes = count.to_le_bytes();
     if args[3] == 0 {
@@ -337,7 +363,10 @@ fn display_modes(host: &mut impl Host, monitor: &Monitor, args: Arguments<'_>) -
         memory::bytes(host, args[2], &count_bytes)?;
         return Err(dxgi::Error::MORE_DATA.into());
     }
-    let length = modes.len().checked_mul(28).ok_or(Error::OUT_OF_MEMORY)?;
+    let length = modes
+        .len()
+        .checked_mul(if revised { 32 } else { 28 })
+        .ok_or(Error::OUT_OF_MEMORY)?;
     memory::validate_output(host, args[3], length)?;
     let mut bytes = Vec::new();
     bytes
@@ -345,6 +374,9 @@ fn display_modes(host: &mut impl Host, monitor: &Monitor, args: Arguments<'_>) -
         .map_err(|_| Error::OUT_OF_MEMORY)?;
     for mode in modes {
         bytes.extend_from_slice(&encode_mode(mode)?);
+        if revised {
+            bytes.extend_from_slice(&[0; 4]);
+        }
     }
     host.publish(&[
         Write {
@@ -376,7 +408,7 @@ pub(super) fn read_mode(host: &impl Host, address: u64) -> Result<DisplayMode> {
     })
 }
 
-fn encode_mode(mode: DisplayMode) -> Result<[u8; 28]> {
+pub(super) fn encode_mode(mode: DisplayMode) -> Result<[u8; 28]> {
     let format = mode
         .format
         .map(super::textures::raw_format)

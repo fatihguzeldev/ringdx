@@ -13,6 +13,12 @@ mod fullscreen;
 pub(crate) use fullscreen::FullscreenState;
 pub use fullscreen::{DisplayMode, FrameStatistics, FullscreenLease, ModeChange};
 
+mod capture;
+pub(crate) use capture::CaptureSession;
+pub use capture::{
+    CaptureCursorShape, CaptureDesc, CaptureFrame, CaptureMove, CapturePoll, CaptureSource,
+};
+
 mod monitor;
 pub(crate) use monitor::Monitor;
 pub(crate) use monitor::{
@@ -32,6 +38,8 @@ impl Error {
     pub const FRAME_STATISTICS_DISJOINT: Self = Self(0x887a000b);
     pub const DRIVER_INTERNAL_ERROR: Self = Self(0x887a0020);
     pub const NOT_CURRENTLY_AVAILABLE: Self = Self(0x887a0022);
+    pub const ACCESS_LOST: Self = Self(0x887a0026);
+    pub const WAIT_TIMEOUT: Self = Self(0x887a0027);
     pub const WAS_STILL_DRAWING: Self = Self(0x887a000a);
     pub const OUT_OF_MEMORY: Self = Self(0x8007000e);
     pub const INVALID_HANDLE: Self = Self(0x80070006);

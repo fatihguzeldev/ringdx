@@ -14,6 +14,7 @@ mod adapter;
 mod bindings;
 mod class_linkage;
 mod creation;
+mod dxgi_capture;
 mod dxgi_resource12;
 mod frame;
 mod fullscreen;
@@ -129,6 +130,13 @@ pub trait Host {
         .into())
     }
 
+    fn dxgi_capture_source(
+        &self,
+        _target: dxgi::MonitorTarget,
+    ) -> Result<Box<dyn dxgi::CaptureSource>> {
+        Err(dxgi::Error::UNSUPPORTED.into())
+    }
+
     fn dxgi_display_modes(
         &self,
         _target: dxgi::MonitorTarget,
@@ -184,6 +192,7 @@ enum Object {
     Factory(dxgi::Factory),
     Adapter(dxgi::Adapter),
     Monitor(Rc<dxgi::Monitor>),
+    Duplication(Rc<dxgi_capture::Duplication>),
     Device(Device),
     Immediate(ImmediateContext),
     Deferred(Rc<RefCell<DeferredContext>>),
@@ -239,6 +248,7 @@ impl Object {
             Self::Factory(_) => Interface::DxgiFactory1,
             Self::Adapter(_) => Interface::DxgiAdapter1,
             Self::Monitor(_) => Interface::DxgiOutput,
+            Self::Duplication(_) => Interface::DxgiOutputDuplication,
             Self::Device(_) => Interface::Device,
             Self::Immediate(_) | Self::Deferred(_) => Interface::DeviceContext,
             Self::SwapChain(_) => Interface::DxgiSwapChain,
@@ -287,6 +297,8 @@ impl Object {
             Some(requested)
         } else if matches!(self, Self::Device(_)) && Interface::DxgiDevice1.derives(requested) {
             Some(Interface::DxgiDevice1)
+        } else if matches!(self, Self::Monitor(_)) && requested == Interface::DxgiOutput1 {
+            Some(Interface::DxgiOutput1)
         } else if primary.derives(Interface::Resource)
             && Interface::DxgiResource1.derives(requested)
         {
@@ -320,6 +332,7 @@ impl Object {
             Self::Factory(value) => (0, value.weak_native()),
             Self::Adapter(value) => value.native_owner(),
             Self::Monitor(value) => (0, weak_native(value)),
+            Self::Duplication(value) => (0, weak_native(value)),
             Self::Device(value) => (0, weak_native(&value.1)),
             Self::Immediate(value) => (0, weak_native(&value.1)),
             Self::Deferred(value) => (0, weak_native(value)),
@@ -388,6 +401,8 @@ pub struct Process {
     dxgi_dcs: HashMap<u64, surface::DcLease>,
     dxgi_shared_handles:
         HashMap<crate::direct3d::programmed::SharedToken, super::SharedResourceHandle>,
+    capture_process: u64,
+    capture_mappings: HashMap<u64, u64>,
 }
 
 impl Process {
@@ -396,6 +411,8 @@ impl Process {
     }
 
     pub fn with_shared_textures(factory: dxgi::Factory, shared_textures: SharedTextures) -> Self {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static LAST_PROCESS: AtomicU64 = AtomicU64::new(1);
         Self {
             factory,
             shared_textures,
@@ -405,12 +422,17 @@ impl Process {
             mappings: HashMap::new(),
             dxgi_dcs: HashMap::new(),
             dxgi_shared_handles: HashMap::new(),
+            capture_process: LAST_PROCESS.fetch_add(1, Ordering::Relaxed),
+            capture_mappings: HashMap::new(),
         }
     }
 
     pub fn retire(mut self, host: &mut impl Host) {
         for mapping in self.mappings.drain().map(|(_, mapping)| mapping) {
             host.release_mapping(mapping.address);
+        }
+        for (_, address) in self.capture_mappings.drain() {
+            host.release_mapping(address);
         }
     }
 

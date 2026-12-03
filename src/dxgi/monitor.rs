@@ -46,18 +46,23 @@ impl Monitor {
         Rc::ptr_eq(&self.state, &other.state)
     }
 
+    pub(super) fn output_identity(&self) -> usize {
+        Rc::as_ptr(&self.state) as usize
+    }
+
     pub fn is_connected(&self) -> bool {
         !self.state.borrow().retired
     }
 
+    pub(super) fn retirement_notice(&self) -> Option<BlitCompletion> {
+        let mut state = self.state.borrow_mut();
+        (!state.retired).then(|| state.retirement.get_or_insert_default().clone())
+    }
+
     pub async fn wait_for_vblank(&self, tick: BlitCompletion) -> Result<()> {
-        let retirement = {
-            let mut state = self.state.borrow_mut();
-            if state.retired {
-                return Err(Error::NOT_CURRENTLY_AVAILABLE);
-            }
-            state.retirement.get_or_insert_default().clone()
-        };
+        let retirement = self
+            .retirement_notice()
+            .ok_or(Error::NOT_CURRENTLY_AVAILABLE)?;
         tick.wait_or(&retirement).await;
         if retirement.is_complete() {
             Err(Error::NOT_CURRENTLY_AVAILABLE)

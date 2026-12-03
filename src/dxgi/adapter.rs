@@ -233,6 +233,7 @@ struct RegistryState {
     current: RefCell<Rc<Snapshot>>,
     window_factory: RefCell<Weak<FactoryState>>,
     last_luid: Cell<u64>,
+    capture_sessions: Rc<super::capture::CaptureSessions>,
 }
 
 #[derive(Clone)]
@@ -246,6 +247,7 @@ impl AdapterRegistry {
             last_luid: Cell::new(snapshot.last_luid()),
             current: RefCell::new(Rc::new(snapshot)),
             window_factory: RefCell::default(),
+            capture_sessions: Rc::default(),
         })))
     }
 
@@ -305,6 +307,8 @@ struct FactoryState {
     registry: Option<AdapterRegistry>,
     associated_window: Cell<Option<(u64, u32)>>,
     monitors: RefCell<HashMap<(usize, u64), Weak<Monitor>>>,
+    local_capture_sessions: Rc<super::capture::CaptureSessions>,
+    stereo_request: Cell<bool>,
 }
 
 #[derive(Clone)]
@@ -331,11 +335,38 @@ impl Factory {
             registry,
             associated_window: Cell::default(),
             monitors: RefCell::default(),
+            local_capture_sessions: Rc::default(),
+            stereo_request: Cell::default(),
         }))
     }
 
     pub fn snapshot_generation(&self) -> u64 {
         self.0.snapshot.generation
+    }
+
+    pub(crate) fn claim_capture(
+        &self,
+        process: u64,
+        monitor: Rc<Monitor>,
+        device: Device,
+        source: Box<dyn super::CaptureSource>,
+    ) -> Result<super::CaptureSession> {
+        let sessions = self
+            .0
+            .registry
+            .as_ref()
+            .map_or(&self.0.local_capture_sessions, |registry| {
+                &registry.0.capture_sessions
+            });
+        sessions.claim(process, monitor, device, source)
+    }
+
+    pub fn stereo_requested(&self) -> bool {
+        self.0.stereo_request.get()
+    }
+
+    pub(crate) fn set_stereo_request(&self, enabled: bool) {
+        self.0.stereo_request.set(enabled);
     }
 
     pub fn is_current(&self) -> bool {

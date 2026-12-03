@@ -314,6 +314,14 @@ impl Process {
     }
 
     pub(super) fn release_orphaned_mappings(&mut self, host: &mut impl Host) {
+        self.capture_mappings.retain(|id, address| {
+            if self.entries.contains_key(id) {
+                true
+            } else {
+                host.release_mapping(*address);
+                false
+            }
+        });
         self.dxgi_dcs.retain(|id, _| self.entries.contains_key(id));
         self.mappings.retain(|key, mapping| {
             if !self.entries.contains_key(&key.resource) || !self.entries.contains_key(&key.context)

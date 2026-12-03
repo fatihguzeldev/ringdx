@@ -85,8 +85,15 @@ impl Process {
                 self.enum_monitor_output(host, &adapter, args.u32(0), args[1])
             }
             Object::Adapter(adapter) => self.dxgi_adapter_call(host, &adapter, slot, args),
+            Object::Monitor(monitor) if slot == 22 => {
+                self.duplicate_dxgi_output(host, renderer, monitor, args)
+            }
             Object::Monitor(monitor) => {
                 self.dxgi_output_call(host, renderer, &monitor, slot, args)
+                    .await
+            }
+            Object::Duplication(duplication) => {
+                self.dxgi_duplication_call(host, reference, &duplication, slot, args)
                     .await
             }
             Object::Immediate(_) | Object::Deferred(_) => {

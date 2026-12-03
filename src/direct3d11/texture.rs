@@ -227,6 +227,36 @@ impl Texture2D {
 }
 
 impl Device {
+    pub(crate) fn texture_from_capture(&self, image: Image) -> Texture2D {
+        let desc = Texture2DDesc {
+            width: image.width(),
+            height: image.height(),
+            mip_levels: 1,
+            format: image.format(),
+            bind: TextureBind::SHADER_RESOURCE,
+            usage: TextureUsage::Default,
+        };
+        Texture2D {
+            device: self.clone(),
+            storage: TextureStorage::Owned(Rc::new(Allocation {
+                desc,
+                levels: vec![image],
+                typeless_depth: None,
+                typeless_color: None,
+                sample_pattern: SamplePattern::Default,
+                guest_generate_mips: Some(false),
+                guest_resource_clamp: false,
+                gdi_compatible: false,
+                min_lod: Default::default(),
+                shared: None,
+                shared_handle: None,
+                shared_access: super::SharedResourceAccess::READ,
+                dimension: TextureDimension::D2,
+                layers: 1,
+            })),
+        }
+    }
+
     pub(super) fn adopt_shared_texture(
         &self,
         shared: Rc<super::sharing::SharedTexture>,

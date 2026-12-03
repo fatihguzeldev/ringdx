@@ -283,6 +283,10 @@ impl Interface {
                     ]
                 }
             }
+            Self::DxgiOutput1 => const { &[h(5), h(4), h(2), h(3)] },
+            Self::DxgiOutputDuplication => {
+                const { &[v(2), h(4), h(4), h(4), h(5), h(2), h(1), h(1)] }
+            }
             Self::DxgiSwapChain => {
                 const { &[h(3), h(4), h(3), h(3), h(2), h(6), h(2), h(2), h(2), h(2)] }
             }

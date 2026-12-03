@@ -1,7 +1,10 @@
 use crate::graphics::{ImageError, RenderError};
 
 mod adapter;
-pub use adapter::{Adapter, AdapterDesc, Device, Factory};
+pub use adapter::{
+    Adapter, AdapterClass, AdapterDesc, AdapterMetadata, AdapterRegistry, AdapterSnapshot, Device,
+    DriverInterface, Factory,
+};
 
 mod fullscreen;
 pub(crate) use fullscreen::FullscreenState;
@@ -9,6 +12,9 @@ pub use fullscreen::{DisplayMode, FrameStatistics, FullscreenLease, ModeChange};
 
 mod monitor;
 pub(crate) use monitor::Monitor;
+pub(crate) use monitor::{
+    GAMMA_BYTES, GAMMA_POINTS, GammaControl, OutputClaim, closest_mode, matching_modes,
+};
 pub use monitor::{MonitorDesc, MonitorTarget};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -17,6 +23,7 @@ pub struct Error(pub u32);
 impl Error {
     pub const INVALID_CALL: Self = Self(0x887a0001);
     pub const NOT_FOUND: Self = Self(0x887a0002);
+    pub const MORE_DATA: Self = Self(0x887a0003);
     pub const UNSUPPORTED: Self = Self(0x887a0004);
     pub const DEVICE_REMOVED: Self = Self(0x887a0005);
     pub const FRAME_STATISTICS_DISJOINT: Self = Self(0x887a000b);
@@ -24,6 +31,7 @@ impl Error {
     pub const NOT_CURRENTLY_AVAILABLE: Self = Self(0x887a0022);
     pub const WAS_STILL_DRAWING: Self = Self(0x887a000a);
     pub const OUT_OF_MEMORY: Self = Self(0x8007000e);
+    pub const INVALID_ARGUMENT: Self = Self(0x80070057);
 }
 
 impl From<RenderError> for Error {

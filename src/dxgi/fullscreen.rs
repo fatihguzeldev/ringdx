@@ -49,4 +49,6 @@ pub trait FullscreenLease {
 pub(crate) struct FullscreenState {
     pub monitor: Rc<Monitor>,
     pub lease: Box<dyn FullscreenLease>,
+    pub claim: super::OutputClaim,
+    pub rotation: u32,
 }

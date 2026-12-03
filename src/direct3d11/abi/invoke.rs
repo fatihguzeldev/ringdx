@@ -28,80 +28,44 @@ impl Process {
             _ if reference.interface == Interface::DxgiResource => {
                 self.dxgi_resource_call(host, reference, object, slot, args)
             }
+            Object::Texture2D(texture) if reference.interface == Interface::DxgiKeyedMutex => {
+                self.dxgi_keyed_call(host, renderer, reference, texture, slot, args)
+                    .await
+            }
+            Object::Texture2D(texture) if reference.interface.derives(Interface::DxgiSurface) => {
+                self.dxgi_surface_call(host, renderer, reference, &texture, slot, args)
+                    .await
+            }
             _ if reference.interface.derives(Interface::Resource) && matches!(slot, 8 | 9) => {
                 self.resource_priority(reference, slot, args)
             }
             Object::Device(device) if reference.interface == Interface::Device => {
                 self.device_call(host, device, DeviceMethod::from_slot(slot).unwrap(), args)
             }
-            Object::Device(device) if slot == 7 => {
-                args.count(1)?;
-                self.output(
-                    host,
-                    args[0],
-                    Object::Adapter(device.dxgi_device().adapter().clone()),
-                    Interface::DxgiAdapter,
-                )?;
-                Ok(0)
+            Object::Device(device) if matches!(slot, 6 | 7 | 10..=13) => {
+                self.dxgi_device_call(host, &device, slot, args)
             }
-            Object::Factory(factory) if slot == 8 => {
-                args.count(2)?;
-                super::swap_chain::set_window_association(host, &factory, args[0], args.u32(1))
+            Object::Device(device) if slot == 8 => {
+                self.dxgi_create_surface(host, renderer, &device, args)
+                    .await
             }
-            Object::Factory(factory) if slot == 9 => {
-                args.count(1)?;
-                super::swap_chain::get_window_association(host, &factory, args[0])
+            Object::Device(device) if slot == 9 => {
+                self.dxgi_resource_residency(host, renderer, &device, args)
             }
             Object::Factory(factory) if slot == 10 => {
                 self.factory_create_swap_chain(host, renderer, &factory, args)
                     .await
             }
-            Object::Factory(factory) if matches!(slot, 7 | 12) => {
-                args.count(2)?;
-                self.output(
-                    host,
-                    args[1],
-                    Object::Adapter(factory.enum_adapter(args.u32(0))?),
-                    Interface::DxgiAdapter,
-                )?;
-                Ok(0)
-            }
-            Object::Adapter(adapter) if slot == 6 => {
-                args.count(2)?;
-                let iid = memory::iid(host, args[0])?;
-                self.output(
-                    host,
-                    args[1],
-                    Object::Factory(adapter.parent().clone()),
-                    iid,
-                )?;
-                Ok(0)
-            }
+            Object::Factory(factory) => self.dxgi_factory_call(host, &factory, slot, args),
             Object::Adapter(adapter) if slot == 7 => {
                 args.count(2)?;
-                self.monitor_output(
-                    host,
-                    adapter.parent(),
-                    dxgi::MonitorTarget::AdapterIndex {
-                        adapter_luid: adapter.desc().luid,
-                        index: args.u32(0),
-                    },
-                    args[1],
-                )
+                self.enum_monitor_output(host, &adapter, args.u32(0), args[1])
             }
-            Object::Monitor(monitor) => match slot {
-                6 => {
-                    args.count(2)?;
-                    let iid = memory::iid(host, args[0])?;
-                    self.output(host, args[1], Object::Adapter(monitor.adapter.clone()), iid)?;
-                    Ok(0)
-                }
-                7 => {
-                    args.count(1)?;
-                    super::monitor::description(host, &monitor, args[0])
-                }
-                _ => Err(NOT_IMPLEMENTED),
-            },
+            Object::Adapter(adapter) => self.dxgi_adapter_call(host, &adapter, slot, args),
+            Object::Monitor(monitor) => {
+                self.dxgi_output_call(host, renderer, &monitor, slot, args)
+                    .await
+            }
             Object::Immediate(_) | Object::Deferred(_) => {
                 let method = ContextMethod::from_slot(slot).unwrap();
                 match method {

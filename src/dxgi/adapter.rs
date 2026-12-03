@@ -124,10 +124,7 @@ impl Adapter {
             return monitor;
         }
         known.retain(|_, owner| owner.strong_count() != 0);
-        let monitor = Rc::new(Monitor {
-            adapter: self.clone(),
-            handle,
-        });
+        let monitor = Rc::new(Monitor::new(self.clone(), handle));
         known.insert(key, Rc::downgrade(&monitor));
         monitor
     }

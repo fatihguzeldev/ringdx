@@ -10,6 +10,7 @@ use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
 use super::creation::CreatedSwapChain;
 
+mod adapter;
 mod bindings;
 mod class_linkage;
 mod creation;
@@ -17,6 +18,7 @@ mod frame;
 mod fullscreen;
 mod interfaces;
 mod invoke;
+mod keyed;
 mod mapping;
 mod memory;
 mod monitor;
@@ -27,12 +29,13 @@ mod shaders;
 mod sharing;
 mod signatures;
 mod states;
+mod surface;
 mod swap_chain;
 mod textures;
 mod transfers;
 mod uav;
 
-pub use frame::{Completion, Export, Frame, ReturnValue};
+pub use frame::{Completion, Export, Frame, KeyedAcquireFrame, ReturnValue};
 pub use interfaces::{ContextMethod, DeviceMethod, Interface, SwapChainMethod};
 
 const POINTER: Error = Error(0x8000_4003);
@@ -61,6 +64,14 @@ pub struct Write<'a> {
     pub value: Value<'a>,
 }
 
+/// A live guest DC. The host retires it when the lease is dropped.
+pub trait DxgiDc {
+    fn handle(&self) -> u64;
+
+    /// Copy the final pixels into the pitched surface. Return `None` if damage is unknown.
+    fn close(self: Box<Self>, pixels: &mut [u8]) -> Result<Option<crate::graphics::Rect>>;
+}
+
 pub trait Host {
     fn pointer_width(&self) -> PointerWidth;
     fn validate_read(&self, address: u64, len: usize) -> Result<()>;
@@ -76,6 +87,21 @@ pub trait Host {
     }
 
     fn release_mapping(&mut self, _address: u64) {}
+
+    fn dxgi_gdi_available(&self) -> bool {
+        false
+    }
+
+    fn open_dxgi_dc(
+        &mut self,
+        _pixels: &[u8],
+        _extent: [u32; 2],
+        _pitch: u32,
+        _format: crate::graphics::PixelFormat,
+        _discard: bool,
+    ) -> Result<Box<dyn DxgiDc>> {
+        Err(dxgi::Error::UNSUPPORTED.into())
+    }
 
     fn window_extent(&self, _handle: u64) -> Result<[u32; 2]> {
         Err(Error::INVALID_CALL)
@@ -101,12 +127,49 @@ pub trait Host {
         .into())
     }
 
+    fn dxgi_display_modes(
+        &self,
+        _target: dxgi::MonitorTarget,
+    ) -> Result<Option<Vec<dxgi::DisplayMode>>> {
+        Ok(None)
+    }
+
+    fn dxgi_wait_for_vblank(
+        &self,
+        _target: dxgi::MonitorTarget,
+    ) -> Result<crate::graphics::BlitCompletion> {
+        Err(dxgi::Error::NOT_CURRENTLY_AVAILABLE.into())
+    }
+
+    fn dxgi_output_frame_statistics(
+        &self,
+        _target: dxgi::MonitorTarget,
+    ) -> Result<dxgi::FrameStatistics> {
+        Err(dxgi::Error::FRAME_STATISTICS_DISJOINT.into())
+    }
+
+    fn dxgi_timeout(
+        &self,
+        _timeout_ms: u32,
+    ) -> Result<impl std::future::Future<Output = ()> + 'static> {
+        Err::<std::future::Ready<()>, _>(dxgi::Error::NOT_CURRENTLY_AVAILABLE.into())
+    }
+
     fn acquire_dxgi_fullscreen(
         &mut self,
         _window: u64,
         _target: &dxgi::MonitorDesc,
     ) -> Result<dxgi::ModeChange<Box<dyn dxgi::FullscreenLease>>> {
         Err(dxgi::Error::NOT_CURRENTLY_AVAILABLE.into())
+    }
+
+    fn acquire_dxgi_fullscreen_with_mode_switch(
+        &mut self,
+        window: u64,
+        target: &dxgi::MonitorDesc,
+        _allow_mode_switch: bool,
+    ) -> Result<dxgi::ModeChange<Box<dyn dxgi::FullscreenLease>>> {
+        self.acquire_dxgi_fullscreen(window, target)
     }
 
     fn legacy_shared_resources(&self) -> Option<&crate::direct3d::programmed::SharedResources> {
@@ -209,11 +272,21 @@ impl Object {
         let primary = self.primary();
         if primary.derives(requested) {
             Some(primary)
-        } else if matches!(self, Self::Device(_)) && Interface::DxgiDevice.derives(requested) {
-            Some(Interface::DxgiDevice)
+        } else if matches!(self, Self::Device(_)) && Interface::DxgiDevice1.derives(requested) {
+            Some(Interface::DxgiDevice1)
         } else if primary.derives(Interface::Resource) && Interface::DxgiResource.derives(requested)
         {
             Some(Interface::DxgiResource)
+        } else if let Self::Texture2D(texture) = self
+            && Interface::DxgiSurface1.derives(requested)
+            && surface::has_surface(texture)
+        {
+            Some(Interface::DxgiSurface1)
+        } else if let Self::Texture2D(texture) = self
+            && requested == Interface::DxgiKeyedMutex
+            && texture.keyed_mutex().is_some()
+        {
+            Some(Interface::DxgiKeyedMutex)
         } else {
             None
         }
@@ -289,6 +362,7 @@ pub struct Process {
     identities: HashMap<Identity, IdentityRecord>,
     retired: usize,
     mappings: HashMap<mapping::Key, mapping::Mapping>,
+    dxgi_dcs: HashMap<u64, surface::DcLease>,
 }
 
 impl Process {
@@ -304,6 +378,7 @@ impl Process {
             identities: HashMap::new(),
             retired: 0,
             mappings: HashMap::new(),
+            dxgi_dcs: HashMap::new(),
         }
     }
 

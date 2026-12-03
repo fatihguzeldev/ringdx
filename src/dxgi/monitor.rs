@@ -1,4 +1,7 @@
-use super::Adapter;
+use super::adapter::WeakDevice;
+use super::{Adapter, Device, DisplayMode, Error, Result};
+use crate::graphics::{Image, PixelFormat};
+use std::{cell::RefCell, rc::Rc};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MonitorTarget {
@@ -20,13 +23,352 @@ pub struct MonitorDesc {
 pub(crate) struct Monitor {
     pub adapter: Adapter,
     pub handle: u64,
+    state: Rc<RefCell<OutputState>>,
 }
 
 impl Monitor {
+    pub fn new(adapter: Adapter, handle: u64) -> Self {
+        Self::with_state(adapter, handle, Rc::default())
+    }
+
+    pub fn with_state(adapter: Adapter, handle: u64, state: Rc<RefCell<OutputState>>) -> Self {
+        Self {
+            adapter,
+            handle,
+            state,
+        }
+    }
+
     pub fn target(&self) -> MonitorTarget {
         MonitorTarget::Handle {
             adapter_luid: self.adapter.desc().luid,
             handle: self.handle,
         }
     }
+
+    fn check_owner(&self, device: &Device, state: &OutputState) -> Result<()> {
+        device.check_live()?;
+        if !device.adapter().same_session(&self.adapter) {
+            return Err(Error::INVALID_CALL);
+        }
+        if state.retired
+            || state
+                .owner()
+                .is_some_and(|owner| !owner.same_device(device))
+        {
+            return Err(Error::NOT_CURRENTLY_AVAILABLE);
+        }
+        Ok(())
+    }
+
+    pub fn take_ownership(&self, device: &Device) -> Result<()> {
+        let mut state = self.state.borrow_mut();
+        state.reset_lost();
+        if device.adapter().desc().luid != self.adapter.desc().luid {
+            return Err(Error::INVALID_CALL);
+        }
+        self.check_owner(device, &state)?;
+        state.owner = Some(device.downgrade());
+        state.explicit = true;
+        Ok(())
+    }
+
+    pub fn release_ownership(&self) {
+        let mut state = self.state.borrow_mut();
+        state.explicit = false;
+        if !state.fullscreen && !state.retired {
+            *state = OutputState::default();
+        }
+    }
+
+    pub fn claim_fullscreen(self: &Rc<Self>, device: &Device) -> Result<OutputClaim> {
+        let mut state = self.state.borrow_mut();
+        state.reset_lost();
+        self.check_owner(device, &state)?;
+        if state.fullscreen {
+            return Err(Error::NOT_CURRENTLY_AVAILABLE);
+        }
+        state.owner = Some(device.downgrade());
+        state.fullscreen = true;
+        Ok(OutputClaim {
+            monitor: self.clone(),
+            device: device.clone(),
+        })
+    }
+
+    pub fn publish_frame(&self, device: &Device, image: &Image) {
+        let mut state = self.state.borrow_mut();
+        if state.fullscreen && state.owner().is_some_and(|owner| owner.same_device(device)) {
+            state.frame = Some(image.clone());
+        }
+    }
+
+    pub fn frame(&self, device: &Device) -> Result<Image> {
+        let state = self.state.borrow();
+        self.check_owner(device, &state)?;
+        if !state.fullscreen {
+            return Err(Error::INVALID_CALL);
+        }
+        state.frame.clone().ok_or(Error::NOT_CURRENTLY_AVAILABLE)
+    }
+
+    pub fn validate_scanout(&self, device: &Device) -> Result<()> {
+        let state = self.state.borrow();
+        self.check_owner(device, &state)?;
+        if state.owner().is_none() {
+            return Err(Error::INVALID_CALL);
+        }
+        Ok(())
+    }
+
+    pub fn require_fullscreen(&self) -> Result<()> {
+        self.state.borrow().fullscreen_owner().map(|_| ())
+    }
+
+    pub fn set_gamma(&self, gamma: GammaControl) -> Result<()> {
+        let mut state = self.state.borrow_mut();
+        state.fullscreen_owner()?;
+        state.gamma = Some(gamma);
+        Ok(())
+    }
+
+    pub fn read_gamma(&self, output: &mut [u8]) -> Result<()> {
+        let state = self.state.borrow();
+        state.fullscreen_owner()?;
+        if let Some(gamma) = &state.gamma {
+            gamma.encode(output);
+        } else {
+            GammaControl::identity().encode(output);
+        }
+        Ok(())
+    }
+
+    pub fn gamma(&self, device: &Device) -> Option<Rc<[[u16; GAMMA_POINTS]; 3]>> {
+        let state = self.state.borrow();
+        let owner = state.fullscreen_owner().ok()?;
+        owner
+            .same_device(device)
+            .then(|| state.gamma.as_ref().map(|gamma| gamma.ramp.clone()))
+            .flatten()
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct OutputState {
+    owner: Option<WeakDevice>,
+    explicit: bool,
+    fullscreen: bool,
+    retired: bool,
+    frame: Option<Image>,
+    gamma: Option<GammaControl>,
+}
+
+impl OutputState {
+    pub fn retire(&mut self) {
+        *self = Self {
+            retired: true,
+            ..Self::default()
+        };
+    }
+
+    fn owner(&self) -> Option<Device> {
+        self.owner.as_ref().and_then(WeakDevice::upgrade)
+    }
+
+    fn reset_lost(&mut self) {
+        if !self.retired
+            && self.owner.is_some()
+            && self.owner().is_none_or(|owner| owner.check_live().is_err())
+        {
+            *self = Self::default();
+        }
+    }
+
+    fn fullscreen_owner(&self) -> Result<Device> {
+        let owner = self
+            .owner()
+            .filter(|_| self.fullscreen)
+            .ok_or(Error::INVALID_CALL)?;
+        owner.check_live()?;
+        Ok(owner)
+    }
+}
+
+pub(crate) struct OutputClaim {
+    monitor: Rc<Monitor>,
+    device: Device,
+}
+
+impl OutputClaim {
+    pub fn is_live(&self) -> bool {
+        let state = self.monitor.state.borrow();
+        state.fullscreen
+            && state
+                .owner()
+                .is_some_and(|owner| owner.same_device(&self.device))
+            && self.device.check_live().is_ok()
+    }
+}
+
+impl Drop for OutputClaim {
+    fn drop(&mut self) {
+        let mut state = self.monitor.state.borrow_mut();
+        if !state
+            .owner()
+            .is_some_and(|owner| owner.same_device(&self.device))
+        {
+            return;
+        }
+        if state.explicit {
+            state.fullscreen = false;
+            state.frame = None;
+            state.gamma = None;
+        } else {
+            *state = OutputState::default();
+        }
+    }
+}
+
+pub(crate) const GAMMA_POINTS: usize = 256;
+pub(crate) const GAMMA_BYTES: usize = (2 + 1025) * 3 * 4;
+
+pub(crate) struct GammaControl {
+    scale: [f32; 3],
+    offset: [f32; 3],
+    points: [[f32; 3]; GAMMA_POINTS],
+    ramp: Rc<[[u16; GAMMA_POINTS]; 3]>,
+}
+
+impl GammaControl {
+    pub fn decode(bytes: &[u8; GAMMA_BYTES]) -> Result<Self> {
+        let mut values = bytes
+            .chunks_exact(4)
+            .map(|v| f32::from_le_bytes(v.try_into().unwrap()));
+        let mut rgb = || std::array::from_fn(|_| values.next().unwrap());
+        let scale = rgb();
+        let offset = rgb();
+        let points = std::array::from_fn(|_| rgb());
+        if scale
+            .iter()
+            .chain(&offset)
+            .any(|component| !component.is_finite())
+            || points
+                .iter()
+                .flatten()
+                .any(|component| !(0.0..=1.0).contains(component))
+        {
+            return Err(Error::INVALID_CALL);
+        }
+        let ramp = Rc::new(std::array::from_fn(|channel| {
+            std::array::from_fn(|point| {
+                let value =
+                    (points[point][channel] * scale[channel] + offset[channel]).clamp(0.0, 1.0);
+                (value * 65535.0).round() as u16
+            })
+        }));
+        Ok(Self {
+            scale,
+            offset,
+            points,
+            ramp,
+        })
+    }
+
+    fn identity() -> Self {
+        Self {
+            scale: [1.0; 3],
+            offset: [0.0; 3],
+            points: std::array::from_fn(|point| [point as f32 / 255.0; 3]),
+            ramp: Rc::new([std::array::from_fn(|point| point as u16 * 257); 3]),
+        }
+    }
+
+    fn encode(&self, bytes: &mut [u8]) {
+        for (slot, value) in bytes.chunks_exact_mut(4).zip(
+            self.scale
+                .into_iter()
+                .chain(self.offset)
+                .chain(self.points.iter().flatten().copied()),
+        ) {
+            slot.copy_from_slice(&value.to_le_bytes());
+        }
+    }
+}
+
+pub(crate) fn matching_modes(
+    source: impl IntoIterator<Item = DisplayMode>,
+    format: PixelFormat,
+    flags: u32,
+) -> Result<Vec<DisplayMode>> {
+    if flags & !3 != 0 {
+        return Err(Error::INVALID_CALL);
+    }
+    let mut modes: Vec<_> = source
+        .into_iter()
+        .filter(|mode| {
+            mode.format == Some(format)
+                && !mode.extent.contains(&0)
+                && !mode.refresh.contains(&0)
+                && mode.scanline_ordering <= 3
+                && mode.scaling <= 2
+                && (flags & 1 != 0 || mode.scanline_ordering < 2)
+                && (flags & 2 != 0 || mode.scaling != 2)
+        })
+        .collect();
+    modes.sort_by(|a, b| {
+        a.extent.cmp(&b.extent).then_with(|| {
+            let left = u64::from(a.refresh[0]) * u64::from(b.refresh[1]);
+            let right = u64::from(b.refresh[0]) * u64::from(a.refresh[1]);
+            left.cmp(&right)
+        })
+    });
+    modes.dedup_by(|a, b| {
+        a.extent == b.extent
+            && u64::from(a.refresh[0]) * u64::from(b.refresh[1])
+                == u64::from(b.refresh[0]) * u64::from(a.refresh[1])
+    });
+    Ok(modes)
+}
+
+pub(crate) fn closest_mode(
+    source: &[DisplayMode],
+    input: DisplayMode,
+    current: DisplayMode,
+) -> Result<DisplayMode> {
+    if input.extent.contains(&0) && input.extent != [0; 2]
+        || input.refresh.contains(&0) && input.refresh != [0; 2]
+        || input.scanline_ordering > 3
+        || input.scaling > 2
+    {
+        return Err(Error::INVALID_CALL);
+    }
+    let extent = if input.extent == [0; 2] {
+        current.extent
+    } else {
+        input.extent
+    };
+    let refresh = if input.refresh == [0; 2] {
+        current.refresh
+    } else {
+        input.refresh
+    };
+    let ratio = |pair: [u32; 2]| f64::from(pair[0]) / f64::from(pair[1]);
+    let score = |mode: &DisplayMode| {
+        let delta = u64::from(mode.extent[0].abs_diff(extent[0]))
+            + u64::from(mode.extent[1].abs_diff(extent[1]));
+        (delta, (ratio(mode.refresh) - ratio(refresh)).abs())
+    };
+    source
+        .iter()
+        .copied()
+        .filter(|mode| {
+            (input.scanline_ordering == 0 || mode.scanline_ordering == input.scanline_ordering)
+                && (input.scaling == 0 || mode.scaling == input.scaling)
+        })
+        .min_by(|a, b| {
+            let a = score(a);
+            let b = score(b);
+            a.0.cmp(&b.0).then_with(|| a.1.total_cmp(&b.1))
+        })
+        .ok_or(Error::NOT_FOUND)
 }

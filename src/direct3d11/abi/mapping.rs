@@ -96,6 +96,92 @@ impl Native {
 }
 
 impl Process {
+    pub(super) async fn dxgi_map_surface(
+        &mut self,
+        host: &mut impl Host,
+        renderer: &mut impl Renderer,
+        resource: u64,
+        texture: &super::Texture2D,
+        output: u64,
+        flags: u32,
+    ) -> Result<u64> {
+        let mode = match flags {
+            1 => MapMode::Read,
+            2 => MapMode::Write,
+            3 => MapMode::ReadWrite,
+            6 => MapMode::WriteDiscard,
+            _ => return Err(Error::INVALID_CALL),
+        };
+        let pointer = memory::pointer_bytes(host);
+        memory::validate_output(host, output, 2 * pointer)?;
+        let key = Key {
+            context: resource,
+            resource,
+            subresource: 0,
+        };
+        if self.mappings.contains_key(&key) {
+            return Err(Error::INVALID_CALL);
+        }
+        self.mappings
+            .try_reserve(1)
+            .map_err(|_| Error::OUT_OF_MEMORY)?;
+        let mut mapping = texture
+            .device()
+            .immediate_context()
+            .map_texture_2d(renderer, texture, 0, 0, mode)
+            .await
+            .map_err(|err| {
+                if err == Error::INVALID_ARGUMENT {
+                    Error::INVALID_CALL
+                } else {
+                    err
+                }
+            })?;
+        let pitch = i32::try_from(mapping.row_pitch()).map_err(|_| Error::INVALID_CALL)?;
+        let writable = mode != MapMode::Read;
+        let bytes = if writable {
+            &*mapping.bytes_mut().unwrap()
+        } else {
+            mapping.bytes().unwrap()
+        };
+        let length = bytes.len();
+        let address = host.allocate_mapping(bytes, writable)?;
+        let result = (|| {
+            memory::span(host, address, length)?;
+            let mut data = [0; 16];
+            data[..4].copy_from_slice(&pitch.to_le_bytes());
+            data[pointer..2 * pointer].copy_from_slice(&address.to_le_bytes()[..pointer]);
+            memory::bytes(host, output, &data[..2 * pointer])
+        })();
+        if let Err(error) = result {
+            host.release_mapping(address);
+            return Err(error);
+        }
+        self.mappings.insert(
+            key,
+            Mapping {
+                address,
+                native: Native::Texture(mapping, 0),
+            },
+        );
+        Ok(0)
+    }
+
+    pub(super) fn dxgi_unmap_surface(
+        &mut self,
+        host: &mut impl Host,
+        resource: u64,
+    ) -> Result<u64> {
+        self.unmap_key(
+            host,
+            Key {
+                context: resource,
+                resource,
+                subresource: 0,
+            },
+        )
+    }
+
     pub(super) async fn map(
         &mut self,
         host: &mut impl Host,
@@ -217,6 +303,10 @@ impl Process {
             resource: resource.id,
             subresource: args.u32(1),
         };
+        self.unmap_key(host, key)
+    }
+
+    fn unmap_key(&mut self, host: &mut impl Host, key: Key) -> Result<u64> {
         let mapping = self.mappings.remove(&key).ok_or(Error::INVALID_CALL)?;
         let result = mapping.native.unmap(host, mapping.address);
         host.release_mapping(mapping.address);
@@ -224,6 +314,7 @@ impl Process {
     }
 
     pub(super) fn release_orphaned_mappings(&mut self, host: &mut impl Host) {
+        self.dxgi_dcs.retain(|id, _| self.entries.contains_key(id));
         self.mappings.retain(|key, mapping| {
             if !self.entries.contains_key(&key.resource) || !self.entries.contains_key(&key.context)
             {

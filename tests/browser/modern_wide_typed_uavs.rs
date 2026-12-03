@@ -1,6 +1,6 @@
 #[wasm_bindgen]
 impl Probe {
-    pub async fn verify_d3d11_wide_typed_uavs(&mut self) -> Result<(), JsValue> {
+    pub async fn verify_d3d11_wide_typed_uavs(&mut self, spatial: bool) -> Result<(), JsValue> {
         use ringdx::{
             direct3d11::{
                 BufferBind, BufferDesc, BufferUsage, CpuAccess, Device, InputElement, MapMode,
@@ -18,6 +18,9 @@ impl Probe {
         let factory = Factory::new(vec![AdapterDesc::new(290)]).map_err(js)?;
         let device = Device::new(factory.enum_adapter(0).map_err(js)?, renderer);
         let context = device.immediate_context();
+        let width = if spatial { 1025 } else { 3 };
+        let guard = vec![0x3300_0000u32; width as usize];
+        let mut initial = vec![0u32; width as usize];
         let mut textures = Vec::new();
         let mut views = Vec::new();
         let mut read = Vec::new();
@@ -34,7 +37,7 @@ impl Probe {
                 )));
             }
             let desc = Texture2DDesc {
-                width: 3,
+                width,
                 height: 1,
                 mip_levels: 1,
                 format,
@@ -46,10 +49,10 @@ impl Probe {
                 usage: TextureUsage::Staging(CpuAccess::Read),
                 ..desc
             };
-            let initial = [value, 0, 0];
+            initial[0] = value;
             let data = TextureData {
-                bytes: bytemuck::bytes_of(&initial),
-                row_pitch: 12,
+                bytes: bytemuck::cast_slice(&initial),
+                row_pitch: width * 4,
             };
             let layer = slot % 2;
             let (texture, stage) = if layer == 0 {
@@ -59,8 +62,8 @@ impl Probe {
                 )
             } else {
                 let guard = TextureData {
-                    bytes: bytemuck::bytes_of(&[0x3300_0000u32; 3]),
-                    row_pitch: 12,
+                    bytes: bytemuck::cast_slice(&guard),
+                    row_pitch: width * 4,
                 };
                 (
                     device

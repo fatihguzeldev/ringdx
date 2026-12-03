@@ -524,10 +524,52 @@ async function verifyPackedTypedUavLoads(setup) {
     return create.call(this, descriptor);
   };
   try {
-    await verify(probe, "verify_d3d11_wide_typed_uavs");
+    await verify(probe, "verify_d3d11_wide_typed_uavs", false);
     if (packedBuffers === 0) throw Error("Mandatory typed UAV loads did not use packed storage");
   } finally {
     GPUDevice.prototype.createBuffer = create;
+    probe.free();
+  }
+}
+
+async function verifySpatialTypedUavAtlas(setup) {
+  if (!navigator.gpu.wgslLanguageFeatures.has("readonly_and_readwrite_storage_textures")) return;
+  const limits = GPUSupportedLimits.prototype;
+  const fields = {
+    maxStorageBufferBindingSize: 4096,
+    maxStorageTexturesPerShaderStage: 4,
+    maxTextureArrayLayers: 2,
+    maxTextureDimension2D: 4096,
+  };
+  const descriptors = Object.keys(fields).map((name) =>
+    [name, Object.getOwnPropertyDescriptor(limits, name)]);
+  for (const [name, descriptor] of descriptors) {
+    Object.defineProperty(limits, name, {
+      ...descriptor,
+      get() { return Math.min(fields[name], descriptor.get.call(this)); },
+    });
+  }
+  let probe;
+  try {
+    probe = await setup(document.createElement("canvas"));
+  } finally {
+    for (const [name, descriptor] of descriptors)
+      Object.defineProperty(limits, name, descriptor);
+  }
+  const create = GPUDevice.prototype.createTexture;
+  const atlases = [];
+  GPUDevice.prototype.createTexture = function (descriptor) {
+    const size = descriptor.size;
+    if (descriptor.label === "Direct3D layered typed UAV" && (size.width > 1025 || size.height > 1))
+      atlases.push(size);
+    return create.call(this, descriptor);
+  };
+  try {
+    await verify(probe, "verify_d3d11_wide_typed_uavs", true);
+    if (atlases.length < 2 || !atlases.some((size) => size.width > 1025 && size.height > 1))
+      throw Error("Expected full-layer writable UAV views to use a spatial atlas");
+  } finally {
+    GPUDevice.prototype.createTexture = create;
     probe.free();
   }
 }
@@ -1008,8 +1050,9 @@ async function run() {
   await verify(candidate, "verify_d3d11_opaque_vertex_uav");
   await verify(candidate, "verify_d3d11_ordered_attachment_layers");
   await verify(candidate, "verify_d3d11_extended_uav_slots", false);
-  await verify(candidate, "verify_d3d11_wide_typed_uavs");
+  await verify(candidate, "verify_d3d11_wide_typed_uavs", false);
   await verifyPackedTypedUavLoads(setup);
+  await verifySpatialTypedUavAtlas(setup);
   await verifyMultibankUavs(setup);
   await verifyCountedUavBindings(candidate);
   await verify(candidate, "verify_d3d11_linked_shader_tables");

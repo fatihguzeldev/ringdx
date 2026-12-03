@@ -133,6 +133,7 @@ impl Probe {
             {
                 return Err(js(format!("FL11_0 guest creation or identity differs for {width:?}")));
             }
+            verify_guest_opaque_tessellation(&mut process, &mut host, renderer, device, context).await?;
         }
 
         let vertex = device.create_vertex_shader(&modern_shader_bytes::vertex_shader()).map_err(js)?;
@@ -184,6 +185,125 @@ impl Probe {
     }
 }
 
+async fn verify_guest_opaque_tessellation(
+    process: &mut ringdx::direct3d11::abi::Process,
+    host: &mut FeatureLevelGuest,
+    renderer: &mut Renderer,
+    device: u64,
+    context: u64,
+) -> Result<(), JsValue> {
+    use ringdx::direct3d11::abi::{ContextMethod, DeviceMethod, ReturnValue};
+
+    macro_rules! invoke {
+        ($object:expr, $method:path, [$($arg:expr),* $(,)?]) => {
+            process.invoke(host, renderer, $object, $method as u32, &[$($arg),*]).await
+                .map_err(|error| js((stringify!($method), error)))?
+        }
+    }
+
+    const DESC: usize = 256;
+    const OUT: u64 = 320;
+    const VIEW: u64 = 328;
+    const ARGUMENTS: u64 = 336;
+    const UAV: u64 = 344;
+    const ZERO: u64 = 352;
+    const DATA: u64 = 384;
+    const SOURCE: usize = 512;
+    let (hull, domain) = modern_shader_bytes::varying_triangle_tessellation_shaders();
+    let commands_out = 360;
+    invoke!(device, DeviceMethod::CreateDeferredContext, [0, OUT]);
+    let deferred = host.pointer(OUT).map_err(js)?;
+    for (creation, bind, bytecode) in [
+        (DeviceMethod::CreateVertexShader, ContextMethod::VSSetShader,
+            modern_shader_bytes::terminal_vertex_id_patch_input(0)),
+        (DeviceMethod::CreateHullShader, ContextMethod::HSSetShader, hull),
+        (DeviceMethod::CreateDomainShader, ContextMethod::DSSetShader, domain),
+        (DeviceMethod::CreatePixelShader, ContextMethod::PSSetShader,
+            modern_shader_bytes::flat_pixel_shader()),
+    ] {
+        host.memory[SOURCE..SOURCE + bytecode.len()].copy_from_slice(&bytecode);
+        invoke!(device, creation, [SOURCE as u64, bytecode.len() as u64, 0, OUT]);
+        let shader = host.pointer(OUT).map_err(js)?;
+        invoke!(deferred, bind, [shader, 0, 0]);
+    }
+    host.words(DESC, &[8, 8, 1, 1, 28, 1, 0, 0, 0x20, 0, 0]);
+    invoke!(device, DeviceMethod::CreateTexture2D, [DESC as u64, 0, OUT]);
+    let target = host.pointer(OUT).map_err(js)?;
+    invoke!(device, DeviceMethod::CreateRenderTargetView, [target, 0, VIEW]);
+    invoke!(deferred, ContextMethod::OMSetRenderTargets, [1, VIEW, 0]);
+    host.words(DESC, &[0, 0, 8.0f32.to_bits(), 8.0f32.to_bits(), 0, 1.0f32.to_bits()]);
+    invoke!(deferred, ContextMethod::RSSetViewports, [1, DESC as u64]);
+    host.words(DESC, &[3, 1, 0, 0, 0, 0, 1, 0, 0, 0]);
+    invoke!(device, DeviceMethod::CreateRasterizerState, [DESC as u64, OUT]);
+    let raster = host.pointer(OUT).map_err(js)?;
+    invoke!(deferred, ContextMethod::RSSetState, [raster]);
+    invoke!(deferred, ContextMethod::IASetPrimitiveTopology, [35]);
+
+    host.words(DESC, &[20, 0, 0x80, 0, 0x50, 4]);
+    host.words(SOURCE, &[u32::MAX, 3, 1, 17, 9]);
+    host.words(DATA as usize, &[SOURCE as u32, 0, 0, 0]);
+    invoke!(device, DeviceMethod::CreateBuffer, [DESC as u64, DATA, ARGUMENTS]);
+    let arguments = host.pointer(ARGUMENTS).map_err(js)?;
+    host.words(DESC, &[0, 1, 1, 1, 0]);
+    invoke!(device, DeviceMethod::CreateUnorderedAccessView, [arguments, DESC as u64, UAV]);
+    let draw = host.method_frame(deferred, &[arguments, 4]);
+    let draw = process.invoke_frame(host, renderer, ContextMethod::DrawInstancedIndirect as u32, draw)
+        .await.map_err(js)?;
+    if draw.value != ReturnValue::Void || draw.x86_stack_argument_bytes != if host.pointer_bytes() == 4 { 12 } else { 0 } {
+        return Err(js(("Recording guest DrawInstancedIndirect delivered", draw)));
+    }
+    invoke!(deferred, ContextMethod::FinishCommandList, [0, commands_out]);
+    let commands = host.pointer(commands_out).map_err(js)?;
+    host.words(DESC, &[4, 0]);
+    invoke!(device, DeviceMethod::CreateQuery, [DESC as u64, OUT]);
+    let statistics = host.pointer(OUT).map_err(js)?;
+
+    let reads = renderer.statistics().readbacks;
+    for (delta, expected_patches) in [(3, 2), (u32::MAX, 1)] {
+        let code = modern_shader_bytes::compute_add_structured_word(delta);
+        host.memory[SOURCE..SOURCE + code.len()].copy_from_slice(&code);
+        invoke!(device, DeviceMethod::CreateComputeShader, [SOURCE as u64, code.len() as u64, 0, OUT]);
+        let producer = host.pointer(OUT).map_err(js)?;
+        invoke!(context, ContextMethod::CSSetShader, [producer, 0, 0]);
+        invoke!(context, ContextMethod::CSSetUnorderedAccessViews, [0, 1, UAV, 0]);
+        invoke!(context, ContextMethod::Dispatch, [1, 1, 1]);
+        invoke!(context, ContextMethod::CSSetUnorderedAccessViews, [0, 1, ZERO, 0]);
+        invoke!(context, ContextMethod::Begin, [statistics]);
+        let execute = host.method_frame(context, &[commands, 1]);
+        let execute = process.invoke_frame(host, renderer, ContextMethod::ExecuteCommandList as u32, execute)
+            .await.map_err(js)?;
+        if execute.value != ReturnValue::Void {
+            return Err(js(("Replaying guest command list delivered", execute)));
+        }
+        invoke!(context, ContextMethod::End, [statistics]);
+        renderer.wait().await.map_err(js)?;
+        if invoke!(context, ContextMethod::GetData, [statistics, 0, 0, 1]) != 0
+            || renderer.statistics().readbacks != reads
+        {
+            return Err(js("Guest tessellation replay read GPU data before observation"));
+        }
+        let status = invoke!(context, ContextMethod::GetData, [statistics, DATA, 88, 1]);
+        if status == 1 {
+            renderer.wait().await.map_err(js)?;
+            if invoke!(context, ContextMethod::GetData, [statistics, DATA, 88, 1]) != 0 {
+                return Err(js("Guest tessellation statistics did not retire"));
+            }
+        } else if status != 0 {
+            return Err(js(("Guest tessellation GetData returned", status)));
+        }
+        let counter = |index: usize| u64::from_le_bytes(
+            host.memory[DATA as usize + index * 8..][..8].try_into().unwrap(),
+        );
+        if counter(0) != expected_patches * 3 || counter(8) != expected_patches
+            || counter(7) == 0 || counter(9) == 0
+        {
+            return Err(js(format!("Guest tessellation counters at {expected_patches} patches: {:?}",
+                std::array::from_fn::<_, 11, _>(counter))));
+        }
+    }
+    Ok(())
+}
+
 struct FeatureLevelGuest {
     width: ringdx::graphics::PointerWidth,
     memory: [u8; 2048],
@@ -192,6 +312,26 @@ struct FeatureLevelGuest {
 }
 
 impl FeatureLevelGuest {
+    fn words(&mut self, offset: usize, words: &[u32]) {
+        let bytes = bytemuck::cast_slice(words);
+        self.memory[offset..offset + bytes.len()].copy_from_slice(bytes);
+    }
+
+    fn method_frame(&mut self, receiver: u64, args: &[u64]) -> ringdx::direct3d11::abi::Frame {
+        use ringdx::{direct3d11::abi::Frame, graphics::PointerWidth};
+        match self.width {
+            PointerWidth::Bits32 => {
+                self.words(132, &[receiver as u32, args[0] as u32, args[1] as u32]);
+                Frame::X86 { stack_pointer: 128 }
+            }
+            PointerWidth::Bits64 => Frame::X64 {
+                stack_pointer: 128,
+                integer: [receiver, args[0], args[1], 0],
+                xmm_low_word: [0; 4],
+            },
+        }
+    }
+
     fn span(&self, address: u64, len: usize) -> ringdx::direct3d11::Result<std::ops::Range<usize>> {
         let start = usize::try_from(address).map_err(|_| ringdx::direct3d11::Error::INVALID_ARGUMENT)?;
         start.checked_add(len).filter(|&end| end <= self.memory.len()).map(|end| start..end)

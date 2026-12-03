@@ -147,6 +147,7 @@ impl Process {
                 .checked_mul(16)
                 .ok_or(Error::INVALID_ARGUMENT)?;
             memory::span(host, args[1], size)?;
+            host.validate_read(args[1], size)?;
         }
         let device = super::bindings::immediate_view(context).device();
         device.dxgi_device().check_renderer(renderer)?;

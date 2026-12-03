@@ -192,7 +192,7 @@ async fn verify_guest_opaque_tessellation(
     device: u64,
     context: u64,
 ) -> Result<(), JsValue> {
-    use ringdx::direct3d11::abi::{ContextMethod, DeviceMethod, ReturnValue};
+    use ringdx::direct3d11::abi::{ContextMethod, DeviceMethod, Interface, ReturnValue};
 
     macro_rules! invoke {
         ($object:expr, $method:path, [$($arg:expr),* $(,)?]) => {
@@ -207,10 +207,15 @@ async fn verify_guest_opaque_tessellation(
     const ARGUMENTS: u64 = 336;
     const UAV: u64 = 344;
     const ZERO: u64 = 352;
+    const CONTEXT1: u64 = 368;
+    const COPY_SOURCE: u64 = 376;
     const DATA: u64 = 384;
     const SOURCE: usize = 512;
     let (hull, domain) = modern_shader_bytes::varying_triangle_tessellation_shaders();
     let commands_out = 360;
+    host.memory[DESC..DESC + 16].copy_from_slice(&Interface::DeviceContext1.iid());
+    process.invoke(host, renderer, context, 0, &[DESC as u64, CONTEXT1]).await.map_err(js)?;
+    let context1 = host.pointer(CONTEXT1).map_err(js)?;
     invoke!(device, DeviceMethod::CreateDeferredContext, [0, OUT]);
     let deferred = host.pointer(OUT).map_err(js)?;
     for (creation, bind, bytecode) in [
@@ -242,10 +247,13 @@ async fn verify_guest_opaque_tessellation(
     host.words(DESC, &[20, 0, 0x80, 0, 0x50, 4]);
     host.words(SOURCE, &[u32::MAX, 3, 1, 17, 9]);
     host.words(DATA as usize, &[SOURCE as u32, 0, 0, 0]);
+    invoke!(device, DeviceMethod::CreateBuffer, [DESC as u64, DATA, COPY_SOURCE]);
+    let copy_source = host.pointer(COPY_SOURCE).map_err(js)?;
+    host.words(DESC, &[20, 0, 0, 0, 0x10, 0]);
     invoke!(device, DeviceMethod::CreateBuffer, [DESC as u64, DATA, ARGUMENTS]);
     let arguments = host.pointer(ARGUMENTS).map_err(js)?;
     host.words(DESC, &[0, 1, 1, 1, 0]);
-    invoke!(device, DeviceMethod::CreateUnorderedAccessView, [arguments, DESC as u64, UAV]);
+    invoke!(device, DeviceMethod::CreateUnorderedAccessView, [copy_source, DESC as u64, UAV]);
     let draw = host.method_frame(deferred, &[arguments, 4]);
     let draw = process.invoke_frame(host, renderer, ContextMethod::DrawInstancedIndirect as u32, draw)
         .await.map_err(js)?;
@@ -257,9 +265,15 @@ async fn verify_guest_opaque_tessellation(
     host.words(DESC, &[4, 0]);
     invoke!(device, DeviceMethod::CreateQuery, [DESC as u64, OUT]);
     let statistics = host.pointer(OUT).map_err(js)?;
+    host.words(DESC, &[5, 0]);
+    invoke!(device, DeviceMethod::CreatePredicate, [DESC as u64, OUT]);
+    let predicate = host.pointer(OUT).map_err(js)?;
 
     let reads = renderer.statistics().readbacks;
-    for (delta, expected_patches) in [(3, 2), (u32::MAX, 1)] {
+    invoke!(context, ContextMethod::Begin, [predicate]);
+    invoke!(context, ContextMethod::ExecuteCommandList, [commands, 1]);
+    invoke!(context, ContextMethod::End, [predicate]);
+    for (delta, predication, expected_patches) in [(3, 0, 2), (u32::MAX, 0, 1), (7, 1, 1)] {
         let code = modern_shader_bytes::compute_add_structured_word(delta);
         host.memory[SOURCE..SOURCE + code.len()].copy_from_slice(&code);
         invoke!(device, DeviceMethod::CreateComputeShader, [SOURCE as u64, code.len() as u64, 0, OUT]);
@@ -268,6 +282,11 @@ async fn verify_guest_opaque_tessellation(
         invoke!(context, ContextMethod::CSSetUnorderedAccessViews, [0, 1, UAV, 0]);
         invoke!(context, ContextMethod::Dispatch, [1, 1, 1]);
         invoke!(context, ContextMethod::CSSetUnorderedAccessViews, [0, 1, ZERO, 0]);
+        host.words(DESC, &[4, 0, 0, 8, 1, 1]);
+        invoke!(context, ContextMethod::SetPredication, [predicate, predication]);
+        process.invoke(host, renderer, context1, 115, &[arguments, 0, 4, 0, 0, copy_source, 0, DESC as u64, 1])
+            .await.map_err(js)?;
+        invoke!(context, ContextMethod::SetPredication, [0, 0]);
         invoke!(context, ContextMethod::Begin, [statistics]);
         let execute = host.method_frame(context, &[commands, 1]);
         let execute = process.invoke_frame(host, renderer, ContextMethod::ExecuteCommandList as u32, execute)

@@ -655,7 +655,11 @@ impl<'a> Inputs<'a> {
         fits: &dyn Fn(&Self) -> bool,
     ) -> Result<()> {
         let normal = self.formats;
-        let masks = self.format_candidates(&alternatives);
+        let masks = self.format_candidates(
+            &alternatives,
+            bindings,
+            renderer.atomic_storage_binding_size,
+        );
         let pack_buffers =
             |formats: &Formats, exact: bool, share: bool| -> Result<(atomic::Plan, u32)> {
                 let mut textures = 0;
@@ -763,7 +767,12 @@ impl<'a> Inputs<'a> {
         Err(RenderError::Unsupported)
     }
 
-    fn format_candidates(&self, alternatives: &Formats) -> Vec<u64> {
+    fn format_candidates(
+        &self,
+        alternatives: &Formats,
+        bindings: &[StorageTextureUse],
+        limit: u64,
+    ) -> Vec<u64> {
         let mask = alternatives
             .iter()
             .enumerate()
@@ -777,28 +786,39 @@ impl<'a> Inputs<'a> {
             .collect();
         }
 
-        let mut by_footprint: Vec<_> = alternatives
-            .iter()
-            .enumerate()
-            .filter_map(|(slot, format)| {
-                format.and_then(|_| self.views[slot]).map(|view| {
-                    let image = &view.images[0];
-                    let bytes = u64::from(image.width())
-                        * u64::from(image.height())
-                        * view.images.len() as u64
-                        * u64::from(image.format().bytes_per_pixel());
-                    (bytes, slot)
-                })
-            })
-            .collect();
-        by_footprint.sort_unstable();
-        let mut result = vec![0];
-        let mut selected = 0;
-        for (_, slot) in by_footprint {
-            selected |= 1 << slot;
-            result.push(selected);
+        // The two budgets can be tight at the same time. Try moving small
+        // images into buffers and moving large buffers back into textures.
+        let mut to_buffers = Vec::new();
+        let mut to_textures = Vec::new();
+        for &binding in bindings {
+            let slot = binding.slot as usize;
+            let Some((current, alternative)) = self.formats[slot].zip(alternatives[slot]) else {
+                continue;
+            };
+            let view = self.views[slot].unwrap();
+            if let Some(bytes) = alternative.buffer_texel_bytes(binding) {
+                let bytes = atomic::storage_bytes(view, bytes, limit).unwrap_or(u64::MAX);
+                to_buffers.push((bytes, slot));
+            } else if let Some(bytes) = current.buffer_texel_bytes(binding) {
+                let bytes = atomic::storage_bytes(view, bytes, limit).unwrap_or(u64::MAX);
+                to_textures.push((std::cmp::Reverse(bytes), slot));
+            }
         }
-        result
+        to_buffers.sort_unstable();
+        to_textures.sort_unstable();
+        let to_buffers: Vec<_> = std::iter::once(0)
+            .chain(to_buffers.into_iter().scan(0, |mask, (_, slot)| {
+                *mask |= 1 << slot;
+                Some(*mask)
+            }))
+            .collect();
+        std::iter::once(0)
+            .chain(to_textures.into_iter().scan(0, |mask, (_, slot)| {
+                *mask |= 1 << slot;
+                Some(*mask)
+            }))
+            .flat_map(|textures| to_buffers.iter().map(move |buffers| textures | buffers))
+            .collect()
     }
 
     fn share_texture_slots(

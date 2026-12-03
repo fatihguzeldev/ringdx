@@ -193,6 +193,12 @@ impl BufferFootprint {
     }
 }
 
+pub(super) fn storage_bytes(view: StorageTexture<'_>, bytes: u32, limit: u64) -> Option<u64> {
+    BufferFootprint::new(view, bytes, limit)
+        .ok()
+        .map(|footprint| footprint.item().bytes)
+}
+
 fn footprint(
     view: StorageTexture<'_>,
     texel_bytes: u32,

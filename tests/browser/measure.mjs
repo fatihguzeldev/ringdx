@@ -609,12 +609,14 @@ async function verifyOrderedAtomicCompute(setup, adapter) {
       throw Error("Typed UAV pressure did not move one small texture into the buffer arena");
     if (atomicWritebacks !== beforeReadOnly)
       throw Error("Typed UAV pressure copied the read-only buffer arena back to its texture");
-    const beforeGroups = groupedShadows;
-    await verify(probe, "verify_grouped_typed_uav_binding_pressure", () => maps);
-    if (groupedShadows === beforeGroups)
-      throw Error("Oversized typed UAVs did not share a physical array binding");
-    if (JSON.stringify(sizedAtomicBuffers) !== "[256,256]")
-      throw Error("Grouped typed UAV pressure allocated a storage buffer for an oversized texture");
+    for (const varyingExtent of [false, true]) {
+      const beforeGroups = groupedShadows;
+      await verify(probe, "verify_grouped_typed_uav_binding_pressure", () => maps, varyingExtent);
+      if (groupedShadows === beforeGroups)
+        throw Error("Oversized typed UAVs did not share a physical array binding");
+      if (JSON.stringify(sizedAtomicBuffers) !== "[256,256]")
+        throw Error("Grouped typed UAV pressure allocated a storage buffer for an oversized texture");
+    }
   } finally {
     GPUBuffer.prototype.mapAsync = mapAsync;
     GPUDevice.prototype.createShaderModule = createShaderModule;

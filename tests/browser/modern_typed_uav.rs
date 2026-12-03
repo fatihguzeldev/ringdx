@@ -833,7 +833,7 @@ impl Probe {
         read.unmap().map_err(js)
     }
 
-    pub async fn verify_grouped_typed_uav_binding_pressure(&mut self, maps: &js_sys::Function) -> Result<(), JsValue> {
+    pub async fn verify_grouped_typed_uav_binding_pressure(&mut self, maps: &js_sys::Function, varying_extent: bool) -> Result<(), JsValue> {
         use ringdx::{
             direct3d11::{
                 BufferBind, BufferDesc, BufferLayout, BufferUsage, CpuAccess, Device, MapMode,
@@ -867,12 +867,17 @@ impl Probe {
         };
         let mut textures = Vec::new();
         for slot in 3..8 {
-            let texture = device.create_texture_2d_array(desc_texture, 3, None).map_err(js)?;
+            let delta = if varying_extent { slot - 3 } else { 0 };
+            let texture = device.create_texture_2d_array(Texture2DDesc {
+                width: desc_texture.width - delta,
+                height: desc_texture.height + delta,
+                ..desc_texture
+            }, 3, None).map_err(js)?;
             let view = device.create_texture_unordered_access_view_at_layers(&texture, 0, 0..3).map_err(js)?;
             context.set_compute_texture_unordered_access_view(slot, Some(&view)).map_err(js)?;
             textures.push(texture);
         }
-        let code = modern_shader_bytes::compute_grouped_texture_atomics();
+        let code = modern_shader_bytes::compute_grouped_texture_atomics(varying_extent);
         let shader = device.create_compute_shader(&code).map_err(|error| js(format!("Grouped typed pressure shader: {error:?}")))?;
         context.set_compute_shader(Some(&shader)).map_err(js)?;
         let before_maps = maps.call0(&JsValue::UNDEFINED)?;
@@ -884,7 +889,8 @@ impl Probe {
             ..desc_texture
         }, None).map_err(js)?;
         for (i, texture) in textures.iter().enumerate() {
-            for (layer, x, y, offset) in [(0, 0, 0, 2 * i), (2, 8191, 2730, 2 * i + 1)] {
+            let delta = if varying_extent { i as u32 } else { 0 };
+            for (layer, x, y, offset) in [(0, 0, 0, 2 * i), (2, 8191 - delta, 2730 + delta, 2 * i + 1)] {
                 context.copy_texture_region_at_layer(renderer, (&result, 0, 0, [offset as u32, 0]),
                     (texture, 0, layer, Some(Rect {left: x, top: y, right: x + 1, bottom: y + 1}))).map_err(js)?;
             }

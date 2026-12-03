@@ -6237,6 +6237,9 @@ pub fn compute_grouped_texture_atomics(varying_extent: bool) -> Vec<u8> {
         0x0900_00a8, 0x0011_e012, 0, 0x0010_000a, 0, 0x4001, 0, 0x0010_000a, 2,
     ]);
     for slot in 3..8 {
+        if slot == 4 && !varying_extent {
+            continue;
+        }
         let delta = if varying_extent { slot - 3 } else { 0 };
         #[rustfmt::skip]
         code.extend([
@@ -6249,9 +6252,21 @@ pub fn compute_grouped_texture_atomics(varying_extent: bool) -> Vec<u8> {
     }
     // Layer three is outside each logical UAV, even when its neighbor is in the same shadow.
     for slot in 3..8 {
+        if slot == 4 && !varying_extent {
+            continue;
+        }
         #[rustfmt::skip]
         code.extend([
             0x0c00_00b4, 0x0010_0012, 1, 0x0011_e000, slot, 0x4002, 0, 0, 3, 0, 0x4001, 1000,
+        ]);
+    }
+    if !varying_extent {
+        #[rustfmt::skip]
+        code.extend([
+            // Store the read-only layer's zero plus 17 into a writable UAV.
+            0x0a00_00a3, 0x0010_00f2, 1, 0x4002, 0, 0, 0, 0, 0x0011_ee46, 4,
+            0x0700_001e, 0x0010_0012, 1, 0x0010_000a, 1, 0x4001, 17,
+            0x0a00_00a4, 0x0011_e0f2, 7, 0x4002, 0, 0, 0, 0, 0x0010_0e46, 1,
         ]);
     }
     code.push(0x0100_003e);

@@ -573,8 +573,10 @@ async function verifyOrderedAtomicCompute(setup, adapter) {
   const createTexture = GPUDevice.prototype.createTexture;
   let maps = 0, ordered = 0;
   const copyBufferToTexture = GPUCommandEncoder.prototype.copyBufferToTexture;
+  const copyTextureToTexture = GPUCommandEncoder.prototype.copyTextureToTexture;
   const dispatchIndirect = GPUComputePassEncoder.prototype.dispatchWorkgroupsIndirect;
   let atomicWritebacks = 0, groupedShadows = 0, orderedIndirectRanges = 0;
+  let groupedWritebacks = 0;
   const sizedAtomicBuffers = [];
   GPUBuffer.prototype.mapAsync = function (...args) {
     maps++;
@@ -597,6 +599,12 @@ async function verifyOrderedAtomicCompute(setup, adapter) {
     if (source.buffer.label === "Direct3D typed atomic UAV contents") atomicWritebacks++;
     return copyBufferToTexture.call(this, source, ...rest);
   };
+  GPUCommandEncoder.prototype.copyTextureToTexture = function (source, ...rest) {
+    const { texture } = source;
+    if (texture.label === "Direct3D layered typed UAV" && texture.depthOrArrayLayers > 3)
+      groupedWritebacks++;
+    return copyTextureToTexture.call(this, source, ...rest);
+  };
   GPUComputePassEncoder.prototype.dispatchWorkgroupsIndirect = function (buffer, offset) {
     if (buffer.label === "Direct3D coherent dispatch ranges") orderedIndirectRanges++;
     return dispatchIndirect.call(this, buffer, offset);
@@ -617,11 +625,14 @@ async function verifyOrderedAtomicCompute(setup, adapter) {
     for (const varyingExtent of [false, true]) {
       const beforeGroups = groupedShadows;
       const beforeRanges = orderedIndirectRanges;
+      const beforeWritebacks = groupedWritebacks;
       await verify(probe, "verify_grouped_typed_uav_binding_pressure", () => maps, varyingExtent);
       if (groupedShadows === beforeGroups)
         throw Error("Oversized typed UAVs did not share a physical array binding");
       if (varyingExtent && orderedIndirectRanges <= beforeRanges + 1)
         throw Error("Padded typed UAVs did not run in multiple GPU-authored ranges");
+      if (!varyingExtent && groupedWritebacks - beforeWritebacks !== 3)
+        throw Error("Grouped typed UAV pressure wrote back read-only layers");
       if (JSON.stringify(sizedAtomicBuffers) !== "[256,256]")
         throw Error("Grouped typed UAV pressure allocated a storage buffer for an oversized texture");
     }
@@ -631,6 +642,7 @@ async function verifyOrderedAtomicCompute(setup, adapter) {
     GPUDevice.prototype.createBuffer = createBuffer;
     GPUDevice.prototype.createTexture = createTexture;
     GPUCommandEncoder.prototype.copyBufferToTexture = copyBufferToTexture;
+    GPUCommandEncoder.prototype.copyTextureToTexture = copyTextureToTexture;
     GPUComputePassEncoder.prototype.dispatchWorkgroupsIndirect = dispatchIndirect;
     probe.free();
     gpu.destroy();

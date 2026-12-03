@@ -923,7 +923,8 @@ impl Probe {
             return Err(js("Grouped typed UAVs used implicit readback"));
         }
         let read = context.map_texture_2d(renderer, &result, 0, 0, MapMode::Read).await.map_err(js)?;
-        let expected = [13u32, 3 * groups, 14, 4 * groups, 15, 5 * groups, 16, 6 * groups, 17, 7 * groups];
+        let expected = [13u32, 3 * groups, if varying_extent { 14 } else { 0 },
+            if varying_extent { 4 * groups } else { 0 }, 15, 5 * groups, 16, 6 * groups, 17, 7 * groups];
         if read.bytes().unwrap() != bytemuck::bytes_of(&expected) {
             return Err(js(format!("Grouped typed UAV result {:?}", read.bytes())));
         }

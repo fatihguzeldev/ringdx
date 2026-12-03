@@ -147,19 +147,13 @@ impl SwapChain {
 
         let fullscreen = self.active_fullscreen().map(|state| state.monitor.clone());
         let offscreen = window.is_none();
-        let sealed = if offscreen || fullscreen.is_some() {
-            Some(
-                self.presentation
-                    .frames
-                    .allocate(&self.device, renderer, source, offscreen)
-                    .await?,
-            )
-        } else {
-            None
-        };
+        let mut sealed = None;
 
         let mut refresh_window = window.filter(|_| sync_interval != 0);
         loop {
+            if hidden.as_ref().is_some_and(BlitCompletion::is_complete) {
+                return Ok(PresentStatus::Occluded);
+            }
             let admission = self.device.presents().prepare(
                 &self.presentation.owner,
                 self.generation,
@@ -171,6 +165,15 @@ impl SwapChain {
                     retirement,
                     admission_change,
                 } => (Some(retirement), admission_change),
+                Admission::Ready if sealed.is_none() && (offscreen || fullscreen.is_some()) => {
+                    sealed = Some(
+                        self.presentation
+                            .frames
+                            .allocate(&self.device, renderer, source, offscreen)
+                            .await?,
+                    );
+                    continue;
+                }
                 Admission::Ready => match refresh_window.take() {
                     Some(handle) => (
                         renderer
@@ -193,9 +196,6 @@ impl SwapChain {
                     ))
                     .await
                     .map_err(|error| self.device.render_error(error))?;
-            }
-            if hidden.as_ref().is_some_and(BlitCompletion::is_complete) {
-                return Ok(PresentStatus::Occluded);
             }
         }
         self.device.check_live()?;

@@ -427,9 +427,9 @@ impl Device {
         linkage: Option<&ClassLinkage>,
     ) -> Result<ComputeShader> {
         self.check_compute()?;
-        let shader = ShaderProgram::create(self, bytecode, linkage, |_, bytes| {
+        let shader = ShaderProgram::create(self, bytecode, linkage, |device, bytes| {
             let shader = dxbc::ComputeShader::parse(bytes).map_err(shader_error)?;
-            if self
+            if device
                 .feature_level()
                 .is_some_and(|level| level < FeatureLevel::Level11_1)
                 && (shader.storage_buffers().iter().any(|view| {

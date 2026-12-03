@@ -222,19 +222,33 @@ impl Renderer {
         let initial = typed::Inputs::new(self, dispatch).and_then(|typed| {
             compute_binding_plan(self, dispatch, &typed).map(|plan| (typed, plan))
         });
-        let (typed, plan) = match initial {
-            Err(RenderError::Unsupported) if !shader.storage_textures().is_empty() => {
-                let ordered_allowed = shader
-                    .ordered_workgroup_storage_bytes()
-                    .is_some_and(|bytes| bytes <= self.limits.max_compute_workgroup_storage_size);
-                let typed = typed::Inputs::new_fallback(self, dispatch, |inputs| {
-                    (!inputs.uses_ordered_atomics() || ordered_allowed)
-                        && compute_binding_plan(self, dispatch, inputs).is_ok()
-                })?;
-                let plan = compute_binding_plan(self, dispatch, &typed)?;
-                (typed, plan)
+        // A native texture alternative can save an entire multi-page copy and
+        // leave the ordinary UAVs bound directly.
+        let prefer_direct = initial
+            .as_ref()
+            .is_ok_and(|(typed, plan)| typed.atomic_buffer_count() > 1 && plan.writable.is_some());
+        let needs_alternative = prefer_direct
+            || matches!(initial, Err(RenderError::Unsupported))
+                && !shader.storage_textures().is_empty();
+        let (typed, plan) = if needs_alternative {
+            let ordered_allowed = shader
+                .ordered_workgroup_storage_bytes()
+                .is_some_and(|bytes| bytes <= self.limits.max_compute_workgroup_storage_size);
+            let alternative = typed::Inputs::new_fallback(self, dispatch, |inputs| {
+                (!inputs.uses_ordered_atomics() || ordered_allowed)
+                    && compute_binding_plan(self, dispatch, inputs)
+                        .is_ok_and(|plan| !prefer_direct || plan.writable.is_none())
+            });
+            match alternative {
+                Ok(typed) => {
+                    let plan = compute_binding_plan(self, dispatch, &typed)?;
+                    (typed, plan)
+                }
+                Err(RenderError::Unsupported) if prefer_direct => initial?,
+                Err(error) => return Err(error),
             }
-            result => result?,
+        } else {
+            initial?
         };
         let ComputeBindingPlan {
             coherent_groups,

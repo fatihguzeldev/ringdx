@@ -21,7 +21,7 @@ use wgpu::util::DeviceExt;
 type Declaration = [[u32; 4]; 129];
 type DemandDeclaration = [[u32; 4]; 135];
 const PACKET_OFFSET: u64 = 80;
-const CAPTURE_STATE_BYTES: u64 = 144;
+const CAPTURE_STATE_BYTES: u64 = 192;
 const CAPTURE_MESH_BINDING: u32 = 10;
 const CAPTURE_IA_BINDINGS: [u32; 2] = [8, 6];
 
@@ -98,9 +98,8 @@ impl<'a> CapturePlan<'a> {
             })
             .transpose()
             .ok()?;
-        if (draw.tessellation.is_some() && !draw.pipeline_statistics.is_empty())
-            || storage + u32::from(inputs.is_none_or(|mode| !mode.paged()))
-                > limits.max_storage_buffers_per_shader_stage
+        if storage + u32::from(inputs.is_none_or(|mode| !mode.paged()))
+            > limits.max_storage_buffers_per_shader_stage
             || inputs.is_some_and(|mode| {
                 limits.max_bindings_per_bind_group <= CAPTURE_IA_BINDINGS[0]
                     || limits.max_uniform_buffers_per_shader_stage < 2

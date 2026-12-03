@@ -29,13 +29,17 @@ fn dx_capture_mul(value: u32, factor: u32) -> vec2u {
     return vec2u((high << 16u) | (low & 0xffffu), high >> 16u);
 }
 
+fn dx_capture_statistic(index: u32, count: vec2u) {
+    dx_capture_result.statistics[index] = dx_capture_add(dx_capture_result.statistics[index], count);
+}
+
 fn dx_capture_measure(vertices: u32, primitives: u32) {
     if dx_capture_layout.index.w == 0u { return; }
     let counts = array<vec2u, 4>(vec2u(vertices, 0u), vec2u(primitives, 0u),
         dx_capture_mul(primitives, dx_geom_corners),
         dx_capture_mul(primitives, select(0u, dx_geom_instances, dx_capture_has_geometry)));
     for (var i = 0u; i < 4u; i++) {
-        dx_capture_result.statistics[i] = dx_capture_add(dx_capture_result.statistics[i], counts[i]);
+        dx_capture_statistic(i, counts[i]);
     }
 }
 
@@ -70,8 +74,7 @@ fn geom_emit(
     dx_capture_length++;
     if dx_capture_length >= dx_geom_arity {
         if dx_capture_has_geometry && dx_capture_layout.index.w != 0u {
-            dx_capture_result.statistics[4] =
-                dx_capture_add(dx_capture_result.statistics[4], vec2u(1u, 0u));
+            dx_capture_statistic(4u, vec2u(1u, 0u));
         }
         let streams = vec4u(dx_capture_layout.fields_per_target[0].z, dx_capture_layout.fields_per_target[1].z,
             dx_capture_layout.fields_per_target[2].z, dx_capture_layout.fields_per_target[3].z);

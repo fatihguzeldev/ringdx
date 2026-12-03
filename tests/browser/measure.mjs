@@ -556,13 +556,6 @@ async function run() {
     await verify(candidate, "verify_geometry_gpu_indirect", () => geometrySubmissions);
     await verify(candidate, "verify_gpu_indexed_stream_output");
     await verify(candidate, "verify_gpu_geometry_stream_constants");
-    await verify(candidate, "verify_gpu_geometry_resident_raster", true, false, true);
-    for (const tessellated of [false, true]) {
-      for (const attributes of [false, true]) {
-        await verify(candidate, "verify_gpu_geometry_resident_raster", attributes, tessellated, false);
-      }
-      await verify(candidate, "verify_gpu_geometry_resident_raster", false, tessellated, true);
-    }
     let allocations = 0;
     const createBuffer = GPUDevice.prototype.createBuffer;
     GPUDevice.prototype.createBuffer = function (descriptor) {
@@ -592,6 +585,18 @@ async function run() {
     await verify(candidate, "verify_gpu_deferred_factor_two", () => mapRequests);
     await verify(candidate, "verify_opaque_tessellation_depth_only", () => mapRequests);
     await verify(candidate, "verify_opaque_indexed_tessellation", () => mapRequests);
+    const maps = () => mapRequests;
+    for (const tessellated of [false, true]) {
+      for (const attributes of [false, true]) {
+        await verify(candidate, "verify_gpu_geometry_resident_raster", attributes, tessellated, false, false, maps);
+      }
+      for (const captureOnly of [true, false]) {
+        await verify(candidate, "verify_gpu_geometry_resident_raster", false, tessellated, true, captureOnly, maps);
+        if (!tessellated) {
+          await verify(candidate, "verify_gpu_geometry_resident_raster", true, false, true, captureOnly, maps);
+        }
+      }
+    }
     for (const tessellated of [false, true]) {
       await verify(candidate, "verify_gpu_geometry_raster_stream", tessellated);
     }

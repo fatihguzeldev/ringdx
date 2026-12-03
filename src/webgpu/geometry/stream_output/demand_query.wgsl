@@ -44,7 +44,7 @@ fn accumulate_overflow() {
 
 @compute @workgroup_size(1)
 fn accumulate_pipeline() {
-    for (var i = 0u; i < 5u; i++) {
+    for (var i = 0u; i < 10u; i++) {
         add_count(i * 2u, capture.statistics[i]);
     }
 }

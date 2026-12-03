@@ -1299,8 +1299,7 @@ impl Renderer {
                 );
             let workspace_bytes = shader.resident_raster_words(indexed, adjacency_tail) * 4;
             let captures_stream_output = geometry.captures_stream_output();
-            let supported = (!captures_stream_output || draw.pipeline_statistics.is_empty())
-                && (!captures_stream_output || self.can_encode_geometry_stream(draw))
+            let supported = (!captures_stream_output || self.can_encode_geometry_stream(draw))
                 && geometry_constants_fit()
                 && self.resident_mesh_group_limit(u64::from(workspace_bytes)) != 0;
             Some(supported.then_some((vertex, workspace_bytes))?)
@@ -1315,7 +1314,6 @@ impl Renderer {
                 if (geometry.captures_stream_output() && !self.can_encode_geometry_stream(draw))
                     || !shader.supports_composed_raster(pipeline.topology, stream)
                     || !geometry_constants_fit()
-                    || geometry.captures_stream_output() && !draw.pipeline_statistics.is_empty()
                 {
                     return None;
                 }
@@ -1856,9 +1854,17 @@ impl Renderer {
                     break;
                 }
             }
+            // The resident raster pass owns the entire draw's pipeline statistics.
+            let capture = Draw {
+                range: draw.range.clone(),
+                instances: draw.instances.clone(),
+                raster: draw.raster.clone(),
+                pipeline_statistics: &[],
+                ..*draw
+            };
             self.encode_geometry_stream_packet(
                 &mut encoder,
-                draw,
+                &capture,
                 source,
                 offset,
                 &mut pending_arena,

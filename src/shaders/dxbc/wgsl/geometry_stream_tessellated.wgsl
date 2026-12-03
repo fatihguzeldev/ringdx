@@ -16,6 +16,13 @@ fn tess_capture_patch(primitive: u32, first: u32, instance: u32, indexed: bool) 
     var mesh = Mesh(0u, 0u, 0u);
     fixed_domain(&mesh, 0u);
     let count = select(mesh.index_count, mesh.point_count, params.inside.w == 0u) / RESIDENT_DOMAIN_CORNERS;
+    if dx_capture_layout.index.w != 0u {
+        dx_capture_statistic(1u, vec2u(1u, 0u));
+        dx_capture_statistic(2u, vec2u(PATCH_CORNERS, 0u));
+        dx_capture_statistic(3u, dx_capture_mul(count, dx_geom_instances));
+        dx_capture_statistic(8u, vec2u(1u, 0u));
+        dx_capture_statistic(9u, vec2u(mesh.point_count, 0u));
+    }
     for (var subprimitive = 0u; subprimitive < count; subprimitive++) {
         for (var corner = 0u; corner < dx_geom_corners; corner++) {
             resident_domain_vertex(subprimitive, corner);
@@ -31,13 +38,14 @@ fn capture_stream_output() {
     captured_arguments = dx_capture_result.arguments;
     let vertices = captured_arguments[0];
     let instances = captured_arguments[1];
-    if vertices < PATCH_CORNERS || instances == 0u { return; }
+    if vertices == 0u || instances == 0u { return; }
     let limit = 0xffffffffu;
     let quota = limit / vertices;
     if instances > quota && (instances - quota != 1u || limit % vertices != vertices - 1u) { return; }
     let indexed = dx_capture_layout.index.y != 0u;
     resident_set_workgroup(0u);
     for (var instance = 0u; instance < instances; instance++) {
+        var input_vertices = 0u;
         if indexed {
             var accepted = 0u;
             var primitive = 0u;
@@ -46,6 +54,7 @@ fn capture_stream_output() {
                     accepted = 0u;
                     continue;
                 }
+                input_vertices++;
                 accepted++;
                 if accepted == PATCH_CORNERS {
                     tess_capture_patch(primitive, row + 1u - PATCH_CORNERS, instance, true);
@@ -54,9 +63,14 @@ fn capture_stream_output() {
                 }
             }
         } else {
-            for (var primitive = 0u; primitive < vertices / PATCH_CORNERS; primitive++) {
+            let patches = vertices / PATCH_CORNERS;
+            input_vertices = patches * PATCH_CORNERS;
+            for (var primitive = 0u; primitive < patches; primitive++) {
                 tess_capture_patch(primitive, primitive * PATCH_CORNERS, instance, false);
             }
+        }
+        if dx_capture_layout.index.w != 0u {
+            dx_capture_statistic(0u, vec2u(input_vertices, 0u));
         }
     }
     dx_capture_state = dx_capture_result;

@@ -616,6 +616,10 @@ impl Renderer {
         {
             return Some(result);
         }
+        if let Some(result) = self.render_passthrough_stream_indirect(draw, arguments, key, scopes)
+        {
+            return Some(result);
+        }
         if let Some(result) = self.render_geometry_stream_indirect(draw, arguments, key.offset) {
             return Some(result);
         }
@@ -623,6 +627,114 @@ impl Renderer {
             return Some(result);
         }
         inline_software.then(|| self.render_inline_software_indirect(draw, arguments, key, scopes))
+    }
+
+    fn render_passthrough_stream_indirect(
+        &mut self,
+        draw: &Draw<'_>,
+        arguments: &BufferMemory,
+        key: IndirectPacketKey,
+        scopes: &[BufferMemory],
+    ) -> Option<Result<()>> {
+        let geometry = draw.geometry?;
+        let raster = geometry.pipeline.passthrough_raster.as_ref()?;
+        let capture = Draw {
+            pipeline_statistics: &[],
+            range: draw.range.clone(),
+            instances: draw.instances.clone(),
+            raster: draw.raster.clone(),
+            ..*draw
+        };
+        if !draw.raster_enabled || !self.can_encode_geometry_stream(&capture) {
+            return None;
+        }
+        let constants: [_; 14] = std::array::from_fn(|slot| {
+            geometry
+                .vertex_constants
+                .get(slot)
+                .and_then(Option::as_ref)
+                .cloned()
+                .map(BufferData::Device)
+        });
+        let raster = Draw {
+            pipeline: raster,
+            geometry: None,
+            constants: [&constants, draw.constants[1]],
+            range: draw.range.clone(),
+            instances: draw.instances.clone(),
+            raster: draw.raster.clone(),
+            ..*draw
+        };
+        let route = match self.indirect_route(&raster, arguments, scopes) {
+            Ok(IndirectRoute::Cpu) => return None,
+            Ok(route) => route,
+            Err(error) => return Some(Err(error)),
+        };
+        Some((|| {
+            self.flush()?;
+            let arguments_gpu = self.realize_buffer_memory(arguments)?;
+            let mut encoder = self.device.create_command_encoder(&Default::default());
+            let aliased = geometry
+                .stream_outputs
+                .iter()
+                .flatten()
+                .any(|target| target.memory.id() == arguments.id());
+            let pinned = if aliased {
+                // Preserve the packet once before stream output overwrites its source.
+                let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("Direct3D stream output raster arguments"),
+                    size: u64::from(key.size),
+                    usage: wgpu::BufferUsages::INDIRECT
+                        | wgpu::BufferUsages::STORAGE
+                        | wgpu::BufferUsages::COPY_SRC
+                        | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                });
+                encoder.copy_buffer_to_buffer(
+                    &arguments_gpu,
+                    u64::from(key.offset),
+                    &buffer,
+                    0,
+                    u64::from(key.size),
+                );
+                let memory = self.adopt_buffer_memory(buffer.clone(), key.size)?;
+                Some((memory, buffer))
+            } else {
+                None
+            };
+            let mut pending = None;
+            let writes = self.encode_geometry_stream_packet(
+                &mut encoder,
+                &capture,
+                &arguments_gpu,
+                u64::from(key.offset),
+                &mut pending,
+            )?;
+            self.queue.submit([encoder.finish()]);
+            self.publish_inline_arena(pending);
+            for memory in writes {
+                self.mark_buffer_memory_written(&memory);
+            }
+            let (arguments, gpu, key) =
+                pinned
+                    .as_ref()
+                    .map_or((arguments, &arguments_gpu, key), |(memory, buffer)| {
+                        (
+                            memory,
+                            buffer,
+                            IndirectPacketKey::new(memory, &(0..key.size)),
+                        )
+                    });
+            match route {
+                IndirectRoute::Gpu(raw) => {
+                    self.render_native_indirect(&raster, arguments, key, scopes, raw)
+                }
+                IndirectRoute::InlineSoftware => {
+                    self.render_opaque_software(&raster, gpu.clone(), u64::from(key.offset), scopes)
+                }
+                IndirectRoute::Cpu => unreachable!(),
+            }
+        })())
     }
 
     fn render_cached_indirect(
@@ -987,6 +1099,18 @@ impl Renderer {
         self.queue.submit([encoder.finish()]);
         if let Some(result) = self.render_expanded_auto(draw, &arguments, scopes) {
             return result;
+        }
+        if draw
+            .geometry
+            .is_some_and(|geometry| geometry.pipeline.passthrough_raster.is_some())
+        {
+            let memory = self.adopt_buffer_memory(arguments.clone(), 16)?;
+            let key = IndirectPacketKey::new(&memory, &(0..16));
+            if let Some(result) =
+                self.render_passthrough_stream_indirect(draw, &memory, key, scopes)
+            {
+                return result;
+            }
         }
         if let Some(result) = self.render_geometry_stream_packet(draw, 0, |_| Ok(arguments.clone()))
         {

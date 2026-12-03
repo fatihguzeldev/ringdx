@@ -179,6 +179,8 @@ impl ContextState {
                 }
             }
         }
+        let instance_steps =
+            layout.map_or([1; super::VERTEX_SLOTS], |layout| layout.instance_steps);
         let (raster, geometry_plan, tessellation) = match (topology, hull, domain, geometry) {
             (topology, None, None, Some(geometry)) => {
                 let (raster, plan) = crate::direct3d11::geometry::link(
@@ -187,6 +189,7 @@ impl ContextState {
                     pixel.map(Rc::as_ref),
                     inputs,
                     topology,
+                    instance_steps,
                 )?;
                 (raster, Some(Rc::new(plan)), None)
             }
@@ -201,6 +204,7 @@ impl ContextState {
                     pixel.map(Rc::as_ref),
                     inputs,
                     topology,
+                    instance_steps,
                 )?;
                 (raster, Some(Rc::new(plan)), None)
             }
@@ -231,7 +235,7 @@ impl ContextState {
             _ => return Err(Error::INVALID_CALL),
         };
         let raster = modern::Pipeline {
-            instance_steps: layout.map_or([1; super::VERTEX_SLOTS], |layout| layout.instance_steps),
+            instance_steps,
             ..raster
         };
         #[cfg(target_arch = "wasm32")]

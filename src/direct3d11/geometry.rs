@@ -255,6 +255,7 @@ pub(super) fn link(
     pixel: Option<&dxbc::Shader>,
     inputs: Vec<modern::VertexInput>,
     topology: InputTopology,
+    _instance_steps: [u32; 32],
 ) -> Result<(modern::Pipeline, modern::GeometryPipeline)> {
     let capture = vertex.vertex_capture().map_err(shader_error)?;
     let (raster, stage) = link_raster(vertex.outputs(), program, pixel, topology)?;
@@ -294,6 +295,38 @@ pub(super) fn link(
     #[cfg(target_arch = "wasm32")]
     let capture_vertex = (capture_demand.is_some() && !inputs.is_empty()).then(|| vertex.clone());
     #[cfg(target_arch = "wasm32")]
+    let passthrough_raster = if let InputTopology::Regular(topology) = topology
+        && matches!(&stage, GeometryStage::Passthrough(_))
+        && capture_demand.is_some()
+        && program
+            .stream_output
+            .as_ref()
+            .and_then(|layout| layout.rasterized_stream)
+            == Some(0)
+    {
+        let linked = match pixel {
+            Some(pixel) => dxbc::Pipeline::link(vertex, pixel),
+            None => dxbc::Pipeline::link_without_pixel(vertex),
+        };
+        linked.ok().map(|linked| {
+            let raster = modern::Pipeline::from_dxbc(&linked, inputs.clone(), topology);
+            Rc::new(modern::Pipeline {
+                instance_steps: _instance_steps,
+                software: Some(modern::SoftwareStages {
+                    vertex: modern::SoftwareVertex::Guest(vertex.clone()),
+                    pixel: pixel.cloned().map(Rc::new),
+                    clips_or_culls: vertex
+                        .outputs()
+                        .iter()
+                        .any(|output| output.system_value.is_clip_or_cull()),
+                }),
+                ..raster
+            })
+        })
+    } else {
+        None
+    };
+    #[cfg(target_arch = "wasm32")]
     let resident = program
         .stream_output
         .as_ref()
@@ -319,6 +352,8 @@ pub(super) fn link(
             capture_demand,
             #[cfg(target_arch = "wasm32")]
             capture_vertex,
+            #[cfg(target_arch = "wasm32")]
+            passthrough_raster,
             #[cfg(target_arch = "wasm32")]
             resident,
         },

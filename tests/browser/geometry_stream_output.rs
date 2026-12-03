@@ -592,10 +592,10 @@ async fn verify_stream_output_formats(
 
 #[wasm_bindgen]
 impl Probe {
-    pub async fn verify_null_geometry_stream_output(&mut self) -> Result<(), JsValue> {
+    pub async fn verify_null_geometry_stream_output(&mut self, map_requests: &js_sys::Function) -> Result<(), JsValue> {
         use ringdx::{
             direct3d11::{
-                BufferBind, BufferDesc, BufferUsage, CpuAccess, Device, InputElement, MapMode,
+                BufferBind, BufferDesc, BufferLayout, BufferUsage, CpuAccess, Device, InputElement, MapMode,
                 SamplerDesc, StreamOutputElement, StreamOutputTarget, Texture2DDesc, TextureBind, TextureData, TextureUsage,
             },
             dxgi,
@@ -704,6 +704,97 @@ impl Probe {
             map.unmap().map_err(js)?;
         }
         context.set_stream_output_targets(&[]).map_err(js)?;
+        let combined = device.create_geometry_shader_with_stream_output(&bytecode, &[
+            StreamOutputElement { first_component: 1, output_slot: 0, ..elements[2] },
+        ], &[4], true).map_err(js)?;
+        context.set_geometry_shader(Some(&combined)).map_err(js)?;
+        let maps = || map_requests.call0(&JsValue::UNDEFINED).map(|result| result.as_f64());
+        let feedback_stage = device.create_buffer(BufferDesc {
+            byte_width: 24, bind: BufferBind(0), usage: BufferUsage::Staging(CpuAccess::Read),
+        }, None).map_err(js)?;
+        let indices = buffer(bytemuck::bytes_of(&[0u16, 1, 2, u16::MAX, 3, 4, 5]), BufferBind::INDEX)?;
+        for (indexed, aliased, auto) in [(false, true, false), (true, false, false), (false, false, true)] {
+            let arguments = device.create_indirect_buffer(BufferDesc {
+                byte_width: 24, bind: BufferBind::STREAM_OUTPUT, usage: BufferUsage::Default,
+            }, None, Some(bytemuck::bytes_of(&[0u32, 1, 0, 0, 0, 0]))).map_err(js)?;
+            let feedback_output = if aliased { arguments.clone() } else {
+                buffer(bytemuck::bytes_of(&[marker; 6]), BufferBind::STREAM_OUTPUT)?
+            };
+            let count = device.create_storage_buffer(BufferDesc {
+                byte_width: 4, bind: BufferBind::UNORDERED_ACCESS, usage: BufferUsage::Default,
+            }, BufferLayout::Structured { stride: 4 }, None).map_err(js)?;
+            let write = device.create_buffer_unordered_access_view(&count, 0..1).map_err(js)?;
+            let boost = if indexed { 7 } else { 6 };
+            let producer = device.create_compute_shader(&modern_shader_bytes::compute_add_structured_word(boost)).map_err(js)?;
+            context.set_compute_shader(Some(&producer)).map_err(js)?;
+            context.set_compute_unordered_access_view(0, Some(&write)).map_err(js)?;
+            context.dispatch(renderer, [1, 1, 1]).map_err(js)?;
+            context.set_compute_unordered_access_view(0, None).map_err(js)?;
+            context.copy_buffer_region_with_renderer(renderer, &arguments, 0, &count, 0..4).map_err(js)?;
+            context.set_index_buffer(indexed.then_some(&indices), IndexWidth::U16, 0).map_err(js)?;
+            if auto {
+                context.set_input_layout(Some(&feedback_layout)).map_err(js)?;
+                context.set_vertex_buffer(0, Some(&feedback), 24, 0).map_err(js)?;
+            }
+            context.set_stream_output_targets(&[Some(StreamOutputTarget { buffer: &feedback_output, offset: 0 })]).map_err(js)?;
+            context.clear_render_target_view(renderer, &target, [0., 0., 1., 1.]).map_err(js)?;
+            let stats = device.create_pipeline_statistics_query().map_err(js)?;
+            let stream_stats = device.create_stream_output_statistics(None).map_err(js)?;
+            context.begin_stream_output_statistics(&stream_stats).map_err(js)?;
+            if indexed {
+                context.begin_pipeline_statistics(&stats).map_err(js)?;
+            }
+            let reads = renderer.statistics().readbacks;
+            let before = maps()?;
+            if indexed {
+                context.draw_indexed_instanced_indirect_with_readback(renderer, &arguments, 0).await
+            } else if auto {
+                context.draw_auto(renderer)
+            } else {
+                context.draw_instanced_indirect_with_readback(renderer, &arguments, 0).await
+            }.map_err(|error| js(format!("NULL GS opaque capture+raster indexed={indexed}, auto={auto}: {error:?}")))?;
+            if indexed {
+                context.end_pipeline_statistics(renderer, &stats).map_err(js)?;
+            }
+            context.end_stream_output_statistics(renderer, &stream_stats).map_err(js)?;
+            context.set_stream_output_targets(&[]).map_err(js)?;
+            renderer.wait().await.map_err(js)?;
+            if renderer.statistics().readbacks != reads || before != maps()? {
+                return Err(js(format!("NULL GS indexed={indexed}, DrawAuto={auto} mapped GPU arguments")));
+            }
+            if indexed {
+                let measured = observe_query(renderer, || context.get_pipeline_statistics(&stats)).await?;
+                if measured.is_none_or(|stats| stats.ia_vertices != 6 || stats.ia_primitives != 2
+                    || stats.vs_invocations != 6 || stats.gs_invocations != 0 || stats.ps_invocations == 0)
+                {
+                    return Err(js(format!("NULL GS measured frontend twice: {measured:?}")));
+                }
+            }
+            let captured = observe_query(renderer, || context.get_stream_output_statistics_data(&stream_stats)).await?;
+            let primitives = if auto { 1 } else { 2 };
+            if captured.is_none_or(|stats| stats.primitives_written != primitives
+                || stats.primitives_storage_needed != primitives)
+            {
+                return Err(js(format!("NULL GS opaque stream output primitives: {captured:?}")));
+            }
+            context.copy_buffer_with_renderer(renderer, &feedback_stage, &feedback_output).map_err(js)?;
+            let map = context.map_buffer_with_renderer(renderer, &feedback_stage, MapMode::Read).await.map_err(js)?;
+            let last = if auto { marker } else { 1f32.to_bits() };
+            if map.bytes().unwrap() != bytemuck::bytes_of(&[0u32, 0, 0, last, last, last]) {
+                return Err(js(format!("NULL GS opaque stream output data: {:?}", map.bytes())));
+            }
+            map.unmap().map_err(js)?;
+            context.copy_texture_2d(renderer, &staging, &color).map_err(js)?;
+            let map = context.map_texture_2d(renderer, &staging, 0, 0, MapMode::Read).await.map_err(js)?;
+            let row = map.row_pitch() as usize;
+            let pixels = map.bytes().unwrap();
+            let right = if auto { [0, 0, 255, 255] } else { [0, 255, 0, 255] };
+            if pixels[row + 4..row + 8] != [255, 0, 0, 255] || pixels[row + 24..row + 28] != right {
+                return Err(js(format!("NULL GS opaque pixels indexed={indexed}, auto={auto}: {:?}, {:?}", &pixels[row + 4..row+8], &pixels[row+24..row+28])));
+            }
+            map.unmap().map_err(js)?;
+        }
+
         let staging = device.create_buffer(BufferDesc {
             byte_width: 20, bind: BufferBind(0), usage: BufferUsage::Staging(CpuAccess::Read),
         }, None).map_err(js)?;

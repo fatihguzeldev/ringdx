@@ -233,6 +233,8 @@ pub struct GeometryPipeline {
     #[cfg(target_arch = "wasm32")]
     pub(crate) capture_vertex: Option<Rc<crate::shaders::dxbc::Shader>>,
     #[cfg(target_arch = "wasm32")]
+    pub(crate) passthrough_raster: Option<Rc<Pipeline>>,
+    #[cfg(target_arch = "wasm32")]
     pub(crate) resident: Option<ResidentRasterStages>,
 }
 

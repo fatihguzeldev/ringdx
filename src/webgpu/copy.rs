@@ -1,5 +1,5 @@
 use super::{Renderer, Result, image};
-use crate::graphics::{Image, PixelFormat, Rect, RenderError, modern::Predicate};
+use crate::graphics::{Image, ImageCopy, PixelFormat, Rect, RenderError, modern::Predicate};
 
 impl Renderer {
     /// Copy native-format color pixels in command order, including overlapping aliases.
@@ -111,6 +111,78 @@ impl Renderer {
             .map_err(|_| RenderError::WouldBlock)?;
         self.queue.submit([command]);
         self.mark(dest);
+        Ok(())
+    }
+
+    pub(super) fn copy_images_ordered(
+        &mut self,
+        destination: &Image,
+        copies: &[ImageCopy<'_>],
+    ) -> Result<()> {
+        let Some(first) = copies.first() else {
+            return Ok(());
+        };
+        if destination.sample_count() != 1
+            || destination.format().is_depth()
+            || destination.format().block_extent() != 1
+            || !copies.iter().all(|copy| {
+                let rect = copy.region;
+                let size = [
+                    rect.right.saturating_sub(rect.left),
+                    rect.bottom.saturating_sub(rect.top),
+                ];
+                copy.source.id() != destination.id()
+                    && copy.source.sample_count() == 1
+                    && copy.source.format() == destination.format()
+                    && !size.contains(&0)
+                    && rect.right <= copy.source.width()
+                    && rect.bottom <= copy.source.height()
+                    && copy.destination[0]
+                        .checked_add(size[0])
+                        .is_some_and(|end| end <= destination.width())
+                    && copy.destination[1]
+                        .checked_add(size[1])
+                        .is_some_and(|end| end <= destination.height())
+            })
+        {
+            return Err(RenderError::InvalidCall);
+        }
+        let overwrite = first.destination == [0, 0]
+            && first.region.right - first.region.left == destination.width()
+            && first.region.bottom - first.region.top == destination.height();
+        let target = self.realize(destination, overwrite)?;
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("DXGI partial composition"),
+            });
+        let mut resident = None;
+        for copy in copies {
+            if resident
+                .as_ref()
+                .is_none_or(|(id, _)| *id != copy.source.id())
+            {
+                resident = Some((copy.source.id(), self.realize(copy.source, false)?));
+            }
+            let (_, source) = resident.as_ref().unwrap();
+            let mut input = source.gpu.texture.as_image_copy();
+            input.origin.x = copy.region.left;
+            input.origin.y = copy.region.top;
+            let mut output = target.gpu.texture.as_image_copy();
+            output.origin.x = copy.destination[0];
+            output.origin.y = copy.destination[1];
+            encoder.copy_texture_to_texture(
+                input,
+                output,
+                image::extent(
+                    copy.region.right - copy.region.left,
+                    copy.region.bottom - copy.region.top,
+                ),
+            );
+        }
+        self.flush()?;
+        self.queue.submit([encoder.finish()]);
+        self.mark(destination);
         Ok(())
     }
 

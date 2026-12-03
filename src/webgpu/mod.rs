@@ -1455,6 +1455,14 @@ impl Render for Renderer {
     ) -> Result<()> {
         self.generate_mip_plane(source, adjacent, dest, None)
     }
+    fn copy_image_regions(
+        &mut self,
+        destination: &Image,
+        copies: &[crate::graphics::ImageCopy<'_>],
+    ) -> Result<()> {
+        self.copy_images_ordered(destination, copies)
+    }
+
     fn copy_rect(
         &mut self,
         source: &Image,

@@ -217,7 +217,7 @@ impl Process {
         let signature = reference.interface.signature(8).unwrap();
         let words = frame.args(host, signature, Some(address))?;
         let wait =
-            Self::prepare_dxgi_keyed_wait(host, &texture, memory::Arguments::new(&words[1..3]));
+            Self::prepare_dxgi_keyed_wait(host, texture, memory::Arguments::new(&words[1..3]));
         Ok(KeyedAcquireFrame {
             wait,
             frame,

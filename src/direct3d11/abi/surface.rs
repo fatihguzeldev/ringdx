@@ -213,8 +213,10 @@ impl Process {
             .try_reserve_exact(output_size)
             .map_err(|_| Error::OUT_OF_MEMORY)?;
         let live = device.dxgi_device().check_renderer(renderer);
-        if live.is_err() && live != Err(crate::dxgi::Error::DEVICE_REMOVED) {
-            return Err(live.unwrap_err().into());
+        if let Err(error) = live
+            && error != crate::dxgi::Error::DEVICE_REMOVED
+        {
+            return Err(error.into());
         }
         for offset in (0..array_size).step_by(pointer) {
             let object = self.get(
@@ -302,6 +304,7 @@ impl Process {
             image.format(),
             discard,
         )?;
+        device.dxgi_device().check_live()?;
         memory::span(host, dc.handle(), 1)?;
         memory::bytes(host, output, &dc.handle().to_le_bytes()[..pointer])?;
         self.dxgi_dcs.insert(

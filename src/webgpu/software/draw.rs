@@ -313,32 +313,22 @@ fn fragment_binding_plan(
                         stage_buffers: [PixelBufferArena; 3],
                         stage_storage,
                         stage_uniforms| {
-        let choose_constants = |extra_storage, extra_uniforms, shared_depth| {
-            ConstantStorage::select(
-                limits,
-                draw,
-                storage + vertex_storage + stage_storage + extra_storage - u32::from(shared_depth),
-                uniforms + u32::from(vertex) + stage_uniforms + extra_uniforms,
-            )
-            .map(|mut constants| {
-                constants.shared_depth = shared_depth;
-                constants
+        let choose_constants = |extra_storage, extra_uniforms| {
+            let storage = storage + vertex_storage + stage_storage + extra_storage;
+            let uniforms = uniforms + u32::from(vertex) + stage_uniforms + extra_uniforms;
+            ConstantStorage::select(limits, draw, storage, uniforms).or_else(|error| {
+                if !share_depth {
+                    return Err(error);
+                }
+                let mut constants = ConstantStorage::select(limits, draw, storage - 1, uniforms)?;
+                constants.shared_depth = true;
+                Ok(constants)
             })
         };
-        let direct = |shared_depth| {
-            choose_constants(
-                uavs + srvs + counters,
-                u32::from(uavs != 0) + u32::from(srvs != 0),
-                shared_depth,
-            )
-        };
-        let direct = direct(false).or_else(|error| {
-            if share_depth && !force_pages {
-                direct(true)
-            } else {
-                Err(error)
-            }
-        });
+        let direct = choose_constants(
+            uavs + srvs + counters,
+            u32::from(uavs != 0) + u32::from(srvs != 0),
+        );
         let (constants, pixel_buffers) = match direct {
             Ok(constants) if !force_pages => (constants, PixelBufferArena::Direct),
             _ if uavs + srvs != 0 => {
@@ -352,10 +342,7 @@ fn fragment_binding_plan(
                 } else {
                     return Err(RenderError::Unsupported);
                 };
-                (
-                    choose_constants(u32::from(!paged || uavs != 0), 1, false)?,
-                    arena,
-                )
+                (choose_constants(u32::from(!paged || uavs != 0), 1)?, arena)
             }
             Err(error) => return Err(error),
             Ok(_) => unreachable!("paging requires a buffer binding"),

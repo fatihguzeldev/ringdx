@@ -38,7 +38,20 @@ impl Probe {
                 .await
                 .map_err(|error| js(format!("NT-shared video format {format}: {error:?}")))?;
         }
-        guest.verify_yuy2_gpu_view(producer, producer_context).await
+        guest
+            .verify_yuy2_gpu_view(producer, producer_context)
+            .await?;
+        guest
+            .verify_ayuv_mips(producer, producer_context)
+            .await
+            .map_err(|error| js(format!("AYUV GenerateMips: {error:?}")))?;
+        for format in [104, 105] {
+            guest
+                .verify_normalized_chroma(producer, producer_context, format)
+                .await
+                .map_err(|error| js(format!("Video format {format} RTV/SRV: {error:?}")))?;
+        }
+        Ok(())
     }
 }
 
@@ -127,10 +140,21 @@ impl<'a> VideoTextureGuest<'a> {
     ) -> Result<u64, JsValue> {
         let (usage, cpu) = if bind == 0 { (3, 0x20000) } else { (0, 0) };
         let misc = if shared { 0x900 } else { 0 };
-        self.host.words(
-            VIDEO_DESC,
-            &[width, height, 1, 1, format, 1, 0, usage, bind, cpu, misc],
-        );
+        self.texture_descriptor(
+            device,
+            [width, height, 1, 1, format, 1, 0, usage, bind, cpu, misc],
+            initial,
+        )
+        .await
+    }
+
+    async fn texture_descriptor(
+        &mut self,
+        device: u64,
+        descriptor: [u32; 11],
+        initial: bool,
+    ) -> Result<u64, JsValue> {
+        self.host.words(VIDEO_DESC, &descriptor);
         self.call(
             device,
             VideoDevice::CreateTexture2D as u32,
@@ -145,10 +169,19 @@ impl<'a> VideoTextureGuest<'a> {
     }
 
     async fn map(&mut self, context: u64, resource: u64) -> Result<(usize, usize), JsValue> {
+        self.map_subresource(context, resource, 0).await
+    }
+
+    async fn map_subresource(
+        &mut self,
+        context: u64,
+        resource: u64,
+        subresource: u64,
+    ) -> Result<(usize, usize), JsValue> {
         self.call(
             context,
             VideoContext::Map as u32,
-            &[resource, 0, 1, 0, VIDEO_OUTPUT],
+            &[resource, subresource, 1, 0, VIDEO_OUTPUT],
         )
         .await?;
         let data = self.host.pointer(VIDEO_OUTPUT).map_err(js)? as usize;
@@ -295,25 +328,6 @@ impl<'a> VideoTextureGuest<'a> {
                 [68, 4, 0, 1, 0],
             )
             .await?;
-        let output = self.buffer(device, [16, 0, 0x80, 0, 0x40, 16]).await?;
-        let destination = self
-            .view(
-                device,
-                output,
-                VideoDevice::CreateUnorderedAccessView,
-                [0, 1, 0, 1, 0],
-            )
-            .await?;
-        let staging = self.buffer(device, [16, 3, 0, 0x20000, 0, 0]).await?;
-        let code = modern_shader_bytes::compute_texture_load_at([1, 0, 0, 0]);
-        self.host.memory[768..768 + code.len()].copy_from_slice(&code);
-        self.call(
-            device,
-            VideoDevice::CreateComputeShader as u32,
-            &[768, code.len() as u64, 0, VIDEO_OUTPUT],
-        )
-        .await?;
-        let shader = self.host.pointer(VIDEO_OUTPUT).map_err(js)?;
         let before = self.renderer.statistics().readbacks;
         self.host.words(
             VIDEO_DESC,
@@ -325,8 +339,58 @@ impl<'a> VideoTextureGuest<'a> {
             &[writable, VIDEO_DESC as u64],
         )
         .await?;
+        if self.renderer.statistics().readbacks != before {
+            return Err(js("Writing YUY2 performed a hidden readback"));
+        }
+        let observed = self
+            .compute_video_view(
+                device,
+                context,
+                sampled,
+                &modern_shader_bytes::compute_texture_load_at([1, 0, 0, 0]),
+                None,
+            )
+            .await?;
+        expect_video_sample(
+            observed,
+            [17, 129, 65, 255].map(|value| value as f32 / 255.),
+        )
+    }
+
+    async fn compute_video_view(
+        &mut self,
+        device: u64,
+        context: u64,
+        sampled: u64,
+        code: &[u8],
+        sampler: Option<u64>,
+    ) -> Result<[f32; 4], JsValue> {
+        let output = self.buffer(device, [16, 0, 0x80, 0, 0x40, 16]).await?;
+        let destination = self
+            .view(
+                device,
+                output,
+                VideoDevice::CreateUnorderedAccessView,
+                [0, 1, 0, 1, 0],
+            )
+            .await?;
+        let staging = self.buffer(device, [16, 3, 0, 0x20000, 0, 0]).await?;
+        self.host.memory[768..768 + code.len()].copy_from_slice(code);
+        self.call(
+            device,
+            VideoDevice::CreateComputeShader as u32,
+            &[768, code.len() as u64, 0, VIDEO_OUTPUT],
+        )
+        .await?;
+        let shader = self.host.pointer(VIDEO_OUTPUT).map_err(js)?;
+        let before = self.renderer.statistics().readbacks;
         self.write_pointer(272, sampled);
         self.write_pointer(280, destination);
+        if let Some(sampler) = sampler {
+            self.write_pointer(288, sampler);
+            self.call(context, VideoContext::CSSetSamplers as u32, &[2, 1, 288])
+                .await?;
+        }
         self.call(
             context,
             VideoContext::CSSetShaderResources as u32,
@@ -350,20 +414,228 @@ impl<'a> VideoTextureGuest<'a> {
         )
         .await?;
         if self.renderer.statistics().readbacks != before {
-            return Err(js("Sampling GPU-written YUY2 performed a hidden readback"));
+            return Err(js(
+                "Sampling a GPU-written video plane performed a hidden readback",
+            ));
         }
         let (address, _) = self.map(context, staging).await?;
         let bytes = &self.host.memory[address..address + 16];
-        for (word, value) in bytes.chunks_exact(4).zip([17u8, 129, 65, 255]) {
-            let observed = f32::from_le_bytes(word.try_into().unwrap());
-            if !observed.is_finite() || (observed - f32::from(value) / 255.).abs() > 0.000001 {
-                return Err(js(format!(
-                    "GPU-written YUY2 odd pixel had {observed}, expected {value}/255"
-                )));
+        let result = std::array::from_fn(|i| {
+            f32::from_le_bytes(bytes[i * 4..i * 4 + 4].try_into().unwrap())
+        });
+        self.call(context, VideoContext::Unmap as u32, &[staging, 0])
+            .await?;
+        for object in [staging, output, destination, shader] {
+            self.call(object, 2, &[]).await?;
+        }
+        Ok(result)
+    }
+
+    async fn verify_ayuv_mips(&mut self, device: u64, context: u64) -> Result<(), JsValue> {
+        use ringdx::direct3d11::abi::Interface;
+        let source = self
+            .texture_descriptor(device, [4, 4, 3, 1, 100, 1, 0, 0, 0x28, 0, 1], false)
+            .await?;
+        let rtv = self
+            .view(
+                device,
+                source,
+                VideoDevice::CreateRenderTargetView,
+                [28, 4, 0, 0, 0],
+            )
+            .await?;
+        let srv = self
+            .view(
+                device,
+                source,
+                VideoDevice::CreateShaderResourceView,
+                [28, 4, 0, 3, 0],
+            )
+            .await?;
+        let staging = self
+            .texture_descriptor(device, [4, 4, 3, 1, 100, 1, 0, 3, 0, 0x20000, 0], false)
+            .await?;
+        let context1 = self.interface(context, Interface::DeviceContext1).await?;
+        let left = [16u8, 40, 48, 80];
+        let right = [240u8, 200, 208, 240];
+        let before = self.renderer.statistics().readbacks;
+        self.host.words(
+            VIDEO_DESC,
+            &left.map(|byte| (f32::from(byte) / 255.).to_bits()),
+        );
+        self.call(
+            context,
+            VideoContext::ClearRenderTargetView as u32,
+            &[rtv, VIDEO_DESC as u64],
+        )
+        .await?;
+        self.host.words(
+            VIDEO_DESC,
+            &right.map(|byte| (f32::from(byte) / 255.).to_bits()),
+        );
+        self.host.words(VIDEO_DESC + 16, &[2, 0, 4, 4]);
+        self.call(
+            context1,
+            132,
+            &[rtv, VIDEO_DESC as u64, VIDEO_DESC as u64 + 16, 1],
+        )
+        .await?;
+        self.call(context, VideoContext::GenerateMips as u32, &[srv])
+            .await?;
+        self.call(
+            context,
+            VideoContext::CopyResource as u32,
+            &[staging, source],
+        )
+        .await?;
+        if self.renderer.statistics().readbacks != before {
+            return Err(js("Generating AYUV mips performed a hidden readback"));
+        }
+        let (data, pitch) = self.map_subresource(context, staging, 0).await?;
+        for y in 0..4 {
+            for x in 0..4 {
+                let offset = data + y * pitch + x * 4;
+                let expected = if x < 2 { left } else { right };
+                if self.host.memory[offset..offset + 4] != expected {
+                    return Err(js(format!(
+                        "AYUV mip 0 pixel [{x}, {y}] differs from {expected:?}"
+                    )));
+                }
             }
         }
         self.call(context, VideoContext::Unmap as u32, &[staging, 0])
             .await?;
+        let (data, _) = self.map_subresource(context, staging, 2).await?;
+        if self.host.memory[data..data + 4] != [128, 120, 128, 160] {
+            return Err(js(format!(
+                "AYUV last mip bytes were {:?}",
+                &self.host.memory[data..data + 4]
+            )));
+        }
+        self.call(context, VideoContext::Unmap as u32, &[staging, 2])
+            .await?;
+        for object in [context1, staging, rtv, srv, source] {
+            self.call(object, 2, &[]).await?;
+        }
         Ok(())
     }
+
+    async fn verify_normalized_chroma(
+        &mut self,
+        device: u64,
+        context: u64,
+        format: u32,
+    ) -> Result<(), JsValue> {
+        let luma = 0x2345u16.to_le_bytes();
+        for pixel in self.host.memory[VIDEO_DATA..VIDEO_DATA + 32].chunks_exact_mut(2) {
+            pixel.copy_from_slice(&luma);
+        }
+        self.host.memory[VIDEO_DATA + 32..VIDEO_DATA + 48].fill(0);
+        self.write_pointer(VIDEO_INIT, VIDEO_DATA as u64);
+        self.host.words(VIDEO_INIT + 8, &[8, 48]);
+        let source = self
+            .texture(device, format, [4, 4], 0x28, false, true)
+            .await?;
+        let rtv = self
+            .view(
+                device,
+                source,
+                VideoDevice::CreateRenderTargetView,
+                [35, 4, 0, 0, 0],
+            )
+            .await?;
+        let srv = self
+            .view(
+                device,
+                source,
+                VideoDevice::CreateShaderResourceView,
+                [35, 4, 0, 1, 0],
+            )
+            .await?;
+        let stage = self
+            .texture(device, format, [4, 4], 0, false, false)
+            .await?;
+        self.host.words(
+            VIDEO_DESC,
+            &[0x15, 3, 3, 3, 0, 1, 1, 0, 0, 0, 0, 0, f32::MAX.to_bits()],
+        );
+        self.call(
+            device,
+            VideoDevice::CreateSamplerState as u32,
+            &[VIDEO_DESC as u64, VIDEO_OUTPUT],
+        )
+        .await?;
+        let sampler = self.host.pointer(VIDEO_OUTPUT).map_err(js)?;
+        let before = self.renderer.statistics().readbacks;
+        self.host.words(
+            VIDEO_DESC,
+            &[0.25f32.to_bits(), 0.75f32.to_bits(), 0, 1f32.to_bits()],
+        );
+        self.call(
+            context,
+            VideoContext::ClearRenderTargetView as u32,
+            &[rtv, VIDEO_DESC as u64],
+        )
+        .await?;
+        if self.renderer.statistics().readbacks != before {
+            return Err(js(format!(
+                "Writing format {format} chroma performed a hidden readback"
+            )));
+        }
+        let observed = self
+            .compute_video_view(
+                device,
+                context,
+                srv,
+                &modern_shader_bytes::compute_texture_shader(true),
+                Some(sampler),
+            )
+            .await?;
+        expect_video_sample(observed, [16384. / 65535., 49151. / 65535., 0., 1.])?;
+        let before = self.renderer.statistics().readbacks;
+        self.call(context, VideoContext::CopyResource as u32, &[stage, source])
+            .await?;
+        if self.renderer.statistics().readbacks != before {
+            return Err(js("Copying video planes performed a hidden readback"));
+        }
+        let (data, pitch) = self.map(context, stage).await?;
+        for row in 0..4 {
+            let start = data + row * pitch;
+            if self.host.memory[start..start + 8]
+                .chunks_exact(2)
+                .any(|pixel| pixel != luma)
+            {
+                return Err(js(format!(
+                    "Writing format {format} chroma changed luma row {row}"
+                )));
+            }
+        }
+        for row in 0..2 {
+            let start = data + (4 + row) * pitch;
+            if self.host.memory[start..start + 8] != [0, 64, 255, 191, 0, 64, 255, 191] {
+                return Err(js(format!(
+                    "Writing format {format} chroma produced invalid packed words"
+                )));
+            }
+        }
+        self.call(context, VideoContext::Unmap as u32, &[stage, 0])
+            .await?;
+        for object in [sampler, stage, rtv, srv, source] {
+            self.call(object, 2, &[]).await?;
+        }
+        Ok(())
+    }
+}
+
+fn expect_video_sample(observed: [f32; 4], expected: [f32; 4]) -> Result<(), JsValue> {
+    if observed
+        .into_iter()
+        .zip(expected)
+        .any(|(a, b)| !a.is_finite() || (a - b).abs() > 0.000001)
+    {
+        return Err(js(format!(
+            "Sampled video plane was {observed:?}, expected {expected:?}"
+        )));
+    }
+    Ok(())
 }

@@ -25,6 +25,7 @@ struct RasterColorState {
     format: RasterColorFormat,
     write_mask: u32,
     blend: bool,
+    logic: u32,
     rgb: RasterBlend,
     alpha: RasterBlend,
     constant: vec4<f32>,
@@ -149,6 +150,27 @@ fn raster_blend_lane(source: f32, dest: f32, source_factor: f32, dest_factor: f3
     }
 }
 
+fn raster_logic_op(source: u32, dest: u32, op: u32) -> u32 {
+    switch op {
+        case 1u: { return 0u; }
+        case 2u: { return ~0u; }
+        case 4u: { return ~source; }
+        case 5u: { return dest; }
+        case 6u: { return ~dest; }
+        case 7u: { return source & dest; }
+        case 8u: { return ~(source & dest); }
+        case 9u: { return source | dest; }
+        case 10u: { return ~(source | dest); }
+        case 11u: { return source ^ dest; }
+        case 12u: { return ~(source ^ dest); }
+        case 13u: { return source & ~dest; }
+        case 14u: { return ~source & dest; }
+        case 15u: { return source | ~dest; }
+        case 16u: { return ~source | dest; }
+        default: { return source; }
+    }
+}
+
 fn raster_color_sample(before: vec4<u32>, shader: vec4<u32>, state: RasterColorState) -> vec4<u32> {
     let kind = state.format.kind;
     let widths = state.format.widths;
@@ -180,7 +202,8 @@ fn raster_color_sample(before: vec4<u32>, shader: vec4<u32>, state: RasterColorS
     let write_mask = select(state.write_mask, state.write_mask & 7u, kind == RASTER_COLOR_OPAQUE_UNORM);
     for (var lane = 0u; lane < 4u; lane++) {
         if (write_mask & (1u << lane)) != 0u && widths[lane] != 0u {
-            result[lane] = raster_encode_channel(source[lane], widths[lane], lane, kind);
+            let encoded = raster_encode_channel(source[lane], widths[lane], lane, kind);
+            result[lane] = raster_logic_op(encoded, before[lane], state.logic) & (0xffffffffu >> (32u - widths[lane]));
         }
     }
     return result;

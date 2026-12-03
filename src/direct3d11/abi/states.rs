@@ -11,7 +11,7 @@ use crate::{
     graphics::{
         AddressMode, BlendFactor, Compare, Cull, StencilOp, StencilState,
         modern::Filter,
-        programmable::{Blend, BlendOp, FillMode},
+        programmable::{Blend, BlendOp, FillMode, LogicOp},
     },
 };
 
@@ -25,14 +25,14 @@ impl Process {
     ) -> Result<u64> {
         args.count(2)?;
         let object = match method {
-            DeviceMethod::CreateBlendState => {
-                Object::Blend(device.create_blend_state_targets(blend_desc(host, args[0])?)?)
-            }
+            DeviceMethod::CreateBlendState => Object::Blend(device.create_blend_state_targets(
+                parse_blend(&memory::read::<264>(host, args[0])?, false)?.0,
+            )?),
             DeviceMethod::CreateDepthStencilState => {
                 Object::DepthState(device.create_depth_stencil_state(depth_desc(host, args[0])?)?)
             }
             DeviceMethod::CreateRasterizerState => {
-                let (desc, options) = raster_desc(host, args[0])?;
+                let (desc, options) = raster_desc(&memory::read::<40>(host, args[0])?)?;
                 Object::Rasterizer(device.create_rasterizer_state_with_options(desc, options)?)
             }
             DeviceMethod::CreateSamplerState => {
@@ -45,6 +45,43 @@ impl Process {
             return Ok(1);
         }
         let interface = object.primary();
+        self.output(host, args[1], object, interface)?;
+        Ok(0)
+    }
+
+    pub(super) fn create_output_state1(
+        &mut self,
+        host: &mut impl Host,
+        device: &Device,
+        slot: u32,
+        args: Arguments<'_>,
+    ) -> Result<u64> {
+        args.count(2)?;
+        let (object, interface) = if slot == 45 {
+            let desc = memory::read::<328>(host, args[0])?;
+            let (desc, logic_op) = parse_blend(&desc, true)?;
+            (
+                Object::Blend(device.create_blend_state_with_logic(desc, logic_op)?),
+                Interface::BlendState1,
+            )
+        } else {
+            let desc = memory::read::<44>(host, args[0])?;
+            let forced = memory::at_u32(&desc, 40);
+            if !matches!(forced, 0 | 1 | 2 | 4 | 8 | 16) {
+                return Err(Error::INVALID_ARGUMENT);
+            }
+            if forced != 0 {
+                return Err(Error::UNSUPPORTED);
+            }
+            let (desc, options) = raster_desc(&desc)?;
+            (
+                Object::Rasterizer(device.create_rasterizer_state_with_options(desc, options)?),
+                Interface::RasterizerState1,
+            )
+        };
+        if args[1] == 0 {
+            return Ok(1);
+        }
         self.output(host, args[1], object, interface)?;
         Ok(0)
     }
@@ -66,14 +103,32 @@ impl Process {
             };
             return self.child_device(host, args, device);
         }
+        if slot == 8 {
+            args.count(1)?;
+            return match object {
+                Object::Blend(value) => memory::bytes(
+                    host,
+                    args[0],
+                    &encode_blend(value.targets_desc(), true, value.logic_op()),
+                ),
+                Object::Rasterizer(value) => {
+                    let mut desc = encode_raster(value.desc(), value.options());
+                    desc.extend(0u32.to_le_bytes());
+                    memory::bytes(host, args[0], &desc)
+                }
+                _ => Err(super::NOT_IMPLEMENTED),
+            };
+        }
         if slot != 7 {
             return Err(super::NOT_IMPLEMENTED);
         }
         args.count(1)?;
         match object {
-            Object::Blend(value) => {
-                memory::bytes(host, args[0], &encode_blend(value.targets_desc()))
-            }
+            Object::Blend(value) => memory::bytes(
+                host,
+                args[0],
+                &encode_blend(value.targets_desc(), false, None),
+            ),
             Object::DepthState(value) => memory::bytes(host, args[0], &encode_depth(value.desc())),
             Object::Rasterizer(value) => {
                 memory::bytes(host, args[0], &encode_raster(value.desc(), value.options()))
@@ -263,9 +318,8 @@ fn encode_depth(desc: DepthStencilDesc) -> Vec<u8> {
     words.into_iter().flat_map(u32::to_le_bytes).collect()
 }
 
-fn raster_desc(host: &impl Host, address: u64) -> Result<(RasterizerDesc, RasterizerOptions)> {
-    let desc = memory::read::<40>(host, address)?;
-    let word = |offset| memory::at_u32(&desc, offset);
+fn raster_desc(desc: &[u8]) -> Result<(RasterizerDesc, RasterizerOptions)> {
+    let word = |offset| memory::at_u32(desc, offset);
     let fill = match word(0) {
         2 => FillMode::Wireframe,
         3 => FillMode::Solid,
@@ -322,15 +376,19 @@ fn encode_raster(desc: RasterizerDesc, options: RasterizerOptions) -> Vec<u8> {
     .concat()
 }
 
-fn blend_desc(host: &impl Host, address: u64) -> Result<BlendTargetsDesc> {
-    let desc = memory::read::<264>(host, address)?;
-    let coverage = memory::at_u32(&desc, 0) != 0;
-    let independent = memory::at_u32(&desc, 4) != 0;
-    let mut targets = [BlendDesc::default(); 8];
-    for (target, raw) in targets
+fn parse_blend(bytes: &[u8], revision1: bool) -> Result<(BlendTargetsDesc, Option<LogicOp>)> {
+    let stride = if revision1 { 40 } else { 32 };
+    let mut desc = BlendTargetsDesc {
+        alpha_to_coverage: memory::at_u32(bytes, 0) != 0,
+        independent: memory::at_u32(bytes, 4) != 0,
+        ..BlendTargetsDesc::default()
+    };
+    let mut logic = None;
+    for (target, raw) in desc
+        .targets
         .iter_mut()
-        .zip(desc[8..].chunks_exact(32))
-        .take(if independent { 8 } else { 1 })
+        .zip(bytes[8..].chunks_exact(stride))
+        .take(if desc.independent { 8 } else { 1 })
     {
         let word = |offset| memory::at_u32(raw, offset);
         let blend = |offset| -> Result<Blend> {
@@ -340,30 +398,38 @@ fn blend_desc(host: &impl Host, address: u64) -> Result<BlendTargetsDesc> {
                 op: blend_operation(word(offset + 8))?,
             })
         };
+        let enabled = word(0) != 0;
+        if revision1 && word(4) != 0 {
+            if desc.independent || enabled {
+                return Err(Error::INVALID_ARGUMENT);
+            }
+            logic = Some(LogicOp::from_raw(word(32)).ok_or(Error::INVALID_ARGUMENT)?);
+        }
+        let base = if revision1 { 8 } else { 4 };
         *target = BlendDesc {
-            blend: if word(0) != 0 {
-                Some([blend(4)?, blend(16)?])
+            blend: if enabled {
+                Some([blend(base)?, blend(base + 12)?])
             } else {
                 None
             },
-            write_mask: raw[28],
+            write_mask: raw[stride - 4],
         };
     }
-    Ok(BlendTargetsDesc {
-        alpha_to_coverage: coverage,
-        independent,
-        targets,
-    })
+    Ok((desc, logic))
 }
 
-fn encode_blend(desc: BlendTargetsDesc) -> Vec<u8> {
-    let mut words = Vec::with_capacity(66);
+fn encode_blend(desc: BlendTargetsDesc, revision1: bool, operation: Option<LogicOp>) -> Vec<u8> {
+    let mut words = Vec::with_capacity(if revision1 { 82 } else { 66 });
     words.extend([
         u32::from(desc.alpha_to_coverage),
         u32::from(desc.independent),
     ]);
-    for target in desc.targets {
+    for (index, target) in desc.targets.into_iter().enumerate() {
         words.push(u32::from(target.blend.is_some()));
+        let logic = (index == 0).then_some(operation).flatten();
+        if revision1 {
+            words.push(u32::from(logic.is_some()));
+        }
         let default = Blend {
             source: BlendFactor::One,
             destination: BlendFactor::Zero,
@@ -375,6 +441,9 @@ fn encode_blend(desc: BlendTargetsDesc) -> Vec<u8> {
                 encode_blend_factor(blend.destination),
                 blend.op as u32 + 1,
             ]);
+        }
+        if revision1 {
+            words.push(logic.unwrap_or(LogicOp::Noop) as u32);
         }
         words.push(u32::from(target.write_mask));
     }

@@ -4,7 +4,7 @@ use crate::{
     graphics::{
         BlendFactor, Compare, Cull, Rect, SignedRect, StencilState,
         modern::{COLOR_TARGET_SLOTS, DepthReadOnly, RasterRegions, TextureAspect},
-        programmable::{FillMode, Raster},
+        programmable::{FillMode, LogicOp, Raster},
     },
 };
 use std::rc::Rc;
@@ -103,15 +103,25 @@ impl DepthStencilState {
 }
 
 #[derive(Clone)]
-pub struct BlendState(Device, pub(in crate::direct3d11) Rc<BlendTargetsDesc>);
+pub struct BlendState(Device, pub(in crate::direct3d11) Rc<BlendConfig>);
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub(in crate::direct3d11) struct BlendConfig {
+    desc: BlendTargetsDesc,
+    logic_op: Option<LogicOp>,
+}
 
 impl BlendState {
     pub fn desc(&self) -> BlendDesc {
-        self.1.targets[0]
+        self.1.desc.targets[0]
     }
 
     pub fn targets_desc(&self) -> BlendTargetsDesc {
-        *self.1
+        self.1.desc
+    }
+
+    pub fn logic_op(&self) -> Option<LogicOp> {
+        self.1.logic_op
     }
 
     pub fn device(&self) -> Device {
@@ -147,7 +157,7 @@ impl RasterizerState {
 #[derive(Default)]
 pub(super) struct StateObjects {
     depth: StateCache<DepthStencilDesc, DepthStencilDesc>,
-    blend: StateCache<BlendTargetsDesc, BlendTargetsDesc>,
+    blend: StateCache<BlendConfig, BlendConfig>,
     rasterizer: StateCache<[u32; 10], RasterizerConfig>,
 }
 
@@ -155,7 +165,7 @@ pub(super) struct StateObjects {
 pub(super) struct OutputBindings {
     depth: Option<Rc<DepthStencilDesc>>,
     stencil_ref: u8,
-    blend: Option<Rc<BlendTargetsDesc>>,
+    blend: Option<Rc<BlendConfig>>,
     blend_factor: Option<[f32; 4]>,
     sample_mask: Option<u32>,
     pub(super) rasterizer: Option<Rc<RasterizerConfig>>,
@@ -196,6 +206,8 @@ impl OutputBindings {
         } = self.rasterizer.as_deref().copied().unwrap_or_default();
         let depth_state = self.depth.as_deref().copied().unwrap_or_default();
         let blend = self.blend.as_deref().copied().unwrap_or_default();
+        let logic_op = blend.logic_op;
+        let blend = blend.desc;
         let mut raster = Raster {
             cull: cull_override.unwrap_or(rasterizer.cull),
             fill: options.fill,
@@ -208,6 +220,7 @@ impl OutputBindings {
                 & u32::MAX
                     .checked_shr(32u32.saturating_sub(samples))
                     .unwrap_or(0),
+            logic_op,
             ..Default::default()
         };
         if depth.is_some() && depth_state.depth_enable {
@@ -292,7 +305,23 @@ impl Device {
     }
 
     pub fn create_blend_state_targets(&self, desc: BlendTargetsDesc) -> Result<BlendState> {
+        self.create_blend_state_with_logic(desc, None)
+    }
+
+    pub fn create_blend_state_with_logic(
+        &self,
+        desc: BlendTargetsDesc,
+        logic_op: Option<LogicOp>,
+    ) -> Result<BlendState> {
         self.dxgi_device().check_live()?;
+        if logic_op.is_some() {
+            if desc.independent || desc.targets[0].blend.is_some() {
+                return Err(Error::INVALID_ARGUMENT);
+            }
+            if !self.2.output_logic || self.is_downlevel() {
+                return Err(Error::UNSUPPORTED);
+            }
+        }
         let level = self.feature_level();
         if desc.alpha_to_coverage && self.is_downlevel() {
             return Err(Error::UNSUPPORTED);
@@ -335,12 +364,13 @@ impl Device {
                 }
             }
         }
-        let desc = self
+        let config = BlendConfig { desc, logic_op };
+        let state = self
             .context_state()
             .output_states
             .blend
-            .intern(desc, desc)?;
-        Ok(BlendState(self.clone(), desc))
+            .intern(config, config)?;
+        Ok(BlendState(self.clone(), state))
     }
 
     pub fn create_rasterizer_state(&self, desc: RasterizerDesc) -> Result<RasterizerState> {

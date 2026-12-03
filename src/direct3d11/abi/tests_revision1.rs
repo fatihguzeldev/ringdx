@@ -227,3 +227,79 @@ fn context1_clear_clips_signed_rectangles_and_captures_deferred_arguments() {
         )]
     );
 }
+
+#[test]
+fn context1_output_state_interfaces_use_native_descriptor_sizes() {
+    use crate::graphics::programmable::LogicOp;
+    struct LogicBackend;
+    impl Renderer for LogicBackend {
+        fn supports_output_logic(&self) -> bool {
+            true
+        }
+
+        fn draw(&mut self, _: Draw<'_>) -> std::result::Result<(), RenderError> {
+            unreachable!()
+        }
+
+        fn clear(&mut self, _: Clear<'_>) -> std::result::Result<(), RenderError> {
+            unreachable!()
+        }
+    }
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let mut host = Guest::new(width);
+        let backend = &mut LogicBackend;
+        let factory = factory();
+        let device = Device::new(factory.enum_adapter(0).unwrap(), backend);
+        let mut process = Process::new(factory);
+        let device_out = host.base + 64;
+        let state_out = host.base + 96;
+        let base_out = host.base + 112;
+        let descriptor_out = host.base + 512;
+        process
+            .output(
+                &mut host,
+                device_out,
+                Object::Device(device),
+                Interface::Device1,
+            )
+            .unwrap();
+        let device = memory::pointer(&host, device_out).unwrap();
+        let mut blend = [0u8; 328];
+        blend[12..16].copy_from_slice(&1u32.to_le_bytes());
+        blend[40..44].copy_from_slice(&(LogicOp::Xor as u32).to_le_bytes());
+        blend[44] = 5;
+        let desc = host.store(128, &blend);
+        ready(process.invoke(&mut host, backend, device, 45, &[desc, state_out])).unwrap();
+        let blend1 = memory::pointer(&host, state_out).unwrap();
+        ready(process.invoke(&mut host, backend, blend1, 8, &[descriptor_out])).unwrap();
+        let observed = memory::read::<328>(&host, descriptor_out).unwrap();
+        assert_eq!(&observed[12..16], &1u32.to_le_bytes());
+        assert_eq!(&observed[40..44], &(LogicOp::Xor as u32).to_le_bytes());
+        assert_eq!(observed[44], 5);
+        let iid = host.store(864, &Interface::BlendState.iid());
+        ready(process.invoke(&mut host, backend, blend1, 0, &[iid, base_out])).unwrap();
+        let base = memory::pointer(&host, base_out).unwrap();
+        assert_eq!(
+            host.interface(base).unwrap().id,
+            host.interface(blend1).unwrap().id
+        );
+        ready(process.invoke(&mut host, backend, base, 7, &[descriptor_out])).unwrap();
+        assert_eq!(memory::read::<264>(&host, descriptor_out).unwrap()[36], 5);
+
+        let mut raster = [0u8; 44];
+        raster[0..4].copy_from_slice(&3u32.to_le_bytes());
+        raster[4..8].copy_from_slice(&1u32.to_le_bytes());
+        raster[24..28].copy_from_slice(&1u32.to_le_bytes());
+        let desc = host.store(128, &raster);
+        ready(process.invoke(&mut host, backend, device, 46, &[desc, state_out])).unwrap();
+        let rasterizer = memory::pointer(&host, state_out).unwrap();
+        ready(process.invoke(&mut host, backend, rasterizer, 8, &[descriptor_out])).unwrap();
+        assert_eq!(memory::read::<44>(&host, descriptor_out).unwrap(), raster);
+        host.store(168, &4u32.to_le_bytes());
+        assert_eq!(
+            ready(process.invoke(&mut host, backend, device, 46, &[desc, state_out])),
+            Err(Error::UNSUPPORTED)
+        );
+        assert_eq!(memory::pointer(&host, state_out).unwrap(), rasterizer);
+    }
+}

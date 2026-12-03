@@ -1282,7 +1282,9 @@ impl<'a> ColorBindings<'a> {
             words.extend([
                 (target.offset / 4) as u32,
                 target.layout.words(),
-                target.layout.kind as u32 | (u32::from(color.blend.is_some()) << 8),
+                target.layout.kind as u32
+                    | (u32::from(color.blend.is_some()) << 8)
+                    | draw.raster.logic_op.map_or(0, |op| (op as u32 + 1) << 9),
                 u32::from(target.mask),
             ]);
             words.extend(target.layout.widths);
@@ -1814,6 +1816,7 @@ impl Renderer {
             };
             if draw.pipeline.pixel_target_components()[slot].is_some_and(|kind| kind != expected)
                 || !can_blend && draw.color_outputs[slot].blend.is_some()
+                || draw.raster.logic_op.is_some() && layout.kind != Kind::Uint
             {
                 return Err(RenderError::InvalidCall);
             }

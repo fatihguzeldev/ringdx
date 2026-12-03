@@ -46,6 +46,7 @@ impl Process {
                     Interface::DeviceContext1,
                 )?;
             }
+            45 | 46 => return self.create_output_state1(host, &device, slot, args),
             47 => return self.create_device_context_state(host, renderer, &device, args),
             _ => return Err(NOT_IMPLEMENTED),
         }

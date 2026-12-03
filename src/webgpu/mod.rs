@@ -1018,6 +1018,10 @@ impl Render for Renderer {
         true
     }
 
+    fn supports_output_logic(&self) -> bool {
+        self.supports_counted_draws_without_uavs()
+    }
+
     fn supports_shader_buffer_views(&self) -> bool {
         use crate::shaders::dxbc::{BUFFER_SRV_SLOTS, raster_srv_binding};
         self.limits.max_bind_groups >= 3

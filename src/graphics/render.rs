@@ -776,6 +776,9 @@ pub trait Renderer {
     fn supports_modern_draw(&self) -> bool {
         false
     }
+    fn supports_output_logic(&self) -> bool {
+        false
+    }
     fn supports_shader_buffer_views(&self) -> bool {
         false
     }

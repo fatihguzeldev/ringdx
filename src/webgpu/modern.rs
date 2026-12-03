@@ -474,6 +474,7 @@ impl Renderer {
             || (draw.pipeline.forces_early_depth_stencil()
                 && (draw.depth.is_some() || !scopes.is_empty()))
             || software_target
+            || draw.raster.logic_op.is_some()
             || self.exceeds_native_color_budget(draw)
             || !captured
                 && super::compute::capture_buffers::requires_individual_paging(

@@ -102,6 +102,53 @@ pub enum FillMode {
     Solid,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+#[repr(u32)]
+pub enum LogicOp {
+    Clear,
+    Set,
+    Copy,
+    CopyInverted,
+    Noop,
+    Invert,
+    And,
+    Nand,
+    Or,
+    Nor,
+    Xor,
+    Equiv,
+    AndReverse,
+    AndInverted,
+    OrReverse,
+    OrInverted,
+}
+
+impl LogicOp {
+    pub(crate) fn from_raw(value: u32) -> Option<Self> {
+        use LogicOp::*;
+        [
+            Clear,
+            Set,
+            Copy,
+            CopyInverted,
+            Noop,
+            Invert,
+            And,
+            Nand,
+            Or,
+            Nor,
+            Xor,
+            Equiv,
+            AndReverse,
+            AndInverted,
+            OrReverse,
+            OrInverted,
+        ]
+        .get(value as usize)
+        .copied()
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Raster {
     pub fill: FillMode,
@@ -114,6 +161,7 @@ pub struct Raster {
     pub ccw_stencil: Option<StencilState>,
     /// RGB and alpha blend equations, applied to every active color attachment.
     pub blend: Option<[Blend; 2]>,
+    pub logic_op: Option<LogicOp>,
     pub write_mask: [u8; 4],
     pub srgb_write: bool,
     pub sample_mask: u32,
@@ -130,6 +178,7 @@ impl Default for Raster {
             stencil: None,
             ccw_stencil: None,
             blend: None,
+            logic_op: None,
             write_mask: [15; 4],
             srgb_write: false,
             sample_mask: u32::MAX,

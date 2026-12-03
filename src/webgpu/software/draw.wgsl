@@ -190,7 +190,7 @@ fn alpha_coverage(bits: u32, samples: u32) -> u32 {
 fn software_color_state(attachment: SoftwareColorTarget) -> RasterColorState {
     return RasterColorState(
         RasterColorFormat(attachment.packing.z & 255u, attachment.widths),
-        attachment.packing.w, (attachment.packing.z & 256u) != 0u,
+        attachment.packing.w, (attachment.packing.z & 256u) != 0u, attachment.packing.z >> 9u,
         RasterBlend(attachment.rgb.x, attachment.rgb.y, attachment.rgb.z),
         RasterBlend(attachment.alpha.x, attachment.alpha.y, attachment.alpha.z),
         draw_params.constant_color

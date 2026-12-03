@@ -378,6 +378,8 @@ impl Object {
         } else if matches!(
             (self, requested),
             (Self::Device(_), Interface::Device1)
+                | (Self::Blend(_), Interface::BlendState1)
+                | (Self::Rasterizer(_), Interface::RasterizerState1)
                 | (
                     Self::Immediate(_) | Self::Deferred(_),
                     Interface::DeviceContext1

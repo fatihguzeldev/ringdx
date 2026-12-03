@@ -116,14 +116,14 @@ impl Monitor {
         })
     }
 
-    pub fn publish_frame(&self, device: &Device, image: &Image) {
+    pub fn publish_frame(&self, device: &Device, image: &Image, rotation: u32) {
         let mut state = self.state.borrow_mut();
         if state.fullscreen && state.owner().is_some_and(|owner| owner.same_device(device)) {
-            state.frame = Some(image.clone());
+            state.frame = Some((image.clone(), rotation));
         }
     }
 
-    pub fn frame(&self, device: &Device) -> Result<Image> {
+    pub fn frame(&self, device: &Device) -> Result<(Image, u32)> {
         let state = self.state.borrow();
         self.check_owner(device, &state)?;
         if !state.fullscreen {
@@ -180,7 +180,7 @@ pub(crate) struct OutputState {
     fullscreen: bool,
     retired: bool,
     retirement: Option<BlitCompletion>,
-    frame: Option<Image>,
+    frame: Option<(Image, u32)>,
     gamma: Option<GammaControl>,
 }
 

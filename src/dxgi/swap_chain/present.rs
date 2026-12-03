@@ -1,5 +1,5 @@
 use super::{
-    Error, NONPREROTATED, OffscreenFrame, Output, Renderer, Result, SwapChain,
+    Error, OffscreenFrame, Output, Renderer, Result, SwapChain, applied_display_rotation,
     frame::FrameSnapshots,
 };
 use crate::graphics::{BlitCompletion, Image};
@@ -217,15 +217,13 @@ impl SwapChain {
         } else {
             source
         };
+        let rotation = self.active_fullscreen().map_or(0, |state| {
+            applied_display_rotation(self.details.flags, state.rotation)
+        });
         let result = if let Some(handle) = window {
             let gamma = fullscreen
                 .as_ref()
                 .and_then(|monitor| monitor.gamma(&self.device));
-            let rotation = if self.details.flags & NONPREROTATED == 0 {
-                self.active_fullscreen().map_or(0, |state| state.rotation)
-            } else {
-                0
-            };
             renderer.with_present_window(handle, 0, |renderer| {
                 renderer.present_display_image(displayed, rotation, gamma.as_ref())?;
                 renderer.blit_completion()
@@ -251,7 +249,7 @@ impl SwapChain {
         self.presentation.has_current = true;
         self.presentation.accepted = self.presentation.accepted.wrapping_add(1);
         if let Some(monitor) = fullscreen {
-            monitor.publish_frame(&self.device, displayed);
+            monitor.publish_frame(&self.device, displayed, rotation);
         }
         if let Some(image) = sealed.filter(|_| offscreen) {
             self.presentation.frames.publish(

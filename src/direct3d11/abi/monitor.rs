@@ -209,12 +209,15 @@ impl Process {
                 device.dxgi_device().check_renderer(renderer)?;
                 if slot == 16 {
                     monitor.validate_scanout(device.dxgi_device())?;
-                    if !matches!(texture.storage, TextureStorage::BackBuffer(_))
-                        || texture.image().leased()
-                    {
+                    let TextureStorage::BackBuffer(back_buffer) = &texture.storage else {
+                        return Err(Error::INVALID_CALL);
+                    };
+                    let image = texture.image();
+                    if image.leased() {
                         return Err(Error::INVALID_CALL);
                     }
-                    let image = texture.image();
+                    let rotation =
+                        back_buffer.scanout_rotation(output_description(host, monitor)?.rotation);
                     let snapshot =
                         Image::gpu_surface(image.width(), image.height(), image.format())
                             .map_err(dxgi::Error::from)?;
@@ -224,9 +227,9 @@ impl Process {
                         renderer.resolve_color(image, &snapshot)
                     }
                     .map_err(|error| device.render_error(error))?;
-                    monitor.publish_frame(device.dxgi_device(), &snapshot);
+                    monitor.publish_frame(device.dxgi_device(), &snapshot, rotation);
                 } else {
-                    let frame = monitor.frame(device.dxgi_device())?;
+                    let (frame, rotation) = monitor.frame(device.dxgi_device())?;
                     if !matches!(
                         texture.desc().usage,
                         TextureUsage::Staging(CpuAccess::Write | CpuAccess::ReadWrite)
@@ -234,7 +237,6 @@ impl Process {
                     {
                         return Err(Error::INVALID_CALL);
                     }
-                    let rotation = output_description(host, monitor)?.rotation;
                     renderer
                         .copy_display_image(&frame, texture.image(), rotation)
                         .map_err(|error| device.render_error(error))?;

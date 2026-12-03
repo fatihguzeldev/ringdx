@@ -4945,7 +4945,12 @@ impl Drop for TestFullscreen {
     }
 }
 
-struct WindowBackend;
+#[derive(Default)]
+struct WindowBackend {
+    presented_rotation: Option<u32>,
+    captured_rotation: Option<u32>,
+}
+
 impl Renderer for WindowBackend {
     fn modern_texture_support(
         &self,
@@ -4970,6 +4975,39 @@ impl Renderer for WindowBackend {
         operation(self)
     }
 
+    fn copy_rect(
+        &mut self,
+        source: &crate::graphics::Image,
+        region: crate::graphics::Rect,
+        destination: &crate::graphics::Image,
+        x: u32,
+        y: u32,
+    ) -> std::result::Result<(), RenderError> {
+        assert_eq!((region, x, y), (source.bounds(), 0, 0));
+        assert_eq!(source.bounds(), destination.bounds());
+        Ok(())
+    }
+
+    fn present_display_image(
+        &mut self,
+        _: &crate::graphics::Image,
+        rotation: u32,
+        _: Option<&Rc<[[u16; 256]; 3]>>,
+    ) -> std::result::Result<(), RenderError> {
+        self.presented_rotation = Some(rotation);
+        Ok(())
+    }
+
+    fn copy_display_image(
+        &mut self,
+        _: &crate::graphics::Image,
+        _: &crate::graphics::Image,
+        rotation: u32,
+    ) -> std::result::Result<(), RenderError> {
+        self.captured_rotation = Some(rotation);
+        Ok(())
+    }
+
     fn draw(&mut self, _: Draw<'_>) -> std::result::Result<(), RenderError> {
         unreachable!()
     }
@@ -4986,7 +5024,7 @@ fn guest_factory_creates_swap_chains_and_reports_live_descriptions() {
         let factory =
             dxgi::Factory::new(vec![dxgi::AdapterDesc::new(1), dxgi::AdapterDesc::new(2)]).unwrap();
         let mut process = Process::new(factory.clone());
-        let mut backend = WindowBackend;
+        let mut backend = WindowBackend::default();
         let device = Device::new(factory.enum_adapter(0).unwrap(), &backend);
         let out_device = host.base + 16;
         let out_factory = host.base + 24;
@@ -5740,7 +5778,7 @@ fn dxgi_fullscreen_retains_explicit_output_generation_and_resolves_live_windows(
         let factory = registry.create_factory();
         let adapter = factory.enum_adapter(0).unwrap();
         let old_monitor = adapter.enum_output(0).unwrap();
-        let mut backend = WindowBackend;
+        let mut backend = WindowBackend::default();
         let device = Device::new(adapter, &backend);
         let chain = ready(crate::direct3d11::creation::CreatedSwapChain::create(
             &factory,
@@ -5889,7 +5927,7 @@ fn dxgi_output_wait_cancels_on_detach_and_mode_query_requires_its_session() {
             AdapterRegistry::new(vec![AdapterSnapshot::new(adapter_desc, Vec::new())]).unwrap();
         let foreign_adapter = foreign.create_factory().enum_adapter(0).unwrap();
         let mut process = Process::new(factory);
-        let mut backend = WindowBackend;
+        let mut backend = WindowBackend::default();
         let out = host.base + 16;
         process
             .output(
@@ -5978,5 +6016,128 @@ fn dxgi_output_wait_cancels_on_detach_and_mode_query_requires_its_session() {
             ready(process.invoke(&mut host, &mut backend, output, 10, &[])),
             unavailable
         );
+    }
+}
+
+#[test]
+fn dxgi_capture_applies_the_rotation_selected_for_scanout() {
+    use crate::{
+        direct3d11::{CpuAccess, Texture2DDesc, TextureBind, TextureUsage},
+        graphics::PixelFormat,
+    };
+
+    for (flags, expected_rotation) in [(0, 2), (1, 0)] {
+        let mut host = Guest::new(PointerWidth::Bits64);
+        let window = host.base + 640;
+        let factory = dxgi::Factory::new(vec![dxgi::AdapterDesc::new(8)]).unwrap();
+        let output = dxgi::MonitorDesc {
+            adapter_luid: 8,
+            handle: host.base + 680,
+            device_name: [0; 32],
+            desktop_rect: [0, 0, 16, 16],
+            attached_to_desktop: true,
+            rotation: 2,
+        };
+        host.dxgi_monitor = Some((window, output));
+        host.exclusive = Some(Rc::new(ExclusiveOutput::default()));
+        let mut backend = WindowBackend::default();
+        let device = Device::new(factory.enum_adapter(0).unwrap(), &backend);
+        let target = device
+            .create_texture_2d(
+                Texture2DDesc {
+                    width: 16,
+                    height: 16,
+                    format: PixelFormat::Abgr8888,
+                    mip_levels: 1,
+                    usage: TextureUsage::Staging(CpuAccess::Write),
+                    bind: TextureBind(0),
+                },
+                None,
+            )
+            .unwrap();
+        let chain = ready(crate::direct3d11::creation::CreatedSwapChain::create(
+            &factory,
+            &mut backend,
+            device,
+            dxgi::SwapChainDesc {
+                width: 16,
+                height: 16,
+                format: PixelFormat::Abgr8888,
+                buffer_count: 1,
+                effect: dxgi::SwapEffect::Discard,
+                output: dxgi::Output::Window {
+                    handle: window,
+                    extent: [16, 16],
+                },
+            },
+            dxgi::SwapChainDetails {
+                flags,
+                ..Default::default()
+            },
+        ))
+        .unwrap();
+        let mut process = Process::new(factory);
+        let out = host.base + 32;
+        process
+            .output(
+                &mut host,
+                out,
+                Object::Texture2D(target),
+                Interface::DxgiSurface,
+            )
+            .unwrap();
+        let target = memory::pointer(&host, out).unwrap();
+        process
+            .output(
+                &mut host,
+                out,
+                Object::SwapChain(Rc::new(RefCell::new(chain))),
+                Interface::DxgiSwapChain,
+            )
+            .unwrap();
+        let chain = memory::pointer(&host, out).unwrap();
+        ready(process.invoke(
+            &mut host,
+            &mut backend,
+            chain,
+            SwapChainMethod::SetFullscreenState as u32,
+            &[1, 0],
+        ))
+        .unwrap();
+        ready(process.invoke(
+            &mut host,
+            &mut backend,
+            chain,
+            SwapChainMethod::GetFullscreenState as u32,
+            &[0, out],
+        ))
+        .unwrap();
+        let monitor = memory::pointer(&host, out).unwrap();
+        ready(process.invoke(
+            &mut host,
+            &mut backend,
+            chain,
+            SwapChainMethod::Present as u32,
+            &[0, 0],
+        ))
+        .unwrap();
+        assert_eq!(backend.presented_rotation, Some(expected_rotation));
+        ready(process.invoke(&mut host, &mut backend, monitor, 17, &[target])).unwrap();
+        assert_eq!(backend.captured_rotation, Some(expected_rotation));
+
+        backend.captured_rotation = None;
+        let iid = host.store(48, &Interface::DxgiSurface.iid());
+        ready(process.invoke(
+            &mut host,
+            &mut backend,
+            chain,
+            SwapChainMethod::GetBuffer as u32,
+            &[0, iid, out],
+        ))
+        .unwrap();
+        let scanout = memory::pointer(&host, out).unwrap();
+        ready(process.invoke(&mut host, &mut backend, monitor, 16, &[scanout])).unwrap();
+        ready(process.invoke(&mut host, &mut backend, monitor, 17, &[target])).unwrap();
+        assert_eq!(backend.captured_rotation, Some(expected_rotation));
     }
 }

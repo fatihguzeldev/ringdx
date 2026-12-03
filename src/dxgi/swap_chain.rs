@@ -12,6 +12,14 @@ pub(crate) const ALLOW_MODE_SWITCH: u32 = 2;
 pub(crate) const GDI_COMPATIBLE: u32 = 4;
 pub(crate) const BASE_SWAP_CHAIN_FLAGS: u32 = NONPREROTATED | ALLOW_MODE_SWITCH | GDI_COMPATIBLE;
 
+fn applied_display_rotation(flags: u32, output_rotation: u32) -> u32 {
+    if flags & NONPREROTATED == 0 {
+        output_rotation
+    } else {
+        0
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SwapEffect {
     Discard,
@@ -117,6 +125,10 @@ impl BackBuffer {
 
     pub(crate) fn is_gdi_compatible(&self) -> bool {
         self.index == 0 && self.flags & GDI_COMPATIBLE != 0
+    }
+
+    pub(crate) fn scanout_rotation(&self, output_rotation: u32) -> u32 {
+        applied_display_rotation(self.flags, output_rotation)
     }
 
     pub(crate) fn sample_pattern(&self) -> SamplePattern {

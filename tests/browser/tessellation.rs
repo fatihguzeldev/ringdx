@@ -59,11 +59,11 @@ impl Probe {
             (Factors::Varying, terminal, terminal - 1, 8, blue),
             // 24×24 tiles exceed the resident mesh pool, including the green sample's tile.
             (Factors::Pooled, 8, 8, 192, green),
-            (Factors::Pooled, 15, 15, 192, green),
+            (Factors::Pooled, 16, 16, 192, green),
             (Factors::Maximum, 0, 0, 8, green),
             // Cross tile and bin boundaries, then shrink the GPU packet to an empty patch.
             (Factors::Maximum, 0, 0, 131, green),
-            (Factors::Maximum, 3, 3, 131, green),
+            (Factors::Maximum, 4, 4, 131, green),
         ] {
             let desc = Texture2DDesc { width, height: width, ..desc };
             let output = device.create_texture_2d(desc, None).map_err(js)?;

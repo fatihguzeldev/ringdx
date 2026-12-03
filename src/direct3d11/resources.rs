@@ -275,8 +275,11 @@ impl Device {
                 return Err(Error::INVALID_ARGUMENT);
             }
         }
-        if desc.bind.contains(BufferBind::UNORDERED_ACCESS) && desc.usage != BufferUsage::Default {
-            return Err(Error::INVALID_ARGUMENT);
+        if desc.bind.contains(BufferBind::UNORDERED_ACCESS) {
+            if desc.usage != BufferUsage::Default {
+                return Err(Error::INVALID_ARGUMENT);
+            }
+            self.check_compute()?;
         }
         if !staging
             && self

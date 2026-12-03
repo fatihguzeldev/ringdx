@@ -22,6 +22,68 @@ fn device() -> Device {
 }
 
 #[test]
+fn unordered_access_buffer_allocation_requires_a_compute_profile() {
+    use crate::{direct3d11::creation::Profile, graphics::TypedFormat};
+
+    let factory = dxgi::Factory::new(vec![dxgi::AdapterDesc::new(0)]).unwrap();
+    let read_only = BufferDesc {
+        byte_width: 16,
+        bind: BufferBind::SHADER_RESOURCE,
+        usage: BufferUsage::Default,
+    };
+    let unordered = BufferDesc {
+        bind: BufferBind::SHADER_RESOURCE | BufferBind::UNORDERED_ACCESS,
+        ..read_only
+    };
+    for level in [
+        FeatureLevel::Level10_0,
+        FeatureLevel::Level10_1,
+        FeatureLevel::Level11_0,
+    ] {
+        let profile = Profile::for_renderer(&Cpu, Default::default(), Some(level));
+        let device = Device::with_profile(factory.enum_adapter(0).unwrap(), &Cpu, profile);
+        let below_compute = level < FeatureLevel::Level11_0;
+        let unsupported = below_compute.then_some(Error::UNSUPPORTED);
+        let typed = device.create_buffer(read_only, None).unwrap();
+        assert!(
+            device
+                .create_typed_buffer_shader_resource_view(&typed, TypedFormat::R32Uint, 0..4)
+                .is_ok()
+        );
+        assert_eq!(device.create_buffer(unordered, None).err(), unsupported);
+        for layout in [BufferLayout::Raw, BufferLayout::Structured { stride: 4 }] {
+            let read = device
+                .create_storage_buffer(read_only, layout, None)
+                .unwrap();
+            assert!(
+                device
+                    .create_buffer_shader_resource_view(&read, 0..4)
+                    .is_ok()
+            );
+            assert_eq!(
+                device
+                    .create_buffer_unordered_access_view(&read, 0..4)
+                    .err(),
+                Some(if below_compute {
+                    Error::UNSUPPORTED
+                } else {
+                    Error::INVALID_ARGUMENT
+                })
+            );
+            let writable = device.create_storage_buffer(unordered, layout, None);
+            assert_eq!(writable.as_ref().err().copied(), unsupported);
+            if let Ok(buffer) = writable {
+                assert!(
+                    device
+                        .create_buffer_unordered_access_view(&buffer, 0..4)
+                        .is_ok()
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn dynamic_map_is_exclusive_and_publishes_an_immutable_snapshot_on_unmap() {
     let device = device();
     let context = device.immediate_context();

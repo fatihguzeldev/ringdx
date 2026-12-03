@@ -416,6 +416,7 @@ impl Device {
         buffer: &Buffer,
         elements: Range<u32>,
     ) -> Result<BufferUnorderedAccessView> {
+        self.check_compute()?;
         let layout = buffer.layout().ok_or(Error::INVALID_ARGUMENT)?;
         let view = self.create_buffer_view(
             buffer,

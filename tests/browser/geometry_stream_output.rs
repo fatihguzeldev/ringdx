@@ -1516,3 +1516,74 @@ impl Probe {
         Ok(())
     }
 }
+
+
+#[wasm_bindgen]
+impl Probe {
+    pub async fn verify_opaque_wide_stream_output(&mut self, maps: &js_sys::Function) -> Result<(), JsValue> {
+        use ringdx::{
+            direct3d11::{BufferBind, BufferDesc, BufferLayout, BufferUsage, CpuAccess, Device, MapMode,
+                StreamOutputElement, StreamOutputTarget},
+            graphics::programmable::Assembly,
+        };
+        let renderer = &mut self.renderer;
+        let factory = ringdx::dxgi::Factory::new(vec![ringdx::dxgi::AdapterDesc::new(207)]).map_err(js)?;
+        let device = Device::new(factory.enum_adapter(0).map_err(js)?, renderer);
+        let context = device.immediate_context();
+        let registers = 17;
+        let bytes = registers * 16 + 4;
+        let declaration: Vec<_> = (0..2).flat_map(|stream| {
+            (0..registers).map(move |register| (stream, StreamOutputElement {
+                semantic: Some("VALUE"), semantic_index: register, first_component: 0,
+                components: 4, output_slot: stream,
+            }))
+        }).collect();
+        let geometry = device.create_geometry_shader_with_streams(
+            &modern_shader_bytes::wide_multistream_geometry_shader(registers),
+            &declaration, &[bytes - 4; 2], None,
+        ).map_err(js)?;
+        let vertex = device.create_vertex_shader(&modern_shader_bytes::terminal_vertex_id_patch_input(0)).map_err(js)?;
+        context.set_vertex_shader(Some(&vertex)).map_err(js)?;
+        context.set_geometry_shader(Some(&geometry)).map_err(js)?;
+        context.set_topology(Some(Assembly::Points)).map_err(js)?;
+        let initial = vec![u32::MAX; bytes as usize / 4];
+        let create = || device.create_buffer(BufferDesc {
+            byte_width: bytes, bind: BufferBind::STREAM_OUTPUT, usage: BufferUsage::Default,
+        }, Some(bytemuck::cast_slice(&initial))).map_err(js);
+        let targets = [create()?, create()?];
+        let bindings = targets.each_ref().map(|buffer| Some(StreamOutputTarget { buffer, offset: 4 }));
+        context.set_stream_output_targets(&bindings).map_err(js)?;
+        let arguments = device.create_indirect_buffer(BufferDesc {
+            byte_width: 16, bind: BufferBind::UNORDERED_ACCESS, usage: BufferUsage::Default,
+        }, Some(BufferLayout::Structured { stride: 4 }), Some(bytemuck::bytes_of(&[0u32, 1, 0, 0]))).map_err(js)?;
+        let view = device.create_buffer_unordered_access_view(&arguments, 0..1).map_err(js)?;
+        let compute = device.create_compute_shader(&modern_shader_bytes::compute_add_structured_word(1)).map_err(js)?;
+        context.set_compute_shader(Some(&compute)).map_err(js)?;
+        context.set_compute_unordered_access_view(0, Some(&view)).map_err(js)?;
+        context.dispatch(renderer, [1, 1, 1]).map_err(js)?;
+        context.set_compute_unordered_access_view(0, None).map_err(js)?;
+        let map_count = || maps.call0(&JsValue::UNDEFINED);
+        let before = map_count()?;
+        let reads = renderer.statistics().readbacks;
+        context.draw_instanced_indirect_with_readback(renderer, &arguments, 0).await.map_err(js)?;
+        renderer.wait().await.map_err(js)?;
+        if map_count()? != before || renderer.statistics().readbacks != reads {
+            return Err(js("Wide stream output mapped the indirect packet"));
+        }
+        context.set_stream_output_targets(&[]).map_err(js)?;
+        let staging = device.create_buffer(BufferDesc {
+            byte_width: bytes, bind: BufferBind(0), usage: BufferUsage::Staging(CpuAccess::Read),
+        }, None).map_err(js)?;
+        for (stream, target) in targets.iter().enumerate() {
+            context.copy_buffer_with_renderer(renderer, &staging, target).map_err(js)?;
+            let map = context.map_buffer_with_renderer(renderer, &staging, MapMode::Read).await.map_err(js)?;
+            let mut expected = vec![u32::MAX];
+            expected.extend((1..=registers * 4).map(|word| stream as u32 * 1000 + word));
+            if map.bytes().unwrap() != bytemuck::cast_slice::<_, u8>(&expected) {
+                return Err(js(format!("Wide stream {stream} did not capture its complete declaration")));
+            }
+            map.unmap().map_err(js)?;
+        }
+        Ok(())
+    }
+}

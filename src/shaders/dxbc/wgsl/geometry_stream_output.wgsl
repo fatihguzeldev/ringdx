@@ -58,8 +58,9 @@ fn dx_capture_vertex(vertex: DemandOutputs, corner: u32, stream: u32) {
         if range.z != stream { continue; }
         let base = (dx_capture_result.cursors[slot].x + corner * dx_capture_layout.strides[slot]) / 4u;
         for (var field = range.x; field < range.y; field++) {
-            let mapping = dx_capture_layout.fields[field];
-            dx_capture_word(slot, base + mapping.y, vertex[mapping.x / 4u][mapping.x % 4u]);
+            let mapping = dx_capture_layout.fields[field / 4u][field % 4u];
+            let source = mapping & 65535u;
+            dx_capture_word(slot, base + (mapping >> 16u), vertex[source / 4u][source % 4u]);
         }
     }
 }

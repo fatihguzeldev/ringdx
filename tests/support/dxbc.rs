@@ -369,6 +369,49 @@ pub fn geometry_multi_stream_shader_with_input(triangle: bool) -> Vec<u8> {
 }
 
 #[allow(dead_code)]
+pub fn wide_multistream_geometry_shader(registers: u32) -> Vec<u8> {
+    let mut outputs = words(&[2 * registers, 8]);
+    outputs.resize(8 + (2 * registers) as usize * 28, 0);
+    let name = outputs.len() as u32;
+    outputs.extend_from_slice(b"VALUE\0");
+    outputs.resize(outputs.len().next_multiple_of(4), 0);
+    let mut code = vec![0x0100_085d, 0x0200_005e, 2]; // point input, max 2 vertices
+    for stream in 0..2 {
+        code.extend([0x0300_008f, 0x0011_0000, stream, 0x0100_085c]); // point output
+        for register in 0..registers {
+            let entry = 8 + (stream * registers + register) as usize * 28;
+            outputs[entry..entry + 28]
+                .copy_from_slice(&words(&[stream, name, register, 0, 1, register, 15]));
+            code.extend([0x0300_0065, 0x0010_20f2, register]);
+        }
+    }
+    for stream in 0..2 {
+        for register in 0..registers {
+            let first = stream * 1000 + register * 4 + 1;
+            code.extend([
+                0x0800_0036,
+                0x0010_20f2,
+                register,
+                0x0000_4002,
+                first,
+                first + 1,
+                first + 2,
+                first + 3,
+            ]);
+        }
+        code.extend([0x0300_0075, 0x0011_0000, stream]);
+    }
+    code.push(0x0100_003e);
+    let mut program = vec![0x0002_0050, 2 + code.len() as u32];
+    program.extend_from_slice(&code);
+    dxbc_parts(vec![
+        (b"ISGN", signature(&[], true)),
+        (b"OSG5", outputs),
+        (b"SHEX", words(&program)),
+    ])
+}
+
+#[allow(dead_code)]
 pub fn geometry_adjacency_shader(triangle: bool) -> Vec<u8> {
     let rows = if triangle { 6 } else { 4 };
     let topology = if triangle { 7 } else { 6 };

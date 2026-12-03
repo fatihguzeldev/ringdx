@@ -609,6 +609,7 @@ async function run() {
     await verify(candidate, "verify_d3d11_timestamps", () => queryReads);
     await verify(candidate, "verify_d3d11_predication", () => queryReads);
     await verify(candidate, "verify_null_geometry_stream_output", () => mapRequests);
+    await verify(candidate, "verify_opaque_wide_stream_output", () => mapRequests);
     for (const gpuPacket of [false, true]) {
       await verify(candidate, "verify_d3d11_geometry_multi_streams", gpuPacket, () => mapRequests);
     }

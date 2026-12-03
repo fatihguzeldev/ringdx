@@ -2,7 +2,9 @@ use super::{Renderer, Result, bind, encode, kernel};
 use crate::{
     graphics::{
         PipelineStatistics, RenderError,
-        modern::{BufferMemory, Draw, GeometryDraw, STREAM_OUTPUT_CURSOR_BYTES, StreamOutputLayout},
+        modern::{
+            BufferMemory, Draw, GeometryDraw, STREAM_OUTPUT_CURSOR_BYTES, StreamOutputLayout,
+        },
         programmable::IndexWidth,
     },
     shaders::dxbc::{
@@ -536,7 +538,9 @@ impl Renderer {
             let end = next + slot_layout.components.len();
             declaration[2 + slot] = [next as u32, end as u32, u32::from(slot_layout.stream), 0];
             for (index, &[from, to]) in slot_layout.components.iter().enumerate() {
-                declaration[6 + next + index] = [from, to, 0, 0];
+                // Each of four streams can declare 128 lanes. One word stores both indices.
+                let field = next + index;
+                declaration[6 + field / 4][field % 4] = from | (to << 16);
             }
             next = end;
             let Some(target) = target else {

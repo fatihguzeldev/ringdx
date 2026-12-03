@@ -173,7 +173,7 @@ fn context1_clear_clips_signed_rectangles_and_captures_deferred_arguments() {
             None,
         )
         .unwrap();
-    let target = device.create_render_target_view(&texture, 0).unwrap();
+    let target = device.create_render_target_view(&texture).unwrap();
     let target_out = host.base + 64;
     let context_out = host.base + 80;
     process

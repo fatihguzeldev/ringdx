@@ -435,15 +435,16 @@ async function verifyWideRawPixelUavs(setup, adapter) {
   };
   if (Object.entries(limits).some(([name, value]) => adapter.limits[name] < value)) return;
   const requestDevice = GPUAdapter.prototype.requestDevice;
+  let gpu;
   GPUAdapter.prototype.requestDevice = async function (options = {}) {
-    const device = await requestDevice.call(this, {
+    gpu = await requestDevice.call(this, {
       ...options,
       requiredLimits: { ...options.requiredLimits, ...limits },
     });
     for (const [name, value] of Object.entries(limits)) {
-      if (device.limits[name] !== value) throw Error(`expected ${name}=${value}, got ${device.limits[name]}`);
+      if (gpu.limits[name] !== value) throw Error(`expected ${name}=${value}, got ${gpu.limits[name]}`);
     }
-    return device;
+    return gpu;
   };
   let limited;
   try {
@@ -479,6 +480,7 @@ async function verifyWideRawPixelUavs(setup, adapter) {
     GPUBuffer.prototype.mapAsync = mapAsync;
     GPUDevice.prototype.createBuffer = createBuffer;
     limited.free();
+    gpu.destroy();
   }
   if (JSON.stringify(wideAllocations) !== '[["Direct3D zero-initialized buffer",false]]') {
     throw Error("Wide RAW UAV uploaded or allocated scratch: " + JSON.stringify(wideAllocations));
@@ -625,7 +627,6 @@ async function run() {
   await verify(candidate, "verify_d3d11_compact_packed_uav");
   await verify(candidate, "verify_d3d11_texture_uav_clears");
   await verifyLimitedAtomicPaging(setup);
-  await verifyWideRawPixelUavs(setup, adapter);
   await verify(candidate, "verify_d3d11_fenced_pixel_uav");
 
 
@@ -811,7 +812,7 @@ async function run() {
     const data = context.getImageData(0, 0, 4, 4).data;
     const expected = [wideFrames >= 4 || wideFrames % 2 === 0 ? 128 : 223, 128, 64, 255];
     if (data.some((value, i) => value !== expected[i % 4]))
-      throw Error("D3D11 32-stream pixels differ: " + data);
+      throw Error(`D3D11 32-stream frame ${wideFrames} pixels differ: ${data}`);
     wideFrames++;
   });
   if (wideFrames !== 8) throw Error("D3D11 32-stream draws missed a frame");
@@ -941,6 +942,7 @@ async function run() {
       });
     }
   }
+  await verifyWideRawPixelUavs(setup, adapter);
   if ([...errors, ...baseline.errors].length)
     throw Error([...errors, ...baseline.errors].join("\n"));
   const { vendor, architecture, device, description } = adapter.info;

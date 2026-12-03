@@ -1,5 +1,46 @@
 #[wasm_bindgen]
 impl Probe {
+    pub async fn verify_dxgi_output_copy(&mut self, maps: &js_sys::Function) -> Result<(), JsValue> {
+        use ringdx::graphics::{Clear, Image, Rect, Renderer as _};
+
+        let source = Image::new(2, 3, PixelFormat::Abgr8888).map_err(js)?;
+        let target = Image::new(6, 4, PixelFormat::Argb8888).map_err(js)?;
+        let colors = [
+            [1.0, 0.0, 0.0, 1.0], [0.0, 1.0, 0.0, 1.0],
+            [0.0, 0.0, 1.0, 1.0], [1.0, 1.0, 1.0, 1.0],
+            [1.0, 1.0, 0.0, 1.0], [0.0, 1.0, 1.0, 1.0],
+        ];
+        let readbacks = self.renderer.statistics().readbacks;
+        let before_maps = maps.call0(&JsValue::UNDEFINED)?;
+        for (index, color) in colors.into_iter().enumerate() {
+            let (x, y) = ((index % 2) as u32, (index / 2) as u32);
+            self.renderer.clear(Clear { target: &source, depth: None,
+                rects: &[Rect { left: x, top: y, right: x + 1, bottom: y + 1 }],
+                color: Some(color), z: None, stencil: None }).map_err(js)?;
+        }
+        self.renderer.copy_display_image(&source, &target, 2).map_err(js)?;
+        self.renderer.wait().await.map_err(js)?;
+        if self.renderer.statistics().readbacks != readbacks || maps.call0(&JsValue::UNDEFINED)? != before_maps {
+            return Err(js("DXGI output copy performed a hidden readback"));
+        }
+        self.renderer.synchronize_image(&target).await.map_err(js)?;
+        let rows = [
+            [[0, 255, 255, 255], [255, 0, 0, 255], [0, 0, 255, 255]],
+            [[255, 255, 0, 255], [255, 255, 255, 255], [0, 255, 0, 255]],
+        ];
+        target.try_read(|bytes| {
+            for y in 0..4 {
+                for x in 0..6 {
+                    let start = (y * 6 + x) * 4;
+                    if bytes[start..start + 4] != rows[y / 2][x / 2] {
+                        return Err(js(format!("DXGI rotated BGRA pixel {x},{y}: {:?}", &bytes[start..start + 4])));
+                    }
+                }
+            }
+            Ok(())
+        }).map_err(js)?
+    }
+
     pub async fn verify_dxgi_d3d11(
         &mut self,
         canvas: web_sys::HtmlCanvasElement,

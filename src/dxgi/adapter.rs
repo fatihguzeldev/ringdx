@@ -631,10 +631,10 @@ mod tests {
         fn device_loss(&self) -> Option<DeviceLoss> {
             self.0.clone()
         }
-        fn draw(&mut self, _: Draw<'_>) -> Result<(), RenderError> {
+        fn draw(&mut self, _: Draw<'_>) -> std::result::Result<(), RenderError> {
             panic!("unexpected draw")
         }
-        fn clear(&mut self, _: Clear<'_>) -> Result<(), RenderError> {
+        fn clear(&mut self, _: Clear<'_>) -> std::result::Result<(), RenderError> {
             panic!("unexpected clear")
         }
     }

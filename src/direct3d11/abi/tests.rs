@@ -9,6 +9,9 @@ use std::{
     task::{Context, Poll, Waker},
 };
 
+#[path = "tests_dxgi.rs"]
+mod dxgi_surfaces;
+
 struct Backend;
 impl Renderer for Backend {
     fn supports_depth_shader_views(&self) -> bool {
@@ -24,7 +27,13 @@ impl Renderer for Backend {
             format,
             PixelFormat::Z16 | PixelFormat::Z24S8 | PixelFormat::Z32Float
         );
-        let color = matches!(format, PixelFormat::Abgr8888 | PixelFormat::Abgr8888Srgb);
+        let color = matches!(
+            format,
+            PixelFormat::Abgr8888
+                | PixelFormat::Abgr8888Srgb
+                | PixelFormat::Argb8888
+                | PixelFormat::Argb8888Srgb
+        );
         let xr = format == PixelFormat::Typed(TypedFormat::Rgb10A2XrBias);
         let xr_view = matches!(
             format,
@@ -85,6 +94,7 @@ struct Guest {
     memory: Vec<u8>,
     interfaces: HashMap<u64, InterfaceRef>,
     mapped: bool,
+    gdi: Option<Rc<std::cell::Cell<u32>>>,
     resizable_window: Option<[u32; 2]>,
     window_monitoring: Option<Option<(u64, u32)>>,
     dxgi_monitor: Option<(u64, dxgi::MonitorDesc)>,
@@ -106,6 +116,7 @@ impl Guest {
             memory: vec![0; 1024],
             interfaces: HashMap::new(),
             mapped: false,
+            gdi: None,
             resizable_window: None,
             window_monitoring: None,
             dxgi_monitor: None,
@@ -206,6 +217,30 @@ impl Host for Guest {
     fn release_mapping(&mut self, address: u64) {
         assert_eq!(address, self.base + 896);
         assert!(std::mem::replace(&mut self.mapped, false));
+    }
+
+    fn dxgi_gdi_available(&self) -> bool {
+        self.gdi.is_some()
+    }
+
+    fn open_dxgi_dc(
+        &mut self,
+        pixels: &[u8],
+        extent: [u32; 2],
+        pitch: u32,
+        format: crate::graphics::PixelFormat,
+        discard: bool,
+    ) -> Result<Box<dyn DxgiDc>> {
+        assert_eq!(
+            (extent, pitch, format),
+            ([2, 2], 8, crate::graphics::PixelFormat::Argb8888)
+        );
+        assert!(
+            pixels
+                .iter()
+                .all(|&byte| byte == if discard { 0 } else { 7 })
+        );
+        Ok(Box::new(dxgi_surfaces::TestDc(self.gdi.clone().unwrap())))
     }
     fn window_extent(&self, _: u64) -> Result<[u32; 2]> {
         Ok(self.resizable_window.unwrap_or([640, 480]))
@@ -5532,7 +5567,7 @@ fn dxgi_adapter_revisions_snapshot_and_write_native_width_descriptors() {
         assert_eq!(&host.memory[128..134], &[b'G', 0, b'P', 0, b'U', 0]);
         assert_eq!(
             &host.memory[128 + 256..128 + 272],
-            &[19u32, 39, 57, 81].map(u32::to_le_bytes).as_flattened()
+            [19u32, 39, 57, 81].map(u32::to_le_bytes).as_flattened()
         );
         assert_eq!(
             &host.memory[128 + base_size - 8..128 + base_size],

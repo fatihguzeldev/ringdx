@@ -712,6 +712,16 @@ async function run() {
     GPUBuffer.prototype.mapAsync = dxgiMapAsync;
   }
   if (dxgiMaps !== 1) throw Error("DXGI keyed mutex fixture expected just the explicit result map");
+  GPUBuffer.prototype.mapAsync = function (...args) {
+    dxgiMaps++;
+    return dxgiMapAsync.apply(this, args);
+  };
+  try {
+    await verify(candidate, "verify_dxgi_output_copy", () => dxgiMaps);
+  } finally {
+    GPUBuffer.prototype.mapAsync = dxgiMapAsync;
+  }
+  if (dxgiMaps !== 2) throw Error("DXGI output copy fixture expected just the explicit result map");
   await verifyModernD3d11(candidate);
   const displayCanvas = document.createElement("canvas");
   displayCanvas.width = 2;

@@ -549,6 +549,10 @@ impl Renderer {
         let bindings = Rc::new(Bindings { group, bound });
         if cache_group {
             let cache = &mut self.modern.uniforms;
+            #[expect(
+                clippy::mutable_key_type,
+                reason = "WebGPU layout and buffer handles hash by immutable backend identity"
+            )]
             let groups = &mut cache.ranged_groups;
             if groups.len() == RANGED_GROUP_LIMIT {
                 groups.retain(|_, entry| entry.bindings.live());

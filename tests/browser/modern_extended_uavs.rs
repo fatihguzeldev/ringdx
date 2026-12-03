@@ -1,6 +1,6 @@
 #[wasm_bindgen]
 impl Probe {
-    pub async fn verify_d3d11_extended_uav_slots(&mut self) -> Result<(), JsValue> {
+    pub async fn verify_d3d11_extended_uav_slots(&mut self, wide: bool) -> Result<(), JsValue> {
         use ringdx::{
             direct3d11::{
                 BufferBind, BufferDesc, BufferLayout, BufferUsage, CpuAccess, Device, InputElement,
@@ -19,18 +19,19 @@ impl Probe {
         let device = Device::new(factory.enum_adapter(0).map_err(js)?, renderer);
         let context = device.immediate_context();
         let desc = BufferDesc {
-            byte_width: 16,
+            byte_width: if wide { 256 } else { 16 },
             bind: BufferBind::UNORDERED_ACCESS,
             usage: BufferUsage::Default,
         };
-        let initial = [10u32, 20, 30, 40];
+        let mut initial = vec![0u32; desc.byte_width as usize / 4];
+        initial[..4].copy_from_slice(&[10, 20, 30, 40]);
         let buffers = (0..64)
             .map(|_| {
                 device
                     .create_storage_buffer(
                         desc,
                         BufferLayout::Raw,
-                        Some(bytemuck::bytes_of(&initial)),
+                        Some(bytemuck::cast_slice(&initial)),
                     )
                     .map_err(js)
             })
@@ -39,7 +40,7 @@ impl Probe {
             .iter()
             .map(|buffer| {
                 device
-                    .create_buffer_unordered_access_view(buffer, 1..3)
+                    .create_buffer_unordered_access_view(buffer, 1..desc.byte_width / 4 - 1)
                     .map_err(js)
             })
             .collect::<Result<Vec<_>, _>>()?;

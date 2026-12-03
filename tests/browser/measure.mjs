@@ -463,6 +463,44 @@ async function verifyCountedUavBindings(candidate) {
   }
 }
 
+async function verifyMultibankUavs(setup) {
+  const limits = GPUSupportedLimits.prototype;
+  const fields = {
+    maxStorageBufferBindingSize: 4096,
+    maxStorageBuffersPerShaderStage: 16,
+  };
+  const descriptors = Object.keys(fields).map((name) =>
+    [name, Object.getOwnPropertyDescriptor(limits, name)]);
+  for (const [name, descriptor] of descriptors) {
+    Object.defineProperty(limits, name, {
+      ...descriptor,
+      get() { return Math.min(fields[name], descriptor.get.call(this)); },
+    });
+  }
+  let probe;
+  try {
+    probe = await setup(document.createElement("canvas"));
+  } finally {
+    for (const [name, descriptor] of descriptors)
+      Object.defineProperty(limits, name, descriptor);
+  }
+  const create = GPUDevice.prototype.createBuffer;
+  const banks = [];
+  GPUDevice.prototype.createBuffer = function (descriptor) {
+    if (descriptor.label === "Direct3D writable buffer arena") banks.push(descriptor.size);
+    return create.call(this, descriptor);
+  };
+  try {
+    await verify(probe, "verify_d3d11_extended_uav_slots", true);
+    if (banks.length < 8 || banks.some((size) => size > fields.maxStorageBufferBindingSize)) {
+      throw Error(`D3D11 expected independently packed compute and pixel banks under the device limit: ${banks}`);
+    }
+  } finally {
+    GPUDevice.prototype.createBuffer = create;
+    probe.free();
+  }
+}
+
 async function verifyLimitedD3d11FeatureLevels(setup) {
   const computeThreads = 256;
   const storageBytes = 128 << 20;
@@ -912,7 +950,8 @@ async function run() {
   await verify(candidate, "verify_modern_instance_steps", false);
   await verify(candidate, "verify_software_msaa");
   await verify(candidate, "verify_d3d11_forced_sampling_and_logic");
-  await verify(candidate, "verify_d3d11_extended_uav_slots");
+  await verify(candidate, "verify_d3d11_extended_uav_slots", false);
+  await verifyMultibankUavs(setup);
   await verifyCountedUavBindings(candidate);
   await verify(candidate, "verify_d3d11_linked_shader_tables");
   await verify(candidate, "verify_d3d11_uniform_shader_indices");

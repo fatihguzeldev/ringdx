@@ -135,7 +135,18 @@ impl Probe {
         let second = device.create_timestamp_query().map_err(js)?;
         let interval = device.create_timestamp_disjoint_query().map_err(js)?;
         context.begin_timestamp_disjoint(backend, &interval).map_err(js)?;
+        let words = 16_384 * 4;
+        let buffer = device.create_storage_buffer(direct3d11::BufferDesc {
+            byte_width: words * 4,
+            usage: direct3d11::BufferUsage::Default,
+            bind: direct3d11::BufferBind::UNORDERED_ACCESS,
+        }, direct3d11::BufferLayout::Structured { stride: 4 }, None).map_err(js)?;
+        let view = device.create_buffer_unordered_access_view(&buffer, 0..words).map_err(js)?;
+        let shader = device.create_compute_shader(&modern_shader_bytes::compute_fill_shader()).map_err(js)?;
+        context.set_compute_shader(Some(&shader)).map_err(js)?;
+        context.set_compute_unordered_access_view(0, Some(&view)).map_err(js)?;
         context.end_timestamp(backend, &first).map_err(js)?;
+        for _ in 0..4 { context.dispatch(backend, [words / 4, 1, 1]).map_err(js)?; }
         let mut deferred = device.create_deferred_context().map_err(js)?;
         deferred.end_timestamp(&second).map_err(js)?;
         let commands = deferred.finish_command_list().map_err(js)?;
@@ -155,7 +166,7 @@ impl Probe {
                 if count_reads()? != starting_reads + 4.0 {
                     return Err(js("Observing four timestamp markers did not map each value exactly once"));
                 }
-                return if first <= last && interval.frequency == frequency && !interval.disjoint {
+                return if first < last && interval.frequency == frequency && !interval.disjoint {
                     Ok(())
                 } else {
                     Err(js(("D3D11 GPU clock differs", first, last, interval)))

@@ -216,15 +216,14 @@ impl Renderer {
             compute_binding_plan(self, dispatch, &typed).map(|plan| (typed, plan))
         });
         let (typed, plan) = match initial {
-            Err(RenderError::Unsupported)
-                if shader.storage_textures().iter().any(|usage| usage.atomic())
-                    && shader
-                        .ordered_workgroup_storage_bytes()
-                        .is_some_and(|bytes| {
-                            bytes <= self.limits.max_compute_workgroup_storage_size
-                        }) =>
-            {
-                let typed = typed::Inputs::new_ordered(self, dispatch)?;
+            Err(RenderError::Unsupported) if !shader.storage_textures().is_empty() => {
+                let ordered_allowed = shader
+                    .ordered_workgroup_storage_bytes()
+                    .is_some_and(|bytes| bytes <= self.limits.max_compute_workgroup_storage_size);
+                let typed = typed::Inputs::new_fallback(self, dispatch, |inputs| {
+                    (!inputs.uses_ordered_atomics() || ordered_allowed)
+                        && compute_binding_plan(self, dispatch, inputs).is_ok()
+                })?;
                 let plan = compute_binding_plan(self, dispatch, &typed)?;
                 (typed, plan)
             }

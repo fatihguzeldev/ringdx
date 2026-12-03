@@ -1415,19 +1415,18 @@ impl Renderer {
             .is_ok()
     }
 
-    fn ordered_fragment_inputs<'a>(&self, draw: &Draw<'a>) -> Result<typed::Inputs<'a>> {
-        let inputs = typed::Inputs::for_ordered_pixel(self, draw, 1)?;
-        inputs.validate_budget(self, 0, 0)?;
-        Ok(inputs)
-    }
-
     fn captured_fragment_inputs<'a>(&self, draw: &Draw<'a>) -> Result<Option<typed::Inputs<'a>>> {
-        let plan = |inputs: Option<typed::Inputs<'a>>| {
+        let ordinary = self.pixel_texture_inputs(draw, 1).and_then(|inputs| {
             fragment_binding_plan(&self.limits, draw, inputs.as_ref(), None)?;
             Ok(inputs)
-        };
-        match self.pixel_texture_inputs(draw, 1).and_then(plan) {
-            Err(RenderError::Unsupported) => plan(Some(self.ordered_fragment_inputs(draw)?)),
+        });
+        match ordinary {
+            Err(RenderError::Unsupported) => {
+                typed::Inputs::for_pixel_fallback(self, draw, 1, |inputs| {
+                    fragment_binding_plan(&self.limits, draw, Some(inputs), None).is_ok()
+                })
+                .map(Some)
+            }
             result => result,
         }
     }
@@ -1449,7 +1448,11 @@ impl Renderer {
             Err(RenderError::Unsupported) => {}
             Err(_) => return None,
         }
-        select(Some(self.ordered_fragment_inputs(draw).ok()?))
+        let inputs = typed::Inputs::for_pixel_fallback(self, draw, 1, |inputs| {
+            self.software_inline_layout(draw, Some(inputs)).is_some()
+        })
+        .ok()?;
+        select(Some(inputs))
     }
 
     fn software_inline_layout(

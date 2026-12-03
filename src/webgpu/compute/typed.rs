@@ -70,6 +70,10 @@ impl Format {
         if matches_view_format && !native.is_empty() && flags.contains(Flags::STORAGE_WRITE_ONLY) {
             return Some(Self(format, StorageTextureFormat::Native(native)));
         }
+        Self::buffered(value, format)
+    }
+
+    fn buffered(value: PixelFormat, resident: W) -> Option<Self> {
         let layout = software::ColorLayout::select(value)?;
         let widths = layout.widths;
         let channels = if value == PixelFormat::Abgr8888 {
@@ -79,7 +83,7 @@ impl Format {
         };
         let bytes = value.bytes_per_pixel();
         (widths.iter().sum::<u32>() == bytes * 8).then_some(Self(
-            format,
+            resident,
             StorageTextureFormat::Packed(PackedTextureStore {
                 kind: layout.kind as u32,
                 widths,
@@ -326,14 +330,22 @@ pub(in crate::webgpu) struct Inputs<'a> {
 
 impl<'a> Inputs<'a> {
     pub(super) fn new(renderer: &Renderer, dispatch: &Dispatch<'a>) -> Result<Self> {
-        Self::for_compute(renderer, dispatch, false)
+        Self::for_compute(renderer, dispatch, None)
     }
 
-    pub(super) fn new_ordered(renderer: &Renderer, dispatch: &Dispatch<'a>) -> Result<Self> {
-        Self::for_compute(renderer, dispatch, true)
+    pub(super) fn new_fallback(
+        renderer: &Renderer,
+        dispatch: &Dispatch<'a>,
+        fits: impl Fn(&Self) -> bool,
+    ) -> Result<Self> {
+        Self::for_compute(renderer, dispatch, Some(&fits))
     }
 
-    fn for_compute(renderer: &Renderer, dispatch: &Dispatch<'a>, ordered: bool) -> Result<Self> {
+    fn for_compute(
+        renderer: &Renderer,
+        dispatch: &Dispatch<'a>,
+        fits: Option<&dyn Fn(&Self) -> bool>,
+    ) -> Result<Self> {
         Self::prepare(
             renderer,
             dispatch.shader.storage_textures(),
@@ -344,7 +356,7 @@ impl<'a> Inputs<'a> {
                 .flatten()
                 .flat_map(|view| view.levels.iter()),
             Slots::COMPUTE,
-            ordered,
+            fits,
         )
     }
 
@@ -353,18 +365,24 @@ impl<'a> Inputs<'a> {
         draw: &Draw<'a>,
         group: u32,
     ) -> Result<Self> {
-        Self::pixel(renderer, draw, group, false)
+        Self::pixel(renderer, draw, group, None)
     }
 
-    pub(in crate::webgpu) fn for_ordered_pixel(
+    pub(in crate::webgpu) fn for_pixel_fallback(
         renderer: &Renderer,
         draw: &Draw<'a>,
         group: u32,
+        fits: impl Fn(&Self) -> bool,
     ) -> Result<Self> {
-        Self::pixel(renderer, draw, group, true)
+        Self::pixel(renderer, draw, group, Some(&fits))
     }
 
-    fn pixel(renderer: &Renderer, draw: &Draw<'a>, group: u32, ordered: bool) -> Result<Self> {
+    fn pixel(
+        renderer: &Renderer,
+        draw: &Draw<'a>,
+        group: u32,
+        fits: Option<&dyn Fn(&Self) -> bool>,
+    ) -> Result<Self> {
         Self::prepare(
             renderer,
             &draw.pipeline.pixel_storage_textures,
@@ -385,7 +403,7 @@ impl<'a> Inputs<'a> {
                 group,
                 binding_base: PIXEL_STORAGE_TEXTURE_BASE,
             },
-            ordered,
+            fits,
         )
     }
 
@@ -415,7 +433,7 @@ impl<'a> Inputs<'a> {
         view_at: impl Fn(usize) -> Option<StorageTexture<'a>>,
         read_images: impl Iterator<Item = &'a Image>,
         slots: Slots,
-        ordered: bool,
+        fits: Option<&dyn Fn(&Self) -> bool>,
     ) -> Result<Self> {
         let mut inputs = Self {
             formats: [None; 8],
@@ -425,8 +443,7 @@ impl<'a> Inputs<'a> {
             dimensions: 0,
         };
         let features = renderer.device.features();
-        let mut ordered_formats = [None; 8];
-        let mut buffer_bytes = [None; 8];
+        let mut alternatives = [None; 8];
         let mut ids = std::collections::HashSet::new();
         for &binding in bindings {
             let slot = binding.slot as usize;
@@ -468,10 +485,9 @@ impl<'a> Inputs<'a> {
                 {
                     return Err(RenderError::Unsupported);
                 }
-                if ordered {
-                    buffer_bytes[slot] = Some(bytes);
+                if fits.is_some() {
                     if renderer.read_write_storage_textures && binding.atomic() {
-                        ordered_formats[slot] = format.ordered_atomic(features);
+                        alternatives[slot] = format.ordered_atomic(features);
                     }
                 } else {
                     inputs
@@ -485,6 +501,9 @@ impl<'a> Inputs<'a> {
                     return Err(RenderError::Unsupported);
                 }
                 inputs.textures += 1;
+                if fits.is_some() {
+                    alternatives[slot] = Format::buffered(head.format(), format.0);
+                }
             }
             ids.try_reserve(view.images.len())
                 .map_err(|_| RenderError::OutOfMemory)?;
@@ -503,8 +522,8 @@ impl<'a> Inputs<'a> {
             inputs.formats[slot] = Some(format);
             inputs.views[slot] = Some(view);
         }
-        if ordered {
-            inputs.select_ordered_formats(renderer, bindings, ordered_formats, buffer_bytes)?;
+        if let Some(fits) = fits {
+            inputs.select_formats(renderer, bindings, alternatives, fits)?;
         }
         if inputs.uniform_count() != 0
             && STORAGE_TEXTURE_METADATA >= renderer.limits.max_bindings_per_bind_group
@@ -521,73 +540,79 @@ impl<'a> Inputs<'a> {
         Ok(inputs)
     }
 
-    fn select_ordered_formats(
+    fn select_formats(
         &mut self,
         renderer: &Renderer,
         bindings: &[StorageTextureUse],
-        ordered_formats: Formats,
-        buffer_bytes: [Option<u32>; 8],
+        alternatives: Formats,
+        fits: &dyn Fn(&Self) -> bool,
     ) -> Result<()> {
-        let available = renderer
-            .limits
-            .max_storage_textures_per_shader_stage
-            .saturating_sub(self.textures);
-        let candidates = ordered_formats
+        let normal = self.formats;
+        let candidates = alternatives
             .iter()
             .enumerate()
             .fold(0u8, |mask, (slot, format)| {
                 mask | (u8::from(format.is_some()) << slot)
             });
-        let count = candidates.count_ones().min(available);
-        if count == 0 {
-            return Err(RenderError::Unsupported);
-        }
-        let pack_buffers = |ordered: u8| -> Result<atomic::Plan> {
-            let mut plan = atomic::Plan::default();
+        let pack_buffers = |formats: &Formats| -> Result<(atomic::Plan, u32)> {
+            let mut buffers = atomic::Plan::default();
+            let mut textures = 0;
             for binding in bindings {
                 let slot = binding.slot as usize;
-                if ordered & (1 << slot) == 0
-                    && let Some(bytes) = buffer_bytes[slot]
-                {
-                    plan.add(
+                let Some(format) = formats[slot].filter(|_| !binding.dimensions_only()) else {
+                    continue;
+                };
+                if let Some(bytes) = format.buffer_texel_bytes(*binding) {
+                    buffers.add(
                         slot,
                         self.views[slot].unwrap(),
                         bytes,
                         renderer.atomic_storage_binding_size,
                     )?;
+                } else {
+                    textures += 1;
                 }
             }
-            Ok(plan)
+            Ok((buffers, textures))
         };
-        let (selected, plan) = if candidates.count_ones() == count {
-            (candidates, pack_buffers(candidates)?)
-        } else {
-            // There are at most eight views. If the texture slots are full, keep the
-            // smallest viable buffer footprint.
-            let mut best = None;
-            let mut mask = candidates;
-            while mask != 0 {
-                if mask.count_ones() == count
-                    && let Ok(plan) = pack_buffers(mask)
-                    && best
-                        .as_ref()
-                        .is_none_or(|(_, existing): &(u8, atomic::Plan)| {
-                            (plan.count(), plan.bytes()) < (existing.count(), existing.bytes())
-                        })
+        // Eight logical UAVs bound the search. Only rank complete stage layouts.
+        let mut best = None;
+        let mut mask = candidates;
+        loop {
+            let formats = std::array::from_fn(|slot| {
+                if mask & (1 << slot) == 0 {
+                    normal[slot]
+                } else {
+                    alternatives[slot]
+                }
+            });
+            if let Ok((buffers, textures)) = pack_buffers(&formats) {
+                let score = (
+                    uses_ordered_atomics(&formats),
+                    buffers.bytes(),
+                    buffers.count(),
+                );
+                if best
+                    .as_ref()
+                    .is_none_or(|(previous, _, _, _)| score < *previous)
                 {
-                    best = Some((mask, plan));
+                    self.formats = formats;
+                    self.textures = textures;
+                    self.atomics = buffers;
+                    if self.validate_budget(renderer, 0, 0).is_ok() && fits(self) {
+                        best = Some((score, formats, textures, std::mem::take(&mut self.atomics)));
+                    }
                 }
-                mask = (mask - 1) & candidates;
             }
-            best.ok_or(RenderError::Unsupported)?
-        };
-        for (slot, format) in ordered_formats.into_iter().enumerate() {
-            if selected & (1 << slot) != 0 {
-                self.formats[slot] = format;
+            if mask == 0 {
+                break;
             }
+            mask = (mask - 1) & candidates;
         }
-        self.textures += count;
-        self.atomics = plan;
+        let (_, formats, textures, buffers) = best.ok_or(RenderError::Unsupported)?;
+        self.formats = formats;
+        self.textures = textures;
+        self.atomics = buffers;
         Ok(())
     }
 
@@ -748,6 +773,7 @@ pub(in crate::webgpu) fn pixel_buffer_budget(
 ) -> Result<[u32; 2]> {
     let mut atomics = atomic::Plan::default();
     let mut dimensions = false;
+    let mut textures = 0;
     for binding in &draw.pipeline.pixel_storage_textures {
         let slot = binding.slot as usize;
         let Some(view) = draw
@@ -763,8 +789,13 @@ pub(in crate::webgpu) fn pixel_buffer_budget(
             .ok_or(RenderError::Unsupported)?;
         if let Some(bytes) = format.buffer_texel_bytes(*binding) {
             atomics.add(slot, view, bytes, renderer.atomic_storage_binding_size)?;
+        } else if !binding.dimensions_only() {
+            textures += 1;
         }
         dimensions |= binding.dimensions_only();
+    }
+    if textures > renderer.limits.max_storage_textures_per_shader_stage {
+        return Err(RenderError::Unsupported);
     }
     let storage = atomics.count();
     Ok([storage, u32::from(dimensions || storage != 0)])

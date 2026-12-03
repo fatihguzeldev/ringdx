@@ -49,18 +49,23 @@ impl Plan {
             tight
         };
         let bytes = u64::from(rows) * u64::from(pitch);
+        let alignment = if packing == raw::Packing::Native && pitch == aligned {
+            u64::from(texel_bytes.max(4))
+        } else {
+            4
+        };
         self.pitches[slot] = pitch;
         self.texel_bytes[slot] = texel_bytes;
-        if let Some((group, used)) = self
-            .sizes
-            .iter_mut()
-            .enumerate()
-            .find(|(_, used)| bytes <= limit - **used)
+        if let Some((group, used)) =
+            self.sizes.iter_mut().enumerate().find(|(_, used)| {
+                bytes <= limit.saturating_sub((**used).next_multiple_of(alignment))
+            })
         {
+            let offset = used.next_multiple_of(alignment);
             self.groups[slot] = Some([group as u8, 1]);
-            self.offsets[slot] = *used;
+            self.offsets[slot] = offset;
             self.page_rows[slot] = rows;
-            *used += bytes;
+            *used = offset + bytes;
             return Ok(());
         }
         let rows_per_page = u64::from(rows).min(limit / u64::from(pitch)) as u32;

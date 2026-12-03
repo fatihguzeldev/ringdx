@@ -291,13 +291,20 @@ impl SwapChain {
         }
 
         let fullscreen = self.active_fullscreen().map(|state| state.monitor.clone());
+        let restricted_output = if flags & PRESENT_RESTRICT_TO_OUTPUT == 0 {
+            None
+        } else {
+            self.restriction.as_ref().map(|monitor| monitor.handle)
+        };
         let offscreen = window.is_none();
         let mut sealed = None;
 
         let partial = !parameters.dirty.is_empty();
         let previous = self.presentation.previous.as_ref();
         let must_seal = offscreen
-            || fullscreen.is_some()
+            || fullscreen.as_ref().is_some_and(|monitor| {
+                restricted_output.is_none_or(|output| output == monitor.handle)
+            })
             || partial
             || versioned
                 && (!sequence
@@ -461,11 +468,6 @@ impl SwapChain {
                 .as_ref()
                 .and_then(|monitor| monitor.gamma(&self.device));
             if flip {
-                let restricted_output = if flags & PRESENT_RESTRICT_TO_OUTPUT == 0 {
-                    None
-                } else {
-                    self.restriction.as_ref().map(|monitor| monitor.handle)
-                };
                 renderer.with_present_window(handle, 0, |renderer| {
                     let metadata = FlipPresentation {
                         interval: sync_interval as u8,
@@ -536,7 +538,10 @@ impl SwapChain {
         self.presentation.has_current = true;
         self.presentation.accepted = self.presentation.accepted.wrapping_add(1);
         if let Some(monitor) = fullscreen {
-            monitor.publish_frame(&self.device, displayed, rotation);
+            let scanout = restricted_output
+                .is_none_or(|output| output == monitor.handle)
+                .then_some((displayed, rotation));
+            monitor.publish_frame(&self.device, scanout);
         }
         if versioned && !update_history {
             self.presentation.previous = Some(displayed.clone());

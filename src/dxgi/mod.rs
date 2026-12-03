@@ -24,9 +24,9 @@ mod decode;
 pub use decode::{DecodeBuffers, DecodeSwapChain, DecodedFrame};
 
 mod monitor;
-pub(crate) use monitor::Monitor;
 pub(crate) use monitor::{
-    GAMMA_BYTES, GAMMA_POINTS, GammaControl, OutputClaim, closest_mode, matching_modes,
+    GAMMA_BYTES, GAMMA_POINTS, GammaControl, Monitor, OutputClaim, Scanout, closest_mode,
+    matching_modes,
 };
 pub use monitor::{MonitorDesc, MonitorTarget};
 

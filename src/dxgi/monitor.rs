@@ -129,14 +129,17 @@ impl Monitor {
         })
     }
 
-    pub fn publish_frame(&self, device: &Device, image: &Image, rotation: u32) {
+    pub fn publish_frame(&self, device: &Device, frame: Option<(&Image, u32)>) {
         let mut state = self.state.borrow_mut();
         if state.fullscreen && state.owner().is_some_and(|owner| owner.same_device(device)) {
-            state.frame = Some((image.clone(), rotation));
+            state.frame = Some(match frame {
+                Some((image, rotation)) => Scanout::Visible(image.clone(), rotation),
+                None => Scanout::Masked,
+            });
         }
     }
 
-    pub fn frame(&self, device: &Device) -> Result<(Image, u32)> {
+    pub fn frame(&self, device: &Device) -> Result<Scanout> {
         let state = self.state.borrow();
         self.check_owner(device, &state)?;
         if !state.fullscreen {
@@ -186,6 +189,12 @@ impl Monitor {
     }
 }
 
+#[derive(Clone)]
+pub(crate) enum Scanout {
+    Visible(Image, u32),
+    Masked,
+}
+
 #[derive(Default)]
 pub(crate) struct OutputState {
     owner: Option<WeakDevice>,
@@ -194,7 +203,7 @@ pub(crate) struct OutputState {
     retired: bool,
     retirement: Option<BlitCompletion>,
     capture_generation: Option<BlitCompletion>,
-    frame: Option<(Image, u32)>,
+    frame: Option<Scanout>,
     gamma: Option<GammaControl>,
 }
 

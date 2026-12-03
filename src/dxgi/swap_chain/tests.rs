@@ -686,3 +686,46 @@ fn flip_frame_admission_does_not_rotate_when_a_nonblocking_present_is_full() {
         Ok(PresentStatus::Presented)
     );
 }
+
+#[test]
+fn restricted_fullscreen_never_publishes_source_pixels_to_the_denied_monitor() {
+    use crate::dxgi::{FullscreenLease, ModeChange, PRESENT_RESTRICT_TO_OUTPUT, Scanout};
+    struct Active;
+    impl FullscreenLease for Active {
+        fn is_active(&self) -> bool {
+            true
+        }
+
+        fn leave(&mut self) -> Result<ModeChange<()>> {
+            Ok(ModeChange::Complete(()))
+        }
+    }
+    let mut renderer = Cpu::default();
+    let mut chain = create(
+        &mut renderer,
+        SwapEffect::FlipSequential,
+        Output::Window {
+            handle: 19,
+            extent: [2, 2],
+        },
+    );
+    let device = chain.device().clone();
+    let allowed = device.adapter().monitor(31);
+    let denied = device.adapter().monitor(32);
+    let claim = denied.claim_fullscreen(&device).unwrap();
+    chain.fullscreen = Some(FullscreenState::new(
+        denied.clone(),
+        Box::new(Active),
+        claim,
+        1,
+    ));
+    chain.set_restriction(Some(allowed));
+
+    ready(chain.present(&mut renderer, 0, PRESENT_RESTRICT_TO_OUTPUT)).unwrap();
+    assert!(matches!(denied.frame(&device), Ok(Scanout::Masked)));
+    assert_eq!(renderer.copies, 0);
+
+    ready(chain.present(&mut renderer, 0, 0)).unwrap();
+    assert!(matches!(denied.frame(&device), Ok(Scanout::Visible(_, 1))));
+    assert_eq!(renderer.copies, 1);
+}

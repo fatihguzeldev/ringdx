@@ -4,8 +4,8 @@ use super::{
 };
 use crate::{
     direct3d11::{CpuAccess, TextureStorage, TextureUsage, queries::FORMAT_DISPLAY},
-    dxgi::{self, DisplayMode, Factory, Monitor, MonitorDesc, MonitorTarget},
-    graphics::{Image, PixelFormat, Renderer, TypedFormat},
+    dxgi::{self, DisplayMode, Factory, Monitor, MonitorDesc, MonitorTarget, Scanout},
+    graphics::{Clear, Image, PixelFormat, Renderer, TypedFormat},
 };
 
 pub(super) fn lookup(host: &impl Host, target: MonitorTarget) -> Result<MonitorDesc> {
@@ -252,9 +252,9 @@ impl Process {
                         renderer.resolve_color(image, &snapshot)
                     }
                     .map_err(|error| device.render_error(error))?;
-                    monitor.publish_frame(device.dxgi_device(), &snapshot, rotation);
+                    monitor.publish_frame(device.dxgi_device(), Some((&snapshot, rotation)));
                 } else {
-                    let (frame, rotation) = monitor.frame(device.dxgi_device())?;
+                    let frame = monitor.frame(device.dxgi_device())?;
                     if !matches!(
                         texture.desc().usage,
                         TextureUsage::Staging(CpuAccess::Write | CpuAccess::ReadWrite)
@@ -262,9 +262,20 @@ impl Process {
                     {
                         return Err(Error::INVALID_CALL);
                     }
-                    renderer
-                        .copy_display_image(&frame, texture.image(), rotation)
-                        .map_err(|error| device.render_error(error))?;
+                    match frame {
+                        Scanout::Visible(image, rotation) => {
+                            renderer.copy_display_image(&image, texture.image(), rotation)
+                        }
+                        Scanout::Masked => renderer.clear(Clear {
+                            target: texture.image(),
+                            depth: None,
+                            rects: &[],
+                            color: Some([0., 0., 0., 1.]),
+                            z: None,
+                            stencil: None,
+                        }),
+                    }
+                    .map_err(|error| device.render_error(error))?;
                 }
                 Ok(0)
             }

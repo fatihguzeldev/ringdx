@@ -16,6 +16,53 @@ impl Probe {
         result.and(retired)
     }
 
+    pub async fn measure_dxgi_waitable(
+        &mut self,
+        canvas: web_sys::HtmlCanvasElement,
+        latency: u32,
+        frames: u32,
+        mark: &js_sys::Function,
+        drained: js_sys::Promise,
+    ) -> Result<(), JsValue> {
+        let renderer = &mut self.renderer;
+        let window = 1715;
+        let extent = [canvas.width(), canvas.height()];
+        renderer
+            .register_present_window(window, canvas)
+            .map_err(js)?;
+        let measurement = async {
+            let (mut chain, event) = browser_waitable_chain(renderer, window, extent).await?;
+            chain.set_maximum_frame_latency(latency).map_err(js)?;
+            let baseline = renderer.statistics().readbacks;
+            for frame in 0..frames {
+                let phase = |phase: u8| {
+                    mark.call2(
+                        &JsValue::UNDEFINED,
+                        &JsValue::from(frame),
+                        &JsValue::from(phase),
+                    )
+                };
+                phase(0)?;
+                event.wait().await.map_err(js)?;
+                phase(1)?;
+                if chain.present(renderer, 1, 0).await.map_err(js)?
+                    != ringdx::dxgi::PresentStatus::Presented
+                {
+                    return Err(js("DXGI waitable benchmark did not accept a frame"));
+                }
+                phase(2)?;
+            }
+            wasm_bindgen_futures::JsFuture::from(drained).await?;
+            if renderer.statistics().readbacks != baseline {
+                return Err(js("DXGI waitable benchmark performed a hidden readback"));
+            }
+            Ok(())
+        }
+        .await;
+        let cleanup = renderer.unregister_present_window(window).map_err(js);
+        measurement.and(cleanup)
+    }
+
     pub async fn verify_dxgi_media(
         &mut self,
         canvas: web_sys::HtmlCanvasElement,
@@ -250,30 +297,7 @@ async fn verify_dxgi_waitable_retirement(
         task::{Context, Waker},
     };
 
-    let factory = dxgi::Factory::new(vec![dxgi::AdapterDesc::new(7)]).map_err(js)?;
-    let device = dxgi::Device::new(factory.enum_adapter(0).map_err(js)?, renderer);
-    let mut chain = factory
-        .create_waitable_swap_chain(
-            &device,
-            renderer,
-            dxgi::SwapChainDesc {
-                width: 4,
-                height: 2,
-                format: PixelFormat::Abgr8888,
-                buffer_count: 3,
-                effect: dxgi::SwapEffect::FlipSequential,
-                output: dxgi::Output::Window {
-                    handle: window,
-                    extent: [4, 2],
-                },
-            },
-        )
-        .await
-        .map_err(js)?;
-    let guest_handle = chain
-        .frame_latency_event()
-        .ok_or_else(|| js("DXGI waitable chain did not export an event"))?
-        .clone();
+    let (mut chain, guest_handle) = browser_waitable_chain(renderer, window, [4, 2]).await?;
     let mut initial = pin!(guest_handle.wait());
     if !matches!(
         initial
@@ -339,4 +363,37 @@ async fn verify_dxgi_waitable_retirement(
     chain.present(renderer, 1, 0).await.map_err(js)?;
     second.await.map_err(js)?;
     Ok(())
+}
+
+async fn browser_waitable_chain(
+    renderer: &mut Renderer,
+    window: u64,
+    [width, height]: [u32; 2],
+) -> Result<(ringdx::dxgi::SwapChain, ringdx::dxgi::FrameLatencyEvent), JsValue> {
+    use ringdx::dxgi;
+    let factory = dxgi::Factory::new(vec![dxgi::AdapterDesc::new(7)]).map_err(js)?;
+    let device = dxgi::Device::new(factory.enum_adapter(0).map_err(js)?, renderer);
+    let chain = factory
+        .create_waitable_swap_chain(
+            &device,
+            renderer,
+            dxgi::SwapChainDesc {
+                width,
+                height,
+                format: PixelFormat::Abgr8888,
+                buffer_count: 3,
+                effect: dxgi::SwapEffect::FlipSequential,
+                output: dxgi::Output::Window {
+                    handle: window,
+                    extent: [width, height],
+                },
+            },
+        )
+        .await
+        .map_err(js)?;
+    let event = chain
+        .frame_latency_event()
+        .ok_or_else(|| js("DXGI waitable chain did not export an event"))?
+        .clone();
+    Ok((chain, event))
 }

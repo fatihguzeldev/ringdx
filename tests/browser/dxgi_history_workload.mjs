@@ -29,6 +29,116 @@ async function recordHistory(probe, canvas, kind, warm, samples) {
   }
 }
 
+async function recordWaitable(probe, refreshHz, latency, warm, samples) {
+  const canvas = document.createElement("canvas");
+  canvas.width = 640;
+  canvas.height = 480;
+  const frameBytes = canvas.width * canvas.height * 4;
+  const rows = Array.from({ length: warm + samples }, () => ({}));
+  const accepted = [];
+  const drained = Promise.withResolvers();
+  const nativeAnimationFrame = window.requestAnimationFrame;
+  const createEncoder = GPUDevice.prototype.createCommandEncoder;
+  const submittedWorkDone = GPUQueue.prototype.onSubmittedWorkDone;
+  const mapAsync = GPUBuffer.prototype.mapAsync;
+  let virtualTime = 0;
+  let tick = 0;
+  let lastRefresh;
+  let browserInterval;
+  let handingOff = false;
+  let outstanding = 0;
+  let retired = 0;
+  let maps = 0;
+  const time = () => refreshHz === null ? performance.now() : virtualTime;
+
+  window.requestAnimationFrame = function (callback) {
+    return nativeAnimationFrame.call(this, (timestamp) => {
+      if (lastRefresh !== undefined) browserInterval = timestamp - lastRefresh;
+      lastRefresh = timestamp;
+      if (refreshHz !== null) virtualTime = ++tick * 1_000 / refreshHz;
+      callback(refreshHz === null ? timestamp : virtualTime);
+    });
+  };
+  GPUDevice.prototype.createCommandEncoder = function (descriptor) {
+    if (descriptor?.label === "DirectX identity present" ||
+        descriptor?.label === "DirectX transformed present") {
+      handingOff = true;
+    }
+    return createEncoder.call(this, descriptor);
+  };
+  GPUQueue.prototype.onSubmittedWorkDone = function (...args) {
+    const completion = submittedWorkDone.apply(this, args);
+    if (handingOff) {
+      handingOff = false;
+      const row = accepted.shift();
+      if (!row) {
+        drained.reject(Error("DXGI compositor handed off a frame without admission"));
+        return completion;
+      }
+      row.acceptedToHandoffMs = time() - row.acceptedAt;
+      row.browserRefreshInterval = browserInterval;
+      // The compositor's receipt is registered immediately after canvas handoff.
+      void completion.then(() => {
+        outstanding--;
+        if (++retired === rows.length) drained.resolve();
+      }, drained.reject);
+    }
+    return completion;
+  };
+  GPUBuffer.prototype.mapAsync = function (...args) {
+    maps++;
+    return mapAsync.apply(this, args);
+  };
+
+  try {
+    await probe.measure_dxgi_waitable(canvas, latency, rows.length, (frame, phase) => {
+      const row = rows[frame];
+      if (phase === 0) {
+        row.waitStartedAt = time();
+      } else if (phase === 1) {
+        row.guestBlockedMs = time() - row.waitStartedAt;
+      } else {
+        row.acceptedAt = time();
+        row.outstandingPayloadBytes = ++outstanding * frameBytes;
+        accepted.push(row);
+      }
+    }, drained.promise);
+    const measured = rows.slice(warm);
+    const cadence = measured.map(row => row.browserRefreshInterval).sort((a, b) => a - b);
+    const median = cadence[Math.floor(cadence.length / 2)];
+    const peakOutstanding = Math.max(...measured.map(row => row.outstandingPayloadBytes));
+    if (maps || outstanding || accepted.length || retired !== rows.length ||
+        measured.some(row => !Number.isFinite(row.guestBlockedMs) ||
+          !Number.isFinite(row.acceptedToHandoffMs) || !Number.isFinite(row.browserRefreshInterval)) ||
+        median <= 0 || peakOutstanding !== latency * frameBytes) {
+      throw Error(`DXGI waitable observation failed (maps=${maps}, retired=${retired}, payload=${peakOutstanding})`);
+    }
+    return {
+      name: `dxgi-waitable-${refreshHz === null ? "stock-raf" : `virtual-${refreshHz}hz`}-latency-${latency}`,
+      timingFields: ["guestBlockedMs", "acceptedToHandoffMs", "browserTimerJitterMs", "outstandingPayloadBytes"],
+      ringdx: measured.map(row => [
+        row.guestBlockedMs,
+        row.acceptedToHandoffMs,
+        Math.abs(row.browserRefreshInterval - median),
+        row.outstandingPayloadBytes,
+      ]),
+      stats: {
+        requestedVirtualRefreshHz: refreshHz,
+        observedBrowserRefreshHz: 1_000 / median,
+        renderSlots: 2,
+        waitableFrameLatency: latency,
+        peakOutstandingPayloadBytes: peakOutstanding,
+        internalReadbacks: maps,
+      },
+    };
+  } finally {
+    window.requestAnimationFrame = nativeAnimationFrame;
+    GPUDevice.prototype.createCommandEncoder = createEncoder;
+    GPUQueue.prototype.onSubmittedWorkDone = submittedWorkDone;
+    GPUBuffer.prototype.mapAsync = mapAsync;
+  }
+}
+
 try {
   await init();
   const query = new URLSearchParams(location.search);
@@ -66,6 +176,11 @@ try {
         internalReadbacks: rows[2 * samples + 1],
       },
     });
+  }
+  for (const refreshHz of [null, 60, 120]) {
+    for (const latency of [1, 2]) {
+      scenarios.push(await recordWaitable(probe, refreshHz, latency, warm, samples));
+    }
   }
   await fetch("/result", { method: "POST", body: JSON.stringify({ data: {
     browser: navigator.userAgent,

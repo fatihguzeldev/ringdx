@@ -220,6 +220,7 @@ for (let i = 0; i < sessions; i++) {
         present,
         baseline = [],
         ringdx,
+        timingFields = data.timingFields,
         hash,
         pixels,
         stats,
@@ -235,7 +236,7 @@ for (let i = 0; i < sessions; i++) {
           rows.length === 0
             ? null
             : Object.fromEntries(
-                data.timingFields.map((key, j) => [
+                timingFields.map((key, j) => [
                   key,
                   quantiles(rows.map((row) => row[j])),
                 ]),

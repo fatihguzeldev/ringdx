@@ -2065,7 +2065,7 @@ impl Probe {
         let counter = device
             .create_storage_buffer(
                 BufferDesc {
-                    byte_width: 96,
+                    byte_width: 8,
                     bind: BufferBind::UNORDERED_ACCESS,
                     usage: BufferUsage::Default,
                 },
@@ -2110,7 +2110,7 @@ impl Probe {
         let staging = device
             .create_buffer(
                 BufferDesc {
-                    byte_width: 96,
+                    byte_width: 8,
                     bind: BufferBind(0),
                     usage: BufferUsage::Staging(CpuAccess::Read),
                 },
@@ -2125,7 +2125,7 @@ impl Probe {
             .map_err(js)?;
         let reads = renderer.statistics().readbacks;
         ctx.draw_instanced_indirect(renderer, &packet, 0)
-            .map_err(js)?;
+            .map_err(|error| js(format!("Ordered vertex raster: {error:?}")))?;
         ctx.copy_texture_2d(renderer, &stage_color, &color)
             .map_err(js)?;
         ctx.set_output_merger(Some((&[], None)), Some((1, &uav)))
@@ -2133,7 +2133,7 @@ impl Probe {
         ctx.set_pixel_shader(None).map_err(js)?;
         ctx.set_viewport(None).map_err(js)?;
         ctx.draw_instanced_indirect(renderer, &packet, 0)
-            .map_err(js)?;
+            .map_err(|error| js(format!("Ordered vertex without raster: {error:?}")))?;
         let vertex = device
             .create_vertex_shader(&modern_shader_bytes::position_only_vertex_shader())
             .map_err(js)?;
@@ -2160,9 +2160,11 @@ impl Probe {
         ctx.set_vertex_shader(Some(&vertex)).map_err(js)?;
         ctx.set_input_layout(Some(&input)).map_err(js)?;
         ctx.set_geometry_shader(Some(&gs)).map_err(js)?;
-        ctx.draw_instanced_indirect(renderer, &packet, 0).map_err(js)?;
+        ctx.draw_instanced_indirect(renderer, &packet, 0)
+            .map_err(|error| js(format!("Ordered geometry without raster: {error:?}")))?;
         ctx.set_vertex_shader(Some(&vs)).map_err(js)?;
-        ctx.draw_instanced_indirect(renderer, &packet, 0).map_err(js)?;
+        ctx.draw_instanced_indirect(renderer, &packet, 0)
+            .map_err(|error| js(format!("Ordered combined vertex and geometry: {error:?}")))?;
         ctx.set_geometry_shader(None).map_err(js)?;
         let (hs, ds) = if counted {
             modern_shader_bytes::counted_tessellation_shaders()
@@ -2189,7 +2191,7 @@ impl Probe {
         }))
         .map_err(js)?;
         ctx.draw_instanced_indirect(renderer, &packet, 0)
-            .map_err(js)?;
+            .map_err(|error| js(format!("Ordered tessellation raster: {error:?}")))?;
         let stage_tessellation = device
             .create_texture_2d(
                 Texture2DDesc {
@@ -2207,7 +2209,7 @@ impl Probe {
         ctx.set_viewport(None).map_err(js)?;
         ctx.set_pixel_shader(None).map_err(js)?;
         ctx.draw_instanced_indirect(renderer, &packet, 0)
-            .map_err(js)?;
+            .map_err(|error| js(format!("Ordered tessellation without raster: {error:?}")))?;
         let expected: [u32; 2] = if counted {
             ctx.copy_structure_count(renderer, &staging, 0, &view)
                 .map_err(js)?;

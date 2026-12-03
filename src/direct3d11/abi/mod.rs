@@ -14,6 +14,7 @@ mod adapter;
 mod bindings;
 mod class_linkage;
 mod creation;
+mod dxgi_12_present;
 mod dxgi_capture;
 mod dxgi_resource12;
 mod frame;
@@ -134,6 +135,30 @@ pub trait Host {
         &self,
         _target: dxgi::MonitorTarget,
     ) -> Result<Box<dyn dxgi::CaptureSource>> {
+        Err(dxgi::Error::UNSUPPORTED.into())
+    }
+
+    fn dxgi_retain_core_window(
+        &mut self,
+        _interface: u64,
+    ) -> Result<Box<dyn dxgi::CoreWindowLease>> {
+        Err(Error::INVALID_CALL)
+    }
+
+    fn dxgi_publish_core_window(
+        &mut self,
+        _window: u64,
+        _iid: [u8; 16],
+        _output: u64,
+    ) -> Result<()> {
+        Err(NO_INTERFACE)
+    }
+
+    fn dxgi_register_notification(
+        &mut self,
+        _target: dxgi::NotificationTarget,
+        _stereo: bool,
+    ) -> Result<Box<dyn std::any::Any>> {
         Err(dxgi::Error::UNSUPPORTED.into())
     }
 
@@ -299,6 +324,17 @@ impl Object {
             Some(requested)
         } else if matches!(self, Self::Device(_)) && Interface::DxgiDevice1.derives(requested) {
             Some(Interface::DxgiDevice1)
+        } else if matches!(
+            (self, requested),
+            (Self::Device(_), Interface::DxgiDevice2)
+                | (
+                    Self::Factory(_),
+                    Interface::DxgiFactory2 | Interface::DxgiDisplayControl
+                )
+                | (Self::Adapter(_), Interface::DxgiAdapter2)
+                | (Self::SwapChain(_), Interface::DxgiSwapChain1)
+        ) {
+            Some(requested)
         } else if matches!(self, Self::Monitor(_)) && requested == Interface::DxgiOutput1 {
             Some(Interface::DxgiOutput1)
         } else if primary.derives(Interface::Resource)

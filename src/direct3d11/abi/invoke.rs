@@ -79,6 +79,27 @@ impl Process {
                 self.factory_create_swap_chain(host, renderer, &factory, args)
                     .await
             }
+            Object::Factory(factory) if reference.interface == Interface::DxgiDisplayControl => {
+                match slot {
+                    3 => {
+                        args.count(0)?;
+                        Ok(0)
+                    }
+                    4 => {
+                        args.count(1)?;
+                        factory.set_stereo_request(args.u32(0) != 0);
+                        Ok(0)
+                    }
+                    _ => Err(NOT_IMPLEMENTED),
+                }
+            }
+            Object::Factory(factory) if slot == 17 => {
+                self.dxgi_shared_resource_luid(host, &factory, args)
+            }
+            Object::Factory(factory) if matches!(slot, 14..=16 | 18..=24) => {
+                self.dxgi_factory2_present_call(host, renderer, &factory, slot, args)
+                    .await
+            }
             Object::Factory(factory) => self.dxgi_factory_call(host, &factory, slot, args),
             Object::Adapter(adapter) if slot == 7 => {
                 args.count(2)?;
@@ -108,104 +129,107 @@ impl Process {
                     _ => self.context_call(host, renderer, object, method, args),
                 }
             }
-            Object::SwapChain(chain) => match SwapChainMethod::from_slot(slot).unwrap() {
-                SwapChainMethod::Present
-                | SwapChainMethod::ResizeBuffers
-                | SwapChainMethod::ResizeTarget => {
-                    drop(chain);
-                    self.swap_chain_mut(host, renderer, reference, slot, args)
-                        .await
-                }
-                SwapChainMethod::GetDevice => {
-                    args.count(2)?;
-                    let iid = memory::iid(host, args[0])?;
-                    self.output(
-                        host,
-                        args[1],
-                        Object::Device(chain.borrow().device().clone()),
-                        iid,
-                    )?;
-                    Ok(0)
-                }
-                SwapChainMethod::GetParent => {
-                    args.count(2)?;
-                    let iid = memory::iid(host, args[0])?;
-                    let factory = chain
-                        .borrow()
-                        .device()
-                        .dxgi_device()
-                        .adapter()
-                        .parent()
-                        .clone();
-                    self.output(host, args[1], Object::Factory(factory), iid)?;
-                    Ok(0)
-                }
-                SwapChainMethod::GetBuffer => {
-                    args.count(3)?;
-                    let iid = memory::iid(host, args[1])?;
-                    let chain = chain.borrow();
-                    let buffer = chain
-                        .device()
-                        .texture_from_back_buffer(chain.dxgi().get_buffer(args.u32(0))?)?;
-                    self.output(host, args[2], Object::Texture2D(buffer), iid)?;
-                    Ok(0)
-                }
-                SwapChainMethod::GetDesc => {
-                    args.count(1)?;
-                    super::swap_chain::get_desc(host, args[0], chain.borrow().dxgi())
-                }
-                SwapChainMethod::GetContainingOutput => {
-                    args.count(1)?;
-                    let chain = chain.borrow();
-                    if let Some(state) = chain.dxgi().active_fullscreen() {
-                        if args[0] == 0 {
-                            return Err(Error::INVALID_CALL);
-                        }
+            Object::SwapChain(chain) if slot == 22 => {
+                drop(chain);
+                self.dxgi_present1(host, renderer, reference, args).await
+            }
+            Object::SwapChain(chain) if matches!(slot, 18..=21 | 23..=28) => {
+                self.dxgi_swap_chain1_call(host, &chain, slot, args)
+            }
+            Object::SwapChain(chain) => {
+                match SwapChainMethod::from_slot(slot).ok_or(NOT_IMPLEMENTED)? {
+                    SwapChainMethod::Present
+                    | SwapChainMethod::ResizeBuffers
+                    | SwapChainMethod::ResizeTarget => {
+                        drop(chain);
+                        self.swap_chain_mut(host, renderer, reference, slot, args)
+                            .await
+                    }
+                    SwapChainMethod::GetDevice => {
+                        args.count(2)?;
+                        let iid = memory::iid(host, args[0])?;
                         self.output(
                             host,
-                            args[0],
-                            Object::Monitor(state.monitor.clone()),
-                            Interface::DxgiOutput,
+                            args[1],
+                            Object::Device(chain.borrow().device().clone()),
+                            iid,
                         )?;
-                        return Ok(0);
+                        Ok(0)
                     }
-                    let dxgi::Output::Window { handle, .. } = chain.dxgi().desc().output else {
-                        return Err(Error::UNSUPPORTED);
-                    };
-                    self.monitor_output(
-                        host,
-                        chain.device().dxgi_device().adapter().parent(),
-                        dxgi::MonitorTarget::Window(handle),
-                        args[0],
-                    )
+                    SwapChainMethod::GetParent => {
+                        args.count(2)?;
+                        let iid = memory::iid(host, args[0])?;
+                        let factory = chain.borrow().dxgi().factory().clone();
+                        self.output(host, args[1], Object::Factory(factory), iid)?;
+                        Ok(0)
+                    }
+                    SwapChainMethod::GetBuffer => {
+                        args.count(3)?;
+                        let iid = memory::iid(host, args[1])?;
+                        let chain = chain.borrow();
+                        let buffer = chain
+                            .device()
+                            .texture_from_back_buffer(chain.dxgi().get_buffer(args.u32(0))?)?;
+                        self.output(host, args[2], Object::Texture2D(buffer), iid)?;
+                        Ok(0)
+                    }
+                    SwapChainMethod::GetDesc => {
+                        args.count(1)?;
+                        super::swap_chain::get_desc(host, args[0], chain.borrow().dxgi())
+                    }
+                    SwapChainMethod::GetContainingOutput => {
+                        args.count(1)?;
+                        let chain = chain.borrow();
+                        if let Some(state) = chain.dxgi().active_fullscreen() {
+                            if args[0] == 0 {
+                                return Err(Error::INVALID_CALL);
+                            }
+                            self.output(
+                                host,
+                                args[0],
+                                Object::Monitor(state.monitor.clone()),
+                                Interface::DxgiOutput,
+                            )?;
+                            return Ok(0);
+                        }
+                        let dxgi::Output::Window { handle, .. } = chain.dxgi().desc().output else {
+                            return Err(Error::UNSUPPORTED);
+                        };
+                        self.monitor_output(
+                            host,
+                            chain.device().dxgi_device().adapter().parent(),
+                            dxgi::MonitorTarget::Window(handle),
+                            args[0],
+                        )
+                    }
+                    SwapChainMethod::GetFrameStatistics => {
+                        args.count(1)?;
+                        super::fullscreen::frame_statistics(host, chain.borrow().dxgi(), args[0])
+                    }
+                    SwapChainMethod::GetLastPresentCount => {
+                        args.count(1)?;
+                        memory::bytes(
+                            host,
+                            args[0],
+                            &chain.borrow().dxgi().present_count().to_le_bytes(),
+                        )
+                    }
+                    SwapChainMethod::SetFullscreenState => {
+                        args.count(2)?;
+                        self.set_fullscreen(
+                            host,
+                            chain.borrow_mut().dxgi_mut(),
+                            args.u32(0) != 0,
+                            args[1],
+                        )
+                    }
+                    SwapChainMethod::GetFullscreenState => {
+                        args.count(2)?;
+                        self.get_fullscreen(host, chain.borrow().dxgi(), args[0], args[1])
+                    }
+                    _ => Err(NOT_IMPLEMENTED),
                 }
-                SwapChainMethod::GetFrameStatistics => {
-                    args.count(1)?;
-                    super::fullscreen::frame_statistics(host, chain.borrow().dxgi(), args[0])
-                }
-                SwapChainMethod::GetLastPresentCount => {
-                    args.count(1)?;
-                    memory::bytes(
-                        host,
-                        args[0],
-                        &chain.borrow().dxgi().present_count().to_le_bytes(),
-                    )
-                }
-                SwapChainMethod::SetFullscreenState => {
-                    args.count(2)?;
-                    self.set_fullscreen(
-                        host,
-                        chain.borrow_mut().dxgi_mut(),
-                        args.u32(0) != 0,
-                        args[1],
-                    )
-                }
-                SwapChainMethod::GetFullscreenState => {
-                    args.count(2)?;
-                    self.get_fullscreen(host, chain.borrow().dxgi(), args[0], args[1])
-                }
-                _ => Err(NOT_IMPLEMENTED),
-            },
+            }
             Object::Buffer(buffer) => match slot {
                 3 => self.child_device(host, args, buffer.device()),
                 7 => {
@@ -285,36 +309,32 @@ impl Process {
         else {
             return Err(super::NO_INTERFACE);
         };
-        let chain = Rc::get_mut(chain)
-            .ok_or(Error::INVALID_CALL)?
-            .get_mut()
-            .dxgi_mut();
+        let chain = Rc::get_mut(chain).ok_or(Error::INVALID_CALL)?.get_mut();
         if slot == SwapChainMethod::ResizeTarget as u32 {
             args.count(1)?;
-            chain.device().check_renderer(renderer)?;
-            return super::swap_chain::resize_target(host, args[0], chain);
+            chain.dxgi().device().check_renderer(renderer)?;
+            return super::swap_chain::resize_target(host, args[0], chain.dxgi_mut());
         }
-        if let dxgi::Output::Window { handle, .. } = chain.desc().output {
-            chain.set_window_extent(host.window_extent(handle)?)?;
-        }
+        super::dxgi_12_present::update_window_extent(host, chain.dxgi_mut())?;
         if slot == SwapChainMethod::Present as u32 {
             args.count(2)?;
-            return Ok(
-                match chain.present(renderer, args.u32(0), args.u32(1)).await? {
-                    dxgi::PresentStatus::Occluded => 0x087a0001,
-                    _ => 0,
-                },
-            );
+            let status = chain.present(renderer, args.u32(0), args.u32(1)).await?;
+            return Ok(super::dxgi_12_present::present_status(status));
         }
         args.count(5)?;
         let flags = args.u32(4);
-        creation::validate_swap_chain_flags(host, flags)?;
+        if chain.dxgi().details().versioned {
+            super::dxgi_12_present::validate_flags(host, flags)?;
+        } else {
+            creation::validate_swap_chain_flags(host, flags)?;
+        }
         let format = if args.u32(3) == 0 {
             None
         } else {
             Some(creation::format(args.u32(3))?)
         };
         chain
+            .dxgi_mut()
             .resize_buffers_with_flags(
                 renderer,
                 dxgi::ResizeBuffers {

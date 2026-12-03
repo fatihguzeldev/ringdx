@@ -294,8 +294,45 @@ impl Interface {
             Self::DxgiFactory => const { &[h(3), h(3), h(2), h(4), h(3)] },
             Self::DxgiDevice => const { &[h(2), h(6), h(4), h(2), h(2)] },
             Self::DxgiFactory1 => const { &[h(3), u(1)] },
+            Self::DxgiFactory2 => {
+                const {
+                    &[
+                        u(1),
+                        h(7),
+                        h(6),
+                        h(3),
+                        h(4),
+                        h(3),
+                        v(2),
+                        h(4),
+                        h(3),
+                        v(2),
+                        h(5),
+                    ]
+                }
+            }
+            Self::DxgiDisplayControl => const { &[u(1), v(2)] },
+            Self::DxgiSwapChain1 => {
+                const {
+                    &[
+                        h(2),
+                        h(2),
+                        h(2),
+                        h(3),
+                        h(4),
+                        u(1),
+                        h(2),
+                        h(2),
+                        h(2),
+                        h(2),
+                        h(2),
+                    ]
+                }
+            }
             Self::DxgiAdapter1 => const { &[h(2)] },
+            Self::DxgiAdapter2 => const { &[h(2)] },
             Self::DxgiDevice1 => const { &[h(2), h(2)] },
+            Self::DxgiDevice2 => const { &[h(4), h(4), h(2)] },
         }
     }
 }

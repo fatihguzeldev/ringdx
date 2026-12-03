@@ -105,9 +105,9 @@ impl Process {
                 )?;
                 Ok(0)
             }
-            8 | 10 => {
+            8 | 10 | 11 => {
                 args.count(1)?;
-                adapter_description(host, adapter, args[0], slot == 10)
+                adapter_description(host, adapter, args[0], slot)
             }
             9 => {
                 args.count(2)?;
@@ -188,14 +188,14 @@ fn adapter_description(
     host: &mut impl Host,
     adapter: &Adapter,
     address: u64,
-    extended: bool,
+    slot: u32,
 ) -> Result<u64> {
     if address == 0 {
         return Err(Error::INVALID_CALL.into());
     }
     let pointer = memory::pointer_bytes(host);
     let metadata = adapter.desc1();
-    let mut bytes = [0; 312];
+    let mut bytes = [0; 320];
     for (target, value) in bytes[..256].chunks_exact_mut(2).zip(metadata.description()) {
         target.copy_from_slice(&value.to_le_bytes());
     }
@@ -219,9 +219,10 @@ fn adapter_description(
     }
     let mut size = luid + 8;
     bytes[luid..size].copy_from_slice(&adapter.desc().luid.to_le_bytes());
-    if extended {
+    if slot >= 10 {
         bytes[size..size + 4].copy_from_slice(&metadata.flags().to_le_bytes());
-        size = (size + 4).next_multiple_of(pointer);
+        let preemption_fields = if slot == 11 { 8 } else { 0 };
+        size = (size + 4 + preemption_fields).next_multiple_of(pointer);
     }
     memory::bytes(host, address, &bytes[..size])
 }

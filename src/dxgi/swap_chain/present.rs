@@ -269,7 +269,13 @@ impl SwapChain {
         if test {
             if let Some(handle) = window {
                 renderer
-                    .with_present_window(handle, 0, |_| Ok(()))
+                    .with_present_window(handle, 0, |renderer| {
+                        if flip {
+                            renderer.validate_flip_target(self.details.alpha_mode)
+                        } else {
+                            Ok(())
+                        }
+                    })
                     .map_err(|error| self.device.render_error(error))?;
             }
             return Ok(PresentStatus::Tested);

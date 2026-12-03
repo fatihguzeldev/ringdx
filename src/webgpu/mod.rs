@@ -1278,6 +1278,14 @@ impl Render for Renderer {
             self.present_transformed(image, rotation, gamma)
         }
     }
+    fn validate_flip_target(&self, alpha: u32) -> Result<()> {
+        let output = self.outputs.current().ok_or(RenderError::Unsupported)?;
+        if output.clock.is_none() {
+            return Err(RenderError::Unsupported);
+        }
+        output.target.supported_alpha(alpha)
+    }
+
     fn present_flip_image(
         &mut self,
         image: &Image,

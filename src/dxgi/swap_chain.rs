@@ -250,7 +250,13 @@ impl Factory {
         let desc = checked_desc(renderer, desc, details)?;
         if let Output::Window { handle, .. } = desc.output {
             renderer
-                .with_present_window(handle, 0, |_| Ok(()))
+                .with_present_window(handle, 0, |renderer| {
+                    if desc.effect == SwapEffect::FlipSequential {
+                        renderer.validate_flip_target(details.alpha_mode)
+                    } else {
+                        Ok(())
+                    }
+                })
                 .map_err(|error| device.render_error(error))?;
         }
         let window_lease = if desc.effect == SwapEffect::FlipSequential
@@ -334,7 +340,9 @@ impl SwapChain {
                 return Err(Error::INVALID_CALL);
             }
             renderer
-                .with_present_window(handle, 0, |_| Ok(()))
+                .with_present_window(handle, 0, |renderer| {
+                    renderer.validate_flip_target(self.details.alpha_mode)
+                })
                 .map_err(|error| self.device.render_error(error))?;
         }
         self.output = output;

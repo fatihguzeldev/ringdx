@@ -605,6 +605,10 @@ pub trait Renderer {
         }
     }
 
+    fn validate_flip_target(&self, _alpha: u32) -> Result<(), RenderError> {
+        Ok(())
+    }
+
     /// Submit a flip-model frame for a later compositor opportunity. The receipt
     /// retains its source until GPU preparation and the compositor have retired it.
     fn present_flip_image(

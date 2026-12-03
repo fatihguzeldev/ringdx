@@ -730,3 +730,50 @@ fn output1_enumerates_only_host_stereo_modes_and_matches_the_requested_kind() {
     assert_eq!(&host.memory[128..132], &64u32.to_le_bytes());
     assert_eq!(&host.memory[156..160], &[0; 4]);
 }
+
+#[test]
+fn dxgi_virtual_stereo_window_cookies_unregister_only_as_stereo() {
+    let mut guest = Guest::new(PointerWidth::Bits32);
+    let mut renderer = Backend;
+    let factory = factory();
+    let mut process = Process::new(factory.clone());
+    let pointer = guest.base + 16;
+    let output = guest.base + 32;
+    process
+        .output(
+            &mut guest,
+            pointer,
+            Object::Factory(factory),
+            Interface::DxgiFactory2,
+        )
+        .unwrap();
+    let reference = address(&guest, 16);
+    assert_eq!(
+        ready(process.invoke(&mut guest, &mut renderer, reference, 14, &[])),
+        Ok(0)
+    );
+    assert_eq!(
+        ready(process.invoke(
+            &mut guest,
+            &mut renderer,
+            reference,
+            18,
+            &[1, 0x401, output]
+        )),
+        Ok(0)
+    );
+    let cookie = u64::from(u32::from_le_bytes(guest.memory[32..36].try_into().unwrap()));
+    assert_ne!(cookie, 0);
+    assert_eq!(
+        ready(process.invoke(&mut guest, &mut renderer, reference, 23, &[cookie])),
+        Err(Error::INVALID_CALL)
+    );
+    assert_eq!(
+        ready(process.invoke(&mut guest, &mut renderer, reference, 20, &[cookie])),
+        Ok(0)
+    );
+    assert_eq!(
+        ready(process.invoke(&mut guest, &mut renderer, reference, 20, &[cookie])),
+        Err(Error::INVALID_CALL)
+    );
+}

@@ -190,10 +190,18 @@ pub trait Host {
 
     fn dxgi_register_notification(
         &mut self,
-        _target: dxgi::NotificationTarget,
-        _stereo: bool,
+        target: dxgi::NotificationTarget,
+        stereo: bool,
     ) -> Result<Box<dyn std::any::Any>> {
-        Err(dxgi::Error::UNSUPPORTED.into())
+        if !stereo {
+            return Err(dxgi::Error::UNSUPPORTED.into());
+        }
+        match target {
+            dxgi::NotificationTarget::Window { .. } => Ok(Box::new(())),
+            dxgi::NotificationTarget::Event(handle) => {
+                Ok(Box::new(self.dxgi_retain_queue_event(handle)?))
+            }
+        }
     }
 
     fn dxgi_display_modes(

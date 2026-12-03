@@ -193,6 +193,7 @@ pub const FORMAT2_UAV_ATOMIC_SIGNED_MIN_OR_MAX: u32 = 0x10;
 pub const FORMAT2_UAV_ATOMIC_UNSIGNED_MIN_OR_MAX: u32 = 0x20;
 pub const FORMAT2_UAV_TYPED_LOAD: u32 = 0x40;
 pub const FORMAT2_UAV_TYPED_STORE: u32 = 0x80;
+pub const FORMAT2_OUTPUT_MERGER_LOGIC_OP: u32 = 0x100;
 
 pub const FEATURE_THREADING: u32 = 0;
 pub const FEATURE_DOUBLES: u32 = 1;
@@ -337,6 +338,7 @@ impl Default for FormatSupport {
 
 impl FormatSupport {
     pub(super) fn for_renderer(renderer: &impl Renderer) -> Self {
+        let output_logic = renderer.supports_output_logic();
         Self {
             modern_draw: renderer.supports_modern_draw(),
             shader_buffer_views: renderer.supports_shader_buffer_views(),
@@ -362,10 +364,19 @@ impl FormatSupport {
                 } else {
                     0
                 };
+                let roles = texture_roles(support);
+                let logic_op = if output_logic
+                    && roles & FORMAT_RENDER_TARGET != 0
+                    && matches!(format, PixelFormat::Typed(format) if matches!(format as u32, 3 | 7 | 12 | 17 | 25 | 30 | 36 | 42 | 50 | 57 | 62))
+                {
+                    FORMAT2_OUTPUT_MERGER_LOGIC_OP
+                } else {
+                    0
+                };
                 TextureCapabilities {
-                    roles: texture_roles(support),
+                    roles,
                     eight_samples: support.sample_count_eight,
-                    support2: atomics
+                    support2: atomics | logic_op
                         | (if support.typed_uav_load {
                             FORMAT2_UAV_TYPED_LOAD
                         } else {
@@ -407,13 +418,15 @@ impl FormatSupport {
     }
 
     pub(super) fn supports2(&self, level: Option<FeatureLevel>, format: u32) -> u32 {
-        if level.is_some_and(|level| level < FeatureLevel::Level11_0) {
-            return 0;
-        }
+        let mask = match level {
+            Some(level) if level <= FeatureLevel::Level9_3 => 0,
+            Some(level) if level < FeatureLevel::Level11_0 => FORMAT2_OUTPUT_MERGER_LOGIC_OP,
+            _ => u32::MAX,
+        };
         TEXTURE_FORMATS
             .iter()
             .position(|&(dxgi, _)| dxgi == format)
-            .map_or(0, |index| self.textures[index].support2)
+            .map_or(0, |index| self.textures[index].support2 & mask)
     }
 
     pub(super) fn supports(&self, level: Option<FeatureLevel>, format: u32) -> u32 {
@@ -714,6 +727,31 @@ impl Device {
                 self.2.formats.supports2(self.feature_level(), format)
             };
             data[4..].copy_from_slice(&value.to_le_bytes());
+        } else if feature == FEATURE_D3D11_OPTIONS {
+            let transfers = self.2.versioned_transfers;
+            let logic = self.2.output_logic
+                && self
+                    .feature_level()
+                    .is_none_or(|level| level >= FeatureLevel::Level10_0);
+            let supported = [
+                logic,     // OutputMergerLogicOp
+                false,     // UAVOnlyRenderingForcedSampleCount
+                transfers, // DiscardAPIsSeenByDriver
+                transfers, // FlagsForUpdateAndCopySeenByDriver
+                transfers, // ClearView
+                transfers, // CopyWithOverlap
+                transfers, // ConstantBufferPartialUpdate
+                transfers, // ConstantBufferOffsetting
+                transfers, // MapNoOverwriteOnDynamicConstantBuffer
+                false,     // MapNoOverwriteOnDynamicBufferSRV
+                false,     // MultisampleRTVWithForcedSampleCountOne
+                false,     // SAD4ShaderInstructions
+                false,     // ExtendedDoublesShaderInstructions
+                false,     // ExtendedResourceSharing
+            ];
+            for (bytes, value) in data.chunks_exact_mut(4).zip(supported) {
+                bytes.copy_from_slice(&u32::from(value).to_le_bytes());
+            }
         } else {
             data.fill(0);
         }

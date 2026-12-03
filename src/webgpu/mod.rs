@@ -1018,6 +1018,10 @@ impl Render for Renderer {
         true
     }
 
+    fn supports_versioned_transfers(&self) -> bool {
+        self.limits.max_storage_buffers_per_shader_stage >= 2
+    }
+
     fn supports_output_logic(&self) -> bool {
         self.supports_counted_draws_without_uavs()
     }

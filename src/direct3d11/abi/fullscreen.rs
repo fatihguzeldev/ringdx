@@ -108,7 +108,7 @@ pub(super) fn enter_fullscreen(
     if chain
         .fullscreen
         .as_ref()
-        .is_some_and(|state| !state.lease.is_active())
+        .is_some_and(|state| !state.lease.is_active() || !state.claim.is_live())
     {
         chain.fullscreen = None;
     }

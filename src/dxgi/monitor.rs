@@ -27,10 +27,6 @@ pub(crate) struct Monitor {
 }
 
 impl Monitor {
-    pub fn new(adapter: Adapter, handle: u64) -> Self {
-        Self::with_state(adapter, handle, Rc::default())
-    }
-
     pub fn with_state(adapter: Adapter, handle: u64, state: Rc<RefCell<OutputState>>) -> Self {
         Self {
             adapter,

@@ -230,7 +230,7 @@ impl SwapChain {
     pub(crate) fn active_fullscreen(&self) -> Option<&FullscreenState> {
         self.fullscreen
             .as_ref()
-            .filter(|state| state.lease.is_active())
+            .filter(|state| state.lease.is_active() && state.claim.is_live())
     }
 
     pub fn generation(&self) -> u64 {

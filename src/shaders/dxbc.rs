@@ -1324,7 +1324,6 @@ impl Shader {
             || !self.program.storage_textures.is_empty()
     }
 
-    #[cfg(target_arch = "wasm32")]
     pub(crate) fn has_global_uav_fence(&self) -> bool {
         self.program.global_uav_fence
     }

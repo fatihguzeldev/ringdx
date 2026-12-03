@@ -180,6 +180,11 @@ fn extended_unordered_access_slots_require_feature_level_11_1() {
                 expected
             );
         }
+        let hull = dxbc_fixtures::fence_only_hull_shader();
+        assert_eq!(
+            device.create_hull_shader(&hull).err(),
+            (!extended).then_some(Error::UNSUPPORTED),
+        );
         for slot in [7, 63] {
             let supported = slot == 7 || extended;
             assert_eq!(

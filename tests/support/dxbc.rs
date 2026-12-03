@@ -3783,26 +3783,32 @@ pub fn patch_only_tessellation_with_subsets(rows: u32) -> (Vec<u8>, Vec<u8>) {
 
 #[allow(dead_code)]
 pub fn atomic_tessellation_shaders() -> (Vec<u8>, Vec<u8>) {
-    patch_only_tessellation_effect(0, Some(PreRasterEffect::Raw))
+    patch_only_tessellation_effect(0, Some(PreRasterEffect::Raw), false)
 }
 
 #[allow(dead_code)]
 pub fn counted_tessellation_shaders() -> (Vec<u8>, Vec<u8>) {
-    patch_only_tessellation_effect(0, Some(PreRasterEffect::Counted))
+    patch_only_tessellation_effect(0, Some(PreRasterEffect::Counted), false)
 }
 
 #[allow(dead_code)]
 pub fn typed_uav_tessellation_shaders() -> (Vec<u8>, Vec<u8>) {
-    patch_only_tessellation_effect(0, Some(PreRasterEffect::Typed))
+    patch_only_tessellation_effect(0, Some(PreRasterEffect::Typed), false)
+}
+
+#[allow(dead_code)]
+pub fn fence_only_hull_shader() -> Vec<u8> {
+    patch_only_tessellation_effect(0, None, true).0
 }
 
 fn patch_only_tessellation(rows: u32, atomic: bool) -> (Vec<u8>, Vec<u8>) {
-    patch_only_tessellation_effect(rows, atomic.then_some(PreRasterEffect::Raw))
+    patch_only_tessellation_effect(rows, atomic.then_some(PreRasterEffect::Raw), false)
 }
 
 fn patch_only_tessellation_effect(
     rows: u32,
     atomic: Option<PreRasterEffect>,
+    fence_only: bool,
 ) -> (Vec<u8>, Vec<u8>) {
     let patch = [
         ("SV_TessFactor", 13, 0),
@@ -3882,6 +3888,9 @@ fn patch_only_tessellation_effect(
     if atomic == Some(PreRasterEffect::Typed) {
         hull = use_texture_atomics(hull);
         domain = use_texture_atomics(domain);
+    }
+    if fence_only {
+        hull.insert(hull.len() - 1, 0x0100_40be); // sync_uglobal
     }
     let input = if rows == 0 {
         [].as_slice()

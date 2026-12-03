@@ -33,9 +33,23 @@ impl Probe {
         let context = device.immediate_context();
         let shared = device.open_shared_resource(&registry, handle).map_err(js)?;
         let target = device.create_render_target_view(&shared).map_err(js)?;
+        let blit = reader
+            .create_surface(3, 2, desc.format, SurfaceKind::RenderTarget, Pool::Default, false)
+            .map_err(js)?;
         let before = self.renderer.statistics();
         context
             .clear_render_target_view(&mut self.renderer, &target, [1.0, 0.25, 0.0, 0.5])
+            .map_err(js)?;
+        reader
+            .color_fill(
+                &mut self.renderer,
+                &surface,
+                Some(Rect { left: 2, top: 0, right: 3, bottom: 2 }),
+                0xff0000ff,
+            )
+            .map_err(js)?;
+        reader
+            .stretch_rect(&mut self.renderer, &surface, None, &blit, None, 0)
             .map_err(js)?;
         context.flush(&mut self.renderer).map_err(js)?;
         let after = self.renderer.statistics();
@@ -57,16 +71,20 @@ impl Probe {
             )
             .map_err(js)?;
         reader
-            .get_render_target_data(&mut self.renderer, &surface, &read)
+            .get_render_target_data(&mut self.renderer, &blit, &read)
             .await
             .map_err(js)?;
         let correct = read
             .image()
-            .try_read(|bytes| bytes.chunks_exact(4).all(|p| p == [255, 64, 0, 128]))
+            .try_read(|bytes| {
+                bytes.chunks_exact(4).enumerate().all(|(i, pixel)| {
+                    pixel == if i % 3 == 2 { [0, 0, 255, 255] } else { [255, 64, 0, 128] }
+                })
+            })
             .map_err(js)?;
         if !correct || self.renderer.statistics().readbacks != before.readbacks + 1 {
             return Err(js(
-                "flushed D3D11 clear not visible in D3D9 native RGBA layout",
+                "D3D9Ex blit did not observe both ordered writes to shared RGBA storage",
             ));
         }
         context

@@ -325,6 +325,14 @@ struct FactoryState {
     local_capture_sessions: Rc<super::capture::CaptureSessions>,
     stereo_request: Cell<bool>,
     flip_windows: RefCell<HashMap<u64, Weak<()>>>,
+    creation_flags: u32,
+    diagnostics: RefCell<std::collections::VecDeque<Diagnostic>>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Diagnostic {
+    pub operation: &'static str,
+    pub status: u32,
 }
 
 #[derive(Clone)]
@@ -346,6 +354,14 @@ impl Factory {
     }
 
     fn from_snapshot(snapshot: Rc<Snapshot>, registry: Option<AdapterRegistry>) -> Self {
+        Self::from_snapshot_with_flags(snapshot, registry, 0)
+    }
+
+    fn from_snapshot_with_flags(
+        snapshot: Rc<Snapshot>,
+        registry: Option<AdapterRegistry>,
+        creation_flags: u32,
+    ) -> Self {
         Self(Rc::new(FactoryState {
             snapshot,
             registry,
@@ -356,7 +372,30 @@ impl Factory {
             local_capture_sessions: Rc::default(),
             stereo_request: Cell::default(),
             flip_windows: RefCell::default(),
+            creation_flags,
+            diagnostics: RefCell::default(),
         }))
+    }
+
+    pub fn creation_flags(&self) -> u32 {
+        self.0.creation_flags
+    }
+
+    pub fn next_diagnostic(&self) -> Option<Diagnostic> {
+        self.0.diagnostics.borrow_mut().pop_front()
+    }
+
+    pub(crate) fn diagnose(&self, operation: &'static str, status: u32) {
+        if self.creation_flags() & 1 == 0 {
+            return;
+        }
+        let mut records = self.0.diagnostics.borrow_mut();
+        if records.len() == 64 {
+            records.pop_front();
+        }
+        if records.try_reserve(1).is_ok() {
+            records.push_back(Diagnostic { operation, status });
+        }
     }
 
     pub(super) fn reserve_flip_window(&self, handle: u64) -> Result<Rc<()>> {
@@ -458,10 +497,22 @@ impl Factory {
     }
 
     pub(crate) fn at_current_snapshot(&self) -> Self {
-        self.0
-            .registry
-            .as_ref()
-            .map_or_else(|| self.clone(), AdapterRegistry::create_factory)
+        self.at_current_snapshot_with_flags(0)
+    }
+
+    pub(crate) fn at_current_snapshot_with_flags(&self, flags: u32) -> Self {
+        if let Some(registry) = &self.0.registry {
+            return Self::from_snapshot_with_flags(
+                registry.0.current.borrow().clone(),
+                Some(registry.clone()),
+                flags,
+            );
+        }
+        if flags == 0 && self.creation_flags() == 0 {
+            self.clone()
+        } else {
+            Self::from_snapshot_with_flags(self.0.snapshot.clone(), None, flags)
+        }
     }
 
     pub(crate) fn has_output_snapshot(&self) -> bool {

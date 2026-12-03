@@ -3,7 +3,7 @@ use crate::graphics::{ImageError, RenderError};
 mod adapter;
 pub use adapter::{
     Adapter, AdapterClass, AdapterDesc, AdapterMetadata, AdapterRegistry, AdapterSnapshot, Device,
-    DriverInterface, Factory, NotificationTarget,
+    Diagnostic, DriverInterface, Factory, NotificationTarget,
 };
 
 mod keyed;
@@ -20,6 +20,8 @@ pub use capture::{
 };
 mod frame_latency;
 pub use frame_latency::FrameLatencyEvent;
+mod decode;
+pub use decode::{DecodeBuffers, DecodeSwapChain, DecodedFrame};
 
 mod monitor;
 pub(crate) use monitor::Monitor;

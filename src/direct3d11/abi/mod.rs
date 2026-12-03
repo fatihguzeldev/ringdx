@@ -526,7 +526,7 @@ pub struct Process {
     dxgi_dcs: HashMap<u64, surface::DcLease>,
     dxgi_shared_handles:
         HashMap<crate::direct3d::programmed::SharedToken, super::SharedResourceHandle>,
-    capture_process: u64,
+    process_id: u64,
     capture_mappings: HashMap<u64, u64>,
 }
 
@@ -547,7 +547,7 @@ impl Process {
             mappings: HashMap::new(),
             dxgi_dcs: HashMap::new(),
             dxgi_shared_handles: HashMap::new(),
-            capture_process: LAST_PROCESS.fetch_add(1, Ordering::Relaxed),
+            process_id: LAST_PROCESS.fetch_add(1, Ordering::Relaxed),
             capture_mappings: HashMap::new(),
         }
     }

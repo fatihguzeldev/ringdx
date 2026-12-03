@@ -611,6 +611,69 @@ fn versioned_shared_resource_calls_preserve_rights_and_guest_identity() {
 }
 
 #[test]
+fn explicit_output_ownership_cannot_be_released_by_another_guest() {
+    let adapter = dxgi::AdapterDesc::new(1);
+    let monitor = dxgi::MonitorDesc {
+        adapter_luid: adapter.luid,
+        handle: 13,
+        device_name: [0; 32],
+        desktop_rect: [0, 0, 2, 2],
+        attached_to_desktop: true,
+        rotation: 1,
+    };
+    let registry =
+        dxgi::AdapterRegistry::new(vec![dxgi::AdapterSnapshot::new(adapter, vec![monitor])])
+            .unwrap();
+    let factory = registry.create_factory();
+    let adapter = factory.enum_adapter(0).unwrap();
+    let monitor = adapter.enum_output(0).unwrap();
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let mut backend = Backend;
+        let guest = || {
+            let mut process = Process::new(factory.clone());
+            let mut host = Guest::new(width);
+            let output = host.base + 8;
+            let device = host.base + 16;
+            process
+                .output(
+                    &mut host,
+                    output,
+                    Object::Monitor(monitor.clone()),
+                    Interface::DxgiOutput,
+                )
+                .unwrap();
+            process
+                .output(
+                    &mut host,
+                    device,
+                    Object::Device(Device::new(adapter.clone(), &backend)),
+                    Interface::DxgiDevice,
+                )
+                .unwrap();
+            let output = address(&host, 8);
+            let device = address(&host, 16);
+            (process, host, output, device)
+        };
+        let (mut a, mut host_a, output_a, device_a) = guest();
+        let (mut b, mut host_b, output_b, device_b) = guest();
+        ready(a.invoke(&mut host_a, &mut backend, output_a, 11, &[device_a, 0])).unwrap();
+        ready(b.invoke(&mut host_b, &mut backend, output_b, 12, &[])).unwrap();
+        assert_eq!(
+            ready(b.invoke(&mut host_b, &mut backend, output_b, 11, &[device_b, 0])),
+            Err(dxgi::Error::NOT_CURRENTLY_AVAILABLE.into())
+        );
+        ready(a.invoke(&mut host_a, &mut backend, output_a, 12, &[])).unwrap();
+        ready(b.invoke(&mut host_b, &mut backend, output_b, 11, &[device_b, 0])).unwrap();
+        ready(a.invoke(&mut host_a, &mut backend, output_a, 12, &[])).unwrap();
+        assert_eq!(
+            ready(a.invoke(&mut host_a, &mut backend, output_a, 11, &[device_a, 0])),
+            Err(dxgi::Error::NOT_CURRENTLY_AVAILABLE.into())
+        );
+        ready(b.invoke(&mut host_b, &mut backend, output_b, 12, &[])).unwrap();
+    }
+}
+
+#[test]
 fn desktop_duplication_admits_four_processes_across_factories_in_the_same_session() {
     let adapter = dxgi::AdapterDesc::new(1);
     let output = |handle| dxgi::MonitorDesc {

@@ -6044,10 +6044,12 @@ fn dxgi_output_wait_cancels_on_detach_and_mode_query_requires_its_session() {
         let waker = Waker::from(calls.clone());
         let mut cx = Context::from_waker(&waker);
         let unavailable = Err(dxgi::Error::NOT_CURRENTLY_AVAILABLE.into());
+        ready(process.invoke(&mut host, &mut backend, output, 11, &[device, 0])).unwrap();
+        let process_id = process.process_id;
         {
             let mut wait = std::pin::pin!(process.invoke(&mut host, &mut backend, output, 10, &[]));
             assert_eq!(wait.as_mut().poll(&mut cx), Poll::Pending);
-            monitor.release_ownership();
+            monitor.release_ownership(process_id);
             monitor_desc.desktop_rect[2] = 128;
             registry
                 .publish(vec![AdapterSnapshot::new(adapter_desc, vec![monitor_desc])])

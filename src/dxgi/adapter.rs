@@ -1135,9 +1135,12 @@ mod tests {
             foreign.create_factory().enum_adapter(0).unwrap(),
             &Cpu::default(),
         );
-        assert_eq!(ma.take_ownership(&gd), Err(Error::INVALID_CALL));
-        ma.take_ownership(&g1).unwrap();
-        assert_eq!(mb.take_ownership(&g2), Err(Error::NOT_CURRENTLY_AVAILABLE));
+        assert_eq!(ma.take_ownership(&gd, 1), Err(Error::INVALID_CALL));
+        ma.take_ownership(&g1, 1).unwrap();
+        assert_eq!(
+            mb.take_ownership(&g2, 2),
+            Err(Error::NOT_CURRENTLY_AVAILABLE)
+        );
         let original_capture = mb.capture_generation().unwrap();
 
         let mut changed = output(51, 10);
@@ -1151,7 +1154,10 @@ mod tests {
             .unwrap()
             .enum_output(0)
             .unwrap();
-        assert_eq!(mc.take_ownership(&g2), Err(Error::NOT_CURRENTLY_AVAILABLE));
+        assert_eq!(
+            mc.take_ownership(&g2, 2),
+            Err(Error::NOT_CURRENTLY_AVAILABLE)
+        );
         assert_eq!(mb.adapter.snapshot_monitor(10), Some(output(51, 10)));
         assert!(original_capture.is_complete());
         let current_capture = mc.capture_generation().unwrap();
@@ -1161,7 +1167,10 @@ mod tests {
             .publish(vec![AdapterSnapshot::new(desc, vec![])])
             .unwrap();
         assert!(current_capture.is_complete());
-        assert_eq!(mb.take_ownership(&g2), Err(Error::NOT_CURRENTLY_AVAILABLE));
+        assert_eq!(
+            mb.take_ownership(&g2, 2),
+            Err(Error::NOT_CURRENTLY_AVAILABLE)
+        );
         registry.publish(vec![first]).unwrap();
         let md = registry
             .create_factory()
@@ -1169,11 +1178,14 @@ mod tests {
             .unwrap()
             .enum_output(0)
             .unwrap();
-        md.take_ownership(&g2).unwrap();
-        assert_eq!(mb.take_ownership(&g2), Err(Error::NOT_CURRENTLY_AVAILABLE));
+        md.take_ownership(&g2, 2).unwrap();
+        assert_eq!(
+            mb.take_ownership(&g2, 2),
+            Err(Error::NOT_CURRENTLY_AVAILABLE)
+        );
         let weak = g2.downgrade();
         drop(g2);
         assert!(weak.upgrade().is_none());
-        md.take_ownership(&g1).unwrap();
+        md.take_ownership(&g1, 1).unwrap();
     }
 }

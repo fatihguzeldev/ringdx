@@ -137,7 +137,7 @@ impl Process {
         }
         let source = host.dxgi_capture_source(monitor.target())?;
         let session = monitor.adapter.parent().claim_capture(
-            self.capture_process,
+            self.process_id,
             monitor.clone(),
             dxgi.clone(),
             source,

@@ -190,12 +190,12 @@ impl Process {
                 if !output_description(host, monitor)?.attached_to_desktop {
                     return Err(dxgi::Error::NOT_CURRENTLY_AVAILABLE.into());
                 }
-                monitor.take_ownership(device.dxgi_device())?;
+                monitor.take_ownership(device.dxgi_device(), self.process_id)?;
                 Ok(0)
             }
             12 => {
                 args.count(0)?;
-                monitor.release_ownership();
+                monitor.release_ownership(self.process_id);
                 Ok(0)
             }
             13 => {

@@ -94,21 +94,27 @@ impl Monitor {
         Ok(())
     }
 
-    pub fn take_ownership(&self, device: &Device) -> Result<()> {
+    pub fn take_ownership(&self, device: &Device, process_id: u64) -> Result<()> {
         let mut state = self.state.borrow_mut();
         state.reset_lost();
         if device.adapter().desc().luid != self.adapter.desc().luid {
             return Err(Error::INVALID_CALL);
         }
         self.check_owner(device, &state)?;
+        if state.explicit.is_some_and(|owner| owner != process_id) {
+            return Err(Error::NOT_CURRENTLY_AVAILABLE);
+        }
         state.owner = Some(device.downgrade());
-        state.explicit = true;
+        state.explicit = Some(process_id);
         Ok(())
     }
 
-    pub fn release_ownership(&self) {
+    pub fn release_ownership(&self, process_id: u64) {
         let mut state = self.state.borrow_mut();
-        state.explicit = false;
+        if state.explicit != Some(process_id) {
+            return;
+        }
+        state.explicit = None;
         if !state.fullscreen {
             state.clear_claim();
         }
@@ -198,7 +204,7 @@ pub(crate) enum Scanout {
 #[derive(Default)]
 pub(crate) struct OutputState {
     owner: Option<WeakDevice>,
-    explicit: bool,
+    explicit: Option<u64>,
     fullscreen: bool,
     retired: bool,
     retirement: Option<BlitCompletion>,
@@ -220,7 +226,7 @@ impl OutputState {
 
     fn clear_claim(&mut self) {
         self.owner = None;
-        self.explicit = false;
+        self.explicit = None;
         self.fullscreen = false;
         self.frame = None;
         self.gamma = None;
@@ -274,7 +280,7 @@ impl Drop for OutputClaim {
         {
             return;
         }
-        if state.explicit {
+        if state.explicit.is_some() {
             state.fullscreen = false;
             state.frame = None;
             state.gamma = None;

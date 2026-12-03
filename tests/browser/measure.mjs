@@ -1261,6 +1261,7 @@ async function run() {
   await verify(candidate, "verify_d3d11_adjacency");
   await verify(candidate, "verify_d3d11_stream_output_queries");
   await verify(candidate, "verify_d3d11_extended_stage_constants");
+  await verify(candidate, "verify_d3d11_preraster_texture_uavs");
   await verify(candidate, "verify_d3d11_extended_stage_textures");
   await verify(candidate, "verify_d3d11_null_input");
   await verify(candidate, "verify_d3d11_vertex_bounds");

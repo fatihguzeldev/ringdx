@@ -74,6 +74,7 @@ mod browser {
     include!("modern_compute_textures.rs");
     include!("modern_typed_uav.rs");
     include!("modern_pixel_uav.rs");
+    include!("modern_preraster_texture_uav.rs");
 
     include!("modern_uav_counters.rs");
     include!("modern_indirect_draw.rs");

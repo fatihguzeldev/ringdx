@@ -79,7 +79,7 @@ impl Probe {
     }
 
     pub async fn verify_d3d11_coherent_compute_ranges(
-        &mut self, indirect: bool, maps: &js_sys::Function,
+        &mut self, mode: u32, depth: u32, maps: &js_sys::Function,
     ) -> Result<(), JsValue> {
         use ringdx::{
             direct3d11::{
@@ -92,7 +92,7 @@ impl Probe {
         let factory = Factory::new(vec![AdapterDesc::new(286)]).map_err(js)?;
         let device = Device::new(factory.enum_adapter(0).map_err(js)?, renderer);
         let context = device.immediate_context();
-        let [width, height, depth] = [113, 19, 9];
+        let [width, height] = [113, 19];
         let groups = width * height * depth;
         let words = groups * 2 + 1;
         let desc = BufferDesc {
@@ -104,16 +104,27 @@ impl Probe {
             bind: BufferBind(0), usage: BufferUsage::Staging(CpuAccess::Read), ..desc
         }, None).map_err(js)?;
         let shader = device.create_compute_shader(&modern_shader_bytes::coherent_compute_range_shader(width, height)).map_err(js)?;
-        context.set_compute_shader(Some(&shader)).map_err(js)?;
-        context.set_compute_unordered_access_view(0, Some(&view)).map_err(js)?;
-
-        let arguments = indirect.then(|| device.create_indirect_buffer(
-            BufferDesc { byte_width: 16, bind: BufferBind(0), usage: BufferUsage::Default },
-            None, Some(bytemuck::bytes_of(&[u32::MAX, width, height, depth])),
-        )).transpose().map_err(js)?;
         let count_maps = || maps.call0(&JsValue::UNDEFINED);
         let before_maps = count_maps()?;
         let readbacks = renderer.statistics().readbacks;
+        let opaque = mode == 2;
+        let arguments = (mode != 0).then(|| device.create_indirect_buffer(
+            BufferDesc {
+                byte_width: 16, bind: if opaque { BufferBind::UNORDERED_ACCESS } else { BufferBind(0) },
+                usage: BufferUsage::Default,
+            },
+            opaque.then_some(BufferLayout::Structured { stride: 4 }),
+            Some(bytemuck::bytes_of(&[u32::MAX, if opaque { 0 } else { width }, height, depth])),
+        )).transpose().map_err(js)?;
+        if let Some(args) = arguments.as_ref().filter(|_| opaque) {
+            let producer = device.create_compute_shader(&modern_shader_bytes::compute_add_structured_word(width)).map_err(js)?;
+            let argument_width = device.create_buffer_unordered_access_view(args, 1..2).map_err(js)?;
+            context.set_compute_shader(Some(&producer)).map_err(js)?;
+            context.set_compute_unordered_access_view(0, Some(&argument_width)).map_err(js)?;
+            context.dispatch(renderer, [1, 1, 1]).map_err(js)?;
+        }
+        context.set_compute_shader(Some(&shader)).map_err(js)?;
+        context.set_compute_unordered_access_view(0, Some(&view)).map_err(js)?;
         let scope = device.create_pipeline_statistics_query().map_err(js)?;
         context.begin_pipeline_statistics(&scope).map_err(js)?;
         if let Some(arguments) = arguments {
@@ -137,14 +148,14 @@ impl Probe {
             let i = i as u32;
             let expected = ((i / 2) << 10) | (i % (width * 2));
             if value != expected {
-                return Err(js(format!("Ordered direct invocation {i} returned {value}, expected {expected}")));
+                return Err(js(format!("Ordered invocation {i} returned {value}, expected {expected}")));
             }
         }
         map.unmap().map_err(js)?;
         let measured = observe_query(renderer, || context.get_pipeline_statistics(&scope)).await?;
         let expected = PipelineStatistics { cs_invocations: u64::from(groups) * 2, ..Default::default() };
         if measured != Some(expected) {
-            return Err(js(format!("Ordered direct dispatch invocations {measured:?}, wanted {expected:?}")));
+            return Err(js(format!("Ordered dispatch invocations {measured:?}, wanted {expected:?}")));
         }
         Ok(())
     }

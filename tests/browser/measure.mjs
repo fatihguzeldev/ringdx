@@ -818,20 +818,30 @@ async function run() {
   };
   try {
     const setBindGroup = GPUComputePassEncoder.prototype.setBindGroup;
+    const dispatchIndirect = GPUComputePassEncoder.prototype.dispatchWorkgroupsIndirect;
     const offsets = [];
+    let gpuRanges;
     GPUComputePassEncoder.prototype.setBindGroup = function (...args) {
       if (args[0] === 0 && args[2] && args[4] === 1) offsets.push(args[2][0]);
       return setBindGroup.apply(this, args);
     };
+    GPUComputePassEncoder.prototype.dispatchWorkgroupsIndirect = function (buffer, offset) {
+      if (buffer.label === "Direct3D coherent dispatch ranges") gpuRanges++;
+      return dispatchIndirect.call(this, buffer, offset);
+    };
     try {
-      for (const indirect of [false, true]) {
+      for (const mode of [0, 1, 2]) {
         offsets.length = 0;
-        await verify(candidate, "verify_d3d11_coherent_compute_ranges", indirect, () => mapRequests);
+        gpuRanges = 0;
+        await verify(candidate, "verify_d3d11_coherent_compute_ranges", mode, 9, () => mapRequests);
         if (offsets.length < 2 || offsets[0] !== 0 || offsets.some((offset, i) => i && offset <= offsets[i - 1]))
           throw Error(`Ordered dispatch did not advance its GPU range: ${offsets}`);
+        if (mode === 2 ? gpuRanges !== offsets.length : gpuRanges !== 0)
+          throw Error(`Dispatch mode ${mode} encoded ${gpuRanges} GPU-controlled ordered ranges`);
       }
     } finally {
       GPUComputePassEncoder.prototype.setBindGroup = setBindGroup;
+      GPUComputePassEncoder.prototype.dispatchWorkgroupsIndirect = dispatchIndirect;
     }
     await verify(candidate, "verify_d3d11_occlusion", () => mapRequests);
     await verify(candidate, "verify_d3d11_clip_distances", () => mapRequests);

@@ -235,19 +235,27 @@ impl Probe {
         let passed = observe_query(renderer, || context.get_occlusion_query_data(&query)).await?
             .ok_or_else(|| js("Dense tessellation returned no occlusion data"))?;
         if passed == 0 { return Err(js("Dense tessellation covered no samples")); }
-        let expected = if width == 3840 && patches > 4 {
+        if width == 3840 && patches > 4 {
             // Each even patch passes depth and covers half of the central half-width,
             // half-height rectangle. The integer 4K edges cover half its sample positions.
-            Some(u64::from(width) * u64::from(height) * u64::from(samples) / 8 * u64::from(patches.div_ceil(2)))
-        } else {
-            context.clear_depth_stencil_view(renderer, &depth, Some(1.0), None).map_err(js)?;
-            context.begin_occlusion_query(&query).map_err(js)?;
-            context.draw(renderer, 3 * patches, 0).map_err(js)?;
-            context.end_occlusion_query(renderer, &query).map_err(js)?;
-            observe_query(renderer, || context.get_occlusion_query_data(&query)).await?
-        };
+            let expected = u64::from(width) * u64::from(height) * u64::from(samples) / 8 * u64::from(patches.div_ceil(2));
+            if passed != expected {
+                return Err(js(format!("Opaque {patches}-patch tessellation covered {passed} samples, expected {expected}")));
+            }
+        }
+        context.clear_depth_stencil_view(renderer, &depth, Some(1.0), None).map_err(js)?;
+        let before_maps = map_count()?;
+        let before_reads = renderer.statistics().readbacks;
+        context.begin_occlusion_query(&query).map_err(js)?;
+        context.draw(renderer, 3 * patches, 0).map_err(js)?;
+        context.end_occlusion_query(renderer, &query).map_err(js)?;
+        renderer.wait().await.map_err(js)?;
+        if renderer.statistics().readbacks != before_reads || map_count()? != before_maps {
+            return Err(js("Dense direct tessellation mapped intermediates or query results"));
+        }
+        let expected = observe_query(renderer, || context.get_occlusion_query_data(&query)).await?;
         if expected != Some(passed) {
-            return Err(js(format!("Opaque {patches}-patch tessellation covered {passed} samples, expected {expected:?}")));
+            return Err(js(format!("Opaque {patches}-patch tessellation covered {passed} samples, direct draw {expected:?}")));
         }
         Ok(js_sys::Array::of2(&timings, &JsValue::from_f64(passed as f64)))
     }

@@ -6144,3 +6144,74 @@ fn dxgi_capture_applies_the_rotation_selected_for_scanout() {
         assert_eq!(backend.captured_rotation, Some(expected_rotation));
     }
 }
+
+#[test]
+fn present1_decodes_native_width_guest_parameters_before_mutating_the_chain() {
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let mut host = Guest::new(width);
+        let mut renderer = Backend;
+        let factory = dxgi::Factory::new(vec![dxgi::AdapterDesc::new(1)]).unwrap();
+        let device = Device::new(factory.enum_adapter(0).unwrap(), &renderer);
+        let swap = ready(CreatedSwapChain::create(
+            &factory,
+            &mut renderer,
+            device,
+            dxgi::SwapChainDesc {
+                width: 4,
+                height: 2,
+                format: crate::graphics::PixelFormat::Abgr8888,
+                buffer_count: 3,
+                effect: dxgi::SwapEffect::FlipSequential,
+                output: dxgi::Output::Headless,
+            },
+            dxgi::SwapChainDetails::default(),
+        ))
+        .unwrap();
+        let shared = Rc::new(RefCell::new(swap));
+        let mut process = Process::new(factory);
+        let out = host.base + 16;
+        process
+            .output(
+                &mut host,
+                out,
+                Object::SwapChain(shared.clone()),
+                Interface::DxgiSwapChain1,
+            )
+            .unwrap();
+        drop(shared);
+        let swap = memory::pointer(&host, out).unwrap();
+        let word_bytes = |values: [u32; 4]| values.map(u32::to_le_bytes);
+        let dirty = host.store(96, word_bytes([2, 0, 3, 1]).as_flattened());
+        let scroll = host.store(128, word_bytes([1, 0, 4, 2]).as_flattened());
+        let offset = host.store(160, &[1, 0, 0, 0, 0, 0, 0, 0]);
+        let pointer = memory::pointer_bytes(&host);
+        let mut params = [0xa5; 32];
+        params[..4].copy_from_slice(&1u32.to_le_bytes());
+        for (field, pointer_value) in [dirty, scroll, offset].into_iter().enumerate() {
+            let start = (field + 1) * pointer;
+            params[start..start + pointer].copy_from_slice(&pointer_value.to_le_bytes()[..pointer]);
+        }
+        let parameters = host.store(32, &params[..4 * pointer]);
+        let invoke = |process: &mut Process, host: &mut Guest, renderer: &mut Backend| {
+            ready(process.invoke(
+                host,
+                renderer,
+                swap,
+                22,
+                &[0, u64::from(dxgi::PRESENT_TEST), parameters],
+            ))
+        };
+        assert_eq!(invoke(&mut process, &mut host, &mut renderer), Ok(0));
+        host.store(32 + 3 * pointer, &[0; 8][..pointer]);
+        assert_eq!(
+            invoke(&mut process, &mut host, &mut renderer),
+            Err(Error::INVALID_CALL)
+        );
+        let count = host.base + 192;
+        assert_eq!(
+            ready(process.invoke(&mut host, &mut renderer, swap, 17, &[count])),
+            Ok(0)
+        );
+        assert_eq!(memory::read::<4>(&host, count).unwrap(), [0; 4]);
+    }
+}

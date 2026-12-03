@@ -820,7 +820,7 @@ impl ImmediateContext {
 pub(super) struct TextureUpdate {
     first: PlaneUpdate,
     second: Option<Box<PlaneUpdate>>,
-    shared_storage: Option<TextureStorage>,
+    restricted_storage: Option<TextureStorage>,
 }
 
 struct PlaneUpdate {
@@ -847,8 +847,12 @@ impl TextureUpdate {
         Ok(Some(Self {
             first: PlaneUpdate::capture(first)?,
             second: second.map(PlaneUpdate::capture).transpose()?.map(Box::new),
-            shared_storage: matches!(&texture.storage, TextureStorage::Owned(allocation) if allocation.shared.is_some())
-                .then(|| texture.storage.clone()),
+            restricted_storage: matches!(
+                &texture.storage,
+                TextureStorage::Owned(allocation)
+                    if allocation.shared.is_some() || !allocation.shared_access.writable()
+            )
+            .then(|| texture.storage.clone()),
         }))
     }
 
@@ -857,7 +861,7 @@ impl TextureUpdate {
         context: &ImmediateContext,
         renderer: &mut impl Renderer,
     ) -> Result<()> {
-        if let Some(storage) = &self.shared_storage {
+        if let Some(storage) = &self.restricted_storage {
             storage.check_keyed_access(context.0.context_state(), true)?;
         }
         let planes = || std::iter::once(&self.first).chain(self.second.as_deref());

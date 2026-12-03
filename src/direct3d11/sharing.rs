@@ -820,6 +820,33 @@ mod tests {
     }
 
     #[test]
+    fn deferred_updates_cannot_write_read_only_capture_backings() {
+        let (mut renderer, device, _, _, _) = setup();
+        let image = Image::new(1, 1, PixelFormat::Argb8888).unwrap();
+        let capture = device.texture_from_capture(image.clone());
+        let mut deferred = device.create_deferred_context().unwrap();
+        deferred
+            .update_texture_2d(
+                &capture,
+                0,
+                None,
+                TextureData {
+                    bytes: &[1, 2, 3, 4],
+                    row_pitch: 4,
+                },
+            )
+            .unwrap();
+        let commands = deferred.finish_command_list().unwrap();
+        assert_eq!(
+            device
+                .immediate_context()
+                .execute_command_list(&mut renderer, &commands),
+            Err(Error(0x8007_0005)),
+        );
+        assert!(image.try_read(|bytes| bytes == [0; 4]).unwrap());
+    }
+
+    #[test]
     fn gdi_eligibility_follows_a_writable_shared_backing() {
         let (_, a, b, registry, original) = setup();
         let mut texture = a.create_texture_2d(original.desc(), None).unwrap();

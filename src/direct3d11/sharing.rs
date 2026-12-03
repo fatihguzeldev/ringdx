@@ -360,6 +360,7 @@ mod tests {
     struct Backend {
         loss: DeviceLoss,
         submissions: usize,
+        generated_mips: Vec<(u64, u64)>,
     }
 
     impl Renderer for Backend {
@@ -378,6 +379,17 @@ mod tests {
                 .target
                 .try_write(|bytes| bytes.copy_from_slice(&pixel))
                 .map_err(|_| RenderError::InvalidCall)
+        }
+
+        fn generate_mip(
+            &mut self,
+            source: &Image,
+            adjacent: Option<(&Image, f32)>,
+            dest: &Image,
+        ) -> std::result::Result<(), RenderError> {
+            assert!(adjacent.is_none());
+            self.generated_mips.push((source.id(), dest.id()));
+            Ok(())
         }
 
         fn submit_pending(&mut self) -> std::result::Result<(), RenderError> {
@@ -460,6 +472,64 @@ mod tests {
                 .is_err()
         );
         assert_eq!(a.image().id(), image);
+    }
+
+    #[test]
+    fn named_mip_generation_requires_the_key_and_preserves_subresource_order() {
+        let (mut backend, creator, consumer, shares, existing) = setup();
+        let mut texture = creator
+            .create_texture_2d_array(
+                Texture2DDesc {
+                    width: 2,
+                    height: 2,
+                    mip_levels: 2,
+                    ..existing.desc()
+                },
+                2,
+                None,
+            )
+            .unwrap();
+        shares.enable_nt_sharing(&mut texture).unwrap();
+        let name: Vec<_> = "Keyed Mips".encode_utf16().collect();
+        let _handle = shares
+            .create_resource_handle(&texture, SharedResourceAccess::READ_WRITE, Some(&name))
+            .unwrap();
+        let opened = shares
+            .open_resource_by_name(&consumer, &name, SharedResourceAccess::READ_WRITE)
+            .unwrap();
+        let readonly = shares
+            .open_resource_by_name(&consumer, &name, SharedResourceAccess::READ)
+            .unwrap();
+        let view = consumer.create_shader_resource_view(&opened, 0, 2).unwrap();
+        let readonly_view = consumer
+            .create_shader_resource_view(&readonly, 0, 2)
+            .unwrap();
+        let original_key = texture.keyed_mutex().unwrap();
+        let key = opened.keyed_mutex().unwrap();
+        let context = consumer.immediate_context();
+        original_key.try_acquire(0).unwrap();
+        assert_eq!(
+            context.generate_mips(&mut backend, &view),
+            Err(Error::INVALID_CALL)
+        );
+        assert!(backend.generated_mips.is_empty());
+
+        original_key.release(&mut backend, 1).unwrap();
+        key.try_acquire(1).unwrap();
+        context.generate_mips(&mut backend, &readonly_view).unwrap();
+        assert!(backend.generated_mips.is_empty());
+        context.generate_mips(&mut backend, &view).unwrap();
+        let pairs = [0, 1].map(|layer| {
+            let id = |mip| texture.storage.subresource(mip, layer).unwrap().id();
+            (id(0), id(1))
+        });
+        assert_eq!(backend.generated_mips, pairs);
+        key.release(&mut backend, 0).unwrap();
+        assert_eq!(
+            context.generate_mips(&mut backend, &view),
+            Err(Error::INVALID_CALL)
+        );
+        assert_eq!(backend.generated_mips, pairs);
     }
 
     #[test]

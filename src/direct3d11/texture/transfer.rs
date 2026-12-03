@@ -33,6 +33,7 @@ impl ImmediateContext {
         {
             return Ok(());
         }
+        resource.check_keyed_access(self.0.context_state(), true)?;
         let predicate = self.active_predication()?;
         let mut generate = |source, adjacent, dest| {
             let result = if let Some(predicate) = &predicate {

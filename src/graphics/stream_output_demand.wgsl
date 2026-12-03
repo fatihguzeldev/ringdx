@@ -1,5 +1,5 @@
 struct CaptureState {
-    cursors: vec4u,
+    cursors: array<vec2u, 4>,
     written: array<vec2u, 4>,
     needed: array<vec2u, 4>,
     arguments: array<u32, 5>,

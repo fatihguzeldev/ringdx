@@ -1332,3 +1332,187 @@ impl Probe {
         Ok(())
     }
 }
+
+#[wasm_bindgen]
+impl Probe {
+    pub async fn verify_stream_output_overflow_append(
+        &mut self,
+        maps: &js_sys::Function,
+    ) -> Result<(), JsValue> {
+        use ringdx::{
+            direct3d11::{
+                BufferBind, BufferDesc, BufferLayout, BufferUsage, CpuAccess, Device, MapMode,
+                STREAM_OUTPUT_APPEND, StreamOutputElement, StreamOutputStatistics,
+                StreamOutputTarget,
+            },
+            graphics::programmable::Assembly,
+        };
+        let renderer = &mut self.renderer;
+        let factory =
+            ringdx::dxgi::Factory::new(vec![ringdx::dxgi::AdapterDesc::new(103)]).map_err(js)?;
+        let device = Device::new(factory.enum_adapter(0).map_err(js)?, renderer);
+        let context = device.immediate_context();
+        let value = 37u32;
+        let source = modern_shader_bytes::stream_output_format_shader([[value; 4]; 3]);
+        let vertex = device.create_vertex_shader(&source).map_err(js)?;
+        let element = StreamOutputElement {
+            semantic: Some("UINT"),
+            semantic_index: 0,
+            first_component: 0,
+            components: 1,
+            output_slot: 0,
+        };
+        let wide = device
+            .create_geometry_shader_with_stream_output(&source, &[element], &[16], false)
+            .map_err(js)?;
+        let narrow = device
+            .create_geometry_shader_with_stream_output(&source, &[element], &[4], false)
+            .map_err(js)?;
+        context.set_vertex_shader(Some(&vertex)).map_err(js)?;
+        context.set_topology(Some(Assembly::Points)).map_err(js)?;
+
+        let initial = [0x75757575u32; 6];
+        let output = device
+            .create_buffer(
+                BufferDesc {
+                    byte_width: 24,
+                    bind: BufferBind::STREAM_OUTPUT,
+                    usage: BufferUsage::Default,
+                },
+                Some(bytemuck::bytes_of(&initial)),
+            )
+            .map_err(js)?;
+        let staging = device
+            .create_buffer(
+                BufferDesc {
+                    byte_width: 24,
+                    bind: BufferBind(0),
+                    usage: BufferUsage::Staging(CpuAccess::Read),
+                },
+                None,
+            )
+            .map_err(js)?;
+        let make_packet = |renderer: &mut Renderer, vertices| {
+            let packet = device
+                .create_indirect_buffer(
+                    BufferDesc {
+                        byte_width: 16,
+                        bind: BufferBind::UNORDERED_ACCESS,
+                        usage: BufferUsage::Default,
+                    },
+                    Some(BufferLayout::Structured { stride: 4 }),
+                    Some(bytemuck::bytes_of(&[0u32, 1, 0, 0])),
+                )
+                .map_err(js)?;
+            let view = device
+                .create_buffer_unordered_access_view(&packet, 0..1)
+                .map_err(js)?;
+            let shader = device
+                .create_compute_shader(&modern_shader_bytes::compute_add_structured_word(vertices))
+                .map_err(js)?;
+            context.set_compute_shader(Some(&shader)).map_err(js)?;
+            context
+                .set_compute_unordered_access_view(0, Some(&view))
+                .map_err(js)?;
+            context.dispatch(renderer, [1, 1, 1]).map_err(js)?;
+            context
+                .set_compute_unordered_access_view(0, None)
+                .map_err(js)?;
+            Ok::<_, JsValue>(packet)
+        };
+        let packets = [make_packet(renderer, 1)?, make_packet(renderer, 2)?];
+        let draw = |renderer: &mut Renderer, count, opaque| {
+            if opaque {
+                context.draw_instanced_indirect(renderer, &packets[count as usize - 1], 0)
+            } else {
+                context.draw(renderer, count, 0)
+            }
+            .map_err(js)
+        };
+        let bind = |offset| {
+            context
+                .set_stream_output_targets(&[Some(StreamOutputTarget {
+                    buffer: &output,
+                    offset,
+                })])
+                .map_err(js)
+        };
+        let map_count = || {
+            maps.call0(&JsValue::UNDEFINED)
+                .map(|count| count.as_f64().unwrap())
+        };
+
+        for (wide_opaque, narrow_opaque) in
+            [(false, false), (true, true), (false, true), (true, false)]
+        {
+            for (offset, count, overflowed) in [(0, 2, true), (12, 1, true), (0, 1, false)] {
+                let label = format!(
+                    "SO wide opaque={wide_opaque}, narrow opaque={narrow_opaque}, offset={offset}, count={count}"
+                );
+                context
+                    .update_buffer(&output, bytemuck::bytes_of(&initial))
+                    .map_err(js)?;
+                context.set_geometry_shader(Some(&wide)).map_err(js)?;
+                bind(offset)?;
+                let before = map_count()?;
+                let reads = renderer.statistics().readbacks;
+                draw(renderer, count, wide_opaque)?;
+                context.set_stream_output_targets(&[]).map_err(js)?;
+                context.set_geometry_shader(Some(&narrow)).map_err(js)?;
+                bind(STREAM_OUTPUT_APPEND)?;
+                let stats = device
+                    .create_stream_output_statistics(Some(0))
+                    .map_err(js)?;
+                context.begin_stream_output_statistics(&stats).map_err(js)?;
+                draw(renderer, 1, narrow_opaque)?;
+                context
+                    .end_stream_output_statistics(renderer, &stats)
+                    .map_err(js)?;
+                bind(20)?;
+                draw(renderer, 1, narrow_opaque)?;
+                renderer.wait().await.map_err(js)?;
+                if renderer.statistics().readbacks != reads || map_count()? != before {
+                    return Err(js(format!(
+                        "{label}: stream output mapped its cursor or arguments"
+                    )));
+                }
+                let measured = observe_query(renderer, || {
+                    context.get_stream_output_statistics_data(&stats)
+                })
+                .await?;
+                let expected = StreamOutputStatistics {
+                    primitives_written: u64::from(!overflowed),
+                    primitives_storage_needed: 1,
+                };
+                if measured != Some(expected) {
+                    return Err(js(format!(
+                        "{label}: append after overflow={overflowed} gave {measured:?}, expected {expected:?}"
+                    )));
+                }
+                context
+                    .copy_buffer_with_renderer(renderer, &staging, &output)
+                    .map_err(js)?;
+                let map = context
+                    .map_buffer_with_renderer(renderer, &staging, MapMode::Read)
+                    .await
+                    .map_err(js)?;
+                let mut expected = initial;
+                if offset == 0 {
+                    expected[0] = value;
+                }
+                if !overflowed {
+                    expected[4] = value;
+                }
+                expected[5] = value;
+                if map.bytes().unwrap() != bytemuck::bytes_of(&expected) {
+                    return Err(js(format!(
+                        "{label}: changed the wrong stream output bytes: {:?}",
+                        map.bytes()
+                    )));
+                }
+                map.unmap().map_err(js)?;
+            }
+        }
+        Ok(())
+    }
+}

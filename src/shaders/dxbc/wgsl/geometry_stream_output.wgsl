@@ -56,7 +56,7 @@ fn dx_capture_vertex(vertex: DemandOutputs, corner: u32, stream: u32) {
     for (var slot = 0u; slot < 4u; slot++) {
         let range = dx_capture_layout.fields_per_target[slot];
         if range.z != stream { continue; }
-        let base = (dx_capture_result.cursors[slot] + corner * dx_capture_layout.strides[slot]) / 4u;
+        let base = (dx_capture_result.cursors[slot].x + corner * dx_capture_layout.strides[slot]) / 4u;
         for (var field = range.x; field < range.y; field++) {
             let mapping = dx_capture_layout.fields[field];
             dx_capture_word(slot, base + mapping.y, vertex[mapping.x / 4u][mapping.x % 4u]);
@@ -82,10 +82,20 @@ fn geom_emit(
         if all(strides == vec4u()) { return count + 1u; }
         dx_capture_result.needed[stream] =
             dx_capture_add(dx_capture_result.needed[stream], vec2u(1u, 0u));
-        let available = dx_capture_layout.capacities
-            - min(dx_capture_result.cursors, dx_capture_layout.capacities);
         let bytes = strides * dx_geom_arity;
-        if all(available >= bytes) {
+        var blocked = false;
+        for (var slot = 0u; slot < 4u; slot++) {
+            if bytes[slot] == 0u { continue; }
+            let cursor = dx_capture_result.cursors[slot];
+            let capacity = dx_capture_layout.capacities[slot];
+            let available = capacity - min(cursor.x, capacity);
+            if available < bytes[slot] {
+                dx_capture_result.cursors[slot].y = 1u;
+                blocked = true;
+            }
+            blocked = blocked || cursor.y != 0u;
+        }
+        if !blocked {
             if dx_geom_arity == 3u {
                 dx_capture_vertex(dx_capture_earlier, 0u, stream);
                 if (dx_capture_length & 1u) == 0u {
@@ -99,7 +109,9 @@ fn geom_emit(
                 if dx_geom_arity == 2u { dx_capture_vertex(dx_capture_previous, 0u, stream); }
                 dx_capture_vertex(*values, dx_geom_arity - 1u, stream);
             }
-            dx_capture_result.cursors += bytes;
+            for (var slot = 0u; slot < 4u; slot++) {
+                dx_capture_result.cursors[slot].x += bytes[slot];
+            }
             dx_capture_result.written[stream] =
                 dx_capture_add(dx_capture_result.written[stream], vec2u(1u, 0u));
         }

@@ -324,7 +324,8 @@ impl Device {
                 layout,
                 indirect,
                 memory,
-                stream_cursor: stream_output.then(|| BufferMemory::new(Rc::from([0; 4]))),
+                stream_cursor: stream_output
+                    .then(|| BufferMemory::new(super::stream_output::cursor_contents(0))),
                 mapped: Cell::new(false),
             }),
         ))

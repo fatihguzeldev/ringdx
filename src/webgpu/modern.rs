@@ -1030,7 +1030,7 @@ impl Renderer {
         scopes: &[BufferMemory],
     ) -> Result<()> {
         self.live()?;
-        if cursor.size() != 4 || stride == 0 {
+        if cursor.size() != crate::graphics::modern::STREAM_OUTPUT_CURSOR_BYTES || stride == 0 {
             return Err(RenderError::InvalidCall);
         }
         let capacity = bytes.saturating_sub(offset) / stride;

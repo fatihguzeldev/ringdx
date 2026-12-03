@@ -153,6 +153,12 @@ impl Device {
     }
 }
 
+pub(super) fn cursor_contents(offset: u32) -> Rc<[u8]> {
+    let mut cursor = [0; modern::STREAM_OUTPUT_CURSOR_BYTES as usize];
+    cursor[..4].copy_from_slice(&offset.to_le_bytes());
+    Rc::from(cursor)
+}
+
 pub(super) fn reset_offsets(targets: &Targets) {
     for (resource, offset) in targets.iter().flatten() {
         if *offset != STREAM_OUTPUT_APPEND {
@@ -160,7 +166,7 @@ pub(super) fn reset_offsets(targets: &Targets) {
                 .stream_cursor
                 .as_ref()
                 .unwrap()
-                .replace_cpu_contents(Rc::from(offset.to_le_bytes()));
+                .replace_cpu_contents(cursor_contents(*offset));
         }
     }
 }

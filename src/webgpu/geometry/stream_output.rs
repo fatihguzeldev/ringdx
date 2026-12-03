@@ -2,7 +2,7 @@ use super::{Renderer, Result, bind, encode, kernel};
 use crate::{
     graphics::{
         PipelineStatistics, RenderError,
-        modern::{BufferMemory, Draw, GeometryDraw, StreamOutputLayout},
+        modern::{BufferMemory, Draw, GeometryDraw, STREAM_OUTPUT_CURSOR_BYTES, StreamOutputLayout},
         programmable::IndexWidth,
     },
     shaders::dxbc::{CAPTURE_SRV_ARENA_BINDING, ComputeConstantBuffer, ResourceStage},
@@ -20,8 +20,9 @@ use wgpu::util::DeviceExt;
 
 type Declaration = [[u32; 4]; 129];
 type DemandDeclaration = [[u32; 4]; 135];
-const PACKET_OFFSET: u64 = 80;
-const CAPTURE_STATE_BYTES: u64 = 192;
+const CURSOR_BYTES: u64 = STREAM_OUTPUT_CURSOR_BYTES as u64;
+const PACKET_OFFSET: u64 = 4 * CURSOR_BYTES + 64;
+const CAPTURE_STATE_BYTES: u64 = 208;
 const CAPTURE_MESH_BINDING: u32 = 10;
 const CAPTURE_IA_BINDINGS: [u32; 2] = [8, 6];
 
@@ -181,13 +182,13 @@ impl State {
             query: None,
             empty: device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("Direct3D unused stream output cursor"),
-                size: 4,
+                size: CURSOR_BYTES,
                 usage: wgpu::BufferUsages::STORAGE,
                 mapped_at_creation: false,
             }),
             plan: device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("Direct3D stream output write window"),
-                size: 32,
+                size: 36,
                 usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::INDIRECT,
                 mapped_at_creation: false,
             }),
@@ -533,7 +534,13 @@ impl Renderer {
         let mut slots: [&wgpu::Buffer; 4] = std::array::from_fn(|slot| &demand.dummy[slot]);
         for (slot, _, target, cursor) in &targets {
             slots[*slot] = target;
-            encoder.copy_buffer_to_buffer(cursor, 0, &demand.state, (*slot * 4) as u64, 4);
+            encoder.copy_buffer_to_buffer(
+                cursor,
+                0,
+                &demand.state,
+                *slot as u64 * CURSOR_BYTES,
+                CURSOR_BYTES,
+            );
         }
         let group_layout = pipeline.get_bind_group_layout(0);
         let index = index_source.as_ref().unwrap_or(&state.empty);
@@ -581,7 +588,13 @@ impl Renderer {
         });
         encode(encoder, &pipeline, &group, [1, 1]);
         for (slot, _, _, cursor) in &targets {
-            encoder.copy_buffer_to_buffer(&demand.state, (*slot * 4) as u64, cursor, 0, 4);
+            encoder.copy_buffer_to_buffer(
+                &demand.state,
+                *slot as u64 * CURSOR_BYTES,
+                cursor,
+                0,
+                CURSOR_BYTES,
+            );
         }
         if !queries.is_empty() {
             let mut query_params: [Option<wgpu::Buffer>; 5] = Default::default();

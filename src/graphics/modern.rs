@@ -117,6 +117,8 @@ pub struct StreamOutputSlot {
     pub components: Vec<[u32; 2]>,
 }
 
+pub(crate) const STREAM_OUTPUT_CURSOR_BYTES: u32 = 8;
+
 #[derive(Clone, Debug)]
 pub struct StreamOutputBuffer {
     pub memory: BufferMemory,

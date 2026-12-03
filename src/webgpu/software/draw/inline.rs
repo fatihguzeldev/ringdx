@@ -144,9 +144,6 @@ pub(super) fn input_layouts<'a>(draw: &'a Draw<'_>) -> &'a [VertexInput] {
 }
 
 pub(super) struct DrawBindings {
-    packet: wgpu::Buffer,
-    offset: u64,
-    size: u64,
     streams: Vec<wgpu::Buffer>,
     index: Option<wgpu::Buffer>,
     params: Option<wgpu::Buffer>,
@@ -236,38 +233,11 @@ pub(super) fn direct_vertex_buffers_fit(limits: &wgpu::Limits) -> bool {
     raster_srv_binding(0, BUFFER_SRV_SLOTS as u32) < limits.max_bindings_per_bind_group
 }
 
-pub(super) fn copy_indirect_packet(
-    renderer: &mut Renderer,
-    encoder: &mut wgpu::CommandEncoder,
-    source: &wgpu::Buffer,
-    offset: u64,
-    size: u64,
-) -> wgpu::Buffer {
-    let device = &renderer.device;
-    let packet = renderer
-        .software
-        .draw
-        .inline_packet
-        .get_or_insert_with(|| {
-            device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("Direct3D aligned software indirect arguments"),
-                size: 20,
-                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            })
-        })
-        .clone();
-    encoder.copy_buffer_to_buffer(source, offset, &packet, 0, size);
-    packet
-}
-
 impl DrawBindings {
     pub(super) fn new(
         renderer: &mut Renderer,
         encoder: &mut wgpu::CommandEncoder,
         draw: &Draw<'_>,
-        source: &wgpu::Buffer,
-        offset: u64,
         (mode, buffer_modes, stage_buffers): (
             Mode,
             [PixelBufferArena; 5],
@@ -275,37 +245,7 @@ impl DrawBindings {
         ),
         pending_arena: &mut Option<Rc<InlineArena>>,
     ) -> Result<Self> {
-        let size = if draw.indices.is_some() { 20 } else { 16 };
-        let aligned = offset.is_multiple_of(u64::from(
-            renderer.limits.min_storage_buffer_offset_alignment,
-        ));
-        // The pixel shader may update the original argument buffer through a UAV.
-        let mut writable = false;
-        if aligned {
-            for usage in &draw.pipeline.pixel_uavs {
-                if let Some(view) = draw
-                    .pixel_uavs
-                    .get(usage.slot as usize)
-                    .and_then(Option::as_ref)
-                    && renderer.realize_buffer_memory(&view.buffer)? == *source
-                {
-                    writable = true;
-                    break;
-                }
-            }
-        }
-        let (packet, offset) = if aligned && !writable {
-            (source.clone(), offset)
-        } else {
-            (
-                copy_indirect_packet(renderer, encoder, source, offset, size),
-                0,
-            )
-        };
         let mut bindings = Self {
-            packet,
-            offset,
-            size,
             streams: Vec::new(),
             index: None,
             params: None,
@@ -407,14 +347,6 @@ impl DrawBindings {
     }
 
     pub(super) fn append<'a>(&'a self, entries: &mut Vec<wgpu::BindGroupEntry<'a>>) {
-        entries.push(wgpu::BindGroupEntry {
-            binding: 6,
-            resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                buffer: &self.packet,
-                offset: self.offset,
-                size: wgpu::BufferSize::new(self.size),
-            }),
-        });
         if let Some(arena) = &self.geometry_constants {
             entries.push(wgpu::BindGroupEntry {
                 binding: GEOMETRY_CONSTANTS_BINDING,

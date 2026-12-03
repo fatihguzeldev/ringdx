@@ -1,3 +1,5 @@
+@group(0) @binding(6) var<storage, read> captured_arguments: array<u32>;
+
 @group(0) @binding(0) var<storage, read> captured: array<vec4<u32>>;
 const SOFTWARE_INLINE_VERTEX = false;
 
@@ -24,4 +26,30 @@ fn software_measure_clipping() -> bool { return true; }
 fn software_raster_begin(row: u32, instance: u32) -> u32 { return 1u; }
 fn software_raster_primitive(item: u32, row: u32, instance: u32, subprimitive: u32) -> SoftwarePrimitive {
     return primitive_page.rows[item];
+}
+
+@compute @workgroup_size(64)
+fn software_setup(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_workgroups) grid: vec3<u32>) {
+    let row = id.x + id.y * grid.x * 64u;
+    let rows = primitive_count();
+    if row == 0u {
+        primitive_page.row_count = rows;
+        software_count_input(rows);
+    }
+    if row >= rows { return; }
+    let primitive = software_build_primitive(row);
+    let wireframe = software_wireframe();
+    if primitive.lengths.x == 0u {
+        let edges = select(1u, 3u, wireframe);
+        for (var edge = 0u; edge < edges; edge++) {
+            primitive_page.rows[row * edges + edge].lengths.x = 0u;
+        }
+    } else if wireframe {
+        let edges = wireframe_edges(primitive);
+        for (var edge = 0u; edge < 3u; edge++) {
+            primitive_page.rows[row * 3u + edge] = edges[edge];
+        }
+    } else {
+        primitive_page.rows[row] = primitive;
+    }
 }

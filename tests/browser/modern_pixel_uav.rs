@@ -1169,7 +1169,7 @@ impl Probe {
             }))
             .map_err(js)?;
         let ps = device
-            .create_pixel_shader(&modern_shader_bytes::eight_pixel_raw_atomic_views())
+            .create_pixel_shader(&modern_shader_bytes::eight_pixel_raw_atomic_views(false))
             .map_err(js)?;
         context.set_pixel_shader(Some(&ps)).map_err(js)?;
         let packet = device
@@ -1446,6 +1446,102 @@ impl Probe {
             let map = context.map_buffer_with_renderer(renderer, &staging, MapMode::Read).await.map_err(js)?;
             if map.bytes().unwrap() != (index as u32 + 1).to_le_bytes() {
                 return Err(js(format!("Raw UAV {} received {:?}", index + 1, map.bytes())));
+            }
+            map.unmap().map_err(js)?;
+        }
+        Ok(())
+    }
+}
+
+#[wasm_bindgen]
+impl Probe {
+    pub async fn verify_opaque_eight_uav_depth(
+        &mut self,
+        maps: &js_sys::Function,
+    ) -> Result<(), JsValue> {
+        use ringdx::{
+            direct3d11::{
+                BufferBind, BufferDesc, BufferLayout, BufferUsage, CpuAccess, Device,
+                MapMode, OutputUav, OutputUavSlot, Texture2DDesc, TextureBind, TextureUsage,
+            },
+            dxgi::{AdapterDesc, Factory},
+            graphics::{Cull, modern::Viewport, programmable::Assembly},
+        };
+        let renderer = &mut self.renderer;
+        let factory = Factory::new(vec![AdapterDesc::new(291)]).map_err(js)?;
+        let adapter = factory.enum_adapter(0).map_err(js)?;
+        let device = if ringdx::graphics::Renderer::supports_counted_occlusion(renderer) {
+            Device::new(adapter, renderer)
+        } else {
+            Device::new(adapter, &CountedOcclusionProbe(renderer))
+        };
+        let context = device.immediate_context();
+        let depth = device.create_multisampled_texture_2d(Texture2DDesc {
+            width: 1, height: 1, mip_levels: 1, format: PixelFormat::Z32Float,
+            bind: TextureBind::DEPTH_STENCIL, usage: TextureUsage::Default,
+        }, 8).map_err(js)?;
+        let depth = device.create_depth_stencil_view(&depth, 0).map_err(js)?;
+        let vs = device.create_vertex_shader(&modern_shader_bytes::terminal_vertex_id_patch_input(0)).map_err(js)?;
+        let ps = device.create_pixel_shader(&modern_shader_bytes::eight_pixel_raw_atomic_views(true)).map_err(js)?;
+        let mut outputs = Vec::new();
+        let mut storage = Vec::new();
+        let guard = [77u32; 16];
+        for _ in 0..8 {
+            let buffer = device.create_storage_buffer(BufferDesc {
+                byte_width: 64, bind: BufferBind::UNORDERED_ACCESS, usage: BufferUsage::Default,
+            }, BufferLayout::Raw, Some(bytemuck::bytes_of(&guard))).map_err(js)?;
+            outputs.push(device.create_buffer_unordered_access_view(&buffer, 4..8).map_err(js)?);
+            storage.push(buffer);
+        }
+        let outputs = outputs.iter().map(|output| OutputUavSlot {
+            view: Some(OutputUav::Buffer(output)), initial_count: u32::MAX,
+        }).collect::<Vec<_>>();
+        let packet = device.create_indirect_buffer(
+            BufferDesc { byte_width: 16, bind: BufferBind::UNORDERED_ACCESS, usage: BufferUsage::Default },
+            Some(BufferLayout::Structured { stride: 4 }),
+            Some(bytemuck::bytes_of(&[0u32, 1, 0, 0])),
+        ).map_err(js)?;
+        let count = device.create_buffer_unordered_access_view(&packet, 0..1).map_err(js)?;
+        let producer = device.create_compute_shader(&modern_shader_bytes::compute_add_structured_word(3)).map_err(js)?;
+        context.set_compute_shader(Some(&producer)).map_err(js)?;
+        context.set_compute_unordered_access_view(0, Some(&count)).map_err(js)?;
+        context.dispatch(renderer, [1, 1, 1]).map_err(js)?;
+        context.set_compute_unordered_access_view(0, None).map_err(js)?;
+        let never_visible = device.create_occlusion_predicate().map_err(js)?;
+        context.begin_occlusion_predicate(&never_visible).map_err(js)?;
+        context.end_occlusion_predicate(renderer, &never_visible).map_err(js)?;
+        let mut deferred = device.create_deferred_context().map_err(js)?;
+        deferred.set_vertex_shader(Some(&vs)).map_err(js)?;
+        deferred.set_pixel_shader(Some(&ps)).map_err(js)?;
+        deferred.set_cull_mode(Cull::None).map_err(js)?;
+        deferred.set_viewport(Some(Viewport { x: -2., y: -2., width: 8., height: 8., near: 0., far: 1. })).map_err(js)?;
+        deferred.set_topology(Some(Assembly::Triangles)).map_err(js)?;
+        deferred.set_output_merger(Some((&[], Some(&depth))), Some((0, &outputs))).map_err(js)?;
+        deferred.clear_depth_stencil_view(&depth, Some(1.), None).map_err(js)?;
+        deferred.set_predication(Some(&never_visible), false).map_err(js)?;
+        deferred.draw_instanced_indirect(&packet, 0).map_err(js)?;
+        deferred.clear_depth_stencil_view(&depth, Some(1.), None).map_err(js)?;
+        deferred.set_predication(Some(&never_visible), true).map_err(js)?;
+        deferred.draw_instanced_indirect(&packet, 0).map_err(js)?;
+        let commands = deferred.finish_command_list().map_err(js)?;
+        let map_count = || maps.call0(&JsValue::UNDEFINED).map(|count| count.as_f64().unwrap());
+        let before_maps = map_count()?;
+        let reads = renderer.statistics().readbacks;
+        context.execute_command_list_with_readback(renderer, &commands, true).await.map_err(js)?;
+        renderer.wait().await.map_err(js)?;
+        if renderer.statistics().readbacks != reads || map_count()? != before_maps {
+            return Err(js("Predicated 8x raster replay mapped GPU control state"));
+        }
+        let staging = device.create_buffer(BufferDesc {
+            byte_width: 64, bind: BufferBind(0), usage: BufferUsage::Staging(CpuAccess::Read),
+        }, None).map_err(js)?;
+        for (slot, buffer) in storage.iter().enumerate() {
+            context.copy_buffer_with_renderer(renderer, &staging, buffer).map_err(js)?;
+            let map = context.map_buffer_with_renderer(renderer, &staging, MapMode::Read).await.map_err(js)?;
+            let mut expected = guard;
+            expected[5] += slot as u32 + 1;
+            if map.bytes().unwrap() != bytemuck::bytes_of(&expected) {
+                return Err(js(format!("Predicated 8x replay wrote the wrong data in UAV {slot}: {:?}", map.bytes())));
             }
             map.unmap().map_err(js)?;
         }

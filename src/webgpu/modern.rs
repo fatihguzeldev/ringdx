@@ -12,7 +12,12 @@ pub(in crate::webgpu) mod uniforms;
 pub(super) use input::guest_streams;
 pub(super) use input::pull::{InlineArena, RawMode as InlineArenaMode};
 
-use super::{Renderer, Resident, Result, compute::typed, image};
+use super::{
+    Renderer, Resident, Result,
+    compute::typed,
+    image,
+    software::{InlineArguments, InlinePacketKind},
+};
 use crate::graphics::{
     Image, PixelFormat, Rect, RenderError,
     modern::{
@@ -43,7 +48,6 @@ pub(super) struct State {
     uniforms: uniforms::Cache,
     draw_ids: draw_ids::Cache,
     demand: demand::State,
-    layered_indirect_packet: Option<wgpu::Buffer>,
     indirect_packets: [Option<CachedIndirect<Rc<[u8]>>>; 4],
     indirect_gpu: [Option<CachedIndirect<IndirectGpuPacket>>; 4],
     draw_auto: Option<wgpu::ComputePipeline>,
@@ -218,7 +222,7 @@ pub(super) struct IndirectRaster {
     primitive_ids: CapturedPrimitiveIds,
     raw_pull: Option<RawPull>,
     demand_vertex: Option<demand::Vertex>,
-    inline_software: bool,
+    inline_software: Option<InlinePacketKind>,
     output_layer: [u32; 2],
 }
 
@@ -259,7 +263,7 @@ impl IndirectRaster {
             primitive_ids,
             raw_pull: None,
             demand_vertex: None,
-            inline_software: false,
+            inline_software: None,
             output_layer: [0; 2],
         }
     }
@@ -709,8 +713,18 @@ impl Renderer {
                 .iter()
                 .flatten()
                 .any(|target| target.memory.id() == arguments.id());
-            let pinned = if aliased {
-                // Preserve the packet once before stream output overwrites its source.
+            let inline_page = if aliased && matches!(route, IndirectRoute::InlineSoftware) {
+                Some(self.prepare_inline_control_page(
+                    &mut encoder,
+                    &raster,
+                    &arguments_gpu,
+                    u64::from(key.offset),
+                ))
+            } else {
+                None
+            };
+            let pinned = if aliased && inline_page.is_none() {
+                // Preserve the native raster packet before stream output overwrites its source.
                 let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
                     label: Some("Direct3D stream output raster arguments"),
                     size: u64::from(key.size),
@@ -727,8 +741,7 @@ impl Renderer {
                     0,
                     u64::from(key.size),
                 );
-                let memory = self.adopt_buffer_memory(buffer.clone(), key.size)?;
-                Some((memory, buffer))
+                Some(self.adopt_buffer_memory(buffer, key.size)?)
             } else {
                 None
             };
@@ -745,22 +758,23 @@ impl Renderer {
             for memory in writes {
                 self.mark_buffer_memory_written(&memory);
             }
-            let (arguments, gpu, key) =
-                pinned
-                    .as_ref()
-                    .map_or((arguments, &arguments_gpu, key), |(memory, buffer)| {
-                        (
-                            memory,
-                            buffer,
-                            IndirectPacketKey::new(memory, &(0..key.size)),
-                        )
-                    });
             match route {
                 IndirectRoute::Gpu(raw) => {
+                    let (arguments, key) = pinned.as_ref().map_or((arguments, key), |memory| {
+                        (memory, IndirectPacketKey::new(memory, &(0..key.size)))
+                    });
                     self.render_native_indirect(&raster, arguments, key, scopes, raw)
                 }
                 IndirectRoute::InlineSoftware => {
-                    self.render_opaque_software(&raster, gpu.clone(), u64::from(key.offset), scopes)
+                    let packet = inline_page.map_or(
+                        (
+                            arguments_gpu,
+                            u64::from(key.offset),
+                            InlinePacketKind::Arguments,
+                        ),
+                        |(buffer, offset)| (buffer, offset, InlinePacketKind::ControlPage),
+                    );
+                    self.render_opaque_software(&raster, packet, scopes)
                 }
                 IndirectRoute::Cpu => unreachable!(),
             }
@@ -878,14 +892,17 @@ impl Renderer {
         scopes: &[BufferMemory],
     ) -> Result<()> {
         let buffer = self.realize_buffer_memory(arguments)?;
-        self.render_opaque_software(draw, buffer, u64::from(key.offset), scopes)
+        self.render_opaque_software(
+            draw,
+            (buffer, u64::from(key.offset), InlinePacketKind::Arguments),
+            scopes,
+        )
     }
 
     fn render_opaque_software(
         &mut self,
         draw: &Draw<'_>,
-        buffer: wgpu::Buffer,
-        offset: u64,
+        (buffer, offset, kind): (wgpu::Buffer, u64, InlinePacketKind),
         scopes: &[BufferMemory],
     ) -> Result<()> {
         let layer_count = draw.render_layers.layer_count();
@@ -897,7 +914,7 @@ impl Renderer {
             captured: None,
             primitive_ids: CapturedPrimitiveIds::default(),
             raw_pull: None,
-            inline_software: true,
+            inline_software: Some(kind),
             output_layer: [0; 2],
             demand_vertex: None,
         };
@@ -905,25 +922,15 @@ impl Renderer {
             return self.render_modern_draw(draw, scopes, Some(&indirect));
         }
 
-        // A pixel UAV fence orders the issuing invocation, so each layer can replay serially.
-        // Pin one argument packet before the first layer can publish a UAV or SO write.
-        self.flush()?;
-        let size = if draw.indices.is_some() { 20 } else { 16 };
-        let cached = self.modern.layered_indirect_packet.get_or_insert_with(|| {
-            self.device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("Direct3D layered indirect draw arguments"),
-                size: 20,
-                usage: wgpu::BufferUsages::STORAGE
-                    | wgpu::BufferUsages::COPY_DST
-                    | wgpu::BufferUsages::COPY_SRC,
-                mapped_at_creation: false,
-            })
-        });
-        let mut encoder = self.device.create_command_encoder(&Default::default());
-        encoder.copy_buffer_to_buffer(&indirect.buffer, offset, cached, 0, size);
-        self.queue.submit([encoder.finish()]);
-        indirect.buffer = cached.clone();
-        indirect.offset = 0;
+        if kind == InlinePacketKind::Arguments {
+            // Preserve one packet before the first layer can publish UAV or SO writes.
+            self.flush()?;
+            let mut encoder = self.device.create_command_encoder(&Default::default());
+            (indirect.buffer, indirect.offset) =
+                self.prepare_inline_control_page(&mut encoder, draw, &indirect.buffer, offset);
+            self.queue.submit([encoder.finish()]);
+            indirect.inline_software = Some(InlinePacketKind::ControlPage);
+        }
         for layer in 0..layer_count {
             indirect.output_layer = [layer_count, layer];
             let attachments = draw.render_layers.select(layer);
@@ -981,7 +988,7 @@ impl Renderer {
                 primitive_ids: CapturedPrimitiveIds::default(),
                 raw_pull,
                 demand_vertex: None,
-                inline_software: false,
+                inline_software: None,
                 output_layer: [0; 2],
             }),
         )
@@ -1148,7 +1155,11 @@ impl Renderer {
             || self.uses_software_raster(draw, scopes, false))
             && self.can_inline_software_indirect(draw)
         {
-            return self.render_opaque_software(draw, arguments, 0, scopes);
+            return self.render_opaque_software(
+                draw,
+                (arguments, 0, InlinePacketKind::Arguments),
+                scopes,
+            );
         }
         let upper = Draw {
             range: 0..capacity,
@@ -1178,7 +1189,7 @@ impl Renderer {
                 primitive_ids: CapturedPrimitiveIds::default(),
                 raw_pull: None,
                 demand_vertex: None,
-                inline_software: false,
+                inline_software: None,
                 output_layer: [0; 2],
             }),
         )
@@ -1204,7 +1215,7 @@ impl Renderer {
         }
         // Captured pages make their own transfers. Resident stages rasterize in this draw.
         let rasterizes_here = (draw.geometry.is_none() && draw.tessellation.is_none())
-            || indirect.is_some_and(|args| args.inline_software);
+            || indirect.is_some_and(|args| args.inline_software.is_some());
         let buffer_targets = rasterizes_here && draw.buffer_targets.iter().any(Option::is_some);
         if buffer_targets {
             self.copy_buffer_targets(draw, true)?;
@@ -1349,7 +1360,7 @@ impl Renderer {
             if indirect.is_some_and(|args| args.output_layer[1] != 0) {
                 return Ok(());
             }
-            if let Some(arguments) = indirect.filter(|args| args.inline_software)
+            if let Some(arguments) = indirect.filter(|args| args.inline_software.is_some())
                 && self.can_encode_geometry_stream(draw)
             {
                 self.flush()?;
@@ -1386,10 +1397,10 @@ impl Renderer {
         };
         let samples = first_attachment.map_or(1, Image::sample_count);
         let captured = indirect.is_some_and(|args| args.captured.is_some());
-        let inline_software = indirect.is_some_and(|args| args.inline_software);
+        let inline_software = indirect.is_some_and(|args| args.inline_software.is_some());
         if inline_software || self.uses_software_raster(draw, scopes, captured) {
             if indirect.is_some_and(|args| {
-                !args.bounds_geometry && args.captured.is_none() && !args.inline_software
+                !args.bounds_geometry && args.captured.is_none() && args.inline_software.is_none()
             }) || remap.is_some()
             {
                 return Err(RenderError::Unsupported);
@@ -1416,9 +1427,14 @@ impl Renderer {
             }
             let captured = indirect
                 .and_then(|args| Some((args.captured.as_ref()?, &args.buffer, args.primitive_ids)));
-            let inline = indirect
-                .filter(|args| args.inline_software)
-                .map(|args| (&args.buffer, args.offset, args.output_layer));
+            let inline = indirect.and_then(|args| {
+                Some(InlineArguments {
+                    buffer: &args.buffer,
+                    offset: args.offset,
+                    kind: args.inline_software?,
+                    output_layer: args.output_layer,
+                })
+            });
             let guest_bounds = if captured.is_none() {
                 geometry_bounds
             } else {
@@ -1773,7 +1789,7 @@ impl Renderer {
                 primitive_ids: CapturedPrimitiveIds::default(),
                 raw_pull: indirect.raw_pull,
                 demand_vertex: indirect.demand_vertex,
-                inline_software: false,
+                inline_software: None,
                 output_layer: [0; 2],
             });
         }
@@ -1812,7 +1828,7 @@ impl Renderer {
             primitive_ids: CapturedPrimitiveIds::default(),
             raw_pull: None,
             demand_vertex: None,
-            inline_software: false,
+            inline_software: None,
             output_layer: [0; 2],
         })
     }

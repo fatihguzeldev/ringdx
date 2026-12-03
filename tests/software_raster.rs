@@ -147,14 +147,19 @@ fn software_fragment(primitive:SoftwarePrimitive, row:u32, tri:RasterTriangle, w
         "/* SOFTWARE_STATISTIC_FIELDS */",
         "padding: u32, statistics: array<atomic<u32>, 22>,",
     );
-    for provider in [
-        include_str!("../src/webgpu/software/draw/captured_vertices.wgsl"),
-        concat!(
-            include_str!("../src/graphics/ia_vertex.wgsl"),
-            include_str!("../src/webgpu/software/draw/inline_fetch.wgsl"),
-            include_str!("../src/webgpu/software/draw/inline_vertices.wgsl"),
-            include_str!("../src/webgpu/software/draw/inline_statistics.wgsl"),
-            "
+    for (mode, provider) in [
+        (
+            false,
+            include_str!("../src/webgpu/software/draw/captured_vertices.wgsl"),
+        ),
+        (
+            true,
+            concat!(
+                include_str!("../src/graphics/ia_vertex.wgsl"),
+                include_str!("../src/webgpu/software/draw/inline_fetch.wgsl"),
+                include_str!("../src/webgpu/software/draw/inline_vertices.wgsl"),
+                include_str!("../src/webgpu/software/draw/inline_statistics.wgsl"),
+                "
 const SOFTWARE_INLINE_INDEXED = false;
 const SOFTWARE_INLINE_STRIP = true;
 fn inline_argument(slot: u32) -> u32 { return captured_arguments[slot]; }
@@ -167,6 +172,7 @@ fn software_inline_inputs(vertex: vec2u, instance: u32) -> array<vec4u, 32> {
 }
 fn dx_software_vertex(inputs: array<vec4u, 32>) -> array<vec4u, 32> { return inputs; }
 ",
+            ),
         ),
     ] {
         for count in [0, 8] {
@@ -174,6 +180,16 @@ fn dx_software_vertex(inputs: array<vec4u, 32>) -> array<vec4u, 32> { return inp
                 "const RASTER_EXTRA_CLIP_PLANES = 0u;",
                 &format!("const RASTER_EXTRA_CLIP_PLANES = {count}u;"),
             );
+            let variant = if mode {
+                variant
+                    .replace(
+                        "rows: array<SoftwarePrimitive>,",
+                        "@align(16) arguments: array<u32, 5>,",
+                    )
+                    .replace("captured_arguments", "primitive_page.arguments")
+            } else {
+                variant
+            };
             let module = naga::front::wgsl::parse_str(&variant).unwrap();
             naga::valid::Validator::new(
                 naga::valid::ValidationFlags::all(),

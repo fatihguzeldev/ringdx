@@ -266,7 +266,7 @@ impl Renderer {
             } else {
                 Vertex::Procedural
             }),
-            inline_software: false,
+            inline_software: None,
             output_layer: [0; 2],
         })
     }

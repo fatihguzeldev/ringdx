@@ -55,6 +55,26 @@ const PRIMITIVE_PAGE_HEADER_BYTES: u32 = 16;
 const STATISTIC_BYTES: u32 =
     (crate::graphics::PipelineStatistics::SIZE as u32).next_multiple_of(16);
 
+const INLINE_PACKET_BYTES: u32 = 20;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::webgpu) enum InlinePacketKind {
+    Arguments,
+    ControlPage,
+}
+
+#[derive(Clone, Copy)]
+pub(in crate::webgpu) struct InlineArguments<'a> {
+    pub buffer: &'a wgpu::Buffer,
+    pub offset: u64,
+    pub kind: InlinePacketKind,
+    pub output_layer: [u32; 2],
+}
+
+fn primitive_page_header(draw: &Draw<'_>) -> u32 {
+    PRIMITIVE_PAGE_HEADER_BYTES + u32::from(!draw.pipeline_statistics.is_empty()) * STATISTIC_BYTES
+}
+
 #[derive(PartialEq, Eq, Hash)]
 struct ProgramKey {
     pipeline: *const Pipeline,
@@ -75,7 +95,7 @@ struct ProgramKey {
 pub(super) struct State {
     programs: HashMap<ProgramKey, (Weak<Pipeline>, Rc<Program>)>,
     empty_count: Option<wgpu::Buffer>,
-    inline_packet: Option<wgpu::Buffer>,
+    inline_control_page: Option<wgpu::Buffer>,
     inline_input: Option<(Vec<[u32; 4]>, wgpu::Buffer)>,
     inline_arena: Option<Rc<InlineArena>>,
     combined_color: Option<wgpu::Buffer>,
@@ -238,7 +258,6 @@ fn fragment_binding_plan(
     let srvs = draw.pipeline.buffer_srvs[1].len() as u32;
     let counters = u32::from(draw.pipeline.pixel_uav_counter_mask() != 0);
     let share_depth = draw.depth.is_some() && has_color_attachment(draw);
-    // Slot zero contains either captured vertices or the indirect packet.
     let resident_constant_bytes = draw
         .tessellation
         .filter(|_| matches!(inline, Some(inline::Mode::Tessellation { .. })))
@@ -250,7 +269,8 @@ fn fragment_binding_plan(
     {
         return Err(RenderError::Unsupported);
     }
-    let storage = 2
+    let storage = 1
+        + u32::from(inline.is_none())
         + u32::from(has_color_attachment(draw))
         + u32::from(draw.depth.is_some())
         + inline.map_or(0, |mode| mode.storage(draw))
@@ -832,6 +852,14 @@ fn software_fragment(primitive:SoftwarePrimitive, row:u32, triangle:RasterTriang
                 "fn software_count_clipping(invocations: u32, primitives: u32) {}\nfn software_count_pixel() {}\nfn software_count_input(rows: u32) {}",
             )
         };
+        let raster = if key.inline_vertex.is_some() {
+            std::borrow::Cow::Owned(raster.replace(
+                "rows: array<SoftwarePrimitive>",
+                "@align(16) arguments: array<u32, 5>",
+            ))
+        } else {
+            raster
+        };
         let raster_core = if clip_planes != 0 {
             std::borrow::Cow::Owned(RASTER.replace(
                 "const RASTER_EXTRA_CLIP_PLANES = 0u;",
@@ -950,6 +978,11 @@ fn software_fragment(primitive:SoftwarePrimitive, row:u32, triangle:RasterTriang
             &distances,
         ]
         .join("\n");
+        let source = if key.inline_vertex.is_some() {
+            source.replace("captured_arguments", "primitive_page.arguments")
+        } else {
+            source
+        };
         let source = key
             .sampler_biases
             .iter()
@@ -1387,6 +1420,38 @@ impl Renderer {
         fits(mode).then_some(mode)
     }
 
+    pub(in crate::webgpu) fn prepare_inline_control_page(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        draw: &Draw<'_>,
+        source: &wgpu::Buffer,
+        offset: u64,
+    ) -> (wgpu::Buffer, u64) {
+        let page = if let Some(page) = &self.software.draw.inline_control_page {
+            page.clone()
+        } else {
+            let size = u64::from(
+                PRIMITIVE_PAGE_HEADER_BYTES
+                    + STATISTIC_BYTES
+                    + INLINE_PACKET_BYTES.next_multiple_of(16),
+            );
+            let page = self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("Direct3D resident raster control"),
+                size,
+                usage: wgpu::BufferUsages::STORAGE
+                    | wgpu::BufferUsages::COPY_SRC
+                    | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            self.software.draw.inline_control_page = Some(page.clone());
+            page
+        };
+        let packet_offset = u64::from(primitive_page_header(draw));
+        let packet_bytes = u64::from(INLINE_PACKET_BYTES - 4 * u32::from(draw.indices.is_none()));
+        encoder.copy_buffer_to_buffer(source, offset, &page, packet_offset, packet_bytes);
+        (page, packet_offset)
+    }
+
     pub(in crate::webgpu) fn render_software(
         &mut self,
         draw: &Draw<'_>,
@@ -1394,7 +1459,7 @@ impl Renderer {
         scopes: &[BufferMemory],
         captured: Option<(&wgpu::Buffer, &wgpu::Buffer, CapturedPrimitiveIds)>,
         guest_bounds: Option<&wgpu::Buffer>,
-        inline_arguments: Option<(&wgpu::Buffer, u64, [u32; 2])>,
+        inline_arguments: Option<InlineArguments<'_>>,
     ) -> Result<()> {
         let inline_mode = inline_arguments
             .map(|_| {
@@ -1402,9 +1467,8 @@ impl Renderer {
                     .ok_or(RenderError::Unsupported)
             })
             .transpose()?;
-        let output_layer = inline_arguments.map_or([0; 2], |(_, _, layer)| layer);
+        let output_layer = inline_arguments.map_or([0; 2], |arguments| arguments.output_layer);
         let first_layer = output_layer[1] == 0;
-        let inline_arguments = inline_arguments.map(|(buffer, offset, _)| (buffer, offset));
         let inline_vertex = inline_mode.is_some();
         let (corners, strip) = match draw.pipeline.topology {
             Assembly::Points => (1, false),
@@ -1687,12 +1751,6 @@ impl Renderer {
         } else {
             1
         };
-        let primitive_page = self.geometry_buffer(
-            1,
-            PRIMITIVE_PAGE_HEADER_BYTES
-                + u32::from(!draw.pipeline_statistics.is_empty()) * STATISTIC_BYTES
-                + length * edges * program.primitive_bytes,
-        )?;
         let capture_buffers = program
             .capture
             .as_ref()
@@ -1839,27 +1897,37 @@ impl Renderer {
             }
         }
         let mut encoder = self.device.create_command_encoder(&Default::default());
-        let mut raster_packet = None;
+        let header_bytes = primitive_page_header(draw);
+        let primitive_page = if let Some(arguments) = inline_arguments {
+            let page = match arguments.kind {
+                InlinePacketKind::Arguments => {
+                    self.prepare_inline_control_page(
+                        &mut encoder,
+                        draw,
+                        arguments.buffer,
+                        arguments.offset,
+                    )
+                    .0
+                }
+                InlinePacketKind::ControlPage => arguments.buffer.clone(),
+            };
+            if !scopes.is_empty()
+                || !draw.occlusion_counts.is_empty()
+                || !draw.pipeline_statistics.is_empty()
+            {
+                encoder.clear_buffer(&page, 0, Some(u64::from(header_bytes)));
+            }
+            page
+        } else {
+            self.geometry_buffer(1, header_bytes + length * edges * program.primitive_bytes)?
+        };
         let mut pending_arena = None;
         let (stream_writes, stage_buffers) = if first_layer
-            && let Some((source, offset)) = inline_arguments
-            && let Some(geometry) = draw
+            && let Some(arguments) = inline_arguments
+            && draw
                 .geometry
-                .filter(|geometry| geometry.captures_stream_output())
+                .is_some_and(|geometry| geometry.captures_stream_output())
         {
-            // Stream output can overwrite the application's indirect buffer before raster replay.
-            for output in geometry.stream_outputs.iter().flatten() {
-                if self.realize_buffer_memory(&output.memory)? == *source {
-                    raster_packet = Some(inline::copy_indirect_packet(
-                        self,
-                        &mut encoder,
-                        source,
-                        offset,
-                        if draw.indices.is_some() { 20 } else { 16 },
-                    ));
-                    break;
-                }
-            }
             // The resident raster pass owns the entire draw's pipeline statistics.
             let capture = Draw {
                 range: draw.range.clone(),
@@ -1871,25 +1939,20 @@ impl Renderer {
             self.encode_geometry_stream_packet(
                 &mut encoder,
                 &capture,
-                source,
-                offset,
+                arguments.buffer,
+                arguments.offset,
                 &mut pending_arena,
             )?
         } else {
             Default::default()
         };
-        let inline = raster_packet
-            .as_ref()
-            .map(|packet| (packet, 0))
-            .or(inline_arguments)
-            .map(|(source, offset)| {
+        let inline = inline_mode
+            .map(|mode| {
                 inline::DrawBindings::new(
                     self,
                     &mut encoder,
                     draw,
-                    source,
-                    offset,
-                    (inline_mode.unwrap(), buffer_arena, stage_buffers),
+                    (mode, buffer_arena, stage_buffers),
                     &mut pending_arena,
                 )
             })

@@ -9,8 +9,8 @@ mod color_layout;
 mod depth_view;
 mod draw;
 pub(super) use draw::{
-    capture_fetch_source, capture_index_source, prepare_input_arena, resident_stage_buffer_inputs,
-    routes_output_layers,
+    InlineArguments, InlinePacketKind, capture_fetch_source, capture_index_source,
+    prepare_input_arena, resident_stage_buffer_inputs, routes_output_layers,
 };
 mod mip;
 mod native;

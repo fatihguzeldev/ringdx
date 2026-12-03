@@ -46,7 +46,6 @@ struct SoftwareParams {
 
 @group(0) @binding(1) var<storage, read_write> primitive_page: SoftwarePrimitivePage;
 @group(0) @binding(4) var<uniform> draw_params: SoftwareParams;
-@group(0) @binding(6) var<storage, read> captured_arguments: array<u32>;
 var<workgroup> tile_count: atomic<u32>;
 const SOFTWARE_COLOR_INVOCATIONS = select(1u, 8u, SOFTWARE_SAMPLE_FREQUENCY);
 
@@ -85,31 +84,6 @@ fn software_point(position: vec4<f32>, depth_clip: bool, region: SoftwareRegion)
     return result;
 }
 
-@compute @workgroup_size(64)
-fn software_setup(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_workgroups) grid: vec3<u32>) {
-    let row = id.x + id.y * grid.x * 64u;
-    let rows = primitive_count();
-    if row == 0u {
-        primitive_page.row_count = rows;
-        software_count_input(rows);
-    }
-    if row >= rows { return; }
-    let primitive = software_build_primitive(row);
-    let wireframe = software_wireframe();
-    if primitive.lengths.x == 0u {
-        let edges = select(1u, 3u, wireframe);
-        for (var edge = 0u; edge < edges; edge++) {
-            primitive_page.rows[row * edges + edge].lengths.x = 0u;
-        }
-    } else if wireframe {
-        let edges = wireframe_edges(primitive);
-        for (var edge = 0u; edge < 3u; edge++) {
-            primitive_page.rows[row * 3u + edge] = edges[edge];
-        }
-    } else {
-        primitive_page.rows[row] = primitive;
-    }
-}
 
 fn software_build_primitive(row: u32) -> SoftwarePrimitive {
     var empty: SoftwarePrimitive;

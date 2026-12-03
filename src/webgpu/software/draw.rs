@@ -141,6 +141,65 @@ impl ConstantStorage {
     }
 }
 
+fn fragment_binding_plan(
+    limits: &wgpu::Limits,
+    draw: &Draw<'_>,
+    storage_textures: Option<&typed::Inputs<'_>>,
+    inline: Option<inline::Mode>,
+) -> Result<(ConstantStorage, PixelBufferArena)> {
+    let uavs = draw.pipeline.pixel_uavs.len() as u32;
+    let srvs = draw.pipeline.buffer_srvs[1].len() as u32;
+    let counters = u32::from(draw.pipeline.pixel_uav_counter_mask() != 0);
+    // Slot zero contains either captured vertices or the indirect packet.
+    let storage = 4
+        + inline.map_or(0, |mode| mode.storage(draw))
+        + u32::from(inline.is_some() && inline_vertex_constant_bytes(draw) != 0)
+        + storage_textures.map_or(0, typed::Inputs::atomic_buffer_count);
+    let uniforms = 1
+        + inline.map_or(0, |mode| mode.uniforms(draw))
+        + u32::from(draw.pipeline.selects_viewport())
+        + storage_textures.map_or(0, typed::Inputs::uniform_count)
+        + u32::from(
+            draw.pipeline
+                .software
+                .as_ref()
+                .and_then(|stages| stages.pixel.as_ref())
+                .is_some_and(|pixel| pixel.uses_texture_metadata()),
+        );
+    let choose_constants = |extra_storage, extra_uniforms| {
+        ConstantStorage::select(
+            limits,
+            draw,
+            storage + extra_storage,
+            uniforms + extra_uniforms,
+        )
+    };
+    let force_pages = capture_buffers::requires_individual_paging(
+        draw.pipeline.buffer_srvs[1].iter().copied(),
+        draw.buffer_srvs[1],
+        limits,
+    );
+    let direct = choose_constants(
+        uavs + srvs + counters,
+        u32::from(uavs != 0) + u32::from(srvs != 0),
+    );
+    match direct {
+        Ok(constants) if !force_pages => Ok((constants, PixelBufferArena::Direct)),
+        _ if uavs + srvs != 0 => {
+            let paged =
+                force_pages || srvs != 0 && super::buffers::exceeds_linear_binding(draw, limits);
+            let arena = if paged {
+                PixelBufferArena::Paged
+            } else {
+                PixelBufferArena::Linear
+            };
+            Ok((choose_constants(u32::from(!paged || uavs != 0), 1)?, arena))
+        }
+        Err(error) => Err(error),
+        Ok(_) => unreachable!("paging requires a buffer binding"),
+    }
+}
+
 fn inline_vertex_constant_bytes(draw: &Draw<'_>) -> u64 {
     draw.pipeline
         .constant_buffers()
@@ -751,7 +810,7 @@ impl Renderer {
     fn software_inline_mode(&self, draw: &Draw<'_>) -> Option<inline::Mode> {
         let Some(SoftwareStages {
             vertex,
-            pixel: Some(pixel),
+            pixel: Some(_),
             ..
         }) = &draw.pipeline.software
         else {
@@ -762,12 +821,16 @@ impl Renderer {
             || draw.raster.fill != FillMode::Solid
             || draw.pipeline.selects_viewport()
             || draw.pipeline.requires_serial_pixel_fences()
-            || !draw.pipeline.pixel_uavs.is_empty()
-            || !draw.pipeline.pixel_storage_textures.is_empty()
-            || !draw.pipeline.buffer_srvs[1].is_empty()
         {
             return None;
         }
+        let storage_textures = if draw.pipeline.pixel_storage_textures.is_empty() {
+            None
+        } else {
+            let inputs = typed::Inputs::for_pixel(self, draw, 1).ok()?;
+            inputs.validate_budget(self, 0, 0).ok()?;
+            Some(inputs)
+        };
         let vertex_constant_bytes = inline_vertex_constant_bytes(draw);
         if vertex_constant_bytes
             > self
@@ -777,15 +840,14 @@ impl Renderer {
         {
             return None;
         }
-        let vertex_constants = u32::from(vertex_constant_bytes != 0);
         let fits = |mode: inline::Mode| {
-            ConstantStorage::select(
-                &self.limits,
-                draw,
-                4 + mode.storage(draw) + vertex_constants,
-                1 + mode.uniforms(draw) + u32::from(pixel.uses_texture_metadata()),
-            )
-            .is_ok()
+            let Ok((_, arena)) =
+                fragment_binding_plan(&self.limits, draw, storage_textures.as_ref(), Some(mode))
+            else {
+                return false;
+            };
+            u32::from(arena == PixelBufferArena::Paged) + u32::from(mode.paged())
+                <= self.limits.max_sampled_textures_per_shader_stage
         };
         let indexed = draw.indices.is_some();
         let SoftwareVertex::Guest(vertex) = vertex else {
@@ -911,72 +973,17 @@ impl Renderer {
             .as_ref()
             .ok_or(RenderError::Unsupported)?;
         let storage_textures = self.prepare_pixel_textures(draw, 1)?;
-        let atomics = storage_textures
-            .as_ref()
-            .map_or(0, typed::Inputs::atomic_buffer_count);
-        let inline_storage = inline_mode.map_or(0, |mode| mode.storage(draw));
-        let pixel_uniforms = 1
-            + inline_mode.map_or(0, |mode| mode.uniforms(draw))
-            + u32::from(draw.pipeline.selects_viewport())
-            + storage_textures
-                .as_ref()
-                .map_or(0, typed::Inputs::uniform_count)
-            + u32::from(
-                stages
-                    .pixel
-                    .as_ref()
-                    .is_some_and(|shader| shader.uses_texture_metadata()),
-            );
-        let uavs = draw.pipeline.pixel_uavs.len() as u32;
-        let srvs = draw.pipeline.buffer_srvs[1].len() as u32;
-        let counters = u32::from(draw.pipeline.pixel_uav_counter_mask() != 0);
-        // The vertex data or indirect packet, the primitive page, color and depth are always bound.
-        let inline_constant_bytes = if inline_vertex {
-            inline_vertex_constant_bytes(draw)
-        } else {
-            0
-        };
-        let storage = 4 + inline_storage + atomics + u32::from(inline_constant_bytes != 0);
-        let choose_constants = |extra_storage, extra_uniforms| {
-            ConstantStorage::select(
-                &self.limits,
-                draw,
-                storage + extra_storage,
-                pixel_uniforms + extra_uniforms,
-            )
-        };
-        let direct = choose_constants(
-            uavs + srvs + counters,
-            u32::from(uavs != 0) + u32::from(srvs != 0),
-        );
-        let force_pages = capture_buffers::requires_individual_paging(
-            draw.pipeline.buffer_srvs[1].iter().copied(),
-            draw.buffer_srvs[1],
-            &self.limits,
-        );
-        let (constant_storage, arena, buffer_arena) = match direct {
-            Ok(constants) if !force_pages => (constants, None, PixelBufferArena::Direct),
-            _ if uavs + srvs != 0 => {
-                let paged = force_pages
-                    || srvs != 0 && super::buffers::exceeds_linear_binding(draw, &self.limits);
-                let storage = u32::from(!paged || uavs != 0);
-                let arena_mode = if paged {
-                    PixelBufferArena::Paged
-                } else {
-                    PixelBufferArena::Linear
-                };
-                (
-                    choose_constants(storage, 1)?,
-                    Some(self.software_buffer_arena(draw, paged)?),
-                    arena_mode,
-                )
-            }
-            Err(error) => return Err(error),
-            Ok(_) => unreachable!("paging requires a buffer binding"),
-        };
+        let (constant_storage, buffer_arena) =
+            fragment_binding_plan(&self.limits, draw, storage_textures.as_ref(), inline_mode)?;
+        let arena = (buffer_arena != PixelBufferArena::Direct)
+            .then(|| self.software_buffer_arena(draw, buffer_arena == PixelBufferArena::Paged))
+            .transpose()?;
+        let inline_constant_bytes = inline_mode.map_or(0, |_| inline_vertex_constant_bytes(draw));
+        let available =
+            capture_buffers::sampled_limits(&self.limits, buffer_arena == PixelBufferArena::Paged);
         let available = capture_buffers::sampled_limits(
-            &self.limits,
-            buffer_arena == PixelBufferArena::Paged || inline_mode.is_some_and(inline::Mode::paged),
+            &available,
+            inline_mode.is_some_and(inline::Mode::paged),
         );
         let sampled_atlas = stages
             .pixel

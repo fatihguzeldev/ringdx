@@ -81,9 +81,25 @@ impl DrawBindings {
         mode: Mode,
     ) -> Result<Self> {
         let size = if draw.indices.is_some() { 20 } else { 16 };
-        let (packet, offset) = if offset.is_multiple_of(u64::from(
+        let aligned = offset.is_multiple_of(u64::from(
             renderer.limits.min_storage_buffer_offset_alignment,
-        )) {
+        ));
+        // The pixel shader may update the original argument buffer through a UAV.
+        let mut writable = false;
+        if aligned {
+            for usage in &draw.pipeline.pixel_uavs {
+                if let Some(view) = draw
+                    .pixel_uavs
+                    .get(usage.slot as usize)
+                    .and_then(Option::as_ref)
+                    && renderer.realize_buffer_memory(&view.buffer)? == *source
+                {
+                    writable = true;
+                    break;
+                }
+            }
+        }
+        let (packet, offset) = if aligned && !writable {
             (source.clone(), offset)
         } else {
             let device = &renderer.device;

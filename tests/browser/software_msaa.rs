@@ -50,10 +50,10 @@ impl Probe {
     pub async fn verify_software_msaa(&mut self) -> Result<(), JsValue> {
         use ringdx::{
             direct3d11::{
-                BufferBind, BufferDesc, BufferUsage, CpuAccess, DepthStencilDesc,
-                Device, InputElement, MapMode, RasterizerDesc, RasterizerOptions, SamplerDesc,
-                StreamOutputElement, StreamOutputTarget, Texture2DDesc, TextureBind, TextureData,
-                TextureUsage,
+                BufferBind, BufferDesc, BufferLayout, BufferUsage, CpuAccess, DepthStencilDesc,
+                Device, InputElement, MapMode, OutputUav, OutputUavSlot, RasterizerDesc,
+                RasterizerOptions, SamplerDesc, StreamOutputElement, StreamOutputTarget,
+                Texture2DDesc, TextureBind, TextureData, TextureUsage,
             },
             dxgi,
             graphics::{
@@ -61,7 +61,7 @@ impl Probe {
                 modern::{Filter, VertexFormat, Viewport},
                 programmable::{Assembly, FillMode, IndexWidth},
             },
-            shaders::ShaderStage,
+            shaders::{ShaderStage, dxbc::ResourceStage},
         };
         let renderer = &mut self.renderer;
         let factory = dxgi::Factory::new(vec![dxgi::AdapterDesc::new(1)]).map_err(js)?;
@@ -474,9 +474,56 @@ impl Probe {
         ctx.set_shader_resource(ShaderStage::Pixel, 4, None).map_err(js)?;
         ctx.set_constant_buffer(ShaderStage::Pixel, 13, None).map_err(js)?;
         ctx.set_constant_buffer(ShaderStage::Pixel, 1, None).map_err(js)?;
-        ctx.set_pixel_shader(Some(&pixel)).map_err(js)?;
         ctx.set_compute_shader_resource(4, None).map_err(js)?;
         ctx.set_vertex_buffer(0, Some(&buffer), 32, 0).map_err(js)?;
+        ctx.set_input_layout(Some(&layout)).map_err(js)?;
+
+        let raw_argument_desc = BufferDesc {
+            byte_width: 16, bind: BufferBind::UNORDERED_ACCESS, usage: BufferUsage::Default,
+        };
+        let raw_arguments = device.create_indirect_buffer(raw_argument_desc, Some(BufferLayout::Raw), None).map_err(js)?;
+        let argument_uav = device.create_buffer_unordered_access_view(&raw_arguments, 0..1).map_err(js)?;
+        let raw_input = device.create_storage_buffer(
+            BufferDesc { byte_width: 4, bind: BufferBind::SHADER_RESOURCE, usage: BufferUsage::Immutable },
+            BufferLayout::Raw, Some(bytemuck::bytes_of(&0.5f32)),
+        ).map_err(js)?;
+        let raw_srv = device.create_buffer_shader_resource_view(&raw_input, 0..1).map_err(js)?;
+        let argument_staging = device.create_buffer(
+            BufferDesc { bind: BufferBind(0), usage: BufferUsage::Staging(CpuAccess::Read), ..raw_argument_desc },
+            None,
+        ).map_err(js)?;
+        ctx.set_stage_buffer_resource(ResourceStage::Pixel, 0, Some(&raw_srv)).map_err(js)?;
+        for slots in [1, 32] {
+            let resource_pixel = device.create_pixel_shader(&modern_shader_bytes::pixel_buffer_srv_file(slots, true)).map_err(js)?;
+            ctx.set_pixel_shader(Some(&resource_pixel)).map_err(js)?;
+            ctx.copy_buffer_with_renderer(renderer, &raw_arguments, &raster_args).map_err(js)?;
+            let slot = OutputUavSlot { view: Some(OutputUav::Buffer(&argument_uav)), initial_count: u32::MAX };
+            ctx.set_output_merger(Some((&[Some(&rtv)], None)), Some((1, &[slot]))).map_err(js)?;
+            ctx.clear_render_target_view(renderer, &rtv, [0., 0., 1., 1.]).map_err(js)?;
+            let reads = renderer.statistics().readbacks;
+            ctx.draw_instanced_indirect(renderer, &raw_arguments, 0)
+                .map_err(|error| js(format!("Software pixel indirect with {slots} SRVs: {error:?}")))?;
+            if renderer.statistics().readbacks != reads {
+                return Err(js("Software pixel resources read opaque GPU arguments"));
+            }
+            ctx.resolve_texture_2d(renderer, (&resolved, 0, 0), (&multisample, 0, 0)).map_err(js)?;
+            ctx.copy_texture_2d(renderer, &staging, &resolved).map_err(js)?;
+            let map = ctx.map_texture_2d(renderer, &staging, 0, 0, MapMode::Read).await.map_err(js)?;
+            if map.bytes().unwrap()[..4] != [128, 0, 0, 255] {
+                return Err(js(format!("Software pixel indirect with {slots} SRVs color: {:?}", &map.bytes().unwrap()[..4])));
+            }
+            map.unmap().map_err(js)?;
+            ctx.copy_buffer_with_renderer(renderer, &argument_staging, &raw_arguments).map_err(js)?;
+            let map = ctx.map_buffer_with_renderer(renderer, &argument_staging, MapMode::Read).await.map_err(js)?;
+            let expected = [0.5f32.to_bits(), 1, 0, 0];
+            if map.bytes().unwrap() != bytemuck::bytes_of(&expected) {
+                return Err(js(format!("Software pixel indirect with {slots} SRVs arguments: {:?}", map.bytes())));
+            }
+            map.unmap().map_err(js)?;
+        }
+        ctx.set_output_merger(None, Some((1, &[OutputUavSlot { view: None, initial_count: u32::MAX }]))).map_err(js)?;
+        ctx.set_stage_buffer_resource(ResourceStage::Pixel, 0, None).map_err(js)?;
+        ctx.set_pixel_shader(Some(&pixel)).map_err(js)?;
 
         let bytes = bytemuck::bytes_of(&vertices).repeat(129);
         let feedback = device.create_buffer(

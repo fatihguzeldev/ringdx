@@ -39,9 +39,15 @@ async function verifyDxgiD3d11(probe) {
   const expected = [[255, 64, 0, 255], [0, 128, 255, 255], [64, 255, 0, 255], [255, 128, 64, 255], [64, 128, 255, 255], [64, 255, 0, 255], [255, 0, 64, 255]];
   const original = GPUDevice.prototype.createTexture;
   const copyTexture = GPUCommandEncoder.prototype.copyTextureToTexture;
+  const beginRender = GPUCommandEncoder.prototype.beginRenderPass;
   let failAfter = 0;
   let captures = 0;
   let finalCopies = 0;
+  let transformedPasses = 0;
+  GPUCommandEncoder.prototype.beginRenderPass = function (...args) {
+    if (this.label === "DirectX transformed present") transformedPasses++;
+    return beginRender.apply(this, args);
+  };
   GPUCommandEncoder.prototype.copyTextureToTexture = function (...args) {
     if (this.label === "DirectX identity present") finalCopies++;
     return copyTexture.apply(this, args);
@@ -61,18 +67,26 @@ async function verifyDxgiD3d11(probe) {
       const context = copy.getContext("2d");
       context.drawImage(canvas, 0, 0);
       const pixels = context.getImageData(0, 0, copy.width, copy.height).data;
-      const mismatch = pixels.findIndex((byte, i) => byte !== expected[frame][i % 4]);
+      const mismatch = pixels.findIndex((byte, i) => {
+        if (frame !== 7) return byte !== expected[frame][i % 4];
+        const pixel = Math.floor(i / 4);
+        const top = Math.floor(pixel / copy.width) === 0;
+        const left = pixel % copy.width < copy.width / 2;
+        const red = top ? (left ? 63 : 191) : (left ? 0 : 127);
+        return byte !== [red, 0, 0, 255][i % 4];
+      });
       if (mismatch !== -1)
         throw Error(`DXGI frame ${frame}, byte ${mismatch}: ${pixels[mismatch]}`);
       captures++;
     }, () => { failAfter = 2; });
-    if (failAfter || captures !== 12)
+    if (failAfter || captures !== 13 || transformedPasses !== 1)
       throw Error("DXGI fixture missed a frame or the replacement allocation failure");
     if (navigator.gpu.getPreferredCanvasFormat() === "bgra8unorm" && finalCopies !== 14)
       throw Error(`DXGI BGRA presentation missed the identity copy route (${finalCopies})`);
   } finally {
     GPUDevice.prototype.createTexture = original;
     GPUCommandEncoder.prototype.copyTextureToTexture = copyTexture;
+    GPUCommandEncoder.prototype.beginRenderPass = beginRender;
   }
 }
 

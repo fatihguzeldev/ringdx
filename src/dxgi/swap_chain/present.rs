@@ -1,4 +1,7 @@
-use super::{Error, OffscreenFrame, Output, Renderer, Result, SwapChain, frame::FrameSnapshots};
+use super::{
+    Error, NONPREROTATED, OffscreenFrame, Output, Renderer, Result, SwapChain,
+    frame::FrameSnapshots,
+};
 use crate::graphics::{BlitCompletion, Image};
 use std::{
     collections::VecDeque,
@@ -218,12 +221,13 @@ impl SwapChain {
             let gamma = fullscreen
                 .as_ref()
                 .and_then(|monitor| monitor.gamma(&self.device));
+            let rotation = if self.details.flags & NONPREROTATED == 0 {
+                self.active_fullscreen().map_or(0, |state| state.rotation)
+            } else {
+                0
+            };
             renderer.with_present_window(handle, 0, |renderer| {
-                if let Some(gamma) = &gamma {
-                    renderer.present_gamma_image(displayed, gamma)?;
-                } else {
-                    renderer.present_image(displayed)?;
-                }
+                renderer.present_display_image(displayed, rotation, gamma.as_ref())?;
                 renderer.blit_completion()
             })
         } else {

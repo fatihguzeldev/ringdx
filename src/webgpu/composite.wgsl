@@ -12,6 +12,42 @@ struct LayerParams {
 @group(0) @binding(4) var ramp:texture_2d<u32>;
 @group(0) @binding(5) var<uniform> params:LayerParams;
 
+struct DisplayParams {
+    target_size: vec4u,
+    transform: vec4u,
+    gamma: array<vec4u,256>,
+}
+@group(1) @binding(0) var<uniform> display: DisplayParams;
+
+fn display_coordinates(uv: vec2f, rotation: u32) -> vec2f {
+    switch rotation {
+        case 2u: { return vec2f(uv.y, 1.0 - uv.x); }
+        case 3u: { return 1.0 - uv; }
+        case 4u: { return vec2f(1.0 - uv.y, uv.x); }
+        default: { return uv; }
+    }
+}
+
+@fragment fn present_display(@builtin(position) position: vec4f) -> @location(0) vec4f {
+    let dimensions = textureDimensions(layer);
+    let coord = display_coordinates(position.xy / vec2f(display.target_size.xy), display.transform.x);
+    let pixel = min(vec2u(floor(coord * vec2f(dimensions))), dimensions - 1u);
+    let source = textureLoad(layer, vec2i(pixel), 0);
+    var color = source.rgb;
+    if display.transform.y == 1u {
+        let linear = max(color, vec3f(0.0));
+        color = select(1.055 * pow(linear, vec3f(1.0 / 2.4)) - vec3f(0.055),
+                       linear * 12.92, linear <= vec3f(0.0031308));
+    } else if display.transform.y == 2u {
+        color = (color * 1023.0 - vec3f(384.0)) / 510.0;
+    }
+    if display.transform.z != 0u {
+        let index = vec3u(round(clamp(color, vec3f(0.0), vec3f(1.0)) * 255.0));
+        color = vec3f(vec3u(display.gamma[index.r].r, display.gamma[index.g].g, display.gamma[index.b].b)) / 65535.0;
+    }
+    return vec4f(color, source.a);
+}
+
 @vertex fn screen(@builtin(vertex_index) id:u32)->@builtin(position) vec4f {
     let uv=vec2f(f32((id<<1u)&2u),f32(id&2u));
     return vec4f(2.*uv-1.,0.,1.);

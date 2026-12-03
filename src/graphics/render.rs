@@ -482,6 +482,22 @@ pub trait Renderer {
         Err(RenderError::Unsupported)
     }
 
+    fn present_display_image(
+        &mut self,
+        image: &Image,
+        rotation: u32,
+        gamma: Option<&std::rc::Rc<[[u16; 256]; 3]>>,
+    ) -> Result<(), RenderError> {
+        if rotation > 1 {
+            return Err(RenderError::Unsupported);
+        }
+        if let Some(gamma) = gamma {
+            self.present_gamma_image(image, gamma)
+        } else {
+            self.present_image(image)
+        }
+    }
+
     /// Resolves if this output hides or is detached. This is independent of GPU retirement.
     fn output_hidden(&self, _window: u64, _primary: u64) -> Option<BlitCompletion> {
         None

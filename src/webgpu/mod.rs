@@ -1254,6 +1254,19 @@ impl Render for Renderer {
     fn present_image(&mut self, image: &Image) -> Result<()> {
         self.present(image)
     }
+
+    fn present_display_image(
+        &mut self,
+        image: &Image,
+        rotation: u32,
+        gamma: Option<&Rc<[[u16; 256]; 3]>>,
+    ) -> Result<()> {
+        if rotation <= 1 && gamma.is_none() {
+            self.present(image)
+        } else {
+            self.present_transformed(image, rotation, gamma)
+        }
+    }
     fn with_present_window<T>(
         &mut self,
         window: u64,

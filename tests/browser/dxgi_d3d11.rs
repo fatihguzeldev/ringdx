@@ -60,20 +60,59 @@ impl Probe {
         )
         .await;
         let result = match result {
-            Ok(()) => {
-                verify_dxgi_fullscreen_without_host(
-                    &mut self.renderer,
-                    window,
-                    [canvas.width(), canvas.height()],
-                    capture,
-                )
-                .await
-            }
+            Ok(()) => verify_dxgi_fullscreen_without_host(
+                &mut self.renderer,
+                window,
+                [canvas.width(), canvas.height()],
+                capture,
+            )
+            .await
+            .and_then(|()| verify_dxgi_display_transform(&mut self.renderer, window, capture)),
             Err(error) => Err(error),
         };
         let cleanup = self.renderer.unregister_present_window(window).map_err(js);
         result.and(cleanup)
     }
+}
+
+fn verify_dxgi_display_transform(
+    renderer: &mut Renderer,
+    window: u64,
+    capture: &js_sys::Function,
+) -> Result<(), JsValue> {
+    use ringdx::graphics::{Image, Renderer as _};
+    let source = Image::from_bytes(
+        2,
+        2,
+        PixelFormat::Abgr8888,
+        8,
+        vec![
+            64, 0, 0, 255, 128, 0, 0, 255, 192, 0, 0, 255, 255, 0, 0, 255,
+        ],
+    )
+    .map_err(js)?;
+    let gamma = std::rc::Rc::new(std::array::from_fn(|channel| {
+        std::array::from_fn(|point| {
+            if channel == 0 {
+                65535 - point as u16 * 257
+            } else {
+                point as u16 * 257
+            }
+        })
+    }));
+    let reads = renderer.statistics().readbacks;
+    renderer
+        .with_present_window(window, 0, |renderer| {
+            renderer.present_display_image(&source, 2, Some(&gamma))
+        })
+        .map_err(js)?;
+    if renderer.statistics().readbacks != reads {
+        return Err(js(
+            "combined rotation and gamma performed an internal readback",
+        ));
+    }
+    capture.call1(&JsValue::NULL, &JsValue::from_f64(7.0))?;
+    Ok(())
 }
 
 async fn verify_dxgi_back_buffer(

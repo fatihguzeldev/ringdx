@@ -15,6 +15,7 @@ struct LayerParams {
 struct DisplayParams {
     target_size: vec4u,
     transform: vec4u,
+    placement: vec4f,
     gamma: array<vec4u,256>,
 }
 @group(1) @binding(0) var<uniform> display: DisplayParams;
@@ -30,10 +31,19 @@ fn display_coordinates(uv: vec2f, rotation: u32) -> vec2f {
 
 @fragment fn present_display(@builtin(position) position: vec4f) -> @location(0) vec4f {
     let dimensions = textureDimensions(layer);
-    let coord = display_coordinates(position.xy / vec2f(display.target_size.xy), display.transform.x);
-    let pixel = min(vec2u(floor(coord * vec2f(dimensions))), dimensions - 1u);
+    let source_size = select(display.target_size.zw, dimensions, display.target_size.zw == vec2u(0));
+    if any(display.placement.xy == vec2f(0.0)) { discard; }
+    let normalized = (position.xy - display.placement.zw) / display.placement.xy / vec2f(display.target_size.xy);
+    if any(normalized < vec2f(0.0)) || any(normalized >= vec2f(1.0)) { discard; }
+    let coord = display_coordinates(normalized, display.transform.x);
+    let pixel = min(vec2u(floor(coord * vec2f(source_size))), source_size - 1u);
     let source = textureLoad(layer, vec2i(pixel), 0);
     var color = source.rgb;
+    let premultiplied_conversion = display.transform.w == 1u
+        && (display.transform.y != 0u || display.transform.z != 0u);
+    if premultiplied_conversion {
+        color = select(vec3f(0.0), color / max(source.a, 1e-15), source.a != 0.0);
+    }
     if display.transform.y == 1u {
         let linear = max(color, vec3f(0.0));
         color = select(1.055 * pow(linear, vec3f(1.0 / 2.4)) - vec3f(0.055),
@@ -45,7 +55,8 @@ fn display_coordinates(uv: vec2f, rotation: u32) -> vec2f {
         let index = vec3u(round(clamp(color, vec3f(0.0), vec3f(1.0)) * 255.0));
         color = vec3f(vec3u(display.gamma[index.r].r, display.gamma[index.g].g, display.gamma[index.b].b)) / 65535.0;
     }
-    return vec4f(color, source.a);
+    if display.transform.w == 2u || premultiplied_conversion { color *= source.a; }
+    return vec4f(color, select(source.a, 1.0, display.transform.w == 3u));
 }
 
 @vertex fn screen(@builtin(vertex_index) id:u32)->@builtin(position) vec4f {

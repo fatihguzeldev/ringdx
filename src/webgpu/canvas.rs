@@ -1,5 +1,5 @@
 use super::{Renderer, Result, attachment};
-use crate::graphics::{Image, PixelFormat, RenderError, TypedFormat};
+use crate::graphics::{FlipPresentation, Image, PixelFormat, RenderError, TypedFormat};
 use std::rc::Rc;
 
 pub(super) struct Canvas {
@@ -24,7 +24,11 @@ enum Encoding {
 
 impl Encoding {
     fn for_image(image: &Image) -> Self {
-        match image.format() {
+        Self::for_format(image.format())
+    }
+
+    fn for_format(format: PixelFormat) -> Self {
+        match format {
             PixelFormat::Typed(TypedFormat::Rgba16Float) => Self::Linear,
             PixelFormat::Typed(TypedFormat::Rgb10A2XrBias) => Self::Xr,
             _ => Self::Display,
@@ -34,11 +38,11 @@ impl Encoding {
 
 type GammaRamp = Rc<[[u16; 256]; 3]>;
 
-struct CanvasTransform {
+pub(super) struct CanvasTransform {
     pipeline: wgpu::RenderPipeline,
     uniform: wgpu::Buffer,
     bindings: wgpu::BindGroup,
-    params: [u32; 8],
+    params: [u32; 12],
     gamma: Option<GammaRamp>,
 }
 
@@ -47,7 +51,7 @@ impl CanvasTransform {
         let pipeline = super::composite::layer_pipeline(device, "present_display", format);
         let uniform = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("display transform"),
-            size: 32 + 256 * 16,
+            size: 48 + 256 * 16,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -63,7 +67,7 @@ impl CanvasTransform {
             pipeline,
             uniform,
             bindings,
-            params: [0; 8],
+            params: [0; 12],
             gamma: None,
         }
     }
@@ -72,19 +76,24 @@ impl CanvasTransform {
         &mut self,
         queue: &wgpu::Queue,
         size: [u32; 2],
-        rotation: u32,
         encoding: Encoding,
-        gamma: Option<&GammaRamp>,
+        metadata: &FlipPresentation<'_>,
     ) {
+        let layout = metadata.layout;
+        let gamma = metadata.gamma;
         let params = [
             size[0],
             size[1],
-            0,
-            0,
-            rotation,
+            layout.source_extent[0],
+            layout.source_extent[1],
+            metadata.rotation,
             encoding as u32,
             u32::from(gamma.is_some()),
-            0,
+            metadata.alpha,
+            layout.scale[0].to_bits(),
+            layout.scale[1].to_bits(),
+            layout.offset[0].to_bits(),
+            layout.offset[1].to_bits(),
         ];
         if params != self.params {
             queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&params));
@@ -104,10 +113,93 @@ impl CanvasTransform {
                     0,
                 ]
             });
-            queue.write_buffer(&self.uniform, 32, bytemuck::bytes_of(&ramp));
+            queue.write_buffer(&self.uniform, 48, bytemuck::bytes_of(&ramp));
             self.gamma = Some(gamma.clone());
         }
     }
+}
+
+pub(super) fn submit_display(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    frame: wgpu::SurfaceTexture,
+    source: &wgpu::TextureView,
+    source_format: PixelFormat,
+    metadata: FlipPresentation<'_>,
+    cache: &mut Option<CanvasTransform>,
+) -> Result<()> {
+    let source_texture = source.texture();
+    let target = &frame.texture;
+    let encoding = Encoding::for_format(source_format);
+    if metadata.rotation <= 1
+        && metadata.gamma.is_none()
+        && metadata.layout.is_identity()
+        && metadata.alpha != 2
+        && matches!(encoding, Encoding::Display)
+        && matches!(
+            source_format,
+            PixelFormat::Argb8888
+                | PixelFormat::Abgr8888
+                | PixelFormat::Argb8888Srgb
+                | PixelFormat::Abgr8888Srgb
+        )
+        && target.usage().contains(wgpu::TextureUsages::COPY_DST)
+        && source_texture.format() == target.format()
+        && source_texture.size() == target.size()
+    {
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("DirectX identity present"),
+        });
+        encoder.copy_texture_to_texture(
+            source_texture.as_image_copy(),
+            target.as_image_copy(),
+            target.size(),
+        );
+        queue.submit([encoder.finish()]);
+        queue.present(frame);
+        return Ok(());
+    }
+    let transform = cache.get_or_insert_with(|| CanvasTransform::new(device, target.format()));
+    transform.update(
+        queue,
+        [target.width(), target.height()],
+        encoding,
+        &metadata,
+    );
+    let bindings = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("display transform source"),
+        layout: &transform.pipeline.get_bind_group_layout(0),
+        entries: &[wgpu::BindGroupEntry {
+            binding: 0,
+            resource: wgpu::BindingResource::TextureView(source),
+        }],
+    });
+    let view = target.create_view(&Default::default());
+    let [mut r, mut g, mut b, mut a] = metadata.background.map(f64::from);
+    if metadata.alpha == 3 {
+        a = 1.0;
+    } else if metadata.alpha == 1 || metadata.alpha == 2 {
+        r *= a;
+        g *= a;
+        b *= a;
+    }
+    let color = wgpu::Color { r, g, b, a };
+    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+        label: Some("DirectX transformed present"),
+    });
+    {
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            color_attachments: &[Some(attachment(&view, Some(color)))],
+            ..Default::default()
+        });
+        pass.set_pipeline(&transform.pipeline);
+        pass.set_bind_group(0, &bindings, &[]);
+        pass.set_bind_group(1, &transform.bindings, &[]);
+        pass.draw(0..3, 0..1);
+    }
+    queue.submit([encoder.finish()]);
+    queue.present(frame);
+    Ok(())
 }
 
 impl Renderer {
@@ -183,43 +275,23 @@ impl Renderer {
         self.flush()?;
         let canvas = self.outputs.current_mut().ok_or(RenderError::Unsupported)?;
         let frame = canvas.acquire(&self.device, self.limits.max_texture_dimension_2d)?;
-        let transform = canvas
-            .transformed
-            .get_or_insert_with(|| CanvasTransform::new(&self.device, canvas.config.format));
-        transform.update(
+        submit_display(
+            &self.device,
             &self.queue,
-            [canvas.config.width, canvas.config.height],
-            rotation,
-            Encoding::for_image(image),
-            gamma,
-        );
-        let bindings = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("display transform source"),
-            layout: &transform.pipeline.get_bind_group_layout(0),
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: wgpu::BindingResource::TextureView(&resident.gpu.view),
-            }],
-        });
-        let view = frame.texture.create_view(&Default::default());
-        let mut encoder = self
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("DirectX transformed present"),
-            });
-        {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                color_attachments: &[Some(attachment(&view, Some(wgpu::Color::BLACK)))],
-                ..Default::default()
-            });
-            pass.set_pipeline(&transform.pipeline);
-            pass.set_bind_group(0, &bindings, &[]);
-            pass.set_bind_group(1, &transform.bindings, &[]);
-            pass.draw(0..3, 0..1);
-        }
-        self.queue.submit([encoder.finish()]);
-        self.queue.present(frame);
-        Ok(())
+            frame,
+            &resident.gpu.view,
+            image.format(),
+            FlipPresentation {
+                interval: 0,
+                rotation,
+                gamma,
+                layout: Default::default(),
+                alpha: 0,
+                background: [0.0, 0.0, 0.0, 1.0],
+                restricted_output: None,
+            },
+            &mut canvas.transformed,
+        )
     }
 
     fn show_texture_copy(&mut self, source: &wgpu::Texture) -> Result<()> {

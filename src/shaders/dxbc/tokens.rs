@@ -811,6 +811,7 @@ pub(super) struct Program {
     pub compute_inputs: [u8; 4],
     pub workgroup_size: Option<[u32; 3]>,
     pub storage: Vec<StorageUse>,
+    pub buffer_uav_data_mask: u64,
     pub storage_textures: Vec<StorageTextureUse>,
     pub globally_coherent_uavs: u64,
     pub global_uav_fence: bool,
@@ -1810,6 +1811,7 @@ impl Program {
         let mut lod_samplers = 0u16;
         let mut addressed_cubes = [false; TextureUse::SLOTS];
         let mut used_storage = [false; MAX_STORAGE_BINDINGS];
+        let mut used_storage_metadata = [false; MAX_STORAGE_BINDINGS];
         let mut used_shared = HashSet::new();
         let mut geometry_streams = 0u8;
         let mut current_stream = 0usize;
@@ -3244,7 +3246,7 @@ impl Program {
                     if let Some(destination) = destination {
                         program.write_destination(&mut defined, destination, &output_masks, at)?;
                     }
-                    used_storage[storage.bounds_index() as usize] = true;
+                    used_storage_metadata[storage.bounds_index() as usize] = true;
                     program.instructions.push(Step::Counter {
                         slot,
                         increment,
@@ -3417,7 +3419,7 @@ impl Program {
                     {
                         return Err(ShaderError::invalid(at, "DXBC buffer query shape"));
                     }
-                    binding.mark_use(&mut used_storage, &mut used_shared);
+                    used_storage_metadata[storage.bounds_index() as usize] = true;
                     program.write_destination(
                         &mut defined,
                         (destination.register, mask),
@@ -4128,9 +4130,17 @@ impl Program {
                 "DXBC temporary register count exceeds limit",
             ));
         }
-        program
+        program.buffer_uav_data_mask = program
             .storage
-            .retain(|binding| used_storage[binding.bounds_index() as usize]);
+            .iter()
+            .filter(|binding| binding.access == StorageAccess::ReadWrite)
+            .fold(0, |mask, binding| {
+                mask | (u64::from(used_storage[binding.bounds_index() as usize]) << binding.slot)
+            });
+        program.storage.retain(|binding| {
+            let index = binding.bounds_index() as usize;
+            used_storage[index] || used_storage_metadata[index]
+        });
         program
             .shared_memory
             .retain(|slot, _| used_shared.contains(slot));

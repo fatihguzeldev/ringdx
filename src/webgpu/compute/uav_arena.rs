@@ -33,6 +33,17 @@ impl WritablePlan {
         limits: &wgpu::Limits,
         available: u32,
     ) -> Result<Self> {
+        let mut writes = writes.peekable();
+        if writes.peek().is_none() {
+            return Ok(Self {
+                layout: PackedUavs {
+                    banks: [0; UAV_SLOTS],
+                    count: 0,
+                },
+                size: Vec::new(),
+                slots: [None; UAV_SLOTS],
+            });
+        }
         let available = available as usize;
         if available == 0 {
             return Err(RenderError::Unsupported);

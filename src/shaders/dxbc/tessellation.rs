@@ -271,6 +271,7 @@ pub struct HullShader {
     storage: Vec<super::StorageUse>,
     uavs: Vec<super::StorageUse>,
     uav_counters: Vec<super::CounterUse>,
+    pub(crate) buffer_uav_data_mask: u64,
     texture_uavs: Vec<super::StorageTextureUse>,
     #[cfg(target_arch = "wasm32")]
     demand: DemandHull,
@@ -609,6 +610,9 @@ impl HullShader {
         let (storage, uavs): (Vec<_>, Vec<_>) = storage
             .into_values()
             .partition(|buffer| buffer.access == super::StorageAccess::ReadOnly);
+        let buffer_uav_data_mask = compiled
+            .iter()
+            .fold(0, |mask, phase| mask | phase.shader.buffer_uav_data_mask());
         let uav_counters = super::merge_graphics_uav_counters(
             compiled
                 .iter()
@@ -673,6 +677,7 @@ impl HullShader {
             storage,
             uavs,
             uav_counters,
+            buffer_uav_data_mask,
             texture_uavs,
             #[cfg(target_arch = "wasm32")]
             demand,

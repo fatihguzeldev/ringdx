@@ -399,31 +399,38 @@ pub(in crate::shaders::dxbc) fn specialize_software_uav_arena(
         Some(packed),
         producer_counters,
     );
-    let mut stage_uavs = std::collections::BTreeMap::<_, (_, std::collections::BTreeSet<_>)>::new();
+    let mut stage_uavs =
+        std::collections::BTreeMap::<_, (_, bool, std::collections::BTreeSet<_>)>::new();
     for producer in producers {
         let atomics = atomic::uses(producer);
         for storage in producer.buffer_uavs() {
             let label = shader_storage_label(producer.stage, Storage::External(storage));
-            let (_, operations) = stage_uavs
+            let (_, data, operations) = stage_uavs
                 .entry(label)
-                .or_insert_with(|| (storage, Default::default()));
+                .or_insert_with(|| (storage, false, Default::default()));
+            *data |= producer.buffer_uav_data_mask() & (1 << storage.slot) != 0;
             if let Some(used) = atomics.get(&Some(storage.binding())) {
                 operations.extend(used.iter().copied());
             }
         }
     }
-    for (label, (storage, operations)) in stage_uavs {
-        let buffer = format!("ps_uav_bank{}", packed.banks[storage.slot as usize]);
-        emit_access(
-            &mut result,
-            &label,
-            (&buffer, false),
-            &format!("cs_bounds[{}]", storage.bounds_index()),
-            storage.kind,
-            true,
-            true,
-        );
-        atomic::emit(&mut result, &label, &buffer, operations);
+    for (label, (storage, data, operations)) in stage_uavs {
+        let bounds = format!("cs_bounds[{}]", storage.bounds_index());
+        if data {
+            let buffer = format!("ps_uav_bank{}", packed.banks[storage.slot as usize]);
+            emit_access(
+                &mut result,
+                &label,
+                (&buffer, false),
+                &bounds,
+                storage.kind,
+                true,
+                true,
+            );
+            atomic::emit(&mut result, &label, &buffer, operations);
+        } else {
+            emit_buffer_info(&mut result, &label, &bounds, storage.kind);
+        }
     }
     result.push_str(after);
     result
@@ -482,6 +489,12 @@ fn emit_pixel_arena(
         let index = storage.bounds_index();
         let label = binding.to_string();
         let writable = storage.access == StorageAccess::ReadWrite;
+        let bounds = format!("cs_bounds[{index}]");
+        if packed.is_some() && writable && shader.buffer_uav_data_mask() & (1 << storage.slot) == 0
+        {
+            emit_buffer_info(result, &label, &bounds, storage.kind);
+            continue;
+        }
         let read_pages = paged && !writable;
         let carrier = if read_pages {
             std::borrow::Cow::Borrowed("ps_srv_pages")
@@ -497,7 +510,7 @@ fn emit_pixel_arena(
             result,
             &label,
             (&carrier, read_pages),
-            &format!("cs_bounds[{index}]"),
+            &bounds,
             storage.kind,
             writable,
             !read_pages,
@@ -554,15 +567,7 @@ fn emit_buffer_at(
     );
 }
 
-fn emit_access(
-    result: &mut String,
-    binding: &str,
-    (buffer, paged): (&str, bool),
-    bounds: &str,
-    kind: StorageKind,
-    writable: bool,
-    atomic: bool,
-) {
+fn emit_buffer_info(result: &mut String, binding: &str, bounds: &str, kind: StorageKind) {
     let count = match kind {
         StorageKind::Raw => "range.y * 4u".into(),
         StorageKind::Structured { stride } => format!("range.y / {}u", stride / 4),
@@ -573,6 +578,18 @@ fn emit_access(
         "fn cs_info{binding}() -> u32 {{ let range = {bounds}; return {count}; }}"
     )
     .unwrap();
+}
+
+fn emit_access(
+    result: &mut String,
+    binding: &str,
+    (buffer, paged): (&str, bool),
+    bounds: &str,
+    kind: StorageKind,
+    writable: bool,
+    atomic: bool,
+) {
+    emit_buffer_info(result, binding, bounds, kind);
     writeln!(result, "fn cs_range{binding}(address: u32, offset: u32) -> vec2<u32> {{\n    let bounds = {bounds};").unwrap();
     match kind {
         StorageKind::Raw => write!(

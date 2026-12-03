@@ -290,6 +290,12 @@ impl ContextState {
                     .map_err(shader_error)?;
         }
         if !raster.pixel_uavs.is_empty() {
+            raster.buffer_uav_data_mask |= vertex.buffer_uav_data_mask()
+                | gs.map_or(0, dxbc::Shader::buffer_uav_data_mask)
+                | ds.map_or(0, dxbc::Shader::buffer_uav_data_mask)
+                | tessellation
+                    .as_ref()
+                    .map_or(0, |plan| plan.hull.buffer_uav_data_mask);
             let counters = [Some(vertex.as_ref()), pixel.map(Rc::as_ref), gs, ds]
                 .into_iter()
                 .flatten()

@@ -1298,6 +1298,10 @@ impl Shader {
         &self.program.counters
     }
 
+    pub(crate) fn buffer_uav_data_mask(&self) -> u64 {
+        self.program.buffer_uav_data_mask
+    }
+
     pub(crate) fn buffer_uavs(&self) -> impl Iterator<Item = StorageUse> + '_ {
         self.program
             .storage
@@ -1632,6 +1636,7 @@ pub struct Pipeline {
     pixel_target_write_masks: [u8; 8],
     pixel_target_components: [Option<ComponentType>; 8],
     pixel_uavs: Vec<StorageUse>,
+    pub(crate) buffer_uav_data_mask: u64,
     raster_buffer_srvs: [Vec<StorageUse>; 2],
     pixel_storage_textures: Vec<StorageTextureUse>,
     pixel_counter_mask: u64,
@@ -1744,6 +1749,7 @@ impl Pipeline {
             pixel_target_write_masks,
             pixel_target_components: pixel.target_components(),
             pixel_uavs: graphics_uavs,
+            buffer_uav_data_mask: vertex.buffer_uav_data_mask() | pixel.buffer_uav_data_mask(),
             raster_buffer_srvs: [vertex, pixel].map(|shader| {
                 shader
                     .program
@@ -1867,6 +1873,38 @@ impl Pipeline {
 mod extended_uav_tests {
     use super::*;
     use crate::direct3d11::test_dxbc::extended_uav_shader;
+
+    #[test]
+    fn a_graphics_counter_uses_bounds_and_counter_storage_without_a_data_bank() {
+        let producer = Shader::parse(
+            &crate::direct3d11::test_dxbc::counted_vertex_shader(),
+            ShaderStage::Vertex,
+        )
+        .unwrap();
+        assert_eq!(producer.buffer_uav_data_mask(), 0);
+        assert_eq!(producer.buffer_uavs().next().unwrap().slot, 1);
+        let shader = Shader::empty_pixel();
+        let source = shader
+            .software_fragment_source_with_vertex(
+                PixelBufferArena::Paged,
+                0,
+                Some((&producer, PixelBufferArena::Direct)),
+            )
+            .unwrap();
+        let source = shader.specialize_software_uav_arena(
+            &source,
+            &PackedUavs {
+                banks: [0; UAV_SLOTS],
+                count: 0,
+            },
+            &[&producer],
+        );
+        assert!(!source.contains("ps_uav_bank"));
+        assert!(source.contains("var<uniform> cs_bounds"));
+        assert!(source.contains("var<storage, read_write> cs_counters"));
+        naga::front::wgsl::parse_str(&source)
+            .unwrap_or_else(|error| panic!("{}", error.emit_to_string(&source)));
+    }
 
     #[test]
     fn software_pixel_shading_selects_the_correct_writable_bank_by_slot() {

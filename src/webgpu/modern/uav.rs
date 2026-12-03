@@ -224,7 +224,7 @@ impl Renderer {
             return Err(RenderError::InvalidCall);
         }
         self.flush()?;
-        for usage in &draw.pipeline.pixel_uavs {
+        for usage in draw.pipeline.buffer_uavs_with_data() {
             if let Some(view) = draw
                 .pixel_uavs
                 .get(usage.slot as usize)
@@ -244,7 +244,7 @@ impl Renderer {
     }
 
     pub(in crate::webgpu) fn mark_pixel_uavs(&mut self, draw: &Draw<'_>) {
-        for usage in &draw.pipeline.pixel_uavs {
+        for usage in draw.pipeline.buffer_uavs_with_data() {
             if let Some(view) = draw
                 .pixel_uavs
                 .get(usage.slot as usize)

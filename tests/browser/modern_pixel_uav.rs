@@ -2212,7 +2212,7 @@ impl Probe {
             .map_err(|error| js(format!("Ordered tessellation without raster: {error:?}")))?;
         let expected: [u32; 2] = if counted {
             ctx.copy_structure_count(renderer, &staging, 0, &view)
-                .map_err(js)?;
+                .map_err(|error| js(format!("Ordered graphics counter copy: {error:?}")))?;
             [33, 0]
         } else {
             ctx.copy_buffer_with_renderer(renderer, &staging, &counter)
@@ -2227,10 +2227,10 @@ impl Probe {
         let observed = ctx
             .map_buffer_with_renderer(renderer, &staging, MapMode::Read)
             .await
-            .map_err(js)?;
+            .map_err(|error| js(format!("Ordered graphics counter observation, counted={counted}: {error:?}")))?;
         if observed.bytes() != Some(bytemuck::bytes_of(&expected)) {
             return Err(js(format!(
-                "Pre-raster UAV atomics executed an unexpected number of times: {:?}",
+                "Pre-raster UAV atomics executed an unexpected number of times, counted={counted}: {:?}",
                 observed.bytes()
             )));
         }

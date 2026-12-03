@@ -367,7 +367,8 @@ fn fragment_binding_plan(
     storage_textures: Option<&typed::Inputs<'_>>,
     inline: Option<inline::Mode>,
 ) -> Result<(ConstantStorage, [PixelBufferArena; 5], Option<WritablePlan>)> {
-    let uavs = draw.pipeline.pixel_uavs.len() as u32;
+    let uavs = draw.pipeline.buffer_uav_data_mask.count_ones();
+    let metadata_only = uavs < draw.pipeline.pixel_uavs.len() as u32;
     let srvs = draw.pipeline.buffer_srvs[1].len() as u32;
     let counters = u32::from(draw.pipeline.pixel_uav_counter_mask() != 0);
     let stream = if writes_before_raster(draw) {
@@ -444,18 +445,18 @@ fn fragment_binding_plan(
             uavs + srvs + counters,
             u32::from(uavs != 0) + u32::from(srvs != 0),
         );
-        let vertex_writes = writes_before_raster(draw) && uavs != 0;
+        let requires_packed = metadata_only || writes_before_raster(draw) && uavs != 0;
         let (constants, pixel_buffers, packed_uavs) = match direct {
-            Ok(constants) if !(force_pages || write_alignment || vertex_writes) => {
+            Ok(constants) if !(force_pages || write_alignment || requires_packed) => {
                 (constants, PixelBufferArena::Direct, None)
             }
-            _ if uavs + srvs != 0 => {
-                let linear_fits = !vertex_writes
+            _ if uavs + srvs != 0 || metadata_only => {
+                let linear_fits = !requires_packed
                     && !force_pages
                     && !super::buffers::exceeds_arena_binding(draw, limits, false);
                 if linear_fits {
                     (choose_constants(1, 1)?, PixelBufferArena::Linear, None)
-                } else if !vertex_writes
+                } else if !requires_packed
                     && srvs != 0
                     && !super::buffers::exceeds_arena_binding(draw, limits, true)
                 {
@@ -464,7 +465,7 @@ fn fragment_binding_plan(
                         PixelBufferArena::Paged,
                         None,
                     )
-                } else if uavs != 0 {
+                } else if uavs != 0 || metadata_only {
                     let available = limits
                         .max_storage_buffers_per_shader_stage
                         .saturating_sub(
@@ -477,7 +478,7 @@ fn fragment_binding_plan(
                                 .saturating_sub(PIXEL_UAV_ARENA_BASE),
                         );
                     let plan = WritablePlan::prepare(
-                        draw.pipeline.pixel_uavs.iter().copied(),
+                        draw.pipeline.buffer_uavs_with_data(),
                         draw.pixel_uavs,
                         limits,
                         available,

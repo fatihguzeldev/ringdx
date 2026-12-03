@@ -600,6 +600,7 @@ pub struct Pipeline {
     pub(crate) pixel_target_write_masks: [u8; 8],
     pub(crate) pixel_target_components: [Option<ComponentType>; 8],
     pub(crate) pixel_uavs: Vec<crate::shaders::dxbc::StorageUse>,
+    pub(crate) buffer_uav_data_mask: u64,
     pub(crate) buffer_srvs: [Vec<crate::shaders::dxbc::StorageUse>; 2],
     pub(crate) pixel_storage_textures: Vec<crate::shaders::dxbc::StorageTextureUse>,
     pub(crate) pixel_counter_mask: u64,
@@ -672,6 +673,7 @@ impl Pipeline {
             pixel_target_write_masks: program.pixel_target_write_masks(),
             pixel_target_components: program.pixel_target_components(),
             pixel_uavs: program.pixel_unordered_access().to_vec(),
+            buffer_uav_data_mask: program.buffer_uav_data_mask,
             buffer_srvs: program.raster_buffer_srvs().clone(),
             pixel_storage_textures: program.pixel_storage_textures().to_vec(),
             pixel_counter_mask: program.pixel_uav_counter_mask(),
@@ -714,6 +716,7 @@ impl Pipeline {
             pixel_target_write_masks: [0; 8],
             pixel_target_components: [None; 8],
             pixel_uavs: Vec::new(),
+            buffer_uav_data_mask: 0,
             buffer_srvs: Default::default(),
             pixel_storage_textures: Vec::new(),
             pixel_counter_mask: 0,
@@ -788,6 +791,16 @@ impl Pipeline {
 
     pub fn forces_early_depth_stencil(&self) -> bool {
         self.force_early_depth_stencil
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn buffer_uavs_with_data(
+        &self,
+    ) -> impl Iterator<Item = crate::shaders::dxbc::StorageUse> + '_ {
+        self.pixel_uavs
+            .iter()
+            .copied()
+            .filter(|usage| self.buffer_uav_data_mask & (1 << usage.slot) != 0)
     }
 
     pub fn pixel_uav_counter_mask(&self) -> u64 {

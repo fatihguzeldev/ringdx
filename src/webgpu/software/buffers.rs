@@ -204,6 +204,18 @@ impl Renderer {
             });
         let packed = packed
             .map(|plan| {
+                // Counters and buffer queries use the view bounds without touching its bytes.
+                for usage in &draw.pipeline.pixel_uavs {
+                    if draw.pipeline.buffer_uav_data_mask & (1 << usage.slot) == 0
+                        && let Some(view) = draw
+                            .pixel_uavs
+                            .get(usage.slot as usize)
+                            .and_then(Option::as_ref)
+                    {
+                        let (_, _, bounds) = storage_range_at_alignment(view, usage.access, 4)?;
+                        metadata[usage.bounds_index() as usize] = bounds;
+                    }
+                }
                 plan.bind(
                     self,
                     uav_arena::Owner::Graphics,

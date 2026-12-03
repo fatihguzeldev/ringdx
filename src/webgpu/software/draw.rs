@@ -301,9 +301,9 @@ fn software_fragment_inputs(row:u32, triangle:RasterTriangle, reciprocal:vec3<f3
             pull_interpolation::emit(&mut fragment, pull_lanes);
         }
         fragment.push_str("
-fn software_fragment(item:u32, row:u32, triangle:RasterTriangle, reciprocal:vec3<f32>, pixel:vec2<i32>, centroid:vec2<i32>, sample:vec2<i32>, front_facing:bool, sample_index:u32, input_coverage:u32) -> DxSoftwareFragment {
+fn software_fragment(primitive:SoftwarePrimitive, row:u32, triangle:RasterTriangle, reciprocal:vec3<f32>, pixel:vec2<i32>, centroid:vec2<i32>, sample:vec2<i32>, front_facing:bool, sample_index:u32, input_coverage:u32) -> DxSoftwareFragment {
     software_count_pixel();
-    let primitive_id = primitive_page.rows[item].lengths.w;
+    let primitive_id = primitive.lengths.w;
     let current = software_fragment_inputs(row, triangle, reciprocal, pixel, centroid, sample, front_facing, sample_index, primitive_id);
 ");
         if let Some(pixel) = &stages.pixel
@@ -400,6 +400,7 @@ fn software_fragment(item:u32, row:u32, triangle:RasterTriangle, reciprocal:vec3
             &fragment,
             include_str!("line.wgsl"),
             &raster,
+            include_str!("draw/captured_vertices.wgsl"),
             raster_entry,
             statistics,
             &viewport_source,

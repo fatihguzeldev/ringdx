@@ -127,7 +127,7 @@ const SOFTWARE_CORNERS = 3u;
 const SOFTWARE_COLOR_SLOTS = 2u;
 fn software_primitive_id(row: u32) -> u32 { return 0u; }
 fn software_primitive_distances(row: u32) -> SoftwareDistances { return SoftwareDistances(); }
-fn software_fragment(item:u32, row:u32, tri:RasterTriangle, w:vec3<f32>, pixel:vec2<i32>, centroid:vec2<i32>, sample:vec2<i32>, front_facing:bool, sample_index:u32, input_coverage:u32) -> DxSoftwareFragment {
+fn software_fragment(primitive:SoftwarePrimitive, row:u32, tri:RasterTriangle, w:vec3<f32>, pixel:vec2<i32>, centroid:vec2<i32>, sample:vec2<i32>, front_facing:bool, sample_index:u32, input_coverage:u32) -> DxSoftwareFragment {
     var result:DxSoftwareFragment;
     result.survives=true;
     result.depth=raster_interpolate(tri, sample, w).position.z;
@@ -137,6 +137,8 @@ fn software_fragment(item:u32, row:u32, tri:RasterTriangle, w:vec3<f32>, pixel:v
 ",
         include_str!("../src/webgpu/software/line.wgsl"),
         include_str!("../src/webgpu/software/draw.wgsl"),
+        include_str!("../src/webgpu/software/draw/captured_vertices.wgsl"),
+        include_str!("../src/webgpu/software/draw_parallel.wgsl"),
         include_str!("../src/webgpu/software/statistics.wgsl"),
         include_str!("../src/webgpu/software/viewport_default.wgsl"),
     )

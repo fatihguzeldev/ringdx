@@ -43,7 +43,6 @@ struct SoftwareParams {
     targets: array<SoftwareColorTarget, SOFTWARE_COLOR_SLOTS>,
 }
 
-@group(0) @binding(0) var<storage, read> captured: array<vec4<u32>>;
 @group(0) @binding(1) var<storage, read_write> primitive_page: SoftwarePrimitivePage;
 @group(0) @binding(2) var<storage, read_write> target_color: array<u32>;
 @group(0) @binding(3) var<storage, read_write> target_depth: array<u32>;
@@ -55,19 +54,6 @@ const SOFTWARE_COLOR_INVOCATIONS = select(1u, 8u, SOFTWARE_SAMPLE_FREQUENCY);
 fn software_depth_range(depth: f32, range: vec2<f32>) -> f32 {
     let value = select(depth, range.x, texel_float_nan(depth));
     return clamp(value, range.x, range.y);
-}
-
-fn primitive_count() -> u32 {
-    if draw_params.assembly.y == 0u { return draw_params.geometry.x; }
-    let first = draw_params.assembly.x;
-    let total = captured_arguments[0] / SOFTWARE_CORNERS;
-    return min(draw_params.geometry.x, max(total, first) - first);
-}
-
-fn software_vertex(primitive: u32, corner: u32, slot: u32) -> vec4<u32> {
-    let vertex = (primitive + draw_params.assembly.x) * SOFTWARE_CORNERS
-        + min(corner, SOFTWARE_CORNERS - 1u);
-    return captured[vertex * draw_params.geometry.y + slot];
 }
 
 struct SoftwareDistances {
@@ -109,23 +95,34 @@ fn software_setup(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_wor
         software_count_input(rows);
     }
     if row >= rows { return; }
-    let region_index = software_region_index(row);
-    let region = software_region(region_index);
-    if SOFTWARE_ROUTES_VIEWPORTS && any(region.clip.xy >= region.clip.zw) {
-        let edges = select(1u, 3u, software_wireframe());
+    let primitive = software_build_primitive(row);
+    let wireframe = software_wireframe();
+    if primitive.lengths.x == 0u {
+        let edges = select(1u, 3u, wireframe);
         for (var edge = 0u; edge < edges; edge++) {
             primitive_page.rows[row * edges + edge].lengths.x = 0u;
         }
-        return;
+    } else if wireframe {
+        let edges = wireframe_edges(primitive);
+        for (var edge = 0u; edge < 3u; edge++) {
+            primitive_page.rows[row * 3u + edge] = edges[edge];
+        }
+    } else {
+        primitive_page.rows[row] = primitive;
+    }
+}
+
+fn software_build_primitive(row: u32) -> SoftwarePrimitive {
+    var empty: SoftwarePrimitive;
+    let region_index = software_region_index(row);
+    let region = software_region(region_index);
+    if SOFTWARE_ROUTES_VIEWPORTS && any(region.clip.xy >= region.clip.zw) {
+        return empty;
     }
     software_count_clipping(1u, 0u);
     let distances = software_primitive_distances(row);
     if distances.rejected || (SOFTWARE_CORNERS == 1u && software_reject_point(distances.clip)) {
-        let edges = select(1u, 3u, software_wireframe());
-        for (var edge = 0u; edge < edges; edge++) {
-            primitive_page.rows[row * edges + edge].lengths.x = 0u;
-        }
-        return;
+        return empty;
     }
     let position_slot = draw_params.geometry.z;
     let depth_clip = draw_params.raster_state.x != 0u;
@@ -137,8 +134,7 @@ fn software_setup(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_wor
         point.lengths.z = region_index;
         point.lengths.w = primitive_id;
         software_count_clipping(0u, u32(point.lengths.x != 0u));
-        primitive_page.rows[row] = point;
-        return;
+        return point;
     }
     if SOFTWARE_CORNERS == 2u {
         var line = raster_line(
@@ -148,8 +144,7 @@ fn software_setup(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_wor
         line.lengths.z = region_index;
         line.lengths.w = primitive_id;
         software_count_clipping(0u, u32(line.lengths.x != 0u));
-        primitive_page.rows[row] = line;
-        return;
+        return line;
     }
     let clipped = raster_clip_distances(array<vec4<f32>, 3>(
         bitcast<vec4<f32>>(software_vertex(row, 0u, position_slot)),
@@ -195,14 +190,7 @@ fn software_setup(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_wor
         for (var i = 0u; i < clipped.len; i++) { result.polygon[i].z += bias; }
     }
     result.bounds = vec4<i32>(minimum, maximum);
-    if wireframe {
-        let edges = wireframe_edges(result);
-        for (var edge = 0u; edge < 3u; edge++) {
-            primitive_page.rows[row * 3u + edge] = edges[edge];
-        }
-    } else {
-        primitive_page.rows[row] = result;
-    }
+    return result;
 }
 
 fn software_reject_point(planes: RasterClipDistances) -> bool {
@@ -269,8 +257,9 @@ fn software_pattern_coverage(triangle: RasterTriangle, pixel: vec2<i32>, samples
 fn software_pixel(at: vec2<u32>) -> u32 {
     let pixel = at + draw_params.scissor.xy;
     if any(pixel >= draw_params.scissor.zw) { return 0u; }
-    let rows = primitive_page.row_count;
-    if rows == 0u { return 0u; }
+    let rows = software_raster_rows();
+    let instances = software_instances();
+    if rows == 0u || instances == 0u { return 0u; }
     let center = vec2<i32>(pixel) * 256 + 128;
     let samples = draw_params.geometry.w;
     let full_mask = (1u << samples) - 1u;
@@ -306,9 +295,12 @@ fn software_pixel(at: vec2<u32>) -> u32 {
     let wireframe = software_wireframe();
     let edges = select(1u, 3u, wireframe);
     let count = rows * edges;
-    for (var item = 0u; item < count; item++) {
-        let primitive = primitive_page.rows[item];
+    var instance = 0u;
+    var item = 0u;
+    loop {
+        if instance >= instances { break; }
         let row = item / edges;
+        let primitive = software_raster_primitive(item, row, instance);
         if primitive.lengths.x < 3u
             || any(center + 128 < primitive.bounds.xy)
             || any(center - 128 > primitive.bounds.zw) {
@@ -391,14 +383,14 @@ fn software_pixel(at: vec2<u32>) -> u32 {
                 incoming_depth[index] = software_depth_range(raster_depth_at(triangle, location), region.depth.xy);
             }
             visible = raster_test_fragment(covered, incoming_depth, depth_state, &depths);
-            passed += countOneBits(visible);
+            software_record_samples(&passed, countOneBits(visible));
             if visible == 0u { continue; }
         }
         var shader_colors: array<array<vec4<u32>, SOFTWARE_COLOR_INVOCATIONS>, SOFTWARE_COLOR_SLOTS>;
         let sample_frequency = SOFTWARE_SAMPLE_FREQUENCY;
         var pixel_result: DxSoftwareFragment;
         if !sample_frequency {
-            pixel_result = software_fragment(item, row, representative, original_w, center, centroid, center, front_facing, 0u, input_coverage);
+            pixel_result = software_fragment(primitive, row, representative, original_w, center, centroid, center, front_facing, 0u, input_coverage);
             if !pixel_result.survives { continue; }
             covered &= pixel_result.coverage;
             if covered == 0u { continue; }
@@ -423,7 +415,7 @@ fn software_pixel(at: vec2<u32>) -> u32 {
             }
             let location = select(software_sample_location(vec2<i32>(pixel), samples, index), center, center_sampled_line);
             if sample_frequency {
-                let result = software_fragment(item, row, triangle, original_w, center, centroid, location, front_facing, index, input_coverage);
+                let result = software_fragment(primitive, row, triangle, original_w, center, centroid, location, front_facing, index, input_coverage);
                 var color = result.colors[0];
                 if alpha_line { color = line_color(color, coverage_alpha); }
                 if !result.survives || (result.coverage & bit) == 0u
@@ -448,7 +440,7 @@ fn software_pixel(at: vec2<u32>) -> u32 {
             visible &= covered;
         } else {
             visible = raster_test_fragment(covered, incoming_depth, depth_state, &depths);
-            passed += countOneBits(visible);
+            software_record_samples(&passed, countOneBits(visible));
         }
         if single_color {
             let state = software_color_state(first_target);
@@ -474,6 +466,13 @@ fn software_pixel(at: vec2<u32>) -> u32 {
                 }
             }
         }
+        continuing {
+            item++;
+            if item == count {
+                item = 0u;
+                instance++;
+            }
+        }
     }
     for (var i = 0u; i < samples; i++) {
         if single_color {
@@ -494,4 +493,12 @@ fn software_count_samples(sum: u32) {
     if old > 0xffffffffu - sum {
         atomicAdd(&primitive_page.passed_samples[1], 1u);
     }
+}
+
+fn software_record_samples(passed: ptr<function, u32>, count: u32) {
+    if SOFTWARE_INLINE_VERTEX && count > 0xffffffffu - *passed {
+        if draw_params.draw_state.w != 0u { software_count_samples(*passed); }
+        *passed = 0u;
+    }
+    *passed += count;
 }

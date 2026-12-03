@@ -19,7 +19,7 @@
         let center = neighbor * 256 + 128;
         var centroid_at = center;
         if SOFTWARE_QUAD_COVERAGE {
-            coverage[lane] = software_neighbor_coverage(primitive_page.rows[item], neighbor, samples);
+            coverage[lane] = software_neighbor_coverage(primitive, neighbor, samples);
             // Uncovered helper lanes still interpolate centroid attributes using the sample mask.
             let centroid_mask = select(sample_mask, coverage[lane], coverage[lane] != 0u);
             if centroid_mask != 0u && centroid_mask != full_mask {

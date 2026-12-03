@@ -3813,7 +3813,7 @@ fn patch_only_tessellation_effect(
         #[rustfmt::skip]
         domain.splice(domain.len() - 6..domain.len() - 1, [
             0x0500_00b2, 0x0010_0012, 0, 0x0011_e000, 1,
-            0x0700_004f, 0x0010_0012, 0, 0x0010_000a, 0, 0x4001, 15,
+            0x0700_004f, 0x0010_0012, 0, 0x0010_000a, 0, 0x4001, 22,
             0x0f00_0037, 0x0010_20f2, 1, 0x0010_000a, 0,
             0x4002, 0, one, 0, one,
             0x4002, one, 0, 0, one,

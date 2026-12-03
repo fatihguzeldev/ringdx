@@ -60,6 +60,7 @@ const profiles = {
   "dxgi-history": ["dxgi_history_workload.mjs", "dxgi-history-samples.json", 8, 40],
   programmed: ["programmed_workloads.mjs", "programmed-samples.json", 3, 30],
   execute: ["execute_workload.mjs", "execute-samples.json", 3, 30],
+  "constant-ranges": ["constant-ranges.mjs", "constant-range-samples.json", 0, 1],
   "typed-atomic": ["typed-atomic-workloads.mjs", "typed-atomic-samples.json", 0, 1],
 };
 const profile = process.env.WORKLOADS || "standard";

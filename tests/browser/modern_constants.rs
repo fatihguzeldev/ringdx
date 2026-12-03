@@ -271,3 +271,204 @@ impl Probe {
         Ok(())
     }
 }
+
+#[wasm_bindgen]
+impl Probe {
+    pub async fn measure_d3d11_constant_ranges(
+        &mut self,
+        alignment: u32,
+        clock: &js_sys::Function,
+        phase: &js_sys::Function,
+    ) -> Result<Vec<f64>, JsValue> {
+        use ringdx::{
+            direct3d11::{
+                BufferBind, BufferDesc, BufferUsage, ConstantStage, CpuAccess, Device,
+                InputElement, MapMode, Texture2DDesc, TextureBind, TextureUsage,
+            },
+            dxgi::{AdapterDesc, Factory},
+            graphics::{
+                Cull,
+                modern::{VertexFormat, Viewport},
+                programmable::Assembly,
+            },
+        };
+        const DRAWS: u32 = 10_000;
+        const RANGES: u32 = 16;
+        let alignment = alignment.max(256);
+        if !alignment.is_power_of_two() || alignment > 65_536 {
+            return Err(js("Invalid WebGPU constant binding alignment"));
+        }
+        let renderer = &mut self.renderer;
+        let factory = Factory::new(vec![AdapterDesc::new(310)]).map_err(js)?;
+        let device = Device::new(factory.enum_adapter(0).map_err(js)?, renderer);
+        let context = device.immediate_context();
+        let vertex = device
+            .create_vertex_shader(&modern_shader_bytes::constant_vertex_shader())
+            .map_err(js)?;
+        let pixel = device
+            .create_pixel_shader(&modern_shader_bytes::flat_pixel_shader())
+            .map_err(js)?;
+        let input = device
+            .create_input_layout(
+                &[
+                    InputElement {
+                        semantic: "POSITION",
+                        semantic_index: 0,
+                        format: VertexFormat::Float4,
+                        slot: 0,
+                        offset: 0,
+                        per_instance: false,
+                    },
+                    InputElement {
+                        semantic: "COLOR",
+                        semantic_index: 0,
+                        format: VertexFormat::Float4,
+                        slot: 0,
+                        offset: 16,
+                        per_instance: false,
+                    },
+                ],
+                &vertex,
+            )
+            .map_err(js)?;
+        let vertices = [
+            [[-1f32, 1., 0.5, 1.], [1.; 4]],
+            [[3., 1., 0.5, 1.], [1.; 4]],
+            [[-1., -3., 0.5, 1.], [1.; 4]],
+        ];
+        let vertices = device
+            .create_buffer(
+                BufferDesc {
+                    byte_width: 96,
+                    bind: BufferBind::VERTEX,
+                    usage: BufferUsage::Immutable,
+                },
+                Some(bytemuck::bytes_of(&vertices)),
+            )
+            .map_err(js)?;
+        let desc = Texture2DDesc {
+            width: 2,
+            height: 2,
+            mip_levels: 1,
+            format: PixelFormat::Abgr8888,
+            bind: TextureBind::RENDER_TARGET,
+            usage: TextureUsage::Default,
+        };
+        let output = device.create_texture_2d(desc, None).map_err(js)?;
+        let target = device.create_render_target_view(&output).map_err(js)?;
+        let staging = device
+            .create_texture_2d(
+                Texture2DDesc {
+                    bind: TextureBind(0),
+                    usage: TextureUsage::Staging(CpuAccess::Read),
+                    ..desc
+                },
+                None,
+            )
+            .map_err(js)?;
+        context.set_vertex_shader(Some(&vertex)).map_err(js)?;
+        context.set_pixel_shader(Some(&pixel)).map_err(js)?;
+        context.set_input_layout(Some(&input)).map_err(js)?;
+        context
+            .set_vertex_buffer(0, Some(&vertices), 32, 0)
+            .map_err(js)?;
+        context
+            .set_topology(Some(Assembly::Triangles))
+            .map_err(js)?;
+        context.set_cull_mode(Cull::None).map_err(js)?;
+        context.set_render_target(Some(&target)).map_err(js)?;
+        context
+            .set_viewport(Some(Viewport {
+                x: 0.,
+                y: 0.,
+                width: 2.,
+                height: 2.,
+                near: 0.,
+                far: 1.,
+            }))
+            .map_err(js)?;
+
+        let mut data = vec![0; (RANGES * alignment) as usize];
+        for (i, record) in data.chunks_exact_mut(alignment as usize).enumerate() {
+            let color = if i % 2 == 0 {
+                [1f32, 0., 0., 1.]
+            } else {
+                [0., 1., 0., 1.]
+            };
+            record[..16].copy_from_slice(bytemuck::bytes_of(&color));
+        }
+        let ring = device
+            .create_buffer(
+                BufferDesc {
+                    byte_width: RANGES * alignment,
+                    bind: BufferBind::CONSTANT,
+                    usage: BufferUsage::Default,
+                },
+                Some(&data),
+            )
+            .map_err(js)?;
+        let bind = |range| {
+            context
+                .set_constant_buffer_range(
+                    ConstantStage::Vertex,
+                    1,
+                    Some(&ring),
+                    Some([range * alignment / 16, 16]),
+                )
+                .map_err(js)
+        };
+        let now = || {
+            clock
+                .call0(&JsValue::UNDEFINED)?
+                .as_f64()
+                .ok_or_else(|| js("Invalid constant binding benchmark clock"))
+        };
+        let mut samples = Vec::with_capacity((DRAWS * 4) as usize);
+        for (mode, expected) in [(0, [255, 0, 0, 255]), (1, [0, 255, 0, 255])] {
+            let range = |draw: u32| if mode == 0 { 0 } else { draw % RANGES };
+            for draw in 0..2 * RANGES {
+                bind(range(draw))?;
+                context.draw(renderer, 3, 0).map_err(js)?;
+            }
+            renderer.wait().await.map_err(js)?;
+            let before = renderer.statistics();
+            phase.call1(&JsValue::UNDEFINED, &JsValue::from(mode))?;
+            for draw in 0..DRAWS {
+                let start = now()?;
+                bind(range(draw))?;
+                let bound = now()?;
+                context.draw(renderer, 3, 0).map_err(js)?;
+                let encoded = now()?;
+                samples.extend([(bound - start) * 1e3, (encoded - start) * 1e3]);
+            }
+            renderer.wait().await.map_err(js)?;
+            phase.call1(&JsValue::UNDEFINED, &JsValue::from(-1))?;
+            let after = renderer.statistics();
+            if after.draws - before.draws != u64::from(DRAWS)
+                || after.cached_pipelines != before.cached_pipelines
+                || after.readbacks != before.readbacks
+                || after.geometry_bytes_uploaded != before.geometry_bytes_uploaded
+                || after.texture_bytes_uploaded != before.texture_bytes_uploaded
+            {
+                return Err(js(
+                    "Warm aligned constant ranges changed the draw, pipeline or transfer count",
+                ));
+            }
+            context
+                .copy_texture_2d(renderer, &staging, &output)
+                .map_err(js)?;
+            let map = context
+                .map_texture_2d(renderer, &staging, 0, 0, MapMode::Read)
+                .await
+                .map_err(js)?;
+            if map.bytes().unwrap()[..4] != expected {
+                return Err(js(format!(
+                    "Constant range mode {mode} produced {:?}",
+                    &map.bytes().unwrap()[..4]
+                )));
+            }
+            map.unmap().map_err(js)?;
+        }
+        Ok(samples)
+    }
+}

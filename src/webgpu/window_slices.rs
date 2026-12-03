@@ -20,6 +20,16 @@ pub struct WindowSliceFrame {
     pub present_time_ns: u64,
 }
 
+impl WindowSliceFrame {
+    pub fn copied_bytes(&self) -> u64 {
+        if self.protected_masked_out {
+            0
+        } else {
+            u64::from(self.image.width()) * u64::from(self.image.height()) * 4
+        }
+    }
+}
+
 /// A broker's one-shot request for a sealed BGRA slice of the next displayed flip.
 #[derive(Clone)]
 pub struct PendingWindowSlice(Rc<SliceState>);
@@ -151,7 +161,12 @@ impl WindowSlices {
             .iter()
             .find(|slice| slice.monitor == monitor)
             .map_or(VisibleRegion::Hidden, |slice| {
-                VisibleRegion::Slice(slice.viewport)
+                let rect = slice.viewport;
+                if rect.left == 0 && rect.top == 0 && [rect.right, rect.bottom] == extent {
+                    VisibleRegion::Full
+                } else {
+                    VisibleRegion::Slice(rect)
+                }
             })
     }
 

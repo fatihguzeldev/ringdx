@@ -125,6 +125,8 @@ const SOFTWARE_HAS_PIXEL_SHADER = true;
 const SOFTWARE_HAS_VERTEX_SHADER = true;
 const SOFTWARE_CORNERS = 3u;
 const SOFTWARE_COLOR_SLOTS = 2u;
+const SOFTWARE_COLOR_ATTACHMENT = true;
+const SOFTWARE_DEPTH_ATTACHMENT = true;
 fn software_primitive_id(row: u32) -> u32 { return 0u; }
 fn software_accepts_layer(row: u32) -> bool { return true; }
 fn software_primitive_distances(row: u32) -> SoftwareDistances { return SoftwareDistances(); }
@@ -138,6 +140,8 @@ fn software_fragment(primitive:SoftwarePrimitive, row:u32, tri:RasterTriangle, w
 ",
         include_str!("../src/webgpu/software/line.wgsl"),
         include_str!("../src/webgpu/software/draw.wgsl"),
+        include_str!("../src/webgpu/software/draw/color_attachment.wgsl"),
+        include_str!("../src/webgpu/software/draw/depth_attachment.wgsl"),
         include_str!("../src/webgpu/software/draw/primitive_batch.wgsl"),
         include_str!("../src/webgpu/software/draw_parallel.wgsl"),
         include_str!("../src/webgpu/software/statistics.wgsl"),

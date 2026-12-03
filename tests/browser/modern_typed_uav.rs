@@ -833,6 +833,82 @@ impl Probe {
         read.unmap().map_err(js)
     }
 
+    pub async fn verify_grouped_typed_uav_binding_pressure(&mut self, maps: &js_sys::Function) -> Result<(), JsValue> {
+        use ringdx::{
+            direct3d11::{
+                BufferBind, BufferDesc, BufferLayout, BufferUsage, CpuAccess, Device, MapMode,
+                Texture2DDesc, TextureBind, TextureUsage, UavCounter,
+            },
+            dxgi::{AdapterDesc, Factory},
+            graphics::{Rect, TypedFormat},
+        };
+        let renderer = &mut self.renderer;
+        let factory = Factory::new(vec![AdapterDesc::new(98)]).map_err(js)?;
+        let device = Device::new(factory.enum_adapter(0).map_err(js)?, renderer);
+        let context = device.immediate_context();
+        let output = BufferDesc {
+            byte_width: 4, bind: BufferBind::UNORDERED_ACCESS, usage: BufferUsage::Default,
+        };
+        let counter = device.create_storage_buffer(output, BufferLayout::Structured { stride: 4 }, None).map_err(js)?;
+        let counter_view = device.create_buffer_unordered_access_view_with_counter(&counter, 0..1, UavCounter::Counter).map_err(js)?;
+        context.set_compute_unordered_access_view_with_initial_count(0, Some(&counter_view), 0).map_err(js)?;
+        for slot in 1..3 {
+            let buffer = device.create_storage_buffer(output, BufferLayout::Raw, None).map_err(js)?;
+            let uav = device.create_buffer_unordered_access_view(&buffer, 0..1).map_err(js)?;
+            context.set_compute_unordered_access_view(slot, Some(&uav)).map_err(js)?;
+        }
+        let input = device.create_storage_buffer(BufferDesc { bind: BufferBind::SHADER_RESOURCE, ..output },
+            BufferLayout::Raw, Some(&7u32.to_le_bytes())).map_err(js)?;
+        let srv = device.create_buffer_shader_resource_view(&input, 0..1).map_err(js)?;
+        context.set_compute_shader_resource(0, Some(&srv)).map_err(js)?;
+        let desc_texture = Texture2DDesc {
+            width: 8192, height: 2731, mip_levels: 1, format: PixelFormat::Typed(TypedFormat::R32Uint),
+            bind: TextureBind::UNORDERED_ACCESS, usage: TextureUsage::Default,
+        };
+        let mut textures = Vec::new();
+        for slot in 3..8 {
+            let texture = device.create_texture_2d_array(desc_texture, 3, None).map_err(js)?;
+            let view = device.create_texture_unordered_access_view_at_layers(&texture, 0, 0..3).map_err(js)?;
+            context.set_compute_texture_unordered_access_view(slot, Some(&view)).map_err(js)?;
+            textures.push(texture);
+        }
+        let code = modern_shader_bytes::compute_grouped_texture_atomics();
+        let shader = device.create_compute_shader(&code).map_err(|error| js(format!("Grouped typed pressure shader: {error:?}")))?;
+        context.set_compute_shader(Some(&shader)).map_err(js)?;
+        let before_maps = maps.call0(&JsValue::UNDEFINED)?;
+        let readbacks = renderer.statistics().readbacks;
+        context.dispatch(renderer, [1; 3]).map_err(|error| js(format!("Grouped typed pressure dispatch: {error:?}")))?;
+
+        let result = device.create_texture_2d(Texture2DDesc {
+            width: 10, height: 1, bind: TextureBind(0), usage: TextureUsage::Staging(CpuAccess::Read),
+            ..desc_texture
+        }, None).map_err(js)?;
+        for (i, texture) in textures.iter().enumerate() {
+            for (layer, x, y, offset) in [(0, 0, 0, 2 * i), (2, 8191, 2730, 2 * i + 1)] {
+                context.copy_texture_region_at_layer(renderer, (&result, 0, 0, [offset as u32, 0]),
+                    (texture, 0, layer, Some(Rect {left: x, top: y, right: x + 1, bottom: y + 1}))).map_err(js)?;
+            }
+        }
+        let count = device.create_buffer(BufferDesc {
+            bind: BufferBind(0), usage: BufferUsage::Staging(CpuAccess::Read), ..output
+        }, None).map_err(js)?;
+        context.copy_structure_count(renderer, &count, 0, &counter_view).map_err(js)?;
+        renderer.wait().await.map_err(js)?;
+        if renderer.statistics().readbacks != readbacks || maps.call0(&JsValue::UNDEFINED)? != before_maps {
+            return Err(js("Grouped typed UAVs used implicit readback"));
+        }
+        let read = context.map_texture_2d(renderer, &result, 0, 0, MapMode::Read).await.map_err(js)?;
+        if read.bytes().unwrap() != bytemuck::bytes_of(&[13u32, 3, 14, 4, 15, 5, 16, 6, 17, 7]) {
+            return Err(js(format!("Grouped typed UAV result {:?}", read.bytes())));
+        }
+        read.unmap().map_err(js)?;
+        let read = context.map_buffer_with_renderer(renderer, &count, MapMode::Read).await.map_err(js)?;
+        if read.bytes().unwrap() != 1u32.to_le_bytes() {
+            return Err(js(format!("Grouped typed UAV counter {:?}", read.bytes())));
+        }
+        read.unmap().map_err(js)
+    }
+
     pub async fn verify_d3d11_native_normalized_uav_stores(&mut self) -> Result<u32, JsValue> {
         use ringdx::{
             graphics::{

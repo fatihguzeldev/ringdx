@@ -6192,3 +6192,46 @@ pub fn compute_texture_atomics_with_typed_stores() -> Vec<u8> {
     code.push(0x0100_003e);
     shader(0x0005_0050, &[], &[], &code)
 }
+
+#[allow(dead_code)]
+pub fn compute_grouped_texture_atomics() -> Vec<u8> {
+    #[rustfmt::skip]
+    let mut code = vec![
+        0x0300_00a1, 0x0010_7000, 0, // ByteAddressBuffer t0
+        0x0480_009e, 0x0011_e000, 0, 4, // structured UAV with counter
+        0x0300_009d, 0x0011_e000, 1,
+        0x0300_009d, 0x0011_e000, 2,
+    ];
+    for slot in 3..8 {
+        code.extend([0x0400_409c, 0x0011_e000, slot, 0x4444]); // RWTexture2DArray<uint>
+    }
+    for slot in 0..14 {
+        code.extend([0x0400_0059, 0x0020_8e46, slot, 1]);
+    }
+    #[rustfmt::skip]
+    code.extend([
+        0x0200_0068, 3,
+        0x0400_009b, 1, 1, 1,
+        0x0700_00a5, 0x0010_0012, 2, 0x4001, 0, 0x0010_7006, 0,
+    ]);
+    for slot in 0..14 {
+        code.extend([0x0800_001e, 0x0010_0012, 2, 0x0010_000a, 2, 0x0020_800a, slot, 0]);
+    }
+    #[rustfmt::skip]
+    code.extend([
+        0x0500_00b2, 0x0010_0012, 0, 0x0011_e000, 0,
+        0x0900_00a8, 0x0011_e012, 0, 0x0010_000a, 0, 0x4001, 0, 0x0010_000a, 2,
+    ]);
+    for slot in 3..8 {
+        #[rustfmt::skip]
+        code.extend([
+            0x0c00_00b4, 0x0010_0012, 1, 0x0011_e000, slot, 0x4002, 8191, 2730, 2, 0, 0x4001, slot,
+            0x0d00_00a4, 0x0011_e0f2, slot, 0x4002, 0, 0, 0, 0, 0x4002, slot + 10, 0, 0, 0,
+        ]);
+    }
+    for slot in 1..3 {
+        code.extend([0x0700_00a6, 0x0011_e012, slot, 0x4001, 0, 0x0010_000a, 1]);
+    }
+    code.push(0x0100_003e);
+    shader(0x0005_0050, &[], &[], &code)
+}

@@ -547,6 +547,7 @@ async function verifyOrderedAtomicCompute(setup, adapter) {
     maxStorageBufferBindingSize: 128 << 20,
     maxStorageBuffersPerShaderStage: 8,
     maxStorageTexturesPerShaderStage: 4,
+    maxUniformBuffersPerShaderStage: 12,
   };
   if (Object.entries(limits).some(([name, value]) => adapter.limits[name] < value)) return;
   const requestDevice = GPUAdapter.prototype.requestDevice;
@@ -569,9 +570,10 @@ async function verifyOrderedAtomicCompute(setup, adapter) {
   const mapAsync = GPUBuffer.prototype.mapAsync;
   const createShaderModule = GPUDevice.prototype.createShaderModule;
   const createBuffer = GPUDevice.prototype.createBuffer;
+  const createTexture = GPUDevice.prototype.createTexture;
   let maps = 0, ordered = 0;
   const copyBufferToTexture = GPUCommandEncoder.prototype.copyBufferToTexture;
-  let atomicWritebacks = 0;
+  let atomicWritebacks = 0, groupedShadows = 0;
   const sizedAtomicBuffers = [];
   GPUBuffer.prototype.mapAsync = function (...args) {
     maps++;
@@ -584,6 +586,11 @@ async function verifyOrderedAtomicCompute(setup, adapter) {
   GPUDevice.prototype.createBuffer = function (desc) {
     if (desc.label === "Direct3D typed atomic UAV contents") sizedAtomicBuffers.push(desc.size);
     return createBuffer.call(this, desc);
+  };
+  GPUDevice.prototype.createTexture = function (descriptor) {
+    if (descriptor.label === "Direct3D layered typed UAV" && descriptor.size.depthOrArrayLayers > 3)
+      groupedShadows++;
+    return createTexture.call(this, descriptor);
   };
   GPUCommandEncoder.prototype.copyBufferToTexture = function (source, ...rest) {
     if (source.buffer.label === "Direct3D typed atomic UAV contents") atomicWritebacks++;
@@ -602,10 +609,17 @@ async function verifyOrderedAtomicCompute(setup, adapter) {
       throw Error("Typed UAV pressure did not move one small texture into the buffer arena");
     if (atomicWritebacks !== beforeReadOnly)
       throw Error("Typed UAV pressure copied the read-only buffer arena back to its texture");
+    const beforeGroups = groupedShadows;
+    await verify(probe, "verify_grouped_typed_uav_binding_pressure", () => maps);
+    if (groupedShadows === beforeGroups)
+      throw Error("Oversized typed UAVs did not share a physical array binding");
+    if (JSON.stringify(sizedAtomicBuffers) !== "[256,256]")
+      throw Error("Grouped typed UAV pressure allocated a storage buffer for an oversized texture");
   } finally {
     GPUBuffer.prototype.mapAsync = mapAsync;
     GPUDevice.prototype.createShaderModule = createShaderModule;
     GPUDevice.prototype.createBuffer = createBuffer;
+    GPUDevice.prototype.createTexture = createTexture;
     GPUCommandEncoder.prototype.copyBufferToTexture = copyBufferToTexture;
     probe.free();
     gpu.destroy();

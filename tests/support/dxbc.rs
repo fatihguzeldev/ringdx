@@ -2425,6 +2425,16 @@ pub fn constant_shader_typed_atomics(first: u32, count: u32) -> Vec<u8> {
 }
 
 #[allow(dead_code)]
+pub fn constant_shader_paged_pixel_atomics() -> Vec<u8> {
+    constant_shader_resources(
+        true,
+        0,
+        &[0, 1],
+        Some(TypedUavs::Atomics { first: 1, count: 7 }),
+    )
+}
+
+#[allow(dead_code)]
 pub const VERTEX_CAPTURE_SRVS: [u32; 7] = [0, 1, 2, 3, 5, 6, 127];
 
 #[allow(dead_code)]
@@ -2594,7 +2604,9 @@ fn constant_shader_resources(
     code.extend([0x0500_0036, 0x0010_20f2, output, 0x0010_0e46, 0]);
     code.extend([0x0500_0036, 0x0010_2082, output, 0x4001, 0x3f80_0000]);
     if pixel {
-        code.extend([0x0500_0036, 0x0010_2022, 0, 0x0010_1556, 1]);
+        if buffers.is_empty() {
+            code.extend([0x0500_0036, 0x0010_2022, 0, 0x0010_1556, 1]);
+        }
         code.push(0x0100_003e);
         shader(0x50, &[("COLOR", 0, 1)], &[("SV_Target", 64, 0)], &code)
     } else {

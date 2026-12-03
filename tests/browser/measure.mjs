@@ -487,6 +487,60 @@ async function verifyWideRawPixelUavs(setup, adapter) {
   }
 }
 
+async function verifySharedAttachmentsWithPagedPixelSrvs(setup, adapter) {
+  const limits = {
+    maxBufferSize: 256 << 20,
+    maxStorageBufferBindingSize: 128 << 20,
+    maxStorageBuffersPerShaderStage: 10,
+  };
+  if (Object.entries(limits).some(([name, value]) => adapter.limits[name] < value)) return;
+  const requestDevice = GPUAdapter.prototype.requestDevice;
+  let gpu;
+  GPUAdapter.prototype.requestDevice = async function (options = {}) {
+    gpu = await requestDevice.call(this, {
+      ...options,
+      requiredLimits: { ...options.requiredLimits, ...limits },
+    });
+    for (const [name, value] of Object.entries(limits)) {
+      if (gpu.limits[name] !== value) throw Error(`expected ${name}=${value}, got ${gpu.limits[name]}`);
+    }
+    return gpu;
+  };
+  let limited;
+  try {
+    limited = await setup(document.createElement("canvas"));
+  } finally {
+    GPUAdapter.prototype.requestDevice = requestDevice;
+  }
+  let maps = 0, paged = 0, shared = 0, atomics = 0;
+  const mapAsync = GPUBuffer.prototype.mapAsync;
+  const createBuffer = GPUDevice.prototype.createBuffer;
+  const createTexture = GPUDevice.prototype.createTexture;
+  GPUBuffer.prototype.mapAsync = function (...args) {
+    maps++;
+    return mapAsync.apply(this, args);
+  };
+  GPUDevice.prototype.createBuffer = function (descriptor) {
+    if (descriptor.label === "Direct3D software color target staging") shared++;
+    if (descriptor.label === "Direct3D typed atomic UAV contents") atomics++;
+    return createBuffer.call(this, descriptor);
+  };
+  GPUDevice.prototype.createTexture = function (descriptor) {
+    if (descriptor.label === "Direct3D paged buffer SRVs") paged++;
+    return createTexture.call(this, descriptor);
+  };
+  try {
+    await verify(limited, "verify_opaque_shared_attachments_with_paged_pixel_srvs",
+      true, () => maps, () => [paged, shared, atomics]);
+  } finally {
+    GPUBuffer.prototype.mapAsync = mapAsync;
+    GPUDevice.prototype.createBuffer = createBuffer;
+    GPUDevice.prototype.createTexture = createTexture;
+    limited.free();
+    gpu.destroy();
+  }
+}
+
 async function run() {
   const { default: init, setup, setup_loss_probe, software_raster_cases, software_output_cases, software_color_cases, software_fragment_source, tessellation_mesh_sources, tessellation_shader_sources } = await import(
     "./generated/browser_fixture.js"
@@ -944,6 +998,7 @@ async function run() {
     }
   }
   await verifyWideRawPixelUavs(setup, adapter);
+  await verifySharedAttachmentsWithPagedPixelSrvs(setup, adapter);
   if ([...errors, ...baseline.errors].length)
     throw Error([...errors, ...baseline.errors].join("\n"));
   const { vendor, architecture, device, description } = adapter.info;

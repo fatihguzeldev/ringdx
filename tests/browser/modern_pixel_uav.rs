@@ -1455,6 +1455,139 @@ impl Probe {
 
 #[wasm_bindgen]
 impl Probe {
+    pub async fn verify_opaque_shared_attachments_with_paged_pixel_srvs(
+        &mut self,
+        check_known_packet: bool,
+        maps: &js_sys::Function,
+        resources: &js_sys::Function,
+    ) -> Result<(), JsValue> {
+        use ringdx::{
+            direct3d11::{
+                BufferBind, BufferDesc, BufferLayout, BufferUsage, CpuAccess, DepthStencilDesc,
+                Device, MapMode, OutputUav, OutputUavSlot, Texture2DDesc, TextureBind,
+                TextureUsage,
+            },
+            dxgi::{AdapterDesc, Factory},
+            graphics::{Cull, Rect, TypedFormat, modern::Viewport, programmable::Assembly},
+            shaders::{ShaderStage, dxbc::ResourceStage},
+        };
+        let renderer = &mut self.renderer;
+        let factory = Factory::new(vec![AdapterDesc::new(306)]).map_err(js)?;
+        let adapter = factory.enum_adapter(0).map_err(js)?;
+        let device = Device::new(adapter, &CountedOcclusionProbe(renderer));
+        let context = device.immediate_context();
+        let desc = Texture2DDesc {
+            width: 1, height: 1, mip_levels: 1, format: PixelFormat::Abgr8888,
+            bind: TextureBind::RENDER_TARGET, usage: TextureUsage::Default,
+        };
+        let color = device.create_texture_2d(desc, None).map_err(js)?;
+        let rtv = device.create_render_target_view(&color).map_err(js)?;
+        let depth = device.create_texture_2d(Texture2DDesc {
+            format: PixelFormat::Z32Float, bind: TextureBind::DEPTH_STENCIL, ..desc
+        }, None).map_err(js)?;
+        let dsv = device.create_depth_stencil_view(&depth, 0).map_err(js)?;
+        let depth_state = device.create_depth_stencil_state(DepthStencilDesc::default()).map_err(js)?;
+        context.set_depth_stencil_state(Some(&depth_state), 0).map_err(js)?;
+        // Two live atomic textures cannot fit one 128 MiB backing binding.
+        let typed = Texture2DDesc {
+            width: 4096, height: 4097,
+            format: PixelFormat::Typed(TypedFormat::R32Uint), bind: TextureBind::UNORDERED_ACCESS, ..desc
+        };
+        let outputs = (0..7).map(|_| device.create_texture_2d(typed, None))
+            .collect::<Result<Vec<_>, _>>().map_err(js)?;
+        let views = outputs.iter().map(|texture| device.create_texture_unordered_access_view(texture, 0))
+            .collect::<Result<Vec<_>, _>>().map_err(js)?;
+        let slots = views.iter().map(|view| OutputUavSlot {
+            view: Some(OutputUav::Texture(view)), initial_count: u32::MAX,
+        }).collect::<Vec<_>>();
+        context.set_output_merger(Some((&[Some(&rtv)], Some(&dsv))), Some((1, &slots))).map_err(js)?;
+        context.clear_render_target_view(renderer, &rtv, [0., 0., 1., 1.]).map_err(js)?;
+        context.clear_depth_stencil_view(renderer, &dsv, Some(1.), None).map_err(js)?;
+        let vs = device.create_vertex_shader(&modern_shader_bytes::terminal_vertex_id_patch_input(0)).map_err(js)?;
+        let ps = device.create_pixel_shader(&modern_shader_bytes::constant_shader_paged_pixel_atomics()).map_err(js)?;
+        context.set_vertex_shader(Some(&vs)).map_err(js)?;
+        context.set_pixel_shader(Some(&ps)).map_err(js)?;
+        context.set_topology(Some(Assembly::Triangles)).map_err(js)?;
+        context.set_cull_mode(Cull::None).map_err(js)?;
+        context.set_viewport(Some(Viewport { x: -0.25, y: -0.75, width: 2., height: 2., near: 0., far: 1. })).map_err(js)?;
+        let constants = device.create_buffer(BufferDesc {
+            byte_width: 32, bind: BufferBind::CONSTANT, usage: BufferUsage::Immutable,
+        }, Some(bytemuck::bytes_of(&[0.25f32, 0., 0., 0., 0.125, 0., 0., 0.]))).map_err(js)?;
+        context.set_constant_buffer(ShaderStage::Pixel, 13, Some(&constants)).map_err(js)?;
+        let byte_width = 65 << 20;
+        for (slot, value) in [0.125f32, 0.375].into_iter().enumerate() {
+            let buffer = device.create_storage_buffer(BufferDesc {
+                byte_width, bind: BufferBind::SHADER_RESOURCE, usage: BufferUsage::Default,
+            }, BufferLayout::Raw, None).map_err(js)?;
+            let source = device.create_buffer(BufferDesc {
+                byte_width: 4, bind: BufferBind::VERTEX, usage: BufferUsage::Immutable,
+            }, Some(bytemuck::bytes_of(&value))).map_err(js)?;
+            context.copy_buffer_region_with_renderer(renderer, &buffer, 0, &source, 0..4).map_err(js)?;
+            let view = device.create_buffer_shader_resource_view(&buffer, 0..byte_width / 4).map_err(js)?;
+            context.set_stage_buffer_resource(ResourceStage::Pixel, slot as u32, Some(&view)).map_err(js)?;
+        }
+        let packet = device.create_indirect_buffer(
+            BufferDesc { byte_width: 16, bind: BufferBind::UNORDERED_ACCESS, usage: BufferUsage::Default },
+            Some(BufferLayout::Structured { stride: 4 }),
+            Some(bytemuck::bytes_of(&[0u32, 1, 0, 0])),
+        ).map_err(js)?;
+        let count = device.create_buffer_unordered_access_view(&packet, 0..1).map_err(js)?;
+        let producer = device.create_compute_shader(&modern_shader_bytes::compute_add_structured_word(3)).map_err(js)?;
+        context.set_compute_shader(Some(&producer)).map_err(js)?;
+        context.set_compute_unordered_access_view(0, Some(&count)).map_err(js)?;
+        context.dispatch(renderer, [1, 1, 1]).map_err(js)?;
+        context.set_compute_unordered_access_view(0, None).map_err(js)?;
+        let query = device.create_occlusion_query().map_err(js)?;
+        context.begin_occlusion_query(&query).map_err(js)?;
+        let before_maps = maps.call0(&JsValue::UNDEFINED)?;
+        let reads = renderer.statistics().readbacks;
+        context.draw_instanced_indirect(renderer, &packet, 0)
+            .map_err(|error| js(format!("Paged pixel SRVs with shared attachments: {error:?}")))?;
+        if check_known_packet {
+            let packet = device.create_indirect_buffer(
+                BufferDesc { byte_width: 16, bind: BufferBind(0), usage: BufferUsage::Default },
+                None, Some(bytemuck::bytes_of(&[3u32, 1, 0, 0])),
+            ).map_err(js)?;
+            context.clear_depth_stencil_view(renderer, &dsv, Some(1.), None).map_err(js)?;
+            context.draw_instanced_indirect(renderer, &packet, 0)
+                .map_err(|error| js(format!("Known arguments with shared attachments and paged pixel SRVs: {error:?}")))?;
+        }
+        context.end_occlusion_query(renderer, &query).map_err(js)?;
+        renderer.wait().await.map_err(js)?;
+        if renderer.statistics().readbacks != reads || maps.call0(&JsValue::UNDEFINED)? != before_maps {
+            return Err(js("Shared attachments with paged pixel SRVs mapped GPU state"));
+        }
+        let draw_count = 1 + u32::from(check_known_packet);
+        let counts = js_sys::Array::from(&resources.call0(&JsValue::UNDEFINED)?);
+        if counts.get(0).as_f64() != Some(1.) || counts.get(1).as_f64() != Some(1.)
+            || counts.get(2).as_f64() != Some(f64::from(7 * draw_count))
+        {
+            return Err(js(format!("Expected one paged pixel SRV, one shared depth and seven typed atomic allocations per draw: {counts:?}")));
+        }
+        let samples = observe_query(renderer, || context.get_occlusion_query_data(&query)).await?;
+        if samples != Some(u64::from(draw_count)) {
+            return Err(js(format!("The paged draw expected {draw_count} covered samples, got {samples:?}")));
+        }
+        context.set_output_merger(Some((&[], None)), Some((1, &[OutputUavSlot {
+            view: None, initial_count: u32::MAX,
+        }; 7]))).map_err(js)?;
+        for (source, format, expected) in std::iter::once((&color, desc.format, [96, 128, 0, 255]))
+            .chain(outputs.iter().enumerate().map(|(slot, texture)|
+                (texture, typed.format, ((slot as u32 + 2) * draw_count).to_le_bytes())))
+        {
+            let staging = device.create_texture_2d(Texture2DDesc { format, bind: TextureBind(0),
+                usage: TextureUsage::Staging(CpuAccess::Read), ..desc }, None).map_err(js)?;
+            context.copy_texture_region(renderer, (&staging, 0, [0, 0]), (source, 0,
+                Some(Rect { left: 0, top: 0, right: 1, bottom: 1 }))).map_err(js)?;
+            let read = context.map_texture_2d(renderer, &staging, 0, 0, MapMode::Read).await.map_err(js)?;
+            if read.bytes().unwrap()[..4] != expected {
+                return Err(js(format!("Shared color or typed UAV expected {expected:?}, got {:?}", &read.bytes().unwrap()[..4])));
+            }
+            read.unmap().map_err(js)?;
+        }
+        Ok(())
+    }
+
     pub async fn verify_opaque_eight_uav_depth(
         &mut self,
         maps: &js_sys::Function,

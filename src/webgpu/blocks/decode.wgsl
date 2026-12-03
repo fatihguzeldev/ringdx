@@ -91,6 +91,11 @@ fn signed_channel(block: vec2<u32>, pixel: u32) -> f32 {
 }
 
 fn texel(position: vec2<u32>, mode: u32) -> u32 {
+    if mode == 10u {
+        let pair = textureLoad(source, vec2<i32>(i32(position.x / 2u), i32(position.y)), 0);
+        let green = select(pair.y, pair.w, (position.x & 1u) != 0u);
+        return pack_rgba8(vec3(pair.x, green, pair.z), 255u);
+    }
     let block = textureLoad(source, vec2<i32>(position / 4u), 0);
     let pixel = (position.y & 3u) * 4u + (position.x & 3u);
     switch mode {

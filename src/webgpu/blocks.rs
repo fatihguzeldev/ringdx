@@ -2,8 +2,8 @@ mod decode;
 
 use super::{Renderer, Result, compressed, image, programmable::textures::upload_packed_rgb};
 use crate::graphics::{
-    CompressedFormat, Image, PixelFormat, Rect, RenderError, WeakImage, compressed as formats,
-    modern::Predicate,
+    CompressedFormat, Image, PackedRgbFormat, PixelFormat, Rect, RenderError, TypedFormat,
+    WeakImage, compressed as formats, modern::Predicate,
 };
 use std::{collections::HashMap, rc::Rc};
 
@@ -12,6 +12,16 @@ pub(super) fn supported(format: PixelFormat) -> bool {
         format,
         PixelFormat::Compressed(_) | PixelFormat::PackedRgb(_)
     )
+}
+
+pub(super) fn video_packed_source(image: &Image) -> Option<Image> {
+    (image.format() == PixelFormat::PackedRgb(PackedRgbFormat::R8G8B8G8Unorm))
+        .then(|| {
+            image
+                .reinterpret(PixelFormat::Typed(TypedFormat::Rgba8Uint))
+                .ok()
+        })
+        .flatten()
 }
 
 pub(super) fn atlas_block_pitch(image: &Image) -> u32 {
@@ -90,6 +100,36 @@ enum CopyContents {
 }
 
 impl Renderer {
+    pub(super) fn decoded_block_plane(&mut self, plane: &Image) -> Result<wgpu::Texture> {
+        if let Ok(decoded) = self.block_surfaces.decoded(plane) {
+            return Ok(decoded);
+        }
+        let source = video_packed_source(plane).ok_or(RenderError::WouldBlock)?;
+        self.flush()?;
+        let revision = plane.revision();
+        let source = self.gpu(&source)?.texture;
+        let decoded = block_texture(
+            &self.device,
+            "Direct3D expanded YUY2 plane",
+            wgpu::TextureFormat::Rgba8Unorm,
+            plane.width(),
+            plane.height(),
+        );
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        let mappings = vec![(plane.format(), decoded.clone())];
+        self.decode_integer_blocks(&mut encoder, &source, &mappings, plane.bounds())?;
+        self.queue.submit([encoder.finish()]);
+        let cached = Rc::new(Surface {
+            raw: source,
+            decoded: mappings,
+        });
+        self.block_surfaces.prune();
+        self.block_surfaces
+            .surfaces
+            .insert(plane.id(), (plane.downgrade(), revision, cached));
+        Ok(decoded)
+    }
+
     fn block_surface(&mut self, image: &Image, contents: CopyContents) -> Result<Rc<Surface>> {
         if let Some(surface) = self.block_surfaces.current(image) {
             return Ok(surface.clone());
@@ -106,18 +146,7 @@ impl Renderer {
         let width = image.width().div_ceil(pixel_format.block_extent());
         let height = pixel_format.rows(image.height());
         let create = |label, format, width, height| {
-            self.device.create_texture(&wgpu::TextureDescriptor {
-                label: Some(label),
-                size: image::extent(width, height),
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format,
-                usage: wgpu::TextureUsages::COPY_SRC
-                    | wgpu::TextureUsages::COPY_DST
-                    | wgpu::TextureUsages::TEXTURE_BINDING,
-                view_formats: &[],
-            })
+            block_texture(&self.device, label, format, width, height)
         };
         let raw = create("Direct3D packed texture bytes", raw, width, height);
         if contents != CopyContents::Replaced {
@@ -448,4 +477,25 @@ impl Renderer {
         self.stats.readbacks += 1;
         Ok(())
     }
+}
+
+fn block_texture(
+    device: &wgpu::Device,
+    label: &str,
+    format: wgpu::TextureFormat,
+    width: u32,
+    height: u32,
+) -> wgpu::Texture {
+    device.create_texture(&wgpu::TextureDescriptor {
+        label: Some(label),
+        size: image::extent(width, height),
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage: wgpu::TextureUsages::COPY_SRC
+            | wgpu::TextureUsages::COPY_DST
+            | wgpu::TextureUsages::TEXTURE_BINDING,
+        view_formats: &[],
+    })
 }

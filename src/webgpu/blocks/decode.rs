@@ -1,5 +1,5 @@
 use super::{Renderer, Result, image};
-use crate::graphics::{CompressedFormat, PixelFormat, Rect, RenderError};
+use crate::graphics::{CompressedFormat, PackedRgbFormat, PixelFormat, Rect, RenderError};
 use wgpu::util::DeviceExt;
 
 impl Renderer {
@@ -24,9 +24,14 @@ impl Renderer {
                 PixelFormat::Compressed(CompressedFormat::Bc5Snorm) => (7, 4),
                 PixelFormat::Compressed(CompressedFormat::Bc6hUf16) => (8, 8),
                 PixelFormat::Compressed(CompressedFormat::Bc6hSf16) => (9, 8),
+                PixelFormat::PackedRgb(PackedRgbFormat::R8G8B8G8Unorm)
+                    if raw.format() == wgpu::TextureFormat::Rgba8Uint =>
+                {
+                    (10, 4)
+                }
                 _ => return Err(RenderError::Unsupported),
             };
-            let bc6 = mode >= 8;
+            let bc6 = matches!(mode, 8 | 9);
             let pipeline =
                 self.block_surfaces.decoders[usize::from(bc6)].get_or_insert_with(|| {
                     let code = if bc6 {

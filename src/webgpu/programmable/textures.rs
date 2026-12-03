@@ -357,7 +357,13 @@ impl Renderer {
                 })
                 .sum()
         };
-        let view = if standalone {
+        let view = if view_dimension == View::D2
+            && images.len() == 1
+            && super::super::blocks::video_packed_source(head).is_some()
+        {
+            self.decoded_block_plane(head)?
+                .create_view(&Default::default())
+        } else if standalone {
             let gpu = self.gpu(head)?;
             if srgb { gpu.srgb_view() } else { gpu.view }
         } else {
@@ -485,7 +491,7 @@ impl Renderer {
             let enc = encoder
                 .get_or_insert_with(|| self.device.create_command_encoder(&Default::default()));
             let input = if super::super::blocks::supported(plane.format()) {
-                block_plane = self.block_surfaces.decoded(plane)?;
+                block_plane = self.decoded_block_plane(plane)?;
                 &block_plane
             } else {
                 gpu = self.gpu(plane)?;

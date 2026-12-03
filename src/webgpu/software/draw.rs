@@ -16,7 +16,7 @@ use crate::{
         ShaderStage,
         dxbc::{
             ComputeShader, PixelBufferArena, ResourceStage, SOFTWARE_CONSTANT_ARENA_BINDING,
-            SOFTWARE_VERTEX_CONSTANTS_BINDING, SystemValue,
+            SOFTWARE_VERTEX_CONSTANTS_BINDING, SampledResources, SystemValue,
         },
     },
     webgpu::{
@@ -58,7 +58,7 @@ struct ProgramKey {
     buffer_arena: [PixelBufferArena; 2],
     separate_constants: u32,
     packed_constants: u32,
-    sampler_biases: SamplerSettings,
+    sampler_biases: [SamplerSettings; 2],
     sampled_atlas: crate::webgpu::modern::textures::atlas::Mode,
     pipeline_statistics: bool,
     inline_vertex: Option<inline::Mode>,
@@ -102,7 +102,7 @@ struct Program {
     primitive_bytes: u32,
     setup: Option<wgpu::ComputePipeline>,
     draw: wgpu::ComputePipeline,
-    fragment_resources: Option<(wgpu::BindGroupLayout, bool)>,
+    fragment_resources: Option<wgpu::BindGroupLayout>,
 }
 
 #[derive(Clone, Copy)]
@@ -144,6 +144,44 @@ impl ConstantStorage {
     }
 }
 
+fn inline_vertex_samples<'a>(
+    draw: &'a Draw<'_>,
+    mode: Option<inline::Mode>,
+) -> Option<SampledResources<'a>> {
+    let stages = draw.pipeline.software.as_ref()?;
+    if mode.is_some()
+        && let SoftwareVertex::Guest(vertex) = &stages.vertex
+    {
+        Some(vertex.sampled_resources())
+    } else {
+        None
+    }
+}
+
+fn sampled_resources<'a>(draw: &'a Draw<'_>, mode: Option<inline::Mode>) -> SampledResources<'a> {
+    if inline_vertex_samples(draw, mode).is_some() {
+        return SampledResources {
+            textures: draw.pipeline.textures(),
+            samplers: draw.pipeline.samplers(),
+            pairs: draw.pipeline.sample_pairs(),
+            uses_texture_load: draw.pipeline.uses_texture_load(),
+        };
+    }
+    draw.pipeline
+        .software
+        .as_ref()
+        .and_then(|stages| stages.pixel.as_ref())
+        .map_or(
+            SampledResources {
+                textures: &[],
+                samplers: &[],
+                pairs: &[],
+                uses_texture_load: false,
+            },
+            |pixel| pixel.sampled_resources(),
+        )
+}
+
 fn fragment_binding_plan(
     limits: &wgpu::Limits,
     draw: &Draw<'_>,
@@ -158,17 +196,12 @@ fn fragment_binding_plan(
         + inline.map_or(0, |mode| mode.storage(draw))
         + u32::from(inline.is_some() && inline_vertex_constant_bytes(draw) != 0)
         + storage_textures.map_or(0, typed::Inputs::atomic_buffer_count);
+    let sampled = sampled_resources(draw, inline);
     let uniforms = 1
         + inline.map_or(0, |mode| mode.uniforms(draw))
         + u32::from(draw.pipeline.selects_viewport())
         + storage_textures.map_or(0, typed::Inputs::uniform_count)
-        + u32::from(
-            draw.pipeline
-                .software
-                .as_ref()
-                .and_then(|stages| stages.pixel.as_ref())
-                .is_some_and(|pixel| pixel.uses_texture_metadata()),
-        );
+        + u32::from(sampled.uses_texture_metadata());
     let vertex =
         inline.is_some() && draw.tessellation.is_none() && !draw.pipeline.buffer_srvs[0].is_empty();
     let force_pages = capture_buffers::requires_individual_paging(
@@ -207,7 +240,17 @@ fn fragment_binding_plan(
         let pages = u32::from(vertex_buffers == PixelBufferArena::Paged)
             + u32::from(pixel_buffers == PixelBufferArena::Paged)
             + u32::from(inline.is_some_and(inline::Mode::paged));
-        if pages > limits.max_sampled_textures_per_shader_stage {
+        let available = limits
+            .max_sampled_textures_per_shader_stage
+            .saturating_sub(pages);
+        let requires_atlas = sampled.textures.len() as u32 > available
+            || sampled
+                .samplers
+                .iter()
+                .filter(|sampler| sampler.native)
+                .count() as u32
+                > limits.max_samplers_per_shader_stage;
+        if pages > limits.max_sampled_textures_per_shader_stage || requires_atlas && available < 2 {
             return Err(RenderError::Unsupported);
         }
         Ok((constants, [vertex_buffers, pixel_buffers]))
@@ -371,9 +414,8 @@ fn software_region(index: u32) -> SoftwareRegion {{ return draw_regions[index]; 
                 1,
             );
         }
-        let source = key
-            .sampler_biases
-            .specialize(fragment.into(), ResourceStage::Pixel);
+        let source = key.sampler_biases[0].specialize(fragment.into(), ResourceStage::Vertex);
+        let source = key.sampler_biases[1].specialize(source, ResourceStage::Pixel);
         fragment = key.sampled_atlas.source(source, 1).into_owned();
         fragment.push_str("
 struct SoftwareFragmentInputs {
@@ -630,19 +672,16 @@ fn software_fragment(primitive:SoftwarePrimitive, row:u32, triangle:RasterTriang
         ]
         .join("\n");
         let label = "Direct3D software raster";
-        let draw_pipeline = draw.pipeline;
-        let draw = kernel(device, label, &source, "software_draw");
-        let fragment_resources = stages.pixel.as_ref().and_then(|pixel| {
-            let (_, samplers, _) = pixel.texture_resources();
-            (pixel.uses_texture_metadata()
-                || !samplers.is_empty()
-                || !draw_pipeline.pixel_uavs.is_empty()
-                || !draw_pipeline.buffer_srvs[1].is_empty()
-                || key
-                    .storage_layout
-                    .is_some_and(|layout| layout.formats.iter().any(Option::is_some)))
-            .then(|| (draw.get_bind_group_layout(1), pixel.uses_texture_metadata()))
-        });
+        let raster_pipeline = kernel(device, label, &source, "software_draw");
+        let sampled = sampled_resources(draw, key.inline_vertex);
+        let fragment_resources = (sampled.uses_texture_metadata()
+            || !sampled.samplers.is_empty()
+            || !draw.pipeline.pixel_uavs.is_empty()
+            || !draw.pipeline.buffer_srvs[1].is_empty()
+            || key
+                .storage_layout
+                .is_some_and(|layout| layout.formats.iter().any(Option::is_some)))
+        .then(|| raster_pipeline.get_bind_group_layout(1));
         Ok(Self {
             capture,
             output_registers,
@@ -656,7 +695,7 @@ fn software_fragment(primitive:SoftwarePrimitive, row:u32, triangle:RasterTriang
                     .is_none()
                     .then(|| kernel(device, label, &source, "software_setup"))
             },
-            draw,
+            draw: raster_pipeline,
             fragment_resources,
         })
     }
@@ -1098,19 +1137,13 @@ impl Renderer {
             &available,
             inline_mode.is_some_and(inline::Mode::paged),
         );
-        let sampled_atlas = stages
-            .pixel
-            .as_ref()
-            .map_or_else(Default::default, |pixel| {
-                let (textures, _, pairs) = pixel.texture_resources();
-                crate::webgpu::modern::textures::draw_atlas(
-                    draw,
-                    textures,
-                    pairs,
-                    &available,
-                    self.features,
-                )
-            });
+        let sampled = sampled_resources(draw, inline_mode);
+        let sampled_atlas = crate::webgpu::modern::textures::software_draw_atlas(
+            draw,
+            sampled,
+            &available,
+            self.features,
+        );
         let counters = self
             .prepare_pixel_uavs_in(draw, arena.as_ref().and_then(|arena| arena.words.as_ref()))?;
         if arena.is_none() {
@@ -1123,11 +1156,13 @@ impl Renderer {
             buffer_arena,
             separate_constants: constant_storage.separate,
             packed_constants: constant_storage.packed.map_or(0, |spill| spill.bindings),
-            sampler_biases: SamplerSettings::draw(
-                draw,
-                ResourceStage::Pixel,
-                sampled_atlas.enabled(),
-            ),
+            sampler_biases: [
+                inline_vertex_samples(draw, inline_mode)
+                    .map_or_else(SamplerSettings::default, |_| {
+                        SamplerSettings::draw(draw, ResourceStage::Vertex, sampled_atlas.enabled())
+                    }),
+                SamplerSettings::draw(draw, ResourceStage::Pixel, sampled_atlas.enabled()),
+            ],
             sampled_atlas,
             pipeline_statistics: !draw.pipeline_statistics.is_empty(),
             inline_vertex: inline_mode,
@@ -1155,14 +1190,28 @@ impl Renderer {
         let fragment_resources = program
             .fragment_resources
             .as_ref()
-            .map(|(layout, uses_load)| {
+            .map(|layout| {
                 self.software_fragment_resources(
                     draw,
-                    stages.pixel.as_deref().unwrap(),
-                    (layout, *uses_load),
+                    (sampled, true),
+                    layout,
                     storage_textures.as_ref(),
                     arena.as_ref(),
                     sampled_atlas,
+                )
+            })
+            .transpose()?;
+        let statistics_resources = inline_vertex_samples(draw, inline_mode)
+            .filter(|vertex| vertex.uses_texture_metadata())
+            .zip(program.setup.as_ref())
+            .map(|(vertex, setup)| {
+                self.software_fragment_resources(
+                    draw,
+                    (vertex, false),
+                    &setup.get_bind_group_layout(1),
+                    None,
+                    None,
+                    sampled_atlas.for_subset(vertex.textures),
                 )
             })
             .transpose()?;
@@ -1637,6 +1686,9 @@ impl Renderer {
                     regions.as_ref(),
                     inline.as_ref(),
                 );
+                if let Some(resources) = &statistics_resources {
+                    pass.set_bind_group(1, &resources.group, &[]);
+                }
                 if let Some(indirect) = &guarded_setup {
                     pass.dispatch_workgroups_indirect(indirect, 0);
                 } else {

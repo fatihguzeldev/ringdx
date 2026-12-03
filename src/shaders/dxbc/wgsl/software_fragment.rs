@@ -51,7 +51,14 @@ pub(super) fn emit_software_fragment_with_stages(
             buffer_arena == PixelBufferArena::Paged,
         );
     }
-    super::textures::emit_group(&mut source, &[shader], shader.uses_texture_load(), 1);
+    let sampled = [shader, inline_vertex.map_or(shader, |(vertex, _)| vertex)];
+    let sampled = &sampled[..1 + usize::from(inline_vertex.is_some())];
+    super::textures::emit_group(
+        &mut source,
+        sampled,
+        sampled.iter().any(|shader| shader.uses_texture_load()),
+        1,
+    );
     writeln!(
         source,
         "struct DxSoftwareFragment {{
@@ -126,6 +133,7 @@ pub(in crate::shaders::dxbc) fn emit_software_vertex(
     let mut source = String::new();
     emit_numeric_helpers(&mut source, &[vertex]);
     emit_inline_vertex(&mut source, vertex, buffer_arena);
+    super::textures::emit_group(&mut source, &[vertex], vertex.uses_texture_load(), 1);
     source
 }
 

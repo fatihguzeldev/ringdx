@@ -923,7 +923,7 @@ impl Shader {
 }
 
 impl Shader {
-    fn sampled_resources(&self) -> SampledResources<'_> {
+    pub(crate) fn sampled_resources(&self) -> SampledResources<'_> {
         SampledResources {
             textures: &self.program.textures,
             samplers: &self.program.samplers,
@@ -934,11 +934,6 @@ impl Shader {
 
     pub(crate) fn uses_texture_load(&self) -> bool {
         self.program.uses_texture_load
-    }
-
-    #[cfg(target_arch = "wasm32")]
-    pub(crate) fn uses_texture_metadata(&self) -> bool {
-        self.sampled_resources().uses_texture_metadata()
     }
 
     pub fn parse(bytes: &[u8], stage: ShaderStage) -> Result<Self, ShaderError> {
@@ -1167,9 +1162,6 @@ impl Shader {
                 .storage
                 .iter()
                 .all(|usage| usage.access == StorageAccess::ReadOnly)
-            && self.program.textures.is_empty()
-            && self.program.samplers.is_empty()
-            && !self.uses_texture_metadata()
     }
 
     #[cfg(target_arch = "wasm32")]
@@ -1226,15 +1218,6 @@ impl Shader {
                     .enumerate()
                     .any(|(lane, mode)| read & (1 << lane) != 0 && matches!(mode, 3 | 5))
             })
-    }
-
-    #[cfg(target_arch = "wasm32")]
-    pub(crate) fn texture_resources(&self) -> (&[TextureUse], &[SamplerUse], &[SamplePair]) {
-        (
-            &self.program.textures,
-            &self.program.samplers,
-            &self.program.sample_pairs,
-        )
     }
 
     pub(crate) fn from_captured_outputs(outputs: &[Input]) -> Result<Self, ShaderError> {

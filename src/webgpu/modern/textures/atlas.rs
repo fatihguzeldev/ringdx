@@ -68,12 +68,51 @@ impl Mode {
         features: wgpu::Features,
         view: impl Fn(TextureUse) -> Option<&'a TextureView>,
     ) -> Self {
-        let enabled = super::needs_atlas(declarations, limits);
+        Self::select_group(declarations, pairs, limits, features, view, false, false)
+    }
+
+    pub(super) fn select_compute<'a>(
+        resources: crate::shaders::dxbc::SampledResources<'_>,
+        limits: &wgpu::Limits,
+        features: wgpu::Features,
+        view: impl Fn(TextureUse) -> Option<&'a TextureView>,
+    ) -> Self {
+        Self::select_group(
+            resources.textures,
+            resources.pairs,
+            limits,
+            features,
+            view,
+            true,
+            resources
+                .samplers
+                .iter()
+                .filter(|sampler| sampler.native)
+                .count() as u32
+                > limits.max_samplers_per_shader_stage,
+        )
+    }
+
+    fn select_group<'a>(
+        declarations: &[TextureUse],
+        pairs: &[crate::shaders::dxbc::SamplePair],
+        limits: &wgpu::Limits,
+        features: wgpu::Features,
+        view: impl Fn(TextureUse) -> Option<&'a TextureView>,
+        combined: bool,
+        force_virtual: bool,
+    ) -> Self {
+        let enabled = force_virtual
+            || if combined {
+                declarations.len() as u32 > limits.max_sampled_textures_per_shader_stage
+            } else {
+                super::needs_atlas(declarations, limits)
+            };
         let mut mode = Self {
             enabled,
             ..Self::default()
         };
-        if !enabled {
+        if !enabled || force_virtual {
             return mode;
         }
         let mut weight = 0u64;
@@ -130,7 +169,11 @@ impl Mode {
             .max_sampled_textures_per_shader_stage
             .saturating_sub(2 + available_banks.count_ones()); 2];
         for (_, slot, binding, view) in &sources {
-            let lane = super::stage_index(binding.stage);
+            let lane = if combined {
+                0
+            } else {
+                super::stage_index(binding.stage)
+            };
             if available[lane] == 0 {
                 continue;
             }
@@ -152,6 +195,17 @@ impl Mode {
 
     pub(in crate::webgpu) fn enabled(self) -> bool {
         self.enabled
+    }
+
+    pub(in crate::webgpu) fn for_subset(self, textures: &[TextureUse]) -> Self {
+        if textures
+            .iter()
+            .any(|texture| !self.retains(texture.binding()))
+        {
+            self
+        } else {
+            Self::default()
+        }
     }
 
     pub(super) fn binding_count(self) -> u32 {

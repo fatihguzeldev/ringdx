@@ -541,6 +541,61 @@ impl Probe {
             }
         }
         ctx.set_render_targets(None, None).map_err(js)?;
+
+        let vertex_texture = device.create_texture_2d(Texture2DDesc {
+            width: 1, height: 1, bind: TextureBind::SHADER_RESOURCE | TextureBind::RENDER_TARGET, ..desc
+        }, None).map_err(js)?;
+        let vertex_view = device.create_shader_resource_view(&vertex_texture, 0, 1).map_err(js)?;
+        let clear_vertex = device.create_render_target_view(&vertex_texture).map_err(js)?;
+        ctx.clear_render_target_view(renderer, &clear_vertex, [0.5, 0.25, 0., 1.]).map_err(js)?;
+        ctx.set_shader_resource(ShaderStage::Vertex, 4, Some(&vertex_view)).map_err(js)?;
+        ctx.set_shader_resource(ShaderStage::Pixel, 4, Some(&color_view)).map_err(js)?;
+        ctx.set_sampler(ShaderStage::Vertex, 2, Some(&sampler)).map_err(js)?;
+        ctx.set_sampler(ShaderStage::Pixel, 2, Some(&sampler)).map_err(js)?;
+        ctx.set_sampler(ShaderStage::Pixel, 0, Some(&sampler)).map_err(js)?;
+        let conditional = device.create_pixel_shader(&modern_shader_bytes::conditional_sample_pixel_shader(false)).map_err(js)?;
+        let atlas_pixel = device.create_pixel_shader(&modern_shader_bytes::wide_sampled_atlas_shader()).map_err(js)?;
+        for (sample, shader, expected) in [
+            (false, &pixel, [0, 0, 0, 0]),
+            (true, &pixel, [128, 64, 0, 255]),
+            (true, &conditional, [23, 67, 181, 255]),
+            (true, &atlas_pixel, [115, 0, 0, 255]),
+        ] {
+            let textured = device.create_vertex_shader(&modern_shader_bytes::textured_vertex_shader(sample)).map_err(js)?;
+            let position_layout = device.create_input_layout(&[element("POSITION", 0)], &textured).map_err(js)?;
+            ctx.set_vertex_shader(Some(&textured)).map_err(js)?;
+            ctx.set_input_layout(Some(&position_layout)).map_err(js)?;
+            ctx.set_render_target(Some(&rtv)).map_err(js)?;
+            ctx.set_pixel_shader(Some(shader)).map_err(js)?;
+            ctx.clear_render_target_view(renderer, &rtv, [0., 0., 1., 1.]).map_err(js)?;
+            let statistics = device.create_pipeline_statistics_query().map_err(js)?;
+            ctx.begin_pipeline_statistics(&statistics).map_err(js)?;
+            let reads = renderer.statistics().readbacks;
+            ctx.draw_instanced_indirect(renderer, &raster_args, 0)
+                .map_err(|error| js(format!("Opaque textured VS sample={sample}, expected {expected:?}: {error:?}")))?;
+            ctx.end_pipeline_statistics(renderer, &statistics).map_err(js)?;
+            if renderer.statistics().readbacks != reads {
+                return Err(js("Opaque textured VS read GPU arguments or statistics"));
+            }
+            let counters = observe_query(renderer, || ctx.get_pipeline_statistics(&statistics)).await?;
+            if counters.is_none_or(|result| result.ia_vertices != 3 || result.vs_invocations != 3) {
+                return Err(js(format!("Opaque textured VS statistics: {counters:?}")));
+            }
+            ctx.resolve_texture_2d(renderer, (&resolved, 0, 0), (&multisample, 0, 0)).map_err(js)?;
+            ctx.copy_texture_2d(renderer, &staging, &resolved).map_err(js)?;
+            let read = ctx.map_texture_2d(renderer, &staging, 0, 0, MapMode::Read).await.map_err(js)?;
+            if read.bytes().unwrap()[..4] != expected {
+                return Err(js(format!("Opaque textured VS expected {expected:?}, got {:?}", &read.bytes().unwrap()[..4])));
+            }
+            read.unmap().map_err(js)?;
+        }
+        ctx.set_shader_resource(ShaderStage::Vertex, 4, None).map_err(js)?;
+        ctx.set_shader_resource(ShaderStage::Pixel, 4, None).map_err(js)?;
+        ctx.set_sampler(ShaderStage::Vertex, 2, None).map_err(js)?;
+        ctx.set_sampler(ShaderStage::Pixel, 2, None).map_err(js)?;
+        ctx.set_sampler(ShaderStage::Pixel, 0, None).map_err(js)?;
+        ctx.set_vertex_shader(Some(&vertex)).map_err(js)?;
+        ctx.set_input_layout(Some(&layout)).map_err(js)?;
         ctx.set_pixel_shader(Some(&pixel)).map_err(js)?;
 
         let bytes = bytemuck::bytes_of(&vertices).repeat(129);

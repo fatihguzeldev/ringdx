@@ -16,7 +16,7 @@ use crate::{
     },
     shaders::dxbc::{
         ComputeShader, PIXEL_STORAGE_TEXTURE_BASE, ResourceStage, SamplePair, SampledResources,
-        SamplerUse, Shader, StorageTextureUse, StorageUse, TEXTURE_CENTER_OFFSET,
+        SamplerUse, StorageTextureUse, StorageUse, TEXTURE_CENTER_OFFSET,
         TEXTURE_CLAMP_OFFSET, TEXTURE_METADATA_VECTORS, TEXTURE_RASTER_OFFSET, TextureUse,
     },
 };
@@ -468,6 +468,17 @@ pub(in crate::webgpu) fn draw_atlas(
     features: wgpu::Features,
 ) -> atlas::Mode {
     atlas::Mode::select(declarations, pairs, limits, features, |binding| {
+        view(draw, binding.stage, binding.slot)
+    })
+}
+
+pub(in crate::webgpu) fn software_draw_atlas(
+    draw: &Draw<'_>,
+    resources: SampledResources<'_>,
+    limits: &wgpu::Limits,
+    features: wgpu::Features,
+) -> atlas::Mode {
+    atlas::Mode::select_compute(resources, limits, features, |binding| {
         view(draw, binding.stage, binding.slot)
     })
 }
@@ -1250,38 +1261,43 @@ impl Renderer {
     pub(in crate::webgpu) fn software_fragment_resources(
         &mut self,
         draw: &Draw<'_>,
-        shader: &Shader,
-        (layout, uses_texture_load): (&wgpu::BindGroupLayout, bool),
+        (sampled, pixel): (SampledResources<'_>, bool),
+        layout: &wgpu::BindGroupLayout,
         typed: Option<&typed::Inputs<'_>>,
         arena: Option<&Arena>,
         atlas: atlas::Mode,
     ) -> Result<Rc<Bindings>> {
-        let (textures, samplers, pairs) = shader.texture_resources();
         let resources = Resources {
-            textures,
-            samplers,
-            pairs,
+            textures: sampled.textures,
+            samplers: sampled.samplers,
+            pairs: sampled.pairs,
             atlas,
             atlas_visibility: wgpu::ShaderStages::COMPUTE,
-            defaults: uses_texture_load.then_some(wgpu::ShaderStages::COMPUTE),
+            defaults: sampled
+                .uses_texture_metadata()
+                .then_some(wgpu::ShaderStages::COMPUTE),
             raster_samples: raster_samples(draw),
-            pixel_uavs: if arena.is_none() {
+            pixel_uavs: if pixel && arena.is_none() {
                 &draw.pipeline.pixel_uavs
             } else {
                 &[]
             },
             buffer_srvs: [
                 &[],
-                if arena.is_none() {
+                if pixel && arena.is_none() {
                     &draw.pipeline.buffer_srvs[1]
                 } else {
                     &[]
                 },
             ],
-            pixel_counters: arena.is_none() && draw.pipeline.pixel_uav_counter_mask() != 0,
-            pixel_storage: &draw.pipeline.pixel_storage_textures,
+            pixel_counters: pixel && arena.is_none() && draw.pipeline.pixel_uav_counter_mask() != 0,
+            pixel_storage: if pixel {
+                &draw.pipeline.pixel_storage_textures
+            } else {
+                &[]
+            },
         };
-        for binding in textures {
+        for binding in sampled.textures {
             if let Some(view) = view(draw, binding.stage, binding.slot)
                 && view
                     .levels

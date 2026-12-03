@@ -16,6 +16,8 @@ struct State {
     hidden: RefCell<BlitCompletion>,
     scheduled: Cell<Option<i32>>,
     due: RefCell<[Option<BlitCompletion>; 4]>,
+    ticks: Cell<u32>,
+    clock_ns: Cell<Option<u64>>,
     frame: Closure<dyn Fn(f64)>,
     lifecycle: Closure<dyn Fn(Event)>,
 }
@@ -23,9 +25,9 @@ impl Clock {
     pub(super) fn new(document: Document, window: Window) -> Result<Self> {
         let state = Rc::new_cyclic(|weak: &Weak<State>| {
             let clock = weak.clone();
-            let frame = Closure::wrap(Box::new(move |_: f64| {
+            let frame = Closure::wrap(Box::new(move |timestamp: f64| {
                 if let Some(c) = clock.upgrade() {
-                    c.advance();
+                    c.advance(timestamp);
                 }
             }) as Box<dyn Fn(f64)>);
             let clock = weak.clone();
@@ -46,6 +48,8 @@ impl Clock {
                 hidden: Default::default(),
                 scheduled: Cell::new(None),
                 due: Default::default(),
+                ticks: Cell::default(),
+                clock_ns: Cell::default(),
                 frame,
                 lifecycle,
             }
@@ -61,6 +65,9 @@ impl Clock {
     }
     pub(super) fn hidden(&self) -> BlitCompletion {
         self.0.hidden.borrow().clone()
+    }
+    pub(super) fn last_timing(&self) -> Option<(u32, u64)> {
+        self.0.clock_ns.get().map(|ns| (self.0.ticks.get(), ns))
     }
     pub(super) fn next(&self, periods: u8) -> Result<BlitCompletion> {
         let state = &self.0;
@@ -97,8 +104,12 @@ impl State {
         }
         Ok(())
     }
-    fn advance(&self) {
+    fn advance(&self, timestamp: f64) {
         self.scheduled.set(None);
+        if timestamp.is_finite() && timestamp >= 0.0 {
+            self.ticks.set(self.ticks.get().wrapping_add(1));
+            self.clock_ns.set(Some((timestamp * 1_000_000.0) as u64));
+        }
         let (ready, more) = {
             let mut due = self.due.borrow_mut();
             let ready = due[0].take();
@@ -123,6 +134,7 @@ impl State {
     }
     fn sync_visibility(&self) {
         if self.away.get() || self.document.hidden() {
+            self.clock_ns.set(None);
             let hidden = self.hidden.borrow().clone();
             hidden.complete();
             self.cancel();

@@ -4,13 +4,15 @@ use super::{
 };
 use crate::{
     dxgi::FrameLatencyEvent,
-    graphics::{BlitCompletion, PresentationTransform},
+    graphics::{BlitCompletion, FlipStatistics, PresentationTransform},
 };
 
 #[derive(Default)]
 pub(super) struct Version13 {
     event: Option<FrameLatencyEvent>,
     transform: PresentationTransform,
+    statistics: Option<FlipStatistics>,
+    statistics_disjoint: std::cell::Cell<bool>,
 }
 
 impl Version13 {
@@ -19,11 +21,15 @@ impl Version13 {
             event: (flags & FRAME_LATENCY_WAITABLE_OBJECT != 0)
                 .then(|| FrameLatencyEvent::new(desc.buffer_count, device.loss().clone())),
             transform: PresentationTransform::default(),
+            statistics: (desc.effect == SwapEffect::FlipSequential).then(FlipStatistics::default),
+            statistics_disjoint: std::cell::Cell::new(true),
         }
     }
 
     pub(super) fn resized(&mut self, slots: u32, generation: u64) {
         self.transform.source_extent = [0; 2];
+        self.statistics = self.statistics.as_ref().map(FlipStatistics::replacement);
+        self.statistics_disjoint.set(true);
         if let Some(event) = &self.event {
             event.resized(slots, generation);
         }
@@ -135,5 +141,21 @@ impl SwapChain {
 
     pub(super) fn presentation_transform(&self) -> PresentationTransform {
         self.version13.transform
+    }
+
+    pub(super) fn presentation_statistics(&self) -> Option<&FlipStatistics> {
+        self.version13.statistics.as_ref()
+    }
+
+    pub(crate) fn latest_flip_timing(&self) -> Result<crate::graphics::FlipTiming> {
+        self.device.check_live()?;
+        if self.version13.statistics_disjoint.replace(false) {
+            return Err(Error::FRAME_STATISTICS_DISJOINT);
+        }
+        self.version13
+            .statistics
+            .as_ref()
+            .and_then(FlipStatistics::latest)
+            .ok_or(Error::FRAME_STATISTICS_DISJOINT)
     }
 }

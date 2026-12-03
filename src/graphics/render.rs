@@ -42,6 +42,41 @@ impl Default for PresentationTransform {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FlipTiming {
+    pub presents: u32,
+    pub refresh: u32,
+    pub clock_ns: u64,
+}
+
+#[derive(Clone, Default)]
+pub struct FlipStatistics(std::rc::Rc<std::cell::Cell<(u32, Option<FlipTiming>)>>);
+
+impl FlipStatistics {
+    pub fn record(&self, refresh: u32, clock_ns: u64) {
+        let presents = self.0.get().0.wrapping_add(1);
+        self.0.set((
+            presents,
+            Some(FlipTiming {
+                presents,
+                refresh,
+                clock_ns,
+            }),
+        ));
+    }
+
+    pub fn latest(&self) -> Option<FlipTiming> {
+        self.0.get().1
+    }
+
+    pub(crate) fn replacement(&self) -> Self {
+        Self(std::rc::Rc::new(std::cell::Cell::new((
+            self.0.get().0,
+            None,
+        ))))
+    }
+}
+
 impl SignedRect {
     pub const fn new(left: i32, top: i32, right: i32, bottom: i32) -> Self {
         Self {

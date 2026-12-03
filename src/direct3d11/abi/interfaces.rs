@@ -86,6 +86,7 @@ interfaces! {
     CommandList = ("ID3D11CommandList", 0xa24b_c4d1_769e_43f7_8013_98ff_566c_18e2, 8, DeviceChild),
     DeviceContext = ("ID3D11DeviceContext", 0xc0bf_a96c_e089_44fb_8eaf_26f8_7961_90da, 115, DeviceChild),
     Device = ("ID3D11Device", 0xdb6f_6ddb_ac77_4e88_8253_819d_f9bb_f140, 43, Unknown),
+    DeviceContextState = ("ID3DDeviceContextState", 0x5c1e_0d8a_7c23_48f9_8c59_a929_58ce_ff11, 7, DeviceChild),
     Device1 = ("ID3D11Device1", 0xa04b_fb29_08ef_43d6_a49c_a9bd_bdcb_e686, 50, Device),
     DeviceContext1 = ("ID3D11DeviceContext1", 0xbb2c_6faa_b5fb_4082_8e6b_388b_8cfa_90e1, 134, DeviceContext),
     DxgiObject = ("IDXGIObject", 0xaec2_2fb8_76f3_4639_9be0_28eb_43a6_7a2e, 7, Unknown),

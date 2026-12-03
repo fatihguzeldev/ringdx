@@ -228,6 +228,7 @@ impl Interface {
                     ]
                 }
             }
+            Self::DeviceContextState => const { &[] },
             Self::Device1 => const { &[v(2), h(3), h(3), h(3), h(8), h(4), h(5)] },
             Self::DeviceContext1 => {
                 const {

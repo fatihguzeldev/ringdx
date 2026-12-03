@@ -90,6 +90,7 @@ pub struct DeferredContext {
 
 struct Recording {
     device: Device,
+    level: Option<FeatureLevel>,
     commands: Vec<Command>,
     predicate_starts: Vec<usize>,
     counted_starts: Vec<usize>,
@@ -771,6 +772,7 @@ impl DeferredContext {
         );
         Ok(CommandList(Rc::new(Recording {
             device: self.context.device(),
+            level: self.context.execution_feature_level(),
             commands: std::mem::take(&mut self.commands),
             predicate_starts: std::mem::take(&mut self.predicate_starts),
             counted_starts: std::mem::take(&mut self.counted_starts),
@@ -971,6 +973,7 @@ struct Replay<'a> {
     commands: std::slice::Iter<'a, Command>,
     previous_state: Option<&'a Rc<Bindings>>,
     previous: Bindings,
+    previous_level: Option<Option<FeatureLevel>>,
     restore_state: bool,
     completed: bool,
 }
@@ -1002,12 +1005,17 @@ impl<'a> Replay<'a> {
             return Err(Error::INVALID_CALL);
         }
         let previous = std::mem::take(&mut *context.context_state().bindings.borrow_mut());
+        let previous_level = context
+            .context_state()
+            .replay_level
+            .replace(Some(recording.level));
         Ok(Self {
             context,
             recording,
             commands: recording.commands.iter(),
             previous_state: None,
             previous,
+            previous_level,
             restore_state,
             completed: false,
         })
@@ -1138,6 +1146,10 @@ impl<'a> Replay<'a> {
 
 impl Drop for Replay<'_> {
     fn drop(&mut self) {
+        self.context
+            .context_state()
+            .replay_level
+            .set(self.previous_level);
         if !self.completed {
             for query in self.recording.disjoint_queries() {
                 query.abandon();

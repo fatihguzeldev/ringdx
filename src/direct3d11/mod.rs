@@ -30,6 +30,8 @@ mod features;
 mod geometry;
 pub mod queries;
 mod resources;
+mod revision1;
+pub use revision1::{ContextInterface, DeviceContextState};
 mod sampler;
 mod shader;
 mod sharing;

@@ -62,7 +62,7 @@ impl Process {
                 if let Some(method) = DeviceMethod::from_slot(slot) {
                     self.device_call(host, device, method, args)
                 } else {
-                    self.device1_call(host, device, slot, args)
+                    self.device1_call(host, renderer, device, slot, args)
                 }
             }
             Object::Device(device) if matches!(slot, 6 | 7 | 10..=13) => {
@@ -241,6 +241,9 @@ impl Process {
             | Object::Sampler(_) => self.output_state_call(host, object, slot, args),
             Object::BufferSrv(_) | Object::BufferUav(_) => {
                 self.buffer_view_call(host, object, slot, args)
+            }
+            Object::DeviceContextState(state) if slot == 3 => {
+                self.child_device(host, args, state.device())
             }
             Object::CommandList(list) if slot == 3 => self.child_device(host, args, list.device()),
             Object::CommandList(_) if slot == 7 => Ok(0),

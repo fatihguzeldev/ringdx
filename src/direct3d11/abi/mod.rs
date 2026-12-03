@@ -194,6 +194,7 @@ enum Object {
     Monitor(Rc<dxgi::Monitor>),
     Duplication(Rc<dxgi_capture::Duplication>),
     Device(Device),
+    DeviceContextState(super::DeviceContextState),
     Immediate(ImmediateContext),
     Deferred(Rc<RefCell<DeferredContext>>),
     SwapChain(Rc<RefCell<CreatedSwapChain>>),
@@ -250,6 +251,7 @@ impl Object {
             Self::Monitor(_) => Interface::DxgiOutput,
             Self::Duplication(_) => Interface::DxgiOutputDuplication,
             Self::Device(_) => Interface::Device,
+            Self::DeviceContextState(_) => Interface::DeviceContextState,
             Self::Immediate(_) | Self::Deferred(_) => Interface::DeviceContext,
             Self::SwapChain(_) => Interface::DxgiSwapChain,
             Self::Buffer(_) => Interface::Buffer,
@@ -334,6 +336,7 @@ impl Object {
             Self::Monitor(value) => (0, weak_native(value)),
             Self::Duplication(value) => (0, weak_native(value)),
             Self::Device(value) => (0, weak_native(&value.1)),
+            Self::DeviceContextState(value) => (0, weak_native(&value.1)),
             Self::Immediate(value) => (0, weak_native(&value.1)),
             Self::Deferred(value) => (0, weak_native(value)),
             Self::SwapChain(value) => {

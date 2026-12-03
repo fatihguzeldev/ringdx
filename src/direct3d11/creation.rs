@@ -141,7 +141,8 @@ impl CreatedSwapChain {
 
 #[derive(Default)]
 pub(super) struct Profile {
-    level: Option<FeatureLevel>,
+    pub(super) level: Option<FeatureLevel>,
+    pub(super) resource_level: std::cell::Cell<Option<FeatureLevel>>,
     flags: u32,
     exception_mode: std::cell::Cell<u32>,
     pub(super) formats: super::queries::FormatSupport,
@@ -161,6 +162,7 @@ impl Profile {
         let (counted_occlusion, pipeline_statistics) = counted_query_support(renderer, level);
         Self {
             level,
+            resource_level: std::cell::Cell::new(level),
             formats,
             queue_completion: renderer.supports_queue_completion(),
             timestamp_frequency: renderer.timestamp_frequency().filter(|hz| *hz != 0),
@@ -174,7 +176,7 @@ impl Profile {
 
 impl Device {
     pub fn feature_level(&self) -> Option<FeatureLevel> {
-        self.2.level
+        self.2.resource_level.get()
     }
 
     pub fn creation_flags(&self) -> u32 {

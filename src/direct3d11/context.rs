@@ -17,7 +17,7 @@ use crate::{
     },
 };
 use std::{
-    cell::{OnceCell, RefCell},
+    cell::{Cell, OnceCell, RefCell},
     rc::{Rc, Weak},
 };
 
@@ -38,6 +38,8 @@ pub(super) const CONSTANT_SLOTS: usize = 14;
 
 pub(super) struct ContextState {
     pub(super) bindings: RefCell<Bindings>,
+    pub(super) active_context: RefCell<Option<Rc<super::revision1::SavedContext>>>,
+    pub(super) replay_level: Cell<Option<Option<FeatureLevel>>>,
     keyed_resources: RefCell<Vec<Weak<KeyedState>>>,
     pub(super) samplers: super::sampler::SamplerCache,
     output_states: output::StateObjects,
@@ -57,6 +59,8 @@ impl ContextState {
     pub(super) fn new(limits: DeviceLimits) -> Self {
         Self {
             bindings: RefCell::default(),
+            active_context: RefCell::default(),
+            replay_level: Cell::default(),
             keyed_resources: RefCell::default(),
             samplers: Default::default(),
             output_states: Default::default(),
@@ -358,7 +362,7 @@ impl ImmediateContext {
         depth: Option<&DepthStencilView>,
     ) -> Result<()> {
         self.0.dxgi_device().check_live()?;
-        let level = self.0.feature_level();
+        let level = self.execution_feature_level();
         let backend_limit = self.context_state().limits.render_targets;
         let limit = level.map_or(backend_limit, |level| {
             backend_limit.min(level.minimum_limits().render_targets)
@@ -468,9 +472,11 @@ impl ImmediateContext {
     ) -> Result<()> {
         let state = self.context_state();
         let resource = self.bind_buffer(buffer, BufferBind::VERTEX)?;
-        let slots = self.0.feature_level().map_or(VERTEX_SLOTS, |level| {
-            level.minimum_limits().streams as usize
-        });
+        let slots = self
+            .execution_feature_level()
+            .map_or(VERTEX_SLOTS, |level| {
+                level.minimum_limits().streams as usize
+            });
         if slot as usize >= slots || resource.is_some() && stride > state.limits.stride {
             return Err(Error::INVALID_ARGUMENT);
         }
@@ -507,7 +513,7 @@ impl ImmediateContext {
         let resource = self.bind_buffer(buffer, BufferBind::INDEX)?;
         if resource.is_some()
             && format == IndexWidth::U32
-            && self.0.feature_level() == Some(FeatureLevel::Level9_1)
+            && self.execution_feature_level() == Some(FeatureLevel::Level9_1)
         {
             return Err(Error::UNSUPPORTED);
         }
@@ -592,7 +598,7 @@ impl ImmediateContext {
 
     pub fn set_viewports(&self, viewports: &[Viewport]) -> Result<()> {
         self.0.dxgi_device().check_live()?;
-        let level = self.0.feature_level();
+        let level = self.execution_feature_level();
         let (min, max) = match level {
             Some(level) if level <= FeatureLevel::Level9_3 => (0.0, 16_383.0),
             Some(level) if level <= FeatureLevel::Level10_1 => (-16_384.0, 16_383.0),
@@ -654,8 +660,7 @@ impl ImmediateContext {
 
     fn raster_region_slots(&self) -> usize {
         if self
-            .0
-            .feature_level()
+            .execution_feature_level()
             .is_some_and(|level| level <= FeatureLevel::Level9_3)
         {
             1
@@ -691,8 +696,7 @@ impl ImmediateContext {
         self.0.dxgi_device().check_live()?;
         if topology.is_some()
             && self
-                .0
-                .feature_level()
+                .execution_feature_level()
                 .is_some_and(|level| level < super::FeatureLevel::Level10_0)
         {
             return Err(Error::UNSUPPORTED);

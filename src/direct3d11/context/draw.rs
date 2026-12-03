@@ -715,8 +715,7 @@ impl ImmediateContext {
         start_instance: u32,
     ) -> Result<()> {
         if self
-            .0
-            .feature_level()
+            .execution_feature_level()
             .is_some_and(|level| level <= FeatureLevel::Level9_3)
         {
             self.0.dxgi_device().check_renderer(renderer)?;
@@ -740,8 +739,7 @@ impl ImmediateContext {
         start_instance: u32,
     ) -> Result<()> {
         if self
-            .0
-            .feature_level()
+            .execution_feature_level()
             .is_some_and(|level| level < FeatureLevel::Level9_3)
         {
             self.0.dxgi_device().check_renderer(renderer)?;
@@ -911,8 +909,7 @@ impl ImmediateContext {
             return Ok(());
         }
         let downlevel = self
-            .0
-            .feature_level()
+            .execution_feature_level()
             .is_some_and(|level| level <= FeatureLevel::Level9_3);
         let Some(prepared) = self.context_state().prepared(downlevel)? else {
             return Ok(());

@@ -212,7 +212,11 @@ fn request<'a>(
     }
 }
 
-fn feature_levels(host: &impl Host, address: u64, count: u32) -> Result<Option<Vec<u32>>> {
+pub(super) fn feature_levels(
+    host: &impl Host,
+    address: u64,
+    count: u32,
+) -> Result<Option<Vec<u32>>> {
     if address == 0 {
         return Ok(None);
     }

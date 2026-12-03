@@ -598,11 +598,15 @@ impl Process {
         iid: u64,
         output: u64,
     ) -> Result<()> {
+        memory::validate_output(host, output, memory::pointer_bytes(host))?;
         let requested = memory::iid(host, iid)?;
+        if !Interface::DxgiFactory1.derives(requested) {
+            return Err(NO_INTERFACE);
+        }
         self.output(
             host,
             output,
-            Object::Factory(self.factory.clone()),
+            Object::Factory(self.factory.at_current_snapshot()),
             requested,
         )
     }

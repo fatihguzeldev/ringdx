@@ -26,7 +26,7 @@ impl Process {
         let adapter = self.adapter(host, args[0])?;
         let levels = feature_levels(host, args[4], args[5] as u32)?;
         let created = d3d11::create_device(
-            &self.factory,
+            self.current_device_factory(),
             renderer,
             request(&args, adapter.as_ref(), levels.as_deref()),
             outputs.device_outputs(),
@@ -66,7 +66,7 @@ impl Process {
             (address, _) => Some(swap_chain_desc(host, address)?),
         };
         let (created, mut swap) = d3d11::create_device_and_swap_chain(
-            &self.factory,
+            self.current_device_factory(),
             renderer,
             request(&args, adapter.as_ref(), levels.as_deref()),
             outputs.device_outputs(),
@@ -80,6 +80,13 @@ impl Process {
         };
         self.publish_created(host, outputs, created, swap)?;
         Ok(status)
+    }
+
+    fn current_device_factory(&mut self) -> &dxgi::Factory {
+        if !self.factory.is_current() {
+            self.factory = self.factory.at_current_snapshot();
+        }
+        &self.factory
     }
 
     fn adapter(&self, host: &impl Host, address: u64) -> Result<Option<dxgi::Adapter>> {

@@ -2198,8 +2198,37 @@ fn x86_and_x64_walk_dxgi_vtables_and_keep_canonical_com_identity() {
         assert_ne!(dxgi, device);
         assert_eq!(
             host.interface(dxgi).unwrap().interface(),
-            Interface::DxgiDevice
+            Interface::DxgiDevice1
         );
+        let value = host.base + 96;
+        let set_latency = frame(&mut host, 640, &[dxgi, 16], None);
+        assert_eq!(
+            ready(process.invoke_frame(&mut host, &mut backend, 12, set_latency)),
+            Ok(Completion {
+                value: ReturnValue::HResult(0),
+                x86_stack_argument_bytes: if width == PointerWidth::Bits32 { 8 } else { 0 },
+            })
+        );
+        assert_eq!(
+            ready(process.invoke(&mut host, &mut backend, dxgi, 13, &[value])),
+            Ok(0)
+        );
+        assert_eq!(memory::at_u32(&host.memory, 96), 16);
+        assert_eq!(
+            ready(process.invoke(
+                &mut host,
+                &mut backend,
+                dxgi,
+                10,
+                &[u64::from(-7i32 as u32)]
+            )),
+            Ok(0)
+        );
+        assert_eq!(
+            ready(process.invoke(&mut host, &mut backend, dxgi, 11, &[value])),
+            Ok(0)
+        );
+        assert_eq!(memory::at_u32(&host.memory, 96) as i32, -7);
         let iid = host.store(0, &Interface::Unknown.iid());
         ready(process.invoke(&mut host, &mut backend, dxgi, 0, &[iid, out])).unwrap();
         assert_eq!(memory::pointer(&host, out).unwrap(), device);
@@ -5279,5 +5308,118 @@ fn guest_factory_creates_swap_chains_and_reports_live_descriptions() {
         );
         assert_eq!(state.claim.get(), None);
         assert_eq!(state.released.get(), 2);
+    }
+}
+
+#[test]
+fn dxgi_adapter_revisions_snapshot_and_write_native_width_descriptors() {
+    use crate::dxgi::{AdapterClass, AdapterMetadata, AdapterRegistry, AdapterSnapshot};
+
+    let mut metadata = AdapterMetadata::default().with_description("GPU");
+    metadata.class = AdapterClass::Software;
+    metadata.hardware_ids = [19, 39, 57, 81];
+    metadata.memory_bytes = [0x1_2345_6789, 128, 256];
+    metadata.supports_d3d10_1 = true;
+    let luid = 0x7654_3210_1234_5678;
+    let entry =
+        AdapterSnapshot::new(dxgi::AdapterDesc::new(luid), Vec::new()).with_metadata(metadata);
+    for (width, base_size, desc1_size) in [
+        (PointerWidth::Bits32, 292, 296),
+        (PointerWidth::Bits64, 304, 312),
+    ] {
+        let registry = AdapterRegistry::new(vec![entry.clone()]).unwrap();
+        let mut host = Guest::new(width);
+        let mut process = Process::new(registry.create_factory());
+        let mut backend = Backend;
+        let out = host.base + 32;
+        let iid = host.store(0, &Interface::DxgiFactory1.iid());
+        process.create_dxgi_factory(&mut host, iid, out).unwrap();
+        let factory = memory::pointer(&host, out).unwrap();
+        assert_eq!(
+            ready(process.invoke(&mut host, &mut backend, factory, 13, &[])),
+            Ok(1)
+        );
+        ready(process.invoke(&mut host, &mut backend, factory, 12, &[0, out])).unwrap();
+        let adapter = memory::pointer(&host, out).unwrap();
+        assert_eq!(
+            host.interface(adapter).unwrap().interface(),
+            Interface::DxgiAdapter1
+        );
+        let address = host.store(128, &[0x91; 320]);
+        ready(process.invoke(&mut host, &mut backend, adapter, 8, &[address])).unwrap();
+        assert_eq!(&host.memory[128..134], &[b'G', 0, b'P', 0, b'U', 0]);
+        assert_eq!(
+            &host.memory[128 + 256..128 + 272],
+            &[19u32, 39, 57, 81].map(u32::to_le_bytes).as_flattened()
+        );
+        assert_eq!(
+            &host.memory[128 + base_size - 8..128 + base_size],
+            &luid.to_le_bytes()
+        );
+        assert_eq!(host.memory[128 + base_size], 0x91);
+        ready(process.invoke(&mut host, &mut backend, adapter, 10, &[address])).unwrap();
+        assert_eq!(memory::at_u32(&host.memory, 128 + base_size), 2);
+        assert_eq!(host.memory[128 + desc1_size], 0x91);
+        if width == PointerWidth::Bits64 {
+            assert_eq!(
+                &host.memory[128 + 272..128 + 280],
+                &0x1_2345_6789u64.to_le_bytes()
+            );
+            assert_eq!(&host.memory[128 + 308..128 + 312], &[0; 4]);
+        } else {
+            assert_eq!(memory::at_u32(&host.memory, 128 + 272), u32::MAX);
+        }
+        let native_device10 = host.store(
+            64,
+            &[
+                0x0f, 0x4c, 0x7e, 0x9b, 0x2c, 0x34, 0x06, 0x41, 0xa1, 0x9f, 0x4f, 0x27, 0x04, 0xf6,
+                0x89, 0xf0,
+            ],
+        );
+        let version = host.store(80, &[0x91; 8]);
+        assert_eq!(
+            ready(process.invoke(
+                &mut host,
+                &mut backend,
+                adapter,
+                9,
+                &[native_device10, version]
+            )),
+            Ok(0)
+        );
+        assert_eq!(&host.memory[80..88], &[0; 8]);
+        let native_device11 = host.store(64, &Interface::Device.iid());
+        assert_eq!(
+            ready(process.invoke(
+                &mut host,
+                &mut backend,
+                adapter,
+                9,
+                &[native_device11, version]
+            )),
+            Err(dxgi::Error::UNSUPPORTED.into())
+        );
+        registry.publish(Vec::new()).unwrap();
+        assert_eq!(
+            ready(process.invoke(&mut host, &mut backend, factory, 13, &[])),
+            Ok(0)
+        );
+        process.create_dxgi_factory(&mut host, iid, out).unwrap();
+        let current = memory::pointer(&host, out).unwrap();
+        assert_ne!(factory, current);
+        assert_eq!(
+            ready(process.invoke(&mut host, &mut backend, current, 13, &[])),
+            Ok(1)
+        );
+        assert_eq!(
+            ready(process.invoke(&mut host, &mut backend, current, 12, &[0, out])),
+            Err(dxgi::Error::NOT_FOUND.into())
+        );
+        assert_eq!(memory::pointer(&host, out).unwrap(), 0);
+        assert_eq!(
+            ready(process.invoke(&mut host, &mut backend, factory, 7, &[0, out])),
+            Ok(0)
+        );
+        assert_eq!(memory::pointer(&host, out).unwrap(), adapter);
     }
 }

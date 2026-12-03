@@ -40,11 +40,36 @@ pub(super) struct State {
     pull: input::pull::State,
     uniforms: uniforms::Cache,
     draw_ids: draw_ids::Cache,
-    indirect_ids: Option<wgpu::ComputePipeline>,
+    indirect_packets: [Option<CachedIndirect<Rc<[u8]>>>; 4],
+    indirect_ids: [Option<CachedIndirect<Rc<draw_ids::Binding>>>; 4],
     draw_auto: Option<wgpu::ComputePipeline>,
     index_remap_layout: Option<wgpu::BindGroupLayout>,
     texture_cache: textures::Cache,
     occlusion: occlusion::State,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct IndirectPacketKey {
+    buffer: u64,
+    revision: u64,
+    offset: u32,
+    size: u32,
+}
+
+impl IndirectPacketKey {
+    fn new(buffer: &BufferMemory, range: &Range<u32>) -> Self {
+        Self {
+            buffer: buffer.id(),
+            revision: buffer.revision(),
+            offset: range.start,
+            size: range.end - range.start,
+        }
+    }
+}
+
+struct CachedIndirect<T> {
+    key: IndirectPacketKey,
+    value: T,
 }
 
 struct ColorAttachment {
@@ -415,7 +440,10 @@ impl Renderer {
     fn needs_cpu_indirect(&self, draw: &Draw<'_>, scopes: &[BufferMemory]) -> bool {
         draw.tessellation.is_some()
             || draw.geometry.is_some()
-            || draw.pipeline.has_stepped_instances()
+            || !self
+                .features
+                .contains(wgpu::Features::INDIRECT_FIRST_INSTANCE)
+            || input::needs_indirect_packing(draw, &self.limits)
             || self.uses_software_raster(draw, scopes, false)
     }
 
@@ -426,18 +454,48 @@ impl Renderer {
         offset: u32,
         scopes: &[BufferMemory],
     ) -> Result<()> {
-        if !self.needs_cpu_indirect(draw, scopes)
-            || arguments.is_initial_zero()
-            || arguments.cpu_contents().is_some()
-        {
-            return self.render_indirect(draw, arguments, offset, scopes);
-        }
         self.live()?;
         let range = indirect_argument_range(draw, arguments, offset)?;
-        let bytes = self
-            .read_buffer_region(arguments, offset, range.end - range.start)
-            .await?;
+        let key = IndirectPacketKey::new(arguments, &range);
+        if !self.needs_cpu_indirect(draw, scopes) {
+            return self.render_native_indirect(draw, arguments, key, scopes);
+        }
+        if let Some(result) = self.render_cached_indirect(draw, arguments, key, scopes) {
+            return result;
+        }
+        let bytes = self.read_buffer_region(arguments, offset, key.size).await?;
+        self.modern.indirect_packets.rotate_right(1);
+        self.modern.indirect_packets[0] = Some(CachedIndirect {
+            key,
+            value: bytes.clone(),
+        });
         self.render_indirect_arguments(draw, &bytes, scopes)
+    }
+
+    fn render_cached_indirect(
+        &mut self,
+        draw: &Draw<'_>,
+        arguments: &BufferMemory,
+        key: IndirectPacketKey,
+        scopes: &[BufferMemory],
+    ) -> Option<Result<()>> {
+        if arguments.is_initial_zero() {
+            return Some(Ok(()));
+        }
+        if let Some(bytes) = arguments.cpu_contents() {
+            let start = key.offset as usize;
+            let end = start + key.size as usize;
+            return Some(self.render_indirect_arguments(draw, &bytes[start..end], scopes));
+        }
+        let cached = self
+            .modern
+            .indirect_packets
+            .iter()
+            .flatten()
+            .find(|entry| entry.key == key)?
+            .value
+            .clone();
+        Some(self.render_indirect_arguments(draw, &cached, scopes))
     }
 
     fn render_indirect_arguments(
@@ -477,102 +535,25 @@ impl Renderer {
     ) -> Result<()> {
         self.live()?;
         let range = indirect_argument_range(draw, arguments, offset)?;
-        let indexed = draw.indices.is_some();
-        let size = range.end - range.start;
-        let cpu = arguments.cpu_contents();
-        if self.needs_cpu_indirect(draw, scopes)
-            || cpu.is_some()
-                && (draw.pipeline.inputs().len() > self.limits.max_vertex_buffers as usize
-                    || input::needs_vertex_pull(draw.pipeline.inputs(), &self.limits))
-        {
-            if arguments.is_initial_zero() {
-                return Ok(());
-            }
-            let data = cpu.ok_or(RenderError::Unsupported)?;
-            return self.render_indirect_arguments(
-                draw,
-                &data[range.start as usize..range.end as usize],
-                scopes,
-            );
+        let key = IndirectPacketKey::new(arguments, &range);
+        if self.needs_cpu_indirect(draw, scopes) {
+            return self
+                .render_cached_indirect(draw, arguments, key, scopes)
+                .unwrap_or(Err(RenderError::Unsupported));
         }
-        if draw.pipeline.inputs().len() > self.limits.max_vertex_buffers as usize
-            || !self
-                .features
-                .contains(wgpu::Features::INDIRECT_FIRST_INSTANCE)
-        {
-            return Err(RenderError::Unsupported);
-        }
+        self.render_native_indirect(draw, arguments, key, scopes)
+    }
 
+    fn render_native_indirect(
+        &mut self,
+        draw: &Draw<'_>,
+        arguments: &BufferMemory,
+        key: IndirectPacketKey,
+        scopes: &[BufferMemory],
+    ) -> Result<()> {
         let buffer = self.realize_buffer_memory(arguments)?;
         let ids = if draw.pipeline.uses_vertex_id() || draw.pipeline.uses_instance_id() {
-            self.flush()?;
-            let alignment = u64::from(self.limits.min_storage_buffer_offset_alignment);
-            let start = u64::from(offset) / alignment * alignment;
-            let words = ((u64::from(offset) - start) / 4) as u32;
-            let source_size = u64::from(words * 4 + size);
-            let parameters = self
-                .device
-                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                    label: Some("Direct3D indirect draw argument location"),
-                    contents: bytemuck::bytes_of(&[words, u32::from(indexed), 0, 0]),
-                    usage: wgpu::BufferUsages::UNIFORM,
-                });
-            let values = self.device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("Direct3D indirect draw system offsets"),
-                size: 16,
-                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::STORAGE,
-                mapped_at_creation: false,
-            });
-            let pipeline = self.modern.indirect_ids.get_or_insert_with(|| {
-                let module = self
-                    .device
-                    .create_shader_module(wgpu::ShaderModuleDescriptor {
-                        label: Some("Direct3D indirect draw system offsets"),
-                        source: wgpu::ShaderSource::Wgsl(
-                            include_str!("modern/indirect_ids.wgsl").into(),
-                        ),
-                    });
-                self.device
-                    .create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                        label: Some("Direct3D indirect draw system offsets"),
-                        module: &module,
-                        entry_point: Some("prepare_ids"),
-                        cache: None,
-                        layout: None,
-                        compilation_options: Default::default(),
-                    })
-            });
-            let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("Direct3D indirect draw system offset resources"),
-                layout: &pipeline.get_bind_group_layout(0),
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                            buffer: &buffer,
-                            offset: start,
-                            size: wgpu::BufferSize::new(source_size),
-                        }),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: values.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 2,
-                        resource: parameters.as_entire_binding(),
-                    },
-                ],
-            });
-            let mut encoder = self.device.create_command_encoder(&Default::default());
-            {
-                let mut pass = encoder.begin_compute_pass(&Default::default());
-                pass.set_pipeline(pipeline);
-                pass.set_bind_group(0, &group, &[]);
-                pass.dispatch_workgroups(1, 1, 1);
-            }
-            self.queue.submit([encoder.finish()]);
-            Some(self.modern.draw_ids.gpu_binding(&self.device, &values))
+            Some(self.indirect_id_offsets(key, &buffer)?)
         } else {
             None
         };
@@ -581,13 +562,48 @@ impl Renderer {
             scopes,
             Some(&IndirectRaster {
                 buffer,
-                offset: u64::from(offset),
+                offset: u64::from(key.offset),
                 ids,
                 bounds_geometry: false,
                 captured: None,
                 primitive_ids: CapturedPrimitiveIds::default(),
             }),
         )
+    }
+
+    fn indirect_id_offsets(
+        &mut self,
+        key: IndirectPacketKey,
+        source: &wgpu::Buffer,
+    ) -> Result<Rc<draw_ids::Binding>> {
+        if let Some(cached) = self
+            .modern
+            .indirect_ids
+            .iter()
+            .flatten()
+            .find(|entry| entry.key == key)
+        {
+            return Ok(cached.value.clone());
+        }
+        self.flush()?;
+        let values = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("Direct3D indirect draw system offsets"),
+            size: 16,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        // In each packet the vertex bias and first instance are consecutive words.
+        let base = if key.size == 20 { 12 } else { 8 };
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        encoder.copy_buffer_to_buffer(source, u64::from(key.offset) + base, &values, 0, 8);
+        self.queue.submit([encoder.finish()]);
+        let binding = self.modern.draw_ids.gpu_binding(&self.device, &values);
+        self.modern.indirect_ids.rotate_right(1);
+        self.modern.indirect_ids[0] = Some(CachedIndirect {
+            key,
+            value: binding.clone(),
+        });
+        Ok(binding)
     }
 
     pub(super) fn render_auto(

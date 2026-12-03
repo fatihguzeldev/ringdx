@@ -1,6 +1,6 @@
 use crate::graphics::{
     RenderError,
-    modern::{BufferData, Draw, IndexBuffer},
+    modern::{BufferData, Draw, IndexBuffer, VertexStream},
     programmable::{Assembly, IndexWidth},
 };
 use std::{
@@ -47,6 +47,48 @@ pub(super) fn needs_vertex_pull(
                     crate::graphics::modern::VertexFormat::Packed(_)
                 )
         })
+}
+
+pub(super) fn needs_indirect_packing(draw: &Draw<'_>, limits: &wgpu::Limits) -> bool {
+    let inputs = draw.pipeline.inputs();
+    inputs.len() > limits.max_vertex_buffers as usize
+        || draw.pipeline.has_stepped_instances()
+        || needs_vertex_pull(inputs, limits)
+        || inputs.iter().any(|input| {
+            draw.streams
+                .get(input.slot as usize)
+                .and_then(Option::as_ref)
+                .is_some_and(|stream| {
+                    let extent = input
+                        .attributes
+                        .iter()
+                        .map(|attribute| {
+                            u64::from(attribute.offset) + u64::from(attribute.format.bytes())
+                        })
+                        .max()
+                        .unwrap_or(0);
+                    stream_needs_packing(stream, extent, 0, limits)
+                })
+        })
+}
+
+fn stream_needs_packing(
+    buffer: &VertexStream,
+    extent: u64,
+    last: u64,
+    limits: &wgpu::Limits,
+) -> bool {
+    let stride = buffer.stride;
+    let max_extent = if stride == 0 {
+        limits.max_vertex_buffer_array_stride
+    } else {
+        stride
+    };
+    extent > u64::from(max_extent)
+        || !buffer.byte_offset.is_multiple_of(4)
+        || !stride.is_multiple_of(4)
+        || u64::from(buffer.byte_offset) + extent + last * u64::from(stride)
+            > u64::from(buffer.data.size())
 }
 
 pub(super) struct Validated {
@@ -263,11 +305,6 @@ pub(super) fn validate(
                     .ok_or(RenderError::InvalidCall)?,
             );
         }
-        let max_extent = if stride == 0 {
-            limits.max_vertex_buffer_array_stride
-        } else {
-            stride
-        };
         let last = if input.per_instance {
             let relative = draw
                 .instances
@@ -281,10 +318,7 @@ pub(super) fn validate(
         };
         let first_end = u64::from(buffer.byte_offset) + u64::from(extent);
         let buffer_size = u64::from(buffer.data.size());
-        repair |= extent > max_extent
-            || !buffer.byte_offset.is_multiple_of(4)
-            || !stride.is_multiple_of(4)
-            || first_end + last * u64::from(stride) > buffer_size;
+        repair |= stream_needs_packing(buffer, u64::from(extent), last, limits);
         if gpu_indices && !input.per_instance && stride != 0 {
             let capacity = buffer_size
                 .checked_sub(first_end)

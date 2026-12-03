@@ -926,6 +926,7 @@ async function run() {
   if (observedFlips !== flipFrames.length || dxgiMaps !== 3) {
     throw Error("DXGI flip fixture missed the frame or performed a readback");
   }
+  await verify(candidate, "verify_dxgi_reclaim_typed_image");
   await verifyModernD3d11(candidate);
   const displayCanvas = document.createElement("canvas");
   displayCanvas.width = 2;

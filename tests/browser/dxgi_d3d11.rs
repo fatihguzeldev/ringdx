@@ -56,6 +56,87 @@ impl Probe {
         }).map_err(js)?
     }
 
+    pub async fn verify_dxgi_reclaim_typed_image(&mut self) -> Result<(), JsValue> {
+        use ringdx::{
+            direct3d11::{
+                CpuAccess, Device, MapMode, OfferPriority, OfferResource, SharedTextures,
+                Texture2DDesc, TextureBind, TextureUsage,
+            },
+            dxgi::{AdapterDesc, Factory},
+            graphics::TypedFormat,
+        };
+        let renderer = &mut self.renderer;
+        let factory = Factory::new(vec![AdapterDesc::new(7)]).map_err(js)?;
+        let device = Device::new(factory.enum_adapter(0).map_err(js)?, renderer);
+        let context = device.immediate_context();
+        let desc = Texture2DDesc {
+            width: 2,
+            height: 2,
+            mip_levels: 1,
+            format: PixelFormat::Typed(TypedFormat::R32Uint),
+            bind: TextureBind::UNORDERED_ACCESS,
+            usage: TextureUsage::Default,
+        };
+        let texture = device.create_texture_2d(desc, None).map_err(js)?;
+        let view = device
+            .create_texture_unordered_access_view(&texture, 0)
+            .map_err(js)?;
+        context
+            .clear_texture_unordered_access_view_uint(renderer, &view, [42; 4])
+            .map_err(js)?;
+        let resources = [OfferResource::Texture2D(texture.clone())];
+        let registry = SharedTextures::default();
+        let initial_reads = renderer.statistics().readbacks;
+        registry
+            .offer_resources(&device, renderer, &resources, OfferPriority::Low)
+            .map_err(js)?;
+        renderer.wait().await.map_err(js)?;
+        if registry
+            .discard_offered_resources(renderer, 16)
+            .map_err(js)?
+            != 16
+        {
+            return Err(js(
+                "DXGI pressure did not evict retired typed image storage",
+            ));
+        }
+        if registry
+            .reclaim_resources(&device, renderer, &resources)
+            .await
+            .map_err(js)?
+            != [true]
+        {
+            return Err(js("DXGI did not report the evicted typed image discarded"));
+        }
+        let staging = device
+            .create_texture_2d(
+                Texture2DDesc {
+                    bind: TextureBind(0),
+                    usage: TextureUsage::Staging(CpuAccess::Read),
+                    ..desc
+                },
+                None,
+            )
+            .map_err(js)?;
+        context
+            .copy_texture_2d(renderer, &staging, &texture)
+            .map_err(js)?;
+        if renderer.statistics().readbacks != initial_reads {
+            return Err(js("DXGI typed image offering performed a hidden readback"));
+        }
+        let mapping = context
+            .map_texture_2d(renderer, &staging, 0, 0, MapMode::Read)
+            .await
+            .map_err(js)?;
+        if mapping
+            .bytes()
+            .is_none_or(|bytes| bytes.iter().any(|&byte| byte != 0))
+        {
+            return Err(js("DXGI reclaim exposed old typed image contents"));
+        }
+        mapping.unmap().map_err(js)
+    }
+
     pub async fn verify_dxgi_d3d11(
         &mut self,
         canvas: web_sys::HtmlCanvasElement,

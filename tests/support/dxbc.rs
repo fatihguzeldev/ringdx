@@ -580,6 +580,35 @@ pub fn compute_store_raw_word(value: u32) -> Vec<u8> {
 }
 
 #[allow(dead_code)]
+pub fn extended_uav_shader(pixel: bool, slots: &[u32], value_base: u32) -> Vec<u8> {
+    let mut instructions = Vec::new();
+    for &slot in slots {
+        instructions.extend([0x0300_009d, 0x0011_e000, slot]);
+    }
+    if !pixel {
+        instructions.extend([0x0400_009b, 1, 1, 1]);
+    }
+    for &slot in slots {
+        instructions.extend([
+            0x0700_00a6,
+            0x0011_e012,
+            slot,
+            0x0000_4001,
+            4,
+            0x0000_4001,
+            value_base + slot,
+        ]);
+    }
+    instructions.push(0x0100_003e);
+    shader(
+        if pixel { 0x50 } else { 0x0005_0050 },
+        &[],
+        &[],
+        &instructions,
+    )
+}
+
+#[allow(dead_code)]
 pub fn compute_add_structured_word(value: u32) -> Vec<u8> {
     #[rustfmt::skip]
     let instructions = [

@@ -4,27 +4,17 @@ use crate::{
     dxgi,
     graphics::Renderer,
 };
-use std::{
-    future::{Future, pending},
-    pin::Pin,
-};
-
-type Deadline = Pin<Box<dyn Future<Output = ()>>>;
 
 pub(super) struct GuestAcquire {
     status: dxgi::Result<()>,
     wait: Option<PendingKeyedAcquire>,
-    deadline: Option<Deadline>,
 }
 
 impl GuestAcquire {
     pub(super) async fn wait(self) -> Result<u64> {
         self.status?;
         if let Some(wait) = self.wait {
-            match self.deadline {
-                Some(deadline) => wait.wait(deadline).await?,
-                None => wait.wait(pending()).await?,
-            }
+            wait.wait().await?;
         }
         Ok(0)
     }
@@ -68,25 +58,19 @@ impl Process {
         let mutex = mutex(texture)?;
         let key = args[0];
         let milliseconds = args.u32(1);
-        let (status, wait, deadline) = match milliseconds {
-            0 => (mutex.try_acquire(key), None, None),
+        let (status, wait) = match milliseconds {
+            0 => (mutex.try_acquire(key), None),
             _ => match mutex.begin_acquire(key) {
-                Err(error) => (Err(error), None, None),
-                Ok(None) => (Ok(()), None, None),
-                Ok(Some(wait)) => {
-                    let deadline: Option<Deadline> = (milliseconds != u32::MAX)
-                        .then(|| host.dxgi_timeout(milliseconds))
-                        .transpose()?
-                        .map(|timer| Box::pin(timer) as Deadline);
-                    (Ok(()), Some(wait), deadline)
-                }
+                Err(error) => (Err(error), None),
+                Ok(None) => (Ok(()), None),
+                Ok(Some(wait)) if milliseconds == u32::MAX => (Ok(()), Some(wait)),
+                Ok(Some(wait)) => (
+                    Ok(()),
+                    Some(wait.with_deadline(host.dxgi_timeout(milliseconds)?)),
+                ),
             },
         };
-        Ok(GuestAcquire {
-            status,
-            wait,
-            deadline,
-        })
+        Ok(GuestAcquire { status, wait })
     }
 }
 

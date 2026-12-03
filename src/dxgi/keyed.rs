@@ -2,12 +2,12 @@ use super::{Error, Result};
 use crate::graphics::DeviceLoss;
 use std::{
     any::Any,
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::VecDeque,
     future::{Future, poll_fn},
-    pin::pin,
+    pin::Pin,
     rc::{Rc, Weak},
-    task::{Poll, Waker},
+    task::{Context, Poll, Waker},
 };
 
 const FAIL: Error = Error(0x8000_4005);
@@ -15,6 +15,7 @@ const WAIT_ABANDONED: Error = Error(0x80);
 const WAIT_TIMEOUT: Error = Error(0x102);
 
 pub(crate) type KeyedOwner = Weak<dyn Any>;
+type Deadline = Pin<Box<dyn Future<Output = ()>>>;
 
 pub(crate) struct KeyedState {
     backend: Option<DeviceLoss>,
@@ -34,6 +35,9 @@ struct Waiter {
     owner: KeyedOwner,
     key: u64,
     waker: RefCell<Option<Waker>>,
+    deadline: RefCell<Option<Deadline>>,
+    expired: Cell<bool>,
+    reserved: Cell<bool>,
 }
 
 pub(crate) struct KeyedWait {
@@ -70,12 +74,29 @@ impl State {
         }
     }
 
-    fn next_wake(&self) -> Option<Waker> {
+    fn ready_waiter(&self) -> Option<Rc<Waiter>> {
         if self.owner.is_some() || self.abandoned {
             return None;
         }
         self.first_matching()
-            .and_then(|waiter| waiter.waker.borrow_mut().take())
+    }
+}
+
+impl Waiter {
+    fn deadline_elapsed(&self, cx: &mut Context<'_>) -> bool {
+        if self.expired.get() {
+            return true;
+        }
+        let Some(mut deadline) = self.deadline.take() else {
+            return false;
+        };
+        if deadline.as_mut().poll(cx).is_ready() {
+            self.expired.set(true);
+            true
+        } else {
+            self.deadline.replace(Some(deadline));
+            false
+        }
     }
 }
 
@@ -94,8 +115,9 @@ impl KeyedState {
             state.owner = None;
             std::mem::take(&mut state.waiters)
         };
-        if wake_waiters {
-            for waiter in pending.into_iter().filter_map(|waiter| waiter.upgrade()) {
+        for waiter in pending.into_iter().filter_map(|waiter| waiter.upgrade()) {
+            waiter.deadline.take();
+            if wake_waiters {
                 let waker = waiter.waker.borrow_mut().take();
                 if let Some(waker) = waker {
                     waker.wake();
@@ -119,6 +141,46 @@ impl KeyedState {
             .is_some_and(|owner| owner.strong_count() == 0);
         if retired {
             self.abandon(!self.backend.as_ref().is_some_and(DeviceLoss::is_lost));
+        }
+    }
+
+    fn reserve_next(&self) {
+        loop {
+            let Some(waiter) = self.state.borrow().ready_waiter() else {
+                return;
+            };
+            if waiter.reserved.get() {
+                return;
+            }
+            let waker = waiter.waker.borrow().clone();
+            let expired = waiter.deadline_elapsed(&mut Context::from_waker(
+                waker.as_ref().unwrap_or(Waker::noop()),
+            ));
+            {
+                let mut state = self.state.borrow_mut();
+                if !state
+                    .ready_waiter()
+                    .is_some_and(|next| Rc::ptr_eq(&next, &waiter))
+                {
+                    continue;
+                }
+                if expired {
+                    state.removal(&waiter);
+                } else {
+                    waiter.reserved.set(true);
+                }
+            }
+            if !expired {
+                // The matching release won before the timer elapsed. Keep the place until poll.
+                waiter.deadline.take();
+            }
+            let waker = waiter.waker.borrow_mut().take();
+            if let Some(waker) = waker {
+                waker.wake();
+            }
+            if !expired {
+                return;
+            }
         }
     }
 
@@ -146,6 +208,9 @@ impl KeyedState {
             owner: owner.clone(),
             key,
             waker: RefCell::default(),
+            deadline: RefCell::default(),
+            expired: Cell::default(),
+            reserved: Cell::default(),
         });
         let mut state = self.state.borrow_mut();
         state
@@ -194,7 +259,7 @@ impl KeyedState {
         if !self.owns(owner) {
             return Err(FAIL);
         }
-        let wake = {
+        {
             let mut state = self.state.borrow_mut();
             if state.generation != generation {
                 return Err(FAIL);
@@ -202,20 +267,20 @@ impl KeyedState {
             unbind();
             state.key = key;
             state.owner = None;
-            state.next_wake()
-        };
-        if let Some(waker) = wake {
-            waker.wake();
         }
+        self.reserve_next();
         Ok(())
     }
 }
 
 impl KeyedWait {
-    pub(crate) async fn wait(self, deadline: impl Future<Output = ()>) -> Result<()> {
-        let mut deadline = pin!(deadline);
+    pub(crate) fn arm_deadline(&self, deadline: impl Future<Output = ()> + 'static) {
+        self.waiter.deadline.replace(Some(Box::pin(deadline)));
+    }
+
+    pub(crate) async fn wait(self) -> Result<()> {
         let acquire = poll_fn(|cx| {
-            let expired = deadline.as_mut().poll(cx).is_ready();
+            let expired = !self.waiter.reserved.get() && self.waiter.deadline_elapsed(cx);
             let mut state = self.mutex.state.borrow_mut();
             let allowed = state.can_acquire(&self.waiter.owner, self.waiter.key)?;
             if expired {
@@ -252,21 +317,16 @@ impl KeyedWait {
 
 impl Drop for KeyedWait {
     fn drop(&mut self) {
-        let wake = {
-            let mut state = self.mutex.state.borrow_mut();
-            state.removal(&self.waiter);
-            state.next_wake()
-        };
-        if let Some(waker) = wake {
-            waker.wake();
-        }
+        self.mutex.state.borrow_mut().removal(&self.waiter);
+        self.mutex.reserve_next();
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{future, task::Context};
+    use crate::graphics::BlitCompletion;
+    use std::{future, pin::pin};
 
     fn owner(device: &Rc<u8>) -> KeyedOwner {
         Rc::<u8>::downgrade(device)
@@ -284,20 +344,8 @@ mod tests {
         mutex.try_acquire(&owner(&a), 0).unwrap();
         assert_eq!(mutex.try_acquire(&owner(&a), key), Err(FAIL));
         let canceled = mutex.begin(&owner(&d), key).unwrap().unwrap();
-        let mut first = pin!(
-            mutex
-                .begin(&owner(&b), key)
-                .unwrap()
-                .unwrap()
-                .wait(future::pending())
-        );
-        let mut second = pin!(
-            mutex
-                .begin(&owner(&c), key)
-                .unwrap()
-                .unwrap()
-                .wait(future::pending())
-        );
+        let mut first = pin!(mutex.begin(&owner(&b), key).unwrap().unwrap().wait());
+        let mut second = pin!(mutex.begin(&owner(&c), key).unwrap().unwrap().wait());
         let mut cx = Context::from_waker(Waker::noop());
         assert!(first.as_mut().poll(&mut cx).is_pending());
         assert!(second.as_mut().poll(&mut cx).is_pending());
@@ -336,24 +384,14 @@ mod tests {
         let a = Rc::new(0);
         let b = Rc::new(0);
         mutex.try_acquire(&owner(&a), 0).unwrap();
-        let mut timed = pin!(
-            mutex
-                .begin(&owner(&b), 3)
-                .unwrap()
-                .unwrap()
-                .wait(future::ready(()))
-        );
+        let timed = mutex.begin(&owner(&b), 3).unwrap().unwrap();
+        timed.arm_deadline(future::ready(()));
+        let mut timed = pin!(timed.wait());
         let mut cx = Context::from_waker(Waker::noop());
         assert_eq!(timed.as_mut().poll(&mut cx), Poll::Ready(Err(WAIT_TIMEOUT)));
         mutex.release(&owner(&a), 3, || Ok(()), || {}).unwrap();
         mutex.try_acquire(&owner(&b), 3).unwrap();
-        let mut orphaned = pin!(
-            mutex
-                .begin(&owner(&a), 3)
-                .unwrap()
-                .unwrap()
-                .wait(future::pending())
-        );
+        let mut orphaned = pin!(mutex.begin(&owner(&a), 3).unwrap().unwrap().wait());
         assert!(orphaned.as_mut().poll(&mut cx).is_pending());
         drop(b);
         mutex.owner_retired();
@@ -371,13 +409,7 @@ mod tests {
         let a = Rc::new(0);
         let b = Rc::new(0);
         mutex.try_acquire(&owner(&a), 0).unwrap();
-        let mut blocked = pin!(
-            mutex
-                .begin(&owner(&b), 1)
-                .unwrap()
-                .unwrap()
-                .wait(future::pending())
-        );
+        let mut blocked = pin!(mutex.begin(&owner(&b), 1).unwrap().unwrap().wait());
         let mut cx = Context::from_waker(Waker::noop());
         assert!(blocked.as_mut().poll(&mut cx).is_pending());
         loss.report();
@@ -386,5 +418,38 @@ mod tests {
             Poll::Ready(Err(WAIT_ABANDONED))
         );
         assert!(!mutex.allows(a.as_ref()));
+    }
+
+    #[test]
+    fn release_and_deadline_keep_their_order_when_the_guest_resumes_after_both() {
+        for timeout_first in [false, true] {
+            let mutex = Rc::new(KeyedState::new(None));
+            let a = Rc::new(0);
+            let b = Rc::new(0);
+            let key = 17;
+            mutex.try_acquire(&owner(&a), 0).unwrap();
+            let deadline = BlitCompletion::default();
+            let wait = mutex.begin(&owner(&b), key).unwrap().unwrap();
+            wait.arm_deadline({
+                let deadline = deadline.clone();
+                async move { deadline.wait().await }
+            });
+            let mut wait = pin!(wait.wait());
+            let mut cx = Context::from_waker(Waker::noop());
+            assert!(wait.as_mut().poll(&mut cx).is_pending());
+            if timeout_first {
+                deadline.complete();
+            }
+            mutex.release(&owner(&a), key, || Ok(()), || {}).unwrap();
+            deadline.complete();
+            // Resume only after both events. A release before the deadline reserved the texture.
+            let status = if timeout_first {
+                Err(WAIT_TIMEOUT)
+            } else {
+                Ok(())
+            };
+            assert_eq!(wait.as_mut().poll(&mut cx), Poll::Ready(status));
+            assert_eq!(mutex.allows(b.as_ref()), !timeout_first);
+        }
     }
 }

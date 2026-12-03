@@ -231,8 +231,13 @@ pub struct PendingKeyedAcquire {
 }
 
 impl PendingKeyedAcquire {
-    pub async fn wait(self, deadline: impl Future<Output = ()>) -> dxgi::Result<()> {
-        self.wait.wait(deadline).await
+    pub fn with_deadline(self, deadline: impl Future<Output = ()> + 'static) -> Self {
+        self.wait.arm_deadline(deadline);
+        self
+    }
+
+    pub async fn wait(self) -> dxgi::Result<()> {
+        self.wait.wait().await
     }
 }
 
@@ -255,9 +260,13 @@ impl KeyedMutex {
             }))
     }
 
-    pub async fn acquire(&self, key: u64, deadline: impl Future<Output = ()>) -> dxgi::Result<()> {
+    pub async fn acquire(
+        &self,
+        key: u64,
+        deadline: impl Future<Output = ()> + 'static,
+    ) -> dxgi::Result<()> {
         match self.begin_acquire(key)? {
-            Some(wait) => wait.wait(deadline).await,
+            Some(wait) => wait.with_deadline(deadline).wait().await,
             None => Ok(()),
         }
     }

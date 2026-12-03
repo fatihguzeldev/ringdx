@@ -628,7 +628,7 @@ impl Probe {
         let maps = || map_requests.call0(&JsValue::UNDEFINED).map(|value| value.as_f64());
         for (indexed, count, capacity, accepted, patches, written) in [
             (false, 32, 32, 32, 1, 1), (true, 37, 32, 36, 1, 1), (false, 32, 31, 32, 1, 0),
-            (false, 3, 32, 3, 0, 0),
+            (false, 3, 32, 0, 0, 0), (true, 3, 32, 2, 0, 0),
         ] {
             let feedback_desc = BufferDesc { byte_width: capacity * 4,
                 bind: BufferBind::STREAM_OUTPUT, usage: BufferUsage::Default };

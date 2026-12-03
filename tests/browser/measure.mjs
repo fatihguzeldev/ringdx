@@ -546,6 +546,7 @@ async function verifyOrderedAtomicCompute(setup, adapter) {
     maxBufferSize: 256 << 20,
     maxStorageBufferBindingSize: 128 << 20,
     maxStorageBuffersPerShaderStage: 8,
+    maxStorageTexturesPerShaderStage: 4,
   };
   if (Object.entries(limits).some(([name, value]) => adapter.limits[name] < value)) return;
   const requestDevice = GPUAdapter.prototype.requestDevice;
@@ -568,7 +569,8 @@ async function verifyOrderedAtomicCompute(setup, adapter) {
   const mapAsync = GPUBuffer.prototype.mapAsync;
   const createShaderModule = GPUDevice.prototype.createShaderModule;
   const createBuffer = GPUDevice.prototype.createBuffer;
-  let maps = 0, ordered = 0, sizedAtomicBuffers = 0;
+  let maps = 0, ordered = 0;
+  const sizedAtomicBuffers = [];
   GPUBuffer.prototype.mapAsync = function (...args) {
     maps++;
     return mapAsync.apply(this, args);
@@ -578,13 +580,16 @@ async function verifyOrderedAtomicCompute(setup, adapter) {
     return createShaderModule.call(this, desc);
   };
   GPUDevice.prototype.createBuffer = function (desc) {
-    if (desc.label === "Direct3D typed atomic UAV contents") sizedAtomicBuffers++;
+    if (desc.label === "Direct3D typed atomic UAV contents") sizedAtomicBuffers.push(desc.size);
     return createBuffer.call(this, desc);
   };
   try {
     await verify(probe, "verify_ordered_texture_atomics_compute", () => maps);
-    if (ordered !== 2 || sizedAtomicBuffers !== 0)
+    if (ordered !== 2 || sizedAtomicBuffers.length !== 0)
       throw Error("Ordered texture dispatch did not run in a single owning workgroup");
+    await verify(probe, "verify_mixed_ordered_texture_atomics", () => maps);
+    if (ordered !== 3 || JSON.stringify(sizedAtomicBuffers) !== "[256]")
+      throw Error("Mixed texture dispatch did not use its four texture slots and one small atomic buffer");
   } finally {
     GPUBuffer.prototype.mapAsync = mapAsync;
     GPUDevice.prototype.createShaderModule = createShaderModule;

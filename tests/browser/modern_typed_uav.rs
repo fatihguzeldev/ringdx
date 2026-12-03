@@ -673,6 +673,62 @@ impl Probe {
         Ok(())
     }
 
+    pub async fn verify_mixed_ordered_texture_atomics(&mut self, maps: &js_sys::Function) -> Result<(), JsValue> {
+        use ringdx::{
+            direct3d11::{
+                BufferBind, BufferDesc, BufferLayout, BufferUsage, CpuAccess, Device, MapMode,
+                Texture2DDesc, TextureBind, TextureUsage,
+            },
+            dxgi::{AdapterDesc, Factory},
+            graphics::{Rect, TypedFormat},
+        };
+        let renderer = &mut self.renderer;
+        let factory = Factory::new(vec![AdapterDesc::new(98)]).map_err(js)?;
+        let device = Device::new(factory.enum_adapter(0).map_err(js)?, renderer);
+        let ctx = device.immediate_context();
+        for slot in 0..3 {
+            let buffer = device.create_storage_buffer(BufferDesc {
+                byte_width: 4, bind: BufferBind::UNORDERED_ACCESS, usage: BufferUsage::Default,
+            }, BufferLayout::Raw, None).map_err(js)?;
+            let view = device.create_buffer_unordered_access_view(&buffer, 0..1).map_err(js)?;
+            ctx.set_compute_unordered_access_view(slot, Some(&view)).map_err(js)?;
+        }
+        let desc = Texture2DDesc {
+            width: 8192, height: 4097, mip_levels: 1, format: PixelFormat::Typed(TypedFormat::R32Uint),
+            bind: TextureBind::UNORDERED_ACCESS, usage: TextureUsage::Default,
+        };
+        let mut textures = Vec::new();
+        for slot in 3..8 {
+            let desc = if slot < 6 {desc} else {Texture2DDesc { width: 1, height: 1, ..desc }};
+            let texture = device.create_texture_2d(desc, None).map_err(js)?;
+            let view = device.create_texture_unordered_access_view(&texture, 0).map_err(js)?;
+            ctx.set_compute_texture_unordered_access_view(slot, Some(&view)).map_err(js)?;
+            textures.push(texture);
+        }
+        let shader = device.create_compute_shader(&modern_shader_bytes::compute_mixed_texture_atomics()).map_err(js)?;
+        ctx.set_compute_shader(Some(&shader)).map_err(js)?;
+        let before = maps.call0(&JsValue::UNDEFINED)?;
+        let readbacks = renderer.statistics().readbacks;
+        ctx.dispatch(renderer, [1; 3]).map_err(js)?;
+        renderer.wait().await.map_err(js)?;
+        if renderer.statistics().readbacks != readbacks || maps.call0(&JsValue::UNDEFINED)? != before {
+            return Err(js("Mixed texture atomics used an implicit readback"));
+        }
+        let result = device.create_texture_2d(Texture2DDesc {
+            width: 5, height: 1, bind: TextureBind(0),
+            usage: TextureUsage::Staging(CpuAccess::Read), ..desc
+        }, None).map_err(js)?;
+        for (index, texture) in textures.iter().enumerate() {
+            ctx.copy_texture_region(renderer, (&result, 0, [index as u32, 0]), (texture, 0,
+                Some(Rect {left: 0, top: 0, right: 1, bottom: 1}))).map_err(js)?;
+        }
+        let read = ctx.map_texture_2d(renderer, &result, 0, 0, MapMode::Read).await.map_err(js)?;
+        if read.bytes().unwrap() != bytemuck::bytes_of(&[3u32, 4, 5, 6, 7]) {
+            return Err(js(format!("Mixed texture atomics wrote {:?}", read.bytes())));
+        }
+        read.unmap().map_err(js)
+    }
+
     pub async fn verify_d3d11_native_normalized_uav_stores(&mut self) -> Result<u32, JsValue> {
         use ringdx::{
             graphics::{

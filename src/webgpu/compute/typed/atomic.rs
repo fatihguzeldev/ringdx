@@ -84,6 +84,10 @@ impl Plan {
     pub(super) fn count(&self) -> u32 {
         self.sizes.len() as u32
     }
+
+    pub(super) fn bytes(&self) -> u64 {
+        self.sizes.iter().sum()
+    }
 }
 
 fn footprint(

@@ -15,12 +15,12 @@ pub(super) const REQUIRED_EIGHT_SAMPLE: &[u32] = &[
     42, 43, 45, 49, 50, 51, 52, 54, 55, 56, 57, 58, 59, 61, 62, 63, 64, 65, 85, 87, 88, 91, 93,
 ];
 const EXTRA_FOUR_SAMPLE: &[u32] = &[2, 3, 4];
-const REQUIRED_MULTISAMPLE_LOAD: &[u32] = &[
+pub(super) const REQUIRED_MULTISAMPLE_LOAD: &[u32] = &[
     2, 3, 4, 6, 7, 8, 10, 11, 12, 13, 14, 16, 17, 18, 21, 22, 24, 25, 26, 28, 29, 30, 31, 32, 34,
     35, 36, 37, 38, 41, 42, 43, 46, 47, 49, 50, 51, 52, 54, 56, 57, 58, 59, 61, 62, 63, 64, 65, 85,
     87, 88, 91, 93,
 ];
-const REQUIRED_MULTISAMPLE_RESOLVE: &[u32] = &[
+pub(super) const REQUIRED_MULTISAMPLE_RESOLVE: &[u32] = &[
     2, 6, 10, 11, 13, 16, 24, 26, 28, 29, 31, 34, 35, 37, 41, 49, 51, 54, 56, 58, 61, 63, 65, 85,
     86, 87, 88, 91, 93, 115,
 ];
@@ -33,6 +33,10 @@ pub(super) fn formats_qualify(formats: &FormatSupport, level: FeatureLevel) -> b
         |format| formats.supports(Some(level), format),
         |format| formats.supports_eight_dxgi(format),
     )
+}
+
+pub(super) fn inherited_graphics_formats_qualify(formats: &FormatSupport) -> bool {
+    format_roles::qualify_inherited_graphics(|format| formats.supports(None, format))
 }
 
 pub(super) fn sample_paths_qualify(

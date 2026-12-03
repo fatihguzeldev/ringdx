@@ -284,3 +284,14 @@ pub(super) fn qualify(support: impl Fn(u32) -> u32, support2: impl Fn(u32) -> u3
                 .all(|&format| support2(format) & mask == mask)
         })
 }
+
+pub(super) fn qualify_inherited_graphics(support: impl Fn(u32) -> u32) -> bool {
+    SUPPORT.iter().all(|&(mask, formats)| {
+        let inherited =
+            mask & !(FORMAT_TYPED_UAV | FORMAT_SHADER_GATHER | FORMAT_SHADER_GATHER_COMPARISON);
+        formats
+            .iter()
+            .filter(|&&format| !(94..=99).contains(&format))
+            .all(|&format| support(format) & inherited == inherited)
+    })
+}

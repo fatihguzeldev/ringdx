@@ -287,6 +287,38 @@ async function verifyCountedUavBindings(candidate) {
   }
 }
 
+async function verifyLimitedD3d11FeatureLevels(setup) {
+  const computeThreads = 256;
+  const storageBytes = 128 << 20;
+  const requestDevice = GPUAdapter.prototype.requestDevice;
+  GPUAdapter.prototype.requestDevice = async function (descriptor) {
+    const requiredLimits = {
+      ...descriptor.requiredLimits,
+      maxComputeInvocationsPerWorkgroup: computeThreads,
+      maxStorageBufferBindingSize: storageBytes,
+    };
+    const device = await requestDevice.call(this, { ...descriptor, requiredLimits });
+    if (device.limits.maxComputeInvocationsPerWorkgroup !== computeThreads) {
+      throw Error(`expected maxComputeInvocationsPerWorkgroup=${computeThreads}, got ${device.limits.maxComputeInvocationsPerWorkgroup}`);
+    }
+    if (device.limits.maxStorageBufferBindingSize !== storageBytes) {
+      throw Error(`expected maxStorageBufferBindingSize=${storageBytes}, got ${device.limits.maxStorageBufferBindingSize}`);
+    }
+    return device;
+  };
+  let limited;
+  try {
+    limited = await setup(document.createElement("canvas"));
+  } finally {
+    GPUAdapter.prototype.requestDevice = requestDevice;
+  }
+  try {
+    await verify(limited, "verify_d3d11_level_10_creation");
+  } finally {
+    limited.free();
+  }
+}
+
 async function verifyLimitedAtomicPaging(setup) {
   const requestDevice = GPUAdapter.prototype.requestDevice;
   GPUAdapter.prototype.requestDevice = function (options = {}) {
@@ -425,6 +457,7 @@ async function run() {
   await verify(candidate, "verify_d3d11_compute_textures");
   await verify(candidate, "verify_d3d11_compute_full_texture_file");
   await verify(candidate, "verify_d3d11_level_11_creation");
+  await verifyLimitedD3d11FeatureLevels(setup);
   await verify(candidate, "verify_d3d11_compute_multisample_planes");
   await verify(candidate, "verify_d3d11_typed_texture_uav");
   await verify(candidate, "verify_d3d11_layered_uav");

@@ -14,6 +14,51 @@ impl Probe {
         Ok(())
     }
 
+    pub fn verify_d3d11_level_10_creation(&self) -> Result<(), JsValue> {
+        use ringdx::{
+            direct3d11::{Device, Error, FeatureLevel, creation::{DeviceOutputs, DeviceRequest, create_device}},
+            dxgi::{AdapterDesc, Factory},
+        };
+
+        let factory = Factory::new(vec![AdapterDesc::new(285)]).map_err(js)?;
+        let outputs = DeviceOutputs { device: true, immediate_context: true };
+        let request = |levels| DeviceRequest { feature_levels: Some(levels), ..DeviceRequest::default() };
+        if !matches!(
+            create_device(&factory, &self.renderer, request(&[0xb000]), outputs),
+            Err(Error::UNSUPPORTED)
+        ) {
+            return Err(js("FL11_0 was selected below its mandatory compute and UAV budgets"));
+        }
+        let unrestricted = Device::new(factory.enum_adapter(0).map_err(js)?, &self.renderer);
+        if !matches!(unrestricted.create_occlusion_query(), Err(Error::UNSUPPORTED))
+            || !matches!(unrestricted.create_pipeline_statistics_query(), Err(Error::UNSUPPORTED))
+        {
+            return Err(js("Device::new used the counted-query budget for profiles without UAVs"));
+        }
+        for (levels, expected) in [
+            (&[0xb000, 0xa100][..], FeatureLevel::Level10_1),
+            (&[0xa000][..], FeatureLevel::Level10_0),
+        ] {
+            let created = create_device(&factory, &self.renderer, request(levels), outputs)
+                .map_err(|error| js(format!("feature levels {levels:x?} returned {error:?}")))?;
+            let (Some(device), Some(context)) = (created.device, created.immediate_context) else {
+                return Err(js(format!("feature levels {levels:x?} did not publish a device and context")));
+            };
+            if created.feature_level != expected
+                || device.feature_level() != Some(expected)
+                || !context.device().same_object(&device)
+            {
+                return Err(js(format!(
+                    "feature levels {levels:x?} selected {:?}, expected {expected:?}",
+                    created.feature_level
+                )));
+            }
+            device.create_occlusion_query().map_err(js)?;
+            device.create_pipeline_statistics_query().map_err(js)?;
+        }
+        Ok(())
+    }
+
     pub async fn verify_d3d11_level_11_creation(&mut self) -> Result<(), JsValue> {
         use ringdx::{
             direct3d11::{

@@ -1,5 +1,6 @@
 use super::{
-    Device, Error, FeatureLevel, ImmediateContext, Result, features::qualify_with_formats,
+    Device, Error, FeatureLevel, ImmediateContext, Result,
+    features::{counted_query_support, qualify_with_formats},
     queries::FormatSupport,
 };
 use crate::{dxgi, graphics::Renderer};
@@ -113,14 +114,20 @@ pub(super) struct Profile {
 }
 
 impl Profile {
-    pub(super) fn for_renderer(renderer: &impl Renderer, formats: FormatSupport) -> Self {
+    pub(super) fn for_renderer(
+        renderer: &impl Renderer,
+        formats: FormatSupport,
+        level: Option<FeatureLevel>,
+    ) -> Self {
+        let (counted_occlusion, pipeline_statistics) = counted_query_support(renderer, level);
         Self {
+            level,
             formats,
             queue_completion: renderer.supports_queue_completion(),
             timestamp_frequency: renderer.timestamp_frequency().filter(|hz| *hz != 0),
             occlusion_predicates: renderer.supports_occlusion_predicates(),
-            counted_occlusion: renderer.supports_counted_occlusion(),
-            pipeline_statistics: renderer.supports_pipeline_statistics(),
+            counted_occlusion,
+            pipeline_statistics,
             ..Self::default()
         }
     }
@@ -224,9 +231,8 @@ fn prepare(
 impl Prepared {
     fn make_device(&self, renderer: &impl Renderer) -> Device {
         let profile = Profile {
-            level: Some(self.level),
             flags: self.flags,
-            ..Profile::for_renderer(renderer, self.formats)
+            ..Profile::for_renderer(renderer, self.formats, Some(self.level))
         };
         Device::with_profile(self.adapter.clone(), renderer, profile)
     }

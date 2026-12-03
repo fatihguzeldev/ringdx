@@ -105,7 +105,7 @@ impl Device {
         Self::with_profile(
             adapter,
             renderer,
-            creation::Profile::for_renderer(renderer, formats),
+            creation::Profile::for_renderer(renderer, formats, None),
         )
     }
 

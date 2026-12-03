@@ -1026,6 +1026,11 @@ impl Render for Renderer {
 
     fn supports_counted_occlusion(&self) -> bool {
         self.atomic_storage_binding_size >= D3D11_MIN_ATOMIC_WINDOW_BYTES
+            && self.supports_counted_draws_without_uavs()
+    }
+
+    fn supports_counted_draws_without_uavs(&self) -> bool {
+        self.atomic_storage_binding_size >= D3D11_MIN_ATOMIC_RESOURCE_BYTES
             && self.limits.max_storage_buffers_per_shader_stage >= 8
             && self.limits.max_uniform_buffers_per_shader_stage >= 12
     }

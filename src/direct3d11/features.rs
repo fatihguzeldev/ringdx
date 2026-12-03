@@ -1,4 +1,9 @@
-use super::{Error, Result};
+use super::{
+    Error, Result,
+    queries::{
+        FORMAT_MULTISAMPLE_LOAD, FORMAT_MULTISAMPLE_RENDERTARGET, FORMAT_MULTISAMPLE_RESOLVE,
+    },
+};
 use crate::{
     graphics::{DeviceLimits, Renderer},
     shaders::dxbc::DownlevelProfile,
@@ -193,6 +198,11 @@ impl Path {
 
 struct Coverage(u32);
 
+const LEVEL_10_1_FOUR_SAMPLE_TARGETS: &[u32] = &[
+    24, 25, 26, 28, 29, 30, 31, 32, 34, 35, 36, 37, 38, 40, 41, 42, 43, 45, 49, 50, 51, 52, 54, 55,
+    56, 57, 58, 59, 61, 62, 63, 64, 65, 85, 87, 88, 91, 93,
+];
+
 impl Coverage {
     const RINGDX: Self = Self(
         Path::CoreResourcesAndFormats.bit()
@@ -224,10 +234,15 @@ impl Coverage {
             && available.texture_3d >= required.texture_3d
             && available.streams >= required.streams
             && available.render_targets >= required.render_targets
-            && (level < FeatureLevel::Level11_0
-                || (available.buffer_bytes >= 128 << 20
-                    && available.stride >= 2048
-                    && available.texture_array_layers >= 2048))
+            && (level < FeatureLevel::Level10_0
+                || (available.buffer_bytes >= 128 << 20 && available.stride >= 2048))
+            && (level < FeatureLevel::Level10_0
+                || available.texture_array_layers
+                    >= if level >= FeatureLevel::Level11_0 {
+                        2048
+                    } else {
+                        512
+                    })
             && (level < FeatureLevel::Level10_1 || available.multisample_four)
             && level.required_paths() & !self.0 == 0
     }
@@ -253,6 +268,22 @@ pub fn qualify_feature_level(
     )
 }
 
+pub(super) fn counted_query_support(
+    renderer: &impl Renderer,
+    level: Option<FeatureLevel>,
+) -> (bool, bool) {
+    if level.is_some_and(|level| level < FeatureLevel::Level11_0)
+        && renderer.supports_counted_draws_without_uavs()
+    {
+        (true, true)
+    } else {
+        (
+            renderer.supports_counted_occlusion(),
+            renderer.supports_pipeline_statistics(),
+        )
+    }
+}
+
 pub(super) fn qualify_with_formats(
     renderer: &impl Renderer,
     requested: Option<&[u32]>,
@@ -263,14 +294,54 @@ pub(super) fn qualify_with_formats(
         &Coverage::RINGDX,
         requested,
         formats,
-        |_, formats| {
-            renderer.supports_counted_occlusion()
-                && renderer.supports_d3d11_resource_limits()
-                && renderer.supports_d3d11_compute_limits()
-                && renderer.supports_occlusion_predicates()
-                && renderer.supports_pipeline_statistics()
-                && renderer.timestamp_frequency().is_some_and(|hz| hz != 0)
-                && level11_0::formats_qualify(formats, FeatureLevel::Level11_0)
+        |level, formats| {
+            let (counted_occlusion, pipeline_statistics) =
+                counted_query_support(renderer, Some(level));
+            if level >= FeatureLevel::Level9_2 && !counted_occlusion {
+                return false;
+            }
+            if level >= FeatureLevel::Level10_0
+                && !(renderer.supports_shader_buffer_views()
+                    && renderer.supports_depth_shader_views()
+                    && renderer.supports_stream_output()
+                    && renderer.supports_texture_comparison()
+                    && renderer.supports_occlusion_predicates()
+                    && pipeline_statistics
+                    && renderer.timestamp_frequency().is_some_and(|hz| hz != 0))
+            {
+                return false;
+            }
+            if level >= FeatureLevel::Level11_0 {
+                return renderer.supports_d3d11_resource_limits()
+                    && renderer.supports_d3d11_compute_limits()
+                    && level11_0::formats_qualify(formats, level);
+            }
+            let supports = |format, flag| formats.supports(Some(level), format) & flag != 0;
+            if level >= FeatureLevel::Level10_0
+                && !(level11_0::inherited_graphics_formats_qualify(formats)
+                    && level11_0::REQUIRED_MULTISAMPLE_RESOLVE
+                        .iter()
+                        .all(|&format| supports(format, FORMAT_MULTISAMPLE_RESOLVE)))
+            {
+                return false;
+            }
+            match level {
+                FeatureLevel::Level10_0 => [91, 93]
+                    .into_iter()
+                    .all(|format| supports(format, FORMAT_MULTISAMPLE_LOAD)),
+                FeatureLevel::Level10_1 => {
+                    renderer.supports_texture_gather()
+                        && formats.supports_eight_dxgi(85)
+                        && LEVEL_10_1_FOUR_SAMPLE_TARGETS
+                            .iter()
+                            .all(|&format| supports(format, FORMAT_MULTISAMPLE_RENDERTARGET))
+                        && level11_0::REQUIRED_MULTISAMPLE_LOAD
+                            .iter()
+                            .filter(|&&format| !matches!(format, 87 | 88))
+                            .all(|&format| supports(format, FORMAT_MULTISAMPLE_LOAD))
+                }
+                _ => true,
+            }
         },
     )
 }

@@ -640,6 +640,10 @@ pub trait Renderer {
     fn supports_counted_occlusion(&self) -> bool {
         false
     }
+    /// Counted occlusion and pipeline statistics for profiles without writable UAVs.
+    fn supports_counted_draws_without_uavs(&self) -> bool {
+        false
+    }
     fn finish_counted_occlusion(
         &mut self,
         _scope: &super::modern::BufferMemory,

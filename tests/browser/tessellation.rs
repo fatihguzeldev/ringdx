@@ -235,13 +235,19 @@ impl Probe {
         let passed = observe_query(renderer, || context.get_occlusion_query_data(&query)).await?
             .ok_or_else(|| js("Dense tessellation returned no occlusion data"))?;
         if passed == 0 { return Err(js("Dense tessellation covered no samples")); }
-        context.clear_depth_stencil_view(renderer, &depth, Some(1.0), None).map_err(js)?;
-        context.begin_occlusion_query(&query).map_err(js)?;
-        context.draw(renderer, 3 * patches, 0).map_err(js)?;
-        context.end_occlusion_query(renderer, &query).map_err(js)?;
-        let expected = observe_query(renderer, || context.get_occlusion_query_data(&query)).await?;
+        let expected = if width == 3840 && patches > 4 {
+            // Each even patch passes depth and covers half of the central half-width,
+            // half-height rectangle. The integer 4K edges cover half its sample positions.
+            Some(u64::from(width) * u64::from(height) * u64::from(samples) / 8 * u64::from(patches.div_ceil(2)))
+        } else {
+            context.clear_depth_stencil_view(renderer, &depth, Some(1.0), None).map_err(js)?;
+            context.begin_occlusion_query(&query).map_err(js)?;
+            context.draw(renderer, 3 * patches, 0).map_err(js)?;
+            context.end_occlusion_query(renderer, &query).map_err(js)?;
+            observe_query(renderer, || context.get_occlusion_query_data(&query)).await?
+        };
         if expected != Some(passed) {
-            return Err(js(format!("Opaque {patches}-patch tessellation covered {passed} samples, direct reference {expected:?}")));
+            return Err(js(format!("Opaque {patches}-patch tessellation covered {passed} samples, expected {expected:?}")));
         }
         Ok(js_sys::Array::of2(&timings, &JsValue::from_f64(passed as f64)))
     }
@@ -369,11 +375,19 @@ impl Probe {
         context.set_patch_topology(Some(3)).map_err(js)?;
         context.set_cull_mode(Cull::None).map_err(js)?;
         let map_count = || maps.call0(&JsValue::UNDEFINED).map(|count| count.as_f64().unwrap());
-        let u16_indices = [99u16, 99, 5, u16::MAX, 2, 3, 4, 99];
-        let u32_indices = [99u32, 99, 5, u32::MAX, 2, 3, 4, 99];
+        // The large case exceeds projected patch capacity even after strip cuts.
+        let complete_patches = if extent == 8 { 1u32 } else { 32 };
+        let all_indices = 1 + 4 * complete_patches;
+        let all_vertices = 1 + u64::from(3 * complete_patches);
+        let mut u32_indices = vec![99u32, 99, 5];
+        for _ in 0..complete_patches {
+            u32_indices.extend([u32::MAX, 2, 3, 4]);
+        }
+        u32_indices.push(99);
+        let u16_indices: Vec<_> = u32_indices.iter().map(|&index| index as u16).collect();
         for (format, offset, indices) in [
-            (IndexWidth::U16, 2, bytemuck::bytes_of(&u16_indices)),
-            (IndexWidth::U32, 4, bytemuck::bytes_of(&u32_indices)),
+            (IndexWidth::U16, 2, bytemuck::cast_slice(&u16_indices)),
+            (IndexWidth::U32, 4, bytemuck::cast_slice(&u32_indices)),
         ] {
             let index = immutable(indices, BufferBind::INDEX)?;
             context.set_index_buffer(Some(&index), format, offset).map_err(js)?;
@@ -384,8 +398,8 @@ impl Probe {
             ).map_err(js)?;
             let arguments = device.create_buffer_unordered_access_view(&packet, 1..2).map_err(js)?;
             for (delta, vertices, patches, expected) in [
-                (5, 4, 1, [0, 255, 0, 255]),
-                (u32::MAX, 3, 0, [0, 0, 255, 255]),
+                (all_indices, all_vertices, u64::from(complete_patches), [0, 255, 0, 255]),
+                (4u32.wrapping_sub(all_indices), 3, 0, [0, 0, 255, 255]),
             ] {
                 let producer = device.create_compute_shader(
                     &modern_shader_bytes::compute_add_structured_word(delta)
@@ -426,7 +440,8 @@ impl Probe {
                 }
                 context.clear_render_target_view(renderer, &target, [0., 0., 1., 1.]).map_err(js)?;
                 context.begin_pipeline_statistics(&query).map_err(js)?;
-                context.draw_indexed_instanced(renderer, vertices as u32 + 1, 1, 1, -2, 9).map_err(js)?;
+                let direct_indices = if patches == 0 { 4 } else { all_indices };
+                context.draw_indexed_instanced(renderer, direct_indices, 1, 1, -2, 9).map_err(js)?;
                 context.end_pipeline_statistics(renderer, &query).map_err(js)?;
                 let direct = observe_query(renderer, || context.get_pipeline_statistics(&query)).await?;
                 if direct != Some(statistics) {

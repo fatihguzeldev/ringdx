@@ -18,8 +18,8 @@ try {
   const probe = await setup(document.querySelector("#ring"));
   const scenarios = [];
   const options = new URLSearchParams(location.search);
-  const cases = [[96, 9, 8, 1], [192, 9, 8, 4], [384, 64, 1, 4]];
-  if (options.has("stress")) cases.push([3840, 64, 1, 4], [3840, 64, 8, 4]);
+  const cases = [[96, 9, 8, 1], [192, 9, 8, 4], [384, 64, 1, 4], [192, 64, 1, 32]];
+  if (options.has("stress")) cases.push([3840, 64, 1, 4], [3840, 64, 8, 4], [3840, 64, 8, 12]);
   for (const scenario of cases) {
     const before = [dispatches, groups];
     const [timings, passed] = await probe.measure_resident_tessellation(

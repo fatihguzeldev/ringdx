@@ -254,3 +254,73 @@ impl Probe {
         Ok(())
     }
 }
+
+#[wasm_bindgen]
+impl Probe {
+    pub async fn verify_d3d11_typed_uav_metadata(&mut self) -> Result<(), JsValue> {
+        use ringdx::{
+            direct3d11::{CpuAccess, Device, MapMode, Texture2DDesc, TextureBind, TextureUsage},
+            dxgi::{AdapterDesc, Factory},
+            graphics::TypedFormat,
+        };
+        let renderer = &mut self.renderer;
+        let factory = Factory::new(vec![AdapterDesc::new(288)]).map_err(js)?;
+        let device = Device::new(factory.enum_adapter(0).map_err(js)?, renderer);
+        let ctx = device.immediate_context();
+        let shader = device
+            .create_compute_shader(&modern_shader_bytes::typed_uav_dimensions_with_atomic())
+            .map_err(js)?;
+        ctx.set_compute_shader(Some(&shader)).map_err(js)?;
+        let desc = Texture2DDesc {
+            width: 8,
+            height: 2,
+            mip_levels: 1,
+            format: PixelFormat::Typed(TypedFormat::R32Uint),
+            bind: TextureBind::UNORDERED_ACCESS,
+            usage: TextureUsage::Default,
+        };
+        let mut textures = Vec::new();
+        for width in 1..=8 {
+            let texture = device
+                .create_texture_2d(Texture2DDesc { width, ..desc }, None)
+                .map_err(js)?;
+            let view = device
+                .create_texture_unordered_access_view(&texture, 0)
+                .map_err(js)?;
+            ctx.set_compute_texture_unordered_access_view(width - 1, Some(&view))
+                .map_err(js)?;
+            textures.push(texture);
+        }
+        let staging = device
+            .create_texture_2d(
+                Texture2DDesc {
+                    bind: TextureBind(0),
+                    usage: TextureUsage::Staging(CpuAccess::Read),
+                    ..desc
+                },
+                None,
+            )
+            .map_err(js)?;
+        for (unbind, expected) in [(false, 52u32), (true, 96u32)] {
+            if unbind {
+                ctx.set_compute_texture_unordered_access_view(5, None)
+                    .map_err(js)?;
+            }
+            ctx.dispatch(renderer, [1, 1, 1]).map_err(js)?;
+            ctx.copy_texture_2d(renderer, &staging, &textures[7])
+                .map_err(js)?;
+            let mapped = ctx
+                .map_texture_2d(renderer, &staging, 0, 0, MapMode::Read)
+                .await
+                .map_err(js)?;
+            if mapped.bytes().unwrap()[..4] != expected.to_le_bytes() {
+                return Err(js(format!(
+                    "Shared typed UAV metadata returned {:?}",
+                    &mapped.bytes().unwrap()[..4]
+                )));
+            }
+            mapped.unmap().map_err(js)?;
+        }
+        Ok(())
+    }
+}

@@ -865,7 +865,7 @@ impl Render for Renderer {
                     && self.limits.max_storage_buffers_per_shader_stage >= 8
                     && self.limits.max_bind_groups >= 3
                     && self.limits.max_bindings_per_bind_group
-                        > crate::shaders::dxbc::STORAGE_TEXTURE_ATOMIC_METADATA,
+                        > crate::shaders::dxbc::STORAGE_TEXTURE_METADATA,
                 shader_sample: color && layout.is_some_and(|layout| layout.filterable(features)),
                 mip: color,
                 mip_autogen: mip::generation_format(PixelFormat::Typed(format), features).is_some(),

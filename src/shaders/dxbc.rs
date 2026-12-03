@@ -229,7 +229,7 @@ pub struct ComputeConstantBuffer {
 pub(crate) const STORAGE_TEXTURE_GROUP: u32 = 1;
 pub(crate) const STORAGE_TEXTURE_ATOMIC_DATA_BASE: u32 = PIXEL_BUFFER_PAGES_BINDING + 1;
 pub(crate) const STORAGE_TEXTURE_ATOMIC_MAX_BUFFERS: usize = 128;
-pub(crate) const STORAGE_TEXTURE_ATOMIC_METADATA: u32 =
+pub(crate) const STORAGE_TEXTURE_METADATA: u32 =
     STORAGE_TEXTURE_ATOMIC_DATA_BASE + STORAGE_TEXTURE_ATOMIC_MAX_BUFFERS as u32;
 pub(crate) type AtomicTexturePages = [Option<[u8; 2]>; 8];
 
@@ -730,7 +730,7 @@ impl SamplePair {
 }
 
 const SAMPLED_STAGE_BINDINGS: u32 = (TextureUse::SLOTS + SamplerUse::SLOTS) as u32;
-pub(crate) const HULL_SAMPLED_BASE: u32 = STORAGE_TEXTURE_ATOMIC_METADATA + 1;
+pub(crate) const HULL_SAMPLED_BASE: u32 = STORAGE_TEXTURE_METADATA + 1;
 const DOMAIN_SAMPLED_BASE: u32 = HULL_SAMPLED_BASE + SAMPLED_STAGE_BINDINGS;
 const GEOMETRY_SAMPLED_BASE: u32 = DOMAIN_SAMPLED_BASE + SAMPLED_STAGE_BINDINGS;
 #[cfg(target_arch = "wasm32")]

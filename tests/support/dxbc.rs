@@ -5461,6 +5461,34 @@ pub fn compute_typed_texture_atomics(component: u32) -> Vec<u8> {
 }
 
 #[allow(dead_code)]
+pub fn typed_uav_dimensions_with_atomic() -> Vec<u8> {
+    let mut code = Vec::new();
+    for slot in 0..8 {
+        code.extend([0x0400_189c, 0x0011_e000, slot, 0x4444]); // RWTexture2D<uint>
+    }
+    #[rustfmt::skip]
+    code.extend([
+        0x0200_0068, 2, // dcl_temps 2
+        0x0400_009b, 1, 1, 1, // dcl_thread_group
+        0x0500_0036, 0x0010_0012, 0, 0x4001, 0, // mov r0.x, l(0)
+    ]);
+    for slot in 0..8 {
+        #[rustfmt::skip]
+        code.extend([
+            0x0700_103d, 0x0010_0032, 1, 0x4001, 0, 0x0011_ee46, slot, // resinfo_uint r1.xy, l(0), u[slot]
+            0x0700_001e, 0x0010_0012, 0, 0x0010_000a, 0, 0x0010_000a, 1, // add width
+            0x0700_001e, 0x0010_0012, 0, 0x0010_000a, 0, 0x0010_001a, 1, // add height
+        ]);
+    }
+    #[rustfmt::skip]
+    code.extend([
+        0x0c00_00b4, 0x0010_0012, 1, 0x0011_e000, 7, 0x4002, 0, 0, 0, 0, 0x0010_000a, 0, // imm_atomic_iadd
+        0x0100_003e,
+    ]);
+    shader(0x0005_0050, &[], &[], &code)
+}
+
+#[allow(dead_code)]
 pub fn float_uav_exchange_shader(dimension: u32, exchange: bool, bits: u32) -> Vec<u8> {
     #[rustfmt::skip]
     let instructions = [

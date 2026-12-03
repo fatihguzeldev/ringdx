@@ -3,18 +3,17 @@ use crate::{
     graphics::{RenderError, modern::StorageTexture},
     shaders::dxbc::{
         AtomicTexturePages, STORAGE_TEXTURE_ATOMIC_DATA_BASE, STORAGE_TEXTURE_ATOMIC_MAX_BUFFERS,
-        STORAGE_TEXTURE_ATOMIC_METADATA, atomic_texture_buffer_count,
+        atomic_texture_buffer_count,
     },
 };
-use wgpu::util::DeviceExt;
 
 mod raw;
 mod transfer;
 pub(in crate::webgpu::compute) use raw::Cache as RawCopyCache;
 pub(in crate::webgpu::compute) use transfer::TransferCache;
 
-// Each shader slot gets a shape/pitch vector followed by its word offset and page row count.
-type Metadata = [[u32; 4]; 16];
+// Each shader slot gets its shape, pitch, word offset and page row count.
+pub(super) type Metadata = [[u32; 4]; 16];
 
 #[derive(Default)]
 pub(super) struct Plan {
@@ -109,7 +108,6 @@ fn footprint(
 
 pub(super) struct Arena {
     data: Vec<wgpu::Buffer>,
-    metadata: wgpu::Buffer,
     planes: Vec<CopyRegion>,
     compact: Vec<transfer::Copy>,
     raw: Option<raw::Copies>,
@@ -129,6 +127,7 @@ impl Arena {
         renderer: &Renderer,
         plan: &Plan,
         views: &[Option<StorageTexture<'_>>; 8],
+        metadata: &mut Metadata,
     ) -> Self {
         let data: Vec<_> = plan
             .sizes
@@ -144,7 +143,6 @@ impl Arena {
                 })
             })
             .collect();
-        let mut metadata: Metadata = Default::default();
         let mut planes = Vec::new();
         let mut compact = Vec::new();
         let mut raw = Vec::new();
@@ -219,13 +217,6 @@ impl Arena {
                 }
             }
         }
-        let metadata = renderer
-            .device
-            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("Direct3D typed atomic UAV bounds and offsets"),
-                contents: bytemuck::bytes_of(&metadata),
-                usage: wgpu::BufferUsages::UNIFORM,
-            });
         Self {
             raw: raw::Copies::new(
                 &renderer.device,
@@ -234,7 +225,6 @@ impl Arena {
                 raw,
             ),
             data,
-            metadata,
             planes,
             compact,
         }
@@ -248,15 +238,10 @@ impl Arena {
                 binding: STORAGE_TEXTURE_ATOMIC_DATA_BASE + group as u32,
                 resource: data.as_entire_binding(),
             })
-            .chain(std::iter::once(wgpu::BindGroupEntry {
-                binding: STORAGE_TEXTURE_ATOMIC_METADATA,
-                resource: self.metadata.as_entire_binding(),
-            }))
     }
 
     pub(super) fn scratch_bytes(&self) -> u64 {
         self.data.iter().map(wgpu::Buffer::size).sum::<u64>()
-            + self.metadata.size()
             + self.compact.len() as u64 * 16
             + self.raw.as_ref().map_or(0, raw::Copies::bytes)
     }
@@ -289,20 +274,12 @@ impl Arena {
         groups: &AtomicTexturePages,
     ) -> impl Iterator<Item = wgpu::BindGroupLayoutEntry> {
         let count = atomic_texture_buffer_count(groups);
-        (0..count)
-            .map(move |group| {
-                compute::buffer_layout(
-                    STORAGE_TEXTURE_ATOMIC_DATA_BASE + group,
-                    wgpu::BufferBindingType::Storage { read_only: false },
-                    4,
-                )
-            })
-            .chain((count != 0).then(|| {
-                compute::buffer_layout(
-                    STORAGE_TEXTURE_ATOMIC_METADATA,
-                    wgpu::BufferBindingType::Uniform,
-                    size_of::<Metadata>() as u64,
-                )
-            }))
+        (0..count).map(move |group| {
+            compute::buffer_layout(
+                STORAGE_TEXTURE_ATOMIC_DATA_BASE + group,
+                wgpu::BufferBindingType::Storage { read_only: false },
+                4,
+            )
+        })
     }
 }

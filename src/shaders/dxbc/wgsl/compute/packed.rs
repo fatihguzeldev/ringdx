@@ -31,9 +31,9 @@ pub(super) fn emit(
         result,
         "fn cs_write_image{slot}(address: {BITS}, value: {BITS}) {{
     let p = {coord};
-    let shape = cs_atomic_image_metadata[{shape_index}];
+    let shape = cs_image_metadata[{shape_index}];
     if any(p >= shape.xyz) {{ return; }}
-    let location = cs_atomic_image_metadata[{location_index}];
+    let location = cs_image_metadata[{location_index}];
     let row = p.z * shape.y + p.y;
     let address_byte = p.x * {bytes}u;
     {address}

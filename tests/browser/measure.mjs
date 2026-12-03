@@ -242,6 +242,36 @@ async function verify(candidate, check, ...args) {
   }
 }
 
+async function verifyTypedUavMetadata(candidate) {
+  const createBuffer = GPUDevice.prototype.createBuffer;
+  const createLayout = GPUDevice.prototype.createBindGroupLayout;
+  const uniformSizes = [];
+  const layoutBindings = [];
+  let oldAllocations = 0;
+  GPUDevice.prototype.createBuffer = function (desc) {
+    if (desc.label === "Direct3D typed UAV metadata") uniformSizes.push(desc.size);
+    if (desc.label === "Direct3D UAV view dimensions") oldAllocations++;
+    return createBuffer.call(this, desc);
+  };
+  GPUDevice.prototype.createBindGroupLayout = function (desc) {
+    if (desc.label === "Direct3D compute typed unordered access layout") {
+      layoutBindings.push(desc.entries.filter(entry => entry.buffer?.type === "uniform").length);
+    }
+    return createLayout.call(this, desc);
+  };
+  try {
+    await verify(candidate, "verify_d3d11_typed_uav_metadata");
+  } finally {
+    GPUDevice.prototype.createBuffer = createBuffer;
+    GPUDevice.prototype.createBindGroupLayout = createLayout;
+  }
+  if (oldAllocations !== 0 || JSON.stringify(uniformSizes) !== "[256,256]" ||
+      JSON.stringify(layoutBindings) !== "[1,1]") {
+    throw Error("Expected a single typed UAV uniform per dispatch: " +
+                JSON.stringify({ uniformSizes, layoutBindings, oldAllocations }));
+  }
+}
+
 async function verifyCountedUavBindings(candidate) {
   const createBuffer = GPUDevice.prototype.createBuffer;
   const submit = GPUQueue.prototype.submit;
@@ -252,7 +282,7 @@ async function verifyCountedUavBindings(candidate) {
       active[0]++;
       active[3] += desc.size;
     }
-    if (active && desc.label === "Direct3D typed atomic UAV bounds and offsets") active[1]++;
+    if (active && desc.label === "Direct3D typed UAV metadata") active[1]++;
     return createBuffer.call(this, desc);
   };
   GPUQueue.prototype.submit = function (buffers) {
@@ -560,6 +590,7 @@ async function run() {
     }
     try {
       await verify(limited, "verify_d3d11_compute_combined_bindings");
+      await verifyTypedUavMetadata(limited);
       await verify(limited, "verify_sampled_texture_atlas");
     } finally {
       limited.free();

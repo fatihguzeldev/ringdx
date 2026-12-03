@@ -5870,3 +5870,21 @@ pub fn layered_fenced_pixel_uav_shader() -> Vec<u8> {
         &instructions,
     )
 }
+
+#[allow(dead_code)]
+pub fn eight_pixel_raw_atomic_views() -> Vec<u8> {
+    let mut instructions = Vec::new();
+    for slot in 0..8 {
+        instructions.extend([0x0300_009d, 0x0011_e000, slot]); // dcl_uav_raw u[slot]
+    }
+    instructions.extend([0x0200_0068, 1]);
+    for slot in 0..8 {
+        #[rustfmt::skip]
+        instructions.extend([
+            0x0c00_00b4, 0x0010_0012, 0, 0x0011_e000, slot, 0x0000_4002, 4, 0, 0, 0,
+            0x0000_4001, 7, // imm_atomic_iadd r0.x, u[slot], l(4,0,0,0), l(7)
+        ]);
+    }
+    instructions.push(0x0100_003e);
+    shader(0x50, &[], &[], &instructions)
+}

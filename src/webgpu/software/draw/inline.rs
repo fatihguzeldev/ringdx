@@ -372,7 +372,7 @@ impl DrawBindings {
                     .and_then(Option::as_ref)
                 else {
                     values.push([0; 4]);
-                    return Ok(renderer.software.draw.empty.as_ref().unwrap().clone());
+                    return Ok(renderer.software.draw.empty_count.as_ref().unwrap().clone());
                 };
                 values.push([stream.byte_offset, stream.stride, stream.data.size(), 0]);
                 source_buffer(renderer, &stream.data)

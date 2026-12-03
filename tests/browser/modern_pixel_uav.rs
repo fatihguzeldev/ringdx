@@ -1077,3 +1077,249 @@ impl Probe {
         Ok(())
     }
 }
+
+#[wasm_bindgen]
+impl Probe {
+    pub async fn verify_d3d11_wide_raw_pixel_uavs(
+        &mut self,
+        maps: &js_sys::Function,
+    ) -> Result<(), JsValue> {
+        use ringdx::{
+            direct3d11::{
+                BufferBind, BufferDesc, BufferLayout, BufferUsage, CpuAccess, FeatureLevel,
+                InputElement, MapMode, OutputUav, OutputUavSlot,
+                creation::{DeviceOutputs, DeviceRequest, create_device},
+            },
+            dxgi::{AdapterDesc, Factory},
+            graphics::{
+                Cull,
+                modern::{VertexFormat, Viewport},
+                programmable::Assembly,
+            },
+        };
+
+        let renderer = &mut self.renderer;
+        let factory = Factory::new(vec![AdapterDesc::new(289)]).map_err(js)?;
+        let created = create_device(
+            &factory,
+            renderer,
+            DeviceRequest {
+                feature_levels: Some(&[0xb000]),
+                ..DeviceRequest::default()
+            },
+            DeviceOutputs {
+                device: true,
+                immediate_context: true,
+            },
+        )
+        .map_err(js)?;
+        if created.feature_level != FeatureLevel::Level11_0 {
+            return Err(js("Wide pixel UAV test did not create a FL11_0 device"));
+        }
+        let device = created.device.unwrap();
+        let context = device.immediate_context();
+        let vs = device
+            .create_vertex_shader(&modern_shader_bytes::position_only_vertex_shader())
+            .map_err(js)?;
+        let layout = device
+            .create_input_layout(
+                &[InputElement {
+                    semantic: "POSITION",
+                    semantic_index: 0,
+                    format: VertexFormat::Float4,
+                    slot: 0,
+                    offset: 0,
+                    per_instance: false,
+                }],
+                &vs,
+            )
+            .map_err(js)?;
+        let vertices = [
+            [-1.0f32, 1., 0.5, 1.],
+            [3., 1., 0.5, 1.],
+            [-1., -3., 0.5, 1.],
+        ];
+        let vertex = device
+            .create_buffer(
+                BufferDesc {
+                    byte_width: 48,
+                    bind: BufferBind::VERTEX,
+                    usage: BufferUsage::Immutable,
+                },
+                Some(bytemuck::bytes_of(&vertices)),
+            )
+            .map_err(js)?;
+        context.set_vertex_shader(Some(&vs)).map_err(js)?;
+        context.set_input_layout(Some(&layout)).map_err(js)?;
+        context
+            .set_vertex_buffer(0, Some(&vertex), 16, 0)
+            .map_err(js)?;
+        context
+            .set_topology(Some(Assembly::Triangles))
+            .map_err(js)?;
+        context.set_cull_mode(Cull::None).map_err(js)?;
+        context
+            .set_viewport(Some(Viewport {
+                x: 0.,
+                y: 0.,
+                width: 1.,
+                height: 1.,
+                near: 0.,
+                far: 1.,
+            }))
+            .map_err(js)?;
+        let ps = device
+            .create_pixel_shader(&modern_shader_bytes::eight_pixel_raw_atomic_views())
+            .map_err(js)?;
+        context.set_pixel_shader(Some(&ps)).map_err(js)?;
+        let packet = device
+            .create_indirect_buffer(
+                BufferDesc {
+                    byte_width: 16,
+                    bind: BufferBind::UNORDERED_ACCESS,
+                    usage: BufferUsage::Default,
+                },
+                Some(BufferLayout::Structured { stride: 4 }),
+                Some(bytemuck::bytes_of(&[0u32, 1, 0, 0])),
+            )
+            .map_err(js)?;
+        let count = device
+            .create_buffer_unordered_access_view(&packet, 0..1)
+            .map_err(js)?;
+        let producer = device
+            .create_compute_shader(&modern_shader_bytes::compute_add_structured_word(3))
+            .map_err(js)?;
+        context.set_compute_shader(Some(&producer)).map_err(js)?;
+        context
+            .set_compute_unordered_access_view(0, Some(&count))
+            .map_err(js)?;
+        let occlusion = device.create_occlusion_query().map_err(js)?;
+        let statistics = device.create_pipeline_statistics_query().map_err(js)?;
+        let staging = device
+            .create_buffer(
+                BufferDesc {
+                    byte_width: 32,
+                    bind: BufferBind(0),
+                    usage: BufferUsage::Staging(CpuAccess::Read),
+                },
+                None,
+            )
+            .map_err(js)?;
+        let create_uav = |byte_width| {
+            let buffer = device
+                .create_storage_buffer(
+                    BufferDesc {
+                        byte_width,
+                        bind: BufferBind::UNORDERED_ACCESS,
+                        usage: BufferUsage::Default,
+                    },
+                    BufferLayout::Raw,
+                    None,
+                )
+                .map_err(js)?;
+            let view = device
+                .create_buffer_unordered_access_view(&buffer, 0..byte_width / 4)
+                .map_err(js)?;
+            Ok::<_, JsValue>((buffer, view))
+        };
+        let small = (0..8)
+            .map(|_| create_uav(16))
+            .collect::<Result<Vec<_>, _>>()?;
+        let map_count = || {
+            maps.call0(&JsValue::UNDEFINED)
+                .map(|count| count.as_f64().unwrap())
+        };
+        for width in [16, 1 << 30] {
+            let wide = (width > 16).then(|| create_uav(width)).transpose()?;
+            let output = |slot: usize| {
+                if slot == 0 {
+                    wide.as_ref().unwrap_or(&small[slot])
+                } else {
+                    &small[slot]
+                }
+            };
+            let views = std::array::from_fn::<_, 8, _>(|slot| OutputUavSlot {
+                view: Some(OutputUav::Buffer(&output(slot).1)),
+                initial_count: u32::MAX,
+            });
+            context
+                .set_output_merger(Some((&[], None)), Some((0, &views)))
+                .map_err(js)?;
+            let requested = map_count()?;
+            let reads = renderer.statistics().readbacks;
+            // Produce a three-vertex draw from a GPU-owned zero-count packet.
+            if width == 16 {
+                context.dispatch(renderer, [1, 1, 1]).map_err(js)?;
+                context
+                    .set_compute_unordered_access_view(0, None)
+                    .map_err(js)?;
+            }
+            context.begin_occlusion_query(&occlusion).map_err(js)?;
+            context.begin_pipeline_statistics(&statistics).map_err(js)?;
+            context
+                .draw_instanced_indirect_with_readback(renderer, &packet, 0)
+                .await
+                .map_err(|error| {
+                    js(format!(
+                        "Targetless RAW UAVs with a {width}-byte view: {error:?}"
+                    ))
+                })?;
+            context
+                .end_occlusion_query(renderer, &occlusion)
+                .map_err(js)?;
+            context
+                .end_pipeline_statistics(renderer, &statistics)
+                .map_err(js)?;
+            renderer.wait().await.map_err(js)?;
+            if renderer.statistics().readbacks != reads || map_count()? != requested {
+                return Err(js("Targetless RAW UAV draw mapped opaque data"));
+            }
+            let samples =
+                observe_query(renderer, || context.get_occlusion_query_data(&occlusion)).await?;
+            let stages =
+                observe_query(renderer, || context.get_pipeline_statistics(&statistics)).await?;
+            if samples != Some(1)
+                || !stages.is_some_and(|stats| {
+                    stats.ia_vertices == 3 && stats.ia_primitives == 1 && stats.ps_invocations == 1
+                })
+            {
+                return Err(js(format!(
+                    "Targetless RAW UAV queries for {width}: {samples:?}, {stages:?}"
+                )));
+            }
+            let explicit_maps = map_count()?;
+            for slot in 0..8 {
+                context
+                    .copy_buffer_region_with_renderer(
+                        renderer,
+                        &staging,
+                        slot as u32 * 4,
+                        &output(slot).0,
+                        4..8,
+                    )
+                    .map_err(js)?;
+            }
+            let mapped = context
+                .map_buffer_with_renderer(renderer, &staging, MapMode::Read)
+                .await
+                .map_err(js)?;
+            let expected =
+                std::array::from_fn::<_, 8, _>(
+                    |slot| {
+                        if width > 16 && slot != 0 { 14u32 } else { 7 }
+                    },
+                );
+            if mapped.bytes().unwrap() != bytemuck::bytes_of(&expected) {
+                return Err(js(format!(
+                    "Targetless RAW UAV results for {width}: {:?}",
+                    mapped.bytes()
+                )));
+            }
+            mapped.unmap().map_err(js)?;
+            if renderer.statistics().readbacks != reads + 1 || map_count()? != explicit_maps + 1. {
+                return Err(js("Explicit RAW UAV observation did not map exactly once"));
+            }
+        }
+        Ok(())
+    }
+}

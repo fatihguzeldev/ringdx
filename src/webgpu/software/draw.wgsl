@@ -45,8 +45,6 @@ struct SoftwareParams {
 }
 
 @group(0) @binding(1) var<storage, read_write> primitive_page: SoftwarePrimitivePage;
-@group(0) @binding(2) var<storage, read_write> target_color: array<u32>;
-@group(0) @binding(3) var<storage, read_write> target_depth: array<u32>;
 @group(0) @binding(4) var<uniform> draw_params: SoftwareParams;
 @group(0) @binding(6) var<storage, read> captured_arguments: array<u32>;
 var<workgroup> tile_count: atomic<u32>;
@@ -215,23 +213,6 @@ fn alpha_coverage(bits: u32, samples: u32) -> u32 {
     return (1u << covered) - 1u;
 }
 
-fn software_read_color(attachment: SoftwareColorTarget, sample: u32) -> vec4<u32> {
-    let offset = attachment.packing.x + sample * attachment.packing.y;
-    var packed: vec4<u32>;
-    for (var word = 0u; word < attachment.packing.y; word++) {
-        packed[word] = target_color[offset + word];
-    }
-    return raster_unpack_color(packed, attachment.widths);
-}
-
-fn software_write_color(attachment: SoftwareColorTarget, sample: u32, value: vec4<u32>) {
-    let offset = attachment.packing.x + sample * attachment.packing.y;
-    let packed = raster_pack_color(value, attachment.widths);
-    for (var word = 0u; word < attachment.packing.y; word++) {
-        target_color[offset + word] = packed[word];
-    }
-}
-
 fn software_color_state(attachment: SoftwareColorTarget) -> RasterColorState {
     return RasterColorState(
         RasterColorFormat(attachment.packing.z & 255u, attachment.widths),
@@ -267,9 +248,9 @@ fn software_pixel(at: vec2<u32>) -> u32 {
     let base = (pixel.x + (pixel.y - draw_params.row_bounds.y) * draw_params.draw_state.x) * samples;
     let color_base = (pixel.x + (pixel.y - draw_params.row_bounds.x) * draw_params.draw_state.x) * samples;
     let first_target = draw_params.targets[0];
-    let single_color = SOFTWARE_COLOR_SLOTS == 1u && first_target.packing.w != 0u;
+    let single_color = SOFTWARE_COLOR_ATTACHMENT && SOFTWARE_COLOR_SLOTS == 1u && first_target.packing.w != 0u;
     let depth_format = draw_params.depth_state.x;
-    let has_depth = depth_format != RASTER_DEPTH_NONE;
+    let has_depth = SOFTWARE_DEPTH_ATTACHMENT && depth_format != RASTER_DEPTH_NONE;
     let depth_words = u32(draw_params.depth_range.z);
     var colors: array<vec4<u32>, 8>;
     var depths: array<RasterDepthStencilSample, 8>;
@@ -278,17 +259,7 @@ fn software_pixel(at: vec2<u32>) -> u32 {
             colors[i] = software_read_color(first_target, color_base + i);
         }
         if has_depth {
-            let offset = (base + i) * depth_words;
-            let raw = target_depth[offset];
-            if depth_words == 2u {
-                depths[i] = RasterDepthStencilSample(raw, target_depth[offset + 1u] & 255u);
-            } else {
-                let packed_stencil = depth_format == RASTER_DEPTH_D24;
-                depths[i] = RasterDepthStencilSample(
-                    select(raw, raw & 0xffffffu, packed_stencil),
-                    select(0u, raw >> 24u, packed_stencil)
-                );
-            }
+            depths[i] = software_read_depth((base + i) * depth_words, depth_format, depth_words);
         }
     }
     var passed = 0u;
@@ -337,10 +308,7 @@ fn software_pixel(at: vec2<u32>) -> u32 {
             software_write_color(first_target, color_base + i, colors[i]);
         }
         if has_depth {
-            let offset = (base + i) * depth_words;
-            target_depth[offset] = depths[i].depth
-                | select(0u, depths[i].stencil << 24u, depth_format == RASTER_DEPTH_D24);
-            if depth_words == 2u { target_depth[offset + 1u] = depths[i].stencil; }
+            software_write_depth((base + i) * depth_words, depth_format, depth_words, depths[i]);
         }
     }
     return passed;
@@ -362,9 +330,9 @@ fn software_shade_primitive(
     let full_mask = (1u << samples) - 1u;
     let wireframe = software_wireframe();
     let first_target = draw_params.targets[0];
-    let single_color = SOFTWARE_COLOR_SLOTS == 1u && first_target.packing.w != 0u;
+    let single_color = SOFTWARE_COLOR_ATTACHMENT && SOFTWARE_COLOR_SLOTS == 1u && first_target.packing.w != 0u;
     let alpha_to_coverage = (draw_params.raster_state.w & 1u) != 0u;
-    let depth_format = draw_params.depth_state.x;
+    let depth_format = select(RASTER_DEPTH_NONE, draw_params.depth_state.x, SOFTWARE_DEPTH_ATTACHMENT);
     if primitive.lengths.x < 3u
         || any(center + 128 < primitive.bounds.xy)
         || any(center - 128 > primitive.bounds.zw) {
@@ -515,7 +483,7 @@ fn software_shade_primitive(
             let input = shader_colors[0][select(0u, index, sample_frequency)];
             (*colors)[index] = raster_color_sample((*colors)[index], input, state);
         }
-    } else if SOFTWARE_COLOR_SLOTS > 1u && visible != 0u {
+    } else if SOFTWARE_COLOR_ATTACHMENT && SOFTWARE_COLOR_SLOTS > 1u && visible != 0u {
         for (var slot = 0u; slot < SOFTWARE_COLOR_SLOTS; slot++) {
             let attachment = draw_params.targets[slot];
             if attachment.packing.w == 0u { continue; }

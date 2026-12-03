@@ -65,14 +65,14 @@ struct ProgramKey {
     sampler_biases: [SamplerSettings; 5],
     sampled_atlas: crate::webgpu::modern::textures::atlas::Mode,
     pipeline_statistics: bool,
+    color_attachment: bool,
+    depth_attachment: bool,
     inline_vertex: Option<inline::Mode>,
 }
 
 #[derive(Default)]
 pub(super) struct State {
     programs: HashMap<ProgramKey, (Weak<Pipeline>, Rc<Program>)>,
-    empty: Option<wgpu::Buffer>,
-    empty_depth: Option<wgpu::Buffer>,
     empty_count: Option<wgpu::Buffer>,
     inline_packet: Option<wgpu::Buffer>,
     inline_input: Option<(Vec<[u32; 4]>, wgpu::Buffer)>,
@@ -213,6 +213,17 @@ fn sampled_resources<'a>(draw: &'a Draw<'_>, mode: Option<inline::Mode>) -> Samp
         )
 }
 
+fn color_write_mask(draw: &Draw<'_>, slot: usize) -> u8 {
+    draw.color_outputs[slot].write_mask & draw.pipeline.pixel_target_write_masks()[slot]
+}
+
+fn has_color_attachment(draw: &Draw<'_>) -> bool {
+    draw.targets
+        .iter()
+        .enumerate()
+        .any(|(slot, target)| target.is_some() && color_write_mask(draw, slot) != 0)
+}
+
 fn fragment_binding_plan(
     limits: &wgpu::Limits,
     draw: &Draw<'_>,
@@ -234,7 +245,9 @@ fn fragment_binding_plan(
     {
         return Err(RenderError::Unsupported);
     }
-    let storage = 4
+    let storage = 2
+        + u32::from(has_color_attachment(draw))
+        + u32::from(draw.depth.is_some())
         + inline.map_or(0, |mode| mode.storage(draw))
         + u32::from(resident_constant_bytes != 0)
         + u32::from(inline.is_some() && inline_vertex_constant_bytes(draw) != 0)
@@ -272,12 +285,15 @@ fn fragment_binding_plan(
         let (constants, pixel_buffers) = match direct {
             Ok(constants) if !force_pages => (constants, PixelBufferArena::Direct),
             _ if uavs + srvs != 0 => {
-                let paged = force_pages
-                    || srvs != 0 && super::buffers::exceeds_linear_binding(draw, limits);
-                let arena = if paged {
+                let linear_fits =
+                    !force_pages && !super::buffers::exceeds_arena_binding(draw, limits, false);
+                let paged = !linear_fits && srvs != 0;
+                let arena = if linear_fits {
+                    PixelBufferArena::Linear
+                } else if paged && !super::buffers::exceeds_arena_binding(draw, limits, true) {
                     PixelBufferArena::Paged
                 } else {
-                    PixelBufferArena::Linear
+                    return Err(RenderError::Unsupported);
                 };
                 (choose_constants(u32::from(!paged || uavs != 0), 1)?, arena)
             }
@@ -766,7 +782,10 @@ fn software_fragment(primitive:SoftwarePrimitive, row:u32, triangle:RasterTriang
             fragment,
             "const SOFTWARE_SAMPLE_FREQUENCY = {sample_frequency};
              const SOFTWARE_CORNERS = {corners}u;
-             const SOFTWARE_COLOR_SLOTS = {color_slots}u;"
+             const SOFTWARE_COLOR_SLOTS = {color_slots}u;
+             const SOFTWARE_COLOR_ATTACHMENT = {};
+             const SOFTWARE_DEPTH_ATTACHMENT = {};",
+            key.color_attachment, key.depth_attachment,
         )
         .unwrap();
         let raster = include_str!("draw.wgsl");
@@ -855,8 +874,26 @@ fn software_fragment(primitive:SoftwarePrimitive, row:u32, triangle:RasterTriang
             Some(_) => include_str!("draw/inline_statistics.wgsl"),
             None => "",
         };
+        let color_attachment = if key.color_attachment {
+            include_str!("draw/color_attachment.wgsl")
+        } else {
+            "fn software_read_color(attachment: SoftwareColorTarget, sample: u32) -> vec4<u32> {
+                return vec4<u32>();
+             }
+             fn software_write_color(attachment: SoftwareColorTarget, sample: u32, value: vec4<u32>) {}"
+        };
+        let depth_attachment = if key.depth_attachment {
+            include_str!("draw/depth_attachment.wgsl")
+        } else {
+            "fn software_read_depth(offset: u32, format: u32, words: u32) -> RasterDepthStencilSample {
+                return RasterDepthStencilSample(0u, 0u);
+             }
+             fn software_write_depth(offset: u32, format: u32, words: u32, value: RasterDepthStencilSample) {}"
+        };
         let source = [
             raster_core.as_ref(),
+            color_attachment,
+            depth_attachment,
             OUTPUT,
             COLOR,
             &fragment,
@@ -929,20 +966,12 @@ fn software_fragment(primitive:SoftwarePrimitive, row:u32, triangle:RasterTriang
     }
 }
 
-enum AttachmentWords {
-    Single(wgpu::Buffer),
-    Packed(Rc<PackedSurface>),
-}
+struct AttachmentWords(Rc<PackedSurface>);
 
 impl AttachmentWords {
     fn at(&self, row: u32) -> (&wgpu::Buffer, u32, u32) {
-        match self {
-            Self::Single(buffer) => (buffer, 0, u32::MAX),
-            Self::Packed(surface) => {
-                let slab = surface.slab_at(row);
-                (&slab.words, slab.first_row, slab.first_row + slab.rows)
-            }
-        }
+        let slab = self.0.slab_at(row);
+        (&slab.words, slab.first_row, slab.first_row + slab.rows)
     }
 }
 
@@ -967,20 +996,20 @@ impl<'a> ColorBindings<'a> {
         self.first.iter().chain(&self.rest)
     }
 
-    fn binding<'b>(&'b self, row: u32, empty: &'b wgpu::Buffer) -> (&'b wgpu::Buffer, u32) {
+    fn binding(&self, row: u32) -> Option<(&wgpu::Buffer, u32)> {
         if let Some(combined) = &self.combined {
-            return (combined, row);
+            return Some((combined, row));
         }
-        self.first.as_ref().map_or((empty, 0), |(_, color)| {
+        self.first.as_ref().map(|(_, color)| {
             let (buffer, origin, _) = color.words.at(row);
             (buffer, origin)
         })
     }
 
-    fn tile(&self, scissor: Rect, depth: &AttachmentWords, top: u32) -> Rect {
+    fn tile(&self, scissor: Rect, depth: Option<&AttachmentWords>, top: u32) -> Rect {
         let bound = (top + self.row_count)
             .min(scissor.bottom)
-            .min(depth.at(top).2);
+            .min(depth.map_or(u32::MAX, |depth| depth.at(top).2));
         let bottom = self
             .targets()
             .fold(bound, |end, (_, color)| end.min(color.words.at(top).2));
@@ -1080,8 +1109,7 @@ impl Renderer {
         let mut rest = Vec::new();
         let mut row_bytes = 0;
         for (slot, (image, layout)) in draw.targets.into_iter().zip(layouts).enumerate() {
-            let mask = draw.color_outputs[slot].write_mask
-                & draw.pipeline.pixel_target_write_masks()[slot];
+            let mask = color_write_mask(draw, slot);
             let (Some(image), Some(layout), 1..=u8::MAX) = (image, layout, mask) else {
                 continue;
             };
@@ -1091,8 +1119,8 @@ impl Renderer {
                 Some(self.software_native_color(image)?)
             };
             let words = match &native {
-                Some(native) => AttachmentWords::Packed(native.packed.clone()),
-                None => AttachmentWords::Packed(self.packed_surface(image)?),
+                Some(native) => AttachmentWords(native.packed.clone()),
+                None => AttachmentWords(self.packed_surface(image)?),
             };
             let bytes = u64::from(image.width())
                 * u64::from(image.sample_count())
@@ -1446,6 +1474,8 @@ impl Renderer {
         let geometry = draw.geometry.filter(|_| resident_stages.is_some());
         let key = ProgramKey {
             pipeline: Rc::as_ptr(draw.pipeline),
+            color_attachment: has_color_attachment(draw),
+            depth_attachment: draw.depth.is_some(),
             storage_layout,
             buffer_arena,
             separate_constants: constant_storage.separate,
@@ -1556,19 +1586,6 @@ impl Renderer {
                 )
             })
             .transpose()?;
-        let empty = self
-            .software
-            .draw
-            .empty
-            .get_or_insert_with(|| {
-                self.device.create_buffer(&wgpu::BufferDescriptor {
-                    label: Some("Direct3D unused software attachment"),
-                    size: 8,
-                    usage: wgpu::BufferUsages::STORAGE,
-                    mapped_at_creation: false,
-                })
-            })
-            .clone();
         let colors = self.software_color_bindings(draw, color_layouts, scissor)?;
         let regions = draw
             .pipeline
@@ -1581,22 +1598,9 @@ impl Renderer {
             _ => None,
         };
         let depth = match (&native_depth, draw.depth) {
-            (Some(native), _) => AttachmentWords::Packed(native.packed.clone()),
-            (None, Some(image)) => AttachmentWords::Packed(self.packed_surface(image)?),
-            _ => AttachmentWords::Single(
-                self.software
-                    .draw
-                    .empty_depth
-                    .get_or_insert_with(|| {
-                        self.device.create_buffer(&wgpu::BufferDescriptor {
-                            label: Some("Direct3D unused software depth attachment"),
-                            size: 8,
-                            usage: wgpu::BufferUsages::STORAGE,
-                            mapped_at_creation: false,
-                        })
-                    })
-                    .clone(),
-            ),
+            (Some(native), _) => Some(AttachmentWords(native.packed.clone())),
+            (None, Some(image)) => Some(AttachmentWords(self.packed_surface(image)?)),
+            _ => None,
         };
         // The post-stage draw is conservatively sized on the CPU. The kernel
         // uses the produced GPU count and larger pages avoid one workgroup
@@ -1693,7 +1697,7 @@ impl Renderer {
         let serial = draw.pipeline.requires_serial_pixel_fences();
         let width = scissor.right.saturating_sub(scissor.left);
         let tile = |top| {
-            let mut tile = colors.tile(scissor, &depth, top);
+            let mut tile = colors.tile(scissor, depth.as_ref(), top);
             if serial {
                 let rows = (SERIAL_TILE_PIXELS / width.max(1)).max(1);
                 tile.bottom = tile.bottom.min(top + rows);
@@ -1970,7 +1974,7 @@ impl Renderer {
             };
             let assembled_count;
             let (output, vertex_count, first_captured) = if inline.is_some() {
-                (&empty, &empty, 0)
+                (&empty_count, &empty_count, 0)
             } else if let Some((output, vertex_count, _)) = captured {
                 (output, vertex_count, first)
             } else {
@@ -2058,8 +2062,8 @@ impl Renderer {
             };
             let configuration = |tile: Rect| {
                 let rows = [
-                    colors.binding(tile.top, &empty).1,
-                    depth.at(tile.top).1,
+                    colors.binding(tile.top).map_or(0, |(_, row)| row),
+                    depth.as_ref().map_or(0, |depth| depth.at(tile.top).1),
                     scissor.top,
                     scissor.bottom,
                 ];
@@ -2104,11 +2108,13 @@ impl Renderer {
                     &self.device,
                     &mut pass,
                     setup,
-                    &buffers[..if inline_vertex {
+                    buffers[..if inline_vertex {
                         2 + usize::from(mesh_pool)
                     } else {
                         buffers.len()
-                    }],
+                    }]
+                        .iter()
+                        .copied(),
                     inline_constants.iter().flatten(),
                     regions.as_ref(),
                     inline.as_ref(),
@@ -2125,22 +2131,25 @@ impl Renderer {
             let mut top = scissor.top;
             while top < scissor.bottom {
                 let tile = tile(top);
-                let (color_words, _) = colors.binding(top, &empty);
-                let (depth_words, _, _) = depth.at(top);
+                let color_words = colors.binding(top).map(|(words, _)| words);
+                let depth_words = depth.as_ref().map(|depth| depth.at(top).0);
                 let tile_config = paged.then(|| {
                     colors.stage_rows(&mut encoder, tile, true);
                     configuration(tile)
                 });
                 let mut pass = encoder.begin_compute_pass(&Default::default());
-                let standard_bindings = [
-                    (1, &primitive_page),
+                let buffers = [
+                    (1, Some(&primitive_page)),
                     (2, color_words),
                     (3, depth_words),
-                    (4, tile_config.as_ref().unwrap_or(&config)),
+                    (4, Some(tile_config.as_ref().unwrap_or(&config))),
                     pool.as_ref()
-                        .map_or((0, output), |pool| (RESIDENT_MESH_BINDING, pool)),
-                ];
-                let buffers = &standard_bindings[..5 - usize::from(inline_vertex && !mesh_pool)];
+                        .map_or((0, (!inline_vertex).then_some(output)), |pool| {
+                            (RESIDENT_MESH_BINDING, Some(pool))
+                        }),
+                ]
+                .into_iter()
+                .filter_map(|(binding, buffer)| Some((binding, buffer?)));
                 bind(
                     &self.device,
                     &mut pass,
@@ -2280,18 +2289,16 @@ fn bind<'a>(
     device: &wgpu::Device,
     pass: &mut wgpu::ComputePass<'_>,
     pipeline: &wgpu::ComputePipeline,
-    buffers: &[(u32, &wgpu::Buffer)],
+    buffers: impl Iterator<Item = (u32, &'a wgpu::Buffer)>,
     constants: impl Iterator<Item = &'a (u32, u64, wgpu::Buffer)>,
     regions: Option<&wgpu::Buffer>,
     inline: Option<&inline::DrawBindings>,
 ) {
-    let mut entries: Vec<_> = buffers
-        .iter()
-        .map(|&(binding, buffer)| wgpu::BindGroupEntry {
-            binding,
-            resource: buffer.as_entire_binding(),
-        })
-        .collect();
+    let mut entries = Vec::with_capacity(buffers.size_hint().1.unwrap_or(0));
+    entries.extend(buffers.map(|(binding, buffer)| wgpu::BindGroupEntry {
+        binding,
+        resource: buffer.as_entire_binding(),
+    }));
     if let Some(regions) = regions {
         entries.push(wgpu::BindGroupEntry {
             binding: region::BINDING,

@@ -71,9 +71,10 @@ impl Arena {
     }
 }
 
-pub(super) fn exceeds_linear_binding(draw: &Draw<'_>, limits: &wgpu::Limits) -> bool {
+pub(super) fn exceeds_arena_binding(draw: &Draw<'_>, limits: &wgpu::Limits, paged: bool) -> bool {
     let bytes = draw.pipeline.buffer_srvs[1]
         .iter()
+        .filter(|_| !paged)
         .filter_map(|usage| draw.buffer_srvs[1].get(usage.slot as usize)?.as_ref())
         .chain(
             draw.pipeline

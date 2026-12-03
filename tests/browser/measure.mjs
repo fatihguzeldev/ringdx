@@ -374,6 +374,56 @@ async function verifyLimitedAtomicPaging(setup) {
   }
 }
 
+async function verifyWideRawPixelUavs(setup, adapter) {
+  const limits = {
+    maxBufferSize: 1 << 30,
+    maxStorageBufferBindingSize: 1 << 30,
+    maxStorageBuffersPerShaderStage: 10,
+  };
+  if (Object.entries(limits).some(([name, value]) => adapter.limits[name] < value)) return;
+  const requestDevice = GPUAdapter.prototype.requestDevice;
+  GPUAdapter.prototype.requestDevice = async function (options = {}) {
+    const device = await requestDevice.call(this, {
+      ...options,
+      requiredLimits: { ...options.requiredLimits, ...limits },
+    });
+    for (const [name, value] of Object.entries(limits)) {
+      if (device.limits[name] !== value) throw Error(`expected ${name}=${value}, got ${device.limits[name]}`);
+    }
+    return device;
+  };
+  let limited;
+  try {
+    limited = await setup(document.createElement("canvas"));
+  } finally {
+    GPUAdapter.prototype.requestDevice = requestDevice;
+  }
+  const mapAsync = GPUBuffer.prototype.mapAsync;
+  const createBuffer = GPUDevice.prototype.createBuffer;
+  const wideAllocations = [];
+  GPUDevice.prototype.createBuffer = function (descriptor) {
+    if (descriptor.size === limits.maxBufferSize) {
+      wideAllocations.push([descriptor.label, !!descriptor.mappedAtCreation]);
+    }
+    return createBuffer.call(this, descriptor);
+  };
+  let maps = 0;
+  GPUBuffer.prototype.mapAsync = function (...args) {
+    maps++;
+    return mapAsync.apply(this, args);
+  };
+  try {
+    await verify(limited, "verify_d3d11_wide_raw_pixel_uavs", () => maps);
+  } finally {
+    GPUBuffer.prototype.mapAsync = mapAsync;
+    GPUDevice.prototype.createBuffer = createBuffer;
+    limited.free();
+  }
+  if (JSON.stringify(wideAllocations) !== '[["Direct3D zero-initialized buffer",false]]') {
+    throw Error("Wide RAW UAV uploaded or allocated scratch: " + JSON.stringify(wideAllocations));
+  }
+}
+
 async function run() {
   const { default: init, setup, setup_loss_probe, software_raster_cases, software_output_cases, software_color_cases, software_fragment_source, tessellation_mesh_sources, tessellation_shader_sources } = await import(
     "./generated/browser_fixture.js"
@@ -513,6 +563,7 @@ async function run() {
   await verify(candidate, "verify_d3d11_compact_packed_uav");
   await verify(candidate, "verify_d3d11_texture_uav_clears");
   await verifyLimitedAtomicPaging(setup);
+  await verifyWideRawPixelUavs(setup, adapter);
   await verify(candidate, "verify_d3d11_fenced_pixel_uav");
 
 

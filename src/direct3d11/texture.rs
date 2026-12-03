@@ -155,6 +155,9 @@ impl TextureStorage {
     pub(super) fn dimension(&self) -> TextureDimension {
         match self {
             Self::Owned(owned) => owned.dimension,
+            Self::BackBuffer(buffer) if buffer.image().sample_count() != 1 => {
+                TextureDimension::D2Ms
+            }
             _ => TextureDimension::D2,
         }
     }

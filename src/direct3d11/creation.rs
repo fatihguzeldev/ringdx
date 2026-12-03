@@ -80,9 +80,10 @@ impl CreatedSwapChain {
         renderer: &mut impl Renderer,
         device: Device,
         desc: dxgi::SwapChainDesc,
+        details: dxgi::SwapChainDetails,
     ) -> Result<Self> {
         let chain = factory
-            .create_swap_chain(device.dxgi_device(), renderer, desc)
+            .create_swap_chain_with_details(device.dxgi_device(), renderer, desc, details)
             .await?;
         Ok(Self { device, chain })
     }
@@ -175,6 +176,23 @@ pub async fn create_device_and_swap_chain(
     outputs: DeviceOutputs,
     swap_chain: Option<dxgi::SwapChainDesc>,
 ) -> Result<(CreatedDevice, Option<CreatedSwapChain>)> {
+    create_device_and_swap_chain_with_details(
+        factory,
+        renderer,
+        request,
+        outputs,
+        swap_chain.map(|desc| (desc, dxgi::SwapChainDetails::default())),
+    )
+    .await
+}
+
+pub(super) async fn create_device_and_swap_chain_with_details(
+    factory: &dxgi::Factory,
+    renderer: &mut impl Renderer,
+    request: DeviceRequest<'_>,
+    outputs: DeviceOutputs,
+    swap_chain: Option<(dxgi::SwapChainDesc, dxgi::SwapChainDetails)>,
+) -> Result<(CreatedDevice, Option<CreatedSwapChain>)> {
     prepare(factory, renderer, request, |levels, formats| {
         qualify_with_formats(renderer, levels, formats)
     })?
@@ -259,15 +277,21 @@ impl Prepared {
         self,
         renderer: &mut impl Renderer,
         outputs: DeviceOutputs,
-        swap_chain: Option<dxgi::SwapChainDesc>,
+        swap_chain: Option<(dxgi::SwapChainDesc, dxgi::SwapChainDetails)>,
     ) -> Result<(CreatedDevice, Option<CreatedSwapChain>)> {
-        let Some(desc) = swap_chain else {
+        let Some((desc, details)) = swap_chain else {
             return Ok((self.finish(renderer, outputs), None));
         };
 
         let device = self.make_device(renderer);
-        let chain =
-            CreatedSwapChain::create(self.adapter.parent(), renderer, device.clone(), desc).await?;
+        let chain = CreatedSwapChain::create(
+            self.adapter.parent(),
+            renderer,
+            device.clone(),
+            desc,
+            details,
+        )
+        .await?;
         let created = self.output(Some(device), outputs);
         Ok((created, Some(chain)))
     }

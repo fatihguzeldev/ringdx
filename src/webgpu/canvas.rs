@@ -4,6 +4,7 @@ use crate::graphics::{Image, PixelFormat, RenderError, TypedFormat};
 pub(super) struct Canvas {
     pub(super) clock: Option<super::refresh::Clock>,
     pub(super) copy_front: Option<Image>,
+    resolve_front: Option<Image>,
     pub(super) html: web_sys::HtmlCanvasElement,
     surface: wgpu::Surface<'static>,
     config: wgpu::SurfaceConfiguration,
@@ -20,6 +21,23 @@ enum Encoding {
 
 impl Renderer {
     pub fn present(&mut self, image: &Image) -> Result<()> {
+        let resolved = if self.uses_software_resolve(image) {
+            let canvas = self.outputs.current_mut().ok_or(RenderError::Unsupported)?;
+            if canvas.resolve_front.as_ref().is_none_or(|front| {
+                front.bounds() != image.bounds() || front.format() != image.format()
+            }) {
+                canvas.resolve_front = Some(
+                    Image::gpu_surface(image.width(), image.height(), image.format())
+                        .map_err(|_| RenderError::OutOfMemory)?,
+                );
+            }
+            let front = canvas.resolve_front.as_ref().unwrap().clone();
+            self.resolve_color(image, &front)?;
+            Some(front)
+        } else {
+            None
+        };
+        let image = resolved.as_ref().unwrap_or(image);
         let canvas = self.outputs.current().ok_or(RenderError::Unsupported)?;
         let typed_display =
             matches!(image.format(), PixelFormat::Typed(format) if format.displayable());
@@ -189,6 +207,7 @@ impl Canvas {
             pipeline,
             converted: Default::default(),
             copy_front: None,
+            resolve_front: None,
         })
     }
 }

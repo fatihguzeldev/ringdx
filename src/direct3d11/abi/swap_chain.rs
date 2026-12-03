@@ -26,7 +26,8 @@ impl Process {
             return Err(Error::INVALID_CALL);
         };
         let desc = creation::swap_chain_desc(host, args[1])?;
-        let mut chain = CreatedSwapChain::create(factory, renderer, device, desc.native).await?;
+        let mut chain =
+            CreatedSwapChain::create(factory, renderer, device, desc.native, desc.details).await?;
         let status = desc.initialize(host, chain.dxgi_mut())?;
         self.output(
             host,
@@ -57,7 +58,7 @@ pub(super) fn get_desc(host: &mut impl Host, address: u64, chain: &dxgi::SwapCha
         super::textures::raw_format(desc.format)?,
         details.scanline_ordering,
         details.scaling,
-        1,
+        details.samples,
         0,
         details.usage,
         desc.buffer_count,

@@ -408,6 +408,105 @@ async fn verify_dxgi_fullscreen_without_host(
         }
         verify_swap_chain_shader_input(renderer, &mut process, &mut host, swap, extent, capture)
             .await?;
+
+        let reads = renderer.statistics().readbacks;
+        // D3D11CreateDeviceAndSwapChain consumes a native DXGI_SAMPLE_DESC.
+        // Exercise the native four-sample shadow and the packed eight-sample resolve.
+        for (samples, frame_id) in [(4u32, 5.0), (8u32, 6.0)] {
+            host.memory[descriptor + 28..descriptor + 32].copy_from_slice(&samples.to_le_bytes());
+            host.memory[descriptor + 40..descriptor + 44].copy_from_slice(&1u32.to_le_bytes());
+            host.memory[tail + 4..tail + 8].fill(0);
+            let created = process
+                .invoke_export(
+                    &mut host,
+                    renderer,
+                    Export::D3D11CreateDeviceAndSwapChain,
+                    frame,
+                )
+                .await
+                .map_err(js)?;
+            if created.value != ReturnValue::HResult(0) {
+                return Err(js(format!(
+                    "{samples}x discard swap chain failed: {created:?}"
+                )));
+            }
+            let swap = host.pointer(16).map_err(js)?;
+            let device = host.pointer(104).map_err(js)?;
+            let context = host.pointer(112).map_err(js)?;
+            process
+                .invoke(
+                    &mut host,
+                    renderer,
+                    swap,
+                    SwapChainMethod::GetDesc as u32,
+                    &[1480],
+                )
+                .await
+                .map_err(js)?;
+            if host.memory[1508..1512] != samples.to_le_bytes() {
+                return Err(js("swap chain projected an incorrect sample count"));
+            }
+            host.memory[208..224].copy_from_slice(&Interface::Texture2D.iid());
+            process
+                .invoke(
+                    &mut host,
+                    renderer,
+                    swap,
+                    SwapChainMethod::GetBuffer as u32,
+                    &[0, 208, 120],
+                )
+                .await
+                .map_err(js)?;
+            let target = host.pointer(120).map_err(js)?;
+            process
+                .invoke(&mut host, renderer, target, 10, &[1480])
+                .await
+                .map_err(js)?;
+            if host.memory[1500..1504] != samples.to_le_bytes() {
+                return Err(js("back buffer lost the swap chain's sample count"));
+            }
+            process
+                .invoke(
+                    &mut host,
+                    renderer,
+                    device,
+                    DeviceMethod::CreateRenderTargetView as u32,
+                    &[target, 0, 120],
+                )
+                .await
+                .map_err(js)?;
+            let target = host.pointer(120).map_err(js)?;
+            let color = if samples == 4 {
+                [0.25f32, 1., 0., 1.]
+            } else {
+                [1., 0., 0.25, 1.]
+            };
+            host.memory[1360..1376].copy_from_slice(bytemuck::bytes_of(&color));
+            process
+                .invoke(
+                    &mut host,
+                    renderer,
+                    context,
+                    ContextMethod::ClearRenderTargetView as u32,
+                    &[target, 1360],
+                )
+                .await
+                .map_err(js)?;
+            process
+                .invoke(
+                    &mut host,
+                    renderer,
+                    swap,
+                    SwapChainMethod::Present as u32,
+                    &[0, 0],
+                )
+                .await
+                .map_err(js)?;
+            if renderer.statistics().readbacks != reads {
+                return Err(js("multisample presentation read back samples to resolve"));
+            }
+            capture.call1(&JsValue::NULL, &JsValue::from_f64(frame_id))?;
+        }
     }
     Ok(())
 }

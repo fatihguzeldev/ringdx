@@ -287,15 +287,24 @@ fn combined_creation_publishes_a_single_device_only_after_swap_chain_success() {
     renderer.allocation_error = true;
     let prepared = prepare_supported(&factory, &renderer);
     assert_eq!(
-        ready(prepared.finish_with_swap_chain(&mut renderer, flags, Some(chain))).err(),
+        ready(prepared.finish_with_swap_chain(
+            &mut renderer,
+            flags,
+            Some((chain, dxgi::SwapChainDetails::default()))
+        ))
+        .err(),
         Some(Error::OUT_OF_MEMORY)
     );
     assert_eq!(renderer.prepared, 1);
 
     renderer.allocation_error = false;
     let prepared = prepare_supported(&factory, &renderer);
-    let (created, swap_chain) =
-        ready(prepared.finish_with_swap_chain(&mut renderer, flags, Some(chain))).unwrap();
+    let (created, swap_chain) = ready(prepared.finish_with_swap_chain(
+        &mut renderer,
+        flags,
+        Some((chain, dxgi::SwapChainDetails::default())),
+    ))
+    .unwrap();
     let device = created.device.unwrap();
     assert_eq!(device.feature_level(), Some(FeatureLevel::Level11_0));
     assert!(device.same_object(&created.immediate_context.unwrap().device()));
@@ -315,9 +324,12 @@ fn swap_chain_only_keeps_the_d3d11_owner_available() {
         output: dxgi::Output::Headless,
     };
     let prepared = prepare_supported(&factory, &renderer);
-    let (created, chain) =
-        ready(prepared.finish_with_swap_chain(&mut renderer, DeviceOutputs::default(), Some(desc)))
-            .unwrap();
+    let (created, chain) = ready(prepared.finish_with_swap_chain(
+        &mut renderer,
+        DeviceOutputs::default(),
+        Some((desc, dxgi::SwapChainDetails::default())),
+    ))
+    .unwrap();
     assert!(created.device.is_none() && created.immediate_context.is_none());
     let chain = chain.unwrap();
     let device = chain.device();

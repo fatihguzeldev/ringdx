@@ -36,7 +36,7 @@ async function verifyDxgiD3d11(probe) {
   const canvas = document.createElement("canvas");
   canvas.width = 4;
   canvas.height = 2;
-  const expected = [[255, 64, 0, 255], [0, 128, 255, 255], [64, 255, 0, 255], [255, 128, 64, 255], [64, 128, 255, 255]];
+  const expected = [[255, 64, 0, 255], [0, 128, 255, 255], [64, 255, 0, 255], [255, 128, 64, 255], [64, 128, 255, 255], [64, 255, 0, 255], [255, 0, 64, 255]];
   const original = GPUDevice.prototype.createTexture;
   let failAfter = 0;
   let captures = 0;
@@ -60,7 +60,7 @@ async function verifyDxgiD3d11(probe) {
         throw Error(`DXGI frame ${frame}, byte ${mismatch}: ${pixels[mismatch]}`);
       captures++;
     }, () => { failAfter = 2; });
-    if (failAfter || captures !== 8)
+    if (failAfter || captures !== 12)
       throw Error("DXGI fixture missed a frame or the replacement allocation failure");
   } finally {
     GPUDevice.prototype.createTexture = original;

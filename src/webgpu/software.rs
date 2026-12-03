@@ -41,7 +41,7 @@ pub(super) fn with_color_encoding(source: &str) -> String {
 
 #[derive(Default)]
 pub(super) struct State {
-    surfaces: HashMap<u64, Surface>,
+    pub(super) surfaces: HashMap<u64, Surface>,
     clear: Option<wgpu::ComputePipeline>,
     clear_color: Option<wgpu::ComputePipeline>,
     mip: Option<wgpu::ComputePipeline>,
@@ -55,7 +55,7 @@ pub(super) struct State {
     depth_view: depth_view::State,
 }
 
-struct Surface {
+pub(super) struct Surface {
     owner: WeakImage,
     packed: Rc<PackedSurface>,
     sampled: Option<(u64, PixelFormat, wgpu::TextureView)>,
@@ -303,20 +303,25 @@ impl Renderer {
             return Ok(surface.packed.clone());
         }
         self.software.prune();
-        let packed = self.allocate_packed_surface(image, 0)?;
+        let surface = self.prepare_packed_surface(image)?;
+        let packed = surface.packed.clone();
         self.software
             .surfaces
             .try_reserve(1)
             .map_err(|_| RenderError::OutOfMemory)?;
-        self.software.surfaces.insert(
-            image.id(),
-            Surface {
-                owner: image.downgrade(),
-                packed: packed.clone(),
-                sampled: None,
-            },
-        );
+        self.software.surfaces.insert(image.id(), surface);
         Ok(packed)
+    }
+
+    pub(super) fn prepare_packed_surface(&self, image: &Image) -> Result<Surface> {
+        if !format_supported(image.format()) {
+            return Err(RenderError::Unsupported);
+        }
+        Ok(Surface {
+            owner: image.downgrade(),
+            packed: self.allocate_packed_surface(image, 0)?,
+            sampled: None,
+        })
     }
 
     fn allocate_packed_surface(

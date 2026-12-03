@@ -27,13 +27,27 @@ pub struct SwapChainDesc {
     pub output: Output,
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy)]
 pub(crate) struct SwapChainDetails {
     pub refresh: [u32; 2],
     pub scanline_ordering: u32,
     pub scaling: u32,
+    pub samples: u32,
     pub usage: u32,
     pub flags: u32,
+}
+
+impl Default for SwapChainDetails {
+    fn default() -> Self {
+        Self {
+            refresh: [0; 2],
+            scanline_ordering: 0,
+            scaling: 0,
+            samples: 1,
+            usage: 0x20,
+            flags: 0,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -141,24 +155,32 @@ impl Factory {
         renderer: &mut impl Renderer,
         desc: SwapChainDesc,
     ) -> Result<SwapChain> {
+        self.create_swap_chain_with_details(device, renderer, desc, SwapChainDetails::default())
+            .await
+    }
+
+    pub(crate) async fn create_swap_chain_with_details(
+        &self,
+        device: &Device,
+        renderer: &mut impl Renderer,
+        desc: SwapChainDesc,
+        details: SwapChainDetails,
+    ) -> Result<SwapChain> {
         if !self.same_object(device.adapter().parent()) {
             return Err(Error::INVALID_CALL);
         }
         device.check_renderer(renderer)?;
-        let desc = checked_desc(renderer, desc)?;
+        let desc = checked_desc(renderer, desc, details)?;
         if let Output::Window { handle, .. } = desc.output {
             renderer
                 .with_present_window(handle, 0, |_| Ok(()))
                 .map_err(|error| device.render_error(error))?;
         }
-        let buffers = prepare(device, renderer, desc).await?;
+        let buffers = prepare(device, renderer, desc, details.samples).await?;
         Ok(SwapChain {
             device: device.clone(),
             desc,
-            details: SwapChainDetails {
-                usage: 0x20,
-                ..Default::default()
-            },
+            details,
             output: desc.output,
             generation: 1,
             buffers,
@@ -181,6 +203,7 @@ impl SwapChain {
         self.details
     }
 
+    #[cfg(test)]
     pub(crate) fn set_creation_details(&mut self, details: SwapChainDetails) {
         self.details = details;
     }
@@ -239,8 +262,9 @@ impl SwapChain {
                 output: self.output,
                 ..self.desc
             },
+            self.details,
         )?;
-        let buffers = prepare(&self.device, renderer, desc).await?;
+        let buffers = prepare(&self.device, renderer, desc, self.details.samples).await?;
         self.check_replaceable()?;
         self.buffers = buffers;
         self.desc = desc;
@@ -258,7 +282,11 @@ impl SwapChain {
     }
 }
 
-fn checked_desc(renderer: &impl Renderer, mut desc: SwapChainDesc) -> Result<SwapChainDesc> {
+fn checked_desc(
+    renderer: &impl Renderer,
+    mut desc: SwapChainDesc,
+    details: SwapChainDetails,
+) -> Result<SwapChainDesc> {
     if let Output::Window { handle, extent } = desc.output {
         if handle == 0 {
             return Err(Error::INVALID_CALL);
@@ -287,6 +315,20 @@ fn checked_desc(renderer: &impl Renderer, mut desc: SwapChainDesc) -> Result<Swa
     {
         return Err(Error::UNSUPPORTED);
     }
+    if details.samples == 0 || details.samples > 1 && desc.effect != SwapEffect::Discard {
+        return Err(Error::INVALID_CALL);
+    }
+    if details.samples > 1 {
+        let support = renderer.modern_texture_support(desc.format);
+        let render_and_resolve = match details.samples {
+            4 => support.sample_count_four && support.multisample_resolve,
+            8 => support.sample_count_eight,
+            _ => false,
+        };
+        if !render_and_resolve || details.usage & 0x10 != 0 && !support.multisample_load {
+            return Err(Error::UNSUPPORTED);
+        }
+    }
     Ok(desc)
 }
 
@@ -294,6 +336,7 @@ async fn prepare(
     device: &Device,
     renderer: &mut impl Renderer,
     desc: SwapChainDesc,
+    samples: u32,
 ) -> Result<Rc<BufferGeneration>> {
     let count = match desc.effect {
         SwapEffect::Discard => 1,
@@ -304,7 +347,12 @@ async fn prepare(
         .try_reserve_exact(count)
         .map_err(|_| Error::OUT_OF_MEMORY)?;
     for _ in 0..count {
-        images.push(Image::gpu_surface(desc.width, desc.height, desc.format)?);
+        images.push(Image::gpu_surface_with_samples(
+            desc.width,
+            desc.height,
+            desc.format,
+            samples,
+        )?);
     }
     device
         .loss()

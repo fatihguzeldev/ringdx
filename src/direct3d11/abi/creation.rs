@@ -65,12 +65,12 @@ impl Process {
             (0, _) => return Err(Error::INVALID_ARGUMENT),
             (address, _) => Some(swap_chain_desc(host, address)?),
         };
-        let (created, mut swap) = d3d11::create_device_and_swap_chain(
+        let (created, mut swap) = d3d11::create_device_and_swap_chain_with_details(
             self.current_device_factory(),
             renderer,
             request(&args, adapter.as_ref(), levels.as_deref()),
             outputs.device_outputs(),
-            desc.map(|desc| desc.native),
+            desc.map(|desc| (desc.native, desc.details)),
         )
         .await?;
         let status = if let Some((swap, desc)) = swap.as_mut().zip(desc) {
@@ -249,7 +249,7 @@ pub(super) fn format(format: u32) -> Result<PixelFormat> {
 #[derive(Clone, Copy)]
 pub(super) struct GuestSwapChainDesc {
     pub(super) native: SwapChainDesc,
-    details: SwapChainDetails,
+    pub(super) details: SwapChainDetails,
     windowed: bool,
 }
 
@@ -260,7 +260,6 @@ impl GuestSwapChainDesc {
         chain: &mut dxgi::SwapChain,
     ) -> Result<u64> {
         const OCCLUDED: u64 = 0x087a0001;
-        chain.set_creation_details(self.details);
         if self.windowed {
             return Ok(0);
         }
@@ -290,7 +289,7 @@ pub(super) fn swap_chain_desc(host: &impl Host, address: u64) -> Result<GuestSwa
     let word = |offset| memory::at_u32(&bytes, offset);
     let window = memory::at_pointer(host, &bytes, window_offset);
     let tail = window_offset + pointer_bytes;
-    if word(28) != 1 || word(32) != 0 || word(tail + 8) != 0 {
+    if word(32) != 0 || word(tail + 8) != 0 {
         return Err(Error::UNSUPPORTED);
     }
     const SHADER_INPUT: u32 = 0x10;
@@ -327,6 +326,7 @@ pub(super) fn swap_chain_desc(host: &impl Host, address: u64) -> Result<GuestSwa
             refresh: [word(8), word(12)],
             scanline_ordering: word(20),
             scaling: word(24),
+            samples: word(28),
             usage,
             flags: word(tail + 8),
         },

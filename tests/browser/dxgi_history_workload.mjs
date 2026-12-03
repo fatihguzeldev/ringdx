@@ -1,5 +1,34 @@
 import init, { setup } from "./generated/browser_fixture.js";
 
+async function recordHistory(probe, canvas, kind, warm, samples) {
+  const operations = [
+    [GPUDevice.prototype, "createTexture", "textureAllocations"],
+    [GPUCommandEncoder.prototype, "beginRenderPass", "renderPasses"],
+    [GPUBuffer.prototype, "mapAsync", "mapRequests"],
+  ];
+  let measuring = false;
+  const counters = {};
+  const restore = operations.map(([owner, method, counter]) => {
+    const original = owner[method];
+    counters[counter] = 0;
+    owner[method] = function (...args) {
+      if (measuring) counters[counter]++;
+      return original.apply(this, args);
+    };
+    return () => { owner[method] = original; };
+  });
+  try {
+    const rows = await probe.measure_dxgi_history(canvas, kind, warm, samples, active => {
+      measuring = active;
+      return performance.now();
+    });
+    if (counters.mapRequests) throw Error("DXGI history issued a GPU map");
+    return { rows, counters };
+  } finally {
+    for (const undo of restore) undo();
+  }
+}
+
 try {
   await init();
   const query = new URLSearchParams(location.search);
@@ -12,13 +41,14 @@ try {
       const canvas = document.createElement("canvas");
       canvas.width = width;
       canvas.height = height;
-      const rows = await probe.measure_dxgi_history(canvas, kind, warm, samples, () => performance.now());
+      const { rows, counters } = await recordHistory(probe, canvas, kind, warm, samples);
       scenarios.push({
         name: `${width}x${height}-${name}`,
         ringdx: Array.from({ length: samples }, (_, index) => [rows[index * 2], rows[index * 2 + 1]]),
         stats: {
           historyCopyBytesPerFrame: rows[2 * samples] / samples,
           internalReadbacks: rows[2 * samples + 1],
+          ...counters,
         },
       });
     }

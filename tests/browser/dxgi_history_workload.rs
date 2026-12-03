@@ -119,9 +119,9 @@ async fn measure_history(
         },
         offset: [32, 0],
     });
-    let time = || {
+    let time = |measuring| {
         clock
-            .call0(&JsValue::UNDEFINED)?
+            .call1(&JsValue::UNDEFINED, &JsValue::from_bool(measuring))?
             .as_f64()
             .ok_or_else(|| js("invalid measurement clock"))
     };
@@ -153,12 +153,13 @@ async fn measure_history(
         if frame == warm {
             baseline = renderer.statistics();
         }
-        let start = time()?;
+        let measuring = frame >= warm;
+        let start = time(measuring)?;
         chain.present1(renderer, 1, 0, params).await.map_err(js)?;
-        let accepted = time()?;
+        let accepted = time(measuring)?;
         wait_for_flip_canvas(renderer, window).await?;
         if frame >= warm {
-            rows.extend([accepted - start, time()? - start]);
+            rows.extend([accepted - start, time(measuring)? - start]);
         }
     }
     let measured = renderer.statistics();

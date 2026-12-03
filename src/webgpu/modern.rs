@@ -730,12 +730,22 @@ impl Renderer {
         scopes: &[BufferMemory],
     ) -> Result<()> {
         let buffer = self.realize_buffer_memory(arguments)?;
+        self.render_opaque_software(draw, buffer, u64::from(key.offset), scopes)
+    }
+
+    fn render_opaque_software(
+        &mut self,
+        draw: &Draw<'_>,
+        buffer: wgpu::Buffer,
+        offset: u64,
+        scopes: &[BufferMemory],
+    ) -> Result<()> {
         self.render_modern_draw(
             draw,
             scopes,
             Some(&IndirectRaster {
                 buffer,
-                offset: u64::from(key.offset),
+                offset,
                 ids: None,
                 bounds_geometry: false,
                 captured: None,
@@ -927,6 +937,11 @@ impl Renderer {
         self.queue.submit([encoder.finish()]);
         if let Some(result) = self.render_expanded_auto(draw, &arguments, scopes) {
             return result;
+        }
+        if (draw.tessellation.is_some() || self.uses_software_raster(draw, scopes, false))
+            && self.can_inline_software_indirect(draw)
+        {
+            return self.render_opaque_software(draw, arguments, 0, scopes);
         }
         let upper = Draw {
             range: 0..capacity,

@@ -1,5 +1,94 @@
 #[wasm_bindgen]
 impl Probe {
+    pub async fn verify_gpu_deferred_factor_two(&mut self, maps: &js_sys::Function) -> Result<(), JsValue> {
+        use ringdx::{
+            direct3d11::{
+                BufferBind, BufferDesc, BufferLayout, BufferUsage, CpuAccess, Device, MapMode,
+                Texture2DDesc, TextureBind, TextureUsage,
+            },
+            graphics::{Cull, modern::Viewport},
+        };
+
+        let renderer = &mut self.renderer;
+        let factory = ringdx::dxgi::Factory::new(vec![ringdx::dxgi::AdapterDesc::new(157)]).map_err(js)?;
+        let device = Device::new(factory.enum_adapter(0).map_err(js)?, renderer);
+        let context = device.immediate_context();
+        let desc = Texture2DDesc {
+            width: 8, height: 8, mip_levels: 1, format: PixelFormat::Abgr8888,
+            bind: TextureBind::RENDER_TARGET, usage: TextureUsage::Default,
+        };
+        let output = device.create_texture_2d(desc, None).map_err(js)?;
+        let target = device.create_render_target_view(&output).map_err(js)?;
+        let staging_desc = Texture2DDesc {
+            bind: TextureBind(0), usage: TextureUsage::Staging(CpuAccess::Read), ..desc
+        };
+        let early = device.create_texture_2d(staging_desc, None).map_err(js)?;
+        let late = device.create_texture_2d(staging_desc, None).map_err(js)?;
+        let vertex = device.create_vertex_shader(
+            &modern_shader_bytes::terminal_vertex_id_patch_input(4096),
+        ).map_err(js)?;
+        let pixel = device.create_pixel_shader(&modern_shader_bytes::flat_pixel_shader()).map_err(js)?;
+        let (hull, domain) = modern_shader_bytes::triangle_tessellation_shaders(2.0);
+        let hull = device.create_hull_shader(&hull).map_err(js)?;
+        let domain = device.create_domain_shader(&domain).map_err(js)?;
+        let arguments = device.create_indirect_buffer(
+            BufferDesc { byte_width: 20, bind: BufferBind::UNORDERED_ACCESS, usage: BufferUsage::Default },
+            Some(BufferLayout::Structured { stride: 4 }),
+            Some(bytemuck::bytes_of(&[u32::MAX, 3u32, 1, 17, 9])),
+        ).map_err(js)?;
+        let count = device.create_buffer_unordered_access_view(&arguments, 1..2).map_err(js)?;
+        let producers = [4096 * 3, u32::MAX].map(|delta| {
+            device.create_compute_shader(&modern_shader_bytes::compute_add_structured_word(delta))
+        });
+
+        let mut deferred = device.create_deferred_context().map_err(js)?;
+        deferred.set_render_target(Some(&target)).map_err(js)?;
+        deferred.set_vertex_shader(Some(&vertex)).map_err(js)?;
+        deferred.set_hull_shader(Some(&hull)).map_err(js)?;
+        deferred.set_domain_shader(Some(&domain)).map_err(js)?;
+        deferred.set_pixel_shader(Some(&pixel)).map_err(js)?;
+        deferred.set_patch_topology(Some(3)).map_err(js)?;
+        deferred.set_cull_mode(Cull::None).map_err(js)?;
+        deferred.set_viewport(Some(Viewport { x: 0., y: 0., width: 8., height: 8., near: 0., far: 1. })).map_err(js)?;
+        deferred.clear_render_target_view(&target, [0., 0., 1., 1.]).map_err(js)?;
+        deferred.draw_instanced_indirect(&arguments, 4).map_err(js)?;
+        let commands = deferred.finish_command_list().map_err(js)?;
+
+        let maps = || maps.call0(&JsValue::UNDEFINED).map(|count| count.as_f64().unwrap());
+        let before_maps = maps()?;
+        let before_reads = renderer.statistics().readbacks;
+        for (sequence, (producer, staging)) in producers.into_iter().zip([&early, &late]).enumerate() {
+            let producer = producer.map_err(js)?;
+            context.set_compute_shader(Some(&producer)).map_err(js)?;
+            context.set_compute_unordered_access_view(0, Some(&count)).map_err(js)?;
+            context.dispatch(renderer, [1, 1, 1]).map_err(js)?;
+            context.set_compute_unordered_access_view(0, None).map_err(js)?;
+            if sequence == 0 {
+                context.execute_command_list(renderer, &commands).map_err(js)?;
+            } else {
+                context.execute_command_list_with_readback(renderer, &commands, true).await.map_err(js)?;
+            }
+            context.copy_texture_2d(renderer, staging, &output).map_err(js)?;
+        }
+        renderer.wait().await.map_err(js)?;
+        if renderer.statistics().readbacks != before_reads || maps()? != before_maps {
+            return Err(js("Factor-2 deferred replay issued a GPU-to-CPU transfer"));
+        }
+        for (staging, expected) in [(&early, [0, 255, 0, 255]), (&late, [0, 0, 255, 255])] {
+            let map = context.map_texture_2d(renderer, staging, 0, 0, MapMode::Read).await.map_err(js)?;
+            let sample = 5 * map.row_pitch() as usize + 3 * 4;
+            let pixel = &map.bytes().unwrap()[sample..sample + 4];
+            if pixel != expected {
+                return Err(js(format!("Factor-2 replay produced {pixel:?}, expected {expected:?}")));
+            }
+            map.unmap().map_err(js)?;
+        }
+        if maps()? != before_maps + 2.0 || renderer.statistics().readbacks != before_reads + 2 {
+            return Err(js("Explicit observation did not map both replay images"));
+        }
+        Ok(())
+    }
+
     pub async fn verify_modern_indirect_draw(&mut self, allocations: &js_sys::Function) -> Result<(), JsValue> {
         use ringdx::{
             direct3d11::{

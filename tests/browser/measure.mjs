@@ -571,12 +571,15 @@ async function run() {
   }
   await verify(candidate, "verify_d3d11_occlusion");
   let queryReads = 0;
+  let mapRequests = 0;
   const mapAsync = GPUBuffer.prototype.mapAsync;
   GPUBuffer.prototype.mapAsync = function (...args) {
+    mapRequests++;
     if (this.label === "Direct3D query readback") queryReads++;
     return mapAsync.apply(this, args);
   };
   try {
+    await verify(candidate, "verify_gpu_deferred_factor_two", () => mapRequests);
     await verify(candidate, "verify_timestamp_queries", () => queryReads);
     await verify(candidate, "verify_d3d11_timestamps", () => queryReads);
     await verify(candidate, "verify_d3d11_predication", () => queryReads);

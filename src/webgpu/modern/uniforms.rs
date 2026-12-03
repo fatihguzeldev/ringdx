@@ -57,6 +57,20 @@ pub(super) fn needs_buffer_packing(
     ) {
         return true;
     }
+    let writable_requires_packing = pipeline.pixel_uavs.iter().any(|usage| {
+        draw.pixel_uavs
+            .get(usage.slot as usize)
+            .and_then(Option::as_ref)
+            .is_some_and(|view| {
+                matches!(
+                    crate::webgpu::compute::storage_range(view, usage.access, limits),
+                    Err(RenderError::Unsupported)
+                )
+            })
+    });
+    if writable_requires_packing {
+        return true;
+    }
     let pulled = pull_varyings || super::input::needs_vertex_pull(&pipeline.inputs, limits);
     matches!(
         storage_bindings(

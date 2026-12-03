@@ -15,10 +15,13 @@ mod flow;
 #[cfg(target_arch = "wasm32")]
 pub(crate) use compute::pack_stage_buffer_srvs;
 mod geometry;
+#[cfg(target_arch = "wasm32")]
+pub(super) mod geometry_demand;
 mod pull_interpolation;
 mod resource_info;
 mod software_fragment;
 mod tessellation;
+#[cfg(target_arch = "wasm32")]
 mod textures;
 #[cfg(target_arch = "wasm32")]
 pub(crate) use textures::enable_compressed_atlas_banks;
@@ -1081,6 +1084,45 @@ fn emit_registers(result: &mut String, shader: &Shader) {
     }
 }
 
+#[cfg(target_arch = "wasm32")]
+fn demand_stage_is_resource_free(shader: &Shader) -> bool {
+    let program = &shader.program;
+    program.constants.is_empty()
+        && program.storage.is_empty()
+        && program.storage_textures.is_empty()
+        && program.textures.is_empty()
+        && program.samplers.is_empty()
+        && !shader.uses_texture_load()
+}
+
+#[cfg(target_arch = "wasm32")]
+fn demand_vertex_has_only_ids(vertex: &Shader) -> bool {
+    vertex.input.iter().all(|input| {
+        matches!(
+            input.system_value,
+            SystemValue::VertexId | SystemValue::InstanceId
+        ) || vertex.program.input_read[input.location as usize] & input.mask == 0
+    })
+}
+
+#[cfg(target_arch = "wasm32")]
+fn emit_demand_vertex_body(result: &mut String, vertex: &Shader) {
+    emit_registers(result, vertex);
+    for input in &vertex.input {
+        let read = vertex.program.input_read[input.location as usize] & input.mask;
+        if read == 0 {
+            continue;
+        }
+        let name = match input.system_value {
+            SystemValue::VertexId => "vertex_id",
+            SystemValue::InstanceId => "instance_id",
+            _ => unreachable!(),
+        };
+        emit_unpack(result, input, name, read, input.mask);
+    }
+    emit_program(result, vertex);
+}
+
 fn vertex_binding(input: &Input) -> String {
     match input.system_value {
         SystemValue::Arbitrary => format!("@location({})", input.location),
@@ -1744,6 +1786,22 @@ pub(super) fn link(
     draw_offsets: bool,
     uses_texture_load: bool,
 ) -> Result<(String, u32), ShaderError> {
+    link_with_numeric_stages(
+        vertex,
+        pixel,
+        draw_offsets,
+        uses_texture_load,
+        &[vertex, pixel],
+    )
+}
+
+fn link_with_numeric_stages(
+    vertex: &Shader,
+    pixel: &Shader,
+    draw_offsets: bool,
+    uses_texture_load: bool,
+    numeric_stages: &[&Shader],
+) -> Result<(String, u32), ShaderError> {
     let mut positions = vertex
         .output
         .iter()
@@ -1778,7 +1836,7 @@ pub(super) fn link(
         crate::shaders::dxbc::SAMPLED_RESOURCE_GROUP,
     );
     textures::emit(&mut result, &[vertex, pixel], uses_texture_load);
-    emit_numeric_helpers(&mut result, &[vertex, pixel]);
+    emit_numeric_helpers(&mut result, numeric_stages);
     result.push_str("struct LinkedVaryings {\n@builtin(position) position: vec4<f32>,\n");
     for (i, varying) in varyings.iter().enumerate() {
         writeln!(

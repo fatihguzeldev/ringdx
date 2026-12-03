@@ -181,6 +181,31 @@ fn geometry_routing_shader(system: u32, semantic: &str) -> Vec<u8> {
 }
 
 #[allow(dead_code)]
+pub fn terminal_vertex_id_geometry_input(terminal: u32) -> Vec<u8> {
+    #[rustfmt::skip]
+    let instructions = [
+        0x0400_0060, 0x0010_1012, 0, 6, // dcl_input_sgv v0.x, vertex_id
+        0x0400_0067, 0x0010_20f2, 0, 1, // dcl_output_siv o0, position
+        0x0300_0065, 0x0010_20f2, 1, // dcl_output o1
+        0x0200_0068, 1, // dcl_temps 1
+        0x0700_0020, 0x0010_0012, 0, 0x0010_100a, 0, 0x4001, terminal,
+        0x0800_0036, 0x0010_20f2, 0, 0x4002, 0, 0, 0x3f00_0000, 0x3f80_0000,
+        0x0900_0037, 0x0010_2012, 0, 0x0010_000a, 0, 0x4001, 0, 0x4001, 0x4080_0000,
+        0x0800_0036, 0x0010_20f2, 1, 0x4002, 0, 0x3f80_0000, 0, 0x3f80_0000,
+        0x0100_003e,
+    ];
+    let mut bytes = shader(
+        0x0001_0050,
+        &[("SV_VertexID", 6, 0)],
+        &[("SV_Position", 1, 0), ("COLOR", 0, 1)],
+        &instructions,
+    );
+    let input = u32::from_le_bytes(bytes[32..36].try_into().unwrap()) as usize;
+    bytes[input + 36..input + 40].copy_from_slice(&0x101u32.to_le_bytes());
+    bytes
+}
+
+#[allow(dead_code)]
 pub fn geometry_point_to_quad_shader(max_vertices: u32) -> Vec<u8> {
     #[rustfmt::skip]
     let mut instructions = vec![
@@ -430,6 +455,18 @@ pub fn compute_store_raw_word(value: u32) -> Vec<u8> {
         0x0400_009b, 1, 1, 1, // dcl_thread_group
         0x0700_00a6, 0x0011_e012, 0, 0x0000_4001, 0, 0x0000_4001, value,
         0x0100_003e, // ret
+    ];
+    shader(0x0005_0050, &[], &[], &instructions)
+}
+
+#[allow(dead_code)]
+pub fn compute_add_structured_word(value: u32) -> Vec<u8> {
+    #[rustfmt::skip]
+    let instructions = [
+        0x0400_009e, 0x0011_e000, 0, 4, // dcl_uav_structured u0, stride 4
+        0x0400_009b, 1, 1, 1, // dcl_thread_group
+        0x0a00_00ad, 0x0011_e000, 0, 0x0000_4002, 0, 0, 0, 0, 0x0000_4001, value,
+        0x0100_003e,
     ];
     shader(0x0005_0050, &[], &[], &instructions)
 }

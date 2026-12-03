@@ -220,6 +220,8 @@ pub(super) fn link(
             inputs: Vec::new(),
             topology,
             stream_output: geometry.stream_output.clone(),
+            #[cfg(target_arch = "wasm32")]
+            demand: None,
         };
         return Ok((raster, plan, Some(geometry)));
     }

@@ -164,6 +164,15 @@ impl GeometryShader {
         &self.source
     }
 
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn link_demand(
+        &self,
+        vertex: &Shader,
+        pixel: Option<&Shader>,
+    ) -> Result<Option<(String, u32)>, ShaderError> {
+        wgsl::geometry_demand::link(vertex, &self.shader, self.outputs(), pixel)
+    }
+
     pub fn inputs(&self) -> &[Input] {
         &self.shader.input
     }

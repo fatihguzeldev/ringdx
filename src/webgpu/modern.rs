@@ -1,4 +1,5 @@
 mod buffer_target;
+mod demand;
 mod draw_ids;
 mod input;
 mod occlusion;
@@ -40,6 +41,7 @@ pub(super) struct State {
     pull: input::pull::State,
     uniforms: uniforms::Cache,
     draw_ids: draw_ids::Cache,
+    demand: demand::State,
     indirect_packets: [Option<CachedIndirect<Rc<[u8]>>>; 4],
     indirect_gpu: [Option<CachedIndirect<IndirectGpuPacket>>; 4],
     draw_auto: Option<wgpu::ComputePipeline>,
@@ -211,6 +213,7 @@ pub(super) struct IndirectRaster {
     captured: Option<wgpu::Buffer>,
     primitive_ids: CapturedPrimitiveIds,
     raw_pull: Option<RawPull>,
+    demand_vertex: bool,
 }
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -247,6 +250,7 @@ impl IndirectRaster {
             captured: Some(captured.clone()),
             primitive_ids,
             raw_pull: None,
+            demand_vertex: false,
         }
     }
 }
@@ -552,10 +556,7 @@ impl Renderer {
         self.live()?;
         let range = indirect_argument_range(draw, arguments, offset)?;
         let key = IndirectPacketKey::new(arguments, &range);
-        if let IndirectRoute::Gpu(raw_pull) = self.indirect_route(draw, arguments, scopes)? {
-            return self.render_native_indirect(draw, arguments, key, scopes, raw_pull);
-        }
-        if let Some(result) = self.render_cached_indirect(draw, arguments, key, scopes) {
+        if let Some(result) = self.try_render_indirect(draw, arguments, key, scopes) {
             return result;
         }
         let bytes = self.read_buffer_region(arguments, offset, key.size).await?;
@@ -565,6 +566,26 @@ impl Renderer {
             value: bytes.clone(),
         });
         self.render_indirect_arguments(draw, &bytes, scopes)
+    }
+
+    fn try_render_indirect(
+        &mut self,
+        draw: &Draw<'_>,
+        arguments: &BufferMemory,
+        key: IndirectPacketKey,
+        scopes: &[BufferMemory],
+    ) -> Option<Result<()>> {
+        let route = match self.indirect_route(draw, arguments, scopes) {
+            Ok(route) => route,
+            Err(error) => return Some(Err(error)),
+        };
+        if let IndirectRoute::Gpu(raw_pull) = route {
+            return Some(self.render_native_indirect(draw, arguments, key, scopes, raw_pull));
+        }
+        if let Some(result) = self.render_cached_indirect(draw, arguments, key, scopes) {
+            return Some(result);
+        }
+        self.render_expanded_indirect(draw, arguments, key, scopes)
     }
 
     fn render_cached_indirect(
@@ -612,9 +633,21 @@ impl Renderer {
             Ok(first..first.checked_add(count).ok_or(RenderError::InvalidCall)?)
         };
         let indexed = draw.indices.is_some();
+        let has_no_ia_bindings = if let Some(tessellation) = draw.tessellation {
+            tessellation.pipeline.inputs.is_empty()
+        } else {
+            draw.geometry
+                .is_some_and(|geometry| geometry.pipeline.inputs.is_empty())
+        };
+        // Without IA fetches, the start offsets cannot affect shader-relative IDs.
+        let (first_vertex, first_instance) = if !indexed && has_no_ia_bindings {
+            (0, 0)
+        } else {
+            (word(2), word(if indexed { 4 } else { 3 }))
+        };
         let packet = Draw {
-            range: range(word(2), word(0))?,
-            instances: range(word(if indexed { 4 } else { 3 }), word(1))?,
+            range: range(first_vertex, word(0))?,
+            instances: range(first_instance, word(1))?,
             base_vertex: if indexed { word(3) as i32 } else { 0 },
             raster: draw.raster.clone(),
             ..*draw
@@ -636,14 +669,8 @@ impl Renderer {
         self.live()?;
         let range = indirect_argument_range(draw, arguments, offset)?;
         let key = IndirectPacketKey::new(arguments, &range);
-        match self.indirect_route(draw, arguments, scopes)? {
-            IndirectRoute::Cpu => self
-                .render_cached_indirect(draw, arguments, key, scopes)
-                .unwrap_or(Err(RenderError::Unsupported)),
-            IndirectRoute::Gpu(raw_pull) => {
-                self.render_native_indirect(draw, arguments, key, scopes, raw_pull)
-            }
-        }
+        self.try_render_indirect(draw, arguments, key, scopes)
+            .unwrap_or(Err(RenderError::Unsupported))
     }
 
     fn render_native_indirect(
@@ -684,6 +711,7 @@ impl Renderer {
                 captured: None,
                 primitive_ids: CapturedPrimitiveIds::default(),
                 raw_pull,
+                demand_vertex: false,
             }),
         )
     }
@@ -841,6 +869,7 @@ impl Renderer {
                 captured: None,
                 primitive_ids: CapturedPrimitiveIds::default(),
                 raw_pull: None,
+                demand_vertex: false,
             }),
         )
     }
@@ -1193,6 +1222,7 @@ impl Renderer {
             storage_constants,
         );
         key.raw_pull = raw_pull;
+        key.demand_vertex = indirect.is_some_and(|args| args.demand_vertex);
         key.storage_layout = storage_textures.as_ref().map(typed::Inputs::layout);
         let writable = key.write_masks;
         let bindings = if let Some(recent) = self
@@ -1345,6 +1375,7 @@ impl Renderer {
                 captured: None,
                 primitive_ids: CapturedPrimitiveIds::default(),
                 raw_pull: indirect.raw_pull,
+                demand_vertex: indirect.demand_vertex,
             });
         }
         if draw.instances.start != 0
@@ -1381,6 +1412,7 @@ impl Renderer {
             captured: None,
             primitive_ids: CapturedPrimitiveIds::default(),
             raw_pull: None,
+            demand_vertex: false,
         })
     }
 

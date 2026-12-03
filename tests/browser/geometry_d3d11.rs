@@ -1,5 +1,154 @@
 #[wasm_bindgen]
 impl Probe {
+    pub async fn verify_geometry_gpu_indirect(
+        &mut self,
+        submissions: &js_sys::Function,
+    ) -> Result<(), JsValue> {
+        use ringdx::{
+            direct3d11::{
+                BufferBind, BufferDesc, BufferLayout, BufferUsage, CpuAccess, Device, MapMode,
+                Texture2DDesc, TextureBind, TextureUsage,
+            },
+            graphics::{Cull, modern::Viewport, programmable::Assembly},
+        };
+
+        let renderer = &mut self.renderer;
+        let factory =
+            ringdx::dxgi::Factory::new(vec![ringdx::dxgi::AdapterDesc::new(99)]).map_err(js)?;
+        let device = Device::new(factory.enum_adapter(0).map_err(js)?, renderer);
+        let context = device.immediate_context();
+        let desc = Texture2DDesc {
+            width: 8,
+            height: 8,
+            mip_levels: 1,
+            format: PixelFormat::Abgr8888,
+            bind: TextureBind::RENDER_TARGET,
+            usage: TextureUsage::Default,
+        };
+        let output = device.create_texture_2d(desc, None).map_err(js)?;
+        let target = device.create_render_target_view(&output).map_err(js)?;
+        let readback = device
+            .create_texture_2d(
+                Texture2DDesc {
+                    bind: TextureBind(0),
+                    usage: TextureUsage::Staging(CpuAccess::Read),
+                    ..desc
+                },
+                None,
+            )
+            .map_err(js)?;
+        let vertex = device
+            .create_vertex_shader(&modern_shader_bytes::terminal_vertex_id_geometry_input(
+                4096,
+            ))
+            .map_err(js)?;
+        let geometry = device
+            .create_geometry_shader(&modern_shader_bytes::geometry_point_to_quad_shader(128))
+            .map_err(js)?;
+        let pixel = device
+            .create_pixel_shader(&modern_shader_bytes::flat_pixel_shader())
+            .map_err(js)?;
+        context.set_render_target(Some(&target)).map_err(js)?;
+        context.set_vertex_shader(Some(&vertex)).map_err(js)?;
+        context.set_geometry_shader(Some(&geometry)).map_err(js)?;
+        context.set_pixel_shader(Some(&pixel)).map_err(js)?;
+        context.set_topology(Some(Assembly::Points)).map_err(js)?;
+        context.set_cull_mode(Cull::None).map_err(js)?;
+        context
+            .set_viewport(Some(Viewport {
+                x: 0.,
+                y: 0.,
+                width: 8.,
+                height: 8.,
+                near: 0.,
+                far: 1.,
+            }))
+            .map_err(js)?;
+        let make_arguments = |count, first_vertex, first_instance| {
+            device
+                .create_indirect_buffer(
+                    BufferDesc {
+                        byte_width: 20,
+                        bind: BufferBind::UNORDERED_ACCESS,
+                        usage: BufferUsage::Default,
+                    },
+                    Some(BufferLayout::Structured { stride: 4 }),
+                    Some(bytemuck::bytes_of(&[
+                        0xdeadbeefu32,
+                        count,
+                        1,
+                        first_vertex,
+                        first_instance,
+                    ])),
+                )
+                .map_err(js)
+        };
+        let ordinary = make_arguments(0, 17, 9)?;
+        let opaque_extent = make_arguments(0, u32::MAX, u32::MAX)?;
+        let known_extent = make_arguments(4097, u32::MAX, u32::MAX)?;
+        for (arguments, delta, reused, asynchronous, expected) in [
+            (&ordinary, Some(4097), false, false, [0, 255, 0, 255]),
+            (&ordinary, None, true, false, [0, 255, 0, 255]),
+            (&ordinary, Some(u32::MAX), false, true, [0, 0, 255, 255]),
+            (&opaque_extent, Some(4097), false, false, [0, 255, 0, 255]),
+            (&known_extent, None, false, false, [0, 255, 0, 255]),
+        ] {
+            if let Some(delta) = delta {
+                let count = device
+                    .create_buffer_unordered_access_view(arguments, 1..2)
+                    .map_err(js)?;
+                let producer = device
+                    .create_compute_shader(&modern_shader_bytes::compute_add_structured_word(delta))
+                    .map_err(js)?;
+                context.set_compute_shader(Some(&producer)).map_err(js)?;
+                context
+                    .set_compute_unordered_access_view(0, Some(&count))
+                    .map_err(js)?;
+                context.dispatch(renderer, [1, 1, 1]).map_err(js)?;
+                context
+                    .set_compute_unordered_access_view(0, None)
+                    .map_err(js)?;
+            }
+            context
+                .clear_render_target_view(renderer, &target, [0., 0., 1., 1.])
+                .map_err(js)?;
+            let reads = renderer.statistics().readbacks;
+            let before = submissions.call0(&JsValue::UNDEFINED)?.as_f64();
+            if asynchronous {
+                context
+                    .draw_instanced_indirect_with_readback(renderer, arguments, 4)
+                    .await
+            } else {
+                context.draw_instanced_indirect(renderer, arguments, 4)
+            }
+            .map_err(js)?;
+            if renderer.statistics().readbacks != reads {
+                return Err(js("Geometry mapped GPU-written arguments"));
+            }
+            if reused && submissions.call0(&JsValue::UNDEFINED)?.as_f64() != before {
+                return Err(js(
+                    "Geometry submitted another argument pass for the same buffer revision",
+                ));
+            }
+            context
+                .copy_texture_2d(renderer, &readback, &output)
+                .map_err(js)?;
+            let map = context
+                .map_texture_2d(renderer, &readback, 0, 0, MapMode::Read)
+                .await
+                .map_err(js)?;
+            let offset = 5 * map.row_pitch() as usize + 3 * 4;
+            let actual = &map.bytes().unwrap()[offset..offset + 4];
+            if actual != expected {
+                return Err(js(format!(
+                    "Indirect geometry pixel {actual:?}, expected {expected:?}"
+                )));
+            }
+            map.unmap().map_err(js)?;
+        }
+        Ok(())
+    }
+
     pub async fn verify_modern_geometry(
         &mut self,
         submissions: &js_sys::Function,

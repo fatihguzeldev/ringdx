@@ -258,6 +258,23 @@ pub(super) fn link(
 ) -> Result<(modern::Pipeline, modern::GeometryPipeline)> {
     let capture = vertex.vertex_capture().map_err(shader_error)?;
     let (raster, stage) = link_raster(vertex.outputs(), program, pixel, topology)?;
+    #[cfg(target_arch = "wasm32")]
+    let demand = if topology == InputTopology::Regular(Assembly::Points)
+        && inputs.is_empty()
+        && program.stream_output.is_none()
+        && let Some(shader) = stage.shader()
+        && let Some((source, vertices_per_point)) =
+            shader.link_demand(vertex, pixel).map_err(shader_error)?
+    {
+        Some(modern::DemandExpansion::new(
+            &raster,
+            source,
+            vertices_per_point,
+            1,
+        ))
+    } else {
+        None
+    };
     Ok((
         raster,
         modern::GeometryPipeline {
@@ -268,6 +285,8 @@ pub(super) fn link(
             inputs,
             topology,
             stream_output: program.stream_output.clone(),
+            #[cfg(target_arch = "wasm32")]
+            demand,
         },
     ))
 }

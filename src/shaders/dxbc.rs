@@ -1260,6 +1260,16 @@ impl Shader {
         })
     }
 
+    fn empty_pixel() -> Self {
+        Self {
+            stage: Stage::Pixel,
+            downlevel: None,
+            input: Vec::new(),
+            output: Vec::new(),
+            program: tokens::Program::default(),
+        }
+    }
+
     pub fn outputs(&self) -> &[Input] {
         &self.output
     }
@@ -1371,14 +1381,7 @@ impl Pipeline {
     }
 
     pub fn link_without_pixel(vertex: &Shader) -> Result<Self, ShaderError> {
-        let pixel = Shader {
-            stage: Stage::Pixel,
-            downlevel: None,
-            input: Vec::new(),
-            output: Vec::new(),
-            program: tokens::Program::default(),
-        };
-        Self::link(vertex, &pixel)
+        Self::link(vertex, &Shader::empty_pixel())
     }
 
     pub fn link(vertex: &Shader, pixel: &Shader) -> Result<Self, ShaderError> {

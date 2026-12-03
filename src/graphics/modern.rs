@@ -226,6 +226,36 @@ pub struct GeometryPipeline {
     pub(crate) inputs: Vec<VertexInput>,
     pub(crate) topology: InputTopology,
     pub(crate) stream_output: Option<Rc<StreamOutputLayout>>,
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) demand: Option<DemandExpansion>,
+}
+
+#[cfg(target_arch = "wasm32")]
+#[derive(Debug)]
+pub(crate) struct DemandExpansion {
+    pub(crate) pipeline: Rc<Pipeline>,
+    pub(crate) vertices_per_item: u32,
+    pub(crate) inputs_per_item: u32,
+}
+
+#[cfg(target_arch = "wasm32")]
+impl DemandExpansion {
+    pub(crate) fn new(
+        raster: &Pipeline,
+        source: String,
+        vertices_per_item: u32,
+        inputs_per_item: u32,
+    ) -> Self {
+        let mut pipeline = raster.clone();
+        pipeline.source = Rc::from(source);
+        pipeline.inputs.clear();
+        pipeline.instance_steps = [0; 32];
+        Self {
+            pipeline: Rc::new(pipeline),
+            vertices_per_item,
+            inputs_per_item,
+        }
+    }
 }
 
 impl GeometryPipeline {

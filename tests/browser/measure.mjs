@@ -1077,6 +1077,7 @@ async function run() {
   await verify(candidate, "verify_d3d11_compute_full_texture_file");
   await verify(candidate, "verify_d3d11_level_11_creation");
   await verify(candidate, "verify_d3d11_level_11_1_creation");
+  await verify(candidate, "verify_d3d11_shared_video_planes");
   await verifyLimitedD3d11FeatureLevels(setup);
   await verify(candidate, "verify_d3d11_compute_multisample_planes");
   await verify(candidate, "verify_d3d11_typed_texture_uav");

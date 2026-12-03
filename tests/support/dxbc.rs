@@ -5093,6 +5093,15 @@ pub fn interpolation_mrt_pixel_shader(count: u32) -> Vec<u8> {
 
 #[allow(dead_code)]
 pub fn compute_texture_shader(sample: bool) -> Vec<u8> {
+    compute_texture_shader_at(sample, [0; 4])
+}
+
+#[allow(dead_code)]
+pub fn compute_texture_load_at(address: [u32; 4]) -> Vec<u8> {
+    compute_texture_shader_at(false, address)
+}
+
+fn compute_texture_shader_at(sample: bool, address: [u32; 4]) -> Vec<u8> {
     let mut instructions = vec![
         0x0400_009e,
         0x0011_e000,
@@ -5135,10 +5144,10 @@ pub fn compute_texture_shader(sample: bool) -> Vec<u8> {
             0x0010_00f2,
             0,
             0x0000_4002,
-            0,
-            0,
-            0,
-            0,
+            address[0],
+            address[1],
+            address[2],
+            address[3],
             0x0010_7e46,
             4,
         ]);

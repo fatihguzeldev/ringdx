@@ -499,6 +499,20 @@ impl FeatureLevelGuest {
 }
 
 impl ringdx::direct3d11::abi::Host for FeatureLevelGuest {
+    fn allocate_mapping(
+        &mut self,
+        bytes: &[u8],
+        writable: bool,
+    ) -> ringdx::direct3d11::Result<u64> {
+        if writable {
+            return Err(ringdx::direct3d11::Error::INVALID_CALL);
+        }
+        let address = 1536;
+        let span = self.span(address, bytes.len())?;
+        self.memory[span].copy_from_slice(bytes);
+        Ok(address)
+    }
+
     fn pointer_width(&self) -> ringdx::graphics::PointerWidth { self.width }
     fn validate_read(&self, address: u64, len: usize) -> ringdx::direct3d11::Result<()> { self.span(address, len).map(drop) }
     fn validate_write(&self, address: u64, len: usize) -> ringdx::direct3d11::Result<()> { self.span(address, len).map(drop) }

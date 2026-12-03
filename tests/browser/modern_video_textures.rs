@@ -1,0 +1,369 @@
+use ringdx::direct3d11::abi::{ContextMethod as VideoContext, DeviceMethod as VideoDevice};
+
+const VIDEO_OUTPUT: u64 = 64;
+const VIDEO_DESC: usize = 256;
+const VIDEO_INIT: usize = 320;
+const VIDEO_DATA: usize = 384;
+
+#[wasm_bindgen]
+impl Probe {
+    pub async fn verify_d3d11_shared_video_planes(&mut self) -> Result<(), JsValue> {
+        let mut guest = VideoTextureGuest::new(&mut self.renderer)?;
+        let (producer, producer_context) = guest.create_device(16)?;
+        let (consumer, context) = guest.create_device(32)?;
+        let consumer = guest
+            .interface(consumer, ringdx::direct3d11::abi::Interface::Device1)
+            .await?;
+        for (format, row, rows, chroma_rows, half_pitch) in [
+            (100, 16, 4, 0, false), // AYUV
+            (101, 16, 4, 0, false), // Y410
+            (102, 32, 4, 0, false), // Y416
+            (103, 4, 4, 2, false),  // NV12
+            (104, 8, 4, 2, false),  // P010
+            (105, 8, 4, 2, false),  // P016
+            (107, 8, 4, 0, false),  // YUY2
+            (108, 16, 4, 0, false), // Y210
+            (109, 16, 4, 0, false), // Y216
+            (110, 4, 4, 4, true),   // NV11
+        ] {
+            guest
+                .roundtrip_shared(
+                    producer,
+                    consumer,
+                    context,
+                    format,
+                    [row, rows, chroma_rows],
+                    half_pitch,
+                )
+                .await
+                .map_err(|error| js(format!("NT-shared video format {format}: {error:?}")))?;
+        }
+        guest.verify_yuy2_gpu_view(producer, producer_context).await
+    }
+}
+
+struct VideoTextureGuest<'a> {
+    renderer: &'a mut Renderer,
+    host: FeatureLevelGuest,
+    process: ringdx::direct3d11::abi::Process,
+}
+
+impl<'a> VideoTextureGuest<'a> {
+    fn new(renderer: &'a mut Renderer) -> Result<Self, JsValue> {
+        use ringdx::{
+            dxgi::{AdapterDesc, Factory},
+            graphics::PointerWidth,
+        };
+        let factory = Factory::new(vec![AdapterDesc::new(319)]).map_err(js)?;
+        let mut host = FeatureLevelGuest {
+            width: PointerWidth::Bits64,
+            memory: [0; 2048],
+            interfaces: Vec::new(),
+            window: None,
+        };
+        host.words(8, &[0xb100]);
+        Ok(Self {
+            renderer,
+            host,
+            process: ringdx::direct3d11::abi::Process::new(factory),
+        })
+    }
+
+    fn create_device(&mut self, output: u64) -> Result<(u64, u64), JsValue> {
+        use ringdx::direct3d11::creation::{DRIVER_HARDWARE, SDK_VERSION};
+        self.process
+            .d3d11_create_device(
+                &mut self.host,
+                self.renderer,
+                [
+                    0,
+                    DRIVER_HARDWARE.into(),
+                    0,
+                    0,
+                    8,
+                    1,
+                    SDK_VERSION.into(),
+                    output,
+                    0,
+                    output + 8,
+                ],
+            )
+            .map_err(js)?;
+        Ok((
+            self.host.pointer(output).map_err(js)?,
+            self.host.pointer(output + 8).map_err(js)?,
+        ))
+    }
+
+    async fn call(&mut self, receiver: u64, slot: u32, args: &[u64]) -> Result<u64, JsValue> {
+        self.process
+            .invoke(&mut self.host, self.renderer, receiver, slot, args)
+            .await
+            .map_err(|error| js(format!("method {slot}: {error:?}")))
+    }
+
+    fn write_pointer(&mut self, address: usize, value: u64) {
+        self.host.memory[address..address + 8].copy_from_slice(&value.to_le_bytes());
+    }
+
+    async fn interface(
+        &mut self,
+        object: u64,
+        interface: ringdx::direct3d11::abi::Interface,
+    ) -> Result<u64, JsValue> {
+        self.host.memory[96..112].copy_from_slice(&interface.iid());
+        self.call(object, 0, &[96, VIDEO_OUTPUT]).await?;
+        self.host.pointer(VIDEO_OUTPUT).map_err(js)
+    }
+
+    async fn texture(
+        &mut self,
+        device: u64,
+        format: u32,
+        [width, height]: [u32; 2],
+        bind: u32,
+        shared: bool,
+        initial: bool,
+    ) -> Result<u64, JsValue> {
+        let (usage, cpu) = if bind == 0 { (3, 0x20000) } else { (0, 0) };
+        let misc = if shared { 0x900 } else { 0 };
+        self.host.words(
+            VIDEO_DESC,
+            &[width, height, 1, 1, format, 1, 0, usage, bind, cpu, misc],
+        );
+        self.call(
+            device,
+            VideoDevice::CreateTexture2D as u32,
+            &[
+                VIDEO_DESC as u64,
+                if initial { VIDEO_INIT as u64 } else { 0 },
+                VIDEO_OUTPUT,
+            ],
+        )
+        .await?;
+        self.host.pointer(VIDEO_OUTPUT).map_err(js)
+    }
+
+    async fn map(&mut self, context: u64, resource: u64) -> Result<(usize, usize), JsValue> {
+        self.call(
+            context,
+            VideoContext::Map as u32,
+            &[resource, 0, 1, 0, VIDEO_OUTPUT],
+        )
+        .await?;
+        let data = self.host.pointer(VIDEO_OUTPUT).map_err(js)? as usize;
+        let pitch = u32::from_le_bytes(self.host.memory[72..76].try_into().unwrap()) as usize;
+        Ok((data, pitch))
+    }
+
+    async fn roundtrip_shared(
+        &mut self,
+        producer: u64,
+        consumer: u64,
+        context: u64,
+        format: u32,
+        [row, rows, chroma_rows]: [usize; 3],
+        half_pitch: bool,
+    ) -> Result<(), JsValue> {
+        use ringdx::direct3d11::abi::Interface;
+        let chroma_pitch = if half_pitch { row / 2 } else { row };
+        let active = row * rows + chroma_pitch * chroma_rows;
+        let length = if half_pitch { row * rows * 2 } else { active };
+        let expected: Vec<_> = (0..active).map(|byte| (byte * 13 + 37) as u8).collect();
+        self.host.memory[VIDEO_DATA..VIDEO_DATA + length].fill(0xcc);
+        self.host.memory[VIDEO_DATA..VIDEO_DATA + active].copy_from_slice(&expected);
+        self.write_pointer(VIDEO_INIT, VIDEO_DATA as u64);
+        self.host
+            .words(VIDEO_INIT + 8, &[row as u32, length as u32]);
+        let source = self
+            .texture(producer, format, [4, 4], 0x8, true, true)
+            .await?;
+        let resource = self.interface(source, Interface::DxgiResource1).await?;
+        self.call(resource, 13, &[0, 0x80000001, 0, VIDEO_OUTPUT])
+            .await?;
+        let handle = self.host.pointer(VIDEO_OUTPUT).map_err(js)?;
+        self.host.memory[96..112].copy_from_slice(&Interface::Texture2D.iid());
+        self.call(consumer, 48, &[handle, 96, VIDEO_OUTPUT]).await?;
+        let alias = self.host.pointer(VIDEO_OUTPUT).map_err(js)?;
+        if alias == source {
+            return Err(js("Shared texture open reused the producer COM object"));
+        }
+        self.process.close_dxgi_shared_handle(handle).map_err(js)?;
+        self.call(source, 2, &[]).await?;
+        self.call(resource, 2, &[]).await?;
+        self.call(alias, 10, &[VIDEO_DESC as u64]).await?;
+        let descriptor = &self.host.memory[VIDEO_DESC..VIDEO_DESC + 44];
+        if descriptor[16..20] != format.to_le_bytes()
+            || descriptor[40..44] != 0x900u32.to_le_bytes()
+        {
+            return Err(js(
+                "Opened video alias lost its DXGI format or shared flags",
+            ));
+        }
+        let mutex = self.interface(alias, Interface::DxgiKeyedMutex).await?;
+        self.call(mutex, 8, &[0, 0]).await?;
+        let staging = self
+            .texture(consumer, format, [4, 4], 0, false, false)
+            .await?;
+        let before = self.renderer.statistics().readbacks;
+        self.call(
+            context,
+            VideoContext::CopyResource as u32,
+            &[staging, alias],
+        )
+        .await?;
+        self.call(mutex, 9, &[1]).await?;
+        if self.renderer.statistics().readbacks != before {
+            return Err(js(
+                "Sharing and copying video read back a GPU plane internally",
+            ));
+        }
+        let (data, pitch) = self.map(context, staging).await?;
+        let mapped_chroma_pitch = if half_pitch { pitch / 2 } else { pitch };
+        for (source, target, bytes, lines) in [
+            ((data, pitch), (0, row), row, rows),
+            (
+                (data + pitch * rows, mapped_chroma_pitch),
+                (row * rows, chroma_pitch),
+                chroma_pitch,
+                chroma_rows,
+            ),
+        ] {
+            for line in 0..lines {
+                let start = source.0 + line * source.1;
+                let wanted = target.0 + line * target.1;
+                if self.host.memory.get(start..start + bytes)
+                    != expected.get(wanted..wanted + bytes)
+                {
+                    return Err(js(format!("Shared video bytes differ in row {line}")));
+                }
+            }
+        }
+        self.call(context, VideoContext::Unmap as u32, &[staging, 0])
+            .await?;
+        for object in [staging, mutex, alias] {
+            self.call(object, 2, &[]).await?;
+        }
+        Ok(())
+    }
+
+    async fn buffer(&mut self, device: u64, desc: [u32; 6]) -> Result<u64, JsValue> {
+        self.host.words(VIDEO_DESC, &desc);
+        self.call(
+            device,
+            VideoDevice::CreateBuffer as u32,
+            &[VIDEO_DESC as u64, 0, VIDEO_OUTPUT],
+        )
+        .await?;
+        self.host.pointer(VIDEO_OUTPUT).map_err(js)
+    }
+
+    async fn view(
+        &mut self,
+        device: u64,
+        resource: u64,
+        method: VideoDevice,
+        desc: [u32; 5],
+    ) -> Result<u64, JsValue> {
+        self.host.words(VIDEO_DESC, &desc);
+        self.call(
+            device,
+            method as u32,
+            &[resource, VIDEO_DESC as u64, VIDEO_OUTPUT],
+        )
+        .await?;
+        self.host.pointer(VIDEO_OUTPUT).map_err(js)
+    }
+
+    async fn verify_yuy2_gpu_view(&mut self, device: u64, context: u64) -> Result<(), JsValue> {
+        let packed = self
+            .texture(device, 107, [4, 2], 0x88, false, false)
+            .await?;
+        let writable = self
+            .view(
+                device,
+                packed,
+                VideoDevice::CreateUnorderedAccessView,
+                [42, 4, 0, 0, 0],
+            )
+            .await?;
+        let sampled = self
+            .view(
+                device,
+                packed,
+                VideoDevice::CreateShaderResourceView,
+                [68, 4, 0, 1, 0],
+            )
+            .await?;
+        let output = self.buffer(device, [16, 0, 0x80, 0, 0x40, 16]).await?;
+        let destination = self
+            .view(
+                device,
+                output,
+                VideoDevice::CreateUnorderedAccessView,
+                [0, 1, 0, 1, 0],
+            )
+            .await?;
+        let staging = self.buffer(device, [16, 3, 0, 0x20000, 0, 0]).await?;
+        let code = modern_shader_bytes::compute_texture_load_at([1, 0, 0, 0]);
+        self.host.memory[768..768 + code.len()].copy_from_slice(&code);
+        self.call(
+            device,
+            VideoDevice::CreateComputeShader as u32,
+            &[768, code.len() as u64, 0, VIDEO_OUTPUT],
+        )
+        .await?;
+        let shader = self.host.pointer(VIDEO_OUTPUT).map_err(js)?;
+        let before = self.renderer.statistics().readbacks;
+        self.host.words(
+            VIDEO_DESC,
+            &[u32::from_le_bytes([17, 33, 65, 129]), 0, 0, 0],
+        );
+        self.call(
+            context,
+            VideoContext::ClearUnorderedAccessViewUint as u32,
+            &[writable, VIDEO_DESC as u64],
+        )
+        .await?;
+        self.write_pointer(272, sampled);
+        self.write_pointer(280, destination);
+        self.call(
+            context,
+            VideoContext::CSSetShaderResources as u32,
+            &[4, 1, 272],
+        )
+        .await?;
+        self.call(
+            context,
+            VideoContext::CSSetUnorderedAccessViews as u32,
+            &[0, 1, 280, 0],
+        )
+        .await?;
+        self.call(context, VideoContext::CSSetShader as u32, &[shader, 0, 0])
+            .await?;
+        self.call(context, VideoContext::Dispatch as u32, &[1, 1, 1])
+            .await?;
+        self.call(
+            context,
+            VideoContext::CopyResource as u32,
+            &[staging, output],
+        )
+        .await?;
+        if self.renderer.statistics().readbacks != before {
+            return Err(js("Sampling GPU-written YUY2 performed a hidden readback"));
+        }
+        let (address, _) = self.map(context, staging).await?;
+        let bytes = &self.host.memory[address..address + 16];
+        for (word, value) in bytes.chunks_exact(4).zip([17u8, 129, 65, 255]) {
+            let observed = f32::from_le_bytes(word.try_into().unwrap());
+            if !observed.is_finite() || (observed - f32::from(value) / 255.).abs() > 0.000001 {
+                return Err(js(format!(
+                    "GPU-written YUY2 odd pixel had {observed}, expected {value}/255"
+                )));
+            }
+        }
+        self.call(context, VideoContext::Unmap as u32, &[staging, 0])
+            .await?;
+        Ok(())
+    }
+}

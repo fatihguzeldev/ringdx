@@ -720,7 +720,7 @@ impl HullShader {
         &self,
         vertex: &Shader,
         domain: &DomainShader,
-        geometry: &super::GeometryShader,
+        geometry: Option<&super::GeometryShader>,
         topology: crate::graphics::modern::InputTopology,
         fetch_vertex: bool,
     ) -> Option<String> {
@@ -737,7 +737,7 @@ impl HullShader {
                 constants: &self.constants,
                 buffers: &self.storage,
             },
-            (&geometry.shader, topology),
+            geometry.map(|shader| (&shader.shader, topology)),
             fetch_vertex,
         )
     }

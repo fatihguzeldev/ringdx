@@ -1,4 +1,3 @@
-const dx_capture_has_geometry = true;
 var<private> captured_arguments: array<u32, 5>;
 
 fn tess_capture_patch(primitive: u32, first: u32, instance: u32, indexed: bool) {
@@ -15,7 +14,9 @@ fn tess_capture_patch(primitive: u32, first: u32, instance: u32, indexed: bool) 
     if dx_capture_layout.index.w != 0u {
         dx_capture_statistic(1u, vec2u(1u, 0u));
         dx_capture_statistic(2u, vec2u(PATCH_CORNERS, 0u));
-        dx_capture_statistic(3u, dx_capture_mul(count, dx_geom_instances));
+        if dx_capture_has_geometry {
+            dx_capture_statistic(3u, dx_capture_mul(count, dx_geom_instances));
+        }
         dx_capture_statistic(8u, vec2u(1u, 0u));
         dx_capture_statistic(9u, vec2u(mesh.point_count, 0u));
     }
@@ -60,7 +61,7 @@ fn capture_stream_output() {
             }
         } else {
             let patches = vertices / PATCH_CORNERS;
-            input_vertices = patches * PATCH_CORNERS;
+            input_vertices = vertices;
             for (var primitive = 0u; primitive < patches; primitive++) {
                 tess_capture_patch(primitive, primitive * PATCH_CORNERS, instance, false);
             }

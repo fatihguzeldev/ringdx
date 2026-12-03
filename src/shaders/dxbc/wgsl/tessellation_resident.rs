@@ -211,29 +211,28 @@ pub(in crate::shaders::dxbc) fn link(
         ));
     }
     if capture {
-        let (geometry, topology, _, _) = geometry.unwrap();
-        let output = geometry
-            .program
-            .geometry
-            .outputs
-            .into_iter()
-            .flatten()
-            .next()
-            .unwrap();
-        super::geometry_demand::emit_domain_geometry(
-            &mut source,
-            geometry,
-            topology,
-            domain,
-            output,
-        );
+        let geometry_constants = if let Some((geometry, topology, stream, _)) = geometry {
+            let output = geometry.program.geometry.outputs[usize::from(stream)].unwrap();
+            super::geometry_demand::emit_domain_geometry(
+                &mut source,
+                geometry,
+                topology,
+                domain,
+                output,
+            );
+            source.push_str("const dx_capture_has_geometry = true;\n");
+            geometry.program.constants.as_slice()
+        } else {
+            source.push_str(include_str!("geometry_stream_tessellated_passthrough.wgsl"));
+            &[]
+        };
         source = pack_stage_constants(
             source,
             &[
                 (Stage::Vertex, &vertex.program.constants),
                 (Stage::Hull(HullPhaseKind::ControlPoint), constants),
                 (Stage::Domain, &domain.program.constants),
-                (Stage::Geometry, &geometry.program.constants),
+                (Stage::Geometry, geometry_constants),
             ],
             7,
         );
@@ -319,26 +318,33 @@ pub(in crate::shaders::dxbc) fn link_capture(
     vertex: &Shader,
     domain: &Shader,
     patch: Patch<'_>,
-    geometry: (&Shader, InputTopology),
+    geometry: Option<(&Shader, InputTopology)>,
     fetch_vertex: bool,
 ) -> Option<String> {
-    let stream = geometry
-        .0
-        .program
-        .geometry
-        .outputs
-        .iter()
-        .position(Option::is_some)? as u8;
+    let geometry = if let Some((shader, topology)) = geometry {
+        let stream = shader
+            .program
+            .geometry
+            .outputs
+            .iter()
+            .position(Option::is_some)? as u8;
+        if !demand_stage_has_no_storage(shader)
+            || !super::geometry_demand::supports_resident_geometry(shader, topology, stream)
+        {
+            return None;
+        }
+        Some((shader, topology, stream, PixelBufferArena::Direct))
+    } else {
+        None
+    };
     if !supports(patch.layout, vertex, domain)
         || (!fetch_vertex && !demand_vertex_has_only_ids(vertex))
         || !demand_stage_has_no_storage(vertex)
         || !demand_stage_has_no_storage(domain)
-        || !demand_stage_has_no_storage(geometry.0)
         || !patch
             .phases
             .iter()
             .all(|phase| demand_stage_has_no_storage(&phase.shader))
-        || !super::geometry_demand::supports_resident_geometry(geometry.0, geometry.1, stream)
     {
         return None;
     }
@@ -349,7 +355,7 @@ pub(in crate::shaders::dxbc) fn link_capture(
             None,
             patch,
             (PixelBufferArena::Direct, [PixelBufferArena::Direct; 3], 0),
-            Some((geometry.0, geometry.1, stream, PixelBufferArena::Direct)),
+            geometry,
             Execution::StreamOutput { fetch_vertex },
         )
         .1,

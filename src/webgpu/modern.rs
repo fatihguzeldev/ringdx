@@ -629,6 +629,22 @@ impl Renderer {
         inline_software.then(|| self.render_inline_software_indirect(draw, arguments, key, scopes))
     }
 
+    fn passthrough_stream_raster<'a>(draw: &Draw<'a>) -> Option<&'a Rc<Pipeline>> {
+        let geometry = draw.geometry?;
+        let pipeline = geometry.pipeline;
+        if draw.tessellation.is_some()
+            && pipeline.stage.shader().is_none()
+            && pipeline
+                .stream_output()
+                .is_some_and(|layout| layout.rasterized_stream == Some(0))
+        {
+            // The captured signature already describes the domain shader's outputs.
+            Some(draw.pipeline)
+        } else {
+            pipeline.passthrough_raster.as_ref()
+        }
+    }
+
     fn render_passthrough_stream_indirect(
         &mut self,
         draw: &Draw<'_>,
@@ -637,7 +653,7 @@ impl Renderer {
         scopes: &[BufferMemory],
     ) -> Option<Result<()>> {
         let geometry = draw.geometry?;
-        let raster = geometry.pipeline.passthrough_raster.as_ref()?;
+        let raster = Self::passthrough_stream_raster(draw)?;
         let capture = Draw {
             pipeline_statistics: &[],
             range: draw.range.clone(),
@@ -645,7 +661,10 @@ impl Renderer {
             raster: draw.raster.clone(),
             ..*draw
         };
-        if !draw.raster_enabled || !self.can_encode_geometry_stream(&capture) {
+        let captures_stream_output = geometry.captures_stream_output();
+        if !draw.raster_enabled
+            || (captures_stream_output && !self.can_encode_geometry_stream(&capture))
+        {
             return None;
         }
         let constants: [_; 14] = std::array::from_fn(|slot| {
@@ -670,6 +689,17 @@ impl Renderer {
             Ok(route) => route,
             Err(error) => return Some(Err(error)),
         };
+        if !captures_stream_output {
+            return Some(match route {
+                IndirectRoute::Gpu(raw) => {
+                    self.render_native_indirect(&raster, arguments, key, scopes, raw)
+                }
+                IndirectRoute::InlineSoftware => {
+                    self.render_inline_software_indirect(&raster, arguments, key, scopes)
+                }
+                IndirectRoute::Cpu => unreachable!(),
+            });
+        }
         Some((|| {
             self.flush()?;
             let arguments_gpu = self.realize_buffer_memory(arguments)?;
@@ -1100,10 +1130,7 @@ impl Renderer {
         if let Some(result) = self.render_expanded_auto(draw, &arguments, scopes) {
             return result;
         }
-        if draw
-            .geometry
-            .is_some_and(|geometry| geometry.pipeline.passthrough_raster.is_some())
-        {
+        if Self::passthrough_stream_raster(draw).is_some() {
             let memory = self.adopt_buffer_memory(arguments.clone(), 16)?;
             let key = IndirectPacketKey::new(&memory, &(0..16));
             if let Some(result) =

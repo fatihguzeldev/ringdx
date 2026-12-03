@@ -230,18 +230,14 @@ pub(super) fn link(
             super::geometry::link_raster(domain.outputs(), geometry, pixel, topology)?;
         #[cfg(target_arch = "wasm32")]
         let capture_demand = if geometry.stream_output.is_some() {
-            stage
-                .shader()
-                .and_then(|shader| {
-                    hull.link_resident_capture(
-                        vertex,
-                        domain,
-                        shader,
-                        topology,
-                        !plan.inputs.is_empty(),
-                    )
-                })
-                .map(Rc::from)
+            hull.link_resident_capture(
+                vertex,
+                domain,
+                stage.shader().map(Rc::as_ref),
+                topology,
+                !plan.inputs.is_empty(),
+            )
+            .map(Rc::from)
         } else {
             None
         };

@@ -2865,3 +2865,211 @@ impl Probe {
         Ok(())
     }
 }
+
+#[wasm_bindgen]
+impl Probe {
+    pub async fn verify_d3d11_forced_sampling_and_logic(&mut self) -> Result<(), JsValue> {
+        use ringdx::{
+            direct3d11::{
+                BlendTargetsDesc, BufferBind, BufferDesc, BufferUsage, CpuAccess, DepthStencilDesc,
+                Device, InputElement, MapMode, RasterizerDesc, RasterizerOptions, Texture2DDesc,
+                TextureBind, TextureUsage,
+            },
+            graphics::{
+                Cull, TypedFormat,
+                modern::{VertexFormat, Viewport},
+                programmable::{Assembly, LogicOp},
+            },
+        };
+        let renderer = &mut self.renderer;
+        let factory =
+            ringdx::dxgi::Factory::new(vec![ringdx::dxgi::AdapterDesc::new(144)]).map_err(js)?;
+        let device = Device::new(factory.enum_adapter(0).map_err(js)?, renderer);
+        let ctx = device.immediate_context();
+        let (vertex, _) = modern_shader_bytes::full_graphics_constants();
+        let vertex = device.create_vertex_shader(&vertex).map_err(js)?;
+        let layout = device
+            .create_input_layout(
+                &[InputElement {
+                    semantic: "POSITION",
+                    semantic_index: 0,
+                    format: VertexFormat::Float4,
+                    slot: 0,
+                    offset: 0,
+                    per_instance: false,
+                }],
+                &vertex,
+            )
+            .map_err(js)?;
+        let positions = [
+            [0f32, 3., 0.5, 1.],
+            [0., -3., 0.5, 1.],
+            [-4., 0., 0.5, 1.],
+            [-1., 1., 0.5, 1.],
+            [3., 1., 0.5, 1.],
+            [-1., -3., 0.5, 1.],
+        ];
+        let vertices = device
+            .create_buffer(
+                BufferDesc {
+                    byte_width: 96,
+                    bind: BufferBind::VERTEX,
+                    usage: BufferUsage::Immutable,
+                },
+                Some(bytemuck::bytes_of(&positions)),
+            )
+            .map_err(js)?;
+        let depth = device
+            .create_depth_stencil_state(DepthStencilDesc {
+                depth_enable: false,
+                ..Default::default()
+            })
+            .map_err(js)?;
+        ctx.set_depth_stencil_state(Some(&depth), 0).map_err(js)?;
+        ctx.set_vertex_shader(Some(&vertex)).map_err(js)?;
+        ctx.set_input_layout(Some(&layout)).map_err(js)?;
+        ctx.set_topology(Some(Assembly::Triangles)).map_err(js)?;
+        ctx.set_vertex_buffer(0, Some(&vertices), 16, 0)
+            .map_err(js)?;
+        ctx.set_viewport(Some(Viewport {
+            x: 0.,
+            y: 0.,
+            width: 1.,
+            height: 1.,
+            near: 0.,
+            far: 1.,
+        }))
+        .map_err(js)?;
+        let desc = Texture2DDesc {
+            width: 1,
+            height: 1,
+            mip_levels: 1,
+            format: PixelFormat::Abgr8888,
+            bind: TextureBind::RENDER_TARGET,
+            usage: TextureUsage::Default,
+        };
+        let output = device.create_texture_2d(desc, None).map_err(js)?;
+        let output_view = device.create_render_target_view(&output).map_err(js)?;
+        let multisampled = device.create_multisampled_texture_2d(desc, 8).map_err(js)?;
+        let ms_view = device
+            .create_render_target_view(&multisampled)
+            .map_err(js)?;
+        let readbacks = renderer.statistics().readbacks;
+        let mut checks = Vec::new();
+        for (samples, coverage, write_mask, expected) in [
+            (4, 0x5, !0, [0, 255, 0, 255]),
+            (8, 0x3a, !0, [0, 255, 0, 255]),
+            (16, 0x9d16, !0, [0, 255, 0, 255]),
+            (1, 1, 0x80, [0, 32, 223, 255]),
+        ] {
+            let shader = device
+                .create_pixel_shader(&modern_shader_bytes::coverage_input_pixel_shader(
+                    coverage, false,
+                ))
+                .map_err(js)?;
+            let raster = device
+                .create_rasterizer_state_with_forced_samples(
+                    RasterizerDesc {
+                        cull: Cull::None,
+                        ..Default::default()
+                    },
+                    RasterizerOptions::default(),
+                    samples,
+                )
+                .map_err(js)?;
+            ctx.set_rasterizer_state(Some(&raster)).map_err(js)?;
+            ctx.set_pixel_shader(Some(&shader)).map_err(js)?;
+            ctx.set_blend_state(None, None, write_mask).map_err(js)?;
+            let view = if samples == 1 { &ms_view } else { &output_view };
+            ctx.set_render_target(Some(view)).map_err(js)?;
+            ctx.clear_render_target_view(renderer, view, [0., 0., 1., 1.])
+                .map_err(js)?;
+            ctx.draw(renderer, 3, if samples == 1 { 3 } else { 0 })
+                .map_err(js)?;
+            if samples == 1 {
+                ctx.resolve_texture_2d(renderer, (&output, 0, 0), (&multisampled, 0, 0))
+                    .map_err(js)?;
+            }
+            let staging = device
+                .create_texture_2d(
+                    Texture2DDesc {
+                        bind: TextureBind(0),
+                        usage: TextureUsage::Staging(CpuAccess::Read),
+                        ..desc
+                    },
+                    None,
+                )
+                .map_err(js)?;
+            ctx.copy_texture_2d(renderer, &staging, &output)
+                .map_err(js)?;
+            checks.push((staging, expected));
+        }
+
+        let uint = Texture2DDesc {
+            format: PixelFormat::Typed(TypedFormat::Rgba8Uint),
+            ..desc
+        };
+        let uint_target = device.create_texture_2d(uint, None).map_err(js)?;
+        let uint_view = device.create_render_target_view(&uint_target).map_err(js)?;
+        let mut blend = BlendTargetsDesc::default();
+        blend.targets[0].write_mask = 5;
+        let xor = device
+            .create_blend_state_with_logic(blend, Some(LogicOp::Xor))
+            .map_err(js)?;
+        let shader = device
+            .create_pixel_shader(&modern_shader_bytes::integer_target_pixel_shader(
+                false,
+                [0x11, 0x22, 0x44, 0x88],
+            ))
+            .map_err(js)?;
+        ctx.set_blend_state(Some(&xor), None, !0).map_err(js)?;
+        ctx.set_rasterizer_state(Some(
+            &device
+                .create_rasterizer_state(RasterizerDesc {
+                    cull: Cull::None,
+                    ..Default::default()
+                })
+                .map_err(js)?,
+        ))
+        .map_err(js)?;
+        ctx.set_pixel_shader(Some(&shader)).map_err(js)?;
+        ctx.set_render_target(Some(&uint_view)).map_err(js)?;
+        ctx.clear_render_target_view(renderer, &uint_view, [18., 34., 90., 255.])
+            .map_err(js)?;
+        for expected in [[3, 34, 30, 255], [18, 34, 90, 255]] {
+            ctx.draw(renderer, 3, 3).map_err(js)?;
+            let staging = device
+                .create_texture_2d(
+                    Texture2DDesc {
+                        bind: TextureBind(0),
+                        usage: TextureUsage::Staging(CpuAccess::Read),
+                        ..uint
+                    },
+                    None,
+                )
+                .map_err(js)?;
+            ctx.copy_texture_2d(renderer, &staging, &uint_target)
+                .map_err(js)?;
+            checks.push((staging, expected));
+        }
+        if renderer.statistics().readbacks != readbacks {
+            return Err(js(
+                "Forced sampling or logic operations issued an internal GPU readback",
+            ));
+        }
+        for (index, (staging, expected)) in checks.into_iter().enumerate() {
+            let mapped = ctx
+                .map_texture_2d(renderer, &staging, 0, 0, MapMode::Read)
+                .await
+                .map_err(js)?;
+            let pixel = &mapped.bytes().unwrap()[..4];
+            if pixel != expected {
+                return Err(js(format!(
+                    "Forced sampling or logic case {index} produced {pixel:?}, expected {expected:?}"
+                )));
+            }
+            mapped.unmap().map_err(js)?;
+        }
+        Ok(())
+    }
+}

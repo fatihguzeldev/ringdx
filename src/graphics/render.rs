@@ -49,6 +49,23 @@ pub struct FlipTiming {
     pub clock_ns: u64,
 }
 
+/// A decoder slice and its presentation geometry, captured by the accepted frame.
+pub struct VideoPresentation<'a> {
+    pub luma: &'a Image,
+    pub chroma: &'a Image,
+    pub source: Rect,
+    pub target: SignedRect,
+    pub extent: [u32; 2],
+    pub color_flags: u32,
+    pub ten_bit: bool,
+    pub chroma_siting: [f32; 2],
+    pub interval: u8,
+    pub restart: bool,
+    pub restricted_output: Option<u64>,
+    pub statistics: &'a FlipStatistics,
+    pub surface_lease: std::rc::Rc<dyn std::any::Any>,
+}
+
 #[derive(Clone, Default)]
 pub struct FlipStatistics(std::rc::Rc<std::cell::Cell<(u32, Option<FlipTiming>)>>);
 
@@ -517,6 +534,15 @@ pub trait Renderer {
     }
     fn adapter_description(&self) -> Option<&str> {
         None
+    }
+    fn supports_decode_presentation(&self, _ten_bit: bool) -> bool {
+        false
+    }
+    fn present_decode_image(
+        &mut self,
+        _metadata: VideoPresentation<'_>,
+    ) -> Result<Option<BlitCompletion>, RenderError> {
+        Err(RenderError::Unsupported)
     }
     fn is_fallback_adapter(&self) -> Option<bool> {
         None

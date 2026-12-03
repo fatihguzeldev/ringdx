@@ -19,7 +19,7 @@ impl Version13 {
     pub(super) fn new(device: &Device, desc: SwapChainDesc, flags: u32) -> Self {
         Self {
             event: (flags & FRAME_LATENCY_WAITABLE_OBJECT != 0)
-                .then(|| FrameLatencyEvent::new(desc.buffer_count, device.loss().clone())),
+                .then(|| FrameLatencyEvent::new(desc.buffer_count - 1, device.loss().clone())),
             transform: PresentationTransform::default(),
             statistics: (desc.effect == SwapEffect::FlipSequential).then(FlipStatistics::default),
             statistics_disjoint: std::cell::Cell::new(true),
@@ -31,7 +31,7 @@ impl Version13 {
         self.statistics = self.statistics.as_ref().map(FlipStatistics::replacement);
         self.statistics_disjoint.set(true);
         if let Some(event) = &self.event {
-            event.resized(slots, generation);
+            event.resized(slots - 1, generation);
         }
     }
 }

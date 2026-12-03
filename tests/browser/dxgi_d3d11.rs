@@ -747,10 +747,7 @@ async fn verify_flip_present1(
     capture: &js_sys::Function,
     maps: &js_sys::Function,
 ) -> Result<(), JsValue> {
-    use ringdx::{
-        direct3d11, dxgi,
-        graphics::{Rect, Renderer as _},
-    };
+    use ringdx::{direct3d11, dxgi, graphics::Rect};
     let factory = dxgi::Factory::new(vec![dxgi::AdapterDesc::new(7)]).map_err(js)?;
     let device = direct3d11::Device::new(factory.enum_adapter(0).map_err(js)?, renderer);
     let context = device.immediate_context();

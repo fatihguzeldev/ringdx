@@ -508,16 +508,22 @@ impl Renderer {
         if (!remap_instance && arguments.cpu_contents().is_some()) || arguments.is_initial_zero() {
             return Ok(IndirectRoute::Cpu);
         }
-        let index_arity = if needs_packing && draw
-            .indices
-            .is_some_and(|index| index.data.host().is_none())
-        {
-            match draw.pipeline.topology {
+        let index_arity = if needs_packing && let Some(index) = draw.indices {
+            let arity = match draw.pipeline.topology {
                 Assembly::Points => 1,
                 Assembly::Lines => 2,
                 Assembly::Triangles => 3,
-                _ => return Ok(IndirectRoute::Cpu),
-            }
+                Assembly::LineStrip | Assembly::TriangleStrip => {
+                    // Physical indexed draws discard the entire draw on an out-of-range
+                    // index fetch. The GPU assembly cursor preserves the D3D zero fetches.
+                    return Ok(if self.can_inline_software_indirect(draw) {
+                        IndirectRoute::InlineSoftware
+                    } else {
+                        IndirectRoute::Cpu
+                    });
+                }
+            };
+            if index.data.host().is_none() { arity } else { 0 }
         } else {
             0
         };

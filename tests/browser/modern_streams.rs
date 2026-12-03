@@ -562,6 +562,63 @@ impl Probe {
                 data.unmap().map_err(js)?;
             }
         }
+
+        ctx.set_topology(Some(Assembly::TriangleStrip)).map_err(js)?;
+        let strip = [u32::MAX, 2, 3, 4, u32::MAX, 2, 3, 4];
+        let narrow_strip = strip.map(|index| index as u16);
+        for (bytes, width) in [
+            (bytemuck::bytes_of(&narrow_strip), IndexWidth::U16),
+            (bytemuck::bytes_of(&strip), IndexWidth::U32),
+        ] {
+            let first_word = u32::from_le_bytes(bytes[..4].try_into().unwrap());
+            let make_indices = |usage| device.create_buffer(
+                BufferDesc { byte_width: bytes.len() as u32, bind: BufferBind::INDEX, usage },
+                Some(bytes),
+            ).map_err(js);
+            let host_indices = make_indices(BufferUsage::Immutable)?;
+            let gpu_indices = make_indices(BufferUsage::Default)?;
+            let index_word = device.create_storage_buffer(
+                BufferDesc { byte_width: 4, bind: BufferBind::UNORDERED_ACCESS, usage: BufferUsage::Default },
+                BufferLayout::Structured { stride: 4 }, None,
+            ).map_err(js)?;
+            let first_index = device.create_buffer_unordered_access_view(&index_word, 0..1).map_err(js)?;
+            let produce_index = device.create_compute_shader(&modern_shader_bytes::compute_add_structured_word(first_word)).map_err(js)?;
+            ctx.set_compute_shader(Some(&produce_index)).map_err(js)?;
+            ctx.set_compute_unordered_access_view(0, Some(&first_index)).map_err(js)?;
+            ctx.dispatch(renderer, [1, 1, 1]).map_err(js)?;
+            ctx.set_compute_unordered_access_view(0, None).map_err(js)?;
+            ctx.copy_buffer_region_with_renderer(renderer, &gpu_indices, 0, &index_word, 0..4).map_err(js)?;
+            for (resident, indices) in [(false, &host_indices), (true, &gpu_indices)] {
+                ctx.set_index_buffer(Some(indices), width, 0).map_err(js)?;
+                let packet = device.create_indirect_buffer(
+                    BufferDesc { byte_width: 24, bind: BufferBind::UNORDERED_ACCESS, usage: BufferUsage::Default },
+                    Some(BufferLayout::Structured { stride: 4 }),
+                    Some(bytemuck::bytes_of(&[0x7654_3210u32, 0, 3, 1, (-2i32) as u32, 1])),
+                ).map_err(js)?;
+                let count = device.create_buffer_unordered_access_view(&packet, 1..2).map_err(js)?;
+                // Eight indices reach the robust-zero tail after both complete strips. Two
+                // leave an incomplete triangle even though the backing still holds more indices.
+                for (delta, expected) in [(8, [0, 255, 0, 255]), (0u32.wrapping_sub(6), [0, 0, 0, 255])] {
+                    let produce = device.create_compute_shader(&modern_shader_bytes::compute_add_structured_word(delta)).map_err(js)?;
+                    ctx.set_compute_shader(Some(&produce)).map_err(js)?;
+                    ctx.set_compute_unordered_access_view(0, Some(&count)).map_err(js)?;
+                    ctx.dispatch(renderer, [1, 1, 1]).map_err(js)?;
+                    ctx.set_compute_unordered_access_view(0, None).map_err(js)?;
+                    ctx.clear_render_target_view(renderer, &view, [0., 0., 0., 1.]).map_err(js)?;
+                    let reads = renderer.statistics().readbacks;
+                    ctx.draw_indexed_instanced_indirect(renderer, &packet, 4).map_err(js)?;
+                    if renderer.statistics().readbacks != reads {
+                        return Err(js("Opaque stepped indexed strip mapped the GPU packet"));
+                    }
+                    ctx.copy_texture_2d(renderer, &capture, &output).map_err(js)?;
+                    let data = ctx.map_texture_2d(renderer, &capture, 0, 0, MapMode::Read).await.map_err(js)?;
+                    if data.bytes().unwrap()[..4] != expected {
+                        return Err(js(format!("Opaque stepped indexed strip ({width:?}, GPU indices={resident}): {:?}, expected {expected:?}", &data.bytes().unwrap()[..4])));
+                    }
+                    data.unmap().map_err(js)?;
+                }
+            }
+        }
         Ok(())
     }
 }

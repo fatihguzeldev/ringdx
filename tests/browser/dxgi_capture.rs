@@ -24,7 +24,15 @@ impl Probe {
         let image = Image::new(3, 2, PixelFormat::Argb8888).map_err(js)?;
         // A sealed, virtual host image. Clear the protected column on the GPU before publication.
         for (rect, color) in [
-            (image.bounds(), [1., 0., 0., 1.]),
+            (
+                Rect {
+                    left: 0,
+                    top: 0,
+                    right: image.width(),
+                    bottom: image.height(),
+                },
+                [1., 0., 0., 1.],
+            ),
             (
                 Rect {
                     left: 1,

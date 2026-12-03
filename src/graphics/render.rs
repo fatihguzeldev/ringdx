@@ -724,7 +724,10 @@ pub trait Renderer {
     fn restore_offered_images(
         &mut self,
         images: &[Image],
-    ) -> impl std::future::Future<Output = Result<(), RenderError>> {
+    ) -> impl std::future::Future<Output = Result<(), RenderError>>
+    where
+        Self: Sized,
+    {
         std::future::ready(images.iter().try_for_each(|image| {
             image
                 .restore_cpu_storage()
@@ -736,7 +739,10 @@ pub trait Renderer {
         &mut self,
         _buffer: &super::modern::BufferMemory,
         _cursor: Option<&super::modern::BufferMemory>,
-    ) -> impl std::future::Future<Output = Result<(), RenderError>> {
+    ) -> impl std::future::Future<Output = Result<(), RenderError>>
+    where
+        Self: Sized,
+    {
         std::future::ready(Ok(()))
     }
     /// Release reconstructible staging storage after pending work has been submitted.

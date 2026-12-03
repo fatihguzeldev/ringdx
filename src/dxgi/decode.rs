@@ -141,7 +141,7 @@ impl DecodeSwapChain {
                 }
             })
             .map_err(|error| device.render_error(error))?;
-        let reservation = factory.reserve_flip_window(lease.window())?;
+        let reservation = factory.reserve_flip_window(lease.window(), &device)?;
         let rect = SignedRect::new(0, 0, extent[0] as i32, extent[1] as i32);
         Ok(Self {
             device,

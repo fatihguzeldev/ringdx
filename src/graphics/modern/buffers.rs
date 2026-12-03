@@ -88,7 +88,10 @@ impl BufferMemory {
     }
 
     pub(crate) fn is_offered(&self) -> bool {
-        self.0.offered.get()
+        self.0
+            .constant_view
+            .as_ref()
+            .map_or_else(|| self.0.offered.get(), |(source, _)| source.is_offered())
     }
 
     pub(crate) fn set_offered(&self, value: bool) {
@@ -126,7 +129,8 @@ impl BufferMemory {
         Self(Rc::new(Contents {
             id: NEXT_BUFFER.fetch_add(1, Ordering::Relaxed),
             size: available.min(limit),
-            zero_on_create: false,
+            zero_revision: Cell::new(None),
+            offered: Cell::new(false),
             revision: Cell::new(0),
             cpu: RefCell::default(),
             constant_view: Some((self.clone(), offset)),

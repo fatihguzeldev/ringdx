@@ -160,6 +160,16 @@ fn inline_vertex_samples<'a>(
     }
 }
 
+pub(in crate::webgpu) fn routes_output_layers(draw: &Draw<'_>) -> bool {
+    draw.pipeline.software.as_ref().is_some_and(|stages| {
+        stages
+            .vertex
+            .outputs()
+            .iter()
+            .any(|output| output.system_value == SystemValue::RenderTargetArrayIndex)
+    })
+}
+
 fn resident_tessellation_samples<'a>(
     draw: &'a Draw<'_>,
     mode: Option<inline::Mode>,
@@ -568,6 +578,24 @@ fn software_region(index: u32) -> SoftwareRegion {{ return draw_regions[index]; 
         } else {
             include_str!("viewport_default.wgsl").to_owned()
         };
+        let output_layer_source = if key.inline_vertex.is_some()
+            && let Some(output) = outputs
+                .iter()
+                .find(|output| output.system_value == SystemValue::RenderTargetArrayIndex)
+        {
+            let register = output.location;
+            let component = output.mask.trailing_zeros();
+            format!(
+                "fn software_accepts_layer(row: u32) -> bool {{
+    let count = draw_params.output_layer >> 16u;
+    if count == 0u || software_measure_clipping() {{ return true; }}
+    let index = software_vertex(row, 0u, {register}u)[{component}u];
+    return select(index, 0u, index >= count) == (draw_params.output_layer & 65535u);
+}}"
+            )
+        } else {
+            "fn software_accepts_layer(row: u32) -> bool { return true; }".to_owned()
+        };
         let mut resident_source = None;
         let mut fragment = match &stages.pixel {
             pixel if let Some(mode @ inline::Mode::Geometry { .. }) = key.inline_vertex => {
@@ -937,6 +965,7 @@ fn software_fragment(primitive:SoftwarePrimitive, row:u32, triangle:RasterTriang
             raster_entry,
             statistics,
             &viewport_source,
+            &output_layer_source,
             &distances,
         ]
         .join("\n");
@@ -1218,7 +1247,11 @@ impl Renderer {
         let Some(SoftwareStages { vertex, .. }) = &draw.pipeline.software else {
             return None;
         };
-        if draw.raster.fill == FillMode::Points {
+        if draw.raster.fill == FillMode::Points
+            || draw.render_layers.layer_count() > 1
+                && routes_output_layers(draw)
+                && draw.pipeline.requires_serial_pixel_fences()
+        {
             return None;
         }
         let storage_textures = if draw.pipeline.pixel_storage_textures.is_empty() {
@@ -1265,7 +1298,6 @@ impl Renderer {
             let supported = (pipeline.stream_output().is_none()
                 || draw.pipeline_statistics.is_empty())
                 && !draw.pipeline.requires_serial_pixel_fences()
-                && draw.render_layers.layer_count() == 1
                 && draw.buffer_targets.iter().all(Option::is_none)
                 && (pipeline.stream_output().is_none() || self.can_encode_geometry_stream(draw))
                 && geometry_constants_fit()
@@ -1283,7 +1315,6 @@ impl Renderer {
                 }) || !shader.supports_composed_raster(pipeline.topology)
                     || !geometry_constants_fit()
                     || !draw.pipeline_statistics.is_empty()
-                    || draw.render_layers.layer_count() != 1
                     || draw.buffer_targets.iter().any(Option::is_some)
                 {
                     return None;
@@ -1350,7 +1381,7 @@ impl Renderer {
         scopes: &[BufferMemory],
         captured: Option<(&wgpu::Buffer, &wgpu::Buffer, CapturedPrimitiveIds)>,
         guest_bounds: Option<&wgpu::Buffer>,
-        inline_arguments: Option<(&wgpu::Buffer, u64)>,
+        inline_arguments: Option<(&wgpu::Buffer, u64, [u32; 2])>,
     ) -> Result<()> {
         let inline_mode = inline_arguments
             .map(|_| {
@@ -1358,6 +1389,9 @@ impl Renderer {
                     .ok_or(RenderError::Unsupported)
             })
             .transpose()?;
+        let output_layer = inline_arguments.map_or([0; 2], |(_, _, layer)| layer);
+        let first_layer = output_layer[1] == 0;
+        let inline_arguments = inline_arguments.map(|(buffer, offset, _)| (buffer, offset));
         let inline_vertex = inline_mode.is_some();
         let (corners, strip) = match draw.pipeline.topology {
             Assembly::Points => (1, false),
@@ -1565,7 +1599,9 @@ impl Renderer {
         let statistics_resources = tessellation_samples
             .map(|resident| resident.producer_samples.resources())
             .or_else(|| inline_vertex_samples(draw, inline_mode))
-            .filter(|producer| producer.uses_texture_metadata() || !producer.samplers.is_empty())
+            .filter(|producer| {
+                first_layer && (producer.uses_texture_metadata() || !producer.samplers.is_empty())
+            })
             .zip(program.setup.as_ref())
             .map(|(vertex, setup)| {
                 self.software_fragment_resources(
@@ -1749,7 +1785,8 @@ impl Renderer {
         let measure_mesh = matches!(
             inline_mode,
             Some(inline::Mode::Tessellation { .. } | inline::Mode::Geometry { .. })
-        ) && !draw.pipeline_statistics.is_empty();
+        ) && first_layer
+            && !draw.pipeline_statistics.is_empty();
         let mesh_measure_groups = if measure_mesh {
             if mesh_pool {
                 pool_groups.min(64)
@@ -1797,7 +1834,8 @@ impl Renderer {
         }
         let mut encoder = self.device.create_command_encoder(&Default::default());
         let mut raster_packet = None;
-        let stream_writes = if let Some((source, offset)) = inline_arguments
+        let stream_writes = if first_layer
+            && let Some((source, offset)) = inline_arguments
             && let Some(geometry) = draw
                 .geometry
                 .filter(|geometry| geometry.pipeline.stream_output().is_some())
@@ -2049,7 +2087,8 @@ impl Renderer {
             } else {
                 primitives_on_page.div_ceil(64)
             };
-            let guarded_setup = if !draw.pipeline_statistics.is_empty()
+            let guarded_setup = if first_layer
+                && !draw.pipeline_statistics.is_empty()
                 && let Some(predicate) = draw.predicate
             {
                 Some(self.guard_arguments(
@@ -2089,12 +2128,12 @@ impl Renderer {
                             primitive_source,
                             units,
                         ],
-                        (&colors, rows),
+                        (&colors, rows, output_layer),
                     ),
                 )
             };
             let config = configuration(scissor);
-            if let Some(setup) = &program.setup {
+            if let Some(setup) = program.setup.as_ref().filter(|_| first_layer) {
                 let mut pass = encoder.begin_compute_pass(&Default::default());
                 let buffers = [
                     (1, &primitive_page),
@@ -2336,7 +2375,7 @@ fn params(
         primitive_source,
         primitives_per_instance,
     ]: [u32; 6],
-    (colors, rows): (&ColorBindings<'_>, [u32; 4]),
+    (colors, rows, output_layer): (&ColorBindings<'_>, [u32; 4], [u32; 2]),
 ) -> Vec<u32> {
     let samples = attachment.map_or(1, Image::sample_count);
     let viewport = draw.viewport;
@@ -2415,7 +2454,12 @@ fn params(
                 << 1)
             | (u32::from(draw.raster_enabled) << 2),
     ]);
-    words.extend([primitive_base, primitive_source, primitives_per_instance, 0]);
+    words.extend([
+        primitive_base,
+        primitive_source,
+        primitives_per_instance,
+        (output_layer[0] << 16) | output_layer[1],
+    ]);
     colors.append_params(&mut words, draw, program.color_slots, rows);
     words
 }

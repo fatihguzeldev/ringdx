@@ -726,7 +726,7 @@ impl Probe {
         use ringdx::{
             direct3d11::{
                 BufferBind, BufferDesc, BufferLayout, BufferUsage, CpuAccess, Device, InputElement,
-                MapMode, RasterizerDesc, Texture2DDesc, Texture3DDesc, TextureBind, TextureUsage,
+                MapMode, OutputUav, OutputUavSlot, RasterizerDesc, StreamOutputElement, StreamOutputTarget, Texture2DDesc, Texture3DDesc, TextureBind, TextureUsage,
             },
             graphics::{
                 Cull, SignedRect,
@@ -1251,6 +1251,24 @@ impl Probe {
         context
             .set_viewports(&[Viewport { width: 8., ..left }])
             .map_err(js)?;
+        let make_packet = |renderer: &mut Renderer, count: u32, first: u32| {
+            let packet = device.create_indirect_buffer(
+                BufferDesc { byte_width: 16, bind: BufferBind::UNORDERED_ACCESS, usage: BufferUsage::Default },
+                Some(BufferLayout::Structured { stride: 4 }),
+                Some(bytemuck::bytes_of(&[0u32, 1, first, 0])),
+            ).map_err(js)?;
+            let word = device.create_buffer_unordered_access_view(&packet, 0..1).map_err(js)?;
+            let producer = device.create_compute_shader(
+                &modern_shader_bytes::compute_add_structured_word(count)
+            ).map_err(js)?;
+            context.set_compute_shader(Some(&producer)).map_err(js)?;
+            context.set_compute_unordered_access_view(0, Some(&word)).map_err(js)?;
+            context.dispatch(renderer, [1, 1, 1]).map_err(js)?;
+            context.set_compute_unordered_access_view(0, None).map_err(js)?;
+            Ok::<_, JsValue>(packet)
+        };
+        let layered_packet = make_packet(renderer, 2, 0)?;
+        let out_of_range_layer_packet = make_packet(renderer, 1, 3)?;
         for samples in [1, 8] {
             let fail = |label, error| js(format!("array routing {samples}x {label}: {error:?}"));
             let layered = if samples == 1 {
@@ -1299,7 +1317,110 @@ impl Probe {
             context.set_pixel_shader(Some(&raw_index)).map_err(js)?;
             context.draw(renderer, 1, 3).map_err(|error| fail("index draw", error))?;
             check_layers(renderer, [[0; 4], green, green, blue]).await?;
+
+            context.clear_render_target_view(renderer, &selected, [0., 0., 1., 1.]).map_err(js)?;
+            context.set_pixel_shader(Some(&pixel)).map_err(js)?;
+            let statistics = device.create_pipeline_statistics_query().map_err(js)?;
+            let reads = renderer.statistics().readbacks;
+            context.begin_pipeline_statistics(&statistics).map_err(js)?;
+            context.draw_instanced_indirect(renderer, &layered_packet, 0).map_err(|error| fail("opaque layer draw", error))?;
+            context.end_pipeline_statistics(renderer, &statistics).map_err(js)?;
+            if renderer.statistics().readbacks != reads {
+                return Err(js("Opaque layered draw mapped its arguments"));
+            }
+            check_layers(renderer, [[0; 4], red, green, blue]).await?;
+            let statistics = observe_query(renderer, || context.get_pipeline_statistics(&statistics)).await?;
+            if statistics.is_none_or(|stats| stats.ia_vertices != 2 || stats.gs_invocations != 2 || stats.ps_invocations == 0) {
+                return Err(js(format!("Opaque layered geometry counted its front end incorrectly: {statistics:?}")));
+            }
+
+            context.set_pixel_shader(Some(&raw_index)).map_err(js)?;
+            let reads = renderer.statistics().readbacks;
+            context.draw_instanced_indirect(renderer, &out_of_range_layer_packet, 0).map_err(|error| fail("opaque fallback layer", error))?;
+            if renderer.statistics().readbacks != reads {
+                return Err(js("Opaque draw with an invalid array index mapped its arguments"));
+            }
+            check_layers(renderer, [[0; 4], green, green, blue]).await?;
+
+            if samples == 1 {
+                let raster_vertex = context.vertex_shader().ok_or_else(|| js("Missing array vertex shader"))?;
+                let raster_layout = context.input_layout().ok_or_else(|| js("Missing array vertex layout"))?;
+                let capture_vertex = device.create_vertex_shader(
+                    &modern_shader_bytes::terminal_vertex_id_geometry_input(0),
+                ).map_err(js)?;
+                let capture = device.create_geometry_shader_with_stream_output(
+                    &modern_shader_bytes::geometry_render_target_index_shader(),
+                    &[StreamOutputElement { semantic: Some("COLOR"), semantic_index: 0,
+                        first_component: 0, components: 4, output_slot: 0 }],
+                    &[16],
+                    true,
+                ).map_err(js)?;
+                let feedback = device.create_buffer(
+                    BufferDesc { byte_width: 16 * 24, bind: BufferBind::STREAM_OUTPUT, usage: BufferUsage::Default },
+                    None,
+                ).map_err(js)?;
+                let query = device.create_stream_output_statistics(None).map_err(js)?;
+                context.set_vertex_shader(Some(&capture_vertex)).map_err(js)?;
+                context.set_input_layout(None).map_err(js)?;
+                context.set_geometry_shader(Some(&capture)).map_err(js)?;
+                context.set_pixel_shader(Some(&pixel)).map_err(js)?;
+                context.set_stream_output_targets(&[Some(StreamOutputTarget { buffer: &feedback, offset: 0 })]).map_err(js)?;
+                context.clear_render_target_view(renderer, &selected, [0., 0., 1., 1.]).map_err(js)?;
+                let reads = renderer.statistics().readbacks;
+                context.begin_stream_output_statistics(&query).map_err(js)?;
+                context.draw_instanced_indirect(renderer, &layered_packet, 0).map_err(|error| fail("opaque layered stream output", error))?;
+                context.end_stream_output_statistics(renderer, &query).map_err(js)?;
+                if renderer.statistics().readbacks != reads {
+                    return Err(js("Opaque layered stream output mapped GPU arguments or counters"));
+                }
+                check_layers(renderer, [[0; 4], blue, green, blue]).await?;
+                let result = observe_query(renderer, || context.get_stream_output_statistics_data(&query)).await?;
+                if result.is_none_or(|counts| counts.primitives_written != 2 || counts.primitives_storage_needed != 2) {
+                    return Err(js(format!("Layered stream output must publish each primitive once: {result:?}")));
+                }
+                context.set_stream_output_targets(&[]).map_err(js)?;
+                context.set_vertex_shader(Some(&raster_vertex)).map_err(js)?;
+                context.set_input_layout(Some(&raster_layout)).map_err(js)?;
+                context.set_geometry_shader(Some(&routed)).map_err(js)?;
+            }
         }
+
+        let raw = device.create_storage_buffer(
+            BufferDesc { byte_width: 8, usage: BufferUsage::Default, bind: BufferBind::UNORDERED_ACCESS },
+            BufferLayout::Raw, Some(bytemuck::bytes_of(&[0u32; 2])),
+        ).map_err(js)?;
+        let uav = device.create_buffer_unordered_access_view(&raw, 0..2).map_err(js)?;
+        let staging = device.create_buffer(
+            BufferDesc { byte_width: 8, usage: BufferUsage::Staging(CpuAccess::Read), bind: BufferBind(0) },
+            None,
+        ).map_err(js)?;
+        let uav_pixel = device.create_pixel_shader(&modern_shader_bytes::pixel_raw_uav_only_shader()).map_err(js)?;
+        context.set_pixel_shader(Some(&uav_pixel)).map_err(js)?;
+        context.set_output_merger(Some((&[], None)), Some((0, &[OutputUavSlot {
+            view: Some(OutputUav::Buffer(&uav)), initial_count: u32::MAX,
+        }]))).map_err(js)?;
+        let statistics = device.create_pipeline_statistics_query().map_err(js)?;
+        let reads = renderer.statistics().readbacks;
+        context.begin_pipeline_statistics(&statistics).map_err(js)?;
+        context.draw_instanced_indirect(renderer, &layered_packet, 0).map_err(js)?;
+        context.end_pipeline_statistics(renderer, &statistics).map_err(js)?;
+        context.copy_buffer_with_renderer(renderer, &staging, &raw).map_err(js)?;
+        if renderer.statistics().readbacks != reads {
+            return Err(js("Targetless opaque geometry mapped its arguments"));
+        }
+        let statistics = observe_query(renderer, || context.get_pipeline_statistics(&statistics))
+            .await?.ok_or_else(|| js("Missing targetless geometry statistics"))?;
+        let map = context.map_buffer_with_renderer(renderer, &staging, MapMode::Read).await.map_err(js)?;
+        let expected = [0u32, (statistics.ps_invocations * 7) as u32];
+        if statistics.ia_vertices != 2 || statistics.gs_invocations != 2
+            || statistics.ps_invocations == 0 || map.bytes().unwrap() != bytemuck::bytes_of(&expected)
+        {
+            return Err(js(format!("Targetless opaque geometry result {:?}, statistics {statistics:?}", map.bytes())));
+        }
+        map.unmap().map_err(js)?;
+        context.set_output_merger(None, Some((0, &[OutputUavSlot {
+            view: None, initial_count: u32::MAX,
+        }]))).map_err(js)?;
 
         let volume = device.create_texture_3d(Texture3DDesc {
             width: desc.width * 2, height: desc.height * 2, depth: 8, mip_levels: 2,

@@ -8,6 +8,7 @@ pub(super) mod buffers;
 mod color_layout;
 mod depth_view;
 mod draw;
+pub(super) use draw::routes_output_layers;
 mod mip;
 mod native;
 mod native_depth;

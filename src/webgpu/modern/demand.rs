@@ -249,6 +249,7 @@ impl Renderer {
             raw_pull: None,
             demand_vertex: Some(if mesh.is_some() { Vertex::Mesh } else { Vertex::Procedural }),
             inline_software: false,
+            output_layer: [0; 2],
         })
     }
 }

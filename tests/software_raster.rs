@@ -126,6 +126,7 @@ const SOFTWARE_HAS_VERTEX_SHADER = true;
 const SOFTWARE_CORNERS = 3u;
 const SOFTWARE_COLOR_SLOTS = 2u;
 fn software_primitive_id(row: u32) -> u32 { return 0u; }
+fn software_accepts_layer(row: u32) -> bool { return true; }
 fn software_primitive_distances(row: u32) -> SoftwareDistances { return SoftwareDistances(); }
 fn software_fragment(primitive:SoftwarePrimitive, row:u32, tri:RasterTriangle, w:vec3<f32>, pixel:vec2<i32>, centroid:vec2<i32>, sample:vec2<i32>, front_facing:bool, sample_index:u32, input_coverage:u32) -> DxSoftwareFragment {
     var result:DxSoftwareFragment;

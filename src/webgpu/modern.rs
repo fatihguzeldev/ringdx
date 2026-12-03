@@ -43,6 +43,7 @@ pub(super) struct State {
     uniforms: uniforms::Cache,
     draw_ids: draw_ids::Cache,
     demand: demand::State,
+    layered_indirect_packet: Option<wgpu::Buffer>,
     indirect_packets: [Option<CachedIndirect<Rc<[u8]>>>; 4],
     indirect_gpu: [Option<CachedIndirect<IndirectGpuPacket>>; 4],
     draw_auto: Option<wgpu::ComputePipeline>,
@@ -218,6 +219,7 @@ pub(super) struct IndirectRaster {
     raw_pull: Option<RawPull>,
     demand_vertex: Option<demand::Vertex>,
     inline_software: bool,
+    output_layer: [u32; 2],
 }
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -258,6 +260,7 @@ impl IndirectRaster {
             raw_pull: None,
             demand_vertex: None,
             inline_software: false,
+            output_layer: [0; 2],
         }
     }
 }
@@ -743,21 +746,58 @@ impl Renderer {
         offset: u64,
         scopes: &[BufferMemory],
     ) -> Result<()> {
-        self.render_modern_draw(
-            draw,
-            scopes,
-            Some(&IndirectRaster {
-                buffer,
-                offset,
-                ids: None,
-                bounds_geometry: false,
-                captured: None,
-                primitive_ids: CapturedPrimitiveIds::default(),
-                raw_pull: None,
-                inline_software: true,
-                demand_vertex: None,
-            }),
-        )
+        let layer_count = draw.render_layers.layer_count();
+        let mut indirect = IndirectRaster {
+            buffer,
+            offset,
+            ids: None,
+            bounds_geometry: false,
+            captured: None,
+            primitive_ids: CapturedPrimitiveIds::default(),
+            raw_pull: None,
+            inline_software: true,
+            output_layer: [0; 2],
+            demand_vertex: None,
+        };
+        if layer_count <= 1 || !super::software::routes_output_layers(draw) {
+            return self.render_modern_draw(draw, scopes, Some(&indirect));
+        }
+
+        // Pin one argument packet before the first layer can publish a UAV or SO write.
+        self.flush()?;
+        let size = if draw.indices.is_some() { 20 } else { 16 };
+        let cached = self.modern.layered_indirect_packet.get_or_insert_with(|| {
+            self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("Direct3D layered indirect draw arguments"),
+                size: 20,
+                usage: wgpu::BufferUsages::STORAGE
+                    | wgpu::BufferUsages::COPY_DST
+                    | wgpu::BufferUsages::COPY_SRC,
+                mapped_at_creation: false,
+            })
+        });
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        encoder.copy_buffer_to_buffer(&indirect.buffer, offset, cached, 0, size);
+        self.queue.submit([encoder.finish()]);
+        indirect.buffer = cached.clone();
+        indirect.offset = 0;
+        for layer in 0..layer_count {
+            indirect.output_layer = [layer_count, layer];
+            let attachments = draw.render_layers.select(layer);
+            self.render_modern_draw(
+                &Draw {
+                    targets: attachments.targets,
+                    depth: attachments.depth,
+                    range: draw.range.clone(),
+                    instances: draw.instances.clone(),
+                    raster: draw.raster.clone(),
+                    ..*draw
+                },
+                scopes,
+                Some(&indirect),
+            )?;
+        }
+        Ok(())
     }
 
     fn render_native_indirect(
@@ -799,6 +839,7 @@ impl Renderer {
                 raw_pull,
                 demand_vertex: None,
                 inline_software: false,
+                output_layer: [0; 2],
             }),
         )
     }
@@ -984,6 +1025,7 @@ impl Renderer {
                 raw_pull: None,
                 demand_vertex: None,
                 inline_software: false,
+                output_layer: [0; 2],
             }),
         )
     }
@@ -1151,6 +1193,9 @@ impl Renderer {
                     }
             })
         {
+            if indirect.is_some_and(|args| args.output_layer[1] != 0) {
+                return Ok(());
+            }
             if let Some(arguments) = indirect.filter(|args| args.inline_software)
                 && self.can_encode_geometry_stream(draw)
             {
@@ -1220,7 +1265,7 @@ impl Renderer {
                 .and_then(|args| Some((args.captured.as_ref()?, &args.buffer, args.primitive_ids)));
             let inline = indirect
                 .filter(|args| args.inline_software)
-                .map(|args| (&args.buffer, args.offset));
+                .map(|args| (&args.buffer, args.offset, args.output_layer));
             let guest_bounds = if captured.is_none() {
                 geometry_bounds
             } else {
@@ -1576,6 +1621,7 @@ impl Renderer {
                 raw_pull: indirect.raw_pull,
                 demand_vertex: indirect.demand_vertex,
                 inline_software: false,
+                output_layer: [0; 2],
             });
         }
         if draw.instances.start != 0
@@ -1614,6 +1660,7 @@ impl Renderer {
             raw_pull: None,
             demand_vertex: None,
             inline_software: false,
+            output_layer: [0; 2],
         })
     }
 

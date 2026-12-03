@@ -38,7 +38,8 @@ struct SoftwareParams {
     constant_color: vec4<f32>,
     assembly: vec4<u32>,
     raster_state: vec4<u32>,
-    primitive_ids: vec4<u32>,
+    primitive_ids: vec3<u32>,
+    output_layer: u32,
     row_bounds: vec4<u32>,
     targets: array<SoftwareColorTarget, SOFTWARE_COLOR_SLOTS>,
 }
@@ -114,6 +115,7 @@ fn software_setup(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_wor
 
 fn software_build_primitive(row: u32) -> SoftwarePrimitive {
     var empty: SoftwarePrimitive;
+    if !software_accepts_layer(row) { return empty; }
     let region_index = software_region_index(row);
     let region = software_region(region_index);
     if SOFTWARE_ROUTES_VIEWPORTS && any(region.clip.xy >= region.clip.zw) {

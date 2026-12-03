@@ -907,7 +907,7 @@ impl<'a> Inputs<'a> {
         storage: u32,
         uniforms: u32,
     ) -> Result<()> {
-        if self.textures > renderer.limits.max_storage_textures_per_shader_stage
+        if self.storage_texture_count() > renderer.limits.max_storage_textures_per_shader_stage
             || storage + self.atomic_buffer_count()
                 > renderer.limits.max_storage_buffers_per_shader_stage
             || uniforms + self.uniform_count()

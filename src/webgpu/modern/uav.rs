@@ -87,16 +87,20 @@ pub(super) fn layout(
 fn counter_views<'a>(
     draw: &'a Draw<'_>,
 ) -> impl Iterator<Item = (usize, Option<&'a BufferMemory>)> + Clone {
-    (0..UAV_SLOTS)
-        .filter(|&slot| draw.pipeline.pixel_uav_counter_mask() & (1 << slot) != 0)
-        .map(|slot| {
-            let counter = draw
-                .pixel_uavs
-                .get(slot)
-                .and_then(Option::as_ref)
-                .and_then(|view| view.counter.as_ref());
-            (slot, counter)
-        })
+    let mut remaining = draw.pipeline.pixel_uav_counter_mask();
+    std::iter::from_fn(move || {
+        if remaining == 0 {
+            return None;
+        }
+        let slot = remaining.trailing_zeros() as usize;
+        remaining &= remaining - 1;
+        let counter = draw
+            .pixel_uavs
+            .get(slot)
+            .and_then(Option::as_ref)
+            .and_then(|view| view.counter.as_ref());
+        Some((slot, counter))
+    })
 }
 
 impl Renderer {
@@ -167,7 +171,8 @@ impl Renderer {
         {
             return Err(RenderError::Unsupported);
         }
-        let mut ids = [None; UAV_SLOTS];
+        let mut ids = [0; UAV_SLOTS];
+        let mut bound = 0;
         for usage in &draw.pipeline.pixel_uavs {
             let slot = usage.slot as usize;
             let Some(view) = draw.pixel_uavs.get(slot).and_then(Option::as_ref) else {
@@ -183,7 +188,7 @@ impl Renderer {
             } else {
                 storage_range(view, usage.access, &self.limits)?;
             }
-            if ids.contains(&Some(id))
+            if ids[..bound].contains(&id)
                 || draw
                     .streams
                     .iter()
@@ -209,7 +214,8 @@ impl Renderer {
             {
                 return Err(RenderError::InvalidCall);
             }
-            ids[slot] = Some(id);
+            ids[bound] = id;
+            bound += 1;
         }
         if counters.clone().any(|(slot, counter)| {
             draw.pixel_uavs.get(slot).is_some_and(Option::is_some)

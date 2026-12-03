@@ -263,7 +263,10 @@ impl ContextState {
             )
             .map_err(shader_error)?;
         }
-        if gs.is_some() || tessellation.is_some() {
+        if gs.is_some()
+            || tessellation.is_some()
+            || geometry_plan.is_some() && vertex.has_unordered_access()
+        {
             let textures = [Some(vertex.as_ref()), pixel.map(Rc::as_ref), gs, ds]
                 .into_iter()
                 .flatten()

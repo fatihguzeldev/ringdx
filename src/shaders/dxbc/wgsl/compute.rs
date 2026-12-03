@@ -247,6 +247,16 @@ pub(in crate::shaders::dxbc) fn emit_compute_buffer_arena(
     buffers: impl Iterator<Item = StorageUse>,
     paged: bool,
 ) {
+    emit_capture_arena_srvs(result, stage, buffers, paged, "cs_bounds");
+}
+
+pub(super) fn emit_capture_arena_srvs(
+    result: &mut String,
+    stage: Stage,
+    buffers: impl Iterator<Item = StorageUse>,
+    paged: bool,
+    bounds: &str,
+) {
     emit_read_only_arena(
         result,
         0,
@@ -259,7 +269,7 @@ pub(in crate::shaders::dxbc) fn emit_compute_buffer_arena(
             result,
             &shader_storage_label(stage, Storage::External(buffer)),
             ("cs_srv_arena", paged),
-            &format!("cs_bounds[{}]", buffer.slot),
+            &format!("{bounds}[{}]", buffer.slot),
             buffer.kind,
             false,
             false,
@@ -280,7 +290,7 @@ pub(super) fn emit_read_only_arena(
         writeln!(
             result,
             "@group({group}) @binding({binding}) var {name}: texture_2d_array<u32>;
-fn dx_arena_read(planes: texture_2d_array<u32>, word: u32) -> u32 {{
+fn dx_arena_read_{name}(planes: texture_2d_array<u32>, word: u32) -> u32 {{
     let origin = vec2<i32>(i32(word % {edge}u), i32((word / {edge}u) % {edge}u));
     return textureLoad(planes, origin, i32(word / {words}u), 0).x;
 }}"
@@ -457,7 +467,7 @@ fn emit_access(
     };
     let item = format!("{buffer}[span.x + lane]");
     let read = if paged {
-        format!("dx_arena_read({buffer}, span.x + lane)")
+        format!("dx_arena_read_{buffer}({buffer}, span.x + lane)")
     } else if atomic {
         format!("atomicLoad(&{item})")
     } else {
@@ -467,7 +477,7 @@ fn emit_access(
         StorageKind::Typed { component, .. } => {
             let item = format!("{buffer}[byte_index >> 2u]");
             let word = if paged {
-                format!("dx_arena_read({buffer}, {bounds}.x + (byte_index >> 2u))")
+                format!("dx_arena_read_{buffer}({buffer}, {bounds}.x + (byte_index >> 2u))")
             } else if atomic {
                 format!("atomicLoad(&{item})")
             } else {

@@ -159,7 +159,6 @@ const CAPTURE_INPUT_SLOT: u32 = BUFFER_SRV_SLOTS as u32;
 const CAPTURE_INPUT_BOUNDS: u32 = BUFFER_SRV_SLOTS as u32 + 8;
 pub(crate) const COMPUTE_BOUNDS_COUNT: usize = CAPTURE_INPUT_BOUNDS as usize + 1;
 const CAPTURE_INPUT_BINDING: u32 = 153;
-#[cfg(target_arch = "wasm32")]
 pub(crate) const CAPTURE_SRV_ARENA_BINDING: u32 = 152;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1144,7 +1143,7 @@ impl Shader {
         &self,
         buffer_arena: PixelBufferArena,
         coalesced_constants: u32,
-        inline_vertex: Option<&Shader>,
+        inline_vertex: Option<(&Shader, PixelBufferArena)>,
     ) -> Result<String, ShaderError> {
         if self.stage != Stage::Pixel {
             return Err(ShaderError::invalid(
@@ -1163,7 +1162,11 @@ impl Shader {
     #[cfg(target_arch = "wasm32")]
     pub(crate) fn supports_software_inline_vertex(&self) -> bool {
         self.stage == Stage::Vertex
-            && self.program.storage.is_empty()
+            && self
+                .program
+                .storage
+                .iter()
+                .all(|usage| usage.access == StorageAccess::ReadOnly)
             && self.program.textures.is_empty()
             && self.program.samplers.is_empty()
             && !self.uses_texture_metadata()

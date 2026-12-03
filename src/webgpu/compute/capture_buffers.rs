@@ -72,7 +72,7 @@ pub(in crate::webgpu) fn requires_individual_paging(
         })
 }
 
-pub(super) fn requires_paging(
+pub(in crate::webgpu) fn requires_paging(
     declarations: impl Iterator<Item = StorageUse>,
     views: &[Option<StorageView>],
     limits: &wgpu::Limits,
@@ -109,6 +109,21 @@ struct Copy {
 }
 
 impl Arena {
+    pub(in crate::webgpu) fn entry(&self) -> wgpu::BindGroupEntry<'_> {
+        let resource = match &self.backing {
+            Backing::Buffer(buffer) => wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                buffer,
+                offset: 0,
+                size: wgpu::BufferSize::new(self.size),
+            }),
+            Backing::Texture(paged) => wgpu::BindingResource::TextureView(&paged.view),
+        };
+        wgpu::BindGroupEntry {
+            binding: CAPTURE_SRV_ARENA_BINDING,
+            resource,
+        }
+    }
+
     pub(super) fn binding(&self) -> Option<BoundBuffer> {
         Some(BoundBuffer {
             binding: CAPTURE_SRV_ARENA_BINDING,
@@ -269,7 +284,7 @@ impl Renderer {
             ResourceStage::Hull => 2,
             ResourceStage::Domain => 3,
             ResourceStage::Pixel => 4,
-            _ => unreachable!("buffer arena for a compute pipeline"),
+            ResourceStage::Vertex => 5,
         };
         if bytes > limit || paging == Paging::Required {
             let layers = (bytes / 4).div_ceil(PAGE_WORDS) as u32;

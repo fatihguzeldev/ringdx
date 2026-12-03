@@ -3,7 +3,8 @@ use super::{
     emit_registers, scoped_constant,
 };
 use crate::shaders::dxbc::{
-    PixelBufferArena, SOFTWARE_CONSTANT_ARENA_BINDING, SOFTWARE_VERTEX_CONSTANTS_BINDING, Shader,
+    BUFFER_SRV_SLOTS, PixelBufferArena, SOFTWARE_CONSTANT_ARENA_BINDING,
+    SOFTWARE_VERTEX_CONSTANTS_BINDING, STORAGE_BOUNDS_BINDING, Shader,
 };
 use std::fmt::Write;
 
@@ -13,9 +14,9 @@ pub(in crate::shaders::dxbc) fn emit_software_fragment(
     shader: &Shader,
     buffer_arena: PixelBufferArena,
     coalesced_constants: u32,
-    inline_vertex: Option<&Shader>,
+    inline_vertex: Option<(&Shader, PixelBufferArena)>,
 ) -> String {
-    let numeric = [shader, inline_vertex.unwrap_or(shader)];
+    let numeric = [shader, inline_vertex.map_or(shader, |(vertex, _)| vertex)];
     let stage_count = 1 + usize::from(inline_vertex.is_some());
     emit_software_fragment_with_stages(
         shader,
@@ -30,14 +31,26 @@ pub(super) fn emit_software_fragment_with_stages(
     shader: &Shader,
     buffer_arena: PixelBufferArena,
     coalesced_constants: u32,
-    inline_vertex: Option<&Shader>,
+    inline_vertex: Option<(&Shader, PixelBufferArena)>,
     numeric: &[&Shader],
 ) -> String {
     let mut source = String::new();
     emit_constants(&mut source, shader);
     emit_numeric_helpers(&mut source, numeric);
-    if let Some(vertex) = inline_vertex {
+    if let Some((vertex, vertex_buffers)) = inline_vertex {
         emit_inline_vertex(&mut source, vertex);
+        if vertex_buffers == PixelBufferArena::Direct {
+            super::compute::emit_raster_buffer_srvs(&mut source, vertex, 0);
+        } else {
+            writeln!(source, "@group(0) @binding({STORAGE_BOUNDS_BINDING}) var<uniform> dx_vertex_bounds: array<{BITS}, {BUFFER_SRV_SLOTS}>;").unwrap();
+            super::compute::emit_capture_arena_srvs(
+                &mut source,
+                vertex.stage,
+                vertex.program.storage.iter().copied(),
+                vertex_buffers == PixelBufferArena::Paged,
+                "dx_vertex_bounds",
+            );
+        }
     }
     if buffer_arena == PixelBufferArena::Direct {
         super::compute::emit_storage_bindings(&mut source, shader, 1);

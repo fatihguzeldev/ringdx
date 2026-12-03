@@ -48,8 +48,8 @@ pub(super) struct State {
     padded: Vec<PaddedUniform>,
     null_storage: HashMap<u32, wgpu::Buffer>,
     counter_scratch: Option<wgpu::Buffer>,
-    buffer_srvs: [Option<wgpu::Buffer>; 5],
-    paged_buffer_srvs: [Option<capture_buffers::Paged>; 5],
+    buffer_srvs: [Option<wgpu::Buffer>; 6],
+    paged_buffer_srvs: [Option<capture_buffers::Paged>; 6],
     commands: Vec<Command>,
     statistics: Option<wgpu::ComputePipeline>,
 }

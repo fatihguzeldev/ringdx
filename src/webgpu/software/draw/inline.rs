@@ -4,8 +4,14 @@ use crate::{
         modern::{BufferData, Draw, VertexFormat},
         programmable::{Assembly, IndexWidth},
     },
-    shaders::dxbc::{BUFFER_SRV_PAGE_EDGE, Shader, SystemValue},
-    webgpu::modern::{InlineArena, InlineArenaMode},
+    shaders::dxbc::{
+        BUFFER_SRV_PAGE_EDGE, BUFFER_SRV_SLOTS, PixelBufferArena, ResourceStage,
+        STORAGE_BOUNDS_BINDING, Shader, SystemValue, raster_srv_binding,
+    },
+    webgpu::{
+        compute::{capture_buffers, stage_buffers},
+        modern::{InlineArena, InlineArenaMode},
+    },
 };
 use std::{fmt::Write, rc::Rc};
 
@@ -73,6 +79,16 @@ pub(super) struct DrawBindings {
     index: Option<wgpu::Buffer>,
     params: Option<wgpu::Buffer>,
     arena: Option<Rc<InlineArena>>,
+    vertex_buffers: Option<VertexBuffers>,
+}
+
+enum VertexBuffers {
+    Direct(stage_buffers::BufferSrvs),
+    Packed(capture_buffers::Arena, wgpu::Buffer),
+}
+
+pub(super) fn direct_vertex_buffers_fit(limits: &wgpu::Limits) -> bool {
+    raster_srv_binding(0, BUFFER_SRV_SLOTS as u32) < limits.max_bindings_per_bind_group
 }
 
 impl DrawBindings {
@@ -82,7 +98,7 @@ impl DrawBindings {
         draw: &Draw<'_>,
         source: &wgpu::Buffer,
         offset: u64,
-        mode: Mode,
+        (mode, vertex_mode): (Mode, PixelBufferArena),
     ) -> Result<Self> {
         let size = if draw.indices.is_some() { 20 } else { 16 };
         let aligned = offset.is_multiple_of(u64::from(
@@ -131,7 +147,35 @@ impl DrawBindings {
             index: None,
             params: None,
             arena: None,
+            vertex_buffers: None,
         };
+        let declarations = &draw.pipeline.buffer_srvs[0];
+        if !declarations.is_empty() && !matches!(mode, Mode::Tessellation { .. }) {
+            let views = draw.buffer_srvs[0];
+            bindings.vertex_buffers = Some(if vertex_mode == PixelBufferArena::Direct {
+                let slots = [
+                    raster_srv_binding(0, 0),
+                    raster_srv_binding(0, BUFFER_SRV_SLOTS as u32),
+                ];
+                VertexBuffers::Direct(renderer.buffer_srv_resources(declarations, views, slots)?)
+            } else {
+                let mut bounds = [[0; 4]; BUFFER_SRV_SLOTS];
+                let arena = renderer.compute_buffer_arena(
+                    ResourceStage::Vertex,
+                    declarations.iter().copied(),
+                    views,
+                    Vec::new(),
+                    &mut bounds,
+                    if vertex_mode == PixelBufferArena::Paged {
+                        capture_buffers::Paging::Required
+                    } else {
+                        capture_buffers::Paging::Disabled
+                    },
+                )?;
+                arena.gather(encoder);
+                VertexBuffers::Packed(arena, uniform(&renderer.device, bounds.as_flattened()))
+            });
+        }
         if let Mode::Arena { arena, .. } = mode {
             let cached = renderer
                 .software
@@ -207,6 +251,17 @@ impl DrawBindings {
                 size: wgpu::BufferSize::new(self.size),
             }),
         });
+        match &self.vertex_buffers {
+            Some(VertexBuffers::Direct(buffers)) => entries.extend(buffers.entries()),
+            Some(VertexBuffers::Packed(arena, bounds)) => entries.extend([
+                arena.entry(),
+                wgpu::BindGroupEntry {
+                    binding: STORAGE_BOUNDS_BINDING,
+                    resource: bounds.as_entire_binding(),
+                },
+            ]),
+            None => {}
+        }
         if let Some(arena) = &self.arena {
             arena.append(entries, 5, 0);
             return;

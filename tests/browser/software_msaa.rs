@@ -2477,13 +2477,22 @@ impl Probe {
             ctx.set_render_target(Some(&rtv)).map_err(js)?;
             ctx.set_pixel_shader(Some(&pixel)).map_err(js)?;
 
+            let packet_desc = BufferDesc { byte_width: 16, bind: BufferBind(0), usage: BufferUsage::Default };
+            let source = device.create_buffer(
+                BufferDesc { bind: BufferBind::VERTEX, ..packet_desc },
+                Some(bytemuck::bytes_of(&[3u32, 1, 0, 0])),
+            ).map_err(js)?;
+            let packet = device.create_indirect_buffer(packet_desc, None, None).map_err(js)?;
+            ctx.copy_buffer_with_renderer(renderer, &packet, &source).map_err(js)?;
             let draws = [
-                (false, None, 84),
-                (true, None, 84),
-                (true, Some(&highest_view), 92),
-                (true, None, 84),
+                (false, false, None, 84),
+                (false, true, None, 84),
+                (false, true, Some(&highest_view), 92),
+                (false, true, None, 84),
+                (true, true, Some(&highest_view), 92),
+                (true, true, None, 84),
             ];
-            for (counted, last_slot, green) in draws {
+            for (opaque, counted, last_slot, green) in draws {
                 ctx.set_stage_buffer_resource(ResourceStage::Vertex, 127, last_slot)
                     .map_err(js)?;
                 if last_slot.is_some() {
@@ -2499,9 +2508,18 @@ impl Probe {
                 if let Some(query) = &query {
                     ctx.begin_occlusion_query(query).map_err(js)?;
                 }
-                ctx.draw(renderer, 3, 0).map_err(|err| {
-                    js(format!("VS 14 constants + {} buffers with counted={counted}: {err:?}", vertex_slots.len()))
+                let reads = renderer.statistics().readbacks;
+                let result = if opaque {
+                    ctx.draw_instanced_indirect(renderer, &packet, 0)
+                } else {
+                    ctx.draw(renderer, 3, 0)
+                };
+                result.map_err(|err| {
+                    js(format!("VS 14 constants + {} buffers with opaque={opaque}, counted={counted}: {err:?}", vertex_slots.len()))
                 })?;
+                if renderer.statistics().readbacks != reads {
+                    return Err(js("Software vertex buffer SRVs triggered a hidden readback"));
+                }
                 if let Some(query) = &query {
                     ctx.end_occlusion_query(renderer, query).map_err(js)?;
                 }

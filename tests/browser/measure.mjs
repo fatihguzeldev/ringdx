@@ -621,6 +621,24 @@ async function run() {
     await verify(candidate, "verify_timestamp_queries", () => queryReads);
     await verify(candidate, "verify_d3d11_timestamps", () => queryReads);
     await verify(candidate, "verify_d3d11_predication", () => queryReads);
+    let autoSubmissions = 0;
+    let autoBufferBytes = 0;
+    const submitAuto = GPUQueue.prototype.submit;
+    const createAutoBuffer = GPUDevice.prototype.createBuffer;
+    GPUQueue.prototype.submit = function (...args) {
+      autoSubmissions++;
+      return submitAuto.apply(this, args);
+    };
+    GPUDevice.prototype.createBuffer = function (descriptor) {
+      autoBufferBytes += descriptor.size;
+      return createAutoBuffer.call(this, descriptor);
+    };
+    try {
+      await verify(candidate, "verify_draw_auto_resident_geometry", () => [autoSubmissions, autoBufferBytes, mapRequests]);
+    } finally {
+      GPUQueue.prototype.submit = submitAuto;
+      GPUDevice.prototype.createBuffer = createAutoBuffer;
+    }
     await verify(candidate, "verify_null_geometry_stream_output", () => mapRequests);
     await verify(candidate, "verify_opaque_null_patch_stream_output", () => mapRequests);
     await verify(candidate, "verify_opaque_wide_stream_output", () => mapRequests);

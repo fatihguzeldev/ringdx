@@ -1143,7 +1143,9 @@ impl Renderer {
         {
             return result;
         }
-        if (draw.tessellation.is_some() || self.uses_software_raster(draw, scopes, false))
+        if (draw.geometry.is_some()
+            || draw.tessellation.is_some()
+            || self.uses_software_raster(draw, scopes, false))
             && self.can_inline_software_indirect(draw)
         {
             return self.render_opaque_software(draw, arguments, 0, scopes);

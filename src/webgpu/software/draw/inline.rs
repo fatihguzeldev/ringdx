@@ -391,22 +391,7 @@ impl DrawBindings {
             }
         }
         if let Some(arena) = mode.arena() {
-            let layouts = input_layouts(draw);
-            let cached = renderer
-                .software
-                .draw
-                .inline_arena
-                .as_ref()
-                .filter(|prepared| prepared.matches(draw, layouts, arena))
-                .cloned();
-            bindings.arena = Some(if let Some(cached) = cached {
-                cached
-            } else {
-                let prepared =
-                    Rc::new(renderer.software_inline_arena(draw, layouts, arena, encoder)?);
-                renderer.software.draw.inline_arena = Some(prepared.clone());
-                prepared
-            });
+            bindings.arena = Some(prepare_input_arena(renderer, draw, arena, encoder)?);
             return Ok(bindings);
         }
         let mut values = Vec::new();
@@ -519,6 +504,27 @@ impl DrawBindings {
     }
 }
 
+pub(in crate::webgpu) fn prepare_input_arena(
+    renderer: &mut Renderer,
+    draw: &Draw<'_>,
+    arena: InlineArenaMode,
+    encoder: &mut wgpu::CommandEncoder,
+) -> Result<Rc<InlineArena>> {
+    let layouts = input_layouts(draw);
+    let cached = renderer
+        .software
+        .draw
+        .inline_arena
+        .as_ref()
+        .filter(|prepared| prepared.matches(draw, layouts, arena));
+    if let Some(cached) = cached {
+        return Ok(cached.clone());
+    }
+    let prepared = Rc::new(renderer.software_inline_arena(draw, layouts, arena, encoder)?);
+    renderer.software.draw.inline_arena = Some(prepared.clone());
+    Ok(prepared)
+}
+
 fn source_buffer(renderer: &mut Renderer, data: &BufferData) -> Result<wgpu::Buffer> {
     match data {
         BufferData::Host(bytes) => renderer.bind_program_buffer(bytes),
@@ -585,10 +591,40 @@ pub(super) fn shader_source(draw: &Draw<'_>, shader: &Shader, mode: Mode) -> Str
 }
 
 pub(super) fn fetch_source(draw: &Draw<'_>, shader: &Shader, mode: Mode) -> String {
+    input_source(draw, shader, mode, [5, 0], "captured_arguments")
+}
+
+pub(in crate::webgpu) fn capture_fetch_source(
+    draw: &Draw<'_>,
+    shader: &Shader,
+    arena: InlineArenaMode,
+    bindings: [u32; 2],
+) -> String {
+    let mode = Mode::Arena {
+        indexed: draw.indices.is_some(),
+        arena,
+    };
+    let mut result = input_source(draw, shader, mode, bindings, "dx_capture_result.arguments");
+    result.push_str("fn dx_capture_index(row: u32) -> u32 { return inline_index(row); }\n");
+    result
+}
+
+fn input_source(
+    draw: &Draw<'_>,
+    shader: &Shader,
+    mode: Mode,
+    [metadata, data]: [u32; 2],
+    packet: &str,
+) -> String {
     let mut source = String::from(concat!(
         include_str!("../../../graphics/ia_vertex.wgsl"),
         include_str!("inline_fetch.wgsl"),
     ));
+    writeln!(
+        source,
+        "fn inline_argument(slot: u32) -> u32 {{ return {packet}[slot]; }}"
+    )
+    .unwrap();
     let layouts = input_layouts(draw);
     let indexed = mode.indexed();
     let arena = mode.arena().is_some();
@@ -604,7 +640,7 @@ pub(super) fn fetch_source(draw: &Draw<'_>, shader: &Shader, mode: Mode) -> Stri
     if params != 0 {
         writeln!(
             source,
-            "@group(0) @binding(5) var<uniform> inline_metadata: array<vec4u, {params}>;"
+            "@group(0) @binding({metadata}) var<uniform> inline_metadata: array<vec4u, {params}>;"
         )
         .unwrap();
     }
@@ -616,18 +652,18 @@ pub(super) fn fetch_source(draw: &Draw<'_>, shader: &Shader, mode: Mode) -> Stri
     if arena {
         if mode.paged() {
             let words_per_page = BUFFER_SRV_PAGE_EDGE * BUFFER_SRV_PAGE_EDGE;
-            writeln!(source, "@group(0) @binding(0) var inline_arena: texture_2d_array<u32>;
+            writeln!(source, "@group(0) @binding({data}) var inline_arena: texture_2d_array<u32>;
 fn inline_word_at(word: u32) -> u32 {{
     let xy = vec2i(i32(word % {BUFFER_SRV_PAGE_EDGE}u), i32((word / {BUFFER_SRV_PAGE_EDGE}u) % {BUFFER_SRV_PAGE_EDGE}u));
     return textureLoad(inline_arena, xy, i32(word / {words_per_page}u), 0).x;
 }}").unwrap();
         } else {
-            source.push_str("@group(0) @binding(0) var<storage, read> inline_arena: array<u32>;\nfn inline_word_at(word: u32) -> u32 { return inline_arena[word]; }\n");
+            writeln!(source, "@group(0) @binding({data}) var<storage, read> inline_arena: array<u32>;\nfn inline_word_at(word: u32) -> u32 {{ return inline_arena[word]; }}").unwrap();
         }
         source.push_str(include_str!("inline_arena.wgsl"));
     }
     if arena && indexed {
-        source.push_str("fn inline_index(row: u32) -> u32 { return inline_arena_index(captured_arguments[2] + row); }\nfn inline_cut() -> u32 { return select(65535u, 0xffffffffu, inline_metadata[32u].w == 4u); }\n");
+        source.push_str("fn inline_index(row: u32) -> u32 { return inline_arena_index(inline_argument(2u) + row); }\nfn inline_cut() -> u32 { return select(65535u, 0xffffffffu, inline_metadata[32u].w == 4u); }\n");
     } else if indexed {
         writeln!(
             source,
@@ -635,7 +671,7 @@ fn inline_word_at(word: u32) -> u32 {{
         )
         .unwrap();
         source.push_str(include_str!("../../../graphics/ia_index.wgsl"));
-        writeln!(source, "fn inline_index(row: u32) -> u32 {{ return dx_ia_index(captured_arguments[2] + row, inline_metadata[{}u]); }}\nfn inline_cut() -> u32 {{ return select(65535u, 0xffffffffu, inline_metadata[{}u].y == 4u); }}", layouts.len(), layouts.len()).unwrap();
+        writeln!(source, "fn inline_index(row: u32) -> u32 {{ return dx_ia_index(inline_argument(2u) + row, inline_metadata[{}u]); }}\nfn inline_cut() -> u32 {{ return select(65535u, 0xffffffffu, inline_metadata[{}u].y == 4u); }}", layouts.len(), layouts.len()).unwrap();
     } else {
         source.push_str("fn inline_index(row: u32) -> u32 { return row; }\nfn inline_cut() -> u32 { return 0u; }\n");
     }
@@ -683,9 +719,9 @@ fn inline_attribute_{index}(row: u32, field: u32, size: u32, format: u32, compon
                 let row = if layout.per_instance {
                     let start = if indexed { 4 } else { 3 };
                     if step == 0 {
-                        format!("captured_arguments[{start}]")
+                        format!("inline_argument({start}u)")
                     } else {
-                        format!("captured_arguments[{start}] + instance / {step}u")
+                        format!("inline_argument({start}u) + instance / {step}u")
                     }
                 } else {
                     "vertex.x".into()

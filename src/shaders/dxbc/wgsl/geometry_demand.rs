@@ -90,6 +90,7 @@ pub(in crate::shaders::dxbc) fn stream_output(
     vertex: &Shader,
     geometry: &Shader,
     input: InputTopology,
+    fetch: bool,
 ) -> Option<String> {
     let topology = geometry
         .program
@@ -99,7 +100,7 @@ pub(in crate::shaders::dxbc) fn stream_output(
         .flatten()
         .next()?;
     if matches!(input, InputTopology::Patch(_))
-        || !demand_vertex_has_only_ids(vertex)
+        || (!fetch && !demand_vertex_has_only_ids(vertex))
         || !demand_stage_uses_only_constants(vertex)
         || !demand_stage_uses_only_constants(geometry)
     {
@@ -113,19 +114,21 @@ pub(in crate::shaders::dxbc) fn stream_output(
         geometry,
         input,
         topology_arity(topology),
-        false,
+        fetch,
     );
     pack_constants(&mut result, &[vertex, geometry], 7);
     result.push_str("const dx_capture_has_geometry = true;\n");
-    finish_stream_output(&mut result);
+    finish_stream_output(&mut result, fetch);
     Some(result)
 }
 
 pub(in crate::shaders::dxbc) fn passthrough_stream_output(
     vertex: &Shader,
     input: InputTopology,
+    fetch: bool,
 ) -> Option<String> {
-    if !demand_vertex_has_only_ids(vertex) || !demand_stage_uses_only_constants(vertex) {
+    if (!fetch && !demand_vertex_has_only_ids(vertex)) || !demand_stage_uses_only_constants(vertex)
+    {
         return None;
     }
     let (arity, mapping) = match input {
@@ -168,14 +171,17 @@ fn dx_demand_geometry(primitive: u32, instance: u32) {{
 }}"
     )
     .unwrap();
-    emit_vertex(&mut source, vertex, registers, false);
+    emit_vertex(&mut source, vertex, registers, fetch);
     pack_constants(&mut source, &[vertex], 7);
-    finish_stream_output(&mut source);
+    finish_stream_output(&mut source, fetch);
     Some(source)
 }
 
-fn finish_stream_output(result: &mut String) {
-    result.push_str(include_str!("../../../graphics/ia_index.wgsl"));
+fn finish_stream_output(result: &mut String, fetch: bool) {
+    if !fetch {
+        result.push_str(include_str!("../../../graphics/ia_index.wgsl"));
+        result.push_str(include_str!("geometry_stream_index.wgsl"));
+    }
     result.push_str(include_str!("../../../graphics/stream_output_demand.wgsl"));
     result.push_str(include_str!("geometry_stream_output.wgsl"));
     result.push_str(include_str!("geometry_stream_demand.wgsl"));

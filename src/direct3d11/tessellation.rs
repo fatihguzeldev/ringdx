@@ -259,6 +259,8 @@ pub(super) fn link(
             #[cfg(target_arch = "wasm32")]
             capture_demand,
             #[cfg(target_arch = "wasm32")]
+            capture_vertex: None,
+            #[cfg(target_arch = "wasm32")]
             resident_vertex: None,
         };
         return Ok((raster, plan, Some(geometry)));

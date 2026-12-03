@@ -28,6 +28,6 @@ fn inline_decode(words: vec4u, format: u32, components: u32, default_w: u32) -> 
 }
 
 fn software_inline_vertex(raw: u32, instance: u32) -> array<vec4u, 32> {
-    let bias = captured_arguments[select(2u, 3u, SOFTWARE_INLINE_INDEXED)];
+    let bias = inline_argument(select(2u, 3u, SOFTWARE_INLINE_INDEXED));
     return dx_software_vertex(software_inline_inputs(vec2u(raw + bias, raw), instance));
 }

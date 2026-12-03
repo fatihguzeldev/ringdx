@@ -12,7 +12,6 @@ struct CaptureLayout {
 @group(0) @binding(3) var<storage, read_write> dx_capture_target1: array<u32>;
 @group(0) @binding(4) var<storage, read_write> dx_capture_target2: array<u32>;
 @group(0) @binding(5) var<storage, read_write> dx_capture_target3: array<u32>;
-@group(0) @binding(6) var<storage, read> dx_ia_indices: array<u32>;
 
 var<private> dx_capture_length: u32;
 var<private> dx_capture_previous: DemandOutputs;
@@ -112,9 +111,4 @@ fn dx_capture_primitive(primitive: u32) {
         dx_capture_length = 0u;
         dx_demand_geometry(primitive, invocation);
     }
-}
-
-fn dx_capture_index(row: u32) -> u32 {
-    let bounds = dx_capture_layout.index;
-    return dx_ia_index(dx_capture_result.arguments[2] + row, vec4u(bounds.xyz, bounds.x));
 }

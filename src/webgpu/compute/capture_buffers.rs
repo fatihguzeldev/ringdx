@@ -46,7 +46,7 @@ pub(in crate::webgpu) fn sampled_limits(
     }
 }
 
-pub(super) fn texture_layout(binding: u32) -> wgpu::BindGroupLayoutEntry {
+pub(in crate::webgpu) fn texture_layout(binding: u32) -> wgpu::BindGroupLayoutEntry {
     wgpu::BindGroupLayoutEntry {
         binding,
         visibility: wgpu::ShaderStages::COMPUTE,

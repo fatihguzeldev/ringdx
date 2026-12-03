@@ -556,6 +556,7 @@ async function run() {
     await verify(candidate, "verify_geometry_gpu_indirect", () => geometrySubmissions);
     await verify(candidate, "verify_gpu_indexed_stream_output");
     await verify(candidate, "verify_gpu_geometry_stream_constants");
+    await verify(candidate, "verify_gpu_geometry_resident_raster", true, false, true);
     for (const tessellated of [false, true]) {
       for (const attributes of [false, true]) {
         await verify(candidate, "verify_gpu_geometry_resident_raster", attributes, tessellated, false);

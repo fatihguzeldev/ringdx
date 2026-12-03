@@ -231,6 +231,8 @@ pub struct GeometryPipeline {
     #[cfg(target_arch = "wasm32")]
     pub(crate) capture_demand: Option<Rc<str>>,
     #[cfg(target_arch = "wasm32")]
+    pub(crate) capture_vertex: Option<Rc<crate::shaders::dxbc::Shader>>,
+    #[cfg(target_arch = "wasm32")]
     pub(crate) resident_vertex: Option<Rc<crate::shaders::dxbc::Shader>>,
 }
 

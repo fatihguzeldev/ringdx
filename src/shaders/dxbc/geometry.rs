@@ -178,8 +178,9 @@ impl GeometryShader {
     pub(crate) fn passthrough_capture_demand(
         vertex: &Shader,
         topology: crate::graphics::modern::InputTopology,
+        fetch: bool,
     ) -> Option<String> {
-        wgsl::geometry_demand::passthrough_stream_output(vertex, topology)
+        wgsl::geometry_demand::passthrough_stream_output(vertex, topology, fetch)
     }
 
     #[cfg(target_arch = "wasm32")]
@@ -187,8 +188,9 @@ impl GeometryShader {
         &self,
         vertex: &Shader,
         topology: crate::graphics::modern::InputTopology,
+        fetch: bool,
     ) -> Option<String> {
-        wgsl::geometry_demand::stream_output(vertex, &self.shader, topology)
+        wgsl::geometry_demand::stream_output(vertex, &self.shader, topology, fetch)
     }
 
     #[cfg(target_arch = "wasm32")]

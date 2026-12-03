@@ -6,7 +6,14 @@ use crate::{
         programmable::IndexWidth,
     },
     shaders::dxbc::{CAPTURE_SRV_ARENA_BINDING, ComputeConstantBuffer, ResourceStage},
-    webgpu::compute::{self, capture_buffers::Paging},
+    webgpu::{
+        compute::{
+            self,
+            capture_buffers::{Paging, texture_layout},
+        },
+        modern::InlineArenaMode,
+        software::{capture_fetch_source, prepare_input_arena},
+    },
 };
 use std::rc::{Rc, Weak};
 use wgpu::util::DeviceExt;
@@ -16,6 +23,7 @@ type DemandDeclaration = [[u32; 4]; 135];
 const PACKET_OFFSET: u64 = 80;
 const CAPTURE_STATE_BYTES: u64 = 144;
 const CAPTURE_MESH_BINDING: u32 = 10;
+const CAPTURE_IA_BINDINGS: [u32; 2] = [8, 6];
 
 type ConstantBindings<'a> = (&'a [ComputeConstantBuffer], &'a [Option<BufferMemory>]);
 
@@ -27,10 +35,12 @@ struct CapturePlan<'a> {
     constants_size: u64,
     index_width: u32,
     mesh: bool,
+    inputs: Option<InlineArenaMode>,
 }
 
 impl<'a> CapturePlan<'a> {
-    fn new(draw: &Draw<'a>, limits: &wgpu::Limits) -> Option<Self> {
+    fn new(renderer: &Renderer, draw: &Draw<'a>) -> Option<Self> {
+        let limits = &renderer.limits;
         let geometry = draw.geometry?;
         let source = geometry.pipeline.capture_demand.as_ref()?;
         let layout = geometry.pipeline.stream_output()?;
@@ -74,9 +84,28 @@ impl<'a> CapturePlan<'a> {
         let mesh = draw
             .tessellation
             .is_some_and(|tessellation| tessellation.pipeline.hull.resident_uses_pool());
+        let storage = 5 + u32::from(constants_size != 0) + u32::from(mesh);
+        let inputs = geometry
+            .pipeline
+            .capture_vertex
+            .as_ref()
+            .map(|_| {
+                renderer.software_inline_arena_mode(
+                    draw,
+                    &geometry.pipeline.inputs,
+                    storage < limits.max_storage_buffers_per_shader_stage,
+                )
+            })
+            .transpose()
+            .ok()?;
         if (draw.tessellation.is_some() && !draw.pipeline_statistics.is_empty())
-            || 6 + u32::from(constants_size != 0) + u32::from(mesh)
+            || storage + u32::from(inputs.is_none_or(|mode| !mode.paged()))
                 > limits.max_storage_buffers_per_shader_stage
+            || inputs.is_some_and(|mode| {
+                limits.max_bindings_per_bind_group <= CAPTURE_IA_BINDINGS[0]
+                    || limits.max_uniform_buffers_per_shader_stage < 2
+                    || mode.paged() && limits.max_sampled_textures_per_shader_stage == 0
+            })
             || (mesh
                 && (CAPTURE_MESH_BINDING >= limits.max_bindings_per_bind_group
                     || super::super::tessellation::RESIDENT_MESH_BYTES
@@ -92,8 +121,9 @@ impl<'a> CapturePlan<'a> {
             || limits.max_uniform_buffer_binding_size < size_of::<DemandDeclaration>() as u64
             || draw.indices.is_some_and(|index| {
                 !index.byte_offset.is_multiple_of(index_width)
-                    || u64::from(index.data.size()).next_multiple_of(4)
-                        > limits.max_storage_buffer_binding_size
+                    || inputs.is_none()
+                        && u64::from(index.data.size()).next_multiple_of(4)
+                            > limits.max_storage_buffer_binding_size
             })
             || layout
                 .slots
@@ -117,6 +147,7 @@ impl<'a> CapturePlan<'a> {
             constants_size,
             index_width,
             mesh,
+            inputs,
         })
     }
 }
@@ -168,7 +199,13 @@ struct DemandCapture {
     dummy: [wgpu::Buffer; 4],
     queries: [Option<wgpu::ComputePipeline>; 3],
     mesh: Option<wgpu::Buffer>,
-    programs: Vec<(Weak<str>, wgpu::ComputePipeline)>,
+    programs: Vec<DemandProgram>,
+}
+
+struct DemandProgram {
+    source: Weak<str>,
+    inputs: Option<(InlineArenaMode, bool)>,
+    pipeline: wgpu::ComputePipeline,
 }
 
 impl DemandCapture {
@@ -203,19 +240,25 @@ impl DemandCapture {
     fn pipeline(
         &mut self,
         device: &wgpu::Device,
-        source: &Rc<str>,
-        [has_constants, has_mesh]: [bool; 2],
+        plan: &CapturePlan<'_>,
+        draw: &Draw<'_>,
     ) -> wgpu::ComputePipeline {
-        if let Some((_, pipeline)) = self.programs.iter().find(|(entry, _)| {
-            entry.strong_count() != 0 && std::ptr::addr_eq(entry.as_ptr(), Rc::as_ptr(source))
+        let source = plan.source;
+        let inputs = plan.inputs.map(|mode| (mode, draw.indices.is_some()));
+        if let Some(entry) = self.programs.iter().find(|entry| {
+            entry.source.strong_count() != 0
+                && std::ptr::addr_eq(entry.source.as_ptr(), Rc::as_ptr(source))
+                && entry.inputs == inputs
         }) {
-            return pipeline.clone();
+            return entry.pipeline.clone();
         }
-        self.programs.retain(|(entry, _)| entry.strong_count() != 0);
+        self.programs
+            .retain(|entry| entry.source.strong_count() != 0);
         if self.programs.len() == 4 {
             self.programs.remove(0);
         }
-        let layout = (has_constants || has_mesh).then(|| {
+        let has_constants = plan.constants_size != 0;
+        let layout = (has_constants || plan.mesh || inputs.is_some()).then(|| {
             use wgpu::BufferBindingType::{Storage, Uniform};
             let read = Storage { read_only: true };
             let write = Storage { read_only: false };
@@ -226,12 +269,20 @@ impl DemandCapture {
                 compute::buffer_layout(3, write, 4),
                 compute::buffer_layout(4, write, 4),
                 compute::buffer_layout(5, write, 4),
-                compute::buffer_layout(6, read, 4),
             ];
+            let [metadata, data] = CAPTURE_IA_BINDINGS;
+            if inputs.is_some_and(|(mode, _)| mode.paged()) {
+                entries.push(texture_layout(data));
+            } else {
+                entries.push(compute::buffer_layout(data, read, 4));
+            }
+            if inputs.is_some() {
+                entries.push(compute::buffer_layout(metadata, Uniform, 33 * 16));
+            }
             if has_constants {
                 entries.push(compute::buffer_layout(7, read, 0));
             }
-            if has_mesh {
+            if plan.mesh {
                 entries.push(compute::buffer_layout(CAPTURE_MESH_BINDING, write, 4));
             }
             let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -244,22 +295,31 @@ impl DemandCapture {
                 immediate_size: 0,
             })
         });
+        let shader_source = inputs.map(|(mode, _)| {
+            let vertex = plan.geometry.pipeline.capture_vertex.as_ref().unwrap();
+            let mut wgsl = capture_fetch_source(draw, vertex, mode, CAPTURE_IA_BINDINGS);
+            wgsl.push_str(source);
+            wgsl
+        });
         let pipeline = kernel(
             device,
             "Direct3D indirect stream output",
-            source,
+            shader_source.as_deref().unwrap_or(source),
             "capture_stream_output",
             layout.as_ref(),
         );
-        self.programs
-            .push((Rc::downgrade(source), pipeline.clone()));
+        self.programs.push(DemandProgram {
+            source: Rc::downgrade(source),
+            inputs,
+            pipeline: pipeline.clone(),
+        });
         pipeline
     }
 }
 
 impl Renderer {
     pub(in crate::webgpu) fn can_encode_geometry_stream(&self, draw: &Draw<'_>) -> bool {
-        CapturePlan::new(draw, &self.limits).is_some()
+        CapturePlan::new(self, draw).is_some()
     }
 
     pub(in crate::webgpu) fn render_geometry_stream_indirect(
@@ -279,7 +339,7 @@ impl Renderer {
         offset: u32,
         realize: impl FnOnce(&mut Self) -> Result<wgpu::Buffer>,
     ) -> Option<Result<()>> {
-        let plan = CapturePlan::new(draw, &self.limits)?;
+        let plan = CapturePlan::new(self, draw)?;
         if plan.layout.rasterized_stream.is_some() {
             return None;
         }
@@ -312,15 +372,17 @@ impl Renderer {
         arguments: &wgpu::Buffer,
         offset: u64,
     ) -> Result<Vec<BufferMemory>> {
+        let plan = CapturePlan::new(self, draw).ok_or(RenderError::Unsupported)?;
         let CapturePlan {
             geometry,
-            source,
             layout,
             constants,
             constants_size,
             index_width,
             mesh,
-        } = CapturePlan::new(draw, &self.limits).ok_or(RenderError::Unsupported)?;
+            inputs,
+            ..
+        } = plan;
         let words = if draw.indices.is_some() { 5 } else { 4 };
         let guarded;
         let (arguments, offset) = if let Some(predicate) = draw.predicate {
@@ -343,9 +405,13 @@ impl Renderer {
             .indices
             .map(|index| {
                 declaration[134] = [index.byte_offset, index_width, index.data.size(), measure];
-                self.geometry_source(&index.data)
+                inputs
+                    .is_none()
+                    .then(|| self.geometry_source(&index.data))
+                    .transpose()
             })
-            .transpose()?;
+            .transpose()?
+            .flatten();
         let mut next = 0;
         let mut targets = Vec::new();
         for (slot, (slot_layout, target)) in
@@ -417,6 +483,9 @@ impl Renderer {
             }
             queries.push((scope, self.realize_buffer_memory(scope)?, 2, 4));
         }
+        let inputs = inputs
+            .map(|mode| prepare_input_arena(self, draw, mode, encoder))
+            .transpose()?;
         let state = self
             .geometry
             .stream_output
@@ -424,7 +493,7 @@ impl Renderer {
         let demand = state
             .demand
             .get_or_insert_with(|| DemandCapture::new(&self.device));
-        let pipeline = demand.pipeline(&self.device, source, [constants.is_some(), mesh]);
+        let pipeline = demand.pipeline(&self.device, &plan, draw);
         let mesh = mesh.then(|| {
             demand.mesh.get_or_insert_with(|| {
                 self.device.create_buffer(&wgpu::BufferDescriptor {
@@ -464,7 +533,6 @@ impl Renderer {
             slots[1],
             slots[2],
             slots[3],
-            index,
         ]
         .into_iter()
         .enumerate()
@@ -473,6 +541,15 @@ impl Renderer {
             resource: buffer.as_entire_binding(),
         })
         .collect::<Vec<_>>();
+        let [metadata, data] = CAPTURE_IA_BINDINGS;
+        if let Some(inputs) = &inputs {
+            inputs.append(&mut entries, metadata, data);
+        } else {
+            entries.push(wgpu::BindGroupEntry {
+                binding: data,
+                resource: index.as_entire_binding(),
+            });
+        }
         if let Some(constants) = &constants {
             constants.gather(encoder);
             entries.push(wgpu::BindGroupEntry {

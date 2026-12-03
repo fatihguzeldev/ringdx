@@ -279,17 +279,21 @@ pub(super) fn link(
         None
     };
     #[cfg(target_arch = "wasm32")]
-    let capture_demand = if inputs.is_empty() && program.stream_output.is_some() {
+    let capture_demand = if program.stream_output.is_some() {
+        let fetch = !inputs.is_empty();
         match &stage {
-            GeometryStage::Shader(shader) => shader.capture_demand(vertex, topology),
+            GeometryStage::Shader(shader) => shader.capture_demand(vertex, topology, fetch),
             GeometryStage::Passthrough(_) => {
-                dxbc::GeometryShader::passthrough_capture_demand(vertex, topology)
+                dxbc::GeometryShader::passthrough_capture_demand(vertex, topology, fetch)
             }
         }
         .map(Rc::from)
     } else {
         None
     };
+    #[cfg(target_arch = "wasm32")]
+    let capture_vertex =
+        (capture_demand.is_some() && !inputs.is_empty()).then(|| Rc::new(vertex.clone()));
     #[cfg(target_arch = "wasm32")]
     let resident_vertex = program
         .stream_output
@@ -315,6 +319,8 @@ pub(super) fn link(
             demand,
             #[cfg(target_arch = "wasm32")]
             capture_demand,
+            #[cfg(target_arch = "wasm32")]
+            capture_vertex,
             #[cfg(target_arch = "wasm32")]
             resident_vertex,
         },

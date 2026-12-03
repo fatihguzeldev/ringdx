@@ -205,6 +205,7 @@ pub(in crate::shaders::dxbc) fn link(
         source.push_str(include_str!("../../../graphics/ia_index.wgsl"));
         source.push_str(include_str!("../../../graphics/stream_output_demand.wgsl"));
         source.push_str(include_str!("geometry_stream_output.wgsl"));
+        source.push_str(include_str!("geometry_stream_index.wgsl"));
         source.push_str(include_str!("geometry_stream_tessellated.wgsl"));
     } else if let Some((geometry, topology, stream, mode)) = geometry {
         super::geometry_demand::emit_composed_resident(

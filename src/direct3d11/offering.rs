@@ -337,7 +337,15 @@ impl Offers {
         })
     }
 
-    pub fn discard(&self, renderer: &mut impl Renderer, required_bytes: u64) -> Result<u64> {
+    pub fn discard(
+        &self,
+        renderer: &mut impl Renderer,
+        required_bytes: u64,
+        adapter: Option<&dxgi::Adapter>,
+    ) -> Result<u64> {
+        if required_bytes == 0 {
+            return Ok(0);
+        }
         let mut eligible = Vec::new();
         {
             let mut records = self.records.borrow_mut();
@@ -346,9 +354,11 @@ impl Offers {
                 .try_reserve_exact(records.len())
                 .map_err(|_| Error::OUT_OF_MEMORY)?;
             eligible.extend(records.iter().filter_map(|(id, offer)| {
-                offer
-                    .can_discard()
-                    .then_some((*id, offer.priority, offer.order))
+                let matches = adapter.is_none_or(|requested| {
+                    let offered = offer.backend.adapter();
+                    offered.desc().luid == requested.desc().luid && offered.same_session(requested)
+                });
+                (matches && offer.can_discard()).then_some((*id, offer.priority, offer.order))
             }));
         }
         eligible.sort_unstable_by_key(|(_, priority, order)| (*priority, *order));
@@ -418,7 +428,7 @@ impl super::SharedTextures {
         renderer: &mut impl Renderer,
         bytes_to_release: u64,
     ) -> Result<u64> {
-        self.offers.discard(renderer, bytes_to_release)
+        self.offers.discard(renderer, bytes_to_release, None)
     }
 
     pub async fn reclaim_resources(

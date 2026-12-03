@@ -121,10 +121,10 @@ impl Process {
                 let dxgi = device.dxgi_device();
                 match dxgi.trim(renderer) {
                     Ok(()) => {
-                        let pressure =
-                            host.dxgi_offered_memory_pressure(dxgi.adapter().desc().luid);
+                        let adapter = dxgi.adapter();
+                        let pressure = host.dxgi_offered_memory_pressure(adapter.desc().luid);
                         if pressure != 0 {
-                            self.discard_offered_dxgi_resources(renderer, pressure)?;
+                            self.discard_offered_dxgi_resources(renderer, adapter, pressure)?;
                         }
                         Ok(0)
                     }

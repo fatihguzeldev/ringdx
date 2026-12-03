@@ -12,10 +12,12 @@ impl Process {
     pub fn discard_offered_dxgi_resources(
         &self,
         renderer: &mut impl Renderer,
+        adapter: &crate::dxgi::Adapter,
         bytes: u64,
     ) -> Result<u64> {
         self.shared_textures
-            .discard_offered_resources(renderer, bytes)
+            .offers
+            .discard(renderer, bytes, Some(adapter))
     }
 
     pub(super) async fn dxgi_device2_call(

@@ -1465,13 +1465,14 @@ impl Probe {
         &mut self,
         over_capacity: bool,
         float_exchange: bool,
+        exercise_layer_reuse: bool,
         maps: &js_sys::Function,
     ) -> Result<(), JsValue> {
         use ringdx::{
             direct3d11::{
                 BufferBind, BufferDesc, BufferLayout, BufferUsage, CpuAccess, Device,
                 InputElement, MapMode, OutputUav, OutputUavSlot, Texture2DDesc, TextureBind,
-                TextureUsage,
+                TextureData, TextureUsage,
             },
             dxgi::{AdapterDesc, Factory},
             graphics::{Cull, Rect, TypedFormat, modern::{VertexFormat, Viewport}, programmable::Assembly},
@@ -1554,8 +1555,19 @@ impl Probe {
         context.begin_occlusion_query(&query).map_err(js)?;
         context.draw_instanced_indirect(renderer, &packet, 0)
             .map_err(|error| js(format!("Dependent typed UAV draw: {error:?}")))?;
-        context.end_occlusion_query(renderer, &query).map_err(js)?;
         let empty = [OutputUavSlot { view: None, initial_count: u32::MAX }; 3];
+        if exercise_layer_reuse {
+            context.draw_instanced_indirect(renderer, &packet, 0).map_err(js)?;
+            context.set_output_merger(Some((&[], None)), Some((1, &empty))).map_err(js)?;
+            let replacement = device.create_texture_2d(Texture2DDesc {
+                width: 1, height: 1, bind: TextureBind::SHADER_RESOURCE, ..typed_desc
+            }, Some(&[TextureData { bytes: &101u32.to_le_bytes(), row_pitch: 4 }])).map_err(js)?;
+            context.copy_texture_region_at_layer(renderer, (&images[0], 0, 1, [0, 0]),
+                (&replacement, 0, 0, None)).map_err(js)?;
+            context.set_output_merger(Some((&[Some(&rtv)], None)), Some((1, &slots))).map_err(js)?;
+            context.draw_instanced_indirect(renderer, &packet, 0).map_err(js)?;
+        }
+        context.end_occlusion_query(renderer, &query).map_err(js)?;
         context.set_output_merger(Some((&[], None)), Some((1, &empty))).map_err(js)?;
 
         let result_desc = BufferDesc {
@@ -1598,8 +1610,8 @@ impl Probe {
         }
 
         let samples = observe_query(renderer, || context.get_occlusion_query_data(&query)).await?;
-        if samples != Some(4) {
-            return Err(js(format!("Dependent typed UAV draw expected four samples, got {samples:?}")));
+        if samples != Some(if exercise_layer_reuse { 12 } else { 4 }) {
+            return Err(js(format!("Dependent typed UAV draws counted the wrong number of samples: {samples:?}")));
         }
         let mapped = context.map_buffer_with_renderer(renderer, &staging, MapMode::Read).await.map_err(js)?;
         let mut actual = mapped.bytes().unwrap().chunks_exact(4)
@@ -1612,6 +1624,8 @@ impl Probe {
             actual[..3] == [4, 10, 10]
                 && actual[3..5].iter().all(|bits| f32::from_bits(*bits).is_nan())
                 && actual[5..] == [0, 0, 0, 0, 0x7fc1_2345, 0x7fc1_2345]
+        } else if exercise_layer_reuse {
+            actual == [105, 30, 30, 14, 14, 0, 0, 0, 0, 7, 7]
         } else {
             actual == [4, 10, 10, 14, 14, 0, 0, 0, 0, 7, 7]
         };

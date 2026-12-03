@@ -1,7 +1,7 @@
 use super::super::{Renderer, Result, image, software, typed};
 use crate::{
     graphics::{
-        Image, PixelFormat, RenderError,
+        Image, PixelFormat, RenderError, WeakImage,
         modern::{Dispatch, Draw, StorageTexture, StorageTextureView},
     },
     shaders::dxbc::{
@@ -9,6 +9,11 @@ use crate::{
         STORAGE_TEXTURE_METADATA, StorageTextureFormat, StorageTextureUse, TextureComponent,
         TextureDimension,
     },
+};
+use std::{
+    cell::{Cell, RefCell},
+    collections::HashSet,
+    rc::Rc,
 };
 use wgpu::{
     StorageTextureAccess as Access, TextureFormat as W, TextureFormatFeatureFlags as Flags,
@@ -140,6 +145,11 @@ impl Format {
         }
     }
 
+    fn needs_shadow(self, dimension: TextureDimension) -> bool {
+        !matches!(dimension, TextureDimension::D1 | TextureDimension::D2)
+            || self.storage_format() != self.0
+    }
+
     fn buffer_texel_bytes(self, binding: StorageTextureUse) -> Option<u32> {
         if binding.dimensions_only() {
             return None;
@@ -198,7 +208,7 @@ pub(in crate::webgpu) struct Resources {
     images: [Vec<u64>; 8],
     views: Vec<(u32, wgpu::TextureView)>,
     metadata: Option<wgpu::Buffer>,
-    layers: Vec<Transfer>,
+    layers: Vec<Rc<Transfer>>,
     atomics: Option<atomic::Arena>,
 }
 
@@ -231,15 +241,27 @@ impl Resources {
     pub(super) fn scratch_bytes(&self) -> u64 {
         self.layers
             .iter()
-            .map(Transfer::scratch_bytes)
+            .map(|layer| layer.scratch_bytes())
             .chain(self.atomics.iter().map(atomic::Arena::scratch_bytes))
             .chain(self.metadata.iter().map(wgpu::Buffer::size))
             .sum()
     }
 
     pub(in crate::webgpu) fn copy_in(&self, encoder: &mut wgpu::CommandEncoder) {
+        self.copy_in_from(encoder, None);
+    }
+
+    pub(in crate::webgpu) fn copy_in_ordered(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        renderer: &Renderer,
+    ) {
+        self.copy_in_from(encoder, Some(renderer));
+    }
+
+    fn copy_in_from(&self, encoder: &mut wgpu::CommandEncoder, renderer: Option<&Renderer>) {
         for transfer in &self.layers {
-            transfer.copy(encoder, true);
+            transfer.copy(encoder, true, renderer);
         }
         if let Some(atomic) = &self.atomics {
             atomic.copy(encoder, true);
@@ -249,11 +271,31 @@ impl Resources {
     pub(in crate::webgpu) fn copy_out(&self, encoder: &mut wgpu::CommandEncoder) {
         for transfer in &self.layers {
             if transfer.write {
-                transfer.copy(encoder, false);
+                transfer.copy(encoder, false, None);
             }
         }
         if let Some(atomic) = &self.atomics {
             atomic.copy(encoder, false);
+        }
+    }
+
+    pub(in crate::webgpu) fn has_ordered_residents(&self, renderer: &Renderer) -> bool {
+        self.layers.iter().all(|transfer| {
+            transfer
+                .versions
+                .iter()
+                .zip(&transfer.planes)
+                .all(|(layer, plane)| layer.resident_revision(renderer, plane).is_some())
+        })
+    }
+
+    pub(in crate::webgpu) fn publish_ordered_layers(&self, renderer: &Renderer) {
+        for transfer in &self.layers {
+            for (layer, plane) in transfer.versions.iter().zip(&transfer.planes) {
+                layer
+                    .shadow_revision
+                    .set(layer.resident_revision(renderer, plane));
+            }
         }
     }
 }
@@ -614,6 +656,28 @@ impl<'a> Inputs<'a> {
         renderer: &Renderer,
         bindings: &[StorageTextureUse],
     ) -> Result<Resources> {
+        self.prepare_resources(renderer, bindings, None)
+    }
+
+    pub(in crate::webgpu) fn draw_resources(
+        &self,
+        renderer: &Renderer,
+        bindings: &[StorageTextureUse],
+    ) -> Result<Resources> {
+        let ordered = self.uses_ordered_atomics();
+        let cache = &renderer.software.ordered_transfers;
+        if ordered {
+            cache.retain_for(self);
+        }
+        self.prepare_resources(renderer, bindings, ordered.then_some(cache))
+    }
+
+    fn prepare_resources(
+        &self,
+        renderer: &Renderer,
+        bindings: &[StorageTextureUse],
+        ordered: Option<&OrderedTransfers>,
+    ) -> Result<Resources> {
         let mut layers = Vec::new();
         let mut metadata = atomic::Metadata::default();
         let atomics = (self.atomic_buffer_count() != 0)
@@ -633,12 +697,15 @@ impl<'a> Inputs<'a> {
                 continue;
             }
             let format = self.formats[slot].unwrap();
-            let gpu = if matches!(view.dimension, TextureDimension::D1 | TextureDimension::D2)
-                && format.storage_format() == format.0
-            {
+            let gpu = if !format.needs_shadow(view.dimension) {
                 renderer.images[&view.images[0].id()].gpu.view.clone()
             } else {
-                let transfer = Transfer::new(renderer, view, format, binding.write)?;
+                let transfer = match ordered {
+                    Some(cache) if matches!(format.1, StorageTextureFormat::OrderedAtomic(_)) => {
+                        cache.layer(renderer, slot, view, format, binding.write)?
+                    }
+                    _ => Rc::new(Transfer::new(renderer, view, format, binding.write, false)?),
+                };
                 let gpu = transfer.combined.create_view(&wgpu::TextureViewDescriptor {
                     dimension: Some(view_dimension(view.dimension)),
                     ..Default::default()
@@ -714,9 +781,100 @@ fn view_dimension(dimension: TextureDimension) -> wgpu::TextureViewDimension {
 struct Transfer {
     combined: wgpu::Texture,
     planes: Vec<wgpu::Texture>,
+    dimension: TextureDimension,
     extent: wgpu::Extent3d,
     bridge: Option<TransferBridge>,
+    versions: Vec<LayerRevision>,
     write: bool,
+}
+
+struct LayerRevision {
+    owner: WeakImage,
+    shadow_revision: Cell<Option<u64>>,
+}
+
+impl LayerRevision {
+    fn resident_revision(&self, renderer: &Renderer, plane: &wgpu::Texture) -> Option<u64> {
+        let image = self.owner.upgrade()?;
+        let resident = renderer.images.get(&image.id())?;
+        (resident.gpu.texture == *plane).then(|| resident.revision.get())
+    }
+
+    fn current(&self, renderer: &Renderer, plane: &wgpu::Texture) -> bool {
+        self.shadow_revision
+            .get()
+            .is_some_and(|shadow| Some(shadow) == self.resident_revision(renderer, plane))
+    }
+}
+
+#[derive(Default)]
+pub(in crate::webgpu) struct OrderedTransfers {
+    slots: RefCell<[Option<Rc<Transfer>>; 8]>,
+}
+
+impl OrderedTransfers {
+    fn retain_for(&self, inputs: &Inputs<'_>) {
+        for (slot, cached) in self.slots.borrow_mut().iter_mut().enumerate() {
+            let used =
+                inputs.formats[slot]
+                    .zip(inputs.views[slot])
+                    .is_some_and(|(format, view)| {
+                        matches!(format.1, StorageTextureFormat::OrderedAtomic(_))
+                            && format.needs_shadow(view.dimension)
+                    });
+            if !used {
+                *cached = None;
+            }
+        }
+    }
+
+    fn layer(
+        &self,
+        renderer: &Renderer,
+        slot: usize,
+        view: StorageTexture<'_>,
+        format: Format,
+        write: bool,
+    ) -> Result<Rc<Transfer>> {
+        let mut slots = self.slots.borrow_mut();
+        let cached = &mut slots[slot];
+        if let Some(previous) = cached
+            && previous.write == write
+            && previous.combined.format() == format.storage_format()
+            && previous.dimension == view.dimension
+            && previous.planes.len() == view.images.len()
+            && previous
+                .versions
+                .iter()
+                .zip(&previous.planes)
+                .zip(view.images)
+                .all(|((version, plane), image)| {
+                    version.owner.upgrade().is_some_and(|owner| {
+                        owner.id() == image.id() && owner.format() == image.format()
+                    }) && *plane == renderer.images[&image.id()].gpu.texture
+                })
+        {
+            return Ok(previous.clone());
+        }
+        let transferred = Rc::new(Transfer::new(renderer, view, format, write, true)?);
+        *cached = Some(transferred.clone());
+        Ok(transferred)
+    }
+
+    pub(in crate::webgpu) fn retire(&mut self, retired: &HashSet<u64>) {
+        for slot in self.slots.get_mut() {
+            if slot.as_ref().is_some_and(|transfer| {
+                transfer.versions.iter().any(|layer| {
+                    layer
+                        .owner
+                        .upgrade()
+                        .is_none_or(|image| retired.contains(&image.id()))
+                })
+            }) {
+                *slot = None;
+            }
+        }
+    }
 }
 
 struct TransferBridge {
@@ -731,6 +889,7 @@ impl Transfer {
         view: StorageTexture<'_>,
         format: Format,
         write: bool,
+        cached: bool,
     ) -> Result<Self> {
         let size = image::extent(view.images[0].width(), view.images[0].height());
         let volume = view.dimension == TextureDimension::D3;
@@ -786,8 +945,20 @@ impl Transfer {
                 .iter()
                 .map(|image| renderer.images[&image.id()].gpu.texture.clone())
                 .collect(),
+            dimension: view.dimension,
             extent: size,
             bridge,
+            versions: if cached {
+                view.images
+                    .iter()
+                    .map(|image| LayerRevision {
+                        owner: image.downgrade(),
+                        shadow_revision: Cell::new(None),
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            },
             write,
         })
     }
@@ -804,8 +975,16 @@ impl Transfer {
                 .map_or(0, |bridge| bridge.buffer.size())
     }
 
-    fn copy(&self, encoder: &mut wgpu::CommandEncoder, copy_in: bool) {
+    fn copy(&self, encoder: &mut wgpu::CommandEncoder, copy_in: bool, renderer: Option<&Renderer>) {
         for (layer, plane) in self.planes.iter().enumerate() {
+            if let Some(renderer) = renderer
+                && self
+                    .versions
+                    .get(layer)
+                    .is_some_and(|layer| layer.current(renderer, plane))
+            {
+                continue;
+            }
             let planar_copy = plane.as_image_copy();
             let mut array_copy = self.combined.as_image_copy();
             array_copy.origin.z = layer as u32;

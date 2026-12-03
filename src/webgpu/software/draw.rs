@@ -2374,7 +2374,7 @@ impl Renderer {
             .as_ref()
             .and_then(|resources| resources.typed.as_ref());
         if let Some(typed) = typed {
-            typed.copy_in(&mut encoder);
+            typed.copy_in_ordered(&mut encoder, self);
         }
         colors.read(&mut self.software.native, &self.device, &mut encoder);
         if let Some(native) = &native_depth {
@@ -2721,6 +2721,9 @@ impl Renderer {
         }
         self.mark_pixel_uavs(draw);
         self.mark_pixel_textures(draw);
+        if let Some(typed) = typed {
+            typed.publish_ordered_layers(self);
+        }
         for scope in scopes
             .iter()
             .chain(draw.occlusion_counts)

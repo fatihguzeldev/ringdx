@@ -32,9 +32,14 @@ async function run() {
 
   const mapAsync = GPUBuffer.prototype.mapAsync;
   const createBuffer = GPUDevice.prototype.createBuffer;
+  const createTexture = GPUDevice.prototype.createTexture;
+  const copyTextureToTexture = GPUCommandEncoder.prototype.copyTextureToTexture;
   const scenarios = [];
   let maps = 0;
   let stagingBytes = 0;
+  let uploadedLayerBytes = 0;
+  let publishedLayerBytes = 0;
+  let shadowTextures = 0;
   GPUBuffer.prototype.mapAsync = function (...args) {
     maps++;
     return mapAsync.apply(this, args);
@@ -45,27 +50,52 @@ async function run() {
     }
     return createBuffer.call(this, descriptor);
   };
+  GPUDevice.prototype.createTexture = function (descriptor) {
+    if (descriptor.label === "Direct3D layered typed UAV") shadowTextures++;
+    return createTexture.call(this, descriptor);
+  };
+  GPUCommandEncoder.prototype.copyTextureToTexture = function (source, destination, extent) {
+    const bytes = extent.width * extent.height * (extent.depthOrArrayLayers ?? 1) * 4;
+    if (destination.texture.label === "Direct3D layered typed UAV") uploadedLayerBytes += bytes;
+    if (source.texture.label === "Direct3D layered typed UAV") publishedLayerBytes += bytes;
+    return copyTextureToTexture.call(this, source, destination, extent);
+  };
   try {
-    for (const [large, floatExchange] of [[false, false], [true, false], [true, true]]) {
+    for (const [large, floatExchange, layerReuse] of [
+      [false, false, false], [true, false, false], [true, true, false], [true, false, true],
+    ]) {
       maps = 0;
       stagingBytes = 0;
+      uploadedLayerBytes = 0;
+      publishedLayerBytes = 0;
+      shadowTextures = 0;
       const start = performance.now();
-      await probe.verify_d3d11_dependent_typed_uav_graphics(large, floatExchange, () => maps);
+      await probe.verify_d3d11_dependent_typed_uav_graphics(large, floatExchange, layerReuse, () => maps);
       if (large === (stagingBytes !== 0)) {
         throw Error(`Unexpected typed atomic staging for ${large ? "large" : "small"} textures: ${stagingBytes}`);
       }
+      const layerBytes = 8192 * 5462 * 4;
+      if (layerReuse && (shadowTextures !== 3 || uploadedLayerBytes !== 7 * layerBytes || publishedLayerBytes !== 18 * layerBytes)) {
+        throw Error(`Expected three shadows, six cold layer uploads and one invalidated layer upload, got ${shadowTextures} shadows and ${uploadedLayerBytes}/${publishedLayerBytes} bytes`);
+      }
       scenarios.push({
-        name: floatExchange ? "above-buffer-capacity-float-exchange" : large ? "above-buffer-capacity" : "buffer-path",
+        name: layerReuse ? "layer-reuse-with-gpu-invalidation" : floatExchange
+          ? "above-buffer-capacity-float-exchange" : large ? "above-buffer-capacity" : "buffer-path",
         ringdx: [[performance.now() - start]],
         stats: {
           boundUavBytes: large ? 8192 * 5462 * 2 * 4 * 3 : 8 * 8 * 2 * 4 * 3,
           atomicBufferBytes: stagingBytes,
+          uploadedLayerBytes,
+          publishedLayerBytes,
+          shadowTextures,
           mapsIncludingExplicitObservations: maps,
           hiddenMaps: 0,
         },
       });
     }
   } finally {
+    GPUDevice.prototype.createTexture = createTexture;
+    GPUCommandEncoder.prototype.copyTextureToTexture = copyTextureToTexture;
     GPUDevice.prototype.createBuffer = createBuffer;
     GPUBuffer.prototype.mapAsync = mapAsync;
     probe.free();

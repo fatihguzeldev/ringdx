@@ -363,6 +363,7 @@ impl Renderer {
             false
         });
         if !retired.is_empty() {
+            self.software.ordered_transfers.retire(&retired);
             self.mip_views.prune(|id| self.images.contains_key(id));
             self.program.prune_views(|id| !retired.contains(id));
             self.modern.prune_textures(|id| !retired.contains(&id));

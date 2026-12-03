@@ -1534,6 +1534,10 @@ impl Renderer {
                             && (program.defaults.is_none()
                                 || bound.raster_samples == program.raster_samples)
                             && bound.matches_typed(typed)
+                            && bound
+                                .typed
+                                .as_ref()
+                                .is_none_or(|typed| typed.has_ordered_residents(self))
                             && bound.matches_srvs(program.buffer_srvs, buffer_srvs)
                             && bound.matches_resources(program, &view, &sampler, &storage)
                     })
@@ -1775,7 +1779,7 @@ impl Renderer {
             entries.extend(resources.entries());
         }
         let typed = typed
-            .map(|inputs| inputs.resources(self, program.pixel_storage))
+            .map(|inputs| inputs.draw_resources(self, program.pixel_storage))
             .transpose()?;
         if let Some(typed) = &typed {
             entries.extend(typed.entries(PIXEL_STORAGE_TEXTURE_BASE));

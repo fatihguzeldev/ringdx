@@ -48,6 +48,7 @@ pub(super) struct State {
     resolve: Option<wgpu::ComputePipeline>,
     sampled: sample_planes::State,
     draw: draw::State,
+    pub(super) ordered_transfers: super::compute::typed::OrderedTransfers,
     buffer_arena: Option<wgpu::Buffer>,
     native: native::State,
     native_depth: native_depth::State,

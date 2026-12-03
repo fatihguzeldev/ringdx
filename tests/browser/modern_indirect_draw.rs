@@ -87,10 +87,8 @@ impl Probe {
                     2 => renderer.wait().await.map_err(js)?,
                     _ => {}
                 }
-                context.execute_command_list(renderer, &commands).map_err(js)?;
-            } else {
-                context.execute_command_list_with_readback(renderer, &commands, true).await.map_err(js)?;
             }
+            context.execute_command_list(renderer, &commands).map_err(js)?;
             context.copy_texture_2d(renderer, staging, &output).map_err(js)?;
         }
         let waits_during_replay = count_signal(completions)? - before_completions;

@@ -4462,15 +4462,25 @@ fn guest_indirect_calls_use_the_ordered_renderer_entry_for_immediate_and_deferre
             unreachable!()
         }
 
-        fn draw_modern_indirect_with_readback(
+        fn draw_modern_indirect(
             &mut self,
             draw: &modern::Draw<'_>,
             _: &modern::BufferMemory,
             offset: u32,
             _: &[modern::BufferMemory],
-        ) -> impl Future<Output = std::result::Result<(), RenderError>> {
+        ) -> std::result::Result<(), RenderError> {
             self.0.push((offset, draw.indices.is_some()));
-            std::future::ready(Ok(()))
+            Ok(())
+        }
+
+        fn draw_modern_indirect_with_readback(
+            &mut self,
+            _: &modern::Draw<'_>,
+            _: &modern::BufferMemory,
+            _: u32,
+            _: &[modern::BufferMemory],
+        ) -> impl Future<Output = std::result::Result<(), RenderError>> {
+            std::future::ready(Err(RenderError::Unsupported))
         }
     }
 

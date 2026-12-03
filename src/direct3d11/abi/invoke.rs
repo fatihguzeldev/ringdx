@@ -109,10 +109,7 @@ impl Process {
                         self.map(host, renderer, object, reference.id, args).await
                     }
                     ContextMethod::Unmap => self.unmap(host, reference.id, args),
-                    _ => {
-                        self.context_call(host, renderer, object, method, args)
-                            .await
-                    }
+                    _ => self.context_call(host, renderer, object, method, args),
                 }
             }
             Object::SwapChain(chain) => match SwapChainMethod::from_slot(slot).unwrap() {
@@ -515,7 +512,7 @@ impl Process {
         Ok(0)
     }
 
-    async fn context_call(
+    fn context_call(
         &mut self,
         host: &mut impl Host,
         renderer: &mut impl Renderer,
@@ -807,24 +804,10 @@ impl Process {
                 let offset = args.u32(1);
                 if method == ContextMethod::DispatchIndirect {
                     call!(submit dispatch_indirect(&buffer, offset))?;
+                } else if method == ContextMethod::DrawIndexedInstancedIndirect {
+                    call!(submit draw_indexed_instanced_indirect(&buffer, offset))?;
                 } else {
-                    let indexed = method == ContextMethod::DrawIndexedInstancedIndirect;
-                    match &context {
-                        Object::Immediate(ctx) => {
-                            ctx.submit_indirect_draw_with_readback(
-                                renderer, &buffer, offset, indexed,
-                            )
-                            .await?
-                        }
-                        Object::Deferred(ctx) if indexed => {
-                            ctx.borrow_mut()
-                                .draw_indexed_instanced_indirect(&buffer, offset)?;
-                        }
-                        Object::Deferred(ctx) => {
-                            ctx.borrow_mut().draw_instanced_indirect(&buffer, offset)?
-                        }
-                        _ => unreachable!(),
-                    }
+                    call!(submit draw_instanced_indirect(&buffer, offset))?;
                 }
             }
             ContextMethod::Dispatch => {
@@ -861,8 +844,7 @@ impl Process {
                 else {
                     return Err(Error::INVALID_CALL);
                 };
-                ctx.execute_command_list_with_readback(renderer, &list, args.u32(1) != 0)
-                    .await?;
+                ctx.execute_command_list_with_state(renderer, &list, args.u32(1) != 0)?;
             }
             _ => return Err(NOT_IMPLEMENTED),
         }

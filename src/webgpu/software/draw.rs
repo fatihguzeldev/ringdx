@@ -545,6 +545,13 @@ fn software_fragment(primitive:SoftwarePrimitive, row:u32, triangle:RasterTriang
             std::borrow::Cow::Borrowed(include_str!("draw/captured_vertices.wgsl"))
         };
         let inline_statistics = key.inline_vertex.is_some() && key.pipeline_statistics;
+        let statistics_entry = match key.inline_vertex.filter(|_| inline_statistics) {
+            Some(inline::Mode::Tessellation { .. }) => {
+                include_str!("draw/resident_statistics.wgsl")
+            }
+            Some(_) => include_str!("draw/inline_statistics.wgsl"),
+            None => "",
+        };
         let source = [
             raster_core.as_ref(),
             OUTPUT,
@@ -553,11 +560,7 @@ fn software_fragment(primitive:SoftwarePrimitive, row:u32, triangle:RasterTriang
             include_str!("line.wgsl"),
             raster.as_ref(),
             input_source.as_ref(),
-            if inline_statistics {
-                include_str!("draw/inline_statistics.wgsl")
-            } else {
-                ""
-            },
+            statistics_entry,
             raster_entry,
             statistics,
             &viewport_source,
@@ -886,7 +889,6 @@ impl Renderer {
             let pooled = tessellation.pipeline.hull.resident_uses_pool();
             let mode = inline::Mode::Tessellation { pooled };
             return (!indexed
-                && draw.pipeline_statistics.is_empty()
                 && !draw.pipeline.requires_serial_pixel_fences()
                 && tessellation.pipeline.resident_vertex.is_some()
                 && (!pooled || self.resident_mesh_group_limit() != 0)
@@ -1263,9 +1265,20 @@ impl Renderer {
                 [width.div_ceil(8), rows.div_ceil(8), 1]
             }
         };
-        let pool = (mesh_pool && width != 0 && height != 0).then(|| {
-            let bytes =
-                u64::from(workgroups(height)[0]) * crate::webgpu::tessellation::RESIDENT_MESH_BYTES;
+        let measure_mesh = matches!(inline_mode, Some(inline::Mode::Tessellation { .. }))
+            && !draw.pipeline_statistics.is_empty();
+        let mesh_measure_groups = if measure_mesh {
+            if mesh_pool {
+                pool_groups.min(64)
+            } else {
+                self.limits.max_compute_workgroups_per_dimension.min(64)
+            }
+        } else {
+            0
+        };
+        let pool_workers = workgroups(height)[0].max(mesh_measure_groups);
+        let pool = (mesh_pool && pool_workers != 0).then(|| {
+            let bytes = u64::from(pool_workers) * crate::webgpu::tessellation::RESIDENT_MESH_BYTES;
             let cached = &mut self.software.draw.resident_mesh_pool;
             if cached.as_ref().is_none_or(|buffer| buffer.size() < bytes) {
                 *cached = Some(self.device.create_buffer(&wgpu::BufferDescriptor {
@@ -1481,7 +1494,11 @@ impl Renderer {
                 .encode(&mut encoder);
                 (&buffers.output, vertex_count, 0)
             };
-            let setup_groups = primitives_on_page.div_ceil(64);
+            let setup_groups = if measure_mesh {
+                mesh_measure_groups
+            } else {
+                primitives_on_page.div_ceil(64)
+            };
             let guarded_setup = if !draw.pipeline_statistics.is_empty()
                 && let Some(predicate) = draw.predicate
             {
@@ -1532,14 +1549,18 @@ impl Renderer {
                 let buffers = [
                     (1, &primitive_page),
                     (4, &config),
-                    (0, output),
+                    (0, pool.as_ref().unwrap_or(output)),
                     (6, vertex_count),
                 ];
                 bind(
                     &self.device,
                     &mut pass,
                     setup,
-                    &buffers[..if inline_vertex { 2 } else { buffers.len() }],
+                    &buffers[..if inline_vertex {
+                        2 + usize::from(mesh_pool)
+                    } else {
+                        buffers.len()
+                    }],
                     inline_constants.as_slice(),
                     regions.as_ref(),
                     inline.as_ref(),

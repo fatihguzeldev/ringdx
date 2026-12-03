@@ -4929,41 +4929,42 @@ impl Drop for TestFullscreen {
     }
 }
 
-#[test]
-fn guest_factory_creates_swap_chains_and_reports_live_descriptions() {
-    struct WindowBackend;
-    impl Renderer for WindowBackend {
-        fn modern_texture_support(
-            &self,
-            format: crate::graphics::PixelFormat,
-        ) -> crate::graphics::modern::TextureSupport {
-            crate::graphics::modern::TextureSupport {
-                display: matches!(format, crate::graphics::PixelFormat::Typed(format) if format.displayable()),
-                ..Default::default()
-            }
-        }
-
-        fn preload(&mut self, _: &crate::graphics::Image) -> std::result::Result<(), RenderError> {
-            Ok(())
-        }
-
-        fn with_present_window<T>(
-            &mut self,
-            _: u64,
-            _: u64,
-            operation: impl FnOnce(&mut Self) -> std::result::Result<T, RenderError>,
-        ) -> std::result::Result<T, RenderError> {
-            operation(self)
-        }
-
-        fn draw(&mut self, _: Draw<'_>) -> std::result::Result<(), RenderError> {
-            unreachable!()
-        }
-
-        fn clear(&mut self, _: Clear<'_>) -> std::result::Result<(), RenderError> {
-            unreachable!()
+struct WindowBackend;
+impl Renderer for WindowBackend {
+    fn modern_texture_support(
+        &self,
+        format: crate::graphics::PixelFormat,
+    ) -> crate::graphics::modern::TextureSupport {
+        crate::graphics::modern::TextureSupport {
+            display: matches!(format, crate::graphics::PixelFormat::Typed(format) if format.displayable()),
+            ..Default::default()
         }
     }
+
+    fn preload(&mut self, _: &crate::graphics::Image) -> std::result::Result<(), RenderError> {
+        Ok(())
+    }
+
+    fn with_present_window<T>(
+        &mut self,
+        _: u64,
+        _: u64,
+        operation: impl FnOnce(&mut Self) -> std::result::Result<T, RenderError>,
+    ) -> std::result::Result<T, RenderError> {
+        operation(self)
+    }
+
+    fn draw(&mut self, _: Draw<'_>) -> std::result::Result<(), RenderError> {
+        unreachable!()
+    }
+
+    fn clear(&mut self, _: Clear<'_>) -> std::result::Result<(), RenderError> {
+        unreachable!()
+    }
+}
+
+#[test]
+fn guest_factory_creates_swap_chains_and_reports_live_descriptions() {
     for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
         let mut host = Guest::new(width);
         let factory =
@@ -5650,5 +5651,137 @@ fn dxgi_adapter_revisions_snapshot_and_write_native_width_descriptors() {
             Ok(0)
         );
         assert_eq!(memory::pointer(&host, out).unwrap(), adapter);
+    }
+}
+
+#[test]
+fn dxgi_fullscreen_retains_explicit_output_generation_and_resolves_live_windows() {
+    use crate::dxgi::{AdapterDesc, AdapterRegistry, AdapterSnapshot, MonitorDesc};
+
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let mut host = Guest::new(width);
+        let window = host.base + 640;
+        let mut desc = MonitorDesc {
+            adapter_luid: 17,
+            handle: host.base + 680,
+            device_name: [0; 32],
+            desktop_rect: [0, 0, 64, 64],
+            attached_to_desktop: true,
+            rotation: 1,
+        };
+        let adapter_desc = AdapterDesc::new(desc.adapter_luid);
+        let registry =
+            AdapterRegistry::new(vec![AdapterSnapshot::new(adapter_desc, vec![desc])]).unwrap();
+        let factory = registry.create_factory();
+        let adapter = factory.enum_adapter(0).unwrap();
+        let old_monitor = adapter.enum_output(0).unwrap();
+        let mut backend = WindowBackend;
+        let device = Device::new(adapter, &backend);
+        let chain = ready(crate::direct3d11::creation::CreatedSwapChain::create(
+            &factory,
+            &mut backend,
+            device,
+            dxgi::SwapChainDesc {
+                width: 16,
+                height: 16,
+                format: crate::graphics::PixelFormat::Abgr8888,
+                buffer_count: 1,
+                effect: dxgi::SwapEffect::Discard,
+                output: dxgi::Output::Window {
+                    handle: window,
+                    extent: [16, 16],
+                },
+            },
+            dxgi::SwapChainDetails::default(),
+        ))
+        .unwrap();
+        let mut process = Process::new(factory);
+        let out = host.base + 32;
+        process
+            .output(
+                &mut host,
+                out,
+                Object::SwapChain(Rc::new(RefCell::new(chain))),
+                Interface::DxgiSwapChain,
+            )
+            .unwrap();
+        let chain = memory::pointer(&host, out).unwrap();
+        process
+            .output(
+                &mut host,
+                out,
+                Object::Monitor(old_monitor),
+                Interface::DxgiOutput,
+            )
+            .unwrap();
+        let old = memory::pointer(&host, out).unwrap();
+
+        registry
+            .publish(vec![AdapterSnapshot::new(adapter_desc, vec![])])
+            .unwrap();
+        desc.desktop_rect[2] = 128;
+        registry
+            .publish(vec![AdapterSnapshot::new(adapter_desc, vec![desc])])
+            .unwrap();
+        host.dxgi_monitor = Some((window, desc));
+        let exclusive = Rc::new(ExclusiveOutput::default());
+        host.exclusive = Some(exclusive.clone());
+        let unavailable = Err(dxgi::Error::NOT_CURRENTLY_AVAILABLE.into());
+        let containing = SwapChainMethod::GetContainingOutput as u32;
+        let set = SwapChainMethod::SetFullscreenState as u32;
+        let get = SwapChainMethod::GetFullscreenState as u32;
+
+        ready(process.invoke(&mut host, &mut backend, chain, containing, &[out])).unwrap();
+        let live = memory::pointer(&host, out).unwrap();
+        assert_ne!(live, old);
+        ready(process.invoke(&mut host, &mut backend, chain, containing, &[out])).unwrap();
+        assert_eq!(memory::pointer(&host, out).unwrap(), live);
+        assert_eq!(
+            ready(process.invoke(&mut host, &mut backend, chain, set, &[1, old])),
+            unavailable
+        );
+        assert_eq!(exclusive.claim.get(), None);
+
+        let monitor = registry
+            .create_factory()
+            .enum_adapter(0)
+            .unwrap()
+            .enum_output(0)
+            .unwrap();
+        process
+            .output(
+                &mut host,
+                out,
+                Object::Monitor(monitor),
+                Interface::DxgiOutput,
+            )
+            .unwrap();
+        let explicit = memory::pointer(&host, out).unwrap();
+        assert_ne!(explicit, live);
+        assert_eq!(
+            ready(process.invoke(&mut host, &mut backend, chain, set, &[1, explicit])),
+            Ok(0)
+        );
+        assert_eq!(
+            ready(process.invoke(&mut host, &mut backend, chain, set, &[1, live])),
+            Ok(0)
+        );
+        assert_eq!(
+            ready(process.invoke(&mut host, &mut backend, chain, set, &[1, old])),
+            unavailable
+        );
+        ready(process.invoke(&mut host, &mut backend, chain, get, &[0, out])).unwrap();
+        assert_eq!(memory::pointer(&host, out).unwrap(), explicit);
+
+        assert_eq!(
+            ready(process.invoke(&mut host, &mut backend, chain, set, &[0, 0])),
+            Ok(0)
+        );
+        assert_eq!(
+            ready(process.invoke(&mut host, &mut backend, chain, set, &[1, 0])),
+            Ok(0)
+        );
+        ready(process.invoke(&mut host, &mut backend, chain, get, &[0, out])).unwrap();
+        assert_eq!(memory::pointer(&host, out).unwrap(), live);
     }
 }

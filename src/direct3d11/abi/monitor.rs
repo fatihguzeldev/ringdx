@@ -73,14 +73,11 @@ impl Process {
         }
         memory::validate_output(host, address, memory::pointer_bytes(host))?;
         let desc = lookup(host, target)?;
-        let adapter = factory.adapter_with_luid(desc.adapter_luid)?;
-        if factory.has_output_snapshot() && adapter.snapshot_monitor(desc.handle).is_none() {
-            return Err(dxgi::Error::NOT_FOUND.into());
-        }
+        let monitor = factory.live_output(desc.adapter_luid, desc.handle)?;
         self.output(
             host,
             address,
-            Object::Monitor(adapter.monitor(desc.handle)),
+            Object::Monitor(monitor),
             Interface::DxgiOutput,
         )?;
         Ok(0)

@@ -42,6 +42,14 @@ impl Monitor {
         }
     }
 
+    pub fn same_output(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.state, &other.state)
+    }
+
+    pub fn is_connected(&self) -> bool {
+        !self.state.borrow().retired
+    }
+
     fn check_owner(&self, device: &Device, state: &OutputState) -> Result<()> {
         device.check_live()?;
         if !device.adapter().same_session(&self.adapter) {

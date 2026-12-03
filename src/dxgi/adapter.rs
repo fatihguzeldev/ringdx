@@ -224,6 +224,7 @@ impl Snapshot {
 
 struct RegistryState {
     current: RefCell<Rc<Snapshot>>,
+    window_factory: RefCell<Weak<FactoryState>>,
     last_luid: Cell<u64>,
 }
 
@@ -237,6 +238,7 @@ impl AdapterRegistry {
         Ok(Self(Rc::new(RegistryState {
             last_luid: Cell::new(snapshot.last_luid()),
             current: RefCell::new(Rc::new(snapshot)),
+            window_factory: RefCell::default(),
         })))
     }
 
@@ -271,6 +273,18 @@ impl AdapterRegistry {
 
     pub fn create_factory(&self) -> Factory {
         Factory::from_snapshot(self.0.current.borrow().clone(), Some(self.clone()))
+    }
+
+    fn current_window_factory(&self) -> Factory {
+        let snapshot = self.0.current.borrow();
+        if let Some(factory) = self.0.window_factory.borrow().upgrade()
+            && Rc::ptr_eq(&factory.snapshot, &snapshot)
+        {
+            return Factory(factory);
+        }
+        let factory = Factory::from_snapshot(snapshot.clone(), Some(self.clone()));
+        *self.0.window_factory.borrow_mut() = Rc::downgrade(&factory.0);
+        factory
     }
 }
 
@@ -352,6 +366,28 @@ impl Factory {
             factory: self.clone(),
             index,
         })
+    }
+
+    pub(crate) fn live_output(&self, luid: u64, handle: u64) -> Result<Rc<Monitor>> {
+        let Some(registry) = &self.0.registry else {
+            return Ok(self.adapter_with_luid(luid)?.monitor(handle));
+        };
+        let key = (luid, handle);
+        let current = registry.0.current.borrow();
+        let state = current.live_outputs.get(&key).ok_or(Error::NOT_FOUND)?;
+        if self
+            .0
+            .snapshot
+            .live_outputs
+            .get(&key)
+            .is_some_and(|old| Rc::ptr_eq(old, state))
+        {
+            return Ok(self.adapter_with_luid(luid)?.monitor(handle));
+        }
+        Ok(registry
+            .current_window_factory()
+            .adapter_with_luid(luid)?
+            .monitor(handle))
     }
 
     pub fn enum_adapter1(&self, index: u32) -> Result<Adapter> {

@@ -1,5 +1,6 @@
 use super::{Error, Host, Interface, Object, Process, Result, Value, Write, memory, monitor};
-use crate::dxgi::{self, FullscreenState, ModeChange, MonitorTarget, Output, SwapChain};
+use crate::dxgi::{self, FullscreenState, ModeChange, Monitor, MonitorTarget, Output, SwapChain};
+use std::rc::Rc;
 
 const MODE_CHANGE_IN_PROGRESS: u64 = 0x087a0008;
 
@@ -34,7 +35,7 @@ impl Process {
             if !monitor.adapter.same_session(chain.device().adapter()) {
                 return Err(Error::INVALID_CALL);
             }
-            Some(monitor.target())
+            Some(monitor)
         };
         enter_fullscreen(host, chain, explicit)
     }
@@ -79,18 +80,30 @@ impl Process {
 pub(super) fn enter_fullscreen(
     host: &mut impl Host,
     chain: &mut SwapChain,
-    target: Option<MonitorTarget>,
+    explicit: Option<Rc<Monitor>>,
 ) -> Result<u64> {
     chain.device().check_live()?;
     let Output::Window { handle, .. } = chain.desc().output else {
         return Err(dxgi::Error::NOT_CURRENTLY_AVAILABLE.into());
     };
     let active = chain.active_fullscreen();
-    if active.is_some_and(|state| target.is_none_or(|target| state.monitor.target() == target)) {
+    if active.is_some_and(|state| {
+        explicit
+            .as_ref()
+            .is_none_or(|monitor| state.monitor.same_output(monitor))
+    }) {
         return Ok(0);
     }
+    if explicit
+        .as_ref()
+        .is_some_and(|monitor| !monitor.is_connected())
+    {
+        return Err(dxgi::Error::NOT_CURRENTLY_AVAILABLE.into());
+    }
 
-    let target = target.unwrap_or(MonitorTarget::Window(handle));
+    let target = explicit
+        .as_ref()
+        .map_or(MonitorTarget::Window(handle), |monitor| monitor.target());
     let desc = match monitor::lookup(host, target) {
         Ok(desc) if desc.attached_to_desktop => desc,
         Ok(_) | Err(Error::UNSUPPORTED) => return Err(dxgi::Error::NOT_CURRENTLY_AVAILABLE.into()),
@@ -99,12 +112,15 @@ pub(super) fn enter_fullscreen(
         }
         Err(error) => return Err(error),
     };
-    let adapter = chain
-        .device()
-        .adapter()
-        .parent()
-        .adapter_with_luid(desc.adapter_luid)?;
-    let monitor = adapter.monitor(desc.handle);
+    let monitor = match explicit {
+        Some(monitor) => monitor,
+        None => chain
+            .device()
+            .adapter()
+            .parent()
+            .live_output(desc.adapter_luid, desc.handle)
+            .map_err(|_| dxgi::Error::NOT_CURRENTLY_AVAILABLE)?,
+    };
     if chain
         .fullscreen
         .as_ref()
@@ -116,15 +132,19 @@ pub(super) fn enter_fullscreen(
     if let Some(state) = chain.fullscreen.as_mut()
         && state.lease.is_active()
     {
-        return Ok(match state.lease.change_output(&desc)? {
-            ModeChange::Complete(()) => {
+        return match state.lease.change_output(&desc)? {
+            ModeChange::Complete(()) if claim.is_live() => {
                 state.monitor = monitor;
                 state.claim = claim;
                 state.rotation = desc.rotation;
-                0
+                Ok(0)
             }
-            ModeChange::InProgress => MODE_CHANGE_IN_PROGRESS,
-        });
+            ModeChange::Complete(()) => {
+                chain.fullscreen = None;
+                Err(dxgi::Error::NOT_CURRENTLY_AVAILABLE.into())
+            }
+            ModeChange::InProgress => Ok(MODE_CHANGE_IN_PROGRESS),
+        };
     }
     chain.fullscreen = None;
     match host.acquire_dxgi_fullscreen_with_mode_switch(
@@ -132,7 +152,7 @@ pub(super) fn enter_fullscreen(
         &desc,
         chain.details().flags & 2 != 0,
     )? {
-        ModeChange::Complete(lease) if lease.is_active() => {
+        ModeChange::Complete(lease) if lease.is_active() && claim.is_live() => {
             chain.fullscreen = Some(FullscreenState {
                 monitor,
                 lease,
@@ -150,7 +170,7 @@ pub(super) fn resize_target(chain: &mut SwapChain, mode: dxgi::DisplayMode) -> R
     let Some(state) = chain
         .fullscreen
         .as_mut()
-        .filter(|state| state.lease.is_active())
+        .filter(|state| state.lease.is_active() && state.claim.is_live())
     else {
         return Ok(None);
     };

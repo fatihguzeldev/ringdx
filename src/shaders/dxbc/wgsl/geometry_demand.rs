@@ -91,8 +91,14 @@ pub(in crate::shaders::dxbc) fn stream_output(
     geometry: &Shader,
     input: InputTopology,
 ) -> Option<String> {
-    let topology = geometry.program.geometry.outputs[0]?;
-    if !eligible(geometry, input)
+    let topology = geometry
+        .program
+        .geometry
+        .outputs
+        .into_iter()
+        .flatten()
+        .next()?;
+    if matches!(input, InputTopology::Patch(_))
         || !demand_vertex_has_only_ids(vertex)
         || !demand_stage_uses_only_constants(vertex)
         || !demand_stage_uses_only_constants(geometry)

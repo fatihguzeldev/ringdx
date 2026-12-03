@@ -81,7 +81,7 @@ impl ImmediateContext {
         }
         let count = self
             .context_state()
-            .begin_stream_output_scope(Some(query.stream().unwrap_or(0)), false)?;
+            .begin_stream_output_scope(query.stream(), false)?;
         *query.1.borrow_mut() = State::Active {
             owner: Rc::downgrade(&self.1),
             count,

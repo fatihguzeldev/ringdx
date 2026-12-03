@@ -692,7 +692,7 @@ impl Probe {
                     let written = active && missing == 0;
                     let values: [[f32; 4]; 3] = if written { [[0., 1., 0.5, 0.]; 3] } else { [[0.; 4]; 3] };
                     if map.bytes().unwrap() != bytemuck::bytes_of(&values) {
-                        return Err(js(format!("Resident combined geometry changed SO capture order: {:?}", map.bytes())));
+                        return Err(js(format!("Resident combined geometry changed SO capture order for indexed={indexed}, tessellated={tessellated}, active={active}, aliases={aliases_arguments}, missing={missing}: {:?}", map.bytes())));
                     }
                     map.unmap().map_err(js)?;
                     let statistics = observe_query(renderer, || context.get_stream_output_statistics_data(&query)).await?;

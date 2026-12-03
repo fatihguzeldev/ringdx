@@ -49,9 +49,10 @@ fn dx_capture_word(slot: u32, address: u32, value: u32) {
     }
 }
 
-fn dx_capture_vertex(vertex: DemandOutputs, corner: u32) {
+fn dx_capture_vertex(vertex: DemandOutputs, corner: u32, stream: u32) {
     for (var slot = 0u; slot < 4u; slot++) {
         let range = dx_capture_layout.fields_per_target[slot];
+        if range.z != stream { continue; }
         let base = (dx_capture_result.cursors[slot] + corner * dx_capture_layout.strides[slot]) / 4u;
         for (var field = range.x; field < range.y; field++) {
             let mapping = dx_capture_layout.fields[field];
@@ -63,32 +64,42 @@ fn dx_capture_vertex(vertex: DemandOutputs, corner: u32) {
 fn geom_finish(_invocation: u32, _count: u32) {}
 
 fn geom_emit(
-    _invocation: u32, count: u32, _stream: u32, restart: bool,
+    _invocation: u32, count: u32, stream: u32, restart: bool,
     values: ptr<function, DemandOutputs>,
 ) -> u32 {
     if restart { dx_capture_length = 0u; }
     dx_capture_length++;
     if dx_capture_length >= dx_geom_arity {
-        dx_capture_result.needed = dx_capture_add(dx_capture_result.needed, vec2u(1u, 0u));
+        if dx_capture_has_geometry && dx_capture_layout.index.w != 0u {
+            dx_capture_result.statistics[4] =
+                dx_capture_add(dx_capture_result.statistics[4], vec2u(1u, 0u));
+        }
+        let streams = vec4u(dx_capture_layout.fields_per_target[0].z, dx_capture_layout.fields_per_target[1].z,
+            dx_capture_layout.fields_per_target[2].z, dx_capture_layout.fields_per_target[3].z);
+        let strides = select(vec4u(), dx_capture_layout.strides, streams == vec4u(stream));
+        if all(strides == vec4u()) { return count + 1u; }
+        dx_capture_result.needed[stream] =
+            dx_capture_add(dx_capture_result.needed[stream], vec2u(1u, 0u));
         let available = dx_capture_layout.capacities
             - min(dx_capture_result.cursors, dx_capture_layout.capacities);
-        let bytes = dx_capture_layout.strides * dx_geom_arity;
+        let bytes = strides * dx_geom_arity;
         if all(available >= bytes) {
             if dx_geom_arity == 3u {
-                dx_capture_vertex(dx_capture_earlier, 0u);
+                dx_capture_vertex(dx_capture_earlier, 0u, stream);
                 if (dx_capture_length & 1u) == 0u {
-                    dx_capture_vertex(*values, 1u);
-                    dx_capture_vertex(dx_capture_previous, 2u);
+                    dx_capture_vertex(*values, 1u, stream);
+                    dx_capture_vertex(dx_capture_previous, 2u, stream);
                 } else {
-                    dx_capture_vertex(dx_capture_previous, 1u);
-                    dx_capture_vertex(*values, 2u);
+                    dx_capture_vertex(dx_capture_previous, 1u, stream);
+                    dx_capture_vertex(*values, 2u, stream);
                 }
             } else {
-                if dx_geom_arity == 2u { dx_capture_vertex(dx_capture_previous, 0u); }
-                dx_capture_vertex(*values, dx_geom_arity - 1u);
+                if dx_geom_arity == 2u { dx_capture_vertex(dx_capture_previous, 0u, stream); }
+                dx_capture_vertex(*values, dx_geom_arity - 1u, stream);
             }
             dx_capture_result.cursors += bytes;
-            dx_capture_result.written = dx_capture_add(dx_capture_result.written, vec2u(1u, 0u));
+            dx_capture_result.written[stream] =
+                dx_capture_add(dx_capture_result.written[stream], vec2u(1u, 0u));
         }
     }
     if dx_geom_arity == 3u { dx_capture_earlier = dx_capture_previous; }

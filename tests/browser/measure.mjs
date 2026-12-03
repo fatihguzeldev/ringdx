@@ -598,6 +598,9 @@ async function run() {
     await verify(candidate, "verify_timestamp_queries", () => queryReads);
     await verify(candidate, "verify_d3d11_timestamps", () => queryReads);
     await verify(candidate, "verify_d3d11_predication", () => queryReads);
+    for (const gpuPacket of [false, true]) {
+      await verify(candidate, "verify_d3d11_geometry_multi_streams", gpuPacket, () => mapRequests);
+    }
   } finally {
     GPUBuffer.prototype.mapAsync = mapAsync;
   }
@@ -605,7 +608,6 @@ async function run() {
   await verify(candidate, "verify_null_geometry_stream_output");
   await verify(candidate, "verify_d3d11_adjacency");
   await verify(candidate, "verify_d3d11_stream_output_queries");
-  await verify(candidate, "verify_d3d11_geometry_multi_streams");
   await verify(candidate, "verify_d3d11_extended_stage_constants");
   await verify(candidate, "verify_d3d11_extended_stage_textures");
   await verify(candidate, "verify_d3d11_null_input");

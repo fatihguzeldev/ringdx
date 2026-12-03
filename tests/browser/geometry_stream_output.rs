@@ -1091,9 +1091,11 @@ impl Probe {
 
 #[wasm_bindgen]
 impl Probe {
-    pub async fn verify_d3d11_geometry_multi_streams(&mut self) -> Result<(), JsValue> {
+    pub async fn verify_d3d11_geometry_multi_streams(
+        &mut self, gpu_packet: bool, maps: &js_sys::Function,
+    ) -> Result<(), JsValue> {
         use ringdx::{
-            direct3d11::{BufferBind, BufferDesc, BufferUsage, CpuAccess, Device, InputElement,
+            direct3d11::{BufferBind, BufferDesc, BufferLayout, BufferUsage, CpuAccess, Device, InputElement,
                 MapMode, StreamOutputElement, StreamOutputStatistics, StreamOutputTarget,
                 Texture2DDesc, TextureBind, TextureUsage},
             dxgi::{AdapterDesc, Factory},
@@ -1107,10 +1109,15 @@ impl Probe {
         let element = |stream, name, output_slot| (stream, StreamOutputElement {
             semantic: Some(name), semantic_index: 0, first_component: 3, components: 1, output_slot,
         });
-        let geometry = device.create_geometry_shader_with_streams(&code, &[
+        let declaration = [
             element(3, "VALUE3", 0), element(2, "VALUE2", 1), element(1, "COLOR", 2), element(0, "VALUE0", 3),
-        ], &[], Some(1)).map_err(js)?;
+        ];
+        let geometry = device.create_geometry_shader_with_streams(&code, &declaration, &[], Some(1)).map_err(js)?;
+        let capture = gpu_packet.then(|| device.create_geometry_shader_with_streams(&code, &declaration, &[], None))
+            .transpose().map_err(js)?;
         let vertex = device.create_vertex_shader(&modern_shader_bytes::geometry_vertex_shader()).map_err(js)?;
+        let vertex_id = gpu_packet.then(|| device.create_vertex_shader(&modern_shader_bytes::terminal_vertex_id_patch_input(0)))
+            .transpose().map_err(js)?;
         let pixel = device.create_pixel_shader(&modern_shader_bytes::flat_pixel_shader()).map_err(js)?;
         let layout = device.create_input_layout(&[
             InputElement { semantic: "POSITION", semantic_index: 0, slot: 0, offset: 0,
@@ -1139,10 +1146,10 @@ impl Probe {
         context.set_viewport(Some(Viewport { x: 0., y: 0., width: 8., height: 8., near: 0., far: 1. })).map_err(js)?;
         context.set_cull_mode(Cull::None).map_err(js)?;
         context.set_render_target(Some(&target)).map_err(js)?;
-        context.set_geometry_shader(Some(&geometry)).map_err(js)?;
-        context.set_vertex_shader(Some(&vertex)).map_err(js)?;
+        context.set_geometry_shader(capture.as_ref().or(Some(&geometry))).map_err(js)?;
+        context.set_vertex_shader(vertex_id.as_ref().or(Some(&vertex))).map_err(js)?;
         context.set_pixel_shader(Some(&pixel)).map_err(js)?;
-        context.set_input_layout(Some(&layout)).map_err(js)?;
+        context.set_input_layout((!gpu_packet).then_some(&layout)).map_err(js)?;
         context.set_vertex_buffer(0, Some(&source), 28, 0).map_err(js)?;
         context.set_topology(Some(Assembly::Points)).map_err(js)?;
         let streams = [None, Some(0), Some(1), Some(2), Some(3)];
@@ -1152,20 +1159,41 @@ impl Probe {
         context.clear_render_target_view(renderer, &target, blue).map_err(js)?;
         context.set_stream_output_targets(&bindings).map_err(js)?;
         let readbacks = renderer.statistics().readbacks;
+        let map_count = || maps.call0(&JsValue::UNDEFINED);
+        let before = map_count()?;
         for (count, predicate) in counts.iter().zip(&predicates) {
             context.begin_stream_output_statistics(count).map_err(js)?;
             context.begin_occlusion_predicate(predicate).map_err(js)?;
         }
-        context.draw(renderer, 1, 0).map_err(js)?;
+        let mut pipeline = None;
+        if gpu_packet {
+            let arguments = device.create_indirect_buffer(BufferDesc {
+                byte_width: 16, bind: BufferBind::UNORDERED_ACCESS, usage: BufferUsage::Default,
+            }, Some(BufferLayout::Structured { stride: 4 }), Some(bytemuck::bytes_of(&[0u32, 1, 0, 0]))).map_err(js)?;
+            let view = device.create_buffer_unordered_access_view(&arguments, 0..1).map_err(js)?;
+            let compute = device.create_compute_shader(&modern_shader_bytes::compute_add_structured_word(1)).map_err(js)?;
+            context.set_compute_shader(Some(&compute)).map_err(js)?;
+            context.set_compute_unordered_access_view(0, Some(&view)).map_err(js)?;
+            context.dispatch(renderer, [1, 1, 1]).map_err(js)?;
+            context.set_compute_unordered_access_view(0, None).map_err(js)?;
+            let query = device.create_pipeline_statistics_query().map_err(js)?;
+            context.begin_pipeline_statistics(&query).map_err(js)?;
+            context.draw_instanced_indirect_with_readback(renderer, &arguments, 0).await.map_err(js)?;
+            context.end_pipeline_statistics(renderer, &query).map_err(js)?;
+            pipeline = Some(query);
+        } else {
+            context.draw(renderer, 1, 0).map_err(js)?;
+        }
         for (count, predicate) in counts.iter().zip(&predicates) {
             context.end_stream_output_statistics(renderer, count).map_err(js)?;
             context.end_occlusion_predicate(renderer, predicate).map_err(js)?;
         }
         context.set_stream_output_targets(&[]).map_err(js)?;
-        if renderer.statistics().readbacks != readbacks {
+        if renderer.statistics().readbacks != readbacks || map_count()? != before {
             return Err(js("Multi-stream output read geometry back to the CPU"));
         }
-        for (gate, draws) in [(None, true), (Some(&predicates[0]), false), (Some(&predicates[4]), true)] {
+        context.set_geometry_shader(Some(&geometry)).map_err(js)?;
+        for (gate, draws) in [(None, !gpu_packet), (Some(&predicates[0]), false), (Some(&predicates[4]), true)] {
             if let Some(gate) = gate {
                 context.clear_render_target_view(renderer, &target, blue).map_err(js)?;
                 context.set_predication(Some(gate), true).map_err(js)?;
@@ -1196,7 +1224,13 @@ impl Probe {
             }
             map.unmap().map_err(js)?;
         }
-        for (index, (written, needed)) in [(1, 2), (1, 2), (1, 1), (1, 1), (3, 3)].into_iter().enumerate() {
+        if let Some(pipeline) = pipeline {
+            let actual = observe_query(renderer, || context.get_pipeline_statistics(&pipeline)).await?;
+            if actual.is_none_or(|s| s.ia_vertices != 1 || s.gs_invocations != 1 || s.gs_primitives != 7) {
+                return Err(js(format!("Multi-stream geometry counters: {actual:?}")));
+            }
+        }
+        for (index, (written, needed)) in [(6, 7), (1, 2), (1, 1), (1, 1), (3, 3)].into_iter().enumerate() {
             let actual = observe_query(renderer, || context.get_stream_output_statistics_data(&counts[index])).await?;
             let overflow = observe_query(renderer, || context.get_occlusion_predicate_data(&predicates[index])).await?;
             if actual != Some(StreamOutputStatistics { primitives_written: written, primitives_storage_needed: needed })

@@ -228,7 +228,6 @@ pub(in crate::shaders::dxbc) fn supports_resident_geometry(
 ) -> bool {
     accepts_patch_input(geometry, topology)
         && geometry.program.geometry.outputs[usize::from(stream)].is_some()
-        && geometry.program.storage_textures.is_empty()
 }
 
 pub(crate) fn emit_capture_buffer_srvs(

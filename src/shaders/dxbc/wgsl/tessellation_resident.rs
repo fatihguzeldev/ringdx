@@ -19,7 +19,6 @@ pub(in crate::shaders::dxbc) fn supports(
 ) -> bool {
     (1.0..=64.0).contains(&layout.maximum_tessellation_factor)
         && vertex.supports_software_inline_vertex()
-        && domain.program.storage_textures.is_empty()
         && domain.output.iter().all(|output| {
             matches!(
                 output.system_value,
@@ -29,12 +28,6 @@ pub(in crate::shaders::dxbc) fn supports(
                     | SystemValue::CullDistance
             )
         })
-}
-
-pub(in crate::shaders::dxbc) fn supports_hull(phases: &[HullPhase]) -> bool {
-    phases
-        .iter()
-        .all(|phase| phase.shader.program.storage_textures.is_empty())
 }
 
 pub(in crate::shaders::dxbc) fn uses_pool(layout: HullLayout) -> bool {

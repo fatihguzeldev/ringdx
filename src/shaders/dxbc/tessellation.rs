@@ -273,7 +273,7 @@ pub struct HullShader {
     uav_counters: Vec<super::CounterUse>,
     texture_uavs: Vec<super::StorageTextureUse>,
     #[cfg(target_arch = "wasm32")]
-    demand: Option<DemandHull>,
+    demand: DemandHull,
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -640,10 +640,11 @@ impl HullShader {
             })
             .collect();
         #[cfg(target_arch = "wasm32")]
-        let demand = wgsl::tessellation_resident::supports_hull(&compiled).then(|| DemandHull {
+        let demand = DemandHull {
             factors: if constants.is_empty()
                 && storage.is_empty()
                 && uavs.is_empty()
+                && texture_uavs.is_empty()
                 && textures.is_empty()
                 && samplers.is_empty()
                 && !uses_texture_load
@@ -654,7 +655,7 @@ impl HullShader {
             },
             phases: compiled,
             passthrough,
-        });
+        };
         Ok(Self {
             layout,
             inputs: input,
@@ -685,9 +686,7 @@ impl HullShader {
         domain: &DomainShader,
         pixel: Option<&Shader>,
     ) -> Result<Option<wgsl::tessellation_demand::DemandTessellation>, ShaderError> {
-        let Some(demand) = &self.demand else {
-            return Ok(None);
-        };
+        let demand = &self.demand;
         let Some(factors) = demand.factors else {
             return Ok(None);
         };
@@ -703,18 +702,16 @@ impl HullShader {
 
     #[cfg(target_arch = "wasm32")]
     pub(crate) fn supports_resident(&self, vertex: &Shader, domain: &DomainShader) -> bool {
-        self.demand.is_some()
-            && wgsl::tessellation_resident::supports(self.layout, vertex, &domain.shader)
+        wgsl::tessellation_resident::supports(self.layout, vertex, &domain.shader)
     }
 
     #[cfg(target_arch = "wasm32")]
     pub(crate) fn uav_shaders(&self) -> impl Iterator<Item = &Shader> {
-        self.demand.iter().flat_map(|hull| {
-            hull.phases
-                .iter()
-                .map(|phase| &phase.shader)
-                .filter(|shader| shader.has_unordered_access())
-        })
+        self.demand
+            .phases
+            .iter()
+            .map(|phase| &phase.shader)
+            .filter(|shader| shader.has_unordered_access())
     }
 
     pub(crate) fn uav_counters(&self) -> &[super::CounterUse] {
@@ -753,9 +750,7 @@ impl HullShader {
             super::PixelBufferArena,
         )>,
     ) -> Result<Option<(String, String)>, ShaderError> {
-        let Some(demand) = &self.demand else {
-            return Ok(None);
-        };
+        let demand = &self.demand;
         if !self.supports_resident(vertex, domain) {
             return Ok(None);
         }
@@ -788,7 +783,7 @@ impl HullShader {
         topology: crate::graphics::modern::InputTopology,
         fetch_vertex: bool,
     ) -> Option<String> {
-        let demand = &self.demand.as_ref()?;
+        let demand = &self.demand;
         wgsl::tessellation_resident::link_capture(
             vertex,
             &domain.shader,

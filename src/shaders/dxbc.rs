@@ -1367,7 +1367,7 @@ impl Shader {
 
     #[cfg(target_arch = "wasm32")]
     pub(crate) fn supports_software_inline_vertex(&self) -> bool {
-        self.stage == Stage::Vertex && self.program.storage_textures.is_empty()
+        self.stage == Stage::Vertex
     }
 
     #[cfg(target_arch = "wasm32")]
@@ -1533,9 +1533,9 @@ pub(crate) fn specialize_pixel_storage(
     atomic_groups: &AtomicTexturePages,
     group: u32,
 ) -> String {
-    let (source, _) = source
+    let source = source
         .rsplit_once(PIXEL_STORAGE_FALLBACK)
-        .expect("typed pixel shader contains storage bindings");
+        .map_or(source, |(source, _)| source);
     let mut source = source.to_owned();
     wgsl::emit_storage_textures(
         &mut source,

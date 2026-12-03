@@ -415,6 +415,37 @@ impl FormatSupport {
         self.depth_shader_views
     }
 
+    pub(super) fn extended_resource_sharing(&self) -> bool {
+        use super::sharing::EXTENDED_SHARED_TEXTURE_FORMATS;
+
+        EXTENDED_SHARED_TEXTURE_FORMATS.iter().all(|&format| {
+            let base = FORMAT_TEXTURE2D | FORMAT_CPU_LOCKABLE;
+            let roles = self.supports(Some(FeatureLevel::Level11_1), format);
+            if matches!(format, 100..=105 | 107..=110) {
+                let mut required = base
+                    | FORMAT_SHADER_LOAD
+                    | FORMAT_SHADER_SAMPLE
+                    | FORMAT_SHADER_GATHER
+                    | FORMAT_TYPED_UAV;
+                if matches!(format, 100 | 103..=105 | 110) {
+                    required |= FORMAT_RENDER_TARGET | FORMAT_BLENDABLE;
+                }
+                if matches!(format, 100 | 102) {
+                    required |= FORMAT_MIP;
+                }
+                if format == 100 {
+                    required |= FORMAT_MIP_AUTOGEN;
+                }
+                roles & required == required
+                    && self.supports2(Some(FeatureLevel::Level11_1), format)
+                        & FORMAT2_UAV_TYPED_STORE
+                        != 0
+            } else {
+                roles & base == base
+            }
+        })
+    }
+
     pub(super) fn texture_roles(&self, format: PixelFormat) -> u32 {
         TEXTURE_FORMATS
             .iter()
@@ -690,13 +721,51 @@ fn texture_roles(roles: TextureSupport) -> u32 {
     .fold(0, |mask, (_, role)| mask | role)
 }
 
+impl super::creation::Profile {
+    fn supports_multisample_forced_one_and_no_overwrite_srv(
+        &self,
+        level: Option<FeatureLevel>,
+    ) -> bool {
+        level.is_none_or(|level| level >= FeatureLevel::Level10_0)
+            && self.forced_sampling
+            && self.versioned_transfers
+            && self.formats.shader_buffer_views
+    }
+
+    pub(super) fn d3d11_options(&self, level: Option<FeatureLevel>) -> [bool; 14] {
+        let transfers = self.versioned_transfers;
+        let logic = self.output_logic && level.is_none_or(|level| level >= FeatureLevel::Level10_0);
+        let uav_only_forced_sampling =
+            self.forced_sampling && level.is_some_and(|level| level >= FeatureLevel::Level11_0);
+        let forced_one_and_no_overwrite_srv =
+            self.supports_multisample_forced_one_and_no_overwrite_srv(level);
+        [
+            logic,                           // OutputMergerLogicOp
+            uav_only_forced_sampling,        // UAVOnlyRenderingForcedSampleCount
+            transfers,                       // DiscardAPIsSeenByDriver
+            transfers,                       // FlagsForUpdateAndCopySeenByDriver
+            transfers,                       // ClearView
+            transfers,                       // CopyWithOverlap
+            transfers,                       // ConstantBufferPartialUpdate
+            transfers,                       // ConstantBufferOffsetting
+            transfers,                       // MapNoOverwriteOnDynamicConstantBuffer
+            forced_one_and_no_overwrite_srv, // MapNoOverwriteOnDynamicBufferSRV
+            forced_one_and_no_overwrite_srv, // MultisampleRTVWithForcedSampleCountOne
+            false,                           // SAD4ShaderInstructions
+            false,                           // ExtendedDoublesShaderInstructions
+            self.extended_resource_sharing,  // ExtendedResourceSharing
+        ]
+    }
+}
+
 impl Device {
     pub(super) fn supports_multisample_forced_one_and_no_overwrite_srv(&self) -> bool {
-        self.feature_level()
-            .is_none_or(|level| level >= FeatureLevel::Level10_0)
-            && self.2.forced_sampling
-            && self.2.versioned_transfers
-            && self.2.formats.shader_buffer_views
+        self.2
+            .supports_multisample_forced_one_and_no_overwrite_srv(self.feature_level())
+    }
+
+    pub(super) fn supports_extended_resource_sharing(&self) -> bool {
+        self.2.extended_resource_sharing
     }
 
     pub fn check_format_support(&self, format: u32) -> Result<u32> {
@@ -755,33 +824,7 @@ impl Device {
             };
             data[4..].copy_from_slice(&value.to_le_bytes());
         } else if feature == FEATURE_D3D11_OPTIONS {
-            let transfers = self.2.versioned_transfers;
-            let logic = self.2.output_logic
-                && self
-                    .feature_level()
-                    .is_none_or(|level| level >= FeatureLevel::Level10_0);
-            let uav_only_forced_sampling = self.2.forced_sampling
-                && self
-                    .feature_level()
-                    .is_some_and(|level| level >= FeatureLevel::Level11_0);
-            let forced_one_and_no_overwrite_srv =
-                self.supports_multisample_forced_one_and_no_overwrite_srv();
-            let supported = [
-                logic,                           // OutputMergerLogicOp
-                uav_only_forced_sampling,        // UAVOnlyRenderingForcedSampleCount
-                transfers,                       // DiscardAPIsSeenByDriver
-                transfers,                       // FlagsForUpdateAndCopySeenByDriver
-                transfers,                       // ClearView
-                transfers,                       // CopyWithOverlap
-                transfers,                       // ConstantBufferPartialUpdate
-                transfers,                       // ConstantBufferOffsetting
-                transfers,                       // MapNoOverwriteOnDynamicConstantBuffer
-                forced_one_and_no_overwrite_srv, // MapNoOverwriteOnDynamicBufferSRV
-                forced_one_and_no_overwrite_srv, // MultisampleRTVWithForcedSampleCountOne
-                false,                           // SAD4ShaderInstructions
-                false,                           // ExtendedDoublesShaderInstructions
-                false,                           // ExtendedResourceSharing
-            ];
+            let supported = self.2.d3d11_options(self.feature_level());
             for (bytes, value) in data.chunks_exact_mut(4).zip(supported) {
                 bytes.copy_from_slice(&u32::from(value).to_le_bytes());
             }

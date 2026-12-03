@@ -48,6 +48,19 @@ fn validates_every_request_even_after_an_eligible_candidate() {
 }
 
 #[test]
+fn level_eleven_one_requires_each_mandatory_reported_option() {
+    let mut options = [true; 14];
+    options[11] = false;
+    options[12] = false;
+    assert!(required_d3d11_1_options(options));
+    for index in (0..11).chain(std::iter::once(13)) {
+        let mut missing = options;
+        missing[index] = false;
+        assert!(!required_d3d11_1_options(missing), "missing option {index}");
+    }
+}
+
+#[test]
 fn compute_and_tessellation_distinguish_qualified_level_11_from_level_10() {
     let v11 = FeatureLevel::Level11_0;
     let v10 = FeatureLevel::Level10_0;

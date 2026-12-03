@@ -225,7 +225,11 @@ impl Coverage {
             | Path::Compute.bit()
             | Path::Tessellation.bit()
             | Path::UnorderedAccess.bit()
-            | Path::RequiredEightSampleFormats.bit(),
+            | Path::RequiredEightSampleFormats.bit()
+            | Path::OutputLogic.bit()
+            | Path::ForcedSampling.bit()
+            | Path::AllStageUnorderedAccess.bit()
+            | Path::ConstantBufferRanges.bit(),
     );
 
     fn qualifies(&self, level: FeatureLevel, available: DeviceLimits) -> bool {
@@ -353,13 +357,22 @@ fn level11_1_backend_requirements(
     formats: &super::queries::FormatSupport,
     level: FeatureLevel,
 ) -> bool {
-    use super::queries::{FORMAT2_OUTPUT_MERGER_LOGIC_OP, OUTPUT_LOGIC_FORMATS};
-    renderer.supports_output_logic()
-        && renderer.supports_forced_sampling()
-        && renderer.supports_versioned_transfers()
+    use super::{
+        creation::Profile,
+        queries::{FORMAT2_OUTPUT_MERGER_LOGIC_OP, OUTPUT_LOGIC_FORMATS},
+    };
+    renderer.supports_d3d11_1_unordered_access()
+        && required_d3d11_1_options(
+            Profile::for_renderer(renderer, *formats, Some(level)).d3d11_options(Some(level)),
+        )
         && OUTPUT_LOGIC_FORMATS.iter().all(|&format| {
             formats.supports2(Some(level), format) & FORMAT2_OUTPUT_MERGER_LOGIC_OP != 0
         })
+}
+
+fn required_d3d11_1_options(options: [bool; 14]) -> bool {
+    // SAD4 and extended double-precision instructions are optional at FL11.1.
+    options[..11].iter().all(|&supported| supported) && options[13]
 }
 
 fn qualify_with(

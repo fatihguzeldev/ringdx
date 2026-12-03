@@ -8,12 +8,14 @@ use wasm_bindgen::{JsCast, closure::Closure};
 use web_sys::{Document, Event, Window};
 
 /// One animation callback serves every swap chain presenting to this canvas.
+#[derive(Clone)]
 pub(super) struct Clock(Rc<State>);
 struct State {
     window: Window,
     document: Document,
     away: Cell<bool>,
     hidden: RefCell<BlitCompletion>,
+    shown: RefCell<BlitCompletion>,
     scheduled: Cell<Option<i32>>,
     due: RefCell<[Option<BlitCompletion>; 4]>,
     ticks: Cell<u32>,
@@ -46,6 +48,7 @@ impl Clock {
                 document,
                 away: Cell::new(false),
                 hidden: Default::default(),
+                shown: Default::default(),
                 scheduled: Cell::new(None),
                 due: Default::default(),
                 ticks: Cell::default(),
@@ -69,6 +72,10 @@ impl Clock {
     pub(super) fn last_timing(&self) -> Option<(u32, u64)> {
         self.0.clock_ns.get().map(|ns| (self.0.ticks.get(), ns))
     }
+    pub(super) fn visible(&self) -> BlitCompletion {
+        self.0.shown.borrow().clone()
+    }
+
     pub(super) fn next(&self, periods: u8) -> Result<BlitCompletion> {
         let state = &self.0;
         if state.hidden.borrow().is_complete() {
@@ -135,11 +142,18 @@ impl State {
     fn sync_visibility(&self) {
         if self.away.get() || self.document.hidden() {
             self.clock_ns.set(None);
+            if self.shown.borrow().is_complete() {
+                self.shown.replace(BlitCompletion::default());
+            }
             let hidden = self.hidden.borrow().clone();
             hidden.complete();
             self.cancel();
-        } else if self.hidden.borrow().is_complete() {
-            self.hidden.replace(BlitCompletion::default());
+        } else {
+            if self.hidden.borrow().is_complete() {
+                self.hidden.replace(BlitCompletion::default());
+            }
+            let shown = self.shown.borrow().clone();
+            shown.complete();
         }
     }
 }
@@ -150,6 +164,7 @@ impl Drop for State {
                 .remove_event_listener_with_callback(name, self.lifecycle.as_ref().unchecked_ref());
         }
         self.hidden.get_mut().complete();
+        self.shown.get_mut().complete();
         self.cancel();
     }
 }

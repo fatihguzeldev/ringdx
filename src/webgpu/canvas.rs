@@ -1,17 +1,25 @@
 use super::{Renderer, Result, attachment};
 use crate::graphics::{FlipPresentation, Image, PixelFormat, RenderError, TypedFormat};
-use std::rc::Rc;
+use std::{cell::RefCell, rc::Rc};
 
 pub(super) struct Canvas {
     pub(super) clock: Option<super::refresh::Clock>,
     pub(super) copy_front: Option<Image>,
     resolve_front: Option<Image>,
     pub(super) html: web_sys::HtmlCanvasElement,
-    surface: wgpu::Surface<'static>,
-    config: wgpu::SurfaceConfiguration,
+    pub(super) target: Rc<CanvasTarget>,
+    pub(super) flip: Option<super::canvas_flip::FlipPump>,
     pipeline: wgpu::RenderPipeline,
     converted: [std::cell::OnceCell<wgpu::RenderPipeline>; 2],
     transformed: Option<CanvasTransform>,
+}
+
+pub(super) struct CanvasTarget {
+    html: web_sys::HtmlCanvasElement,
+    surface: wgpu::Surface<'static>,
+    config: RefCell<wgpu::SurfaceConfiguration>,
+    opaque: wgpu::CompositeAlphaMode,
+    supports_alpha: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -130,6 +138,33 @@ pub(super) fn submit_display(
 ) -> Result<()> {
     let source_texture = source.texture();
     let target = &frame.texture;
+    let mut metadata = metadata;
+    if metadata.scaling != 0 {
+        let source_extent = if metadata.layout.source_extent == [0; 2] {
+            [source_texture.width(), source_texture.height()]
+        } else {
+            metadata.layout.source_extent
+        };
+        let [sw, sh] = if matches!(metadata.rotation, 2 | 4) {
+            [source_extent[1], source_extent[0]]
+        } else {
+            source_extent
+        };
+        let [w, h] = [target.width() as f32, target.height() as f32];
+        let [sw, sh] = [sw as f32, sh as f32];
+        let fit = if metadata.scaling == 2 {
+            (w / sw).min(h / sh)
+        } else {
+            1.0
+        };
+        let [width, height] = [sw * fit, sh * fit];
+        if metadata.scaling == 2 {
+            metadata.layout.offset[0] += (w - width) * 0.5;
+            metadata.layout.offset[1] += (h - height) * 0.5;
+        }
+        metadata.layout.scale[0] *= width / w;
+        metadata.layout.scale[1] *= height / h;
+    }
     let encoding = Encoding::for_format(source_format);
     if metadata.rotation <= 1
         && metadata.gamma.is_none()
@@ -244,8 +279,8 @@ impl Renderer {
                     | PixelFormat::Argb8888Srgb
                     | PixelFormat::Abgr8888Srgb
             )
-            && canvas.config.usage.contains(wgpu::TextureUsages::COPY_DST)
-            && canvas.config.format == gpu.texture.format()
+            && canvas.target.supports_copy()
+            && canvas.target.format() == gpu.texture.format()
             && [canvas.html.width(), canvas.html.height()] == [image.width(), image.height()]
         {
             return self.show_texture_copy(&gpu.texture);
@@ -283,12 +318,15 @@ impl Renderer {
             image.format(),
             FlipPresentation {
                 interval: 0,
+                restart: false,
                 rotation,
                 gamma,
                 layout: Default::default(),
                 alpha: 0,
                 background: [0.0, 0.0, 0.0, 1.0],
                 restricted_output: None,
+                scaling: 0,
+                window_lease: None,
             },
             &mut canvas.transformed,
         )
@@ -327,7 +365,7 @@ impl Renderer {
             let convert = |slot: usize, entry| {
                 canvas.converted[slot].get_or_init(|| {
                     self.shaders
-                        .presentation_pipeline(&self.device, canvas.config.format, entry)
+                        .presentation_pipeline(&self.device, canvas.target.format(), entry)
                 })
             };
             let pipeline = match encoding {
@@ -398,11 +436,31 @@ impl Outputs {
     }
 }
 
-impl Canvas {
-    fn acquire(
-        &mut self,
+impl CanvasTarget {
+    pub(super) fn supported_alpha(&self, alpha: u32) -> Result<()> {
+        if matches!(alpha, 1 | 2) && !self.supports_alpha {
+            Err(RenderError::Unsupported)
+        } else {
+            Ok(())
+        }
+    }
+
+    fn format(&self) -> wgpu::TextureFormat {
+        self.config.borrow().format
+    }
+
+    fn supports_copy(&self) -> bool {
+        self.config
+            .borrow()
+            .usage
+            .contains(wgpu::TextureUsages::COPY_DST)
+    }
+
+    pub(super) fn acquire(
+        &self,
         device: &wgpu::Device,
         extent_limit: u32,
+        alpha: u32,
     ) -> Result<wgpu::SurfaceTexture> {
         let (width, height) = (self.html.width(), self.html.height());
         if width == 0 || height == 0 {
@@ -411,10 +469,18 @@ impl Canvas {
         if width > extent_limit || height > extent_limit {
             return Err(RenderError::InvalidCall);
         }
-        if width != self.config.width || height != self.config.height {
-            self.config.width = width;
-            self.config.height = height;
-            self.surface.configure(device, &self.config);
+        self.supported_alpha(alpha)?;
+        let alpha = if matches!(alpha, 1 | 2) {
+            wgpu::CompositeAlphaMode::PreMultiplied
+        } else {
+            self.opaque
+        };
+        let mut config = self.config.borrow_mut();
+        if width != config.width || height != config.height || alpha != config.alpha_mode {
+            config.width = width;
+            config.height = height;
+            config.alpha_mode = alpha;
+            self.surface.configure(device, &config);
         }
         match self.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(frame)
@@ -423,11 +489,17 @@ impl Canvas {
                 Err(RenderError::WouldBlock)
             }
             wgpu::CurrentSurfaceTexture::Outdated => {
-                self.surface.configure(device, &self.config);
+                self.surface.configure(device, &config);
                 Err(RenderError::WouldBlock)
             }
             _ => Err(RenderError::DeviceLost),
         }
+    }
+}
+
+impl Canvas {
+    fn acquire(&self, device: &wgpu::Device, extent_limit: u32) -> Result<wgpu::SurfaceTexture> {
+        self.target.acquire(device, extent_limit, 0)
     }
 
     pub(super) fn configure(
@@ -444,7 +516,11 @@ impl Canvas {
         let mut config = surface
             .get_default_config(adapter, html.width().max(1), html.height().max(1))
             .ok_or(RenderError::Unsupported)?;
-        config.usage |= surface.get_capabilities(adapter).usages & wgpu::TextureUsages::COPY_DST;
+        let capabilities = surface.get_capabilities(adapter);
+        config.usage |= capabilities.usages & wgpu::TextureUsages::COPY_DST;
+        let supports_alpha = capabilities
+            .alpha_modes
+            .contains(&wgpu::CompositeAlphaMode::PreMultiplied);
         surface.configure(device, &config);
         let pipeline = shaders.pipeline(device, config.format, None);
         let clock = html
@@ -454,9 +530,15 @@ impl Canvas {
             .transpose()?;
         Ok(Self {
             clock,
-            html,
-            surface,
-            config,
+            html: html.clone(),
+            target: Rc::new(CanvasTarget {
+                html,
+                surface,
+                opaque: config.alpha_mode,
+                config: RefCell::new(config),
+                supports_alpha,
+            }),
+            flip: None,
             pipeline,
             converted: Default::default(),
             transformed: None,

@@ -24,8 +24,8 @@ impl<T> FlipTimeline<T> {
         self.queue.push_back((interval, frame));
     }
 
-    pub fn is_empty(&self) -> bool {
-        self.queue.is_empty()
+    pub fn is_idle(&self) -> bool {
+        self.queue.is_empty() && self.remaining == 0
     }
 
     pub fn cancel(&mut self) -> VecDeque<(u8, T)> {
@@ -64,7 +64,7 @@ mod tests {
             .collect();
         assert_eq!(shown, ['A', 'D', 'E']);
         assert_eq!(skipped, ['B', 'C']);
-        assert!(timeline.is_empty());
+        assert!(timeline.is_idle());
     }
 
     #[test]

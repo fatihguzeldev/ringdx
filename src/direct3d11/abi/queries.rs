@@ -271,6 +271,12 @@ impl Process {
             (Object::Deferred(ctx), ContextMethod::End, Query::Timestamp(query)) => {
                 ctx.borrow_mut().end_timestamp(query)?
             }
+            (Object::Deferred(ctx), ContextMethod::Begin, Query::TimestampDisjoint(query)) => {
+                ctx.borrow_mut().begin_timestamp_disjoint(query)?
+            }
+            (Object::Deferred(ctx), ContextMethod::End, Query::TimestampDisjoint(query)) => {
+                ctx.borrow_mut().end_timestamp_disjoint(query)?
+            }
             (Object::Immediate(ctx), ContextMethod::GetData, query) => {
                 let length = if args[1] == 0 { 0 } else { query.size() };
                 if length != args.u32(2) || args.u32(3) & !1 != 0 {

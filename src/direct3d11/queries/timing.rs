@@ -55,6 +55,20 @@ impl TimestampQuery {
 }
 
 impl TimestampDisjointQuery {
+    pub(in crate::direct3d11) fn same_object(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.1, &other.1)
+    }
+
+    pub(in crate::direct3d11) fn is_active(&self) -> bool {
+        matches!(*self.1.borrow(), Interval::Active { .. })
+    }
+
+    pub(in crate::direct3d11) fn abandon(&self) {
+        if self.is_active() {
+            *self.1.borrow_mut() = Interval::Fresh;
+        }
+    }
+
     pub(in crate::direct3d11) fn weak_native(&self) -> crate::direct3d11::WeakNative {
         crate::direct3d11::weak_native(&self.1)
     }
@@ -141,8 +155,8 @@ impl ImmediateContext {
         renderer: &mut impl Renderer,
         query: &TimestampDisjointQuery,
     ) -> Result<()> {
-        self.check_query_owner(&query.0)?;
-        if matches!(*query.1.borrow(), Interval::Active { .. }) {
+        self.check_timestamp_disjoint_query(query)?;
+        if query.is_active() {
             return Err(Error::INVALID_CALL);
         }
         let (frequency, first) = self.issue_timestamp(renderer)?;
@@ -155,7 +169,7 @@ impl ImmediateContext {
         renderer: &mut impl Renderer,
         query: &TimestampDisjointQuery,
     ) -> Result<()> {
-        self.check_query_owner(&query.0)?;
+        self.check_timestamp_disjoint_query(query)?;
         let (first, frequency) = match &*query.1.borrow() {
             Interval::Active { first, frequency } => (first.clone(), *frequency),
             _ => return Err(Error::INVALID_CALL),
@@ -185,7 +199,7 @@ impl ImmediateContext {
         &self,
         query: &TimestampDisjointQuery,
     ) -> Result<Option<TimestampDisjointData>> {
-        self.check_query_owner(&query.0)?;
+        self.check_timestamp_disjoint_query(query)?;
         let state = query.1.borrow();
         match &*state {
             Interval::Fresh => Err(Error::INVALID_CALL),
@@ -215,7 +229,7 @@ impl ImmediateContext {
         &self,
         query: &TimestampDisjointQuery,
     ) -> Result<bool> {
-        self.check_query_owner(&query.0)?;
+        self.check_timestamp_disjoint_query(query)?;
         match &*query.1.borrow() {
             Interval::Fresh => Err(Error::INVALID_CALL),
             Interval::Active { .. } => Ok(false),
@@ -231,6 +245,13 @@ impl ImmediateContext {
     pub(in crate::direct3d11) fn check_timestamp_query(
         &self,
         query: &TimestampQuery,
+    ) -> Result<()> {
+        self.check_query_owner(&query.0)
+    }
+
+    pub(in crate::direct3d11) fn check_timestamp_disjoint_query(
+        &self,
+        query: &TimestampDisjointQuery,
     ) -> Result<()> {
         self.check_query_owner(&query.0)
     }

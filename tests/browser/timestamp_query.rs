@@ -134,6 +134,7 @@ impl Probe {
         let first = device.create_timestamp_query().map_err(js)?;
         let second = device.create_timestamp_query().map_err(js)?;
         let interval = device.create_timestamp_disjoint_query().map_err(js)?;
+        let recorded = device.create_timestamp_disjoint_query().map_err(js)?;
         context.begin_timestamp_disjoint(backend, &interval).map_err(js)?;
         let words = 16_384 * 4;
         let buffer = device.create_storage_buffer(direct3d11::BufferDesc {
@@ -143,11 +144,12 @@ impl Probe {
         }, direct3d11::BufferLayout::Structured { stride: 4 }, None).map_err(js)?;
         let view = device.create_buffer_unordered_access_view(&buffer, 0..words).map_err(js)?;
         let shader = device.create_compute_shader(&modern_shader_bytes::compute_fill_shader()).map_err(js)?;
-        context.set_compute_shader(Some(&shader)).map_err(js)?;
-        context.set_compute_unordered_access_view(0, Some(&view)).map_err(js)?;
         context.end_timestamp(backend, &first).map_err(js)?;
-        for _ in 0..4 { context.dispatch(backend, [words / 4, 1, 1]).map_err(js)?; }
         let mut deferred = device.create_deferred_context().map_err(js)?;
+        deferred.begin_timestamp_disjoint(&recorded).map_err(js)?;
+        deferred.set_compute_shader(Some(&shader)).map_err(js)?;
+        deferred.set_compute_unordered_access_view(0, Some(&view)).map_err(js)?;
+        for _ in 0..4 { deferred.dispatch([words / 4, 1, 1]).map_err(js)?; }
         deferred.end_timestamp(&second).map_err(js)?;
         let commands = deferred.finish_command_list().map_err(js)?;
         context.execute_command_list(backend, &commands).map_err(js)?;
@@ -158,18 +160,22 @@ impl Probe {
         }
         for _ in 0..32 {
             backend.wait().await.map_err(js)?;
-            if let (Some(first), Some(last), Some(interval)) = (
+            if let (Some(first), Some(last), Some(immediate), Some(replayed)) = (
                 context.get_timestamp_data(&first).map_err(js)?,
                 context.get_timestamp_data(&second).map_err(js)?,
                 context.get_timestamp_disjoint_data(&interval).map_err(js)?,
+                context.get_timestamp_disjoint_data(&recorded).map_err(js)?,
             ) {
-                if count_reads()? != starting_reads + 4.0 {
-                    return Err(js("Observing four timestamp markers did not map each value exactly once"));
+                if count_reads()? != starting_reads + 6.0 {
+                    return Err(js("Observing six timestamp markers did not map each value exactly once"));
                 }
-                return if first < last && interval.frequency == frequency && !interval.disjoint {
+                return if first < last
+                    && immediate.frequency == frequency && !immediate.disjoint
+                    && replayed == immediate
+                {
                     Ok(())
                 } else {
-                    Err(js(("D3D11 GPU clock differs", first, last, interval)))
+                    Err(js(("D3D11 GPU clock differs", first, last, immediate, replayed)))
                 };
             }
         }

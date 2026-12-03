@@ -4,7 +4,8 @@ use super::{
     EventQuery, FeatureLevel, GeometryShader, HullShader, ImmediateContext, InputLayout,
     OcclusionPredicate, OcclusionQuery, PixelShader, RasterizerState, RenderTargetView, Result,
     SamplerState, ShaderResourceView, StreamOutputStatisticsQuery, Texture2D, TextureData,
-    TextureResource, TextureUnorderedAccessView, TimestampQuery, VertexShader,
+    TextureResource, TextureUnorderedAccessView, TimestampDisjointQuery, TimestampQuery,
+    VertexShader,
     context::{Bindings, ContextState, OutputTargets, OutputUavRange, draw_range},
     queries::Predication,
     resources::BufferStorage,
@@ -30,6 +31,8 @@ enum Command {
     Execute(Rc<Bindings>, Work),
     Event(EventQuery),
     Timestamp(TimestampQuery),
+    BeginTimestampDisjoint(TimestampDisjointQuery),
+    EndTimestampDisjoint(TimestampDisjointQuery),
     BeginOcclusion(OcclusionPredicate),
     EndOcclusion(OcclusionPredicate),
     BeginCountedOcclusion(OcclusionQuery),
@@ -77,10 +80,12 @@ pub struct DeferredContext {
     open_counted: Vec<OcclusionQuery>,
     open_stream_statistics: Vec<StreamOutputStatisticsQuery>,
     open_pipeline_statistics: Vec<super::PipelineStatisticsQuery>,
+    open_disjoint: Vec<TimestampDisjointQuery>,
     predicate_starts: Vec<usize>,
     counted_starts: Vec<usize>,
     stream_statistics_starts: Vec<usize>,
     pipeline_statistics_starts: Vec<usize>,
+    disjoint_starts: Vec<usize>,
 }
 
 struct Recording {
@@ -90,6 +95,7 @@ struct Recording {
     counted_starts: Vec<usize>,
     stream_statistics_starts: Vec<usize>,
     pipeline_statistics_starts: Vec<usize>,
+    disjoint_starts: Vec<usize>,
 }
 
 #[derive(Clone)]
@@ -109,10 +115,12 @@ impl Device {
             open_counted: Vec::new(),
             open_stream_statistics: Vec::new(),
             open_pipeline_statistics: Vec::new(),
+            open_disjoint: Vec::new(),
             predicate_starts: Vec::new(),
             counted_starts: Vec::new(),
             stream_statistics_starts: Vec::new(),
             pipeline_statistics_starts: Vec::new(),
+            disjoint_starts: Vec::new(),
         })
     }
 }
@@ -213,6 +221,40 @@ impl DeferredContext {
     pub fn end_timestamp(&mut self, query: &TimestampQuery) -> Result<()> {
         self.context.check_timestamp_query(query)?;
         self.record(Command::Timestamp(query.clone()))
+    }
+
+    pub fn begin_timestamp_disjoint(&mut self, query: &TimestampDisjointQuery) -> Result<()> {
+        self.context.check_timestamp_disjoint_query(query)?;
+        if self
+            .open_disjoint
+            .iter()
+            .any(|open| open.same_object(query))
+        {
+            return Err(Error::INVALID_CALL);
+        }
+        self.open_disjoint
+            .try_reserve(1)
+            .map_err(|_| Error::OUT_OF_MEMORY)?;
+        self.disjoint_starts
+            .try_reserve(1)
+            .map_err(|_| Error::OUT_OF_MEMORY)?;
+        let start = self.commands.len();
+        self.record(Command::BeginTimestampDisjoint(query.clone()))?;
+        self.disjoint_starts.push(start);
+        self.open_disjoint.push(query.clone());
+        Ok(())
+    }
+
+    pub fn end_timestamp_disjoint(&mut self, query: &TimestampDisjointQuery) -> Result<()> {
+        self.context.check_timestamp_disjoint_query(query)?;
+        let slot = self
+            .open_disjoint
+            .iter()
+            .position(|open| open.same_object(query))
+            .ok_or(Error::INVALID_CALL)?;
+        self.record(Command::EndTimestampDisjoint(query.clone()))?;
+        self.open_disjoint.remove(slot);
+        Ok(())
     }
 
     pub fn set_predication(
@@ -698,7 +740,8 @@ impl DeferredContext {
                 self.open_predicates.len()
                     + self.open_counted.len()
                     + self.open_stream_statistics.len()
-                    + self.open_pipeline_statistics.len(),
+                    + self.open_pipeline_statistics.len()
+                    + self.open_disjoint.len(),
             )
             .map_err(|_| Error::OUT_OF_MEMORY)?;
         if !restore_state {
@@ -721,6 +764,11 @@ impl DeferredContext {
                 .drain(..)
                 .map(Command::EndPipelineStatistics),
         );
+        self.commands.extend(
+            self.open_disjoint
+                .drain(..)
+                .map(Command::EndTimestampDisjoint),
+        );
         Ok(CommandList(Rc::new(Recording {
             device: self.context.device(),
             commands: std::mem::take(&mut self.commands),
@@ -728,6 +776,7 @@ impl DeferredContext {
             counted_starts: std::mem::take(&mut self.counted_starts),
             stream_statistics_starts: std::mem::take(&mut self.stream_statistics_starts),
             pipeline_statistics_starts: std::mem::take(&mut self.pipeline_statistics_starts),
+            disjoint_starts: std::mem::take(&mut self.disjoint_starts),
         })))
     }
 
@@ -815,6 +864,15 @@ deferred_bindings! {
 }
 
 impl Recording {
+    fn disjoint_queries(&self) -> impl Iterator<Item = &TimestampDisjointQuery> {
+        self.disjoint_starts.iter().map(|&start| {
+            let Command::BeginTimestampDisjoint(query) = &self.commands[start] else {
+                unreachable!()
+            };
+            query
+        })
+    }
+
     fn counted_queries(&self) -> impl Iterator<Item = &OcclusionQuery> {
         self.counted_starts.iter().map(|&start| {
             let Command::BeginCountedOcclusion(query) = &self.commands[start] else {
@@ -937,6 +995,9 @@ impl<'a> Replay<'a> {
             || recording
                 .pipeline_statistics()
                 .any(super::PipelineStatisticsQuery::is_active)
+            || recording
+                .disjoint_queries()
+                .any(TimestampDisjointQuery::is_active)
         {
             return Err(Error::INVALID_CALL);
         }
@@ -977,6 +1038,12 @@ impl<'a> Replay<'a> {
                 }
                 Command::Event(event) => context.end_event(renderer, event)?,
                 Command::Timestamp(query) => context.end_timestamp(renderer, query)?,
+                Command::BeginTimestampDisjoint(query) => {
+                    context.begin_timestamp_disjoint(renderer, query)?
+                }
+                Command::EndTimestampDisjoint(query) => {
+                    context.end_timestamp_disjoint(renderer, query)?
+                }
                 Command::BeginOcclusion(predicate) => {
                     context.begin_occlusion_predicate(predicate)?
                 }
@@ -1072,6 +1139,9 @@ impl<'a> Replay<'a> {
 impl Drop for Replay<'_> {
     fn drop(&mut self) {
         if !self.completed {
+            for query in self.recording.disjoint_queries() {
+                query.abandon();
+            }
             for predicate in self.recording.predicates() {
                 self.context.abandon_occlusion_predicate(predicate);
             }

@@ -3733,10 +3733,19 @@ pub fn patch_only_tessellation_with_subsets(rows: u32) -> (Vec<u8>, Vec<u8>) {
 
 #[allow(dead_code)]
 pub fn atomic_tessellation_shaders() -> (Vec<u8>, Vec<u8>) {
-    patch_only_tessellation(0, true)
+    patch_only_tessellation_effect(0, Some(false))
+}
+
+#[allow(dead_code)]
+pub fn counted_tessellation_shaders() -> (Vec<u8>, Vec<u8>) {
+    patch_only_tessellation_effect(0, Some(true))
 }
 
 fn patch_only_tessellation(rows: u32, atomic: bool) -> (Vec<u8>, Vec<u8>) {
+    patch_only_tessellation_effect(rows, atomic.then_some(false))
+}
+
+fn patch_only_tessellation_effect(rows: u32, atomic: Option<bool>) -> (Vec<u8>, Vec<u8>) {
     let patch = [
         ("SV_TessFactor", 13, 0),
         ("SV_TessFactor", 13, 1),
@@ -3782,7 +3791,19 @@ fn patch_only_tessellation(rows: u32, atomic: bool) -> (Vec<u8>, Vec<u8>) {
     ];
     let mut hull = hull.to_vec();
     let mut domain = domain.to_vec();
-    if atomic {
+    if atomic == Some(true) {
+        hull.splice(6..6, [0x0480_009e, 0x0011_e000, 1, 4]);
+        hull.splice(30..30, [0x0400_00b2, 0x0000_d000, 0x0011_e000, 1]);
+        domain.splice(14..14, [0x0480_009e, 0x0011_e000, 1, 4, 0x0200_0068, 1]);
+        #[rustfmt::skip]
+        domain.splice(domain.len() - 6..domain.len() - 1, [
+            0x0500_00b2, 0x0010_0012, 0, 0x0011_e000, 1,
+            0x0700_004f, 0x0010_0012, 0, 0x0010_000a, 0, 0x4001, 15,
+            0x0f00_0037, 0x0010_20f2, 1, 0x0010_000a, 0,
+            0x4002, 0, one, 0, one,
+            0x4002, one, 0, 0, one,
+        ]);
+    } else if atomic == Some(false) {
         #[rustfmt::skip]
         hull.splice(6..6, [0x0300_009d, 0x0011_e000, 1]); // common UAV declaration
         #[rustfmt::skip]
@@ -6374,6 +6395,15 @@ pub fn compute_grouped_texture_atomics(varying_extent: bool) -> Vec<u8> {
 
 #[allow(dead_code)]
 pub fn atomic_vertex_shader() -> Vec<u8> {
+    vertex_uav_program(false)
+}
+
+#[allow(dead_code)]
+pub fn counted_vertex_shader() -> Vec<u8> {
+    vertex_uav_program(true)
+}
+
+fn vertex_uav_program(counted: bool) -> Vec<u8> {
     #[rustfmt::skip]
     let words = [
         0x0300_005f, 0x0010_10f2, 0, // dcl_input v0.xyzw
@@ -6389,6 +6419,11 @@ pub fn atomic_vertex_shader() -> Vec<u8> {
         0x4002, 0x3f80_0000, 0, 0, 0x3f80_0000,
         0x0100_003e,
     ];
+    let words = if counted {
+        use_structure_counter(words.to_vec())
+    } else {
+        words.to_vec()
+    };
     shader(
         0x0001_0050,
         &[("POSITION", 0, 0)],
@@ -6399,6 +6434,15 @@ pub fn atomic_vertex_shader() -> Vec<u8> {
 
 #[allow(dead_code)]
 pub fn atomic_geometry_shader() -> Vec<u8> {
+    geometry_uav_program(false)
+}
+
+#[allow(dead_code)]
+pub fn counted_geometry_shader() -> Vec<u8> {
+    geometry_uav_program(true)
+}
+
+fn geometry_uav_program(counted: bool) -> Vec<u8> {
     #[rustfmt::skip]
     let mut words = vec![
         0x0100_185d, // triangle input
@@ -6422,10 +6466,27 @@ pub fn atomic_geometry_shader() -> Vec<u8> {
         ]);
     }
     words.push(0x0100_003e);
+    if counted {
+        words = use_structure_counter(words);
+    }
     shader(
         0x0002_0050,
         &[("SV_Position", 1, 0)],
         &[("SV_Position", 1, 0)],
         &words,
     )
+}
+
+fn use_structure_counter(mut words: Vec<u32>) -> Vec<u32> {
+    let declaration = words.iter().position(|&word| word == 0x0300_009d).unwrap();
+    words.splice(
+        declaration..declaration + 3,
+        [0x0480_009e, 0x0011_e000, 1, 4],
+    );
+    let atomic = words.iter().position(|&word| word == 0x0900_00b4).unwrap();
+    words.splice(
+        atomic..atomic + 9,
+        [0x0500_00b2, 0x0010_0012, 0, 0x0011_e000, 1],
+    );
+    words
 }

@@ -1965,6 +1965,13 @@ impl Probe {
 #[wasm_bindgen]
 impl Probe {
     pub async fn verify_d3d11_opaque_vertex_uav(&mut self) -> Result<(), JsValue> {
+        self.verify_preraster_uavs(false).await?;
+        self.verify_preraster_uavs(true).await
+    }
+}
+
+impl Probe {
+    async fn verify_preraster_uavs(&mut self, counted: bool) -> Result<(), JsValue> {
         use ringdx::{
             direct3d11::{
                 BufferBind, BufferDesc, BufferLayout, BufferUsage, CpuAccess, Device, InputElement,
@@ -1993,7 +2000,11 @@ impl Probe {
             )
             .map_err(js)?;
         let vs = device
-            .create_vertex_shader(&modern_shader_bytes::atomic_vertex_shader())
+            .create_vertex_shader(&if counted {
+                modern_shader_bytes::counted_vertex_shader()
+            } else {
+                modern_shader_bytes::atomic_vertex_shader()
+            })
             .map_err(js)?;
         let pixel = device
             .create_pixel_shader(&modern_shader_bytes::flat_pixel_shader())
@@ -2058,13 +2069,24 @@ impl Probe {
                     bind: BufferBind::UNORDERED_ACCESS,
                     usage: BufferUsage::Default,
                 },
-                BufferLayout::Raw,
+                if counted {
+                    BufferLayout::Structured { stride: 4 }
+                } else {
+                    BufferLayout::Raw
+                },
                 None,
             )
             .map_err(js)?;
-        let view = device
-            .create_buffer_unordered_access_view(&counter, 0..2)
-            .map_err(js)?;
+        let view = if counted {
+            device.create_buffer_unordered_access_view_with_counter(
+                &counter,
+                0..2,
+                ringdx::shaders::dxbc::CounterMode::Counter,
+            )
+        } else {
+            device.create_buffer_unordered_access_view(&counter, 0..2)
+        }
+        .map_err(js)?;
         let targets = Texture2DDesc {
             width: 8,
             height: 8,
@@ -2116,13 +2138,24 @@ impl Probe {
             .create_vertex_shader(&modern_shader_bytes::position_only_vertex_shader())
             .map_err(js)?;
         let gs = device
-            .create_geometry_shader(&modern_shader_bytes::atomic_geometry_shader())
+            .create_geometry_shader(&if counted {
+                modern_shader_bytes::counted_geometry_shader()
+            } else {
+                modern_shader_bytes::atomic_geometry_shader()
+            })
             .map_err(js)?;
         let input = device
-            .create_input_layout(&[InputElement {
-                semantic: "POSITION", semantic_index: 0, format: VertexFormat::Float4,
-                slot: 0, offset: 0, per_instance: false,
-            }], &vertex)
+            .create_input_layout(
+                &[InputElement {
+                    semantic: "POSITION",
+                    semantic_index: 0,
+                    format: VertexFormat::Float4,
+                    slot: 0,
+                    offset: 0,
+                    per_instance: false,
+                }],
+                &vertex,
+            )
             .map_err(js)?;
         ctx.set_vertex_shader(Some(&vertex)).map_err(js)?;
         ctx.set_input_layout(Some(&input)).map_err(js)?;
@@ -2131,31 +2164,59 @@ impl Probe {
         ctx.set_vertex_shader(Some(&vs)).map_err(js)?;
         ctx.draw_instanced_indirect(renderer, &packet, 0).map_err(js)?;
         ctx.set_geometry_shader(None).map_err(js)?;
-        let (hs, ds) = modern_shader_bytes::atomic_tessellation_shaders();
+        let (hs, ds) = if counted {
+            modern_shader_bytes::counted_tessellation_shaders()
+        } else {
+            modern_shader_bytes::atomic_tessellation_shaders()
+        };
         let hs = device.create_hull_shader(&hs).map_err(js)?;
         let ds = device.create_domain_shader(&ds).map_err(js)?;
         ctx.set_hull_shader(Some(&hs)).map_err(js)?;
         ctx.set_domain_shader(Some(&ds)).map_err(js)?;
         ctx.set_patch_topology(Some(3)).map_err(js)?;
-        ctx.clear_render_target_view(renderer, &target, [0., 0., 1., 1.]).map_err(js)?;
-        ctx.set_output_merger(Some((&[Some(&target)], None)), Some((1, &uav))).map_err(js)?;
+        ctx.clear_render_target_view(renderer, &target, [0., 0., 1., 1.])
+            .map_err(js)?;
+        ctx.set_output_merger(Some((&[Some(&target)], None)), Some((1, &uav)))
+            .map_err(js)?;
         ctx.set_pixel_shader(Some(&pixel)).map_err(js)?;
         ctx.set_viewport(Some(Viewport {
-            x: 0., y: 0., width: 8., height: 8., near: 0., far: 1.,
-        })).map_err(js)?;
-        ctx.draw_instanced_indirect(renderer, &packet, 0).map_err(js)?;
-        let stage_tessellation = device.create_texture_2d(Texture2DDesc {
-            bind: TextureBind(0),
-            usage: TextureUsage::Staging(CpuAccess::Read),
-            ..targets
-        }, None).map_err(js)?;
-        ctx.copy_texture_2d(renderer, &stage_tessellation, &color).map_err(js)?;
-        ctx.set_output_merger(Some((&[], None)), Some((1, &uav))).map_err(js)?;
+            x: 0.,
+            y: 0.,
+            width: 8.,
+            height: 8.,
+            near: 0.,
+            far: 1.,
+        }))
+        .map_err(js)?;
+        ctx.draw_instanced_indirect(renderer, &packet, 0)
+            .map_err(js)?;
+        let stage_tessellation = device
+            .create_texture_2d(
+                Texture2DDesc {
+                    bind: TextureBind(0),
+                    usage: TextureUsage::Staging(CpuAccess::Read),
+                    ..targets
+                },
+                None,
+            )
+            .map_err(js)?;
+        ctx.copy_texture_2d(renderer, &stage_tessellation, &color)
+            .map_err(js)?;
+        ctx.set_output_merger(Some((&[], None)), Some((1, &uav)))
+            .map_err(js)?;
         ctx.set_viewport(None).map_err(js)?;
         ctx.set_pixel_shader(None).map_err(js)?;
-        ctx.draw_instanced_indirect(renderer, &packet, 0).map_err(js)?;
-        ctx.copy_buffer_with_renderer(renderer, &staging, &counter)
+        ctx.draw_instanced_indirect(renderer, &packet, 0)
             .map_err(js)?;
+        let expected: [u32; 2] = if counted {
+            ctx.copy_structure_count(renderer, &staging, 0, &view)
+                .map_err(js)?;
+            [33, 0]
+        } else {
+            ctx.copy_buffer_with_renderer(renderer, &staging, &counter)
+                .map_err(js)?;
+            [19, 14]
+        };
         if renderer.statistics().readbacks != reads {
             return Err(js(
                 "Opaque vertex UAV producer read GPU arguments on the CPU",
@@ -2165,7 +2226,7 @@ impl Probe {
             .map_buffer_with_renderer(renderer, &staging, MapMode::Read)
             .await
             .map_err(js)?;
-        if observed.bytes() != Some(bytemuck::bytes_of(&[19u32, 14])) {
+        if observed.bytes() != Some(bytemuck::bytes_of(&expected)) {
             return Err(js(format!(
                 "Pre-raster UAV atomics executed an unexpected number of times: {:?}",
                 observed.bytes()
@@ -2183,9 +2244,15 @@ impl Probe {
             )));
         }
         map.unmap().map_err(js)?;
-        let map = ctx.map_texture_2d(renderer, &stage_tessellation, 0, 0, MapMode::Read).await.map_err(js)?;
+        let map = ctx
+            .map_texture_2d(renderer, &stage_tessellation, 0, 0, MapMode::Read)
+            .await
+            .map_err(js)?;
         if map.bytes().unwrap()[..4] != [0, 255, 0, 255] {
-            return Err(js(format!("Rasterizer did not use the retained DS output: {:?}", &map.bytes().unwrap()[..4])));
+            return Err(js(format!(
+                "Rasterizer did not use the retained DS output: {:?}",
+                &map.bytes().unwrap()[..4]
+            )));
         }
         map.unmap().map_err(js)
     }

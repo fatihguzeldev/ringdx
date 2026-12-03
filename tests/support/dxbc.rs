@@ -6341,7 +6341,15 @@ pub fn atomic_geometry_shader() -> Vec<u8> {
         0x0900_00b4, 0x0010_0012, 0, 0x0011_e000, 1, 0x4001, 0, 0x4001, 1, // increment once per GS invocation
     ];
     for row in 0..3 {
-        words.extend([0x0600_0036, 0x0010_20f2, 0, 0x0020_1e46, row, 0, 0x0100_0013]);
+        words.extend([
+            0x0600_0036,
+            0x0010_20f2,
+            0,
+            0x0020_1e46,
+            row,
+            0,
+            0x0100_0013,
+        ]);
     }
     words.push(0x0100_003e);
     shader(

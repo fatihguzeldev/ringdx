@@ -476,7 +476,13 @@ impl Renderer {
         let mut outputs = 0u8;
         if let Some(layout) = plan.stream_output() {
             for (slot, target) in layout.slots.iter().zip(geometry.stream_outputs) {
-                if let (Some(slot), Some(_)) = (slot, target) {
+                if let Some(slot) = slot
+                    && (target.is_some()
+                        || geometry
+                            .queries
+                            .iter()
+                            .any(|scope| scope.stream.is_none_or(|stream| stream == slot.stream)))
+                {
                     outputs |= 1 << slot.stream;
                 }
             }

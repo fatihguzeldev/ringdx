@@ -1254,9 +1254,12 @@ impl Renderer {
                     crate::graphics::modern::Adjacency::TriangleStrip,
                 );
             let workspace_bytes = shader.resident_raster_words(indexed, adjacency_tail) * 4;
-            let supported = !draw.pipeline.requires_serial_pixel_fences()
+            let supported = (pipeline.stream_output().is_none()
+                || draw.pipeline_statistics.is_empty())
+                && !draw.pipeline.requires_serial_pixel_fences()
                 && draw.render_layers.layer_count() == 1
                 && draw.buffer_targets.iter().all(Option::is_none)
+                && (pipeline.stream_output().is_none() || self.can_encode_geometry_stream(draw))
                 && geometry_constants_fit()
                 && self.resident_mesh_group_limit(u64::from(workspace_bytes)) != 0;
             Some(supported.then_some((vertex, workspace_bytes))?)
@@ -1267,8 +1270,9 @@ impl Renderer {
             let geometry_bytes = if let Some(geometry) = draw.geometry {
                 let pipeline = geometry.pipeline;
                 let shader = pipeline.stage.shader()?;
-                if pipeline.stream_output().is_some()
-                    || !shader.supports_composed_raster(pipeline.topology)
+                if pipeline.stream_output().is_some_and(|layout| {
+                    layout.rasterized_stream != Some(0) || !self.can_encode_geometry_stream(draw)
+                }) || !shader.supports_composed_raster(pipeline.topology)
                     || !geometry_constants_fit()
                     || !draw.pipeline_statistics.is_empty()
                     || draw.render_layers.layer_count() != 1
@@ -1787,7 +1791,33 @@ impl Renderer {
             }
         }
         let mut encoder = self.device.create_command_encoder(&Default::default());
-        let inline = inline_arguments
+        let mut raster_packet = None;
+        let stream_writes = if let Some((source, offset)) = inline_arguments
+            && let Some(geometry) = draw
+                .geometry
+                .filter(|geometry| geometry.pipeline.stream_output().is_some())
+        {
+            // Stream output can overwrite the application's indirect buffer before raster replay.
+            for output in geometry.stream_outputs.iter().flatten() {
+                if self.realize_buffer_memory(&output.memory)? == *source {
+                    raster_packet = Some(inline::copy_indirect_packet(
+                        self,
+                        &mut encoder,
+                        source,
+                        offset,
+                        if draw.indices.is_some() { 20 } else { 16 },
+                    ));
+                    break;
+                }
+            }
+            self.encode_geometry_stream_packet(&mut encoder, draw, source, offset)?
+        } else {
+            Vec::new()
+        };
+        let inline = raster_packet
+            .as_ref()
+            .map(|packet| (packet, 0))
+            .or(inline_arguments)
             .map(|(source, offset)| {
                 inline::DrawBindings::new(
                     self,
@@ -2215,6 +2245,9 @@ impl Renderer {
             typed.copy_out(&mut encoder);
         }
         self.queue.submit([encoder.finish()]);
+        for memory in stream_writes {
+            self.mark_buffer_memory_written(&memory);
+        }
         self.mark_pixel_uavs(draw);
         self.mark_pixel_textures(draw);
         for scope in scopes

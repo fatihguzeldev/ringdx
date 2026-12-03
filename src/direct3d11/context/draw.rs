@@ -302,11 +302,19 @@ impl ContextState {
             .as_ref()
             .and_then(|geometry| geometry.program.stream_output.as_ref())
             .is_some_and(|layout| {
+                let scopes = self.stream_output_queries.borrow();
                 layout
                     .slots
                     .iter()
                     .zip(&bindings.stream_outputs)
-                    .any(|(slot, target)| slot.is_some() && target.is_some())
+                    .any(|(slot, target)| {
+                        slot.as_ref().is_some_and(|slot| {
+                            target.is_some()
+                                || scopes.iter().any(|scope| {
+                                    scope.stream.is_none_or(|stream| stream == slot.stream)
+                                })
+                        })
+                    })
             });
         let Some(topology) = bindings.topology else {
             return Ok(None);

@@ -171,6 +171,7 @@ fn dx_demand_geometry(primitive: u32, instance: u32) {{
 fn finish_stream_output(result: &mut String) {
     result.push_str(include_str!("../../../graphics/ia_index.wgsl"));
     result.push_str(include_str!("../../../graphics/stream_output_demand.wgsl"));
+    result.push_str(include_str!("geometry_stream_output.wgsl"));
     result.push_str(include_str!("geometry_stream_demand.wgsl"));
 }
 
@@ -262,13 +263,7 @@ pub(super) fn emit_composed_resident(
     topology: InputTopology,
     domain: &Shader,
 ) {
-    emit_constants(producer, geometry);
-    let (input_stride, _) = emit_geometry_program(
-        producer,
-        geometry,
-        topology,
-        topology_arity(geometry.program.geometry.outputs[0].unwrap()),
-    );
+    emit_domain_geometry(producer, geometry, topology, domain);
     pack_constants(producer, &[geometry], 66);
     emit_resident_output(
         producer,
@@ -276,6 +271,22 @@ pub(super) fn emit_composed_resident(
         false,
         "resident_mesh_pool",
         "resident_base + POOL_MESH_WORDS",
+    );
+    producer.push_str(include_str!("geometry_resident_tessellated.wgsl"));
+}
+
+pub(super) fn emit_domain_geometry(
+    producer: &mut String,
+    geometry: &Shader,
+    topology: InputTopology,
+    domain: &Shader,
+) {
+    emit_constants(producer, geometry);
+    let (input_stride, _) = emit_geometry_program(
+        producer,
+        geometry,
+        topology,
+        topology_arity(geometry.program.geometry.outputs[0].unwrap()),
     );
     producer.push_str("fn geometry_capture_domain(corner: u32) {\n");
     for (slot, &mask) in domain
@@ -294,7 +305,6 @@ pub(super) fn emit_composed_resident(
         }
     }
     producer.push_str("}\n");
-    producer.push_str(include_str!("geometry_resident_tessellated.wgsl"));
 }
 
 fn emit_resident_output(

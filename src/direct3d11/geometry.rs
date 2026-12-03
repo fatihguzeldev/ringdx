@@ -279,12 +279,7 @@ pub(super) fn link(
         None
     };
     #[cfg(target_arch = "wasm32")]
-    let capture_demand = if inputs.is_empty()
-        && program
-            .stream_output
-            .as_ref()
-            .is_some_and(|layout| layout.rasterized_stream.is_none())
-    {
+    let capture_demand = if inputs.is_empty() && program.stream_output.is_some() {
         match &stage {
             GeometryStage::Shader(shader) => shader.capture_demand(vertex, topology),
             GeometryStage::Passthrough(_) => {
@@ -296,7 +291,10 @@ pub(super) fn link(
         None
     };
     #[cfg(target_arch = "wasm32")]
-    let resident_vertex = if program.stream_output.is_none()
+    let resident_vertex = if program
+        .stream_output
+        .as_ref()
+        .is_none_or(|layout| layout.rasterized_stream == Some(0))
         && stage
             .shader()
             .is_some_and(|shader| shader.supports_resident_raster(vertex, topology))

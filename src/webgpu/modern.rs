@@ -518,12 +518,20 @@ impl Renderer {
                     return Ok(fallback());
                 }
             };
-            if index.data.host().is_none() { arity } else { 0 }
+            if index.data.host().is_none() {
+                arity
+            } else {
+                0
+            }
         } else {
             0
         };
         let mode = self.raw_pull_mode(draw, index_arity).and_then(|mode| {
-            let pull = RawPull { mode, index_arity, remap_instance };
+            let pull = RawPull {
+                mode,
+                index_arity,
+                remap_instance,
+            };
             let (limits, atlas) = self.raw_shader_textures(draw, Some(pull));
             textures::validate(draw, &limits, self.features, atlas)?;
             uniforms::storage_bindings(
@@ -772,7 +780,8 @@ impl Renderer {
             None
         };
         let ids = gpu_packet.as_ref().map(|packet| packet.ids.clone());
-        let (buffer, offset) = if let Some(packet) = gpu_packet.and_then(|packet| packet.arguments) {
+        let (buffer, offset) = if let Some(packet) = gpu_packet.and_then(|packet| packet.arguments)
+        {
             (packet, 0)
         } else {
             (buffer, u64::from(key.offset))
@@ -801,13 +810,11 @@ impl Renderer {
         lookup_indices: bool,
         remap_instance: bool,
     ) -> Result<IndirectGpuPacket> {
-        if let Some(cached) =
-            self.modern.indirect_gpu.iter().flatten().find(|entry| {
-                entry.key == key
-                    && entry.value.lookup_indices == lookup_indices
-                    && entry.value.remap_instance == remap_instance
-            })
-        {
+        if let Some(cached) = self.modern.indirect_gpu.iter().flatten().find(|entry| {
+            entry.key == key
+                && entry.value.lookup_indices == lookup_indices
+                && entry.value.remap_instance == remap_instance
+        }) {
             return Ok(cached.value.clone());
         }
         self.flush()?;
@@ -822,7 +829,11 @@ impl Renderer {
         let mut encoder = self.device.create_command_encoder(&Default::default());
         encoder.copy_buffer_to_buffer(source, u64::from(key.offset) + base, &values, 0, 8);
         let arguments = (lookup_indices || remap_instance).then(|| {
-            let size = if lookup_indices { 16 } else { u64::from(key.size) };
+            let size = if lookup_indices {
+                16
+            } else {
+                u64::from(key.size)
+            };
             let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("Direct3D remapped indirect arguments"),
                 size,
@@ -935,7 +946,8 @@ impl Renderer {
         if let Some(result) = self.render_expanded_auto(draw, &arguments, scopes) {
             return result;
         }
-        if let Some(result) = self.render_geometry_stream_packet(draw, 0, |_| Ok(arguments.clone())) {
+        if let Some(result) = self.render_geometry_stream_packet(draw, 0, |_| Ok(arguments.clone()))
+        {
             return result;
         }
         if (draw.tessellation.is_some() || self.uses_software_raster(draw, scopes, false))
@@ -1139,6 +1151,16 @@ impl Renderer {
                     }
             })
         {
+            if let Some(arguments) = indirect.filter(|args| args.inline_software)
+                && self.can_encode_geometry_stream(draw)
+            {
+                self.flush()?;
+                return self.render_geometry_capture_without_raster(
+                    draw,
+                    &arguments.buffer,
+                    arguments.offset,
+                );
+            }
             let capture = Draw {
                 viewport: Viewport {
                     x: 0.,

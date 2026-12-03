@@ -1,4 +1,8 @@
-use super::{BITS, constant_binding_base, scoped_constant, software_fragment, tessellation};
+use super::{
+    BITS, constant_binding_base, demand_stage_uses_only_constants, demand_vertex_has_only_ids,
+    emit_demand_vertex_body, emit_numeric_helpers, scoped_constant, software_fragment,
+    tessellation,
+};
 use crate::graphics::modern::InputTopology;
 use crate::shaders::dxbc::{
     ComputeConstantBuffer, Input, PixelBufferArena, RESIDENT_TESSELLATION_CONSTANTS_BINDING,
@@ -72,20 +76,26 @@ pub(in crate::shaders::dxbc) fn link(
         u32,
     ),
     geometry: Option<(&Shader, InputTopology)>,
+    capture: bool,
 ) -> (String, String) {
     let numeric: Vec<_> = [pixel, vertex, domain]
         .into_iter()
         .chain(phases.iter().map(|phase| &phase.shader))
         .chain(geometry.map(|(shader, _)| shader))
         .collect();
-    let fragment = software_fragment::emit_software_fragment_with_stages(
-        pixel,
-        buffer_arena,
-        coalesced_constants,
-        Some((vertex, stage_buffers[0])),
-        &numeric,
-    );
     let mut source = String::new();
+    let fragment = if capture {
+        emit_numeric_helpers(&mut source, &numeric);
+        String::new()
+    } else {
+        software_fragment::emit_software_fragment_with_stages(
+            pixel,
+            buffer_arena,
+            coalesced_constants,
+            Some((vertex, stage_buffers[0])),
+            &numeric,
+        )
+    };
     let capture_stride = register_count(&vertex.program.declared_outputs);
     source.push_str(&tessellation::emit_hull_program(
         layout,
@@ -104,7 +114,15 @@ pub(in crate::shaders::dxbc) fn link(
             patch_registers.max(1),
         ]),
     ));
-    source = pack_stage_constants(source, constants, &domain.program.constants);
+    if !capture {
+        source = pack_stage_constants(
+            source,
+            constants,
+            &domain.program.constants,
+            &[],
+            RESIDENT_TESSELLATION_CONSTANTS_BINDING,
+        );
+    }
     for ((stage, buffers), (base, mode)) in [
         (Stage::Hull(HullPhaseKind::ControlPoint), buffers),
         (Stage::Domain, domain.program.storage.as_slice()),
@@ -117,12 +135,22 @@ pub(in crate::shaders::dxbc) fn link(
     ) {
         super::compute::emit_resident_stage_srvs(&mut source, stage, buffers, base, mode);
     }
-    source.push_str("fn dx_demand_vertex(raw: u32, instance: u32, point: u32) {\n    let outputs = software_inline_vertex(raw, instance);\n");
+    if capture {
+        source.push_str("fn dx_demand_vertex(vertex_id: u32, instance_id: u32, point: u32) {\n");
+        emit_demand_vertex_body(&mut source, vertex);
+    } else {
+        source.push_str("fn dx_demand_vertex(raw: u32, instance: u32, point: u32) {\n    let outputs = software_inline_vertex(raw, instance);\n");
+    }
     for (slot, mask) in vertex.program.declared_outputs.iter().enumerate() {
         if *mask != 0 {
+            let value = if capture {
+                format!("o{slot}")
+            } else {
+                format!("outputs[{slot}]")
+            };
             writeln!(
                 source,
-                "    hull_input[point * {capture_stride}u + {slot}u] = outputs[{slot}];"
+                "    hull_input[point * {capture_stride}u + {slot}u] = {value};"
             )
             .unwrap();
         }
@@ -136,11 +164,11 @@ pub(in crate::shaders::dxbc) fn link(
     source.push_str(include_str!(
         "../../../webgpu/tessellation/mesh_resident.wgsl"
     ));
-    if uses_pool(layout) || geometry.is_some() {
+    if uses_pool(layout) || (!capture && geometry.is_some()) {
         source.push_str(include_str!(
             "../../../webgpu/tessellation/mesh_resident_pool.wgsl"
         ));
-        let additional = if geometry.is_some() {
+        let additional = if !capture && geometry.is_some() {
             " + RESIDENT_WORDS"
         } else {
             ""
@@ -155,7 +183,21 @@ pub(in crate::shaders::dxbc) fn link(
             "../../../webgpu/tessellation/mesh_resident_local.wgsl"
         ));
     }
-    if let Some((geometry, topology)) = geometry {
+    if capture {
+        let (geometry, topology) = geometry.unwrap();
+        super::geometry_demand::emit_domain_geometry(&mut source, geometry, topology, domain);
+        source = pack_stage_constants(
+            source,
+            constants,
+            &domain.program.constants,
+            &geometry.program.constants,
+            7,
+        );
+        source.push_str(include_str!("../../../graphics/ia_index.wgsl"));
+        source.push_str(include_str!("../../../graphics/stream_output_demand.wgsl"));
+        source.push_str(include_str!("geometry_stream_output.wgsl"));
+        source.push_str(include_str!("geometry_stream_tessellated.wgsl"));
+    } else if let Some((geometry, topology)) = geometry {
         super::geometry_demand::emit_composed_resident(&mut source, geometry, topology, domain);
     } else {
         source.push_str(include_str!(
@@ -214,12 +256,46 @@ fn fixed_domain(mesh: ptr<function, Mesh>, base: u32) {{ {mesh}(mesh, base); }}"
     (fragment, source)
 }
 
+pub(in crate::shaders::dxbc) fn link_capture(
+    vertex: &Shader,
+    domain: &Shader,
+    patch: Patch<'_>,
+    geometry: (&Shader, InputTopology),
+) -> Option<String> {
+    if !supports(patch.layout, vertex, domain)
+        || !demand_vertex_has_only_ids(vertex)
+        || !demand_stage_uses_only_constants(vertex)
+        || !demand_stage_uses_only_constants(domain)
+        || !patch
+            .phases
+            .iter()
+            .all(|phase| demand_stage_uses_only_constants(&phase.shader))
+        || !super::geometry_demand::supports_resident_geometry(geometry.0, geometry.1)
+    {
+        return None;
+    }
+    Some(
+        link(
+            vertex,
+            domain,
+            &Shader::empty_pixel(),
+            patch,
+            (PixelBufferArena::Direct, [PixelBufferArena::Direct; 3], 0),
+            Some(geometry),
+            true,
+        )
+        .1,
+    )
+}
+
 fn pack_stage_constants(
     mut source: String,
     hull: &[ComputeConstantBuffer],
     domain: &[ComputeConstantBuffer],
+    geometry: &[ComputeConstantBuffer],
+    binding: u32,
 ) -> String {
-    if hull.is_empty() && domain.is_empty() {
+    if hull.is_empty() && domain.is_empty() && geometry.is_empty() {
         return source;
     }
     let mut fields = String::new();
@@ -227,6 +303,7 @@ fn pack_stage_constants(
     for (stage, constants) in [
         (Stage::Hull(HullPhaseKind::ControlPoint), hull),
         (Stage::Domain, domain),
+        (Stage::Geometry, geometry),
     ] {
         for constant in constants {
             let binding = constant_binding_base(stage) + constant.slot;
@@ -240,7 +317,6 @@ fn pack_stage_constants(
             source = source.replace(&format!("{name}["), &format!("resident_constants.{name}["));
         }
     }
-    let binding = RESIDENT_TESSELLATION_CONSTANTS_BINDING;
     format!(
         "struct ResidentConstants {{\n{fields}}}\n@group(0) @binding({binding}) var<storage, read> resident_constants: ResidentConstants;\n{source}"
     )

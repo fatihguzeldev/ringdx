@@ -2,10 +2,10 @@ use super::{Renderer, Result, bind, encode, kernel};
 use crate::{
     graphics::{
         PipelineStatistics, RenderError,
-        modern::{BufferMemory, Draw, GeometryDraw},
+        modern::{BufferMemory, Draw, GeometryDraw, StreamOutputLayout},
         programmable::IndexWidth,
     },
-    shaders::dxbc::{CAPTURE_SRV_ARENA_BINDING, ResourceStage},
+    shaders::dxbc::{CAPTURE_SRV_ARENA_BINDING, ComputeConstantBuffer, ResourceStage},
     webgpu::compute::{self, capture_buffers::Paging},
 };
 use std::rc::{Rc, Weak};
@@ -15,6 +15,111 @@ type Declaration = [[u32; 4]; 129];
 type DemandDeclaration = [[u32; 4]; 135];
 const PACKET_OFFSET: u64 = 32;
 const CAPTURE_STATE_BYTES: u64 = 96;
+const CAPTURE_MESH_BINDING: u32 = 10;
+
+type ConstantBindings<'a> = (&'a [ComputeConstantBuffer], &'a [Option<BufferMemory>]);
+
+struct CapturePlan<'a> {
+    geometry: GeometryDraw<'a>,
+    source: &'a Rc<str>,
+    layout: &'a StreamOutputLayout,
+    constants: [ConstantBindings<'a>; 4],
+    constants_size: u64,
+    index_width: u32,
+    mesh: bool,
+}
+
+impl<'a> CapturePlan<'a> {
+    fn new(draw: &Draw<'a>, limits: &wgpu::Limits) -> Option<Self> {
+        let geometry = draw.geometry?;
+        let source = geometry.pipeline.capture_demand.as_ref()?;
+        let layout = geometry.pipeline.stream_output()?;
+        let constants = [
+            (
+                geometry.pipeline.capture.constant_buffers(),
+                geometry.vertex_constants,
+            ),
+            draw.tessellation
+                .map_or((&[][..], &[][..]), |tessellation| {
+                    (
+                        tessellation.pipeline.hull.constant_buffers(),
+                        tessellation.hull_constants,
+                    )
+                }),
+            draw.tessellation
+                .map_or((&[][..], &[][..]), |tessellation| {
+                    (
+                        tessellation.pipeline.domain.constant_buffers(),
+                        tessellation.domain_constants,
+                    )
+                }),
+            (
+                geometry
+                    .pipeline
+                    .stage
+                    .shader()
+                    .map_or(&[][..], |shader| shader.constant_buffers()),
+                geometry.geometry_constants,
+            ),
+        ];
+        let constants_size = constants
+            .iter()
+            .flat_map(|(used, _)| used.iter())
+            .map(|constant| u64::from(constant.registers) * 16)
+            .sum::<u64>();
+        let index_width = draw.indices.map_or(0, |index| match index.format {
+            IndexWidth::U16 => 2,
+            IndexWidth::U32 => 4,
+        });
+        let mesh = draw
+            .tessellation
+            .is_some_and(|tessellation| tessellation.pipeline.hull.resident_uses_pool());
+        if (draw.tessellation.is_some() && !draw.pipeline_statistics.is_empty())
+            || 6 + u32::from(constants_size != 0) + u32::from(mesh)
+                > limits.max_storage_buffers_per_shader_stage
+            || (mesh
+                && (CAPTURE_MESH_BINDING >= limits.max_bindings_per_bind_group
+                    || super::super::tessellation::RESIDENT_MESH_BYTES
+                        > limits
+                            .max_storage_buffer_binding_size
+                            .min(limits.max_buffer_size)))
+            || constants_size != 0
+                && (limits.max_bindings_per_bind_group <= CAPTURE_SRV_ARENA_BINDING
+                    || constants_size
+                        > limits
+                            .max_storage_buffer_binding_size
+                            .min(limits.max_buffer_size))
+            || limits.max_uniform_buffer_binding_size < size_of::<DemandDeclaration>() as u64
+            || draw.indices.is_some_and(|index| {
+                !index.byte_offset.is_multiple_of(index_width)
+                    || u64::from(index.data.size()).next_multiple_of(4)
+                        > limits.max_storage_buffer_binding_size
+            })
+            || layout
+                .slots
+                .iter()
+                .zip(geometry.stream_outputs)
+                .any(|(slot, bound)| {
+                    slot.is_some()
+                        && bound.as_ref().is_some_and(|bound| {
+                            u64::from(bound.memory.size()).next_multiple_of(4)
+                                > limits.max_storage_buffer_binding_size
+                        })
+                })
+        {
+            return None;
+        }
+        Some(Self {
+            geometry,
+            source,
+            layout,
+            constants,
+            constants_size,
+            index_width,
+            mesh,
+        })
+    }
+}
 
 pub(in crate::webgpu) fn supported(limits: &wgpu::Limits) -> bool {
     // The count pass binds the geometry arguments, four cursors and a write plan.
@@ -62,6 +167,7 @@ struct DemandCapture {
     state: wgpu::Buffer,
     dummy: [wgpu::Buffer; 4],
     query: wgpu::ComputePipeline,
+    mesh: Option<wgpu::Buffer>,
     programs: Vec<(Weak<str>, wgpu::ComputePipeline)>,
 }
 
@@ -99,6 +205,7 @@ impl DemandCapture {
                 None,
             ),
             programs: Vec::new(),
+            mesh: None,
         }
     }
 
@@ -106,7 +213,7 @@ impl DemandCapture {
         &mut self,
         device: &wgpu::Device,
         source: &Rc<str>,
-        has_constants: bool,
+        [has_constants, has_mesh]: [bool; 2],
     ) -> wgpu::ComputePipeline {
         if let Some((_, pipeline)) = self.programs.iter().find(|(entry, _)| {
             entry.strong_count() != 0 && std::ptr::addr_eq(entry.as_ptr(), Rc::as_ptr(source))
@@ -117,22 +224,28 @@ impl DemandCapture {
         if self.programs.len() == 4 {
             self.programs.remove(0);
         }
-        let layout = has_constants.then(|| {
+        let layout = (has_constants || has_mesh).then(|| {
             use wgpu::BufferBindingType::{Storage, Uniform};
             let read = Storage { read_only: true };
             let write = Storage { read_only: false };
+            let mut entries = vec![
+                compute::buffer_layout(0, write, CAPTURE_STATE_BYTES),
+                compute::buffer_layout(1, Uniform, size_of::<DemandDeclaration>() as u64),
+                compute::buffer_layout(2, write, 4),
+                compute::buffer_layout(3, write, 4),
+                compute::buffer_layout(4, write, 4),
+                compute::buffer_layout(5, write, 4),
+                compute::buffer_layout(6, read, 4),
+            ];
+            if has_constants {
+                entries.push(compute::buffer_layout(7, read, 0));
+            }
+            if has_mesh {
+                entries.push(compute::buffer_layout(CAPTURE_MESH_BINDING, write, 4));
+            }
             let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-                label: Some("Direct3D stream output with stage constants"),
-                entries: &[
-                    compute::buffer_layout(0, write, CAPTURE_STATE_BYTES),
-                    compute::buffer_layout(1, Uniform, size_of::<DemandDeclaration>() as u64),
-                    compute::buffer_layout(2, write, 4),
-                    compute::buffer_layout(3, write, 4),
-                    compute::buffer_layout(4, write, 4),
-                    compute::buffer_layout(5, write, 4),
-                    compute::buffer_layout(6, read, 4),
-                    compute::buffer_layout(7, read, 0),
-                ],
+                label: Some("Direct3D stream output producer bindings"),
+                entries: &entries,
             });
             device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("Direct3D indirect stream output constants layout"),
@@ -154,6 +267,10 @@ impl DemandCapture {
 }
 
 impl Renderer {
+    pub(in crate::webgpu) fn can_encode_geometry_stream(&self, draw: &Draw<'_>) -> bool {
+        CapturePlan::new(draw, &self.limits).is_some()
+    }
+
     pub(in crate::webgpu) fn render_geometry_stream_indirect(
         &mut self,
         draw: &Draw<'_>,
@@ -171,247 +288,238 @@ impl Renderer {
         offset: u32,
         realize: impl FnOnce(&mut Self) -> Result<wgpu::Buffer>,
     ) -> Option<Result<()>> {
-        let geometry = draw.geometry?;
-        let source = geometry.pipeline.capture_demand.as_ref()?;
-        let layout = geometry.pipeline.stream_output()?;
-        let constants = [
-            (
-                geometry.pipeline.capture.constant_buffers(),
-                geometry.vertex_constants,
-            ),
-            (
-                geometry
-                    .pipeline
-                    .stage
-                    .shader()
-                    .map_or(&[][..], |shader| shader.constant_buffers()),
-                geometry.geometry_constants,
-            ),
-        ];
-        let constants_size = constants
-            .iter()
-            .flat_map(|(used, _)| used.iter())
-            .map(|constant| u64::from(constant.registers) * 16)
-            .sum::<u64>();
-        let index_width = draw.indices.map_or(0, |index| match index.format {
-            IndexWidth::U16 => 2,
-            IndexWidth::U32 => 4,
-        });
-        if draw.tessellation.is_some()
-            || layout.rasterized_stream.is_some()
-            || constants_size != 0
-                && (self.limits.max_storage_buffers_per_shader_stage < 7
-                    || self.limits.max_bindings_per_bind_group <= CAPTURE_SRV_ARENA_BINDING
-                    || constants_size
-                        > self
-                            .limits
-                            .max_storage_buffer_binding_size
-                            .min(self.limits.max_buffer_size))
-            || self.limits.max_uniform_buffer_binding_size < size_of::<DemandDeclaration>() as u64
-            || draw.indices.is_some_and(|index| {
-                !index.byte_offset.is_multiple_of(index_width)
-                    || u64::from(index.data.size()).next_multiple_of(4)
-                        > self.limits.max_storage_buffer_binding_size
-            })
-            || layout
-                .slots
-                .iter()
-                .zip(geometry.stream_outputs)
-                .any(|(slot, bound)| {
-                    slot.is_some()
-                        && bound.as_ref().is_none_or(|bound| {
-                            u64::from(bound.memory.size()).next_multiple_of(4)
-                                > self.limits.max_storage_buffer_binding_size
-                        })
-                })
-        {
+        let plan = CapturePlan::new(draw, &self.limits)?;
+        if plan.layout.rasterized_stream.is_some() {
             return None;
         }
         Some((|| {
             self.flush()?;
             let arguments = realize(self)?;
-            let words = if draw.indices.is_some() { 5 } else { 4 };
-            let (arguments, offset) = if let Some(predicate) = draw.predicate {
-                (
-                    self.guard_arguments(
-                        predicate,
-                        crate::webgpu::predication::Arguments::Indirect {
-                            buffer: &arguments,
-                            offset: u64::from(offset),
-                            count: words,
-                        },
-                    )?,
-                    0,
-                )
-            } else {
-                (arguments, u64::from(offset))
-            };
-            let mut declaration: DemandDeclaration = [[0; 4]; 135];
-            let measure = u32::from(!draw.pipeline_statistics.is_empty());
-            declaration[134][3] = measure;
-            let index_source = draw
-                .indices
-                .map(|index| {
-                    declaration[134] = [index.byte_offset, index_width, index.data.size(), measure];
-                    self.geometry_source(&index.data)
-                })
-                .transpose()?;
-            let mut next = 0;
-            let mut targets = Vec::new();
-            for (slot, (slot_layout, target)) in
-                layout.slots.iter().zip(geometry.stream_outputs).enumerate()
-            {
-                let (Some(slot_layout), Some(target)) = (slot_layout, target) else {
-                    continue;
-                };
-                declaration[0][slot] = slot_layout.stride;
-                declaration[1][slot] = target.memory.size();
-                let end = next + slot_layout.components.len();
-                declaration[2 + slot] = [next as u32, end as u32, 0, 0];
-                for (index, &[from, to]) in slot_layout.components.iter().enumerate() {
-                    declaration[6 + next + index] = [from, to, 0, 0];
-                }
-                next = end;
-                targets.push((
-                    slot,
-                    target,
-                    self.realize_buffer_memory(&target.memory)?,
-                    self.realize_buffer_memory(&target.cursor)?,
-                ));
-            }
-            if targets.is_empty() {
-                return Ok(());
-            }
-            let constants = if constants_size == 0 {
-                None
-            } else {
-                let mut copies = Vec::new();
-                // The shader record contains the VS fields followed by the GS fields.
-                for (used, bound) in constants {
-                    for constant in used {
-                        let memory = bound.get(constant.slot as usize).and_then(Option::as_ref);
-                        let bytes = u64::from(constant.registers) * 16;
-                        copies.push((self.compute_uniform(memory, bytes)?, bytes));
-                    }
-                }
-                Some(self.compute_buffer_arena(
-                    ResourceStage::Geometry,
-                    std::iter::empty(),
-                    &[],
-                    copies,
-                    &mut [],
-                    Paging::Disabled,
-                )?)
-            };
-            let mut queries = geometry
-                .queries
-                .iter()
-                .filter(|scope| scope.stream.is_none_or(|id| id == 0))
-                .map(|scope| {
-                    self.realize_buffer_memory(&scope.memory)
-                        .map(|buffer| (&scope.memory, buffer, usize::from(scope.overflow)))
-                })
-                .collect::<Result<Vec<_>>>()?;
-            for scope in draw.pipeline_statistics {
-                if scope.size() as usize != PipelineStatistics::SIZE {
-                    return Err(RenderError::InvalidCall);
-                }
-                queries.push((scope, self.realize_buffer_memory(scope)?, 2));
-            }
-            let state = self
-                .geometry
-                .stream_output
-                .get_or_insert_with(|| State::new(&self.device));
-            let demand = state
-                .demand
-                .get_or_insert_with(|| DemandCapture::new(&self.device));
-            let pipeline = demand.pipeline(&self.device, source, constants.is_some());
-            let declaration = self
-                .device
-                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                    label: Some("Direct3D indirect stream output layout"),
-                    contents: bytemuck::cast_slice(&declaration),
-                    usage: wgpu::BufferUsages::UNIFORM,
-                });
-            let mut encoder = self.device.create_command_encoder(&Default::default());
-            encoder.clear_buffer(&demand.state, 0, None);
-            encoder.copy_buffer_to_buffer(
-                &arguments,
-                offset,
-                &demand.state,
-                PACKET_OFFSET,
-                u64::from(words) * 4,
-            );
-            let mut slots: [&wgpu::Buffer; 4] = std::array::from_fn(|slot| &demand.dummy[slot]);
-            for (slot, _, target, cursor) in &targets {
-                slots[*slot] = target;
-                encoder.copy_buffer_to_buffer(cursor, 0, &demand.state, (*slot * 4) as u64, 4);
-            }
-            let group_layout = pipeline.get_bind_group_layout(0);
-            let [slot0, slot1, slot2, slot3] = slots;
-            let index = index_source.as_ref().unwrap_or(&state.empty);
-            let group = if let Some(constants) = constants {
-                constants.gather(&mut encoder);
-                let packed = constants.buffer().unwrap();
-                bind(
-                    &self.device,
-                    &group_layout,
-                    [
-                        &demand.state,
-                        &declaration,
-                        slot0,
-                        slot1,
-                        slot2,
-                        slot3,
-                        index,
-                        packed,
-                    ],
-                )
-            } else {
-                bind(
-                    &self.device,
-                    &group_layout,
-                    [
-                        &demand.state,
-                        &declaration,
-                        slot0,
-                        slot1,
-                        slot2,
-                        slot3,
-                        index,
-                    ],
-                )
-            };
-            encode(&mut encoder, &pipeline, &group, [1, 1]);
-            for (slot, _, _, cursor) in &targets {
-                encoder.copy_buffer_to_buffer(&demand.state, (*slot * 4) as u64, cursor, 0, 4);
-            }
-            if !queries.is_empty() {
-                let layout = demand.query.get_bind_group_layout(0);
-                let mut query_kinds = [None, None, None];
-                for (_, buffer, kind) in &queries {
-                    let params = query_kinds[*kind].get_or_insert_with(|| {
-                        self.device
-                            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                                label: Some("Direct3D indirect stream output query kind"),
-                                contents: bytemuck::bytes_of(&[*kind as u32, 0, 0, 0]),
-                                usage: wgpu::BufferUsages::UNIFORM,
-                            })
-                    });
-                    let group = bind(&self.device, &layout, [&demand.state, buffer, params]);
-                    encode(&mut encoder, &demand.query, &group, [1, 1]);
-                }
-            }
-            self.queue.submit([encoder.finish()]);
-            for (_, output, _, _) in &targets {
-                self.mark_buffer_memory_written(&output.memory);
-                self.mark_buffer_memory_written(&output.cursor);
-            }
-            for (scope, _, _) in &queries {
-                self.mark_buffer_memory_written(scope);
-            }
-            Ok(())
+            self.render_geometry_capture_without_raster(draw, &arguments, u64::from(offset))
         })())
+    }
+
+    pub(in crate::webgpu) fn render_geometry_capture_without_raster(
+        &mut self,
+        draw: &Draw<'_>,
+        arguments: &wgpu::Buffer,
+        offset: u64,
+    ) -> Result<()> {
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        let writes = self.encode_geometry_stream_packet(&mut encoder, draw, arguments, offset)?;
+        self.queue.submit([encoder.finish()]);
+        for memory in writes {
+            self.mark_buffer_memory_written(&memory);
+        }
+        Ok(())
+    }
+
+    pub(in crate::webgpu) fn encode_geometry_stream_packet(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        draw: &Draw<'_>,
+        arguments: &wgpu::Buffer,
+        offset: u64,
+    ) -> Result<Vec<BufferMemory>> {
+        let CapturePlan {
+            geometry,
+            source,
+            layout,
+            constants,
+            constants_size,
+            index_width,
+            mesh,
+        } = CapturePlan::new(draw, &self.limits).ok_or(RenderError::Unsupported)?;
+        let words = if draw.indices.is_some() { 5 } else { 4 };
+        let guarded;
+        let (arguments, offset) = if let Some(predicate) = draw.predicate {
+            guarded = self.guard_arguments(
+                predicate,
+                crate::webgpu::predication::Arguments::Indirect {
+                    buffer: arguments,
+                    offset,
+                    count: words,
+                },
+            )?;
+            (&guarded, 0)
+        } else {
+            (arguments, offset)
+        };
+        let mut declaration: DemandDeclaration = [[0; 4]; 135];
+        let measure = u32::from(!draw.pipeline_statistics.is_empty());
+        declaration[134][3] = measure;
+        let index_source = draw
+            .indices
+            .map(|index| {
+                declaration[134] = [index.byte_offset, index_width, index.data.size(), measure];
+                self.geometry_source(&index.data)
+            })
+            .transpose()?;
+        let mut next = 0;
+        let mut targets = Vec::new();
+        for (slot, (slot_layout, target)) in
+            layout.slots.iter().zip(geometry.stream_outputs).enumerate()
+        {
+            let Some(slot_layout) = slot_layout else {
+                continue;
+            };
+            declaration[0][slot] = slot_layout.stride;
+            let end = next + slot_layout.components.len();
+            declaration[2 + slot] = [next as u32, end as u32, 0, 0];
+            for (index, &[from, to]) in slot_layout.components.iter().enumerate() {
+                declaration[6 + next + index] = [from, to, 0, 0];
+            }
+            next = end;
+            let Some(target) = target else {
+                continue;
+            };
+            declaration[1][slot] = target.memory.size();
+            targets.push((
+                slot,
+                target,
+                self.realize_buffer_memory(&target.memory)?,
+                self.realize_buffer_memory(&target.cursor)?,
+            ));
+        }
+        if targets.is_empty() && geometry.queries.is_empty() && draw.pipeline_statistics.is_empty()
+        {
+            return Ok(Vec::new());
+        }
+        let constants = if constants_size == 0 {
+            None
+        } else {
+            let mut copies = Vec::new();
+            // Shader fields follow the stage order of the capture plan.
+            for (used, bound) in constants {
+                for constant in used {
+                    let memory = bound.get(constant.slot as usize).and_then(Option::as_ref);
+                    let bytes = u64::from(constant.registers) * 16;
+                    copies.push((self.compute_uniform(memory, bytes)?, bytes));
+                }
+            }
+            Some(self.compute_buffer_arena(
+                ResourceStage::Geometry,
+                std::iter::empty(),
+                &[],
+                copies,
+                &mut [],
+                Paging::Disabled,
+            )?)
+        };
+        let mut queries = geometry
+            .queries
+            .iter()
+            .filter(|scope| scope.stream.is_none_or(|id| id == 0))
+            .map(|scope| {
+                self.realize_buffer_memory(&scope.memory)
+                    .map(|buffer| (&scope.memory, buffer, usize::from(scope.overflow)))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        for scope in draw.pipeline_statistics {
+            if scope.size() as usize != PipelineStatistics::SIZE {
+                return Err(RenderError::InvalidCall);
+            }
+            queries.push((scope, self.realize_buffer_memory(scope)?, 2));
+        }
+        let state = self
+            .geometry
+            .stream_output
+            .get_or_insert_with(|| State::new(&self.device));
+        let demand = state
+            .demand
+            .get_or_insert_with(|| DemandCapture::new(&self.device));
+        let pipeline = demand.pipeline(&self.device, source, [constants.is_some(), mesh]);
+        let mesh = mesh.then(|| {
+            demand.mesh.get_or_insert_with(|| {
+                self.device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("Direct3D tessellated stream output mesh"),
+                    size: crate::webgpu::tessellation::RESIDENT_MESH_BYTES,
+                    usage: wgpu::BufferUsages::STORAGE,
+                    mapped_at_creation: false,
+                })
+            })
+        });
+        let declaration = self
+            .device
+            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("Direct3D indirect stream output layout"),
+                contents: bytemuck::cast_slice(&declaration),
+                usage: wgpu::BufferUsages::UNIFORM,
+            });
+        encoder.clear_buffer(&demand.state, 0, None);
+        encoder.copy_buffer_to_buffer(
+            arguments,
+            offset,
+            &demand.state,
+            PACKET_OFFSET,
+            u64::from(words) * 4,
+        );
+        let mut slots: [&wgpu::Buffer; 4] = std::array::from_fn(|slot| &demand.dummy[slot]);
+        for (slot, _, target, cursor) in &targets {
+            slots[*slot] = target;
+            encoder.copy_buffer_to_buffer(cursor, 0, &demand.state, (*slot * 4) as u64, 4);
+        }
+        let group_layout = pipeline.get_bind_group_layout(0);
+        let index = index_source.as_ref().unwrap_or(&state.empty);
+        let mut entries = [
+            &demand.state,
+            &declaration,
+            slots[0],
+            slots[1],
+            slots[2],
+            slots[3],
+            index,
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(binding, buffer)| wgpu::BindGroupEntry {
+            binding: binding as u32,
+            resource: buffer.as_entire_binding(),
+        })
+        .collect::<Vec<_>>();
+        if let Some(constants) = &constants {
+            constants.gather(encoder);
+            entries.push(wgpu::BindGroupEntry {
+                binding: 7,
+                resource: constants.buffer().unwrap().as_entire_binding(),
+            });
+        }
+        if let Some(mesh) = mesh {
+            entries.push(wgpu::BindGroupEntry {
+                binding: CAPTURE_MESH_BINDING,
+                resource: mesh.as_entire_binding(),
+            });
+        }
+        let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Direct3D resident stream output resources"),
+            layout: &group_layout,
+            entries: &entries,
+        });
+        encode(encoder, &pipeline, &group, [1, 1]);
+        for (slot, _, _, cursor) in &targets {
+            encoder.copy_buffer_to_buffer(&demand.state, (*slot * 4) as u64, cursor, 0, 4);
+        }
+        if !queries.is_empty() {
+            let layout = demand.query.get_bind_group_layout(0);
+            let mut query_kinds = [None, None, None];
+            for (_, buffer, kind) in &queries {
+                let params = query_kinds[*kind].get_or_insert_with(|| {
+                    self.device
+                        .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                            label: Some("Direct3D indirect stream output query kind"),
+                            contents: bytemuck::bytes_of(&[*kind as u32, 0, 0, 0]),
+                            usage: wgpu::BufferUsages::UNIFORM,
+                        })
+                });
+                let group = bind(&self.device, &layout, [&demand.state, buffer, params]);
+                encode(encoder, &demand.query, &group, [1, 1]);
+            }
+        }
+        Ok(targets
+            .into_iter()
+            .flat_map(|(_, target, _, _)| [target.memory.clone(), target.cursor.clone()])
+            .chain(queries.into_iter().map(|(scope, _, _)| scope.clone()))
+            .collect())
     }
 
     pub(super) fn encode_stream_output(
@@ -426,6 +534,14 @@ impl Renderer {
         let Some(layout) = geometry.pipeline.stream_output() else {
             return Ok(());
         };
+        if !layout
+            .slots
+            .iter()
+            .flatten()
+            .any(|slot| slot.stream == stream)
+        {
+            return Ok(());
+        }
         let mut resources = Vec::new();
         for (index, (layout, bound)) in layout.slots.iter().zip(geometry.stream_outputs).enumerate()
         {
@@ -446,9 +562,6 @@ impl Renderer {
                 ));
             }
         }
-        if resources.is_empty() {
-            return Ok(());
-        }
         let query_resources = geometry
             .queries
             .iter()
@@ -458,6 +571,9 @@ impl Renderer {
                     .map(|buffer| (scope, buffer))
             })
             .collect::<Result<Vec<_>>>()?;
+        if resources.is_empty() && query_resources.is_empty() {
+            return Ok(());
+        }
         let state = self
             .geometry
             .stream_output

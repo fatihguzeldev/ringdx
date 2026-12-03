@@ -557,8 +557,9 @@ async function run() {
     await verify(candidate, "verify_gpu_geometry_stream_constants");
     for (const tessellated of [false, true]) {
       for (const attributes of [false, true]) {
-        await verify(candidate, "verify_gpu_geometry_resident_raster", attributes, tessellated);
+        await verify(candidate, "verify_gpu_geometry_resident_raster", attributes, tessellated, false);
       }
+      await verify(candidate, "verify_gpu_geometry_resident_raster", false, tessellated, true);
     }
     let allocations = 0;
     const createBuffer = GPUDevice.prototype.createBuffer;

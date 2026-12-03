@@ -413,6 +413,23 @@ impl Probe {
                 if measured != Some(expected) {
                     return Err(js(format!("Indexed stream pipeline statistics {format:?} {measured:?}, expected {expected:?}")));
                 }
+                if needed > 2 {
+                    context.begin_stream_output_statistics(&query).map_err(js)?;
+                    let reads = renderer.statistics().readbacks;
+                    context.draw_indexed_instanced_indirect(renderer, &arguments, 4).map_err(js)?;
+                    context.end_stream_output_statistics(renderer, &query).map_err(js)?;
+                    if renderer.statistics().readbacks != reads {
+                        return Err(js("Unbound stream output triggered a hidden map"));
+                    }
+                    let measured = observe_query(renderer, || context.get_stream_output_statistics_data(&query)).await?;
+                    let expected = StreamOutputStatistics {
+                        primitives_written: 0,
+                        primitives_storage_needed: u64::from(needed),
+                    };
+                    if measured != Some(expected) {
+                        return Err(js(format!("Unbound stream output statistics {format:?} {measured:?}, expected {expected:?}")));
+                    }
+                }
             }
         }
         Ok(())
@@ -501,9 +518,10 @@ impl Probe {
         Ok(())
     }
 
-    pub async fn verify_gpu_geometry_resident_raster(&mut self, attributes: bool, tessellated: bool) -> Result<(), JsValue> {
+    pub async fn verify_gpu_geometry_resident_raster(&mut self, attributes: bool, tessellated: bool, stream_output: bool) -> Result<(), JsValue> {
         use ringdx::{
             direct3d11::{BufferBind, BufferDesc, BufferLayout, BufferUsage, CpuAccess, Device, InputElement, MapMode,
+                StreamOutputElement, StreamOutputTarget,
                 Texture2DDesc, TextureBind, TextureUsage},
             graphics::{Cull, modern::{VertexFormat, Viewport}, programmable::{Assembly, IndexWidth}},
         };
@@ -514,7 +532,20 @@ impl Probe {
         let visible_primitive = if tessellated { 2 } else { 1 };
         let vertex = device.create_vertex_shader(&if attributes { modern_shader_bytes::geometry_vertex_shader() }
             else { modern_shader_bytes::terminal_vertex_id_patch_input(visible_primitive) }).map_err(js)?;
-        let geometry = device.create_geometry_shader(&modern_shader_bytes::constant_geometry_shader()).map_err(js)?;
+        let geometry_code = modern_shader_bytes::constant_geometry_shader();
+        let color_output = StreamOutputElement {
+            semantic: Some("COLOR"), semantic_index: 0, first_component: 0, components: 4, output_slot: 0,
+        };
+        let geometry = if stream_output {
+            device.create_geometry_shader_with_stream_output(&geometry_code, &[color_output], &[16], true)
+        } else {
+            device.create_geometry_shader(&geometry_code)
+        }.map_err(js)?;
+        let unbound_geometry = stream_output.then(|| device.create_geometry_shader_with_stream_output(
+            &geometry_code, &[color_output, StreamOutputElement {
+                semantic: Some("SV_Position"), output_slot: 1, ..color_output
+            }], &[16, 16], true,
+        )).transpose().map_err(js)?;
         let pixel = device.create_pixel_shader(&modern_shader_bytes::flat_pixel_shader()).map_err(js)?;
         context.set_vertex_shader(Some(&vertex)).map_err(js)?;
         context.set_geometry_shader(Some(&geometry)).map_err(js)?;
@@ -566,27 +597,61 @@ impl Probe {
         }
         let indices = device.create_buffer(BufferDesc { byte_width: (index_data.len() * 2) as u32, bind: BufferBind::INDEX,
             usage: BufferUsage::Immutable }, Some(bytemuck::cast_slice(&index_data))).map_err(js)?;
-        for (indexed, count) in [(false, vertex_count), (true, vertex_count + 1)] {
+        for (indexed, count, aliases_arguments, missing) in [
+            (false, vertex_count, false, 0), (true, vertex_count + 1, false, 0),
+            (false, vertex_count, true, 0), (false, vertex_count, false, 1),
+            (false, vertex_count, false, 2),
+        ] {
+            if (aliases_arguments || missing != 0) && !stream_output { continue; }
+            context.set_geometry_shader(if missing == 0 { Some(&geometry) } else { unbound_geometry.as_ref() }).map_err(js)?;
             context.set_index_buffer(indexed.then_some(&indices), IndexWidth::U16, 0).map_err(js)?;
-            let mut data = [0u32, 1, u32::from(indexed), 0, 17];
+            let mut data = [0u32; 12];
+            data[..5].copy_from_slice(&[0, 1, u32::from(indexed), 0, 17]);
             if attributes && indexed { data[3] = (-3i32) as u32; }
             if attributes { data[if indexed { 4 } else { 3 }] = 1; }
-            let words = if indexed { &data[..] } else { &data[..4] };
+            let words = if aliases_arguments { &data[..] } else { &data[..4 + usize::from(indexed)] };
+            let bind = if aliases_arguments { BufferBind::STREAM_OUTPUT }
+                else { BufferBind::UNORDERED_ACCESS };
+            let layout = (!aliases_arguments).then_some(BufferLayout::Structured { stride: 4 });
             let arguments = device.create_indirect_buffer(BufferDesc {
-                byte_width: size_of_val(words) as u32, bind: BufferBind::UNORDERED_ACCESS,
+                byte_width: size_of_val(words) as u32, bind,
                 usage: BufferUsage::Default,
-            }, Some(BufferLayout::Structured { stride: 4 }), Some(bytemuck::cast_slice(words))).map_err(js)?;
-            let count_view = device.create_buffer_unordered_access_view(&arguments, 0..1).map_err(js)?;
+            }, layout, Some(bytemuck::cast_slice(words))).map_err(js)?;
+            let count_source = if aliases_arguments {
+                device.create_storage_buffer(BufferDesc { byte_width: 4, bind: BufferBind::UNORDERED_ACCESS,
+                    usage: BufferUsage::Default }, BufferLayout::Structured { stride: 4 }, None).map_err(js)?
+            } else {
+                arguments.clone()
+            };
+            let count_view = device.create_buffer_unordered_access_view(&count_source, 0..1).map_err(js)?;
             let query = device.create_occlusion_query().map_err(js)?;
-            let statistics = (!tessellated)
+            let statistics = (!tessellated && !stream_output)
                 .then(|| device.create_pipeline_statistics_query()).transpose().map_err(js)?;
-            for (delta, active) in [(count, true), (2u32.wrapping_sub(count), false)] {
+            for (delta, active) in [(count, true), (2u32.wrapping_sub(count), false)].into_iter().take(if aliases_arguments { 1 } else { 2 }) {
                 let produce = device.create_compute_shader(&modern_shader_bytes::compute_add_structured_word(delta)).map_err(js)?;
                 context.set_compute_shader(Some(&produce)).map_err(js)?;
                 context.set_compute_unordered_access_view(0, Some(&count_view)).map_err(js)?;
                 context.dispatch(renderer, [1, 1, 1]).map_err(js)?;
                 context.set_compute_unordered_access_view(0, None).map_err(js)?;
+                if aliases_arguments {
+                    context.copy_buffer_region_with_renderer(renderer, &arguments, 0, &count_source, 0..4).map_err(js)?;
+                }
                 context.clear_render_target_view(renderer, &target, [1., 0., 0., 1.]).map_err(js)?;
+                let feedback = if stream_output {
+                    let buffer = if aliases_arguments { arguments.clone() } else {
+                        device.create_buffer(BufferDesc { byte_width: 48, bind: BufferBind::STREAM_OUTPUT,
+                            usage: BufferUsage::Default }, None).map_err(js)?
+                    };
+                    let staging = device.create_buffer(BufferDesc { byte_width: 48, bind: BufferBind(0),
+                        usage: BufferUsage::Staging(CpuAccess::Read) }, None).map_err(js)?;
+                    let query = device.create_stream_output_statistics(Some(0)).map_err(js)?;
+                    let bound = [Some(StreamOutputTarget { buffer: &buffer, offset: 0 })];
+                    context.set_stream_output_targets(if missing == 2 { &[] } else { &bound }).map_err(js)?;
+                    context.begin_stream_output_statistics(&query).map_err(js)?;
+                    Some((buffer, staging, query))
+                } else {
+                    None
+                };
                 context.begin_occlusion_query(&query).map_err(js)?;
                 if let Some(statistics) = &statistics {
                     context.begin_pipeline_statistics(statistics).map_err(js)?;
@@ -598,6 +663,10 @@ impl Probe {
                     context.draw_instanced_indirect(renderer, &arguments, 0)
                 }.map_err(js)?;
                 context.end_occlusion_query(renderer, &query).map_err(js)?;
+                if let Some((_, _, query)) = &feedback {
+                    context.end_stream_output_statistics(renderer, query).map_err(js)?;
+                    context.set_stream_output_targets(&[]).map_err(js)?;
+                }
                 if let Some(statistics) = &statistics {
                     context.end_pipeline_statistics(renderer, statistics).map_err(js)?;
                 }
@@ -610,12 +679,28 @@ impl Probe {
                 let actual = &map.bytes().unwrap()[offset..offset + 4];
                 let expected = if active { [0, 255, 128, 255] } else { [255, 0, 0, 255] };
                 if actual != expected {
-                    return Err(js(format!("Resident geometry raster indexed={indexed}, active={active}, attributes={attributes}, tessellated={tessellated}: {actual:?}, expected {expected:?}")));
+                    return Err(js(format!("Resident geometry raster indexed={indexed}, active={active}, attributes={attributes}, tessellated={tessellated}, aliases_arguments={aliases_arguments}: {actual:?}, expected {expected:?}")));
                 }
                 map.unmap().map_err(js)?;
                 let samples = observe_query(renderer, || context.get_occlusion_query_data(&query)).await?;
                 if samples.is_none_or(|samples| (samples != 0) != active) {
                     return Err(js(format!("Resident geometry raster indexed={indexed}, active={active}: samples {samples:?}")));
+                }
+                if let Some((feedback, staging, query)) = feedback {
+                    context.copy_buffer_with_renderer(renderer, &staging, &feedback).map_err(js)?;
+                    let map = context.map_buffer_with_renderer(renderer, &staging, MapMode::Read).await.map_err(js)?;
+                    let written = active && missing == 0;
+                    let values: [[f32; 4]; 3] = if written { [[0., 1., 0.5, 0.]; 3] } else { [[0.; 4]; 3] };
+                    if map.bytes().unwrap() != bytemuck::bytes_of(&values) {
+                        return Err(js(format!("Resident combined geometry changed SO capture order: {:?}", map.bytes())));
+                    }
+                    map.unmap().map_err(js)?;
+                    let statistics = observe_query(renderer, || context.get_stream_output_statistics_data(&query)).await?;
+                    if statistics.is_none_or(|s| s.primitives_written != u64::from(written)
+                        || if active { s.primitives_storage_needed < 2 } else { s.primitives_storage_needed != 0 })
+                    {
+                        return Err(js(format!("Resident combined geometry stream statistics: {statistics:?}")));
+                    }
                 }
                 if let Some(statistics) = &statistics {
                     let measured = observe_query(renderer, || context.get_pipeline_statistics(statistics)).await?;

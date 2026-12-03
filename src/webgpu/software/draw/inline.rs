@@ -198,6 +198,31 @@ pub(super) fn direct_vertex_buffers_fit(limits: &wgpu::Limits) -> bool {
     raster_srv_binding(0, BUFFER_SRV_SLOTS as u32) < limits.max_bindings_per_bind_group
 }
 
+pub(super) fn copy_indirect_packet(
+    renderer: &mut Renderer,
+    encoder: &mut wgpu::CommandEncoder,
+    source: &wgpu::Buffer,
+    offset: u64,
+    size: u64,
+) -> wgpu::Buffer {
+    let device = &renderer.device;
+    let packet = renderer
+        .software
+        .draw
+        .inline_packet
+        .get_or_insert_with(|| {
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("Direct3D aligned software indirect arguments"),
+                size: 20,
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            })
+        })
+        .clone();
+    encoder.copy_buffer_to_buffer(source, offset, &packet, 0, size);
+    packet
+}
+
 impl DrawBindings {
     pub(super) fn new(
         renderer: &mut Renderer,
@@ -229,22 +254,10 @@ impl DrawBindings {
         let (packet, offset) = if aligned && !writable {
             (source.clone(), offset)
         } else {
-            let device = &renderer.device;
-            let packet = renderer
-                .software
-                .draw
-                .inline_packet
-                .get_or_insert_with(|| {
-                    device.create_buffer(&wgpu::BufferDescriptor {
-                        label: Some("Direct3D aligned software indirect arguments"),
-                        size: 20,
-                        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
-                        mapped_at_creation: false,
-                    })
-                })
-                .clone();
-            encoder.copy_buffer_to_buffer(source, offset, &packet, 0, size);
-            (packet, 0)
+            (
+                copy_indirect_packet(renderer, encoder, source, offset, size),
+                0,
+            )
         };
         let mut bindings = Self {
             packet,

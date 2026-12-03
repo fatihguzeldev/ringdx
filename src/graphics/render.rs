@@ -437,6 +437,9 @@ pub trait Renderer {
     fn device_limits(&self) -> DeviceLimits {
         DeviceLimits::default()
     }
+    fn adapter_description(&self) -> Option<&str> {
+        None
+    }
     fn is_fallback_adapter(&self) -> Option<bool> {
         None
     }

@@ -1,5 +1,5 @@
 use super::swap_chain::present::PendingPresents;
-use super::{Error, Monitor, Result};
+use super::{Error, Monitor, MonitorDesc, Result};
 use crate::graphics::{DeviceLoss, DeviceLossReason, Renderer};
 use std::{
     cell::{Cell, RefCell},
@@ -31,9 +31,224 @@ impl AdapterDesc {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AdapterClass {
+    #[default]
+    Unknown,
+    Hardware,
+    Software,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AdapterMetadata {
+    description: [u16; 128],
+    pub class: AdapterClass,
+    pub hardware_ids: [u32; 4],
+    pub memory_bytes: [u64; 3],
+    pub driver_version: u64,
+    pub supports_d3d10: bool,
+    pub supports_d3d10_1: bool,
+}
+
+impl Default for AdapterMetadata {
+    fn default() -> Self {
+        Self {
+            description: [0; 128],
+            class: AdapterClass::Unknown,
+            hardware_ids: [0; 4],
+            memory_bytes: [0; 3],
+            driver_version: 0,
+            supports_d3d10: false,
+            supports_d3d10_1: false,
+        }
+        .with_description("ringdx graphics adapter")
+    }
+}
+
+impl AdapterMetadata {
+    pub fn with_description(mut self, description: &str) -> Self {
+        self.description.fill(0);
+        let mut offset = 0;
+        for character in description.chars().take_while(|&value| value != '\0') {
+            let end = offset + character.len_utf16();
+            if end >= self.description.len() {
+                break;
+            }
+            character.encode_utf16(&mut self.description[offset..end]);
+            offset = end;
+        }
+        self
+    }
+
+    pub fn description(&self) -> &[u16; 128] {
+        &self.description
+    }
+
+    pub fn flags(&self) -> u32 {
+        if self.class == AdapterClass::Software {
+            2
+        } else {
+            0
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DriverInterface {
+    DxgiDevice,
+    D3d10Device,
+    D3d10Device1,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AdapterSnapshot {
+    desc: AdapterDesc,
+    metadata: AdapterMetadata,
+    outputs: Option<Vec<MonitorDesc>>,
+    primary: bool,
+}
+
+impl AdapterSnapshot {
+    pub fn new(desc: AdapterDesc, outputs: Vec<MonitorDesc>) -> Self {
+        Self {
+            desc,
+            metadata: AdapterMetadata::default(),
+            outputs: Some(outputs),
+            primary: false,
+        }
+    }
+
+    pub fn for_renderer(
+        desc: AdapterDesc,
+        outputs: Vec<MonitorDesc>,
+        renderer: &impl Renderer,
+    ) -> Self {
+        let mut entry = Self::new(desc, outputs);
+        if let Some(description) = renderer.adapter_description() {
+            entry.metadata = entry.metadata.with_description(description);
+        }
+        if renderer.is_fallback_adapter() == Some(true) {
+            entry.metadata.class = AdapterClass::Software;
+        }
+        entry
+    }
+
+    pub fn with_metadata(mut self, metadata: AdapterMetadata) -> Self {
+        self.metadata = metadata;
+        self
+    }
+
+    pub fn with_primary_output(mut self) -> Self {
+        self.primary = true;
+        self
+    }
+}
+
+struct Snapshot {
+    generation: u64,
+    adapters: Vec<AdapterSnapshot>,
+}
+
+impl Snapshot {
+    fn checked(mut adapters: Vec<AdapterSnapshot>, generation: u64) -> Result<Self> {
+        let mut primary = None;
+        for (i, adapter) in adapters.iter().enumerate() {
+            let AdapterDesc { luid, legacy_id } = adapter.desc;
+            if adapters[..i].iter().any(|earlier| {
+                earlier.desc.luid == luid
+                    || legacy_id.is_some() && earlier.desc.legacy_id == legacy_id
+            }) {
+                return Err(Error::INVALID_CALL);
+            }
+            let outputs = adapter.outputs.as_deref().unwrap_or_default();
+            if adapter.primary
+                && (primary.replace(i).is_some()
+                    || !outputs.iter().any(|output| output.attached_to_desktop))
+            {
+                return Err(Error::INVALID_CALL);
+            }
+            for (index, output) in outputs.iter().enumerate() {
+                if output.handle == 0
+                    || output.adapter_luid != luid
+                    || outputs[..index]
+                        .iter()
+                        .any(|prior| prior.handle == output.handle)
+                {
+                    return Err(Error::INVALID_CALL);
+                }
+            }
+        }
+        if let Some(index) = primary {
+            adapters[..=index].rotate_right(1);
+        }
+        Ok(Self {
+            generation,
+            adapters,
+        })
+    }
+
+    fn last_luid(&self) -> u64 {
+        self.adapters
+            .iter()
+            .map(|adapter| adapter.desc.luid)
+            .max()
+            .unwrap_or(0)
+    }
+}
+
+struct RegistryState {
+    current: RefCell<Rc<Snapshot>>,
+    last_luid: Cell<u64>,
+}
+
+#[derive(Clone)]
+pub struct AdapterRegistry(Rc<RegistryState>);
+
+impl AdapterRegistry {
+    pub fn new(adapters: Vec<AdapterSnapshot>) -> Result<Self> {
+        let snapshot = Snapshot::checked(adapters, 1)?;
+        Ok(Self(Rc::new(RegistryState {
+            last_luid: Cell::new(snapshot.last_luid()),
+            current: RefCell::new(Rc::new(snapshot)),
+        })))
+    }
+
+    pub fn allocate_luid(&self) -> Result<u64> {
+        let next = self
+            .0
+            .last_luid
+            .get()
+            .checked_add(1)
+            .ok_or(Error::OUT_OF_MEMORY)?;
+        self.0.last_luid.set(next);
+        Ok(next)
+    }
+
+    pub fn publish(&self, adapters: Vec<AdapterSnapshot>) -> Result<()> {
+        let mut current = self.0.current.borrow_mut();
+        let generation = current
+            .generation
+            .checked_add(1)
+            .ok_or(Error::OUT_OF_MEMORY)?;
+        let next = Snapshot::checked(adapters, generation)?;
+        if next.adapters != current.adapters {
+            self.0
+                .last_luid
+                .set(self.0.last_luid.get().max(next.last_luid()));
+            *current = Rc::new(next);
+        }
+        Ok(())
+    }
+
+    pub fn create_factory(&self) -> Factory {
+        Factory::from_snapshot(self.0.current.borrow().clone(), Some(self.clone()))
+    }
+}
+
 struct FactoryState {
-    adapters: Vec<AdapterDesc>,
-    associated_window: Cell<(u64, bool)>,
+    snapshot: Rc<Snapshot>,
+    registry: Option<AdapterRegistry>,
+    associated_window: Cell<Option<(u64, u32)>>,
     monitors: RefCell<HashMap<(usize, u64), Weak<Monitor>>>,
 }
 
@@ -42,24 +257,52 @@ pub struct Factory(Rc<FactoryState>);
 
 impl Factory {
     pub fn new(adapters: Vec<AdapterDesc>) -> Result<Self> {
-        for (i, adapter) in adapters.iter().enumerate() {
-            if adapters[..i].iter().any(|earlier| {
-                earlier.luid == adapter.luid
-                    || adapter.legacy_id.is_some() && earlier.legacy_id == adapter.legacy_id
-            }) {
-                return Err(Error::INVALID_CALL);
-            }
-        }
-        Ok(Self(Rc::new(FactoryState {
-            adapters,
-            associated_window: Cell::new((0, false)),
+        let adapters = adapters
+            .into_iter()
+            .map(|desc| AdapterSnapshot {
+                desc,
+                metadata: AdapterMetadata::default(),
+                outputs: None,
+                primary: false,
+            })
+            .collect();
+        let snapshot = Snapshot::checked(adapters, 0)?;
+        Ok(Self::from_snapshot(Rc::new(snapshot), None))
+    }
+
+    fn from_snapshot(snapshot: Rc<Snapshot>, registry: Option<AdapterRegistry>) -> Self {
+        Self(Rc::new(FactoryState {
+            snapshot,
+            registry,
+            associated_window: Cell::default(),
             monitors: RefCell::default(),
-        })))
+        }))
+    }
+
+    pub fn snapshot_generation(&self) -> u64 {
+        self.0.snapshot.generation
+    }
+
+    pub fn is_current(&self) -> bool {
+        self.0.registry.as_ref().is_none_or(|registry| {
+            self.snapshot_generation() == registry.0.current.borrow().generation
+        })
+    }
+
+    pub(crate) fn at_current_snapshot(&self) -> Self {
+        self.0
+            .registry
+            .as_ref()
+            .map_or_else(|| self.clone(), AdapterRegistry::create_factory)
+    }
+
+    pub(crate) fn has_output_snapshot(&self) -> bool {
+        self.0.registry.is_some()
     }
 
     pub fn enum_adapter(&self, index: u32) -> Result<Adapter> {
         let index = index as usize;
-        if self.0.adapters.get(index).is_none() {
+        if self.0.snapshot.adapters.get(index).is_none() {
             return Err(Error::NOT_FOUND);
         }
         Ok(Adapter {
@@ -71,9 +314,10 @@ impl Factory {
     pub(crate) fn adapter_with_luid(&self, luid: u64) -> Result<Adapter> {
         let index = self
             .0
+            .snapshot
             .adapters
             .iter()
-            .position(|adapter| adapter.luid == luid)
+            .position(|adapter| adapter.desc.luid == luid)
             .ok_or(Error::NOT_FOUND)?;
         Ok(Adapter {
             factory: self.clone(),
@@ -81,12 +325,33 @@ impl Factory {
         })
     }
 
-    pub(crate) fn associate_window(&self, window: u64, monitored: bool) {
-        self.0.associated_window.set((window, monitored));
+    pub fn enum_adapter1(&self, index: u32) -> Result<Adapter> {
+        self.enum_adapter(index)
     }
 
-    pub(crate) fn associated_window(&self) -> (u64, bool) {
+    pub fn window_association(&self) -> Option<(u64, u32)> {
         self.0.associated_window.get()
+    }
+
+    pub fn make_window_association<E: From<Error>>(
+        &self,
+        window: Option<u64>,
+        flags: u32,
+        apply: impl FnOnce(Option<u64>, Option<(u64, u32)>) -> std::result::Result<(), E>,
+    ) -> std::result::Result<(), E> {
+        const NO_WINDOW_CHANGES: u32 = 1;
+        if flags & !7 != 0 || window == Some(0) || window.is_none() && flags != 0 {
+            return Err(Error::INVALID_CALL.into());
+        }
+        let proposed = window.map(|window| (window, flags));
+        let monitored = |&(_, flags): &(u64, u32)| flags & NO_WINDOW_CHANGES == 0;
+        let previous = self
+            .window_association()
+            .filter(monitored)
+            .map(|(window, _)| window);
+        apply(previous, proposed.filter(monitored))?;
+        self.0.associated_window.set(proposed);
+        Ok(())
     }
 
     pub fn same_object(&self, other: &Self) -> bool {
@@ -106,7 +371,47 @@ pub struct Adapter {
 
 impl Adapter {
     pub fn desc(&self) -> &AdapterDesc {
-        &self.factory.0.adapters[self.index]
+        &self.snapshot().desc
+    }
+
+    pub fn desc1(&self) -> &AdapterMetadata {
+        &self.snapshot().metadata
+    }
+
+    fn snapshot(&self) -> &AdapterSnapshot {
+        &self.factory.0.snapshot.adapters[self.index]
+    }
+
+    pub fn check_interface_support(&self, interface: DriverInterface) -> Result<u64> {
+        let metadata = self.desc1();
+        let supported = match interface {
+            DriverInterface::DxgiDevice => true,
+            DriverInterface::D3d10Device => metadata.supports_d3d10 || metadata.supports_d3d10_1,
+            DriverInterface::D3d10Device1 => metadata.supports_d3d10_1,
+        };
+        supported
+            .then_some(metadata.driver_version)
+            .ok_or(Error::UNSUPPORTED)
+    }
+
+    pub(crate) fn enum_output(&self, index: u32) -> Result<Rc<Monitor>> {
+        let desc = self
+            .snapshot()
+            .outputs
+            .as_deref()
+            .unwrap_or_default()
+            .get(index as usize)
+            .ok_or(Error::NOT_FOUND)?;
+        Ok(self.monitor(desc.handle))
+    }
+
+    pub(crate) fn snapshot_monitor(&self, handle: u64) -> Option<MonitorDesc> {
+        self.snapshot()
+            .outputs
+            .as_ref()?
+            .iter()
+            .copied()
+            .find(|desc| desc.handle == handle)
     }
 
     pub fn parent(&self) -> &Factory {
@@ -139,6 +444,8 @@ struct DeviceState {
     has_backend: bool,
     loss: DeviceLoss,
     presents: RefCell<PendingPresents>,
+    gpu_thread_priority: Cell<i32>,
+    frame_latency: Cell<u32>,
 }
 
 #[derive(Clone)]
@@ -152,11 +459,44 @@ impl Device {
             has_backend: backend.is_some(),
             loss: backend.unwrap_or_default(),
             presents: RefCell::default(),
+            gpu_thread_priority: Cell::default(),
+            frame_latency: Cell::new(3),
         }))
     }
 
     pub fn adapter(&self) -> &Adapter {
         &self.0.adapter
+    }
+
+    pub fn gpu_thread_priority(&self) -> i32 {
+        self.0.gpu_thread_priority.get()
+    }
+
+    pub fn set_gpu_thread_priority(&self, priority: i32) -> Result<()> {
+        if !(-7..=7).contains(&priority) {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        self.0.gpu_thread_priority.set(priority);
+        Ok(())
+    }
+
+    pub fn maximum_frame_latency(&self) -> u32 {
+        self.0.frame_latency.get()
+    }
+
+    pub fn set_maximum_frame_latency(&self, latency: u32) -> Result<()> {
+        if latency > 16 {
+            return Err(Error::INVALID_CALL);
+        }
+        self.check_live()?;
+        let latency = if latency == 0 { 3 } else { latency };
+        if self.0.frame_latency.replace(latency) != latency {
+            let change = self.presents().take_admission_change();
+            if let Some(change) = change {
+                change.complete();
+            }
+        }
+        Ok(())
     }
 
     pub fn same_device(&self, other: &Self) -> bool {
@@ -219,10 +559,8 @@ impl Device {
 
 #[cfg(test)]
 mod tests {
-    use crate::{
-        dxgi::{AdapterDesc, Device, Error, Factory},
-        graphics::{Clear, DeviceLoss, Draw, RenderError, Renderer},
-    };
+    use super::*;
+    use crate::graphics::{Clear, Draw, RenderError};
 
     #[derive(Default)]
     struct Cpu(Option<DeviceLoss>);
@@ -287,5 +625,160 @@ mod tests {
             Factory::new(vec![desc, AdapterDesc::new(2).with_legacy_id(guid)]),
             Err(Error::INVALID_CALL)
         ));
+    }
+
+    fn output(luid: u64, handle: u64) -> MonitorDesc {
+        MonitorDesc {
+            adapter_luid: luid,
+            handle,
+            device_name: [0; 32],
+            desktop_rect: [0, 0, 640, 480],
+            attached_to_desktop: true,
+            rotation: 1,
+        }
+    }
+
+    #[test]
+    fn registry_freezes_generations_and_keeps_the_default_adapter_first() {
+        let render_only = AdapterSnapshot::new(AdapterDesc::new(2), vec![]);
+        let primary =
+            AdapterSnapshot::new(AdapterDesc::new(4), vec![output(4, 31)]).with_primary_output();
+        let secondary = AdapterSnapshot::new(AdapterDesc::new(6), vec![output(6, 44)]);
+        let registry = AdapterRegistry::new(vec![
+            render_only.clone(),
+            primary.clone(),
+            secondary.clone(),
+        ])
+        .unwrap();
+        let factory = registry.create_factory();
+        let adapter = factory.enum_adapter(0).unwrap();
+        let monitor = adapter.enum_output(0).unwrap();
+        assert!(Rc::ptr_eq(&monitor, &adapter.enum_output(0).unwrap()));
+        assert!(adapter.same_object(&factory.enum_adapter1(0).unwrap()));
+        assert_eq!(adapter.desc().luid, 4);
+        assert!(matches!(
+            factory.enum_adapter(1).unwrap().enum_output(0),
+            Err(Error::NOT_FOUND)
+        ));
+        assert_eq!(factory.enum_adapter(2).unwrap().desc().luid, 6);
+        registry
+            .publish(vec![primary.clone(), render_only.clone(), secondary])
+            .unwrap();
+        assert!(factory.is_current());
+        let allocated = registry.allocate_luid().unwrap();
+        assert_eq!(allocated, 7);
+        let mut changed = output(4, 31);
+        changed.desktop_rect[2] = 800;
+        let replaced =
+            AdapterSnapshot::new(AdapterDesc::new(4), vec![changed]).with_primary_output();
+        registry
+            .publish(vec![replaced, render_only.clone()])
+            .unwrap();
+        assert!(!factory.is_current());
+        assert_eq!(adapter.snapshot_monitor(31), Some(output(4, 31)));
+        let current = factory.at_current_snapshot();
+        assert!(current.is_current());
+        assert_eq!(current.snapshot_generation(), 2);
+        assert_eq!(
+            current.enum_adapter(0).unwrap().snapshot_monitor(31),
+            Some(changed)
+        );
+        registry.publish(vec![primary]).unwrap();
+        assert_eq!(registry.create_factory().snapshot_generation(), 3);
+        assert!(!factory.is_current());
+        registry.publish(vec![render_only]).unwrap();
+        assert_eq!(registry.create_factory().snapshot_generation(), 4);
+        assert_eq!(registry.allocate_luid(), Ok(8));
+    }
+
+    #[test]
+    fn invalid_snapshot_publication_preserves_the_previous_generation() {
+        let entry = AdapterSnapshot::new(AdapterDesc::new(1), vec![output(1, 7)]);
+        let registry = AdapterRegistry::new(vec![entry.clone()]).unwrap();
+        let factory = registry.create_factory();
+        let wrong_owner = AdapterSnapshot::new(AdapterDesc::new(1), vec![output(2, 7)]);
+        let duplicated = AdapterSnapshot::new(AdapterDesc::new(1), vec![output(1, 7); 2]);
+        let no_primary_output =
+            AdapterSnapshot::new(AdapterDesc::new(1), vec![]).with_primary_output();
+        for entries in [
+            vec![wrong_owner],
+            vec![duplicated],
+            vec![entry.clone(), entry],
+            vec![no_primary_output],
+        ] {
+            assert_eq!(registry.publish(entries), Err(Error::INVALID_CALL));
+            assert!(factory.is_current());
+        }
+    }
+
+    #[test]
+    fn window_association_updates_only_after_the_host_applies_it() {
+        let factory = Factory::new(Vec::new()).unwrap();
+        assert_eq!(
+            factory.make_window_association(Some(23), 8, |_, _| -> Result<()> {
+                panic!("invalid flag")
+            }),
+            Err(Error::INVALID_CALL)
+        );
+        factory
+            .make_window_association(Some(23), 2, |previous, next| {
+                assert_eq!((previous, next), (None, Some((23, 2))));
+                Ok::<(), Error>(())
+            })
+            .unwrap();
+        assert_eq!(
+            factory.make_window_association(Some(24), 0, |previous, next| {
+                assert_eq!((previous, next), (Some(23), Some((24, 0))));
+                Err(Error::NOT_CURRENTLY_AVAILABLE)
+            }),
+            Err(Error::NOT_CURRENTLY_AVAILABLE)
+        );
+        assert_eq!(factory.window_association(), Some((23, 2)));
+        factory
+            .make_window_association(Some(24), 1, |previous, next| {
+                assert_eq!((previous, next), (Some(23), None));
+                Ok::<(), Error>(())
+            })
+            .unwrap();
+        assert_eq!(factory.window_association(), Some((24, 1)));
+    }
+
+    #[test]
+    fn device_priority_and_latency_commit_only_legal_values() {
+        let factory = Factory::new(vec![AdapterDesc::new(1)]).unwrap();
+        let adapter = factory.enum_adapter(0).unwrap();
+        let loss = DeviceLoss::default();
+        let device = Device::new(adapter.clone(), &Cpu(Some(loss.clone())));
+        let other = Device::new(adapter, &Cpu::default());
+        assert_eq!(device.gpu_thread_priority(), 0);
+        assert_eq!(device.maximum_frame_latency(), 3);
+        for priority in [-7, 7] {
+            assert_eq!(device.set_gpu_thread_priority(priority), Ok(()));
+            assert_eq!(device.gpu_thread_priority(), priority);
+        }
+        assert_eq!(
+            device.set_gpu_thread_priority(-8),
+            Err(Error::INVALID_ARGUMENT)
+        );
+        assert_eq!(device.gpu_thread_priority(), 7);
+        for latency in 1..=16 {
+            assert_eq!(device.set_maximum_frame_latency(latency), Ok(()));
+            assert_eq!(device.clone().maximum_frame_latency(), latency);
+        }
+        assert_eq!(
+            device.set_maximum_frame_latency(17),
+            Err(Error::INVALID_CALL)
+        );
+        assert_eq!(device.maximum_frame_latency(), 16);
+        assert_eq!(other.maximum_frame_latency(), 3);
+        assert_eq!(other.gpu_thread_priority(), 0);
+        assert_eq!(device.set_maximum_frame_latency(0), Ok(()));
+        assert_eq!(device.maximum_frame_latency(), 3);
+        loss.report();
+        assert_eq!(
+            device.set_maximum_frame_latency(1),
+            Err(Error::DEVICE_REMOVED)
+        );
+        assert_eq!(device.maximum_frame_latency(), 3);
     }
 }

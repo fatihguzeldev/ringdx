@@ -850,7 +850,7 @@ fn read_2d(host: &impl Host, address: u64) -> Result<Two> {
     }
     if misc & !(4 | GENERATE_MIPS | SHARED | RESOURCE_CLAMP | SHARED_KEYED_MUTEX | GDI_COMPATIBLE)
         != 0
-        || word(40) & SHARED != 0 && word(40) != SHARED
+        || misc & SHARED != 0 && misc & !GDI_COMPATIBLE != SHARED
     {
         return Err(Error::UNSUPPORTED);
     }

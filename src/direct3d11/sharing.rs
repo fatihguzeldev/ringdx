@@ -28,6 +28,7 @@ pub(super) struct SharedTexture {
     pub(super) family: Option<super::texture::ColorFamily>,
     pub(super) depth: Option<DepthTextureFormat>,
     pub(super) sample_pattern: SamplePattern,
+    pub(super) gdi_compatible: bool,
     pub(super) keyed: Option<Rc<KeyedState>>,
     adapter: u64,
     backend: Option<DeviceLoss>,
@@ -89,6 +90,7 @@ impl SharedTextures {
             family: allocation.typeless_color,
             depth,
             sample_pattern: allocation.sample_pattern,
+            gdi_compatible: allocation.gdi_compatible,
             keyed: keyed.then(|| Rc::new(KeyedState::new(device.backend().cloned()))),
             adapter: device.adapter().desc().luid,
             backend: device.backend().cloned(),
@@ -449,5 +451,30 @@ mod tests {
             .unwrap()
             .release(&mut renderer, 0)
             .unwrap();
+    }
+
+    #[test]
+    fn gdi_eligibility_follows_a_writable_shared_backing() {
+        let (_, a, b, registry, original) = setup();
+        let mut texture = a.create_texture_2d(original.desc(), None).unwrap();
+        let TextureStorage::Owned(allocation) = &mut texture.storage else {
+            unreachable!()
+        };
+        Rc::get_mut(allocation).unwrap().gdi_compatible = true;
+        assert_eq!(
+            registry.export_keyed(&mut texture),
+            Err(Error::INVALID_ARGUMENT)
+        );
+        registry.export(&mut texture).unwrap();
+        let shared = registry
+            .open(&b, texture.shared_token().unwrap())
+            .unwrap()
+            .unwrap();
+        let read_only = registry
+            .open(&b, registry.export_read_only(&texture).unwrap())
+            .unwrap()
+            .unwrap();
+        assert!(shared.is_gdi_compatible());
+        assert!(!read_only.is_gdi_compatible());
     }
 }

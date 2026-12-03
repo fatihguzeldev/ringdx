@@ -247,7 +247,7 @@ impl Device {
                 sample_pattern: shared.sample_pattern,
                 guest_generate_mips: Some(false),
                 guest_resource_clamp: false,
-                gdi_compatible: false,
+                gdi_compatible: shared.gdi_compatible && !read_only,
                 min_lod: Default::default(),
                 dimension: TextureDimension::D2,
                 layers: 1,

@@ -9,10 +9,28 @@ use std::{
 };
 
 type Waiter = Mutex<Waker>;
+type Callback = Box<dyn FnOnce() + Send>;
+
+#[derive(Default)]
+struct Observers {
+    waiters: Vec<Weak<Waiter>>,
+    callbacks: Vec<Callback>,
+}
+
 #[derive(Debug, Default)]
 struct Completion {
     retired: AtomicBool,
-    waiters: OnceLock<Mutex<Vec<Weak<Waiter>>>>,
+    observers: OnceLock<Mutex<Observers>>,
+}
+
+impl std::fmt::Debug for Observers {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("Observers")
+            .field("waiters", &self.waiters.len())
+            .field("callbacks", &self.callbacks.len())
+            .finish()
+    }
 }
 
 /// Queue retirement or an explicitly named host event. Physical display is independent.
@@ -24,9 +42,12 @@ impl BlitCompletion {
         if self.0.retired.swap(true, Ordering::AcqRel) {
             return;
         }
-        if let Some(waiters) = self.0.waiters.get() {
-            let list = std::mem::take(&mut *waiters.lock().unwrap());
-            for entry in list {
+        if let Some(observers) = self.0.observers.get() {
+            let observers = std::mem::take(&mut *observers.lock().unwrap());
+            for callback in observers.callbacks {
+                callback();
+            }
+            for entry in observers.waiters {
                 if let Some(task) = entry.upgrade() {
                     let waker = task.lock().unwrap().clone();
                     waker.wake();
@@ -37,22 +58,34 @@ impl BlitCompletion {
     pub fn is_complete(&self) -> bool {
         self.0.retired.load(Ordering::Acquire)
     }
+    /// Invoke a retirement observer once, including for an already retired receipt.
+    pub(crate) fn on_complete(&self, callback: impl FnOnce() + Send + 'static) {
+        if !self.is_complete() {
+            let mut observers = self.0.observers.get_or_init(Mutex::default).lock().unwrap();
+            if !self.is_complete() {
+                observers.callbacks.push(Box::new(callback));
+                return;
+            }
+        }
+        callback();
+    }
+
     pub async fn wait(&self) {
         let mut registration: Option<Arc<Waiter>> = None;
         poll_fn(|cx| {
             if self.is_complete() {
                 return Poll::Ready(());
             }
-            let mut waiters = self.0.waiters.get_or_init(Default::default).lock().unwrap();
+            let mut observers = self.0.observers.get_or_init(Mutex::default).lock().unwrap();
             if self.is_complete() {
                 return Poll::Ready(());
             }
             if let Some(task) = &registration {
                 task.lock().unwrap().clone_from(cx.waker());
             } else {
-                waiters.retain(|e| e.strong_count() != 0);
+                observers.waiters.retain(|e| e.strong_count() != 0);
                 let task = Arc::new(Mutex::new(cx.waker().clone()));
-                waiters.push(Arc::downgrade(&task));
+                observers.waiters.push(Arc::downgrade(&task));
                 registration = Some(task);
             }
             Poll::Pending
@@ -86,6 +119,26 @@ mod tests {
         fn wake(self: Arc<Self>) {
             self.0.fetch_add(1, Ordering::Relaxed);
         }
+    }
+
+    #[test]
+    fn completion_observers_run_once_and_can_register_after_retirement() {
+        let event = BlitCompletion::default();
+        let recorded = Arc::new(AtomicU32::new(0));
+        let copy = event.clone();
+        let first = recorded.clone();
+        event.on_complete(move || {
+            assert!(copy.is_complete());
+            let second = first.clone();
+            first.fetch_add(1, Ordering::Relaxed);
+            copy.on_complete(move || {
+                second.fetch_add(2, Ordering::Relaxed);
+            });
+        });
+        assert_eq!(recorded.load(Ordering::Relaxed), 0);
+        event.complete();
+        event.complete();
+        assert_eq!(recorded.load(Ordering::Relaxed), 3);
     }
     #[test]
     fn a_visibility_wake_cancels_the_wait_without_retiring_the_gpu_receipt() {

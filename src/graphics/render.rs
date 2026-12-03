@@ -17,6 +17,31 @@ pub struct SignedRect {
     pub bottom: i32,
 }
 
+/// Source crop and axis-aligned placement in destination pixels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PresentationTransform {
+    /// [0, 0] selects the entire source.
+    pub source_extent: [u32; 2],
+    pub scale: [f32; 2],
+    pub offset: [f32; 2],
+}
+
+impl PresentationTransform {
+    pub fn is_identity(&self) -> bool {
+        self.source_extent == [0; 2] && self.scale == [1.0; 2] && self.offset == [0.0; 2]
+    }
+}
+
+impl Default for PresentationTransform {
+    fn default() -> Self {
+        Self {
+            source_extent: [0; 2],
+            scale: [1.0; 2],
+            offset: [0.0; 2],
+        }
+    }
+}
+
 impl SignedRect {
     pub const fn new(left: i32, top: i32, right: i32, bottom: i32) -> Self {
         Self {

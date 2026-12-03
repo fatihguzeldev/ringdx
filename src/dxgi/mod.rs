@@ -18,6 +18,8 @@ pub(crate) use capture::CaptureSession;
 pub use capture::{
     CaptureCursorShape, CaptureDesc, CaptureFrame, CaptureMove, CapturePoll, CaptureSource,
 };
+mod frame_latency;
+pub use frame_latency::FrameLatencyEvent;
 
 mod monitor;
 pub(crate) use monitor::Monitor;

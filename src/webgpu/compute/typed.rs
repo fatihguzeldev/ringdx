@@ -628,8 +628,9 @@ impl<'a> Inputs<'a> {
                 };
                 Ok((buffers, textures))
             };
-        // Eight logical UAVs bound the search. Try a shared shadow only when separate bindings fail.
-        for share in [false, true] {
+        // Prefer separate bindings, then exact extents, then a padded shared shadow.
+        for pad in [None, Some(false), Some(true)] {
+            let share = pad.is_some();
             if share && !renderer.read_write_storage_textures {
                 break;
             }
@@ -656,17 +657,15 @@ impl<'a> Inputs<'a> {
                             continue;
                         };
                         let mut formats = formats;
-                        let shared_bytes = if share {
+                        let shared_bytes = pad.map_or(0, |pad| {
                             self.share_texture_slots(
                                 renderer,
                                 &mut formats,
                                 &buffers.groups,
                                 &mut textures,
-                                false,
+                                pad,
                             )
-                        } else {
-                            0
-                        };
+                        });
                         self.formats = formats;
                         self.textures = textures;
                         self.atomics = buffers;

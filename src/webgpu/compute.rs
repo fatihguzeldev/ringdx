@@ -222,11 +222,11 @@ impl Renderer {
         let initial = typed::Inputs::new(self, dispatch).and_then(|typed| {
             compute_binding_plan(self, dispatch, &typed).map(|plan| (typed, plan))
         });
-        // A native texture alternative can save an entire multi-page copy and
-        // leave the ordinary UAVs bound directly.
-        let prefer_direct = initial
-            .as_ref()
-            .is_ok_and(|(typed, plan)| typed.atomic_buffer_count() > 1 && plan.writable.is_some());
+        // Wide banks can fit a staging copy that still costs more than a native route.
+        let prefer_direct = initial.as_ref().is_ok_and(|(typed, plan)| {
+            typed.large_atomic_staging()
+                || typed.atomic_buffer_count() > 1 && plan.writable.is_some()
+        });
         let needs_alternative = prefer_direct
             || matches!(initial, Err(RenderError::Unsupported))
                 && !shader.storage_textures().is_empty();
@@ -239,7 +239,7 @@ impl Renderer {
                     return None;
                 }
                 let plan = compute_binding_plan(self, dispatch, inputs).ok()?;
-                if prefer_direct && plan.writable.is_some() {
+                if prefer_direct && (plan.writable.is_some() || inputs.large_atomic_staging()) {
                     return None;
                 }
                 Some(

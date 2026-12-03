@@ -543,6 +543,10 @@ impl<'a> Inputs<'a> {
         self.atomics.count()
     }
 
+    pub(super) fn large_atomic_staging(&self) -> bool {
+        self.atomics.bytes() > super::super::D3D11_MIN_ATOMIC_WINDOW_BYTES
+    }
+
     pub(in crate::webgpu) fn uniform_count(&self) -> u32 {
         u32::from(
             self.atomic_buffer_count() != 0
@@ -802,7 +806,9 @@ impl<'a> Inputs<'a> {
                     }
                 }
             }
-            if best.as_ref().is_some_and(|(score, ..)| score.3 <= 1) {
+            if best.as_ref().is_some_and(|(_, _, _, banks, _)| {
+                banks.count() <= 1 && banks.bytes() <= super::super::D3D11_MIN_ATOMIC_WINDOW_BYTES
+            }) {
                 break;
             }
         }

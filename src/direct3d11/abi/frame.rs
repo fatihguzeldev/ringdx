@@ -46,6 +46,39 @@ impl KeyedAcquireFrame {
     }
 }
 
+pub struct DesktopAcquireFrame {
+    wait: Result<super::dxgi_capture::GuestCaptureAcquire>,
+    frame: Frame,
+    signature: Signature,
+}
+
+pub struct DesktopAcquireReply {
+    reply: Result<super::dxgi_capture::GuestCaptureReply>,
+    frame: Frame,
+    signature: Signature,
+}
+
+impl DesktopAcquireFrame {
+    pub async fn wait(self) -> DesktopAcquireReply {
+        let reply = match self.wait {
+            Ok(wait) => wait.wait().await,
+            Err(error) => Err(error),
+        };
+        DesktopAcquireReply {
+            reply,
+            frame: self.frame,
+            signature: self.signature,
+        }
+    }
+}
+
+impl DesktopAcquireReply {
+    pub fn finish(self, process: &mut Process, host: &mut impl Host) -> Result<Completion> {
+        let result = self.reply.and_then(|reply| reply.publish(process, host));
+        self.signature.complete(self.frame, result)
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub enum Export {
     D3D11CreateDevice,
@@ -202,6 +235,38 @@ impl Frame {
 }
 
 impl Process {
+    /// Decode AcquireNextFrame before the guest scheduler parks the calling thread.
+    pub fn prepare_desktop_acquire(
+        &self,
+        host: &impl Host,
+        frame: Frame,
+    ) -> Result<DesktopAcquireFrame> {
+        use super::{Interface, Object, dxgi_capture::GuestCaptureAcquire};
+
+        let address = frame.receiver(host)?;
+        memory::span(host, address, memory::pointer_bytes(host))?;
+        let reference = host.interface(address)?;
+        if reference.interface != Interface::DxgiOutputDuplication {
+            return Err(super::NO_INTERFACE);
+        }
+        let Object::Duplication(duplication) = self.object(reference)? else {
+            return Err(super::NO_INTERFACE);
+        };
+        let signature = reference.interface.signature(8).unwrap();
+        let words = frame.args(host, signature, Some(address))?;
+        let wait = GuestCaptureAcquire::prepare(
+            host,
+            reference,
+            &duplication,
+            memory::Arguments::new(&words[1..4]),
+        );
+        Ok(DesktopAcquireFrame {
+            wait,
+            frame,
+            signature,
+        })
+    }
+
     /// Decode a keyed-mutex acquire before handing the owned wait to the guest scheduler.
     pub fn prepare_keyed_acquire(
         &self,

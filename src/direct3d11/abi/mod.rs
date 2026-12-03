@@ -15,11 +15,11 @@ mod bindings;
 mod class_linkage;
 mod creation;
 mod dxgi_12_present;
+mod dxgi_13;
+mod dxgi_13_decode;
 mod dxgi_capture;
 mod dxgi_device2;
 mod dxgi_resource12;
-mod dxgi_13;
-mod dxgi_13_decode;
 mod frame;
 mod fullscreen;
 mod interfaces;
@@ -42,7 +42,10 @@ mod textures;
 mod transfers;
 mod uav;
 
-pub use frame::{Completion, Export, Frame, KeyedAcquireFrame, ReturnValue};
+pub use frame::{
+    Completion, DesktopAcquireFrame, DesktopAcquireReply, Export, Frame, KeyedAcquireFrame,
+    ReturnValue,
+};
 pub use interfaces::{ContextMethod, DeviceMethod, Interface, SwapChainMethod};
 
 const POINTER: Error = Error(0x8000_4003);

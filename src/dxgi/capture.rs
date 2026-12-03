@@ -242,21 +242,29 @@ pub(crate) struct CaptureAcquire {
 }
 
 impl CaptureAcquire {
+    pub fn poll_frame(&self) -> Result<CapturePoll> {
+        self.source.check_live()?;
+        let mut observation = self.source.source.poll(self.source.observed.get())?;
+        if let CapturePoll::Frame(frame) = &mut observation {
+            self.source.check_live()?;
+            self.source.validate_frame(frame)?;
+        }
+        Ok(observation)
+    }
+
+    pub fn check_live(&self) -> Result<()> {
+        self.source.check_live()
+    }
+
     pub async fn wait(
         &self,
-        blocking: bool,
+        mut observation: CapturePoll,
         mut deadline: Pin<&mut dyn Future<Output = ()>>,
     ) -> Result<Box<CaptureFrame>> {
         let operation = async {
             loop {
-                self.source.check_live()?;
-                match self.source.source.poll(self.source.observed.get())? {
-                    CapturePoll::Frame(mut frame) => {
-                        self.source.check_live()?;
-                        self.source.validate_frame(&mut frame)?;
-                        return Ok(frame);
-                    }
-                    CapturePoll::Pending(_) if !blocking => return Err(Error::WAIT_TIMEOUT),
+                match observation {
+                    CapturePoll::Frame(frame) => return Ok(frame),
                     CapturePoll::Pending(receipt) => {
                         let retirement = self
                             .source
@@ -274,6 +282,7 @@ impl CaptureAcquire {
                             }
                         })
                         .await?;
+                        observation = self.poll_frame()?;
                     }
                 }
             }

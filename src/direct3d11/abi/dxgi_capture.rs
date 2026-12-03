@@ -4,12 +4,12 @@ use super::{
 };
 use crate::{
     direct3d11::Device,
-    dxgi::{self, CaptureFrame, CaptureSession},
+    dxgi::{self, CaptureAcquire, CaptureFrame, CapturePoll, CaptureSession},
     graphics::{Rect, Renderer},
 };
 use std::{
     future::{Future, pending},
-    pin::{Pin, pin},
+    pin::Pin,
     rc::Rc,
 };
 
@@ -17,6 +17,97 @@ pub(super) struct Duplication {
     device: Device,
     monitor: Rc<dxgi::Monitor>,
     source: Rc<CaptureSession>,
+}
+
+pub(super) struct GuestCaptureAcquire {
+    acquire: CaptureAcquire,
+    observation: CapturePoll,
+    deadline: Pin<Box<dyn Future<Output = ()>>>,
+    device: Device,
+    reference: InterfaceRef,
+    outputs: [u64; 2],
+}
+
+pub(super) struct GuestCaptureReply {
+    frame: Box<CaptureFrame>,
+    acquire: CaptureAcquire,
+    device: Device,
+    reference: InterfaceRef,
+    outputs: [u64; 2],
+}
+
+impl GuestCaptureAcquire {
+    pub fn prepare(
+        host: &impl Host,
+        reference: InterfaceRef,
+        duplication: &Duplication,
+        args: Arguments<'_>,
+    ) -> Result<Self> {
+        args.count(3)?;
+        memory::validate_output(host, args[1], 48)?;
+        memory::validate_output(host, args[2], memory::pointer_bytes(host))?;
+        let acquire = duplication.source.begin()?;
+        let observation = acquire.poll_frame()?;
+        let deadline: Pin<Box<dyn Future<Output = ()>>> = match (&observation, args.u32(0)) {
+            (CapturePoll::Pending(_), 0) => return Err(dxgi::Error::WAIT_TIMEOUT.into()),
+            (CapturePoll::Pending(_), timeout) if timeout != u32::MAX => {
+                Box::pin(host.dxgi_timeout(timeout)?)
+            }
+            _ => Box::pin(pending()),
+        };
+        Ok(Self {
+            acquire,
+            observation,
+            deadline,
+            device: duplication.device.clone(),
+            reference,
+            outputs: [args[1], args[2]],
+        })
+    }
+
+    pub async fn wait(self) -> Result<GuestCaptureReply> {
+        let Self {
+            acquire,
+            observation,
+            mut deadline,
+            device,
+            reference,
+            outputs,
+        } = self;
+        let frame = acquire.wait(observation, deadline.as_mut()).await?;
+        Ok(GuestCaptureReply {
+            frame,
+            acquire,
+            device,
+            reference,
+            outputs,
+        })
+    }
+}
+
+impl GuestCaptureReply {
+    pub fn publish(self, process: &mut Process, host: &mut impl Host) -> Result<u64> {
+        process.object(self.reference)?;
+        self.acquire.check_live()?;
+        let info = frame_info(&self.frame)?;
+        let texture = self.device.texture_from_capture(self.frame.image.clone());
+        let object = process.export(Object::Texture2D(texture), Interface::DxgiResource)?;
+        process.publish(
+            host,
+            &[
+                Write {
+                    address: self.outputs[0],
+                    value: Value::Bytes(&info),
+                },
+                Write {
+                    address: self.outputs[1],
+                    value: Value::Interface(Some(object)),
+                },
+            ],
+        )?;
+        self.acquire.publish(self.frame);
+        Ok(0)
+    }
 }
 
 impl Process {
@@ -92,43 +183,10 @@ impl Process {
                 );
                 memory::bytes(host, args[0], &bytes)
             }
-            8 => {
-                args.count(3)?;
-                memory::validate_output(host, args[1], 48)?;
-                memory::validate_output(host, args[2], memory::pointer_bytes(host))?;
-                let acquire = source.begin()?;
-                let mut no_deadline = pin!(pending());
-                let frame = match acquire.wait(false, no_deadline.as_mut()).await {
-                    Err(dxgi::Error::WAIT_TIMEOUT) if args.u32(0) != 0 => {
-                        let mut timer: Pin<Box<dyn Future<Output = ()>>> =
-                            if args.u32(0) == u32::MAX {
-                                Box::pin(pending())
-                            } else {
-                                Box::pin(host.dxgi_timeout(args.u32(0))?)
-                            };
-                        acquire.wait(true, timer.as_mut()).await?
-                    }
-                    attempt => attempt?,
-                };
-                let info = frame_info(&frame)?;
-                let texture = duplication.device.texture_from_capture(frame.image.clone());
-                let object = self.export(Object::Texture2D(texture), Interface::DxgiResource)?;
-                self.publish(
-                    host,
-                    &[
-                        Write {
-                            address: args[1],
-                            value: Value::Bytes(&info),
-                        },
-                        Write {
-                            address: args[2],
-                            value: Value::Interface(Some(object)),
-                        },
-                    ],
-                )?;
-                acquire.publish(frame);
-                Ok(0)
-            }
+            8 => GuestCaptureAcquire::prepare(host, reference, duplication, args)?
+                .wait()
+                .await?
+                .publish(self, host),
             9 | 10 => {
                 args.count(3)?;
                 let bytes = source.inspect(|frame| {

@@ -14,7 +14,7 @@ pub(crate) use fullscreen::FullscreenState;
 pub use fullscreen::{DisplayMode, FrameStatistics, FullscreenLease, ModeChange};
 
 mod capture;
-pub(crate) use capture::CaptureSession;
+pub(crate) use capture::{CaptureAcquire, CaptureSession};
 pub use capture::{
     CaptureCursorShape, CaptureDesc, CaptureFrame, CaptureMove, CapturePoll, CaptureSource,
 };

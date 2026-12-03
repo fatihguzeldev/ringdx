@@ -7,6 +7,7 @@ use crate::{
     },
 };
 
+mod packing;
 mod raw;
 mod transfer;
 pub(in crate::webgpu::compute) use raw::Cache as RawCopyCache;
@@ -33,41 +34,64 @@ impl Plan {
         texel_bytes: u32,
         limit: u64,
     ) -> Result<()> {
-        let (extent, tight, aligned, packing) =
-            footprint(view, texel_bytes).ok_or(RenderError::InvalidCall)?;
         let limit = limit.min(u64::from(u32::MAX) * 4);
-        let layers = u32::try_from(view.images.len()).map_err(|_| RenderError::Unsupported)?;
-        let rows = extent
-            .height
-            .checked_mul(layers)
-            .ok_or(RenderError::Unsupported)?;
-        let pitch = if packing == raw::Packing::Native
-            && u64::from(rows) <= limit.min(D3D11_MIN_ATOMIC_RESOURCE_BYTES) / u64::from(aligned)
-        {
-            aligned
-        } else {
-            tight
-        };
-        let bytes = u64::from(rows) * u64::from(pitch);
-        let alignment = if packing == raw::Packing::Native && pitch == aligned {
-            u64::from(texel_bytes.max(4))
-        } else {
-            4
-        };
-        self.pitches[slot] = pitch;
-        self.texel_bytes[slot] = texel_bytes;
-        if let Some((group, used)) =
-            self.sizes.iter_mut().enumerate().find(|(_, used)| {
-                bytes <= limit.saturating_sub((**used).next_multiple_of(alignment))
-            })
-        {
-            let offset = used.next_multiple_of(alignment);
-            self.groups[slot] = Some([group as u8, 1]);
-            self.offsets[slot] = offset;
-            self.page_rows[slot] = rows;
-            *used = offset + bytes;
+        let footprint = BufferFootprint::new(view, texel_bytes, limit)?;
+        let item = footprint.item();
+        if let Some((group, used)) = self.sizes.iter().enumerate().find(|(_, used)| {
+            item.bytes <= limit.saturating_sub((**used).next_multiple_of(item.alignment))
+        }) {
+            let offset = used.next_multiple_of(item.alignment);
+            self.place(slot, &footprint, group, offset);
             return Ok(());
         }
+        self.append_pages(slot, &footprint, limit)
+    }
+
+    pub(super) fn exact<'a>(
+        requests: impl Iterator<Item = (usize, StorageTexture<'a>, u32)>,
+        limit: u64,
+    ) -> Result<Self> {
+        let limit = limit.min(u64::from(u32::MAX) * 4);
+        let mut plan = Self::default();
+        let mut movable = Vec::new();
+        for (slot, view, texel_bytes) in requests {
+            let footprint = BufferFootprint::new(view, texel_bytes, limit)?;
+            if footprint.item().bytes > limit {
+                plan.append_pages(slot, &footprint, limit)?;
+            } else {
+                movable.push((slot, footprint));
+            }
+        }
+        let items: Vec<_> = movable
+            .iter()
+            .map(|(_, footprint)| footprint.item())
+            .collect();
+        let placements =
+            packing::exact(&items, &plan.sizes, limit).ok_or(RenderError::Unsupported)?;
+        for ((slot, footprint), (group, offset)) in movable.into_iter().zip(placements) {
+            if group >= STORAGE_TEXTURE_ATOMIC_MAX_BUFFERS {
+                return Err(RenderError::Unsupported);
+            }
+            plan.place(slot, &footprint, group, offset);
+        }
+        Ok(plan)
+    }
+
+    fn place(&mut self, slot: usize, footprint: &BufferFootprint, group: usize, offset: u64) {
+        self.groups[slot] = Some([group as u8, 1]);
+        self.offsets[slot] = offset;
+        self.pitches[slot] = footprint.pitch;
+        self.texel_bytes[slot] = footprint.texel_bytes;
+        self.page_rows[slot] = footprint.rows;
+        if self.sizes.len() <= group {
+            self.sizes.resize(group + 1, 0);
+        }
+        self.sizes[group] = self.sizes[group].max(offset + footprint.item().bytes);
+    }
+
+    fn append_pages(&mut self, slot: usize, footprint: &BufferFootprint, limit: u64) -> Result<()> {
+        let rows = footprint.rows;
+        let pitch = footprint.pitch;
         let rows_per_page = u64::from(rows).min(limit / u64::from(pitch)) as u32;
         if rows_per_page == 0 {
             return Err(RenderError::Unsupported);
@@ -78,6 +102,8 @@ impl Plan {
             return Err(RenderError::Unsupported);
         }
         self.groups[slot] = Some([first as u8, pages as u8]);
+        self.pitches[slot] = pitch;
+        self.texel_bytes[slot] = footprint.texel_bytes;
         self.page_rows[slot] = rows_per_page;
         self.sizes.extend((0..pages).map(|page| {
             let count = (rows - page * rows_per_page).min(rows_per_page);
@@ -92,6 +118,50 @@ impl Plan {
 
     pub(super) fn bytes(&self) -> u64 {
         self.sizes.iter().sum()
+    }
+}
+
+struct BufferFootprint {
+    pitch: u32,
+    rows: u32,
+    texel_bytes: u32,
+    alignment: u64,
+}
+
+impl BufferFootprint {
+    fn new(view: StorageTexture<'_>, texel_bytes: u32, limit: u64) -> Result<Self> {
+        let (extent, tight, aligned, packing) =
+            footprint(view, texel_bytes).ok_or(RenderError::InvalidCall)?;
+        let layers = u32::try_from(view.images.len()).map_err(|_| RenderError::Unsupported)?;
+        let rows = extent
+            .height
+            .checked_mul(layers)
+            .ok_or(RenderError::Unsupported)?;
+        let pitch = if packing == raw::Packing::Native
+            && u64::from(rows) <= limit.min(D3D11_MIN_ATOMIC_RESOURCE_BYTES) / u64::from(aligned)
+        {
+            aligned
+        } else {
+            tight
+        };
+        let alignment = if packing == raw::Packing::Native && pitch == aligned {
+            u64::from(texel_bytes.max(4))
+        } else {
+            4
+        };
+        Ok(Self {
+            pitch,
+            rows,
+            texel_bytes,
+            alignment,
+        })
+    }
+
+    fn item(&self) -> packing::Item {
+        packing::Item {
+            bytes: u64::from(self.rows) * u64::from(self.pitch),
+            alignment: self.alignment,
+        }
     }
 }
 

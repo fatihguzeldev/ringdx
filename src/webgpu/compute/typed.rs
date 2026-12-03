@@ -554,25 +554,34 @@ impl<'a> Inputs<'a> {
             .fold(0u8, |mask, (slot, format)| {
                 mask | (u8::from(format.is_some()) << slot)
             });
-        let pack_buffers = |formats: &Formats| -> Result<(atomic::Plan, u32)> {
-            let mut buffers = atomic::Plan::default();
+        let pack_buffers = |formats: &Formats, exact: bool| -> Result<(atomic::Plan, u32)> {
             let mut textures = 0;
-            for binding in bindings {
-                let slot = binding.slot as usize;
-                let Some(format) = formats[slot].filter(|_| !binding.dimensions_only()) else {
-                    continue;
-                };
-                if let Some(bytes) = format.buffer_texel_bytes(*binding) {
-                    buffers.add(
-                        slot,
-                        self.views[slot].unwrap(),
-                        bytes,
-                        renderer.atomic_storage_binding_size,
-                    )?;
-                } else {
-                    textures += 1;
-                }
+            let requests: Vec<_> = bindings
+                .iter()
+                .filter_map(|binding| {
+                    let slot = binding.slot as usize;
+                    let format = formats[slot].filter(|_| !binding.dimensions_only())?;
+                    if let Some(bytes) = format.buffer_texel_bytes(*binding) {
+                        Some((slot, self.views[slot].unwrap(), bytes))
+                    } else {
+                        textures += 1;
+                        None
+                    }
+                })
+                .collect();
+            if textures > renderer.limits.max_storage_textures_per_shader_stage {
+                return Err(RenderError::Unsupported);
             }
+            let limit = renderer.atomic_storage_binding_size;
+            let buffers = if exact {
+                atomic::Plan::exact(requests.into_iter(), limit)?
+            } else {
+                let mut buffers = atomic::Plan::default();
+                for (slot, view, bytes) in requests {
+                    buffers.add(slot, view, bytes, limit)?;
+                }
+                buffers
+            };
             Ok((buffers, textures))
         };
         // Eight logical UAVs bound the search. Only rank complete stage layouts.
@@ -586,21 +595,33 @@ impl<'a> Inputs<'a> {
                     alternatives[slot]
                 }
             });
-            if let Ok((buffers, textures)) = pack_buffers(&formats) {
-                let score = (
-                    uses_ordered_atomics(&formats),
-                    buffers.bytes(),
-                    buffers.count(),
-                );
-                if best
-                    .as_ref()
-                    .is_none_or(|(previous, _, _, _)| score < *previous)
-                {
+            if best
+                .as_ref()
+                .is_none_or(|(score, _, _, _): &((bool, u64, u32), _, _, _)| {
+                    !uses_ordered_atomics(&formats) || score.0
+                })
+            {
+                for exact in [false, true] {
+                    let Ok((buffers, textures)) = pack_buffers(&formats, exact) else {
+                        continue;
+                    };
                     self.formats = formats;
                     self.textures = textures;
                     self.atomics = buffers;
                     if self.validate_budget(renderer, 0, 0).is_ok() && fits(self) {
-                        best = Some((score, formats, textures, std::mem::take(&mut self.atomics)));
+                        let score = (
+                            uses_ordered_atomics(&formats),
+                            self.atomics.bytes(),
+                            self.atomics.count(),
+                        );
+                        if best
+                            .as_ref()
+                            .is_none_or(|(previous, _, _, _)| score < *previous)
+                        {
+                            best =
+                                Some((score, formats, textures, std::mem::take(&mut self.atomics)));
+                        }
+                        break;
                     }
                 }
             }

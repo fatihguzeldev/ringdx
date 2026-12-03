@@ -1111,8 +1111,8 @@ impl Predicate {
 }
 
 pub enum TextureMutation<'a> {
-    ClearColor(&'a Image, [f32; 4]),
-    ClearDepthStencil(&'a Image, Option<f32>, Option<u8>),
+    ClearColor(&'a Image, [f32; 4], &'a [super::Rect]),
+    ClearDepthStencil(&'a Image, Option<f32>, Option<u8>, &'a [super::Rect]),
     Copy {
         source: &'a Image,
         region: super::Rect,

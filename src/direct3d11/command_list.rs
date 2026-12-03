@@ -1094,7 +1094,9 @@ impl<'a> Replay<'a> {
                         Work::CopyStructureCount(destination, offset, view) => {
                             context.copy_structure_count(renderer, destination, *offset, view)?
                         }
-                        Work::Clear(view, color) => context.clear_view(renderer, view, *color)?,
+                        Work::Clear(view, color) => {
+                            context.clear_view(renderer, view, *color, &[])?
+                        }
                         Work::UpdateBuffer(buffer, data) => {
                             context.apply_update_with_renderer(renderer, buffer, data.clone())?
                         }

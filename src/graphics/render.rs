@@ -905,6 +905,20 @@ pub trait Renderer {
     ) -> Result<(), RenderError> {
         Err(RenderError::Unsupported)
     }
+    fn clear_modern_texture_pattern_rects(
+        &mut self,
+        images: &[Image],
+        pattern: &[u32],
+        predicate: Option<&super::modern::Predicate>,
+        rects: &[Rect],
+    ) -> Result<(), RenderError> {
+        if rects.is_empty() {
+            self.clear_modern_texture_pattern(images, pattern, predicate)
+        } else {
+            Err(RenderError::Unsupported)
+        }
+    }
+
     fn copy_modern_buffer(
         &mut self,
         _source: &super::modern::BufferMemory,
@@ -947,16 +961,16 @@ pub trait Renderer {
     ) -> Result<(), RenderError> {
         use super::modern::TextureMutation;
         predicate.when_known(|| match operation {
-            TextureMutation::ClearColor(target, color) => self.clear(Clear {
+            TextureMutation::ClearColor(target, color, rects) => self.clear(Clear {
                 target,
                 depth: None,
-                rects: &[],
+                rects,
                 color: Some(color),
                 z: None,
                 stencil: None,
             }),
-            TextureMutation::ClearDepthStencil(target, z, stencil) => {
-                self.clear_depth_stencil(target, z, stencil)
+            TextureMutation::ClearDepthStencil(target, z, stencil, rects) => {
+                self.clear_depth_stencil_rects(target, z, stencil, rects)
             }
             TextureMutation::Copy {
                 source,
@@ -983,6 +997,20 @@ pub trait Renderer {
     ) -> Result<(), RenderError> {
         Err(RenderError::Unsupported)
     }
+    fn clear_depth_stencil_rects(
+        &mut self,
+        depth: &Image,
+        z: Option<f32>,
+        stencil: Option<u8>,
+        rects: &[Rect],
+    ) -> Result<(), RenderError> {
+        if rects.is_empty() {
+            self.clear_depth_stencil(depth, z, stencil)
+        } else {
+            Err(RenderError::Unsupported)
+        }
+    }
+
     /// Write one component of a depth/stencil attachment. Each source word holds
     /// a normalized f32 depth as bits, or a stencil byte in its low eight bits.
     fn write_depth_plane(

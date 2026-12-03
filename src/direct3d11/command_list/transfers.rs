@@ -2,9 +2,11 @@ use super::{DeferredContext, Work};
 use crate::{
     direct3d11::{
         Buffer, DepthStencilView, Error, ImmediateContext, Result, ShaderResourceView, Texture2D,
-        Texture3D, TextureBox, VolumeData, texture::DeferredVolumeMapping,
+        Texture3D, TextureBox, TextureResource, VolumeData,
+        revision1::{ClearTarget, discard_allowed},
+        texture::DeferredVolumeMapping,
     },
-    graphics::{PixelFormat, Rect, Renderer},
+    graphics::{PixelFormat, Rect, Renderer, SignedRect},
 };
 use std::{ops::Range, rc::Rc};
 
@@ -25,6 +27,8 @@ pub(super) enum Transfer {
     Resolve((Texture2D, u32, u32), (Texture2D, u32, u32), PixelFormat),
     GenerateMips(ShaderResourceView),
     ClearDepth(DepthStencilView, Option<f32>, Option<u8>),
+    ClearView(ClearTarget, [f32; 4], Option<Box<[SignedRect]>>),
+    DiscardHint(TextureResource),
     UpdateBufferRegion(Buffer, u32, Rc<[u8]>),
     UpdateVolume(Texture3D, u32, Option<TextureBox>, Rc<[u8]>, u32, u32),
     DiscardVolume(DeferredVolumeMapping),
@@ -198,6 +202,22 @@ impl DeferredContext {
         )))
     }
 
+    pub(in crate::direct3d11) fn clear_versioned_view(
+        &mut self,
+        target: ClearTarget,
+        color: [f32; 4],
+        rects: Option<Box<[SignedRect]>>,
+    ) -> Result<()> {
+        self.record_work(Work::Transfer(Transfer::ClearView(target, color, rects)))
+    }
+
+    pub(in crate::direct3d11) fn record_discard_hint(
+        &mut self,
+        resource: TextureResource,
+    ) -> Result<()> {
+        self.record_work(Work::Transfer(Transfer::DiscardHint(resource)))
+    }
+
     pub fn update_buffer_region(
         &mut self,
         buffer: &Buffer,
@@ -312,6 +332,12 @@ impl Transfer {
             Self::ClearDepth(view, depth, stencil) => {
                 context.clear_depth_stencil_view(renderer, view, *depth, *stencil)
             }
+            Self::ClearView(target, color, rects) => {
+                target.clear(context, renderer, *color, rects.as_deref())
+            }
+            // Preserving backing is a legal backend choice. Playback retains the
+            // target and does not flush, materialize, or disturb untouched contents.
+            Self::DiscardHint(resource) => discard_allowed(&context.device(), resource),
             Self::UpdateBufferRegion(buffer, offset, bytes) => {
                 context.apply_update_region(renderer, buffer, *offset, bytes.clone())
             }

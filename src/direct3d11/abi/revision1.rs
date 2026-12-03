@@ -3,8 +3,12 @@ use super::{
     Write,
     memory::{self, Arguments},
 };
-use crate::direct3d11::{ConstantStage, ContextInterface, creation::SDK_VERSION};
-use crate::graphics::Renderer;
+use crate::direct3d11::{
+    ConstantStage, ContextInterface, TextureResource,
+    creation::SDK_VERSION,
+    revision1::{ClearTarget, discard_allowed},
+};
+use crate::graphics::{Renderer, SignedRect};
 use std::{cell::RefCell, rc::Rc};
 
 impl Process {
@@ -71,10 +75,85 @@ impl Process {
                 ContextMethod::UpdateSubresource,
                 args,
             ),
+            117 | 118 | 133 => self.discard1(host, renderer, &context, slot, args),
             119..=130 => self.context1_constants(host, &context, slot, args),
             131 => self.swap_device_context_state(host, context, args),
+            132 => self.clear_view1(host, renderer, &context, args),
             _ => Err(NOT_IMPLEMENTED),
         }
+    }
+
+    fn clear_view1(
+        &self,
+        host: &impl Host,
+        renderer: &mut impl Renderer,
+        context: &Object,
+        args: Arguments<'_>,
+    ) -> Result<u64> {
+        args.count(4)?;
+        let view = match self.get(host, args[0], Interface::View)? {
+            Object::RenderTarget(view) => ClearTarget::Color(view),
+            Object::DepthStencil(view) => ClearTarget::Depth(view),
+            Object::BufferUav(view) => ClearTarget::Buffer(view),
+            Object::TextureUav(view) => ClearTarget::Texture(view),
+            _ => return Err(Error::INVALID_ARGUMENT),
+        };
+        let color: [u8; 16] = memory::read(host, args[1])?;
+        let color = std::array::from_fn(|index| f32::from_bits(memory::at_u32(&color, index * 4)));
+        let rects = rectangles(host, args[2], args.u32(3))?;
+        let state = super::bindings::immediate_view(context);
+        state.device().dxgi_device().check_renderer(renderer)?;
+        view.validate(&state.device())?;
+        match context {
+            Object::Immediate(context) => view.clear(context, renderer, color, rects.as_deref())?,
+            Object::Deferred(context) => context
+                .borrow_mut()
+                .clear_versioned_view(view, color, rects)?,
+            _ => unreachable!(),
+        }
+        Ok(0)
+    }
+
+    fn discard1(
+        &self,
+        host: &impl Host,
+        renderer: &impl Renderer,
+        context: &Object,
+        slot: u32,
+        args: Arguments<'_>,
+    ) -> Result<u64> {
+        args.count(if slot == 133 { 3 } else { 1 })?;
+        let resource = if slot == 117 {
+            match self.get(host, args[0], Interface::Resource)? {
+                Object::Buffer(buffer) => TextureResource::Buffer(buffer),
+                Object::Texture2D(texture) => TextureResource::Texture2D(texture),
+                Object::Texture3D(texture) => TextureResource::Texture3D(texture),
+                _ => return Err(Error::INVALID_ARGUMENT),
+            }
+        } else {
+            match self.get(host, args[0], Interface::View)? {
+                Object::RenderTarget(view) => view.resource(),
+                Object::DepthStencil(view) => TextureResource::Texture2D(view.resource()),
+                Object::TextureSrv(view) => view.resource(),
+                Object::BufferSrv(view) => TextureResource::Buffer(view.resource()),
+                Object::BufferUav(view) => TextureResource::Buffer(view.resource()),
+                Object::TextureUav(view) => view.resource(),
+                _ => return Err(Error::INVALID_ARGUMENT),
+            }
+        };
+        if slot == 133 && args[1] != 0 {
+            let size = (args.u32(2) as usize)
+                .checked_mul(16)
+                .ok_or(Error::INVALID_ARGUMENT)?;
+            memory::span(host, args[1], size)?;
+        }
+        let device = super::bindings::immediate_view(context).device();
+        device.dxgi_device().check_renderer(renderer)?;
+        discard_allowed(&device, &resource)?;
+        if let Object::Deferred(context) = context {
+            context.borrow_mut().record_discard_hint(resource)?;
+        }
+        Ok(0)
     }
 
     fn context1_constants(
@@ -282,4 +361,23 @@ impl Process {
         context.apply_context_state_swap(&state, previous);
         Ok(0)
     }
+}
+
+fn rectangles(host: &impl Host, base: u64, count: u32) -> Result<Option<Box<[SignedRect]>>> {
+    if base == 0 {
+        return Ok(None);
+    }
+    let len = (count as usize)
+        .checked_mul(16)
+        .ok_or(Error::INVALID_ARGUMENT)?;
+    let bytes = memory::read_vec(host, base, len)?;
+    let mut rects = Vec::new();
+    rects
+        .try_reserve_exact(count as usize)
+        .map_err(|_| Error::OUT_OF_MEMORY)?;
+    rects.extend(bytes.chunks_exact(16).map(|bytes| {
+        let word = |offset| memory::at_u32(bytes, offset) as i32;
+        SignedRect::new(word(0), word(4), word(8), word(12))
+    }));
+    Ok(Some(rects.into_boxed_slice()))
 }

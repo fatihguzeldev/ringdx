@@ -1,5 +1,5 @@
 use super::{Arguments, Renderer, Result};
-use crate::graphics::{Image, PixelFormat, RenderError, modern::Predicate};
+use crate::graphics::{Image, PixelFormat, Rect, RenderError, modern::Predicate};
 use std::collections::HashMap;
 use wgpu::util::DeviceExt;
 
@@ -21,19 +21,23 @@ impl Renderer {
         color: Option<[f32; 4]>,
         depth: Option<f32>,
         stencil: Option<u8>,
+        rects: &[Rect],
         predicate: Option<&Predicate>,
     ) -> Result<()> {
         if self.uses_packed_samples(target)
             || crate::webgpu::software::emulates_color(target.format())
         {
             return if let Some(color) = color {
-                self.clear_software_color(target, color, predicate)
+                self.clear_software_color(target, color, rects, predicate)
             } else {
-                self.clear_software_depth(target, depth, stencil, predicate)
+                self.clear_software_depth(target, depth, stencil, rects, predicate)
             };
         }
         self.flush()?;
-        let resource = self.realize(target, predicate.is_none() && color.is_some())?;
+        let resource = self.realize(
+            target,
+            rects.is_empty() && predicate.is_none() && color.is_some(),
+        )?;
         let format = if target.format().is_srgb() {
             resource.gpu.texture.format().add_srgb_suffix()
         } else {
@@ -145,10 +149,19 @@ impl Renderer {
             if let Some(stencil) = stencil {
                 pass.set_stencil_reference(u32::from(stencil));
             }
-            if let Some(arguments) = &arguments {
-                pass.draw_indirect(arguments, 0);
-            } else {
-                pass.draw(0..3, 0..1);
+            let full = [target.bounds()];
+            for rect in if rects.is_empty() { &full[..] } else { rects } {
+                pass.set_scissor_rect(
+                    rect.left,
+                    rect.top,
+                    rect.right - rect.left,
+                    rect.bottom - rect.top,
+                );
+                if let Some(arguments) = &arguments {
+                    pass.draw_indirect(arguments, 0);
+                } else {
+                    pass.draw(0..3, 0..1);
+                }
             }
         }
         self.queue.submit([encoder.finish()]);

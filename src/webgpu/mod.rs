@@ -1178,7 +1178,17 @@ impl Render for Renderer {
         pattern: &[u32],
         predicate: Option<&crate::graphics::modern::Predicate>,
     ) -> Result<()> {
-        self.clear_texture_words(images, pattern, predicate)
+        self.clear_texture_words(images, pattern, predicate, &[])
+    }
+
+    fn clear_modern_texture_pattern_rects(
+        &mut self,
+        images: &[Image],
+        pattern: &[u32],
+        predicate: Option<&crate::graphics::modern::Predicate>,
+        rects: &[Rect],
+    ) -> Result<()> {
+        self.clear_texture_words(images, pattern, predicate, rects)
     }
 
     fn copy_modern_buffer(
@@ -1563,11 +1573,11 @@ impl Render for Renderer {
             return Ok(());
         }
         match operation {
-            TextureMutation::ClearColor(target, color) => {
-                self.clear_with_shader(target, Some(color), None, None, Some(predicate))
+            TextureMutation::ClearColor(target, color, rects) => {
+                self.clear_with_shader(target, Some(color), None, None, rects, Some(predicate))
             }
-            TextureMutation::ClearDepthStencil(target, depth, stencil) => {
-                self.clear_with_shader(target, None, depth, stencil, Some(predicate))
+            TextureMutation::ClearDepthStencil(target, depth, stencil, rects) => {
+                self.clear_with_shader(target, None, depth, stencil, rects, Some(predicate))
             }
             TextureMutation::Copy {
                 source,
@@ -1602,7 +1612,7 @@ impl Render for Renderer {
             return Ok(());
         }
         if self.uses_packed_samples(depth) {
-            return self.clear_software_depth(depth, z, stencil, None);
+            return self.clear_software_depth(depth, z, stencil, &[], None);
         }
         self.flush()?;
         let overwrite = z.is_some() && (stencil.is_some() || !depth.format().has_stencil());
@@ -1630,6 +1640,19 @@ impl Render for Renderer {
         self.stats.render_passes += 1;
         resource.revision.set(depth.mark_gpu_write());
         Ok(())
+    }
+
+    fn clear_depth_stencil_rects(
+        &mut self,
+        depth: &Image,
+        z: Option<f32>,
+        stencil: Option<u8>,
+        rects: &[Rect],
+    ) -> Result<()> {
+        if rects.is_empty() {
+            return self.clear_depth_stencil(depth, z, stencil);
+        }
+        self.clear_with_shader(depth, None, z, stencil, rects, None)
     }
 
     fn clear(&mut self, clear: Clear<'_>) -> Result<()> {
@@ -1661,22 +1684,30 @@ impl Render for Renderer {
         }
         if self.uses_packed_samples(clear.target) || software::emulates_color(clear.target.format())
         {
-            if clear.depth.is_some() || !clear.rects.is_empty() {
+            if clear.depth.is_some() {
                 return Err(RenderError::Unsupported);
             }
             return self.clear_software_color(
                 clear.target,
                 clear.color.ok_or(RenderError::InvalidCall)?,
+                clear.rects,
                 None,
             );
         }
         if typed.is_some() {
-            if clear.depth.is_some() || !clear.rects.is_empty() {
+            if clear.depth.is_some() {
                 return Err(RenderError::Unsupported);
             }
             let mut values = clear.color.ok_or(RenderError::InvalidCall)?;
-            if typed == Some(crate::graphics::TypedFormat::Rgb10A2Uint) {
-                return self.clear_with_shader(clear.target, Some(values), None, None, None);
+            if !clear.rects.is_empty() || typed == Some(crate::graphics::TypedFormat::Rgb10A2Uint) {
+                return self.clear_with_shader(
+                    clear.target,
+                    Some(values),
+                    None,
+                    None,
+                    clear.rects,
+                    None,
+                );
             }
             if let Some(format) = typed
                 && format.packed16_channels().is_some()

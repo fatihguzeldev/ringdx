@@ -352,6 +352,17 @@ impl ImmediateContext {
         depth: Option<f32>,
         stencil: Option<u8>,
     ) -> Result<()> {
+        self.clear_depth_stencil_rects(renderer, view, depth, stencil, &[])
+    }
+
+    pub(in crate::direct3d11) fn clear_depth_stencil_rects(
+        &self,
+        renderer: &mut impl Renderer,
+        view: &DepthStencilView,
+        depth: Option<f32>,
+        stencil: Option<u8>,
+        rects: &[crate::graphics::Rect],
+    ) -> Result<()> {
         self.0.dxgi_device().check_renderer(renderer)?;
         view.validate_clear(&self.0, depth, stencil)?;
         if depth.is_none() && stencil.is_none() {
@@ -366,12 +377,12 @@ impl ImmediateContext {
             let result = if let Some(predicate) = &predicate {
                 renderer.mutate_texture_predicated(
                     crate::graphics::modern::TextureMutation::ClearDepthStencil(
-                        image, depth, stencil,
+                        image, depth, stencil, rects,
                     ),
                     predicate,
                 )
             } else {
-                renderer.clear_depth_stencil(image, depth, stencil)
+                renderer.clear_depth_stencil_rects(image, depth, stencil, rects)
             };
             result.map_err(|error| self.0.render_error(error))?;
         }

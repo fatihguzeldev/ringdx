@@ -779,6 +779,24 @@ impl ImmediateContext {
     ) -> Result<()> {
         self.0.dxgi_device().check_renderer(renderer)?;
         self.check_clear_uav(view, clear)?;
+        self.clear_buffer_uav_rects(renderer, view, clear, &[])
+    }
+
+    pub(super) fn clear_buffer_uav_rects(
+        &self,
+        renderer: &mut impl Renderer,
+        view: &BufferUnorderedAccessView,
+        clear: UavClear,
+        rects: &[crate::graphics::Rect],
+    ) -> Result<()> {
+        self.0.dxgi_device().check_renderer(renderer)?;
+        self.0.check_compute()?;
+        if !self.0.same_object(&view.0) {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        if view.1.storage.is_mapped() {
+            return Err(Error::INVALID_CALL);
+        }
         let stride = view.1.layout.stride();
         let range = view.1.elements.start * stride..view.1.elements.end * stride;
         let predicate = self.active_predication()?;
@@ -786,17 +804,26 @@ impl ImmediateContext {
         let (words, pattern_words) = view
             .typed_format()
             .and_then(TypedFormat::buffer_view)
-            .map_or((values, 1), |layout| {
-                layout.clear_pattern(values, matches!(clear, UavClear::Float(_)))
-            });
-        renderer
-            .clear_modern_buffer_pattern(
-                &view.1.storage.memory,
-                range,
-                &words[..pattern_words],
-                predicate.as_ref(),
-            )
-            .map_err(|error| self.0.render_error(error))?;
+            .map_or_else(
+                || {
+                    let first = match clear {
+                        UavClear::Uint(values) => values[0],
+                        UavClear::Float(values) => values[0] as u32,
+                    };
+                    ([first, 0, 0, 0], 1)
+                },
+                |layout| layout.clear_pattern(values, matches!(clear, UavClear::Float(_))),
+            );
+        for range in super::revision1::buffer_clear_ranges(range, stride, rects) {
+            renderer
+                .clear_modern_buffer_pattern(
+                    &view.1.storage.memory,
+                    range,
+                    &words[..pattern_words],
+                    predicate.as_ref(),
+                )
+                .map_err(|error| self.0.render_error(error))?;
+        }
         self.context_state().buffer_updated(&view.1.storage);
         Ok(())
     }

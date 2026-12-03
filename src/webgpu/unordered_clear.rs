@@ -1,5 +1,5 @@
 use super::{Renderer, Result};
-use crate::graphics::{Image, PixelFormat, RenderError, modern::Predicate};
+use crate::graphics::{Image, PixelFormat, Rect, RenderError, modern::Predicate};
 
 impl Renderer {
     pub(super) fn clear_texture_words(
@@ -7,6 +7,7 @@ impl Renderer {
         images: &[Image],
         pattern: &[u32],
         predicate: Option<&Predicate>,
+        rects: &[Rect],
     ) -> Result<()> {
         let [first, ..] = images else {
             return Err(RenderError::InvalidCall);
@@ -16,6 +17,17 @@ impl Renderer {
                 || image.bounds() != first.bounds()
                 || image.sample_count() != 1
                 || image.leased()
+        }) {
+            return Err(RenderError::InvalidCall);
+        }
+        let overwrite = rects.is_empty();
+        let full = [first.bounds()];
+        let rects = if overwrite { &full[..] } else { rects };
+        if rects.iter().any(|rect| {
+            rect.left >= rect.right
+                || rect.top >= rect.bottom
+                || rect.right > first.width()
+                || rect.bottom > first.height()
         }) {
             return Err(RenderError::InvalidCall);
         }
@@ -52,20 +64,30 @@ impl Renderer {
         };
         let textures = images
             .iter()
-            .map(|image| self.realize(image, predicate.is_none()))
+            .map(|image| self.realize(image, overwrite && predicate.is_none()))
             .collect::<Result<Vec<_>>>()?;
         let format = textures[0].gpu.texture.format();
         let bytes = format
             .block_copy_size(None)
             .ok_or(RenderError::Unsupported)?;
         let alignment = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
-        let pitch = (first.width() * bytes).next_multiple_of(alignment);
+        let width = rects
+            .iter()
+            .map(|rect| rect.right - rect.left)
+            .max()
+            .unwrap();
+        let height = rects
+            .iter()
+            .map(|rect| rect.bottom - rect.top)
+            .max()
+            .unwrap();
+        let pitch = (width * bytes).next_multiple_of(alignment);
         let limit = self
             .limits
             .max_buffer_size
             .min(self.limits.max_storage_buffer_binding_size)
             .min(16 << 20);
-        let rows = first.height().min((limit / u64::from(pitch)) as u32);
+        let rows = height.min((limit / u64::from(pitch)) as u32);
         if rows == 0 {
             return Err(RenderError::Unsupported);
         }
@@ -92,26 +114,32 @@ impl Renderer {
             self.encode_buffer_clear(&mut encoder, &scratch, 0..pitch * rows, pattern, None)?;
         }
         for texture in textures {
-            for top in (0..first.height()).step_by(rows as usize) {
-                let height = rows.min(first.height() - top);
-                let extent = super::image::extent(first.width(), height);
-                let target = wgpu::TexelCopyTextureInfo {
-                    texture: &texture.gpu.texture,
-                    mip_level: 0,
-                    aspect: wgpu::TextureAspect::All,
-                    origin: wgpu::Origin3d { x: 0, y: top, z: 0 },
-                };
-                if let Some(predicate) = predicate {
-                    encoder.copy_texture_to_buffer(target, linear, extent);
-                    self.encode_buffer_clear(
-                        &mut encoder,
-                        &scratch,
-                        0..pitch * height,
-                        pattern,
-                        Some(predicate),
-                    )?;
+            for rect in rects {
+                for top in (rect.top..rect.bottom).step_by(rows as usize) {
+                    let height = rows.min(rect.bottom - top);
+                    let extent = super::image::extent(rect.right - rect.left, height);
+                    let target = wgpu::TexelCopyTextureInfo {
+                        texture: &texture.gpu.texture,
+                        mip_level: 0,
+                        aspect: wgpu::TextureAspect::All,
+                        origin: wgpu::Origin3d {
+                            x: rect.left,
+                            y: top,
+                            z: 0,
+                        },
+                    };
+                    if let Some(predicate) = predicate {
+                        encoder.copy_texture_to_buffer(target, linear, extent);
+                        self.encode_buffer_clear(
+                            &mut encoder,
+                            &scratch,
+                            0..pitch * height,
+                            pattern,
+                            Some(predicate),
+                        )?;
+                    }
+                    encoder.copy_buffer_to_texture(linear, target, extent);
                 }
-                encoder.copy_buffer_to_texture(linear, target, extent);
             }
         }
         self.queue.submit([encoder.finish()]);

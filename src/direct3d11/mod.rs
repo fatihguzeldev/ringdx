@@ -2,7 +2,7 @@ use crate::{
     direct3d::programmed::{self as legacy, interop::SharedTextureLease},
     dxgi,
     graphics::{
-        Clear, Image, PixelFormat, RenderError, Renderer,
+        Clear, Image, PixelFormat, Rect, RenderError, Renderer,
         modern::{DepthReadOnly, SamplePattern, TextureDimension},
     },
 };
@@ -592,7 +592,7 @@ impl ImmediateContext {
         if !self.0.same_object(&target.0) {
             return Err(Error::INVALID_ARGUMENT);
         }
-        self.clear_view(renderer, target, color)
+        self.clear_view(renderer, target, color, &[])
     }
 
     fn clear_view(
@@ -600,6 +600,7 @@ impl ImmediateContext {
         renderer: &mut impl Renderer,
         target: &RenderTargetView,
         color: [f32; 4],
+        rects: &[Rect],
     ) -> Result<()> {
         if let Some(texture) = target.1.texture() {
             texture.check_keyed_access(self.0.context_state(), true)?;
@@ -614,28 +615,32 @@ impl ImmediateContext {
                 .buffer_view()
                 .unwrap()
                 .clear_pattern(color.map(f32::to_bits), true);
-            renderer
-                .clear_modern_buffer_pattern(
-                    &buffer.target.buffer,
-                    buffer.bytes(),
-                    &words[..count],
-                    predicate.as_ref(),
-                )
-                .map_err(|error| self.0.render_error(error))?;
+            let bytes = buffer.bytes();
+            let stride = buffer.format.bytes_per_pixel();
+            for range in revision1::buffer_clear_ranges(bytes, stride, rects) {
+                renderer
+                    .clear_modern_buffer_pattern(
+                        &buffer.target.buffer,
+                        range,
+                        &words[..count],
+                        predicate.as_ref(),
+                    )
+                    .map_err(|error| self.0.render_error(error))?;
+            }
             self.context_state().buffer_updated(&buffer.owner);
             return Ok(());
         }
         for image in target.1.images() {
             let result = if let Some(predicate) = &predicate {
                 renderer.mutate_texture_predicated(
-                    crate::graphics::modern::TextureMutation::ClearColor(image, color),
+                    crate::graphics::modern::TextureMutation::ClearColor(image, color, rects),
                     predicate,
                 )
             } else {
                 renderer.clear(Clear {
                     target: image,
                     depth: None,
-                    rects: &[],
+                    rects,
                     color: Some(color),
                     z: None,
                     stencil: None,

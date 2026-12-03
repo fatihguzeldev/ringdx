@@ -146,3 +146,173 @@ impl ImmediateContext {
         context.active_context.replace(Some(next.1.clone()));
     }
 }
+
+pub(super) enum ClearTarget {
+    Color(super::RenderTargetView),
+    Depth(super::DepthStencilView),
+    Buffer(super::BufferUnorderedAccessView),
+    Texture(super::TextureUnorderedAccessView),
+}
+
+impl ClearTarget {
+    pub(super) fn clear(
+        &self,
+        context: &ImmediateContext,
+        renderer: &mut impl Renderer,
+        color: [f32; 4],
+        rects: Option<&[crate::graphics::SignedRect]>,
+    ) -> Result<()> {
+        use super::compute::UavClear;
+        use crate::graphics::{PixelFormat, SignedRect};
+
+        let (width, height, format, buffer) = match self {
+            Self::Color(view) => {
+                let image = view.1.image();
+                (
+                    image.width(),
+                    image.height(),
+                    image.format(),
+                    view.1.buffer().is_some(),
+                )
+            }
+            Self::Depth(view) => {
+                let image = view.1.image();
+                (image.width(), image.height(), image.format(), false)
+            }
+            Self::Buffer(view) => (
+                view.elements().len() as u32,
+                1,
+                PixelFormat::Typed(
+                    view.typed_format()
+                        .unwrap_or(crate::graphics::TypedFormat::R32Uint),
+                ),
+                true,
+            ),
+            Self::Texture(view) => {
+                let image = &view.1.images[0];
+                (image.width(), image.height(), view.format(), false)
+            }
+        };
+        let clipped;
+        let rects = if let Some(rects) = rects {
+            let bounds = SignedRect::new(0, 0, width as i32, height as i32);
+            clipped = rects
+                .iter()
+                .filter_map(|rect| {
+                    if buffer && rect.valid() && (rect.top != 0 || rect.bottom != 1) {
+                        return None;
+                    }
+                    let rect = rect.intersection(bounds)?;
+                    Some(crate::graphics::Rect {
+                        left: rect.left as u32,
+                        top: rect.top as u32,
+                        right: rect.right as u32,
+                        bottom: rect.bottom as u32,
+                    })
+                })
+                .collect::<Vec<_>>();
+            if clipped.is_empty() {
+                return Ok(());
+            }
+            if clipped.iter().any(|rect| {
+                rect.left == 0 && rect.top == 0 && rect.right == width && rect.bottom == height
+            }) {
+                &[]
+            } else {
+                clipped.as_slice()
+            }
+        } else {
+            &[]
+        };
+        let color = color.map(|value| {
+            if value.is_nan() {
+                0.
+            } else if matches!(format, PixelFormat::Typed(format) if format.is_integer()) {
+                value.trunc()
+            } else {
+                value.clamp(-f32::MAX, f32::MAX)
+            }
+        });
+        match self {
+            Self::Color(view) => context.clear_view(renderer, view, color, rects),
+            Self::Depth(view) => context.clear_depth_stencil_rects(
+                renderer,
+                view,
+                Some(color[0].clamp(0., 1.)),
+                None,
+                rects,
+            ),
+            Self::Buffer(view) => {
+                context.clear_buffer_uav_rects(renderer, view, UavClear::Float(color), rects)
+            }
+            Self::Texture(view) => {
+                context.clear_texture_uav_rects(renderer, view, UavClear::Float(color), rects)
+            }
+        }
+    }
+
+    pub(super) fn validate(&self, device: &Device) -> Result<()> {
+        use crate::graphics::modern::TextureDimension;
+
+        device.dxgi_device().check_live()?;
+        let owner = match self {
+            Self::Color(view) if view.1.dimension != TextureDimension::D3 => view.device(),
+            Self::Depth(view) if !view.1.image().format().has_stencil() => {
+                view.validate_clear(device, Some(0.), None)?;
+                view.device()
+            }
+            Self::Buffer(view) => view.device(),
+            Self::Texture(view) if view.dimension() != TextureDimension::D3 => view.device(),
+            _ => return Err(Error::INVALID_ARGUMENT),
+        };
+        if !device.same_object(&owner) {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        Ok(())
+    }
+}
+
+pub(super) fn buffer_clear_ranges(
+    bytes: std::ops::Range<u32>,
+    stride: u32,
+    rects: &[crate::graphics::Rect],
+) -> impl Iterator<Item = std::ops::Range<u32>> {
+    let start = bytes.start;
+    rects.is_empty().then_some(bytes).into_iter().chain(
+        rects
+            .iter()
+            .map(move |rect| start + rect.left * stride..start + rect.right * stride),
+    )
+}
+
+pub(super) fn discard_allowed(device: &Device, resource: &super::TextureResource) -> Result<()> {
+    use super::{BufferUsage, TextureResource, TextureUsage};
+    device.dxgi_device().check_live()?;
+    let (owner, usage) = match resource {
+        TextureResource::Buffer(buffer) => (
+            buffer.device(),
+            matches!(
+                buffer.desc().usage,
+                BufferUsage::Default | BufferUsage::Dynamic
+            ),
+        ),
+        TextureResource::Texture1D(texture) | TextureResource::Texture2D(texture) => (
+            texture.device(),
+            matches!(
+                texture.desc().usage,
+                TextureUsage::Default | TextureUsage::Dynamic
+            ),
+        ),
+        TextureResource::Texture3D(texture) => (
+            texture.device(),
+            matches!(
+                texture.desc().usage,
+                TextureUsage::Default | TextureUsage::Dynamic
+            ),
+        ),
+    };
+    if !usage || !device.same_object(&owner) {
+        return Err(Error::INVALID_ARGUMENT);
+    }
+    Ok(())
+}

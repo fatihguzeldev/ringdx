@@ -136,3 +136,94 @@ fn device1_and_context1_keep_identity_and_project_all_stage_ranges() {
         );
     }
 }
+
+#[test]
+fn context1_clear_clips_signed_rectangles_and_captures_deferred_arguments() {
+    use crate::{
+        direct3d11::{Texture2DDesc, TextureBind, TextureUsage},
+        graphics::{PixelFormat, Rect},
+    };
+    #[derive(Default)]
+    struct Observe(Vec<(Vec<Rect>, [f32; 4])>);
+    impl Renderer for Observe {
+        fn draw(&mut self, _: Draw<'_>) -> std::result::Result<(), RenderError> {
+            unreachable!()
+        }
+
+        fn clear(&mut self, clear: Clear<'_>) -> std::result::Result<(), RenderError> {
+            self.0.push((clear.rects.to_vec(), clear.color.unwrap()));
+            Ok(())
+        }
+    }
+    let backend = &mut Observe::default();
+    let mut host = Guest::new(PointerWidth::Bits64);
+    let factory = factory();
+    let device = Device::new(factory.enum_adapter(0).unwrap(), backend);
+    let mut process = Process::new(factory);
+    let texture = device
+        .create_texture_2d(
+            Texture2DDesc {
+                width: 7,
+                height: 5,
+                mip_levels: 1,
+                format: PixelFormat::Abgr8888,
+                usage: TextureUsage::Default,
+                bind: TextureBind::RENDER_TARGET,
+            },
+            None,
+        )
+        .unwrap();
+    let target = device.create_render_target_view(&texture, 0).unwrap();
+    let target_out = host.base + 64;
+    let context_out = host.base + 80;
+    process
+        .output(
+            &mut host,
+            target_out,
+            Object::RenderTarget(target),
+            Interface::RenderTargetView,
+        )
+        .unwrap();
+    let deferred = Rc::new(RefCell::new(device.create_deferred_context().unwrap()));
+    process
+        .output(
+            &mut host,
+            context_out,
+            Object::Deferred(deferred.clone()),
+            Interface::DeviceContext1,
+        )
+        .unwrap();
+    let context = memory::pointer(&host, context_out).unwrap();
+    let target = memory::pointer(&host, target_out).unwrap();
+    let color = [0., 0.5f32, 1., 1.];
+    let color_address = host.store(128, &color.map(f32::to_le_bytes).concat());
+    let rect_bytes = [-5i32, 2, 3, 8, 7, 0, 7, 5].map(i32::to_le_bytes).concat();
+    let rect_address = host.store(160, &rect_bytes);
+    ready(process.invoke(
+        &mut host,
+        backend,
+        context,
+        132,
+        &[target, color_address, rect_address, 2],
+    ))
+    .unwrap();
+    host.store(128, &[0; 16]);
+    host.store(160, &[0; 32]);
+    let list = deferred.borrow_mut().finish_command_list(false).unwrap();
+    device
+        .immediate_context()
+        .execute_command_list_with_state(backend, &list, false)
+        .unwrap();
+    assert_eq!(
+        backend.0,
+        [(
+            vec![Rect {
+                left: 0,
+                top: 2,
+                right: 3,
+                bottom: 5
+            }],
+            color
+        )]
+    );
+}

@@ -292,6 +292,24 @@ impl ImmediateContext {
     ) -> Result<()> {
         self.0.dxgi_device().check_renderer(renderer)?;
         self.check_clear_texture_uav(view, clear)?;
+        self.clear_texture_uav_rects(renderer, view, clear, &[])
+    }
+
+    pub(in crate::direct3d11) fn clear_texture_uav_rects(
+        &self,
+        renderer: &mut impl Renderer,
+        view: &TextureUnorderedAccessView,
+        clear: UavClear,
+        rects: &[crate::graphics::Rect],
+    ) -> Result<()> {
+        self.0.dxgi_device().check_renderer(renderer)?;
+        self.0.check_compute()?;
+        if !self.0.same_object(&view.0) {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        if view.1.images.iter().any(Image::leased) {
+            return Err(Error::INVALID_CALL);
+        }
         view.1
             .allocation
             .check_keyed_access(self.0.context_state(), true)?;
@@ -311,7 +329,12 @@ impl ImmediateContext {
         let (pattern, words) = layout.clear_pattern(values, matches!(clear, UavClear::Float(_)));
         let predicate = self.active_predication()?;
         renderer
-            .clear_modern_texture_pattern(&view.1.images, &pattern[..words], predicate.as_ref())
+            .clear_modern_texture_pattern_rects(
+                &view.1.images,
+                &pattern[..words],
+                predicate.as_ref(),
+                rects,
+            )
             .map_err(|error| self.0.render_error(error))
     }
 

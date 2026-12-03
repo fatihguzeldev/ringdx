@@ -111,7 +111,7 @@ impl Renderer {
             groups.push((pipeline.clone(), group));
         }
         if stencil {
-            self.clear_with_shader(dest, None, None, Some(0), Some(predicate))?;
+            self.clear_with_shader(dest, None, None, Some(0), &[], Some(predicate))?;
         }
         let mut encoder = self.device.create_command_encoder(&Default::default());
         let colors = [Some(dst.color_attachment(None))];

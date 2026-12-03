@@ -375,10 +375,10 @@ impl Renderer {
 
     fn clear_software_dispatch(
         &mut self,
-        samples: &wgpu::Buffer,
+        words: u32,
         predicate: Option<&Predicate>,
     ) -> Result<([u32; 2], Option<wgpu::Buffer>)> {
-        let groups = (samples.size() / 4).div_ceil(64) as u32;
+        let groups = words.div_ceil(64);
         let x = groups.min(self.limits.max_compute_workgroups_per_dimension);
         let groups = [x, groups.div_ceil(x)];
         Ok((groups, self.guard_software_dispatch(predicate, groups)?))
@@ -388,6 +388,7 @@ impl Renderer {
         &mut self,
         image: &Image,
         color: [f32; 4],
+        rects: &[crate::graphics::Rect],
         predicate: Option<&Predicate>,
     ) -> Result<()> {
         let layout = ColorLayout::select(image.format()).ok_or(RenderError::Unsupported)?;
@@ -412,7 +413,7 @@ impl Renderer {
             Some(native) => native.packed.clone(),
             None => self.packed_surface(image)?,
         };
-        let mut constants = [0u32; 12];
+        let mut constants = [0u32; 20];
         constants[..4].copy_from_slice(&raw);
         constants[4..8].copy_from_slice(&layout.widths);
         constants[8] = layout.words();
@@ -438,23 +439,26 @@ impl Renderer {
             .clone();
         let mut encoder = self.device.create_command_encoder(&Default::default());
         if let Some(native) = &native
-            && predicate.is_some()
+            && (predicate.is_some() || !rects.is_empty())
         {
             native.read(&mut self.software.native, &self.device, &mut encoder);
         }
         for slab in packed.slabs() {
             let samples = &slab.words;
-            let (groups, guarded) = self.clear_software_dispatch(samples, predicate)?;
-            constants[9] = groups[0] * 64;
-            let params = uniform(&self.device, &constants);
-            encode(
-                &mut encoder,
-                &self.device,
-                &pipeline,
-                &[samples, &params],
-                groups,
-                guarded.as_ref(),
-            );
+            for region in clear_regions(image, slab, rects, layout.words()) {
+                let (groups, guarded) = self.clear_software_dispatch(region[4], predicate)?;
+                constants[9] = groups[0] * 64;
+                constants[12..20].copy_from_slice(&region);
+                let params = uniform(&self.device, &constants);
+                encode(
+                    &mut encoder,
+                    &self.device,
+                    &pipeline,
+                    &[samples, &params],
+                    groups,
+                    guarded.as_ref(),
+                );
+            }
         }
         if let Some(native) = &native {
             native.write(&mut self.software.native, &self.device, &mut encoder);
@@ -473,6 +477,7 @@ impl Renderer {
         image: &Image,
         depth: Option<f32>,
         stencil: Option<u8>,
+        rects: &[crate::graphics::Rect],
         predicate: Option<&Predicate>,
     ) -> Result<()> {
         if depth.is_some_and(|value| !(0.0..=1.0).contains(&value))
@@ -503,6 +508,7 @@ impl Renderer {
             self.clear_software_words(
                 image,
                 &[(depth_value, depth_mask), (stencil_value, stencil_mask)],
+                rects,
                 predicate,
             )
         } else {
@@ -512,6 +518,7 @@ impl Renderer {
                     depth_value | (stencil_value << 24),
                     depth_mask | (stencil_mask << 24),
                 )],
+                rects,
                 predicate,
             )
         }
@@ -521,11 +528,12 @@ impl Renderer {
         &mut self,
         image: &Image,
         words: &[(u32, u32)],
+        rects: &[crate::graphics::Rect],
         predicate: Option<&Predicate>,
     ) -> Result<()> {
         self.flush()?;
         let packed = self.packed_surface(image)?;
-        let mut constants = [0u32; 12];
+        let mut constants = [0u32; 20];
         for (lane, &(value, mask)) in words.iter().enumerate() {
             constants[lane] = value;
             constants[4 + lane] = mask;
@@ -545,17 +553,20 @@ impl Renderer {
             .clone();
         let mut encoder = self.device.create_command_encoder(&Default::default());
         for slab in packed.slabs() {
-            let (groups, guarded) = self.clear_software_dispatch(&slab.words, predicate)?;
-            constants[9] = groups[0] * 64;
-            let params = uniform(&self.device, &constants);
-            encode(
-                &mut encoder,
-                &self.device,
-                &pipeline,
-                &[&slab.words, &params],
-                groups,
-                guarded.as_ref(),
-            );
+            for region in clear_regions(image, slab, rects, words.len() as u32) {
+                let (groups, guarded) = self.clear_software_dispatch(region[4], predicate)?;
+                constants[9] = groups[0] * 64;
+                constants[12..20].copy_from_slice(&region);
+                let params = uniform(&self.device, &constants);
+                encode(
+                    &mut encoder,
+                    &self.device,
+                    &pipeline,
+                    &[&slab.words, &params],
+                    groups,
+                    guarded.as_ref(),
+                );
+            }
         }
         self.queue.submit([encoder.finish()]);
         image.mark_gpu_write();
@@ -860,4 +871,29 @@ impl Renderer {
         self.mark(dest);
         Ok(())
     }
+}
+
+fn clear_regions<'a>(
+    image: &'a Image,
+    slab: &'a SampleSlab,
+    rects: &'a [crate::graphics::Rect],
+    words: u32,
+) -> impl Iterator<Item = [u32; 8]> + 'a {
+    rects
+        .is_empty()
+        .then(|| image.bounds())
+        .into_iter()
+        .chain(rects.iter().copied())
+        .filter_map(move |rect| {
+            let top = rect.top.max(slab.first_row);
+            let bottom = rect.bottom.min(slab.first_row + slab.rows);
+            if top >= bottom {
+                return None;
+            }
+            let per_pixel = image.sample_count() * words;
+            let width = rect.right - rect.left;
+            let origin = (top - slab.first_row) * image.width() + rect.left;
+            let count = (bottom - top) * width * per_pixel;
+            Some([per_pixel, width, origin, image.width(), count, 0, 0, 0])
+        })
 }

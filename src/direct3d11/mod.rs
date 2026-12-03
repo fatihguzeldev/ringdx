@@ -221,7 +221,10 @@ impl Device {
         mip: u32,
         layers: Range<u32>,
     ) -> Result<RenderTargetView> {
-        if resource.format() == PixelFormat::Typed(crate::graphics::TypedFormat::Rgb10A2XrBias) {
+        if matches!(
+            resource.format(),
+            PixelFormat::Video(_) | PixelFormat::Typed(crate::graphics::TypedFormat::Rgb10A2XrBias)
+        ) {
             return Err(Error::INVALID_ARGUMENT);
         }
         self.create_render_target_view_dimension(
@@ -495,6 +498,19 @@ impl AttachmentState {
     }
 
     fn reinterpret_color(&mut self, format: PixelFormat) -> Result<()> {
+        if let Some(TextureStorage::Owned(allocation)) = self.texture()
+            && matches!(allocation.desc.format, PixelFormat::Video(_))
+        {
+            let (plane, format) =
+                allocation.video_view_format(format, crate::graphics::VideoView::RenderTarget)?;
+            self.interpretation = Some(allocation.video_view_images(
+                plane,
+                format,
+                self.mip..self.mip + 1,
+                self.layers.clone(),
+            )?);
+            return Ok(());
+        }
         if self.image().format() != format {
             let images = match self.texture() {
                 Some(TextureStorage::BackBuffer(buffer)) => buffer.physical_images(),

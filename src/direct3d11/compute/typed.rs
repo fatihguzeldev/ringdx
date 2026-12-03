@@ -220,6 +220,26 @@ impl Device {
             return Err(Error::INVALID_ARGUMENT);
         }
         let storage = allocation.desc.format;
+        if matches!(storage, PixelFormat::Video(_)) {
+            let requested = format.ok_or(Error::INVALID_ARGUMENT)?;
+            let (plane, format) = allocation
+                .video_view_format(requested, crate::graphics::VideoView::UnorderedAccess)?;
+            if self.2.formats.texture_roles(format) & queries::FORMAT_TYPED_UAV == 0 {
+                return Err(Error::UNSUPPORTED);
+            }
+            let first_layer = layers.start;
+            let images = allocation.video_view_images(plane, format, mip..mip + 1, layers)?;
+            return Ok(TextureUnorderedAccessView(
+                self.clone(),
+                Rc::new(TypedView {
+                    allocation: allocation.clone(),
+                    images,
+                    dimension,
+                    mip,
+                    first_layer,
+                }),
+            ));
+        }
         let format = match (allocation.typeless_color, format) {
             (None, None) => storage,
             (None, Some(format)) if storage == format => format,

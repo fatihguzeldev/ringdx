@@ -142,6 +142,31 @@ impl ShaderResourceView {
     }
 
     pub(in crate::direct3d11) fn reinterpret_color(&mut self, format: PixelFormat) -> Result<()> {
+        if self
+            .1
+            .allocation()
+            .is_some_and(|allocation| matches!(allocation.desc.format, PixelFormat::Video(_)))
+        {
+            let state = Rc::get_mut(&mut self.1).unwrap();
+            let ViewResource::Owned { allocation, levels } = &mut state.resource else {
+                unreachable!()
+            };
+            let (plane, format) =
+                allocation.video_view_format(format, crate::graphics::VideoView::Sampled)?;
+            if self.0.2.formats.texture_roles(format)
+                & crate::direct3d11::queries::FORMAT_SHADER_LOAD
+                == 0
+            {
+                return Err(Error::UNSUPPORTED);
+            }
+            *levels = allocation.video_view_images(
+                plane,
+                format,
+                state.mips.clone(),
+                state.layers.clone(),
+            )?;
+            return Ok(());
+        }
         if self.1.levels()[0].format() != format {
             if self.0.2.formats.texture_roles(format)
                 & crate::direct3d11::queries::FORMAT_SHADER_LOAD
@@ -204,9 +229,10 @@ impl Device {
         most_detailed_mip: u32,
         mip_levels: u32,
     ) -> Result<ShaderResourceView> {
-        if resource.format()
-            == crate::graphics::PixelFormat::Typed(crate::graphics::TypedFormat::Rgb10A2XrBias)
-        {
+        if matches!(
+            resource.format(),
+            PixelFormat::Video(_) | PixelFormat::Typed(crate::graphics::TypedFormat::Rgb10A2XrBias)
+        ) {
             return Err(Error::INVALID_ARGUMENT);
         }
         self.create_plain_shader_resource_view(resource, most_detailed_mip, mip_levels)
@@ -301,9 +327,10 @@ impl Device {
         first_array_layer: u32,
         array_size: u32,
     ) -> Result<ShaderResourceView> {
-        if resource.format()
-            == crate::graphics::PixelFormat::Typed(crate::graphics::TypedFormat::Rgb10A2XrBias)
-        {
+        if matches!(
+            resource.format(),
+            PixelFormat::Video(_) | PixelFormat::Typed(crate::graphics::TypedFormat::Rgb10A2XrBias)
+        ) {
             return Err(Error::INVALID_ARGUMENT);
         }
         self.create_shader_resource_view_with_layers(

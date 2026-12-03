@@ -221,7 +221,7 @@ const fn video(format: VideoFormat) -> (u32, PixelFormat) {
     (format as u32, PixelFormat::Video(format))
 }
 
-pub(super) const TEXTURE_FORMATS: [(u32, PixelFormat); 83] = [
+pub(super) const TEXTURE_FORMATS: [(u32, PixelFormat); 86] = [
     (20, PixelFormat::Z32FloatS8),
     (28, PixelFormat::Abgr8888),
     (40, PixelFormat::Z32Float),
@@ -317,6 +317,10 @@ pub(super) const TEXTURE_FORMATS: [(u32, PixelFormat); 83] = [
     video(VideoFormat::Y210),
     video(VideoFormat::Y216),
     video(VideoFormat::Nv11),
+    // These are the typed plane interpretations, not the legacy BGRA-backed formats.
+    typed(Typed::Rgba8Unorm),
+    typed(Typed::R8Unorm),
+    typed(Typed::Rg8Unorm),
 ];
 
 #[derive(Clone, Copy)]

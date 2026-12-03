@@ -978,13 +978,18 @@ fn read_view_format(host: &impl Host, address: u64) -> Result<u32> {
 }
 
 fn view_format(
-    format: u32,
+    requested: u32,
     storage: PixelFormat,
     family: Option<ColorFamily>,
 ) -> Result<PixelFormat> {
-    if let Some(family) = family {
-        family.view_format(format)
-    } else if format == 0 || format == raw_format(storage)? {
+    if matches!(storage, PixelFormat::Video(_)) {
+        if requested == 0 {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        format(requested)
+    } else if let Some(family) = family {
+        family.view_format(requested)
+    } else if requested == 0 || requested == raw_format(storage)? {
         Ok(storage)
     } else {
         Err(Error::UNSUPPORTED)
@@ -1024,6 +1029,7 @@ fn attachment(
     }
     if word(0) != 0
         && word(0) != format
+        && !matches!(resource.format(), PixelFormat::Video(_))
         && (depth || resource.storage.color_view_family().is_none())
     {
         return Err(Error::UNSUPPORTED);

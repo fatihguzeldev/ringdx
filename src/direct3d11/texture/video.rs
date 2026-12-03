@@ -37,6 +37,45 @@ impl Device {
 }
 
 impl Allocation {
+    pub(in crate::direct3d11) fn video_view_format(
+        &self,
+        requested: PixelFormat,
+        kind: VideoView,
+    ) -> Result<(usize, PixelFormat)> {
+        let PixelFormat::Video(video) = self.desc.format else {
+            return Err(Error::INVALID_ARGUMENT);
+        };
+        video
+            .plane_for_view(requested, kind)
+            .ok_or(Error::INVALID_ARGUMENT)
+    }
+
+    pub(in crate::direct3d11) fn video_view_images(
+        &self,
+        plane: usize,
+        format: PixelFormat,
+        mips: Range<u32>,
+        layers: Range<u32>,
+    ) -> Result<std::rc::Rc<[Image]>> {
+        let mut selected = Vec::new();
+        selected
+            .try_reserve_exact(mips.len() * layers.len())
+            .map_err(|_| Error::OUT_OF_MEMORY)?;
+        for mip in mips {
+            let images = self
+                .video_plane_images(plane, mip, layers.clone())
+                .ok_or(Error::INVALID_ARGUMENT)?;
+            for image in images {
+                selected.push(
+                    image
+                        .reinterpret_video(format)
+                        .map_err(super::image_error)?,
+                );
+            }
+        }
+        Ok(selected.into())
+    }
+
     pub(super) fn allocate_video_planes(
         &mut self,
         format: VideoFormat,

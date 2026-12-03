@@ -266,6 +266,16 @@ impl Device {
 
 impl RenderTargetView {
     pub(in crate::direct3d11) fn reinterpret_color(&mut self, format: PixelFormat) -> Result<()> {
+        let format = match self.1.texture() {
+            Some(TextureStorage::Owned(allocation))
+                if matches!(allocation.desc.format, PixelFormat::Video(_)) =>
+            {
+                allocation
+                    .video_view_format(format, crate::graphics::VideoView::RenderTarget)?
+                    .1
+            }
+            _ => format,
+        };
         if self.1.image().format() != format
             && self.0.2.formats.texture_roles(format)
                 & crate::direct3d11::queries::FORMAT_RENDER_TARGET

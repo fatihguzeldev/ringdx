@@ -101,8 +101,7 @@ impl Process {
         args: Arguments<'_>,
     ) -> Result<u64> {
         args.count(3)?;
-        memory::validate_output(host, args[1], memory::pointer_bytes(host))?;
-        memory::validate_output(host, args[2], 4)?;
+        memory::validate_output_pair(host, (args[1], memory::pointer_bytes(host)), (args[2], 4))?;
         let iid = memory::iid(host, args[0])?;
         let reference = self.export(Object::Texture2D(texture.clone()), iid)?;
         self.publish(

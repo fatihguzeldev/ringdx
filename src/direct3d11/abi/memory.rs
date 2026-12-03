@@ -26,6 +26,24 @@ pub(super) fn validate_output(host: &impl Host, address: u64, len: usize) -> Res
     host.validate_write(address, len)
 }
 
+pub(super) fn validate_output_pair(
+    host: &impl Host,
+    (first, first_len): (u64, usize),
+    (second, second_len): (u64, usize),
+) -> Result<()> {
+    validate_output(host, first, first_len)?;
+    validate_output(host, second, second_len)?;
+    let overlap = if first <= second {
+        second - first < first_len as u64
+    } else {
+        first - second < second_len as u64
+    };
+    if overlap {
+        return Err(Error::INVALID_ARGUMENT);
+    }
+    Ok(())
+}
+
 pub(super) fn read<const N: usize>(host: &impl Host, address: u64) -> Result<[u8; N]> {
     span(host, address, N)?;
     let mut bytes = [0; N];

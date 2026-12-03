@@ -50,8 +50,7 @@ impl GuestCaptureAcquire {
         args: Arguments<'_>,
     ) -> Result<Self> {
         args.count(3)?;
-        memory::validate_output(host, args[1], 48)?;
-        memory::validate_output(host, args[2], memory::pointer_bytes(host))?;
+        memory::validate_output_pair(host, (args[1], 48), (args[2], memory::pointer_bytes(host)))?;
         let acquire = duplication.source.begin()?;
         let observation = acquire.poll_frame()?;
         let deadline: Pin<Box<dyn Future<Output = ()>>> = match (&observation, args.u32(0)) {
@@ -391,14 +390,17 @@ fn metadata(
         value: Value::Bytes(&length),
     });
     if size != 0 {
-        memory::validate_output(host, output, size as usize)?;
+        memory::validate_output_pair(host, (required, 4), (output, size as usize))?;
         writes.push(Write {
             address: output,
             value: Value::Bytes(bytes),
         });
     }
     if let Some((address, info)) = shape {
-        memory::validate_output(host, address, info.len())?;
+        memory::validate_output_pair(host, (required, 4), (address, info.len()))?;
+        if size != 0 {
+            memory::validate_output_pair(host, (output, size as usize), (address, info.len()))?;
+        }
         writes.push(Write {
             address,
             value: Value::Bytes(info),

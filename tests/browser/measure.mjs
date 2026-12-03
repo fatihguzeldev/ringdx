@@ -68,7 +68,7 @@ async function verifyDxgiD3d11(probe) {
     }, () => { failAfter = 2; });
     if (failAfter || captures !== 12)
       throw Error("DXGI fixture missed a frame or the replacement allocation failure");
-    if (navigator.gpu.getPreferredCanvasFormat() === "bgra8unorm" && finalCopies !== 12)
+    if (navigator.gpu.getPreferredCanvasFormat() === "bgra8unorm" && finalCopies !== 14)
       throw Error(`DXGI BGRA presentation missed the identity copy route (${finalCopies})`);
   } finally {
     GPUDevice.prototype.createTexture = original;

@@ -46,16 +46,16 @@ async function run() {
     return createBuffer.call(this, descriptor);
   };
   try {
-    for (const large of [false, true]) {
+    for (const [large, floatExchange] of [[false, false], [true, false], [true, true]]) {
       maps = 0;
       stagingBytes = 0;
       const start = performance.now();
-      await probe.verify_d3d11_dependent_typed_uav_graphics(large, () => maps);
+      await probe.verify_d3d11_dependent_typed_uav_graphics(large, floatExchange, () => maps);
       if (large === (stagingBytes !== 0)) {
         throw Error(`Unexpected typed atomic staging for ${large ? "large" : "small"} textures: ${stagingBytes}`);
       }
       scenarios.push({
-        name: large ? "above-buffer-capacity" : "buffer-path",
+        name: floatExchange ? "above-buffer-capacity-float-exchange" : large ? "above-buffer-capacity" : "buffer-path",
         ringdx: [[performance.now() - start]],
         stats: {
           boundUavBytes: large ? 8192 * 5462 * 2 * 4 * 3 : 8 * 8 * 2 * 4 * 3,

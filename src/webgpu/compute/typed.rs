@@ -125,7 +125,18 @@ impl Format {
             {
                 Some(Self(self.0, StorageTextureFormat::OrderedAtomic(format)))
             }
+            StorageTextureFormat::Native("r32float") if self.supports(features, true) => {
+                // DXBC float exchange operates on the bits, including NaN payloads.
+                Some(Self(self.0, StorageTextureFormat::OrderedAtomic("r32uint")))
+            }
             _ => None,
+        }
+    }
+
+    fn storage_format(self) -> W {
+        match self.1 {
+            StorageTextureFormat::OrderedAtomic("r32uint") => W::R32Uint,
+            _ => self.0,
         }
     }
 
@@ -550,20 +561,19 @@ impl<'a> Inputs<'a> {
             if self.atomics.groups[slot].is_some() {
                 continue;
             }
-            let gpu = match view.dimension {
-                TextureDimension::D1 | TextureDimension::D2 => {
-                    renderer.images[&view.images[0].id()].gpu.view.clone()
-                }
-                _ => {
-                    let format = self.formats[slot].unwrap().0;
-                    let transfer = Transfer::new(renderer, view, format, binding.write)?;
-                    let gpu = transfer.combined.create_view(&wgpu::TextureViewDescriptor {
-                        dimension: Some(view_dimension(view.dimension)),
-                        ..Default::default()
-                    });
-                    layers.push(transfer);
-                    gpu
-                }
+            let format = self.formats[slot].unwrap();
+            let gpu = if matches!(view.dimension, TextureDimension::D1 | TextureDimension::D2)
+                && format.storage_format() == format.0
+            {
+                renderer.images[&view.images[0].id()].gpu.view.clone()
+            } else {
+                let transfer = Transfer::new(renderer, view, format, binding.write)?;
+                let gpu = transfer.combined.create_view(&wgpu::TextureViewDescriptor {
+                    dimension: Some(view_dimension(view.dimension)),
+                    ..Default::default()
+                });
+                layers.push(transfer);
+                gpu
             };
             views.push((binding.slot, gpu));
         }
@@ -634,33 +644,48 @@ struct Transfer {
     combined: wgpu::Texture,
     planes: Vec<wgpu::Texture>,
     extent: wgpu::Extent3d,
-    volume_bridge: Option<(wgpu::Buffer, u32)>,
+    bridge: Option<TransferBridge>,
     write: bool,
 }
 
+struct TransferBridge {
+    buffer: wgpu::Buffer,
+    pitch: u32,
+    rows: u32,
+}
+
 impl Transfer {
-    fn new(renderer: &Renderer, view: StorageTexture<'_>, format: W, write: bool) -> Result<Self> {
+    fn new(
+        renderer: &Renderer,
+        view: StorageTexture<'_>,
+        format: Format,
+        write: bool,
+    ) -> Result<Self> {
         let size = image::extent(view.images[0].width(), view.images[0].height());
         let volume = view.dimension == TextureDimension::D3;
-        let volume_bridge = if volume {
+        let render_format = format.storage_format();
+        let bridge = if volume || render_format != format.0 {
             let texel_bytes = format
+                .0
                 .block_copy_size(None)
                 .ok_or(RenderError::Unsupported)?;
             let pitch =
                 (size.width * texel_bytes).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
-            let bytes = u64::from(pitch) * u64::from(size.height);
-            if bytes > renderer.limits.max_buffer_size {
+            let rows = (renderer.limits.max_buffer_size / u64::from(pitch))
+                .min(u64::from(size.height)) as u32;
+            if rows == 0 {
                 return Err(RenderError::OutOfMemory);
             }
-            Some((
-                renderer.device.create_buffer(&wgpu::BufferDescriptor {
-                    label: Some("Direct3D typed UAV volume layer transfer"),
-                    size: bytes,
+            Some(TransferBridge {
+                buffer: renderer.device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("Direct3D typed UAV layer transfer"),
+                    size: u64::from(pitch) * u64::from(rows),
                     usage: wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST,
                     mapped_at_creation: false,
                 }),
                 pitch,
-            ))
+                rows,
+            })
         } else {
             None
         };
@@ -670,7 +695,7 @@ impl Transfer {
                 depth_or_array_layers: view.images.len() as u32,
                 ..size
             },
-            format,
+            format: render_format,
             dimension: if volume {
                 wgpu::TextureDimension::D3
             } else {
@@ -691,7 +716,7 @@ impl Transfer {
                 .map(|image| renderer.images[&image.id()].gpu.texture.clone())
                 .collect(),
             extent: size,
-            volume_bridge,
+            bridge,
             write,
         })
     }
@@ -703,9 +728,9 @@ impl Transfer {
             * self.planes.len() as u64
             * u64::from(bytes)
             + self
-                .volume_bridge
+                .bridge
                 .as_ref()
-                .map_or(0, |(buffer, _)| buffer.size())
+                .map_or(0, |bridge| bridge.buffer.size())
     }
 
     fn copy(&self, encoder: &mut wgpu::CommandEncoder, copy_in: bool) {
@@ -713,13 +738,27 @@ impl Transfer {
             let planar_copy = plane.as_image_copy();
             let mut array_copy = self.combined.as_image_copy();
             array_copy.origin.z = layer as u32;
-            let (from, to) = if copy_in {
+            let (mut from, mut to) = if copy_in {
                 (planar_copy, array_copy)
             } else {
                 (array_copy, planar_copy)
             };
-            if let Some((buffer, pitch)) = &self.volume_bridge {
-                image::copy_layer_via_buffer(encoder, from, to, buffer, *pitch, self.extent);
+            if let Some(bridge) = &self.bridge {
+                for y in (0..self.extent.height).step_by(bridge.rows as usize) {
+                    from.origin.y = y;
+                    to.origin.y = y;
+                    image::copy_layer_via_buffer(
+                        encoder,
+                        from,
+                        to,
+                        &bridge.buffer,
+                        bridge.pitch,
+                        wgpu::Extent3d {
+                            height: bridge.rows.min(self.extent.height - y),
+                            ..self.extent
+                        },
+                    );
+                }
             } else {
                 encoder.copy_texture_to_texture(from, to, self.extent);
             }
@@ -772,13 +811,13 @@ pub(in crate::webgpu) fn extend_layout(
         });
     }
     for binding in bindings {
-        let Some(Format(format, kind)) = layout.formats[binding.slot as usize] else {
+        let Some(format) = layout.formats[binding.slot as usize] else {
             continue;
         };
         if binding.dimensions_only() || layout.atomic_groups[binding.slot as usize].is_some() {
             continue;
         }
-        let access = if matches!(kind, StorageTextureFormat::OrderedAtomic(_)) {
+        let access = if matches!(format.1, StorageTextureFormat::OrderedAtomic(_)) {
             Access::ReadWrite
         } else {
             match (binding.read, binding.write) {
@@ -792,7 +831,7 @@ pub(in crate::webgpu) fn extend_layout(
             visibility,
             ty: wgpu::BindingType::StorageTexture {
                 access,
-                format,
+                format: format.storage_format(),
                 view_dimension: view_dimension(binding.dimension),
             },
             count: None,

@@ -1464,6 +1464,7 @@ impl Probe {
     pub async fn verify_d3d11_dependent_typed_uav_graphics(
         &mut self,
         over_capacity: bool,
+        float_exchange: bool,
         maps: &js_sys::Function,
     ) -> Result<(), JsValue> {
         use ringdx::{
@@ -1473,7 +1474,7 @@ impl Probe {
                 TextureUsage,
             },
             dxgi::{AdapterDesc, Factory},
-            graphics::{Cull, TypedFormat, modern::{VertexFormat, Viewport}, programmable::Assembly},
+            graphics::{Cull, Rect, TypedFormat, modern::{VertexFormat, Viewport}, programmable::Assembly},
         };
 
         let renderer = &mut self.renderer;
@@ -1498,7 +1499,10 @@ impl Probe {
             bind: TextureBind::UNORDERED_ACCESS | TextureBind::SHADER_RESOURCE,
             ..color_desc
         };
-        let images = (0..3).map(|_| device.create_texture_2d_array(typed_desc, 2, None))
+        let images = (0..3).map(|slot| device.create_texture_2d_array(Texture2DDesc {
+            format: if slot == 2 && float_exchange { PixelFormat::Typed(TypedFormat::R32Float) } else { typed_desc.format },
+            ..typed_desc
+        }, 2, None))
             .collect::<Result<Vec<_>, _>>().map_err(js)?;
         let views = images.iter().map(|image| device.create_texture_unordered_access_view(image, 0))
             .collect::<Result<Vec<_>, _>>().map_err(js)?;
@@ -1519,7 +1523,7 @@ impl Probe {
             byte_width: 48, bind: BufferBind::VERTEX, usage: BufferUsage::Immutable,
         }, Some(bytemuck::bytes_of(&vertices))).map_err(js)?;
         let pixel_shader = device.create_pixel_shader(
-            &modern_shader_bytes::dependent_typed_atomics_pixel_shader(height - 1),
+            &modern_shader_bytes::dependent_typed_atomics_pixel_shader(height - 1, float_exchange),
         ).map_err(|error| js(format!("Dependent pixel atomic shader: {error:?}")))?;
         context.set_vertex_shader(Some(&vertex_shader)).map_err(js)?;
         context.set_input_layout(Some(&input)).map_err(js)?;
@@ -1561,7 +1565,7 @@ impl Probe {
             result_desc, BufferLayout::Structured { stride: 4 }, None,
         ).map_err(js)?;
         let result_view = device.create_buffer_unordered_access_view(&result, 0..11).map_err(js)?;
-        let observer = device.create_compute_shader(&modern_shader_bytes::observe_dependent_typed_atomics(height - 1))
+        let observer = device.create_compute_shader(&modern_shader_bytes::observe_dependent_typed_atomics(height - 1, float_exchange))
             .map_err(|error| js(format!("Dependent typed UAV observer: {error:?}")))?;
         let inputs = images.iter().chain(std::iter::once(&color))
             .map(|image| device.create_shader_resource_view(image, 0, 1))
@@ -1576,6 +1580,18 @@ impl Probe {
             bind: BufferBind(0), usage: BufferUsage::Staging(CpuAccess::Read), ..result_desc
         }, None).map_err(js)?;
         context.copy_buffer_with_renderer(renderer, &staging, &result).map_err(js)?;
+        let float_staging = if float_exchange {
+            let staging = device.create_texture_2d(Texture2DDesc {
+                width: 1, height: 1, format: PixelFormat::Typed(TypedFormat::R32Float),
+                bind: TextureBind(0), usage: TextureUsage::Staging(CpuAccess::Read), ..typed_desc
+            }, None).map_err(js)?;
+            context.copy_texture_region_at_layer(renderer, (&staging, 0, 0, [0, 0]),
+                (&images[2], 0, 1, Some(Rect { left: 0, top: height - 1, right: 1, bottom: height })))
+                .map_err(js)?;
+            Some(staging)
+        } else {
+            None
+        };
         renderer.wait().await.map_err(js)?;
         if renderer.statistics().readbacks != before_reads || gpu_maps()? != before_maps {
             return Err(js("Dependent typed UAV producer, indirect draw, or GPU consumer read GPU state"));
@@ -1590,10 +1606,26 @@ impl Probe {
             .map(|word| u32::from_le_bytes(word.try_into().unwrap())).collect::<Vec<_>>();
         // The four PS invocations may finish in any order.
         actual[7..].sort_unstable();
-        if actual != [4, 10, 10, 14, 14, 0, 0, 0, 0, 7, 7] {
+        let exact = if float_exchange {
+            // An ordinary float texture load must still see NaNs. The UAV result
+            // returned to the integer RTV and the byte copy below preserve payloads.
+            actual[..3] == [4, 10, 10]
+                && actual[3..5].iter().all(|bits| f32::from_bits(*bits).is_nan())
+                && actual[5..] == [0, 0, 0, 0, 0x7fc1_2345, 0x7fc1_2345]
+        } else {
+            actual == [4, 10, 10, 14, 14, 0, 0, 0, 0, 7, 7]
+        };
+        if !exact {
             return Err(js(format!("Dependent typed atomics or untouched layer differed: {actual:?}")));
         }
         mapped.unmap().map_err(js)?;
+        if let Some(staging) = float_staging {
+            let pixels = context.map_texture_2d(renderer, &staging, 0, 0, MapMode::Read).await.map_err(js)?;
+            if pixels.bytes().unwrap()[..4] != 0x7fc1_2345u32.to_le_bytes() {
+                return Err(js(format!("Float typed atomic changed the NaN bits: {:?}", pixels.bytes())));
+            }
+            pixels.unmap().map_err(js)?;
+        }
         Ok(())
     }
 

@@ -5473,12 +5473,12 @@ pub fn compute_typed_texture_atomics(component: u32) -> Vec<u8> {
 }
 
 #[allow(dead_code)]
-pub fn dependent_typed_atomics_pixel_shader(last_row: u32) -> Vec<u8> {
+pub fn dependent_typed_atomics_pixel_shader(last_row: u32, float_exchange: bool) -> Vec<u8> {
     #[rustfmt::skip]
     let code = [
         0x0400_409c, 0x0011_e000, 1, 0x4444, // RWTexture2DArray<uint> u1
         0x0400_409c, 0x0011_e000, 2, 0x4444,
-        0x0400_409c, 0x0011_e000, 3, 0x4444,
+        0x0400_409c, 0x0011_e000, 3, if float_exchange { 0x5555 } else { 0x4444 },
         0x0300_0065, 0x0010_2012, 0, // dcl_output o0.x
         0x0200_0068, 2,
         // r1.x = atomicAdd(A[0, 0, 1], 1)
@@ -5489,10 +5489,10 @@ pub fn dependent_typed_atomics_pixel_shader(last_row: u32) -> Vec<u8> {
         0x0700_0001, 0x0010_0012, 0, 0x0010_000a, 1, 0x4001, 1,
         0x0900_00b4, 0x0010_0022, 1, 0x0011_e000, 2,
         0x0010_0e46, 0, 0x4001, 5,
-        // r1.z = atomicAdd(C[r1.y, last_row, 1], 7)
+        // r1.z is the previous value after adding to C or exchanging a float's bits.
         0x0500_0036, 0x0010_0012, 0, 0x0010_001a, 1,
-        0x0900_00b4, 0x0010_0042, 1, 0x0011_e000, 3,
-        0x0010_0e46, 0, 0x4001, 7,
+        if float_exchange { 0x0900_00b8 } else { 0x0900_00b4 }, 0x0010_0042, 1, 0x0011_e000, 3,
+        0x0010_0e46, 0, 0x4001, if float_exchange { 0x7fc1_2345 } else { 7 },
         0x0500_0036, 0x0010_2012, 0, 0x0010_002a, 1,
         0x0100_003e,
     ];
@@ -5500,10 +5500,19 @@ pub fn dependent_typed_atomics_pixel_shader(last_row: u32) -> Vec<u8> {
 }
 
 #[allow(dead_code)]
-pub fn observe_dependent_typed_atomics(last_row: u32) -> Vec<u8> {
+pub fn observe_dependent_typed_atomics(last_row: u32, float_exchange: bool) -> Vec<u8> {
     let mut code = vec![0x0400_009e, 0x0011_e000, 0, 4]; // RWStructuredBuffer<uint> u0
     for slot in 0..3 {
-        code.extend([0x0400_4058, 0x0010_7000, slot, 0x4444]); // Texture2DArray<uint>
+        code.extend([
+            0x0400_4058,
+            0x0010_7000,
+            slot,
+            if slot == 2 && float_exchange {
+                0x5555
+            } else {
+                0x4444
+            },
+        ]);
     }
     #[rustfmt::skip]
     code.extend([

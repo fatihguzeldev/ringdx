@@ -1069,7 +1069,9 @@ pub(in crate::shaders::dxbc) fn emit_storage_textures(
             (true, false) => "read",
             (false, _) => "write",
         };
+        let float_bits = ordered && binding.component == TextureComponent::Float;
         let scalar = match binding.component {
+            TextureComponent::Float if float_bits => "u32",
             TextureComponent::Float => "f32",
             TextureComponent::Uint => "u32",
             TextureComponent::Sint => "i32",
@@ -1102,12 +1104,18 @@ pub(in crate::shaders::dxbc) fn emit_storage_textures(
             } else {
                 "1u"
             };
+            let load = format!("textureLoad({image}, {coordinate})");
+            let loaded = if float_bits {
+                format!("{BITS}({load}.x, 0u, 0u, {alpha})")
+            } else {
+                format!("bitcast<{BITS}>({load})")
+            };
             writeln!(
                 result,
                 "fn cs_read_image{slot}(address: {BITS}) -> {BITS} {{
     let size = textureDimensions({image});
     if {bound} {{ return {BITS}(0u, 0u, 0u, {alpha}); }}
-    return bitcast<{BITS}>(textureLoad({image}, {coordinate}));
+    return {loaded};
 }}"
             )
             .unwrap();

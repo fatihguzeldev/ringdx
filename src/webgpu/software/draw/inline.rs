@@ -466,16 +466,20 @@ pub(super) fn eligible(draw: &Draw<'_>, shader: &Shader) -> bool {
             })
 }
 
-pub(super) fn passthrough_adjacency<'a>(
+pub(super) fn passthrough_geometry<'a>(
     draw: &Draw<'a>,
 ) -> Option<crate::graphics::modern::GeometryDraw<'a>> {
     let geometry = draw.geometry?;
     (draw.tessellation.is_none()
         && geometry.pipeline.stage.shader().is_none()
-        && matches!(
+        && (matches!(
             geometry.pipeline.topology,
             crate::graphics::modern::InputTopology::Adjacency(_)
-        ))
+        ) || geometry
+            .pipeline
+            .resident
+            .as_ref()
+            .is_some_and(|stages| stages.vertex.has_unordered_access())))
     .then_some(geometry)
 }
 
@@ -483,7 +487,7 @@ pub(super) fn shader_source(draw: &Draw<'_>, shader: &Shader, mode: Mode) -> Str
     use crate::graphics::modern::{Adjacency, InputTopology};
     let mut source = fetch_source(draw, shader, mode);
     let [width, step, flags] =
-        match passthrough_adjacency(draw).map(|geometry| geometry.pipeline.topology) {
+        match passthrough_geometry(draw).map(|geometry| geometry.pipeline.topology) {
             Some(InputTopology::Adjacency(Adjacency::LineList)) => [4, 4, 4],
             Some(InputTopology::Adjacency(Adjacency::LineStrip)) => [4, 1, 5],
             Some(InputTopology::Adjacency(Adjacency::TriangleList)) => [6, 6, 8],
@@ -565,10 +569,13 @@ fn input_source(
     let layouts = input_layouts(draw);
     let indexed = mode.indexed();
     let arena = mode.arena().is_some();
-    let strip = matches!(
-        draw.pipeline.topology,
-        Assembly::LineStrip | Assembly::TriangleStrip
-    );
+    let topology = passthrough_geometry(draw)
+        .and_then(|geometry| match geometry.pipeline.topology {
+            crate::graphics::modern::InputTopology::Regular(assembly) => Some(assembly),
+            _ => None,
+        })
+        .unwrap_or(draw.pipeline.topology);
+    let strip = matches!(topology, Assembly::LineStrip | Assembly::TriangleStrip);
     let params = if arena {
         33
     } else {

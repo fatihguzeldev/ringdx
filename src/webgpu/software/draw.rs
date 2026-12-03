@@ -315,7 +315,7 @@ fn resident_raster_stages<'a>(
     match mode {
         Some(inline::Mode::Geometry { .. }) => draw.geometry?.pipeline.resident.as_ref(),
         Some(inline::Mode::Tessellation { .. }) => draw.tessellation?.pipeline.resident.as_ref(),
-        Some(_) => inline::passthrough_adjacency(draw)?
+        Some(_) => inline::passthrough_geometry(draw)?
             .pipeline
             .resident
             .as_ref(),
@@ -591,7 +591,7 @@ fn inline_vertex_constant_bytes(draw: &Draw<'_>) -> u64 {
             .sum();
     }
     if let Some(geometry) = draw.geometry {
-        if inline::passthrough_adjacency(draw).is_none() {
+        if inline::passthrough_geometry(draw).is_none() {
             return 0;
         }
         return geometry
@@ -675,7 +675,7 @@ impl Program {
         let inline_vertex = key.inline_vertex.and_then(|_| match &stages.vertex {
             SoftwareVertex::Guest(vertex) => Some(vertex.as_ref()),
             SoftwareVertex::Captured { .. } => Some(
-                inline::passthrough_adjacency(draw)?
+                inline::passthrough_geometry(draw)?
                     .pipeline
                     .resident
                     .as_ref()?
@@ -800,13 +800,13 @@ fn software_select_layer(row: u32) {}"
                             ],
                         ),
                         key.packed_constants,
-                        draw.geometry.map(|geometry| {
-                            (
-                                geometry.pipeline.stage.shader().unwrap().as_ref(),
+                        draw.geometry.and_then(|geometry| {
+                            Some((
+                                geometry.pipeline.stage.shader()?.as_ref(),
                                 geometry.pipeline.topology,
-                                geometry.pipeline.producer_stream().unwrap(),
+                                geometry.pipeline.producer_stream()?,
                                 key.buffer_arena[4],
-                            )
+                            ))
                         }),
                     )
                     .map_err(|_| RenderError::Unsupported)?
@@ -1146,6 +1146,7 @@ fn software_fragment(primitive:SoftwarePrimitive, row:u32, triangle:RasterTriang
                 } else {
                     concat!(
                         include_str!("draw/ordered_vertex.wgsl"),
+                        include_str!("draw/ordered_adjacency.wgsl"),
                         include_str!("draw/ordered_raster.wgsl"),
                     )
                 }
@@ -1299,14 +1300,30 @@ fn write_depth_word(word: u32, value: u32) { write_color_word(word, value); }",
         } else {
             source
         };
+        let stream_passthrough = key.ordered_stream.is_some()
+            && draw
+                .geometry
+                .is_some_and(|geometry| geometry.pipeline.stage.shader().is_none());
         let source = if let Some(stream) = key.ordered_stream {
-            let source = source.replace(
-                "/* software_stream_emit */",
-                "_ = dx_capture_emit(count, stream, restart, values);",
-            );
-            format!("{}\n{source}", stream.source())
+            if stream_passthrough {
+                format!(
+                    "const ORDERED_PASSTHROUGH_STREAM = true;\n{}\n{}\n{source}",
+                    stream.source(),
+                    include_str!("draw/ordered_stream_passthrough.wgsl")
+                )
+            } else {
+                let source = source.replace(
+                    "/* software_stream_emit */",
+                    "_ = dx_capture_emit(count, stream, restart, values);",
+                );
+                format!(
+                    "const ORDERED_PASSTHROUGH_STREAM = false;\n{}\n{source}\nfn ordered_stream_capture(row: u32) {{}}",
+                    stream.source()
+                )
+            }
         } else {
-            source + "\nfn ordered_stream_begin() {}\nfn ordered_stream_end() {}"
+            source
+                + "\nconst ORDERED_PASSTHROUGH_STREAM = false;\nfn ordered_stream_begin() {}\nfn ordered_stream_end() {}\nfn ordered_stream_capture(row: u32) {}"
         };
         let source = if key.inline_vertex.is_some() {
             source.replace("captured_arguments", "primitive_page.arguments")
@@ -1859,9 +1876,11 @@ impl Renderer {
             None
         };
         let tessellation = if let Some(tessellation) = draw.tessellation {
-            let geometry_bytes = if let Some(geometry) = draw.geometry {
+            let geometry_bytes = if let Some((geometry, shader)) = draw
+                .geometry
+                .and_then(|geometry| Some((geometry, geometry.pipeline.stage.shader()?)))
+            {
                 let pipeline = geometry.pipeline;
-                let shader = pipeline.stage.shader()?;
                 let stream = pipeline.producer_stream()?;
                 if (geometry.captures_stream_output()
                     && !writes_before_raster(draw)
@@ -2152,7 +2171,30 @@ impl Renderer {
         if ordered_vertices && (inline_mode.is_none() || output_layer != [0; 2]) {
             return Err(RenderError::Unsupported);
         }
-        let (corners, strip) = match draw.pipeline.topology {
+        let topology = if let Some(geometry) = inline::passthrough_geometry(draw) {
+            match geometry.pipeline.topology {
+                crate::graphics::modern::InputTopology::Regular(assembly) => assembly,
+                crate::graphics::modern::InputTopology::Adjacency(adjacency) => adjacency.raster(),
+                crate::graphics::modern::InputTopology::Patch(_) => draw.pipeline.topology,
+            }
+        } else if ordered_stream.is_some()
+            && !draw.raster_enabled
+            && let Some(tessellation) = draw.tessellation
+            && draw
+                .geometry
+                .is_some_and(|geometry| geometry.pipeline.stage.shader().is_none())
+        {
+            use crate::shaders::dxbc::TessellationOutput;
+            match tessellation.pipeline.hull.layout().output {
+                TessellationOutput::Points => Assembly::Points,
+                TessellationOutput::Lines => Assembly::Lines,
+                TessellationOutput::TrianglesClockwise
+                | TessellationOutput::TrianglesCounterClockwise => Assembly::Triangles,
+            }
+        } else {
+            draw.pipeline.topology
+        };
+        let (corners, strip) = match topology {
             Assembly::Points => (1, false),
             Assembly::Lines => (2, false),
             Assembly::LineStrip => (2, true),
@@ -2776,7 +2818,7 @@ impl Renderer {
                     )
                 })
                 .or_else(|| {
-                    inline::passthrough_adjacency(draw)
+                    inline::passthrough_geometry(draw)
                         .map(|geometry| (&geometry.pipeline.capture, geometry.vertex_constants))
                 });
             if let Some((capture, values)) = captured_constants {

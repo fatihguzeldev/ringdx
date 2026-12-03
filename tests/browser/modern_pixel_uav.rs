@@ -2284,6 +2284,10 @@ impl Probe {
         }];
         let geometry = device.create_geometry_shader_with_stream_output(&bytecode, &output, &[16], true).map_err(js)?;
         let capture_only = device.create_geometry_shader_with_stream_output(&bytecode, &output, &[16], false).map_err(js)?;
+        let capture_vertex = device.create_vertex_shader(&modern_shader_bytes::atomic_vertex_shader()).map_err(js)?;
+        let passthrough = device.create_geometry_shader_with_stream_output(
+            &modern_shader_bytes::position_only_vertex_shader(), &output, &[16], false,
+        ).map_err(js)?;
         let pixel = device.create_pixel_shader(&modern_shader_bytes::flat_pixel_shader()).map_err(js)?;
         let input = device.create_input_layout(&[InputElement {
             semantic: "POSITION", semantic_index: 0, format: VertexFormat::Float4,
@@ -2294,7 +2298,7 @@ impl Probe {
             byte_width: 48, bind: BufferBind::VERTEX, usage: BufferUsage::Immutable,
         }, Some(bytemuck::bytes_of(&points))).map_err(js)?;
         let streamed = device.create_buffer(BufferDesc {
-            byte_width: 96, bind: BufferBind::STREAM_OUTPUT, usage: BufferUsage::Default,
+            byte_width: 144, bind: BufferBind::STREAM_OUTPUT, usage: BufferUsage::Default,
         }, None).map_err(js)?;
         context.set_stream_output_targets(&[Some(StreamOutputTarget { buffer: &streamed, offset: 0 })]).map_err(js)?;
         context.set_input_layout(Some(&input)).map_err(js)?;
@@ -2326,6 +2330,9 @@ impl Probe {
         context.end_pipeline_statistics(renderer, &statistics).map_err(js)?;
         context.set_geometry_shader(Some(&capture_only)).map_err(js)?;
         context.draw(renderer, 3, 0).map_err(js)?;
+        context.set_vertex_shader(Some(&capture_vertex)).map_err(js)?;
+        context.set_geometry_shader(Some(&passthrough)).map_err(js)?;
+        context.draw(renderer, 3, 0).map_err(js)?;
         renderer.wait().await.map_err(js)?;
         if renderer.statistics().readbacks != before {
             return Err(js("Ordered array attachment draw mapped its producer packet"));
@@ -2343,12 +2350,12 @@ impl Probe {
         }, None).map_err(js)?;
         context.copy_buffer_with_renderer(renderer, &staging, &counter).map_err(js)?;
         let map = context.map_buffer_with_renderer(renderer, &staging, MapMode::Read).await.map_err(js)?;
-        if map.bytes() != Some(&2u32.to_le_bytes()) {
+        if map.bytes() != Some(&5u32.to_le_bytes()) {
             return Err(js(format!("Layered output repeated the geometry producer: {:?}", map.bytes())));
         }
         map.unmap().map_err(js)?;
         let staging = device.create_buffer(BufferDesc {
-            byte_width: 96, bind: BufferBind(0), usage: BufferUsage::Staging(CpuAccess::Read),
+            byte_width: 144, bind: BufferBind(0), usage: BufferUsage::Staging(CpuAccess::Read),
         }, None).map_err(js)?;
         context.set_stream_output_targets(&[]).map_err(js)?;
         context.copy_buffer_with_renderer(renderer, &staging, &streamed).map_err(js)?;

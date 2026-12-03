@@ -301,7 +301,21 @@ impl ContextState {
         #[cfg(target_arch = "wasm32")]
         let raster = {
             let captured = if let Some(plan) = &geometry_plan {
-                Some((plan.raster_outputs(), plan.output_register_count()))
+                if plan.raster_outputs().is_empty() && plan.stage.shader().is_none() {
+                    let outputs = tessellation
+                        .as_ref()
+                        .map_or_else(|| vertex.outputs(), |plan| plan.domain.outputs());
+                    Some((
+                        outputs,
+                        outputs
+                            .iter()
+                            .map(|output| output.location + 1)
+                            .max()
+                            .unwrap_or(0),
+                    ))
+                } else {
+                    Some((plan.raster_outputs(), plan.output_register_count()))
+                }
             } else {
                 tessellation
                     .as_ref()

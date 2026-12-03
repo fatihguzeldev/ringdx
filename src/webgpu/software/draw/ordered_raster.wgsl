@@ -7,16 +7,24 @@ fn software_draw(@builtin(local_invocation_index) lane: u32) {
     software_begin_ordered(lane);
     let index_count = captured_arguments[0];
     let instance_count = captured_arguments[1];
+    if lane == 0u { ordered_stream_begin(); }
     for (var instance = 0u; instance < instance_count; instance++) {
         var cursor: OrderedVertexCursor;
         loop {
             workgroupBarrier();
             if lane == 0u {
                 inline_count_clipping = SOFTWARE_ORDERED_STATISTICS;
-                ordered_produced = ordered_vertex_next(&cursor, index_count, instance, SOFTWARE_INLINE_INDEXED, SOFTWARE_INLINE_STRIP, SOFTWARE_CORNERS);
-                if ordered_produced && (draw_params.raster_state.w & 4u) != 0u {
+                if SOFTWARE_ADJACENCY_WIDTH != 0u {
+                    ordered_produced = ordered_adjacency_next(&cursor, index_count, instance);
+                } else {
+                    ordered_produced = ordered_vertex_next(&cursor, index_count, instance, SOFTWARE_INLINE_INDEXED, SOFTWARE_INLINE_STRIP, SOFTWARE_CORNERS);
+                }
+                if ordered_produced {
                     ordered_row = inline_current_id;
-                    ordered_primitive = software_build_primitive(ordered_row);
+                    ordered_stream_capture(ordered_row);
+                    if (draw_params.raster_state.w & 4u) != 0u {
+                        ordered_primitive = software_build_primitive(ordered_row);
+                    }
                 }
             }
             if !workgroupUniformLoad(&ordered_produced) { break; }
@@ -32,4 +40,5 @@ fn software_draw(@builtin(local_invocation_index) lane: u32) {
             software_add_statistic(2u, cursor.vertices);
         }
     }
+    if lane == 0u { ordered_stream_end(); }
 }

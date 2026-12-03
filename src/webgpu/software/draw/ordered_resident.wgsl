@@ -11,10 +11,12 @@ fn software_draw(@builtin(local_invocation_index) lane: u32) {
             for (var part = 0u; part < outputs; part++) {
                 let count = software_raster_batch(row, row, instance, part);
                 if SOFTWARE_ORDERED_STATISTICS && lane == 0u { ordered_measure_output(count); }
-                if (draw_params.raster_state.w & 4u) != 0u {
+                let rasterize = (draw_params.raster_state.w & 4u) != 0u;
+                if rasterize || ORDERED_PASSTHROUGH_STREAM {
                     for (var emitted = 0u; emitted < count; emitted++) {
                         let primitive = software_raster_output(row, row, instance, part, emitted);
-                        ordered_consume_primitive(primitive, row, lane);
+                        if ORDERED_PASSTHROUGH_STREAM && lane == 0u { ordered_stream_capture(row); }
+                        if rasterize { ordered_consume_primitive(primitive, row, lane); }
                     }
                 }
             }

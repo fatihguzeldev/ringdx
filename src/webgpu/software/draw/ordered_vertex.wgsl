@@ -5,6 +5,7 @@ struct OrderedVertexCursor {
     run: u32,
     primitive: u32,
     vertices: u32,
+    tail: bool,
 }
 
 fn ordered_vertex_next(

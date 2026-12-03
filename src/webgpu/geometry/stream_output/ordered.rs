@@ -21,7 +21,7 @@ impl Layout {
         let Some(geometry) = draw.geometry.filter(GeometryDraw::captures_stream_output) else {
             return Ok(None);
         };
-        if geometry.pipeline.stage.shader().is_none() || limits.max_bind_groups <= GROUP {
+        if limits.max_bind_groups <= GROUP {
             return Err(RenderError::Unsupported);
         }
         let layout = geometry.pipeline.stream_output().unwrap();

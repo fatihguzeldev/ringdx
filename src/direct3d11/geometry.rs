@@ -332,18 +332,20 @@ pub(super) fn link(
         .as_ref()
         .map_or(Some(0), |layout| layout.rasterized_stream);
     #[cfg(target_arch = "wasm32")]
-    let stream = stream.or_else(|| {
-        let shader = stage.shader()?;
-        (shader.uav_shader().is_some() || vertex.has_unordered_access())
-            .then(|| (0..4).find(|&stream| shader.stream_topology(stream).is_some()))
-            .flatten()
+    let stream = stream.or_else(|| match stage.shader() {
+        Some(shader) if shader.uav_shader().is_some() || vertex.has_unordered_access() => {
+            (0..4).find(|&stream| shader.stream_topology(stream).is_some())
+        }
+        None if vertex.has_unordered_access() => Some(0),
+        _ => None,
     });
     #[cfg(target_arch = "wasm32")]
     let resident = stream.and_then(|stream| match stage.shader() {
         Some(shader) if shader.supports_resident_raster(vertex, topology, stream) => Some(
             modern::ResidentRasterStages::new(vertex, [shader.sampled_resources()], pixel),
         ),
-        None if matches!(topology, InputTopology::Adjacency(_))
+        None if (matches!(topology, InputTopology::Adjacency(_))
+            || vertex.has_unordered_access())
             && vertex.supports_software_inline_vertex() =>
         {
             Some(modern::ResidentRasterStages::new(vertex, [], pixel))

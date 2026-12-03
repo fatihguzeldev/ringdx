@@ -227,7 +227,7 @@ pub struct KeyedMutex {
 
 pub struct PendingKeyedAcquire {
     wait: KeyedWait,
-    _device: Device,
+    _texture: Texture2D,
 }
 
 impl PendingKeyedAcquire {
@@ -256,7 +256,7 @@ impl KeyedMutex {
             .begin(&self.owner(), key)?
             .map(|wait| PendingKeyedAcquire {
                 wait,
-                _device: self.texture.device(),
+                _texture: self.texture.clone(),
             }))
     }
 
@@ -485,5 +485,22 @@ mod tests {
             .unwrap();
         assert!(shared.is_gdi_compatible());
         assert!(!read_only.is_gdi_compatible());
+    }
+
+    #[test]
+    fn pending_acquire_keeps_the_shared_backing_alive_until_canceled() {
+        let (_, a, b, registry, texture) = setup();
+        let handle = texture.shared_token().unwrap();
+        let imported = registry.open(&b, handle).unwrap().unwrap();
+        let pending = imported
+            .keyed_mutex()
+            .unwrap()
+            .begin_acquire(1)
+            .unwrap()
+            .unwrap();
+        drop((a, texture, imported));
+        assert!(registry.open(&b, handle).unwrap().is_some());
+        drop(pending);
+        assert!(registry.open(&b, handle).unwrap().is_none());
     }
 }

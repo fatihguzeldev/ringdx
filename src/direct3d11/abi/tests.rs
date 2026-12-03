@@ -73,6 +73,7 @@ struct Guest {
     exclusive: Option<Rc<ExclusiveOutput>>,
     exclusive_error: Option<Error>,
     shared_resources: Option<crate::direct3d::programmed::SharedResources>,
+    keyed_deadline: Option<crate::graphics::BlitCompletion>,
 }
 
 impl Guest {
@@ -93,6 +94,7 @@ impl Guest {
             exclusive: None,
             exclusive_error: None,
             shared_resources: None,
+            keyed_deadline: None,
         }
     }
 
@@ -113,6 +115,15 @@ impl Guest {
 }
 
 impl Host for Guest {
+    fn dxgi_timeout(&self, timeout_ms: u32) -> Result<impl Future<Output = ()> + 'static> {
+        assert_eq!(timeout_ms, 4);
+        let deadline = self
+            .keyed_deadline
+            .clone()
+            .ok_or(dxgi::Error::UNSUPPORTED)?;
+        Ok(async move { deadline.wait().await })
+    }
+
     fn pointer_width(&self) -> PointerWidth {
         self.width
     }
@@ -647,6 +658,159 @@ fn guest_dxgi_shared_handle_reopens_between_processes_until_last_release() {
         )),
         Err(Error::INVALID_ARGUMENT)
     );
+}
+
+#[test]
+fn keyed_mutex_frames_preserve_uint64_keys_and_park_without_borrowing_the_renderer() {
+    fn key_frame(host: &mut Guest, receiver: u64, key: u64, timeout: Option<u32>) -> Frame {
+        if host.width == PointerWidth::Bits32 {
+            let mut words = vec![receiver, key & u32::MAX as u64, key >> 32];
+            words.extend(timeout.map(u64::from));
+            frame(host, 640, &words, None)
+        } else {
+            let mut words = vec![receiver, key];
+            words.extend(timeout.map(u64::from));
+            frame(host, 640, &words, None)
+        }
+    }
+
+    let key = 0x12ab_45cd_9876_0011;
+    for (source_width, dest_width) in [
+        (PointerWidth::Bits32, PointerWidth::Bits64),
+        (PointerWidth::Bits64, PointerWidth::Bits32),
+    ] {
+        let factory = factory();
+        let registry = SharedTextures::default();
+        let mut producer = Process::with_shared_textures(factory.clone(), registry.clone());
+        let mut consumer = Process::with_shared_textures(factory.clone(), registry.clone());
+        let mut source = Guest::new(source_width);
+        let mut dest = Guest::new(dest_width);
+        let source_out = source.base + 128;
+        let dest_out = dest.base + 128;
+        let mut backend = Backend;
+        for (process, host, out) in [
+            (&mut producer, &mut source, source_out),
+            (&mut consumer, &mut dest, dest_out),
+        ] {
+            let device = Device::new(factory.enum_adapter(0).unwrap(), &backend);
+            process
+                .output(host, out, Object::Device(device), Interface::Device)
+                .unwrap();
+        }
+        let source_device = memory::pointer(&source, source_out).unwrap();
+        let dest_device = memory::pointer(&dest, dest_out).unwrap();
+        let desc = [4u32, 4, 1, 1, 87, 1, 0, 0, 0x28, 0, 0x100].map(u32::to_le_bytes);
+        let desc = source.store(0, desc.as_flattened());
+        ready(producer.invoke(
+            &mut source,
+            &mut backend,
+            source_device,
+            DeviceMethod::CreateTexture2D as u32,
+            &[desc, 0, source_out],
+        ))
+        .unwrap();
+        let texture = memory::pointer(&source, source_out).unwrap();
+        let Object::Texture2D(original) = producer
+            .get(&source, texture, Interface::Texture2D)
+            .unwrap()
+        else {
+            unreachable!();
+        };
+        let token = original.shared_token().unwrap().0;
+        let source_iid = source.store(64, &Interface::DxgiKeyedMutex.iid());
+        ready(producer.invoke(
+            &mut source,
+            &mut backend,
+            texture,
+            0,
+            &[source_iid, source_out],
+        ))
+        .unwrap();
+        let source_mutex = memory::pointer(&source, source_out).unwrap();
+        let dest_iid = dest.store(64, &Interface::DxgiKeyedMutex.iid());
+        ready(consumer.invoke(
+            &mut dest,
+            &mut backend,
+            dest_device,
+            DeviceMethod::OpenSharedResource as u32,
+            &[token, dest_iid, dest_out],
+        ))
+        .unwrap();
+        let dest_mutex = memory::pointer(&dest, dest_out).unwrap();
+        let source_frame = key_frame(&mut source, source_mutex, 0, Some(0));
+        let acquired =
+            ready(producer.invoke_frame(&mut source, &mut backend, 8, source_frame)).unwrap();
+        assert_eq!(acquired.value, ReturnValue::HResult(0));
+        assert_eq!(
+            acquired.x86_stack_argument_bytes,
+            if source_width == PointerWidth::Bits32 {
+                16
+            } else {
+                0
+            }
+        );
+        let dest_poll = key_frame(&mut dest, dest_mutex, key, Some(0));
+        assert_eq!(
+            ready(consumer.invoke_frame(&mut dest, &mut backend, 8, dest_poll))
+                .unwrap()
+                .value,
+            ReturnValue::HResult(0x102)
+        );
+        let deadline = crate::graphics::BlitCompletion::default();
+        dest.keyed_deadline = Some(deadline.clone());
+        let timed_frame = key_frame(&mut dest, dest_mutex, key, Some(4));
+        let mut timed = pin!(
+            consumer
+                .prepare_keyed_acquire(&dest, timed_frame)
+                .unwrap()
+                .wait()
+        );
+        let mut cx = Context::from_waker(Waker::noop());
+        assert!(timed.as_mut().poll(&mut cx).is_pending());
+        deadline.complete();
+        let Poll::Ready(Ok(timed_out)) = timed.as_mut().poll(&mut cx) else {
+            panic!("finite acquire should complete through the guest deadline");
+        };
+        assert_eq!(timed_out.value, ReturnValue::HResult(0x102));
+        let dest_wait = key_frame(&mut dest, dest_mutex, key, Some(u32::MAX));
+        let mut parked = pin!(
+            consumer
+                .prepare_keyed_acquire(&dest, dest_wait)
+                .unwrap()
+                .wait()
+        );
+        assert!(parked.as_mut().poll(&mut cx).is_pending());
+        let release = key_frame(&mut source, source_mutex, key, None);
+        let released = ready(producer.invoke_frame(&mut source, &mut backend, 9, release)).unwrap();
+        assert_eq!(released.value, ReturnValue::HResult(0));
+        assert_eq!(
+            released.x86_stack_argument_bytes,
+            if source_width == PointerWidth::Bits32 {
+                12
+            } else {
+                0
+            }
+        );
+        let Poll::Ready(Ok(acquired)) = parked.as_mut().poll(&mut cx) else {
+            panic!("release with the full 64-bit key must wake the matching guest");
+        };
+        assert_eq!(acquired.value, ReturnValue::HResult(0));
+        assert_eq!(
+            acquired.x86_stack_argument_bytes,
+            if dest_width == PointerWidth::Bits32 {
+                16
+            } else {
+                0
+            }
+        );
+        let release = key_frame(&mut dest, dest_mutex, 0, None);
+        assert_eq!(
+            ready(consumer.invoke_frame(&mut dest, &mut backend, 9, release))
+                .unwrap()
+                .value,
+            ReturnValue::HResult(0),
+        );
+    }
 }
 
 #[test]

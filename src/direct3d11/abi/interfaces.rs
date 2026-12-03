@@ -88,6 +88,7 @@ interfaces! {
     Device = ("ID3D11Device", 0xdb6f_6ddb_ac77_4e88_8253_819d_f9bb_f140, 43, Unknown),
     DxgiObject = ("IDXGIObject", 0xaec2_2fb8_76f3_4639_9be0_28eb_43a6_7a2e, 7, Unknown),
     DxgiDeviceSubObject = ("IDXGIDeviceSubObject", 0x3d3e_0379_f9de_4d58_bb6c_18d6_2992_f1a6, 8, DxgiObject),
+    DxgiKeyedMutex = ("IDXGIKeyedMutex", 0x9d8e_1289_d7b3_465f_8126_250e_349a_f85d, 10, DxgiDeviceSubObject),
     DxgiResource = ("IDXGIResource", 0x035f_3ab4_482e_4e50_b41f_8a7f_8bd8_960b, 12, DxgiDeviceSubObject),
     DxgiSurface = ("IDXGISurface", 0xcafc_b56c_6ac3_4889_bf47_9e23_bbd2_60ec, 11, DxgiDeviceSubObject),
     DxgiSurface1 = ("IDXGISurface1", 0x4ae6_3092_6327_4c1b_80ae_bfe1_2ea3_2b86, 13, DxgiSurface),

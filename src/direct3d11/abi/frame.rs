@@ -29,6 +29,22 @@ pub struct Completion {
     pub x86_stack_argument_bytes: u32,
 }
 
+pub struct KeyedAcquireFrame {
+    wait: Result<super::keyed::GuestAcquire>,
+    frame: Frame,
+    signature: Signature,
+}
+
+impl KeyedAcquireFrame {
+    pub async fn wait(self) -> Result<Completion> {
+        let result = match self.wait {
+            Ok(wait) => wait.wait().await,
+            Err(error) => Err(error),
+        };
+        self.signature.complete(self.frame, result)
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub enum Export {
     D3D11CreateDevice,
@@ -49,6 +65,7 @@ pub(super) enum ReturnKind {
 pub(super) struct Signature {
     args: u8,
     pub(super) float_arguments: u16,
+    wide_arguments: u16,
     result: ReturnKind,
 }
 
@@ -57,8 +74,14 @@ impl Signature {
         Self {
             args,
             float_arguments: 0,
+            wide_arguments: 0,
             result,
         }
+    }
+
+    pub(super) const fn with_wide_argument(mut self, position: u8) -> Self {
+        self.wide_arguments |= 1 << position;
+        self
     }
 
     fn complete(self, frame: Frame, result: Result<u64>) -> Result<Completion> {
@@ -76,7 +99,7 @@ impl Signature {
         Ok(Completion {
             value,
             x86_stack_argument_bytes: if matches!(frame, Frame::X86 { .. }) {
-                u32::from(self.args) * 4
+                (u32::from(self.args) + self.wide_arguments.count_ones()) * 4
             } else {
                 0
             },
@@ -105,6 +128,29 @@ impl Frame {
         let mut words = [0; 12];
         let first = usize::from(receiver.is_some());
         words[0] = receiver.unwrap_or(0);
+        if let Self::X86 { stack_pointer } = self
+            && host.pointer_width() == PointerWidth::Bits32
+            && signature.wide_arguments != 0
+        {
+            let address = u64::from(stack_pointer) + ((first + 1) * 4) as u64;
+            let len = (count - first + signature.wide_arguments.count_ones() as usize) * 4;
+            let mut raw = [0; 12 * 8];
+            memory::span(host, address, len)?;
+            host.read(address, &mut raw[..len])?;
+            let mut offset = 0;
+            for (position, word) in words.iter_mut().enumerate().take(count).skip(first) {
+                let bytes = if signature.wide_arguments & (1 << position) != 0 {
+                    8
+                } else {
+                    4
+                };
+                let mut value = [0; 8];
+                value[..bytes].copy_from_slice(&raw[offset..offset + bytes]);
+                *word = u64::from_le_bytes(value);
+                offset += bytes;
+            }
+            return Ok(words);
+        }
         let (stack, bytes, stack_start) = match (self, host.pointer_width()) {
             (Self::X86 { stack_pointer }, PointerWidth::Bits32) => {
                 (u64::from(stack_pointer), 4, first)
@@ -151,6 +197,34 @@ impl Frame {
 }
 
 impl Process {
+    /// Decode a keyed-mutex acquire before handing the owned wait to the guest scheduler.
+    pub fn prepare_keyed_acquire(
+        &self,
+        host: &impl Host,
+        frame: Frame,
+    ) -> Result<KeyedAcquireFrame> {
+        use super::{Interface, Object};
+
+        let address = frame.receiver(host)?;
+        memory::span(host, address, memory::pointer_bytes(host))?;
+        let reference = host.interface(address)?;
+        if reference.interface != Interface::DxgiKeyedMutex {
+            return Err(super::NO_INTERFACE);
+        }
+        let Object::Texture2D(texture) = self.object(reference)? else {
+            return Err(super::NO_INTERFACE);
+        };
+        let signature = reference.interface.signature(8).unwrap();
+        let words = frame.args(host, signature, Some(address))?;
+        let wait =
+            Self::prepare_dxgi_keyed_wait(host, &texture, memory::Arguments::new(&words[1..3]));
+        Ok(KeyedAcquireFrame {
+            wait,
+            frame,
+            signature,
+        })
+    }
+
     pub async fn invoke_frame(
         &mut self,
         host: &mut impl Host,

@@ -19,6 +19,8 @@ use std::{ops::Range, rc::Rc};
 const GENERATE_MIPS: u32 = 1;
 const SHARED: u32 = 2;
 const RESOURCE_CLAMP: u32 = 0x80;
+const SHARED_KEYED_MUTEX: u32 = 0x100;
+const GDI_COMPATIBLE: u32 = 0x200;
 
 impl Process {
     pub(super) fn create_texture(
@@ -42,7 +44,14 @@ impl Process {
         }
         let generate_mips = descriptor.generate_mips()?;
         let resource_clamp = descriptor.resource_clamp()?;
-        let shared = matches!(&descriptor, Descriptor::Two(two) if two.misc & SHARED != 0);
+        let sharing = descriptor.options().0 & (SHARED | SHARED_KEYED_MUTEX);
+        let gdi_compatible = descriptor.options().0 & GDI_COMPATIBLE != 0;
+        if gdi_compatible && !host.dxgi_gdi_available() {
+            return Err(crate::dxgi::Error::UNSUPPORTED.into());
+        }
+        if (gdi_compatible || sharing != 0) && args[2] != 0 {
+            memory::validate_output(host, args[2], memory::pointer_bytes(host))?;
+        }
         let family = descriptor.color_family();
         let initial = descriptor.initial_data(host, args[1])?;
         let mut texture = match descriptor {
@@ -62,7 +71,7 @@ impl Process {
                 ..
             }) => {
                 if typeless_depth.is_some() && !staging_depth {
-                    if misc & !(4 | SHARED | RESOURCE_CLAMP) != 0 {
+                    if misc & !(4 | SHARED | RESOURCE_CLAMP | SHARED_KEYED_MUTEX) != 0 {
                         return Err(Error::UNSUPPORTED);
                     }
                     let mut texture = device.create_typeless_depth_texture_2d_with_pattern(
@@ -79,7 +88,7 @@ impl Process {
                         host,
                         args[2],
                         Object::Texture2D(texture),
-                        shared,
+                        sharing,
                     );
                 }
                 let rows = initial.as_ref().map(rows);
@@ -127,9 +136,10 @@ impl Process {
         let allocation = Rc::get_mut(allocation).unwrap();
         allocation.guest_generate_mips = Some(generate_mips);
         allocation.guest_resource_clamp = resource_clamp;
+        allocation.gdi_compatible = gdi_compatible;
         allocation.set_color_family(family);
         allocation.typeless_depth = depth_family;
-        self.publish_created_texture(host, args[2], texture, shared)
+        self.publish_created_texture(host, args[2], texture, sharing)
     }
 
     fn publish_created_texture(
@@ -137,18 +147,20 @@ impl Process {
         host: &mut impl Host,
         address: u64,
         mut object: Object,
-        shared: bool,
+        sharing: u32,
     ) -> Result<u64> {
-        if shared {
+        if sharing != 0 {
             let Object::Texture2D(texture) = &mut object else {
                 unreachable!()
             };
-            if address == 0 {
-                self.shared_textures.validate_export(texture)?;
-            } else {
-                memory::validate_output(host, address, memory::pointer_bytes(host))?;
-                self.shared_textures.export(texture)?;
-            }
+            match (sharing, address == 0) {
+                (SHARED_KEYED_MUTEX, true) => {
+                    self.shared_textures.validate_keyed_export(texture)?
+                }
+                (SHARED_KEYED_MUTEX, false) => self.shared_textures.export_keyed(texture)?,
+                (_, true) => self.shared_textures.validate_export(texture)?,
+                (_, false) => self.shared_textures.export(texture)?,
+            };
         }
         self.publish_texture(host, address, object)
     }
@@ -438,8 +450,14 @@ impl Process {
                     texture.dimension(),
                     TextureDimension::Cube | TextureDimension::CubeArray
                 )) * 4;
+                let sharing = if texture.keyed_mutex().is_some() {
+                    SHARED_KEYED_MUTEX
+                } else {
+                    u32::from(texture.shared_token().is_some()) * SHARED
+                };
                 let misc = cube
-                    | (u32::from(texture.shared_token().is_some()) * SHARED)
+                    | sharing
+                    | (u32::from(texture.is_gdi_compatible()) * GDI_COMPATIBLE)
                     | match &texture.storage {
                         TextureStorage::Owned(allocation) => {
                             (u32::from(allocation.guest_generate_mips == Some(true))
@@ -826,7 +844,12 @@ fn read_1d(host: &impl Host, address: u64) -> Result<Descriptor> {
 fn read_2d(host: &impl Host, address: u64) -> Result<Two> {
     let bytes = memory::read::<44>(host, address)?;
     let word = |offset| memory::at_u32(&bytes, offset);
-    if word(40) & !(4 | GENERATE_MIPS | SHARED | RESOURCE_CLAMP) != 0
+    let misc = word(40);
+    if misc & SHARED_KEYED_MUTEX != 0 && misc & (SHARED | GDI_COMPATIBLE) != 0 {
+        return Err(Error::INVALID_ARGUMENT);
+    }
+    if misc & !(4 | GENERATE_MIPS | SHARED | RESOURCE_CLAMP | SHARED_KEYED_MUTEX | GDI_COMPATIBLE)
+        != 0
         || word(40) & SHARED != 0 && word(40) != SHARED
     {
         return Err(Error::UNSUPPORTED);
@@ -835,6 +858,18 @@ fn read_2d(host: &impl Host, address: u64) -> Result<Two> {
     let pattern = SamplePattern::from_quality(word(24)).ok_or(Error::INVALID_ARGUMENT)?;
     let bind = TextureBind(word(32));
     let usage = texture_usage(decode_usage(word(28), word(36))?);
+    if misc & GDI_COMPATIBLE != 0
+        && (misc & (4 | GENERATE_MIPS | RESOURCE_CLAMP) != 0
+            || !matches!(word(16), 87 | 90 | 91)
+            || word(8) != 1
+            || word(12) != 1
+            || samples != 1
+            || pattern != SamplePattern::Default
+            || usage != TextureUsage::Default
+            || !bind.contains(TextureBind::RENDER_TARGET))
+    {
+        return Err(Error::INVALID_ARGUMENT);
+    }
     let color = color_family(word(16), bind);
     let typeless = color
         .is_none()
@@ -857,7 +892,7 @@ fn read_2d(host: &impl Host, address: u64) -> Result<Two> {
         layers: word(12),
         samples,
         pattern,
-        misc: word(40),
+        misc,
         typeless_depth: typeless,
         typeless_color: color,
     })

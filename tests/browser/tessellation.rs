@@ -41,26 +41,46 @@ impl Probe {
         let context = device.immediate_context();
         let desc = Texture2DDesc { width: 8, height: 8, mip_levels: 1, format: PixelFormat::Abgr8888,
             bind: TextureBind::RENDER_TARGET, usage: TextureUsage::Default };
-        let output = device.create_texture_2d(desc, None).map_err(js)?;
-        let staging = device.create_texture_2d(Texture2DDesc {
-            bind: TextureBind(0), usage: TextureUsage::Staging(CpuAccess::Read), ..desc
-        }, None).map_err(js)?;
-        let target = device.create_render_target_view(&output).map_err(js)?;
         let terminal = 4096;
-        let vertex = device.create_vertex_shader(
-            &modern_shader_bytes::terminal_vertex_id_patch_input(terminal)
-        ).map_err(js)?;
         let pixel = device.create_pixel_shader(&modern_shader_bytes::flat_pixel_shader()).map_err(js)?;
-        context.set_vertex_shader(Some(&vertex)).map_err(js)?;
         context.set_pixel_shader(Some(&pixel)).map_err(js)?;
         context.set_patch_topology(Some(3)).map_err(js)?;
-        context.set_render_target(Some(&target)).map_err(js)?;
         context.set_cull_mode(Cull::None).map_err(js)?;
-        context.set_viewport(Some(Viewport {
-            x: 0., y: 0., width: 8., height: 8., near: 0., far: 1.,
-        })).map_err(js)?;
-        for (factor, visible) in [(1., [0, 255, 0, 255]), (2., [0, 255, 0, 255]), (5.5, [0, 255, 0, 255]), (0., [0, 0, 255, 255])] {
-            let (hs, ds) = modern_shader_bytes::triangle_tessellation_shaders(factor);
+        let green = [0, 255, 0, 255];
+        let blue = [0, 0, 255, 255];
+        #[derive(Debug)]
+        enum Factors { Fixed(f32), Varying, Pooled, Maximum }
+        for (factor, last_patch, vertex_patch, width, visible) in [
+            (Factors::Fixed(1.), terminal, terminal, 8, green),
+            (Factors::Fixed(2.), terminal, terminal, 8, green),
+            (Factors::Fixed(5.5), terminal, terminal, 8, green),
+            (Factors::Fixed(0.), terminal, terminal, 8, blue),
+            (Factors::Varying, terminal, terminal, 8, green),
+            (Factors::Varying, terminal, terminal - 1, 8, blue),
+            // 24×24 tiles exceed the resident mesh pool, including the green sample's tile.
+            (Factors::Pooled, 8, 8, 192, green),
+            (Factors::Maximum, 0, 0, 8, green),
+        ] {
+            let desc = Texture2DDesc { width, height: width, ..desc };
+            let output = device.create_texture_2d(desc, None).map_err(js)?;
+            let staging = device.create_texture_2d(Texture2DDesc {
+                bind: TextureBind(0), usage: TextureUsage::Staging(CpuAccess::Read), ..desc
+            }, None).map_err(js)?;
+            let target = device.create_render_target_view(&output).map_err(js)?;
+            context.set_render_target(Some(&target)).map_err(js)?;
+            context.set_viewport(Some(Viewport {
+                x: 0., y: 0., width: width as f32, height: width as f32, near: 0., far: 1.,
+            })).map_err(js)?;
+            let vertex = device.create_vertex_shader(
+                &modern_shader_bytes::terminal_vertex_id_patch_input(vertex_patch)
+            ).map_err(js)?;
+            context.set_vertex_shader(Some(&vertex)).map_err(js)?;
+            let (hs, ds) = match factor {
+                Factors::Fixed(value) => modern_shader_bytes::triangle_tessellation_shaders(value),
+                Factors::Varying => modern_shader_bytes::varying_triangle_tessellation_shaders(),
+                Factors::Pooled => modern_shader_bytes::varying_large_triangle_tessellation_shaders(),
+                Factors::Maximum => modern_shader_bytes::varying_maximum_triangle_tessellation_shaders(),
+            };
             let hull = device.create_hull_shader(&hs).map_err(js)?;
             let domain = device.create_domain_shader(&ds).map_err(js)?;
             context.set_hull_shader(Some(&hull)).map_err(js)?;
@@ -71,7 +91,7 @@ impl Probe {
                 Some(bytemuck::bytes_of(&[u32::MAX, 3u32, 1, 17, 9])),
             ).map_err(js)?;
             let arguments = device.create_buffer_unordered_access_view(&packet, 1..2).map_err(js)?;
-            for (delta, expected) in [(terminal * 3, visible), (u32::MAX, [0, 0, 255, 255])] {
+            for (delta, expected) in [(last_patch * 3, visible), (u32::MAX, blue)] {
                 let producer = device.create_compute_shader(
                     &modern_shader_bytes::compute_add_structured_word(delta)
                 ).map_err(js)?;
@@ -83,15 +103,15 @@ impl Probe {
                 let reads = renderer.statistics().readbacks;
                 context.draw_instanced_indirect(renderer, &packet, 4).map_err(js)?;
                 if renderer.statistics().readbacks != reads {
-                    return Err(js(format!("opaque GPU tessellation factor {factor} arguments were read back")));
+                    return Err(js(format!("opaque GPU tessellation factor {factor:?} arguments were read back")));
                 }
                 context.copy_texture_2d(renderer, &staging, &output).map_err(js)?;
                 let mapping = context.map_texture_2d(renderer, &staging, 0, 0, MapMode::Read)
                     .await.map_err(js)?;
-                let sample = 5 * mapping.row_pitch() as usize + 3 * 4;
+                let sample = (width as usize * 5 / 8) * mapping.row_pitch() as usize + (width as usize * 3 / 8) * 4;
                 let actual = &mapping.bytes().unwrap()[sample..sample + 4];
                 if actual != expected {
-                    return Err(js(format!("opaque GPU tessellation factor {factor} pixel {actual:?}, expected {expected:?}")));
+                    return Err(js(format!("opaque GPU tessellation factor {factor:?} on patch {vertex_patch} pixel {actual:?}, expected {expected:?}")));
                 }
                 mapping.unmap().map_err(js)?;
             }

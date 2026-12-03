@@ -10,16 +10,16 @@ use crate::shaders::dxbc::{
 };
 use std::fmt::Write;
 
+pub(in crate::shaders::dxbc) fn resource_free_hull(phases: &[HullPhase]) -> bool {
+    phases
+        .iter()
+        .all(|phase| demand_stage_is_resource_free(&phase.shader))
+}
+
 pub(in crate::shaders::dxbc) fn invariant_factors(
     phases: &[HullPhase],
     patch: &[Input],
 ) -> Option<[u32; 6]> {
-    if phases
-        .iter()
-        .any(|phase| !demand_stage_is_resource_free(&phase.shader))
-    {
-        return None;
-    }
     let mut required = [0u8; 32];
     for input in patch {
         if matches!(

@@ -256,15 +256,15 @@ pub struct HullShader {
     uses_texture_load: bool,
     storage: Vec<super::StorageUse>,
     #[cfg(target_arch = "wasm32")]
-    demand: Option<InvariantHull>,
+    demand: Option<DemandHull>,
 }
 
 #[cfg(target_arch = "wasm32")]
 #[derive(Debug)]
-struct InvariantHull {
+struct DemandHull {
     phases: Vec<HullPhase>,
     passthrough: bool,
-    factors: [u32; 6],
+    factors: Option<[u32; 6]>,
 }
 
 #[derive(Debug)]
@@ -606,14 +606,11 @@ impl HullShader {
             })
             .collect();
         #[cfg(target_arch = "wasm32")]
-        let demand =
-            wgsl::tessellation_demand::invariant_factors(&compiled, &patch).map(|factors| {
-                InvariantHull {
-                    phases: compiled,
-                    passthrough,
-                    factors,
-                }
-            });
+        let demand = wgsl::tessellation_demand::resource_free_hull(&compiled).then(|| DemandHull {
+            factors: wgsl::tessellation_demand::invariant_factors(&compiled, &patch),
+            phases: compiled,
+            passthrough,
+        });
         Ok(Self {
             layout,
             inputs: input,
@@ -644,14 +641,58 @@ impl HullShader {
         let Some(demand) = &self.demand else {
             return Ok(None);
         };
+        let Some(factors) = demand.factors else {
+            return Ok(None);
+        };
         wgsl::tessellation_demand::link(
             vertex,
             &domain.shader,
             pixel,
             self.layout,
             self.sizes,
-            (&demand.phases, demand.passthrough, demand.factors),
+            (&demand.phases, demand.passthrough, factors),
         )
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn supports_resident(&self, vertex: &Shader, domain: &DomainShader) -> bool {
+        self.demand.is_some()
+            && wgsl::tessellation_resident::supports(self.layout, vertex, &domain.shader)
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn resident_uses_pool(&self) -> bool {
+        wgsl::tessellation_resident::uses_pool(self.layout)
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn link_resident(
+        &self,
+        vertex: &Shader,
+        domain: &DomainShader,
+        pixel: &Shader,
+        buffer_arena: super::PixelBufferArena,
+        coalesced_constants: u32,
+    ) -> Result<Option<(String, String)>, ShaderError> {
+        let Some(demand) = &self.demand else {
+            return Ok(None);
+        };
+        if !self.supports_resident(vertex, domain) {
+            return Ok(None);
+        }
+        Ok(Some(wgsl::tessellation_resident::link(
+            vertex,
+            &domain.shader,
+            pixel,
+            wgsl::tessellation_resident::Patch {
+                layout: self.layout,
+                sizes: self.sizes,
+                phases: &demand.phases,
+                passthrough: demand.passthrough,
+                factors: &self.patch,
+            },
+            (buffer_arena, coalesced_constants),
+        )))
     }
 
     pub fn source(&self) -> &str {

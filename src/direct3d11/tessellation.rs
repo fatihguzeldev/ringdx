@@ -171,7 +171,7 @@ impl ImmediateContext {
 }
 
 pub(super) fn link(
-    vertex: &dxbc::Shader,
+    vertex: &Rc<dxbc::Shader>,
     hull: &Rc<dxbc::HullShader>,
     domain: &Rc<dxbc::DomainShader>,
     geometry: Option<&Rc<super::geometry::Program>>,
@@ -203,6 +203,8 @@ pub(super) fn link(
         inputs,
         #[cfg(target_arch = "wasm32")]
         demand: None,
+        #[cfg(target_arch = "wasm32")]
+        resident_vertex: None,
     };
     let topology = match layout.output {
         TessellationOutput::Points => Assembly::Points,
@@ -254,6 +256,10 @@ pub(super) fn link(
         }],
         topology,
     );
+    #[cfg(target_arch = "wasm32")]
+    if plan.inputs.is_empty() && hull.supports_resident(vertex, domain) {
+        plan.resident_vertex = Some(vertex.clone());
+    }
     #[cfg(target_arch = "wasm32")]
     if plan.inputs.is_empty()
         && let Some(demand) = hull

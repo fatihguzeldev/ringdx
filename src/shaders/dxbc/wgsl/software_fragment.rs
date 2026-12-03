@@ -2,7 +2,9 @@ use super::{
     BITS, Registers, emit_constants, emit_numeric_helpers, emit_program, emit_program_with_discard,
     emit_registers, scoped_constant,
 };
-use crate::shaders::dxbc::{PixelBufferArena, SOFTWARE_CONSTANT_ARENA_BINDING, SOFTWARE_VERTEX_CONSTANTS_BINDING, Shader};
+use crate::shaders::dxbc::{
+    PixelBufferArena, SOFTWARE_CONSTANT_ARENA_BINDING, SOFTWARE_VERTEX_CONSTANTS_BINDING, Shader,
+};
 use std::fmt::Write;
 
 mod quad;
@@ -13,13 +15,29 @@ pub(in crate::shaders::dxbc) fn emit_software_fragment(
     coalesced_constants: u32,
     inline_vertex: Option<&Shader>,
 ) -> String {
+    let numeric = [shader, inline_vertex.unwrap_or(shader)];
+    let stage_count = 1 + usize::from(inline_vertex.is_some());
+    emit_software_fragment_with_stages(
+        shader,
+        buffer_arena,
+        coalesced_constants,
+        inline_vertex,
+        &numeric[..stage_count],
+    )
+}
+
+pub(super) fn emit_software_fragment_with_stages(
+    shader: &Shader,
+    buffer_arena: PixelBufferArena,
+    coalesced_constants: u32,
+    inline_vertex: Option<&Shader>,
+    numeric: &[&Shader],
+) -> String {
     let mut source = String::new();
     emit_constants(&mut source, shader);
+    emit_numeric_helpers(&mut source, numeric);
     if let Some(vertex) = inline_vertex {
-        emit_numeric_helpers(&mut source, &[shader, vertex]);
         emit_inline_vertex(&mut source, vertex);
-    } else {
-        emit_numeric_helpers(&mut source, &[shader]);
     }
     if buffer_arena == PixelBufferArena::Direct {
         super::compute::emit_storage_bindings(&mut source, shader, 1);

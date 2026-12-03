@@ -21,6 +21,9 @@ pub(super) enum Mode {
         indexed: bool,
         arena: InlineArenaMode,
     },
+    Tessellation {
+        pooled: bool,
+    },
 }
 
 impl Mode {
@@ -38,8 +41,8 @@ impl Mode {
             Self::Arena {
                 arena: InlineArenaMode::Paged,
                 ..
-            }
-            => 0,
+            } => 0,
+            Self::Tessellation { pooled } => u32::from(pooled),
         }
     }
 
@@ -47,6 +50,7 @@ impl Mode {
         match self {
             Self::Direct { .. } => u32::from(Self::direct_storage(draw) != 0),
             Self::Arena { .. } => 1,
+            Self::Tessellation { .. } => 0,
         }
     }
 
@@ -143,6 +147,9 @@ impl DrawBindings {
                 renderer.software.draw.inline_arena = Some(prepared.clone());
                 prepared
             });
+            return Ok(bindings);
+        }
+        if matches!(mode, Mode::Tessellation { .. }) {
             return Ok(bindings);
         }
         let mut values = Vec::new();
@@ -295,6 +302,9 @@ pub(super) fn shader_source(draw: &Draw<'_>, shader: &Shader, mode: Mode) -> Str
     let layouts = draw.pipeline.inputs();
     let indexed = match mode {
         Mode::Arena { indexed, .. } | Mode::Direct { indexed } => indexed,
+        Mode::Tessellation { .. } => {
+            unreachable!("resident tessellation supplies its linked producer")
+        }
     };
     let arena = matches!(mode, Mode::Arena { .. });
     let strip = matches!(

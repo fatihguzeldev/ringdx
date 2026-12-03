@@ -484,7 +484,11 @@ impl Renderer {
         scopes: &[BufferMemory],
     ) -> Result<IndirectRoute> {
         if draw.tessellation.is_some() || draw.geometry.is_some() {
-            return Ok(IndirectRoute::Cpu);
+            return Ok(if self.can_inline_software_indirect(draw) {
+                IndirectRoute::InlineSoftware
+            } else {
+                IndirectRoute::Cpu
+            });
         }
         if self.uses_software_raster(draw, scopes, false) {
             return Ok(if self.can_inline_software_indirect(draw) {
@@ -600,11 +604,13 @@ impl Renderer {
         {
             return Some(result);
         }
-        if inline_software {
-            return Some(self.render_inline_software_indirect(draw, arguments, key, scopes));
+        if let Some(result) = self.render_geometry_stream_indirect(draw, arguments, key.offset) {
+            return Some(result);
         }
-        self.render_geometry_stream_indirect(draw, arguments, key.offset)
-            .or_else(|| self.render_expanded_indirect(draw, arguments, key, scopes))
+        if let Some(result) = self.render_expanded_indirect(draw, arguments, key, scopes) {
+            return Some(result);
+        }
+        inline_software.then(|| self.render_inline_software_indirect(draw, arguments, key, scopes))
     }
 
     fn render_cached_indirect(
@@ -1083,7 +1089,8 @@ impl Renderer {
         };
         let samples = first_attachment.map_or(1, Image::sample_count);
         let captured = indirect.is_some_and(|args| args.captured.is_some());
-        if self.uses_software_raster(draw, scopes, captured) {
+        let inline_software = indirect.is_some_and(|args| args.inline_software);
+        if inline_software || self.uses_software_raster(draw, scopes, captured) {
             if indirect.is_some_and(|args| {
                 !args.bounds_geometry && args.captured.is_none() && !args.inline_software
             }) || remap.is_some()
@@ -1102,11 +1109,11 @@ impl Renderer {
                 return Ok(());
             }
             let rasterize = !measuring || draw.raster_enabled;
-            if let Some(pass) = draw.tessellation {
+            if !inline_software && let Some(pass) = draw.tessellation {
                 input::validate(draw, &self.limits, &mut self.modern.scanned, 32, false)?;
                 return self.run_tessellation(draw, pass, scopes, geometry_bounds, rasterize);
             }
-            if let Some(geometry) = draw.geometry {
+            if !inline_software && let Some(geometry) = draw.geometry {
                 input::validate(draw, &self.limits, &mut self.modern.scanned, 32, false)?;
                 return self.run_geometry(draw, geometry, scopes, rasterize, geometry_bounds);
             }

@@ -16,7 +16,12 @@ fn software_vertex(primitive: u32, corner: u32, slot: u32) -> vec4<u32> {
 
 fn software_raster_rows() -> u32 { return primitive_page.row_count; }
 fn software_instances() -> u32 { return 1u; }
+fn software_raster_shape(pixel_live: bool) -> vec2u {
+    return select(vec2u(0u), vec2u(software_raster_rows(), software_instances()), pixel_live);
+}
+fn software_begin_workgroup(lane: u32) {}
 fn software_measure_clipping() -> bool { return true; }
-fn software_raster_primitive(item: u32, row: u32, instance: u32) -> SoftwarePrimitive {
+fn software_raster_begin(row: u32, instance: u32) -> u32 { return 1u; }
+fn software_raster_primitive(item: u32, row: u32, instance: u32, subprimitive: u32) -> SoftwarePrimitive {
     return primitive_page.rows[item];
 }

@@ -3575,6 +3575,21 @@ pub fn triangle_tessellation_shaders(factor: f32) -> (Vec<u8>, Vec<u8>) {
 }
 
 #[allow(dead_code)]
+pub fn varying_triangle_tessellation_shaders() -> (Vec<u8>, Vec<u8>) {
+    triangle_tessellation_program(2., Some(2.), false, false, false, None, false)
+}
+
+#[allow(dead_code)]
+pub fn varying_large_triangle_tessellation_shaders() -> (Vec<u8>, Vec<u8>) {
+    triangle_tessellation_program(9., Some(64.), false, false, false, None, false)
+}
+
+#[allow(dead_code)]
+pub fn varying_maximum_triangle_tessellation_shaders() -> (Vec<u8>, Vec<u8>) {
+    triangle_tessellation_program(64., Some(64.), false, false, false, None, false)
+}
+
+#[allow(dead_code)]
 pub fn distance_tessellation_shaders() -> (Vec<u8>, Vec<u8>) {
     triangle_tessellation_pair(1., false, false, false, None, true)
 }
@@ -3797,6 +3812,26 @@ fn triangle_tessellation_pair(
     resource: Option<ExtendedResource>,
     distances: bool,
 ) -> (Vec<u8>, Vec<u8>) {
+    triangle_tessellation_program(
+        factor,
+        None,
+        primitive_id,
+        wide,
+        interpolate,
+        resource,
+        distances,
+    )
+}
+
+fn triangle_tessellation_program(
+    factor: f32,
+    varying_maximum: Option<f32>,
+    primitive_id: bool,
+    wide: bool,
+    interpolate: bool,
+    resource: Option<ExtendedResource>,
+    distances: bool,
+) -> (Vec<u8>, Vec<u8>) {
     let signature = if distances {
         [
             ("SV_Position", 1, 0),
@@ -3862,6 +3897,37 @@ fn triangle_tessellation_pair(
     ];
     let mut hull = hull.to_vec();
     let mut domain = domain_program.to_vec();
+    if let Some(maximum) = varying_maximum {
+        let first_factor = hull.len() - 21;
+        let mut choose = vec![
+            0x0200_005f,
+            0x0000_b001, // dcl_input vPrim
+            0x0200_0068,
+            1, // dcl_temps 1
+            0x0600_0001,
+            0x0010_0012,
+            0,
+            0x0000_b001,
+            0x4001,
+            1, // and r0.x, vPrim, 1
+        ];
+        for register in 0..4 {
+            choose.extend([
+                0x0900_0037,
+                0x0010_2012,
+                register,
+                0x0010_000a,
+                0,
+                0x4001,
+                0,
+                0x4001,
+                factor,
+            ]);
+        }
+        let last = hull.len() - 1;
+        hull.splice(first_factor..last, choose);
+        hull.splice(6..6, [0x0200_0098, maximum.to_bits()]); // dcl_hs_max_tessfactor
+    }
     if distances {
         for (code, input) in [(&mut hull, 0x0020_1002), (&mut domain, 0x0021_9002)] {
             let i = code

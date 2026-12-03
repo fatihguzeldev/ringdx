@@ -342,6 +342,8 @@ pub struct TessellationPipeline {
     pub(crate) inputs: Vec<VertexInput>,
     #[cfg(target_arch = "wasm32")]
     pub(crate) demand: Option<DemandExpansion>,
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) resident_vertex: Option<Rc<crate::shaders::dxbc::Shader>>,
 }
 
 impl TessellationPipeline {

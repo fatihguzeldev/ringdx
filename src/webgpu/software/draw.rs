@@ -43,6 +43,7 @@ mod pull_interpolation;
 const PAGE_PRIMITIVES: u32 = 128;
 // Limit sequential pixel work per dispatch when a UAV fence requires device-wide ordering.
 const SERIAL_TILE_PIXELS: u32 = 4096;
+const RESIDENT_MESH_POOL_BYTES: u64 = 32 << 20;
 const PRIMITIVE_BYTES: u32 = 320;
 const RASTER_VERTEX_BYTES: u32 = 32;
 const PRIMITIVE_PAGE_HEADER_BYTES: u32 = 16;
@@ -74,6 +75,7 @@ pub(super) struct State {
     combined_color: Option<wgpu::Buffer>,
     constant_arena: Option<wgpu::Buffer>,
     vertex_constant_arena: Option<wgpu::Buffer>,
+    resident_mesh_pool: Option<wgpu::Buffer>,
     predicate_reduction: Option<wgpu::ComputePipeline>,
     count_reduction: Option<wgpu::ComputePipeline>,
     statistics_reduction: Option<wgpu::ComputePipeline>,
@@ -201,6 +203,9 @@ fn fragment_binding_plan(
 }
 
 fn inline_vertex_constant_bytes(draw: &Draw<'_>) -> u64 {
+    if draw.tessellation.is_some() {
+        return 0;
+    }
     draw.pipeline
         .constant_buffers()
         .iter()
@@ -271,7 +276,21 @@ fn software_region(index: u32) -> SoftwareRegion {{ return draw_regions[index]; 
         } else {
             include_str!("viewport_default.wgsl").to_owned()
         };
+        let mut resident_source = None;
         let mut fragment = match &stages.pixel {
+            Some(pixel) if matches!(key.inline_vertex, Some(inline::Mode::Tessellation { .. })) => {
+                let pipeline = draw.tessellation.ok_or(RenderError::InvalidCall)?.pipeline;
+                let vertex = pipeline.resident_vertex.as_deref().ok_or(RenderError::InvalidCall)?;
+                let (fragment, producer) = pipeline.hull.link_resident(
+                    vertex,
+                    &pipeline.domain,
+                    pixel,
+                    key.buffer_arena,
+                    key.packed_constants,
+                ).map_err(|_| RenderError::Unsupported)?.ok_or(RenderError::Unsupported)?;
+                resident_source = Some(producer);
+                fragment
+            }
             Some(pixel) => pixel
                 .software_fragment_source_with_vertex(key.buffer_arena, key.packed_constants, inline_vertex)
                 .map_err(|_| RenderError::Unsupported)?,
@@ -490,7 +509,10 @@ fn software_fragment(primitive:SoftwarePrimitive, row:u32, triangle:RasterTriang
         } else {
             std::borrow::Cow::Borrowed(RASTER)
         };
-        let raster_entry = if draw.pipeline.requires_serial_pixel_fences() {
+        let raster_entry = if key.inline_vertex == Some(inline::Mode::Tessellation { pooled: true })
+        {
+            include_str!("draw_resident_tiled.wgsl")
+        } else if draw.pipeline.requires_serial_pixel_fences() {
             let native_storage = key.storage_layout.is_some_and(|layout| {
                 draw.pipeline.pixel_storage_textures.iter().any(|view| {
                     (view.read || view.write)
@@ -515,7 +537,9 @@ fn software_fragment(primitive:SoftwarePrimitive, row:u32, triangle:RasterTriang
         } else {
             include_str!("draw_parallel.wgsl")
         };
-        let input_source = if let Some((vertex, mode)) = inline_vertex.zip(key.inline_vertex) {
+        let input_source = if let Some(producer) = resident_source {
+            std::borrow::Cow::Owned(producer)
+        } else if let Some((vertex, mode)) = inline_vertex.zip(key.inline_vertex) {
             std::borrow::Cow::Owned(inline::shader_source(draw, vertex, mode))
         } else {
             std::borrow::Cow::Borrowed(include_str!("draw/captured_vertices.wgsl"))
@@ -803,6 +827,16 @@ impl Renderer {
         })
     }
 
+    fn resident_mesh_group_limit(&self) -> u32 {
+        let limit = self
+            .limits
+            .max_storage_buffer_binding_size
+            .min(self.limits.max_buffer_size)
+            .min(RESIDENT_MESH_POOL_BYTES);
+        (limit / crate::webgpu::tessellation::RESIDENT_MESH_BYTES)
+            .min(u64::from(self.limits.max_compute_workgroups_per_dimension)) as u32
+    }
+
     pub(in crate::webgpu) fn can_inline_software_indirect(&self, draw: &Draw<'_>) -> bool {
         self.software_inline_mode(draw).is_some()
     }
@@ -817,7 +851,6 @@ impl Renderer {
             return None;
         };
         if draw.geometry.is_some()
-            || draw.tessellation.is_some()
             || draw.raster.fill != FillMode::Solid
             || draw.pipeline.selects_viewport()
             || draw.pipeline.requires_serial_pixel_fences()
@@ -850,6 +883,16 @@ impl Renderer {
                 <= self.limits.max_sampled_textures_per_shader_stage
         };
         let indexed = draw.indices.is_some();
+        if let Some(tessellation) = draw.tessellation {
+            let pooled = tessellation.pipeline.hull.resident_uses_pool();
+            let mode = inline::Mode::Tessellation { pooled };
+            return (!indexed
+                && draw.pipeline_statistics.is_empty()
+                && tessellation.pipeline.resident_vertex.is_some()
+                && (!pooled || self.resident_mesh_group_limit() != 0)
+                && fits(mode))
+            .then_some(mode);
+        }
         let SoftwareVertex::Guest(vertex) = vertex else {
             return None;
         };
@@ -1198,13 +1241,42 @@ impl Renderer {
             tile
         };
         let paged = tile(scissor.top).bottom < scissor.bottom;
+        let mesh_pool = inline_mode == Some(inline::Mode::Tessellation { pooled: true });
+        let pool_groups = if mesh_pool {
+            self.resident_mesh_group_limit()
+        } else {
+            0
+        };
         let workgroups = |rows: u32| {
             if serial {
                 [1, 1, 1]
+            } else if mesh_pool {
+                [
+                    width
+                        .div_ceil(8)
+                        .saturating_mul(rows.div_ceil(8))
+                        .min(pool_groups),
+                    1,
+                    1,
+                ]
             } else {
                 [width.div_ceil(8), rows.div_ceil(8), 1]
             }
         };
+        let pool = (mesh_pool && width != 0 && height != 0).then(|| {
+            let bytes =
+                u64::from(workgroups(height)[0]) * crate::webgpu::tessellation::RESIDENT_MESH_BYTES;
+            let cached = &mut self.software.draw.resident_mesh_pool;
+            if cached.as_ref().is_none_or(|buffer| buffer.size() < bytes) {
+                *cached = Some(self.device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("Direct3D resident tessellation mesh workspace"),
+                    size: bytes,
+                    usage: wgpu::BufferUsages::STORAGE,
+                    mapped_at_creation: false,
+                }));
+            }
+            cached.as_ref().unwrap().clone()
+        });
         let mut guarded = None;
         let mut guarded_tiles = HashMap::new();
         if let Some(predicate) = draw.predicate {
@@ -1217,7 +1289,7 @@ impl Renderer {
                     let tile = tile(top);
                     let groups = workgroups(tile.bottom - tile.top);
                     if let std::collections::hash_map::Entry::Vacant(entry) =
-                        guarded_tiles.entry(groups[1])
+                        guarded_tiles.entry(groups)
                     {
                         entry.insert(guard(groups)?);
                     }
@@ -1493,9 +1565,9 @@ impl Renderer {
                     (2, color_words),
                     (3, depth_words),
                     (4, tile_config.as_ref().unwrap_or(&config)),
-                    (0, output),
+                    (0, pool.as_ref().unwrap_or(output)),
                 ];
-                let buffers = &standard_bindings[..5 - usize::from(inline_vertex)];
+                let buffers = &standard_bindings[..5 - usize::from(inline_vertex && !mesh_pool)];
                 bind(
                     &self.device,
                     &mut pass,
@@ -1509,7 +1581,7 @@ impl Renderer {
                     pass.set_bind_group(1, &resources.group, &[]);
                 }
                 let [x, y, z] = workgroups(tile.bottom - tile.top);
-                let indirect = guarded.as_ref().or_else(|| guarded_tiles.get(&y));
+                let indirect = guarded.as_ref().or_else(|| guarded_tiles.get(&[x, y, z]));
                 if let Some(indirect) = indirect {
                     pass.dispatch_workgroups_indirect(indirect, 0);
                 } else {

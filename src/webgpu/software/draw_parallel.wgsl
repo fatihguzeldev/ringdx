@@ -1,5 +1,6 @@
 @compute @workgroup_size(8, 8)
 fn software_draw(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invocation_index) lane_index: u32) {
+    software_begin_workgroup(lane_index);
     let passed = software_pixel(id.xy);
     if draw_params.draw_state.w != 0u {
         if SOFTWARE_INLINE_VERTEX {

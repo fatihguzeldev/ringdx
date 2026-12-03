@@ -50,6 +50,10 @@ fn software_raster_rows() -> u32 {
     return primitive_count();
 }
 fn software_instances() -> u32 { return captured_arguments[1]; }
+fn software_raster_shape(pixel_live: bool) -> vec2u {
+    return select(vec2u(0u), vec2u(software_raster_rows(), software_instances()), pixel_live);
+}
+fn software_begin_workgroup(lane: u32) {}
 
 fn software_vertex(primitive: u32, corner: u32, slot: u32) -> vec4u {
     return inline_vertices[inline_order[min(corner, SOFTWARE_CORNERS - 1u)]][slot];
@@ -57,6 +61,7 @@ fn software_vertex(primitive: u32, corner: u32, slot: u32) -> vec4u {
 
 fn inline_primitive_id(row: u32) -> u32 { return inline_current_id; }
 fn software_measure_clipping() -> bool { return inline_count_clipping; }
+fn software_raster_begin(row: u32, instance: u32) -> u32 { return 1u; }
 
 fn inline_set_order(first: u32) {
     inline_order = (vec3u(first) + vec3u(0u, 1u, 2u)) % vec3u(SOFTWARE_CORNERS);
@@ -70,7 +75,7 @@ fn inline_shade(raw: u32, slot: u32, instance: u32) {
     inline_vertices[slot] = dx_software_vertex(software_inline_inputs(vec2u(raw + bias, raw), instance));
 }
 
-fn software_raster_primitive(item: u32, row: u32, instance: u32) -> SoftwarePrimitive {
+fn software_raster_primitive(item: u32, row: u32, instance: u32, subprimitive: u32) -> SoftwarePrimitive {
     inline_emitted = false;
     if SOFTWARE_INLINE_INDEXED {
         if row == 0u {

@@ -19,6 +19,12 @@ pub(super) struct Duplication {
     source: Rc<CaptureSession>,
 }
 
+impl Drop for Duplication {
+    fn drop(&mut self) {
+        self.source.close();
+    }
+}
+
 pub(super) struct GuestCaptureAcquire {
     acquire: CaptureAcquire,
     observation: CapturePoll,

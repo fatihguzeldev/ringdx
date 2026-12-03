@@ -117,6 +117,7 @@ impl CaptureSessions {
             pending: Cell::new(false),
             frame: RefCell::new(None),
             mapping: Cell::new(None),
+            closed: BlitCompletion::default(),
         })
     }
 }
@@ -132,6 +133,7 @@ pub(crate) struct CaptureSession {
     pending: Cell<bool>,
     frame: RefCell<Option<Box<CaptureFrame>>>,
     mapping: Cell<Option<u64>>,
+    closed: BlitCompletion,
 }
 
 impl CaptureSession {
@@ -174,13 +176,31 @@ impl CaptureSession {
     }
 
     fn check_live(&self) -> Result<()> {
-        if !self.monitor.is_connected()
+        if self.closed.is_complete()
+            || !self.monitor.is_connected()
             || self.device.check_live().is_err()
             || self.source.description() != self.desc
         {
             return Err(Error::ACCESS_LOST);
         }
         Ok(())
+    }
+
+    pub fn close(&self) {
+        if self.closed.is_complete() {
+            return;
+        }
+        {
+            let mut applications = self.sessions.0.borrow_mut();
+            if let Some(outputs) = applications.get_mut(&self.process) {
+                outputs.retain(|&output| output != self.monitor.output_identity());
+                if outputs.is_empty() {
+                    applications.remove(&self.process);
+                }
+            }
+        }
+        self.frame.borrow_mut().take();
+        self.closed.complete();
     }
 
     fn validate_frame(&self, frame: &mut CaptureFrame) -> Result<()> {
@@ -227,13 +247,7 @@ impl CaptureSession {
 
 impl Drop for CaptureSession {
     fn drop(&mut self) {
-        let mut applications = self.sessions.0.borrow_mut();
-        if let Some(outputs) = applications.get_mut(&self.process) {
-            outputs.retain(|&output| output != self.monitor.output_identity());
-            if outputs.is_empty() {
-                applications.remove(&self.process);
-            }
-        }
+        self.close();
     }
 }
 
@@ -272,8 +286,11 @@ impl CaptureAcquire {
                             .retirement_notice()
                             .ok_or(Error::ACCESS_LOST)?;
                         let mut available = pin!(receipt.wait_or(&retirement));
+                        let mut closed = pin!(self.source.closed.wait());
                         poll_fn(|cx| {
-                            if available.as_mut().poll(cx).is_ready() {
+                            if closed.as_mut().poll(cx).is_ready() {
+                                Poll::Ready(Err(Error::ACCESS_LOST))
+                            } else if available.as_mut().poll(cx).is_ready() {
                                 Poll::Ready(Ok(()))
                             } else if deadline.as_mut().poll(cx).is_ready() {
                                 Poll::Ready(Err(Error::WAIT_TIMEOUT))

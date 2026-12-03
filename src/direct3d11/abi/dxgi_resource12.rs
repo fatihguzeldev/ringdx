@@ -66,14 +66,8 @@ impl Process {
                 let access =
                     SharedResourceAccess::from_raw(args.u32(1)).ok_or(Error::INVALID_CALL)?;
                 let name = (args[2] != 0)
-                    .then(|| read_name(host, args[2]))
+                    .then(|| read_name(host, args[2], dxgi::Error::UNSUPPORTED.into()))
                     .transpose()?;
-                if name
-                    .as_ref()
-                    .is_some_and(|name| name.contains(&(b'\\' as u16)))
-                {
-                    return Err(dxgi::Error::UNSUPPORTED.into());
-                }
                 self.dxgi_shared_handles
                     .try_reserve(1)
                     .map_err(|_| Error::OUT_OF_MEMORY)?;
@@ -141,10 +135,7 @@ impl Process {
         let texture = if by_name {
             let access =
                 SharedResourceAccess::from_raw(args.u32(1)).ok_or(Error::INVALID_ARGUMENT)?;
-            let name = read_name(host, args[0])?;
-            if name.contains(&(b'\\' as u16)) {
-                return Err(super::NOT_IMPLEMENTED);
-            }
+            let name = read_name(host, args[0], super::NOT_IMPLEMENTED)?;
             self.shared_textures
                 .open_resource_by_name(device, &name, access)?
         } else {
@@ -170,19 +161,29 @@ impl Process {
     }
 }
 
-fn read_name(host: &impl Host, pointer: u64) -> Result<Vec<u16>> {
+fn read_name(host: &impl Host, pointer: u64, unscoped: Error) -> Result<Vec<u16>> {
+    const MAX_NAME: usize = 260;
+    let local = b"Local\\".map(u16::from);
     let mut units = Vec::new();
-    for index in 0..=260 {
-        let address = pointer.checked_add(index * 2).ok_or(super::POINTER)?;
+    for index in 0..=MAX_NAME + local.len() {
+        let address = pointer
+            .checked_add(index as u64 * 2)
+            .ok_or(super::POINTER)?;
         let unit = u16::from_le_bytes(memory::read(host, address)?);
-        if unit == 0 && !units.is_empty() {
+        if unit == 0 {
+            if units.starts_with(&local) {
+                units.drain(..local.len());
+            }
+            if units.contains(&(b'\\' as u16)) {
+                return Err(unscoped);
+            }
+            if units.is_empty() || units.len() > MAX_NAME {
+                return Err(Error::INVALID_ARGUMENT);
+            }
             return Ok(units);
-        }
-        if unit == 0 || index == 260 {
-            return Err(Error::INVALID_ARGUMENT);
         }
         units.try_reserve(1).map_err(|_| Error::OUT_OF_MEMORY)?;
         units.push(unit);
     }
-    unreachable!()
+    Err(Error::INVALID_ARGUMENT)
 }

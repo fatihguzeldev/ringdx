@@ -1,6 +1,6 @@
 use super::*;
 use crate::graphics::Rect;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 
 fn address(guest: &Guest, offset: usize) -> u64 {
     let end = offset + memory::pointer_bytes(guest);
@@ -182,7 +182,7 @@ fn dxgi_gdi_lease_keeps_access_exclusive_and_publishes_tracked_damage() {
 #[derive(Default)]
 pub(super) struct TestDesktop {
     sequence: Cell<u64>,
-    available: crate::graphics::BlitCompletion,
+    available: RefCell<crate::graphics::BlitCompletion>,
 }
 
 impl dxgi::CaptureSource for Rc<TestDesktop> {
@@ -203,7 +203,7 @@ impl dxgi::CaptureSource for Rc<TestDesktop> {
     fn poll(&self, after: u64) -> dxgi::Result<dxgi::CapturePoll> {
         let sequence = self.sequence.get();
         if sequence <= after {
-            return Ok(dxgi::CapturePoll::Pending(self.available.clone()));
+            return Ok(dxgi::CapturePoll::Pending(self.available.borrow().clone()));
         }
         let image = crate::graphics::Image::new(2, 2, crate::graphics::PixelFormat::Argb8888)?;
         image.replace_bytes(&[27; 16])?;
@@ -313,7 +313,7 @@ fn desktop_duplication_parks_without_holding_guest_and_publishes_one_frame() {
         let required = host.base + 232;
         let dirty = host.base + 248;
         desktop.sequence.set(1);
-        desktop.available.complete();
+        desktop.available.take().complete();
         let std::task::Poll::Ready(reply) = parked.poll(&mut context) else {
             panic!("capture event did not resume the guest")
         };
@@ -373,6 +373,28 @@ fn desktop_duplication_parks_without_holding_guest_and_publishes_one_frame() {
             ready(process.invoke(&mut host, &mut backend, duplication, 8, &zero)),
             Err(dxgi::Error::WAIT_TIMEOUT.into())
         );
+        let mut closing =
+            std::pin::pin!(process.prepare_desktop_acquire(&host, call).unwrap().wait());
+        assert!(closing.as_mut().poll(&mut context).is_pending());
+        assert_eq!(
+            ready(process.invoke(&mut host, &mut backend, duplication, 2, &[])),
+            Ok(0)
+        );
+        let std::task::Poll::Ready(reply) = closing.poll(&mut context) else {
+            panic!("releasing the final duplication reference did not wake acquisition");
+        };
+        assert_eq!(
+            reply.finish(&mut process, &mut host).unwrap().value,
+            ReturnValue::HResult(dxgi::Error::ACCESS_LOST.0)
+        );
+        ready(process.invoke(
+            &mut host,
+            &mut backend,
+            output,
+            22,
+            &[device, duplication_out],
+        ))
+        .unwrap();
     }
 }
 
@@ -426,6 +448,11 @@ fn versioned_shared_resource_calls_preserve_rights_and_guest_identity() {
         let resource_iid = host.store(160, &Interface::DxgiResource1.iid());
         let texture_iid = host.store(176, &Interface::Texture2D.iid());
         let name = host.store(192, &[b'r', 0, b'x', 0, 0, 0]);
+        let local = "Local\\rx\0"
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect::<Vec<_>>();
+        let local = host.store(224, &local);
         ready(process.invoke(&mut host, &mut backend, source, 5, &[desc, 0, texture_out])).unwrap();
         let texture = address(&host, 32);
         ready(process.invoke(
@@ -474,7 +501,7 @@ fn versioned_shared_resource_calls_preserve_rights_and_guest_identity() {
             &mut backend,
             resource,
             13,
-            &[0, read, name, handle_out],
+            &[0, read, local, handle_out],
         ))
         .unwrap();
         let handle = address(&host, 56);
@@ -505,7 +532,7 @@ fn versioned_shared_resource_calls_preserve_rights_and_guest_identity() {
                 49,
                 &[name, 1, texture_iid, other_out]
             )),
-            Err(dxgi::Error::ACCESS_DENIED.into())
+            Err(Error(0x8007_0005))
         );
         ready(process.invoke(
             &mut host,

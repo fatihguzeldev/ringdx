@@ -248,6 +248,7 @@ impl DrawBindings {
         source: &wgpu::Buffer,
         offset: u64,
         (mode, buffer_modes): (Mode, [PixelBufferArena; 5]),
+        pending_arena: &mut Option<Rc<InlineArena>>,
     ) -> Result<Self> {
         let size = if draw.indices.is_some() { 20 } else { 16 };
         let aligned = offset.is_multiple_of(u64::from(
@@ -391,7 +392,13 @@ impl DrawBindings {
             }
         }
         if let Some(arena) = mode.arena() {
-            bindings.arena = Some(prepare_input_arena(renderer, draw, arena, encoder)?);
+            bindings.arena = Some(prepare_input_arena(
+                renderer,
+                draw,
+                arena,
+                encoder,
+                pending_arena,
+            )?);
             return Ok(bindings);
         }
         let mut values = Vec::new();
@@ -509,19 +516,18 @@ pub(in crate::webgpu) fn prepare_input_arena(
     draw: &Draw<'_>,
     arena: InlineArenaMode,
     encoder: &mut wgpu::CommandEncoder,
+    pending: &mut Option<Rc<InlineArena>>,
 ) -> Result<Rc<InlineArena>> {
     let layouts = input_layouts(draw);
-    let cached = renderer
-        .software
-        .draw
-        .inline_arena
-        .as_ref()
-        .filter(|prepared| prepared.matches(draw, layouts, arena));
+    let cached = pending
+        .iter()
+        .chain(&renderer.software.draw.inline_arena)
+        .find(|prepared| prepared.matches(draw, layouts, arena));
     if let Some(cached) = cached {
         return Ok(cached.clone());
     }
     let prepared = Rc::new(renderer.software_inline_arena(draw, layouts, arena, encoder)?);
-    renderer.software.draw.inline_arena = Some(prepared.clone());
+    *pending = Some(prepared.clone());
     Ok(prepared)
 }
 

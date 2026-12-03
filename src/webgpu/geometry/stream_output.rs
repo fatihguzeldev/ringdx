@@ -11,7 +11,7 @@ use crate::{
             self,
             capture_buffers::{Paging, texture_layout},
         },
-        modern::InlineArenaMode,
+        modern::{InlineArena, InlineArenaMode},
         software::{capture_fetch_source, prepare_input_arena},
     },
 };
@@ -357,8 +357,16 @@ impl Renderer {
         offset: u64,
     ) -> Result<()> {
         let mut encoder = self.device.create_command_encoder(&Default::default());
-        let writes = self.encode_geometry_stream_packet(&mut encoder, draw, arguments, offset)?;
+        let mut pending = None;
+        let writes = self.encode_geometry_stream_packet(
+            &mut encoder,
+            draw,
+            arguments,
+            offset,
+            &mut pending,
+        )?;
         self.queue.submit([encoder.finish()]);
+        self.publish_inline_arena(pending);
         for memory in writes {
             self.mark_buffer_memory_written(&memory);
         }
@@ -371,6 +379,7 @@ impl Renderer {
         draw: &Draw<'_>,
         arguments: &wgpu::Buffer,
         offset: u64,
+        pending_arena: &mut Option<Rc<InlineArena>>,
     ) -> Result<Vec<BufferMemory>> {
         let plan = CapturePlan::new(self, draw).ok_or(RenderError::Unsupported)?;
         let CapturePlan {
@@ -484,7 +493,7 @@ impl Renderer {
             queries.push((scope, self.realize_buffer_memory(scope)?, 2, 4));
         }
         let inputs = inputs
-            .map(|mode| prepare_input_arena(self, draw, mode, encoder))
+            .map(|mode| prepare_input_arena(self, draw, mode, encoder, pending_arena))
             .transpose()?;
         let state = self
             .geometry

@@ -1240,6 +1240,12 @@ impl Renderer {
             as u32
     }
 
+    pub(in crate::webgpu) fn publish_inline_arena(&mut self, pending: Option<Rc<InlineArena>>) {
+        if pending.is_some() {
+            self.software.draw.inline_arena = pending;
+        }
+    }
+
     pub(in crate::webgpu) fn can_inline_software_indirect(&self, draw: &Draw<'_>) -> bool {
         self.software_inline_mode(draw).is_some()
     }
@@ -1834,6 +1840,7 @@ impl Renderer {
         }
         let mut encoder = self.device.create_command_encoder(&Default::default());
         let mut raster_packet = None;
+        let mut pending_arena = None;
         let stream_writes = if first_layer
             && let Some((source, offset)) = inline_arguments
             && let Some(geometry) = draw
@@ -1853,7 +1860,13 @@ impl Renderer {
                     break;
                 }
             }
-            self.encode_geometry_stream_packet(&mut encoder, draw, source, offset)?
+            self.encode_geometry_stream_packet(
+                &mut encoder,
+                draw,
+                source,
+                offset,
+                &mut pending_arena,
+            )?
         } else {
             Vec::new()
         };
@@ -1869,6 +1882,7 @@ impl Renderer {
                     source,
                     offset,
                     (inline_mode.unwrap(), buffer_arena),
+                    &mut pending_arena,
                 )
             })
             .transpose()?;
@@ -2289,6 +2303,7 @@ impl Renderer {
             typed.copy_out(&mut encoder);
         }
         self.queue.submit([encoder.finish()]);
+        self.publish_inline_arena(pending_arena);
         for memory in stream_writes {
             self.mark_buffer_memory_written(&memory);
         }

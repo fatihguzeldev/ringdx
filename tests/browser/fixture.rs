@@ -67,6 +67,7 @@ mod browser {
     include!("modern_streams.rs");
     include!("modern_compute.rs");
     include!("modern_extended_uavs.rs");
+    include!("modern_wide_typed_uavs.rs");
     include!("modern_compute_coherence.rs");
     include!("modern_compute_srvs.rs");
     include!("modern_pipeline_statistics.rs");

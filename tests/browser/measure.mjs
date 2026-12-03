@@ -504,6 +504,34 @@ async function verifyMultibankUavs(setup) {
   }
 }
 
+async function verifyPackedTypedUavLoads(setup) {
+  const language = Object.getPrototypeOf(navigator.gpu.wgslLanguageFeatures);
+  const keys = language.keys;
+  language.keys = function* () {
+    for (const feature of keys.call(this))
+      if (feature !== "readonly_and_readwrite_storage_textures") yield feature;
+  };
+  let probe;
+  try {
+    probe = await setup(document.createElement("canvas"));
+  } finally {
+    language.keys = keys;
+  }
+  const create = GPUDevice.prototype.createBuffer;
+  let packedBuffers = 0;
+  GPUDevice.prototype.createBuffer = function (descriptor) {
+    if (descriptor.label === "Direct3D typed atomic UAV contents") ++packedBuffers;
+    return create.call(this, descriptor);
+  };
+  try {
+    await verify(probe, "verify_d3d11_wide_typed_uavs");
+    if (packedBuffers === 0) throw Error("Mandatory typed UAV loads did not use packed storage");
+  } finally {
+    GPUDevice.prototype.createBuffer = create;
+    probe.free();
+  }
+}
+
 async function verifyLimitedD3d11FeatureLevels(setup) {
   const computeThreads = 256;
   const storageBytes = 128 << 20;
@@ -980,6 +1008,8 @@ async function run() {
   await verify(candidate, "verify_d3d11_opaque_vertex_uav");
   await verify(candidate, "verify_d3d11_ordered_attachment_layers");
   await verify(candidate, "verify_d3d11_extended_uav_slots", false);
+  await verify(candidate, "verify_d3d11_wide_typed_uavs");
+  await verifyPackedTypedUavLoads(setup);
   await verifyMultibankUavs(setup);
   await verifyCountedUavBindings(candidate);
   await verify(candidate, "verify_d3d11_linked_shader_tables");

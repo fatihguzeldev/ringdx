@@ -655,6 +655,37 @@ pub fn extended_texture_uav_shader(pixel: bool, slot: u32, value: u32) -> Vec<u8
 }
 
 #[allow(dead_code)]
+pub fn wide_typed_uav_copy_shader(pixel: bool) -> Vec<u8> {
+    let mut code = Vec::new();
+    for slot in 0..64 {
+        let dimension = if slot % 2 == 0 { 3 } else { 8 };
+        let component = [0x4444, 0x3333, 0x5555][slot as usize % 3];
+        code.extend([
+            0x0400_009c | (dimension << 11),
+            0x0011_e000,
+            slot,
+            component,
+        ]);
+    }
+    code.extend([0x0200_0068, 1]);
+    if !pixel {
+        code.extend([0x0400_009b, 1, 1, 1]);
+    }
+    let source = u32::from(pixel);
+    for slot in 0..64 {
+        let layer = slot % 2;
+        #[rustfmt::skip]
+        let copy = [
+            0x0a00_00a3, 0x0010_00f2, 0, 0x4002, source, 0, layer, 0, 0x0011_ee46, slot,
+            0x0a00_00a4, 0x0011_e0f2, slot, 0x4002, source + 1, 0, layer, 0, 0x0010_0e46, 0,
+        ];
+        code.extend(copy);
+    }
+    code.push(0x0100_003e);
+    shader(if pixel { 0x50 } else { 0x0005_0050 }, &[], &[], &code)
+}
+
+#[allow(dead_code)]
 pub fn compute_add_structured_word(value: u32) -> Vec<u8> {
     #[rustfmt::skip]
     let instructions = [

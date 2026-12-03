@@ -57,6 +57,7 @@ const profiles = {
   mutation: ["workloads.mjs", "mutation-samples.json", 10, 30],
   dd: ["dd_workloads.mjs", "dd-samples.json", 3, 30],
   presentation: ["present_workloads.mjs", "present-samples.json", 10, 1000],
+  "dxgi-history": ["dxgi_history_workload.mjs", "dxgi-history-samples.json", 8, 40],
   programmed: ["programmed_workloads.mjs", "programmed-samples.json", 3, 30],
   execute: ["execute_workload.mjs", "execute-samples.json", 3, 30],
   "typed-atomic": ["typed-atomic-workloads.mjs", "typed-atomic-samples.json", 0, 1],

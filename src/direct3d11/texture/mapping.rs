@@ -4,15 +4,32 @@ use super::{
 };
 use crate::{
     direct3d11::MapMode,
-    graphics::{Image, ImageMapping, PixelFormat, Renderer},
+    graphics::{Image, ImageMapping, PixelFormat, Renderer, VideoFormat},
 };
 
 pub struct TextureMapping {
     device: Device,
-    native: ImageMapping,
+    native: TextureMappingStorage,
     mode: MapMode,
     row_pitch: u32,
     format: PixelFormat,
+}
+
+enum TextureMappingStorage {
+    Direct(ImageMapping),
+    Video {
+        planes: Vec<VideoPlaneMapping>,
+        bytes: Vec<u8>,
+    },
+}
+
+struct VideoPlaneMapping {
+    image: ImageMapping,
+    offset: usize,
+    pitch: usize,
+    image_pitch: usize,
+    row_bytes: usize,
+    rows: usize,
 }
 
 pub struct VolumeMapping {
@@ -153,20 +170,43 @@ impl TextureMapping {
     }
 
     pub fn bytes(&self) -> Option<&[u8]> {
-        matches!(self.mode, MapMode::Read | MapMode::ReadWrite).then(|| self.native.bytes())
+        matches!(self.mode, MapMode::Read | MapMode::ReadWrite).then(|| match &self.native {
+            TextureMappingStorage::Direct(mapping) => mapping.bytes(),
+            TextureMappingStorage::Video { bytes, .. } => bytes.as_slice(),
+        })
     }
 
     pub fn bytes_mut(&mut self) -> Option<&mut [u8]> {
-        (self.mode != MapMode::Read).then(|| self.native.bytes_mut())
+        (self.mode != MapMode::Read).then(|| match &mut self.native {
+            TextureMappingStorage::Direct(mapping) => mapping.bytes_mut(),
+            TextureMappingStorage::Video { bytes, .. } => bytes.as_mut_slice(),
+        })
     }
 
-    pub fn unmap(mut self) -> Result<()> {
+    pub fn unmap(self) -> Result<()> {
         self.device.dxgi_device().check_live()?;
         if self.mode == MapMode::Read {
             return Ok(());
         }
-        reorder_depth_bytes(self.format, self.native.bytes_mut(), true);
-        self.native.commit().map_err(image_error)
+        match self.native {
+            TextureMappingStorage::Direct(mut mapping) => {
+                reorder_depth_bytes(self.format, mapping.bytes_mut(), true);
+                mapping.commit().map_err(image_error)
+            }
+            TextureMappingStorage::Video { planes, bytes } => {
+                for mut plane in planes {
+                    let output = plane.image.bytes_mut();
+                    for row in 0..plane.rows {
+                        let from = plane.offset + row * plane.pitch;
+                        let to = row * plane.image_pitch;
+                        output[to..to + plane.row_bytes]
+                            .copy_from_slice(&bytes[from..from + plane.row_bytes]);
+                    }
+                    plane.image.commit().map_err(image_error)?;
+                }
+                Ok(())
+            }
+        }
     }
 }
 
@@ -268,6 +308,11 @@ impl ImmediateContext {
         if !allowed || !self.0.same_object(&texture.device) {
             return Err(Error::INVALID_ARGUMENT);
         }
+        if let PixelFormat::Video(format) = texture.format() {
+            return self
+                .map_video_texture(renderer, texture, (mip, layer), mode, do_not_wait, format)
+                .await;
+        }
         let image = texture
             .storage
             .subresource(mip, layer)
@@ -296,10 +341,104 @@ impl ImmediateContext {
         self.context_state().texture_mapped(image);
         Ok(TextureMapping {
             device: self.0.clone(),
-            native,
+            native: TextureMappingStorage::Direct(native),
             mode,
             row_pitch: image.pitch(),
             format,
+        })
+    }
+
+    async fn map_video_texture(
+        &self,
+        renderer: &mut impl Renderer,
+        texture: &Texture2D,
+        (mip, layer): (u32, u32),
+        mode: MapMode,
+        do_not_wait: bool,
+        format: VideoFormat,
+    ) -> Result<TextureMapping> {
+        let super::TextureStorage::Owned(owned) = &texture.storage else {
+            return Err(Error::INVALID_ARGUMENT);
+        };
+        if layer >= owned.layers || mip >= owned.desc.mip_levels {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        let image = |index| {
+            &owned
+                .video_plane_images(index, mip, layer..layer + 1)
+                .unwrap()[0]
+        };
+        let indices = || 0..format.plane_count();
+        if indices().any(|i| image(i).leased()) {
+            return Err(Error::INVALID_CALL);
+        }
+        let discard = mode == MapMode::WriteDiscard;
+        if discard {
+            self.flush(renderer)?;
+        } else {
+            for plane in indices().map(image).filter(|image| !image.cpu_is_current()) {
+                if do_not_wait {
+                    return Err(Error::WAS_STILL_DRAWING);
+                }
+                renderer
+                    .synchronize_image(plane)
+                    .await
+                    .map_err(|err| self.0.render_error(err))?;
+                self.0.dxgi_device().check_live()?;
+            }
+        }
+        let width = (owned.desc.width >> mip).max(1);
+        let height = (owned.desc.height >> mip).max(1);
+        let row_pitch = image(0).pitch();
+        let len = if format.plane_count() == 1 {
+            row_pitch.checked_mul(height)
+        } else {
+            format.data_size(width, height, row_pitch)
+        }
+        .ok_or(Error::OUT_OF_MEMORY)? as usize;
+        let mut bytes = Vec::new();
+        bytes
+            .try_reserve_exact(len)
+            .map_err(|_| Error::OUT_OF_MEMORY)?;
+        bytes.resize(len, 0);
+        let mut planes = Vec::new();
+        planes
+            .try_reserve_exact(format.plane_count())
+            .map_err(|_| Error::OUT_OF_MEMORY)?;
+        for index in indices() {
+            let plane = image(index);
+            let mapping = plane
+                .lock_region(plane.bounds(), discard)
+                .map_err(image_error)?;
+            let layout = format.plane_data(index, height, row_pitch).unwrap();
+            let row_bytes = plane.format().row_bytes(plane.width()).unwrap() as usize;
+            let image_pitch = plane.pitch() as usize;
+            let pitch = layout.pitch as usize;
+            let offset = layout.offset as usize;
+            let rows = plane.height() as usize;
+            for row in 0..rows {
+                let from = row * image_pitch;
+                let to = offset + row * pitch;
+                bytes[to..to + row_bytes].copy_from_slice(&mapping.bytes()[from..from + row_bytes]);
+            }
+            planes.push(VideoPlaneMapping {
+                image: mapping,
+                offset,
+                pitch,
+                image_pitch,
+                row_bytes,
+                rows,
+            });
+        }
+        for plane in indices().map(image) {
+            self.context_state().texture_mapped(plane);
+        }
+        Ok(TextureMapping {
+            device: self.0.clone(),
+            native: TextureMappingStorage::Video { planes, bytes },
+            mode,
+            row_pitch,
+            format: PixelFormat::Video(format),
         })
     }
 }

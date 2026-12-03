@@ -6174,8 +6174,9 @@ pub fn compute_texture_atomics_with_typed_stores() -> Vec<u8> {
         0x0800_0036, 0x0010_00f2, 1, 0x4002, 0, 0, 0, 0,
         0x0c00_00b4, 0x0010_0012, 0, 0x0011_e000, 7, 0x4002, 8191, 8191, 2, 0, 0x4001, 9,
         0x0d00_00a4, 0x0011_e0f2, 7, 0x4002, 0, 0, 0, 0, 0x4002, 55, 0, 0, 0,
+        0x0a00_00a3, 0x0010_0022, 0, 0x4002, 0, 0, 0, 0, 0x0011_e006, 3, // read-only u3
     ]);
-    for slot in 3..7 {
+    for slot in 4..7 {
         #[rustfmt::skip]
         code.extend([
             0x0a00_00a3, 0x0010_0012, 1, 0x4002, 0, 0, 0, 0, 0x0011_ee46, slot,
@@ -6185,7 +6186,8 @@ pub fn compute_texture_atomics_with_typed_stores() -> Vec<u8> {
         ]);
     }
     for slot in 0..3 {
-        code.extend([0x0700_00a6, 0x0011_e012, slot, 0x4001, 0, 0x0010_000a, 0]);
+        let value = if slot == 1 { 0x0010_001a } else { 0x0010_000a };
+        code.extend([0x0700_00a6, 0x0011_e012, slot, 0x4001, 0, value, 0]);
     }
     code.push(0x0100_003e);
     shader(0x0005_0050, &[], &[], &code)

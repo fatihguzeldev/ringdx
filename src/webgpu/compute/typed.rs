@@ -708,8 +708,15 @@ impl<'a> Inputs<'a> {
     ) -> Result<Resources> {
         let mut layers = Vec::new();
         let mut metadata = atomic::Metadata::default();
-        let atomics = (self.atomic_buffer_count() != 0)
-            .then(|| atomic::Arena::new(renderer, &self.atomics, &self.views, &mut metadata));
+        let atomics = (self.atomic_buffer_count() != 0).then(|| {
+            atomic::Arena::new(
+                renderer,
+                &self.atomics,
+                &self.views,
+                bindings,
+                &mut metadata,
+            )
+        });
         let mut views = Vec::new();
         for binding in bindings {
             let slot = binding.slot as usize;

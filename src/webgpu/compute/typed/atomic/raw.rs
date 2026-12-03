@@ -33,6 +33,7 @@ pub(super) struct Request {
     pub pitch: u32,
     pub padded_pitch: u32,
     pub packing: Packing,
+    pub write: bool,
 }
 
 pub(super) struct Copies {
@@ -134,7 +135,11 @@ impl Copies {
     }
 
     pub(super) fn encode(&self, encoder: &mut wgpu::CommandEncoder, copy_in: bool) {
-        for Command { request, bindings } in &self.commands {
+        for Command { request, bindings } in self
+            .commands
+            .iter()
+            .filter(|command| copy_in || command.request.write)
+        {
             let mut texture = request.texture.as_image_copy();
             texture.origin.y = request.y;
             let buffer = wgpu::TexelCopyBufferInfo {

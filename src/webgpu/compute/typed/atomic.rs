@@ -3,7 +3,7 @@ use crate::{
     graphics::{RenderError, modern::StorageTexture},
     shaders::dxbc::{
         AtomicTexturePages, STORAGE_TEXTURE_ATOMIC_DATA_BASE, STORAGE_TEXTURE_ATOMIC_MAX_BUFFERS,
-        atomic_texture_buffer_count,
+        StorageTextureUse, atomic_texture_buffer_count,
     },
 };
 
@@ -129,6 +129,7 @@ struct CopyRegion {
     extent: wgpu::Extent3d,
     pitch: u32,
     y: u32,
+    write: bool,
 }
 
 impl Arena {
@@ -136,6 +137,7 @@ impl Arena {
         renderer: &Renderer,
         plan: &Plan,
         views: &[Option<StorageTexture<'_>>; 8],
+        bindings: &[StorageTextureUse],
         metadata: &mut Metadata,
     ) -> Self {
         let data: Vec<_> = plan
@@ -155,9 +157,13 @@ impl Arena {
         let mut planes = Vec::new();
         let mut compact = Vec::new();
         let mut raw = Vec::new();
+        let writable = bindings.iter().fold(0u8, |mask, binding| {
+            mask | (u8::from(binding.write) << binding.slot)
+        });
         for (slot, group) in plan.groups.into_iter().enumerate() {
             let Some([first, _]) = group else { continue };
             let view = views[slot].unwrap();
+            let write = writable & (1 << slot) != 0;
             let (extent, _, aligned, packing) = footprint(view, plan.texel_bytes[slot]).unwrap();
             let pitch = plan.pitches[slot];
             let offset = plan.offsets[slot];
@@ -192,6 +198,7 @@ impl Arena {
                             },
                             pitch,
                             y,
+                            write,
                         });
                     } else if matches!(
                         texture.format(),
@@ -203,6 +210,7 @@ impl Arena {
                             &data[group],
                             texture,
                             [extent.width, rows, y, (offset / 4) as u32],
+                            write,
                         ));
                     } else {
                         rows = rows.min(
@@ -216,6 +224,7 @@ impl Arena {
                             pitch,
                             padded_pitch: aligned,
                             packing,
+                            write,
                             extent: wgpu::Extent3d {
                                 height: rows,
                                 ..extent
@@ -256,7 +265,7 @@ impl Arena {
     }
 
     pub(super) fn copy(&self, encoder: &mut wgpu::CommandEncoder, copy_in: bool) {
-        for planes in &self.planes {
+        for planes in self.planes.iter().filter(|region| copy_in || region.write) {
             let buffer = wgpu::TexelCopyBufferInfo {
                 buffer: &self.data[planes.group],
                 layout: wgpu::TexelCopyBufferLayout {

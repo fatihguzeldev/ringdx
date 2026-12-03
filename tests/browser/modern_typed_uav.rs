@@ -812,21 +812,23 @@ impl Probe {
                 Some(Rect { left: x, top: y, right: x + 1, bottom: y + 1 }))).map_err(js)?;
         }
         let staging = device.create_buffer(BufferDesc {
-            bind: BufferBind(0), usage: BufferUsage::Staging(CpuAccess::Read), ..desc
+            byte_width: 8, bind: BufferBind(0), usage: BufferUsage::Staging(CpuAccess::Read),
         }, None).map_err(js)?;
-        context.copy_buffer_with_renderer(renderer, &staging, &raw[0]).map_err(js)?;
+        for (index, source) in raw.iter().take(2).enumerate() {
+            context.copy_buffer_region_with_renderer(renderer, &staging, index as u32 * 4, source, 0..4).map_err(js)?;
+        }
         renderer.wait().await.map_err(js)?;
         if renderer.statistics().readbacks != readbacks || maps.call0(&JsValue::UNDEFINED)? != before_maps {
             return Err(js("Typed UAV binding pressure used an implicit readback"));
         }
         let read = context.map_texture_2d(renderer, &result, 0, 0, MapMode::Read).await.map_err(js)?;
-        if read.bytes().unwrap() != bytemuck::bytes_of(&[41u32, 30, 51, 40, 61, 50, 71, 60, 55, 18]) {
+        if read.bytes().unwrap() != bytemuck::bytes_of(&[30u32, 30, 51, 40, 61, 50, 71, 60, 55, 18]) {
             return Err(js(format!("Typed UAV binding pressure wrote {:?}", read.bytes())));
         }
         read.unmap().map_err(js)?;
         let read = context.map_buffer_with_renderer(renderer, &staging, MapMode::Read).await.map_err(js)?;
-        if read.bytes().unwrap() != 9u32.to_le_bytes() {
-            return Err(js(format!("Typed UAV binding pressure returned old value {:?}", read.bytes())));
+        if read.bytes().unwrap() != bytemuck::bytes_of(&[9u32, 30]) {
+            return Err(js(format!("Typed UAV binding pressure returned old and read-only values {:?}", read.bytes())));
         }
         read.unmap().map_err(js)
     }

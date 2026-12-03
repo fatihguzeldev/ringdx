@@ -8,6 +8,7 @@ pub(super) struct Copy {
     pipelines: [wgpu::ComputePipeline; 2],
     bindings: [wgpu::BindGroup; 2],
     groups: [u32; 2],
+    write: bool,
 }
 
 const LABEL: &str = "Direct3D compact atomic texture transfer";
@@ -19,6 +20,7 @@ impl Copy {
         data: &wgpu::Buffer,
         texture: &wgpu::Texture,
         [width, rows, start_y, offset]: [u32; 4],
+        write: bool,
     ) -> Self {
         let (index, scalar, format) = match texture.format() {
             wgpu::TextureFormat::R32Uint => (0, "u32", "r32uint"),
@@ -76,11 +78,16 @@ impl Copy {
             pipelines: pipelines.clone(),
             bindings,
             groups: [width.div_ceil(8), rows.div_ceil(8)],
+            write,
         }
     }
 
     pub(super) fn encode_all(copies: &[Self], encoder: &mut wgpu::CommandEncoder, copy_in: bool) {
-        if copies.is_empty() {
+        let mut copies = copies
+            .iter()
+            .filter(|copy| copy_in || copy.write)
+            .peekable();
+        if copies.peek().is_none() {
             return;
         }
         let index = usize::from(!copy_in);

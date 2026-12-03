@@ -570,6 +570,8 @@ async function verifyOrderedAtomicCompute(setup, adapter) {
   const createShaderModule = GPUDevice.prototype.createShaderModule;
   const createBuffer = GPUDevice.prototype.createBuffer;
   let maps = 0, ordered = 0;
+  const copyBufferToTexture = GPUCommandEncoder.prototype.copyBufferToTexture;
+  let atomicWritebacks = 0;
   const sizedAtomicBuffers = [];
   GPUBuffer.prototype.mapAsync = function (...args) {
     maps++;
@@ -583,6 +585,10 @@ async function verifyOrderedAtomicCompute(setup, adapter) {
     if (desc.label === "Direct3D typed atomic UAV contents") sizedAtomicBuffers.push(desc.size);
     return createBuffer.call(this, desc);
   };
+  GPUCommandEncoder.prototype.copyBufferToTexture = function (source, ...rest) {
+    if (source.buffer.label === "Direct3D typed atomic UAV contents") atomicWritebacks++;
+    return copyBufferToTexture.call(this, source, ...rest);
+  };
   try {
     await verify(probe, "verify_ordered_texture_atomics_compute", () => maps);
     if (ordered !== 2 || sizedAtomicBuffers.length !== 0)
@@ -590,13 +596,17 @@ async function verifyOrderedAtomicCompute(setup, adapter) {
     await verify(probe, "verify_mixed_ordered_texture_atomics", () => maps);
     if (ordered !== 3 || JSON.stringify(sizedAtomicBuffers) !== "[256]")
       throw Error("Mixed texture dispatch did not use its four texture slots and one small atomic buffer");
+    const beforeReadOnly = atomicWritebacks;
     await verify(probe, "verify_typed_uav_binding_pressure", () => maps);
     if (JSON.stringify(sizedAtomicBuffers) !== "[256,256]")
       throw Error("Typed UAV pressure did not move one small texture into the buffer arena");
+    if (atomicWritebacks !== beforeReadOnly)
+      throw Error("Typed UAV pressure copied the read-only buffer arena back to its texture");
   } finally {
     GPUBuffer.prototype.mapAsync = mapAsync;
     GPUDevice.prototype.createShaderModule = createShaderModule;
     GPUDevice.prototype.createBuffer = createBuffer;
+    GPUCommandEncoder.prototype.copyBufferToTexture = copyBufferToTexture;
     probe.free();
     gpu.destroy();
   }

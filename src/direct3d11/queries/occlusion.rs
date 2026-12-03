@@ -200,7 +200,7 @@ impl ImmediateContext {
             return Ok(true);
         };
         predicate
-            .known_passes()
+            .read_passes()
             .ok_or(Error::WAS_STILL_DRAWING)?
             .map_err(|error| self.0.render_error(error))
     }
@@ -312,6 +312,23 @@ impl ImmediateContext {
         {
             predicate.remove_scope(self.context_state(), scope);
             *state = State::Fresh;
+        }
+    }
+
+    pub(in crate::direct3d11) fn occlusion_predicate_ready(
+        &self,
+        query: &OcclusionPredicate,
+    ) -> Result<bool> {
+        self.check_predicate_owner(query)?;
+        match &*query.1.borrow() {
+            State::Fresh => Err(Error::INVALID_CALL),
+            State::Active { .. } => Ok(false),
+            State::Issued { marker, .. } => Ok(self
+                .context_state()
+                .query_order
+                .borrow_mut()
+                .occlusion
+                .available(marker)),
         }
     }
 

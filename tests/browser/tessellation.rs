@@ -272,8 +272,8 @@ impl Probe {
                 .await.map_err(js)?;
             check_pixels(&map, true)?;
             map.unmap().map_err(js)?;
-            let reference = context.get_occlusion_query_data(&direct_samples).map_err(js)?;
-            let captured = context.get_occlusion_query_data(&samples).map_err(js)?;
+            let reference = observe_query(renderer, || context.get_occlusion_query_data(&direct_samples)).await?;
+            let captured = observe_query(renderer, || context.get_occlusion_query_data(&samples)).await?;
             if reference.is_none_or(|count| count == 0) || reference != captured {
                 return Err(js(format!("software tessellation sample count {captured:?}, expected {reference:?}")));
             }
@@ -1062,7 +1062,7 @@ impl Probe {
                     }
                     map.unmap().map_err(js)?;
                     if let Some(query) = &query
-                        && context.get_occlusion_query_data(query).map_err(js)? != Some(16)
+                        && observe_query(renderer, || context.get_occlusion_query_data(query)).await? != Some(16)
                     {
                         return Err(js("Paged pixel buffer draw missed its 16 passing samples"));
                     }

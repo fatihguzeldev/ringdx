@@ -49,7 +49,7 @@ impl Probe {
 
         renderer.wait().await.map_err(js)?;
         for (query, cs_invocations) in [(&outer, 240), (&inner, 120)] {
-            let actual = context.get_pipeline_statistics(query).map_err(js)?;
+            let actual = observe_query(renderer, || context.get_pipeline_statistics(query)).await?;
             let expected = PipelineStatistics { cs_invocations, ..Default::default() };
             if actual != Some(expected) {
                 return Err(js(format!("Pipeline statistics: {actual:?}, expected {expected:?}")));
@@ -148,8 +148,8 @@ impl Probe {
                 ps_invocations: 2,
                 ..Default::default()
             };
-            let actual = context.get_pipeline_statistics(&totals).map_err(js)?;
-            let samples = context.get_occlusion_query_data(&covered).map_err(js)?;
+            let actual = observe_query(renderer, || context.get_pipeline_statistics(&totals)).await?;
+            let samples = observe_query(renderer, || context.get_occlusion_query_data(&covered)).await?;
             if actual != Some(expected) || samples != Some(2) {
                 return Err(js(format!("Measured {topology:?}: {actual:?}, occlusion {samples:?}, expected {expected:?}")));
             }
@@ -194,7 +194,7 @@ impl Probe {
                 ds_invocations: visible * 3,
                 ..Default::default()
             };
-            let actual = context.get_pipeline_statistics(&query).map_err(js)?;
+            let actual = observe_query(renderer, || context.get_pipeline_statistics(&query)).await?;
             if actual != Some(expected) {
                 return Err(js(format!("Measured tessellation factor {factor}, enabled={enabled}: {actual:?}, expected {expected:?}")));
             }
@@ -247,12 +247,12 @@ impl Probe {
                 ia_vertices: vertices, ia_primitives: vertices / 3, vs_invocations: vertices,
                 ..Default::default()
             };
-            let actual = context.get_pipeline_statistics(&query).map_err(js)?;
+            let actual = observe_query(renderer, || context.get_pipeline_statistics(&query)).await?;
             let emitted = u64::from(output) * vertices / 3;
             let stream_expected = StreamOutputStatistics {
                 primitives_written: emitted, primitives_storage_needed: emitted,
             };
-            let written = context.get_stream_output_statistics_data(&stream_query).map_err(js)?;
+            let written = observe_query(renderer, || context.get_stream_output_statistics_data(&stream_query)).await?;
             if actual != Some(expected) || written != Some(stream_expected) {
                 return Err(js(format!("Measured no raster (SO={output}, indexed={indexed}, enabled={enabled}): {actual:?}, {written:?}, expected {expected:?}, {stream_expected:?}")));
             }
@@ -314,7 +314,7 @@ impl Probe {
                 clipping_invocations: 1, clipping_primitives: 1, ps_invocations: 1,
                 ..Default::default()
             };
-            let actual = context.get_pipeline_statistics(&query).map_err(js)?;
+            let actual = observe_query(renderer, || context.get_pipeline_statistics(&query)).await?;
             if actual != Some(expected) {
                 return Err(js(format!("Measured indirect draw (DrawAuto={auto}): {actual:?}, expected {expected:?}")));
             }

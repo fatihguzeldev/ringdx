@@ -189,7 +189,7 @@ impl Probe {
         context.draw(renderer, 3, 0).map_err(|err| js(format!("repeated counted 5 UAV: {err:?}")))?;
         context.end_occlusion_query(renderer, &query).map_err(js)?;
         renderer.wait().await.map_err(js)?;
-        let count = context.get_occlusion_query_data(&query).map_err(js)?;
+        let count = observe_query(renderer, || context.get_occlusion_query_data(&query)).await?;
         if count != Some(2) {
             return Err(js(format!("counted 5 UAV actual {count:?}")));
         }
@@ -238,7 +238,7 @@ impl Probe {
                 return Err(js(format!("Pixel narrow Buffer UAV counted={counted}: {:?}", map.bytes())));
             }
             map.unmap().map_err(js)?;
-            if counted && context.get_occlusion_query_data(&query).map_err(js)? != Some(1) {
+            if counted && observe_query(renderer, || context.get_occlusion_query_data(&query)).await? != Some(1) {
                 return Err(js("Packed pixel Buffer UAV lost its passing sample"));
             }
         }
@@ -327,7 +327,7 @@ impl Probe {
             context.copy_buffer_with_renderer(renderer, &stage_buf, &memory).map_err(js)?;
             let map = context.map_buffer_with_renderer(renderer, &stage_buf, MapMode::Read).await.map_err(js)?;
             expected[5] = word;
-            if context.get_occlusion_predicate_data(&predicate).map_err(js)? != Some(visible)
+            if observe_query(renderer, || context.get_occlusion_predicate_data(&predicate)).await? != Some(visible)
                 || map.bytes().unwrap() != bytemuck::bytes_of(&expected)
             {
                 return Err(js(format!("Forced-early predicate or UAV writes for Z={clear_depth}: {:?}", map.bytes())));
@@ -474,7 +474,7 @@ impl Probe {
             }
             map.unmap().map_err(js)?;
             if let Some(query) = &count
-                && context.get_occlusion_query_data(query).map_err(js)? != Some(1)
+                && observe_query(renderer, || context.get_occlusion_query_data(query)).await? != Some(1)
             {
                 return Err(js("Targetless mixed texture UAV and raw/structured output lost a passing sample"));
             }
@@ -526,7 +526,7 @@ impl Probe {
                 return Err(js(format!("Packed pixel UAV counted={counted}: {:?}", map.bytes())));
             }
             map.unmap().map_err(js)?;
-            if counted && context.get_occlusion_query_data(&query).map_err(js)? != Some(1) {
+            if counted && observe_query(renderer, || context.get_occlusion_query_data(&query)).await? != Some(1) {
                 return Err(js("Packed pixel UAV omitted passing sample"));
             }
         }

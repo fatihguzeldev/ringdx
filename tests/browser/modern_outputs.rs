@@ -1127,7 +1127,7 @@ impl Probe {
                 }
                 map.unmap().map_err(js)?;
                 if let Some(query) = query
-                    && ctx.get_occlusion_query_data(query).map_err(js)? != Some(1)
+                    && observe_query(renderer, || ctx.get_occlusion_query_data(query)).await? != Some(1)
                 {
                     return Err(js("Buffer RTV draw did not count its passing sample"));
                 }
@@ -1199,8 +1199,8 @@ impl Probe {
                     clipping_invocations: 1, clipping_primitives: 2, ps_invocations: 1,
                     ..Default::default()
                 };
-                let measured = ctx.get_pipeline_statistics(stats).map_err(js)?;
-                let covered = ctx.get_occlusion_query_data(count).map_err(js)?;
+                let measured = observe_query(renderer, || ctx.get_pipeline_statistics(stats)).await?;
+                let covered = observe_query(renderer, || ctx.get_occlusion_query_data(count)).await?;
                 if measured != Some(expected) || covered != Some(1) {
                     return Err(js(format!("MRT query counts: {measured:?}, covered={covered:?}")));
                 }

@@ -571,7 +571,17 @@ async function run() {
     GPUQueue.prototype.submit = submit;
   }
   await verify(candidate, "verify_d3d11_occlusion");
-  await verify(candidate, "verify_d3d11_predication");
+  let queryReads = 0;
+  const mapAsync = GPUBuffer.prototype.mapAsync;
+  GPUBuffer.prototype.mapAsync = function (...args) {
+    if (this.label === "Direct3D query readback") queryReads++;
+    return mapAsync.apply(this, args);
+  };
+  try {
+    await verify(candidate, "verify_d3d11_predication", () => queryReads);
+  } finally {
+    GPUBuffer.prototype.mapAsync = mapAsync;
+  }
   await verify(candidate, "verify_d3d11_stream_output");
   await verify(candidate, "verify_null_geometry_stream_output");
   await verify(candidate, "verify_d3d11_adjacency");

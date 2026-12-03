@@ -296,7 +296,7 @@ impl Probe {
             }
             map.unmap().map_err(js)?;
             if let Some(query) = &query {
-                let covered = ctx.get_occlusion_query_data(query).map_err(js)?;
+                let covered = observe_query(renderer, || ctx.get_occlusion_query_data(query)).await?;
                 if covered != Some(1) {
                     return Err(js(format!(
                         "128-slot sampled query: {covered:?}, expected 1"

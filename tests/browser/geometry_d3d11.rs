@@ -284,8 +284,8 @@ impl Probe {
         }
         map.unmap().map_err(js)?;
         renderer.wait().await.map_err(js)?;
-        let measured = context.get_stream_output_statistics_data(&statistics).map_err(js)?;
-        let overflowed = context.get_occlusion_predicate_data(&overflow).map_err(js)?;
+        let measured = observe_query(renderer, || context.get_stream_output_statistics_data(&statistics)).await?;
+        let overflowed = observe_query(renderer, || context.get_occlusion_predicate_data(&overflow)).await?;
         if measured != Some(StreamOutputStatistics {
             primitives_written: 3, primitives_storage_needed: 8196,
         }) || overflowed != Some(true) {
@@ -431,7 +431,7 @@ impl Probe {
             .end_occlusion_predicate(renderer, &visible)
             .map_err(js)?;
         renderer.wait().await.map_err(js)?;
-        if context.get_occlusion_predicate_data(&visible).map_err(js)? != Some(true) {
+        if observe_query(renderer, || context.get_occlusion_predicate_data(&visible)).await? != Some(true) {
             return Err(js(
                 "geometry rasterization was omitted from the predicate query",
             ));
@@ -536,7 +536,7 @@ impl Probe {
                     }
                 }
                 map.unmap().map_err(js)?;
-                let result = context.get_pipeline_statistics(&statistics).map_err(js)?
+                let result = observe_query(renderer, || context.get_pipeline_statistics(&statistics)).await?
                     .ok_or_else(|| js("indirect geometry statistics were unavailable after readback"))?;
                 if (result.ia_vertices, result.ia_primitives, result.gs_invocations) != (2, 2, 2) {
                     return Err(js(format!("geometry indirect draw (indexed={indexed}) lost an instance: {result:?}")));

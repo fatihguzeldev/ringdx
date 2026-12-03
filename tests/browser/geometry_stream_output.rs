@@ -1049,8 +1049,8 @@ impl Probe {
                 let expected = if index < 2 {
                     StreamOutputStatistics { primitives_written: 1, primitives_storage_needed: storage_needed }
                 } else { StreamOutputStatistics::default() };
-                let actual = context.get_stream_output_statistics_data(counter).map_err(js)?;
-                let overflow = context.get_occlusion_predicate_data(predicate).map_err(js)?;
+                let actual = observe_query(renderer, || context.get_stream_output_statistics_data(counter)).await?;
+                let overflow = observe_query(renderer, || context.get_occlusion_predicate_data(predicate)).await?;
                 if actual != Some(expected) || overflow != Some(index < 2) {
                     return Err(js(format!("Stream output query {topology:?}, {:?}: {actual:?}/{overflow:?}, expected {expected:?}", streams[index])));
                 }
@@ -1168,8 +1168,8 @@ impl Probe {
             map.unmap().map_err(js)?;
         }
         for (index, (written, needed)) in [(1, 2), (1, 2), (1, 1), (1, 1), (3, 3)].into_iter().enumerate() {
-            let actual = context.get_stream_output_statistics_data(&counts[index]).map_err(js)?;
-            let overflow = context.get_occlusion_predicate_data(&predicates[index]).map_err(js)?;
+            let actual = observe_query(renderer, || context.get_stream_output_statistics_data(&counts[index])).await?;
+            let overflow = observe_query(renderer, || context.get_occlusion_predicate_data(&predicates[index])).await?;
             if actual != Some(StreamOutputStatistics { primitives_written: written, primitives_storage_needed: needed })
                 || overflow != Some(index < 2) {
                 return Err(js(format!("Multi-stream counts for {:?}: {actual:?}/{overflow:?}", streams[index])));

@@ -140,6 +140,23 @@ impl ImmediateContext {
         self.check_query_owner(&query.0)
     }
 
+    pub(in crate::direct3d11) fn occlusion_query_ready(
+        &self,
+        query: &OcclusionQuery,
+    ) -> Result<bool> {
+        self.check_occlusion_query(query)?;
+        match &*query.1.borrow() {
+            State::Fresh => Err(Error::INVALID_CALL),
+            State::Active { .. } => Ok(false),
+            State::Issued(marker) => Ok(self
+                .context_state()
+                .query_order
+                .borrow_mut()
+                .counted_occlusion
+                .available(marker)),
+        }
+    }
+
     pub(in crate::direct3d11) fn abandon_occlusion_query(&self, query: &OcclusionQuery) {
         let mut state = query.1.borrow_mut();
         if let State::Active { owner, count } = &*state

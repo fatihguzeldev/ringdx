@@ -988,7 +988,7 @@ impl Predicate {
         run: impl FnOnce() -> Result<(), super::RenderError>,
     ) -> Result<(), super::RenderError> {
         if self
-            .known_passes()
+            .read_passes()
             .ok_or(super::RenderError::Unsupported)??
         {
             run()
@@ -999,8 +999,13 @@ impl Predicate {
 
     pub fn known_passes(&self) -> Option<Result<bool, super::RenderError>> {
         self.result
-            .read()
+            .peek()
             .map(|result| result.map(|value| value != self.value))
+    }
+
+    pub(crate) fn read_passes(&self) -> Option<Result<bool, super::RenderError>> {
+        self.result.request_read();
+        self.known_passes()
     }
 }
 

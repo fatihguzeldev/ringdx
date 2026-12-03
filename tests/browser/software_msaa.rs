@@ -283,7 +283,7 @@ impl Probe {
             ctx.set_predication(None, false).map_err(js)?;
             ctx.end_occlusion_query(renderer, &query).map_err(js)?;
             renderer.wait().await.map_err(js)?;
-            let actual = ctx.get_occlusion_query_data(&query).map_err(js)?;
+            let actual = observe_query(renderer, || ctx.get_occlusion_query_data(&query)).await?;
             if actual != Some(expected) {
                 return Err(js(format!("Numeric software indirect samples: {actual:?}, expected {expected}")));
             }
@@ -335,7 +335,7 @@ impl Probe {
         }
         ctx.end_occlusion_query(renderer, &query).map_err(js)?;
         renderer.wait().await.map_err(js)?;
-        let actual = ctx.get_occlusion_query_data(&query).map_err(js)?;
+        let actual = observe_query(renderer, || ctx.get_occlusion_query_data(&query)).await?;
         if actual != Some(32) {
             return Err(js(format!("Software DrawAuto consumed records after its cursor: {actual:?}")));
         }
@@ -475,12 +475,12 @@ impl Probe {
                 )));
             }
             mapping.unmap().map_err(js)?;
-            if ctx.get_occlusion_predicate_data(&predicate).map_err(js)? != Some(passed != 0) {
+            if observe_query(renderer, || ctx.get_occlusion_predicate_data(&predicate)).await? != Some(passed != 0) {
                 return Err(js(
                     "software 8x predicate differed from visible sample mask",
                 ));
             }
-            if ctx.get_occlusion_query_data(&query).map_err(js)? != Some(passed) {
+            if observe_query(renderer, || ctx.get_occlusion_query_data(&query)).await? != Some(passed) {
                 return Err(js("software 8x query count differed from visible samples"));
             }
             if passed == 8 {
@@ -494,7 +494,7 @@ impl Probe {
         }
         ctx.end_occlusion_query(renderer, &outer).map_err(js)?;
         renderer.wait().await.map_err(js)?;
-        if ctx.get_occlusion_query_data(&outer).map_err(js)? != Some(32) {
+        if observe_query(renderer, || ctx.get_occlusion_query_data(&outer)).await? != Some(32) {
             return Err(js("software 8x query did not accumulate in draw order"));
         }
         let image = device
@@ -578,12 +578,12 @@ impl Probe {
                 .unwrap()
                 .chunks_exact(4)
                 .any(|color| color != expected)
-                || ctx.get_occlusion_query_data(&query).map_err(js)? != Some(count)
+                || observe_query(renderer, || ctx.get_occlusion_query_data(&query)).await? != Some(count)
             {
                 return Err(js(format!(
                     "8x alpha-to-coverage at {alpha}: pixels {:?} and samples {:?}, expected {expected:?} and {count}",
                     map.bytes().unwrap(),
-                    ctx.get_occlusion_query_data(&query).map_err(js)?,
+                    observe_query(renderer, || ctx.get_occlusion_query_data(&query)).await?,
                 )));
             }
             map.unmap().map_err(js)?;
@@ -645,7 +645,7 @@ impl Probe {
                 ctx.end_occlusion_predicate(renderer, &predicate)
                     .map_err(fail)?;
                 renderer.wait().await.map_err(js)?;
-                if ctx.get_occlusion_predicate_data(&predicate).map_err(fail)? != Some(false) {
+                if observe_query(renderer, || ctx.get_occlusion_predicate_data(&predicate)).await? != Some(false) {
                     return Err(js("4x D24 failed to compare at its quantized precision"));
                 }
             }
@@ -722,8 +722,8 @@ impl Probe {
                 )));
             }
             read.unmap().map_err(fail)?;
-            if ctx.get_occlusion_query_data(&query).map_err(fail)? != Some(4)
-                || ctx.get_occlusion_predicate_data(&predicate).map_err(fail)? != Some(true)
+            if observe_query(renderer, || ctx.get_occlusion_query_data(&query)).await? != Some(4)
+                || observe_query(renderer, || ctx.get_occlusion_predicate_data(&predicate)).await? != Some(true)
             {
                 return Err(js(format!(
                     "software {samples}x counted occlusion or restored depth/stencil differed"
@@ -759,7 +759,7 @@ impl Probe {
                 ctx.draw(renderer, 3, 0).map_err(js)?;
                 ctx.end_occlusion_query(renderer, &query).map_err(js)?;
                 renderer.wait().await.map_err(js)?;
-                if ctx.get_occlusion_query_data(&query).map_err(js)? != Some(expected) {
+                if observe_query(renderer, || ctx.get_occlusion_query_data(&query)).await? != Some(expected) {
                     return Err(js(format!(
                         "software depth bias {depth_bias} did not count {expected} samples"
                     )));
@@ -795,7 +795,7 @@ impl Probe {
             ctx.draw(renderer, 3, 0).map_err(js)?;
             ctx.end_occlusion_query(renderer, &query).map_err(js)?;
             renderer.wait().await.map_err(js)?;
-            if ctx.get_occlusion_query_data(&query).map_err(js)? != Some(expected) {
+            if observe_query(renderer, || ctx.get_occlusion_query_data(&query)).await? != Some(expected) {
                 return Err(js(format!(
                     "software slope bias {slope_scaled_depth_bias} did not count {expected} samples"
                 )));
@@ -974,7 +974,7 @@ impl Probe {
         ctx.draw(renderer, 3, 0).map_err(js)?;
         ctx.end_occlusion_query(renderer, &query).map_err(js)?;
         renderer.wait().await.map_err(js)?;
-        if ctx.get_occlusion_query_data(&query).map_err(js)? != Some(0) {
+        if observe_query(renderer, || ctx.get_occlusion_query_data(&query)).await? != Some(0) {
             return Err(js("8x pixel output Z bypassed the viewport depth clamp"));
         }
         ctx.set_viewport(Some(Viewport {
@@ -1013,7 +1013,7 @@ impl Probe {
                 ctx.end_occlusion_predicate(renderer, &predicate)
                     .map_err(js)?;
                 renderer.wait().await.map_err(js)?;
-                if ctx.get_occlusion_predicate_data(&predicate).map_err(js)? != Some(expected) {
+                if observe_query(renderer, || ctx.get_occlusion_predicate_data(&predicate)).await? != Some(expected) {
                     return Err(js(format!(
                         "{samples}x conservative depth output: greater_equal={greater_equal}"
                     )));
@@ -1087,7 +1087,7 @@ impl Probe {
                 .unwrap()
                 .chunks_exact(4)
                 .any(|pixel| pixel != [191, 64, 0, 255])
-                || ctx.get_occlusion_query_data(&query).map_err(js)? != Some(8)
+                || observe_query(renderer, || ctx.get_occlusion_query_data(&query)).await? != Some(8)
             {
                 return Err(js("8x point sample coverage or front stencil differed"));
             }
@@ -1161,7 +1161,7 @@ impl Probe {
                 .await
                 .map_err(js)?;
             let actual = read.bytes().unwrap();
-            let count = ctx.get_occlusion_query_data(&query).map_err(js)?;
+            let count = observe_query(renderer, || ctx.get_occlusion_query_data(&query)).await?;
             if actual != bytemuck::bytes_of(&expected) || count != Some(samples) {
                 return Err(js(format!(
                     "8x line coverage: {actual:?}/{count:?}, expected {expected:?}/{samples}"
@@ -1202,7 +1202,7 @@ impl Probe {
                 .await
                 .map_err(js)?;
             if read.bytes().unwrap() != bytemuck::bytes_of(&expected)
-                || ctx.get_occlusion_query_data(&query).map_err(js)? != Some(count)
+                || observe_query(renderer, || ctx.get_occlusion_query_data(&query)).await? != Some(count)
             {
                 return Err(js(format!("8x indexed {topology:?} cut handling differed")));
             }
@@ -1264,7 +1264,7 @@ impl Probe {
                 .await
                 .map_err(js)?;
             let actual = read.bytes().unwrap().to_vec();
-            let count = ctx.get_occlusion_query_data(&query).map_err(js)?;
+            let count = observe_query(renderer, || ctx.get_occlusion_query_data(&query)).await?;
             if let Some(expected) = &baseline {
                 if expected != &(actual, count) {
                     return Err(js("clipped wireframe rasterized a generated edge"));
@@ -1608,7 +1608,7 @@ impl Probe {
                 }
                 map.unmap().map_err(fail)?;
             }
-            if count && ctx.get_occlusion_query_data(&query).map_err(fail)? != Some(6) {
+            if count && observe_query(renderer, || ctx.get_occlusion_query_data(&query)).await? != Some(6) {
                 return Err(js(format!(
                     "{samples}x {format:?} did not count six masked samples"
                 )));
@@ -2130,7 +2130,7 @@ impl Probe {
             )));
         }
         map.unmap().map_err(js)?;
-        if ctx.get_occlusion_query_data(&query).map_err(js)? != Some(4) {
+        if observe_query(renderer, || ctx.get_occlusion_query_data(&query)).await? != Some(4) {
             return Err(js(
                 "Production numeric query lost samples at negotiated UAV capacity",
             ));
@@ -2296,7 +2296,7 @@ impl Probe {
                 }
                 read.unmap().map_err(js)?;
                 if let Some(query) = &query
-                    && ctx.get_occlusion_query_data(query).map_err(js)? != Some(4)
+                    && observe_query(renderer, || ctx.get_occlusion_query_data(query)).await? != Some(4)
                 {
                     return Err(js("VS constants + buffers skipped the numeric query"));
                 }
@@ -2343,7 +2343,7 @@ impl Probe {
             }
             read.unmap().map_err(js)?;
             if let Some(query) = &query
-                && ctx.get_occlusion_query_data(query).map_err(js)? != Some(32)
+                && observe_query(renderer, || ctx.get_occlusion_query_data(query)).await? != Some(32)
             {
                 return Err(js("14+14 constant bindings skipped the numeric query"));
             }
@@ -2433,7 +2433,7 @@ impl Probe {
             }
             read.unmap().map_err(js)?;
             if let Some(query) = &query
-                && ctx.get_occlusion_query_data(query).map_err(js)? != Some(4)
+                && observe_query(renderer, || ctx.get_occlusion_query_data(query)).await? != Some(4)
             {
                 return Err(js("14 PS constants + typed UAV dimensions skipped the numeric query"));
             }
@@ -2496,7 +2496,7 @@ impl Probe {
                 }
                 map.unmap().map_err(js)?;
             }
-            if ctx.get_occlusion_query_data(&query).map_err(js)? != Some(8) {
+            if observe_query(renderer, || ctx.get_occlusion_query_data(&query)).await? != Some(8) {
                 return Err(js("Typed texture atomics skipped numeric occlusion query samples"));
             }
         }

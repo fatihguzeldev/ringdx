@@ -173,7 +173,7 @@ impl Probe {
                 false,
             ),
         ] {
-            let actual = context.get_occlusion_predicate_data(query).map_err(js)?;
+            let actual = observe_query(renderer, || context.get_occlusion_predicate_data(query)).await?;
             if actual != Some(expected) {
                 return Err(js(format!(
                     "{label} returned {actual:?}, expected {expected}"
@@ -225,9 +225,7 @@ impl Probe {
             .end_occlusion_predicate(renderer, &rejected)
             .map_err(js)?;
         renderer.wait().await.map_err(js)?;
-        if context
-            .get_occlusion_predicate_data(&rejected)
-            .map_err(js)?
+        if observe_query(renderer, || context.get_occlusion_predicate_data(&rejected)).await?
             != Some(false)
         {
             return Err(js("stencil-rejected predicate passed"));
@@ -245,7 +243,7 @@ impl Probe {
             .map_err(js)?;
         context.execute_command_list(renderer, &empty).map_err(js)?;
         renderer.wait().await.map_err(js)?;
-        if context.get_occlusion_predicate_data(&visible).map_err(js)? != Some(false) {
+        if observe_query(renderer, || context.get_occlusion_predicate_data(&visible)).await? != Some(false) {
             return Err(js("reissued deferred predicate exposed its prior result"));
         }
         Ok(())

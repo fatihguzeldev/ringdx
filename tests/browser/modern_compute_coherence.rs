@@ -153,7 +153,7 @@ impl Probe {
             }
             map.unmap().map_err(js)?;
             renderer.wait().await.map_err(js)?;
-            let measured = ctx.get_pipeline_statistics(&scope).map_err(js)?;
+            let measured = observe_query(renderer, || ctx.get_pipeline_statistics(&scope)).await?;
             let expected = PipelineStatistics { cs_invocations: 8 * u64::from(enabled), ..Default::default() };
             if measured != Some(expected) {
                 return Err(js(format!("Coherent dispatch invocations {measured:?}, wanted {expected:?}")));

@@ -156,7 +156,7 @@ impl Probe {
                     )));
                 }
                 if let Some(query) = &query
-                    && context.get_occlusion_query_data(query).map_err(js)? != Some(4)
+                    && observe_query(renderer, || context.get_occlusion_query_data(query)).await? != Some(4)
                 {
                     return Err(js(
                         "Uniform CB selection skipped samples in the numeric draw",

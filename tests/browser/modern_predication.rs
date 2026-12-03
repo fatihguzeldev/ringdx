@@ -1,6 +1,6 @@
 #[wasm_bindgen]
 impl Probe {
-    pub async fn verify_d3d11_predication(&mut self) -> Result<(), JsValue> {
+    pub async fn verify_d3d11_predication(&mut self, query_reads: &js_sys::Function) -> Result<(), JsValue> {
         use ringdx::{
             direct3d11::{
                 BufferBind, BufferDesc, BufferLayout, BufferUsage, CpuAccess, DepthStencilDesc,
@@ -17,6 +17,8 @@ impl Probe {
         };
 
         let renderer = &mut self.renderer;
+        let count_reads = || query_reads.call0(&JsValue::UNDEFINED).map(|value| value.as_f64().unwrap());
+        let starting_reads = count_reads()?;
         let factory = Factory::new(vec![AdapterDesc::new(0)]).map_err(js)?;
         let device = Device::new(factory.enum_adapter(0).map_err(js)?, renderer);
         let context = device.immediate_context();
@@ -189,15 +191,6 @@ impl Probe {
         context
             .end_occlusion_predicate(renderer, &visible)
             .map_err(js)?;
-        if context
-            .get_occlusion_predicate_data(&visible)
-            .map_err(js)?
-            .is_some()
-        {
-            return Err(js(
-                "predicate must still be pending when the commands are queued",
-            ));
-        }
         // Undo the query draw before using its result to test actual conditional draws.
         context
             .clear_render_target_view(renderer, &drawn_view, blue)
@@ -450,6 +443,14 @@ impl Probe {
                 )));
             }
             map.unmap().map_err(js)?;
+        }
+        if count_reads()? != starting_reads {
+            return Err(js("GPU-only predication mapped its query result"));
+        }
+        if observe_query(renderer, || context.get_occlusion_predicate_data(&visible)).await? != Some(true)
+            || count_reads()? != starting_reads + 1.0
+        {
+            return Err(js("An explicit predicate observation did not map exactly one query result"));
         }
         Ok(())
     }

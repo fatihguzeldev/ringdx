@@ -45,25 +45,41 @@ impl order::Marker for GpuTimestamp {
 
 impl order::Marker for GpuPredicate {
     fn ready(&self) -> bool {
-        self.read().is_some()
+        self.ready()
+    }
+
+    fn observe(&self) {
+        self.request_read();
     }
 }
 
 impl order::Marker for GpuOcclusionCount {
     fn ready(&self) -> bool {
-        self.read().is_some()
+        self.ready()
+    }
+
+    fn observe(&self) {
+        self.request_read();
     }
 }
 
 impl order::Marker for GpuPipelineStatistics {
     fn ready(&self) -> bool {
-        self.read().is_some()
+        self.ready()
+    }
+
+    fn observe(&self) {
+        self.request_read();
     }
 }
 
 impl order::Marker for GpuStreamOutputStatistics {
     fn ready(&self) -> bool {
-        self.read().is_some()
+        self.ready()
+    }
+
+    fn observe(&self) {
+        self.request_read();
     }
 }
 

@@ -87,6 +87,18 @@ mod browser {
         JsValue::from_str(&format!("{e:?}"))
     }
 
+    async fn observe_query<T>(
+        renderer: &mut Renderer,
+        mut read: impl FnMut() -> Result<Option<T>, ringdx::direct3d11::Error>,
+    ) -> Result<Option<T>, JsValue> {
+        let result = read().map_err(js)?;
+        if result.is_some() {
+            return Ok(result);
+        }
+        renderer.wait().await.map_err(js)?;
+        read().map_err(js)
+    }
+
     #[wasm_bindgen]
     pub struct Probe {
         renderer: Renderer,

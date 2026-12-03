@@ -889,18 +889,118 @@ impl GpuTimestamp {
     }
 }
 
-#[derive(Clone, Default, Debug)]
-pub struct GpuOcclusionCount(std::sync::Arc<std::sync::OnceLock<Result<u64, RenderError>>>);
+#[cfg(target_arch = "wasm32")]
+type QueryCompletion<T> = Box<dyn FnOnce(Result<T, RenderError>) + Send>;
+#[cfg(target_arch = "wasm32")]
+type QueryRead<T> = Box<dyn FnOnce(QueryCompletion<T>)>;
 
-impl GpuOcclusionCount {
-    pub fn finish(&self, value: Result<u64, RenderError>) {
-        let _ = self.0.set(value);
+#[derive(Default)]
+struct QueryResult<T> {
+    value: std::sync::OnceLock<Result<T, RenderError>>,
+    #[cfg(target_arch = "wasm32")]
+    ready: std::sync::atomic::AtomicBool,
+}
+
+#[derive(Clone, Default)]
+struct GpuQuery<T> {
+    result: std::sync::Arc<QueryResult<T>>,
+    #[cfg(target_arch = "wasm32")]
+    readback: std::rc::Rc<std::cell::RefCell<Option<QueryRead<T>>>>,
+}
+
+impl<T: Copy + Send + Sync + 'static> GpuQuery<T> {
+    fn finish(&self, value: Result<T, RenderError>) {
+        let _ = self.result.value.set(value);
     }
 
-    pub fn read(&self) -> Option<Result<u64, RenderError>> {
-        self.0.get().copied()
+    fn ready(&self) -> bool {
+        #[cfg(target_arch = "wasm32")]
+        if self.result.ready.load(std::sync::atomic::Ordering::Acquire) {
+            return true;
+        }
+        self.result.value.get().is_some()
+    }
+
+    fn request(&self) {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let start = self.readback.borrow_mut().take();
+            if let Some(start) = start {
+                let result = std::sync::Arc::downgrade(&self.result);
+                start(Box::new(move |value| {
+                    if let Some(result) = result.upgrade() {
+                        let _ = result.value.set(value);
+                    }
+                }));
+            }
+        }
+    }
+
+    fn read(&self) -> Option<Result<T, RenderError>> {
+        self.request();
+        self.result.value.get().copied()
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn defer(
+        &self,
+        read: impl FnOnce(QueryCompletion<T>) + 'static,
+    ) -> impl FnOnce() + Send + 'static {
+        *self.readback.borrow_mut() = Some(Box::new(read));
+        let result = std::sync::Arc::downgrade(&self.result);
+        move || {
+            if let Some(result) = result.upgrade() {
+                result
+                    .ready
+                    .store(true, std::sync::atomic::Ordering::Release);
+            }
+        }
     }
 }
+
+impl<T: Copy + Send + Sync + 'static> std::fmt::Debug for GpuQuery<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GpuQuery")
+            .field("ready", &self.ready())
+            .field("read", &self.result.value.get().is_some())
+            .finish()
+    }
+}
+
+macro_rules! gpu_query {
+    ($name:ident, $result:ty) => {
+        #[derive(Clone, Default, Debug)]
+        pub struct $name(GpuQuery<$result>);
+
+        impl $name {
+            pub fn finish(&self, value: Result<$result, RenderError>) {
+                self.0.finish(value);
+            }
+
+            pub fn read(&self) -> Option<Result<$result, RenderError>> {
+                self.0.read()
+            }
+
+            pub(crate) fn ready(&self) -> bool {
+                self.0.ready()
+            }
+
+            pub(crate) fn request_read(&self) {
+                self.0.request();
+            }
+
+            #[cfg(target_arch = "wasm32")]
+            pub(crate) fn defer(
+                &self,
+                read: impl FnOnce(QueryCompletion<$result>) + 'static,
+            ) -> impl FnOnce() + Send + 'static {
+                self.0.defer(read)
+            }
+        }
+    };
+}
+
+gpu_query!(GpuOcclusionCount, u64);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct StreamOutputStatistics {
@@ -908,20 +1008,7 @@ pub struct StreamOutputStatistics {
     pub primitives_storage_needed: u64,
 }
 
-#[derive(Clone, Default, Debug)]
-pub struct GpuStreamOutputStatistics(
-    std::sync::Arc<std::sync::OnceLock<Result<StreamOutputStatistics, RenderError>>>,
-);
-
-impl GpuStreamOutputStatistics {
-    pub fn finish(&self, value: Result<StreamOutputStatistics, RenderError>) {
-        let _ = self.0.set(value);
-    }
-
-    pub fn read(&self) -> Option<Result<StreamOutputStatistics, RenderError>> {
-        self.0.get().copied()
-    }
-}
+gpu_query!(GpuStreamOutputStatistics, StreamOutputStatistics);
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -989,31 +1076,11 @@ impl PipelineStatistics {
     }
 }
 
-#[derive(Clone, Default, Debug)]
-pub struct GpuPipelineStatistics(
-    std::sync::Arc<std::sync::OnceLock<Result<PipelineStatistics, RenderError>>>,
-);
-
-impl GpuPipelineStatistics {
-    pub fn finish(&self, value: Result<PipelineStatistics, RenderError>) {
-        let _ = self.0.set(value);
-    }
-
-    pub fn read(&self) -> Option<Result<PipelineStatistics, RenderError>> {
-        self.0.get().copied()
-    }
-}
-
-/// An exact GPU visibility result published when its staging data is available.
-#[derive(Clone, Default, Debug)]
-pub struct GpuPredicate(std::sync::Arc<std::sync::OnceLock<Result<bool, RenderError>>>);
+gpu_query!(GpuPipelineStatistics, PipelineStatistics);
+gpu_query!(GpuPredicate, bool);
 
 impl GpuPredicate {
-    pub fn finish(&self, value: Result<bool, RenderError>) {
-        let _ = self.0.set(value);
-    }
-
-    pub fn read(&self) -> Option<Result<bool, RenderError>> {
-        self.0.get().copied()
+    pub(crate) fn peek(&self) -> Option<Result<bool, RenderError>> {
+        self.0.result.value.get().copied()
     }
 }

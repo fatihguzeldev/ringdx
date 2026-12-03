@@ -3,6 +3,8 @@ use std::collections::VecDeque;
 
 pub(super) trait Marker: Clone {
     fn ready(&self) -> bool;
+
+    fn observe(&self) {}
 }
 
 #[derive(Clone)]
@@ -53,11 +55,15 @@ impl<M: Marker> Order<M> {
     }
 
     pub(super) fn visible<'a>(&mut self, issued: &'a Issued<M>) -> Option<&'a M> {
+        issued.marker.observe();
+        self.available(issued).then_some(&issued.marker)
+    }
+
+    pub(super) fn available(&mut self, issued: &Issued<M>) -> bool {
         self.retire();
         self.pending
             .front()
             .is_none_or(|first| first.sequence > issued.sequence)
-            .then_some(&issued.marker)
     }
 
     fn retire(&mut self) {

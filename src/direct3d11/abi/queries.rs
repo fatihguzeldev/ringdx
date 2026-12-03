@@ -276,6 +276,22 @@ impl Process {
                 if length != args.u32(2) || args.u32(3) & !1 != 0 {
                     return Err(Error::INVALID_ARGUMENT);
                 }
+                if length == 0 {
+                    let ready = match &query {
+                        Query::Occlusion(query) => Some(ctx.occlusion_query_ready(query)?),
+                        Query::Predicate(query) => Some(ctx.occlusion_predicate_ready(query)?),
+                        Query::StreamOutputStatistics(query) => {
+                            Some(ctx.stream_output_statistics_ready(query)?)
+                        }
+                        Query::PipelineStatistics(query) => {
+                            Some(ctx.pipeline_statistics_ready(query)?)
+                        }
+                        _ => None,
+                    };
+                    if let Some(ready) = ready {
+                        return Ok(u64::from(!ready));
+                    }
+                }
                 let mut data = [0; PipelineStatistics::SIZE];
                 let ready = match query {
                     Query::Event(query) => ctx

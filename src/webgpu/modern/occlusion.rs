@@ -7,6 +7,7 @@ use crate::graphics::{
 const RUNS: u32 = 4096;
 const QUERY_SIZE: u64 = 8;
 const PREDICATE_SIZE: u64 = 4;
+type QueryReadback<const N: usize> = Box<dyn FnOnce(Result<[u8; N]>) + Send>;
 
 #[derive(Default)]
 pub(super) struct State {
@@ -180,10 +181,13 @@ impl Renderer {
         scope: &BufferMemory,
     ) -> Result<GpuPredicate> {
         let marker = GpuPredicate::default();
-        let ready = marker.clone();
-        self.map_query(scope, move |result| {
-            ready.finish(result.map(|bytes| u32::from_le_bytes(bytes) != 0));
-        })?;
+        let map = self.prepare_query_map(scope)?;
+        self.queue
+            .on_submitted_work_done(marker.defer(move |finish| {
+                map(Box::new(move |result| {
+                    finish(result.map(|bytes| u32::from_le_bytes(bytes) != 0));
+                }));
+            }));
         Ok(marker)
     }
 
@@ -192,10 +196,13 @@ impl Renderer {
         scope: &BufferMemory,
     ) -> Result<GpuOcclusionCount> {
         let marker = GpuOcclusionCount::default();
-        let ready = marker.clone();
-        self.map_query(scope, move |result| {
-            ready.finish(result.map(u64::from_le_bytes));
-        })?;
+        let map = self.prepare_query_map(scope)?;
+        self.queue
+            .on_submitted_work_done(marker.defer(move |finish| {
+                map(Box::new(move |result| {
+                    finish(result.map(u64::from_le_bytes))
+                }));
+            }));
         Ok(marker)
     }
 
@@ -204,13 +211,18 @@ impl Renderer {
         scope: &BufferMemory,
     ) -> Result<GpuStreamOutputStatistics> {
         let marker = GpuStreamOutputStatistics::default();
-        let ready = marker.clone();
-        self.map_query::<16>(scope, move |result| {
-            ready.finish(result.map(|bytes| StreamOutputStatistics {
-                primitives_written: u64::from_le_bytes(bytes[..8].try_into().unwrap()),
-                primitives_storage_needed: u64::from_le_bytes(bytes[8..].try_into().unwrap()),
+        let map = self.prepare_query_map::<16>(scope)?;
+        self.queue
+            .on_submitted_work_done(marker.defer(move |finish| {
+                map(Box::new(move |result| {
+                    finish(result.map(|bytes| StreamOutputStatistics {
+                        primitives_written: u64::from_le_bytes(bytes[..8].try_into().unwrap()),
+                        primitives_storage_needed: u64::from_le_bytes(
+                            bytes[8..].try_into().unwrap(),
+                        ),
+                    }));
+                }));
             }));
-        })?;
         Ok(marker)
     }
 
@@ -220,23 +232,25 @@ impl Renderer {
     ) -> Result<crate::graphics::GpuPipelineStatistics> {
         use crate::graphics::{GpuPipelineStatistics, PipelineStatistics};
         let marker = GpuPipelineStatistics::default();
-        let ready = marker.clone();
-        self.map_query::<{ PipelineStatistics::SIZE }>(scope, move |result| {
-            ready.finish(result.map(|bytes| {
-                let words = bytes.as_chunks::<8>().0;
-                PipelineStatistics::from_counters(std::array::from_fn(|i| {
-                    u64::from_le_bytes(words[i])
-                }))
+        let map = self.prepare_query_map::<{ PipelineStatistics::SIZE }>(scope)?;
+        self.queue
+            .on_submitted_work_done(marker.defer(move |finish| {
+                map(Box::new(move |result| {
+                    finish(result.map(|bytes| {
+                        let words = bytes.as_chunks::<8>().0;
+                        PipelineStatistics::from_counters(std::array::from_fn(|i| {
+                            u64::from_le_bytes(words[i])
+                        }))
+                    }));
+                }));
             }));
-        })?;
         Ok(marker)
     }
 
-    fn map_query<const N: usize>(
+    fn prepare_query_map<const N: usize>(
         &mut self,
         scope: &BufferMemory,
-        complete: impl FnOnce(Result<[u8; N]>) + 'static,
-    ) -> Result<()> {
+    ) -> Result<impl FnOnce(QueryReadback<N>) + use<N>> {
         let size = N as u64;
         if u64::from(scope.size()) != size {
             return Err(RenderError::InvalidCall);
@@ -244,33 +258,37 @@ impl Renderer {
         self.live()?;
         self.flush()?;
         let result = self.realize_buffer_memory(scope)?;
-        let staging = buffer(
-            &self.device,
-            wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-            size,
-        );
-        let mut encoder = self.device.create_command_encoder(&Default::default());
-        encoder.copy_buffer_to_buffer(&result, 0, &staging, 0, size);
-        self.queue.submit([encoder.finish()]);
-        let data = staging.clone();
-        staging
-            .slice(..)
-            .map_async(wgpu::MapMode::Read, move |status| {
-                let value = status.map_err(|_| RenderError::DeviceLost).and_then(|()| {
-                    let bytes = data
-                        .slice(..)
-                        .get_mapped_range()
-                        .map_err(|_| RenderError::DeviceLost)?;
-                    let mut value = [0; N];
-                    value.copy_from_slice(&bytes);
-                    Ok(value)
-                });
-                if value.is_ok() {
-                    data.unmap();
-                }
-                complete(value);
+        let device = self.device.clone();
+        let queue = self.queue.clone();
+        Ok(move |complete: QueryReadback<N>| {
+            let staging = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("Direct3D query readback"),
+                size,
+                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                mapped_at_creation: false,
             });
-        Ok(())
+            let mut encoder = device.create_command_encoder(&Default::default());
+            encoder.copy_buffer_to_buffer(&result, 0, &staging, 0, size);
+            queue.submit([encoder.finish()]);
+            let data = staging.clone();
+            staging
+                .slice(..)
+                .map_async(wgpu::MapMode::Read, move |status| {
+                    let value = status.map_err(|_| RenderError::DeviceLost).and_then(|()| {
+                        let bytes = data
+                            .slice(..)
+                            .get_mapped_range()
+                            .map_err(|_| RenderError::DeviceLost)?;
+                        let mut value = [0; N];
+                        value.copy_from_slice(&bytes);
+                        Ok(value)
+                    });
+                    if value.is_ok() {
+                        data.unmap();
+                    }
+                    complete(value);
+                });
+        })
     }
 }
 

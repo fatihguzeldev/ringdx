@@ -175,7 +175,7 @@ impl Probe {
             }
             map.unmap().map_err(js)?;
         }
-        if ctx.get_occlusion_query_data(&query).map_err(js)? != Some(4) {
+        if observe_query(renderer, || ctx.get_occlusion_query_data(&query)).await? != Some(4) {
             return Err(js(
                 "4x native attachment bridge did not count all four passing samples",
             ));

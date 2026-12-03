@@ -242,6 +242,29 @@ async function verify(candidate, check, ...args) {
   }
 }
 
+async function verifyFactorTwo(candidate, maps) {
+  const onSubmittedWorkDone = GPUQueue.prototype.onSubmittedWorkDone;
+  let completions = 0;
+  GPUQueue.prototype.onSubmittedWorkDone = function () {
+    completions++;
+    return onSubmittedWorkDone.call(this);
+  };
+  try {
+    await verify(candidate, "verify_gpu_deferred_factor_two", maps, () => completions, 0);
+    for (const [inject, expected] of [[1, "GPU-to-CPU transfer"], [2, "waited for GPU completion"]]) {
+      try {
+        await verify(candidate, "verify_gpu_deferred_factor_two", maps, () => completions, inject);
+      } catch (cause) {
+        if (String(cause).includes(expected)) continue;
+        throw cause;
+      }
+      throw Error("Factor-2 replay accepted an injected " + expected);
+    }
+  } finally {
+    GPUQueue.prototype.onSubmittedWorkDone = onSubmittedWorkDone;
+  }
+}
+
 async function verifyTypedUavMetadata(candidate) {
   const createBuffer = GPUDevice.prototype.createBuffer;
   const createLayout = GPUDevice.prototype.createBindGroupLayout;
@@ -683,7 +706,7 @@ async function run() {
   };
   try {
     await verify(candidate, "verify_d3d11_clip_distances", () => mapRequests);
-    await verify(candidate, "verify_gpu_deferred_factor_two", () => mapRequests);
+    await verifyFactorTwo(candidate, () => mapRequests);
     await verify(candidate, "verify_opaque_tessellation_depth_only", () => mapRequests);
     await verify(candidate, "verify_opaque_indexed_tessellation", () => mapRequests);
     const maps = () => mapRequests;

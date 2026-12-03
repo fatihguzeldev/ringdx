@@ -1,6 +1,11 @@
 #[wasm_bindgen]
 impl Probe {
-    pub async fn verify_gpu_deferred_factor_two(&mut self, maps: &js_sys::Function) -> Result<(), JsValue> {
+    pub async fn verify_gpu_deferred_factor_two(
+        &mut self,
+        maps: &js_sys::Function,
+        completions: &js_sys::Function,
+        inject: u8,
+    ) -> Result<(), JsValue> {
         use ringdx::{
             direct3d11::{
                 BufferBind, BufferDesc, BufferLayout, BufferUsage, CpuAccess, Device, MapMode,
@@ -54,8 +59,11 @@ impl Probe {
         deferred.draw_instanced_indirect(&arguments, 4).map_err(js)?;
         let commands = deferred.finish_command_list().map_err(js)?;
 
-        let maps = || maps.call0(&JsValue::UNDEFINED).map(|count| count.as_f64().unwrap());
-        let before_maps = maps()?;
+        let count_signal = |signal: &js_sys::Function| {
+            signal.call0(&JsValue::UNDEFINED).map(|count| count.as_f64().unwrap())
+        };
+        let before_maps = count_signal(maps)?;
+        let before_completions = count_signal(completions)?;
         let before_reads = renderer.statistics().readbacks;
         for (sequence, (producer, staging)) in producers.into_iter().zip([&early, &late]).enumerate() {
             let producer = producer.map_err(js)?;
@@ -64,15 +72,34 @@ impl Probe {
             context.dispatch(renderer, [1, 1, 1]).map_err(js)?;
             context.set_compute_unordered_access_view(0, None).map_err(js)?;
             if sequence == 0 {
+                match inject {
+                    1 => {
+                        let count = device.create_buffer(BufferDesc {
+                            byte_width: 4, bind: BufferBind(0), usage: BufferUsage::Staging(CpuAccess::Read),
+                        }, None).map_err(js)?;
+                        context.copy_buffer_region_with_renderer(renderer, &count, 0, &arguments, 4..8).map_err(js)?;
+                        let map = context.map_buffer_with_renderer(renderer, &count, MapMode::Read).await.map_err(js)?;
+                        if map.bytes().unwrap() != (4096u32 * 3 + 3).to_le_bytes() {
+                            return Err(js("Injected argument read observed the wrong value"));
+                        }
+                        map.unmap().map_err(js)?;
+                    }
+                    2 => renderer.wait().await.map_err(js)?,
+                    _ => {}
+                }
                 context.execute_command_list(renderer, &commands).map_err(js)?;
             } else {
                 context.execute_command_list_with_readback(renderer, &commands, true).await.map_err(js)?;
             }
             context.copy_texture_2d(renderer, staging, &output).map_err(js)?;
         }
+        let waits_during_replay = count_signal(completions)? - before_completions;
         renderer.wait().await.map_err(js)?;
-        if renderer.statistics().readbacks != before_reads || maps()? != before_maps {
+        if renderer.statistics().readbacks != before_reads || count_signal(maps)? != before_maps {
             return Err(js("Factor-2 deferred replay issued a GPU-to-CPU transfer"));
+        }
+        if waits_during_replay != 0. || count_signal(completions)? != before_completions + 1. {
+            return Err(js("Factor-2 deferred replay waited for GPU completion before issuing more work"));
         }
         for (staging, expected) in [(&early, [0, 255, 0, 255]), (&late, [0, 0, 255, 255])] {
             let map = context.map_texture_2d(renderer, staging, 0, 0, MapMode::Read).await.map_err(js)?;
@@ -83,7 +110,7 @@ impl Probe {
             }
             map.unmap().map_err(js)?;
         }
-        if maps()? != before_maps + 2.0 || renderer.statistics().readbacks != before_reads + 2 {
+        if count_signal(maps)? != before_maps + 2.0 || renderer.statistics().readbacks != before_reads + 2 {
             return Err(js("Explicit observation did not map both replay images"));
         }
         Ok(())

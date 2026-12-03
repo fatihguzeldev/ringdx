@@ -1969,18 +1969,21 @@ impl Probe {
     ) -> Result<(), JsValue> {
         use ringdx::{
             direct3d11::{
-                Adjacency, BufferBind, BufferDesc, BufferLayout, BufferUsage, CpuAccess, Device, FeatureLevel,
+                Adjacency, BufferBind, BufferDesc, BufferLayout, BufferUsage, CpuAccess,
                 InputElement, MapMode, Texture2DDesc, TextureBind, TextureUsage,
+                creation::{DeviceOutputs, DeviceRequest, create_device},
             },
             graphics::{Cull, modern::{VertexFormat, Viewport}, programmable::IndexWidth},
         };
         let renderer = &mut self.renderer;
         let factory = ringdx::dxgi::Factory::new(vec![ringdx::dxgi::AdapterDesc::new(297)]).map_err(js)?;
-        let device = Device::new(factory.enum_adapter(0).map_err(js)?, renderer);
-        if device.feature_level() != Some(FeatureLevel::Level11_0) {
-            return Err(js("Opaque adjacency fixture needs an FL11_0 device"));
-        }
-        let context = device.immediate_context();
+        let created = create_device(
+            &factory, renderer,
+            DeviceRequest { feature_levels: Some(&[0xb000]), ..Default::default() },
+            DeviceOutputs { device: true, immediate_context: true },
+        ).map_err(js)?;
+        let device = created.device.unwrap();
+        let context = created.immediate_context.unwrap();
         let front = [-0.65f32, -0.5, 0.5, 1.];
         let right = [0.55, -0.5, 0.5, 1.];
         let top = [-0.65, 0.55, 0.5, 1.];

@@ -101,6 +101,15 @@ async function run() {
         },
       });
     }
+    maps = 0;
+    stagingBytes = 0;
+    const start = performance.now();
+    await probe.verify_typed_uav_pressure_pixel(() => maps);
+    scenarios.push({
+      name: "mixed-typed-uav-pixel-binding-pressure",
+      ringdx: [[performance.now() - start]],
+      stats: { atomicBufferBytes: stagingBytes, mapsIncludingExplicitObservations: maps, hiddenMaps: 0 },
+    });
   } finally {
     GPUTexture.prototype.createView = createView;
     GPUDevice.prototype.createTexture = createTexture;

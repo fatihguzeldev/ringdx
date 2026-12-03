@@ -751,6 +751,86 @@ impl Probe {
         read.unmap().map_err(js)
     }
 
+    pub async fn verify_typed_uav_binding_pressure(&mut self, maps: &js_sys::Function) -> Result<(), JsValue> {
+        use ringdx::{
+            direct3d11::{
+                BufferBind, BufferDesc, BufferLayout, BufferUsage, CpuAccess, Device, MapMode,
+                Texture2DDesc, TextureBind, TextureUsage,
+            },
+            dxgi::{AdapterDesc, Factory},
+            graphics::{Rect, TypedFormat},
+        };
+        let renderer = &mut self.renderer;
+        let factory = Factory::new(vec![AdapterDesc::new(98)]).map_err(js)?;
+        let device = Device::new(factory.enum_adapter(0).map_err(js)?, renderer);
+        let context = device.immediate_context();
+        let desc = BufferDesc {
+            byte_width: 4, bind: BufferBind::UNORDERED_ACCESS, usage: BufferUsage::Default,
+        };
+        let mut raw = Vec::new();
+        for slot in 0..3 {
+            let buffer = device.create_storage_buffer(desc, BufferLayout::Raw, None).map_err(js)?;
+            let uav = device.create_buffer_unordered_access_view(&buffer, 0..1).map_err(js)?;
+            context.set_compute_unordered_access_view(slot, Some(&uav)).map_err(js)?;
+            raw.push(buffer);
+        }
+        let desc_texture = Texture2DDesc {
+            width: 8192, height: 8192, mip_levels: 1, format: PixelFormat::Typed(TypedFormat::R32Uint),
+            bind: TextureBind::UNORDERED_ACCESS, usage: TextureUsage::Default,
+        };
+        let atomic = device.create_texture_2d_array(desc_texture, 3, None).map_err(js)?;
+        let atomic_view = device.create_texture_unordered_access_view_at_layers(&atomic, 0, 0..3).map_err(js)?;
+        context.set_compute_texture_unordered_access_view(7, Some(&atomic_view)).map_err(js)?;
+        let mut textures = Vec::new();
+        for slot in 3..7 {
+            let size = Texture2DDesc { width: 2, height: slot - 2, ..desc_texture };
+            let texture = device.create_texture_2d(size, None).map_err(js)?;
+            let uav = device.create_texture_unordered_access_view(&texture, 0).map_err(js)?;
+            context.clear_texture_unordered_access_view_uint(renderer, &uav, [slot * 10; 4]).map_err(js)?;
+            context.set_compute_texture_unordered_access_view(slot, Some(&uav)).map_err(js)?;
+            textures.push(texture);
+        }
+        let code = modern_shader_bytes::compute_texture_atomics_with_typed_stores();
+        let shader = device.create_compute_shader(&code).map_err(|error| js(format!("Typed pressure shader: {error:?}")))?;
+        context.set_compute_shader(Some(&shader)).map_err(js)?;
+
+        let before_maps = maps.call0(&JsValue::UNDEFINED)?;
+        let readbacks = renderer.statistics().readbacks;
+        for _ in 0..2 {
+            context.dispatch(renderer, [1; 3]).map_err(|error| js(format!("Typed pressure dispatch: {error:?}")))?;
+        }
+        let result = device.create_texture_2d(Texture2DDesc {
+            width: 10, height: 1, bind: TextureBind(0), usage: TextureUsage::Staging(CpuAccess::Read),
+            ..desc_texture
+        }, None).map_err(js)?;
+        for (index, texture) in textures.iter().enumerate() {
+            context.copy_texture_region(renderer, (&result, 0, [2 * index as u32, 0]), (texture, 0,
+                Some(Rect { left: 0, top: 0, right: 2, bottom: 1 }))).map_err(js)?;
+        }
+        for (layer, x, y, offset) in [(0, 0, 0, 8), (2, 8191, 8191, 9)] {
+            context.copy_texture_region_at_layer(renderer, (&result, 0, 0, [offset, 0]), (&atomic, 0, layer,
+                Some(Rect { left: x, top: y, right: x + 1, bottom: y + 1 }))).map_err(js)?;
+        }
+        let staging = device.create_buffer(BufferDesc {
+            bind: BufferBind(0), usage: BufferUsage::Staging(CpuAccess::Read), ..desc
+        }, None).map_err(js)?;
+        context.copy_buffer_with_renderer(renderer, &staging, &raw[0]).map_err(js)?;
+        renderer.wait().await.map_err(js)?;
+        if renderer.statistics().readbacks != readbacks || maps.call0(&JsValue::UNDEFINED)? != before_maps {
+            return Err(js("Typed UAV binding pressure used an implicit readback"));
+        }
+        let read = context.map_texture_2d(renderer, &result, 0, 0, MapMode::Read).await.map_err(js)?;
+        if read.bytes().unwrap() != bytemuck::bytes_of(&[41u32, 30, 51, 40, 61, 50, 71, 60, 55, 18]) {
+            return Err(js(format!("Typed UAV binding pressure wrote {:?}", read.bytes())));
+        }
+        read.unmap().map_err(js)?;
+        let read = context.map_buffer_with_renderer(renderer, &staging, MapMode::Read).await.map_err(js)?;
+        if read.bytes().unwrap() != 9u32.to_le_bytes() {
+            return Err(js(format!("Typed UAV binding pressure returned old value {:?}", read.bytes())));
+        }
+        read.unmap().map_err(js)
+    }
+
     pub async fn verify_d3d11_native_normalized_uav_stores(&mut self) -> Result<u32, JsValue> {
         use ringdx::{
             graphics::{

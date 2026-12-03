@@ -5529,6 +5529,36 @@ pub fn dependent_typed_atomics_pixel_shader(last_row: u32, float_exchange: bool)
 }
 
 #[allow(dead_code)]
+pub fn typed_uav_pressure_pixel_shader(last_row: u32) -> Vec<u8> {
+    let mut code = Vec::new();
+    for slot in 1..=3 {
+        code.extend([0x0400_409c, 0x0011_e000, slot, 0x4444]); // RWTexture2DArray<uint>
+    }
+    for slot in 4..=7 {
+        code.extend([0x0400_189c, 0x0011_e000, slot, 0x4444]); // RWTexture2D<uint>
+    }
+    code.extend([0x0300_0065, 0x0010_2012, 0, 0x0200_0068, 1]);
+    for slot in 1..=3 {
+        #[rustfmt::skip]
+        code.extend([
+            0x0c00_00b4, 0x0010_0012, 0, 0x0011_e000, slot,
+            0x4002, 0, last_row, 1, 0, 0x4001, slot,
+        ]);
+    }
+    code.extend([0x0500_0036, 0x0010_2012, 0, 0x0010_000a, 0]); // o0.x = previous atomic value
+    for slot in 4..=7 {
+        #[rustfmt::skip]
+        code.extend([
+            0x0a00_00a3, 0x0010_00f2, 0, 0x4002, 0, 0, 0, 0, 0x0011_ee46, slot,
+            0x0700_001e, 0x0010_0012, 0, 0x0010_000a, 0, 0x4001, slot,
+            0x0a00_00a4, 0x0011_e0f2, slot, 0x4002, 0, 0, 0, 0, 0x0010_0e46, 0,
+        ]);
+    }
+    code.push(0x0100_003e);
+    integer_target_signature(shader(0x50, &[], &[("SV_Target", 64, 0)], &code), false)
+}
+
+#[allow(dead_code)]
 pub fn observe_dependent_typed_atomics(last_row: u32, float_exchange: bool) -> Vec<u8> {
     let mut code = vec![0x0400_009e, 0x0011_e000, 0, 4]; // RWStructuredBuffer<uint> u0
     for slot in 0..3 {
@@ -6125,4 +6155,38 @@ pub fn color_and_seven_raw_atomic_views() -> Vec<u8> {
         0x0100_003e,
     ]);
     shader(0x50, &[], &[("SV_Target", 0, 0)], &instructions)
+}
+
+#[allow(dead_code)]
+pub fn compute_texture_atomics_with_typed_stores() -> Vec<u8> {
+    let mut code = Vec::new();
+    for slot in 0..3 {
+        code.extend([0x0300_009d, 0x0011_e000, slot]); // RWByteAddressBuffer
+    }
+    for slot in 3..7 {
+        code.extend([0x0400_189c, 0x0011_e000, slot, 0x4444]); // RWTexture2D<uint>
+    }
+    #[rustfmt::skip]
+    code.extend([
+        0x0400_409c, 0x0011_e000, 7, 0x4444, // RWTexture2DArray<uint>
+        0x0200_0068, 2,
+        0x0400_009b, 1, 1, 1,
+        0x0800_0036, 0x0010_00f2, 1, 0x4002, 0, 0, 0, 0,
+        0x0c00_00b4, 0x0010_0012, 0, 0x0011_e000, 7, 0x4002, 8191, 8191, 2, 0, 0x4001, 9,
+        0x0d00_00a4, 0x0011_e0f2, 7, 0x4002, 0, 0, 0, 0, 0x4002, 55, 0, 0, 0,
+    ]);
+    for slot in 3..7 {
+        #[rustfmt::skip]
+        code.extend([
+            0x0a00_00a3, 0x0010_0012, 1, 0x4002, 0, 0, 0, 0, 0x0011_ee46, slot,
+            0x0700_001e, 0x0010_0012, 1, 0x0010_000a, 1, 0x0010_000a, 0,
+            0x0700_001e, 0x0010_0012, 1, 0x0010_000a, 1, 0x4001, 1,
+            0x0a00_00a4, 0x0011_e0f2, slot, 0x4002, 0, 0, 0, 0, 0x0010_0e46, 1,
+        ]);
+    }
+    for slot in 0..3 {
+        code.extend([0x0700_00a6, 0x0011_e012, slot, 0x4001, 0, 0x0010_000a, 0]);
+    }
+    code.push(0x0100_003e);
+    shader(0x0005_0050, &[], &[], &code)
 }

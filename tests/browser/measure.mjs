@@ -590,6 +590,9 @@ async function verifyOrderedAtomicCompute(setup, adapter) {
     await verify(probe, "verify_mixed_ordered_texture_atomics", () => maps);
     if (ordered !== 3 || JSON.stringify(sizedAtomicBuffers) !== "[256]")
       throw Error("Mixed texture dispatch did not use its four texture slots and one small atomic buffer");
+    await verify(probe, "verify_typed_uav_binding_pressure", () => maps);
+    if (JSON.stringify(sizedAtomicBuffers) !== "[256,256]")
+      throw Error("Typed UAV pressure did not move one small texture into the buffer arena");
   } finally {
     GPUBuffer.prototype.mapAsync = mapAsync;
     GPUDevice.prototype.createShaderModule = createShaderModule;

@@ -1645,6 +1645,96 @@ impl Probe {
         Ok(())
     }
 
+    pub async fn verify_typed_uav_pressure_pixel(&mut self, maps: &js_sys::Function) -> Result<(), JsValue> {
+        use ringdx::{
+            direct3d11::{
+                BufferBind, BufferDesc, BufferLayout, BufferUsage, CpuAccess, Device, MapMode,
+                OutputUav, OutputUavSlot, Texture2DDesc, TextureBind, TextureData, TextureUsage,
+            },
+            dxgi::{AdapterDesc, Factory},
+            graphics::{Cull, Rect, TypedFormat, modern::Viewport, programmable::Assembly},
+        };
+
+        let renderer = &mut self.renderer;
+        let factory = Factory::new(vec![AdapterDesc::new(313)]).map_err(js)?;
+        let device = Device::new(factory.enum_adapter(0).map_err(js)?, renderer);
+        let context = device.immediate_context();
+        let desc = Texture2DDesc {
+            width: 2, height: 1, mip_levels: 1, format: PixelFormat::Typed(TypedFormat::R32Uint),
+            bind: TextureBind::UNORDERED_ACCESS, usage: TextureUsage::Default,
+        };
+        let color = device.create_texture_2d(Texture2DDesc {
+            width: 1, bind: TextureBind::RENDER_TARGET, ..desc
+        }, None).map_err(|error| js(format!("Mixed typed UAV render target: {error:?}")))?;
+        let target = device.create_render_target_view(&color).map_err(js)?;
+        let last_row = 5461;
+        let mut images = Vec::new();
+        // The three atomic arrays take nine 128 MiB buffer bindings. The four
+        // ordinary UAVs consume the device's four storage texture bindings.
+        for _ in 0..3 {
+            images.push(device.create_texture_2d_array(Texture2DDesc {
+                width: 8192, height: last_row + 1, ..desc
+            }, 2, None).map_err(|error| js(format!("Mixed typed UAV array: {error:?}")))?);
+        }
+        for slot in 4..=7 {
+            let initial = [10u32, 90 + slot];
+            images.push(device.create_texture_2d(desc, Some(&[TextureData {
+                bytes: bytemuck::bytes_of(&initial), row_pitch: 8,
+            }])).map_err(|error| js(format!("Mixed typed UAV texture {slot}: {error:?}")))?);
+        }
+        let views = images.iter().map(|texture| device.create_texture_unordered_access_view(texture, 0))
+            .collect::<Result<Vec<_>, _>>().map_err(|error| js(format!("Mixed typed UAV views: {error:?}")))?;
+        let slots = views.iter().map(|view| OutputUavSlot {
+            view: Some(OutputUav::Texture(view)), initial_count: u32::MAX,
+        }).collect::<Vec<_>>();
+        context.set_output_merger(Some((&[Some(&target)], None)), Some((1, &slots)))
+            .map_err(|error| js(format!("Mixed typed UAV output state: {error:?}")))?;
+        context.clear_render_target_view(renderer, &target, [99., 0., 0., 0.]).map_err(js)?;
+        let vertex = device.create_vertex_shader(&modern_shader_bytes::terminal_vertex_id_patch_input(0)).map_err(js)?;
+        let pixel = device.create_pixel_shader(&modern_shader_bytes::typed_uav_pressure_pixel_shader(last_row))
+            .map_err(|error| js(format!("Mixed typed UAV pixel shader: {error:?}")))?;
+        context.set_vertex_shader(Some(&vertex)).map_err(js)?;
+        context.set_pixel_shader(Some(&pixel)).map_err(js)?;
+        context.set_topology(Some(Assembly::Triangles)).map_err(js)?;
+        context.set_cull_mode(Cull::None).map_err(js)?;
+        context.set_viewport(Some(Viewport { x: -0.25, y: -0.75, width: 2., height: 2., near: 0., far: 1. })).map_err(js)?;
+        let packet = device.create_indirect_buffer(BufferDesc {
+            byte_width: 20, bind: BufferBind::UNORDERED_ACCESS, usage: BufferUsage::Default,
+        }, Some(BufferLayout::Structured { stride: 4 }), Some(bytemuck::bytes_of(&[99u32, 0, 1, 0, 0]))).map_err(js)?;
+        let count = device.create_buffer_unordered_access_view(&packet, 1..2).map_err(js)?;
+        let produce = device.create_compute_shader(&modern_shader_bytes::compute_add_structured_word(3)).map_err(js)?;
+        context.set_compute_shader(Some(&produce)).map_err(js)?;
+        context.set_compute_unordered_access_view(0, Some(&count)).map_err(js)?;
+        let map_count = || maps.call0(&JsValue::UNDEFINED);
+        let before_maps = map_count()?;
+        let before_reads = renderer.statistics().readbacks;
+        context.dispatch(renderer, [1, 1, 1]).map_err(js)?;
+        context.set_compute_unordered_access_view(0, None).map_err(js)?;
+        context.draw_instanced_indirect(renderer, &packet, 4)
+            .map_err(|error| js(format!("Mixed typed UAV pixel draw: {error:?}")))?;
+
+        let staging = device.create_texture_2d(Texture2DDesc {
+            width: 15, bind: TextureBind(0), usage: TextureUsage::Staging(CpuAccess::Read), ..desc
+        }, None).map_err(js)?;
+        for (index, texture) in images.iter().enumerate() {
+            let (layer, row) = if index < 3 { (1, last_row) } else { (0, 0) };
+            context.copy_texture_region_at_layer(renderer, (&staging, 0, 0, [index as u32 * 2, 0]),
+                (texture, 0, layer, Some(Rect { left: 0, top: row, right: 2, bottom: row + 1 })))
+                .map_err(js)?;
+        }
+        context.copy_texture_region(renderer, (&staging, 0, [14, 0]), (&color, 0, None)).map_err(js)?;
+        renderer.wait().await.map_err(js)?;
+        if renderer.statistics().readbacks != before_reads || map_count()? != before_maps {
+            return Err(js("Mixed typed UAV pixel draw used an implicit readback"));
+        }
+        let observed = context.map_texture_2d(renderer, &staging, 0, 0, MapMode::Read).await.map_err(js)?;
+        let expected = [1u32, 0, 2, 0, 3, 0, 14, 94, 15, 95, 16, 96, 17, 97, 0];
+        if observed.bytes().unwrap()[..60] != *bytemuck::bytes_of(&expected) {
+            return Err(js(format!("Mixed typed UAV pixel draw wrote {:?}", observed.bytes())));
+        }
+        observed.unmap().map_err(js)
+    }
+
     pub async fn verify_opaque_shared_attachments_with_paged_pixel_srvs(
         &mut self,
         check_known_packet: bool,

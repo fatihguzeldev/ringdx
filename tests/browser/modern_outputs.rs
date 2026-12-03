@@ -1209,3 +1209,221 @@ impl Probe {
         Ok(())
     }
 }
+
+#[wasm_bindgen]
+impl Probe {
+    pub async fn verify_opaque_buffer_render_targets(
+        &mut self,
+        maps: &js_sys::Function,
+    ) -> Result<(), JsValue> {
+        use ringdx::{
+            direct3d11::{
+                BufferBind, BufferDesc, BufferLayout, BufferUsage, CpuAccess, Device, MapMode,
+                RasterizerDesc,
+            },
+            dxgi::{AdapterDesc, Factory},
+            graphics::{
+                Cull, SignedRect, TypedFormat,
+                modern::Viewport,
+                programmable::{Assembly, IndexWidth},
+            },
+        };
+
+        let renderer = &mut self.renderer;
+        let factory = Factory::new(vec![AdapterDesc::new(0)]).map_err(js)?;
+        let device = Device::new(factory.enum_adapter(0).map_err(js)?, renderer);
+        let ctx = device.immediate_context();
+        let vertex = device
+            .create_vertex_shader(&modern_shader_bytes::terminal_vertex_id_patch_input(0))
+            .map_err(js)?;
+        let pixel = device
+            .create_pixel_shader(&modern_shader_bytes::color_target_pixel_shader([
+                1., 0., 1., 1.,
+            ]))
+            .map_err(js)?;
+        let geometry = device
+            .create_geometry_shader(&modern_shader_bytes::tessellated_triangle_geometry_shader())
+            .map_err(js)?;
+        let (hull, domain) = modern_shader_bytes::varying_triangle_tessellation_shaders();
+        let hull = device.create_hull_shader(&hull).map_err(js)?;
+        let domain = device.create_domain_shader(&domain).map_err(js)?;
+        let raster = device
+            .create_rasterizer_state(RasterizerDesc {
+                cull: Cull::None,
+                scissor_enable: true,
+                ..RasterizerDesc::default()
+            })
+            .map_err(js)?;
+        ctx.set_rasterizer_state(Some(&raster)).map_err(js)?;
+        ctx.set_vertex_shader(Some(&vertex)).map_err(js)?;
+        ctx.set_pixel_shader(Some(&pixel)).map_err(js)?;
+        ctx.set_viewport(Some(Viewport {
+            x: 0.,
+            y: 0.,
+            width: 8.,
+            height: 1.,
+            near: 0.,
+            far: 1.,
+        }))
+        .map_err(js)?;
+        ctx.set_scissor_rect(Some(SignedRect {
+            left: 3,
+            top: 0,
+            right: 4,
+            bottom: 1,
+        }))
+        .map_err(js)?;
+        let indices = device
+            .create_buffer(
+                BufferDesc {
+                    byte_width: 8,
+                    bind: BufferBind::INDEX,
+                    usage: BufferUsage::Immutable,
+                },
+                Some(bytemuck::bytes_of(&[0u16, 1, 2, 0])),
+            )
+            .map_err(js)?;
+
+        let desc = BufferDesc {
+            byte_width: 64,
+            bind: BufferBind::RENDER_TARGET | BufferBind::UNORDERED_ACCESS,
+            usage: BufferUsage::Default,
+        };
+        let initial = [0x75757575u32; 16];
+        let backing = device
+            .create_storage_buffer(desc, BufferLayout::Raw, Some(bytemuck::bytes_of(&initial)))
+            .map_err(js)?;
+        let target = device
+            .create_buffer_render_target_view(&backing, TypedFormat::Rgba8Unorm, 4..12)
+            .map_err(js)?;
+        let paint_view = device
+            .create_buffer_unordered_access_view(&backing, 4..5)
+            .map_err(js)?;
+        let initial_packet = [0u32, 1, 0, 0, 0];
+        let packet = device
+            .create_indirect_buffer(
+                BufferDesc {
+                    byte_width: 20,
+                    bind: BufferBind::UNORDERED_ACCESS,
+                    usage: BufferUsage::Default,
+                },
+                Some(BufferLayout::Structured { stride: 4 }),
+                Some(bytemuck::bytes_of(&initial_packet)),
+            )
+            .map_err(js)?;
+        let count_view = device
+            .create_buffer_unordered_access_view(&packet, 0..1)
+            .map_err(js)?;
+        let staging = device
+            .create_buffer(
+                BufferDesc {
+                    bind: BufferBind(0),
+                    usage: BufferUsage::Staging(CpuAccess::Read),
+                    ..desc
+                },
+                None,
+            )
+            .map_err(js)?;
+        let map_calls = || {
+            maps.call0(&JsValue::UNDEFINED)
+                .map(|count| count.as_f64().unwrap())
+        };
+        let painted = 0x2f2f2f2f;
+        let paint = device
+            .create_compute_shader(&modern_shader_bytes::compute_store_raw_word(painted))
+            .map_err(js)?;
+        let produce = device
+            .create_compute_shader(&modern_shader_bytes::compute_add_structured_word(3))
+            .map_err(js)?;
+        let empty = device
+            .create_compute_shader(&modern_shader_bytes::compute_add_structured_word(0))
+            .map_err(js)?;
+
+        for (tessellated, geometry_enabled) in
+            [(false, false), (false, true), (true, false), (true, true)]
+        {
+            ctx.set_hull_shader(tessellated.then_some(&hull))
+                .map_err(js)?;
+            ctx.set_domain_shader(tessellated.then_some(&domain))
+                .map_err(js)?;
+            ctx.set_geometry_shader(geometry_enabled.then_some(&geometry))
+                .map_err(js)?;
+            if tessellated {
+                ctx.set_patch_topology(Some(3)).map_err(js)?;
+            } else {
+                ctx.set_topology(Some(Assembly::Triangles)).map_err(js)?;
+            }
+            for indexed in [false, true] {
+                ctx.set_index_buffer(indexed.then_some(&indices), IndexWidth::U16, 0)
+                    .map_err(js)?;
+                ctx.update_buffer(&backing, bytemuck::bytes_of(&initial))
+                    .map_err(js)?;
+                for (shader, count) in [(&empty, 0), (&produce, 3)] {
+                    let label = format!(
+                        "Buffer RTV tessellated={tessellated}, geometry={geometry_enabled}, indexed={indexed}, count={count}"
+                    );
+                    ctx.set_render_target(Some(&target)).map_err(js)?;
+                    ctx.set_compute_shader(Some(&paint)).map_err(js)?;
+                    ctx.set_compute_unordered_access_view(0, Some(&paint_view))
+                        .map_err(js)?;
+                    if ctx.render_target().is_some() {
+                        return Err(js(format!(
+                            "{label}: compute UAV retained the aliasing Buffer RTV"
+                        )));
+                    }
+                    ctx.dispatch(renderer, [1, 1, 1]).map_err(js)?;
+                    ctx.update_buffer(&packet, bytemuck::bytes_of(&initial_packet))
+                        .map_err(js)?;
+                    ctx.set_compute_shader(Some(shader)).map_err(js)?;
+                    ctx.set_compute_unordered_access_view(0, Some(&count_view))
+                        .map_err(js)?;
+                    ctx.dispatch(renderer, [1, 1, 1]).map_err(js)?;
+                    ctx.set_compute_unordered_access_view(0, None).map_err(js)?;
+                    ctx.set_render_target(Some(&target)).map_err(js)?;
+
+                    let reads = renderer.statistics().readbacks;
+                    let requested = map_calls()?;
+                    let draw = if indexed {
+                        ctx.draw_indexed_instanced_indirect_with_readback(renderer, &packet, 0)
+                            .await
+                    } else {
+                        ctx.draw_instanced_indirect_with_readback(renderer, &packet, 0)
+                            .await
+                    };
+                    draw.map_err(|error| js(format!("{label}: {error:?}")))?;
+                    renderer.wait().await.map_err(js)?;
+                    if renderer.statistics().readbacks != reads || map_calls()? != requested {
+                        return Err(js(format!("{label}: mapped GPU draw data")));
+                    }
+
+                    ctx.copy_buffer_with_renderer(renderer, &staging, &backing)
+                        .map_err(js)?;
+                    let observed = ctx
+                        .map_buffer_with_renderer(renderer, &staging, MapMode::Read)
+                        .await
+                        .map_err(js)?;
+                    let mut expected = initial;
+                    expected[4] = painted;
+                    if count != 0 {
+                        expected[7] = u32::from_le_bytes([255, 0, 255, 255]);
+                    }
+                    if observed.bytes().unwrap() != bytemuck::bytes_of(&expected) {
+                        return Err(js(format!(
+                            "{label}: unexpected rendered color, UAV color, or guard bytes {:?}",
+                            observed.bytes()
+                        )));
+                    }
+                    observed.unmap().map_err(js)?;
+                    if renderer.statistics().readbacks != reads + 1
+                        || map_calls()? != requested + 1.
+                    {
+                        return Err(js(format!(
+                            "{label}: explicit observation did not map exactly once"
+                        )));
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+}

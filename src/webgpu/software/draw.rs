@@ -1290,7 +1290,6 @@ impl Renderer {
             let workspace_bytes = shader.resident_raster_words(indexed, adjacency_tail) * 4;
             let supported = (pipeline.stream_output().is_none()
                 || draw.pipeline_statistics.is_empty())
-                && draw.buffer_targets.iter().all(Option::is_none)
                 && (pipeline.stream_output().is_none() || self.can_encode_geometry_stream(draw))
                 && geometry_constants_fit()
                 && self.resident_mesh_group_limit(u64::from(workspace_bytes)) != 0;
@@ -1307,7 +1306,6 @@ impl Renderer {
                 }) || !shader.supports_composed_raster(pipeline.topology)
                     || !geometry_constants_fit()
                     || pipeline.stream_output().is_some() && !draw.pipeline_statistics.is_empty()
-                    || draw.buffer_targets.iter().any(Option::is_some)
                 {
                     return None;
                 }

@@ -1048,9 +1048,10 @@ impl Renderer {
         {
             return self.render_portable_predicated_instances(draw, scopes);
         }
-        let buffer_targets = draw.geometry.is_none()
-            && draw.tessellation.is_none()
-            && draw.buffer_targets.iter().any(Option::is_some);
+        // Captured pages make their own transfers. Resident stages rasterize in this draw.
+        let rasterizes_here = (draw.geometry.is_none() && draw.tessellation.is_none())
+            || indirect.is_some_and(|args| args.inline_software);
+        let buffer_targets = rasterizes_here && draw.buffer_targets.iter().any(Option::is_some);
         if buffer_targets {
             self.copy_buffer_targets(draw, true)?;
         }

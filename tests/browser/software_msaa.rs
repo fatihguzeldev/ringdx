@@ -2872,8 +2872,8 @@ impl Probe {
         use ringdx::{
             direct3d11::{
                 BlendTargetsDesc, BufferBind, BufferDesc, BufferUsage, CpuAccess, DepthStencilDesc,
-                InputElement, MapMode, RasterizerDesc, RasterizerOptions, Texture2DDesc,
-                TextureBind, TextureUsage,
+                FeatureLevel, InputElement, MapMode, RasterizerDesc, RasterizerOptions,
+                Texture2DDesc, TextureBind, TextureUsage,
             },
             graphics::{
                 Cull, TypedFormat,
@@ -3070,19 +3070,34 @@ impl Probe {
             }
             mapped.unmap().map_err(js)?;
         }
-        verify_qualified_forced_sampling_pair(renderer, &factory, &positions).await
+        verify_qualified_forced_sampling_pair(
+            renderer,
+            &factory,
+            FeatureLevel::Level11_0,
+            &positions,
+        )
+        .await?;
+        verify_qualified_forced_sampling_pair(
+            renderer,
+            &factory,
+            FeatureLevel::Level11_1,
+            &positions,
+        )
+        .await
     }
 }
 
 async fn verify_qualified_forced_sampling_pair(
     renderer: &mut Renderer,
     factory: &ringdx::dxgi::Factory,
+    level: ringdx::direct3d11::FeatureLevel,
     positions: &[[f32; 4]; 6],
 ) -> Result<(), JsValue> {
     use ringdx::{
         direct3d11::{
             BufferBind, BufferDesc, BufferLayout, BufferUsage, CpuAccess, DepthStencilDesc, Error,
-            InputElement, MapMode, OutputUav, OutputUavSlot, RasterizerDesc, RasterizerOptions,
+            FeatureLevel, InputElement, MapMode, OutputUav, OutputUavSlot, RasterizerDesc,
+            RasterizerOptions,
             creation::{DeviceOutputs, DeviceRequest, create_device},
         },
         graphics::{
@@ -3095,7 +3110,7 @@ async fn verify_qualified_forced_sampling_pair(
         factory,
         renderer,
         DeviceRequest {
-            feature_levels: Some(&[0xb000]),
+            feature_levels: Some(&[level as u32]),
             ..Default::default()
         },
         DeviceOutputs {
@@ -3104,15 +3119,21 @@ async fn verify_qualified_forced_sampling_pair(
         },
     )
     .map_err(js)?;
+    if output.feature_level != level {
+        return Err(js(format!(
+            "Requested {level:?}, got {:?}",
+            output.feature_level
+        )));
+    }
     let device = output.device.unwrap();
     let context = output.immediate_context.unwrap();
     let mut options = [0; 56];
     device.check_feature_support(5, &mut options).map_err(js)?;
     let option = |index: usize| u32::from_le_bytes(options[index * 4..][..4].try_into().unwrap());
     if [option(1), option(9), option(10)] != [1, 1, 1] {
-        return Err(js(
-            "Qualified 11.0 forced sample and dynamic SRV options differ from the implemented paths",
-        ));
+        return Err(js(format!(
+            "Qualified {level:?} forced sample and dynamic SRV options differ from the implemented paths"
+        )));
     }
 
     let rasterizer = |samples| {
@@ -3125,7 +3146,8 @@ async fn verify_qualified_forced_sampling_pair(
             samples,
         )
     };
-    if !matches!(rasterizer(16), Err(Error::UNSUPPORTED)) {
+    let level_11_0 = level == FeatureLevel::Level11_0;
+    if level_11_0 && !matches!(rasterizer(16), Err(Error::UNSUPPORTED)) {
         return Err(js("Qualified FL11.0 accepted 16 forced samples"));
     }
     let vertex = device
@@ -3187,7 +3209,12 @@ async fn verify_qualified_forced_sampling_pair(
         .map_err(js)?;
     let reads = renderer.statistics().readbacks;
     let mut results = Vec::new();
-    for (samples, coverage) in [(4, 0x5u32), (8, 0x3a)] {
+    let cases: &[(u32, u32)] = if level_11_0 {
+        &[(4, 0x5), (8, 0x3a)]
+    } else {
+        &[(16, 0x9d16)]
+    };
+    for &(samples, coverage) in cases {
         let buffer = device
             .create_storage_buffer(
                 BufferDesc {
@@ -3234,66 +3261,68 @@ async fn verify_qualified_forced_sampling_pair(
         results.push((staging, coverage.to_le_bytes().to_vec()));
     }
 
-    let source = device
-        .create_buffer(
-            BufferDesc {
-                byte_width: 16,
-                bind: BufferBind::SHADER_RESOURCE,
-                usage: BufferUsage::Dynamic,
-            },
-            Some(bytemuck::bytes_of(&[19u32, 31, 41, 59])),
-        )
-        .map_err(js)?;
-    let view = device
-        .create_typed_buffer_shader_resource_view(&source, TypedFormat::R32Uint, 1..3)
-        .map_err(js)?;
-    let shader = device
-        .create_compute_shader(&modern_shader_bytes::compute_typed_buffer_shader())
-        .map_err(js)?;
-    context.set_compute_shader(Some(&shader)).map_err(js)?;
-    context
-        .set_compute_shader_resource(4, Some(&view))
-        .map_err(js)?;
-    for value in [41u32, 73] {
-        if value == 73 {
-            let mut map = context
-                .map_buffer_with_renderer(renderer, &source, MapMode::WriteNoOverwrite)
-                .await
+    if level_11_0 {
+        let source = device
+            .create_buffer(
+                BufferDesc {
+                    byte_width: 16,
+                    bind: BufferBind::SHADER_RESOURCE,
+                    usage: BufferUsage::Dynamic,
+                },
+                Some(bytemuck::bytes_of(&[19u32, 31, 41, 59])),
+            )
+            .map_err(js)?;
+        let view = device
+            .create_typed_buffer_shader_resource_view(&source, TypedFormat::R32Uint, 1..3)
+            .map_err(js)?;
+        let shader = device
+            .create_compute_shader(&modern_shader_bytes::compute_typed_buffer_shader())
+            .map_err(js)?;
+        context.set_compute_shader(Some(&shader)).map_err(js)?;
+        context
+            .set_compute_shader_resource(4, Some(&view))
+            .map_err(js)?;
+        for value in [41u32, 73] {
+            if value == 73 {
+                let mut map = context
+                    .map_buffer_with_renderer(renderer, &source, MapMode::WriteNoOverwrite)
+                    .await
+                    .map_err(js)?;
+                map.bytes_mut().unwrap()[8..12].copy_from_slice(&value.to_le_bytes());
+                map.unmap().map_err(js)?;
+            }
+            let destination = device
+                .create_buffer(
+                    BufferDesc {
+                        byte_width: 8,
+                        bind: BufferBind::UNORDERED_ACCESS,
+                        usage: BufferUsage::Default,
+                    },
+                    None,
+                )
                 .map_err(js)?;
-            map.bytes_mut().unwrap()[8..12].copy_from_slice(&value.to_le_bytes());
-            map.unmap().map_err(js)?;
+            let uav = device
+                .create_typed_buffer_unordered_access_view(&destination, TypedFormat::R32Uint, 0..2)
+                .map_err(js)?;
+            context
+                .set_compute_unordered_access_view(0, Some(&uav))
+                .map_err(js)?;
+            context.dispatch(renderer, [1, 1, 1]).map_err(js)?;
+            let staging = device
+                .create_buffer(
+                    BufferDesc {
+                        byte_width: 8,
+                        bind: BufferBind(0),
+                        usage: BufferUsage::Staging(CpuAccess::Read),
+                    },
+                    None,
+                )
+                .map_err(js)?;
+            context
+                .copy_buffer_with_renderer(renderer, &staging, &destination)
+                .map_err(js)?;
+            results.push((staging, bytemuck::bytes_of(&[1u32, value]).to_vec()));
         }
-        let destination = device
-            .create_buffer(
-                BufferDesc {
-                    byte_width: 8,
-                    bind: BufferBind::UNORDERED_ACCESS,
-                    usage: BufferUsage::Default,
-                },
-                None,
-            )
-            .map_err(js)?;
-        let uav = device
-            .create_typed_buffer_unordered_access_view(&destination, TypedFormat::R32Uint, 0..2)
-            .map_err(js)?;
-        context
-            .set_compute_unordered_access_view(0, Some(&uav))
-            .map_err(js)?;
-        context.dispatch(renderer, [1, 1, 1]).map_err(js)?;
-        let staging = device
-            .create_buffer(
-                BufferDesc {
-                    byte_width: 8,
-                    bind: BufferBind(0),
-                    usage: BufferUsage::Staging(CpuAccess::Read),
-                },
-                None,
-            )
-            .map_err(js)?;
-        context
-            .copy_buffer_with_renderer(renderer, &staging, &destination)
-            .map_err(js)?;
-        results.push((staging, bytemuck::bytes_of(&[1u32, value]).to_vec()));
     }
 
     if renderer.statistics().readbacks != reads {
@@ -3308,7 +3337,7 @@ async fn verify_qualified_forced_sampling_pair(
             .map_err(js)?;
         if mapped.bytes() != Some(&expected[..]) {
             return Err(js(format!(
-                "Qualified forced sample or SRV result {:?}, expected {expected:?}",
+                "Qualified {level:?} forced sample or SRV result {:?}, expected {expected:?}",
                 mapped.bytes()
             )));
         }

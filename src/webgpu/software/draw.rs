@@ -1290,7 +1290,6 @@ impl Renderer {
             let workspace_bytes = shader.resident_raster_words(indexed, adjacency_tail) * 4;
             let supported = (pipeline.stream_output().is_none()
                 || draw.pipeline_statistics.is_empty())
-                && !draw.pipeline.requires_serial_pixel_fences()
                 && draw.buffer_targets.iter().all(Option::is_none)
                 && (pipeline.stream_output().is_none() || self.can_encode_geometry_stream(draw))
                 && geometry_constants_fit()

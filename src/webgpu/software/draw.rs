@@ -68,6 +68,7 @@ struct ProgramKey {
     color_attachment: bool,
     depth_attachment: bool,
     inline_vertex: Option<inline::Mode>,
+    shared_depth: bool,
 }
 
 #[derive(Default)]
@@ -116,6 +117,7 @@ struct Program {
 struct ConstantStorage {
     separate: u32,
     packed: Option<uniforms::Spill>,
+    shared_depth: bool,
 }
 
 impl ConstantStorage {
@@ -134,6 +136,7 @@ impl ConstantStorage {
             Ok(Self {
                 separate: spill.bindings,
                 packed: None,
+                shared_depth: false,
             })
         } else if storage < max_storage
             && spill.bytes
@@ -144,6 +147,7 @@ impl ConstantStorage {
             Ok(Self {
                 separate: 0,
                 packed: Some(spill),
+                shared_depth: false,
             })
         } else {
             Err(RenderError::Unsupported)
@@ -233,6 +237,7 @@ fn fragment_binding_plan(
     let uavs = draw.pipeline.pixel_uavs.len() as u32;
     let srvs = draw.pipeline.buffer_srvs[1].len() as u32;
     let counters = u32::from(draw.pipeline.pixel_uav_counter_mask() != 0);
+    let share_depth = draw.depth.is_some() && has_color_attachment(draw);
     // Slot zero contains either captured vertices or the indirect packet.
     let resident_constant_bytes = draw
         .tessellation
@@ -270,18 +275,32 @@ fn fragment_binding_plan(
                         stage_buffers: [PixelBufferArena; 3],
                         stage_storage,
                         stage_uniforms| {
-        let choose_constants = |extra_storage, extra_uniforms| {
+        let choose_constants = |extra_storage, extra_uniforms, shared_depth| {
             ConstantStorage::select(
                 limits,
                 draw,
-                storage + vertex_storage + stage_storage + extra_storage,
+                storage + vertex_storage + stage_storage + extra_storage - u32::from(shared_depth),
                 uniforms + u32::from(vertex) + stage_uniforms + extra_uniforms,
             )
+            .map(|mut constants| {
+                constants.shared_depth = shared_depth;
+                constants
+            })
         };
-        let direct = choose_constants(
-            uavs + srvs + counters,
-            u32::from(uavs != 0) + u32::from(srvs != 0),
-        );
+        let direct = |shared_depth| {
+            choose_constants(
+                uavs + srvs + counters,
+                u32::from(uavs != 0) + u32::from(srvs != 0),
+                shared_depth,
+            )
+        };
+        let direct = direct(false).or_else(|error| {
+            if share_depth && !force_pages {
+                direct(true)
+            } else {
+                Err(error)
+            }
+        });
         let (constants, pixel_buffers) = match direct {
             Ok(constants) if !force_pages => (constants, PixelBufferArena::Direct),
             _ if uavs + srvs != 0 => {
@@ -295,7 +314,10 @@ fn fragment_binding_plan(
                 } else {
                     return Err(RenderError::Unsupported);
                 };
-                (choose_constants(u32::from(!paged || uavs != 0), 1)?, arena)
+                (
+                    choose_constants(u32::from(!paged || uavs != 0), 1, false)?,
+                    arena,
+                )
             }
             Err(error) => return Err(error),
             Ok(_) => unreachable!("paging requires a buffer binding"),
@@ -882,18 +904,30 @@ fn software_fragment(primitive:SoftwarePrimitive, row:u32, triangle:RasterTriang
              }
              fn software_write_color(attachment: SoftwareColorTarget, sample: u32, value: vec4<u32>) {}"
         };
-        let depth_attachment = if key.depth_attachment {
-            include_str!("draw/depth_attachment.wgsl")
+        let depth_source = include_str!("draw/depth_attachment.wgsl");
+        let depth_attachment = if key.shared_depth {
+            std::borrow::Cow::Owned(
+                depth_source
+                    .replace(
+                        "@group(0) @binding(3) var<storage, read_write> target_depth: array<u32>;",
+                        "",
+                    )
+                    .replace("target_depth[", "target_color["),
+            )
+        } else if key.depth_attachment {
+            std::borrow::Cow::Borrowed(depth_source)
         } else {
-            "fn software_read_depth(offset: u32, format: u32, words: u32) -> RasterDepthStencilSample {
-                return RasterDepthStencilSample(0u, 0u);
-             }
-             fn software_write_depth(offset: u32, format: u32, words: u32, value: RasterDepthStencilSample) {}"
+            std::borrow::Cow::Borrowed(
+                "fn software_read_depth(offset: u32, format: u32, words: u32) -> RasterDepthStencilSample {
+                    return RasterDepthStencilSample(0u, 0u);
+                 }
+                 fn software_write_depth(offset: u32, format: u32, words: u32, value: RasterDepthStencilSample) {}",
+            )
         };
         let source = [
             raster_core.as_ref(),
             color_attachment,
-            depth_attachment,
+            depth_attachment.as_ref(),
             OUTPUT,
             COLOR,
             &fragment,
@@ -988,6 +1022,7 @@ struct ColorBindings<'a> {
     first: Option<(usize, ColorTarget<'a>)>,
     rest: Vec<(usize, ColorTarget<'a>)>,
     combined: Option<wgpu::Buffer>,
+    staged_depth: Option<u64>,
     row_count: u32,
 }
 
@@ -1046,15 +1081,27 @@ impl<'a> ColorBindings<'a> {
         }
     }
 
-    fn stage_rows(&self, encoder: &mut wgpu::CommandEncoder, rect: Rect, import: bool) {
+    fn stage_rows(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        depth: Option<&AttachmentWords>,
+        rect: Rect,
+        import: bool,
+    ) {
         let Some(combined) = &self.combined else {
             return;
         };
-        for (_, target) in self.targets() {
-            let (buffer, origin, _) = target.words.at(rect.top);
-            let first = target.row_bytes * u64::from(rect.top - origin);
-            let size = target.row_bytes * u64::from(rect.bottom - rect.top);
-            let staged = (combined, target.offset);
+        let targets = self
+            .targets()
+            .map(|(_, target)| (&target.words, target.offset, target.row_bytes));
+        let depth = depth
+            .zip(self.staged_depth)
+            .map(|(words, row_bytes)| (words, 0, row_bytes));
+        for (words, offset, row_bytes) in targets.chain(depth) {
+            let (buffer, origin, _) = words.at(rect.top);
+            let first = row_bytes * u64::from(rect.top - origin);
+            let size = row_bytes * u64::from(rect.bottom - rect.top);
+            let staged = (combined, offset);
             let resident = (buffer, first);
             let (source, dest) = if import {
                 (resident, staged)
@@ -1104,6 +1151,7 @@ impl Renderer {
         draw: &Draw<'a>,
         layouts: [Option<ColorLayout>; COLOR_TARGET_SLOTS],
         scissor: Rect,
+        share_depth: bool,
     ) -> Result<ColorBindings<'a>> {
         let mut first = None;
         let mut rest = Vec::new();
@@ -1145,16 +1193,25 @@ impl Renderer {
             }
         }
         let mut row_count = scissor.bottom - scissor.top;
-        let combined = if !rest.is_empty() {
+        let depth_bytes = if share_depth {
+            let depth = draw.depth.ok_or(RenderError::InvalidCall)?;
+            u64::from(depth.width())
+                * u64::from(depth.sample_count())
+                * u64::from(depth_words(depth.format()))
+                * 4
+        } else {
+            0
+        };
+        let combined = if !rest.is_empty() || share_depth {
             let budget = self
                 .limits
                 .max_storage_buffer_binding_size
                 .min(self.limits.max_buffer_size);
-            row_count = u64::from(row_count).min(budget / row_bytes) as u32;
+            row_count = u64::from(row_count).min(budget / (row_bytes + depth_bytes)) as u32;
             if row_count == 0 {
                 return Err(RenderError::OutOfMemory);
             }
-            let mut bytes = 0;
+            let mut bytes = u64::from(row_count) * depth_bytes;
             for (_, target) in first.iter_mut().chain(&mut rest) {
                 target.offset = bytes;
                 bytes += u64::from(row_count) * target.row_bytes;
@@ -1183,6 +1240,7 @@ impl Renderer {
             first,
             rest,
             combined,
+            staged_depth: share_depth.then_some(depth_bytes),
             row_count,
         })
     }
@@ -1472,6 +1530,7 @@ impl Renderer {
         let resident_stages = resident_raster_stages(draw, inline_mode);
         let tessellation = draw.tessellation.filter(|_| resident_stages.is_some());
         let geometry = draw.geometry.filter(|_| resident_stages.is_some());
+        let shared_depth = constant_storage.shared_depth;
         let key = ProgramKey {
             pipeline: Rc::as_ptr(draw.pipeline),
             color_attachment: has_color_attachment(draw),
@@ -1533,6 +1592,7 @@ impl Renderer {
             sampled_atlas,
             pipeline_statistics: !draw.pipeline_statistics.is_empty(),
             inline_vertex: inline_mode,
+            shared_depth,
         };
         let state = &mut self.software.draw;
         let program = if let Some((_, program)) = state.programs.get(&key) {
@@ -1586,7 +1646,7 @@ impl Renderer {
                 )
             })
             .transpose()?;
-        let colors = self.software_color_bindings(draw, color_layouts, scissor)?;
+        let colors = self.software_color_bindings(draw, color_layouts, scissor, shared_depth)?;
         let regions = draw
             .pipeline
             .selects_viewport()
@@ -1954,11 +2014,11 @@ impl Renderer {
             typed.copy_in(&mut encoder);
         }
         colors.read(&mut self.software.native, &self.device, &mut encoder);
-        if !paged {
-            colors.stage_rows(&mut encoder, scissor, true);
-        }
         if let Some(native) = &native_depth {
             native.read(&mut self.software.native_depth, &self.device, &mut encoder);
+        }
+        if !paged {
+            colors.stage_rows(&mut encoder, depth.as_ref(), scissor, true);
         }
         let mut first = 0;
         while first < total {
@@ -2063,7 +2123,11 @@ impl Renderer {
             let configuration = |tile: Rect| {
                 let rows = [
                     colors.binding(tile.top).map_or(0, |(_, row)| row),
-                    depth.as_ref().map_or(0, |depth| depth.at(tile.top).1),
+                    if shared_depth {
+                        tile.top
+                    } else {
+                        depth.as_ref().map_or(0, |depth| depth.at(tile.top).1)
+                    },
                     scissor.top,
                     scissor.bottom,
                 ];
@@ -2132,9 +2196,12 @@ impl Renderer {
             while top < scissor.bottom {
                 let tile = tile(top);
                 let color_words = colors.binding(top).map(|(words, _)| words);
-                let depth_words = depth.as_ref().map(|depth| depth.at(top).0);
+                let depth_words = depth
+                    .as_ref()
+                    .filter(|_| !shared_depth)
+                    .map(|depth| depth.at(top).0);
                 let tile_config = paged.then(|| {
-                    colors.stage_rows(&mut encoder, tile, true);
+                    colors.stage_rows(&mut encoder, depth.as_ref(), tile, true);
                     configuration(tile)
                 });
                 let mut pass = encoder.begin_compute_pass(&Default::default());
@@ -2171,14 +2238,14 @@ impl Renderer {
                 }
                 drop(pass);
                 if paged {
-                    colors.stage_rows(&mut encoder, tile, false);
+                    colors.stage_rows(&mut encoder, depth.as_ref(), tile, false);
                 }
                 top = tile.bottom;
             }
             first += page_units;
         }
         if !paged {
-            colors.stage_rows(&mut encoder, scissor, false);
+            colors.stage_rows(&mut encoder, depth.as_ref(), scissor, false);
         }
         colors.write(&mut self.software.native, &self.device, &mut encoder);
         if let Some(native) = &native_depth {

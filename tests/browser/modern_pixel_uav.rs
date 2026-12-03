@@ -1322,4 +1322,133 @@ impl Probe {
         }
         Ok(())
     }
+
+    pub async fn verify_opaque_color_depth_and_uavs(
+        &mut self, attributes: bool, first_buffer_size: u32, maps: &js_sys::Function, shared: &js_sys::Function,
+    ) -> Result<(), JsValue> {
+        use ringdx::{
+            direct3d11::{
+                BufferBind, BufferDesc, BufferLayout, BufferUsage, CpuAccess, DepthStencilDesc,
+                FeatureLevel, InputElement, MapMode, OutputUav, OutputUavSlot, Texture2DDesc, TextureBind, TextureUsage,
+                creation::{DeviceOutputs, DeviceRequest, create_device},
+            },
+            dxgi::{AdapterDesc, Factory},
+            graphics::{Cull, modern::{VertexFormat, Viewport}, programmable::Assembly},
+        };
+        let renderer = &mut self.renderer;
+        let factory = Factory::new(vec![AdapterDesc::new(290)]).map_err(js)?;
+        let request = DeviceRequest { feature_levels: Some(&[0xb000]), ..DeviceRequest::default() };
+        let outputs = DeviceOutputs { device: true, immediate_context: true };
+        let created = create_device(&factory, renderer, request, outputs).map_err(|error| js(format!("CreateDevice: {error:?}")))?;
+        if created.feature_level != FeatureLevel::Level11_0 {
+            return Err(js("Expected qualified 11_0 device"));
+        }
+        let device = created.device.unwrap();
+        let context = created.immediate_context.unwrap();
+        let vertex_code = if attributes {
+            modern_shader_bytes::position_only_vertex_shader()
+        } else {
+            modern_shader_bytes::terminal_vertex_id_patch_input(0)
+        };
+        let vertex_shader = device.create_vertex_shader(&vertex_code).map_err(js)?;
+        context.set_vertex_shader(Some(&vertex_shader)).map_err(js)?;
+        if attributes {
+            let input = device.create_input_layout(&[InputElement {
+                semantic: "POSITION", semantic_index: 0, format: VertexFormat::Float4, slot: 0, offset: 0, per_instance: false,
+            }], &vertex_shader).map_err(js)?;
+            let vertices = [[-1.0f32, 1., 0.5, 1.], [3., 1., 0.5, 1.], [-1., -3., 0.5, 1.]];
+            let vertex = device.create_buffer(BufferDesc {
+                byte_width: 48, bind: BufferBind::VERTEX, usage: BufferUsage::Immutable,
+            }, Some(bytemuck::bytes_of(&vertices))).map_err(js)?;
+            context.set_input_layout(Some(&input)).map_err(js)?;
+            context.set_vertex_buffer(0, Some(&vertex), 16, 0).map_err(js)?;
+        }
+        let pixel = device.create_pixel_shader(&modern_shader_bytes::color_and_seven_raw_atomic_views()).map_err(|error| js(format!("shader: {error:?}")))?;
+        context.set_pixel_shader(Some(&pixel)).map_err(js)?;
+        context.set_topology(Some(Assembly::Triangles)).map_err(js)?;
+        context.set_cull_mode(Cull::None).map_err(js)?;
+        let (x, y, extent) = if attributes { (0., 0., 1.) } else { (-0.25, -0.75, 2.) };
+        context.set_viewport(Some(Viewport { x, y, width: extent, height: extent, near: 0., far: 1. })).map_err(js)?;
+        let desc = Texture2DDesc { width: 1, height: 1, mip_levels: 1, format: PixelFormat::Abgr8888,
+            bind: TextureBind::RENDER_TARGET, usage: TextureUsage::Default };
+        let color = device.create_texture_2d(desc, None).map_err(|error| js(format!("CreateColor: {error:?}")))?;
+        let target = device.create_render_target_view(&color).map_err(js)?;
+        let depth_desc = Texture2DDesc { format: PixelFormat::Z32Float, bind: TextureBind::DEPTH_STENCIL, ..desc };
+        let depth = device.create_texture_2d(depth_desc, None).map_err(|error| js(format!("CreateDepth: {error:?}")))?;
+        let depth_target = device.create_depth_stencil_view(&depth, 0).map_err(|error| js(format!("depth view: {error:?}")))?;
+        let depth_state = device.create_depth_stencil_state(DepthStencilDesc::default()).map_err(js)?;
+        context.set_depth_stencil_state(Some(&depth_state), 0).map_err(js)?;
+        context.clear_render_target_view(renderer, &target, [0., 0., 1., 1.]).map_err(js)?;
+        context.clear_depth_stencil_view(renderer, &depth_target, Some(1.), None).map_err(js)?;
+        let app = device.create_indirect_buffer(BufferDesc {
+            byte_width: 16, bind: BufferBind::UNORDERED_ACCESS, usage: BufferUsage::Default,
+        }, Some(BufferLayout::Structured { stride: 4 }), Some(bytemuck::bytes_of(&[0u32, 1, 0, 0]))).map_err(js)?;
+        let count = device.create_buffer_unordered_access_view(&app, 0..1).map_err(js)?;
+        let producer = device.create_compute_shader(&modern_shader_bytes::compute_add_structured_word(3)).map_err(js)?;
+        context.set_compute_shader(Some(&producer)).map_err(js)?;
+        context.set_compute_unordered_access_view(0, Some(&count)).map_err(js)?;
+        context.dispatch(renderer, [1, 1, 1]).map_err(js)?;
+        context.set_compute_unordered_access_view(0, None).map_err(js)?;
+        let mut outputs = Vec::new();
+        for index in 0..7 {
+            let bytes = if index == 0 { first_buffer_size } else { 16 };
+            let output = device.create_storage_buffer(BufferDesc {
+                byte_width: bytes, bind: BufferBind::UNORDERED_ACCESS, usage: BufferUsage::Default,
+            }, BufferLayout::Raw, None).map_err(js)?;
+            let view = device.create_buffer_unordered_access_view(&output, 0..bytes / 4).map_err(js)?;
+            outputs.push((output, view));
+        }
+        let views: Vec<_> = outputs.iter().map(|(_, view)| OutputUavSlot {
+            view: Some(OutputUav::Buffer(view)), initial_count: u32::MAX,
+        }).collect();
+        context.set_output_merger(Some((&[Some(&target)], Some(&depth_target))), Some((1, &views))).map_err(|error| js(format!("bind RTV/DSV/UAV: {error:?}")))?;
+        let first_query = device.create_occlusion_query().map_err(js)?;
+        context.begin_occlusion_query(&first_query).map_err(js)?;
+        let before = maps.call0(&JsValue::UNDEFINED)?;
+        let reads = renderer.statistics().readbacks;
+        context.draw_instanced_indirect_with_readback(renderer, &app, 0).await.map_err(|error| js(format!("opaque draw: {error:?}")))?;
+        context.end_occlusion_query(renderer, &first_query).map_err(|error| js(format!("first query end: {error:?}")))?;
+        renderer.wait().await.map_err(|error| js(format!("opaque draw completion: {error:?}")))?;
+        if shared.call0(&JsValue::UNDEFINED)?.as_f64() != Some(1.) {
+            return Err(js("The draw did not select the shared attachment representation"));
+        }
+        if renderer.statistics().readbacks != reads || maps.call0(&JsValue::UNDEFINED)? != before {
+            return Err(js("Color and depth with seven UAVs mapped indirect state"));
+        }
+        if observe_query(renderer, || context.get_occlusion_query_data(&first_query)).await? != Some(1) {
+            return Err(js("The shared attachment draw did not produce one covered sample"));
+        }
+        context.set_output_merger(Some((&[], None)), Some((1, &[OutputUavSlot {
+            view: None, initial_count: u32::MAX,
+        }; 7]))).map_err(js)?;
+        let red = device.create_pixel_shader(&modern_shader_bytes::color_target_pixel_shader([1., 0., 0., 1.])).map_err(js)?;
+        context.set_pixel_shader(Some(&red)).map_err(js)?;
+        context.set_render_targets(Some(&target), Some(&depth_target)).map_err(js)?;
+        let query = device.create_occlusion_query().map_err(js)?;
+        context.begin_occlusion_query(&query).map_err(js)?;
+        context.draw(renderer, 3, 0).map_err(js)?;
+        context.end_occlusion_query(renderer, &query).map_err(js)?;
+        if observe_query(renderer, || context.get_occlusion_query_data(&query)).await? != Some(0) {
+            return Err(js("The shared depth write did not occlude the second draw"));
+        }
+        let staging = device.create_texture_2d(Texture2DDesc { bind: TextureBind(0),
+            usage: TextureUsage::Staging(CpuAccess::Read), ..desc }, None).map_err(js)?;
+        context.copy_texture_2d(renderer, &staging, &color).map_err(js)?;
+        let map = context.map_texture_2d(renderer, &staging, 0, 0, MapMode::Read).await.map_err(js)?;
+        if map.bytes().unwrap()[..4] != [0, 255, 0, 255] {
+            return Err(js(format!("Shared color/depth expected green, got {:?}", &map.bytes().unwrap()[..4])));
+        }
+        map.unmap().map_err(js)?;
+        let staging = device.create_buffer(BufferDesc { byte_width: 4, bind: BufferBind(0),
+            usage: BufferUsage::Staging(CpuAccess::Read) }, None).map_err(js)?;
+        for (index, (output, _)) in outputs.iter().enumerate() {
+            context.copy_buffer_region_with_renderer(renderer, &staging, 0, output, 4..8).map_err(js)?;
+            let map = context.map_buffer_with_renderer(renderer, &staging, MapMode::Read).await.map_err(js)?;
+            if map.bytes().unwrap() != (index as u32 + 1).to_le_bytes() {
+                return Err(js(format!("Raw UAV {} received {:?}", index + 1, map.bytes())));
+            }
+            map.unmap().map_err(js)?;
+        }
+        Ok(())
+    }
 }

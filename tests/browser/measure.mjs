@@ -401,10 +401,12 @@ async function verifyWideRawPixelUavs(setup, adapter) {
   const mapAsync = GPUBuffer.prototype.mapAsync;
   const createBuffer = GPUDevice.prototype.createBuffer;
   const wideAllocations = [];
+  let sharedAttachments = 0;
   GPUDevice.prototype.createBuffer = function (descriptor) {
     if (descriptor.size === limits.maxBufferSize) {
       wideAllocations.push([descriptor.label, !!descriptor.mappedAtCreation]);
     }
+    if (descriptor.label === "Direct3D software color target staging") sharedAttachments++;
     return createBuffer.call(this, descriptor);
   };
   let maps = 0;
@@ -413,6 +415,8 @@ async function verifyWideRawPixelUavs(setup, adapter) {
     return mapAsync.apply(this, args);
   };
   try {
+    await verify(limited, "verify_opaque_color_depth_and_uavs", false, 64 << 10,
+      () => maps, () => sharedAttachments);
     await verify(limited, "verify_d3d11_wide_raw_pixel_uavs", () => maps);
   } finally {
     GPUBuffer.prototype.mapAsync = mapAsync;

@@ -1,5 +1,5 @@
 use super::{
-    BITS, constant_binding_base, demand_stage_uses_only_constants, demand_vertex_has_only_ids,
+    BITS, constant_binding_base, demand_stage_has_no_storage, demand_vertex_has_only_ids,
     emit_demand_vertex_body, emit_numeric_helpers, scoped_constant, software_fragment,
     tessellation,
 };
@@ -103,6 +103,12 @@ pub(in crate::shaders::dxbc) fn link(
     let mut source = String::new();
     let fragment = if capture {
         emit_numeric_helpers(&mut source, &numeric);
+        super::textures::emit_group(
+            &mut source,
+            &numeric,
+            numeric.iter().any(|shader| shader.uses_texture_load()),
+            1,
+        );
         if fetch_vertex {
             software_fragment::emit_vertex_function(&mut source, vertex);
         }
@@ -325,13 +331,13 @@ pub(in crate::shaders::dxbc) fn link_capture(
         .position(Option::is_some)? as u8;
     if !supports(patch.layout, vertex, domain)
         || (!fetch_vertex && !demand_vertex_has_only_ids(vertex))
-        || !demand_stage_uses_only_constants(vertex)
-        || !demand_stage_uses_only_constants(domain)
-        || !demand_stage_uses_only_constants(geometry.0)
+        || !demand_stage_has_no_storage(vertex)
+        || !demand_stage_has_no_storage(domain)
+        || !demand_stage_has_no_storage(geometry.0)
         || !patch
             .phases
             .iter()
-            .all(|phase| demand_stage_uses_only_constants(&phase.shader))
+            .all(|phase| demand_stage_has_no_storage(&phase.shader))
         || !super::geometry_demand::supports_resident_geometry(geometry.0, geometry.1, stream)
     {
         return None;

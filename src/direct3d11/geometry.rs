@@ -293,6 +293,15 @@ pub(super) fn link(
         None
     };
     #[cfg(target_arch = "wasm32")]
+    let capture_samples =
+        capture_demand
+            .as_ref()
+            .map_or_else(modern::RasterSampledResources::default, |_| {
+                std::iter::once(vertex.sampled_resources())
+                    .chain(stage.shader().map(|shader| shader.sampled_resources()))
+                    .collect()
+            });
+    #[cfg(target_arch = "wasm32")]
     let capture_vertex = (capture_demand.is_some() && !inputs.is_empty()).then(|| vertex.clone());
     #[cfg(target_arch = "wasm32")]
     let passthrough_raster = if let InputTopology::Regular(topology) = topology
@@ -350,6 +359,8 @@ pub(super) fn link(
             demand,
             #[cfg(target_arch = "wasm32")]
             capture_demand,
+            #[cfg(target_arch = "wasm32")]
+            capture_samples,
             #[cfg(target_arch = "wasm32")]
             capture_vertex,
             #[cfg(target_arch = "wasm32")]

@@ -1,5 +1,5 @@
 use super::{
-    BITS, constant_binding_base, demand_stage_is_resource_free, demand_stage_uses_only_constants,
+    BITS, constant_binding_base, demand_stage_has_no_storage, demand_stage_is_resource_free,
     demand_vertex_has_only_ids, emit_constants, emit_demand_vertex_body, emit_indexed_input,
     emit_numeric_helpers, emit_program, scoped_constant,
 };
@@ -101,13 +101,19 @@ pub(in crate::shaders::dxbc) fn stream_output(
         .next()?;
     if matches!(input, InputTopology::Patch(_))
         || (!fetch && !demand_vertex_has_only_ids(vertex))
-        || !demand_stage_uses_only_constants(vertex)
-        || !demand_stage_uses_only_constants(geometry)
+        || !demand_stage_has_no_storage(vertex)
+        || !demand_stage_has_no_storage(geometry)
     {
         return None;
     }
     let mut result = String::new();
     emit_numeric_helpers(&mut result, &[vertex, geometry]);
+    super::textures::emit_group(
+        &mut result,
+        &[vertex, geometry],
+        vertex.uses_texture_load() || geometry.uses_texture_load(),
+        1,
+    );
     emit_stages(
         &mut result,
         vertex,
@@ -127,8 +133,7 @@ pub(in crate::shaders::dxbc) fn passthrough_stream_output(
     input: InputTopology,
     fetch: bool,
 ) -> Option<String> {
-    if (!fetch && !demand_vertex_has_only_ids(vertex)) || !demand_stage_uses_only_constants(vertex)
-    {
+    if (!fetch && !demand_vertex_has_only_ids(vertex)) || !demand_stage_has_no_storage(vertex) {
         return None;
     }
     let (arity, mapping) = match input {
@@ -145,6 +150,7 @@ pub(in crate::shaders::dxbc) fn passthrough_stream_output(
         crate::shaders::dxbc::tokens::register_count(&vertex.program.declared_outputs).max(1);
     let mut source = String::new();
     emit_numeric_helpers(&mut source, &[vertex]);
+    super::textures::emit_group(&mut source, &[vertex], vertex.uses_texture_load(), 1);
     emit_constants(&mut source, vertex);
     emit_ia_shape(&mut source, input);
     emit_ia_walk(&mut source);

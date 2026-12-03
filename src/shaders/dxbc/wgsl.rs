@@ -1096,12 +1096,15 @@ fn demand_stage_is_resource_free(shader: &Shader) -> bool {
 
 #[cfg(target_arch = "wasm32")]
 fn demand_stage_uses_only_constants(shader: &Shader) -> bool {
-    let program = &shader.program;
-    program.storage.is_empty()
-        && program.storage_textures.is_empty()
-        && program.textures.is_empty()
-        && program.samplers.is_empty()
+    demand_stage_has_no_storage(shader)
+        && shader.program.textures.is_empty()
+        && shader.program.samplers.is_empty()
         && !shader.uses_texture_load()
+}
+
+#[cfg(target_arch = "wasm32")]
+fn demand_stage_has_no_storage(shader: &Shader) -> bool {
+    shader.program.storage.is_empty() && shader.program.storage_textures.is_empty()
 }
 
 #[cfg(target_arch = "wasm32")]

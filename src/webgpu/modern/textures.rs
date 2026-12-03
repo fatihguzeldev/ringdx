@@ -285,6 +285,30 @@ impl SamplerSettings {
         )
     }
 
+    pub(in crate::webgpu) fn software_stage(
+        draw: &Draw<'_>,
+        resources: SampledResources<'_>,
+        stage: ResourceStage,
+        atlas: bool,
+    ) -> Self {
+        draw_bindings(draw, stage).map_or_else(Self::default, |bindings| {
+            Self::new(
+                resources
+                    .samplers
+                    .iter()
+                    .copied()
+                    .filter(|sampler| sampler.stage == stage),
+                resources
+                    .pairs
+                    .iter()
+                    .copied()
+                    .filter(|pair| pair.stage == stage),
+                bindings,
+                atlas,
+            )
+        })
+    }
+
     pub fn stage_atlas(
         resources: SampledResources<'_>,
         bindings: TextureBindings<'_>,
@@ -551,6 +575,26 @@ impl SoftwareSampledBindings {
             return Err(RenderError::Unsupported);
         }
         Ok(Self(bindings))
+    }
+
+    pub(in crate::webgpu) fn layout(
+        &self,
+        device: &wgpu::Device,
+        sampled: SampledResources<'_>,
+        atlas: atlas::Mode,
+    ) -> Option<wgpu::BindGroupLayout> {
+        let resources = Resources {
+            atlas,
+            atlas_visibility: wgpu::ShaderStages::COMPUTE,
+            ..sampled.into()
+        };
+        let entries = resource_entries(
+            resources,
+            |_| wgpu::ShaderStages::COMPUTE,
+            None,
+            |binding| self.physical(binding),
+        )?;
+        Some(create_layout(device, &entries))
     }
 
     fn physical(&self, logical: u32) -> u32 {
@@ -886,7 +930,7 @@ fn resource_layout(
     visibility: fn(ResourceStage) -> wgpu::ShaderStages,
     formats: Option<&typed::Layout>,
 ) -> Option<wgpu::BindGroupLayout> {
-    let entries = resource_entries(program, visibility, formats)?;
+    let entries = resource_entries(program, visibility, formats, native_sampled_binding)?;
     Some(create_layout(device, &entries))
 }
 
@@ -894,6 +938,7 @@ fn resource_entries(
     program: Resources<'_>,
     visibility: fn(ResourceStage) -> wgpu::ShaderStages,
     formats: Option<&typed::Layout>,
+    physical: impl Fn(u32) -> u32,
 ) -> Option<Vec<wgpu::BindGroupLayoutEntry>> {
     let textures = program.textures;
     let samplers = program.samplers;
@@ -918,7 +963,7 @@ fn resource_entries(
             .iter()
             .filter(|texture| program.atlas.retains(texture.binding()))
             .map(|&texture| wgpu::BindGroupLayoutEntry {
-                binding: native_sampled_binding(texture.binding()),
+                binding: physical(texture.binding()),
                 visibility: visibility(texture.stage),
                 ty: wgpu::BindingType::Texture {
                     sample_type: match texture.component {
@@ -939,7 +984,7 @@ fn resource_entries(
         program
             .native_samplers()
             .map(|sampler| wgpu::BindGroupLayoutEntry {
-                binding: native_sampled_binding(sampler.binding()),
+                binding: physical(sampler.binding()),
                 visibility: visibility(sampler.stage),
                 ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                 count: None,
@@ -1116,7 +1161,7 @@ impl Cache {
             atlas_visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
             ..pipeline.into()
         };
-        let entries = resource_entries(program, visibility, formats)?;
+        let entries = resource_entries(program, visibility, formats, native_sampled_binding)?;
         if !program.pixel_uavs.is_empty()
             || !program.pixel_storage.is_empty()
             || program

@@ -233,6 +233,8 @@ pub struct GeometryPipeline {
     #[cfg(target_arch = "wasm32")]
     pub(crate) capture_demand: Option<Rc<str>>,
     #[cfg(target_arch = "wasm32")]
+    pub(crate) capture_samples: RasterSampledResources,
+    #[cfg(target_arch = "wasm32")]
     pub(crate) capture_vertex: Option<Rc<crate::shaders::dxbc::Shader>>,
     #[cfg(target_arch = "wasm32")]
     pub(crate) passthrough_raster: Option<Rc<Pipeline>>,
@@ -407,6 +409,19 @@ pub(crate) struct RasterSampledResources {
     samplers: Vec<crate::shaders::dxbc::SamplerUse>,
     pairs: Vec<crate::shaders::dxbc::SamplePair>,
     uses_texture_load: bool,
+}
+
+#[cfg(target_arch = "wasm32")]
+impl<'a> FromIterator<crate::shaders::dxbc::SampledResources<'a>> for RasterSampledResources {
+    fn from_iter<I: IntoIterator<Item = crate::shaders::dxbc::SampledResources<'a>>>(
+        stages: I,
+    ) -> Self {
+        let mut samples = Self::default();
+        for stage in stages {
+            samples.extend(stage);
+        }
+        samples
+    }
 }
 
 #[cfg(target_arch = "wasm32")]

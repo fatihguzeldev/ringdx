@@ -555,6 +555,7 @@ async function run() {
     await verify(candidate, "verify_geometry_gpu_indirect", () => geometrySubmissions);
     await verify(candidate, "verify_gpu_indexed_stream_output");
     await verify(candidate, "verify_gpu_geometry_stream_constants");
+    await verify(candidate, "verify_gpu_geometry_sampled_stream_output");
     let allocations = 0;
     const createBuffer = GPUDevice.prototype.createBuffer;
     GPUDevice.prototype.createBuffer = function (descriptor) {

@@ -248,6 +248,14 @@ pub(super) fn link(
         #[cfg(target_arch = "wasm32")]
         let capture_vertex =
             (capture_demand.is_some() && !plan.inputs.is_empty()).then(|| vertex.clone());
+        #[cfg(target_arch = "wasm32")]
+        let capture_samples = plan
+            .resident
+            .as_ref()
+            .filter(|_| capture_demand.is_some())
+            .map_or_else(modern::RasterSampledResources::default, |resident| {
+                resident.producer_samples.clone()
+            });
         let geometry = modern::GeometryPipeline {
             stage,
             capture: plan.capture.clone(),
@@ -260,6 +268,8 @@ pub(super) fn link(
             demand: None,
             #[cfg(target_arch = "wasm32")]
             capture_demand,
+            #[cfg(target_arch = "wasm32")]
+            capture_samples,
             #[cfg(target_arch = "wasm32")]
             capture_vertex,
             #[cfg(target_arch = "wasm32")]

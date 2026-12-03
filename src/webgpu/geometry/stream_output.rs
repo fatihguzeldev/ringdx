@@ -5,13 +5,19 @@ use crate::{
         modern::{BufferMemory, Draw, GeometryDraw, STREAM_OUTPUT_CURSOR_BYTES, StreamOutputLayout},
         programmable::IndexWidth,
     },
-    shaders::dxbc::{CAPTURE_SRV_ARENA_BINDING, ComputeConstantBuffer, ResourceStage},
+    shaders::dxbc::{
+        CAPTURE_SRV_ARENA_BINDING, ComputeConstantBuffer, ResourceStage, SampledResources,
+        TEXTURE_METADATA_VECTORS,
+    },
     webgpu::{
         compute::{
             self,
-            capture_buffers::{Paging, texture_layout},
+            capture_buffers::{Paging, sampled_limits, texture_layout},
         },
-        modern::{InlineArena, InlineArenaMode},
+        modern::{
+            InlineArena, InlineArenaMode,
+            textures::{SamplerSettings, SoftwareSampledBindings, atlas, software_draw_atlas},
+        },
         software::{capture_fetch_source, prepare_input_arena},
     },
 };
@@ -25,6 +31,12 @@ const PACKET_OFFSET: u64 = 4 * CURSOR_BYTES + 64;
 const CAPTURE_STATE_BYTES: u64 = 208;
 const CAPTURE_MESH_BINDING: u32 = 10;
 const CAPTURE_IA_BINDINGS: [u32; 2] = [8, 6];
+const CAPTURE_SAMPLE_STAGES: [ResourceStage; 4] = [
+    ResourceStage::Vertex,
+    ResourceStage::Hull,
+    ResourceStage::Domain,
+    ResourceStage::Geometry,
+];
 
 type ConstantBindings<'a> = (&'a [ComputeConstantBuffer], &'a [Option<BufferMemory>]);
 
@@ -37,6 +49,7 @@ struct CapturePlan<'a> {
     index_width: u32,
     mesh: bool,
     inputs: Option<InlineArenaMode>,
+    sampled: SampledResources<'a>,
 }
 
 impl<'a> CapturePlan<'a> {
@@ -45,6 +58,7 @@ impl<'a> CapturePlan<'a> {
         let geometry = draw.geometry?;
         let source = geometry.pipeline.capture_demand.as_ref()?;
         let layout = geometry.pipeline.stream_output()?;
+        let sampled = geometry.pipeline.capture_samples.resources();
         let constants = [
             (
                 geometry.pipeline.capture.constant_buffers(),
@@ -102,8 +116,9 @@ impl<'a> CapturePlan<'a> {
             })
             .transpose()
             .ok()?;
-        if storage + u32::from(inputs.is_none_or(|mode| !mode.paged()))
-            > limits.max_storage_buffers_per_shader_stage
+        if !supports_capture_sampling(sampled, inputs, limits)
+            || storage + u32::from(inputs.is_none_or(|mode| !mode.paged()))
+                > limits.max_storage_buffers_per_shader_stage
             || inputs.is_some_and(|mode| {
                 limits.max_bindings_per_bind_group <= CAPTURE_IA_BINDINGS[0]
                     || limits.max_uniform_buffers_per_shader_stage < 2
@@ -151,8 +166,32 @@ impl<'a> CapturePlan<'a> {
             index_width,
             mesh,
             inputs,
+            sampled,
         })
     }
+}
+
+fn supports_capture_sampling(
+    sampled: SampledResources<'_>,
+    inputs: Option<InlineArenaMode>,
+    limits: &wgpu::Limits,
+) -> bool {
+    let paged = inputs.is_some_and(InlineArenaMode::paged);
+    let sampled_limit = limits
+        .max_sampled_textures_per_shader_stage
+        .saturating_sub(u32::from(paged));
+    let requires_atlas = sampled.textures.len() as u32 > sampled_limit
+        || sampled
+            .samplers
+            .iter()
+            .filter(|sampler| sampler.native)
+            .count() as u32
+            > limits.max_samplers_per_shader_stage;
+    (!requires_atlas || sampled_limit >= 2)
+        && (!sampled.uses_texture_metadata()
+            || (limits.max_uniform_buffers_per_shader_stage >= 2 + u32::from(inputs.is_some())
+                && limits.max_uniform_buffer_binding_size
+                    >= (TEXTURE_METADATA_VECTORS * 16) as u64))
 }
 
 pub(in crate::webgpu) fn supported(limits: &wgpu::Limits) -> bool {
@@ -202,13 +241,42 @@ struct DemandCapture {
     dummy: [wgpu::Buffer; 4],
     queries: [Option<wgpu::ComputePipeline>; 3],
     mesh: Option<wgpu::Buffer>,
-    programs: Vec<DemandProgram>,
+    programs: Vec<Rc<DemandProgram>>,
 }
 
 struct DemandProgram {
     source: Weak<str>,
     inputs: Option<(InlineArenaMode, bool)>,
+    sampling: CaptureSampling,
     pipeline: wgpu::ComputePipeline,
+    sampled_bindings: SoftwareSampledBindings,
+    sampled_layout: Option<wgpu::BindGroupLayout>,
+}
+
+#[derive(Default, PartialEq, Eq)]
+struct CaptureSampling {
+    atlas: atlas::Mode,
+    samplers: [SamplerSettings; 4],
+}
+
+impl CaptureSampling {
+    fn for_draw(renderer: &Renderer, plan: &CapturePlan<'_>, draw: &Draw<'_>) -> Self {
+        let sampled = plan.sampled;
+        if sampled.textures.is_empty() && sampled.samplers.is_empty() {
+            return Self::default();
+        }
+        let limits = sampled_limits(
+            &renderer.limits,
+            plan.inputs.is_some_and(InlineArenaMode::paged),
+        );
+        let atlas = software_draw_atlas(draw, sampled, &limits, renderer.features);
+        Self {
+            atlas,
+            samplers: CAPTURE_SAMPLE_STAGES.map(|stage| {
+                SamplerSettings::software_stage(draw, sampled, stage, atlas.enabled())
+            }),
+        }
+    }
 }
 
 impl DemandCapture {
@@ -245,78 +313,110 @@ impl DemandCapture {
         device: &wgpu::Device,
         plan: &CapturePlan<'_>,
         draw: &Draw<'_>,
-    ) -> wgpu::ComputePipeline {
+        sampling: CaptureSampling,
+    ) -> Result<Rc<DemandProgram>> {
         let source = plan.source;
         let inputs = plan.inputs.map(|mode| (mode, draw.indices.is_some()));
         if let Some(entry) = self.programs.iter().find(|entry| {
             entry.source.strong_count() != 0
                 && std::ptr::addr_eq(entry.source.as_ptr(), Rc::as_ptr(source))
                 && entry.inputs == inputs
+                && entry.sampling == sampling
         }) {
-            return entry.pipeline.clone();
+            return Ok(entry.clone());
         }
         self.programs
             .retain(|entry| entry.source.strong_count() != 0);
         if self.programs.len() == 4 {
             self.programs.remove(0);
         }
+        let sampled_bindings = SoftwareSampledBindings::new(
+            plan.sampled,
+            sampling.atlas,
+            device.limits().max_bindings_per_bind_group,
+        )?;
+        let sampled_layout = sampled_bindings.layout(device, plan.sampled, sampling.atlas);
         let has_constants = plan.constants_size != 0;
-        let layout = (has_constants || plan.mesh || inputs.is_some()).then(|| {
-            use wgpu::BufferBindingType::{Storage, Uniform};
-            let read = Storage { read_only: true };
-            let write = Storage { read_only: false };
-            let mut entries = vec![
-                compute::buffer_layout(0, write, CAPTURE_STATE_BYTES),
-                compute::buffer_layout(1, Uniform, size_of::<DemandDeclaration>() as u64),
-                compute::buffer_layout(2, write, 4),
-                compute::buffer_layout(3, write, 4),
-                compute::buffer_layout(4, write, 4),
-                compute::buffer_layout(5, write, 4),
-            ];
-            let [metadata, data] = CAPTURE_IA_BINDINGS;
-            if inputs.is_some_and(|(mode, _)| mode.paged()) {
-                entries.push(texture_layout(data));
-            } else {
-                entries.push(compute::buffer_layout(data, read, 4));
-            }
-            if inputs.is_some() {
-                entries.push(compute::buffer_layout(metadata, Uniform, 33 * 16));
-            }
-            if has_constants {
-                entries.push(compute::buffer_layout(7, read, 0));
-            }
-            if plan.mesh {
-                entries.push(compute::buffer_layout(CAPTURE_MESH_BINDING, write, 4));
-            }
-            let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-                label: Some("Direct3D stream output producer bindings"),
-                entries: &entries,
+        let layout = (has_constants || plan.mesh || inputs.is_some() || sampled_layout.is_some())
+            .then(|| {
+                use wgpu::BufferBindingType::{Storage, Uniform};
+                let read = Storage { read_only: true };
+                let write = Storage { read_only: false };
+                let mut entries = vec![
+                    compute::buffer_layout(0, write, CAPTURE_STATE_BYTES),
+                    compute::buffer_layout(1, Uniform, size_of::<DemandDeclaration>() as u64),
+                    compute::buffer_layout(2, write, 4),
+                    compute::buffer_layout(3, write, 4),
+                    compute::buffer_layout(4, write, 4),
+                    compute::buffer_layout(5, write, 4),
+                ];
+                let [metadata, data] = CAPTURE_IA_BINDINGS;
+                if inputs.is_some_and(|(mode, _)| mode.paged()) {
+                    entries.push(texture_layout(data));
+                } else {
+                    entries.push(compute::buffer_layout(data, read, 4));
+                }
+                if inputs.is_some() {
+                    entries.push(compute::buffer_layout(metadata, Uniform, 33 * 16));
+                }
+                if has_constants {
+                    entries.push(compute::buffer_layout(7, read, 0));
+                }
+                if plan.mesh {
+                    entries.push(compute::buffer_layout(CAPTURE_MESH_BINDING, write, 4));
+                }
+                let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                    label: Some("Direct3D stream output producer bindings"),
+                    entries: &entries,
+                });
+                let groups: Vec<_> = std::iter::once(&layout)
+                    .chain(sampled_layout.as_ref())
+                    .map(Some)
+                    .collect();
+                device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                    label: Some("Direct3D indirect stream output layout"),
+                    bind_group_layouts: &groups,
+                    immediate_size: 0,
+                })
             });
-            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label: Some("Direct3D indirect stream output constants layout"),
-                bind_group_layouts: &[Some(&layout)],
-                immediate_size: 0,
-            })
-        });
         let shader_source = inputs.map(|(mode, _)| {
             let vertex = plan.geometry.pipeline.capture_vertex.as_ref().unwrap();
             let mut wgsl = capture_fetch_source(draw, vertex, mode, CAPTURE_IA_BINDINGS);
             wgsl.push_str(source);
             wgsl
         });
+        let mut wgsl = shader_source.map_or_else(
+            || std::borrow::Cow::Borrowed(source.as_ref()),
+            std::borrow::Cow::Owned,
+        );
+        if sampled_layout.is_some() {
+            wgsl = CAPTURE_SAMPLE_STAGES
+                .into_iter()
+                .zip(&sampling.samplers)
+                .fold(wgsl, |source, (stage, settings)| {
+                    settings.specialize(source, stage)
+                });
+            wgsl = std::borrow::Cow::Owned(
+                sampled_bindings.specialize(sampling.atlas.source(wgsl, 1).into_owned()),
+            );
+        }
         let pipeline = kernel(
             device,
             "Direct3D indirect stream output",
-            shader_source.as_deref().unwrap_or(source),
+            &wgsl,
             "capture_stream_output",
             layout.as_ref(),
         );
-        self.programs.push(DemandProgram {
+        let entry = Rc::new(DemandProgram {
             source: Rc::downgrade(source),
             inputs,
-            pipeline: pipeline.clone(),
+            sampling,
+            pipeline,
+            sampled_bindings,
+            sampled_layout,
         });
-        pipeline
+        self.programs.push(entry.clone());
+        Ok(entry)
     }
 }
 
@@ -498,14 +598,31 @@ impl Renderer {
         let inputs = inputs
             .map(|mode| prepare_input_arena(self, draw, mode, encoder, pending_arena))
             .transpose()?;
-        let state = self
+        let sampling = CaptureSampling::for_draw(self, &plan, draw);
+        let program = self
             .geometry
             .stream_output
-            .get_or_insert_with(|| State::new(&self.device));
-        let demand = state
+            .get_or_insert_with(|| State::new(&self.device))
             .demand
-            .get_or_insert_with(|| DemandCapture::new(&self.device));
-        let pipeline = demand.pipeline(&self.device, &plan, draw);
+            .get_or_insert_with(|| DemandCapture::new(&self.device))
+            .pipeline(&self.device, &plan, draw, sampling)?;
+        let sampled = program
+            .sampled_layout
+            .as_ref()
+            .map(|layout| {
+                self.software_fragment_resources(
+                    draw,
+                    (plan.sampled, false),
+                    (layout, &program.sampled_bindings),
+                    None,
+                    None,
+                    program.sampling.atlas,
+                )
+            })
+            .transpose()?;
+        let pipeline = &program.pipeline;
+        let state = self.geometry.stream_output.as_mut().unwrap();
+        let demand = state.demand.as_mut().unwrap();
         let mesh = mesh.then(|| {
             demand.mesh.get_or_insert_with(|| {
                 self.device.create_buffer(&wgpu::BufferDescriptor {
@@ -586,7 +703,15 @@ impl Renderer {
             layout: &group_layout,
             entries: &entries,
         });
-        encode(encoder, &pipeline, &group, [1, 1]);
+        if let Some(sampled) = &sampled {
+            let mut pass = encoder.begin_compute_pass(&Default::default());
+            pass.set_pipeline(pipeline);
+            pass.set_bind_group(0, &group, &[]);
+            pass.set_bind_group(1, &sampled.group, &[]);
+            pass.dispatch_workgroups(1, 1, 1);
+        } else {
+            encode(encoder, pipeline, &group, [1, 1]);
+        }
         for (slot, _, _, cursor) in &targets {
             encoder.copy_buffer_to_buffer(
                 &demand.state,

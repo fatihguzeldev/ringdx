@@ -22,6 +22,9 @@ impl Process {
             }
             7 | 12 => {
                 args.count(2)?;
+                if args[1] == 0 {
+                    return Err(Error::INVALID_CALL.into());
+                }
                 memory::validate_output(host, args[1], memory::pointer_bytes(host))?;
                 let adapter = if slot == 12 {
                     factory.enum_adapter1(args.u32(0))
@@ -108,7 +111,6 @@ impl Process {
             }
             9 => {
                 args.count(2)?;
-                memory::validate_output(host, args[1], 8)?;
                 let iid = memory::read::<16>(host, args[0])?;
                 let interface = match iid {
                     ID3D10_DEVICE_IID => DriverInterface::D3d10Device,
@@ -117,6 +119,9 @@ impl Process {
                     _ => return Err(Error::UNSUPPORTED.into()),
                 };
                 let version = adapter.check_interface_support(interface)?;
+                if args[1] == 0 {
+                    return Ok(0);
+                }
                 memory::bytes(host, args[1], &version.to_le_bytes())
             }
             _ => Err(NOT_IMPLEMENTED),

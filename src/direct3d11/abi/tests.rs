@@ -5376,6 +5376,10 @@ fn dxgi_adapter_revisions_snapshot_and_write_native_width_descriptors() {
                 0x89, 0xf0,
             ],
         );
+        assert_eq!(
+            ready(process.invoke(&mut host, &mut backend, adapter, 9, &[native_device10, 0])),
+            Ok(0)
+        );
         let version = host.store(80, &[0x91; 8]);
         assert_eq!(
             ready(process.invoke(
@@ -5398,6 +5402,14 @@ fn dxgi_adapter_revisions_snapshot_and_write_native_width_descriptors() {
                 &[native_device11, version]
             )),
             Err(dxgi::Error::UNSUPPORTED.into())
+        );
+        assert_eq!(
+            ready(process.invoke(&mut host, &mut backend, adapter, 9, &[native_device11, 0])),
+            Err(dxgi::Error::UNSUPPORTED.into())
+        );
+        assert_eq!(
+            ready(process.invoke(&mut host, &mut backend, factory, 7, &[0, 0])),
+            Err(dxgi::Error::INVALID_CALL.into())
         );
         registry.publish(Vec::new()).unwrap();
         assert_eq!(

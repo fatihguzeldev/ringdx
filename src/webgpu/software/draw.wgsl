@@ -211,13 +211,17 @@ fn software_pattern_coverage(triangle: RasterTriangle, pixel: vec2<i32>, samples
     return select(mask, (1u << samples) - 1u, centered && mask != 0u);
 }
 
-fn software_pixel(at: vec2<u32>) -> u32 {
-    let pixel = at + draw_params.scissor.xy;
-    let pixel_live = all(pixel < draw_params.scissor.zw);
-    let shape = software_raster_shape(pixel_live);
-    let rows = shape.x;
-    let instances = shape.y;
-    if rows == 0u || instances == 0u { return 0u; }
+struct SoftwarePixelState {
+    pixel: vec2u,
+    live: bool,
+    passed: u32,
+    color_base: u32,
+    depth_base: u32,
+    colors: array<vec4u, 8>,
+    depths: array<RasterDepthStencilSample, 8>,
+}
+
+fn software_open_pixel(pixel: vec2u, pixel_live: bool) -> SoftwarePixelState {
     let samples = draw_params.geometry.w;
     let base = (pixel.x + (pixel.y - draw_params.row_bounds.y) * draw_params.draw_state.x) * samples;
     let color_base = (pixel.x + (pixel.y - draw_params.row_bounds.x) * draw_params.draw_state.x) * samples;
@@ -236,7 +240,46 @@ fn software_pixel(at: vec2<u32>) -> u32 {
             depths[i] = software_read_depth((base + i) * depth_words, depth_format, depth_words);
         }
     }
-    var passed = 0u;
+    return SoftwarePixelState(pixel, pixel_live, 0u, color_base, base, colors, depths);
+}
+
+fn software_close_pixel(state: ptr<function, SoftwarePixelState>) -> u32 {
+    let first_target = draw_params.targets[0];
+    let single_color = SOFTWARE_COLOR_ATTACHMENT && SOFTWARE_COLOR_SLOTS == 1u && first_target.packing.w != 0u;
+    let depth_format = draw_params.depth_state.x;
+    let has_depth = SOFTWARE_DEPTH_ATTACHMENT && depth_format != RASTER_DEPTH_NONE;
+    let depth_words = u32(draw_params.depth_range.z);
+    for (var i = 0u; (*state).live && i < draw_params.geometry.w; i++) {
+        if single_color {
+            software_write_color(first_target, (*state).color_base + i, (*state).colors[i]);
+        }
+        if has_depth {
+            software_write_depth(((*state).depth_base + i) * depth_words, depth_format, depth_words, (*state).depths[i]);
+        }
+    }
+    return (*state).passed;
+}
+
+fn software_shade_output(primitive: SoftwarePrimitive, row: u32, state: ptr<function, SoftwarePixelState>) {
+    if !(*state).live { return; }
+    if SOFTWARE_INLINE_VERTEX && software_wireframe() && primitive.lengths.x != 0u {
+        let outline = wireframe_edges(primitive);
+        for (var edge = 0u; edge < 3u; edge++) {
+            software_shade_primitive(outline[edge], row, state);
+        }
+    } else {
+        software_shade_primitive(primitive, row, state);
+    }
+}
+
+fn software_pixel(at: vec2<u32>) -> u32 {
+    let pixel = at + draw_params.scissor.xy;
+    let pixel_live = all(pixel < draw_params.scissor.zw);
+    let shape = software_raster_shape(pixel_live);
+    let rows = shape.x;
+    let instances = shape.y;
+    if rows == 0u || instances == 0u { return 0u; }
+    var state = software_open_pixel(pixel, pixel_live);
     let wireframe = software_wireframe();
     let edges = select(1u, 3u, wireframe && !SOFTWARE_INLINE_VERTEX);
     let count = rows * edges;
@@ -254,16 +297,7 @@ fn software_pixel(at: vec2<u32>) -> u32 {
         let emitted_count = software_raster_batch(item, row, instance, subprimitive);
         for (var emitted = 0u; emitted < emitted_count; emitted++) {
             let primitive = software_raster_output(item, row, instance, subprimitive, emitted);
-            if pixel_live {
-                if SOFTWARE_INLINE_VERTEX && wireframe && primitive.lengths.x != 0u {
-                    let outline = wireframe_edges(primitive);
-                    for (var edge = 0u; edge < 3u; edge++) {
-                        software_shade_primitive(outline[edge], row, pixel, color_base, &colors, &depths, &passed);
-                    }
-                } else {
-                    software_shade_primitive(primitive, row, pixel, color_base, &colors, &depths, &passed);
-                }
-            }
+            software_shade_output(primitive, row, &state);
         }
         continuing {
             subprimitive++;
@@ -277,15 +311,7 @@ fn software_pixel(at: vec2<u32>) -> u32 {
             }
         }
     }
-    for (var i = 0u; pixel_live && i < samples; i++) {
-        if single_color {
-            software_write_color(first_target, color_base + i, colors[i]);
-        }
-        if has_depth {
-            software_write_depth((base + i) * depth_words, depth_format, depth_words, depths[i]);
-        }
-    }
-    return passed;
+    return software_close_pixel(&state);
 }
 
 // Per-pixel rejection must return to the uniform primitive loop before the
@@ -293,12 +319,10 @@ fn software_pixel(at: vec2<u32>) -> u32 {
 fn software_shade_primitive(
     primitive: SoftwarePrimitive,
     row: u32,
-    pixel: vec2u,
-    color_base: u32,
-    colors: ptr<function, array<vec4u, 8>>,
-    depths: ptr<function, array<RasterDepthStencilSample, 8>>,
-    passed: ptr<function, u32>,
+    state: ptr<function, SoftwarePixelState>,
 ) {
+    let pixel = (*state).pixel;
+    let color_base = (*state).color_base;
     let center = vec2i(pixel) * 256 + 128;
     let samples = draw_params.geometry.w;
     let full_mask = (1u << samples) - 1u;
@@ -388,8 +412,8 @@ fn software_shade_primitive(
             let location = select(software_sample_location(vec2<i32>(pixel), samples, index), center, center_sampled_line);
             incoming_depth[index] = software_depth_range(raster_depth_at(triangle, location), region.depth.xy);
         }
-        visible = raster_test_fragment(covered, incoming_depth, depth_state, depths);
-        software_record_samples(passed, countOneBits(visible));
+        visible = raster_test_fragment(covered, incoming_depth, depth_state, &(*state).depths);
+        software_record_samples(&(*state).passed, countOneBits(visible));
         if visible == 0u { return; }
     }
     var shader_colors: array<array<vec4<u32>, SOFTWARE_COLOR_INVOCATIONS>, SOFTWARE_COLOR_SLOTS>;
@@ -445,17 +469,17 @@ fn software_shade_primitive(
     if force_early {
         visible &= covered;
     } else {
-        visible = raster_test_fragment(covered, incoming_depth, depth_state, depths);
-        software_record_samples(passed, countOneBits(visible));
+        visible = raster_test_fragment(covered, incoming_depth, depth_state, &(*state).depths);
+        software_record_samples(&(*state).passed, countOneBits(visible));
     }
     if single_color {
-        let state = software_color_state(first_target);
+        let color_state = software_color_state(first_target);
         var covered_samples = visible;
         while covered_samples != 0u {
             let index = firstTrailingBit(covered_samples);
             covered_samples &= covered_samples - 1u;
             let input = shader_colors[0][select(0u, index, sample_frequency)];
-            (*colors)[index] = raster_color_sample((*colors)[index], input, state);
+            (*state).colors[index] = raster_color_sample((*state).colors[index], input, color_state);
         }
     } else if SOFTWARE_COLOR_ATTACHMENT && SOFTWARE_COLOR_SLOTS > 1u && visible != 0u {
         for (var slot = 0u; slot < SOFTWARE_COLOR_SLOTS; slot++) {

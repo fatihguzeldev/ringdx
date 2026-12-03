@@ -48,6 +48,9 @@ const PAGE_PRIMITIVES: u32 = 128;
 // Limit sequential pixel work per dispatch when a UAV fence requires device-wide ordering.
 const SERIAL_TILE_PIXELS: u32 = 4096;
 const RESIDENT_MESH_POOL_BYTES: u64 = 32 << 20;
+const RESIDENT_SHARED_BIN_EDGE: u32 = 64;
+const RESIDENT_SHARED_POINTS: u64 = 4225;
+const RESIDENT_SHARED_PRIMITIVES: u32 = 8192;
 const PRIMITIVE_BYTES: u32 = 320;
 const RASTER_VERTEX_BYTES: u32 = 32;
 const PRIMITIVE_PAGE_HEADER_BYTES: u32 = 16;
@@ -73,14 +76,31 @@ pub(in crate::webgpu) struct InlineArguments<'a> {
     pub output_layer: [u32; 2],
 }
 
-fn raster_workgroups(width: u32, rows: u32, serial: bool, pool_groups: u32) -> [u32; 3] {
+fn resident_tile_width(limits: &wgpu::Limits) -> u32 {
+    if limits.max_compute_invocations_per_workgroup >= 256
+        && limits.max_compute_workgroup_size_x >= 16
+        && limits.max_compute_workgroup_size_y >= 16
+    {
+        16
+    } else {
+        8
+    }
+}
+
+fn raster_workgroups(
+    width: u32,
+    rows: u32,
+    serial: bool,
+    pool_groups: u32,
+    resident_tile: u32,
+) -> [u32; 3] {
     if serial {
         [1, 1, 1]
     } else if pool_groups != 0 {
         [
             width
-                .div_ceil(8)
-                .saturating_mul(rows.div_ceil(8))
+                .div_ceil(resident_tile)
+                .saturating_mul(rows.div_ceil(resident_tile))
                 .min(pool_groups),
             1,
             1,
@@ -108,6 +128,7 @@ struct ProgramKey {
     depth_attachment: bool,
     inline_vertex: Option<inline::Mode>,
     shared_depth: bool,
+    shared_tessellation: bool,
 }
 
 #[derive(Default)]
@@ -146,6 +167,7 @@ struct Program {
     color_slots: usize,
     primitive_bytes: u32,
     setup: Option<wgpu::ComputePipeline>,
+    shared_tessellation: Option<[wgpu::ComputePipeline; 3]>,
     draw: wgpu::ComputePipeline,
     fragment_resources: Option<wgpu::BindGroupLayout>,
     sampled_bindings: SoftwareSampledBindings,
@@ -903,7 +925,9 @@ fn software_fragment(primitive:SoftwarePrimitive, row:u32, triangle:RasterTriang
         let ordered_atomics = key
             .storage_layout
             .is_some_and(|layout| layout.uses_ordered_atomics());
-        let raster_entry = if draw.pipeline.requires_serial_pixel_fences() || ordered_atomics {
+        let serial = draw.pipeline.requires_serial_pixel_fences() || ordered_atomics;
+        debug_assert!(!serial || !key.shared_tessellation);
+        let raster_entry = if serial {
             let native_storage = key.storage_layout.is_some_and(|layout| {
                 draw.pipeline.pixel_storage_textures.iter().any(|view| {
                     (view.read || view.write)
@@ -936,6 +960,12 @@ fn software_fragment(primitive:SoftwarePrimitive, row:u32, triangle:RasterTriang
             .unwrap();
             include_str!("draw_serial.wgsl")
         } else if uses_workspace {
+            writeln!(
+                fragment,
+                "const RESIDENT_TILE_WIDTH = {}u;",
+                resident_tile_width(&device.limits()),
+            )
+            .unwrap();
             include_str!("draw_resident_tiled.wgsl")
         } else {
             include_str!("draw_parallel.wgsl")
@@ -1004,12 +1034,43 @@ fn software_fragment(primitive:SoftwarePrimitive, row:u32, triangle:RasterTriang
             },
             statistics_entry,
             raster_entry,
+            if key.shared_tessellation {
+                include_str!("draw/resident_bins.wgsl")
+            } else {
+                ""
+            },
             statistics,
             &viewport_source,
             &output_layer_source,
             &distances,
         ]
         .join("\n");
+        let source = if key.shared_tessellation {
+            let lanes = if device.limits().max_compute_workgroup_storage_size >= 24 << 10 {
+                64
+            } else {
+                1
+            };
+            let source = if lanes > 1 {
+                source
+                    .replace(
+                        "var<private> hull_cp_input:",
+                        "var<workgroup> hull_cp_input:",
+                    )
+                    .replace("var<private> hull_patch:", "var<workgroup> hull_patch:")
+            } else {
+                source
+            };
+            format!("const SHARED_DOMAIN_LANES = {lanes}u;\n{source}")
+                .replace("software_pixel(start + lane.xy)", "software_shared_pixel(start + lane.xy)")
+                .replace(
+                    "return resident_vertices[min(corner, SOFTWARE_CORNERS - 1u)][slot];",
+                    "if shared_read_vertices { return shared_vertex(min(corner, SOFTWARE_CORNERS - 1u), slot); }
+                     return resident_vertices[min(corner, SOFTWARE_CORNERS - 1u)][slot];",
+                )
+        } else {
+            source
+        };
         let source = if key.inline_vertex.is_some() {
             source.replace("captured_arguments", "primitive_page.arguments")
         } else {
@@ -1058,6 +1119,14 @@ fn software_fragment(primitive:SoftwarePrimitive, row:u32, triangle:RasterTriang
                     .is_none()
                     .then(|| kernel(device, label, &source, "software_setup"))
             },
+            shared_tessellation: key.shared_tessellation.then(|| {
+                [
+                    "software_shared_mesh",
+                    "software_shared_bounds",
+                    "software_shared_bins",
+                ]
+                .map(|entry| kernel(device, label, &source, entry))
+            }),
             draw: raster_pipeline,
             fragment_resources,
             sampled_bindings,
@@ -1310,13 +1379,14 @@ impl Renderer {
         })
     }
 
-    fn resident_mesh_group_limit(&self, workspace_bytes: u64) -> u32 {
+    fn resident_mesh_group_limit(&self, workspace_bytes: u64, reserve: u64) -> u32 {
         let limit = self
             .limits
             .max_storage_buffer_binding_size
             .min(self.limits.max_buffer_size)
             .saturating_sub(INLINE_CONTROL_PAGE_BYTES)
-            .min(RESIDENT_MESH_POOL_BYTES);
+            .min(RESIDENT_MESH_POOL_BYTES)
+            .saturating_sub(reserve);
         (limit / workspace_bytes).min(u64::from(self.limits.max_compute_workgroups_per_dimension))
             as u32
     }
@@ -1419,7 +1489,7 @@ impl Renderer {
                         crate::graphics::modern::Adjacency::TriangleStrip,
                     );
                 let bytes = shader.resident_raster_words(indexed, adjacency_tail) * 4;
-                if self.resident_mesh_group_limit(u64::from(bytes)) == 0
+                if self.resident_mesh_group_limit(u64::from(bytes), 0) == 0
                     || !geometry_constants_fit()
                 {
                     return None;
@@ -1453,7 +1523,7 @@ impl Renderer {
             let pooled = geometry_bytes != 0 || tessellation.pipeline.hull.resident_uses_pool();
             let workspace_bytes =
                 crate::webgpu::tessellation::RESIDENT_MESH_BYTES + u64::from(geometry_bytes);
-            if pooled && self.resident_mesh_group_limit(workspace_bytes) == 0 {
+            if pooled && self.resident_mesh_group_limit(workspace_bytes, 0) == 0 {
                 return None;
             }
             Some((
@@ -1528,6 +1598,65 @@ impl Renderer {
         (page, packet_offset)
     }
 
+    fn shared_tessellation_bytes(
+        &self,
+        draw: &Draw<'_>,
+        mode: Option<inline::Mode>,
+        scissor: Rect,
+        serial: bool,
+    ) -> u64 {
+        if !matches!(
+            mode,
+            Some(inline::Mode::Tessellation {
+                indexed: false,
+                pooled: true,
+                geometry_bytes: 0,
+                ..
+            })
+        ) || draw.pipeline.topology != Assembly::Triangles
+            || serial
+            || draw.pipeline.selects_viewport()
+            || draw.raster.fill != FillMode::Solid
+            || draw.predicate.is_some()
+        {
+            return 0;
+        }
+        let width = scissor.right.saturating_sub(scissor.left);
+        let height = scissor.bottom.saturating_sub(scissor.top);
+        if width.saturating_mul(height) < 128 * 128 {
+            return 0;
+        }
+        let bins = width
+            .div_ceil(RESIDENT_SHARED_BIN_EDGE)
+            .saturating_mul(height.div_ceil(RESIDENT_SHARED_BIN_EDGE));
+        if bins > self.limits.max_compute_workgroups_per_dimension {
+            return 0;
+        }
+        let Some(tessellation) = draw.tessellation else {
+            return 0;
+        };
+        let clip_planes: u32 = tessellation
+            .pipeline
+            .domain
+            .outputs()
+            .iter()
+            .filter(|output| output.system_value == SystemValue::ClipDistance)
+            .map(|output| output.mask.count_ones())
+            .sum();
+        let bytes = crate::webgpu::tessellation::RESIDENT_MESH_BYTES
+            + 16
+            + RESIDENT_SHARED_POINTS * 32 * 16
+            + u64::from(RESIDENT_SHARED_PRIMITIVES)
+                * u64::from(PRIMITIVE_BYTES + clip_planes * RASTER_VERTEX_BYTES)
+            + u64::from(bins) * u64::from(RESIDENT_SHARED_PRIMITIVES / 8);
+        if self.resident_mesh_group_limit(crate::webgpu::tessellation::RESIDENT_MESH_BYTES, bytes)
+            == 0
+        {
+            return 0;
+        }
+        bytes
+    }
+
     pub(in crate::webgpu) fn pin_inline_control_page(
         &mut self,
         encoder: &mut wgpu::CommandEncoder,
@@ -1539,11 +1668,18 @@ impl Renderer {
         let (mode, inputs) = self
             .software_inline_mode(draw)
             .ok_or(RenderError::Unsupported)?;
+        let serial = draw.pipeline.requires_serial_pixel_fences()
+            || inputs
+                .as_ref()
+                .is_some_and(typed::Inputs::uses_ordered_atomics);
         let workspace_bytes = mode.workspace_bytes();
+        let shared_bytes = scissor.map_or(0, |scissor| {
+            self.shared_tessellation_bytes(draw, Some(mode), scissor, serial)
+        });
         let workspace = if workspace_bytes == 0 {
             0
         } else {
-            let groups = self.resident_mesh_group_limit(workspace_bytes);
+            let groups = self.resident_mesh_group_limit(workspace_bytes, shared_bytes);
             let [width, height] = scissor
                 .filter(|_| draw.pipeline_statistics.is_empty() || draw.raster_enabled)
                 .map_or([0; 2], |scissor| {
@@ -1555,18 +1691,16 @@ impl Renderer {
             let raster = raster_workgroups(
                 width,
                 height,
-                draw.pipeline.requires_serial_pixel_fences()
-                    || inputs
-                        .as_ref()
-                        .is_some_and(typed::Inputs::uses_ordered_atomics),
+                serial,
                 groups,
+                resident_tile_width(&self.limits),
             )[0];
             let measure = if draw.pipeline_statistics.is_empty() {
                 0
             } else {
                 groups.min(64)
             };
-            (u64::from(raster.max(measure)) * workspace_bytes).max(4)
+            (u64::from(raster.max(measure)) * workspace_bytes).max(4) + shared_bytes
         };
         Ok(self.prepare_inline_control_page(encoder, draw, source, offset, workspace))
     }
@@ -1719,6 +1853,9 @@ impl Renderer {
         let tessellation = draw.tessellation.filter(|_| resident_stages.is_some());
         let geometry = draw.geometry.filter(|_| resident_stages.is_some());
         let shared_depth = constant_storage.shared_depth;
+        let serial = draw.pipeline.requires_serial_pixel_fences()
+            || storage_layout.is_some_and(|layout| layout.uses_ordered_atomics());
+        let shared_bytes = self.shared_tessellation_bytes(draw, inline_mode, scissor, serial);
         let key = ProgramKey {
             pipeline: Rc::as_ptr(draw.pipeline),
             color_attachment: has_color_attachment(draw),
@@ -1781,6 +1918,7 @@ impl Renderer {
             pipeline_statistics: !draw.pipeline_statistics.is_empty(),
             inline_vertex: inline_mode,
             shared_depth,
+            shared_tessellation: shared_bytes != 0,
         };
         let state = &mut self.software.draw;
         let program = if let Some((_, program)) = state.programs.get(&key) {
@@ -1831,6 +1969,25 @@ impl Renderer {
                     None,
                     None,
                     sampled_atlas.for_subset(vertex.textures),
+                )
+            })
+            .transpose()?;
+        let shared_resources = program
+            .shared_tessellation
+            .as_ref()
+            .zip(resident_stages.map(|resident| resident.producer_samples.resources()))
+            .filter(|(_, sampled)| sampled.uses_texture_metadata() || !sampled.samplers.is_empty())
+            .map(|(build, sampled)| {
+                self.software_fragment_resources(
+                    draw,
+                    (sampled, false),
+                    (
+                        &build[0].get_bind_group_layout(1),
+                        &program.sampled_bindings,
+                    ),
+                    None,
+                    None,
+                    sampled_atlas.for_subset(sampled.textures),
                 )
             })
             .transpose()?;
@@ -1945,10 +2102,6 @@ impl Renderer {
             })
             .collect::<Result<_>>()?;
         let height = scissor.bottom - scissor.top;
-        let serial = draw.pipeline.requires_serial_pixel_fences()
-            || storage_textures
-                .as_ref()
-                .is_some_and(typed::Inputs::uses_ordered_atomics);
         let width = scissor.right.saturating_sub(scissor.left);
         let tile = |top| {
             let mut tile = colors.tile(scissor, depth.as_ref(), top);
@@ -1962,11 +2115,13 @@ impl Renderer {
         let workspace_bytes = inline_mode.map_or(0, inline::Mode::workspace_bytes);
         let mesh_pool = workspace_bytes != 0;
         let pool_groups = if mesh_pool {
-            self.resident_mesh_group_limit(workspace_bytes)
+            self.resident_mesh_group_limit(workspace_bytes, shared_bytes)
         } else {
             0
         };
-        let workgroups = |rows: u32| raster_workgroups(width, rows, serial, pool_groups);
+        let resident_tile = resident_tile_width(&self.limits);
+        let workgroups =
+            |rows: u32| raster_workgroups(width, rows, serial, pool_groups, resident_tile);
         let measure_mesh = matches!(
             inline_mode,
             Some(inline::Mode::Tessellation { .. } | inline::Mode::Geometry { .. })
@@ -1983,7 +2138,7 @@ impl Renderer {
         };
         let pool_workers = workgroups(height)[0].max(mesh_measure_groups);
         let workspace = if mesh_pool {
-            (u64::from(pool_workers) * workspace_bytes).max(4)
+            (u64::from(pool_workers) * workspace_bytes).max(4) + shared_bytes
         } else {
             0
         };
@@ -2390,12 +2545,44 @@ impl Renderer {
                     colors.stage_rows(&mut encoder, depth.as_ref(), tile, true);
                     configuration(tile)
                 });
+                let config = tile_config.as_ref().unwrap_or(&config);
+                if let Some([mesh, bounds, bins]) = &program.shared_tessellation {
+                    let screen_bins = width.div_ceil(RESIDENT_SHARED_BIN_EDGE)
+                        * (tile.bottom - tile.top).div_ceil(RESIDENT_SHARED_BIN_EDGE);
+                    for (phase, pipeline, x, y) in [
+                        (0, mesh, 1, 1),
+                        (1, bounds, RESIDENT_SHARED_PRIMITIVES.div_ceil(64), 1),
+                        (
+                            2,
+                            bins,
+                            RESIDENT_SHARED_PRIMITIVES.div_ceil(32 * 64),
+                            screen_bins,
+                        ),
+                    ] {
+                        let mut pass = encoder.begin_compute_pass(&Default::default());
+                        bind(
+                            &self.device,
+                            &mut pass,
+                            pipeline,
+                            [(1, &primitive_page), (4, config)].into_iter(),
+                            inline_constants.iter().flatten().filter(|_| phase == 0),
+                            None,
+                            inline.as_ref().filter(|_| phase == 0),
+                        );
+                        if phase == 0
+                            && let Some(resources) = &shared_resources
+                        {
+                            pass.set_bind_group(1, &resources.group, &[]);
+                        }
+                        pass.dispatch_workgroups(x, y, 1);
+                    }
+                }
                 let mut pass = encoder.begin_compute_pass(&Default::default());
                 let buffers = [
                     (1, Some(&primitive_page)),
                     (2, color_words),
                     (3, depth_words),
-                    (4, Some(tile_config.as_ref().unwrap_or(&config))),
+                    (4, Some(config)),
                     (0, (!inline_vertex).then_some(output)),
                 ]
                 .into_iter()

@@ -92,7 +92,10 @@ impl<'a> CapturePlan<'a> {
             .map(|_| {
                 renderer.software_inline_arena_mode(
                     draw,
-                    &geometry.pipeline.inputs,
+                    draw.tessellation
+                        .map_or(&geometry.pipeline.inputs, |tessellation| {
+                            &tessellation.pipeline.inputs
+                        }),
                     storage < limits.max_storage_buffers_per_shader_stage,
                 )
             })

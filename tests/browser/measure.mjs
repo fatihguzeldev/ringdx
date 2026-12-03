@@ -592,9 +592,7 @@ async function run() {
       }
       for (const captureOnly of [true, false]) {
         await verify(candidate, "verify_gpu_geometry_resident_raster", false, tessellated, true, captureOnly, maps);
-        if (!tessellated) {
-          await verify(candidate, "verify_gpu_geometry_resident_raster", true, false, true, captureOnly, maps);
-        }
+        await verify(candidate, "verify_gpu_geometry_resident_raster", true, tessellated, true, captureOnly, maps);
       }
     }
     for (const tessellated of [false, true]) {

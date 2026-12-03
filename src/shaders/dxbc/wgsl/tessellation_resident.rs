@@ -60,6 +60,11 @@ pub(in crate::shaders::dxbc) struct Patch<'a> {
     pub buffers: &'a [StorageUse],
 }
 
+pub(in crate::shaders::dxbc) enum Execution {
+    Raster,
+    StreamOutput { fetch_vertex: bool },
+}
+
 pub(in crate::shaders::dxbc) fn link(
     vertex: &Shader,
     domain: &Shader,
@@ -79,8 +84,15 @@ pub(in crate::shaders::dxbc) fn link(
         u32,
     ),
     geometry: Option<(&Shader, InputTopology, u8, PixelBufferArena)>,
-    capture: bool,
+    execution: Execution,
 ) -> (String, String) {
+    let capture = matches!(execution, Execution::StreamOutput { .. });
+    let fetch_vertex = !matches!(
+        execution,
+        Execution::StreamOutput {
+            fetch_vertex: false
+        }
+    );
     let empty = Shader::empty_pixel();
     let pixel = pixel.unwrap_or(&empty);
     let numeric: Vec<_> = [pixel, vertex, domain]
@@ -91,6 +103,9 @@ pub(in crate::shaders::dxbc) fn link(
     let mut source = String::new();
     let fragment = if capture {
         emit_numeric_helpers(&mut source, &numeric);
+        if fetch_vertex {
+            software_fragment::emit_vertex_function(&mut source, vertex);
+        }
         String::new()
     } else {
         software_fragment::emit_software_fragment_with_stages(
@@ -122,9 +137,10 @@ pub(in crate::shaders::dxbc) fn link(
     if !capture {
         source = pack_stage_constants(
             source,
-            constants,
-            &domain.program.constants,
-            &[],
+            &[
+                (Stage::Hull(HullPhaseKind::ControlPoint), constants),
+                (Stage::Domain, &domain.program.constants),
+            ],
             RESIDENT_TESSELLATION_CONSTANTS_BINDING,
         );
     }
@@ -140,7 +156,7 @@ pub(in crate::shaders::dxbc) fn link(
     ) {
         super::compute::emit_resident_stage_srvs(&mut source, stage, buffers, base, mode);
     }
-    if capture {
+    if !fetch_vertex {
         source.push_str("fn dx_demand_vertex(vertex_id: u32, instance_id: u32, point: u32) {\n");
         emit_demand_vertex_body(&mut source, vertex);
     } else {
@@ -148,7 +164,7 @@ pub(in crate::shaders::dxbc) fn link(
     }
     for (slot, mask) in vertex.program.declared_outputs.iter().enumerate() {
         if *mask != 0 {
-            let value = if capture {
+            let value = if !fetch_vertex {
                 format!("o{slot}")
             } else {
                 format!("outputs[{slot}]")
@@ -190,7 +206,14 @@ pub(in crate::shaders::dxbc) fn link(
     }
     if capture {
         let (geometry, topology, _, _) = geometry.unwrap();
-        let output = geometry.program.geometry.outputs[0].unwrap();
+        let output = geometry
+            .program
+            .geometry
+            .outputs
+            .into_iter()
+            .flatten()
+            .next()
+            .unwrap();
         super::geometry_demand::emit_domain_geometry(
             &mut source,
             geometry,
@@ -200,15 +223,25 @@ pub(in crate::shaders::dxbc) fn link(
         );
         source = pack_stage_constants(
             source,
-            constants,
-            &domain.program.constants,
-            &geometry.program.constants,
+            &[
+                (Stage::Vertex, &vertex.program.constants),
+                (Stage::Hull(HullPhaseKind::ControlPoint), constants),
+                (Stage::Domain, &domain.program.constants),
+                (Stage::Geometry, &geometry.program.constants),
+            ],
             7,
         );
-        source.push_str(include_str!("../../../graphics/ia_index.wgsl"));
         source.push_str(include_str!("../../../graphics/stream_output_demand.wgsl"));
         source.push_str(include_str!("geometry_stream_output.wgsl"));
-        source.push_str(include_str!("geometry_stream_index.wgsl"));
+        if !fetch_vertex {
+            source.push_str(include_str!("../../../graphics/ia_index.wgsl"));
+            source.push_str(include_str!("geometry_stream_index.wgsl"));
+            source.push_str(
+                "const SOFTWARE_INLINE_INDEXED = false;
+fn inline_index(row: u32) -> u32 { return dx_capture_index(row); }
+fn inline_cut() -> u32 { return select(65535u, 0xffffffffu, dx_capture_layout.index.y == 4u); }",
+            );
+        }
         source.push_str(include_str!("geometry_stream_tessellated.wgsl"));
     } else if let Some((geometry, topology, stream, mode)) = geometry {
         super::geometry_demand::emit_composed_resident(
@@ -281,9 +314,17 @@ pub(in crate::shaders::dxbc) fn link_capture(
     domain: &Shader,
     patch: Patch<'_>,
     geometry: (&Shader, InputTopology),
+    fetch_vertex: bool,
 ) -> Option<String> {
+    let stream = geometry
+        .0
+        .program
+        .geometry
+        .outputs
+        .iter()
+        .position(Option::is_some)? as u8;
     if !supports(patch.layout, vertex, domain)
-        || !demand_vertex_has_only_ids(vertex)
+        || (!fetch_vertex && !demand_vertex_has_only_ids(vertex))
         || !demand_stage_uses_only_constants(vertex)
         || !demand_stage_uses_only_constants(domain)
         || !demand_stage_uses_only_constants(geometry.0)
@@ -291,10 +332,7 @@ pub(in crate::shaders::dxbc) fn link_capture(
             .phases
             .iter()
             .all(|phase| demand_stage_uses_only_constants(&phase.shader))
-        || geometry.0.program.geometry.outputs[1..]
-            .iter()
-            .any(Option::is_some)
-        || !super::geometry_demand::supports_resident_geometry(geometry.0, geometry.1, 0)
+        || !super::geometry_demand::supports_resident_geometry(geometry.0, geometry.1, stream)
     {
         return None;
     }
@@ -305,8 +343,8 @@ pub(in crate::shaders::dxbc) fn link_capture(
             None,
             patch,
             (PixelBufferArena::Direct, [PixelBufferArena::Direct; 3], 0),
-            Some((geometry.0, geometry.1, 0, PixelBufferArena::Direct)),
-            true,
+            Some((geometry.0, geometry.1, stream, PixelBufferArena::Direct)),
+            Execution::StreamOutput { fetch_vertex },
         )
         .1,
     )
@@ -314,21 +352,15 @@ pub(in crate::shaders::dxbc) fn link_capture(
 
 fn pack_stage_constants(
     mut source: String,
-    hull: &[ComputeConstantBuffer],
-    domain: &[ComputeConstantBuffer],
-    geometry: &[ComputeConstantBuffer],
+    stages: &[(Stage, &[ComputeConstantBuffer])],
     binding: u32,
 ) -> String {
-    if hull.is_empty() && domain.is_empty() && geometry.is_empty() {
+    if stages.iter().all(|(_, constants)| constants.is_empty()) {
         return source;
     }
     let mut fields = String::new();
-    // Reflection order matches the renderer's Hull then Domain copies.
-    for (stage, constants) in [
-        (Stage::Hull(HullPhaseKind::ControlPoint), hull),
-        (Stage::Domain, domain),
-        (Stage::Geometry, geometry),
-    ] {
+    // Reflection order matches the renderer's copies into the shared constant arena.
+    for &(stage, constants) in stages {
         for constant in constants {
             let binding = constant_binding_base(stage) + constant.slot;
             let name = scoped_constant(stage, constant.slot);

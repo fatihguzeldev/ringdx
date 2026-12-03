@@ -1,9 +1,5 @@
 const dx_capture_has_geometry = true;
-const SOFTWARE_INLINE_INDEXED = false;
 var<private> captured_arguments: array<u32, 5>;
-
-fn inline_index(row: u32) -> u32 { return dx_capture_index(row); }
-fn inline_cut() -> u32 { return select(65535u, 0xffffffffu, dx_capture_layout.index.y == 4u); }
 
 fn tess_capture_patch(primitive: u32, first: u32, instance: u32, indexed: bool) {
     for (var corner = 0u; corner < PATCH_CORNERS; corner++) {

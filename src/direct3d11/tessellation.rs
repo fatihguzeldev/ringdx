@@ -229,14 +229,25 @@ pub(super) fn link(
         let (raster, stage) =
             super::geometry::link_raster(domain.outputs(), geometry, pixel, topology)?;
         #[cfg(target_arch = "wasm32")]
-        let capture_demand = if plan.inputs.is_empty() && geometry.stream_output.is_some() {
+        let capture_demand = if geometry.stream_output.is_some() {
             stage
                 .shader()
-                .and_then(|shader| hull.link_resident_capture(vertex, domain, shader, topology))
+                .and_then(|shader| {
+                    hull.link_resident_capture(
+                        vertex,
+                        domain,
+                        shader,
+                        topology,
+                        !plan.inputs.is_empty(),
+                    )
+                })
                 .map(Rc::from)
         } else {
             None
         };
+        #[cfg(target_arch = "wasm32")]
+        let capture_vertex =
+            (capture_demand.is_some() && !plan.inputs.is_empty()).then(|| vertex.clone());
         let geometry = modern::GeometryPipeline {
             stage,
             capture: plan.capture.clone(),
@@ -250,7 +261,7 @@ pub(super) fn link(
             #[cfg(target_arch = "wasm32")]
             capture_demand,
             #[cfg(target_arch = "wasm32")]
-            capture_vertex: None,
+            capture_vertex,
             #[cfg(target_arch = "wasm32")]
             passthrough_raster: None,
             #[cfg(target_arch = "wasm32")]

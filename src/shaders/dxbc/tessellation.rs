@@ -711,7 +711,7 @@ impl HullShader {
             (buffer_arena, stage_buffers, coalesced_constants),
             geometry
                 .map(|(shader, topology, stream, mode)| (&shader.shader, topology, stream, mode)),
-            false,
+            wgsl::tessellation_resident::Execution::Raster,
         )))
     }
 
@@ -722,6 +722,7 @@ impl HullShader {
         domain: &DomainShader,
         geometry: &super::GeometryShader,
         topology: crate::graphics::modern::InputTopology,
+        fetch_vertex: bool,
     ) -> Option<String> {
         let demand = &self.demand.as_ref()?;
         wgsl::tessellation_resident::link_capture(
@@ -737,6 +738,7 @@ impl HullShader {
                 buffers: &self.storage,
             },
             (&geometry.shader, topology),
+            fetch_vertex,
         )
     }
 

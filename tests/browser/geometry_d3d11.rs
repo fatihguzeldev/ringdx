@@ -533,8 +533,19 @@ impl Probe {
         let device = Device::new(factory.enum_adapter(0).map_err(js)?, renderer);
         let context = device.immediate_context();
         let visible_primitive = if tessellated { 2 } else { 1 };
-        let vertex = device.create_vertex_shader(&if attributes { modern_shader_bytes::geometry_vertex_shader() }
-            else { modern_shader_bytes::terminal_vertex_id_patch_input(visible_primitive) }).map_err(js)?;
+        let modulates_color = attributes && tessellated && stream_output;
+        let vertex = device.create_vertex_shader(&if modulates_color {
+            modern_shader_bytes::constant_vertex_shader()
+        } else if attributes {
+            modern_shader_bytes::geometry_vertex_shader()
+        } else {
+            modern_shader_bytes::terminal_vertex_id_patch_input(visible_primitive)
+        }).map_err(js)?;
+        if modulates_color {
+            let scale = device.create_buffer(BufferDesc { byte_width: 16, bind: BufferBind::CONSTANT,
+                usage: BufferUsage::Immutable }, Some(bytemuck::bytes_of(&[1f32, 0.5, 1., 1.]))).map_err(js)?;
+            context.set_constant_buffer(ringdx::shaders::ShaderStage::Vertex, 1, Some(&scale)).map_err(js)?;
+        }
         let geometry_code = modern_shader_bytes::constant_geometry_shader();
         let color_output = StreamOutputElement {
             semantic: Some("COLOR"), semantic_index: 0, first_component: 0, components: 4, output_slot: 0,
@@ -679,7 +690,9 @@ impl Probe {
                 let offset = 4 * map.row_pitch() as usize + 3 * 4;
                 let actual = &map.bytes().unwrap()[offset..offset + 4];
                 let rasterized = active && !capture_only;
-                let expected = if rasterized { [0, 255, 128, 255] } else { [255, 0, 0, 255] };
+                let expected = if rasterized {
+                    [0, if modulates_color { 128 } else { 255 }, 128, 255]
+                } else { [255, 0, 0, 255] };
                 if actual != expected {
                     return Err(js(format!("Resident geometry raster indexed={indexed}, active={active}, attributes={attributes}, tessellated={tessellated}, aliases_arguments={aliases_arguments}: {actual:?}, expected {expected:?}")));
                 }
@@ -695,7 +708,8 @@ impl Probe {
                     context.copy_buffer_with_renderer(renderer, &staging, &feedback).map_err(js)?;
                     let map = context.map_buffer_with_renderer(renderer, &staging, MapMode::Read).await.map_err(js)?;
                     let written = active && missing == 0;
-                    let values: [[f32; 4]; 3] = if written { [[0., 1., 0.5, 0.]; 3] } else { [[0.; 4]; 3] };
+                    let green = if modulates_color { 0.5 } else { 1. };
+                    let values: [[f32; 4]; 3] = if written { [[0., green, 0.5, 0.]; 3] } else { [[0.; 4]; 3] };
                     if map.bytes().unwrap() != bytemuck::bytes_of(&values) {
                         return Err(js(format!("Resident combined geometry changed SO capture order for indexed={indexed}, tessellated={tessellated}, active={active}, aliases={aliases_arguments}, missing={missing}: {:?}", map.bytes())));
                     }
@@ -1626,7 +1640,7 @@ impl Probe {
 impl Probe {
     pub async fn verify_gpu_geometry_raster_stream(&mut self, tessellated: bool) -> Result<(), JsValue> {
         use ringdx::{
-            direct3d11::{BufferBind, BufferDesc, BufferLayout, BufferUsage, CpuAccess, Device, MapMode,
+            direct3d11::{BufferBind, BufferDesc, BufferLayout, BufferUsage, CpuAccess, Device, MapMode, StreamOutputElement, StreamOutputTarget,
                 Texture2DDesc, TextureBind, TextureUsage},
             graphics::{Cull, modern::Viewport, programmable::Assembly},
         };
@@ -1670,12 +1684,21 @@ impl Probe {
         context.dispatch(renderer, [1, 1, 1]).map_err(js)?;
         context.set_compute_unordered_access_view(0, None).map_err(js)?;
         for (stream, expected) in [(None, [255, 0, 0, 255]), (Some(1), [0, 255, 0, 255])] {
+            let feedback = stream.map(|_| device.create_buffer(BufferDesc {
+                byte_width: 12, bind: BufferBind::STREAM_OUTPUT, usage: BufferUsage::Default,
+            }, None)).transpose().map_err(js)?;
             let geometry = if let Some(stream) = stream {
-                device.create_geometry_shader_with_streams(&code, &[], &[], Some(stream))
+                let declaration = [(3, StreamOutputElement {
+                    semantic: Some("VALUE3"), semantic_index: 0, first_component: 3, components: 1, output_slot: 0,
+                })];
+                device.create_geometry_shader_with_streams(&code, &declaration, &[4], Some(stream))
             } else {
                 device.create_geometry_shader(&code)
             }.map_err(js)?;
             context.set_geometry_shader(Some(&geometry)).map_err(js)?;
+            if let Some(feedback) = &feedback {
+                context.set_stream_output_targets(&[Some(StreamOutputTarget { buffer: feedback, offset: 0 })]).map_err(js)?;
+            }
             let pixel_code = if stream.is_some() { modern_shader_bytes::flat_pixel_shader() }
                 else { modern_shader_bytes::color_target_pixel_shader([1., 0., 0., 1.]) };
             let pixel = device.create_pixel_shader(&pixel_code).map_err(js)?;
@@ -1701,6 +1724,18 @@ impl Probe {
                 }
             }
             map.unmap().map_err(js)?;
+            if let Some(feedback) = &feedback {
+                context.set_stream_output_targets(&[]).map_err(js)?;
+                let staging = device.create_buffer(BufferDesc {
+                    byte_width: 12, bind: BufferBind(0), usage: BufferUsage::Staging(CpuAccess::Read),
+                }, None).map_err(js)?;
+                context.copy_buffer_with_renderer(renderer, &staging, feedback).map_err(js)?;
+                let map = context.map_buffer_with_renderer(renderer, &staging, MapMode::Read).await.map_err(js)?;
+                if map.bytes().unwrap() != bytemuck::bytes_of(&[10f32, 13., 16.]) {
+                    return Err(js(format!("Other geometry stream was not captured with raster stream {stream:?}, tessellated={tessellated}: {:?}", map.bytes())));
+                }
+                map.unmap().map_err(js)?;
+            }
             let actual = observe_query(renderer, || context.get_pipeline_statistics(&statistics)).await?;
             let clipped = if stream.is_some() { 1 } else { 2 };
             if !actual.is_some_and(|value| value.gs_invocations == 1 && value.gs_primitives == 7

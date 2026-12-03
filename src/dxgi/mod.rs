@@ -74,7 +74,8 @@ pub type Result<T> = std::result::Result<T, Error>;
 mod swap_chain;
 pub(crate) use swap_chain::SwapChainDetails;
 pub use swap_chain::present::{
-    PRESENT_DO_NOT_SEQUENCE, PRESENT_RESTART, PRESENT_TEST, PresentStatus,
+    PRESENT_DO_NOT_SEQUENCE, PRESENT_DO_NOT_WAIT, PRESENT_RESTART, PRESENT_RESTRICT_TO_OUTPUT,
+    PRESENT_TEST, PresentParameters, PresentScroll, PresentStatus,
 };
 pub(crate) use swap_chain::{BASE_SWAP_CHAIN_FLAGS, FRAME_LATENCY_WAITABLE_OBJECT, GDI_COMPATIBLE};
 pub use swap_chain::{

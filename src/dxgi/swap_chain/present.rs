@@ -1,8 +1,8 @@
 use super::{
-    Error, OffscreenFrame, Output, Renderer, Result, SwapChain, applied_display_rotation,
-    frame::FrameSnapshots,
+    Error, OffscreenFrame, Output, Renderer, Result, SwapChain, SwapEffect,
+    applied_display_rotation, frame::FrameSnapshots,
 };
-use crate::graphics::{BlitCompletion, Image};
+use crate::graphics::{BlitCompletion, FlipPresentation, Image, ImageCopy, Rect};
 use std::{
     collections::VecDeque,
     future::{Future, poll_fn},
@@ -14,6 +14,51 @@ use std::{
 pub const PRESENT_TEST: u32 = 1;
 pub const PRESENT_DO_NOT_SEQUENCE: u32 = 2;
 pub const PRESENT_RESTART: u32 = 4;
+pub const PRESENT_DO_NOT_WAIT: u32 = 8;
+pub const PRESENT_RESTRICT_TO_OUTPUT: u32 = 0x40;
+
+#[derive(Clone, Copy, Debug)]
+pub struct PresentScroll {
+    pub destination: Rect,
+    pub offset: [i32; 2],
+}
+
+#[derive(Default)]
+pub struct PresentParameters<'a> {
+    pub dirty: &'a [Rect],
+    pub scroll: Option<PresentScroll>,
+}
+
+impl PresentParameters<'_> {
+    fn copy_scroll(&self, extent: [u32; 2]) -> Result<Option<(Rect, [u32; 2])>> {
+        let bounds = |r: &Rect| {
+            r.left < r.right && r.top < r.bottom && r.right <= extent[0] && r.bottom <= extent[1]
+        };
+        if !self.dirty.iter().all(bounds) {
+            return Err(Error::INVALID_CALL);
+        }
+        let Some(PresentScroll {
+            destination,
+            offset,
+        }) = self.scroll
+        else {
+            return Ok(None);
+        };
+        let subtract = |point, delta| {
+            u32::try_from(i64::from(point) - i64::from(delta)).map_err(|_| Error::INVALID_CALL)
+        };
+        let source = Rect {
+            left: subtract(destination.left, offset[0])?,
+            top: subtract(destination.top, offset[1])?,
+            right: subtract(destination.right, offset[0])?,
+            bottom: subtract(destination.bottom, offset[1])?,
+        };
+        if !bounds(&destination) || !bounds(&source) {
+            return Err(Error::INVALID_CALL);
+        }
+        Ok(Some((source, [destination.left, destination.top])))
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PresentStatus {
@@ -29,6 +74,14 @@ pub(super) struct PresentState {
     accepted: u64,
     pub(super) has_current: bool,
     frames: FrameSnapshots,
+    previous: Option<Image>,
+}
+
+impl PresentState {
+    pub(super) fn reset_buffer_generation(&mut self) {
+        self.has_current = false;
+        self.previous = None;
+    }
 }
 
 struct Pending {
@@ -36,6 +89,7 @@ struct Pending {
     generation: u64,
     receipt: BlitCompletion,
     _source: Image,
+    _window_lease: Option<Rc<()>>,
 }
 
 #[derive(Default)]
@@ -112,12 +166,62 @@ impl SwapChain {
         sync_interval: u32,
         flags: u32,
     ) -> Result<PresentStatus> {
+        self.present_inner(
+            renderer,
+            sync_interval,
+            flags,
+            PresentParameters::default(),
+            false,
+        )
+        .await
+    }
+
+    pub async fn present1(
+        &mut self,
+        renderer: &mut impl Renderer,
+        sync_interval: u32,
+        flags: u32,
+        parameters: PresentParameters<'_>,
+    ) -> Result<PresentStatus> {
+        self.present_inner(renderer, sync_interval, flags, parameters, true)
+            .await
+    }
+
+    async fn present_inner(
+        &mut self,
+        renderer: &mut impl Renderer,
+        sync_interval: u32,
+        flags: u32,
+        parameters: PresentParameters<'_>,
+        versioned: bool,
+    ) -> Result<PresentStatus> {
         self.device.check_renderer(renderer)?;
-        // Restart has no eligible effect in the windowed blt profile.
-        if sync_interval > 4 || flags & !(PRESENT_TEST | PRESENT_DO_NOT_SEQUENCE) != 0 {
+        let flip = self.desc.effect == SwapEffect::FlipSequential;
+        let versioned = versioned || flip || self.details.versioned;
+        let fullscreen = self.active_fullscreen();
+        let mut supported = PRESENT_TEST | PRESENT_DO_NOT_SEQUENCE;
+        if versioned {
+            supported |= PRESENT_DO_NOT_WAIT | PRESENT_RESTRICT_TO_OUTPUT;
+        }
+        if flip && fullscreen.is_some() {
+            supported |= PRESENT_RESTART;
+        }
+        if sync_interval > 4
+            || flags & !supported != 0
+            || flags & PRESENT_RESTRICT_TO_OUTPUT != 0
+                && self
+                    .restriction
+                    .as_ref()
+                    .is_none_or(|monitor| !monitor.is_connected())
+            || parameters.scroll.is_some() && !flip
+        {
             return Err(Error::INVALID_CALL);
         }
         let test = flags & PRESENT_TEST != 0;
+        if !test && self.fullscreen_resize_required {
+            return Err(Error::INVALID_CALL);
+        }
+        let scroll = parameters.copy_scroll([self.desc.width, self.desc.height])?;
         let sequence = flags & PRESENT_DO_NOT_SEQUENCE == 0;
         if !test && !sequence && !self.presentation.has_current {
             return Ok(PresentStatus::Ignored);
@@ -129,13 +233,15 @@ impl SwapChain {
         let window = match self.output {
             Output::Headless => None,
             Output::Window { handle, extent } => {
-                if extent.contains(&0) {
+                if !flip && extent.contains(&0) {
                     return Ok(PresentStatus::Occluded);
                 }
                 Some(handle)
             }
         };
-        let hidden = window.and_then(|handle| renderer.output_hidden(handle, 0));
+        let hidden = (!flip)
+            .then(|| window.and_then(|handle| renderer.output_hidden(handle, 0)))
+            .flatten();
         if hidden.as_ref().is_some_and(BlitCompletion::is_complete) {
             return Ok(PresentStatus::Occluded);
         }
@@ -152,7 +258,16 @@ impl SwapChain {
         let offscreen = window.is_none();
         let mut sealed = None;
 
-        let mut refresh_window = window.filter(|_| sync_interval != 0);
+        let partial = !parameters.dirty.is_empty();
+        let previous = self.presentation.previous.as_ref();
+        let must_seal = offscreen
+            || fullscreen.is_some()
+            || partial
+            || versioned
+                && (!sequence
+                    || self.desc.buffer_count == 1
+                    || self.desc.effect == SwapEffect::Discard);
+        let mut refresh_window = window.filter(|_| sync_interval != 0 && !flip);
         loop {
             if hidden.as_ref().is_some_and(BlitCompletion::is_complete) {
                 return Ok(PresentStatus::Occluded);
@@ -160,15 +275,17 @@ impl SwapChain {
             let admission = self.device.presents().prepare(
                 &self.presentation.owner,
                 self.generation,
-                self.desc.buffer_count as usize,
+                self.desc.buffer_count as usize - usize::from(flip),
                 self.device.maximum_frame_latency() as usize,
             )?;
+            let no_wait = flags & PRESENT_DO_NOT_WAIT != 0;
             let (wait, admission_change) = match admission {
+                Admission::Busy { .. } if no_wait => return Err(Error::WAS_STILL_DRAWING),
                 Admission::Busy {
                     retirement,
                     admission_change,
                 } => (Some(retirement), admission_change),
-                Admission::Ready if sealed.is_none() && (offscreen || fullscreen.is_some()) => {
+                Admission::Ready if sealed.is_none() && must_seal => {
                     sealed = Some(
                         self.presentation
                             .frames
@@ -178,6 +295,7 @@ impl SwapChain {
                     continue;
                 }
                 Admission::Ready => match refresh_window.take() {
+                    Some(_) if no_wait => return Err(Error::WAS_STILL_DRAWING),
                     Some(handle) => (
                         renderer
                             .with_present_window(handle, 0, |renderer| {
@@ -207,7 +325,30 @@ impl SwapChain {
         }
         let fullscreen = fullscreen.filter(|_| self.active_fullscreen().is_some());
         let displayed = if let Some(image) = &sealed {
-            let copy = if source.sample_count() == 1 {
+            let copy = if partial && let Some(previous) = previous {
+                let mut copies = Vec::new();
+                copies
+                    .try_reserve_exact(2 + parameters.dirty.len())
+                    .map_err(|_| Error::OUT_OF_MEMORY)?;
+                copies.push(ImageCopy {
+                    source: previous,
+                    region: previous.bounds(),
+                    destination: [0, 0],
+                });
+                if let Some((region, destination)) = scroll {
+                    copies.push(ImageCopy {
+                        source: previous,
+                        region,
+                        destination,
+                    });
+                }
+                copies.extend(parameters.dirty.iter().map(|region| ImageCopy {
+                    source,
+                    region: *region,
+                    destination: [region.left, region.top],
+                }));
+                renderer.copy_image_regions(image, &copies)
+            } else if source.sample_count() == 1 {
                 renderer.copy_rect(source, source.bounds(), image, 0, 0)
             } else {
                 renderer.resolve_color(source, image)
@@ -217,17 +358,41 @@ impl SwapChain {
         } else {
             source
         };
-        let rotation = self.active_fullscreen().map_or(0, |state| {
-            applied_display_rotation(self.details.flags, state.rotation)
+        let rotation = self.active_fullscreen().map_or(1, |state| {
+            applied_display_rotation(self.details.flags, state.rotation).max(1)
         });
+        let rotation = 1 + (rotation - 1 + self.rotation - 1) % 4;
         let result = if let Some(handle) = window {
             let gamma = fullscreen
                 .as_ref()
                 .and_then(|monitor| monitor.gamma(&self.device));
-            renderer.with_present_window(handle, 0, |renderer| {
-                renderer.present_display_image(displayed, rotation, gamma.as_ref())?;
-                renderer.blit_completion()
-            })
+            if flip {
+                let restricted_output = if flags & PRESENT_RESTRICT_TO_OUTPUT == 0 {
+                    None
+                } else {
+                    self.restriction.as_ref().map(|monitor| monitor.handle)
+                };
+                renderer.with_present_window(handle, 0, |renderer| {
+                    renderer.present_flip_image(
+                        displayed,
+                        FlipPresentation {
+                            interval: sync_interval as u8,
+                            restart: flags & PRESENT_RESTART != 0,
+                            rotation,
+                            gamma: gamma.as_ref(),
+                            restricted_output,
+                            background: self.background,
+                            alpha: self.details.alpha_mode,
+                            scaling: self.details.scaling_mode,
+                        },
+                    )
+                })
+            } else {
+                renderer.with_present_window(handle, 0, |renderer| {
+                    renderer.present_display_image(displayed, rotation, gamma.as_ref())?;
+                    renderer.blit_completion()
+                })
+            }
         } else {
             renderer
                 .submit_pending()
@@ -241,7 +406,11 @@ impl SwapChain {
                 generation: self.generation,
                 receipt: pending.clone(),
                 _source: displayed.clone(),
+                _window_lease: self.buffers.window_lease.clone(),
             });
+        }
+        if versioned {
+            self.presentation.previous = Some(displayed.clone());
         }
         if sequence {
             self.buffers.rotate();

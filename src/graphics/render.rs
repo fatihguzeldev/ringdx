@@ -430,6 +430,24 @@ impl DeviceLoss {
     }
 }
 
+pub struct FlipPresentation<'a> {
+    pub interval: u8,
+    pub restart: bool,
+    pub rotation: u32,
+    pub gamma: Option<&'a std::rc::Rc<[[u16; 256]; 3]>>,
+    pub background: [f32; 4],
+    pub alpha: u32,
+    pub scaling: u32,
+    pub restricted_output: Option<u64>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct ImageCopy<'a> {
+    pub source: &'a Image,
+    pub region: Rect,
+    pub destination: [u32; 2],
+}
+
 pub trait Renderer {
     fn device_loss(&self) -> Option<DeviceLoss> {
         None
@@ -496,6 +514,35 @@ pub trait Renderer {
         } else {
             self.present_image(image)
         }
+    }
+
+    /// Submit a flip-model frame for a later compositor opportunity. The receipt
+    /// retains its source until GPU preparation and the compositor have retired it.
+    fn present_flip_image(
+        &mut self,
+        image: &Image,
+        metadata: FlipPresentation<'_>,
+    ) -> Result<Option<BlitCompletion>, RenderError> {
+        self.present_display_image(image, metadata.rotation, metadata.gamma)?;
+        self.blit_completion()
+    }
+
+    /// Encode ordered, non-aliasing texture updates as one submission where possible.
+    fn copy_image_regions(
+        &mut self,
+        destination: &Image,
+        copies: &[ImageCopy<'_>],
+    ) -> Result<(), RenderError> {
+        for copy in copies {
+            self.copy_rect(
+                copy.source,
+                copy.region,
+                destination,
+                copy.destination[0],
+                copy.destination[1],
+            )?;
+        }
+        Ok(())
     }
 
     /// Resolves if this output hides or is detached. This is independent of GPU retirement.

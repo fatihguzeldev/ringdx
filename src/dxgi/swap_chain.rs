@@ -76,6 +76,7 @@ pub(crate) struct SwapChainDetails {
     pub target: SwapChainTarget,
     pub alpha_mode: u32,
     pub scaling_mode: u32,
+    pub versioned: bool,
 }
 
 impl Default for SwapChainDetails {
@@ -91,6 +92,7 @@ impl Default for SwapChainDetails {
             target: SwapChainTarget::Hwnd,
             alpha_mode: 0,
             scaling_mode: 0,
+            versioned: false,
         }
     }
 }
@@ -208,7 +210,8 @@ pub struct SwapChain {
     restriction: Option<Rc<Monitor>>,
     background: [f32; 4],
     rotation: u32,
-    core_window: Option<Box<dyn CoreWindowLease>>,
+    fullscreen_resize_required: bool,
+    _core_window: Option<Box<dyn CoreWindowLease>>,
     pub(crate) fullscreen: Option<FullscreenState>,
 }
 
@@ -267,7 +270,8 @@ impl Factory {
             restriction: None,
             background: [0.0; 4],
             rotation: 1,
-            core_window: None,
+            fullscreen_resize_required: false,
+            _core_window: None,
         })
     }
 }
@@ -302,7 +306,7 @@ impl SwapChain {
     }
 
     pub(crate) fn retain_core_window(&mut self, lease: Box<dyn CoreWindowLease>) {
-        self.core_window = Some(lease);
+        self._core_window = Some(lease);
     }
 
     pub fn associate_composition_output(
@@ -354,6 +358,12 @@ impl SwapChain {
     #[cfg(test)]
     pub(crate) fn set_creation_details(&mut self, details: SwapChainDetails) {
         self.details = details;
+    }
+
+    pub(crate) fn fullscreen_mode_changed(&mut self) {
+        if self.desc.effect == SwapEffect::FlipSequential {
+            self.fullscreen_resize_required = true;
+        }
     }
 
     pub(crate) fn active_fullscreen(&self) -> Option<&FullscreenState> {
@@ -444,7 +454,8 @@ impl SwapChain {
         self.desc = desc;
         self.details = details;
         self.generation = generation;
-        self.presentation.has_current = false;
+        self.presentation.reset_buffer_generation();
+        self.fullscreen_resize_required = false;
         if let Some(fullscreen) = self.active_fullscreen() {
             fullscreen.invalidate_statistics();
         }

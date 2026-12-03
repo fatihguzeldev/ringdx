@@ -316,7 +316,7 @@ impl Resources {
 
     pub(in crate::webgpu) fn copy_out(&self, encoder: &mut wgpu::CommandEncoder) {
         for transfer in &self.layers {
-            if transfer.write {
+            if transfer.writes != TransferWrites::Uniform(false) {
                 transfer.copy(encoder, false, None);
             }
         }
@@ -953,14 +953,21 @@ impl<'a> Inputs<'a> {
             let format = self.formats[slot].unwrap();
             if let Some(owner) = format.shared_slot() {
                 if owner == slot {
-                    let mut images = Vec::new();
-                    let mut write = false;
-                    for member in bindings {
+                    let members = bindings.iter().filter_map(|member| {
                         let member_slot = member.slot as usize;
-                        if self.formats[member_slot].and_then(Format::shared_slot) != Some(slot) {
-                            continue;
-                        }
-                        let logical = self.views[member_slot].unwrap().images;
+                        (self.formats[member_slot].and_then(Format::shared_slot) == Some(slot))
+                            .then(|| {
+                                (
+                                    member_slot,
+                                    member.write,
+                                    self.views[member_slot].unwrap().images,
+                                )
+                            })
+                    });
+                    let mut images = Vec::new();
+                    let mut any_write = false;
+                    let mut any_read_only = false;
+                    for (member_slot, write, logical) in members.clone() {
                         metadata[member_slot * 2] = [
                             logical[0].width(),
                             logical[0].height(),
@@ -969,15 +976,27 @@ impl<'a> Inputs<'a> {
                         ];
                         metadata[member_slot * 2 + 1][0] = images.len() as u32;
                         images.extend_from_slice(logical);
-                        write |= member.write;
+                        any_write |= write;
+                        any_read_only |= !write;
                     }
+                    let writes = if any_write && any_read_only {
+                        TransferWrites::Mixed(
+                            members
+                                .flat_map(|(_, write, images)| {
+                                    std::iter::repeat_n(write, images.len())
+                                })
+                                .collect(),
+                        )
+                    } else {
+                        TransferWrites::Uniform(any_write)
+                    };
                     let array = StorageTexture {
                         images: &images,
                         dimension: TextureDimension::D2Array,
                     };
                     let transfer = match ordered {
-                        Some(cache) => cache.layer(renderer, slot, array, format, write)?,
-                        None => Rc::new(Transfer::new(renderer, array, format, write, false)?),
+                        Some(cache) => cache.layer(renderer, slot, array, format, writes)?,
+                        None => Rc::new(Transfer::new(renderer, array, format, writes, false)?),
                     };
                     let gpu = transfer.combined.create_view(&wgpu::TextureViewDescriptor {
                         dimension: Some(wgpu::TextureViewDimension::D2Array),
@@ -991,11 +1010,12 @@ impl<'a> Inputs<'a> {
             let gpu = if !format.needs_shadow(view.dimension) {
                 renderer.images[&view.images[0].id()].gpu.view.clone()
             } else {
+                let writes = TransferWrites::Uniform(binding.write);
                 let transfer = match ordered {
                     Some(cache) if matches!(format.1, StorageTextureFormat::OrderedAtomic(_)) => {
-                        cache.layer(renderer, slot, view, format, binding.write)?
+                        cache.layer(renderer, slot, view, format, writes)?
                     }
-                    _ => Rc::new(Transfer::new(renderer, view, format, binding.write, false)?),
+                    _ => Rc::new(Transfer::new(renderer, view, format, writes, false)?),
                 };
                 let gpu = transfer.combined.create_view(&wgpu::TextureViewDescriptor {
                     dimension: Some(view_dimension(view.dimension)),
@@ -1075,6 +1095,12 @@ fn view_dimension(dimension: TextureDimension) -> wgpu::TextureViewDimension {
     }
 }
 
+#[derive(PartialEq, Eq)]
+enum TransferWrites {
+    Uniform(bool),
+    Mixed(Box<[bool]>),
+}
+
 struct Transfer {
     combined: wgpu::Texture,
     planes: Vec<wgpu::Texture>,
@@ -1082,7 +1108,7 @@ struct Transfer {
     extent: wgpu::Extent3d,
     bridge: Option<TransferBridge>,
     versions: Vec<LayerRevision>,
-    write: bool,
+    writes: TransferWrites,
 }
 
 struct LayerRevision {
@@ -1132,12 +1158,12 @@ impl OrderedTransfers {
         slot: usize,
         view: StorageTexture<'_>,
         format: Format,
-        write: bool,
+        writes: TransferWrites,
     ) -> Result<Rc<Transfer>> {
         let mut slots = self.slots.borrow_mut();
         let cached = &mut slots[slot];
         if let Some(previous) = cached
-            && previous.write == write
+            && previous.writes == writes
             && previous.combined.format() == format.storage_format()
             && previous.dimension == view.dimension
             && previous.planes.len() == view.images.len()
@@ -1154,7 +1180,7 @@ impl OrderedTransfers {
         {
             return Ok(previous.clone());
         }
-        let transferred = Rc::new(Transfer::new(renderer, view, format, write, true)?);
+        let transferred = Rc::new(Transfer::new(renderer, view, format, writes, true)?);
         *cached = Some(transferred.clone());
         Ok(transferred)
     }
@@ -1184,7 +1210,7 @@ impl Transfer {
         renderer: &Renderer,
         view: StorageTexture<'_>,
         format: Format,
-        write: bool,
+        writes: TransferWrites,
         cached: bool,
     ) -> Result<Self> {
         let mut size = image::extent(view.images[0].width(), view.images[0].height());
@@ -1261,7 +1287,7 @@ impl Transfer {
             } else {
                 Vec::new()
             },
-            write,
+            writes,
         })
     }
 
@@ -1279,6 +1305,9 @@ impl Transfer {
 
     fn copy(&self, encoder: &mut wgpu::CommandEncoder, copy_in: bool, renderer: Option<&Renderer>) {
         for (layer, plane) in self.planes.iter().enumerate() {
+            if !copy_in && matches!(&self.writes, TransferWrites::Mixed(writes) if !writes[layer]) {
+                continue;
+            }
             if let Some(renderer) = renderer
                 && self
                     .versions

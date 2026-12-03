@@ -462,9 +462,6 @@ impl SwapChain {
         };
         let receipt = result.map_err(|error| self.device.render_error(error))?;
         self.device.check_live()?;
-        if flip {
-            self.publish_flip_latency(receipt.as_ref());
-        }
         if let Some(pending) = receipt.as_ref().filter(|receipt| !receipt.is_complete()) {
             self.device.presents().frames.push_back(Pending {
                 owner: self.presentation.owner.clone(),
@@ -483,6 +480,9 @@ impl SwapChain {
         }
         self.presentation.has_current = true;
         self.presentation.accepted = self.presentation.accepted.wrapping_add(1);
+        if flip {
+            self.publish_flip_latency(receipt.as_ref());
+        }
         if let Some(monitor) = fullscreen {
             monitor.publish_frame(&self.device, displayed, rotation);
         }

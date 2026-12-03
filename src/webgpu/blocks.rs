@@ -110,7 +110,6 @@ impl Renderer {
         }
         let source = video_packed_source(plane).ok_or(RenderError::WouldBlock)?;
         self.flush()?;
-        let revision = plane.revision();
         let source = self.gpu(&source)?.texture;
         let decoded = block_texture(
             &self.device,
@@ -120,17 +119,14 @@ impl Renderer {
             plane.height(),
         );
         let mut encoder = self.device.create_command_encoder(&Default::default());
-        let mappings = vec![(plane.format(), decoded.clone())];
-        self.decode_integer_blocks(&mut encoder, &source, &mappings, plane.bounds())?;
+        self.decode_integer_blocks(
+            &mut encoder,
+            &source,
+            &[(plane.format(), decoded.clone())],
+            plane.bounds(),
+        )?;
         self.queue.submit([encoder.finish()]);
-        let cached = Rc::new(Surface {
-            raw: source,
-            decoded: mappings,
-        });
-        self.block_surfaces.prune();
-        self.block_surfaces
-            .surfaces
-            .insert(plane.id(), (plane.downgrade(), revision, cached));
+        // The bounded sampled-view cache owns the expansion, not the raw block cache.
         Ok(decoded)
     }
 

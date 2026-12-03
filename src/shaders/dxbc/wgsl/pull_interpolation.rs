@@ -15,7 +15,7 @@ pub(super) fn evaluate(mode: Evaluation, source: &[Source], registers: Registers
     let position = match mode {
         Evaluation::Centroid => format!("{context}.centroid"),
         Evaluation::Sample => format!(
-            "software_sample_location({context}.pixel / 256, draw_params.geometry.w, {}.x)",
+            "software_sample_location({context}.pixel / 256, software_coverage_samples(), {}.x)",
             source_bits(source[1], registers),
         ),
         Evaluation::Snapped => {

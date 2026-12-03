@@ -360,11 +360,31 @@ impl ContextState {
         {
             return Ok(None);
         }
+        let forced = bindings.output.forced_sample_count();
+        if forced != 0
+            && (bindings.depth.is_some()
+                || bindings.output.depth_stencil_enabled()
+                || bindings
+                    .pixel_shader
+                    .as_ref()
+                    .is_some_and(|shader| shader.program.sample_frequency())
+                || forced > 1
+                    && bindings
+                        .targets
+                        .iter()
+                        .flatten()
+                        .any(|target| target.image().sample_count() > 1))
+        {
+            return Err(Error::INVALID_ARGUMENT);
+        }
         let Program {
             raster: pipeline,
             geometry,
             tessellation,
         } = self.program(&bindings, topology)?;
+        if forced != 0 && pipeline.writes_depth() {
+            return Err(Error::INVALID_ARGUMENT);
+        }
         let inputs = if let Some(plan) = &tessellation {
             &plan.inputs
         } else if let Some(plan) = &geometry {

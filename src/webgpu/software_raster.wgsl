@@ -167,10 +167,18 @@ const RASTER_OFFSETS_8 = array<vec2<i32>, 8>(
     vec2<i32>(-5, 5), vec2<i32>(-7, -1), vec2<i32>(3, 7), vec2<i32>(7, -7)
 );
 
+const RASTER_OFFSETS_16 = array<vec2<i32>, 16>(
+    vec2<i32>(1, 1), vec2<i32>(-1, -3), vec2<i32>(-3, 2), vec2<i32>(4, -1),
+    vec2<i32>(-5, -2), vec2<i32>(2, 5), vec2<i32>(5, 3), vec2<i32>(3, -5),
+    vec2<i32>(-2, 6), vec2<i32>(0, -7), vec2<i32>(-4, -6), vec2<i32>(-6, 4),
+    vec2<i32>(-8, 0), vec2<i32>(7, -4), vec2<i32>(6, 7), vec2<i32>(-7, -8)
+);
+
 fn raster_sample(pixel: vec2<i32>, count: u32, index: u32) -> vec2<i32> {
     var offset = vec2<i32>(0);
     if count == 4u { offset = RASTER_OFFSETS_4[index]; }
     if count == 8u { offset = RASTER_OFFSETS_8[index]; }
+    if count == 16u { offset = RASTER_OFFSETS_16[index]; }
     return pixel * 256 + 128 + offset * 16;
 }
 

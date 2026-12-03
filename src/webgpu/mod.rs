@@ -1022,6 +1022,10 @@ impl Render for Renderer {
         self.limits.max_storage_buffers_per_shader_stage >= 2
     }
 
+    fn supports_forced_sampling(&self) -> bool {
+        self.supports_counted_draws_without_uavs()
+    }
+
     fn supports_output_logic(&self) -> bool {
         self.supports_counted_draws_without_uavs()
     }

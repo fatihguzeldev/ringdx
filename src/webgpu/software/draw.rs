@@ -2942,7 +2942,8 @@ fn params(
         u32::from(draw.alpha_to_coverage && samples > 1 && !draw.pipeline.writes_coverage())
             | (u32::from(draw.sample_pattern == crate::graphics::modern::SamplePattern::Center)
                 << 1)
-            | (u32::from(draw.raster_enabled) << 2),
+            | (u32::from(draw.raster_enabled) << 2)
+            | (draw.raster.forced_sample_count << 8),
     ]);
     words.extend([
         primitive_base,

@@ -83,6 +83,7 @@ impl Default for RasterizerOptions {
 pub(in crate::direct3d11) struct RasterizerConfig {
     pub(super) desc: RasterizerDesc,
     options: RasterizerOptions,
+    forced_sample_count: u32,
 }
 
 #[derive(Clone)]
@@ -145,6 +146,10 @@ impl RasterizerState {
         self.1.options
     }
 
+    pub fn forced_sample_count(&self) -> u32 {
+        self.1.forced_sample_count
+    }
+
     pub fn device(&self) -> Device {
         self.0.clone()
     }
@@ -158,7 +163,7 @@ impl RasterizerState {
 pub(super) struct StateObjects {
     depth: StateCache<DepthStencilDesc, DepthStencilDesc>,
     blend: StateCache<BlendConfig, BlendConfig>,
-    rasterizer: StateCache<[u32; 10], RasterizerConfig>,
+    rasterizer: StateCache<[u32; 11], RasterizerConfig>,
 }
 
 #[derive(Clone, Default)]
@@ -188,6 +193,12 @@ pub(super) struct DrawOutput {
 }
 
 impl OutputBindings {
+    pub(super) fn forced_sample_count(&self) -> u32 {
+        self.rasterizer
+            .as_ref()
+            .map_or(0, |state| state.forced_sample_count)
+    }
+
     pub(super) fn depth_stencil_enabled(&self) -> bool {
         let state = self.depth.as_deref().copied().unwrap_or_default();
         state.depth_enable || state.stencil.is_some()
@@ -203,6 +214,7 @@ impl OutputBindings {
         let RasterizerConfig {
             desc: rasterizer,
             options,
+            forced_sample_count,
         } = self.rasterizer.as_deref().copied().unwrap_or_default();
         let depth_state = self.depth.as_deref().copied().unwrap_or_default();
         let blend = self.blend.as_deref().copied().unwrap_or_default();
@@ -221,6 +233,7 @@ impl OutputBindings {
                     .checked_shr(32u32.saturating_sub(samples))
                     .unwrap_or(0),
             logic_op,
+            forced_sample_count,
             ..Default::default()
         };
         if depth.is_some() && depth_state.depth_enable {
@@ -382,7 +395,22 @@ impl Device {
         desc: RasterizerDesc,
         options: RasterizerOptions,
     ) -> Result<RasterizerState> {
+        self.create_rasterizer_state_with_forced_samples(desc, options, 0)
+    }
+
+    pub fn create_rasterizer_state_with_forced_samples(
+        &self,
+        desc: RasterizerDesc,
+        options: RasterizerOptions,
+        forced_sample_count: u32,
+    ) -> Result<RasterizerState> {
         self.dxgi_device().check_live()?;
+        if !matches!(forced_sample_count, 0 | 1 | 4 | 8 | 16) {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        if forced_sample_count != 0 && (!self.2.forced_sampling || self.is_downlevel()) {
+            return Err(Error::UNSUPPORTED);
+        }
         if options.fill == FillMode::Points
             || !desc.slope_scaled_depth_bias.is_finite()
             || !options.depth_bias_clamp.is_finite()
@@ -404,12 +432,16 @@ impl Device {
             u32::from(options.multisample_enable),
             u32::from(options.antialiased_line_enable),
             options.fill as u32,
+            forced_sample_count,
         ];
-        let desc = self
-            .context_state()
-            .output_states
-            .rasterizer
-            .intern(key, RasterizerConfig { desc, options })?;
+        let desc = self.context_state().output_states.rasterizer.intern(
+            key,
+            RasterizerConfig {
+                desc,
+                options,
+                forced_sample_count,
+            },
+        )?;
         Ok(RasterizerState(self.clone(), desc))
     }
 

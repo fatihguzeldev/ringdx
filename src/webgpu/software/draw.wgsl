@@ -197,8 +197,17 @@ fn software_color_state(attachment: SoftwareColorTarget) -> RasterColorState {
     );
 }
 
+fn software_forced_samples() -> u32 {
+    return draw_params.raster_state.w >> 8u;
+}
+
+fn software_coverage_samples() -> u32 {
+    let force = software_forced_samples();
+    return select(draw_params.geometry.w, force, force != 0u);
+}
+
 fn software_center_sample_pattern() -> bool {
-    return (draw_params.raster_state.w & 2u) != 0u;
+    return software_forced_samples() == 0u && (draw_params.raster_state.w & 2u) != 0u;
 }
 
 fn software_sample_location(pixel: vec2<i32>, samples: u32, index: u32) -> vec2<i32> {
@@ -326,6 +335,9 @@ fn software_shade_primitive(
     let center = vec2i(pixel) * 256 + 128;
     let samples = draw_params.geometry.w;
     let full_mask = (1u << samples) - 1u;
+    let forced = software_forced_samples() != 0u;
+    let coverage_samples = software_coverage_samples();
+    let full_coverage = (1u << coverage_samples) - 1u;
     let wireframe = software_wireframe();
     let first_target = draw_params.targets[0];
     let single_color = SOFTWARE_COLOR_ATTACHMENT && SOFTWARE_COLOR_SLOTS == 1u && first_target.packing.w != 0u;
@@ -362,7 +374,7 @@ fn software_shade_primitive(
             coverage_alpha = line_alpha(primitive.polygon, center);
             if coverage_alpha == 0.0 { return; }
         }
-        whole_coverage = full_mask;
+        whole_coverage = full_coverage;
         representative = raster_triangle(primitive.polygon[0], primitive.polygon[1], primitive.polygon[2]);
     } else {
         for (var i = 2u; i < primitive.lengths.x; i++) {
@@ -372,11 +384,11 @@ fn software_shade_primitive(
                 && ((cull == 1u && triangle.clockwise) || (cull == 2u && !triangle.clockwise)) {
                 continue;
             }
-            let covered = software_pattern_coverage(triangle, vec2<i32>(pixel), samples);
+            let covered = software_pattern_coverage(triangle, vec2<i32>(pixel), coverage_samples);
             if covered == 0u { continue; }
             if whole_coverage == 0u { representative = triangle; }
             whole_coverage |= covered;
-            var bits = covered;
+            var bits = select(covered, 0u, forced);
             while bits != 0u {
                 let index = firstTrailingBit(bits);
                 bits &= bits - 1u;
@@ -384,19 +396,20 @@ fn software_shade_primitive(
             }
         }
     }
-    var covered = whole_coverage & draw_params.draw_state.z;
+    if whole_coverage == 0u { return; }
+    var covered = select(whole_coverage, full_mask, forced) & draw_params.draw_state.z;
     if covered == 0u { return; }
-    let input_coverage = covered;
+    let input_coverage = select(covered, whole_coverage, forced);
     let centroid = select(
-        software_sample_location(vec2<i32>(pixel), samples, firstTrailingBit(covered)),
-        center, center_sampled_line || covered == full_mask
+        software_sample_location(vec2<i32>(pixel), coverage_samples, firstTrailingBit(input_coverage)),
+        center, center_sampled_line || input_coverage == full_coverage
     );
     var facing = select(draw_params.raster_state.y == 0u, representative.clockwise, SOFTWARE_CORNERS == 3u);
     if wireframe { facing = primitive.lengths.y != 0u; }
     let front_facing = facing != (draw_params.raster_state.y != 0u);
     let stencil = software_stencil(facing);
     let depth_state = RasterDepthStencil(depth_format, draw_params.depth_state.y, draw_params.depth_state.z != 0u, stencil);
-    let force_early = (draw_params.depth_state.w & 2u) != 0u;
+    let force_early = !forced && (draw_params.depth_state.w & 2u) != 0u;
     var incoming_depth: array<f32, 8>;
     var visible = 0u;
     if force_early {
@@ -433,7 +446,7 @@ fn software_shade_primitive(
             if covered == 0u { return; }
         }
     }
-    var remaining = select(covered, covered & visible, force_early);
+    var remaining = select(select(covered, covered & visible, force_early), 0u, forced);
     while remaining != 0u {
         let index = firstTrailingBit(remaining);
         let bit = 1u << index;
@@ -466,7 +479,10 @@ fn software_shade_primitive(
         }
         incoming_depth[index] = software_depth_range(incoming_depth[index], region.depth.xy);
     }
-    if force_early {
+    if forced {
+        visible = covered;
+        software_record_samples(&(*state).passed, countOneBits(input_coverage));
+    } else if force_early {
         visible &= covered;
     } else {
         visible = raster_test_fragment(covered, incoming_depth, depth_state, &(*state).depths);

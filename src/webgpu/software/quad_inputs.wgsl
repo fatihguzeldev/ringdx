@@ -2,9 +2,9 @@
     let base = point & vec2<i32>(~1);
     let offset = point - base;
     let lane_id = u32(offset.x + 2 * offset.y);
-    let samples = draw_params.geometry.w;
+    let samples = software_coverage_samples();
     let full_mask = (1u << samples) - 1u;
-    let sample_mask = draw_params.draw_state.z & full_mask;
+    let sample_mask = select(draw_params.draw_state.z & full_mask, full_mask, software_forced_samples() != 0u);
     var inputs: array<array<vec4<u32>, 32>, 4>;
     var coverage: vec4<u32>;
     /* INTERPOLATION_LOCALS */
@@ -58,5 +58,5 @@ fn software_neighbor_coverage(primitive: SoftwarePrimitive, pixel: vec2<i32>, sa
             mask |= software_pattern_coverage(triangle, pixel, samples);
         }
     }
-    return mask & draw_params.draw_state.z;
+    return select(mask & draw_params.draw_state.z, mask, software_forced_samples() != 0u);
 }

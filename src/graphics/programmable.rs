@@ -162,6 +162,7 @@ pub struct Raster {
     /// RGB and alpha blend equations, applied to every active color attachment.
     pub blend: Option<[Blend; 2]>,
     pub logic_op: Option<LogicOp>,
+    pub forced_sample_count: u32,
     pub write_mask: [u8; 4],
     pub srgb_write: bool,
     pub sample_mask: u32,
@@ -179,6 +180,7 @@ impl Default for Raster {
             ccw_stencil: None,
             blend: None,
             logic_op: None,
+            forced_sample_count: 0,
             write_mask: [15; 4],
             srgb_write: false,
             sample_mask: u32::MAX,

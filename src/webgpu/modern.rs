@@ -475,6 +475,7 @@ impl Renderer {
                 && (draw.depth.is_some() || !scopes.is_empty()))
             || software_target
             || draw.raster.logic_op.is_some()
+            || draw.raster.forced_sample_count != 0
             || self.exceeds_native_color_budget(draw)
             || !captured
                 && super::compute::capture_buffers::requires_individual_paging(

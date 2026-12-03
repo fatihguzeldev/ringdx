@@ -785,6 +785,9 @@ pub trait Renderer {
     fn supports_versioned_transfers(&self) -> bool {
         false
     }
+    fn supports_forced_sampling(&self) -> bool {
+        false
+    }
     fn supports_output_logic(&self) -> bool {
         false
     }

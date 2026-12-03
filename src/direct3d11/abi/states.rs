@@ -67,15 +67,11 @@ impl Process {
         } else {
             let desc = memory::read::<44>(host, args[0])?;
             let forced = memory::at_u32(&desc, 40);
-            if !matches!(forced, 0 | 1 | 2 | 4 | 8 | 16) {
-                return Err(Error::INVALID_ARGUMENT);
-            }
-            if forced != 0 {
-                return Err(Error::UNSUPPORTED);
-            }
             let (desc, options) = raster_desc(&desc)?;
             (
-                Object::Rasterizer(device.create_rasterizer_state_with_options(desc, options)?),
+                Object::Rasterizer(
+                    device.create_rasterizer_state_with_forced_samples(desc, options, forced)?,
+                ),
                 Interface::RasterizerState1,
             )
         };
@@ -113,7 +109,7 @@ impl Process {
                 ),
                 Object::Rasterizer(value) => {
                     let mut desc = encode_raster(value.desc(), value.options());
-                    desc.extend(0u32.to_le_bytes());
+                    desc.extend(value.forced_sample_count().to_le_bytes());
                     memory::bytes(host, args[0], &desc)
                 }
                 _ => Err(super::NOT_IMPLEMENTED),

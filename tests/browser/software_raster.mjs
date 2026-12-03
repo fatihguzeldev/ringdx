@@ -16,6 +16,13 @@ export async function verifySoftwareRaster(coverage, output, color, fragment) {
     await verifyCases(device, rasterSource, "raster_oracle", coverage, 24, 20, 1);
     await verifyCases(device, outputSource, "output_oracle", output, 48, 28, 20);
     await verifyCases(device, colorSource, "color_oracle", color, 168, 136, 32);
+    const vertexSources = await Promise.all(["ordered-vertex.wgsl", "ordered-vertex-oracle.wgsl"]
+      .map(async (path) => (await fetch(path)).text()));
+    await verifyCases(device, vertexSources.join("\n"), "ordered_vertex_oracle", new Uint32Array([
+      5, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 5, 36659,
+      8, 2, 1, 1, 3, 1, 3, 0, 0xffffffff, 2, 4, 6, 0, 0, 14, 654430,
+      3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    ]), 16, 14, 2, "seed_ordered_vertex");
     const floatBits = (value) => new Uint32Array(new Float32Array([value]).buffer)[0];
     const words = new Uint32Array([
       1, 8388608, 0, 0, 1, 4194304, 0x3e800000, 0x3f000000,
@@ -31,7 +38,7 @@ export async function verifySoftwareRaster(coverage, output, color, fragment) {
   }
 }
 
-async function verifyCases(device, code, entryPoint, words, stride, expectedStart, resultWidth) {
+async function verifyCases(device, code, entryPoint, words, stride, expectedStart, resultWidth, producer) {
   device.pushErrorScope("validation");
   const module = device.createShaderModule({ code });
   const diagnostics = (await module.getCompilationInfo()).messages.filter((message) => message.type === "error");
@@ -59,6 +66,21 @@ async function verifyCases(device, code, entryPoint, words, stride, expectedStar
     })),
   });
   const commands = device.createCommandEncoder();
+  if (producer) {
+    const prepare = await device.createComputePipelineAsync({
+      layout: "auto",
+      compute: { module, entryPoint: producer },
+    });
+    const bind = device.createBindGroup({
+      layout: prepare.getBindGroupLayout(0),
+      entries: [{ binding: 0, resource: { buffer: cases } }],
+    });
+    const pass = commands.beginComputePass();
+    pass.setPipeline(prepare);
+    pass.setBindGroup(0, bind);
+    pass.dispatchWorkgroups(Math.ceil(count / 64));
+    pass.end();
+  }
   const pass = commands.beginComputePass();
   pass.setPipeline(pipeline);
   pass.setBindGroup(0, bind);

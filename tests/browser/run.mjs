@@ -80,6 +80,8 @@ const files = [
   ["/normalized-color.wgsl", [join(root, "src/graphics/normalized_color.wgsl"), "text/plain"]],
   ["/software-color.wgsl", [join(root, "src/webgpu/software_color.wgsl"), "text/plain"]],
   ["/software-color-oracle.wgsl", [join(root, "tests/support/software_color.wgsl"), "text/plain"]],
+  ["/ordered-vertex.wgsl", [join(root, "src/webgpu/software/draw/ordered_vertex.wgsl"), "text/plain"]],
+  ["/ordered-vertex-oracle.wgsl", [join(root, "tests/support/ordered_vertex.wgsl"), "text/plain"]],
   ["/software-fragment-oracle.wgsl", [join(root, "tests/support/software_fragment.wgsl"), "text/plain"]],
   ["/tessellation.mjs", [join(here, "tessellation.mjs"), "text/javascript"]],
   ["/software-raster.mjs", [join(here, "software_raster.mjs"), "text/javascript"]],

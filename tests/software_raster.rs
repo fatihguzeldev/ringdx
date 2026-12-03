@@ -210,3 +210,18 @@ fn dx_software_vertex(inputs: array<vec4u, 32>) -> array<vec4u, 32> { return inp
         }
     }
 }
+
+#[test]
+fn opaque_vertex_producer_source_validates_with_core_wgsl() {
+    let source = concat!(
+        include_str!("../src/webgpu/software/draw/ordered_vertex.wgsl"),
+        include_str!("support/ordered_vertex.wgsl"),
+    );
+    let module = naga::front::wgsl::parse_str(source).unwrap();
+    naga::valid::Validator::new(
+        naga::valid::ValidationFlags::all(),
+        naga::valid::Capabilities::empty(),
+    )
+    .validate(&module)
+    .unwrap();
+}

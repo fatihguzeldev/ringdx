@@ -127,13 +127,16 @@ impl Probe {
 #[wasm_bindgen]
 impl Probe {
     pub async fn measure_resident_tessellation(
-        &mut self, width: u32, factor64: bool, samples: u32, patches: u32, repetitions: u32,
+        &mut self, scenario: &[u32], repetitions: u32,
         now: &js_sys::Function, maps: &js_sys::Function,
     ) -> Result<js_sys::Array, JsValue> {
         use ringdx::{
             direct3d11::{BufferBind, BufferDesc, BufferLayout, BufferUsage, Device, InputElement,
                 Texture2DDesc, TextureBind, TextureUsage},
             graphics::{Cull, modern::{VertexFormat, Viewport}},
+        };
+        let [width, factor, samples, patches] = *scenario else {
+            return Err(js("Dense tessellation needs an extent, factor, sample count and patch count"));
         };
         let renderer = &mut self.renderer;
         let factory = ringdx::dxgi::Factory::new(vec![ringdx::dxgi::AdapterDesc::new(93)]).map_err(js)?;
@@ -177,7 +180,7 @@ impl Probe {
             context.set_vertex_buffer(0, Some(&buffer), 32, 0).map_err(js)?;
             context.set_input_layout(Some(&input)).map_err(js)?;
         }
-        let (hull, domain) = if factor64 {
+        let (hull, domain) = if factor == 64 {
             modern_shader_bytes::varying_maximum_triangle_tessellation_shaders()
         } else {
             modern_shader_bytes::varying_large_triangle_tessellation_shaders()

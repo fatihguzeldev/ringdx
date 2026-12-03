@@ -9,7 +9,7 @@ GPUBuffer.prototype.mapAsync = function (...args) {
 };
 GPUComputePassEncoder.prototype.dispatchWorkgroups = function (...sizes) {
   ++dispatches;
-  groups += sizes.reduce((a,b)=>a*b,1);
+  groups += sizes.reduce((total, size) => total * size, 1);
   return dispatch.apply(this, sizes);
 };
 
@@ -18,16 +18,21 @@ try {
   const probe = await setup(document.querySelector("#ring"));
   const scenarios = [];
   const options = new URLSearchParams(location.search);
-  const cases = [[96, false, 8, 1], [192, false, 8, 4], [384, true, 1, 4]];
-  if (options.has("stress")) cases.push([3840, true, 1, 4], [3840, true, 8, 4]);
-  for (const [size, max, samples, patches] of cases) {
-    const before = [dispatches,groups];
-    const [timings, passed] = await probe.measure_resident_tessellation(size,max,samples,patches,Number(options.get("samples")),()=>performance.now(),()=>maps);
-    const name = [size,max?64:9,samples,patches].join("/");
-    const stats = { passed, dispatches: dispatches-before[0], groups: groups-before[1] };
-    scenarios.push({ name, stats, ringdx:timings.map(t=>[t]) });
+  const cases = [[96, 9, 8, 1], [192, 9, 8, 4], [384, 64, 1, 4]];
+  if (options.has("stress")) cases.push([3840, 64, 1, 4], [3840, 64, 8, 4]);
+  for (const scenario of cases) {
+    const before = [dispatches, groups];
+    const [timings, passed] = await probe.measure_resident_tessellation(
+      new Uint32Array(scenario),
+      Number(options.get("samples")),
+      () => performance.now(),
+      () => maps,
+    );
+    const stats = { passed, dispatches: dispatches - before[0], groups: groups - before[1] };
+    scenarios.push({ name: scenario.join("/"), stats, ringdx: timings.map(t => [t]) });
   }
-  await fetch("/result",{method:"POST",body:JSON.stringify({data:{browser:navigator.userAgent, adapter:"headless Chrome", timingFields:["duration"], scenarios}})});
+  const data = { browser: navigator.userAgent, adapter: "headless Chrome", timingFields: ["duration"], scenarios };
+  await fetch("/result", { method: "POST", body: JSON.stringify({ data }) });
 } catch (error) {
-  await fetch("/result",{method:"POST",body:JSON.stringify({error:String(error)})});
+  await fetch("/result", { method: "POST", body: JSON.stringify({ error: String(error) }) });
 }

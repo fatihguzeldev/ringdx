@@ -1771,6 +1771,15 @@ impl Renderer {
             (None, Some(image)) => Some(AttachmentWords(self.packed_surface(image)?)),
             _ => None,
         };
+        let stencil_write = draw
+            .raster
+            .stencil
+            .into_iter()
+            .chain(draw.raster.ccw_stencil)
+            .any(StencilState::writes);
+        let depth_copy_back = depth
+            .as_ref()
+            .filter(|_| draw.raster.depth_write || stencil_write);
         // The post-stage draw is conservatively sized on the CPU. The kernel
         // uses the produced GPU count and larger pages avoid one workgroup
         // grid over the whole scissor for each 128 possible empty primitives.
@@ -2321,23 +2330,17 @@ impl Renderer {
                 }
                 drop(pass);
                 if paged {
-                    colors.stage_rows(&mut encoder, depth.as_ref(), tile, false);
+                    colors.stage_rows(&mut encoder, depth_copy_back, tile, false);
                 }
                 top = tile.bottom;
             }
             first += page_units;
         }
         if !paged {
-            colors.stage_rows(&mut encoder, depth.as_ref(), scissor, false);
+            colors.stage_rows(&mut encoder, depth_copy_back, scissor, false);
         }
         colors.write(&mut self.software.native, &self.device, &mut encoder);
         if let Some(native) = &native_depth {
-            let stencil_write = draw
-                .raster
-                .stencil
-                .into_iter()
-                .chain(draw.raster.ccw_stencil)
-                .any(StencilState::writes);
             native.write(
                 &mut self.software.native_depth,
                 &self.device,

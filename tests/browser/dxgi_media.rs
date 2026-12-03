@@ -152,10 +152,60 @@ async fn verify_dxgi_decode(
     chain.present(renderer, 0, 1, 0).await.map_err(js)?;
     wait_for_flip_canvas(renderer, window).await?;
     capture.call1(&JsValue::UNDEFINED, &JsValue::from_f64(2.))?;
+    verify_dxgi_crop_and_matrix(renderer, window, capture).await?;
     if renderer.statistics().readbacks != initial.readbacks
         || maps.call0(&JsValue::UNDEFINED)? != map_count
     {
         return Err(js("DXGI media compositor performed a GPU-to-CPU readback"));
+    }
+    Ok(())
+}
+
+async fn verify_dxgi_crop_and_matrix(
+    renderer: &mut Renderer,
+    window: u64,
+    capture: &js_sys::Function,
+) -> Result<(), JsValue> {
+    use ringdx::graphics::{FlipPresentation, Image, PresentationTransform, Renderer as _};
+
+    let bytes = [10, 20, 30, 40, 50, 60, 70, 80].map(|value| [value, value, value, 255]);
+    let image = Image::from_bytes(
+        4,
+        2,
+        PixelFormat::Abgr8888,
+        16,
+        bytes.as_flattened().to_vec(),
+    )
+    .map_err(js)?;
+    let presentation = |layout| FlipPresentation {
+        interval: 1,
+        restart: false,
+        rotation: 0,
+        gamma: None,
+        layout,
+        alpha: 3,
+        background: [5.0 / 255.0, 0.0, 0.0, 1.0],
+        scaling: 0,
+        restricted_output: None,
+        statistics: None,
+        window_lease: None,
+    };
+    let layouts = [
+        PresentationTransform {
+            source_extent: [2, 2],
+            scale: [0.5, 0.5],
+            offset: [1.0, 1.0],
+        },
+        PresentationTransform::default(),
+    ];
+    for (index, layout) in layouts.into_iter().enumerate() {
+        renderer
+            .with_present_window(window, 0, |renderer| {
+                renderer.present_flip_image(&image, presentation(layout))
+            })
+            .map_err(js)?;
+        wait_for_flip_canvas(renderer, window).await?;
+        capture.call1(&JsValue::UNDEFINED, &JsValue::from_f64((index + 3) as f64))?;
     }
     Ok(())
 }

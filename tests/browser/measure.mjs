@@ -44,6 +44,8 @@ async function verifyDxgiMedia(probe) {
   let maps = 0;
   let passes = 0;
   let copies = 0;
+  let transformed = 0;
+  let identity = 0;
   let frames = 0;
   GPUBuffer.prototype.mapAsync = function (...args) {
     maps++;
@@ -51,10 +53,12 @@ async function verifyDxgiMedia(probe) {
   };
   GPUCommandEncoder.prototype.beginRenderPass = function (...args) {
     if (this.label === "DXGI video composite") passes++;
+    if (this.label === "DirectX transformed present") transformed++;
     return render.apply(this, args);
   };
   GPUCommandEncoder.prototype.copyTextureToTexture = function (...args) {
     if (this.label === "DXGI video composite") copies++;
+    if (this.label === "DirectX identity present") identity++;
     return copy.apply(this, args);
   };
   try {
@@ -62,8 +66,16 @@ async function verifyDxgiMedia(probe) {
       capture.drawImage(canvas, 0, 0);
       const bytes = capture.getImageData(0, 0, 4, 2).data;
       for (let offset = 0; offset < bytes.length; offset += 4) {
-        const gray = levels[frame]?.[offset / 4];
-        const expected = frame === 2 ? [255, 68, 128, 255] : [gray, gray, gray, 255];
+        const pixel = offset / 4;
+        const gray = levels[frame]?.[pixel];
+        let expected = [gray, gray, gray, 255];
+        if (frame === 2) {
+          expected = [255, 68, 128, 255];
+        } else if (frame === 3) {
+          expected = pixel === 5 ? [50, 50, 50, 255] : pixel === 6 ? [60, 60, 60, 255] : [5, 0, 0, 255];
+        } else if (frame === 4) {
+          expected = Array(3).fill((pixel + 1) * 10).concat(255);
+        }
         if (expected.some((channel, component) => Math.abs(channel - bytes[offset + component]) > 1)) {
           throw Error(`DXGI media frame ${frame}, pixel ${offset / 4} expected ${expected}, got ${bytes.slice(offset, offset + 4)}`);
         }
@@ -75,8 +87,8 @@ async function verifyDxgiMedia(probe) {
     GPUCommandEncoder.prototype.beginRenderPass = render;
     GPUCommandEncoder.prototype.copyTextureToTexture = copy;
   }
-  if (frames !== 3 || passes !== 3 || copies !== 0 || maps !== 0) {
-    throw Error(`DXGI media measured ${frames} frames, ${passes} passes, ${copies} copies, ${maps} maps`);
+  if (frames !== 5 || passes !== 3 || copies !== 0 || transformed !== 1 || identity !== 1 || maps !== 0) {
+    throw Error(`DXGI media measured ${frames} frames, ${passes} video passes, ${copies} video copies, ${transformed} transformed passes, ${identity} identity copies, ${maps} maps`);
   }
 }
 

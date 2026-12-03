@@ -457,6 +457,8 @@ impl Device {
                 .ok_or(Error::INVALID_ARGUMENT)?
         };
         if !owned.desc.bind.contains(TextureBind::SHADER_RESOURCE)
+            || owned.desc.bind.contains(TextureBind::DECODER)
+                && owned.dimension == TextureDimension::D2Array
             || most_detailed_mip >= end
             || end > owned.desc.mip_levels
             || self.feature_level().is_some_and(|level| {

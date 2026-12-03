@@ -68,6 +68,10 @@ impl Process {
             Object::Device(device) if matches!(slot, 6 | 7 | 10..=13) => {
                 self.dxgi_device_call(host, &device, slot, args)
             }
+            Object::Device(device) if matches!(slot, 14..=16) => {
+                self.dxgi_device2_call(host, renderer, &device, slot, args)
+                    .await
+            }
             Object::Device(device) if slot == 8 => {
                 self.dxgi_create_surface(host, renderer, &device, args)
                     .await

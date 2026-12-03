@@ -292,6 +292,8 @@ struct Storage {
     rows: RefCell<DirtyBands>,
     cpu_current: Cell<bool>,
     gpu_preferred: bool,
+    offered: Cell<bool>,
+    zero_revision: Cell<u64>,
     leases: RefCell<Vec<super::Rect>>,
     bytes: RefCell<Vec<u8>>,
 }
@@ -495,7 +497,7 @@ impl Image {
     #[cfg(target_arch = "wasm32")]
     pub(crate) fn zero_gpu_initialization(&self) -> bool {
         self.0.gpu_preferred
-            && self.revision() == 0
+            && self.revision() == self.0.zero_revision.get()
             && matches!(
                 self.format(),
                 PixelFormat::Argb8888
@@ -563,6 +565,8 @@ impl Image {
                 rows: RefCell::default(),
                 cpu_current: Cell::new(true),
                 gpu_preferred: false,
+                offered: Cell::new(false),
+                zero_revision: Cell::new(0),
                 leases: RefCell::default(),
                 bytes: RefCell::new(bytes),
             }),
@@ -626,7 +630,27 @@ impl Image {
     }
 
     pub fn leased(&self) -> bool {
-        !self.0.leases.borrow().is_empty()
+        self.is_offered() || !self.0.leases.borrow().is_empty()
+    }
+
+    pub(crate) fn is_offered(&self) -> bool {
+        self.0.offered.get()
+    }
+
+    pub(crate) fn set_offered(&self, offered: bool) {
+        self.0.offered.set(offered);
+    }
+
+    pub(crate) fn restore_cpu_storage(&self) -> Result<(), ImageError> {
+        self.ensure_native_storage()
+    }
+
+    pub(crate) fn reset_discarded_contents(&self) {
+        *self.0.bytes.borrow_mut() = Vec::new();
+        self.0.cpu_current.set(true);
+        self.0.dirty.set(None);
+        self.advance_revision();
+        self.0.zero_revision.set(self.revision());
     }
 
     pub fn try_read<R>(&self, f: impl FnOnce(&[u8]) -> R) -> Result<R, ImageError> {

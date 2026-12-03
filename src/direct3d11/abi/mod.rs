@@ -16,6 +16,7 @@ mod class_linkage;
 mod creation;
 mod dxgi_12_present;
 mod dxgi_capture;
+mod dxgi_device2;
 mod dxgi_resource12;
 mod frame;
 mod fullscreen;
@@ -188,6 +189,14 @@ pub trait Host {
         _timeout_ms: u32,
     ) -> Result<impl std::future::Future<Output = ()> + 'static> {
         Err::<std::future::Ready<()>, _>(dxgi::Error::NOT_CURRENTLY_AVAILABLE.into())
+    }
+
+    /// Retains one validated generation of the host event until signaling or retirement.
+    fn dxgi_retain_queue_event(
+        &self,
+        _handle: u64,
+    ) -> Result<std::sync::Arc<dyn Fn() + Send + Sync>> {
+        Err(dxgi::Error::INVALID_HANDLE.into())
     }
 
     fn acquire_dxgi_fullscreen(

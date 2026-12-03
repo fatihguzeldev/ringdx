@@ -6,11 +6,44 @@ use wasm_bindgen_futures::JsFuture;
 
 impl Renderer {
     pub(super) async fn prepare_surface_images(&mut self, images: &[Image]) -> Result<()> {
+        self.prepare_empty_surfaces(images, false).await
+    }
+
+    pub(super) async fn prepare_offered_surfaces(&mut self, images: &[Image]) -> Result<()> {
+        let mut needed = Vec::new();
+        needed
+            .try_reserve_exact(images.len())
+            .map_err(|_| RenderError::OutOfMemory)?;
+        for image in images {
+            if !image.is_offered() {
+                return Err(RenderError::InvalidCall);
+            }
+            if !image.zero_gpu_initialization() {
+                image
+                    .restore_cpu_storage()
+                    .map_err(|_| RenderError::OutOfMemory)?;
+            } else if !self.images.contains_key(&image.id())
+                && !self.software.surfaces.contains_key(&image.id())
+            {
+                needed.push(image.clone());
+            }
+        }
+        if needed.is_empty() {
+            return Ok(());
+        }
+        self.prepare_empty_surfaces(&needed, true).await
+    }
+
+    async fn prepare_empty_surfaces(&mut self, images: &[Image], reclaiming: bool) -> Result<()> {
         self.live()?;
         let limit = self.limits.max_texture_dimension_2d;
         if images.iter().any(|image| {
             !image.zero_gpu_initialization()
-                || image.leased()
+                || if reclaiming {
+                    !image.is_offered()
+                } else {
+                    image.leased()
+                }
                 || self.images.contains_key(&image.id())
                 || self.software.surfaces.contains_key(&image.id())
                 || image.width() > limit

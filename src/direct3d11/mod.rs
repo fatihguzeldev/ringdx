@@ -28,6 +28,8 @@ mod context;
 pub mod creation;
 mod features;
 mod geometry;
+mod offering;
+pub use offering::{OfferPriority, OfferResource};
 pub mod queries;
 mod resources;
 mod revision1;

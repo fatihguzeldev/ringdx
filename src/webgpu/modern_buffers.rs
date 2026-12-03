@@ -47,6 +47,13 @@ impl Renderer {
     }
 
     pub(super) fn realize_buffer_memory(&mut self, memory: &BufferMemory) -> Result<wgpu::Buffer> {
+        if memory.is_offered() {
+            return Err(RenderError::InvalidCall);
+        }
+        self.prepare_buffer_memory(memory)
+    }
+
+    fn prepare_buffer_memory(&mut self, memory: &BufferMemory) -> Result<wgpu::Buffer> {
         self.live()?;
         let previous = self.modern_buffers.entries.get(&memory.id());
         if let Some(previous) = previous
@@ -116,6 +123,64 @@ impl Renderer {
                 .map_err(|_| RenderError::OutOfMemory)?;
         }
         Ok(())
+    }
+
+    pub(super) fn evict_offered_buffer(
+        &mut self,
+        memory: &BufferMemory,
+        cursor: Option<&BufferMemory>,
+    ) -> Result<()> {
+        self.live()?;
+        self.flush()?;
+        self.modern_buffers.entries.remove(&memory.id());
+        if let Some(cursor) = cursor {
+            self.modern_buffers.entries.remove(&cursor.id());
+        }
+        Ok(())
+    }
+
+    pub(super) async fn prepare_offered_buffer(
+        &mut self,
+        memory: &BufferMemory,
+        cursor: Option<&BufferMemory>,
+    ) -> Result<()> {
+        use super::browser_errors::ScopeDevice;
+        use wasm_bindgen::JsCast;
+        use wasm_bindgen_futures::JsFuture;
+        self.live()?;
+        if !memory.is_offered() {
+            return Err(RenderError::InvalidCall);
+        }
+        let device = self
+            .device
+            .as_webgpu()
+            .ok_or(RenderError::Unsupported)?
+            .clone();
+        let scope = device.unchecked_ref::<ScopeDevice>();
+        scope.push_error_scope("validation");
+        scope.push_error_scope("out-of-memory");
+        let allocation = std::iter::once(memory)
+            .chain(cursor)
+            .try_for_each(|item| self.prepare_buffer_memory(item).map(drop));
+        let memory_scope = JsFuture::from(scope.pop_error_scope());
+        let validation = JsFuture::from(scope.pop_error_scope());
+        let allocation_status = async {
+            allocation?;
+            let exhausted = memory_scope.await.map_err(|_| RenderError::Unsupported)?;
+            let validation = validation.await.map_err(|_| RenderError::Unsupported)?;
+            if exhausted.into_option().is_some() {
+                return Err(RenderError::OutOfMemory);
+            }
+            if validation.into_option().is_some() {
+                return Err(RenderError::Unsupported);
+            }
+            self.live()
+        }
+        .await;
+        if allocation_status.is_err() {
+            let _ = self.evict_offered_buffer(memory, cursor);
+        }
+        allocation_status
     }
 
     pub(super) fn mark_buffer_memory_written(&mut self, memory: &BufferMemory) {

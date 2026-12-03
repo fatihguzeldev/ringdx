@@ -11,6 +11,9 @@ pub(crate) struct ImageMapping {
 
 impl Image {
     pub(crate) fn lock_region(&self, r: Rect, discard: bool) -> Result<ImageMapping, ImageError> {
+        if self.is_offered() {
+            return Err(ImageError::Busy);
+        }
         let layout = self.region_layout(r)?;
         let mut regions = self.0.leases.borrow_mut();
         if regions

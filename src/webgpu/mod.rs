@@ -1374,6 +1374,37 @@ impl Render for Renderer {
     async fn prepare_images(&mut self, images: &[Image]) -> Result<()> {
         self.prepare_surface_images(images).await
     }
+    fn discard_offered_images(&mut self, images: &[Image]) -> Result<()> {
+        self.live()?;
+        self.flush()?;
+        for image in images {
+            self.indexed.evict(&self.queue, image.id());
+            self.software.surfaces.remove(&image.id());
+        }
+        self.retire_images(|id, _| images.iter().any(|image| image.id() == *id));
+        self.invalidate_image_bindings(|id| images.iter().all(|image| image.id() != id));
+        Ok(())
+    }
+
+    async fn restore_offered_images(&mut self, images: &[Image]) -> Result<()> {
+        self.prepare_offered_surfaces(images).await
+    }
+
+    fn discard_offered_buffer(
+        &mut self,
+        buffer: &crate::graphics::modern::BufferMemory,
+        cursor: Option<&crate::graphics::modern::BufferMemory>,
+    ) -> Result<()> {
+        self.evict_offered_buffer(buffer, cursor)
+    }
+
+    async fn restore_offered_buffer(
+        &mut self,
+        buffer: &crate::graphics::modern::BufferMemory,
+        cursor: Option<&crate::graphics::modern::BufferMemory>,
+    ) -> Result<()> {
+        self.prepare_offered_buffer(buffer, cursor).await
+    }
     fn preload(&mut self, image: &Image) -> Result<()> {
         if image.format() == PixelFormat::Index8 {
             self.live()?;

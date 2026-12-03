@@ -21,6 +21,7 @@ pub use nt::{SharedResourceAccess, SharedResourceHandle};
 pub struct SharedTextures {
     legacy: Rc<RefCell<HashMap<SharedToken, SharedHandle>>>,
     named: nt::Namespace,
+    pub(crate) offers: Rc<super::offering::Offers>,
 }
 
 struct SharedHandle {

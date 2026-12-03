@@ -641,6 +641,36 @@ pub trait Renderer {
     fn compact(&mut self) -> Result<(), RenderError> {
         Ok(())
     }
+    fn discard_offered_images(&mut self, _images: &[Image]) -> Result<(), RenderError> {
+        Ok(())
+    }
+
+    fn discard_offered_buffer(
+        &mut self,
+        _buffer: &super::modern::BufferMemory,
+        _cursor: Option<&super::modern::BufferMemory>,
+    ) -> Result<(), RenderError> {
+        Ok(())
+    }
+
+    fn restore_offered_images(
+        &mut self,
+        images: &[Image],
+    ) -> impl std::future::Future<Output = Result<(), RenderError>> {
+        std::future::ready(images.iter().try_for_each(|image| {
+            image
+                .restore_cpu_storage()
+                .map_err(|_| RenderError::OutOfMemory)
+        }))
+    }
+
+    fn restore_offered_buffer(
+        &mut self,
+        _buffer: &super::modern::BufferMemory,
+        _cursor: Option<&super::modern::BufferMemory>,
+    ) -> impl std::future::Future<Output = Result<(), RenderError>> {
+        std::future::ready(Ok(()))
+    }
     /// Whether a queue marker can report when preceding work has retired.
     fn supports_queue_completion(&self) -> bool {
         false

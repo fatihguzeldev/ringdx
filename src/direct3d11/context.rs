@@ -124,6 +124,25 @@ impl ContextState {
         self.update(|bindings| bindings.resources.uses_texture(image));
     }
 
+    pub(super) fn unbind_offered_buffer(&self, resource: &Rc<BufferStorage>) {
+        self.update(|state| {
+            state.unbind_input_buffer(resource);
+            state.unbind_buffer_attachments(resource);
+            state.unbind_stream_output(resource);
+            state.compute.unbind_buffer(resource);
+            state.om.unbind_buffer(resource);
+            for slot in state.constants.iter_mut().flatten() {
+                if slot
+                    .as_ref()
+                    .is_some_and(|binding| Rc::ptr_eq(&binding.resource, resource))
+                {
+                    *slot = None;
+                }
+            }
+            true
+        });
+    }
+
     pub(super) fn buffer_updated(&self, resource: &Rc<BufferStorage>) {
         self.update(|bindings| {
             bindings.resources.uses_buffer(resource)

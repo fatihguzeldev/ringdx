@@ -13,7 +13,8 @@ pub struct BufferMemory(Rc<Contents>);
 struct Contents {
     id: u64,
     size: u32,
-    zero_on_create: bool,
+    zero_revision: Cell<Option<u64>>,
+    offered: Cell<bool>,
     revision: Cell<u64>,
     cpu: RefCell<Option<Rc<[u8]>>>,
     constant_view: Option<(BufferMemory, u32)>,
@@ -61,14 +62,15 @@ impl BufferMemory {
     }
 
     pub fn is_initial_zero(&self) -> bool {
-        self.0.zero_on_create && self.revision() == 0
+        self.0.zero_revision.get() == Some(self.revision())
     }
 
     fn allocate(size: u32, cpu: Option<Rc<[u8]>>, zero_on_create: bool, _indirect: bool) -> Self {
         Self(Rc::new(Contents {
             id: NEXT_BUFFER.fetch_add(1, Ordering::Relaxed),
             size,
-            zero_on_create,
+            zero_revision: Cell::new(zero_on_create.then_some(0)),
+            offered: Cell::new(false),
             revision: Cell::new(0),
             cpu: RefCell::new(cpu),
             constant_view: None,
@@ -83,6 +85,19 @@ impl BufferMemory {
 
     pub fn size(&self) -> u32 {
         self.0.size
+    }
+
+    pub(crate) fn is_offered(&self) -> bool {
+        self.0.offered.get()
+    }
+
+    pub(crate) fn set_offered(&self, value: bool) {
+        self.0.offered.set(value);
+    }
+
+    pub(crate) fn reset_discarded_contents(&self) {
+        let revision = self.mark_gpu_write();
+        self.0.zero_revision.set(Some(revision));
     }
 
     pub fn revision(&self) -> u64 {

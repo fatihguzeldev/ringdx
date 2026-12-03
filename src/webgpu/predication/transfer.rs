@@ -130,7 +130,15 @@ impl Renderer {
         };
         let before = predicate.map(|_| scratch("Direct3D predicated texture destination bytes"));
         let input = scratch("Direct3D predicated texture source bytes");
-        for row in (0..rows).step_by(tile_rows as usize) {
+        let tile_count = rows.div_ceil(tile_rows);
+        let reverse = source == dest && y > region.top;
+        for index in 0..tile_count {
+            let index = if reverse {
+                tile_count - 1 - index
+            } else {
+                index
+            };
+            let row = index * tile_rows;
             let tile = wgpu::Extent3d {
                 height: (extent.height - row * block_y).min(tile_rows * block_y),
                 ..extent

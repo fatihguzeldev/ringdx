@@ -1,5 +1,6 @@
 use super::{
-    Device, Error, Host, Interface, NOT_IMPLEMENTED, Object, Process, Result, Value, Write,
+    ContextMethod, Device, Error, Host, Interface, NOT_IMPLEMENTED, Object, Process, Result, Value,
+    Write,
     memory::{self, Arguments},
 };
 use crate::direct3d11::{ConstantStage, ContextInterface, creation::SDK_VERSION};
@@ -50,12 +51,26 @@ impl Process {
     pub(super) fn context1_call(
         &mut self,
         host: &mut impl Host,
-        _renderer: &mut impl Renderer,
+        renderer: &mut impl Renderer,
         context: Object,
         slot: u32,
         args: Arguments<'_>,
     ) -> Result<u64> {
         match slot {
+            115 => self.transfer1(
+                host,
+                renderer,
+                &context,
+                ContextMethod::CopySubresourceRegion,
+                args,
+            ),
+            116 => self.transfer1(
+                host,
+                renderer,
+                &context,
+                ContextMethod::UpdateSubresource,
+                args,
+            ),
             119..=130 => self.context1_constants(host, &context, slot, args),
             131 => self.swap_device_context_state(host, context, args),
             _ => Err(NOT_IMPLEMENTED),

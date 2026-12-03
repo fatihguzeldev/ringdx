@@ -275,18 +275,37 @@ impl ImmediateContext {
         {
             return Err(Error::INVALID_ARGUMENT);
         }
-        self.copy_volume_planes(renderer, &dest.1.levels, &source.1.levels, None, [0, 0])
+        self.copy_volume_planes(
+            renderer,
+            &dest.1.levels,
+            &source.1.levels,
+            None,
+            [0, 0],
+            false,
+            false,
+        )
     }
 
     pub fn copy_texture_region_3d(
         &self,
         renderer: &mut impl Renderer,
+        dest: (&Texture3D, u32, [u32; 3]),
+        source: (&Texture3D, u32, Option<TextureBox>),
+    ) -> Result<()> {
+        self.copy_texture_region_3d_impl(renderer, dest, source, false)
+    }
+
+    pub(in crate::direct3d11) fn copy_texture_region_3d_impl(
+        &self,
+        renderer: &mut impl Renderer,
         (dest, dest_mip, [x, y, z]): (&Texture3D, u32, [u32; 3]),
         (source, source_mip, region): (&Texture3D, u32, Option<TextureBox>),
+        allow_overlap: bool,
     ) -> Result<()> {
         self.0.dxgi_device().check_renderer(renderer)?;
         self.check_volume_copy(dest, source)?;
-        if dest.same_object(source) && dest_mip == source_mip {
+        let same_subresource = dest.same_object(source) && dest_mip == source_mip;
+        if !allow_overlap && same_subresource {
             return Err(Error::INVALID_ARGUMENT);
         }
         if self
@@ -319,7 +338,15 @@ impl ImmediateContext {
         let dest = dest
             .get(z as usize..end as usize)
             .ok_or(Error::INVALID_ARGUMENT)?;
-        self.copy_volume_planes(renderer, dest, source, Some(region.rect), [x, y])
+        self.copy_volume_planes(
+            renderer,
+            dest,
+            source,
+            Some(region.rect),
+            [x, y],
+            allow_overlap,
+            same_subresource && region.front < z && z < region.back,
+        )
     }
 
     pub(in crate::direct3d11) fn check_volume_copy(
@@ -352,15 +379,23 @@ impl ImmediateContext {
         source: &[Image],
         rect: Option<Rect>,
         origin: [u32; 2],
+        allow_overlap: bool,
+        reverse: bool,
     ) -> Result<()> {
         for (dest, source) in dest.iter().zip(source) {
             if let Some(rect) = rect {
-                super::transfer::validate_copy(dest, source, rect, origin)?;
+                super::transfer::validate_copy(dest, source, rect, origin, allow_overlap)?;
             } else {
                 super::transfer::validate_whole_copy(dest, source)?;
             }
         }
-        for (dest, source) in dest.iter().zip(source) {
+        for index in 0..source.len() {
+            let index = if reverse {
+                source.len() - 1 - index
+            } else {
+                index
+            };
+            let (dest, source) = (&dest[index], &source[index]);
             self.copy_image(
                 renderer,
                 dest,

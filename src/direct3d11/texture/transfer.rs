@@ -121,8 +121,18 @@ impl ImmediateContext {
     pub fn copy_texture_region_at_layer(
         &self,
         renderer: &mut impl Renderer,
+        dest: (&Texture2D, u32, u32, [u32; 2]),
+        source: (&Texture2D, u32, u32, Option<Rect>),
+    ) -> Result<()> {
+        self.copy_texture_region_at_layer_impl(renderer, dest, source, false)
+    }
+
+    pub(in crate::direct3d11) fn copy_texture_region_at_layer_impl(
+        &self,
+        renderer: &mut impl Renderer,
         (dest, dest_mip, dest_layer, origin): (&Texture2D, u32, u32, [u32; 2]),
         (source, source_mip, source_layer, region): (&Texture2D, u32, u32, Option<Rect>),
+        allow_overlap: bool,
     ) -> Result<()> {
         self.check_copy(renderer, dest, source)?;
         if source.sample_count() > 1 && dest.sample_pattern() != source.sample_pattern() {
@@ -145,7 +155,7 @@ impl ImmediateContext {
         if region.left >= region.right || region.top >= region.bottom {
             return Ok(());
         }
-        validate_copy(dest, source, region, origin)?;
+        validate_copy(dest, source, region, origin, allow_overlap)?;
         self.copy_image(renderer, dest, source, region, origin)
     }
 
@@ -232,6 +242,10 @@ impl ImmediateContext {
             .then(|| source.reinterpret(dest.format()).map_err(image_error))
             .transpose()?;
         let source = alias.as_ref().unwrap_or(source);
+        let same_plane = source.id() == dest.id();
+        if same_plane && [region.left, region.top] == [x, y] {
+            return Ok(());
+        }
         if let Some(predicate) = self.active_predication()? {
             return renderer
                 .mutate_texture_predicated(
@@ -249,6 +263,7 @@ impl ImmediateContext {
             source.format(),
             PixelFormat::Compressed(_) | PixelFormat::PackedRgb(_) | PixelFormat::Typed(_)
         ) || depth_color)
+            && !same_plane
             && source.cpu_is_current()
             && dest.cpu_is_current()
         {
@@ -337,7 +352,7 @@ pub(super) fn validate_whole_copy(dest: &Image, source: &Image) -> Result<()> {
     {
         return Err(Error::INVALID_ARGUMENT);
     }
-    validate_copy(dest, source, source.bounds(), [0, 0])
+    validate_copy(dest, source, source.bounds(), [0, 0], false)
 }
 
 pub(super) fn validate_copy(
@@ -345,9 +360,10 @@ pub(super) fn validate_copy(
     source: &Image,
     region: Rect,
     [x, y]: [u32; 2],
+    allow_overlap: bool,
 ) -> Result<()> {
     let compressed_cast = compressed::integer_copy_pair(source.format(), dest.format());
-    if source.id() == dest.id()
+    if !allow_overlap && source.id() == dest.id()
         || source.sample_count() != dest.sample_count()
         || region.right > source.width()
         || region.bottom > source.height()

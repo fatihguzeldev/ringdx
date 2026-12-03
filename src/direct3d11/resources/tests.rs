@@ -214,3 +214,65 @@ fn staging_copy_regions_check_bounds_and_apply_only_to_the_destination() {
     map.unmap().unwrap();
     assert_eq!(&*src.1.snapshot().unwrap(), &[1, 2, 3, 4]);
 }
+
+#[test]
+fn versioned_buffer_transfers_and_dynamic_mapping_preserve_unwritten_bytes() {
+    let device = device();
+    let context = device.immediate_context();
+    let input: Vec<_> = (0u8..64).collect();
+    let desc = BufferDesc {
+        byte_width: 64,
+        bind: BufferBind::CONSTANT,
+        usage: BufferUsage::Default,
+    };
+    let buffer = device.create_buffer(desc, Some(&input)).unwrap();
+    assert_eq!(
+        buffer.capture_update_region(&device, 16, &[10; 16], false),
+        Err(Error::INVALID_ARGUMENT)
+    );
+    assert_eq!(
+        buffer.capture_update_region(&device, 4, &[10; 16], true),
+        Err(Error::INVALID_ARGUMENT)
+    );
+    let mut data = [10; 16];
+    let captured = buffer
+        .capture_update_region(&device, 16, &data, true)
+        .unwrap();
+    data[0] = 20;
+    assert_eq!(captured[0], 10);
+    assert_eq!(
+        context.copy_buffer_region_with_renderer(&mut Cpu, &buffer, 16, &buffer, 0..32),
+        Err(Error::INVALID_ARGUMENT)
+    );
+    context
+        .copy_buffer_region_impl(&mut Cpu, &buffer, 16, &buffer, 0..32, true)
+        .unwrap();
+    let contents = buffer.1.snapshot().unwrap();
+    assert_eq!(&contents[..16], &input[..16]);
+    assert_eq!(&contents[16..48], &input[..32]);
+    assert_eq!(&contents[48..], &input[48..]);
+
+    for bind in [BufferBind::CONSTANT, BufferBind::SHADER_RESOURCE] {
+        let dynamic = device
+            .create_buffer(
+                BufferDesc {
+                    bind,
+                    usage: BufferUsage::Dynamic,
+                    ..desc
+                },
+                Some(&input),
+            )
+            .unwrap();
+        let old = dynamic.1.snapshot().unwrap();
+        let mut mapping = context
+            .map_buffer(&dynamic, MapMode::WriteNoOverwrite)
+            .unwrap();
+        mapping.bytes_mut().unwrap()[16] = 123;
+        mapping.unmap().unwrap();
+        let latest = dynamic.1.snapshot().unwrap();
+        assert_eq!(latest[16], 123);
+        assert_eq!(old[16], 16);
+        assert_eq!(&latest[..16], &input[..16]);
+        assert_eq!(&latest[17..], &input[17..]);
+    }
+}

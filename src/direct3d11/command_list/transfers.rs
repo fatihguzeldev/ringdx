@@ -9,16 +9,18 @@ use crate::{
 use std::{ops::Range, rc::Rc};
 
 pub(super) enum Transfer {
-    CopyBuffer(Buffer, u32, Buffer, Range<u32>),
+    CopyBuffer(Buffer, u32, Buffer, Range<u32>, bool),
     CopyTexture(Texture2D, Texture2D),
     CopyVolume(Texture3D, Texture3D),
     CopyVolumeRegion {
         destination: (Texture3D, u32, [u32; 3]),
         source: (Texture3D, u32, Option<TextureBox>),
+        allow_overlap: bool,
     },
     CopyTextureRegion {
         destination: (Texture2D, u32, u32, [u32; 2]),
         source: (Texture2D, u32, u32, Option<Rect>),
+        allow_overlap: bool,
     },
     Resolve((Texture2D, u32, u32), (Texture2D, u32, u32), PixelFormat),
     GenerateMips(ShaderResourceView),
@@ -51,7 +53,19 @@ impl DeferredContext {
         source: &Buffer,
         bytes: Range<u32>,
     ) -> Result<()> {
-        self.context.check_buffer_copy(destination, source)?;
+        self.copy_buffer_region_impl(destination, offset, source, bytes, false)
+    }
+
+    pub(in crate::direct3d11) fn copy_buffer_region_impl(
+        &mut self,
+        destination: &Buffer,
+        offset: u32,
+        source: &Buffer,
+        bytes: Range<u32>,
+        allow_overlap: bool,
+    ) -> Result<()> {
+        self.context
+            .check_buffer_copy_impl(destination, source, allow_overlap)?;
         let length = bytes
             .end
             .checked_sub(bytes.start)
@@ -68,6 +82,7 @@ impl DeferredContext {
             offset,
             source.clone(),
             bytes,
+            allow_overlap,
         )))
     }
 
@@ -84,12 +99,22 @@ impl DeferredContext {
         destination: (&Texture2D, u32, u32, [u32; 2]),
         source: (&Texture2D, u32, u32, Option<Rect>),
     ) -> Result<()> {
+        self.copy_texture_region_at_layer_impl(destination, source, false)
+    }
+
+    pub(in crate::direct3d11) fn copy_texture_region_at_layer_impl(
+        &mut self,
+        destination: (&Texture2D, u32, u32, [u32; 2]),
+        source: (&Texture2D, u32, u32, Option<Rect>),
+        allow_overlap: bool,
+    ) -> Result<()> {
         let (to, dest_mip, dest_layer, origin) = destination;
         let (from, src_mip, src_layer, region) = source;
         self.texture_pair(to, from)?;
         self.record_work(Work::Transfer(Transfer::CopyTextureRegion {
             destination: (to.clone(), dest_mip, dest_layer, origin),
             source: (from.clone(), src_mip, src_layer, region),
+            allow_overlap,
         }))
     }
 
@@ -103,13 +128,23 @@ impl DeferredContext {
 
     pub fn copy_texture_region_3d(
         &mut self,
+        destination: (&Texture3D, u32, [u32; 3]),
+        source: (&Texture3D, u32, Option<TextureBox>),
+    ) -> Result<()> {
+        self.copy_texture_region_3d_impl(destination, source, false)
+    }
+
+    pub(in crate::direct3d11) fn copy_texture_region_3d_impl(
+        &mut self,
         (dest, dest_mip, origin): (&Texture3D, u32, [u32; 3]),
         (source, source_mip, region): (&Texture3D, u32, Option<TextureBox>),
+        allow_overlap: bool,
     ) -> Result<()> {
         self.context.check_volume_copy(dest, source)?;
         self.record_work(Work::Transfer(Transfer::CopyVolumeRegion {
             destination: (dest.clone(), dest_mip, origin),
             source: (source.clone(), source_mip, region),
+            allow_overlap,
         }))
     }
 
@@ -169,7 +204,17 @@ impl DeferredContext {
         offset: u32,
         bytes: &[u8],
     ) -> Result<()> {
-        let bytes = buffer.capture_update_region(&self.context.0, offset, bytes)?;
+        self.update_buffer_region_impl(buffer, offset, bytes, false)
+    }
+
+    pub(in crate::direct3d11) fn update_buffer_region_impl(
+        &mut self,
+        buffer: &Buffer,
+        offset: u32,
+        bytes: &[u8],
+        revision1: bool,
+    ) -> Result<()> {
+        let bytes = buffer.capture_update_region(&self.context.0, offset, bytes, revision1)?;
         self.record_work(Work::Transfer(Transfer::UpdateBufferRegion(
             buffer.clone(),
             offset,
@@ -222,13 +267,14 @@ impl Transfer {
         renderer: &mut impl Renderer,
     ) -> Result<()> {
         match self {
-            Self::CopyBuffer(destination, offset, source, bytes) => context
-                .copy_buffer_region_with_renderer(
+            Self::CopyBuffer(destination, offset, source, bytes, allow_overlap) => context
+                .copy_buffer_region_impl(
                     renderer,
                     destination,
                     *offset,
                     source,
                     bytes.clone(),
+                    *allow_overlap,
                 ),
             Self::CopyTexture(destination, source) => {
                 context.copy_texture_2d(renderer, destination, source)
@@ -239,18 +285,22 @@ impl Transfer {
             Self::CopyVolumeRegion {
                 destination,
                 source,
-            } => context.copy_texture_region_3d(
+                allow_overlap,
+            } => context.copy_texture_region_3d_impl(
                 renderer,
                 (&destination.0, destination.1, destination.2),
                 (&source.0, source.1, source.2),
+                *allow_overlap,
             ),
             Self::CopyTextureRegion {
                 destination,
                 source,
-            } => context.copy_texture_region_at_layer(
+                allow_overlap,
+            } => context.copy_texture_region_at_layer_impl(
                 renderer,
                 (&destination.0, destination.1, destination.2, destination.3),
                 (&source.0, source.1, source.2, source.3),
+                *allow_overlap,
             ),
             Self::Resolve(destination, source, format) => context.resolve_texture_2d_format(
                 renderer,

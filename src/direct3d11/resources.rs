@@ -168,6 +168,7 @@ impl Buffer {
         device: &Device,
         offset: u32,
         bytes: &[u8],
+        revision1: bool,
     ) -> Result<Rc<[u8]>> {
         device.dxgi_device().check_live()?;
         let size = u32::try_from(bytes.len()).map_err(|_| Error::INVALID_ARGUMENT)?;
@@ -177,6 +178,7 @@ impl Buffer {
                 .checked_add(size)
                 .is_none_or(|end| end > self.desc().byte_width)
             || self.desc().bind.contains(BufferBind::CONSTANT)
+                && (!revision1 || !(offset | size).is_multiple_of(16))
         {
             return Err(Error::INVALID_ARGUMENT);
         }
@@ -369,7 +371,18 @@ impl ImmediateContext {
         offset: u32,
         bytes: &[u8],
     ) -> Result<()> {
-        let snapshot = buffer.capture_update_region(&self.0, offset, bytes)?;
+        self.update_buffer_region_impl(renderer, buffer, offset, bytes, false)
+    }
+
+    pub(super) fn update_buffer_region_impl(
+        &self,
+        renderer: &mut impl Renderer,
+        buffer: &Buffer,
+        offset: u32,
+        bytes: &[u8],
+        revision1: bool,
+    ) -> Result<()> {
+        let snapshot = buffer.capture_update_region(&self.0, offset, bytes, revision1)?;
         self.apply_update_region(renderer, buffer, offset, snapshot)
     }
 
@@ -443,12 +456,10 @@ impl ImmediateContext {
 
     pub fn map_buffer(&self, buffer: &Buffer, mode: MapMode) -> Result<BufferMapping> {
         let desc = self.check_buffer_map(buffer, mode)?;
-        let previous = buffer.1.snapshot()?;
-        let bytes = if mode == MapMode::Read {
-            MappingBytes::Read(previous)
-        } else {
-            let initial = (mode != MapMode::WriteDiscard).then_some(previous.as_ref());
-            MappingBytes::Write(copy_bytes(desc.byte_width, initial)?)
+        let bytes = match mode {
+            MapMode::WriteDiscard => MappingBytes::Write(copy_bytes(desc.byte_width, None)?),
+            MapMode::Read => MappingBytes::Read(buffer.1.snapshot()?),
+            _ => MappingBytes::Write(copy_bytes(desc.byte_width, Some(&buffer.1.snapshot()?))?),
         };
         buffer.1.mapped.set(true);
         self.context_state().buffer_updated(&buffer.1);
@@ -470,7 +481,7 @@ impl ImmediateContext {
         if buffer.1.is_mapped() {
             return Err(Error::INVALID_CALL);
         }
-        if buffer.1.memory.cpu_contents().is_none() {
+        if mode != MapMode::WriteDiscard && buffer.1.memory.cpu_contents().is_none() {
             renderer
                 .synchronize_modern_buffer(&buffer.1.memory)
                 .await
@@ -487,8 +498,7 @@ impl ImmediateContext {
         let desc = buffer.desc();
         let allowed = match desc.usage {
             BufferUsage::Dynamic => {
-                mode == MapMode::WriteDiscard
-                    || (mode == MapMode::WriteNoOverwrite && desc.bind != BufferBind::CONSTANT)
+                matches!(mode, MapMode::WriteDiscard | MapMode::WriteNoOverwrite)
             }
             BufferUsage::Staging(access) => access.permits(mode),
             _ => false,
@@ -531,8 +541,20 @@ impl ImmediateContext {
         src: &Buffer,
         region: Range<u32>,
     ) -> Result<()> {
+        self.copy_buffer_region_impl(renderer, dst, dst_offset, src, region, false)
+    }
+
+    pub(super) fn copy_buffer_region_impl(
+        &self,
+        renderer: &mut impl Renderer,
+        dst: &Buffer,
+        dst_offset: u32,
+        src: &Buffer,
+        region: Range<u32>,
+        allow_overlap: bool,
+    ) -> Result<()> {
         self.0.dxgi_device().check_renderer(renderer)?;
-        self.check_buffer_copy(dst, src)?;
+        self.check_buffer_copy_impl(dst, src, allow_overlap)?;
         let size = region
             .end
             .checked_sub(region.start)
@@ -547,21 +569,26 @@ impl ImmediateContext {
         if size == 0 {
             return Ok(());
         }
-        if let Some(predicate) = self.active_predication()? {
-            renderer
-                .copy_modern_buffer_predicated(
-                    &src.1.memory,
-                    region.start,
-                    &dst.1.memory,
-                    dst_offset,
-                    size,
-                    &predicate,
-                )
-                .map_err(|error| self.0.render_error(error))?;
-            self.context_state().buffer_updated(&dst.1);
-            return Ok(());
+        let predicate = self.active_predication()?;
+        if src.same_object(dst) {
+            if region.start == dst_offset {
+                return Ok(());
+            }
+            if predicate.is_none()
+                && let Some(previous) = src.1.memory.cpu_contents()
+            {
+                let mut replacement = copy_bytes(dst.desc().byte_width, Some(&previous))?;
+                replacement.copy_within(
+                    region.start as usize..region.end as usize,
+                    dst_offset as usize,
+                );
+                self.replace_buffer_bytes(dst, replacement.into());
+                return Ok(());
+            }
         }
-        if let Some(source) = src.1.memory.cpu_contents() {
+        if predicate.is_none()
+            && let Some(source) = src.1.memory.cpu_contents()
+        {
             if dst_offset == 0 && size == dst.desc().byte_width && size == src.desc().byte_width {
                 self.replace_buffer_bytes(dst, source);
                 return Ok(());
@@ -570,9 +597,30 @@ impl ImmediateContext {
                 return self.copy_buffer_region(dst, dst_offset, src, region);
             }
         }
-        renderer
-            .copy_modern_buffer(&src.1.memory, region.start, &dst.1.memory, dst_offset, size)
-            .map_err(|error| self.0.render_error(error))?;
+        let scratch = if src.same_object(dst) {
+            let scratch = BufferMemory::zeroed(size);
+            renderer
+                .copy_modern_buffer(&src.1.memory, region.start, &scratch, 0, size)
+                .map_err(|error| self.0.render_error(error))?;
+            Some(scratch)
+        } else {
+            None
+        };
+        let (source, offset) = scratch
+            .as_ref()
+            .map_or((&src.1.memory, region.start), |memory| (memory, 0));
+        let result = match predicate {
+            Some(predicate) => renderer.copy_modern_buffer_predicated(
+                source,
+                offset,
+                &dst.1.memory,
+                dst_offset,
+                size,
+                &predicate,
+            ),
+            None => renderer.copy_modern_buffer(source, offset, &dst.1.memory, dst_offset, size),
+        };
+        result.map_err(|error| self.0.render_error(error))?;
         self.context_state().buffer_updated(&dst.1);
         Ok(())
     }
@@ -609,10 +657,19 @@ impl ImmediateContext {
     }
 
     pub(super) fn check_buffer_copy(&self, dst: &Buffer, src: &Buffer) -> Result<()> {
+        self.check_buffer_copy_impl(dst, src, false)
+    }
+
+    pub(super) fn check_buffer_copy_impl(
+        &self,
+        dst: &Buffer,
+        src: &Buffer,
+        allow_overlap: bool,
+    ) -> Result<()> {
         self.0.dxgi_device().check_live()?;
         if !self.0.same_object(&src.0)
             || !self.0.same_object(&dst.0)
-            || src.same_object(dst)
+            || !allow_overlap && src.same_object(dst)
             || dst.desc().usage == BufferUsage::Immutable
         {
             return Err(Error::INVALID_ARGUMENT);

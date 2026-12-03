@@ -16,6 +16,29 @@ impl Process {
         method: ContextMethod,
         args: Arguments<'_>,
     ) -> Result<u64> {
+        self.transfer_impl(host, renderer, context, method, args, false)
+    }
+
+    pub(super) fn transfer1(
+        &self,
+        host: &impl Host,
+        renderer: &mut impl Renderer,
+        context: &Object,
+        method: ContextMethod,
+        args: Arguments<'_>,
+    ) -> Result<u64> {
+        self.transfer_impl(host, renderer, context, method, args, true)
+    }
+
+    fn transfer_impl(
+        &self,
+        host: &impl Host,
+        renderer: &mut impl Renderer,
+        context: &Object,
+        method: ContextMethod,
+        args: Arguments<'_>,
+        revision1: bool,
+    ) -> Result<u64> {
         macro_rules! submit {
             ($immediate:ident, $deferred:ident $(, $arg:expr)* $(,)?) => {
                 match context {
@@ -44,7 +67,7 @@ impl Process {
                 }
             }
             ContextMethod::CopySubresourceRegion => {
-                args.count(8)?;
+                transfer_arguments(args, 8, revision1)?;
                 let dest = self.get(host, args[0], Interface::Resource)?;
                 let src = self.get(host, args[5], Interface::Resource)?;
                 let region = region(host, args[7])?;
@@ -55,16 +78,17 @@ impl Process {
                         }
                         let bytes = buffer_range(region, src.desc().byte_width)?;
                         submit!(
-                            copy_buffer_region_with_renderer,
-                            copy_buffer_region,
+                            copy_buffer_region_impl,
+                            copy_buffer_region_impl,
                             &dst,
                             args.u32(2),
                             &src,
-                            bytes
+                            bytes,
+                            revision1,
                         )?;
                     }
                     (Object::Texture2D(dst), Object::Texture2D(src)) => {
-                        if args.u32(4) != 0 {
+                        if args.u32(4) != 0 || dst.is_one_dimensional() && args.u32(3) != 0 {
                             return Err(Error::INVALID_ARGUMENT);
                         }
                         let [dst_mip, dst_layer] = subresource(&dst, args.u32(1))?;
@@ -73,16 +97,23 @@ impl Process {
                         let dst = (&dst, dst_mip, dst_layer, [args.u32(2), args.u32(3)]);
                         let src = (&src, src_mip, src_layer, rect);
                         submit!(
-                            copy_texture_region_at_layer,
-                            copy_texture_region_at_layer,
+                            copy_texture_region_at_layer_impl,
+                            copy_texture_region_at_layer_impl,
                             dst,
-                            src
+                            src,
+                            revision1,
                         )?;
                     }
                     (Object::Texture3D(dst), Object::Texture3D(src)) => {
                         let dest = (&dst, args.u32(1), [args.u32(2), args.u32(3), args.u32(4)]);
                         let source = (&src, args.u32(6), region);
-                        submit!(copy_texture_region_3d, copy_texture_region_3d, dest, source)?;
+                        submit!(
+                            copy_texture_region_3d_impl,
+                            copy_texture_region_3d_impl,
+                            dest,
+                            source,
+                            revision1
+                        )?;
                     }
                     _ => return Err(super::NOT_IMPLEMENTED),
                 }
@@ -116,7 +147,7 @@ impl Process {
                 submit!(generate_mips, generate_mips, &view)?;
             }
             ContextMethod::UpdateSubresource => {
-                args.count(6)?;
+                transfer_arguments(args, 6, revision1)?;
                 let dest = self.get(host, args[0], Interface::Resource)?;
                 let region = region(host, args[2])?;
                 let index = args.u32(1);
@@ -136,11 +167,12 @@ impl Process {
                             submit!(update_buffer_with_renderer, update_buffer, &buffer, &data)?;
                         } else {
                             submit!(
-                                update_buffer_region,
-                                update_buffer_region,
+                                update_buffer_region_impl,
+                                update_buffer_region_impl,
                                 &buffer,
                                 range.start,
-                                &data
+                                &data,
+                                revision1,
                             )?;
                         }
                     }
@@ -259,6 +291,16 @@ impl Process {
         }
         Ok(0)
     }
+}
+
+fn transfer_arguments(args: Arguments<'_>, count: usize, revision1: bool) -> Result<()> {
+    args.count(count + usize::from(revision1))?;
+    // Submission order protects earlier GPU users. A discard permits retaining the
+    // old bytes, so the region write leaves adjacent bytes and subresources alone.
+    if revision1 && !matches!(args.u32(count), 0..=2) {
+        return Err(Error::INVALID_ARGUMENT);
+    }
+    Ok(())
 }
 
 fn subresource(texture: &Texture2D, index: u32) -> Result<[u32; 2]> {

@@ -218,7 +218,6 @@ impl Renderer {
             }
         };
         if !integer_cast && format != dest.format()
-            || source.id() == dest.id()
             || source.region_layout(region).is_err()
             || dest.region_layout(to).is_err()
         {
@@ -306,7 +305,7 @@ impl Renderer {
         (to, origin): (&wgpu::Texture, [u32; 2]),
         predicate: Option<&Predicate>,
     ) -> Result<()> {
-        if predicate.is_some() || from.format() != to.format() {
+        if predicate.is_some() || from == to || from.format() != to.format() {
             return self.encode_texture_byte_copy(encoder, (from, rect), (to, origin), predicate);
         }
         let mut from = from.as_image_copy();

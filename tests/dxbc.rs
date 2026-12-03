@@ -845,7 +845,10 @@ fn compute_and_captured_multisample_loads_use_sample_planes() {
         let capture = vertex.vertex_capture().unwrap();
         for (source, binding) in [
             (compute.source(), 4),
-            (geometry.source(), 4),
+            (
+                geometry.source(),
+                geometry.sampled_resources().textures[0].binding(),
+            ),
             (capture.program.source(), 148),
         ] {
             assert!(source.contains(&format!("dx_tex{binding}: texture_2d_array<f32>")));
@@ -909,7 +912,7 @@ fn geometry_primitive_id_resets_for_each_graphics_instance() {
     let source = shader.source();
     assert!(source.contains("geom_primitive_row = geom_invocation / 2u"));
     assert!(source.contains("row % max(instances, 1u)"));
-    assert!(source.contains("geom_parameters.first_patch + lo"));
+    assert!(source.contains("geom_draw_arguments[4] + lo"));
     assert!(source.contains("@group(0) @binding(19) var<storage, read> geom_patch_counts"));
     assert!(source.contains("geom_instance = geom_invocation % 2u"));
     let module = naga::front::wgsl::parse_str(source).unwrap();

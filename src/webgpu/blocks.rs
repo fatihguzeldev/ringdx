@@ -41,6 +41,10 @@ struct Surface {
 }
 
 impl Cache {
+    pub(super) fn evict(&mut self, id: u64) {
+        self.surfaces.remove(&id);
+    }
+
     pub(super) fn prune(&mut self) {
         self.surfaces.retain(|_, (owner, revision, _)| {
             owner

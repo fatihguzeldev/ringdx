@@ -1477,6 +1477,7 @@ impl Render for Renderer {
         self.flush()?;
         for image in images {
             self.indexed.evict(&self.queue, image.id());
+            self.block_surfaces.evict(image.id());
             self.software.surfaces.remove(&image.id());
         }
         self.retire_images(|id, _| images.iter().any(|image| image.id() == *id));
@@ -1543,6 +1544,7 @@ impl Render for Renderer {
             self.program.prune_views(|id| *id != image.id());
             self.modern.prune_textures(|id| id != image.id());
         }
+        self.block_surfaces.evict(image.id());
         Ok(())
     }
     fn resolve_indexed(&mut self, indices: &Image, palette: &Image) -> Result<Image> {

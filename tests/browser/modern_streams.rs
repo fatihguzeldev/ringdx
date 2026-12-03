@@ -242,10 +242,10 @@ async fn verify_vertex_streams(
 
 #[wasm_bindgen]
 impl Probe {
-    pub async fn verify_modern_instance_steps(&mut self) -> Result<(), JsValue> {
+    pub async fn verify_modern_instance_steps(&mut self, paged: bool) -> Result<(), JsValue> {
         use ringdx::{
             direct3d11::{
-                BufferBind, BufferDesc, BufferLayout, BufferUsage, CpuAccess, Device, InputElement,
+                Buffer, BufferBind, BufferDesc, BufferLayout, BufferUsage, CpuAccess, Device, InputElement,
                 MapMode, Texture2DDesc, TextureBind, TextureUsage,
             },
             dxgi,
@@ -349,6 +349,27 @@ impl Probe {
                 Some(bytemuck::bytes_of(&[99u16, 2, 3, 4])),
             )
             .map_err(js)?;
+        let gpu_index = device.create_buffer(
+            BufferDesc {
+                byte_width: 16,
+                bind: BufferBind::INDEX,
+                usage: BufferUsage::Default,
+            },
+            Some(bytemuck::bytes_of(&[99u32, 0, 3, 4])),
+        ).map_err(js)?;
+        let produced_index = device.create_storage_buffer(
+            BufferDesc { byte_width: 4, bind: BufferBind::UNORDERED_ACCESS, usage: BufferUsage::Default },
+            BufferLayout::Structured { stride: 4 }, None,
+        ).map_err(js)?;
+        let gpu_index_value = device.create_buffer_unordered_access_view(&produced_index, 0..1).map_err(js)?;
+        let index_writer = device.create_compute_shader(&modern_shader_bytes::compute_fill_shader_from(2)).map_err(js)?;
+        ctx.set_compute_shader(Some(&index_writer)).map_err(js)?;
+        ctx.set_compute_unordered_access_view(0, Some(&gpu_index_value)).map_err(js)?;
+        ctx.dispatch(renderer, [1, 1, 1]).map_err(js)?;
+        ctx.set_compute_unordered_access_view(0, None).map_err(js)?;
+        ctx.copy_buffer_region_with_renderer(renderer, &gpu_index, 4, &produced_index, 0..4).map_err(js)?;
+        let paged_stream_offset = 128 << 20;
+        let first_instance = if paged { paged_stream_offset / 16 + 1 } else { 1 };
         let arguments = device
             .create_indirect_buffer(
                 BufferDesc {
@@ -358,7 +379,7 @@ impl Probe {
                 },
                 Some(BufferLayout::Structured { stride: 4 }),
                 Some(bytemuck::bytes_of(&[
-                    0xdeadbeefu32, 0, 3, 1, -2i32 as u32, 1, 0, 1, 1, -2i32 as u32, 2,
+                    0xdeadbeefu32, 0, 3, 1, -2i32 as u32, first_instance, 0, 1, 1, -2i32 as u32, 2,
                 ])),
             )
             .map_err(js)?;
@@ -366,33 +387,48 @@ impl Probe {
             .create_compute_shader(&modern_shader_bytes::compute_fill_shader_from(3))
             .map_err(js)?;
         ctx.set_compute_shader(Some(&writer)).map_err(js)?;
-        for slot in [1, 6] {
-            let count = device
-                .create_buffer_unordered_access_view(&arguments, slot..slot + 1)
-                .map_err(js)?;
-            ctx.set_compute_unordered_access_view(0, Some(&count))
-                .map_err(js)?;
+        let submit_indirect = |renderer: &mut Renderer, offset, index: &Buffer, width| -> Result<(), JsValue> {
+            let slot = offset / 4;
+            let count = device.create_buffer_unordered_access_view(&arguments, slot..slot + 1).map_err(js)?;
+            ctx.set_compute_unordered_access_view(0, Some(&count)).map_err(js)?;
             ctx.dispatch(renderer, [1, 1, 1]).map_err(js)?;
-        }
-        ctx.set_compute_unordered_access_view(0, None).map_err(js)?;
-        let submit_indirect = async |renderer: &mut Renderer, offset, expected_reads| -> Result<(), JsValue> {
-            ctx.set_index_buffer(Some(&index), IndexWidth::U16, 0)
+            ctx.set_compute_unordered_access_view(0, None).map_err(js)?;
+            ctx.set_index_buffer(Some(index), width, 0)
                 .map_err(js)?;
             let reads = renderer.statistics().readbacks;
-            if expected_reads != 0 {
-                ctx.draw_indexed_instanced_indirect_with_readback(renderer, &arguments, offset).await
-            } else {
-                ctx.draw_indexed_instanced_indirect(renderer, &arguments, offset)
-            }.map_err(js)?;
+            ctx.draw_indexed_instanced_indirect(renderer, &arguments, offset).map_err(js)?;
             let actual_reads = renderer.statistics().readbacks - reads;
-            if actual_reads != expected_reads {
-                return Err(js(format!("indexed draw at {offset}: {actual_reads} argument reads, expected {expected_reads}")));
+            if actual_reads != 0 {
+                return Err(js(format!("indexed draw at {offset}: {actual_reads} argument reads")));
             }
             ctx.set_index_buffer(None, IndexWidth::U16, 0).map_err(js)
         };
 
-        let mut step_reads = 1;
+        if paged {
+            let instances = device.create_buffer(
+                BufferDesc {
+                    byte_width: paged_stream_offset + size_of_val(&colors) as u32,
+                    bind: BufferBind::VERTEX,
+                    usage: BufferUsage::Default,
+                },
+                None,
+            ).map_err(js)?;
+            ctx.update_buffer_region(renderer, &instances, paged_stream_offset, bytemuck::bytes_of(&colors)).map_err(js)?;
+            ctx.set_vertex_buffer(1, Some(&instances), 16, 0).map_err(js)?;
+            let input = device.create_input_layout_with_step_rates(&layout, &[0, 2], &vertex).map_err(js)?;
+            ctx.set_input_layout(Some(&input)).map_err(js)?;
+            ctx.clear_render_target_view(renderer, &view, [0., 0., 0., 1.]).map_err(js)?;
+            submit_indirect(renderer, 4, &gpu_index, IndexWidth::U32)?;
+            ctx.copy_texture_2d(renderer, &capture, &output).map_err(js)?;
+            let map = ctx.map_texture_2d(renderer, &capture, 0, 0, MapMode::Read).await.map_err(js)?;
+            if map.bytes().unwrap()[..4] != [0, 255, 0, 255] {
+                return Err(js("Paged indirect input did not read the final instance rows"));
+            }
+            return map.unmap().map_err(js);
+        }
+
         for gpu_resident in [false, true] {
+            let (draw_indices, width) = if gpu_resident { (&gpu_index, IndexWidth::U32) } else { (&index, IndexWidth::U16) };
             let instances = make_buffer(bytemuck::bytes_of(&colors))?;
             if gpu_resident {
                 ctx.update_buffer_region(renderer, &instances, 16, bytemuck::bytes_of(&colors[1]))
@@ -413,9 +449,8 @@ impl Probe {
                     ctx.clear_render_target_view(renderer, &view, [0., 0., 0., 1.])
                         .map_err(js)?;
                     if indirect {
-                        submit_indirect(renderer, 4, step_reads).await
+                        submit_indirect(renderer, 4, draw_indices, width)
                             .map_err(|error| js(format!("indirect instance step {step}: {error:?}")))?;
-                        step_reads = 0;
                     } else {
                         ctx.draw_instanced(renderer, 3, 3, 0, 1).map_err(js)?;
                     }
@@ -443,7 +478,6 @@ impl Probe {
             (P::Bgrx8Unorm, 3, vec![51, 102, 204, 7], [204, 102, 51, 255]),
             (P::Float16x4, 2, half, [64, 128, 191, 255]),
         ];
-        let mut packed_reads = 1;
         for (format, offset, raw, expected) in packed {
             let mut bytes = vec![0x77; offset as usize];
             bytes.extend_from_slice(&raw.repeat(3));
@@ -466,6 +500,7 @@ impl Probe {
             ctx.set_vertex_buffer(1, Some(&colors), raw.len() as u32, offset)
                 .map_err(js)?;
             for gpu in [false, true] {
+                let (draw_indices, width) = if gpu { (&gpu_index, IndexWidth::U32) } else { (&index, IndexWidth::U16) };
                 if gpu {
                     ctx.update_buffer_region(renderer, &colors, 0, &bytes)
                         .map_err(js)?;
@@ -474,9 +509,8 @@ impl Probe {
                     ctx.clear_render_target_view(renderer, &view, [0., 0., 0., 1.])
                         .map_err(js)?;
                     if indirect {
-                        submit_indirect(renderer, 24, packed_reads).await
+                        submit_indirect(renderer, 24, draw_indices, width)
                             .map_err(|error| js(format!("indirect packed IA {format:?}: {error:?}")))?;
-                        packed_reads = 0;
                     } else {
                         ctx.draw(renderer, 3, 0).map_err(js)?;
                     }
@@ -494,6 +528,38 @@ impl Probe {
                     }
                     data.unmap().map_err(js)?;
                 }
+            }
+        }
+        let mut cut_indices = vec![u32::MAX, 2, u32::MAX];
+        cut_indices.extend(std::iter::repeat_n(2, 260));
+        cut_indices.extend([u32::MAX, 2, 3, 4]);
+        let cut_count = cut_indices.len() as u32 - 1;
+        let cut_writer = device.create_compute_shader(&modern_shader_bytes::compute_fill_shader_from(cut_count)).map_err(js)?;
+        let short_writer = device.create_compute_shader(&modern_shader_bytes::compute_fill_shader_from(cut_count - 1)).map_err(js)?;
+        let instance_colors = make_buffer(bytemuck::bytes_of(&colors))?;
+        ctx.set_vertex_buffer(1, Some(&instance_colors), 16, 0).map_err(js)?;
+        let stepped = device.create_input_layout_with_step_rates(&layout, &[0, 2], &vertex).map_err(js)?;
+        ctx.set_input_layout(Some(&stepped)).map_err(js)?;
+        let narrow_cut_indices = cut_indices.iter().map(|&index| index as u16).collect::<Vec<_>>();
+        for (bytes, width) in [
+            (bytemuck::cast_slice(&narrow_cut_indices), IndexWidth::U16),
+            (bytemuck::cast_slice(&cut_indices), IndexWidth::U32),
+        ] {
+            let cut_buffer = device.create_buffer(
+                BufferDesc { byte_width: bytes.len() as u32, bind: BufferBind::INDEX, usage: BufferUsage::Default },
+                Some(bytes),
+            ).map_err(js)?;
+            ctx.update_buffer_region(renderer, &cut_buffer, 0, &bytes[..4]).map_err(js)?;
+            for (writer, expected) in [(&cut_writer, [0, 255, 0, 255]), (&short_writer, [0, 0, 0, 255])] {
+                ctx.set_compute_shader(Some(writer)).map_err(js)?;
+                ctx.clear_render_target_view(renderer, &view, [0., 0., 0., 1.]).map_err(js)?;
+                submit_indirect(renderer, 4, &cut_buffer, width)?;
+                ctx.copy_texture_2d(renderer, &capture, &output).map_err(js)?;
+                let data = ctx.map_texture_2d(renderer, &capture, 0, 0, MapMode::Read).await.map_err(js)?;
+                if data.bytes().unwrap()[..4] != expected {
+                    return Err(js(format!("Indirect list cuts ({width:?}): {:?}, expected {expected:?}", &data.bytes().unwrap()[..4])));
+                }
+                data.unmap().map_err(js)?;
             }
         }
         Ok(())

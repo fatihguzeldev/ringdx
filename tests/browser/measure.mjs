@@ -351,6 +351,7 @@ async function verifyLimitedAtomicPaging(setup) {
     await verify(portable, "verify_d3d11_atomic_paging");
     await verify(portable, "verify_d3d11_large_compute_buffer_srvs");
     await verify(portable, "verify_d3d11_large_vertex_buffer_srv");
+    await verify(portable, "verify_modern_instance_steps", true);
     await verify(portable, "verify_d3d11_large_extended_stage_buffers");
   } finally {
     GPUDevice.prototype.createBuffer = createBuffer;
@@ -435,7 +436,7 @@ async function run() {
   });
   if (displayFrames !== displayColors.length) throw Error(`DXGI display captured ${displayFrames} frames`);
   await verify(candidate, "verify_modern_constant_slots");
-  await verify(candidate, "verify_modern_instance_steps");
+  await verify(candidate, "verify_modern_instance_steps", false);
   await verify(candidate, "verify_software_msaa");
   await verifyCountedUavBindings(candidate);
   await verify(candidate, "verify_d3d11_linked_shader_tables");

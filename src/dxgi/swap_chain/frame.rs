@@ -78,7 +78,7 @@ impl FrameSnapshots {
                 extent[0].max(scratch.width()),
                 extent[1].max(scratch.height()),
             ];
-            let area = |[width, height]| u64::from(width) * u64::from(height);
+            let area = |[width, height]: [u32; 2]| u64::from(width) * u64::from(height);
             // Orthogonal narrow scrolls should never grow scratch to the whole frame.
             if area(grown) <= area(extent).saturating_add(area([scratch.width(), scratch.height()]))
             {

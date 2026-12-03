@@ -23,6 +23,20 @@ try {
       });
     }
   }
+  for (const [width, height] of [[1920, 1080], [3840, 2160]]) {
+    const canvas = document.createElement("canvas");
+    canvas.width = width;
+    canvas.height = height;
+    const rows = await probe.measure_dxgi_desktop_capture(canvas, warm, samples, () => performance.now());
+    scenarios.push({
+      name: `${width}x${height}-capture`,
+      ringdx: Array.from({ length: samples }, (_, index) => [rows[index * 2], rows[index * 2 + 1]]),
+      stats: {
+        captureCopyBytesPerFrame: rows[2 * samples] / samples,
+        internalReadbacks: rows[2 * samples + 1],
+      },
+    });
+  }
   await fetch("/result", { method: "POST", body: JSON.stringify({ data: {
     browser: navigator.userAgent,
     timingFields: ["preparationMs", "retirementObservationMs"],

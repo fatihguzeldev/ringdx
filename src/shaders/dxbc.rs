@@ -1288,12 +1288,8 @@ impl Shader {
         })
     }
 
-    pub(crate) fn unordered_access_counter(&self, slot: u32) -> Option<CounterUse> {
-        self.program
-            .counters
-            .iter()
-            .copied()
-            .find(|counter| counter.slot == slot)
+    pub(crate) fn unordered_access_counters(&self) -> &[CounterUse] {
+        &self.program.counters
     }
 
     pub(crate) fn buffer_uavs(&self) -> impl Iterator<Item = StorageUse> + '_ {
@@ -1554,6 +1550,28 @@ pub(crate) fn merge_graphics_uavs(
             ));
         }
         *slot = Some(resource);
+    }
+    Ok(slots.into_iter().flatten().collect())
+}
+
+pub(crate) fn merge_graphics_uav_counters(
+    uses: impl IntoIterator<Item = CounterUse>,
+) -> Result<Vec<CounterUse>, ShaderError> {
+    let mut slots = [None; UAV_SLOTS];
+    for current in uses {
+        let slot = &mut slots[current.slot as usize];
+        if let Some(previous) = slot {
+            let previous: &mut CounterUse = previous;
+            if previous.mode != current.mode {
+                return Err(ShaderError::invalid(
+                    0,
+                    "conflicting graphics UAV counter declarations",
+                ));
+            }
+            previous.increment = previous.increment.or(current.increment);
+        } else {
+            *slot = Some(current);
+        }
     }
     Ok(slots.into_iter().flatten().collect())
 }

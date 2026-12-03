@@ -3194,7 +3194,15 @@ impl Program {
                 178..=179
                     if controls == 0
                         && (stage == Stage::Compute
-                            || stage == Stage::Pixel && version == (5, 0)) =>
+                            || version == (5, 0)
+                                && matches!(
+                                    stage,
+                                    Stage::Vertex
+                                        | Stage::Geometry
+                                        | Stage::Pixel
+                                        | Stage::Hull(_)
+                                        | Stage::Domain
+                                )) =>
                 {
                     declarations = false;
                     let destination = operands.optional_destination(at)?;

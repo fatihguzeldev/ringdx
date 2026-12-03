@@ -371,7 +371,7 @@ pub(super) fn emit_pixel_buffer_arena(
     paged: bool,
 ) {
     result.push_str(PIXEL_ARENA_BEGIN);
-    emit_pixel_arena(result, shader, group, paged, None);
+    emit_pixel_arena(result, shader, group, paged, None, false);
     result.push_str(PIXEL_ARENA_END);
 }
 
@@ -390,7 +390,15 @@ pub(in crate::shaders::dxbc) fn specialize_software_uav_arena(
         .expect("packed pixel arena declaration end");
     let mut result = String::with_capacity(source.len());
     result.push_str(before);
-    emit_pixel_arena(&mut result, shader, 1, true, Some(packed));
+    let producer_counters = producers.iter().any(|producer| uses_counters(producer));
+    emit_pixel_arena(
+        &mut result,
+        shader,
+        1,
+        true,
+        Some(packed),
+        producer_counters,
+    );
     let mut stage_uavs = std::collections::BTreeMap::<_, (_, std::collections::BTreeSet<_>)>::new();
     for producer in producers {
         let atomics = atomic::uses(producer);
@@ -427,6 +435,7 @@ fn emit_pixel_arena(
     group: u32,
     paged: bool,
     packed: Option<&PackedUavs>,
+    producer_counters: bool,
 ) {
     use crate::shaders::dxbc::{
         PIXEL_BUFFER_PAGES_BINDING, PIXEL_UAV_ARENA_BASE, PIXEL_UAV_BINDING_BASE,
@@ -497,7 +506,7 @@ fn emit_pixel_arena(
             atomic::emit(result, &label, &carrier, operations.iter().copied());
         }
     }
-    if uses_counters(shader) {
+    if producer_counters || uses_counters(shader) {
         if packed.is_some() {
             emit_counter_bindings(
                 result,

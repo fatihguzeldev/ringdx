@@ -2072,7 +2072,9 @@ impl Renderer {
         );
         let counters = self.prepare_pixel_uavs_in(
             draw,
-            arena.as_ref().and_then(|arena| arena.words.as_ref()),
+            arena
+                .as_ref()
+                .and_then(super::buffers::Arena::counter_binding),
             arena.is_some(),
         )?;
         if arena.is_none() {

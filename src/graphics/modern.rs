@@ -595,6 +595,7 @@ pub struct Pipeline {
     pub(crate) buffer_srvs: [Vec<crate::shaders::dxbc::StorageUse>; 2],
     pub(crate) pixel_storage_textures: Vec<crate::shaders::dxbc::StorageTextureUse>,
     pub(crate) pixel_counter_mask: u64,
+    pub(crate) graphics_counters: Vec<crate::shaders::dxbc::CounterUse>,
     pub(crate) writes_depth: bool,
     pub(crate) writes_coverage: bool,
     pub(crate) reads_coverage: bool,
@@ -666,6 +667,7 @@ impl Pipeline {
             buffer_srvs: program.raster_buffer_srvs().clone(),
             pixel_storage_textures: program.pixel_storage_textures().to_vec(),
             pixel_counter_mask: program.pixel_uav_counter_mask(),
+            graphics_counters: Vec::new(),
             writes_depth: program.writes_depth(),
             writes_coverage: program.writes_coverage(),
             reads_coverage: program.reads_coverage(),
@@ -707,6 +709,7 @@ impl Pipeline {
             buffer_srvs: Default::default(),
             pixel_storage_textures: Vec::new(),
             pixel_counter_mask: 0,
+            graphics_counters: Vec::new(),
             #[cfg(target_arch = "wasm32")]
             pulls_interpolation: false,
             #[cfg(target_arch = "wasm32")]

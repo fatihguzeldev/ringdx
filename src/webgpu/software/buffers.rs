@@ -2,7 +2,7 @@ use crate::{
     graphics::{RenderError, modern::Draw},
     shaders::dxbc::{
         BUFFER_SRV_SLOTS, PIXEL_BUFFER_PAGES_BINDING, PIXEL_UAV_ARENA_BASE, PIXEL_UAV_BINDING_BASE,
-        PIXEL_UAV_BOUNDS_BINDING, ResourceStage, StorageAccess,
+        PIXEL_UAV_BOUNDS_BINDING, PIXEL_UAV_COUNTERS_BINDING, ResourceStage, StorageAccess,
     },
     webgpu::{
         Renderer, Result,
@@ -15,7 +15,8 @@ use crate::{
 use wgpu::util::DeviceExt;
 
 pub(in crate::webgpu) struct Arena {
-    pub(super) words: Option<wgpu::Buffer>,
+    words: Option<wgpu::Buffer>,
+    counter: Option<wgpu::Buffer>,
     pages: Option<capture_buffers::Arena>,
     packed: Option<uav_arena::Arena>,
     bounds: wgpu::Buffer,
@@ -31,6 +32,10 @@ struct Transfer {
 }
 
 impl Arena {
+    pub(super) fn counter_binding(&self) -> Option<&wgpu::Buffer> {
+        self.counter.as_ref().or(self.words.as_ref())
+    }
+
     pub(in crate::webgpu) fn entries(&self) -> impl Iterator<Item = wgpu::BindGroupEntry<'_>> {
         std::iter::once(wgpu::BindGroupEntry {
             binding: PIXEL_UAV_BOUNDS_BINDING,
@@ -54,6 +59,10 @@ impl Arena {
                     }),
                 }),
         )
+        .chain(self.counter.iter().map(|counter| wgpu::BindGroupEntry {
+            binding: PIXEL_UAV_COUNTERS_BINDING,
+            resource: counter.as_entire_binding(),
+        }))
         .chain(self.pages.iter().map(|pages| wgpu::BindGroupEntry {
             binding: PIXEL_BUFFER_PAGES_BINDING,
             resource: wgpu::BindingResource::TextureView(
@@ -203,6 +212,22 @@ impl Renderer {
                 )
             })
             .transpose()?;
+        let counter =
+            (packed.is_some() && draw.pipeline.pixel_uav_counter_mask() != 0).then(|| {
+                self.software
+                    .packed_counter_scratch
+                    .get_or_insert_with(|| {
+                        self.device.create_buffer(&wgpu::BufferDescriptor {
+                            label: Some("Direct3D packed graphics UAV counters"),
+                            size: COUNTER_BYTES,
+                            usage: wgpu::BufferUsages::STORAGE
+                                | wgpu::BufferUsages::COPY_SRC
+                                | wgpu::BufferUsages::COPY_DST,
+                            mapped_at_creation: false,
+                        })
+                    })
+                    .clone()
+            });
         let bounds = self
             .device
             .create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -212,6 +237,7 @@ impl Renderer {
             });
         Ok(Arena {
             words,
+            counter,
             pages,
             packed,
             bounds,

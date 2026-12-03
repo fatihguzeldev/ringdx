@@ -263,6 +263,23 @@ impl ContextState {
             )
             .map_err(shader_error)?;
         }
+        if !raster.pixel_uavs.is_empty() {
+            let counters = [Some(vertex.as_ref()), pixel.map(Rc::as_ref), gs, ds]
+                .into_iter()
+                .flatten()
+                .flat_map(dxbc::Shader::unordered_access_counters)
+                .chain(
+                    tessellation
+                        .iter()
+                        .flat_map(|plan| plan.hull.uav_counters()),
+                )
+                .copied();
+            raster.graphics_counters =
+                dxbc::merge_graphics_uav_counters(counters).map_err(shader_error)?;
+            raster.pixel_counter_mask = raster.graphics_counters.iter().fold(0, |mask, counter| {
+                mask | (u64::from(counter.increment.is_some()) << counter.slot)
+            });
+        }
         #[cfg(target_arch = "wasm32")]
         let raster = {
             let captured = if let Some(plan) = &geometry_plan {
@@ -575,10 +592,11 @@ impl ContextState {
         }
         let mut pixel_uavs = UavSlots::default();
         for usage in &pipeline.pixel_uavs {
-            let counter = bindings
-                .pixel_shader
-                .as_ref()
-                .and_then(|shader| shader.program.unordered_access_counter(usage.slot));
+            let counter = pipeline
+                .graphics_counters
+                .iter()
+                .find(|counter| counter.slot == usage.slot)
+                .copied();
             if let Some(view) = bindings.om.buffer_packet(*usage, counter)? {
                 let slot = usage.slot as usize;
                 pixel_uavs.reserve_slot(slot)?;

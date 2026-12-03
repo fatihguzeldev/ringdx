@@ -583,7 +583,7 @@ async function verifyOrderedAtomicCompute(setup, adapter) {
   };
   try {
     await verify(probe, "verify_ordered_texture_atomics_compute", () => maps);
-    if (ordered !== 1 || sizedAtomicBuffers !== 0)
+    if (ordered !== 2 || sizedAtomicBuffers !== 0)
       throw Error("Ordered texture dispatch did not run in a single owning workgroup");
   } finally {
     GPUBuffer.prototype.mapAsync = mapAsync;

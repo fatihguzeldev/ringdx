@@ -230,8 +230,12 @@ impl Renderer {
         });
         let (typed, plan) = match initial {
             Err(RenderError::Unsupported)
-                if shader.workgroup_size() == [1; 3]
-                    && shader.storage_textures().iter().any(|usage| usage.atomic()) =>
+                if shader.storage_textures().iter().any(|usage| usage.atomic())
+                    && shader
+                        .ordered_workgroup_storage_bytes()
+                        .is_some_and(|bytes| {
+                            bytes <= self.limits.max_compute_workgroup_storage_size
+                        }) =>
             {
                 let typed = typed::Inputs::new_ordered(self, dispatch)?;
                 let plan = compute_binding_plan(self, dispatch, &typed)?;

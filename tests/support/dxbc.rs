@@ -5677,7 +5677,7 @@ pub fn compute_paged_texture_atomics() -> Vec<u8> {
 }
 
 #[allow(dead_code)]
-pub fn compute_ordered_texture_atomics() -> Vec<u8> {
+pub fn compute_ordered_texture_atomics(threads: u32, row: u32) -> Vec<u8> {
     let mut instructions = vec![0x0400_009e, 0x0011_e000, 0, 16]; // RWStructuredBuffer<uint4> u0
     for slot in 1..7 {
         instructions.extend([0x0300_009d, 0x0011_e000, slot]); // RWByteAddressBuffer
@@ -5685,19 +5685,27 @@ pub fn compute_ordered_texture_atomics() -> Vec<u8> {
     #[rustfmt::skip]
     instructions.extend([
         0x0400_189c, 0x0011_e000, 7, 0x4444, // RWTexture2D<uint> u7
+        0x0400_009f, 0x0011_f000, 0, 16, // TGSM for the workgroup exchange
         0x0200_005f, 0x0002_0012, // vThreadID.x
-        0x0200_0068, 2, // r0 results, r1 dependent address
-        0x0400_009b, 1, 1, 1,
+        0x0200_005f, 0x0002_4000, // vThreadIDInGroupFlattened
+        0x0200_0068, 3, // r0 results, r1 dependent address, r2 raw address
+        0x0400_009b, threads, 1, 1,
         0x0800_0036, 0x0010_00f2, 0, 0x4002, 0, 0, 0, 0,
-        0x0c00_00b4, 0x0010_0012, 0, 0x0011_e000, 7, 0x4002, 8191, 4096, 0, 0, 0x4001, 3,
-        0x0800_0036, 0x0010_00f2, 1, 0x4002, 0, 4096, 0, 0,
+        0x0c00_00b4, 0x0010_0012, 0, 0x0011_e000, 7, 0x4002, 8191, row, 0, 0, 0x4001, 3,
+        0x0800_0036, 0x0010_00f2, 1, 0x4002, 0, row, 0, 0,
         0x0500_0036, 0x0010_0012, 1, 0x0010_000a, 0,
         0x0900_00b8, 0x0010_0022, 0, 0x0011_e000, 7, 0x0010_0e46, 1, 0x4001, 17,
         0x0700_00a3, 0x0010_0042, 0, 0x0010_0e46, 1, 0x0011_e006, 7,
+        0x0600_0029, 0x0010_0012, 2, 0x0002_400a, 0x4001, 2, // local slot
+        0x0700_00a6, 0x0011_f012, 0, 0x0010_000a, 2, 0x0010_000a, 0,
+        0x0100_18be, // sync_g_t
+        0x0700_0057, 0x0010_0022, 2, 0x0010_000a, 2, 0x4001, if threads > 1 {4} else {0},
+        0x0700_00a5, 0x0010_0082, 0, 0x0010_001a, 2, 0x0011_f006, 0, // sibling old value
         0x0800_00a8, 0x0011_e0f2, 0, 0x0002_000a, 0x4001, 0, 0x0010_0e46, 0,
+        0x0600_0029, 0x0010_0012, 2, 0x0002_000a, 0x4001, 2, // disjoint raw writes
     ]);
     for slot in 1..7 {
-        instructions.extend([0x0700_00a6, 0x0011_e012, slot, 0x4001, 0, 0x4001, slot]);
+        instructions.extend([0x0700_00a6, 0x0011_e012, slot, 0x0010_000a, 2, 0x4001, slot]);
     }
     instructions.push(0x0100_003e);
     shader(0x0005_0050, &[], &[], &instructions)

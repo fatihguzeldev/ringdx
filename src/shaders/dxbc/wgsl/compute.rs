@@ -775,6 +775,7 @@ fn cs_decrement(slot: u32) -> u32 {{
 
 pub(in crate::shaders::dxbc) fn emit_compute(
     shader: &Shader,
+    ordered_images: bool,
 ) -> (
     String,
     std::ops::Range<usize>,
@@ -791,7 +792,8 @@ pub(in crate::shaders::dxbc) fn emit_compute(
     }
     if !program.shared_memory.is_empty() {
         let operations = atomics.get(&None);
-        let atomic_words = operations.is_some() || program.fence_scratch_in_shared();
+        let atomic_words =
+            operations.is_some() || fence_schedule::borrows_shared(program, ordered_images);
         let word = if atomic_words { "atomic<u32>" } else { "u32" };
         writeln!(
             result,
@@ -821,10 +823,15 @@ pub(in crate::shaders::dxbc) fn emit_compute(
             );
         }
     }
-    if program.schedule_fences && !program.fence_scratch_in_shared() {
-        result.push_str("var<workgroup> cs_fence_schedule: array<atomic<u32>, 2>;\n");
+    let scratch = fence_schedule::scratch_words(program, ordered_images);
+    if scratch != 0 {
+        writeln!(
+            result,
+            "var<workgroup> cs_fence_schedule: array<atomic<u32>, {scratch}>;"
+        )
+        .unwrap();
     }
-    if !program.uniform_controls.is_empty() {
+    if !ordered_images && !program.uniform_controls.is_empty() {
         emit_uniform_control(
             &mut result,
             program.shared_words,
@@ -833,15 +840,19 @@ pub(in crate::shaders::dxbc) fn emit_compute(
     }
     emit_numeric_helpers(&mut result, &[shader]);
     let [x, y, z] = program.workgroup_size.unwrap();
-    if program.needs_coherent_groups() {
+    if ordered_images || program.needs_coherent_groups() {
         result.push_str(ORDERED_COMPUTE_GROUP);
-        emit_compute_body(&mut result, shader);
+        if ordered_images {
+            fence_schedule::emit(&mut result, shader, true);
+        } else {
+            emit_compute_body(&mut result, shader);
+        }
         result.push_str("}\n");
         emit_ordered_compute_entry(
             &mut result,
             [x, y, z],
             !program.shared_memory.is_empty(),
-            program.has_storage_textures(),
+            ordered_images || program.has_storage_textures(),
         );
         return (result, srv_source, None);
     }
@@ -869,7 +880,7 @@ pub(in crate::shaders::dxbc) fn emit_compute(
 
 fn emit_compute_body(result: &mut String, shader: &Shader) {
     if shader.program.schedule_fences {
-        fence_schedule::emit(result, shader);
+        fence_schedule::emit(result, shader, false);
     } else {
         emit_program(result, shader);
     }
@@ -923,6 +934,11 @@ fn cs_control(value: u32, index: u32) -> u32 {
 }
 
 pub(in crate::shaders::dxbc) const ORDERED_COMPUTE_GROUP: &str = "fn cs_guest_group(cs_dispatch: vec3<u32>, cs_group: vec3<u32>, cs_local: vec3<u32>, cs_index: u32) {\n";
+
+#[cfg(target_arch = "wasm32")]
+pub(in crate::shaders::dxbc) fn ordered_compute_storage_bytes(shader: &Shader) -> u32 {
+    (shader.program.shared_words + fence_schedule::scratch_words(&shader.program, true)) * 4
+}
 
 pub(in crate::shaders::dxbc) fn emit_ordered_compute_entry(
     result: &mut String,

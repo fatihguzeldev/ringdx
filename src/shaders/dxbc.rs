@@ -292,6 +292,8 @@ pub struct ComputeShader {
     storage_suffix: usize,
     #[cfg(target_arch = "wasm32")]
     compute_entry: Option<std::ops::Range<usize>>,
+    #[cfg(target_arch = "wasm32")]
+    ordered_workgroup: Option<Box<Shader>>,
     storage_textures: Vec<StorageTextureUse>,
     workgroup_size: [u32; 3],
     workgroup_storage_bytes: u32,
@@ -342,7 +344,7 @@ impl ComputeShader {
             input,
             output,
         };
-        let (mut source, _srv_source, _compute_entry) = wgsl::emit_compute(&shader);
+        let (mut source, _srv_source, _compute_entry) = wgsl::emit_compute(&shader, false);
         #[cfg(target_arch = "wasm32")]
         let storage_suffix = source.len();
         wgsl::emit_storage_textures(
@@ -379,6 +381,14 @@ impl ComputeShader {
             storage_suffix,
             #[cfg(target_arch = "wasm32")]
             compute_entry: _compute_entry,
+            #[cfg(target_arch = "wasm32")]
+            ordered_workgroup: (shader.program.workgroup_size != Some([1; 3])
+                && shader
+                    .program
+                    .storage_textures
+                    .iter()
+                    .any(|usage| usage.atomic()))
+            .then(|| Box::new(shader.clone())),
             workgroup_size: shader.program.workgroup_size.unwrap(),
             uses_texture_load: shader.uses_texture_load(),
             workgroup_storage_bytes: (shader.program.shared_words
@@ -440,23 +450,42 @@ impl ComputeShader {
         formats: Option<&[Option<StorageTextureFormat>; 8]>,
         atomic_groups: &AtomicTexturePages,
     ) -> String {
-        let end = if formats.is_some() {
-            self.storage_suffix
-        } else {
-            self.source.len()
+        let ordered_source = self
+            .ordered_workgroup
+            .as_deref()
+            .filter(|_| ordered_atomics)
+            .map(|shader| wgsl::emit_compute(shader, true));
+        let (shader_body, srv_range, entry) = match &ordered_source {
+            Some((body, srv, entry)) => (body.as_str(), srv, entry),
+            None => {
+                let end = if formats.is_some() {
+                    self.storage_suffix
+                } else {
+                    self.source.len()
+                };
+                (
+                    &self.source[..end],
+                    &self.buffer_srvs.source,
+                    &self.compute_entry,
+                )
+            }
         };
-        let mut source = String::new();
+        let mut source = String::with_capacity(shader_body.len());
         let mut start = 0;
         if packed_srvs {
-            let srv = &self.buffer_srvs;
-            source.push_str(&self.source[..srv.source.start]);
-            wgsl::emit_compute_buffer_arena(&mut source, srv.stage, self.buffer_srvs(), paged);
-            start = srv.source.end;
+            source.push_str(&shader_body[..srv_range.start]);
+            wgsl::emit_compute_buffer_arena(
+                &mut source,
+                self.buffer_srvs.stage,
+                self.buffer_srvs(),
+                paged,
+            );
+            start = srv_range.end;
         }
-        if ordered_atomics && let Some(entry) = &self.compute_entry {
-            source.push_str(&self.source[start..entry.start]);
+        if ordered_atomics && let Some(entry) = entry {
+            source.push_str(&shader_body[start..entry.start]);
             source.push_str(wgsl::ORDERED_COMPUTE_GROUP);
-            source.push_str(&self.source[entry.end..end]);
+            source.push_str(&shader_body[entry.end..]);
             wgsl::emit_ordered_compute_entry(
                 &mut source,
                 self.workgroup_size,
@@ -464,7 +493,7 @@ impl ComputeShader {
                 true,
             );
         } else {
-            source.push_str(&self.source[start..end]);
+            source.push_str(&shader_body[start..]);
         }
         if let Some(formats) = formats {
             wgsl::emit_storage_textures(
@@ -508,6 +537,17 @@ impl ComputeShader {
 
     pub fn workgroup_storage_bytes(&self) -> u32 {
         self.workgroup_storage_bytes
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn ordered_workgroup_storage_bytes(&self) -> Option<u32> {
+        if self.workgroup_size == [1; 3] {
+            Some(self.workgroup_storage_bytes)
+        } else {
+            self.ordered_workgroup
+                .as_deref()
+                .map(wgsl::ordered_compute_storage_bytes)
+        }
     }
 
     #[cfg(any(test, target_arch = "wasm32"))]
@@ -972,6 +1012,8 @@ impl Shader {
                 storage_suffix: 0,
                 #[cfg(target_arch = "wasm32")]
                 compute_entry: None,
+                #[cfg(target_arch = "wasm32")]
+                ordered_workgroup: None,
                 storage_textures: Vec::new(),
             },
             input_registers: input_registers as u32,

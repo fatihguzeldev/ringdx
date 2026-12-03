@@ -599,7 +599,7 @@ impl Probe {
         let device = Device::new(factory.enum_adapter(0).map_err(js)?, renderer);
         let ctx = device.immediate_context();
         let desc = BufferDesc {
-            byte_width: 48, bind: BufferBind::UNORDERED_ACCESS, usage: BufferUsage::Default,
+            byte_width: 64, bind: BufferBind::UNORDERED_ACCESS, usage: BufferUsage::Default,
         };
         let output = device.create_storage_buffer(
             desc, BufferLayout::Structured { stride: 16 }, None
@@ -615,54 +615,61 @@ impl Probe {
         };
         let texture = device.create_texture_2d(desc_texture, None).map_err(js)?;
         let image = device.create_texture_unordered_access_view(&texture, 0).map_err(js)?;
-        let result = device.create_buffer_unordered_access_view(&output, 0..3).map_err(js)?;
+        let result = device.create_buffer_unordered_access_view(&output, 0..4).map_err(js)?;
 
         let args = device.create_indirect_buffer(
             BufferDesc { byte_width: 16, ..desc }, Some(BufferLayout::Structured { stride: 4 }),
             Some(bytemuck::bytes_of(&[u32::MAX, 0, 1, 1])),
         ).map_err(js)?;
         let count = device.create_buffer_unordered_access_view(&args, 1..2).map_err(js)?;
-        let produce = device.create_compute_shader(&modern_shader_bytes::compute_add_structured_word(3)).map_err(js)?;
-        let consume = device.create_compute_shader(&modern_shader_bytes::compute_ordered_texture_atomics()).map_err(js)?;
-        ctx.set_compute_shader(Some(&produce)).map_err(js)?;
-        ctx.set_compute_unordered_access_view(0, Some(&count)).map_err(js)?;
-        let count_maps = || maps.call0(&JsValue::UNDEFINED);
-        let before_maps = count_maps()?;
-        let readbacks = renderer.statistics().readbacks;
-        ctx.dispatch(renderer, [1, 1, 1]).map_err(js)?;
-        ctx.set_compute_shader(Some(&consume)).map_err(js)?;
-        ctx.set_compute_unordered_access_view(0, Some(&result)).map_err(js)?;
-        ctx.set_compute_texture_unordered_access_view(7, Some(&image)).map_err(js)?;
-        ctx.dispatch_indirect(renderer, &args, 4).map_err(js)?;
-        renderer.wait().await.map_err(js)?;
-        if renderer.statistics().readbacks != readbacks || count_maps()? != before_maps {
-            return Err(js("Ordered texture atomics observed GPU dispatch control on the CPU"));
-        }
-
         let staging = device.create_buffer(BufferDesc {
             bind: BufferBind(0), usage: BufferUsage::Staging(CpuAccess::Read), ..desc
         }, None).map_err(js)?;
-        ctx.copy_buffer_with_renderer(renderer, &staging, &output).map_err(js)?;
-        let read = ctx.map_buffer_with_renderer(renderer, &staging, MapMode::Read).await.map_err(js)?;
-        let values = [[0u32, 0, 17, 0], [3, 0, 17, 0], [6, 0, 17, 0]];
-        if read.bytes().unwrap() != bytemuck::bytes_of(&values) {
-            return Err(js(format!("Ordered texture atomics returned {:?}", read.bytes())));
-        }
-        read.unmap().map_err(js)?;
         let pixels = device.create_texture_2d(Texture2DDesc {
-            width: 8, height: 1, bind: TextureBind(0),
+            width: 11, height: 1, bind: TextureBind(0),
             usage: TextureUsage::Staging(CpuAccess::Read), ..desc_texture
         }, None).map_err(js)?;
-        for (x, left, right) in [(0, 0, 7), (7, 8191, 8192)] {
-            ctx.copy_texture_region(renderer, (&pixels, 0, [x, 0]), (&texture, 0, Some(Rect {
-                left, top: 4096, right, bottom: 4097,
-            }))).map_err(js)?;
+
+        for (threads, row, delta, values, texels) in [
+            (1, 4096, 3, [[0u32, 0, 17, 0], [3, 0, 17, 3], [6, 0, 17, 6], [0; 4]],
+                [17u32, 0, 0, 17, 0, 0, 17, 0, 0, 0, 9]),
+            (2, 4095, u32::MAX, [[0u32, 0, 17, 3], [3, 0, 17, 0], [6, 0, 17, 9], [9, 0, 17, 6]],
+                [17u32, 0, 0, 17, 0, 0, 17, 0, 0, 17, 12]),
+        ] {
+            let produce = device.create_compute_shader(&modern_shader_bytes::compute_add_structured_word(delta)).map_err(js)?;
+            let consume = device.create_compute_shader(&modern_shader_bytes::compute_ordered_texture_atomics(threads, row)).map_err(js)?;
+            ctx.set_compute_shader(Some(&produce)).map_err(js)?;
+            ctx.set_compute_unordered_access_view(0, Some(&count)).map_err(js)?;
+            let count_maps = || maps.call0(&JsValue::UNDEFINED);
+            let before_maps = count_maps()?;
+            let readbacks = renderer.statistics().readbacks;
+            ctx.dispatch(renderer, [1, 1, 1]).map_err(js)?;
+            ctx.set_compute_shader(Some(&consume)).map_err(js)?;
+            ctx.set_compute_unordered_access_view(0, Some(&result)).map_err(js)?;
+            ctx.set_compute_texture_unordered_access_view(7, Some(&image)).map_err(js)?;
+            ctx.dispatch_indirect(renderer, &args, 4).map_err(js)?;
+            renderer.wait().await.map_err(js)?;
+            if renderer.statistics().readbacks != readbacks || count_maps()? != before_maps {
+                return Err(js("Ordered texture atomics observed GPU dispatch control on the CPU"));
+            }
+
+            ctx.copy_buffer_with_renderer(renderer, &staging, &output).map_err(js)?;
+            let read = ctx.map_buffer_with_renderer(renderer, &staging, MapMode::Read).await.map_err(js)?;
+            if read.bytes().unwrap() != bytemuck::bytes_of(&values) {
+                return Err(js(format!("Ordered texture atomics with {threads} lanes returned {:?}", read.bytes())));
+            }
+            read.unmap().map_err(js)?;
+            for (x, left, right) in [(0, 0, 10), (10, 8191, 8192)] {
+                ctx.copy_texture_region(renderer, (&pixels, 0, [x, 0]), (&texture, 0, Some(Rect {
+                    left, top: row, right, bottom: row + 1,
+                }))).map_err(js)?;
+            }
+            let read = ctx.map_texture_2d(renderer, &pixels, 0, 0, MapMode::Read).await.map_err(js)?;
+            if read.bytes().unwrap() != bytemuck::bytes_of(&texels) {
+                return Err(js(format!("Ordered texture atomics modified the wrong texels: {:?}", read.bytes())));
+            }
+            read.unmap().map_err(js)?;
         }
-        let read = ctx.map_texture_2d(renderer, &pixels, 0, 0, MapMode::Read).await.map_err(js)?;
-        if read.bytes().unwrap() != bytemuck::bytes_of(&[17u32, 0, 0, 17, 0, 0, 17, 9]) {
-            return Err(js(format!("Ordered texture atomics modified the wrong texels: {:?}", read.bytes())));
-        }
-        read.unmap().map_err(js)?;
         Ok(())
     }
 

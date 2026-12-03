@@ -573,6 +573,28 @@ fn versioned_shared_resource_calls_preserve_rights_and_guest_identity() {
             })
         });
         assert_eq!(images, [images[0]; 3]);
+        let Object::Texture2D(writable) =
+            process.get(&host, texture, Interface::Texture2D).unwrap()
+        else {
+            unreachable!()
+        };
+        let Object::Texture2D(readable) = process.get(&host, opened, Interface::Texture2D).unwrap()
+        else {
+            unreachable!()
+        };
+        let source_mutex = writable.keyed_mutex().unwrap();
+        let dest_mutex = readable.keyed_mutex().unwrap();
+        source_mutex.try_acquire(0).unwrap();
+        let target = owner
+            .create_render_target_view_at_layer(&writable, 1, 1)
+            .unwrap();
+        let context = owner.immediate_context();
+        context.set_render_target(Some(&target)).unwrap();
+        assert!(context.render_target().is_some());
+        source_mutex.release(&mut backend, 39).unwrap();
+        assert!(context.render_target().is_none());
+        dest_mutex.try_acquire(39).unwrap();
+        dest_mutex.release(&mut backend, 0).unwrap();
         process.close_dxgi_shared_handle(handle).unwrap();
         assert_eq!(
             ready(process.invoke(

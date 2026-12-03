@@ -5905,7 +5905,7 @@ fn dxgi_fullscreen_retains_explicit_output_generation_and_resolves_live_windows(
             .output(
                 &mut host,
                 out,
-                Object::Monitor(monitor),
+                Object::Monitor(monitor.clone()),
                 Interface::DxgiOutput,
             )
             .unwrap();
@@ -5926,9 +5926,50 @@ fn dxgi_fullscreen_retains_explicit_output_generation_and_resolves_live_windows(
         ready(process.invoke(&mut host, &mut backend, chain, get, &[0, out])).unwrap();
         assert_eq!(memory::pointer(&host, out).unwrap(), explicit);
 
+        let mut other = Process::new(registry.create_factory());
+        let mut other_host = Guest::new(width);
+        let other_out = other_host.base + 32;
+        other
+            .output(
+                &mut other_host,
+                other_out,
+                Object::Monitor(monitor),
+                Interface::DxgiOutput,
+            )
+            .unwrap();
+        let other_monitor = memory::pointer(&other_host, other_out).unwrap();
+        let mut ramp = [0; dxgi::GAMMA_BYTES];
+        ramp[..4].copy_from_slice(&1.0f32.to_le_bytes());
+        ramp[12..16].copy_from_slice(&0.25f32.to_le_bytes());
+        host.memory.resize(1024 + ramp.len(), 0);
+        let gamma = host.store(1024, &ramp);
+        ready(process.invoke(&mut host, &mut backend, explicit, 14, &[gamma])).unwrap();
+
+        ramp[12..16].copy_from_slice(&0.75f32.to_le_bytes());
+        other_host.memory.resize(1024 + ramp.len(), 0);
+        let other_gamma = other_host.store(1024, &ramp);
+        for slot in [14, 15] {
+            assert_eq!(
+                ready(other.invoke(
+                    &mut other_host,
+                    &mut backend,
+                    other_monitor,
+                    slot,
+                    &[other_gamma]
+                )),
+                Err(Error::INVALID_CALL)
+            );
+        }
+        ready(process.invoke(&mut host, &mut backend, explicit, 15, &[gamma])).unwrap();
+        assert_eq!(&host.memory[1036..1040], &0.25f32.to_le_bytes());
+
         assert_eq!(
             ready(process.invoke(&mut host, &mut backend, chain, set, &[0, 0])),
             Ok(0)
+        );
+        assert_eq!(
+            ready(process.invoke(&mut host, &mut backend, explicit, 15, &[gamma])),
+            Err(Error::INVALID_CALL)
         );
         assert_eq!(
             ready(process.invoke(&mut host, &mut backend, chain, set, &[1, 0])),
@@ -5936,6 +5977,8 @@ fn dxgi_fullscreen_retains_explicit_output_generation_and_resolves_live_windows(
         );
         ready(process.invoke(&mut host, &mut backend, chain, get, &[0, out])).unwrap();
         assert_eq!(memory::pointer(&host, out).unwrap(), live);
+        ready(process.invoke(&mut host, &mut backend, live, 15, &[gamma])).unwrap();
+        assert_eq!(&host.memory[1036..1040], &0.0f32.to_le_bytes());
     }
 }
 

@@ -74,7 +74,7 @@ impl Process {
         )
         .await?;
         let status = if let Some((swap, desc)) = swap.as_mut().zip(desc) {
-            desc.initialize(host, swap.dxgi_mut())?
+            desc.initialize(host, swap.dxgi_mut(), self.process_id)?
         } else {
             u64::from(outputs.device == 0 && outputs.context == 0)
         };
@@ -262,12 +262,13 @@ impl GuestSwapChainDesc {
         self,
         host: &mut impl Host,
         chain: &mut dxgi::SwapChain,
+        process_id: u64,
     ) -> Result<u64> {
         const OCCLUDED: u64 = 0x087a0001;
         if self.windowed {
             return Ok(0);
         }
-        match super::fullscreen::enter_fullscreen(host, chain, None, true) {
+        match super::fullscreen::enter_fullscreen(host, chain, None, true, process_id) {
             Ok(0) => Ok(0),
             Ok(_) => Ok(OCCLUDED),
             Err(error) if error == dxgi::Error::NOT_CURRENTLY_AVAILABLE.into() => Ok(OCCLUDED),

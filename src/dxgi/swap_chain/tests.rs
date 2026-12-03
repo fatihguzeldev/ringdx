@@ -712,7 +712,7 @@ fn restricted_fullscreen_never_publishes_source_pixels_to_the_denied_monitor() {
     let device = chain.device().clone();
     let allowed = device.adapter().monitor(31);
     let denied = device.adapter().monitor(32);
-    let claim = denied.claim_fullscreen(&device).unwrap();
+    let claim = denied.claim_fullscreen(&device, 1).unwrap();
     chain.fullscreen = Some(FullscreenState::new(
         denied.clone(),
         Box::new(Active),

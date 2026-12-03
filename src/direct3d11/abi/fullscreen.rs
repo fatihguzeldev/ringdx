@@ -48,7 +48,7 @@ impl Process {
             }
             Some(monitor)
         };
-        enter_fullscreen(host, chain, explicit, false)
+        enter_fullscreen(host, chain, explicit, false, self.process_id)
     }
 
     pub(super) fn get_fullscreen(
@@ -93,6 +93,7 @@ pub(super) fn enter_fullscreen(
     chain: &mut SwapChain,
     explicit: Option<Rc<Monitor>>,
     initial: bool,
+    process_id: u64,
 ) -> Result<u64> {
     chain.device().check_live()?;
     if chain.frame_latency_event().is_some() {
@@ -143,7 +144,7 @@ pub(super) fn enter_fullscreen(
     {
         chain.fullscreen = None;
     }
-    let claim = monitor.claim_fullscreen(chain.device())?;
+    let claim = monitor.claim_fullscreen(chain.device(), process_id)?;
     if let Some(state) = chain.fullscreen.as_mut()
         && state.lease.is_active()
     {

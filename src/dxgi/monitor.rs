@@ -106,7 +106,11 @@ impl Monitor {
             return Err(Error::INVALID_CALL);
         }
         self.check_owner(device, &state)?;
-        if state.explicit.is_some_and(|owner| owner != process_id) {
+        if state
+            .explicit
+            .or(state.fullscreen)
+            .is_some_and(|owner| owner != process_id)
+        {
             return Err(Error::NOT_CURRENTLY_AVAILABLE);
         }
         state.owner = Some(device.downgrade());
@@ -120,29 +124,36 @@ impl Monitor {
             return;
         }
         state.explicit = None;
-        if !state.fullscreen {
+        if state.fullscreen.is_none() {
             state.clear_claim();
         }
     }
 
-    pub fn claim_fullscreen(self: &Rc<Self>, device: &Device) -> Result<OutputClaim> {
+    pub fn claim_fullscreen(
+        self: &Rc<Self>,
+        device: &Device,
+        process_id: u64,
+    ) -> Result<OutputClaim> {
         let mut state = self.state.borrow_mut();
         state.reset_lost();
         self.check_owner(device, &state)?;
-        if state.fullscreen {
+        if state.fullscreen.is_some() || state.explicit.is_some_and(|owner| owner != process_id) {
             return Err(Error::NOT_CURRENTLY_AVAILABLE);
         }
         state.owner = Some(device.downgrade());
-        state.fullscreen = true;
+        state.fullscreen = Some(process_id);
         Ok(OutputClaim {
             monitor: self.clone(),
             device: device.clone(),
+            process_id,
         })
     }
 
     pub fn publish_frame(&self, device: &Device, frame: Option<(&Image, u32)>) {
         let mut state = self.state.borrow_mut();
-        if state.fullscreen && state.owner().is_some_and(|owner| owner.same_device(device)) {
+        if state.fullscreen.is_some()
+            && state.owner().is_some_and(|owner| owner.same_device(device))
+        {
             state.frame = Some(match frame {
                 Some((image, rotation)) => Scanout::Visible(image.clone(), rotation),
                 None => Scanout::Masked,
@@ -153,7 +164,7 @@ impl Monitor {
     pub fn frame(&self, device: &Device) -> Result<Scanout> {
         let state = self.state.borrow();
         self.check_owner(device, &state)?;
-        if !state.fullscreen {
+        if state.fullscreen.is_none() {
             return Err(Error::INVALID_CALL);
         }
         state.frame.clone().ok_or(Error::NOT_CURRENTLY_AVAILABLE)
@@ -172,16 +183,16 @@ impl Monitor {
         self.state.borrow().fullscreen_owner().map(|_| ())
     }
 
-    pub fn set_gamma(&self, gamma: GammaControl) -> Result<()> {
+    pub fn set_gamma(&self, process_id: u64, gamma: GammaControl) -> Result<()> {
         let mut state = self.state.borrow_mut();
-        state.fullscreen_owner()?;
+        state.check_fullscreen_process(process_id)?;
         state.gamma = Some(gamma);
         Ok(())
     }
 
-    pub fn read_gamma(&self, output: &mut [u8]) -> Result<()> {
+    pub fn read_gamma(&self, process_id: u64, output: &mut [u8]) -> Result<()> {
         let state = self.state.borrow();
-        state.fullscreen_owner()?;
+        state.check_fullscreen_process(process_id)?;
         if let Some(gamma) = &state.gamma {
             gamma.encode(output);
         } else {
@@ -210,7 +221,7 @@ pub(crate) enum Scanout {
 pub(crate) struct OutputState {
     owner: Option<WeakDevice>,
     explicit: Option<u64>,
-    fullscreen: bool,
+    fullscreen: Option<u64>,
     retired: bool,
     retirement: Option<BlitCompletion>,
     capture_generation: Option<BlitCompletion>,
@@ -232,7 +243,7 @@ impl OutputState {
     fn clear_claim(&mut self) {
         self.owner = None;
         self.explicit = None;
-        self.fullscreen = false;
+        self.fullscreen = None;
         self.frame = None;
         self.gamma = None;
     }
@@ -250,10 +261,17 @@ impl OutputState {
         }
     }
 
+    fn check_fullscreen_process(&self, process_id: u64) -> Result<()> {
+        if self.fullscreen != Some(process_id) {
+            return Err(Error::INVALID_CALL);
+        }
+        self.fullscreen_owner().map(|_| ())
+    }
+
     fn fullscreen_owner(&self) -> Result<Device> {
         let owner = self
             .owner()
-            .filter(|_| self.fullscreen)
+            .filter(|_| self.fullscreen.is_some())
             .ok_or(Error::INVALID_CALL)?;
         owner.check_live()?;
         Ok(owner)
@@ -263,12 +281,13 @@ impl OutputState {
 pub(crate) struct OutputClaim {
     monitor: Rc<Monitor>,
     device: Device,
+    process_id: u64,
 }
 
 impl OutputClaim {
     pub fn is_live(&self) -> bool {
         let state = self.monitor.state.borrow();
-        state.fullscreen
+        state.fullscreen == Some(self.process_id)
             && state
                 .owner()
                 .is_some_and(|owner| owner.same_device(&self.device))
@@ -279,14 +298,15 @@ impl OutputClaim {
 impl Drop for OutputClaim {
     fn drop(&mut self) {
         let mut state = self.monitor.state.borrow_mut();
-        if !state
-            .owner()
-            .is_some_and(|owner| owner.same_device(&self.device))
+        if state.fullscreen != Some(self.process_id)
+            || !state
+                .owner()
+                .is_some_and(|owner| owner.same_device(&self.device))
         {
             return;
         }
         if state.explicit.is_some() {
-            state.fullscreen = false;
+            state.fullscreen = None;
             state.frame = None;
             state.gamma = None;
         } else {

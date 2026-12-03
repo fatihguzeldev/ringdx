@@ -28,7 +28,7 @@ impl Process {
         let desc = creation::swap_chain_desc(host, args[1])?;
         let mut chain =
             CreatedSwapChain::create(factory, renderer, device, desc.native, desc.details).await?;
-        let status = desc.initialize(host, chain.dxgi_mut())?;
+        let status = desc.initialize(host, chain.dxgi_mut(), self.process_id)?;
         self.output(
             host,
             args[2],

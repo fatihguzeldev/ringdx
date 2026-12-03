@@ -208,13 +208,13 @@ impl Process {
             14 => {
                 args.count(1)?;
                 let bytes = memory::read::<{ dxgi::GAMMA_BYTES }>(host, args[0])?;
-                monitor.set_gamma(dxgi::GammaControl::decode(&bytes)?)?;
+                monitor.set_gamma(self.process_id, dxgi::GammaControl::decode(&bytes)?)?;
                 Ok(0)
             }
             15 => {
                 args.count(1)?;
                 let mut bytes = [0; dxgi::GAMMA_BYTES];
-                monitor.read_gamma(&mut bytes)?;
+                monitor.read_gamma(self.process_id, &mut bytes)?;
                 memory::bytes(host, args[0], &bytes)
             }
             16 | 17 | 21 => {

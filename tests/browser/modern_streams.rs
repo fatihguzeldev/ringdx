@@ -427,6 +427,14 @@ impl Probe {
             return map.unmap().map_err(js);
         }
 
+        let portable_predicate = if paged {
+            let predicate = device.create_occlusion_predicate().map_err(js)?;
+            ctx.begin_occlusion_predicate(&predicate).map_err(js)?;
+            ctx.end_occlusion_predicate(renderer, &predicate).map_err(js)?;
+            Some(predicate)
+        } else {
+            None
+        };
         for gpu_resident in [false, true] {
             let (draw_indices, width) = if gpu_resident { (&gpu_index, IndexWidth::U32) } else { (&index, IndexWidth::U16) };
             let instances = make_buffer(bytemuck::bytes_of(&colors))?;
@@ -452,7 +460,13 @@ impl Probe {
                         submit_indirect(renderer, 4, draw_indices, width)
                             .map_err(|error| js(format!("indirect instance step {step}: {error:?}")))?;
                     } else {
+                        let reads = renderer.statistics().readbacks;
+                        ctx.set_predication(portable_predicate.as_ref(), false).map_err(js)?;
                         ctx.draw_instanced(renderer, 3, 3, 0, 1).map_err(js)?;
+                        ctx.set_predication(None, false).map_err(js)?;
+                        if renderer.statistics().readbacks != reads {
+                            return Err(js("Predicated portable instancing read the predicate on the CPU"));
+                        }
                     }
                     ctx.copy_texture_2d(renderer, &capture, &output)
                         .map_err(js)?;

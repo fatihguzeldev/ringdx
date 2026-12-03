@@ -982,6 +982,18 @@ impl Renderer {
         scopes: &[BufferMemory],
         indirect: Option<&IndirectRaster>,
     ) -> Result<()> {
+        if indirect.is_none()
+            && draw.predicate.is_some()
+            && draw.instances.start != 0
+            && draw.geometry.is_none()
+            && draw.tessellation.is_none()
+            && !self
+                .features
+                .contains(wgpu::Features::INDIRECT_FIRST_INSTANCE)
+            && !self.uses_software_raster(draw, scopes, false)
+        {
+            return self.render_portable_predicated_instances(draw, scopes);
+        }
         let buffer_targets = draw.geometry.is_none()
             && draw.tessellation.is_none()
             && draw.buffer_targets.iter().any(Option::is_some);
@@ -993,6 +1005,50 @@ impl Renderer {
             self.copy_buffer_targets(draw, false)?;
         }
         Ok(())
+    }
+
+    fn render_portable_predicated_instances(
+        &mut self,
+        draw: &Draw<'_>,
+        scopes: &[BufferMemory],
+    ) -> Result<()> {
+        let count = draw
+            .range
+            .end
+            .checked_sub(draw.range.start)
+            .ok_or(RenderError::InvalidCall)?;
+        let instances = draw
+            .instances
+            .end
+            .checked_sub(draw.instances.start)
+            .ok_or(RenderError::InvalidCall)?;
+        if count == 0 || instances == 0 {
+            return Ok(());
+        }
+        let indexed = draw.indices.is_some();
+        let words = [
+            count,
+            instances,
+            draw.range.start,
+            if indexed {
+                draw.base_vertex as u32
+            } else {
+                draw.instances.start
+            },
+            draw.instances.start,
+        ];
+        let bytes: &[u8] = bytemuck::cast_slice(&words[..4 + usize::from(indexed)]);
+        let arguments = BufferMemory::new(Rc::from(bytes));
+        let key = IndirectPacketKey::new(&arguments, &(0..arguments.size()));
+        match self.indirect_route(draw, &arguments, scopes)? {
+            IndirectRoute::Gpu(raw) => {
+                self.render_native_indirect(draw, &arguments, key, scopes, raw)
+            }
+            _ if self.can_inline_software_indirect(draw) => {
+                self.render_inline_software_indirect(draw, &arguments, key, scopes)
+            }
+            _ => Err(RenderError::Unsupported),
+        }
     }
 
     fn render_with_index_remap(

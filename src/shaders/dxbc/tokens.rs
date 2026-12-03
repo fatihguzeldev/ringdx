@@ -33,6 +33,8 @@ pub(super) fn instruction_length(words: &[u32], offset: usize) -> Option<usize> 
 const MAX_INSTRUCTIONS: usize = 65_536;
 mod barriers;
 mod flow;
+#[cfg(any(test, target_arch = "wasm32"))]
+pub(super) mod indirect_writes;
 pub(super) mod raw;
 mod subroutines;
 mod uniform_resources;

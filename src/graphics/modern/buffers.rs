@@ -16,6 +16,20 @@ struct Contents {
     zero_on_create: bool,
     revision: Cell<u64>,
     cpu: RefCell<Option<Rc<[u8]>>>,
+    #[cfg(any(test, target_arch = "wasm32"))]
+    indirect: Option<RefCell<Option<Box<KnownWords>>>>,
+}
+
+#[cfg(any(test, target_arch = "wasm32"))]
+const MAX_KNOWN_WORDS: usize = 32;
+#[cfg(any(test, target_arch = "wasm32"))]
+const MAX_SNAPSHOT_BYTES: u32 = 64 * 1024;
+
+#[cfg(any(test, target_arch = "wasm32"))]
+#[derive(Debug)]
+struct KnownWords {
+    base: Option<Rc<[u8]>>,
+    writes: Vec<(u32, u32)>,
 }
 
 #[derive(Clone)]
@@ -29,29 +43,35 @@ impl WeakBufferMemory {
 
 impl BufferMemory {
     pub(crate) fn new(bytes: Rc<[u8]>) -> Self {
-        Self::allocate(bytes.len() as u32, Some(bytes), false)
+        Self::allocate(bytes.len() as u32, Some(bytes), false, false)
+    }
+
+    pub(crate) fn new_indirect(bytes: Rc<[u8]>) -> Self {
+        Self::allocate(bytes.len() as u32, Some(bytes), false, true)
     }
 
     #[cfg(target_arch = "wasm32")]
     pub(crate) fn device_allocation(size: u32) -> Self {
-        Self::allocate(size, None, false)
+        Self::allocate(size, None, false, false)
     }
 
     pub(crate) fn zeroed(size: u32) -> Self {
-        Self::allocate(size, None, true)
+        Self::allocate(size, None, true, false)
     }
 
     pub fn is_initial_zero(&self) -> bool {
         self.0.zero_on_create && self.revision() == 0
     }
 
-    fn allocate(size: u32, cpu: Option<Rc<[u8]>>, zero_on_create: bool) -> Self {
+    fn allocate(size: u32, cpu: Option<Rc<[u8]>>, zero_on_create: bool, _indirect: bool) -> Self {
         Self(Rc::new(Contents {
             id: NEXT_BUFFER.fetch_add(1, Ordering::Relaxed),
             size,
             zero_on_create,
             revision: Cell::new(0),
             cpu: RefCell::new(cpu),
+            #[cfg(any(test, target_arch = "wasm32"))]
+            indirect: _indirect.then(|| RefCell::new(None)),
         }))
     }
 
@@ -84,12 +104,127 @@ impl BufferMemory {
     pub(crate) fn replace_cpu_contents(&self, bytes: Rc<[u8]>) {
         debug_assert_eq!(bytes.len(), self.size() as usize);
         *self.0.cpu.borrow_mut() = Some(bytes);
+        self.discard_known_words();
         self.advance_revision();
     }
 
     pub fn mark_gpu_write(&self) -> u64 {
         *self.0.cpu.borrow_mut() = None;
+        self.discard_known_words();
         self.advance_revision()
+    }
+
+    fn discard_known_words(&self) {
+        #[cfg(any(test, target_arch = "wasm32"))]
+        if let Some(track) = &self.0.indirect {
+            *track.borrow_mut() = None;
+        }
+    }
+
+    #[cfg(any(test, target_arch = "wasm32"))]
+    pub(crate) fn tracks_indirect_words(&self) -> bool {
+        self.0.indirect.is_some()
+    }
+
+    #[cfg(any(test, target_arch = "wasm32"))]
+    pub(crate) fn mark_gpu_word_writes(&self, writes: impl IntoIterator<Item = (u32, u32)>) -> u64 {
+        let Some(track) = &self.0.indirect else {
+            return self.mark_gpu_write();
+        };
+        let cpu = self.0.cpu.take();
+        let mut track = track.borrow_mut();
+        let known = track.get_or_insert_with(|| {
+            Box::new(KnownWords {
+                // Large argument arrays can retain their explicitly proved words
+                // without keeping a second copy of their original upload alive.
+                base: cpu.filter(|_| self.size() <= MAX_SNAPSHOT_BYTES),
+                writes: Vec::new(),
+            })
+        });
+        for (offset, word) in writes {
+            if let Some(entry) = known.writes.iter_mut().find(|item| item.0 == offset) {
+                entry.1 = word;
+            } else if known.writes.len() == MAX_KNOWN_WORDS {
+                *track = None;
+                break;
+            } else {
+                known.writes.push((offset, word));
+            }
+        }
+        self.advance_revision()
+    }
+
+    #[cfg(any(test, target_arch = "wasm32"))]
+    pub(crate) fn mark_gpu_word_copy(
+        &self,
+        source: &Self,
+        source_offset: u32,
+        destination_offset: u32,
+        size: u32,
+    ) -> u64 {
+        let mut words = [0; MAX_KNOWN_WORDS];
+        if (destination_offset | size).is_multiple_of(4)
+            && destination_offset
+                .checked_add(size)
+                .is_some_and(|end| end <= self.size())
+            && let Some(words) = words.get_mut(..size as usize / 4)
+            && source.read_known_words(source_offset, words)
+        {
+            return self.mark_gpu_word_writes(
+                words
+                    .iter()
+                    .copied()
+                    .enumerate()
+                    .map(|(i, value)| (destination_offset + i as u32 * 4, value)),
+            );
+        }
+        self.mark_gpu_write()
+    }
+
+    #[cfg(any(test, target_arch = "wasm32"))]
+    pub(crate) fn read_known_words(&self, offset: u32, words: &mut [u32]) -> bool {
+        let bytes = words
+            .len()
+            .checked_mul(4)
+            .and_then(|size| u32::try_from(size).ok());
+        if !offset.is_multiple_of(4)
+            || bytes
+                .and_then(|size| offset.checked_add(size))
+                .is_none_or(|end| end > self.size())
+        {
+            return false;
+        }
+        if self.is_initial_zero() {
+            words.fill(0);
+            return true;
+        }
+        let cpu = self.0.cpu.borrow();
+        if let Some(cpu) = cpu.as_ref() {
+            let start = offset as usize;
+            for (word, bytes) in words.iter_mut().zip(cpu[start..].chunks_exact(4)) {
+                *word = u32::from_le_bytes(bytes.try_into().unwrap());
+            }
+            return true;
+        }
+        let Some(track) = &self.0.indirect else {
+            return false;
+        };
+        let track = track.borrow();
+        let Some(known) = track.as_ref() else {
+            return false;
+        };
+        for (index, word) in words.iter_mut().enumerate() {
+            let address = offset + index as u32 * 4;
+            if let Some(&(_, exact)) = known.writes.iter().find(|item| item.0 == address) {
+                *word = exact;
+            } else if let Some(base) = &known.base {
+                let address = address as usize;
+                *word = u32::from_le_bytes(base[address..address + 4].try_into().unwrap());
+            } else {
+                return false;
+            }
+        }
+        true
     }
 
     pub fn accept_readback(&self, revision: u64, bytes: Rc<[u8]>) -> bool {
@@ -97,9 +232,15 @@ impl BufferMemory {
             return false;
         }
         *self.0.cpu.borrow_mut() = Some(bytes);
+        self.discard_known_words();
         true
     }
 }
+
+#[cfg(test)]
+#[allow(dead_code)]
+#[path = "../../../tests/support/dxbc.rs"]
+mod dxbc_fixture;
 
 #[cfg(test)]
 mod tests {
@@ -116,5 +257,65 @@ mod tests {
         assert!(!memory.accept_readback(written, Rc::from([4, 3, 2, 1])));
         assert_eq!(&*captured, &[1, 2, 3, 4]);
         assert_eq!(&*memory.cpu_contents().unwrap(), &[5, 6, 7, 8]);
+    }
+
+    #[test]
+    fn exact_dispatch_words_follow_the_view_and_buffer_revision() {
+        use crate::shaders::dxbc::ComputeShader;
+        let initial = [0u32, 1, 22, 3]
+            .into_iter()
+            .flat_map(u32::to_le_bytes)
+            .collect::<Rc<[u8]>>();
+        let memory = BufferMemory::new_indirect(initial);
+        assert!(memory.tracks_indirect_words());
+        let shader = ComputeShader::parse(&dxbc_fixture::compute_fill_shader_from(7)).unwrap();
+        let atomic =
+            ComputeShader::parse(&dxbc_fixture::compute_structured_atomic_shader()).unwrap();
+        let first = shader.indirect_writes(0, [1, 1, 1], 0, 4).unwrap();
+        let last = shader.indirect_writes(0, [1, 1, 1], 8, 8).unwrap();
+        assert!(shader.indirect_writes(0, [1, 2, 1], 0, 4).is_none());
+        assert!(atomic.indirect_writes(0, [1, 1, 1], 0, 4).is_none());
+        memory.mark_gpu_word_writes(first);
+        let written = memory.mark_gpu_word_writes(last);
+        let mut words = [0; 4];
+        assert!(memory.cpu_contents().is_none());
+        assert!(memory.read_known_words(0, &mut words));
+        assert_eq!(words, [7, 1, 7, 8]);
+        memory.mark_gpu_write();
+        assert!(!memory.read_known_words(0, &mut words));
+        assert!(!memory.accept_readback(written, Rc::from([0; 16])));
+        memory.mark_gpu_word_writes([(4, 31)]);
+        assert!(memory.read_known_words(4, &mut words[..1]));
+        assert_eq!(words[0], 31);
+        assert!(!memory.read_known_words(0, &mut words));
+    }
+
+    #[test]
+    fn exact_copies_preserve_untouched_words_and_unknown_copies_invalidate() {
+        let source = BufferMemory::new(Rc::from([4, 0, 0, 0, 5, 0, 0, 0]));
+        let first = BufferMemory::new_indirect(Rc::from([8, 0, 0, 0, 9, 0, 0, 0]));
+        let second = BufferMemory::new_indirect(Rc::from([10, 0, 0, 0, 11, 0, 0, 0]));
+        first.mark_gpu_word_copy(&source, 4, 0, 4);
+        second.mark_gpu_word_copy(&first, 0, 4, 4);
+        let mut words = [0; 2];
+        assert!(second.cpu_contents().is_none());
+        assert!(second.read_known_words(0, &mut words));
+        assert_eq!(words, [10, 5]);
+        source.mark_gpu_write();
+        second.mark_gpu_word_copy(&source, 0, 0, 4);
+        assert!(!second.read_known_words(0, &mut words));
+    }
+
+    #[test]
+    fn a_sparse_write_releases_a_large_indirect_upload() {
+        let upload = Rc::<[u8]>::from(vec![0; MAX_SNAPSHOT_BYTES as usize + 4]);
+        let weak = Rc::downgrade(&upload);
+        let memory = BufferMemory::new_indirect(upload);
+        memory.mark_gpu_word_writes([(0, 9)]);
+        assert!(weak.upgrade().is_none());
+        let mut word = [0];
+        assert!(memory.read_known_words(0, &mut word));
+        assert_eq!(word, [9]);
+        assert!(!memory.read_known_words(4, &mut word));
     }
 }

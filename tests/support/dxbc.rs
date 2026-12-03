@@ -423,6 +423,18 @@ pub fn compute_fill_shader_from(origin: u32) -> Vec<u8> {
 }
 
 #[allow(dead_code)]
+pub fn compute_store_raw_word(value: u32) -> Vec<u8> {
+    #[rustfmt::skip]
+    let instructions = [
+        0x0300_009d, 0x0011_e000, 0, // dcl_uav_raw u0
+        0x0400_009b, 1, 1, 1, // dcl_thread_group
+        0x0700_00a6, 0x0011_e012, 0, 0x0000_4001, 0, 0x0000_4001, value,
+        0x0100_003e, // ret
+    ];
+    shader(0x0005_0050, &[], &[], &instructions)
+}
+
+#[allow(dead_code)]
 pub fn compute_group_statistics_shader() -> Vec<u8> {
     shader(0x0005_0050, &[], &[], &[0x0400_009b, 3, 4, 5, 0x0100_003e])
 }

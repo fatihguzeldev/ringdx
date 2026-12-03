@@ -112,11 +112,23 @@ impl Renderer {
     }
 
     pub(super) fn mark_buffer_memory_written(&mut self, memory: &BufferMemory) {
+        self.set_buffer_revision(memory, memory.mark_gpu_write());
+    }
+
+    fn set_buffer_revision(&mut self, memory: &BufferMemory, revision: u64) {
         self.modern_buffers
             .entries
             .get_mut(&memory.id())
             .unwrap()
-            .revision = memory.mark_gpu_write();
+            .revision = revision;
+    }
+
+    pub(super) fn mark_buffer_words_written(
+        &mut self,
+        memory: &BufferMemory,
+        words: impl IntoIterator<Item = (u32, u32)>,
+    ) {
+        self.set_buffer_revision(memory, memory.mark_gpu_word_writes(words));
     }
 
     pub(super) fn clear_buffer_memory(
@@ -284,10 +296,10 @@ impl Renderer {
         let dest_buffer = self.realize_buffer_memory(dest)?;
         self.flush()?;
         let mut encoder = self.device.create_command_encoder(&Default::default());
-        if predicate.is_none()
+        let aligned_copy = predicate.is_none()
             && (source_offset | dest_offset | size)
-                .is_multiple_of(wgpu::COPY_BUFFER_ALIGNMENT as u32)
-        {
+                .is_multiple_of(wgpu::COPY_BUFFER_ALIGNMENT as u32);
+        if aligned_copy {
             encoder.copy_buffer_to_buffer(
                 &source_buffer,
                 source_offset.into(),
@@ -305,7 +317,12 @@ impl Renderer {
             )?;
         }
         self.queue.submit([encoder.finish()]);
-        self.mark_buffer_memory_written(dest);
+        if aligned_copy && dest.tracks_indirect_words() {
+            let revision = dest.mark_gpu_word_copy(source, source_offset, dest_offset, size);
+            self.set_buffer_revision(dest, revision);
+        } else {
+            self.mark_buffer_memory_written(dest);
+        }
         Ok(())
     }
 

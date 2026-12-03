@@ -296,6 +296,8 @@ pub struct ComputeShader {
     samplers: Vec<SamplerUse>,
     pairs: Vec<SamplePair>,
     uses_texture_load: bool,
+    #[cfg(any(test, target_arch = "wasm32"))]
+    indirect_write: Option<tokens::indirect_writes::IndirectWrite>,
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -374,6 +376,8 @@ impl ComputeShader {
             workgroup_storage_bytes: (shader.program.shared_words
                 + shader.program.fence_scratch_words())
                 * 4,
+            #[cfg(any(test, target_arch = "wasm32"))]
+            indirect_write: tokens::indirect_writes::IndirectWrite::analyze(&shader.program),
             storage_textures: shader.program.storage_textures,
             constants: shader.program.constants,
             storage: shader.program.storage,
@@ -483,6 +487,30 @@ impl ComputeShader {
 
     pub fn workgroup_storage_bytes(&self) -> u32 {
         self.workgroup_storage_bytes
+    }
+
+    #[cfg(any(test, target_arch = "wasm32"))]
+    pub(crate) fn indirect_writes(
+        &self,
+        slot: u32,
+        groups: [u32; 3],
+        view_offset: u32,
+        size: u32,
+    ) -> Option<impl Iterator<Item = (u32, u32)> + '_> {
+        let write = self
+            .indirect_write
+            .as_ref()
+            .filter(|write| write.slot == slot)?;
+        let [x, y, z] = self.workgroup_size;
+        write.words(
+            [
+                groups[0].checked_mul(x)?,
+                groups[1].checked_mul(y)?,
+                groups[2].checked_mul(z)?,
+            ],
+            view_offset,
+            size,
+        )
     }
 
     pub fn constant_buffers(&self) -> &[ComputeConstantBuffer] {
@@ -881,6 +909,8 @@ impl Shader {
                 samplers: self.program.samplers.clone(),
                 pairs: self.program.sample_pairs.clone(),
                 uses_texture_load: self.uses_texture_load(),
+                #[cfg(any(test, target_arch = "wasm32"))]
+                indirect_write: None,
                 #[cfg(target_arch = "wasm32")]
                 storage_suffix: 0,
                 storage_textures: Vec::new(),

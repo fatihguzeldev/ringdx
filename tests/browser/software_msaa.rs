@@ -173,7 +173,7 @@ impl Probe {
 
         let one_sample = device.create_render_target_view(&resolved).map_err(js)?;
         let query = device.create_occlusion_query().map_err(js)?;
-        for (target, expected, expected_reads) in [(&one_sample, 4, 1), (&rtv, 32, 0), (&rtv, 0, 1)] {
+        for (target, expected, asynchronous) in [(&one_sample, 4, true), (&rtv, 32, false), (&rtv, 0, true)] {
             if expected == 0 {
                 let clear_count = device.create_compute_shader(&modern_shader_bytes::compute_fill_shader_from(0)).map_err(js)?;
                 ctx.set_compute_shader(Some(&clear_count)).map_err(js)?;
@@ -185,14 +185,14 @@ impl Probe {
             ctx.set_blend_state(None, None, u32::MAX).map_err(js)?;
             ctx.begin_occlusion_query(&query).map_err(js)?;
             let reads = renderer.statistics().readbacks;
-            if expected_reads != 0 {
+            if asynchronous {
                 ctx.draw_instanced_indirect_with_readback(renderer, &arguments, 4).await
             } else {
                 ctx.draw_instanced_indirect(renderer, &arguments, 4)
             }.map_err(|err| js(format!("Numeric indirect samples {expected}: {err:?}")))?;
             let actual_reads = renderer.statistics().readbacks - reads;
-            if actual_reads != expected_reads {
-                return Err(js(format!("Numeric indirect samples {expected}: {actual_reads} argument reads, expected {expected_reads}")));
+            if actual_reads != 0 {
+                return Err(js(format!("Software indirect draw for {expected} samples mapped its arguments {actual_reads} times")));
             }
             ctx.end_occlusion_query(renderer, &query).map_err(js)?;
             renderer.wait().await.map_err(js)?;

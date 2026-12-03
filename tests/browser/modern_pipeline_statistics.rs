@@ -293,19 +293,19 @@ impl Probe {
         context.dispatch(renderer, [1, 1, 1]).map_err(js)?;
         context.set_compute_unordered_access_view(0, None).map_err(js)?;
         let query = device.create_pipeline_statistics_query().map_err(js)?;
-        for (auto, expected_reads) in [(true, 0), (false, 1), (false, 0)] {
+        for (auto, asynchronous) in [(true, false), (false, true), (false, false)] {
             context.begin_pipeline_statistics(&query).map_err(js)?;
             let reads = renderer.statistics().readbacks;
             if auto {
                 context.draw_auto(renderer).map_err(js)?;
-            } else if expected_reads != 0 {
+            } else if asynchronous {
                 context.draw_instanced_indirect_with_readback(renderer, &arguments, 4).await.map_err(js)?;
             } else {
                 context.draw_instanced_indirect(renderer, &arguments, 4).map_err(js)?;
             }
             let actual_reads = renderer.statistics().readbacks - reads;
-            if actual_reads != expected_reads {
-                return Err(js(format!("Measured indirect draw (DrawAuto={auto}): {actual_reads} argument reads, expected {expected_reads}")));
+            if actual_reads != 0 {
+                return Err(js(format!("Measured indirect draw (DrawAuto={auto}) mapped its arguments {actual_reads} times")));
             }
             context.end_pipeline_statistics(renderer, &query).map_err(js)?;
             renderer.wait().await.map_err(js)?;

@@ -186,8 +186,8 @@ impl Probe {
         ).map_err(js)?;
         let statistics = device.create_pipeline_statistics_query().map_err(js)?;
         for (rewritten, draws) in [
-            (false, &[(false, 1), (true, 1), (false, 0), (true, 0)][..]),
-            (true, &[(false, 1), (false, 0)][..]),
+            (false, &[(false, true), (true, true), (false, false), (true, false)][..]),
+            (true, &[(false, true), (false, false)][..]),
         ] {
             if rewritten {
                 let first_vertex = device.create_buffer_unordered_access_view(&arguments, 2..3).map_err(js)?;
@@ -198,19 +198,25 @@ impl Probe {
                 context.set_compute_unordered_access_view(0, None).map_err(js)?;
                 context.set_compute_shader(None).map_err(js)?;
             }
-            for &(indexed, expected_reads) in draws {
+            for &(indexed, asynchronous) in draws {
                 context.clear_render_target_view(renderer, &target, [0., 0., 1., 1.]).map_err(js)?;
                 context.begin_pipeline_statistics(&statistics).map_err(js)?;
                 let reads = renderer.statistics().readbacks;
                 if indexed {
                     context.set_index_buffer(Some(&indices), IndexWidth::U16, 0).map_err(js)?;
-                    context.draw_indexed_instanced_indirect_with_readback(renderer, &arguments, 16).await
-                } else {
+                    if asynchronous {
+                        context.draw_indexed_instanced_indirect_with_readback(renderer, &arguments, 16).await
+                    } else {
+                        context.draw_indexed_instanced_indirect(renderer, &arguments, 16)
+                    }
+                } else if asynchronous {
                     context.draw_instanced_indirect_with_readback(renderer, &arguments, 0).await
+                } else {
+                    context.draw_instanced_indirect(renderer, &arguments, 0)
                 }.map_err(|err| js(format!("geometry indirect draw (indexed={indexed}): {err:?}")))?;
                 let reads = renderer.statistics().readbacks - reads;
-                if reads != expected_reads {
-                    return Err(js(format!("geometry indirect draw (indexed={indexed}, rewritten={rewritten}) read its arguments {reads} times, expected {expected_reads}")));
+                if reads != 0 {
+                    return Err(js(format!("Geometry indirect draw (indexed={indexed}, rewritten={rewritten}) mapped its GPU-written arguments {reads} times")));
                 }
                 context.end_pipeline_statistics(renderer, &statistics).map_err(js)?;
                 renderer.wait().await.map_err(js)?;

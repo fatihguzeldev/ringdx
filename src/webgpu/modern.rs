@@ -582,6 +582,11 @@ impl Renderer {
             let end = start + key.size as usize;
             return Some(self.render_indirect_arguments(draw, &bytes[start..end], scopes));
         }
+        let mut packet = [0u32; 5];
+        let words = &mut packet[..key.size as usize / 4];
+        if arguments.read_known_words(key.offset, words) {
+            return Some(self.render_indirect_arguments(draw, bytemuck::cast_slice(words), scopes));
+        }
         let cached = self
             .modern
             .indirect_packets

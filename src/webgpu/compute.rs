@@ -166,7 +166,21 @@ impl Renderer {
             if storage.access == StorageAccess::ReadWrite
                 && let Some(view) = storage_view(dispatch, storage)
             {
-                self.mark_buffer_memory_written(&view.buffer);
+                if view.buffer.tracks_indirect_words()
+                    && view.typed_format.is_none()
+                    && dispatch.predicate.is_none()
+                    && let DispatchGroups::Direct(groups) = dispatch.groups
+                    && let Some(words) = dispatch.shader.indirect_writes(
+                        storage.slot,
+                        groups,
+                        view.offset,
+                        view.size,
+                    )
+                {
+                    self.mark_buffer_words_written(&view.buffer, words);
+                } else {
+                    self.mark_buffer_memory_written(&view.buffer);
+                }
             }
         }
         for binding in dispatch.shader.storage_textures() {

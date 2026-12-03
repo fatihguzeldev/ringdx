@@ -560,7 +560,7 @@ async function run() {
       return createBuffer.call(this, descriptor);
     };
     try {
-      await candidate.verify_modern_tessellation(() => allocations);
+      await verify(candidate, "verify_modern_tessellation", () => allocations);
     } finally {
       GPUDevice.prototype.createBuffer = createBuffer;
     }

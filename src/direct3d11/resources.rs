@@ -312,13 +312,18 @@ impl Device {
             return Err(Error::INVALID_ARGUMENT);
         }
         let bytes = copy_contents(desc.byte_width, initial)?;
+        let memory = if indirect {
+            BufferMemory::new_indirect(bytes)
+        } else {
+            BufferMemory::new(bytes)
+        };
         Ok(Buffer(
             self.clone(),
             Rc::new(BufferStorage {
                 desc,
                 layout,
                 indirect,
-                memory: BufferMemory::new(bytes),
+                memory,
                 stream_cursor: stream_output.then(|| BufferMemory::new(Rc::from([0; 4]))),
                 mapped: Cell::new(false),
             }),

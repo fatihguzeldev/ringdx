@@ -302,8 +302,8 @@ impl Probe {
         context.clear_render_target_view(renderer, &target, blue).map_err(js)?;
         let reads = renderer.statistics().readbacks;
         context.draw_instanced_indirect_with_readback(renderer, &nonindexed_args, 4).await.map_err(js)?;
-        if renderer.statistics().readbacks != reads + 1 {
-            return Err(js("GPU-written nonindexed tessellation did not read one indirect packet"));
+        if renderer.statistics().readbacks != reads {
+            return Err(js("Nonindexed tessellation mapped its GPU-written indirect arguments"));
         }
         context.copy_texture_2d(renderer, &readback, &output).map_err(js)?;
         let map = context.map_texture_2d(renderer, &readback, 0, 0, MapMode::Read).await.map_err(js)?;
@@ -320,6 +320,51 @@ impl Probe {
         let map = context.map_texture_2d(renderer, &readback, 0, 0, MapMode::Read).await.map_err(js)?;
         check_pixels(&map, true)?;
         map.unmap().map_err(js)?;
+
+        let proven_args = device.create_indirect_buffer(
+            BufferDesc { byte_width: 32, bind: BufferBind::UNORDERED_ACCESS, usage: BufferUsage::Default },
+            Some(BufferLayout::Raw),
+            Some(bytemuck::bytes_of(&[0xdeadbeefu32, 0, 0, 0, 0, 2, 1, 4])),
+        ).map_err(|err| js(format!("Raw tessellation indirect buffer: {err:?}")))?;
+        let count_view = device.create_buffer_unordered_access_view(&proven_args, 4..5)
+            .map_err(|err| js(format!("Raw tessellation count view: {err:?}")))?;
+        for (count, right, copied) in [
+            (6u32, [0, 255, 0, 255], false),
+            (3, [0, 0, 255, 255], false),
+            (6, [0, 255, 0, 255], true),
+        ] {
+            if copied {
+                let count_source = device.create_buffer(
+                    BufferDesc { byte_width: 4, bind: BufferBind::VERTEX, usage: BufferUsage::Immutable },
+                    Some(&count.to_le_bytes()),
+                ).map_err(js)?;
+                context.copy_buffer_region_with_renderer(renderer, &proven_args, 16, &count_source, 0..4)
+                    .map_err(|err| js(format!("Tessellation indirect count copy: {err:?}")))?;
+            } else {
+                let cs = device.create_compute_shader(&modern_shader_bytes::compute_store_raw_word(count))
+                    .map_err(|err| js(format!("Raw tessellation count shader: {err:?}")))?;
+                context.set_compute_shader(Some(&cs)).map_err(js)?;
+                context.set_compute_unordered_access_view(0, Some(&count_view)).map_err(js)?;
+                context.dispatch(renderer, [1, 1, 1]).map_err(js)?;
+                context.set_compute_unordered_access_view(0, None).map_err(js)?;
+            }
+            context.clear_render_target_view(renderer, &target, blue).map_err(js)?;
+            let reads = renderer.statistics().readbacks;
+            context.draw_instanced_indirect(renderer, &proven_args, 16)
+                .map_err(|err| js(format!("Tessellation indirect count {count} (copied={copied}): {err:?}")))?;
+            if renderer.statistics().readbacks != reads {
+                return Err(js("Tessellation mapped a provable GPU-written indirect packet"));
+            }
+            context.copy_texture_2d(renderer, &readback, &output).map_err(js)?;
+            let map = context.map_texture_2d(renderer, &readback, 0, 0, MapMode::Read).await.map_err(js)?;
+            for (x, expected) in [(1usize, [255, 0, 0, 0]), (6, right)] {
+                let start = map.row_pitch() as usize + x * 4;
+                if map.bytes().unwrap()[start..start + 4] != expected {
+                    return Err(js(format!("Tessellation reused the wrong indirect revision for count {count} at x={x}")));
+                }
+            }
+            map.unmap().map_err(js)?;
+        }
 
         let indexed_args = indirect_args(&[0xdeadbeef, 0, 2, 1, 1, 4])?;
         let indexed_count = device.create_buffer_unordered_access_view(&indexed_args, 1..2).map_err(js)?;
@@ -353,8 +398,8 @@ impl Probe {
         let commands = deferred.finish_command_list().map_err(js)?;
         let reads = renderer.statistics().readbacks;
         context.execute_command_list_with_readback(renderer, &commands, true).await.map_err(js)?;
-        if renderer.statistics().readbacks != reads + 2 {
-            return Err(js("Deferred GPU-produced tessellation arguments did not resolve in command order"));
+        if renderer.statistics().readbacks != reads {
+            return Err(js("Deferred tessellation mapped its GPU-written indirect arguments"));
         }
         for (image, green) in [(&first_output, false), (&output, true)] {
             context.copy_texture_2d(renderer, &readback, image).map_err(js)?;

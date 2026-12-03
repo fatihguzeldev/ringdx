@@ -833,7 +833,9 @@ async function run() {
     const setBindGroup = GPUComputePassEncoder.prototype.setBindGroup;
     const dispatchIndirect = GPUComputePassEncoder.prototype.dispatchWorkgroupsIndirect;
     const offsets = [];
+    const submittedRanges = [];
     let gpuRanges;
+    let lastSubmit;
     GPUComputePassEncoder.prototype.setBindGroup = function (...args) {
       if (args[0] === 0 && args[2] && args[4] === 1) offsets.push(args[2][0]);
       return setBindGroup.apply(this, args);
@@ -842,19 +844,29 @@ async function run() {
       if (buffer.label === "Direct3D coherent dispatch ranges") gpuRanges++;
       return dispatchIndirect.call(this, buffer, offset);
     };
+    GPUQueue.prototype.submit = function (...args) {
+      if (gpuRanges > lastSubmit) submittedRanges.push(gpuRanges - lastSubmit);
+      lastSubmit = gpuRanges;
+      return submit.apply(this, args);
+    };
     try {
       for (const mode of [0, 1, 2]) {
         offsets.length = 0;
+        submittedRanges.length = 0;
         gpuRanges = 0;
+        lastSubmit = 0;
         await verify(candidate, "verify_d3d11_coherent_compute_ranges", mode, 9, () => mapRequests);
         if (offsets.length < 2 || offsets[0] !== 0 || offsets.some((offset, i) => i && offset <= offsets[i - 1]))
           throw Error(`Ordered dispatch did not advance its GPU range: ${offsets}`);
         if (mode === 2 ? gpuRanges !== offsets.length : gpuRanges !== 0)
           throw Error(`Dispatch mode ${mode} encoded ${gpuRanges} GPU-controlled ordered ranges`);
+        if (mode === 2 && (lastSubmit !== gpuRanges || submittedRanges.some(count => count > 4)))
+          throw Error(`Opaque ordered ranges used invalid submission sizes: ${submittedRanges}`);
       }
     } finally {
       GPUComputePassEncoder.prototype.setBindGroup = setBindGroup;
       GPUComputePassEncoder.prototype.dispatchWorkgroupsIndirect = dispatchIndirect;
+      GPUQueue.prototype.submit = submit;
     }
     await verify(candidate, "verify_d3d11_coherent_compute_ranges", 3, 1, () => mapRequests);
     await verify(candidate, "verify_d3d11_occlusion", () => mapRequests);

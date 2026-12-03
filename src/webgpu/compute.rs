@@ -30,6 +30,7 @@ pub(super) mod typed;
 const BOUNDS_COUNT: usize = COMPUTE_BOUNDS_COUNT;
 const BOUNDS_BYTES: u64 = BOUNDS_COUNT as u64 * 16;
 const COUNTER_SLOTS: usize = 8;
+const ORDERED_RANGES_PER_SUBMISSION: u32 = 4;
 use ranges::{COHERENT_ARGS_BYTES, CoherentGroups, ORDERED_PASSES_PER_COMMAND};
 pub(super) const COUNTER_BYTES: u64 = COUNTER_SLOTS as u64 * 4;
 
@@ -593,11 +594,28 @@ impl Renderer {
         if self.compute.commands.is_empty() {
             return;
         }
+        let submit = |encoder: &mut wgpu::CommandEncoder| {
+            let next = self.device.create_command_encoder(&Default::default());
+            self.queue
+                .submit([std::mem::replace(encoder, next).finish()]);
+        };
         let mut encoder = self.device.create_command_encoder(&Default::default());
         let mut queued = self.compute.commands.iter().peekable();
+        let mut pending = false;
         while let Some(command) = queued.peek() {
             if command.needs_separate_passes() {
-                queued.next().unwrap().encode(&mut encoder);
+                let command = queued.next().unwrap();
+                if command.passes() > ORDERED_RANGES_PER_SUBMISSION {
+                    if pending {
+                        submit(&mut encoder);
+                    }
+                    command.encode_ranges(&mut encoder, submit);
+                    submit(&mut encoder);
+                    pending = false;
+                } else {
+                    command.encode(&mut encoder);
+                    pending = true;
+                }
                 continue;
             }
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
@@ -642,8 +660,11 @@ impl Renderer {
                 }
                 command.dispatch(&mut pass, 0);
             }
+            pending = true;
         }
-        self.queue.submit([encoder.finish()]);
+        if pending {
+            self.queue.submit([encoder.finish()]);
+        }
         self.compute.commands.clear();
         self.compute.extra_ordered_passes = 0;
     }
@@ -723,6 +744,14 @@ impl Command {
     }
 
     pub(super) fn encode(&self, encoder: &mut wgpu::CommandEncoder) {
+        self.encode_ranges(encoder, |_| {});
+    }
+
+    fn encode_ranges(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        mut submit: impl FnMut(&mut wgpu::CommandEncoder),
+    ) {
         if let Some(groups) = &self.coherent_groups {
             groups.prepare(encoder);
         }
@@ -739,6 +768,9 @@ impl Command {
             counters.transfer(encoder, true);
         }
         for range in 0..self.passes() {
+            if range != 0 && range.is_multiple_of(ORDERED_RANGES_PER_SUBMISSION) {
+                submit(encoder);
+            }
             let mut pass = encoder.begin_compute_pass(&Default::default());
             pass.set_pipeline(&self.pipeline);
             self.bind_arguments(&mut pass, range);

@@ -249,6 +249,50 @@ fn window_extent_is_used_for_zero_dimensions_and_discard_exposes_only_zero() {
 }
 
 #[test]
+fn resize_publishes_flags_with_the_compatible_back_buffer_generation() {
+    let mut renderer = Cpu::default();
+    let factory = Factory::new(vec![AdapterDesc::new(1)]).unwrap();
+    let device = Device::new(factory.enum_adapter(0).unwrap(), &renderer);
+    let desc = SwapChainDesc {
+        width: 2,
+        height: 2,
+        format: PixelFormat::Argb8888,
+        buffer_count: 2,
+        effect: SwapEffect::Sequential,
+        output: Output::Headless,
+    };
+    let flags = GDI_COMPATIBLE | ALLOW_MODE_SWITCH;
+    let mut chain = ready(factory.create_swap_chain_with_details(
+        &device,
+        &mut renderer,
+        desc,
+        SwapChainDetails {
+            flags,
+            ..Default::default()
+        },
+    ))
+    .unwrap();
+    assert!(chain.get_buffer(0).unwrap().is_gdi_compatible());
+    assert!(!chain.get_buffer(1).unwrap().is_gdi_compatible());
+    let change = ResizeBuffers {
+        format: Some(PixelFormat::Abgr8888),
+        ..resize()
+    };
+    assert_eq!(
+        ready(chain.resize_buffers_with_flags(&mut renderer, change, flags)),
+        Err(Error::INVALID_CALL)
+    );
+    assert_eq!(chain.desc(), desc);
+    assert_eq!(chain.details().flags, flags);
+    assert_eq!(chain.generation(), 1);
+    ready(chain.resize_buffers_with_flags(&mut renderer, change, NONPREROTATED)).unwrap();
+    assert_eq!(chain.desc().format, PixelFormat::Abgr8888);
+    assert_eq!(chain.details().flags, NONPREROTATED);
+    assert_eq!(chain.generation(), 2);
+    assert!(!chain.get_buffer(0).unwrap().is_gdi_compatible());
+}
+
+#[test]
 fn present_rotates_storage_without_changing_the_identity_of_held_sequential_views() {
     let mut renderer = Cpu::default();
     let mut chain = create(

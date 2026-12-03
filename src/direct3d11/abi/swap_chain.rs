@@ -59,7 +59,7 @@ pub(super) fn get_desc(host: &mut impl Host, address: u64, chain: &dxgi::SwapCha
         details.scanline_ordering,
         details.scaling,
         details.samples,
-        0,
+        details.sample_pattern as u32,
         details.usage,
         desc.buffer_count,
     ];

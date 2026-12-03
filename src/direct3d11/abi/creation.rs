@@ -5,7 +5,7 @@ use crate::{
         creation::{self as d3d11, CreatedDevice, CreatedSwapChain, DeviceOutputs, DeviceRequest},
     },
     dxgi::{self, Output, SwapChainDesc, SwapChainDetails, SwapEffect},
-    graphics::{PixelFormat, Renderer},
+    graphics::{PixelFormat, Renderer, modern::SamplePattern},
 };
 use std::{cell::RefCell, rc::Rc};
 
@@ -280,6 +280,15 @@ pub(super) fn swap_chain_layout(host: &impl Host) -> (usize, usize) {
     }
 }
 
+pub(super) fn validate_swap_chain_flags(host: &impl Host, flags: u32) -> Result<()> {
+    if flags & !dxgi::BASE_SWAP_CHAIN_FLAGS != 0
+        || flags & dxgi::GDI_COMPATIBLE != 0 && !host.dxgi_gdi_available()
+    {
+        return Err(Error::UNSUPPORTED);
+    }
+    Ok(())
+}
+
 pub(super) fn swap_chain_desc(host: &impl Host, address: u64) -> Result<GuestSwapChainDesc> {
     let (window_offset, size) = swap_chain_layout(host);
     let pointer_bytes = memory::pointer_bytes(host);
@@ -289,9 +298,9 @@ pub(super) fn swap_chain_desc(host: &impl Host, address: u64) -> Result<GuestSwa
     let word = |offset| memory::at_u32(&bytes, offset);
     let window = memory::at_pointer(host, &bytes, window_offset);
     let tail = window_offset + pointer_bytes;
-    if word(32) != 0 || word(tail + 8) != 0 {
-        return Err(Error::UNSUPPORTED);
-    }
+    let sample_pattern = SamplePattern::from_quality(word(32)).ok_or(Error::INVALID_CALL)?;
+    let flags = word(tail + 8);
+    validate_swap_chain_flags(host, flags)?;
     const SHADER_INPUT: u32 = 0x10;
     const RENDER_TARGET_OUTPUT: u32 = 0x20;
     const BACK_BUFFER: u32 = 0x40;
@@ -327,8 +336,9 @@ pub(super) fn swap_chain_desc(host: &impl Host, address: u64) -> Result<GuestSwa
             scanline_ordering: word(20),
             scaling: word(24),
             samples: word(28),
+            sample_pattern,
             usage,
-            flags: word(tail + 8),
+            flags,
         },
     })
 }

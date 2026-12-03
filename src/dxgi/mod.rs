@@ -66,6 +66,7 @@ pub(crate) use swap_chain::SwapChainDetails;
 pub use swap_chain::present::{
     PRESENT_DO_NOT_SEQUENCE, PRESENT_RESTART, PRESENT_TEST, PresentStatus,
 };
+pub(crate) use swap_chain::{BASE_SWAP_CHAIN_FLAGS, GDI_COMPATIBLE};
 pub use swap_chain::{
     BackBuffer, OffscreenFrame, Output, ResizeBuffers, SwapChain, SwapChainDesc, SwapEffect,
 };

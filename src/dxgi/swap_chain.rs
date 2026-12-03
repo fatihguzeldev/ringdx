@@ -1,11 +1,16 @@
 use super::{Device, Error, Factory, FullscreenState, Result};
-use crate::graphics::{Image, PixelFormat, Renderer};
+use crate::graphics::{Image, PixelFormat, Renderer, modern::SamplePattern};
 use std::{cell::Cell, rc::Rc};
 
 pub(super) mod present;
 use present::PresentState;
 mod frame;
 pub use frame::OffscreenFrame;
+
+pub(crate) const NONPREROTATED: u32 = 1;
+pub(crate) const ALLOW_MODE_SWITCH: u32 = 2;
+pub(crate) const GDI_COMPATIBLE: u32 = 4;
+pub(crate) const BASE_SWAP_CHAIN_FLAGS: u32 = NONPREROTATED | ALLOW_MODE_SWITCH | GDI_COMPATIBLE;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SwapEffect {
@@ -35,6 +40,7 @@ pub(crate) struct SwapChainDetails {
     pub scanline_ordering: u32,
     pub scaling: u32,
     pub samples: u32,
+    pub sample_pattern: SamplePattern,
     pub usage: u32,
     pub flags: u32,
 }
@@ -46,6 +52,7 @@ impl Default for SwapChainDetails {
             scanline_ordering: 0,
             scaling: 0,
             samples: 1,
+            sample_pattern: SamplePattern::Default,
             usage: 0x20,
             flags: 0,
         }
@@ -67,6 +74,8 @@ pub struct BackBuffer {
     device: Device,
     index: usize,
     usage: u32,
+    flags: u32,
+    sample_pattern: SamplePattern,
 }
 
 impl BackBuffer {
@@ -104,6 +113,14 @@ impl BackBuffer {
 
     pub(crate) fn render_target(&self) -> bool {
         self.usage & 0x20 != 0
+    }
+
+    pub(crate) fn is_gdi_compatible(&self) -> bool {
+        self.index == 0 && self.flags & GDI_COMPATIBLE != 0
+    }
+
+    pub(crate) fn sample_pattern(&self) -> SamplePattern {
+        self.sample_pattern
     }
 
     pub fn same_object(&self, other: &Self) -> bool {
@@ -231,6 +248,8 @@ impl SwapChain {
             device: self.device.clone(),
             index,
             usage: self.details.usage,
+            flags: self.details.flags,
+            sample_pattern: self.details.sample_pattern,
         })
     }
 
@@ -247,9 +266,23 @@ impl SwapChain {
         renderer: &mut impl Renderer,
         request: ResizeBuffers,
     ) -> Result<()> {
+        self.resize_buffers_with_flags(renderer, request, self.details.flags)
+            .await
+    }
+
+    pub(crate) async fn resize_buffers_with_flags(
+        &mut self,
+        renderer: &mut impl Renderer,
+        request: ResizeBuffers,
+        flags: u32,
+    ) -> Result<()> {
         self.device.check_renderer(renderer)?;
         self.check_replaceable()?;
         let generation = self.generation.checked_add(1).ok_or(Error::OUT_OF_MEMORY)?;
+        let details = SwapChainDetails {
+            flags,
+            ..self.details
+        };
         let desc = checked_desc(
             renderer,
             SwapChainDesc {
@@ -264,12 +297,13 @@ impl SwapChain {
                 output: self.output,
                 ..self.desc
             },
-            self.details,
+            details,
         )?;
         let buffers = prepare(&self.device, renderer, desc, self.details.samples).await?;
         self.check_replaceable()?;
         self.buffers = buffers;
         self.desc = desc;
+        self.details = details;
         self.generation = generation;
         self.presentation.has_current = false;
         Ok(())
@@ -289,6 +323,15 @@ fn checked_desc(
     mut desc: SwapChainDesc,
     details: SwapChainDetails,
 ) -> Result<SwapChainDesc> {
+    if details.flags & !BASE_SWAP_CHAIN_FLAGS != 0 {
+        return Err(Error::UNSUPPORTED);
+    }
+    if details.scanline_ordering > 3
+        || details.scaling > 2
+        || details.refresh[0] != 0 && details.refresh[1] == 0
+    {
+        return Err(Error::INVALID_CALL);
+    }
     if let Output::Window { handle, extent } = desc.output {
         if handle == 0 {
             return Err(Error::INVALID_CALL);
@@ -317,7 +360,20 @@ fn checked_desc(
     {
         return Err(Error::UNSUPPORTED);
     }
-    if details.samples == 0 || details.samples > 1 && desc.effect != SwapEffect::Discard {
+    if details.samples == 0
+        || details.samples > 1 && desc.effect != SwapEffect::Discard
+        || details.samples == 1 && details.sample_pattern != SamplePattern::Default
+    {
+        return Err(Error::INVALID_CALL);
+    }
+    if details.flags & GDI_COMPATIBLE != 0
+        && (details.samples != 1
+            || details.usage & 0x20 == 0
+            || !matches!(
+                desc.format,
+                PixelFormat::Argb8888 | PixelFormat::Argb8888Srgb
+            ))
+    {
         return Err(Error::INVALID_CALL);
     }
     if details.samples > 1 {

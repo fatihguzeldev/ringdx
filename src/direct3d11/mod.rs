@@ -339,6 +339,7 @@ impl TextureStorage {
     fn sample_pattern(&self) -> SamplePattern {
         match self {
             Self::Owned(owned) => owned.sample_pattern,
+            Self::BackBuffer(buffer) => buffer.sample_pattern(),
             _ => SamplePattern::Default,
         }
     }

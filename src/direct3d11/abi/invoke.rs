@@ -272,16 +272,15 @@ impl Process {
             );
         }
         args.count(5)?;
-        if args.u32(4) != 0 {
-            return Err(Error::UNSUPPORTED);
-        }
+        let flags = args.u32(4);
+        creation::validate_swap_chain_flags(host, flags)?;
         let format = if args.u32(3) == 0 {
             None
         } else {
             Some(creation::format(args.u32(3))?)
         };
         chain
-            .resize_buffers(
+            .resize_buffers_with_flags(
                 renderer,
                 dxgi::ResizeBuffers {
                     buffer_count: args.u32(0),
@@ -289,6 +288,7 @@ impl Process {
                     height: args.u32(2),
                     format,
                 },
+                flags,
             )
             .await?;
         Ok(0)

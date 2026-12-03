@@ -75,7 +75,7 @@ pub(in crate::shaders::dxbc) fn link(
         [PixelBufferArena; 3],
         u32,
     ),
-    geometry: Option<(&Shader, InputTopology)>,
+    geometry: Option<(&Shader, InputTopology, PixelBufferArena)>,
     capture: bool,
 ) -> (String, String) {
     let empty = Shader::empty_pixel();
@@ -83,7 +83,7 @@ pub(in crate::shaders::dxbc) fn link(
     let numeric: Vec<_> = [pixel, vertex, domain]
         .into_iter()
         .chain(phases.iter().map(|phase| &phase.shader))
-        .chain(geometry.map(|(shader, _)| shader))
+        .chain(geometry.map(|(shader, _, _)| shader))
         .collect();
     let mut source = String::new();
     let fragment = if capture {
@@ -131,7 +131,7 @@ pub(in crate::shaders::dxbc) fn link(
     ]
     .into_iter()
     .zip(
-        crate::shaders::dxbc::RESIDENT_TESSELLATION_SRV_BASES
+        crate::shaders::dxbc::RESIDENT_STAGE_SRV_BASES
             .into_iter()
             .zip(stage_buffers.into_iter().skip(1)),
     ) {
@@ -186,7 +186,7 @@ pub(in crate::shaders::dxbc) fn link(
         ));
     }
     if capture {
-        let (geometry, topology) = geometry.unwrap();
+        let (geometry, topology, _) = geometry.unwrap();
         super::geometry_demand::emit_domain_geometry(&mut source, geometry, topology, domain);
         source = pack_stage_constants(
             source,
@@ -199,8 +199,14 @@ pub(in crate::shaders::dxbc) fn link(
         source.push_str(include_str!("../../../graphics/stream_output_demand.wgsl"));
         source.push_str(include_str!("geometry_stream_output.wgsl"));
         source.push_str(include_str!("geometry_stream_tessellated.wgsl"));
-    } else if let Some((geometry, topology)) = geometry {
-        super::geometry_demand::emit_composed_resident(&mut source, geometry, topology, domain);
+    } else if let Some((geometry, topology, mode)) = geometry {
+        super::geometry_demand::emit_composed_resident(
+            &mut source,
+            geometry,
+            topology,
+            domain,
+            mode,
+        );
     } else {
         source.push_str(include_str!(
             "../../../webgpu/tessellation/mesh_resident_draw.wgsl"
@@ -268,6 +274,7 @@ pub(in crate::shaders::dxbc) fn link_capture(
         || !demand_vertex_has_only_ids(vertex)
         || !demand_stage_uses_only_constants(vertex)
         || !demand_stage_uses_only_constants(domain)
+        || !demand_stage_uses_only_constants(geometry.0)
         || !patch
             .phases
             .iter()
@@ -283,7 +290,7 @@ pub(in crate::shaders::dxbc) fn link_capture(
             None,
             patch,
             (PixelBufferArena::Direct, [PixelBufferArena::Direct; 3], 0),
-            Some(geometry),
+            Some((geometry.0, geometry.1, PixelBufferArena::Direct)),
             true,
         )
         .1,

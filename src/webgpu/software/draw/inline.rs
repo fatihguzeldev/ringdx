@@ -1,11 +1,11 @@
 use super::{Renderer, Result, uniform};
 use crate::{
     graphics::{
-        modern::{BufferData, Draw, StorageView, TessellationDraw, VertexFormat, VertexInput},
+        modern::{BufferData, Draw, StorageView, VertexFormat, VertexInput},
         programmable::{Assembly, IndexWidth},
     },
     shaders::dxbc::{
-        BUFFER_SRV_PAGE_EDGE, BUFFER_SRV_SLOTS, PixelBufferArena, RESIDENT_TESSELLATION_SRV_BASES,
+        BUFFER_SRV_PAGE_EDGE, BUFFER_SRV_SLOTS, PixelBufferArena, RESIDENT_STAGE_SRV_BASES,
         ResourceStage, STORAGE_BOUNDS_BINDING, Shader, StorageUse, SystemValue, raster_srv_binding,
     },
     webgpu::{
@@ -152,8 +152,8 @@ pub(super) struct DrawBindings {
     params: Option<wgpu::Buffer>,
     arena: Option<Rc<InlineArena>>,
     vertex_buffers: Option<StageBuffers>,
-    tessellation_buffers: [Option<StageBuffers>; 2],
-    geometry_constants: Option<capture_buffers::Arena>,
+    stage_buffers: [Option<StageBuffers>; 3],
+    geometry_constants: Option<wgpu::Buffer>,
 }
 
 enum StageBuffers {
@@ -179,19 +179,36 @@ pub(super) fn vertex_buffer_inputs<'a>(
 
 type StageBufferInputs<'a> = (ResourceStage, &'a [StorageUse], &'a [Option<StorageView>]);
 
-pub(super) fn tessellation_buffer_inputs(draw: TessellationDraw<'_>) -> [StageBufferInputs<'_>; 2] {
-    [
-        (
-            ResourceStage::Hull,
-            draw.pipeline.hull.storage_buffers(),
-            draw.hull_buffers,
-        ),
-        (
-            ResourceStage::Domain,
-            draw.pipeline.domain.storage_buffers(),
-            draw.domain_buffers,
-        ),
-    ]
+pub(super) fn resident_stage_buffer_inputs<'a>(draw: &Draw<'a>) -> [StageBufferInputs<'a>; 3] {
+    let hull = draw
+        .tessellation
+        .map_or((ResourceStage::Hull, &[][..], &[][..]), |tessellation| {
+            (
+                ResourceStage::Hull,
+                tessellation.pipeline.hull.storage_buffers(),
+                tessellation.hull_buffers,
+            )
+        });
+    let domain =
+        draw.tessellation
+            .map_or((ResourceStage::Domain, &[][..], &[][..]), |tessellation| {
+                (
+                    ResourceStage::Domain,
+                    tessellation.pipeline.domain.storage_buffers(),
+                    tessellation.domain_buffers,
+                )
+            });
+    let geometry = draw
+        .geometry
+        .and_then(|geometry| {
+            Some((
+                ResourceStage::Geometry,
+                geometry.pipeline.stage.shader()?.storage_buffers(),
+                geometry.shader_resources,
+            ))
+        })
+        .unwrap_or((ResourceStage::Geometry, &[], &[]));
+    [hull, domain, geometry]
 }
 
 pub(super) fn direct_vertex_buffers_fit(limits: &wgpu::Limits) -> bool {
@@ -230,7 +247,7 @@ impl DrawBindings {
         draw: &Draw<'_>,
         source: &wgpu::Buffer,
         offset: u64,
-        (mode, buffer_modes): (Mode, [PixelBufferArena; 4]),
+        (mode, buffer_modes): (Mode, [PixelBufferArena; 5]),
     ) -> Result<Self> {
         let size = if draw.indices.is_some() { 20 } else { 16 };
         let aligned = offset.is_multiple_of(u64::from(
@@ -268,26 +285,36 @@ impl DrawBindings {
             params: None,
             arena: None,
             vertex_buffers: None,
-            tessellation_buffers: [None, None],
+            stage_buffers: [None, None, None],
             geometry_constants: None,
         };
         let geometry = matches!(mode, Mode::Geometry { .. }) || mode.composed_geometry();
-        if geometry {
-            let sources = geometry_constants(draw)
-                .map(|(memory, size)| Ok((renderer.compute_uniform(memory, size)?, size)))
-                .collect::<Result<Vec<_>>>()?;
-            if !sources.is_empty() {
-                let arena = renderer.compute_buffer_arena(
-                    ResourceStage::Geometry,
-                    std::iter::empty(),
-                    &[],
-                    sources,
-                    &mut [],
-                    capture_buffers::Paging::Disabled,
-                )?;
-                arena.gather(encoder);
-                bindings.geometry_constants = Some(arena);
+        let constants_bytes = if geometry {
+            geometry_constant_bytes(draw)
+        } else {
+            0
+        };
+        if constants_bytes != 0 {
+            let cache = &mut renderer.software.draw.geometry_constant_arena;
+            if cache
+                .as_ref()
+                .is_none_or(|buffer| buffer.size() < constants_bytes)
+            {
+                *cache = Some(renderer.device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("Direct3D resident geometry constants"),
+                    size: constants_bytes,
+                    usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                }));
             }
+            let arena = cache.as_ref().unwrap().clone();
+            let mut offset = 0;
+            for (memory, size) in geometry_constants(draw) {
+                let source = renderer.compute_uniform(memory, size)?;
+                encoder.copy_buffer_to_buffer(&source, 0, &arena, offset, size);
+                offset += size;
+            }
+            bindings.geometry_constants = Some(arena);
         }
         let (declarations, views) = vertex_buffer_inputs(draw);
         if !declarations.is_empty() && (!geometry || mode.composed_geometry()) {
@@ -322,18 +349,14 @@ impl DrawBindings {
                 }
             });
         }
-        if let Some(tessellation) = draw
-            .tessellation
-            .filter(|_| matches!(mode, Mode::Tessellation { .. }))
-        {
-            for (i, (stage, declarations, views)) in tessellation_buffer_inputs(tessellation)
-                .into_iter()
-                .enumerate()
+        if geometry || matches!(mode, Mode::Tessellation { .. }) {
+            for (i, (stage, declarations, views)) in
+                resident_stage_buffer_inputs(draw).into_iter().enumerate()
             {
                 if declarations.is_empty() {
                     continue;
                 }
-                let base = RESIDENT_TESSELLATION_SRV_BASES[i];
+                let base = RESIDENT_STAGE_SRV_BASES[i];
                 let slots = [base, base + BUFFER_SRV_SLOTS as u32];
                 let mode = buffer_modes[2 + i];
                 let buffers = if mode == PixelBufferArena::Direct {
@@ -364,7 +387,7 @@ impl DrawBindings {
                         bindings: slots,
                     }
                 };
-                bindings.tessellation_buffers[i] = Some(buffers);
+                bindings.stage_buffers[i] = Some(buffers);
             }
         }
         if let Some(arena) = mode.arena() {
@@ -442,13 +465,13 @@ impl DrawBindings {
         if let Some(arena) = &self.geometry_constants {
             entries.push(wgpu::BindGroupEntry {
                 binding: GEOMETRY_CONSTANTS_BINDING,
-                resource: arena.buffer().unwrap().as_entire_binding(),
+                resource: arena.as_entire_binding(),
             });
         }
         for buffers in self
             .vertex_buffers
             .iter()
-            .chain(self.tessellation_buffers.iter().flatten())
+            .chain(self.stage_buffers.iter().flatten())
         {
             match buffers {
                 StageBuffers::Direct(buffers) => entries.extend(buffers.entries()),

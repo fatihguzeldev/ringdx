@@ -9,8 +9,8 @@ use crate::{
         programmable::Assembly,
     },
     shaders::dxbc::{
-        GeometryOutput, Input, PixelBufferArena, Shader, ShaderError, Stage, SystemValue,
-        tokens::Step,
+        GeometryOutput, Input, PixelBufferArena, RESIDENT_STAGE_SRV_BASES, Shader, ShaderError,
+        Stage, StorageAccess, SystemValue, tokens::Step,
     },
 };
 use std::fmt::Write;
@@ -196,7 +196,14 @@ pub(in crate::shaders::dxbc) fn supports_resident_geometry(
 ) -> bool {
     eligible(geometry, topology)
         && geometry.program.geometry.outputs[0].is_some()
-        && demand_stage_uses_only_constants(geometry)
+        && geometry.program.storage_textures.is_empty()
+        && geometry.program.textures.is_empty()
+        && geometry.program.samplers.is_empty()
+        && geometry
+            .program
+            .storage
+            .iter()
+            .all(|buffer| buffer.access == StorageAccess::ReadOnly)
 }
 
 fn resident_vertex_count(geometry: &Shader, extra_tail: bool) -> u32 {
@@ -224,7 +231,7 @@ pub(in crate::shaders::dxbc) fn resident_raster(
     pixel: Option<&Shader>,
     topology: InputTopology,
     indexed: bool,
-    (arena, packed_constants): (PixelBufferArena, u32),
+    (arena, geometry_buffers, packed_constants): (PixelBufferArena, PixelBufferArena, u32),
 ) -> (String, String) {
     let empty = Shader::empty_pixel();
     let pixel = pixel.unwrap_or(&empty);
@@ -245,6 +252,7 @@ pub(in crate::shaders::dxbc) fn resident_raster(
         true,
     );
     pack_constants(&mut producer, &[vertex, geometry], 66);
+    emit_geometry_srvs(&mut producer, geometry, geometry_buffers);
     let extra_tail = indexed && topology == InputTopology::Adjacency(Adjacency::TriangleStrip);
     emit_resident_output(
         &mut producer,
@@ -262,9 +270,11 @@ pub(super) fn emit_composed_resident(
     geometry: &Shader,
     topology: InputTopology,
     domain: &Shader,
+    geometry_buffers: PixelBufferArena,
 ) {
     emit_domain_geometry(producer, geometry, topology, domain);
     pack_constants(producer, &[geometry], 66);
+    emit_geometry_srvs(producer, geometry, geometry_buffers);
     emit_resident_output(
         producer,
         geometry,
@@ -305,6 +315,16 @@ pub(super) fn emit_domain_geometry(
         }
     }
     producer.push_str("}\n");
+}
+
+fn emit_geometry_srvs(producer: &mut String, geometry: &Shader, mode: PixelBufferArena) {
+    super::compute::emit_resident_stage_srvs(
+        producer,
+        Stage::Geometry,
+        &geometry.program.storage,
+        RESIDENT_STAGE_SRV_BASES[2],
+        mode,
+    );
 }
 
 fn emit_resident_output(

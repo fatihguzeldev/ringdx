@@ -56,7 +56,7 @@ const STATISTIC_BYTES: u32 =
 struct ProgramKey {
     pipeline: *const Pipeline,
     storage_layout: Option<typed::Layout>,
-    buffer_arena: [PixelBufferArena; 4],
+    buffer_arena: [PixelBufferArena; 5],
     separate_constants: u32,
     packed_constants: u32,
     sampler_biases: [SamplerSettings; 4],
@@ -77,6 +77,7 @@ pub(super) struct State {
     combined_color: Option<wgpu::Buffer>,
     constant_arena: Option<wgpu::Buffer>,
     vertex_constant_arena: Option<wgpu::Buffer>,
+    geometry_constant_arena: Option<wgpu::Buffer>,
     resident_mesh_pool: Option<wgpu::Buffer>,
     resident_constant_arena: Option<wgpu::Buffer>,
     predicate_reduction: Option<wgpu::ComputePipeline>,
@@ -212,7 +213,7 @@ fn fragment_binding_plan(
     draw: &Draw<'_>,
     storage_textures: Option<&typed::Inputs<'_>>,
     inline: Option<inline::Mode>,
-) -> Result<(ConstantStorage, [PixelBufferArena; 4])> {
+) -> Result<(ConstantStorage, [PixelBufferArena; 5])> {
     let uavs = draw.pipeline.pixel_uavs.len() as u32;
     let srvs = draw.pipeline.buffer_srvs[1].len() as u32;
     let counters = u32::from(draw.pipeline.pixel_uav_counter_mask() != 0);
@@ -250,7 +251,7 @@ fn fragment_binding_plan(
     );
     let choose_pixel = |vertex_buffers,
                         vertex_storage,
-                        stage_buffers: [PixelBufferArena; 2],
+                        stage_buffers: [PixelBufferArena; 3],
                         stage_storage,
                         stage_uniforms| {
         let choose_constants = |extra_storage, extra_uniforms| {
@@ -307,45 +308,39 @@ fn fragment_binding_plan(
                 pixel_buffers,
                 stage_buffers[0],
                 stage_buffers[1],
+                stage_buffers[2],
             ],
         ))
     };
-    if let Some(tessellation) = draw
-        .tessellation
-        .filter(|_| matches!(inline, Some(inline::Mode::Tessellation { .. })))
-    {
-        use crate::shaders::dxbc::{BUFFER_SRV_SLOTS, RESIDENT_TESSELLATION_SRV_BASES};
+    if matches!(
+        inline,
+        Some(inline::Mode::Tessellation { .. } | inline::Mode::Geometry { .. })
+    ) {
+        use crate::shaders::dxbc::{BUFFER_SRV_SLOTS, RESIDENT_STAGE_SRV_BASES};
         use PixelBufferArena::{Direct, Linear, Paged};
-        let [
-            (_, hull_declarations, hull_views),
-            (_, domain_declarations, domain_views),
-        ] = inline::tessellation_buffer_inputs(tessellation);
-        let vertex_namespace =
-            crate::shaders::dxbc::CAPTURE_SRV_ARENA_BINDING < limits.max_bindings_per_bind_group;
-        let [hull_namespace, domain_namespace] = RESIDENT_TESSELLATION_SRV_BASES
-            .map(|base| base + (BUFFER_SRV_SLOTS as u32) < limits.max_bindings_per_bind_group);
+        let inputs = inline::resident_stage_buffer_inputs(draw);
+        let [hull, domain, geometry] = std::array::from_fn(|index| {
+            let (_, used, views) = inputs[index];
+            let base = RESIDENT_STAGE_SRV_BASES[index];
+            let namespace = base + (BUFFER_SRV_SLOTS as u32) < limits.max_bindings_per_bind_group;
+            (used, views, namespace, namespace)
+        });
         let stages = [
             (
                 vertex_declarations,
                 vertex_views,
                 inline::direct_vertex_buffers_fit(limits),
-                vertex_namespace,
+                crate::shaders::dxbc::CAPTURE_SRV_ARENA_BINDING
+                    < limits.max_bindings_per_bind_group,
             ),
-            (
-                hull_declarations,
-                hull_views,
-                hull_namespace,
-                hull_namespace,
-            ),
-            (
-                domain_declarations,
-                domain_views,
-                domain_namespace,
-                domain_namespace,
-            ),
+            hull,
+            domain,
+            geometry,
         ];
-        let uniforms =
-            u32::from(!hull_declarations.is_empty()) + u32::from(!domain_declarations.is_empty());
+        let uniforms = inputs
+            .iter()
+            .filter(|(_, used, _)| !used.is_empty())
+            .count() as u32;
         if (vertex || uniforms != 0)
             && (BUFFER_SRV_SLOTS * 16) as u64 > limits.max_uniform_buffer_binding_size
         {
@@ -366,63 +361,56 @@ fn fragment_binding_plan(
                     ))
             .then_some(used.len() as u32)
         };
-        if let [Some(vs), Some(hull), Some(domain)] = stages.map(direct_cost)
-            && let Ok(plan) = choose_pixel(Direct, vs, [Direct; 2], hull + domain, uniforms)
+        if let [Some(vs), Some(hull), Some(domain), Some(geometry)] = stages.map(direct_cost)
+            && let Ok(plan) =
+                choose_pixel(Direct, vs, [Direct; 3], hull + domain + geometry, uniforms)
         {
             return Ok(plan);
         }
-        let costs = stages.map(|(used, views, direct, packed_bindings)| {
+        let costs = stages.map(|(used, views, direct, packed)| {
             if used.is_empty() {
                 return [Some(0), None, None];
             }
             [
-                direct_cost((used, views, direct, packed_bindings)),
-                (packed_bindings
-                    && !capture_buffers::requires_paging(used.iter().copied(), views, limits))
-                .then_some(1),
-                (packed_bindings
+                direct_cost((used, views, direct, packed)),
+                (packed && !capture_buffers::requires_paging(used.iter().copied(), views, limits))
+                    .then_some(1),
+                (packed
                     && limits.max_texture_dimension_2d
                         >= crate::shaders::dxbc::BUFFER_SRV_PAGE_EDGE)
                     .then_some(0),
             ]
         });
+        let modes = [Direct, Linear, Paged];
         let mut best = None;
-        for (vs, vs_cost) in costs[0]
-            .into_iter()
-            .enumerate()
-            .filter_map(|(mode, cost)| Some((mode, cost?)))
-        {
-            for (hull, hull_cost) in costs[1]
-                .into_iter()
-                .enumerate()
-                .filter_map(|(mode, cost)| Some((mode, cost?)))
+        // At most 81 arrangements are considered after separate bindings fail.
+        for layout in 1..81 {
+            let indices = std::array::from_fn(|stage| layout / 3_usize.pow(stage as u32) % 3);
+            let [vs, hull, domain, geometry] = indices;
+            let [
+                Some(vs_cost),
+                Some(hull_cost),
+                Some(domain_cost),
+                Some(geometry_cost),
+            ] = std::array::from_fn(|stage| costs[stage][indices[stage]])
+            else {
+                continue;
+            };
+            let score = indices.into_iter().map(|mode| [0, 1, 4][mode]).sum::<u32>();
+            if best
+                .as_ref()
+                .is_some_and(|(previous, _)| *previous <= score)
             {
-                for (domain, domain_cost) in costs[2]
-                    .into_iter()
-                    .enumerate()
-                    .filter_map(|(mode, cost)| Some((mode, cost?)))
-                {
-                    let choices = [Direct, Linear, Paged];
-                    let score = [vs, hull, domain]
-                        .into_iter()
-                        .map(|mode| [0, 1, 4][mode])
-                        .sum::<u32>();
-                    if best
-                        .as_ref()
-                        .is_some_and(|(previous, _)| *previous <= score)
-                    {
-                        continue;
-                    }
-                    if let Ok(plan) = choose_pixel(
-                        choices[vs],
-                        vs_cost,
-                        [choices[hull], choices[domain]],
-                        hull_cost + domain_cost,
-                        uniforms,
-                    ) {
-                        best = Some((score, plan));
-                    }
-                }
+                continue;
+            }
+            if let Ok(plan) = choose_pixel(
+                modes[vs],
+                vs_cost,
+                [modes[hull], modes[domain], modes[geometry]],
+                hull_cost + domain_cost + geometry_cost,
+                uniforms,
+            ) {
+                best = Some((score, plan));
             }
         }
         return best.map(|(_, plan)| plan).ok_or(RenderError::Unsupported);
@@ -431,7 +419,7 @@ fn fragment_binding_plan(
         choose_pixel(
             vertex_buffers,
             vertex_storage,
-            [PixelBufferArena::Direct; 2],
+            [PixelBufferArena::Direct; 3],
             0,
             0,
         )
@@ -609,7 +597,11 @@ fn software_region(index: u32) -> SoftwareRegion {{ return draw_regions[index]; 
                     vertex,
                     pixel.as_deref(),
                     (pipeline.topology, draw.indices.is_some()),
-                    (key.buffer_arena[1], key.packed_constants),
+                    (
+                        key.buffer_arena[1],
+                        key.buffer_arena[4],
+                        key.packed_constants,
+                    ),
                 );
                 let mut source = inline::fetch_source(draw, vertex, mode);
                 source.push_str(&producer);
@@ -642,6 +634,7 @@ fn software_region(index: u32) -> SoftwareRegion {{ return draw_regions[index]; 
                             (
                                 geometry.pipeline.stage.shader().unwrap().as_ref(),
                                 geometry.pipeline.topology,
+                                key.buffer_arena[4],
                             )
                         }),
                     )
@@ -1495,6 +1488,8 @@ impl Renderer {
             capture_buffers::sampled_limits(&available, buffer_arena[2] == PixelBufferArena::Paged);
         let available =
             capture_buffers::sampled_limits(&available, buffer_arena[3] == PixelBufferArena::Paged);
+        let available =
+            capture_buffers::sampled_limits(&available, buffer_arena[4] == PixelBufferArena::Paged);
         let available = capture_buffers::sampled_limits(
             &available,
             inline_mode.is_some_and(inline::Mode::paged),

@@ -1501,3 +1501,84 @@ impl Probe {
         Ok(())
     }
 }
+
+#[wasm_bindgen]
+impl Probe {
+    pub async fn verify_gpu_geometry_buffer_srvs(&mut self, packed: bool, tessellated: bool) -> Result<(), JsValue> {
+        use ringdx::{
+            direct3d11::{BufferBind, BufferDesc, BufferLayout, BufferUsage, CpuAccess, Device,
+                MapMode, Texture2DDesc, TextureBind, TextureUsage},
+            graphics::{Cull, modern::Viewport, programmable::Assembly},
+            shaders::dxbc::ResourceStage,
+        };
+        let renderer = &mut self.renderer;
+        let factory = ringdx::dxgi::Factory::new(vec![ringdx::dxgi::AdapterDesc::new(169)]).map_err(js)?;
+        let device = Device::new(factory.enum_adapter(0).map_err(js)?, renderer);
+        let context = device.immediate_context();
+        let vertex = device.create_vertex_shader(&modern_shader_bytes::terminal_vertex_id_patch_input(0)).map_err(js)?;
+        let pixel = device.create_pixel_shader(&modern_shader_bytes::flat_pixel_shader()).map_err(js)?;
+        let geometry = device.create_geometry_shader(&if packed { modern_shader_bytes::wide_buffer_geometry_shader() }
+            else { modern_shader_bytes::buffer_geometry_shader() }).map_err(js)?;
+        context.set_vertex_shader(Some(&vertex)).map_err(js)?;
+        context.set_geometry_shader(Some(&geometry)).map_err(js)?;
+        context.set_pixel_shader(Some(&pixel)).map_err(js)?;
+        if packed {
+            let data = [1f32, 1., 1., 1., 1. / 256.];
+            let storage = device.create_storage_buffer(BufferDesc { byte_width: 20, bind: BufferBind::SHADER_RESOURCE,
+                usage: BufferUsage::Default }, BufferLayout::Raw, Some(bytemuck::bytes_of(&data))).map_err(js)?;
+            let view = device.create_buffer_shader_resource_view(&storage, 4..5).map_err(js)?;
+            for slot in 0..128 {
+                context.set_stage_buffer_resource(ResourceStage::Geometry, slot, Some(&view)).map_err(js)?;
+            }
+        } else {
+            let mut data = [1f32; 12];
+            data[9] = 0.5;
+            let storage = device.create_storage_buffer(BufferDesc { byte_width: 48, bind: BufferBind::SHADER_RESOURCE,
+                usage: BufferUsage::Default }, BufferLayout::Structured { stride: 24 }, Some(bytemuck::bytes_of(&data))).map_err(js)?;
+            let view = device.create_buffer_shader_resource_view(&storage, 1..2).map_err(js)?;
+            context.set_stage_buffer_resource(ResourceStage::Geometry, 4, Some(&view)).map_err(js)?;
+        }
+        if tessellated {
+            let (hull, domain) = modern_shader_bytes::varying_triangle_tessellation_shaders();
+            let hull = device.create_hull_shader(&hull).map_err(js)?;
+            let domain = device.create_domain_shader(&domain).map_err(js)?;
+            context.set_hull_shader(Some(&hull)).map_err(js)?;
+            context.set_domain_shader(Some(&domain)).map_err(js)?;
+            context.set_patch_topology(Some(3)).map_err(js)?;
+        } else {
+            context.set_topology(Some(Assembly::Triangles)).map_err(js)?;
+        }
+        context.set_cull_mode(Cull::None).map_err(js)?;
+        context.set_viewport(Some(Viewport { x: 0., y: 0., width: 8., height: 8., near: 0., far: 1. })).map_err(js)?;
+        let desc = Texture2DDesc { width: 8, height: 8, mip_levels: 1, format: PixelFormat::Abgr8888,
+            bind: TextureBind::RENDER_TARGET, usage: TextureUsage::Default };
+        let output = device.create_texture_2d(desc, None).map_err(js)?;
+        let target = device.create_render_target_view(&output).map_err(js)?;
+        let staging = device.create_texture_2d(Texture2DDesc { bind: TextureBind(0),
+            usage: TextureUsage::Staging(CpuAccess::Read), ..desc }, None).map_err(js)?;
+        context.set_render_target(Some(&target)).map_err(js)?;
+        context.clear_render_target_view(renderer, &target, [1., 0., 0., 1.]).map_err(js)?;
+        let arguments = device.create_indirect_buffer(BufferDesc { byte_width: 16, bind: BufferBind::UNORDERED_ACCESS,
+            usage: BufferUsage::Default }, Some(BufferLayout::Structured { stride: 4 }),
+            Some(bytemuck::bytes_of(&[0u32, 1, 0, 0]))).map_err(js)?;
+        let count = device.create_buffer_unordered_access_view(&arguments, 0..1).map_err(js)?;
+        let produce = device.create_compute_shader(&modern_shader_bytes::compute_add_structured_word(3)).map_err(js)?;
+        context.set_compute_shader(Some(&produce)).map_err(js)?;
+        context.set_compute_unordered_access_view(0, Some(&count)).map_err(js)?;
+        context.dispatch(renderer, [1, 1, 1]).map_err(js)?;
+        context.set_compute_unordered_access_view(0, None).map_err(js)?;
+        let reads = renderer.statistics().readbacks;
+        context.draw_instanced_indirect(renderer, &arguments, 0).map_err(js)?;
+        if renderer.statistics().readbacks != reads {
+            return Err(js("Resident geometry buffers read back the opaque packet"));
+        }
+        context.copy_texture_2d(renderer, &staging, &output).map_err(js)?;
+        let map = context.map_texture_2d(renderer, &staging, 0, 0, MapMode::Read).await.map_err(js)?;
+        let offset = 4 * map.row_pitch() as usize + 3 * 4;
+        let actual = &map.bytes().unwrap()[offset..offset + 4];
+        if actual != [0, 255, 128, 0] {
+            return Err(js(format!("Resident geometry buffers packed={packed}, tessellated={tessellated}: {actual:?}")));
+        }
+        map.unmap().map_err(js)
+    }
+}

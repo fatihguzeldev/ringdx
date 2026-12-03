@@ -219,7 +219,7 @@ impl GeometryShader {
         vertex: &Shader,
         pixel: Option<&Shader>,
         (topology, indexed): (crate::graphics::modern::InputTopology, bool),
-        buffers: (super::PixelBufferArena, u32),
+        buffers: (super::PixelBufferArena, super::PixelBufferArena, u32),
     ) -> (String, String) {
         wgsl::geometry_demand::resident_raster(
             vertex,

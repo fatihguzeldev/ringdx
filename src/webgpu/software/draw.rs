@@ -384,16 +384,21 @@ fn fragment_binding_plan(
             uavs + srvs + counters,
             u32::from(uavs != 0) + u32::from(srvs != 0),
         );
+        let vertex_writes = writes_from_vertex_stage(draw);
         let (constants, pixel_buffers, packed_uavs) = match direct {
-            Ok(constants) if !(force_pages || write_alignment) => {
+            Ok(constants) if !(force_pages || write_alignment || vertex_writes) => {
                 (constants, PixelBufferArena::Direct, None)
             }
             _ if uavs + srvs != 0 => {
-                let linear_fits =
-                    !force_pages && !super::buffers::exceeds_arena_binding(draw, limits, false);
+                let linear_fits = !vertex_writes
+                    && !force_pages
+                    && !super::buffers::exceeds_arena_binding(draw, limits, false);
                 if linear_fits {
                     (choose_constants(1, 1)?, PixelBufferArena::Linear, None)
-                } else if srvs != 0 && !super::buffers::exceeds_arena_binding(draw, limits, true) {
+                } else if !vertex_writes
+                    && srvs != 0
+                    && !super::buffers::exceeds_arena_binding(draw, limits, true)
+                {
                     (
                         choose_constants(u32::from(uavs != 0), 1)?,
                         PixelBufferArena::Paged,
@@ -663,7 +668,8 @@ fn software_region(index: u32) -> SoftwareRegion {{ return draw_regions[index]; 
             "fn software_accepts_layer(row: u32) -> bool { return true; }".to_owned()
         };
         let mut resident_source = None;
-        let mut fragment = match &stages.pixel {
+        let empty_pixel = key.ordered_vertices.then(Shader::empty_pixel);
+        let mut fragment = match stages.pixel.as_deref().or(empty_pixel.as_ref()) {
             pixel if let Some(mode @ inline::Mode::Geometry { .. }) = key.inline_vertex => {
                 let pipeline = draw.geometry.ok_or(RenderError::InvalidCall)?.pipeline;
                 let vertex = &pipeline
@@ -674,7 +680,7 @@ fn software_region(index: u32) -> SoftwareRegion {{ return draw_regions[index]; 
                 let shader = pipeline.stage.shader().ok_or(RenderError::InvalidCall)?;
                 let (fragment, producer) = shader.resident_raster_source(
                     vertex,
-                    pixel.as_deref(),
+                    pixel,
                     (
                         pipeline.topology,
                         draw.indices.is_some(),
@@ -708,7 +714,7 @@ fn software_region(index: u32) -> SoftwareRegion {{ return draw_regions[index]; 
                     .link_resident(
                         vertex,
                         &pipeline.domain,
-                        pixel.as_deref(),
+                        pixel,
                         (
                             key.buffer_arena[1],
                             [
@@ -753,8 +759,16 @@ fn software_region(index: u32) -> SoftwareRegion {{ return draw_regions[index]; 
             }
         };
         if let Some(packed) = &key.packed_uavs {
-            let shader = stages.pixel.as_ref().ok_or(RenderError::InvalidCall)?;
-            fragment = shader.specialize_software_uav_arena(&fragment, packed);
+            let shader = stages
+                .pixel
+                .as_deref()
+                .or(empty_pixel.as_ref())
+                .ok_or(RenderError::InvalidCall)?;
+            fragment = shader.specialize_software_uav_arena(
+                &fragment,
+                packed,
+                inline_vertex.filter(|_| key.ordered_vertices),
+            );
         }
         if key.separate_constants != 0 {
             fragment = uniforms::storage_source(&fragment, key.separate_constants);

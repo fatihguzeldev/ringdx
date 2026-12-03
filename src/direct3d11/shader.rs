@@ -119,7 +119,8 @@ impl Device {
         if self
             .feature_level()
             .is_some_and(|level| level < super::FeatureLevel::Level11_1)
-            && shader.uses_extended_uav_slots()
+            && (shader.uses_extended_uav_slots()
+                || stage == ShaderStage::Vertex && shader.has_unordered_access())
         {
             return Err(Error::UNSUPPORTED);
         }
@@ -344,4 +345,20 @@ pub(super) fn component_type(format: VertexFormat) -> dxbc::ComponentType {
         | VertexFormat::Sint16x2
         | VertexFormat::Sint16x4 => dxbc::ComponentType::Sint,
     }
+}
+
+#[cfg(test)]
+#[test]
+fn vertex_atomic_shader_reflects_a_stage_shared_buffer_uav() {
+    let bytes = super::test_dxbc::atomic_vertex_shader();
+    let vertex = dxbc::Shader::parse(&bytes, ShaderStage::Vertex).unwrap();
+    let pixel =
+        dxbc::Shader::parse(&super::test_dxbc::flat_pixel_shader(), ShaderStage::Pixel).unwrap();
+    let pipeline = dxbc::Pipeline::link(&vertex, &pixel).unwrap();
+    let [binding] = pipeline.pixel_unordered_access() else {
+        panic!("missing graphics UAV reflection");
+    };
+    assert_eq!(binding.slot, 1);
+    assert_eq!(binding.access, dxbc::StorageAccess::ReadWrite);
+    assert_eq!(binding.kind, dxbc::StorageKind::Raw);
 }

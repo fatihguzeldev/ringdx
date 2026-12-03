@@ -83,7 +83,7 @@ pub(super) fn buffer_info(shader: &Shader, resource: Source) -> String {
     format!("{BITS}(cs_info{label}())")
 }
 
-fn shader_storage_label(stage: Stage, storage: Storage) -> String {
+pub(super) fn shader_storage_label(stage: Stage, storage: Storage) -> String {
     let prefix = match stage {
         Stage::Vertex => "v",
         Stage::Hull(_) => "h",
@@ -377,6 +377,7 @@ pub(in crate::shaders::dxbc) fn specialize_software_uav_arena(
     shader: &Shader,
     source: &str,
     packed: &PackedUavs,
+    vertex: Option<&Shader>,
 ) -> String {
     let (before, arena) = source
         .split_once(PIXEL_ARENA_BEGIN)
@@ -387,6 +388,30 @@ pub(in crate::shaders::dxbc) fn specialize_software_uav_arena(
     let mut result = String::with_capacity(source.len());
     result.push_str(before);
     emit_pixel_arena(&mut result, shader, 1, true, Some(packed));
+    if let Some(vertex) = vertex {
+        let atomics = atomic::uses(vertex);
+        for &storage in vertex
+            .program
+            .storage
+            .iter()
+            .filter(|storage| storage.access == StorageAccess::ReadWrite)
+        {
+            let label = shader_storage_label(vertex.stage, Storage::External(storage));
+            let buffer = format!("ps_uav_bank{}", packed.banks[storage.slot as usize]);
+            emit_access(
+                &mut result,
+                &label,
+                (&buffer, false),
+                &format!("cs_bounds[{}]", storage.bounds_index()),
+                storage.kind,
+                true,
+                true,
+            );
+            if let Some(operations) = atomics.get(&Some(storage.binding())) {
+                atomic::emit(&mut result, &label, &buffer, operations.iter().copied());
+            }
+        }
+    }
     result.push_str(after);
     result
 }

@@ -1,4 +1,4 @@
-use super::{BITS, Registers, Shader, storage_label};
+use super::{BITS, Registers, Shader};
 use crate::shaders::dxbc::{
     StorageKind,
     tokens::{Atomic, AtomicOp, AtomicTarget, Step, Storage},
@@ -52,7 +52,7 @@ pub(in crate::shaders::dxbc::wgsl) fn evaluate(
     writeln!(result, "let atomic_address{i} = {address};").unwrap();
     let (target, span) = match inst.target {
         AtomicTarget::Buffer(storage) => {
-            let binding = storage_label(storage);
+            let binding = super::shader_storage_label(registers.stage, storage);
             let target = match storage {
                 Storage::External(_) => binding.clone(),
                 Storage::Shared(_) => "_shared".to_owned(),

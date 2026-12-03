@@ -1337,18 +1337,14 @@ impl Shader {
         &self,
         source: &str,
         packed: &PackedUavs,
+        vertex: Option<&Shader>,
     ) -> String {
-        wgsl::specialize_software_uav_arena(self, source, packed)
+        wgsl::specialize_software_uav_arena(self, source, packed, vertex)
     }
 
     #[cfg(target_arch = "wasm32")]
     pub(crate) fn supports_software_inline_vertex(&self) -> bool {
-        self.stage == Stage::Vertex
-            && self
-                .program
-                .storage
-                .iter()
-                .all(|usage| usage.access == StorageAccess::ReadOnly)
+        self.stage == Stage::Vertex && self.program.storage_textures.is_empty()
     }
 
     #[cfg(target_arch = "wasm32")]
@@ -1459,7 +1455,7 @@ impl Shader {
         })
     }
 
-    fn empty_pixel() -> Self {
+    pub(crate) fn empty_pixel() -> Self {
         Self {
             stage: Stage::Pixel,
             downlevel: None,
@@ -1628,6 +1624,25 @@ impl Pipeline {
             .chain(&pixel.program.sample_pairs)
             .copied()
             .collect();
+        let mut graphics_uavs = Vec::<StorageUse>::new();
+        for resource in [vertex, pixel]
+            .into_iter()
+            .flat_map(|stage| &stage.program.storage)
+            .copied()
+            .filter(|usage| usage.access == StorageAccess::ReadWrite)
+        {
+            if let Some(existing) = graphics_uavs.iter().find(|use_| use_.slot == resource.slot) {
+                if existing.kind != resource.kind {
+                    return Err(ShaderError::invalid(
+                        0,
+                        "conflicting graphics UAV declarations",
+                    ));
+                }
+            } else {
+                graphics_uavs.push(resource);
+            }
+        }
+        graphics_uavs.sort_unstable_by_key(|usage| usage.slot);
         Ok(Self {
             source,
             constants,
@@ -1644,13 +1659,7 @@ impl Pipeline {
             reads_primitive_id: pixel.reads_system_value(SystemValue::PrimitiveId),
             pixel_target_write_masks,
             pixel_target_components: pixel.target_components(),
-            pixel_uavs: pixel
-                .program
-                .storage
-                .iter()
-                .copied()
-                .filter(|usage| usage.access == StorageAccess::ReadWrite)
-                .collect(),
+            pixel_uavs: graphics_uavs,
             raster_buffer_srvs: [vertex, pixel].map(|shader| {
                 shader
                     .program

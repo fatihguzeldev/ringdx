@@ -1022,7 +1022,7 @@ fn emit_action(result: &mut String, shader: &Shader, i: usize, step: &Step, regi
             writeln!(
                 result,
                 "cs_store{}({address}, {offset}, {value}, {}u);",
-                compute::storage_label(*storage),
+                compute::shader_storage_label(shader.stage, *storage),
                 mask.count_ones()
             )
             .unwrap();

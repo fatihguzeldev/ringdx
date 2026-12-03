@@ -1961,3 +1961,185 @@ impl Probe {
         Ok(())
     }
 }
+
+#[wasm_bindgen]
+impl Probe {
+    pub async fn verify_d3d11_opaque_vertex_uav(&mut self) -> Result<(), JsValue> {
+        use ringdx::{
+            direct3d11::{
+                BufferBind, BufferDesc, BufferLayout, BufferUsage, CpuAccess, Device, InputElement,
+                MapMode, OutputUav, OutputUavSlot, Texture2DDesc, TextureBind, TextureUsage,
+            },
+            dxgi::{AdapterDesc, Factory},
+            graphics::{
+                Cull,
+                modern::{VertexFormat, Viewport},
+                programmable::Assembly,
+            },
+        };
+        let renderer = &mut self.renderer;
+        let factory = Factory::new(vec![AdapterDesc::new(301)]).map_err(js)?;
+        let device = Device::new(factory.enum_adapter(0).map_err(js)?, renderer);
+        let ctx = device.immediate_context();
+        let geometry: [[f32; 4]; 3] = [[-1., 1., 0.5, 1.], [3., 1., 0.5, 1.], [-1., -3., 0.5, 1.]];
+        let vertices = device
+            .create_buffer(
+                BufferDesc {
+                    byte_width: 48,
+                    bind: BufferBind::VERTEX,
+                    usage: BufferUsage::Immutable,
+                },
+                Some(bytemuck::bytes_of(&geometry)),
+            )
+            .map_err(js)?;
+        let vs = device
+            .create_vertex_shader(&modern_shader_bytes::atomic_vertex_shader())
+            .map_err(js)?;
+        let pixel = device
+            .create_pixel_shader(&modern_shader_bytes::flat_pixel_shader())
+            .map_err(js)?;
+        let input = device
+            .create_input_layout(
+                &[InputElement {
+                    semantic: "POSITION",
+                    semantic_index: 0,
+                    format: VertexFormat::Float4,
+                    slot: 0,
+                    offset: 0,
+                    per_instance: false,
+                }],
+                &vs,
+            )
+            .map_err(js)?;
+        ctx.set_vertex_shader(Some(&vs)).map_err(js)?;
+        ctx.set_pixel_shader(Some(&pixel)).map_err(js)?;
+        ctx.set_input_layout(Some(&input)).map_err(js)?;
+        ctx.set_vertex_buffer(0, Some(&vertices), 16, 0)
+            .map_err(js)?;
+        ctx.set_cull_mode(Cull::None).map_err(js)?;
+        ctx.set_topology(Some(Assembly::Triangles)).map_err(js)?;
+        ctx.set_viewport(Some(Viewport {
+            x: 0.,
+            y: 0.,
+            width: 8.,
+            height: 8.,
+            near: 0.,
+            far: 1.,
+        }))
+        .map_err(js)?;
+
+        let packet = device
+            .create_indirect_buffer(
+                BufferDesc {
+                    byte_width: 16,
+                    bind: BufferBind::UNORDERED_ACCESS,
+                    usage: BufferUsage::Default,
+                },
+                Some(BufferLayout::Structured { stride: 4 }),
+                Some(bytemuck::bytes_of(&[0u32, 1, 0, 0])),
+            )
+            .map_err(js)?;
+        let length = device
+            .create_buffer_unordered_access_view(&packet, 0..1)
+            .map_err(js)?;
+        let producer = device
+            .create_compute_shader(&modern_shader_bytes::compute_add_structured_word(3))
+            .map_err(js)?;
+        ctx.set_compute_shader(Some(&producer)).map_err(js)?;
+        ctx.set_compute_unordered_access_view(0, Some(&length))
+            .map_err(js)?;
+        ctx.dispatch(renderer, [1, 1, 1]).map_err(js)?;
+        ctx.set_compute_unordered_access_view(0, None).map_err(js)?;
+
+        let counter = device
+            .create_storage_buffer(
+                BufferDesc {
+                    byte_width: 4,
+                    bind: BufferBind::UNORDERED_ACCESS,
+                    usage: BufferUsage::Default,
+                },
+                BufferLayout::Raw,
+                None,
+            )
+            .map_err(js)?;
+        let view = device
+            .create_buffer_unordered_access_view(&counter, 0..1)
+            .map_err(js)?;
+        let targets = Texture2DDesc {
+            width: 8,
+            height: 8,
+            mip_levels: 1,
+            format: PixelFormat::Abgr8888,
+            bind: TextureBind::RENDER_TARGET,
+            usage: TextureUsage::Default,
+        };
+        let color = device.create_texture_2d(targets, None).map_err(js)?;
+        let target = device.create_render_target_view(&color).map_err(js)?;
+        let stage_color = device
+            .create_texture_2d(
+                Texture2DDesc {
+                    bind: TextureBind(0),
+                    usage: TextureUsage::Staging(CpuAccess::Read),
+                    ..targets
+                },
+                None,
+            )
+            .map_err(js)?;
+        let staging = device
+            .create_buffer(
+                BufferDesc {
+                    byte_width: 4,
+                    bind: BufferBind(0),
+                    usage: BufferUsage::Staging(CpuAccess::Read),
+                },
+                None,
+            )
+            .map_err(js)?;
+        let uav = [OutputUavSlot {
+            view: Some(OutputUav::Buffer(&view)),
+            initial_count: u32::MAX,
+        }];
+        ctx.set_output_merger(Some((&[Some(&target)], None)), Some((1, &uav)))
+            .map_err(js)?;
+        let reads = renderer.statistics().readbacks;
+        ctx.draw_instanced_indirect(renderer, &packet, 0)
+            .map_err(js)?;
+        ctx.copy_texture_2d(renderer, &stage_color, &color)
+            .map_err(js)?;
+        ctx.set_output_merger(Some((&[], None)), Some((1, &uav)))
+            .map_err(js)?;
+        ctx.set_pixel_shader(None).map_err(js)?;
+        ctx.set_viewport(None).map_err(js)?;
+        ctx.draw_instanced_indirect(renderer, &packet, 0)
+            .map_err(js)?;
+        ctx.copy_buffer_with_renderer(renderer, &staging, &counter)
+            .map_err(js)?;
+        if renderer.statistics().readbacks != reads {
+            return Err(js(
+                "Opaque vertex UAV producer read GPU arguments on the CPU",
+            ));
+        }
+        let observed = ctx
+            .map_buffer_with_renderer(renderer, &staging, MapMode::Read)
+            .await
+            .map_err(js)?;
+        if observed.bytes() != Some(&6u32.to_le_bytes()) {
+            return Err(js(format!(
+                "Vertex UAV atomic executed more or less than once per input: {:?}",
+                observed.bytes()
+            )));
+        }
+        observed.unmap().map_err(js)?;
+        let map = ctx
+            .map_texture_2d(renderer, &stage_color, 0, 0, MapMode::Read)
+            .await
+            .map_err(js)?;
+        if map.bytes().unwrap()[..4] != [0, 255, 0, 255] {
+            return Err(js(format!(
+                "Rasterizer did not use the stored VS atomic return: {:?}",
+                &map.bytes().unwrap()[..4]
+            )));
+        }
+        map.unmap().map_err(js)
+    }
+}

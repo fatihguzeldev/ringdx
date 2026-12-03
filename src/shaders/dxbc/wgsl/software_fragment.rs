@@ -4,7 +4,8 @@ use super::{
 };
 use crate::shaders::dxbc::{
     BUFFER_SRV_SLOTS, PixelBufferArena, SOFTWARE_CONSTANT_ARENA_BINDING,
-    SOFTWARE_VERTEX_CONSTANTS_BINDING, STORAGE_BOUNDS_BINDING, Shader, Stage, StorageUse,
+    SOFTWARE_VERTEX_CONSTANTS_BINDING, STORAGE_BOUNDS_BINDING, Shader, Stage, StorageAccess,
+    StorageUse,
 };
 use std::fmt::Write;
 
@@ -158,7 +159,17 @@ pub(super) fn emit_inline_vertex_buffers(
 }
 
 fn emit_inline_vertex(source: &mut String, vertex: &Shader, buffer_arena: PixelBufferArena) {
-    emit_inline_vertex_buffers(source, &vertex.program.storage, buffer_arena);
+    let storage = &vertex.program.storage;
+    if vertex.has_unordered_access() {
+        let inputs: Vec<_> = storage
+            .iter()
+            .copied()
+            .filter(|use_| use_.access == StorageAccess::ReadOnly)
+            .collect();
+        emit_inline_vertex_buffers(source, &inputs, buffer_arena);
+    } else {
+        emit_inline_vertex_buffers(source, storage, buffer_arena);
+    }
     let mut constants = String::new();
     emit_constants(&mut constants, vertex);
     emit_vertex_function(source, vertex);

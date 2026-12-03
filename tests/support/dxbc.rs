@@ -6301,3 +6301,28 @@ pub fn compute_grouped_texture_atomics(varying_extent: bool) -> Vec<u8> {
     code.push(0x0100_003e);
     shader(0x0005_0050, &[], &[], &code)
 }
+
+#[allow(dead_code)]
+pub fn atomic_vertex_shader() -> Vec<u8> {
+    #[rustfmt::skip]
+    let words = [
+        0x0300_005f, 0x0010_10f2, 0, // dcl_input v0.xyzw
+        0x0400_0067, 0x0010_20f2, 0, 1, // dcl_output_siv o0, position
+        0x0300_0065, 0x0010_20f2, 1, // dcl_output color o1
+        0x0300_009d, 0x0011_e000, 1, // dcl_uav_raw u1
+        0x0200_0068, 1, // dcl_temps
+        0x0500_0036, 0x0010_20f2, 0, 0x0010_1e46, 0, // mov o0, v0
+        0x0900_00b4, 0x0010_0012, 0, 0x0011_e000, 1, 0x4001, 0, 0x4001, 1, // imm_atomic_iadd r0.x, u1, 0, 1
+        0x0700_004f, 0x0010_0012, 0, 0x0010_000a, 0, 0x4001, 3, // ult r0.x, r0.x, 3
+        0x0f00_0037, 0x0010_20f2, 1, 0x0010_000a, 0, // movc o1, r0.x, green, red
+        0x4002, 0, 0x3f80_0000, 0, 0x3f80_0000,
+        0x4002, 0x3f80_0000, 0, 0, 0x3f80_0000,
+        0x0100_003e,
+    ];
+    shader(
+        0x0001_0050,
+        &[("POSITION", 0, 0)],
+        &[("SV_Position", 1, 0), ("COLOR", 0, 1)],
+        &words,
+    )
+}

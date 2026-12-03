@@ -445,7 +445,7 @@ impl Renderer {
         realize: impl FnOnce(&mut Self) -> Result<wgpu::Buffer>,
     ) -> Option<Result<()>> {
         let plan = CapturePlan::new(self, draw)?;
-        if plan.layout.rasterized_stream.is_some() {
+        if plan.layout.rasterized_stream.is_some() && draw.raster_enabled {
             return None;
         }
         Some((|| {

@@ -594,7 +594,7 @@ async fn verify_stream_output_formats(
 impl Probe {
     pub async fn verify_opaque_null_tessellation_stream_output(&mut self, map_requests: &js_sys::Function) -> Result<(), JsValue> {
         use ringdx::{
-            direct3d11::{BufferBind, BufferDesc, BufferLayout, BufferUsage, CpuAccess, Device, InputElement, MapMode,
+            direct3d11::{BufferBind, BufferDesc, BufferLayout, BufferUsage, CpuAccess, DepthStencilDesc, Device, InputElement, MapMode,
                 StreamOutputElement, StreamOutputTarget, Texture2DDesc, TextureBind, TextureUsage},
             dxgi::{AdapterDesc, Factory},
             graphics::{Cull, modern::{VertexFormat, Viewport}, programmable::IndexWidth},
@@ -647,9 +647,22 @@ impl Probe {
         let staged = device.create_buffer(BufferDesc { bind: BufferBind(0),
             usage: BufferUsage::Staging(CpuAccess::Read), ..feedback_desc }, None).map_err(js)?;
         let maps = || map_requests.call0(&JsValue::UNDEFINED).map(|value| value.as_f64());
-        for (raster, indexed, alias) in [(false, false, false), (true, false, true), (true, true, false)] {
-            context.set_geometry_shader(Some(if raster { &capture_and_raster } else { &capture_only })).map_err(js)?;
-            context.set_render_target(raster.then_some(&target)).map_err(js)?;
+        let depth_disabled = device.create_depth_stencil_state(DepthStencilDesc {
+            depth_enable: false,
+            depth_write: false,
+            ..Default::default()
+        }).map_err(js)?;
+        for (declares_raster, raster, indexed, alias) in [
+            (false, false, false, false),
+            (true, false, false, false),
+            (true, true, false, true),
+            (true, true, true, false),
+        ] {
+            let disables_raster = declares_raster && !raster;
+            context.set_geometry_shader(Some(if declares_raster { &capture_and_raster } else { &capture_only })).map_err(js)?;
+            context.set_pixel_shader((!disables_raster).then_some(&pixel)).map_err(js)?;
+            context.set_depth_stencil_state(disables_raster.then_some(&depth_disabled), 0).map_err(js)?;
+            context.set_render_target(declares_raster.then_some(&target)).map_err(js)?;
             context.set_index_buffer(indexed.then_some(&indices), IndexWidth::U16, 0).map_err(js)?;
             let packet = device.create_indirect_buffer(feedback_desc, None,
                 Some(bytemuck::bytes_of(&[0u32, 1, 0, 0, 0, 0]))).map_err(js)?;

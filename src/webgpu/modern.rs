@@ -483,19 +483,18 @@ impl Renderer {
         arguments: &BufferMemory,
         scopes: &[BufferMemory],
     ) -> Result<IndirectRoute> {
-        if draw.tessellation.is_some() || draw.geometry.is_some() {
-            return Ok(if self.can_inline_software_indirect(draw) {
+        let fallback = || {
+            if self.can_inline_software_indirect(draw) {
                 IndirectRoute::InlineSoftware
             } else {
                 IndirectRoute::Cpu
-            });
-        }
-        if self.uses_software_raster(draw, scopes, false) {
-            return Ok(if self.can_inline_software_indirect(draw) {
-                IndirectRoute::InlineSoftware
-            } else {
-                IndirectRoute::Cpu
-            });
+            }
+        };
+        if draw.tessellation.is_some()
+            || draw.geometry.is_some()
+            || self.uses_software_raster(draw, scopes, false)
+        {
+            return Ok(fallback());
         }
         let remap_instance = !self
             .features
@@ -516,11 +515,7 @@ impl Renderer {
                 Assembly::LineStrip | Assembly::TriangleStrip => {
                     // Physical indexed draws discard the entire draw on an out-of-range
                     // index fetch. The GPU assembly cursor preserves the D3D zero fetches.
-                    return Ok(if self.can_inline_software_indirect(draw) {
-                        IndirectRoute::InlineSoftware
-                    } else {
-                        IndirectRoute::Cpu
-                    });
+                    return Ok(fallback());
                 }
             };
             if index.data.host().is_none() { arity } else { 0 }
@@ -544,7 +539,7 @@ impl Renderer {
         });
         match mode {
             Ok(mode) => Ok(IndirectRoute::Gpu(Some(mode))),
-            Err(RenderError::Unsupported) => Ok(IndirectRoute::Cpu),
+            Err(RenderError::Unsupported) => Ok(fallback()),
             Err(error) => Err(error),
         }
     }

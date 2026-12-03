@@ -778,7 +778,8 @@ fn geometry_hull_and_domain_reflect_texture_reads_in_compute_wgsl() {
         assert_eq!(resources.textures[0].slot, 4);
         assert_eq!(resources.samplers.len(), usize::from(samples));
         assert_eq!(resources.uses_texture_load, loads);
-        assert_eq!(source.matches("var dx_tex4").count(), 1);
+        let binding = resources.textures[0].binding();
+        assert_eq!(source.matches(&format!("var dx_tex{binding}:")).count(), 1);
         let module = naga::front::wgsl::parse_str(source).unwrap();
         naga::valid::Validator::new(
             naga::valid::ValidationFlags::all(),

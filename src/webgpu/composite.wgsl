@@ -16,6 +16,7 @@ struct DisplayParams {
     target_size: vec4u,
     transform: vec4u,
     placement: vec4f,
+    clip: vec4u,
     gamma: array<vec4u,256>,
 }
 @group(1) @binding(0) var<uniform> display: DisplayParams;
@@ -112,6 +113,12 @@ fn display_coordinates(uv: vec2f, rotation: u32) -> vec2f {
 }
 
 @fragment fn present_display(@builtin(position) position: vec4f) -> @location(0) vec4f {
+    if display.clip.z != 0u {
+        let pixel = vec2u(position.xy);
+        if any(pixel < display.clip.xy) || any(pixel >= display.clip.zw) {
+            return vec4f(0.0, 0.0, 0.0, 1.0);
+        }
+    }
     let dimensions = textureDimensions(layer);
     let source_size = select(display.target_size.zw, dimensions, display.target_size.zw == vec2u(0));
     if any(display.placement.xy == vec2f(0.0)) { discard; }

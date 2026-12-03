@@ -1,12 +1,13 @@
 use super::{
     Renderer, Result,
-    canvas::{CanvasTarget, CanvasTransform, submit_display},
+    canvas::{CanvasTarget, CanvasTransform, render_display},
     refresh::Clock,
     video::{self, VideoCanvas, VideoSource},
+    window_slices::{SliceCopy, VisibleRegion},
 };
 use crate::graphics::{
     BlitCompletion, DeviceLoss, FlipPresentation, FlipStatistics, FlipUpdate, Image, PixelFormat,
-    PresentationTransform, RenderError, VideoPresentation, flip_timeline::FlipTimeline,
+    PresentationTransform, Rect, RenderError, VideoPresentation, flip_timeline::FlipTimeline,
 };
 use std::{
     any::Any,
@@ -26,7 +27,15 @@ struct TimedOutput {
     running: Cell<bool>,
     cache: RefCell<Option<CanvasTransform>>,
     video_cache: RefCell<VideoCanvas>,
+    mirror: RefCell<CaptureMirror>,
     closed: BlitCompletion,
+}
+
+#[derive(Default)]
+struct CaptureMirror {
+    texture: Option<wgpu::Texture>,
+    rgba: Option<CanvasTransform>,
+    video: VideoCanvas,
 }
 
 enum Source {
@@ -49,6 +58,30 @@ struct Frame {
     surface_lease: Option<Rc<dyn Any>>,
 }
 
+impl Frame {
+    fn shows_on(&self, monitor: u64) -> bool {
+        self.restricted_output
+            .is_none_or(|allowed| allowed == monitor)
+    }
+
+    fn metadata(&self) -> FlipPresentation<'_> {
+        FlipPresentation {
+            interval: 0,
+            restart: false,
+            rotation: self.rotation,
+            gamma: self.gamma.as_ref(),
+            layout: self.layout,
+            background: self.background,
+            alpha: self.alpha,
+            scaling: self.scaling,
+            restricted_output: self.restricted_output,
+            statistics: None,
+            window_lease: None,
+            surface_lease: None,
+        }
+    }
+}
+
 impl FlipPump {
     fn new(renderer: &Renderer, target: Rc<CanvasTarget>, clock: Clock) -> Self {
         Self(Rc::new(TimedOutput {
@@ -61,6 +94,7 @@ impl FlipPump {
             running: Cell::default(),
             cache: RefCell::default(),
             video_cache: RefCell::default(),
+            mirror: RefCell::default(),
             closed: BlitCompletion::default(),
         }))
     }
@@ -174,62 +208,193 @@ impl TimedOutput {
         let Some(frame) = frame else {
             return;
         };
-        let visible = frame
-            .restricted_output
-            .is_none_or(|output| self.target.virtual_output() == Some(output));
+        let extent = self.target.extent();
+        let region = self.target.slices.borrow().region(
+            extent,
+            frame.restricted_output,
+            self.target.virtual_output(),
+        );
+        let alpha = if matches!(region, VisibleRegion::Hidden) {
+            3
+        } else {
+            frame.alpha
+        };
         if let Ok(target) = self.target.acquire(
             &self.device,
             self.device.limits().max_texture_dimension_2d,
-            if visible { frame.alpha } else { 3 },
+            alpha,
         ) {
-            let result = if visible {
-                match &frame.source {
-                    Source::Rgba(view, format) => submit_display(
+            let (mut captures, valid) = self.target.slices.borrow_mut().take_pending(extent);
+            captures.retain(|capture| valid && capture.live());
+            let clipping_video = matches!(region, VisibleRegion::Slice(_))
+                && matches!(&frame.source, Source::Video(_));
+            let visible_capture = captures
+                .iter()
+                .any(|capture| frame.shows_on(capture.target.monitor));
+            let mirror =
+                (clipping_video || visible_capture).then(|| self.mirror_texture(&frame, extent));
+            match region {
+                VisibleRegion::Hidden => self.clear_output(&target.texture),
+                VisibleRegion::Full => match &frame.source {
+                    Source::Rgba(view, format) => render_display(
                         &self.device,
                         &self.queue,
-                        target,
-                        view,
-                        *format,
-                        FlipPresentation {
-                            interval: 0,
-                            restart: false,
-                            rotation: frame.rotation,
-                            gamma: frame.gamma.as_ref(),
-                            layout: frame.layout,
-                            background: frame.background,
-                            alpha: frame.alpha,
-                            scaling: frame.scaling,
-                            restricted_output: frame.restricted_output,
-                            statistics: None,
-                            window_lease: None,
-                            surface_lease: None,
-                        },
+                        &target.texture,
+                        (view, *format),
+                        frame.metadata(),
                         &mut self.cache.borrow_mut(),
+                        None,
                     ),
-                    Source::Video(source) => video::submit_video_display(
+                    Source::Video(source) => video::render_video(
                         &self.device,
                         &self.queue,
-                        target,
+                        &target.texture,
                         source,
                         &mut self.video_cache.borrow_mut(),
                     ),
+                },
+                VisibleRegion::Slice(rect) => {
+                    self.render_slice(&frame, &target.texture, rect, mirror.as_ref())
                 }
-            } else {
-                self.blackout(target);
-                Ok(())
-            };
-            if result.is_ok()
-                && let Some(stats) = &frame.statistics
-                && let Some((tick, time)) = self.clock.last_timing()
-            {
-                stats.record(tick, time);
             }
+            self.queue.present(target);
+            let timing = self.clock.last_timing().unwrap_or_default();
+            if let Some(stats) = &frame.statistics {
+                stats.record(timing.0, timing.1);
+            }
+            self.capture(&frame, mirror.as_ref(), captures, timing);
         }
         self.retire(frame);
     }
 
-    fn blackout(&self, target: wgpu::SurfaceTexture) {
-        let view = target.texture.create_view(&Default::default());
+    fn render_slice(
+        &self,
+        frame: &Frame,
+        target: &wgpu::Texture,
+        rect: Rect,
+        mirror: Option<&wgpu::Texture>,
+    ) {
+        let mut cache = self.cache.borrow_mut();
+        match &frame.source {
+            Source::Rgba(view, format) => {
+                render_display(
+                    &self.device,
+                    &self.queue,
+                    target,
+                    (view, *format),
+                    frame.metadata(),
+                    &mut cache,
+                    Some(rect),
+                );
+            }
+            Source::Video(_) => {
+                let view = mirror.unwrap().create_view(&Default::default());
+                let mut metadata = frame.metadata();
+                metadata.alpha = 3;
+                render_display(
+                    &self.device,
+                    &self.queue,
+                    target,
+                    (&view, PixelFormat::Argb8888),
+                    metadata,
+                    &mut cache,
+                    Some(rect),
+                );
+            }
+        }
+    }
+
+    fn mirror_texture(&self, frame: &Frame, extent: [u32; 2]) -> wgpu::Texture {
+        if let Source::Rgba(view, format) = &frame.source
+            && frame.rotation <= 1
+            && frame.gamma.is_none()
+            && frame.layout.is_identity()
+            && frame.scaling == 0
+            && frame.alpha != 2
+            && matches!(
+                format,
+                PixelFormat::Argb8888
+                    | PixelFormat::Abgr8888
+                    | PixelFormat::Argb8888Srgb
+                    | PixelFormat::Abgr8888Srgb
+            )
+            && view.texture().format() == wgpu::TextureFormat::Bgra8Unorm
+            && [view.texture().width(), view.texture().height()] == extent
+        {
+            return view.texture().clone();
+        }
+        let mut cache = self.mirror.borrow_mut();
+        if cache
+            .texture
+            .as_ref()
+            .is_none_or(|texture| [texture.width(), texture.height()] != extent)
+        {
+            cache.texture = Some(self.device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("DXGI broker capture composite"),
+                size: super::image::extent(extent[0], extent[1]),
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Bgra8Unorm,
+                usage: wgpu::TextureUsages::COPY_SRC
+                    | wgpu::TextureUsages::COPY_DST
+                    | wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            }));
+        }
+        let texture = cache.texture.as_ref().unwrap().clone();
+        match &frame.source {
+            Source::Rgba(view, format) => render_display(
+                &self.device,
+                &self.queue,
+                &texture,
+                (view, *format),
+                frame.metadata(),
+                &mut cache.rgba,
+                None,
+            ),
+            Source::Video(source) => video::render_video(
+                &self.device,
+                &self.queue,
+                &texture,
+                source,
+                &mut cache.video,
+            ),
+        }
+        texture
+    }
+
+    fn capture(
+        &self,
+        frame: &Frame,
+        mirror: Option<&wgpu::Texture>,
+        captures: Vec<SliceCopy>,
+        timing: (u32, u64),
+    ) {
+        if captures.is_empty() {
+            return;
+        }
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("DXGI authorized monitor slices"),
+            });
+        for capture in &captures {
+            capture.encode(
+                &mut encoder,
+                mirror.filter(|_| frame.shows_on(capture.target.monitor)),
+            );
+        }
+        self.queue.submit([encoder.finish()]);
+        for capture in captures {
+            let protected_masked_out = !frame.shows_on(capture.target.monitor);
+            capture.publish(protected_masked_out, timing);
+        }
+    }
+
+    fn clear_output(&self, target: &wgpu::Texture) {
+        let view = target.create_view(&Default::default());
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -240,7 +405,6 @@ impl TimedOutput {
             ..Default::default()
         });
         self.queue.submit([encoder.finish()]);
-        self.queue.present(target);
     }
 
     fn cancel(&self) {

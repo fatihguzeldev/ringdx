@@ -105,24 +105,23 @@ impl Pipeline {
     }
 }
 
-pub(super) fn submit_video_display(
+pub(super) fn render_video(
     device: &wgpu::Device,
     queue: &crate::webgpu::Queue,
-    frame: wgpu::SurfaceTexture,
+    target: &wgpu::Texture,
     source: &VideoSource,
     cache: &mut VideoCanvas,
-) -> Result<()> {
+) {
     let slot = if source.raw_u16 {
         &mut cache.raw_u16
     } else {
         &mut cache.normalized
     };
-    let video =
-        slot.get_or_insert_with(|| Pipeline::new(device, frame.texture.format(), source.raw_u16));
+    let video = slot.get_or_insert_with(|| Pipeline::new(device, target.format(), source.raw_u16));
     let (luma, chroma, _, _) = plane_bindings(source.raw_u16);
     let mut parameters = source.parameters;
-    parameters[14] = frame.texture.width();
-    parameters[15] = frame.texture.height();
+    parameters[14] = target.width();
+    parameters[15] = target.height();
     if video.parameters != Some(parameters) {
         queue.write_buffer(&video.uniform, 0, bytemuck::bytes_of(&parameters));
         video.parameters = Some(parameters);
@@ -145,7 +144,7 @@ pub(super) fn submit_video_display(
             },
         ],
     });
-    let view = frame.texture.create_view(&Default::default());
+    let view = target.create_view(&Default::default());
     let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
         label: Some("DXGI video composite"),
     });
@@ -159,8 +158,6 @@ pub(super) fn submit_video_display(
         pass.draw(0..3, 0..1);
     }
     queue.submit([encoder.finish()]);
-    queue.present(frame);
-    Ok(())
 }
 
 fn plane_bindings(raw_u16: bool) -> (u32, u32, &'static str, wgpu::TextureSampleType) {

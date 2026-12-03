@@ -33,8 +33,10 @@ mod tessellation;
 mod typed;
 mod unordered_clear;
 mod video;
+mod window_slices;
 use queue::Queue;
 use stream::Stream;
+pub use window_slices::{PendingWindowSlice, WindowOutputSlice, WindowSliceFrame};
 
 use crate::graphics::{
     Clear, Compare, Cull, Draw, DrawState, DrawVertex, Image, PixelFormat, PreparedDraw,

@@ -1,5 +1,5 @@
 use super::{Renderer, Result, attachment};
-use crate::graphics::{FlipPresentation, Image, PixelFormat, RenderError, TypedFormat};
+use crate::graphics::{FlipPresentation, Image, PixelFormat, Rect, RenderError, TypedFormat};
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
@@ -24,6 +24,7 @@ pub(super) struct CanvasTarget {
     opaque: wgpu::CompositeAlphaMode,
     supports_alpha: bool,
     output: Cell<Option<u64>>,
+    pub(super) slices: RefCell<super::window_slices::WindowSlices>,
 }
 
 #[derive(Clone, Copy)]
@@ -54,7 +55,7 @@ pub(super) struct CanvasTransform {
     pipeline: wgpu::RenderPipeline,
     uniform: wgpu::Buffer,
     bindings: wgpu::BindGroup,
-    params: [u32; 12],
+    params: [u32; 16],
     gamma: Option<GammaRamp>,
 }
 
@@ -63,7 +64,7 @@ impl CanvasTransform {
         let pipeline = super::composite::layer_pipeline(device, "present_display", format);
         let uniform = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("display transform"),
-            size: 48 + 256 * 16,
+            size: 64 + 256 * 16,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -79,7 +80,7 @@ impl CanvasTransform {
             pipeline,
             uniform,
             bindings,
-            params: [0; 12],
+            params: [0; 16],
             gamma: None,
         }
     }
@@ -90,9 +91,13 @@ impl CanvasTransform {
         size: [u32; 2],
         encoding: Encoding,
         metadata: &FlipPresentation<'_>,
+        clip: Option<Rect>,
     ) {
         let layout = metadata.layout;
         let gamma = metadata.gamma;
+        let clip = clip.map_or([0; 4], |rect| {
+            [rect.left, rect.top, rect.right, rect.bottom]
+        });
         let params = [
             size[0],
             size[1],
@@ -106,6 +111,10 @@ impl CanvasTransform {
             layout.scale[1].to_bits(),
             layout.offset[0].to_bits(),
             layout.offset[1].to_bits(),
+            clip[0],
+            clip[1],
+            clip[2],
+            clip[3],
         ];
         if params != self.params {
             queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&params));
@@ -125,7 +134,7 @@ impl CanvasTransform {
                     0,
                 ]
             });
-            queue.write_buffer(&self.uniform, 48, bytemuck::bytes_of(&ramp));
+            queue.write_buffer(&self.uniform, 64, bytemuck::bytes_of(&ramp));
             self.gamma = Some(gamma.clone());
         }
     }
@@ -140,9 +149,30 @@ pub(super) fn submit_display(
     metadata: FlipPresentation<'_>,
     cache: &mut Option<CanvasTransform>,
 ) -> Result<()> {
+    render_display(
+        device,
+        queue,
+        &frame.texture,
+        (source, source_format),
+        metadata,
+        cache,
+        None,
+    );
+    queue.present(frame);
+    Ok(())
+}
+
+pub(super) fn render_display(
+    device: &wgpu::Device,
+    queue: &crate::webgpu::Queue,
+    target: &wgpu::Texture,
+    source: (&wgpu::TextureView, PixelFormat),
+    mut metadata: FlipPresentation<'_>,
+    cache: &mut Option<CanvasTransform>,
+    clip: Option<Rect>,
+) {
+    let (source, source_format) = source;
     let source_texture = source.texture();
-    let target = &frame.texture;
-    let mut metadata = metadata;
     if metadata.scaling != 0 {
         let source_extent = if metadata.layout.source_extent == [0; 2] {
             [source_texture.width(), source_texture.height()]
@@ -174,6 +204,7 @@ pub(super) fn submit_display(
         && metadata.gamma.is_none()
         && metadata.layout.is_identity()
         && metadata.alpha != 2
+        && clip.is_none()
         && matches!(encoding, Encoding::Display)
         && matches!(
             source_format,
@@ -195,8 +226,7 @@ pub(super) fn submit_display(
             target.size(),
         );
         queue.submit([encoder.finish()]);
-        queue.present(frame);
-        return Ok(());
+        return;
     }
     let transform = cache.get_or_insert_with(|| CanvasTransform::new(device, target.format()));
     transform.update(
@@ -204,6 +234,7 @@ pub(super) fn submit_display(
         [target.width(), target.height()],
         encoding,
         &metadata,
+        clip,
     );
     let bindings = device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("display transform source"),
@@ -237,8 +268,6 @@ pub(super) fn submit_display(
         pass.draw(0..3, 0..1);
     }
     queue.submit([encoder.finish()]);
-    queue.present(frame);
-    Ok(())
 }
 
 impl Renderer {
@@ -410,11 +439,15 @@ impl Outputs {
             selected: None,
         }
     }
-    pub(super) fn current(&self) -> Option<&Canvas> {
-        match self.selected {
+    pub(super) fn canvas(&self, window: Option<u64>) -> Option<&Canvas> {
+        match window {
             Some(key) => self.windows.get(&key),
             None => self.primary.as_ref(),
         }
+    }
+
+    pub(super) fn current(&self) -> Option<&Canvas> {
+        self.canvas(self.selected)
     }
     pub(super) fn current_mut(&mut self) -> Option<&mut Canvas> {
         match self.selected {
@@ -449,6 +482,10 @@ impl CanvasTarget {
         } else {
             Ok(())
         }
+    }
+
+    pub(super) fn extent(&self) -> [u32; 2] {
+        [self.html.width(), self.html.height()]
     }
 
     pub(super) fn virtual_output(&self) -> Option<u64> {
@@ -548,6 +585,7 @@ impl Canvas {
                 config: RefCell::new(config),
                 supports_alpha,
                 output: Cell::default(),
+                slices: RefCell::default(),
             }),
             flip: None,
             pipeline,
@@ -607,11 +645,10 @@ impl Renderer {
         if output == Some(0) {
             return Err(RenderError::InvalidCall);
         }
-        let canvas = match window {
-            Some(window) => self.outputs.windows.get(&window),
-            None => self.outputs.primary.as_ref(),
-        }
-        .ok_or(RenderError::InvalidCall)?;
+        let canvas = self
+            .outputs
+            .canvas(window)
+            .ok_or(RenderError::InvalidCall)?;
         canvas.target.output.set(output);
         Ok(())
     }

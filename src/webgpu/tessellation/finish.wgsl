@@ -10,15 +10,13 @@ struct FinishParams {
 @group(0) @binding(2) var<storage, read_write> domain_args: vec3<u32>;
 @group(0) @binding(3) var<storage, read_write> raster_args: array<u32>;
 @group(0) @binding(4) var<storage, read_write> domain_config: array<vec4<u32>, 2>;
-@group(0) @binding(10) var<storage, read> input_draw_count: u32;
+@group(0) @binding(10) var<uniform> hull_config: vec4u;
 
 @compute @workgroup_size(1)
 fn offsets() {
     var total = vec2<u32>(0u);
     for (var row = 0u; row < params.strides.x; row += 1u) {
-        let within_draw = params.draw.z == 0u
-            || row + params.draw.x < input_draw_count / params.draw.y;
-        let count = select(vec2<u32>(0u), counts[row].xy, within_draw);
+        let count = select(vec2<u32>(0u), counts[row].xy, row < hull_config.x);
         counts[row] = vec4<u32>(count, total);
         total += count;
     }
@@ -27,8 +25,9 @@ fn offsets() {
     raster_args[1] = 1u;
     raster_args[2] = 0u;
     raster_args[3] = 0u;
+    if params.draw.w == 0u { raster_args[4] = hull_config.w; }
     domain_config[0] = vec4<u32>(total.x, 0u, params.strides.z, params.strides.y);
-    domain_config[1] = params.draw;
+    domain_config[1] = vec4u(hull_config.w, params.draw.yzw);
 }
 
 @group(0) @binding(5) var<storage, read> points: array<vec4<u32>>;
@@ -56,7 +55,7 @@ fn expand_indices(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invoca
         raster[record.w * params.strides.w + i] = domain_output[(record.z + point) * params.strides.w + reg];
         let corners = params.draw.w;
         if corners != 0u && reg == 0u && vertex % corners == 0u {
-            raster_args[4u + (record.w + vertex) / corners] = params.draw.x + group.x;
+            raster_args[4u + (record.w + vertex) / corners] = hull_config.w + group.x;
         }
     }
 }

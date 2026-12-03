@@ -129,6 +129,7 @@ export async function verifyFixedTessellation(sources) {
     const counts = buffer(16, storage);
     const points = buffer(4225 * 16, storage);
     const indices = buffer(24576 * 4, storage);
+    const hull = buffer(16, GPUBufferUsage.UNIFORM, new Uint32Array([1, 0, 0, 0]));
     const stride = counts.size + points.size + indices.size;
     const readback = buffer(cases.length * stride, GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST);
     const pipeline = await Promise.all(sources.map(async (code) => {
@@ -144,7 +145,7 @@ export async function verifyFixedTessellation(sources) {
         new Uint32Array([1, 2, 0, 0, 0, 1, 2, 3, 4, 5, mode, out]));
       const group = device.createBindGroup({
         layout: pipeline[domain].getBindGroupLayout(0),
-        entries: [patch, points, indices, counts, params].map((item, binding) => ({
+        entries: [patch, points, indices, counts, params, hull].map((item, binding) => ({
           binding, resource: { buffer: item },
         })),
       });

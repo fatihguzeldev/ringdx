@@ -32,7 +32,7 @@ fn geom_id(row: u32) -> u32 {{
         if patch_info.w + patch_info.y <= vertex {{ lo = middle + 1u; }}
         else {{ hi = middle; }}
     }}
-    return geom_parameters.first_patch + lo;
+    return geom_draw_arguments[4] + lo;
 }}"
             ),
         )
@@ -51,7 +51,7 @@ struct GeometryParameters {{
     first_primitive: u32,
     draw_gate: u32,
     patch_count: u32,
-    first_patch: u32,
+    padding: u32,
 }}
 @group(0) @binding(3) var<uniform> geom_parameters: GeometryParameters;
 @group(0) @binding(4) var<storage, read> geom_draw_arguments: array<u32>;

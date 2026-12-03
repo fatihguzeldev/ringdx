@@ -293,6 +293,22 @@ impl Probe {
                 {
                     return Err(js(format!("Indexed tessellation statistics at offset {offset}: {statistics:?}")));
                 }
+                context.clear_render_target_view(renderer, &target, [0., 0., 1., 1.]).map_err(js)?;
+                context.begin_pipeline_statistics(&query).map_err(js)?;
+                context.draw_indexed_instanced(renderer, vertices as u32 + 1, 1, 1, -2, 9).map_err(js)?;
+                context.end_pipeline_statistics(renderer, &query).map_err(js)?;
+                let direct = observe_query(renderer, || context.get_pipeline_statistics(&query)).await?;
+                if direct != Some(statistics) {
+                    return Err(js(format!("Direct indexed tessellation statistics at offset {offset}: {direct:?}, expected {statistics:?}")));
+                }
+                context.copy_texture_2d(renderer, &staging, &output).map_err(js)?;
+                let mapped = context.map_texture_2d(renderer, &staging, 0, 0, MapMode::Read).await.map_err(js)?;
+                let sample = mapped.row_pitch() as usize + 4;
+                let pixel = &mapped.bytes().unwrap()[sample..sample + 4];
+                if pixel != expected {
+                    return Err(js(format!("Direct indexed tessellation offset {offset} produced {pixel:?}, expected {expected:?}")));
+                }
+                mapped.unmap().map_err(js)?;
             }
         }
         Ok(())

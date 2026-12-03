@@ -1,14 +1,17 @@
 use super::{
     Renderer, Result,
     compute::{self, stage_buffers},
-    geometry::{AssemblyInput, CapturedGeometry, Page, bind, encode, grid, kernel},
+    geometry::{
+        AssemblyInput, CapturedGeometry, INDEXED_ASSEMBLY_PAGE, Page, PrimitiveAssembly, bind,
+        encode, grid, kernel,
+    },
     modern::{CapturedPrimitiveIds, IndirectRaster, textures, uniforms},
 };
 use crate::{
     graphics::{
         RenderError,
         modern::{
-            BufferData, BufferMemory, Dispatch, DispatchGroups, Draw, StorageView,
+            BufferData, BufferMemory, Dispatch, DispatchGroups, Draw, InputTopology, StorageView,
             TessellationDraw, TessellationPipeline, VertexStream,
         },
     },
@@ -146,7 +149,7 @@ impl Scratch {
             domain_config: args(32, Usage::UNIFORM),
             domain_args: args(12, Usage::INDIRECT),
             raster_args: args(
-                16 + u64::from(max_patches)
+                20 + u64::from(max_patches)
                     * u64::from(
                         MAX_INDICES
                             .checked_div(primitive_id_corners)
@@ -171,7 +174,13 @@ impl Renderer {
     ) -> Result<()> {
         let plan = pass.pipeline;
         let corners = plan.hull.layout().input_control_points;
-        let primitives = (draw.range.end - draw.range.start) / corners;
+        let vertices = draw.range.end - draw.range.start;
+        let indexed = draw.indices.is_some();
+        let primitives = if indexed {
+            vertices.div_ceil(corners)
+        } else {
+            (vertices / corners).max(u32::from(vertices != 0 && !draw.pipeline_statistics.is_empty()))
+        };
         if primitives == 0 {
             return Ok(());
         }
@@ -264,6 +273,11 @@ impl Renderer {
                     / u64::from(MAX_POINTS),
             )
             .min(u64::from(primitives)) as u32;
+        let max_patches = if indexed {
+            max_patches.min(INDEXED_ASSEMBLY_PAGE / corners)
+        } else {
+            max_patches
+        };
         if max_patches == 0 {
             return Err(RenderError::Unsupported);
         }
@@ -389,6 +403,19 @@ impl Renderer {
                 )
             })
             .transpose()?;
+        let assembly = indexed
+            .then(|| {
+                PrimitiveAssembly::new(
+                    self,
+                    draw,
+                    draw_count,
+                    max_patches * corners,
+                    InputTopology::Patch(corners as u8),
+                    corners,
+                    true,
+                )
+            })
+            .transpose()?;
         let result = (|| {
             for instance in 0..instances {
                 for first in (0..primitives).step_by(max_patches as usize) {
@@ -409,7 +436,7 @@ impl Renderer {
                         [hull_sampled.as_deref(), domain_sampled.as_deref()],
                         [hull_buffers.as_ref(), domain_buffers.as_ref()],
                         factors,
-                        (draw_count, rasterize),
+                        (draw_count, assembly.as_ref(), rasterize),
                     )?;
                 }
             }
@@ -433,7 +460,7 @@ impl Renderer {
         [hull_sampled, domain_sampled]: [Option<&textures::Bindings>; 2],
         [hull_buffers, domain_buffers]: [Option<&wgpu::BindGroup>; 2],
         [edges, inside]: [[u32; 4]; 2],
-        (draw_count, rasterize): (Option<&wgpu::Buffer>, bool),
+        (draw_count, assembly, rasterize): (Option<&wgpu::Buffer>, Option<&PrimitiveAssembly>, bool),
     ) -> Result<()> {
         let plan = pass.pipeline;
         let layout = plan.hull.layout();
@@ -444,15 +471,32 @@ impl Renderer {
         // Finish raster reads of the shared scratch before queuing any writes.
         self.flush()?;
         let mut encoder = self.device.create_command_encoder(&Default::default());
+        let vertices_left = draw.range.end - draw.range.start - page.first_primitive * corners;
+        let (assembled, index_arguments, capture_page) = if let Some(assembly) = assembly {
+            let input = Page {
+                first_primitive: page.first_primitive * corners,
+                count: (count * corners).min(vertices_left),
+                ..page
+            };
+            let arguments = assembly.encode(self, &mut encoder, draw, &input);
+            let capture = Page {
+                first_primitive: 0,
+                primitives_per_instance: count,
+                ..page
+            };
+            (Some(assembly.draw(draw, count * corners)), Some(arguments), capture)
+        } else {
+            (None, None, page)
+        };
         self.assemble_capture(
             &mut encoder,
-            draw,
+            assembled.as_ref().unwrap_or(draw),
             AssemblyInput {
                 streams: &plan.inputs,
                 corners,
                 registers: plan.input_register_count(),
             },
-            &page,
+            &capture_page,
             &scratch.ia,
         )?;
         let view = |buffer: &BufferMemory| {
@@ -488,16 +532,28 @@ impl Renderer {
         )?
         .encode(&mut encoder);
 
+        let indexed = index_arguments.is_some();
+        let accepted = if vertices_left / corners <= count {
+            vertices_left
+        } else {
+            count * corners
+        };
         let hull_words = [
-            count,
-            0,
-            plan.capture_register_count(),
-            page.first_primitive,
+            [
+                if indexed { count } else { count.min(accepted / corners) },
+                0,
+                plan.capture_register_count(),
+                capture_page.first_primitive,
+            ],
+            [accepted, 0, 0, 0],
         ];
-        let hull_config = if !draw.pipeline_statistics.is_empty()
-            && let Some(draw_count) = draw_count
-        {
-            self.measure_hull_bounds(&mut encoder, hull_words, draw_count, corners)
+        let hull_config = if let Some(draw_count) = index_arguments.as_ref().or(draw_count) {
+            self.limit_hull_bounds(
+                &mut encoder,
+                hull_words,
+                draw_count,
+                [corners, u32::from(indexed), u32::from(!draw.pipeline_statistics.is_empty()), 0],
+            )
         } else {
             self.tessellation_uniform(&hull_words)
         };
@@ -527,12 +583,7 @@ impl Renderer {
             [count, patch, control, registers],
             edges,
             inside,
-            [
-                page.first_primitive,
-                corners,
-                u32::from(draw_count.is_some()),
-                scratch.primitive_id_corners,
-            ],
+            [0, corners, 0, scratch.primitive_id_corners],
         ]);
         self.subdivide_patches(
             &mut encoder,
@@ -540,7 +591,7 @@ impl Renderer {
             scratch,
             &params,
             count,
-            draw_count,
+            &hull_config,
         );
         let binding = domain.resources(
             &self.device,
@@ -577,6 +628,7 @@ impl Renderer {
                 (7, &scratch.indices),
                 (8, &scratch.domain_results),
                 (9, &scratch.raster),
+                (10, &hull_config),
             ],
             [count, 1],
         );
@@ -619,7 +671,6 @@ impl Renderer {
                 CapturedGeometry {
                     vertices: &scratch.raster,
                     counts: &scratch.counts,
-                    first_patch: page.first_primitive,
                     patch_count: count,
                     primitive_ids: scratch.primitive_id_corners != 0,
                 },
@@ -646,7 +697,7 @@ impl Renderer {
         scratch: &Scratch,
         params: &wgpu::Buffer,
         count: u32,
-        draw_count: Option<&wgpu::Buffer>,
+        hull_config: &wgpu::Buffer,
     ) {
         let device = &self.device;
         let mesh = self.tessellation.meshes.entry(domain).or_insert_with(|| {
@@ -668,6 +719,7 @@ impl Renderer {
                 &scratch.indices,
                 &scratch.counts,
                 params,
+                hull_config,
             ],
         );
         encode(encoder, mesh, &group, [count.div_ceil(THREADS), 1]);
@@ -698,7 +750,7 @@ impl Renderer {
                 (2, &scratch.domain_args),
                 (3, &scratch.raster_args),
                 (4, &scratch.domain_config),
-                (10, draw_count.unwrap_or(&scratch.patch)),
+                (10, hull_config),
             ],
             [1, 1],
         );

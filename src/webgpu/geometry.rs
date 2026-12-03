@@ -27,8 +27,7 @@ mod primitive_assembly;
 mod statistics;
 pub(super) mod stream_output;
 
-use primitive_assembly::INDEXED_ASSEMBLY_PAGE;
-pub(super) use primitive_assembly::PrimitiveAssembly;
+pub(super) use primitive_assembly::{INDEXED_ASSEMBLY_PAGE, PrimitiveAssembly};
 
 const THREADS: u32 = 64;
 const SCRATCH_BYTES: u64 = 32 << 20;
@@ -50,7 +49,6 @@ pub(super) struct AssemblyInput<'a> {
 pub(super) struct CapturedGeometry<'a> {
     pub(super) vertices: &'a wgpu::Buffer,
     pub(super) counts: &'a wgpu::Buffer,
-    pub(super) first_patch: u32,
     pub(super) patch_count: u32,
     pub(super) primitive_ids: bool,
 }
@@ -450,7 +448,6 @@ impl Renderer {
                 page.first_primitive,
                 draw_gate | (u32::from(!draw.pipeline_statistics.is_empty()) << 2),
                 captured.map_or(0, |source| source.patch_count),
-                captured.map_or(0, |source| source.first_patch),
             ],
         )?;
         let expansion = [invocations, shader.max_vertices(), registers, factor];
@@ -898,8 +895,7 @@ impl Renderer {
             first_primitive,
             draw_gate,
             patch_count,
-            first_patch,
-        ]: [u32; 7],
+        ]: [u32; 6],
     ) -> Result<()> {
         let uniforms: Vec<_> = shader
             .constant_buffers()
@@ -929,7 +925,7 @@ impl Renderer {
                         first_primitive,
                         draw_gate,
                         patch_count,
-                        first_patch,
+                        0,
                     ]),
                     usage: wgpu::BufferUsages::UNIFORM,
                 });

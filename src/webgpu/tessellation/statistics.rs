@@ -3,12 +3,12 @@ use crate::graphics::{PipelineStatistics, RenderError, modern::BufferMemory};
 use wgpu::util::DeviceExt;
 
 impl Renderer {
-    pub(super) fn measure_hull_bounds(
+    pub(super) fn limit_hull_bounds(
         &mut self,
         encoder: &mut wgpu::CommandEncoder,
-        words: [u32; 4],
+        words: [[u32; 4]; 2],
         draw_count: &wgpu::Buffer,
-        corners: u32,
+        input: [u32; 4],
     ) -> wgpu::Buffer {
         let config = self
             .device
@@ -17,7 +17,7 @@ impl Renderer {
                 contents: bytemuck::bytes_of(&words),
                 usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::STORAGE,
             });
-        let corners = self.tessellation_uniform(&[corners, 0, 0, 0]);
+        let input = self.tessellation_uniform(&input);
         let pipeline = self
             .tessellation
             .limit_measured_hull
@@ -33,7 +33,7 @@ impl Renderer {
         let group = bind(
             &self.device,
             &pipeline.get_bind_group_layout(0),
-            [draw_count, &config, &corners],
+            [draw_count, &config, &input],
         );
         encode(encoder, pipeline, &group, [1, 1]);
         config

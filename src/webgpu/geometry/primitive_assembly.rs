@@ -5,7 +5,7 @@ use crate::graphics::{
 };
 use wgpu::{BufferUsages as Usage, util::DeviceExt};
 
-pub(super) const INDEXED_ASSEMBLY_PAGE: u32 = 8192;
+pub(in crate::webgpu) const INDEXED_ASSEMBLY_PAGE: u32 = 8192;
 
 pub(in crate::webgpu) struct PrimitiveAssembly {
     indices: IndexBuffer,
@@ -38,7 +38,7 @@ impl PrimitiveAssembly {
         )
     }
 
-    pub(super) fn new(
+    pub(in crate::webgpu) fn new(
         renderer: &mut Renderer,
         draw: &Draw<'_>,
         bounds: Option<&wgpu::Buffer>,

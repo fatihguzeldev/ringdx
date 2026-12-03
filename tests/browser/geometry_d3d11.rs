@@ -520,7 +520,7 @@ impl Probe {
 
     pub async fn verify_gpu_geometry_resident_raster(&mut self, attributes: bool, tessellated: bool, stream_output: bool) -> Result<(), JsValue> {
         use ringdx::{
-            direct3d11::{BufferBind, BufferDesc, BufferLayout, BufferUsage, CpuAccess, Device, InputElement, MapMode, PipelineStatistics,
+            direct3d11::{BufferBind, BufferDesc, BufferLayout, BufferUsage, CpuAccess, Device, InputElement, MapMode,
                 StreamOutputElement, StreamOutputTarget,
                 Texture2DDesc, TextureBind, TextureUsage},
             graphics::{Cull, modern::{VertexFormat, Viewport}, programmable::{Assembly, IndexWidth}},
@@ -681,6 +681,9 @@ impl Probe {
                 if actual != expected {
                     return Err(js(format!("Resident geometry raster indexed={indexed}, active={active}, attributes={attributes}, tessellated={tessellated}, aliases_arguments={aliases_arguments}: {actual:?}, expected {expected:?}")));
                 }
+                let image = || map.bytes().unwrap().chunks(map.row_pitch() as usize)
+                    .flat_map(|row| row[..32].iter().copied()).collect::<Vec<_>>();
+                let opaque_pixels = (tessellated && active && statistics.is_some()).then(image);
                 map.unmap().map_err(js)?;
                 let samples = observe_query(renderer, || context.get_occlusion_query_data(&query)).await?;
                 if samples.is_none_or(|samples| (samples != 0) != active) {
@@ -710,22 +713,32 @@ impl Probe {
                         {
                             return Err(js(format!("Composed tessellation raster statistics: {measured:?}")));
                         }
-                        if active {
+                        if let Some(opaque_pixels) = opaque_pixels {
+                            context.clear_render_target_view(renderer, &target, [1., 0., 0., 1.]).map_err(js)?;
                             let direct = device.create_pipeline_statistics_query().map_err(js)?;
                             context.begin_pipeline_statistics(&direct).map_err(js)?;
+                            context.begin_occlusion_query(&query).map_err(js)?;
                             if indexed {
                                 context.draw_indexed_instanced(renderer, count, 1, 1, data[3] as i32, data[4]).map_err(js)?;
                             } else {
                                 context.draw_instanced(renderer, count, 1, 0, data[3]).map_err(js)?;
                             }
+                            context.end_occlusion_query(renderer, &query).map_err(js)?;
                             context.end_pipeline_statistics(renderer, &direct).map_err(js)?;
                             let reference = observe_query(renderer, || context.get_pipeline_statistics(&direct)).await?;
-                            // The frontend counters are independent of the replay's pixel coverage path.
-                            let frontend = |result: PipelineStatistics| PipelineStatistics {
-                                ps_invocations: 0, ..result
-                            };
-                            if measured.map(frontend) != reference.map(frontend) {
-                                return Err(js(format!("Composed tessellation counters indexed={indexed}: {measured:?}, expected {reference:?}")));
+                            let direct_samples = observe_query(renderer, || context.get_occlusion_query_data(&query)).await?;
+                            if measured != reference || samples != Some(6) || direct_samples != samples
+                                || measured.is_none_or(|actual| actual.ps_invocations != 6)
+                            {
+                                return Err(js(format!("Composed tessellation indexed={indexed}: counters {measured:?}, direct {reference:?}; samples {samples:?}, direct {direct_samples:?}")));
+                            }
+                            context.copy_texture_2d(renderer, &staging, &output).map_err(js)?;
+                            let map = context.map_texture_2d(renderer, &staging, 0, 0, MapMode::Read).await.map_err(js)?;
+                            let direct_pixels = map.bytes().unwrap().chunks(map.row_pitch() as usize)
+                                .flat_map(|row| row[..32].iter().copied()).collect::<Vec<_>>();
+                            map.unmap().map_err(js)?;
+                            if direct_pixels != opaque_pixels {
+                                return Err(js(format!("Composed tessellation indexed={indexed} changed raster pixels")));
                             }
                         }
                     } else {
@@ -739,6 +752,28 @@ impl Probe {
                             return Err(js(format!("Opaque resident GS counters indexed={indexed}, active={active}: {measured:?}")));
                         }
                     }
+                }
+            }
+        }
+        if tessellated && !stream_output && !attributes {
+            // Restart words consume index rows but not patch IDs, including across scratch pages.
+            for (prefix, expected_samples) in [(1, 0), (2, 6)] {
+                let mut words: Vec<u16> = (0..prefix * 3).collect();
+                words.extend(std::iter::repeat_n(u16::MAX, 512));
+                words.extend([6, 7, 8]);
+                let indices = device.create_buffer(BufferDesc {
+                    byte_width: (words.len() * 2) as u32,
+                    bind: BufferBind::INDEX,
+                    usage: BufferUsage::Immutable,
+                }, Some(bytemuck::cast_slice(&words))).map_err(js)?;
+                context.set_index_buffer(Some(&indices), IndexWidth::U16, 0).map_err(js)?;
+                let query = device.create_occlusion_query().map_err(js)?;
+                context.begin_occlusion_query(&query).map_err(js)?;
+                context.draw_indexed(renderer, words.len() as u32, 0, 0).map_err(js)?;
+                context.end_occlusion_query(renderer, &query).map_err(js)?;
+                let samples = observe_query(renderer, || context.get_occlusion_query_data(&query)).await?;
+                if samples != Some(expected_samples) {
+                    return Err(js(format!("Paged indexed tessellation patch {prefix} covered {samples:?}, expected {expected_samples}")));
                 }
             }
         }

@@ -232,6 +232,10 @@ pub trait Host {
         Err(dxgi::Error::INVALID_HANDLE.into())
     }
 
+    fn dxgi_offered_memory_pressure(&self, _adapter_luid: u64) -> u64 {
+        0
+    }
+
     fn acquire_dxgi_fullscreen(
         &mut self,
         _window: u64,

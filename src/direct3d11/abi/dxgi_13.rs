@@ -118,8 +118,17 @@ impl Process {
             }
             Object::Device(device) => {
                 args.count(0)?;
-                match device.dxgi_device().trim(renderer) {
-                    Ok(()) | Err(dxgi::Error::DEVICE_REMOVED) => Ok(0),
+                let dxgi = device.dxgi_device();
+                match dxgi.trim(renderer) {
+                    Ok(()) => {
+                        let pressure =
+                            host.dxgi_offered_memory_pressure(dxgi.adapter().desc().luid);
+                        if pressure != 0 {
+                            self.discard_offered_dxgi_resources(renderer, pressure)?;
+                        }
+                        Ok(0)
+                    }
+                    Err(dxgi::Error::DEVICE_REMOVED) => Ok(0),
                     Err(error) => Err(error.into()),
                 }
             }

@@ -8,6 +8,16 @@ use crate::{
 };
 
 impl Process {
+    /// Apply host budget pressure at a renderer scheduling boundary.
+    pub fn discard_offered_dxgi_resources(
+        &self,
+        renderer: &mut impl Renderer,
+        bytes: u64,
+    ) -> Result<u64> {
+        self.shared_textures
+            .discard_offered_resources(renderer, bytes)
+    }
+
     pub(super) async fn dxgi_device2_call(
         &mut self,
         host: &mut impl Host,

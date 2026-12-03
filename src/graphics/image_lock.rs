@@ -67,28 +67,42 @@ impl ImageMapping {
     pub(crate) fn bytes_mut(&mut self) -> &mut [u8] {
         &mut self.bytes
     }
-    pub(crate) fn commit(mut self) -> Result<(), ImageError> {
+    pub(crate) fn commit(self) -> Result<(), ImageError> {
+        let rect = self.rect;
+        self.commit_rect(rect)
+    }
+
+    pub(crate) fn commit_rect(mut self, rect: Rect) -> Result<(), ImageError> {
         let image = &self.image;
+        if rect.left < self.rect.left
+            || rect.top < self.rect.top
+            || rect.right > self.rect.right
+            || rect.bottom > self.rect.bottom
+        {
+            return Err(ImageError::InvalidLayout);
+        }
+        let mapped = image.region_layout(self.rect)?;
+        let layout = image.region_layout(rect)?;
+        let offset = layout.offset - mapped.offset;
         let mut dst = image
             .0
             .bytes
             .try_borrow_mut()
             .map_err(|_| ImageError::Busy)?;
-        let r = self.rect;
-        image.publish_caller(r, &self.bytes)?;
-        if r.left == 0 && r.top == 0 && r.right == image.width() && r.bottom == image.height() {
+        image.publish_caller(rect, &self.bytes[offset..])?;
+        if rect == image.bounds() {
             *dst = std::mem::take(&mut self.bytes);
         } else {
             let pitch = image.pitch() as usize;
-            let layout = image.region_layout(r)?;
             let width = layout.row_bytes;
             let start = layout.offset;
-            for (y, row) in self.bytes.chunks(pitch).enumerate() {
-                let offset = start + y * pitch;
-                dst[offset..offset + width].copy_from_slice(&row[..width]);
+            for y in 0..layout.rows {
+                let source = offset + y * pitch;
+                let target = start + y * pitch;
+                dst[target..target + width].copy_from_slice(&self.bytes[source..source + width]);
             }
         }
-        image.cpu_write(r);
+        image.cpu_write(rect);
         image.0.cpu_current.set(true);
         Ok(())
     }

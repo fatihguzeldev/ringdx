@@ -157,6 +157,7 @@ pub struct Renderer {
     key_pipeline: Option<wgpu::RenderPipeline>,
     stretch_pipeline: Option<wgpu::RenderPipeline>,
     srgb_stretch_pipeline: Option<wgpu::RenderPipeline>,
+    display_copy_pipelines: std::collections::HashMap<wgpu::TextureFormat, wgpu::RenderPipeline>,
     cast_words: Option<wgpu::ComputePipeline>,
     packed_snapshot: Option<GpuImage>,
     static_vertices: static_vertices::Cache,
@@ -335,6 +336,7 @@ impl Renderer {
             key_pipeline: None,
             stretch_pipeline: None,
             srgb_stretch_pipeline: None,
+            display_copy_pipelines: Default::default(),
             cast_words: None,
             packed_snapshot: None,
             static_vertices: Default::default(),
@@ -1228,6 +1230,10 @@ impl Render for Renderer {
     fn buffer_resident(&self, data: &Rc<[u8]>) -> bool {
         self.program.buffer_resident(data)
     }
+
+    fn modern_buffer_resident(&self, buffer: &crate::graphics::modern::BufferMemory) -> bool {
+        self.has_buffer_memory(buffer)
+    }
     fn timestamp_frequency(&self) -> Option<u64> {
         self.device
             .features()
@@ -1408,6 +1414,15 @@ impl Render for Renderer {
             return Err(RenderError::Unsupported);
         }
         self.scale_surface(src, source, dst, target, linear)
+    }
+
+    fn copy_display_image(
+        &mut self,
+        source: &Image,
+        destination: &Image,
+        rotation: u32,
+    ) -> Result<()> {
+        self.copy_display(source, destination, rotation)
     }
     fn resolve_color(&mut self, source: &Image, dest: &Image) -> Result<()> {
         Renderer::resolve_color(self, source, dest)

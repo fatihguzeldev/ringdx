@@ -83,3 +83,23 @@ fn source_at(xy:vec2u)->vec2i {
     }
     return vec4f(value.rgb, select(1., value.a, params.formats.y != 0u));
 }
+
+@fragment fn copy_display(@builtin(position) position: vec4f) -> @location(0) vec4f {
+    let source_size = textureDimensions(layer);
+    let target_size = vec2u(params.colors[0].xy);
+    let uv = position.xy / vec2f(target_size);
+    var coord = uv;
+    switch params.keys.z {
+        case 2u: { coord = vec2f(uv.y, 1.0 - uv.x); }
+        case 3u: { coord = 1.0 - uv; }
+        case 4u: { coord = vec2f(1.0 - uv.y, uv.x); }
+        default: {}
+    }
+    let pixel = min(vec2u(floor(coord * vec2f(source_size))), source_size - 1u);
+    var value = textureLoad(layer, vec2i(pixel), 0);
+    if params.formats.z != 0u {
+        let levels = vec3f(31., f32((1u << params.formats.z) - 1u), 31.);
+        value = vec4f(round(value.rgb * levels) / levels, value.a);
+    }
+    return vec4f(value.rgb, select(1., value.a, params.formats.y != 0u));
+}

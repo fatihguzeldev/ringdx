@@ -21,6 +21,13 @@ struct Resident {
 }
 
 impl Renderer {
+    pub(super) fn has_buffer_memory(&self, memory: &BufferMemory) -> bool {
+        self.modern_buffers
+            .entries
+            .get(&memory.id())
+            .is_some_and(|entry| entry.revision == memory.revision())
+    }
+
     pub(super) fn adopt_buffer_memory(
         &mut self,
         buffer: wgpu::Buffer,

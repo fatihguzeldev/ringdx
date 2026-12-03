@@ -24,10 +24,56 @@ pub(super) fn layer_pipeline(
     entry: &str,
     format: wgpu::TextureFormat,
 ) -> wgpu::RenderPipeline {
+    layer_pipeline_with_layout(d, entry, format, None)
+}
+
+pub(super) fn display_copy_pipeline(
+    d: &wgpu::Device,
+    format: wgpu::TextureFormat,
+) -> wgpu::RenderPipeline {
+    let bindings = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("DXGI output copy bindings"),
+        entries: &[
+            wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 5,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            },
+        ],
+    });
+    let layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("DXGI output copy layout"),
+        bind_group_layouts: &[Some(&bindings)],
+        immediate_size: 0,
+    });
+    layer_pipeline_with_layout(d, "copy_display", format, Some(&layout))
+}
+
+fn layer_pipeline_with_layout(
+    d: &wgpu::Device,
+    entry: &str,
+    format: wgpu::TextureFormat,
+    layout: Option<&wgpu::PipelineLayout>,
+) -> wgpu::RenderPipeline {
     let module = d.create_shader_module(wgpu::include_wgsl!("composite.wgsl"));
     d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some("DirectDraw display layers"),
-        layout: None,
+        layout,
         vertex: wgpu::VertexState {
             module: &module,
             entry_point: Some("screen"),

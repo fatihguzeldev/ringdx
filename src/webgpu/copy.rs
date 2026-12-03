@@ -227,6 +227,42 @@ impl Renderer {
         self.scale_surface_inner(src, src.bounds(), dst, dst.bounds(), true, Some(predicate))
     }
 
+    pub(super) fn copy_display(
+        &mut self,
+        source: &Image,
+        destination: &Image,
+        rotation: u32,
+    ) -> Result<()> {
+        if rotation > 4
+            || source.id() == destination.id()
+            || source.sample_count() != 1
+            || destination.sample_count() != 1
+            || source.leased()
+            || destination.leased()
+        {
+            return Err(RenderError::InvalidCall);
+        }
+        if rotation <= 1
+            && source.bounds() == destination.bounds()
+            && source.format() == destination.format()
+        {
+            return self.copy_rect(source, source.bounds(), destination, 0, 0);
+        }
+        let mut params = [0; 28];
+        params[10] = rotation.max(1);
+        params[13] = u32::from(super::color_mask(destination).contains(wgpu::ColorWrites::ALPHA));
+        params[14] = u32::from(image::green_bits(destination.format()));
+        params[16..18].copy_from_slice(&[destination.width(), destination.height()]);
+        self.render_rects(
+            source,
+            destination,
+            &[destination.bounds()],
+            &params,
+            true,
+            None,
+        )
+    }
+
     pub(super) fn scale_surface(
         &mut self,
         src: &Image,
@@ -334,21 +370,54 @@ impl Renderer {
                 )
             })
             .transpose()?;
-        let (slot, entry, format) = if stretch {
-            if dst.format().is_srgb() {
-                (
-                    &mut self.srgb_stretch_pipeline,
-                    "stretch_rect",
-                    image::COLOR.add_srgb_suffix(),
-                )
+        let display = params[10] != 0 && stretch;
+        let (pipeline, entry) = if display {
+            let features = self.device.features();
+            let source_format = source.gpu.texture.format();
+            let destination_format = if dest.srgb_view.is_some() {
+                dest.gpu.texture.format().add_srgb_suffix()
             } else {
-                (&mut self.stretch_pipeline, "stretch_rect", image::COLOR)
+                dest.gpu.texture.format()
+            };
+            if !matches!(
+                source_format.sample_type(None, Some(features)),
+                Some(wgpu::TextureSampleType::Float { .. })
+            ) || !matches!(
+                destination_format.sample_type(None, Some(features)),
+                Some(wgpu::TextureSampleType::Float { .. })
+            ) || !destination_format
+                .guaranteed_format_features(features)
+                .allowed_usages
+                .contains(wgpu::TextureUsages::RENDER_ATTACHMENT)
+            {
+                return Err(RenderError::Unsupported);
             }
+            let pipeline = self
+                .display_copy_pipelines
+                .entry(destination_format)
+                .or_insert_with(|| {
+                    super::composite::display_copy_pipeline(&self.device, destination_format)
+                });
+            (&*pipeline, "copy_display")
         } else {
-            (&mut self.key_pipeline, "keyed_blit", image::COLOR)
+            let (slot, entry, format) = if stretch {
+                if dst.format().is_srgb() {
+                    (
+                        &mut self.srgb_stretch_pipeline,
+                        "stretch_rect",
+                        image::COLOR.add_srgb_suffix(),
+                    )
+                } else {
+                    (&mut self.stretch_pipeline, "stretch_rect", image::COLOR)
+                }
+            } else {
+                (&mut self.key_pipeline, "keyed_blit", image::COLOR)
+            };
+            let pipeline = slot.get_or_insert_with(|| {
+                super::composite::layer_pipeline(&self.device, entry, format)
+            });
+            (&*pipeline, entry)
         };
-        let pipeline = slot
-            .get_or_insert_with(|| super::composite::layer_pipeline(&self.device, entry, format));
         let constants = self
             .device
             .create_buffer_init(&wgpu::util::BufferInitDescriptor {

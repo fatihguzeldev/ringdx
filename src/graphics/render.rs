@@ -455,6 +455,10 @@ pub trait Renderer {
         false
     }
 
+    fn modern_buffer_resident(&self, _buffer: &super::modern::BufferMemory) -> bool {
+        false
+    }
+
     /// Make the last GPU producer visible at an explicitly requested CPU read boundary.
     fn synchronize_image(
         &mut self,
@@ -848,6 +852,27 @@ pub trait Renderer {
         _linear: bool,
     ) -> Result<(), RenderError> {
         Err(RenderError::Unsupported)
+    }
+
+    fn copy_display_image(
+        &mut self,
+        source: &Image,
+        destination: &Image,
+        rotation: u32,
+    ) -> Result<(), RenderError> {
+        if rotation > 1 {
+            return Err(RenderError::Unsupported);
+        }
+        if source.format() == destination.format() && source.bounds() == destination.bounds() {
+            return self.copy_rect(source, source.bounds(), destination, 0, 0);
+        }
+        self.stretch_rect(
+            source,
+            source.bounds(),
+            destination,
+            destination.bounds(),
+            false,
+        )
     }
 
     fn generate_mip(

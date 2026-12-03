@@ -197,7 +197,7 @@ pub(super) fn frame_statistics(
         chain.device().check_live()?;
         observed?
     } else {
-        FrameStatistics::default()
+        dxgi::FrameStatistics::default()
     };
     write_statistics(host, address, stats)
 }

@@ -372,7 +372,7 @@ pub(super) fn emit_pixel_buffer_arena(
     result.push_str(PIXEL_ARENA_END);
 }
 
-#[cfg(target_arch = "wasm32")]
+#[cfg(any(test, target_arch = "wasm32"))]
 pub(in crate::shaders::dxbc) fn specialize_software_uav_arena(
     shader: &Shader,
     source: &str,

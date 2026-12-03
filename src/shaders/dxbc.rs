@@ -1323,7 +1323,7 @@ impl Shader {
         ))
     }
 
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(any(test, target_arch = "wasm32"))]
     pub(crate) fn specialize_software_uav_arena(
         &self,
         source: &str,
@@ -1758,5 +1758,52 @@ impl Pipeline {
 
     pub fn reads_coverage(&self) -> bool {
         self.reads_coverage
+    }
+}
+
+#[cfg(test)]
+mod extended_uav_tests {
+    use super::*;
+    use crate::direct3d11::test_dxbc::extended_uav_shader;
+
+    #[test]
+    fn software_pixel_shading_selects_the_correct_writable_bank_by_slot() {
+        let shader =
+            Shader::parse(&extended_uav_shader(true, &[0, 63], 10), ShaderStage::Pixel).unwrap();
+        let source = shader
+            .software_fragment_source_with_arena(PixelBufferArena::Paged, 0)
+            .unwrap();
+        let mut banks = [0; UAV_SLOTS];
+        banks[63] = 1;
+        let source = shader.specialize_software_uav_arena(&source, &PackedUavs { banks, count: 2 });
+        let shader = naga::front::wgsl::parse_str(&source)
+            .unwrap_or_else(|error| panic!("{}", error.emit_to_string(&source)));
+        naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::empty(),
+        )
+        .validate(&shader)
+        .unwrap_or_else(|error| panic!("{}", error.emit_to_string(&source)));
+        let slots = [0, 63].map(|slot| {
+            let storage = StorageUse {
+                slot,
+                access: StorageAccess::ReadWrite,
+                kind: StorageKind::Raw,
+            };
+            (
+                format!("fn cs_store{}(", storage.binding()),
+                storage.bounds_index(),
+            )
+        });
+        for (index, (label, bounds)) in slots.into_iter().enumerate() {
+            let (_, rest) = source.split_once(&label).unwrap();
+            let body = rest.split_once("\n}\n").unwrap().0;
+            assert!(source.contains(&format!("cs_bounds[{bounds}]")));
+            assert!(source.contains(&format!(
+                "@binding({}) var<storage, read_write> ps_uav_bank{index}",
+                PIXEL_UAV_ARENA_BASE + index as u32
+            )));
+            assert!(body.contains(&format!("atomicStore(&ps_uav_bank{index}[")));
+        }
     }
 }

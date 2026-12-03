@@ -94,6 +94,11 @@ impl WritablePlan {
         Ok(result)
     }
 
+    pub(super) fn transfer_bytes(&self) -> u64 {
+        // Every occupied byte is gathered before execution and scattered back.
+        self.size.iter().sum::<u64>() * 2
+    }
+
     pub fn bind(
         &self,
         renderer: &mut Renderer,

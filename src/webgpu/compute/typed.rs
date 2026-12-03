@@ -429,15 +429,15 @@ impl<'a> Inputs<'a> {
     pub(super) fn new_fallback(
         renderer: &Renderer,
         dispatch: &Dispatch<'a>,
-        fits: impl Fn(&Self) -> bool,
+        estimate: impl Fn(&Self) -> Option<u64>,
     ) -> Result<Self> {
-        Self::for_compute(renderer, dispatch, Some(&fits))
+        Self::for_compute(renderer, dispatch, Some(&estimate))
     }
 
     fn for_compute(
         renderer: &Renderer,
         dispatch: &Dispatch<'a>,
-        fits: Option<&dyn Fn(&Self) -> bool>,
+        estimate: Option<&dyn Fn(&Self) -> Option<u64>>,
     ) -> Result<Self> {
         Self::prepare(
             renderer,
@@ -449,7 +449,7 @@ impl<'a> Inputs<'a> {
                 .flatten()
                 .flat_map(|view| view.levels.iter()),
             Slots::COMPUTE,
-            fits,
+            estimate,
         )
     }
 
@@ -468,7 +468,8 @@ impl<'a> Inputs<'a> {
         reserved_textures: u32,
         fits: impl Fn(&Self) -> bool,
     ) -> Result<Self> {
-        Self::pixel(renderer, draw, group, reserved_textures, Some(&fits))
+        let estimate = |inputs: &Self| fits(inputs).then_some(0);
+        Self::pixel(renderer, draw, group, reserved_textures, Some(&estimate))
     }
 
     fn pixel(
@@ -476,7 +477,7 @@ impl<'a> Inputs<'a> {
         draw: &Draw<'a>,
         group: u32,
         reserved_textures: u32,
-        fits: Option<&dyn Fn(&Self) -> bool>,
+        estimate: Option<&dyn Fn(&Self) -> Option<u64>>,
     ) -> Result<Self> {
         Self::prepare(
             renderer,
@@ -520,7 +521,7 @@ impl<'a> Inputs<'a> {
                 binding_base: PIXEL_STORAGE_TEXTURE_BASE,
                 reserved_textures,
             },
-            fits,
+            estimate,
         )
     }
 
@@ -558,7 +559,7 @@ impl<'a> Inputs<'a> {
         view_at: impl Fn(usize) -> Option<StorageTexture<'a>>,
         read_images: impl Iterator<Item = &'a Image>,
         slots: Slots,
-        fits: Option<&dyn Fn(&Self) -> bool>,
+        estimate: Option<&dyn Fn(&Self) -> Option<u64>>,
     ) -> Result<Self> {
         let mut inputs = Self {
             formats: [None; UAV_SLOTS],
@@ -619,7 +620,7 @@ impl<'a> Inputs<'a> {
                 {
                     return Err(RenderError::Unsupported);
                 }
-                if fits.is_some() {
+                if estimate.is_some() {
                     if renderer.read_write_storage_textures && binding.atomic() {
                         alternatives[slot] = format.ordered_atomic(features);
                     }
@@ -635,7 +636,7 @@ impl<'a> Inputs<'a> {
                     return Err(RenderError::Unsupported);
                 }
                 inputs.textures += 1;
-                if fits.is_some() {
+                if estimate.is_some() {
                     alternatives[slot] = Format::buffered(value, format.0)
                         .filter(|format| format.supports(features, binding.read));
                 }
@@ -657,12 +658,12 @@ impl<'a> Inputs<'a> {
             inputs.formats[slot] = Some(format);
             inputs.views[slot] = Some(view);
         }
-        if let Some(fits) = fits {
+        if let Some(estimate) = estimate {
             let texture_limit = renderer
                 .limits
                 .max_storage_textures_per_shader_stage
                 .saturating_sub(slots.reserved_textures);
-            inputs.select_formats(renderer, bindings, alternatives, texture_limit, fits)?;
+            inputs.select_formats(renderer, bindings, alternatives, texture_limit, estimate)?;
         }
         if inputs.uniform_count() != 0
             && STORAGE_TEXTURE_METADATA >= renderer.limits.max_bindings_per_bind_group
@@ -685,7 +686,7 @@ impl<'a> Inputs<'a> {
         bindings: &[StorageTextureUse],
         alternatives: Formats,
         texture_limit: u32,
-        fits: &dyn Fn(&Self) -> bool,
+        estimate: &dyn Fn(&Self) -> Option<u64>,
     ) -> Result<()> {
         let normal = self.formats;
         let masks = self.format_candidates(
@@ -724,7 +725,9 @@ impl<'a> Inputs<'a> {
                 };
                 Ok((buffers, textures))
             };
-        // Prefer separate bindings, then layer-only shadows, then spatial atlases.
+        // Keep the first viable tier for cheap layouts. A multi-bank plan can
+        // require more staging traffic than a shared native texture.
+        let mut best = None;
         for packing in [
             None,
             Some(TexturePacking::Layers),
@@ -735,7 +738,6 @@ impl<'a> Inputs<'a> {
             if share && !renderer.read_write_storage_textures {
                 break;
             }
-            let mut best = None;
             for &mask in &masks {
                 let formats = std::array::from_fn(|slot| {
                     if mask & (1 << slot) == 0 {
@@ -746,7 +748,7 @@ impl<'a> Inputs<'a> {
                 });
                 let ordered = uses_ordered_atomics(&formats);
                 if best.as_ref().is_none_or(
-                    |(score, _, _, _, _): &((bool, u64, u32), _, _, _, _)| !ordered || score.0,
+                    |(score, _, _, _, _): &((bool, u64, u64, u32), _, _, _, _)| !ordered || score.0,
                 ) {
                     for exact in [false, true] {
                         let Ok((buffers, mut textures)) = pack_buffers(&formats, exact, share)
@@ -771,11 +773,14 @@ impl<'a> Inputs<'a> {
                         self.atomics = buffers;
                         if self.textures <= texture_limit
                             && self.validate_budget(renderer, 0, 0).is_ok()
-                            && fits(self)
+                            && let Some(extra_transfer_bytes) = estimate(self)
                         {
+                            let (transfer_bytes, scratch_bytes) =
+                                self.transfer_cost(bindings, atlas.bytes);
                             let score = (
                                 ordered,
-                                self.atomics.bytes() + atlas.bytes,
+                                transfer_bytes + extra_transfer_bytes,
+                                scratch_bytes,
                                 self.atomics.count(),
                             );
                             if best
@@ -795,15 +800,42 @@ impl<'a> Inputs<'a> {
                     }
                 }
             }
-            if let Some((_, formats, textures, buffers, origins)) = best {
-                self.formats = formats;
-                self.textures = textures;
-                self.atomics = buffers;
-                self.atlas_origins = origins;
-                return Ok(());
+            if best.as_ref().is_some_and(|(score, ..)| score.3 <= 1) {
+                break;
             }
         }
-        Err(RenderError::Unsupported)
+        let (_, formats, textures, buffers, origins) = best.ok_or(RenderError::Unsupported)?;
+        self.formats = formats;
+        self.textures = textures;
+        self.atomics = buffers;
+        self.atlas_origins = origins;
+        Ok(())
+    }
+
+    fn transfer_cost(&self, bindings: &[StorageTextureUse], atlas_bytes: u64) -> (u64, u64) {
+        let mut transfer_bytes = 0;
+        let mut scratch_bytes = self.atomics.bytes() + atlas_bytes;
+        for binding in bindings.iter().filter(|binding| !binding.dimensions_only()) {
+            let slot = binding.slot as usize;
+            let Some((format, view)) = self.formats[slot].zip(self.views[slot]) else {
+                continue;
+            };
+            let buffered = self.atomics.groups[slot].is_some();
+            let shared = format.shared_slot().is_some();
+            let shadowed = format.needs_shadow(view.dimension);
+            if buffered || shared || shadowed {
+                let image = &view.images[0];
+                let bytes = u64::from(image.width())
+                    * u64::from(image.height())
+                    * view.images.len() as u64
+                    * u64::from(image.format().bytes_per_pixel());
+                transfer_bytes += bytes * (1 + u64::from(binding.write));
+                if !buffered && !shared {
+                    scratch_bytes += bytes;
+                }
+            }
+        }
+        (transfer_bytes, scratch_bytes)
     }
 
     fn format_candidates(

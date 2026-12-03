@@ -235,9 +235,18 @@ impl Renderer {
                 .ordered_workgroup_storage_bytes()
                 .is_some_and(|bytes| bytes <= self.limits.max_compute_workgroup_storage_size);
             let alternative = typed::Inputs::new_fallback(self, dispatch, |inputs| {
-                (!inputs.uses_ordered_atomics() || ordered_allowed)
-                    && compute_binding_plan(self, dispatch, inputs)
-                        .is_ok_and(|plan| !prefer_direct || plan.writable.is_none())
+                if inputs.uses_ordered_atomics() && !ordered_allowed {
+                    return None;
+                }
+                let plan = compute_binding_plan(self, dispatch, inputs).ok()?;
+                if prefer_direct && plan.writable.is_some() {
+                    return None;
+                }
+                Some(
+                    plan.writable
+                        .as_ref()
+                        .map_or(0, uav_arena::WritablePlan::transfer_bytes),
+                )
             });
             match alternative {
                 Ok(typed) => {

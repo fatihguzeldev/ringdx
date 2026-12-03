@@ -520,7 +520,7 @@ impl Probe {
 
     pub async fn verify_gpu_geometry_resident_raster(&mut self, attributes: bool, tessellated: bool, stream_output: bool) -> Result<(), JsValue> {
         use ringdx::{
-            direct3d11::{BufferBind, BufferDesc, BufferLayout, BufferUsage, CpuAccess, Device, InputElement, MapMode,
+            direct3d11::{BufferBind, BufferDesc, BufferLayout, BufferUsage, CpuAccess, Device, InputElement, MapMode, PipelineStatistics,
                 StreamOutputElement, StreamOutputTarget,
                 Texture2DDesc, TextureBind, TextureUsage},
             graphics::{Cull, modern::{VertexFormat, Viewport}, programmable::{Assembly, IndexWidth}},
@@ -625,7 +625,7 @@ impl Probe {
             };
             let count_view = device.create_buffer_unordered_access_view(&count_source, 0..1).map_err(js)?;
             let query = device.create_occlusion_query().map_err(js)?;
-            let statistics = (!tessellated && !stream_output)
+            let statistics = (!stream_output)
                 .then(|| device.create_pipeline_statistics_query()).transpose().map_err(js)?;
             for (delta, active) in [(count, true), (2u32.wrapping_sub(count), false)].into_iter().take(if aliases_arguments { 1 } else { 2 }) {
                 let produce = device.create_compute_shader(&modern_shader_bytes::compute_add_structured_word(delta)).map_err(js)?;
@@ -704,14 +704,40 @@ impl Probe {
                 }
                 if let Some(statistics) = &statistics {
                     let measured = observe_query(renderer, || context.get_pipeline_statistics(statistics)).await?;
-                    let vertices = if active { u64::from(vertex_count) } else { 2 * u64::from(indexed) };
-                    let primitives = if active { u64::from(vertex_count / 3) } else { 0 };
-                    if measured.is_none_or(|result| result.ia_vertices != vertices
-                        || result.ia_primitives != primitives || result.vs_invocations != primitives * 3
-                        || result.gs_invocations != primitives || result.gs_primitives != primitives
-                        || result.clipping_invocations != primitives || (result.ps_invocations != 0) != active)
-                    {
-                        return Err(js(format!("Opaque resident GS counters indexed={indexed}, active={active}: {measured:?}")));
+                    if tessellated {
+                        if measured.is_none_or(|actual| active != (actual.ps_invocations != 0)
+                            || (!active && (actual.hs_invocations != 0 || actual.gs_invocations != 0)))
+                        {
+                            return Err(js(format!("Composed tessellation raster statistics: {measured:?}")));
+                        }
+                        if active {
+                            let direct = device.create_pipeline_statistics_query().map_err(js)?;
+                            context.begin_pipeline_statistics(&direct).map_err(js)?;
+                            if indexed {
+                                context.draw_indexed_instanced(renderer, count, 1, 1, data[3] as i32, data[4]).map_err(js)?;
+                            } else {
+                                context.draw_instanced(renderer, count, 1, 0, data[3]).map_err(js)?;
+                            }
+                            context.end_pipeline_statistics(renderer, &direct).map_err(js)?;
+                            let reference = observe_query(renderer, || context.get_pipeline_statistics(&direct)).await?;
+                            // The frontend counters are independent of the replay's pixel coverage path.
+                            let frontend = |result: PipelineStatistics| PipelineStatistics {
+                                ps_invocations: 0, ..result
+                            };
+                            if measured.map(frontend) != reference.map(frontend) {
+                                return Err(js(format!("Composed tessellation counters indexed={indexed}: {measured:?}, expected {reference:?}")));
+                            }
+                        }
+                    } else {
+                        let vertices = if active { u64::from(vertex_count) } else { 2 * u64::from(indexed) };
+                        let primitives = if active { u64::from(vertex_count / 3) } else { 0 };
+                        if measured.is_none_or(|result| result.ia_vertices != vertices
+                            || result.ia_primitives != primitives || result.vs_invocations != primitives * 3
+                            || result.gs_invocations != primitives || result.gs_primitives != primitives
+                            || result.clipping_invocations != primitives || (result.ps_invocations != 0) != active)
+                        {
+                            return Err(js(format!("Opaque resident GS counters indexed={indexed}, active={active}: {measured:?}")));
+                        }
                     }
                 }
             }

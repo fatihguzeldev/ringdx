@@ -26,3 +26,5 @@ fn software_raster_output(item: u32, row: u32, instance: u32, subprimitive: u32,
     if resident_lane == 0u { geometry_batch_raster = software_build_primitive(resident_patch_id); }
     return workgroupUniformLoad(&geometry_batch_raster);
 }
+
+fn software_geometry_invocations_per_input() -> u32 { return dx_geom_instances; }

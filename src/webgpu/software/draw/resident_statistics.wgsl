@@ -44,7 +44,15 @@ fn resident_measure_patch(row: u32, instance: u32, count: u32) {
     software_add_statistic(2u, PATCH_CORNERS);
     software_add_statistic(8u, 1u);
     software_add_statistic(9u, resident_domain_points);
+    let invocations = software_geometry_invocations_per_input();
     for (var primitive = 0u; primitive < count; primitive++) {
-        _ = software_raster_primitive(row, row, instance, primitive);
+        let emitted = software_raster_batch(row, row, instance, primitive);
+        if invocations != 0u {
+            software_add_statistic(3u, invocations);
+            if emitted != 0u { software_add_statistic(4u, emitted); }
+        }
+        for (var index = 0u; index < emitted; index++) {
+            _ = software_raster_output(row, row, instance, primitive, index);
+        }
     }
 }

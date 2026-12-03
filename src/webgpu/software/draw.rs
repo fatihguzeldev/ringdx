@@ -1314,7 +1314,7 @@ impl Renderer {
                     layout.rasterized_stream != Some(0) || !self.can_encode_geometry_stream(draw)
                 }) || !shader.supports_composed_raster(pipeline.topology)
                     || !geometry_constants_fit()
-                    || !draw.pipeline_statistics.is_empty()
+                    || pipeline.stream_output().is_some() && !draw.pipeline_statistics.is_empty()
                     || draw.buffer_targets.iter().any(Option::is_some)
                 {
                     return None;

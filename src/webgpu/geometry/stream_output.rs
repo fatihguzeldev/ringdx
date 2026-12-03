@@ -1,7 +1,7 @@
 use super::{Renderer, Result, bind, encode, kernel};
 use crate::{
     graphics::{
-        RenderError,
+        PipelineStatistics, RenderError,
         modern::{BufferMemory, Draw, GeometryDraw},
         programmable::IndexWidth,
     },
@@ -14,6 +14,7 @@ use wgpu::util::DeviceExt;
 type Declaration = [[u32; 4]; 129];
 type DemandDeclaration = [[u32; 4]; 135];
 const PACKET_OFFSET: u64 = 32;
+const CAPTURE_STATE_BYTES: u64 = 96;
 
 pub(in crate::webgpu) fn supported(limits: &wgpu::Limits) -> bool {
     // The count pass binds the geometry arguments, four cursors and a write plan.
@@ -77,7 +78,7 @@ impl DemandCapture {
         Self {
             state: buffer(
                 "Direct3D stream output GPU cursors, counts and packet",
-                64,
+                CAPTURE_STATE_BYTES,
                 wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC,
             ),
             dummy: std::array::from_fn(|_| {
@@ -90,7 +91,10 @@ impl DemandCapture {
             query: kernel(
                 device,
                 "Direct3D indirect stream output queries",
-                include_str!("stream_output/demand_query.wgsl"),
+                concat!(
+                    include_str!("../../graphics/stream_output_demand.wgsl"),
+                    include_str!("stream_output/demand_query.wgsl")
+                ),
                 "accumulate_capture",
                 None,
             ),
@@ -120,7 +124,7 @@ impl DemandCapture {
             let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
                 label: Some("Direct3D stream output with stage constants"),
                 entries: &[
-                    compute::buffer_layout(0, write, 64),
+                    compute::buffer_layout(0, write, CAPTURE_STATE_BYTES),
                     compute::buffer_layout(1, Uniform, size_of::<DemandDeclaration>() as u64),
                     compute::buffer_layout(2, write, 4),
                     compute::buffer_layout(3, write, 4),
@@ -177,7 +181,6 @@ impl Renderer {
             IndexWidth::U32 => 4,
         });
         if draw.tessellation.is_some()
-            || !draw.pipeline_statistics.is_empty()
             || layout.rasterized_stream.is_some()
             || constants_size != 0
                 && (self.limits.max_storage_buffers_per_shader_stage < 7
@@ -227,15 +230,12 @@ impl Renderer {
                 (arguments, u64::from(offset))
             };
             let mut declaration: DemandDeclaration = [[0; 4]; 135];
+            let measure = u32::from(!draw.pipeline_statistics.is_empty());
+            declaration[134][3] = measure;
             let index_source = draw
                 .indices
                 .map(|index| {
-                    declaration[134] = [
-                        index.byte_offset,
-                        index_width,
-                        index.data.size(),
-                        index.byte_offset,
-                    ];
+                    declaration[134] = [index.byte_offset, index_width, index.data.size(), measure];
                     self.geometry_source(&index.data)
                 })
                 .transpose()?;
@@ -286,15 +286,21 @@ impl Renderer {
                     Paging::Disabled,
                 )?)
             };
-            let queries = geometry
+            let mut queries = geometry
                 .queries
                 .iter()
                 .filter(|scope| scope.stream.is_none_or(|id| id == 0))
                 .map(|scope| {
                     self.realize_buffer_memory(&scope.memory)
-                        .map(|buffer| (scope, buffer))
+                        .map(|buffer| (&scope.memory, buffer, usize::from(scope.overflow)))
                 })
                 .collect::<Result<Vec<_>>>()?;
+            for scope in draw.pipeline_statistics {
+                if scope.size() as usize != PipelineStatistics::SIZE {
+                    return Err(RenderError::InvalidCall);
+                }
+                queries.push((scope, self.realize_buffer_memory(scope)?, 2));
+            }
             let state = self
                 .geometry
                 .stream_output
@@ -365,17 +371,17 @@ impl Renderer {
             }
             if !queries.is_empty() {
                 let layout = demand.query.get_bind_group_layout(0);
-                let mut query_kinds = [None, None];
-                for (scope, buffer) in &queries {
-                    let kind = query_kinds[usize::from(scope.overflow)].get_or_insert_with(|| {
+                let mut query_kinds = [None, None, None];
+                for (_, buffer, kind) in &queries {
+                    let params = query_kinds[*kind].get_or_insert_with(|| {
                         self.device
                             .create_buffer_init(&wgpu::util::BufferInitDescriptor {
                                 label: Some("Direct3D indirect stream output query kind"),
-                                contents: bytemuck::bytes_of(&[u32::from(scope.overflow), 0, 0, 0]),
+                                contents: bytemuck::bytes_of(&[*kind as u32, 0, 0, 0]),
                                 usage: wgpu::BufferUsages::UNIFORM,
                             })
                     });
-                    let group = bind(&self.device, &layout, [&demand.state, buffer, kind]);
+                    let group = bind(&self.device, &layout, [&demand.state, buffer, params]);
                     encode(&mut encoder, &demand.query, &group, [1, 1]);
                 }
             }
@@ -384,8 +390,8 @@ impl Renderer {
                 self.mark_buffer_memory_written(&output.memory);
                 self.mark_buffer_memory_written(&output.cursor);
             }
-            for (scope, _) in &queries {
-                self.mark_buffer_memory_written(&scope.memory);
+            for (scope, _, _) in &queries {
+                self.mark_buffer_memory_written(scope);
             }
             Ok(())
         })())

@@ -305,7 +305,7 @@ impl Probe {
         use ringdx::{
             direct3d11::{Adjacency, BufferBind, BufferDesc, BufferLayout, BufferUsage, CpuAccess,
                 Device, MapMode, StreamOutputElement, StreamOutputTarget},
-            graphics::{StreamOutputStatistics, programmable::{Assembly, IndexWidth}},
+            graphics::{PipelineStatistics, StreamOutputStatistics, programmable::{Assembly, IndexWidth}},
         };
 
         let renderer = &mut self.renderer;
@@ -356,7 +356,12 @@ impl Probe {
                 Some(bytemuck::bytes_of(&[0x1234_5678u32, 0, 1, 2, (-3i32) as u32, 11])),
             ).map_err(js)?;
             let count_view = device.create_buffer_unordered_access_view(&arguments, 1..2).map_err(js)?;
-            for (delta, needed) in [(first + second + 3, primitives * 2), (0u32.wrapping_sub(second + 2), 2)] {
+            for (delta, [vertices, assembled]) in [
+                (first + second + 3, [first + second + 1, primitives]),
+                (0u32.wrapping_sub(second + 2), [first, 1]),
+                (0u32.wrapping_sub(first), [1, 0]),
+            ] {
+                let needed = assembled * 2;
                 let producer = device.create_compute_shader(&modern_shader_bytes::compute_add_structured_word(delta)).map_err(js)?;
                 context.set_compute_shader(Some(&producer)).map_err(js)?;
                 context.set_compute_unordered_access_view(0, Some(&count_view)).map_err(js)?;
@@ -367,27 +372,46 @@ impl Probe {
                 }, Some(bytemuck::bytes_of(&[untouched; 12]))).map_err(js)?;
                 context.set_stream_output_targets(&[Some(StreamOutputTarget { buffer: &feedback, offset: 0 })]).map_err(js)?;
                 let query = device.create_stream_output_statistics(Some(0)).map_err(js)?;
+                let pipeline = device.create_pipeline_statistics_query().map_err(js)?;
                 context.begin_stream_output_statistics(&query).map_err(js)?;
+                context.begin_pipeline_statistics(&pipeline).map_err(js)?;
                 let reads = renderer.statistics().readbacks;
                 context.draw_indexed_instanced_indirect(renderer, &arguments, 4).map_err(js)?;
                 if renderer.statistics().readbacks != reads {
                     return Err(js("Indexed stream output read back GPU argument data"));
                 }
                 context.end_stream_output_statistics(renderer, &query).map_err(js)?;
+                context.end_pipeline_statistics(renderer, &pipeline).map_err(js)?;
+                if renderer.statistics().readbacks != reads {
+                    return Err(js("Ending GPU stream output queries triggered a hidden map"));
+                }
                 context.set_stream_output_targets(&[]).map_err(js)?;
                 context.copy_buffer_with_renderer(renderer, &staging, &feedback).map_err(js)?;
                 let map = context.map_buffer_with_renderer(renderer, &staging, MapMode::Read).await.map_err(js)?;
-                let mut expected = [0, 0, 0, 0, 0, 1, 0, 0, untouched, untouched, untouched, untouched];
+                let mut expected = [untouched; 12];
+                if needed != 0 { expected[..8].copy_from_slice(&[0, 0, 0, 0, 0, 1, 0, 0]); }
                 if needed > 2 { expected[8..].copy_from_slice(&[1, 0, 0, 0]); }
                 if map.bytes().unwrap() != bytemuck::bytes_of(&expected) {
                     return Err(js(format!("Indexed stream output lost primitive order across a restart: {format:?}, {:?}", map.bytes())));
                 }
                 map.unmap().map_err(js)?;
-                    let measured = observe_query(renderer, || context.get_stream_output_statistics_data(&query)).await?;
+                let measured = observe_query(renderer, || context.get_stream_output_statistics_data(&query)).await?;
                 let expected = StreamOutputStatistics { primitives_written: u64::from(needed.min(3)),
                     primitives_storage_needed: u64::from(needed) };
                 if measured != Some(expected) {
                     return Err(js(format!("Indexed stream output statistics {format:?} {measured:?}, expected {expected:?}")));
+                }
+                let measured = observe_query(renderer, || context.get_pipeline_statistics(&pipeline)).await?;
+                let expected = PipelineStatistics {
+                    ia_vertices: u64::from(vertices),
+                    ia_primitives: u64::from(assembled),
+                    vs_invocations: u64::from(assembled) * if adjacency { 6 } else { 2 },
+                    gs_invocations: u64::from(needed),
+                    gs_primitives: u64::from(needed),
+                    ..Default::default()
+                };
+                if measured != Some(expected) {
+                    return Err(js(format!("Indexed stream pipeline statistics {format:?} {measured:?}, expected {expected:?}")));
                 }
             }
         }
@@ -398,7 +422,7 @@ impl Probe {
         use ringdx::{
             direct3d11::{BufferBind, BufferDesc, BufferLayout, BufferUsage, CpuAccess, Device,
                 MapMode, StreamOutputElement, StreamOutputTarget},
-            graphics::programmable::Assembly,
+            graphics::{PipelineStatistics, programmable::Assembly},
             shaders::ShaderStage,
         };
 
@@ -448,11 +472,14 @@ impl Probe {
         for (slot, set, expected) in [(12, Some(&blue), 14. / 16.), (2, None, 13. / 16.)] {
             context.set_geometry_constant_buffer(slot, set).map_err(js)?;
             context.set_stream_output_targets(&[Some(StreamOutputTarget { buffer: &feedback, offset: 0 })]).map_err(js)?;
+            let pipeline = device.create_pipeline_statistics_query().map_err(js)?;
+            context.begin_pipeline_statistics(&pipeline).map_err(js)?;
             let reads = renderer.statistics().readbacks;
             context.draw_instanced_indirect(renderer, &packet, 0).map_err(js)?;
             if renderer.statistics().readbacks != reads {
                 return Err(js("Stream output with 28 stage constants mapped the GPU packet"));
             }
+            context.end_pipeline_statistics(renderer, &pipeline).map_err(js)?;
             context.set_stream_output_targets(&[]).map_err(js)?;
             context.copy_buffer_with_renderer(renderer, &staging, &feedback).map_err(js)?;
             let map = context.map_buffer_with_renderer(renderer, &staging, MapMode::Read).await.map_err(js)?;
@@ -462,6 +489,14 @@ impl Probe {
                     bytemuck::cast_slice::<_, f32>(map.bytes().unwrap()))));
             }
             map.unmap().map_err(js)?;
+            let measured = observe_query(renderer, || context.get_pipeline_statistics(&pipeline)).await?;
+            let expected = PipelineStatistics {
+                ia_vertices: 3, ia_primitives: 1, vs_invocations: 3, gs_invocations: 1, gs_primitives: 1,
+                ..Default::default()
+            };
+            if measured != Some(expected) {
+                return Err(js(format!("Nonindexed stream pipeline statistics {measured:?}, expected {expected:?}")));
+            }
         }
         Ok(())
     }

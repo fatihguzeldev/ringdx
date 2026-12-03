@@ -103,8 +103,9 @@ pub(in crate::shaders::dxbc) fn stream_output(
         input,
         topology_arity(topology),
     );
-    pack_stream_constants(&mut result, [vertex, geometry]);
+    pack_constants(&mut result, [vertex, geometry], 7);
     result.push_str(include_str!("../../../graphics/ia_index.wgsl"));
+    result.push_str(include_str!("../../../graphics/stream_output_demand.wgsl"));
     result.push_str(include_str!("geometry_stream_demand.wgsl"));
     Some(result)
 }

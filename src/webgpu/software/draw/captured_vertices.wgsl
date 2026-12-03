@@ -16,6 +16,7 @@ fn software_vertex(primitive: u32, corner: u32, slot: u32) -> vec4<u32> {
 
 fn software_raster_rows() -> u32 { return primitive_page.row_count; }
 fn software_instances() -> u32 { return 1u; }
+fn software_measure_clipping() -> bool { return true; }
 fn software_raster_primitive(item: u32, row: u32, instance: u32) -> SoftwarePrimitive {
     return primitive_page.rows[item];
 }

@@ -6,7 +6,8 @@ use crate::{
 
 mod cuts;
 mod raw;
-pub(in crate::webgpu::modern) use raw::{RawInputs, RawMode};
+pub(in crate::webgpu::modern) use raw::RawInputs;
+pub(in crate::webgpu) use raw::{InlineArena, RawMode};
 
 #[derive(Default)]
 pub(in crate::webgpu::modern) struct State {

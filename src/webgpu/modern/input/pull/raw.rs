@@ -19,13 +19,13 @@ const CUTS: u32 = 6;
 const PAGE_BYTES: u64 = PAGE_EDGE as u64 * PAGE_EDGE as u64 * 4;
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-pub(in crate::webgpu::modern) enum RawMode {
+pub(in crate::webgpu) enum RawMode {
     Buffer,
     Paged,
 }
 
 impl RawMode {
-    pub(in crate::webgpu::modern) fn paged(self) -> bool {
+    pub(in crate::webgpu) fn paged(self) -> bool {
         self == Self::Paged
     }
 }
@@ -221,6 +221,46 @@ impl<'a> Plan<'a> {
         Ok((offset / 4) as u32)
     }
 
+    fn software(draw: &'a Draw<'_>, limits: &wgpu::Limits) -> Result<Self> {
+        if limits.max_uniform_buffer_binding_size < (SLOTS * 16) as u64 {
+            return Err(RenderError::Unsupported);
+        }
+        let mut plan = Self {
+            metadata: [[0; 4]; SLOTS],
+            copies: [None; SLOTS],
+            copy_count: 0,
+            index_rows: None,
+            size: 0,
+        };
+        for layout in draw.pipeline.inputs() {
+            let slot = layout.slot as usize;
+            if slot >= INDEX_SLOT {
+                return Err(RenderError::InvalidCall);
+            }
+            if let Some(stream) = draw.streams.get(slot).and_then(Option::as_ref) {
+                if stream.slot != layout.slot {
+                    return Err(RenderError::InvalidCall);
+                }
+                let start = plan.add_source(&stream.data, limits)?;
+                plan.metadata[slot] =
+                    [start, stream.byte_offset, stream.data.size(), stream.stride];
+            }
+        }
+        if let Some(index) = draw.indices {
+            let width = match index.format {
+                IndexWidth::U16 => 2,
+                IndexWidth::U32 => 4,
+            };
+            if !index.byte_offset.is_multiple_of(width) {
+                return Err(RenderError::InvalidCall);
+            }
+            let start = plan.add_source(&index.data, limits)?;
+            plan.metadata[INDEX_SLOT] = [start, index.byte_offset, index.data.size(), width];
+        }
+        plan.size = plan.size.max(4);
+        Ok(plan)
+    }
+
     fn copies(&self) -> impl Iterator<Item = &Copy<'a>> {
         self.copies[..self.copy_count].iter().flatten()
     }
@@ -322,7 +362,119 @@ impl RawData {
     }
 }
 
+type StreamVersion = (Source, u32, u32);
+
+pub(in crate::webgpu) struct InlineArena {
+    mode: RawMode,
+    streams: Vec<(usize, Option<StreamVersion>)>,
+    index: Option<IndexSource>,
+    metadata: wgpu::Buffer,
+    data: RawData,
+}
+
+impl InlineArena {
+    pub(in crate::webgpu) fn matches(&self, draw: &Draw<'_>, mode: RawMode) -> bool {
+        self.mode == mode
+            && self.streams.len() == draw.pipeline.inputs().len()
+            && self
+                .streams
+                .iter()
+                .zip(draw.pipeline.inputs())
+                .all(|((slot, prior), layout)| {
+                    *slot == layout.slot as usize
+                        && match (prior, draw.streams.get(*slot).and_then(Option::as_ref)) {
+                            (None, None) => true,
+                            (Some((source, offset, stride)), Some(stream)) => {
+                                *offset == stream.byte_offset
+                                    && *stride == stream.stride
+                                    && source.matches(&stream.data)
+                            }
+                            _ => false,
+                        }
+                })
+            && match (&self.index, draw.indices) {
+                (None, None) => true,
+                (Some(prior), Some(index)) => prior.matches(index),
+                _ => false,
+            }
+    }
+
+    pub(in crate::webgpu) fn append<'a>(
+        &'a self,
+        entries: &mut Vec<wgpu::BindGroupEntry<'a>>,
+        metadata: u32,
+        data: u32,
+    ) {
+        entries.push(wgpu::BindGroupEntry {
+            binding: metadata,
+            resource: self.metadata.as_entire_binding(),
+        });
+        entries.push(wgpu::BindGroupEntry {
+            binding: data,
+            resource: self.data.binding(),
+        });
+    }
+}
+
 impl Renderer {
+    pub(in crate::webgpu) fn software_inline_arena_mode(
+        &self,
+        draw: &Draw<'_>,
+        allow_linear: bool,
+    ) -> Result<RawMode> {
+        let plan = Plan::software(draw, &self.limits)?;
+        if allow_linear && plan.check(&self.limits, RawMode::Buffer).is_ok() {
+            return Ok(RawMode::Buffer);
+        }
+        plan.check(&self.limits, RawMode::Paged)?;
+        Ok(RawMode::Paged)
+    }
+
+    pub(in crate::webgpu) fn software_inline_arena(
+        &mut self,
+        draw: &Draw<'_>,
+        mode: RawMode,
+        encoder: &mut wgpu::CommandEncoder,
+    ) -> Result<InlineArena> {
+        let plan = Plan::software(draw, &self.limits)?;
+        plan.check(&self.limits, mode)?;
+        let data = match (mode, &plan.copies[..plan.copy_count]) {
+            (RawMode::Buffer, [Some(source)]) => RawData::Buffer(match source.data {
+                BufferData::Host(bytes) => self.bind_program_buffer(bytes)?,
+                BufferData::Device(memory) => self.realize_buffer_memory(memory)?,
+            }),
+            _ => self.copy_raw_inputs(&plan, mode, encoder)?,
+        };
+        let metadata = self
+            .device
+            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("Direct3D software vertex input offsets"),
+                contents: bytemuck::cast_slice(&plan.metadata),
+                usage: wgpu::BufferUsages::UNIFORM,
+            });
+        let streams = draw
+            .pipeline
+            .inputs()
+            .iter()
+            .map(|layout| {
+                let slot = layout.slot as usize;
+                let stream = draw
+                    .streams
+                    .get(slot)
+                    .and_then(Option::as_ref)
+                    .map(|stream| (Source::new(&stream.data), stream.byte_offset, stream.stride));
+                (slot, stream)
+            })
+            .collect();
+        Ok(InlineArena {
+            mode,
+            streams,
+            index: draw.indices.map(IndexSource::new),
+            metadata,
+            data,
+        })
+    }
+
     pub(in crate::webgpu::modern) fn raw_pull_mode(
         &self,
         draw: &Draw<'_>,

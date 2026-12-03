@@ -10,6 +10,7 @@ mod uav;
 pub(in crate::webgpu) mod uniforms;
 
 pub(super) use input::guest_streams;
+pub(super) use input::pull::{InlineArena, RawMode as InlineArenaMode};
 
 use super::{Renderer, Resident, Result, compute::typed, image};
 use crate::graphics::{
@@ -625,7 +626,7 @@ impl Renderer {
                 let vertex_count = words.next().unwrap();
                 let instances = words.next().unwrap();
                 let first_vertex = words.next().unwrap();
-                let first_instance = words.next().unwrap();
+                let first_instance = words.nth(usize::from(draw.indices.is_some())).unwrap();
                 if first_vertex.checked_add(vertex_count).is_none()
                     || first_instance.checked_add(instances).is_none()
                 {

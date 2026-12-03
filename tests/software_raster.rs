@@ -148,11 +148,17 @@ fn software_fragment(primitive:SoftwarePrimitive, row:u32, tri:RasterTriangle, w
     for provider in [
         include_str!("../src/webgpu/software/draw/captured_vertices.wgsl"),
         concat!(
+            include_str!("../src/graphics/ia_vertex.wgsl"),
             include_str!("../src/webgpu/software/draw/inline_vertices.wgsl"),
+            include_str!("../src/webgpu/software/draw/inline_statistics.wgsl"),
             "
-fn software_inline_inputs(vertex: u32, instance: u32) -> array<vec4u, 32> {
+const SOFTWARE_INLINE_INDEXED = false;
+const SOFTWARE_INLINE_STRIP = true;
+fn inline_index(row: u32) -> u32 { return row; }
+fn inline_cut() -> u32 { return 0u; }
+fn software_inline_inputs(vertex: vec2u, instance: u32) -> array<vec4u, 32> {
     var inputs: array<vec4u, 32>;
-    inputs[0] = inline_attribute(vertex + captured_arguments[2], 0u, 4u, 0u);
+    inputs[0] = inline_decode(vec4u(vertex, instance, 0u), 0u, 4u, 0u);
     return inputs;
 }
 fn dx_software_vertex(inputs: array<vec4u, 32>) -> array<vec4u, 32> { return inputs; }
@@ -167,7 +173,7 @@ fn dx_software_vertex(inputs: array<vec4u, 32>) -> array<vec4u, 32> { return inp
             let module = naga::front::wgsl::parse_str(&variant).unwrap();
             naga::valid::Validator::new(
                 naga::valid::ValidationFlags::all(),
-                naga::valid::Capabilities::empty(),
+                naga::valid::Capabilities::SHADER_FLOAT16_IN_FLOAT32,
             )
             .validate(&module)
             .unwrap();

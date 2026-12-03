@@ -1,17 +1,74 @@
 use super::{Renderer, Result, uniform};
 use crate::{
     graphics::{
-        RenderError,
         modern::{BufferData, Draw, VertexFormat},
+        programmable::{Assembly, IndexWidth},
     },
-    shaders::dxbc::{Shader, SystemValue},
+    shaders::dxbc::{BUFFER_SRV_PAGE_EDGE, Shader, SystemValue},
+    webgpu::modern::{InlineArena, InlineArenaMode},
 };
-use std::fmt::Write;
+use std::{fmt::Write, rc::Rc};
+
+const STREAM_BINDING: u32 = 32;
+const INDEX_BINDING: u32 = 64;
+
+#[derive(Clone, Copy, Eq, Hash, PartialEq)]
+pub(super) enum Mode {
+    Direct {
+        indexed: bool,
+    },
+    Arena {
+        indexed: bool,
+        arena: InlineArenaMode,
+    },
+}
+
+impl Mode {
+    pub(super) fn direct_storage(draw: &Draw<'_>) -> u32 {
+        draw.pipeline.inputs().len() as u32 + u32::from(draw.indices.is_some())
+    }
+
+    pub(super) fn storage(self, draw: &Draw<'_>) -> u32 {
+        match self {
+            Self::Direct { .. } => Self::direct_storage(draw),
+            Self::Arena {
+                arena: InlineArenaMode::Buffer,
+                ..
+            } => 1,
+            Self::Arena {
+                arena: InlineArenaMode::Paged,
+                ..
+            }
+            => 0,
+        }
+    }
+
+    pub(super) fn uniforms(self, draw: &Draw<'_>) -> u32 {
+        match self {
+            Self::Direct { .. } => u32::from(Self::direct_storage(draw) != 0),
+            Self::Arena { .. } => 1,
+        }
+    }
+
+    pub(super) fn paged(self) -> bool {
+        matches!(
+            self,
+            Self::Arena {
+                arena: InlineArenaMode::Paged,
+                ..
+            }
+        )
+    }
+}
 
 pub(super) struct DrawBindings {
     packet: wgpu::Buffer,
     offset: u64,
-    stream: Option<(wgpu::Buffer, wgpu::Buffer)>,
+    size: u64,
+    streams: Vec<wgpu::Buffer>,
+    index: Option<wgpu::Buffer>,
+    params: Option<wgpu::Buffer>,
+    arena: Option<Rc<InlineArena>>,
 }
 
 impl DrawBindings {
@@ -21,54 +78,101 @@ impl DrawBindings {
         draw: &Draw<'_>,
         source: &wgpu::Buffer,
         offset: u64,
+        mode: Mode,
     ) -> Result<Self> {
+        let size = if draw.indices.is_some() { 20 } else { 16 };
         let (packet, offset) = if offset.is_multiple_of(u64::from(
             renderer.limits.min_storage_buffer_offset_alignment,
         )) {
             (source.clone(), offset)
         } else {
+            let device = &renderer.device;
             let packet = renderer
                 .software
                 .draw
                 .inline_packet
                 .get_or_insert_with(|| {
-                    renderer.device.create_buffer(&wgpu::BufferDescriptor {
+                    device.create_buffer(&wgpu::BufferDescriptor {
                         label: Some("Direct3D aligned software indirect arguments"),
-                        size: 16,
+                        size: 20,
                         usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
                         mapped_at_creation: false,
                     })
                 })
                 .clone();
-            encoder.copy_buffer_to_buffer(source, offset, &packet, 0, 16);
+            encoder.copy_buffer_to_buffer(source, offset, &packet, 0, size);
             (packet, 0)
         };
-        let stream = draw
-            .pipeline
-            .inputs()
-            .first()
-            .map(|layout| -> Result<_> {
-                let stream = draw.streams[layout.slot as usize]
-                    .as_ref()
-                    .ok_or(RenderError::InvalidCall)?;
-                let buffer = match &stream.data {
-                    BufferData::Host(bytes) => renderer.bind_program_buffer(bytes)?,
-                    BufferData::Device(memory) => renderer.realize_buffer_memory(memory)?,
-                };
-                let values = [stream.byte_offset, stream.stride, stream.data.size(), 0];
-                let cache = &mut renderer.software.draw.inline_input;
-                if cache.as_ref().is_none_or(|(current, _)| *current != values) {
-                    *cache = Some((values, uniform(&renderer.device, &values)));
-                }
-                let params = cache.as_ref().unwrap().1.clone();
-                Ok((buffer, params))
-            })
-            .transpose()?;
-        Ok(Self {
+        let mut bindings = Self {
             packet,
             offset,
-            stream,
-        })
+            size,
+            streams: Vec::new(),
+            index: None,
+            params: None,
+            arena: None,
+        };
+        if let Mode::Arena { arena, .. } = mode {
+            let cached = renderer
+                .software
+                .draw
+                .inline_arena
+                .as_ref()
+                .filter(|prepared| prepared.matches(draw, arena))
+                .cloned();
+            bindings.arena = Some(if let Some(cached) = cached {
+                cached
+            } else {
+                let prepared = Rc::new(renderer.software_inline_arena(draw, arena, encoder)?);
+                renderer.software.draw.inline_arena = Some(prepared.clone());
+                prepared
+            });
+            return Ok(bindings);
+        }
+        let mut values = Vec::new();
+        let streams = draw
+            .pipeline
+            .inputs()
+            .iter()
+            .map(|layout| {
+                let Some(stream) = draw
+                    .streams
+                    .get(layout.slot as usize)
+                    .and_then(Option::as_ref)
+                else {
+                    values.push([0; 4]);
+                    return Ok(renderer.software.draw.empty.as_ref().unwrap().clone());
+                };
+                values.push([stream.byte_offset, stream.stride, stream.data.size(), 0]);
+                source_buffer(renderer, &stream.data)
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let index = draw
+            .indices
+            .map(|index| {
+                values.push([
+                    index.byte_offset,
+                    index_width(index.format),
+                    index.data.size(),
+                    index.byte_offset,
+                ]);
+                source_buffer(renderer, &index.data)
+            })
+            .transpose()?;
+        let params = if values.is_empty() {
+            None
+        } else {
+            let cache = &mut renderer.software.draw.inline_input;
+            if cache.as_ref().is_none_or(|(current, _)| *current != values) {
+                let buffer = uniform(&renderer.device, values.as_flattened());
+                *cache = Some((values, buffer));
+            }
+            Some(cache.as_ref().unwrap().1.clone())
+        };
+        bindings.streams = streams;
+        bindings.index = index;
+        bindings.params = params;
+        Ok(bindings)
     }
 
     pub(super) fn append<'a>(&'a self, entries: &mut Vec<wgpu::BindGroupEntry<'a>>) {
@@ -77,48 +181,235 @@ impl DrawBindings {
             resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
                 buffer: &self.packet,
                 offset: self.offset,
-                size: wgpu::BufferSize::new(16),
+                size: wgpu::BufferSize::new(self.size),
             }),
         });
-        if let Some((buffer, params)) = &self.stream {
-            entries.push(wgpu::BindGroupEntry {
-                binding: 0,
-                resource: buffer.as_entire_binding(),
-            });
+        if let Some(arena) = &self.arena {
+            arena.append(entries, 5, 0);
+            return;
+        }
+        if let Some(params) = &self.params {
             entries.push(wgpu::BindGroupEntry {
                 binding: 5,
                 resource: params.as_entire_binding(),
             });
         }
+        entries.extend(
+            self.streams
+                .iter()
+                .enumerate()
+                .map(|(i, buffer)| wgpu::BindGroupEntry {
+                    binding: STREAM_BINDING + i as u32,
+                    resource: buffer.as_entire_binding(),
+                }),
+        );
+        if let Some(buffer) = &self.index {
+            entries.push(wgpu::BindGroupEntry {
+                binding: INDEX_BINDING,
+                resource: buffer.as_entire_binding(),
+            });
+        }
     }
 }
 
-pub(super) fn emit_inputs(source: &mut String, draw: &Draw<'_>, shader: &Shader) {
-    source.push_str("\nfn software_inline_inputs(vertex: u32, instance: u32) -> array<vec4u, 32> {\nvar values: array<vec4u, 32>;\n");
+fn source_buffer(renderer: &mut Renderer, data: &BufferData) -> Result<wgpu::Buffer> {
+    match data {
+        BufferData::Host(bytes) => renderer.bind_program_buffer(bytes),
+        BufferData::Device(memory) => renderer.realize_buffer_memory(memory),
+    }
+}
+
+fn index_width(format: IndexWidth) -> u32 {
+    match format {
+        IndexWidth::U16 => 2,
+        IndexWidth::U32 => 4,
+    }
+}
+
+pub(super) fn direct_buffers_fit(draw: &Draw<'_>, limit: u64) -> bool {
+    draw.indices
+        .into_iter()
+        .map(|index| &index.data)
+        .chain(draw.pipeline.inputs().iter().filter_map(|layout| {
+            draw.streams
+                .get(layout.slot as usize)
+                .and_then(Option::as_ref)
+                .map(|stream| &stream.data)
+        }))
+        .all(|data| u64::from(data.size()).next_multiple_of(4) <= limit)
+}
+
+pub(super) fn eligible(draw: &Draw<'_>, shader: &Shader) -> bool {
+    draw.indices
+        .is_none_or(|index| index.byte_offset.is_multiple_of(index_width(index.format)))
+        && draw.pipeline.inputs().iter().all(|layout| {
+            draw.streams
+                .get(layout.slot as usize)
+                .and_then(Option::as_ref)
+                .is_none_or(|stream| {
+                    stream.slot == layout.slot && stream.per_instance == layout.per_instance
+                })
+                && layout.attributes.iter().any(|attribute| {
+                    shader.inputs().iter().any(|input| {
+                        input.system_value == SystemValue::Arbitrary
+                            && input.location == attribute.location
+                    })
+                })
+        })
+        && shader
+            .inputs()
+            .iter()
+            .all(|input| match input.system_value {
+                SystemValue::Arbitrary => draw.pipeline.inputs().iter().any(|layout| {
+                    layout
+                        .attributes
+                        .iter()
+                        .any(|attribute| attribute.location == input.location)
+                }),
+                SystemValue::VertexId | SystemValue::InstanceId => true,
+                _ => false,
+            })
+}
+
+pub(super) fn shader_source(draw: &Draw<'_>, shader: &Shader, mode: Mode) -> String {
+    let mut source = String::from(concat!(
+        include_str!("../../../graphics/ia_vertex.wgsl"),
+        include_str!("inline_vertices.wgsl"),
+    ));
+    let layouts = draw.pipeline.inputs();
+    let indexed = match mode {
+        Mode::Arena { indexed, .. } | Mode::Direct { indexed } => indexed,
+    };
+    let arena = matches!(mode, Mode::Arena { .. });
+    let strip = matches!(
+        draw.pipeline.topology,
+        Assembly::LineStrip | Assembly::TriangleStrip
+    );
+    let params = if arena {
+        33
+    } else {
+        layouts.len() + usize::from(indexed)
+    };
+    if params != 0 {
+        writeln!(
+            source,
+            "@group(0) @binding(5) var<uniform> inline_metadata: array<vec4u, {params}>;"
+        )
+        .unwrap();
+    }
+    writeln!(
+        source,
+        "const SOFTWARE_INLINE_INDEXED = {indexed};\nconst SOFTWARE_INLINE_STRIP = {strip};"
+    )
+    .unwrap();
+    if arena {
+        if mode.paged() {
+            let words_per_page = BUFFER_SRV_PAGE_EDGE * BUFFER_SRV_PAGE_EDGE;
+            writeln!(source, "@group(0) @binding(0) var inline_arena: texture_2d_array<u32>;
+fn inline_word_at(word: u32) -> u32 {{
+    let xy = vec2i(i32(word % {BUFFER_SRV_PAGE_EDGE}u), i32((word / {BUFFER_SRV_PAGE_EDGE}u) % {BUFFER_SRV_PAGE_EDGE}u));
+    return textureLoad(inline_arena, xy, i32(word / {words_per_page}u), 0).x;
+}}").unwrap();
+        } else {
+            source.push_str("@group(0) @binding(0) var<storage, read> inline_arena: array<u32>;\nfn inline_word_at(word: u32) -> u32 { return inline_arena[word]; }\n");
+        }
+        source.push_str(include_str!("inline_arena.wgsl"));
+    }
+    if arena && indexed {
+        source.push_str("fn inline_index(row: u32) -> u32 { return inline_arena_index(captured_arguments[2] + row); }\nfn inline_cut() -> u32 { return select(65535u, 0xffffffffu, inline_metadata[32u].w == 4u); }\n");
+    } else if indexed {
+        writeln!(
+            source,
+            "@group(0) @binding({INDEX_BINDING}) var<storage, read> dx_ia_indices: array<u32>;"
+        )
+        .unwrap();
+        source.push_str(include_str!("../../../graphics/ia_index.wgsl"));
+        writeln!(source, "fn inline_index(row: u32) -> u32 {{ return dx_ia_index(captured_arguments[2] + row, inline_metadata[{}u]); }}\nfn inline_cut() -> u32 {{ return select(65535u, 0xffffffffu, inline_metadata[{}u].y == 4u); }}", layouts.len(), layouts.len()).unwrap();
+    } else {
+        source.push_str("fn inline_index(row: u32) -> u32 { return row; }\nfn inline_cut() -> u32 { return 0u; }\n");
+    }
+    for (index, _) in layouts.iter().enumerate().filter(|_| !arena) {
+        let binding = STREAM_BINDING + index as u32;
+        writeln!(source, "
+@group(0) @binding({binding}) var<storage, read> inline_stream_{index}: array<u32>;
+fn inline_word_{index}(address: u32) -> u32 {{
+    let index = address / 4u;
+    let shift = (address % 4u) * 8u;
+    let first = inline_stream_{index}[index];
+    if shift == 0u || index + 1u >= arrayLength(&inline_stream_{index}) {{ return first >> shift; }}
+    return dx_ia_join_words(first, inline_stream_{index}[index + 1u], shift);
+}}
+fn inline_attribute_{index}(row: u32, field: u32, size: u32, format: u32, components: u32, default_w: u32) -> vec4u {{
+    let bounds = inline_metadata[{index}];
+    let address = bounds.x + row * bounds.y + field;
+    if size > bounds.z || address < bounds.x || address > bounds.z - size {{
+        return vec4u(0u, 0u, 0u, select(default_w, 0u, components == 4u));
+    }}
+    var words = vec4u(0u);
+    for (var word = 0u; word < (size + 3u) / 4u; word++) {{
+        words[word] = inline_word_{index}(address + word * 4u);
+    }}
+    return inline_decode(words, format, components, default_w);
+}}").unwrap();
+    }
+    source.push_str("\nfn software_inline_inputs(vertex: vec2u, instance: u32) -> array<vec4u, 32> {\nvar values: array<vec4u, 32>;\n");
     for input in shader.inputs() {
         let slot = input.location;
         match input.system_value {
             SystemValue::Arbitrary => {
-                let attribute = draw
-                    .pipeline
-                    .inputs()
+                let (index, layout, attribute) = layouts
                     .iter()
-                    .flat_map(|stream| &stream.attributes)
-                    .find(|attribute| attribute.location == slot)
+                    .enumerate()
+                    .find_map(|(index, layout)| {
+                        layout
+                            .attributes
+                            .iter()
+                            .find(|attribute| attribute.location == slot)
+                            .map(|attribute| (index, layout, attribute))
+                    })
                     .expect("inline vertex input was qualified");
-                let components = attribute.format.components();
-                let default_w = match attribute.format {
-                    VertexFormat::Float1
-                    | VertexFormat::Float2
-                    | VertexFormat::Float3
-                    | VertexFormat::Float4 => 1.0f32.to_bits(),
-                    _ => 1,
+                let step = draw.pipeline.instance_step_rate(layout.slot).unwrap();
+                let row = if layout.per_instance {
+                    let start = if indexed { 4 } else { 3 };
+                    if step == 0 {
+                        format!("captured_arguments[{start}]")
+                    } else {
+                        format!("captured_arguments[{start}] + instance / {step}u")
+                    }
+                } else {
+                    "vertex.x".into()
                 };
-                writeln!(source, "values[{slot}] = inline_attribute(vertex + captured_arguments[2], {}u, {components}u, {default_w}u);", attribute.offset).unwrap();
+                let format = match attribute.format {
+                    VertexFormat::Packed(format) => format.encoding(),
+                    VertexFormat::Uint8x4 => 1,
+                    VertexFormat::Unorm8x4 => 2,
+                    VertexFormat::Sint16x2 | VertexFormat::Sint16x4 => 3,
+                    VertexFormat::Snorm16x2 | VertexFormat::Snorm16x4 => 4,
+                    _ => 0,
+                };
+                let default_w =
+                    if input.component_type == crate::shaders::dxbc::ComponentType::Float {
+                        1.0f32.to_bits()
+                    } else {
+                        1
+                    };
+                let fetch = if arena {
+                    format!("inline_arena_attribute({}u, {row}", layout.slot)
+                } else {
+                    format!("inline_attribute_{index}({row}")
+                };
+                writeln!(
+                    source,
+                    "values[{slot}] = {fetch}, {}u, {}u, {format}u, {}u, {default_w}u);",
+                    attribute.offset,
+                    attribute.format.bytes(),
+                    attribute.format.components()
+                )
+                .unwrap();
             }
             SystemValue::VertexId | SystemValue::InstanceId => {
                 let value = if input.system_value == SystemValue::VertexId {
-                    "vertex"
+                    "vertex.y"
                 } else {
                     "instance"
                 };
@@ -133,4 +424,5 @@ pub(super) fn emit_inputs(source: &mut String, draw: &Draw<'_>, shader: &Shader)
         }
     }
     source.push_str("return values;\n}\n");
+    source
 }

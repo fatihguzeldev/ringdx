@@ -948,6 +948,18 @@ impl State {
         })
     }
 
+    pub(super) fn prune_typed_images(&mut self, keep: impl Fn(u64) -> bool) {
+        for pipeline in self.pipelines.values_mut() {
+            if pipeline
+                .last_typed
+                .as_ref()
+                .is_some_and(|binding| !binding.resources.images().all(&keep))
+            {
+                pipeline.last_typed = None;
+            }
+        }
+    }
+
     fn cache_typed_bindings(&mut self, key: &PipelineKey, bindings: &Rc<typed::Bindings>) {
         const LAYERED_SCRATCH_CACHE_BYTES: u64 = 64 << 20;
         let bytes = bindings.resources.scratch_bytes();

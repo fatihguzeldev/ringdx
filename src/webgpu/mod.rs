@@ -363,16 +363,21 @@ impl Renderer {
             false
         });
         if !retired.is_empty() {
-            self.software.ordered_transfers.retire(&retired);
-            self.mip_views.prune(|id| self.images.contains_key(id));
-            self.program.prune_views(|id| !retired.contains(id));
-            self.modern.prune_textures(|id| !retired.contains(&id));
-            self.sampler_groups.clear();
+            self.invalidate_image_bindings(|id| !retired.contains(&id));
         }
         if !reservations.is_empty() {
             self.queue
                 .on_submitted_work_done(move || drop(reservations));
         }
+    }
+
+    fn invalidate_image_bindings(&mut self, keep: impl Fn(u64) -> bool) {
+        self.compute.prune_typed_images(&keep);
+        self.software.ordered_transfers.prune(&keep);
+        self.mip_views.prune(|id| keep(*id));
+        self.program.prune_views(|id| keep(*id));
+        self.modern.prune_textures(keep);
+        self.sampler_groups.clear();
     }
 
     pub fn statistics(&self) -> Statistics {
@@ -567,6 +572,9 @@ impl Renderer {
             multisampled_color,
             revision: Cell::new(img.revision()),
         });
+        if previous.is_some() && compatible.is_none() {
+            self.invalidate_image_bindings(|id| id != img.id());
+        }
         self.images.insert(img.id(), Rc::clone(&record));
         self.stats.texture_uploads += u64::from(bytes != 0);
         Ok(record)

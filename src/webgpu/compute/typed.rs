@@ -12,7 +12,6 @@ use crate::{
 };
 use std::{
     cell::{Cell, RefCell},
-    collections::HashSet,
     rc::Rc,
 };
 use wgpu::{
@@ -865,15 +864,13 @@ impl OrderedTransfers {
         Ok(transferred)
     }
 
-    pub(in crate::webgpu) fn retire(&mut self, retired: &HashSet<u64>) {
+    pub(in crate::webgpu) fn prune(&mut self, keep: impl Fn(u64) -> bool) {
         for slot in self.slots.get_mut() {
             if slot.as_ref().is_some_and(|transfer| {
-                transfer.versions.iter().any(|layer| {
-                    layer
-                        .owner
-                        .upgrade()
-                        .is_none_or(|image| retired.contains(&image.id()))
-                })
+                transfer
+                    .versions
+                    .iter()
+                    .any(|layer| layer.owner.upgrade().is_none_or(|image| !keep(image.id())))
             }) {
                 *slot = None;
             }

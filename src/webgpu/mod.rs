@@ -123,6 +123,7 @@ pub struct Statistics {
 
 const D3D11_MIN_ATOMIC_RESOURCE_BYTES: u64 = 128 << 20;
 const D3D11_MIN_ATOMIC_WINDOW_BYTES: u64 = 8 * D3D11_MIN_ATOMIC_RESOURCE_BYTES;
+const D3D11_1_ATOMIC_BANK_LIMIT: u64 = (u32::MAX as u64) & !3;
 
 pub struct Renderer {
     limits: wgpu::Limits,
@@ -245,7 +246,7 @@ impl Renderer {
         let atomic_storage = adapter_limits
             .max_storage_buffer_binding_size
             .min(adapter_limits.max_buffer_size)
-            .min(D3D11_MIN_ATOMIC_WINDOW_BYTES);
+            .min(D3D11_1_ATOMIC_BANK_LIMIT);
         let requested = wgpu::Limits {
             max_storage_buffer_binding_size: limits
                 .max_storage_buffer_binding_size

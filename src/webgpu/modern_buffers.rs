@@ -114,6 +114,7 @@ impl Renderer {
 
     fn reserve_buffer_slot(&mut self) -> Result<()> {
         if self.modern_buffers.entries.len() == self.modern_buffers.entries.capacity() {
+            self.modern.prune_ranged_uniform_bindings();
             self.modern_buffers
                 .entries
                 .retain(|_, item| item.owner.is_live());

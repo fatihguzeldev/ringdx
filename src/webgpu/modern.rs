@@ -316,6 +316,10 @@ impl State {
         self.retain_uniform_bindings(|bindings| !bindings.references_buffer(memory));
     }
 
+    pub(super) fn prune_ranged_uniform_bindings(&mut self) {
+        self.uniforms.prune_ranged_bindings();
+    }
+
     pub(super) fn trim_uniform_bindings(&mut self) {
         self.uniforms.clear_ranged_bindings();
         self.retain_uniform_bindings(|_| false);

@@ -397,6 +397,10 @@ impl Cache {
         });
     }
 
+    pub(super) fn prune_ranged_bindings(&mut self) {
+        self.ranged_groups.retain(|_, entry| entry.bindings.live());
+    }
+
     pub(super) fn clear_ranged_bindings(&mut self) {
         self.ranged_groups.clear();
     }
@@ -549,21 +553,21 @@ impl Renderer {
         let bindings = Rc::new(Bindings { group, bound });
         if cache_group {
             let cache = &mut self.modern.uniforms;
+            if cache.ranged_groups.len() == RANGED_GROUP_LIMIT {
+                cache.prune_ranged_bindings();
+            }
             #[expect(
                 clippy::mutable_key_type,
                 reason = "WebGPU layout and buffer handles hash by immutable backend identity"
             )]
             let groups = &mut cache.ranged_groups;
             if groups.len() == RANGED_GROUP_LIMIT {
-                groups.retain(|_, entry| entry.bindings.live());
-                if groups.len() == RANGED_GROUP_LIMIT {
-                    let oldest = groups
-                        .values()
-                        .max_by_key(|entry| cache.range_clock.wrapping_sub(entry.last_used))
-                        .unwrap()
-                        .last_used;
-                    groups.retain(|_, entry| entry.last_used != oldest);
-                }
+                let oldest = groups
+                    .values()
+                    .max_by_key(|entry| cache.range_clock.wrapping_sub(entry.last_used))
+                    .unwrap()
+                    .last_used;
+                groups.retain(|_, entry| entry.last_used != oldest);
             }
             groups.insert(
                 resolved,

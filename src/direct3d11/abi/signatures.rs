@@ -257,11 +257,13 @@ impl Interface {
             Self::DxgiObject => const { &[h(4), h(3), h(4), h(3)] },
             Self::DxgiDeviceSubObject => const { &[h(3)] },
             Self::DxgiResource => const { &[h(2), h(2), h(2), h(2)] },
+            Self::DxgiResource1 => const { &[h(3), h(5)] },
             Self::DxgiKeyedMutex => {
                 const { &[h(3).with_wide_argument(1), h(2).with_wide_argument(1)] }
             }
             Self::DxgiSurface => const { &[h(2), h(3), h(1)] },
             Self::DxgiSurface1 => const { &[h(3), h(2)] },
+            Self::DxgiSurface2 => const { &[h(4)] },
             Self::DxgiAdapter => const { &[h(3), h(2), h(3)] },
             Self::DxgiOutput => {
                 const {

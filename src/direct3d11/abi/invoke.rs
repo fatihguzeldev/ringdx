@@ -25,7 +25,10 @@ impl Process {
         args: Arguments<'_>,
     ) -> Result<u64> {
         match object {
-            _ if reference.interface == Interface::DxgiResource => {
+            _ if reference.interface == Interface::DxgiResource1 && slot >= 12 => {
+                self.dxgi_resource1_call(host, object, slot, args)
+            }
+            _ if reference.interface.derives(Interface::DxgiResource) => {
                 self.dxgi_resource_call(host, reference, object, slot, args)
             }
             Object::Texture2D(texture) if reference.interface == Interface::DxgiKeyedMutex => {
@@ -33,11 +36,27 @@ impl Process {
                     .await
             }
             Object::Texture2D(texture) if reference.interface.derives(Interface::DxgiSurface) => {
-                self.dxgi_surface_call(host, renderer, reference, &texture, slot, args)
+                self.dxgi_surface_call(host, renderer, reference, (&texture, 0), slot, args)
                     .await
+            }
+            Object::SubresourceSurface(view) => {
+                self.dxgi_surface_call(
+                    host,
+                    renderer,
+                    reference,
+                    (&view.texture, view.index),
+                    slot,
+                    args,
+                )
+                .await
             }
             _ if reference.interface.derives(Interface::Resource) && matches!(slot, 8 | 9) => {
                 self.resource_priority(reference, slot, args)
+            }
+            Object::Device(device)
+                if reference.interface == Interface::Device1 && matches!(slot, 48 | 49) =>
+            {
+                self.open_shared_resource1(host, &device, args, slot == 49)
             }
             Object::Device(device) if reference.interface.derives(Interface::Device) => {
                 if let Some(method) = DeviceMethod::from_slot(slot) {

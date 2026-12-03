@@ -14,6 +14,7 @@ mod adapter;
 mod bindings;
 mod class_linkage;
 mod creation;
+mod dxgi_resource12;
 mod frame;
 mod fullscreen;
 mod interfaces;
@@ -189,6 +190,7 @@ enum Object {
     SwapChain(Rc<RefCell<CreatedSwapChain>>),
     Buffer(Buffer),
     Texture2D(Texture2D),
+    SubresourceSurface(Rc<dxgi_resource12::SubresourceSurface>),
     Texture3D(super::Texture3D),
     RenderTarget(super::RenderTargetView),
     DepthStencil(super::DepthStencilView),
@@ -251,6 +253,7 @@ impl Object {
                 Interface::Texture1D
             }
             Self::Texture2D(_) => Interface::Texture2D,
+            Self::SubresourceSurface(_) => Interface::DxgiSurface2,
             Self::Texture3D(_) => Interface::Texture3D,
             Self::RenderTarget(_) => Interface::RenderTargetView,
             Self::DepthStencil(_) => Interface::DepthStencilView,
@@ -284,14 +287,23 @@ impl Object {
             Some(requested)
         } else if matches!(self, Self::Device(_)) && Interface::DxgiDevice1.derives(requested) {
             Some(Interface::DxgiDevice1)
-        } else if primary.derives(Interface::Resource) && Interface::DxgiResource.derives(requested)
+        } else if primary.derives(Interface::Resource)
+            && Interface::DxgiResource1.derives(requested)
         {
-            Some(Interface::DxgiResource)
+            Some(if requested == Interface::DxgiResource1 {
+                Interface::DxgiResource1
+            } else {
+                Interface::DxgiResource
+            })
         } else if let Self::Texture2D(texture) = self
-            && Interface::DxgiSurface1.derives(requested)
+            && Interface::DxgiSurface2.derives(requested)
             && surface::has_surface(texture)
         {
-            Some(Interface::DxgiSurface1)
+            Some(if requested == Interface::DxgiSurface2 {
+                Interface::DxgiSurface2
+            } else {
+                Interface::DxgiSurface1
+            })
         } else if let Self::Texture2D(texture) = self
             && requested == Interface::DxgiKeyedMutex
             && texture.keyed_mutex().is_some()
@@ -323,6 +335,7 @@ impl Object {
                 );
             }
             Self::Buffer(value) => (0, weak_native(&value.1)),
+            Self::SubresourceSurface(value) => (0, weak_native(value)),
             Self::Texture2D(value) => match &value.storage {
                 TextureStorage::Owned(value) => (0, weak_native(value)),
                 TextureStorage::Shared(value) => (0, weak_native(value)),
@@ -373,6 +386,8 @@ pub struct Process {
     retired: usize,
     mappings: HashMap<mapping::Key, mapping::Mapping>,
     dxgi_dcs: HashMap<u64, surface::DcLease>,
+    dxgi_shared_handles:
+        HashMap<crate::direct3d::programmed::SharedToken, super::SharedResourceHandle>,
 }
 
 impl Process {
@@ -389,6 +404,7 @@ impl Process {
             retired: 0,
             mappings: HashMap::new(),
             dxgi_dcs: HashMap::new(),
+            dxgi_shared_handles: HashMap::new(),
         }
     }
 

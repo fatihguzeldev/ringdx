@@ -101,7 +101,7 @@ impl Process {
         host: &mut impl Host,
         renderer: &mut impl Renderer,
         resource: u64,
-        texture: &super::Texture2D,
+        (texture, [mip, layer]): (&super::Texture2D, [u32; 2]),
         output: u64,
         flags: u32,
     ) -> Result<u64> {
@@ -128,7 +128,7 @@ impl Process {
         let mut mapping = texture
             .device()
             .immediate_context()
-            .map_texture_2d(renderer, texture, 0, 0, mode)
+            .map_texture_2d(renderer, texture, mip, layer, mode)
             .await
             .map_err(|err| {
                 if err == Error::INVALID_ARGUMENT {

@@ -29,7 +29,7 @@ impl Process {
         host: &mut impl Host,
         renderer: &mut impl Renderer,
         reference: InterfaceRef,
-        texture: &Texture2D,
+        (texture, index): (&Texture2D, u32),
         slot: u32,
         args: Arguments<'_>,
     ) -> Result<u64> {
@@ -42,10 +42,11 @@ impl Process {
             }
             8 => {
                 args.count(1)?;
+                let (image, _) = super::dxgi_resource12::surface_image(texture, index)?;
                 let desc = texture.desc();
                 let words = [
-                    desc.width,
-                    desc.height,
+                    image.width(),
+                    image.height(),
                     super::textures::raw_format(desc.format)?,
                     texture.sample_count(),
                     texture.sample_pattern() as u32,
@@ -58,8 +59,16 @@ impl Process {
             }
             9 => {
                 args.count(2)?;
-                self.dxgi_map_surface(host, renderer, reference.id, texture, args[0], args.u32(1))
-                    .await
+                let (_, location) = super::dxgi_resource12::surface_image(texture, index)?;
+                self.dxgi_map_surface(
+                    host,
+                    renderer,
+                    reference.id,
+                    (texture, location),
+                    args[0],
+                    args.u32(1),
+                )
+                .await
             }
             10 => {
                 args.count(0)?;
@@ -81,6 +90,7 @@ impl Process {
                 args.count(1)?;
                 self.dxgi_release_dc(host, reference.id, args[0])
             }
+            13 => self.dxgi_surface_resource(host, texture, index, args),
             _ => Err(super::NOT_IMPLEMENTED),
         }
     }

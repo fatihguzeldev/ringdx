@@ -397,6 +397,58 @@ mod tests {
     }
 
     #[test]
+    fn named_handles_keep_backing_after_resource_release_and_enforce_rights() {
+        let (backend, creator, consumer, shares, legacy) = setup();
+        let mut texture = creator.create_texture_2d(legacy.desc(), None).unwrap();
+        shares.enable_nt_sharing(&mut texture).unwrap();
+        let name: Vec<_> = "RingDX test image".encode_utf16().collect();
+        let before = shares
+            .prepare_resource_handle(&texture, SharedResourceAccess::READ, Some(&name))
+            .unwrap();
+        assert!(
+            shares
+                .open_resource_handle(&consumer, before.token())
+                .is_err()
+        );
+        drop(before);
+        let handle = shares
+            .create_resource_handle(&texture, SharedResourceAccess::READ, Some(&name))
+            .unwrap();
+        let token = handle.token();
+        let image = texture.image().id();
+        assert!(texture.shared_token().is_none());
+        assert!(
+            shares
+                .create_resource_handle(&texture, SharedResourceAccess::READ, None)
+                .is_err()
+        );
+        assert!(matches!(
+            shares.open_resource_by_name(&consumer, &name, SharedResourceAccess::WRITE),
+            Err(Error(0x8007_0005))
+        ));
+        let wrong_registry = dxgi::Factory::new(vec![dxgi::AdapterDesc::new(1)]).unwrap();
+        let foreign = Device::new(wrong_registry.enum_adapter(0).unwrap(), &backend);
+        assert!(shares.open_resource_handle(&foreign, token).is_err());
+        drop(texture);
+        let a = shares.open_resource_handle(&consumer, token).unwrap();
+        let b = shares
+            .open_resource_by_name(&consumer, &name, SharedResourceAccess::READ)
+            .unwrap();
+        assert_eq!(a.image().id(), image);
+        assert_eq!(b.image().id(), image);
+        assert!(!a.same_object(&b));
+        assert!(a.is_shared_read_only());
+        drop(handle);
+        assert!(shares.open_resource_handle(&consumer, token).is_err());
+        assert!(
+            shares
+                .open_resource_by_name(&consumer, &name, SharedResourceAccess::READ)
+                .is_err()
+        );
+        assert_eq!(a.image().id(), image);
+    }
+
+    #[test]
     fn release_unbinds_aliased_views_and_seals_before_the_next_owner_draws() {
         let (mut renderer, a, b, registry, texture) = setup();
         let token = texture.shared_token().unwrap();

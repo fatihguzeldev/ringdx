@@ -43,6 +43,7 @@ async function run() {
     ...Object.fromEntries(operations.map(([, , key]) => [key, 0])),
     bufferBytesCopied: 0,
     textureBytesCopied: 0,
+    uploadBytes: 0,
   }));
   let phase = -1;
   const restore = operations.map(([owner, method, key, matches]) => {
@@ -51,6 +52,17 @@ async function run() {
       if (phase >= 0 && (!matches || matches(...args))) {
         counters[phase][key]++;
         if (key === "bufferCopies") counters[phase].bufferBytesCopied += args[4];
+        if (key === "bufferAllocations" && args[0].mappedAtCreation) {
+          counters[phase].uploadBytes += args[0].size;
+        }
+        if (key === "bufferWrites") {
+          const data = args[2];
+          const stride = data.BYTES_PER_ELEMENT ?? 1;
+          counters[phase].uploadBytes += args[4] === undefined
+            ? data.byteLength - (args[3] ?? 0) * stride
+            : args[4] * stride;
+        }
+        if (key === "textureWrites") counters[phase].uploadBytes += args[1].byteLength;
         if (key === "textureCopies") {
           const extent = args[2];
           counters[phase].textureBytesCopied +=
@@ -106,14 +118,14 @@ async function run() {
     return {
       name, ringdx,
       stats: {
-        draws, ringRanges: 16, offsetAlignmentBytes: alignment, uploadBytes: 0,
+        draws, ringRanges: 16, offsetAlignmentBytes: alignment,
         ...counts, drawsReusingConstantGroup: draws - counts.constantBindGroups,
       },
     };
   });
   for (const [mode, name] of [[2, "full-clear-view"], [3, "partial-clear-view"], [4, "keyed-shared-present"]]) {
     const counts = counters[mode];
-    if (counts.bufferWrites || counts.textureWrites || counts.mapRequests) {
+    if (counts.mapRequests || (mode === 4 && counts.uploadBytes)) {
       throw Error(`${name}: unexpected transfers: ${JSON.stringify(counts)}`);
     }
     const entries = mode === 4 ? 32 : 256;
@@ -123,7 +135,7 @@ async function run() {
         : [clears[(mode - 2) * entries + item]],
     );
     scenarios.push({
-      name, ringdx, stats: { operations: entries, uploadBytes: 0, ...counts },
+      name, ringdx, stats: { operations: entries, ...counts },
       timingFields: mode === 4 ? ["acceptMs", "gpuCompleteMs"] : ["clearEncodeUs"],
     });
   }

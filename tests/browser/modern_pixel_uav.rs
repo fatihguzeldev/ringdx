@@ -1461,6 +1461,142 @@ impl Probe {
 
 #[wasm_bindgen]
 impl Probe {
+    pub async fn verify_d3d11_dependent_typed_uav_graphics(
+        &mut self,
+        over_capacity: bool,
+        maps: &js_sys::Function,
+    ) -> Result<(), JsValue> {
+        use ringdx::{
+            direct3d11::{
+                BufferBind, BufferDesc, BufferLayout, BufferUsage, CpuAccess, Device,
+                InputElement, MapMode, OutputUav, OutputUavSlot, Texture2DDesc, TextureBind,
+                TextureUsage,
+            },
+            dxgi::{AdapterDesc, Factory},
+            graphics::{Cull, TypedFormat, modern::{VertexFormat, Viewport}, programmable::Assembly},
+        };
+
+        let renderer = &mut self.renderer;
+        let factory = Factory::new(vec![AdapterDesc::new(312)]).map_err(js)?;
+        let device = Device::new(factory.enum_adapter(0).map_err(js)?, &CountedOcclusionProbe(renderer));
+        let context = device.immediate_context();
+        let color_desc = Texture2DDesc {
+            width: 2,
+            height: 2,
+            mip_levels: 1,
+            format: PixelFormat::Typed(TypedFormat::R32Uint),
+            bind: TextureBind::RENDER_TARGET | TextureBind::SHADER_RESOURCE,
+            usage: TextureUsage::Default,
+        };
+        let color = device.create_texture_2d(color_desc, None).map_err(js)?;
+        let rtv = device.create_render_target_view(&color).map_err(js)?;
+        // Three 341.375 MiB views exceed eight 128 MiB buffer bindings in aggregate.
+        let (width, height) = if over_capacity { (8192, 5462) } else { (8, 8) };
+        let typed_desc = Texture2DDesc {
+            width,
+            height,
+            bind: TextureBind::UNORDERED_ACCESS | TextureBind::SHADER_RESOURCE,
+            ..color_desc
+        };
+        let images = (0..3).map(|_| device.create_texture_2d_array(typed_desc, 2, None))
+            .collect::<Result<Vec<_>, _>>().map_err(js)?;
+        let views = images.iter().map(|image| device.create_texture_unordered_access_view(image, 0))
+            .collect::<Result<Vec<_>, _>>().map_err(js)?;
+        let slots = views.iter().map(|view| OutputUavSlot {
+            view: Some(OutputUav::Texture(view)), initial_count: u32::MAX,
+        }).collect::<Vec<_>>();
+        context.set_output_merger(Some((&[Some(&rtv)], None)), Some((1, &slots))).map_err(js)?;
+        context.clear_render_target_view(renderer, &rtv, [99., 0., 0., 0.]).map_err(js)?;
+
+        let vertex_shader = device.create_vertex_shader(&modern_shader_bytes::position_only_vertex_shader())
+            .map_err(js)?;
+        let input = device.create_input_layout(&[InputElement {
+            semantic: "POSITION", semantic_index: 0, format: VertexFormat::Float4,
+            slot: 0, offset: 0, per_instance: false,
+        }], &vertex_shader).map_err(js)?;
+        let vertices = [[-1.0f32, 1., 0.5, 1.], [3., 1., 0.5, 1.], [-1., -3., 0.5, 1.]];
+        let vertex = device.create_buffer(BufferDesc {
+            byte_width: 48, bind: BufferBind::VERTEX, usage: BufferUsage::Immutable,
+        }, Some(bytemuck::bytes_of(&vertices))).map_err(js)?;
+        let pixel_shader = device.create_pixel_shader(
+            &modern_shader_bytes::dependent_typed_atomics_pixel_shader(height - 1),
+        ).map_err(|error| js(format!("Dependent pixel atomic shader: {error:?}")))?;
+        context.set_vertex_shader(Some(&vertex_shader)).map_err(js)?;
+        context.set_input_layout(Some(&input)).map_err(js)?;
+        context.set_vertex_buffer(0, Some(&vertex), 16, 0).map_err(js)?;
+        context.set_pixel_shader(Some(&pixel_shader)).map_err(js)?;
+        context.set_topology(Some(Assembly::Triangles)).map_err(js)?;
+        context.set_cull_mode(Cull::None).map_err(js)?;
+        context.set_viewport(Some(Viewport {
+            x: 0., y: 0., width: 2., height: 2., near: 0., far: 1.,
+        })).map_err(js)?;
+
+        let packet = device.create_indirect_buffer(
+            BufferDesc { byte_width: 16, bind: BufferBind::UNORDERED_ACCESS, usage: BufferUsage::Default },
+            Some(BufferLayout::Structured { stride: 4 }), Some(bytemuck::bytes_of(&[0u32, 1, 0, 0])),
+        ).map_err(js)?;
+        let count = device.create_buffer_unordered_access_view(&packet, 0..1).map_err(js)?;
+        let producer = device.create_compute_shader(&modern_shader_bytes::compute_add_structured_word(3))
+            .map_err(js)?;
+        context.set_compute_shader(Some(&producer)).map_err(js)?;
+        context.set_compute_unordered_access_view(0, Some(&count)).map_err(js)?;
+        let gpu_maps = || maps.call0(&JsValue::UNDEFINED);
+        let before_maps = gpu_maps()?;
+        let before_reads = renderer.statistics().readbacks;
+        context.dispatch(renderer, [1, 1, 1]).map_err(js)?;
+        context.set_compute_unordered_access_view(0, None).map_err(js)?;
+
+        let query = device.create_occlusion_query().map_err(js)?;
+        context.begin_occlusion_query(&query).map_err(js)?;
+        context.draw_instanced_indirect(renderer, &packet, 0)
+            .map_err(|error| js(format!("Dependent typed UAV draw: {error:?}")))?;
+        context.end_occlusion_query(renderer, &query).map_err(js)?;
+        let empty = [OutputUavSlot { view: None, initial_count: u32::MAX }; 3];
+        context.set_output_merger(Some((&[], None)), Some((1, &empty))).map_err(js)?;
+
+        let result_desc = BufferDesc {
+            byte_width: 44, bind: BufferBind::UNORDERED_ACCESS, usage: BufferUsage::Default,
+        };
+        let result = device.create_storage_buffer(
+            result_desc, BufferLayout::Structured { stride: 4 }, None,
+        ).map_err(js)?;
+        let result_view = device.create_buffer_unordered_access_view(&result, 0..11).map_err(js)?;
+        let observer = device.create_compute_shader(&modern_shader_bytes::observe_dependent_typed_atomics(height - 1))
+            .map_err(|error| js(format!("Dependent typed UAV observer: {error:?}")))?;
+        let inputs = images.iter().chain(std::iter::once(&color))
+            .map(|image| device.create_shader_resource_view(image, 0, 1))
+            .collect::<Result<Vec<_>, _>>().map_err(js)?;
+        for (slot, resource) in inputs.iter().enumerate() {
+            context.set_compute_texture_resource(slot as u32, Some(resource)).map_err(js)?;
+        }
+        context.set_compute_shader(Some(&observer)).map_err(js)?;
+        context.set_compute_unordered_access_view(0, Some(&result_view)).map_err(js)?;
+        context.dispatch(renderer, [1, 1, 1]).map_err(js)?;
+        let staging = device.create_buffer(BufferDesc {
+            bind: BufferBind(0), usage: BufferUsage::Staging(CpuAccess::Read), ..result_desc
+        }, None).map_err(js)?;
+        context.copy_buffer_with_renderer(renderer, &staging, &result).map_err(js)?;
+        renderer.wait().await.map_err(js)?;
+        if renderer.statistics().readbacks != before_reads || gpu_maps()? != before_maps {
+            return Err(js("Dependent typed UAV producer, indirect draw, or GPU consumer read GPU state"));
+        }
+
+        let samples = observe_query(renderer, || context.get_occlusion_query_data(&query)).await?;
+        if samples != Some(4) {
+            return Err(js(format!("Dependent typed UAV draw expected four samples, got {samples:?}")));
+        }
+        let mapped = context.map_buffer_with_renderer(renderer, &staging, MapMode::Read).await.map_err(js)?;
+        let mut actual = mapped.bytes().unwrap().chunks_exact(4)
+            .map(|word| u32::from_le_bytes(word.try_into().unwrap())).collect::<Vec<_>>();
+        // The four PS invocations may finish in any order.
+        actual[7..].sort_unstable();
+        if actual != [4, 10, 10, 14, 14, 0, 0, 0, 0, 7, 7] {
+            return Err(js(format!("Dependent typed atomics or untouched layer differed: {actual:?}")));
+        }
+        mapped.unmap().map_err(js)?;
+        Ok(())
+    }
+
     pub async fn verify_opaque_shared_attachments_with_paged_pixel_srvs(
         &mut self,
         check_known_packet: bool,

@@ -5473,6 +5473,71 @@ pub fn compute_typed_texture_atomics(component: u32) -> Vec<u8> {
 }
 
 #[allow(dead_code)]
+pub fn dependent_typed_atomics_pixel_shader(last_row: u32) -> Vec<u8> {
+    #[rustfmt::skip]
+    let code = [
+        0x0400_409c, 0x0011_e000, 1, 0x4444, // RWTexture2DArray<uint> u1
+        0x0400_409c, 0x0011_e000, 2, 0x4444,
+        0x0400_409c, 0x0011_e000, 3, 0x4444,
+        0x0300_0065, 0x0010_2012, 0, // dcl_output o0.x
+        0x0200_0068, 2,
+        // r1.x = atomicAdd(A[0, 0, 1], 1)
+        0x0c00_00b4, 0x0010_0012, 1, 0x0011_e000, 1,
+        0x4002, 0, 0, 1, 0, 0x4001, 1,
+        // r1.y = atomicAdd(B[r1.x & 1, last_row, 1], 5)
+        0x0800_0036, 0x0010_00f2, 0, 0x4002, 0, last_row, 1, 0,
+        0x0700_0001, 0x0010_0012, 0, 0x0010_000a, 1, 0x4001, 1,
+        0x0900_00b4, 0x0010_0022, 1, 0x0011_e000, 2,
+        0x0010_0e46, 0, 0x4001, 5,
+        // r1.z = atomicAdd(C[r1.y, last_row, 1], 7)
+        0x0500_0036, 0x0010_0012, 0, 0x0010_001a, 1,
+        0x0900_00b4, 0x0010_0042, 1, 0x0011_e000, 3,
+        0x0010_0e46, 0, 0x4001, 7,
+        0x0500_0036, 0x0010_2012, 0, 0x0010_002a, 1,
+        0x0100_003e,
+    ];
+    integer_target_signature(shader(0x50, &[], &[("SV_Target", 64, 0)], &code), false)
+}
+
+#[allow(dead_code)]
+pub fn observe_dependent_typed_atomics(last_row: u32) -> Vec<u8> {
+    let mut code = vec![0x0400_009e, 0x0011_e000, 0, 4]; // RWStructuredBuffer<uint> u0
+    for slot in 0..3 {
+        code.extend([0x0400_4058, 0x0010_7000, slot, 0x4444]); // Texture2DArray<uint>
+    }
+    #[rustfmt::skip]
+    code.extend([
+        0x0400_1858, 0x0010_7000, 3, 0x4444, // Texture2D<uint> t3
+        0x0200_0068, 1,
+        0x0400_009b, 1, 1, 1,
+    ]);
+    for (index, (slot, [x, y, z])) in [
+        (0, [0, 0, 1]), // A final
+        (1, [0, last_row, 1]),
+        (1, [1, last_row, 1]), // B final
+        (2, [0, last_row, 1]),
+        (2, [5, last_row, 1]), // C final
+        (0, [0, 0, 0]),
+        (2, [0, last_row, 0]), // untouched layers
+        (3, [0, 0, 0]),
+        (3, [1, 0, 0]),
+        (3, [0, 1, 0]),
+        (3, [1, 1, 0]), // RTV
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        #[rustfmt::skip]
+        code.extend([
+            0x0a00_002d, 0x0010_0012, 0, 0x4002, x, y, z, 0, 0x0010_7e46, slot,
+            0x0900_00a8, 0x0011_e012, 0, 0x4001, index as u32, 0x4001, 0, 0x0010_000a, 0,
+        ]);
+    }
+    code.push(0x0100_003e);
+    shader(0x0005_0050, &[], &[], &code)
+}
+
+#[allow(dead_code)]
 pub fn typed_uav_dimensions_with_atomic() -> Vec<u8> {
     let mut code = Vec::new();
     for slot in 0..8 {
@@ -5597,6 +5662,33 @@ pub fn compute_paged_texture_atomics() -> Vec<u8> {
             0x0500_0036, 0x0010_0022, 0, 0x0010_000a, 1,
             0x0900_00a8, 0x0011_e0f2, 0, 0x4001, row, 0x4001, 0, 0x0010_0e46, 0,
         ]);
+    }
+    instructions.push(0x0100_003e);
+    shader(0x0005_0050, &[], &[], &instructions)
+}
+
+#[allow(dead_code)]
+pub fn compute_ordered_texture_atomics() -> Vec<u8> {
+    let mut instructions = vec![0x0400_009e, 0x0011_e000, 0, 16]; // RWStructuredBuffer<uint4> u0
+    for slot in 1..7 {
+        instructions.extend([0x0300_009d, 0x0011_e000, slot]); // RWByteAddressBuffer
+    }
+    #[rustfmt::skip]
+    instructions.extend([
+        0x0400_189c, 0x0011_e000, 7, 0x4444, // RWTexture2D<uint> u7
+        0x0200_005f, 0x0002_0012, // vThreadID.x
+        0x0200_0068, 2, // r0 results, r1 dependent address
+        0x0400_009b, 1, 1, 1,
+        0x0800_0036, 0x0010_00f2, 0, 0x4002, 0, 0, 0, 0,
+        0x0c00_00b4, 0x0010_0012, 0, 0x0011_e000, 7, 0x4002, 8191, 4096, 0, 0, 0x4001, 3,
+        0x0800_0036, 0x0010_00f2, 1, 0x4002, 0, 4096, 0, 0,
+        0x0500_0036, 0x0010_0012, 1, 0x0010_000a, 0,
+        0x0900_00b8, 0x0010_0022, 0, 0x0011_e000, 7, 0x0010_0e46, 1, 0x4001, 17,
+        0x0700_00a3, 0x0010_0042, 0, 0x0010_0e46, 1, 0x0011_e006, 7,
+        0x0800_00a8, 0x0011_e0f2, 0, 0x0002_000a, 0x4001, 0, 0x0010_0e46, 0,
+    ]);
+    for slot in 1..7 {
+        instructions.extend([0x0700_00a6, 0x0011_e012, slot, 0x4001, 0, 0x4001, slot]);
     }
     instructions.push(0x0100_003e);
     shader(0x0005_0050, &[], &[], &instructions)

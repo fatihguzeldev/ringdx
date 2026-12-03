@@ -541,6 +541,59 @@ async function verifySharedAttachmentsWithPagedPixelSrvs(setup, adapter) {
   }
 }
 
+async function verifyOrderedAtomicCompute(setup, adapter) {
+  const limits = {
+    maxBufferSize: 256 << 20,
+    maxStorageBufferBindingSize: 128 << 20,
+    maxStorageBuffersPerShaderStage: 8,
+  };
+  if (Object.entries(limits).some(([name, value]) => adapter.limits[name] < value)) return;
+  const requestDevice = GPUAdapter.prototype.requestDevice;
+  let gpu;
+  GPUAdapter.prototype.requestDevice = async function (options = {}) {
+    gpu = await requestDevice.call(this, {
+      ...options, requiredLimits: { ...options.requiredLimits, ...limits },
+    });
+    for (const [name, value] of Object.entries(limits)) {
+      if (gpu.limits[name] !== value) throw Error(`expected ${name}=${value}, got ${gpu.limits[name]}`);
+    }
+    return gpu;
+  };
+  let probe;
+  try {
+    probe = await setup(document.createElement("canvas"));
+  } finally {
+    GPUAdapter.prototype.requestDevice = requestDevice;
+  }
+  const mapAsync = GPUBuffer.prototype.mapAsync;
+  const createShaderModule = GPUDevice.prototype.createShaderModule;
+  const createBuffer = GPUDevice.prototype.createBuffer;
+  let maps = 0, ordered = 0, sizedAtomicBuffers = 0;
+  GPUBuffer.prototype.mapAsync = function (...args) {
+    maps++;
+    return mapAsync.apply(this, args);
+  };
+  GPUDevice.prototype.createShaderModule = function (desc) {
+    if (desc.code.includes("cs_group_counts") && desc.code.includes("texture_storage_2d<r32uint, read_write>")) ordered++;
+    return createShaderModule.call(this, desc);
+  };
+  GPUDevice.prototype.createBuffer = function (desc) {
+    if (desc.label === "Direct3D typed atomic UAV contents") sizedAtomicBuffers++;
+    return createBuffer.call(this, desc);
+  };
+  try {
+    await verify(probe, "verify_ordered_texture_atomics_compute", () => maps);
+    if (ordered !== 1 || sizedAtomicBuffers !== 0)
+      throw Error("Ordered texture dispatch did not run in a single owning workgroup");
+  } finally {
+    GPUBuffer.prototype.mapAsync = mapAsync;
+    GPUDevice.prototype.createShaderModule = createShaderModule;
+    GPUDevice.prototype.createBuffer = createBuffer;
+    probe.free();
+    gpu.destroy();
+  }
+}
+
 async function run() {
   const { default: init, setup, setup_loss_probe, software_raster_cases, software_output_cases, software_color_cases, software_fragment_source, tessellation_mesh_sources, tessellation_shader_sources } = await import(
     "./generated/browser_fixture.js"
@@ -999,6 +1052,7 @@ async function run() {
   }
   await verifyWideRawPixelUavs(setup, adapter);
   await verifySharedAttachmentsWithPagedPixelSrvs(setup, adapter);
+  await verifyOrderedAtomicCompute(setup, adapter);
   if ([...errors, ...baseline.errors].length)
     throw Error([...errors, ...baseline.errors].join("\n"));
   const { vendor, architecture, device, description } = adapter.info;

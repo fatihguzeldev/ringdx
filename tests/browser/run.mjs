@@ -58,6 +58,7 @@ const profiles = {
   presentation: ["present_workloads.mjs", "present-samples.json", 10, 1000],
   programmed: ["programmed_workloads.mjs", "programmed-samples.json", 3, 30],
   execute: ["execute_workload.mjs", "execute-samples.json", 3, 30],
+  "typed-atomic": ["typed-atomic-workloads.mjs", "typed-atomic-samples.json", 0, 1],
 };
 const profile = process.env.WORKLOADS || "standard";
 if (!Object.hasOwn(profiles, profile))

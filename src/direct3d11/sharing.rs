@@ -122,7 +122,7 @@ impl SharedTextures {
         let keyed = kind != ShareKind::Legacy;
         let nt = kind == ShareKind::Nt;
         let level = texture.device.feature_level();
-        let extended = nt || level.is_some_and(|level| level >= FeatureLevel::Level11_1);
+        let extended = nt || texture.device.supports_extended_resource_sharing();
         let dimension = texture.dimension();
         let layers = texture.array_size();
         if dimension != TextureDimension::D2

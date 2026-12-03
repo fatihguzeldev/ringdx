@@ -834,7 +834,10 @@ impl Render for Renderer {
             render_targets: self.limits.max_color_attachments.min(
                 self.limits.max_color_attachment_bytes_per_sample / modern::COLOR_ATTACHMENT_COST,
             ),
-            buffer_bytes: self.limits.max_buffer_size.min(D3D11_MIN_ATOMIC_WINDOW_BYTES),
+            buffer_bytes: self
+                .limits
+                .max_buffer_size
+                .min(D3D11_MIN_ATOMIC_WINDOW_BYTES),
             multisample_four: true,
         }
     }
@@ -1108,6 +1111,25 @@ impl Render for Renderer {
             && self.limits.max_samplers_per_shader_stage >= 16
             && self.limits.max_uniform_buffers_per_shader_stage >= 12
             && self.limits.max_uniform_buffer_binding_size >= 64 << 10
+    }
+
+    fn supports_d3d11_1_unordered_access(&self) -> bool {
+        use crate::{graphics::TypedFormat, shaders::dxbc::UAV_SLOTS};
+
+        // Leave the other storage bindings available for raster, geometry, and query state.
+        let views_per_bank = self.atomic_storage_binding_size / D3D11_MIN_ATOMIC_RESOURCE_BYTES;
+        self.supports_d3d11_resource_limits()
+            && views_per_bank * 3 >= UAV_SLOTS as u64
+            && [
+                TypedFormat::R32Uint,
+                TypedFormat::R32Sint,
+                TypedFormat::R32Float,
+            ]
+            .into_iter()
+            .all(|format| {
+                let support = self.modern_texture_support(PixelFormat::Typed(format));
+                support.typed_uav_store && support.typed_uav_load && support.typed_uav_atomics
+            })
     }
 
     fn draw_modern_with_occlusion(

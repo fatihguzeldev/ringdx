@@ -12,17 +12,28 @@ pub(super) fn texture_support(renderer: &Renderer, format: VideoFormat) -> Textu
         )
     });
     let render_target = format.supports_view(VideoView::RenderTarget)
-        && planes.clone().all(|(raw, view)| raw.render_target && view.render_target);
+        && planes
+            .clone()
+            .all(|(raw, view)| raw.render_target && view.render_target);
     TextureSupport {
-        texture_2d: planes.clone().all(|(raw, view)| raw.texture_2d && view.texture_2d),
-        shader_load: planes.clone().all(|(raw, view)| raw.shader_load && view.shader_load),
+        texture_2d: planes
+            .clone()
+            .all(|(raw, view)| raw.texture_2d && view.texture_2d),
+        shader_load: planes
+            .clone()
+            .all(|(raw, view)| raw.shader_load && view.shader_load),
         shader_sample: planes.clone().all(|(_, view)| view.shader_sample),
-        typed_uav_store: planes.clone().all(|(raw, view)| raw.typed_uav_store && view.typed_uav_store),
+        typed_uav_store: planes
+            .clone()
+            .all(|(raw, view)| raw.typed_uav_store && view.typed_uav_store),
         mip: format.supports_mips() && planes.clone().all(|(raw, view)| raw.mip && view.mip),
-        mip_autogen: format == VideoFormat::Ayuv && planes.clone().all(|(_, view)| view.mip_autogen),
+        mip_autogen: format == VideoFormat::Ayuv
+            && planes.clone().all(|(_, view)| view.mip_autogen),
         render_target,
         blendable: render_target && planes.clone().all(|(_, view)| view.blendable),
-        cpu_lockable: planes.clone().all(|(raw, view)| raw.cpu_lockable && view.cpu_lockable),
+        cpu_lockable: planes
+            .clone()
+            .all(|(raw, view)| raw.cpu_lockable && view.cpu_lockable),
         ..Default::default()
     }
 }

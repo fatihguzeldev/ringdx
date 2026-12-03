@@ -176,6 +176,7 @@ struct Program {
 struct SharedTessellationWork {
     bytes: u64,
     patches: u32,
+    projected_patches: u32,
 }
 
 #[derive(Clone, Copy)]
@@ -1654,13 +1655,11 @@ impl Renderer {
             .filter(|output| output.system_value == SystemValue::ClipDistance)
             .map(|output| output.mask.count_ones())
             .sum();
-        let patch_bytes = crate::webgpu::tessellation::RESIDENT_MESH_BYTES
+        let mesh_and_bins = crate::webgpu::tessellation::RESIDENT_MESH_BYTES
             + 16
             + u64::from(crate::webgpu::tessellation::MAX_POINTS)
                 * u64::from(tessellation.pipeline.domain.output_register_count())
                 * 16
-            + u64::from(RESIDENT_SHARED_PRIMITIVES)
-                * u64::from(PRIMITIVE_BYTES + clip_planes * RASTER_VERTEX_BYTES)
             + u64::from(bins) * u64::from(RESIDENT_SHARED_PRIMITIVES / 8);
         let budget = self
             .limits
@@ -1668,11 +1667,19 @@ impl Renderer {
             .min(self.limits.max_buffer_size)
             .saturating_sub(INLINE_CONTROL_PAGE_BYTES)
             .min(RESIDENT_MESH_POOL_BYTES);
-        let patches =
-            (budget / patch_bytes).min(u64::from(self.limits.max_compute_workgroups_per_dimension));
+        let projected_bytes = mesh_and_bins
+            + u64::from(RESIDENT_SHARED_PRIMITIVES)
+                * u64::from(PRIMITIVE_BYTES + clip_planes * RASTER_VERTEX_BYTES);
+        let bounds_bytes = mesh_and_bins
+            + u64::from(crate::webgpu::tessellation::MAX_POINTS) * 16
+            + u64::from(RESIDENT_SHARED_PRIMITIVES) * 20;
+        let max_patches = u64::from(self.limits.max_compute_workgroups_per_dimension);
+        let projected_patches = (budget / projected_bytes).min(max_patches);
+        let patches = (budget / bounds_bytes).min(max_patches);
         SharedTessellationWork {
-            bytes: patch_bytes * patches,
+            bytes: (projected_bytes * projected_patches).max(bounds_bytes * patches),
             patches: patches as u32,
+            projected_patches: projected_patches as u32,
         }
     }
 
@@ -2521,7 +2528,11 @@ impl Renderer {
                             } else {
                                 primitives_on_page
                             },
-                            first_captured,
+                            if shared.patches != 0 {
+                                shared.projected_patches
+                            } else {
+                                first_captured
+                            },
                             u32::from(captured.is_some() || assemble),
                             primitive_base,
                             primitive_source,

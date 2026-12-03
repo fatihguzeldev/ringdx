@@ -49,8 +49,7 @@ const PAGE_PRIMITIVES: u32 = 128;
 const SERIAL_TILE_PIXELS: u32 = 4096;
 const RESIDENT_MESH_POOL_BYTES: u64 = 32 << 20;
 const RESIDENT_SHARED_BIN_EDGE: u32 = 64;
-const RESIDENT_SHARED_POINTS: u64 = 4225;
-const RESIDENT_SHARED_PRIMITIVES: u32 = 8192;
+const RESIDENT_SHARED_PRIMITIVES: u32 = crate::webgpu::tessellation::MAX_INDICES / 3;
 const PRIMITIVE_BYTES: u32 = 320;
 const RASTER_VERTEX_BYTES: u32 = 32;
 const PRIMITIVE_PAGE_HEADER_BYTES: u32 = 16;
@@ -171,6 +170,12 @@ struct Program {
     draw: wgpu::ComputePipeline,
     fragment_resources: Option<wgpu::BindGroupLayout>,
     sampled_bindings: SoftwareSampledBindings,
+}
+
+#[derive(Default)]
+struct SharedTessellationWork {
+    bytes: u64,
+    patches: u32,
 }
 
 #[derive(Clone, Copy)]
@@ -1379,14 +1384,13 @@ impl Renderer {
         })
     }
 
-    fn resident_mesh_group_limit(&self, workspace_bytes: u64, reserve: u64) -> u32 {
+    fn resident_mesh_group_limit(&self, workspace_bytes: u64) -> u32 {
         let limit = self
             .limits
             .max_storage_buffer_binding_size
             .min(self.limits.max_buffer_size)
             .saturating_sub(INLINE_CONTROL_PAGE_BYTES)
-            .min(RESIDENT_MESH_POOL_BYTES)
-            .saturating_sub(reserve);
+            .min(RESIDENT_MESH_POOL_BYTES);
         (limit / workspace_bytes).min(u64::from(self.limits.max_compute_workgroups_per_dimension))
             as u32
     }
@@ -1489,7 +1493,7 @@ impl Renderer {
                         crate::graphics::modern::Adjacency::TriangleStrip,
                     );
                 let bytes = shader.resident_raster_words(indexed, adjacency_tail) * 4;
-                if self.resident_mesh_group_limit(u64::from(bytes), 0) == 0
+                if self.resident_mesh_group_limit(u64::from(bytes)) == 0
                     || !geometry_constants_fit()
                 {
                     return None;
@@ -1523,7 +1527,7 @@ impl Renderer {
             let pooled = geometry_bytes != 0 || tessellation.pipeline.hull.resident_uses_pool();
             let workspace_bytes =
                 crate::webgpu::tessellation::RESIDENT_MESH_BYTES + u64::from(geometry_bytes);
-            if pooled && self.resident_mesh_group_limit(workspace_bytes, 0) == 0 {
+            if pooled && self.resident_mesh_group_limit(workspace_bytes) == 0 {
                 return None;
             }
             Some((
@@ -1598,13 +1602,13 @@ impl Renderer {
         (page, packet_offset)
     }
 
-    fn shared_tessellation_bytes(
+    fn shared_tessellation_work(
         &self,
         draw: &Draw<'_>,
         mode: Option<inline::Mode>,
         scissor: Rect,
         serial: bool,
-    ) -> u64 {
+    ) -> SharedTessellationWork {
         if !matches!(
             mode,
             Some(inline::Mode::Tessellation {
@@ -1613,27 +1617,28 @@ impl Renderer {
                 geometry_bytes: 0,
                 ..
             })
-        ) || draw.pipeline.topology != Assembly::Triangles
+        ) || draw.geometry.is_some()
+            || draw.pipeline.topology != Assembly::Triangles
             || serial
             || draw.pipeline.selects_viewport()
             || draw.raster.fill != FillMode::Solid
             || draw.predicate.is_some()
         {
-            return 0;
+            return SharedTessellationWork::default();
         }
         let width = scissor.right.saturating_sub(scissor.left);
         let height = scissor.bottom.saturating_sub(scissor.top);
         if width.saturating_mul(height) < 128 * 128 {
-            return 0;
+            return SharedTessellationWork::default();
         }
         let bins = width
             .div_ceil(RESIDENT_SHARED_BIN_EDGE)
             .saturating_mul(height.div_ceil(RESIDENT_SHARED_BIN_EDGE));
         if bins > self.limits.max_compute_workgroups_per_dimension {
-            return 0;
+            return SharedTessellationWork::default();
         }
         let Some(tessellation) = draw.tessellation else {
-            return 0;
+            return SharedTessellationWork::default();
         };
         let clip_planes: u32 = tessellation
             .pipeline
@@ -1643,18 +1648,26 @@ impl Renderer {
             .filter(|output| output.system_value == SystemValue::ClipDistance)
             .map(|output| output.mask.count_ones())
             .sum();
-        let bytes = crate::webgpu::tessellation::RESIDENT_MESH_BYTES
+        let patch_bytes = crate::webgpu::tessellation::RESIDENT_MESH_BYTES
             + 16
-            + RESIDENT_SHARED_POINTS * 32 * 16
+            + u64::from(crate::webgpu::tessellation::MAX_POINTS)
+                * u64::from(tessellation.pipeline.domain.output_register_count())
+                * 16
             + u64::from(RESIDENT_SHARED_PRIMITIVES)
                 * u64::from(PRIMITIVE_BYTES + clip_planes * RASTER_VERTEX_BYTES)
             + u64::from(bins) * u64::from(RESIDENT_SHARED_PRIMITIVES / 8);
-        if self.resident_mesh_group_limit(crate::webgpu::tessellation::RESIDENT_MESH_BYTES, bytes)
-            == 0
-        {
-            return 0;
+        let budget = self
+            .limits
+            .max_storage_buffer_binding_size
+            .min(self.limits.max_buffer_size)
+            .saturating_sub(INLINE_CONTROL_PAGE_BYTES)
+            .min(RESIDENT_MESH_POOL_BYTES);
+        let patches =
+            (budget / patch_bytes).min(u64::from(self.limits.max_compute_workgroups_per_dimension));
+        SharedTessellationWork {
+            bytes: patch_bytes * patches,
+            patches: patches as u32,
         }
-        bytes
     }
 
     pub(in crate::webgpu) fn pin_inline_control_page(
@@ -1673,13 +1686,13 @@ impl Renderer {
                 .as_ref()
                 .is_some_and(typed::Inputs::uses_ordered_atomics);
         let workspace_bytes = mode.workspace_bytes();
-        let shared_bytes = scissor.map_or(0, |scissor| {
-            self.shared_tessellation_bytes(draw, Some(mode), scissor, serial)
+        let shared = scissor.map_or_else(SharedTessellationWork::default, |scissor| {
+            self.shared_tessellation_work(draw, Some(mode), scissor, serial)
         });
         let workspace = if workspace_bytes == 0 {
             0
         } else {
-            let groups = self.resident_mesh_group_limit(workspace_bytes, shared_bytes);
+            let groups = self.resident_mesh_group_limit(workspace_bytes);
             let [width, height] = scissor
                 .filter(|_| draw.pipeline_statistics.is_empty() || draw.raster_enabled)
                 .map_or([0; 2], |scissor| {
@@ -1700,7 +1713,9 @@ impl Renderer {
             } else {
                 groups.min(64)
             };
-            (u64::from(raster.max(measure)) * workspace_bytes).max(4) + shared_bytes
+            (u64::from(raster.max(measure)) * workspace_bytes)
+                .max(4)
+                .max(shared.bytes)
         };
         Ok(self.prepare_inline_control_page(encoder, draw, source, offset, workspace))
     }
@@ -1855,7 +1870,7 @@ impl Renderer {
         let shared_depth = constant_storage.shared_depth;
         let serial = draw.pipeline.requires_serial_pixel_fences()
             || storage_layout.is_some_and(|layout| layout.uses_ordered_atomics());
-        let shared_bytes = self.shared_tessellation_bytes(draw, inline_mode, scissor, serial);
+        let shared = self.shared_tessellation_work(draw, inline_mode, scissor, serial);
         let key = ProgramKey {
             pipeline: Rc::as_ptr(draw.pipeline),
             color_attachment: has_color_attachment(draw),
@@ -1918,7 +1933,7 @@ impl Renderer {
             pipeline_statistics: !draw.pipeline_statistics.is_empty(),
             inline_vertex: inline_mode,
             shared_depth,
-            shared_tessellation: shared_bytes != 0,
+            shared_tessellation: shared.patches != 0,
         };
         let state = &mut self.software.draw;
         let program = if let Some((_, program)) = state.programs.get(&key) {
@@ -2115,7 +2130,7 @@ impl Renderer {
         let workspace_bytes = inline_mode.map_or(0, inline::Mode::workspace_bytes);
         let mesh_pool = workspace_bytes != 0;
         let pool_groups = if mesh_pool {
-            self.resident_mesh_group_limit(workspace_bytes, shared_bytes)
+            self.resident_mesh_group_limit(workspace_bytes)
         } else {
             0
         };
@@ -2138,7 +2153,9 @@ impl Renderer {
         };
         let pool_workers = workgroups(height)[0].max(mesh_measure_groups);
         let workspace = if mesh_pool {
-            (u64::from(pool_workers) * workspace_bytes).max(4) + shared_bytes
+            (u64::from(pool_workers) * workspace_bytes)
+                .max(4)
+                .max(shared.bytes)
         } else {
             0
         };
@@ -2493,7 +2510,11 @@ impl Renderer {
                         &program,
                         !scopes.is_empty() || !draw.occlusion_counts.is_empty(),
                         [
-                            primitives_on_page,
+                            if shared.patches != 0 {
+                                shared.patches
+                            } else {
+                                primitives_on_page
+                            },
                             first_captured,
                             u32::from(captured.is_some() || assemble),
                             primitive_base,
@@ -2549,14 +2570,21 @@ impl Renderer {
                 if let Some([mesh, bounds, bins]) = &program.shared_tessellation {
                     let screen_bins = width.div_ceil(RESIDENT_SHARED_BIN_EDGE)
                         * (tile.bottom - tile.top).div_ceil(RESIDENT_SHARED_BIN_EDGE);
-                    for (phase, pipeline, x, y) in [
-                        (0, mesh, 1, 1),
-                        (1, bounds, RESIDENT_SHARED_PRIMITIVES.div_ceil(64), 1),
+                    for (phase, pipeline, x, y, z) in [
+                        (0, mesh, shared.patches, 1, 1),
+                        (
+                            1,
+                            bounds,
+                            RESIDENT_SHARED_PRIMITIVES.div_ceil(64),
+                            shared.patches,
+                            1,
+                        ),
                         (
                             2,
                             bins,
                             RESIDENT_SHARED_PRIMITIVES.div_ceil(32 * 64),
                             screen_bins,
+                            shared.patches,
                         ),
                     ] {
                         let mut pass = encoder.begin_compute_pass(&Default::default());
@@ -2574,7 +2602,7 @@ impl Renderer {
                         {
                             pass.set_bind_group(1, &resources.group, &[]);
                         }
-                        pass.dispatch_workgroups(x, y, 1);
+                        pass.dispatch_workgroups(x, y, z);
                     }
                 }
                 let mut pass = encoder.begin_compute_pass(&Default::default());

@@ -35,8 +35,8 @@ mod demand;
 mod statistics;
 
 const THREADS: u32 = 64;
-const MAX_POINTS: u32 = 4225;
-const MAX_INDICES: u32 = 24576;
+pub(in crate::webgpu) const MAX_POINTS: u32 = 4225;
+pub(in crate::webgpu) const MAX_INDICES: u32 = 24576;
 pub(in crate::webgpu) const RESIDENT_MESH_BYTES: u64 = (2 * MAX_POINTS + MAX_INDICES) as u64 * 4;
 const SCRATCH_BUDGET: u64 = 32 << 20;
 

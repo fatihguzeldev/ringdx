@@ -915,7 +915,7 @@ impl HullPrelude {
         let code = token & 2047;
         let controls = token >> 11 & 8191;
         let invalid = || ShaderError::invalid(at, "invalid DXBC hull global declaration");
-        if matches!(code, 88..=90 | 157..=158 | 161..=162) {
+        if matches!(code, 88..=90 | 156..=158 | 161..=162) {
             return Ok(false);
         }
         if token >> 31 != 0 || instruction.len() != 1 + usize::from(code == 152) {

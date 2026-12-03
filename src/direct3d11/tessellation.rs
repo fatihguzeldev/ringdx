@@ -308,3 +308,19 @@ fn tessellation_atomic_shaders_reflect_the_shared_output_merger_slot() {
             .eq(hull.buffer_uavs().iter().copied())
     );
 }
+
+#[cfg(test)]
+#[test]
+fn typed_hull_and_domain_atomics_reflect_the_shared_output_merger_slot() {
+    let (hull, domain) = super::test_dxbc::typed_uav_tessellation_shaders();
+    let hull = dxbc::HullShader::parse(&hull).unwrap();
+    let domain = dxbc::DomainShader::parse(&domain).unwrap();
+    hull.link_domain(&domain).unwrap();
+
+    let [binding] = hull.texture_uavs() else {
+        panic!("expected one globally declared typed UAV");
+    };
+    assert_eq!(binding.slot, 1);
+    assert!(binding.atomic());
+    assert_eq!(domain.uav_shader().unwrap().texture_uavs(), &[*binding]);
+}

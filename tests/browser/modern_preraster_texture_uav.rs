@@ -158,8 +158,12 @@ impl Probe {
 
         ctx.set_geometry_shader(None).map_err(js)?;
         let (hs, ds) = modern_shader_bytes::typed_uav_tessellation_shaders();
-        let hs = device.create_hull_shader(&hs).map_err(js)?;
-        let ds = device.create_domain_shader(&ds).map_err(js)?;
+        let hs = device
+            .create_hull_shader(&hs)
+            .map_err(|error| js(format!("Typed UAV hull shader: {error:?}")))?;
+        let ds = device
+            .create_domain_shader(&ds)
+            .map_err(|error| js(format!("Typed UAV domain shader: {error:?}")))?;
         ctx.set_hull_shader(Some(&hs)).map_err(js)?;
         ctx.set_domain_shader(Some(&ds)).map_err(js)?;
         ctx.set_patch_topology(Some(3)).map_err(js)?;

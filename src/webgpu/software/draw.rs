@@ -1332,7 +1332,9 @@ impl Renderer {
     }
 
     pub(in crate::webgpu) fn captured_fragment_fits(&self, draw: &Draw<'_>) -> bool {
-        self.captured_fragment_inputs(draw).is_ok()
+        self.pixel_texture_inputs(draw, 1)
+            .and_then(|textures| fragment_binding_plan(&self.limits, draw, textures.as_ref(), None))
+            .is_ok()
     }
 
     fn ordered_fragment_inputs<'a>(&self, draw: &Draw<'a>) -> Result<typed::Inputs<'a>> {

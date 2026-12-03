@@ -160,12 +160,16 @@ fn software_fragment(primitive:SoftwarePrimitive, row:u32, tri:RasterTriangle, w
             true,
             concat!(
                 include_str!("../src/graphics/ia_vertex.wgsl"),
+                include_str!("../src/graphics/ia_primitive.wgsl"),
                 include_str!("../src/webgpu/software/draw/inline_fetch.wgsl"),
                 include_str!("../src/webgpu/software/draw/inline_vertices.wgsl"),
                 include_str!("../src/webgpu/software/draw/inline_statistics.wgsl"),
                 "
 const SOFTWARE_INLINE_INDEXED = false;
 const SOFTWARE_INLINE_STRIP = true;
+const SOFTWARE_ADJACENCY_WIDTH = 0u;
+const SOFTWARE_ADJACENCY_STEP = 1u;
+const SOFTWARE_ADJACENCY_FLAGS = 0u;
 fn inline_argument(slot: u32) -> u32 { return captured_arguments[slot]; }
 fn inline_index(row: u32) -> u32 { return row; }
 fn inline_cut() -> u32 { return 0u; }

@@ -1960,3 +1960,126 @@ impl Probe {
         Ok(())
     }
 }
+
+#[wasm_bindgen]
+impl Probe {
+    pub async fn verify_opaque_passthrough_adjacency(
+        &mut self,
+        maps: &js_sys::Function,
+    ) -> Result<(), JsValue> {
+        use ringdx::{
+            direct3d11::{
+                Adjacency, BufferBind, BufferDesc, BufferLayout, BufferUsage, CpuAccess, Device, FeatureLevel,
+                InputElement, MapMode, Texture2DDesc, TextureBind, TextureUsage,
+            },
+            graphics::{Cull, modern::{VertexFormat, Viewport}, programmable::IndexWidth},
+        };
+        let renderer = &mut self.renderer;
+        let factory = ringdx::dxgi::Factory::new(vec![ringdx::dxgi::AdapterDesc::new(297)]).map_err(js)?;
+        let device = Device::new(factory.enum_adapter(0).map_err(js)?, renderer);
+        if device.feature_level() != Some(FeatureLevel::Level11_0) {
+            return Err(js("Opaque adjacency fixture needs an FL11_0 device"));
+        }
+        let context = device.immediate_context();
+        let front = [-0.65f32, -0.5, 0.5, 1.];
+        let right = [0.55, -0.5, 0.5, 1.];
+        let top = [-0.65, 0.55, 0.5, 1.];
+        let side = [3., 3., 0.5, 1.];
+        let positions = [side, front, right, side, front, side, right, side, top, side];
+        let stream = device.create_buffer(BufferDesc {
+            byte_width: std::mem::size_of_val(&positions) as u32,
+            bind: BufferBind::VERTEX, usage: BufferUsage::Immutable,
+        }, Some(bytemuck::bytes_of(&positions))).map_err(js)?;
+        let indices = [3u16, 4, 5, 6, 7, 8, 9, 10, 11, 12, u16::MAX, 7, 8, 9, 10, 11, 12];
+        let index = device.create_buffer(BufferDesc {
+            byte_width: std::mem::size_of_val(&indices) as u32,
+            bind: BufferBind::INDEX, usage: BufferUsage::Immutable,
+        }, Some(bytemuck::bytes_of(&indices))).map_err(js)?;
+        let vertex = device.create_vertex_shader(&modern_shader_bytes::position_only_vertex_shader()).map_err(js)?;
+        let layout = device.create_input_layout(&[InputElement {
+            semantic: "POSITION", semantic_index: 0, format: VertexFormat::Float4, slot: 0,
+            offset: 0, per_instance: false,
+        }], &vertex).map_err(js)?;
+        let pixel = device.create_pixel_shader(
+            &modern_shader_bytes::color_target_pixel_shader([0., 1., 0., 1.]),
+        ).map_err(js)?;
+        let desc = Texture2DDesc {
+            width: 8, height: 8, mip_levels: 1, format: PixelFormat::Abgr8888,
+            bind: TextureBind::RENDER_TARGET, usage: TextureUsage::Default,
+        };
+        let output = device.create_texture_2d(desc, None).map_err(js)?;
+        let target = device.create_render_target_view(&output).map_err(js)?;
+        let staging = device.create_texture_2d(Texture2DDesc {
+            bind: TextureBind(0), usage: TextureUsage::Staging(CpuAccess::Read), ..desc
+        }, None).map_err(js)?;
+        let observe = || maps.call0(&JsValue::UNDEFINED).map(|value| value.as_f64().unwrap());
+        context.set_render_target(Some(&target)).map_err(js)?;
+        context.set_vertex_shader(Some(&vertex)).map_err(js)?;
+        context.set_pixel_shader(Some(&pixel)).map_err(js)?;
+        context.set_input_layout(Some(&layout)).map_err(js)?;
+        context.set_vertex_buffer(0, Some(&stream), 16, 0).map_err(js)?;
+        context.set_cull_mode(Cull::None).map_err(js)?;
+        context.set_viewport(Some(Viewport {x: 0., y: 0., width: 8., height: 8., near: 0., far: 1.})).map_err(js)?;
+        for (topology, start, count) in [
+            (Adjacency::LineList, 0, 4), (Adjacency::LineStrip, 0, 4),
+            (Adjacency::TriangleList, 4, 6), (Adjacency::TriangleStrip, 4, 6),
+        ] {
+            context.set_adjacency_topology(Some(topology)).map_err(js)?;
+            for indexed in [false, true] {
+                let count = if indexed && topology == Adjacency::TriangleStrip { 13 } else { count };
+                context.set_index_buffer(indexed.then_some(&index), IndexWidth::U16, 0).map_err(js)?;
+                let arguments = device.create_indirect_buffer(
+                    BufferDesc { byte_width: 24, bind: BufferBind::UNORDERED_ACCESS, usage: BufferUsage::Default },
+                    Some(BufferLayout::Structured { stride: 4 }),
+                    Some(bytemuck::bytes_of(&[17u32, 0, 1, start, if indexed {(-3i32) as u32} else {0}, 0])),
+                ).map_err(js)?;
+                let view = device.create_buffer_unordered_access_view(&arguments, 1..2).map_err(js)?;
+                let producer = device.create_compute_shader(&modern_shader_bytes::compute_add_structured_word(count)).map_err(js)?;
+                context.set_compute_shader(Some(&producer)).map_err(js)?;
+                context.set_compute_unordered_access_view(0, Some(&view)).map_err(js)?;
+                context.dispatch(renderer, [1, 1, 1]).map_err(js)?;
+                context.set_compute_unordered_access_view(0, None).map_err(js)?;
+                context.clear_render_target_view(renderer, &target, [0., 0., 1., 1.]).map_err(js)?;
+                let before = observe()?;
+                let reads = renderer.statistics().readbacks;
+                let statistics = (topology == Adjacency::TriangleList && !indexed)
+                    .then(|| device.create_pipeline_statistics_query()).transpose().map_err(js)?;
+                if let Some(query) = &statistics {
+                    context.begin_pipeline_statistics(query).map_err(js)?;
+                }
+                let result = if indexed {
+                    context.draw_indexed_instanced_indirect_with_readback(renderer, &arguments, 4).await
+                } else {
+                    context.draw_instanced_indirect_with_readback(renderer, &arguments, 4).await
+                };
+                result.map_err(js)?;
+                if let Some(query) = &statistics {
+                    context.end_pipeline_statistics(renderer, query).map_err(js)?;
+                }
+                renderer.wait().await.map_err(js)?;
+                if observe()? != before || renderer.statistics().readbacks != reads {
+                    return Err(js(format!("Adjacency {topology:?}, indexed={indexed} mapped {} buffers", observe()? - before)));
+                }
+                if let Some(query) = &statistics {
+                    let stat = observe_query(renderer, || context.get_pipeline_statistics(query)).await?;
+                    let Some(stat) = stat else { return Err(js("Missing adjacency pipeline statistics")); };
+                    if [stat.ia_vertices, stat.ia_primitives, stat.vs_invocations, stat.gs_invocations,
+                        stat.gs_primitives, stat.clipping_invocations, stat.clipping_primitives] != [6, 1, 6, 0, 0, 1, 1] {
+                        return Err(js(format!("Passthrough adjacency pipeline statistics {stat:?}")));
+                    }
+                }
+                context.copy_texture_2d(renderer, &staging, &output).map_err(js)?;
+                let map = context.map_texture_2d(renderer, &staging, 0, 0, MapMode::Read).await.map_err(js)?;
+                let visible = map.bytes().unwrap().chunks(map.row_pitch() as usize).take(8)
+                    .flat_map(|row| row[..32].chunks_exact(4)).any(|pixel| pixel == [0, 255, 0, 255]);
+                let bytes = map.bytes().unwrap();
+                let corner = &bytes[28..32];
+                if !visible || corner != [0, 0, 255, 255] {
+                    return Err(js(format!("Adjacency {topology:?}, indexed={indexed} rendered incorrect interior coverage")));
+                }
+                map.unmap().map_err(js)?;
+            }
+        }
+        Ok(())
+    }
+}

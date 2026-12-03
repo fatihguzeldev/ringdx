@@ -12,6 +12,10 @@ var<private> inline_emitted: bool;
 
 fn primitive_count() -> u32 {
     let count = captured_arguments[0];
+    if SOFTWARE_ADJACENCY_WIDTH != 0u {
+        let overlap = SOFTWARE_ADJACENCY_WIDTH - SOFTWARE_ADJACENCY_STEP;
+        return (count - min(count, overlap)) / SOFTWARE_ADJACENCY_STEP;
+    }
     if SOFTWARE_INLINE_STRIP { return count - min(count, SOFTWARE_CORNERS - 1u); }
     return count / SOFTWARE_CORNERS;
 }
@@ -44,8 +48,43 @@ fn inline_shade(raw: u32, slot: u32, instance: u32) {
     inline_vertices[slot] = software_inline_vertex(raw, instance);
 }
 
+fn inline_adjacency_primitive(row: u32, instance: u32) -> SoftwarePrimitive {
+    var primitive = row;
+    var first = 0u;
+    if SOFTWARE_INLINE_INDEXED {
+        if row == 0u {
+            inline_run = 0u;
+            inline_next_id = 0u;
+        }
+        inline_accepted = inline_index(row) != inline_cut();
+        if !inline_accepted {
+            inline_run = 0u;
+            return SoftwarePrimitive();
+        }
+        inline_run++;
+        if inline_run < SOFTWARE_ADJACENCY_WIDTH { return SoftwarePrimitive(); }
+        let offset = inline_run - SOFTWARE_ADJACENCY_WIDTH;
+        if offset % SOFTWARE_ADJACENCY_STEP != 0u { return SoftwarePrimitive(); }
+        primitive = offset / SOFTWARE_ADJACENCY_STEP;
+        first = row + 1u - inline_run;
+        inline_current_id = inline_next_id;
+        inline_next_id++;
+    } else {
+        inline_current_id = row;
+    }
+    inline_order = vec3u(0u, 1u, 2u);
+    for (var corner = 0u; corner < SOFTWARE_CORNERS; corner++) {
+        let vertex = dx_ia_corner(first, primitive, corner, SOFTWARE_ADJACENCY_WIDTH,
+            SOFTWARE_CORNERS, SOFTWARE_ADJACENCY_FLAGS, false);
+        inline_shade(select(vertex, inline_index(vertex), SOFTWARE_INLINE_INDEXED), corner, instance);
+    }
+    inline_emitted = true;
+    return software_build_primitive(row);
+}
+
 fn inline_build_primitive(row: u32, instance: u32) -> SoftwarePrimitive {
     inline_emitted = false;
+    if SOFTWARE_ADJACENCY_WIDTH != 0u { return inline_adjacency_primitive(row, instance); }
     if SOFTWARE_INLINE_INDEXED {
         if row == 0u {
             inline_run = 0u;

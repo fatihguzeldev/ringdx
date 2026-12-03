@@ -460,8 +460,38 @@ pub(super) fn eligible(draw: &Draw<'_>, shader: &Shader) -> bool {
             })
 }
 
+pub(super) fn passthrough_adjacency<'a>(
+    draw: &Draw<'a>,
+) -> Option<crate::graphics::modern::GeometryDraw<'a>> {
+    let geometry = draw.geometry?;
+    (draw.tessellation.is_none()
+        && geometry.pipeline.stage.shader().is_none()
+        && matches!(
+            geometry.pipeline.topology,
+            crate::graphics::modern::InputTopology::Adjacency(_)
+        ))
+    .then_some(geometry)
+}
+
 pub(super) fn shader_source(draw: &Draw<'_>, shader: &Shader, mode: Mode) -> String {
+    use crate::graphics::modern::{Adjacency, InputTopology};
     let mut source = fetch_source(draw, shader, mode);
+    let [width, step, flags] =
+        match passthrough_adjacency(draw).map(|geometry| geometry.pipeline.topology) {
+            Some(InputTopology::Adjacency(Adjacency::LineList)) => [4, 4, 4],
+            Some(InputTopology::Adjacency(Adjacency::LineStrip)) => [4, 1, 5],
+            Some(InputTopology::Adjacency(Adjacency::TriangleList)) => [6, 6, 8],
+            Some(InputTopology::Adjacency(Adjacency::TriangleStrip)) => [6, 2, 9],
+            _ => [0, 1, 0],
+        };
+    writeln!(
+        source,
+        "const SOFTWARE_ADJACENCY_WIDTH = {width}u;
+const SOFTWARE_ADJACENCY_STEP = {step}u;
+const SOFTWARE_ADJACENCY_FLAGS = {flags}u;"
+    )
+    .unwrap();
+    source.push_str(include_str!("../../../graphics/ia_primitive.wgsl"));
     source.push_str(include_str!("inline_vertices.wgsl"));
     source
 }

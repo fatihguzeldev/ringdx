@@ -344,10 +344,16 @@ pub(super) fn link(
         .stream_output
         .as_ref()
         .map_or(Some(0), |layout| layout.rasterized_stream)
-        .zip(stage.shader())
-        .filter(|&(stream, shader)| shader.supports_resident_raster(vertex, topology, stream))
-        .map(|(_, shader)| {
-            modern::ResidentRasterStages::new(vertex, [shader.sampled_resources()], pixel)
+        .and_then(|stream| match stage.shader() {
+            Some(shader) if shader.supports_resident_raster(vertex, topology, stream) => Some(
+                modern::ResidentRasterStages::new(vertex, [shader.sampled_resources()], pixel),
+            ),
+            None if matches!(topology, InputTopology::Adjacency(_))
+                && vertex.supports_software_inline_vertex() =>
+            {
+                Some(modern::ResidentRasterStages::new(vertex, [], pixel))
+            }
+            _ => None,
         });
     Ok((
         raster,

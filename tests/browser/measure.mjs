@@ -711,6 +711,7 @@ async function run() {
     await verify(candidate, "verify_opaque_tessellation_depth_only", () => mapRequests);
     await verify(candidate, "verify_opaque_indexed_tessellation", () => mapRequests);
     const maps = () => mapRequests;
+    await verify(candidate, "verify_opaque_passthrough_adjacency", maps);
     for (const tessellated of [false, true]) {
       for (const attributes of [false, true]) {
         await verify(candidate, "verify_gpu_geometry_resident_raster", attributes, tessellated, false, false, maps);

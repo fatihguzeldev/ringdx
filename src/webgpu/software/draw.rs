@@ -224,7 +224,11 @@ fn resident_raster_stages<'a>(
     match mode {
         Some(inline::Mode::Geometry { .. }) => draw.geometry?.pipeline.resident.as_ref(),
         Some(inline::Mode::Tessellation { .. }) => draw.tessellation?.pipeline.resident.as_ref(),
-        _ => None,
+        Some(_) => inline::passthrough_adjacency(draw)?
+            .pipeline
+            .resident
+            .as_ref(),
+        None => None,
     }
 }
 
@@ -445,8 +449,17 @@ fn inline_vertex_constant_bytes(draw: &Draw<'_>) -> u64 {
             .map(|buffer| u64::from(buffer.registers) * 16)
             .sum();
     }
-    if draw.geometry.is_some() {
-        return 0;
+    if let Some(geometry) = draw.geometry {
+        if inline::passthrough_adjacency(draw).is_none() {
+            return 0;
+        }
+        return geometry
+            .pipeline
+            .capture
+            .constant_buffers()
+            .iter()
+            .map(|buffer| u64::from(buffer.registers) * 16)
+            .sum();
     }
     draw.pipeline
         .constant_buffers()
@@ -518,10 +531,17 @@ impl Program {
             }
             SoftwareVertex::Captured { registers, .. } => (None, *registers),
         };
-        let inline_vertex = match &stages.vertex {
-            SoftwareVertex::Guest(vertex) if key.inline_vertex.is_some() => Some(vertex.as_ref()),
-            _ => None,
-        };
+        let inline_vertex = key.inline_vertex.and_then(|_| match &stages.vertex {
+            SoftwareVertex::Guest(vertex) => Some(vertex.as_ref()),
+            SoftwareVertex::Captured { .. } => Some(
+                inline::passthrough_adjacency(draw)?
+                    .pipeline
+                    .resident
+                    .as_ref()?
+                    .vertex
+                    .as_ref(),
+            ),
+        });
         let outputs = stages.vertex.outputs();
         let (clip_planes, distances) = distances::source(outputs);
         let position = outputs
@@ -1350,17 +1370,25 @@ impl Renderer {
         {
             let pipeline = geometry.pipeline;
             let vertex = pipeline.resident.as_ref()?.vertex.as_ref();
-            let shader = pipeline.stage.shader()?;
-            let adjacency_tail = pipeline.topology
-                == crate::graphics::modern::InputTopology::Adjacency(
-                    crate::graphics::modern::Adjacency::TriangleStrip,
-                );
-            let workspace_bytes = shader.resident_raster_words(indexed, adjacency_tail) * 4;
-            let captures_stream_output = geometry.captures_stream_output();
-            let supported = (!captures_stream_output || self.can_encode_geometry_stream(draw))
-                && geometry_constants_fit()
-                && self.resident_mesh_group_limit(u64::from(workspace_bytes)) != 0;
-            Some(supported.then_some((vertex, workspace_bytes))?)
+            let workspace_bytes = if let Some(shader) = pipeline.stage.shader() {
+                let adjacency_tail = pipeline.topology
+                    == crate::graphics::modern::InputTopology::Adjacency(
+                        crate::graphics::modern::Adjacency::TriangleStrip,
+                    );
+                let bytes = shader.resident_raster_words(indexed, adjacency_tail) * 4;
+                if self.resident_mesh_group_limit(u64::from(bytes)) == 0
+                    || !geometry_constants_fit()
+                {
+                    return None;
+                }
+                bytes
+            } else {
+                0
+            };
+            if geometry.captures_stream_output() && !self.can_encode_geometry_stream(draw) {
+                return None;
+            }
+            Some((vertex, workspace_bytes))
         } else {
             None
         };
@@ -1402,7 +1430,7 @@ impl Renderer {
             return None;
         }
         let mode = |arena| match (geometry, tessellation, arena) {
-            (Some((_, workspace_bytes)), _, _) => inline::Mode::Geometry {
+            (Some((_, workspace_bytes)), _, _) if workspace_bytes != 0 => inline::Mode::Geometry {
                 indexed,
                 workspace_bytes,
                 arena,
@@ -2009,13 +2037,22 @@ impl Renderer {
             }
             let arena = stash.as_ref().unwrap().clone();
             let mut bindings = [None; 14];
-            if let Some(tessellation) = draw.tessellation {
-                for constant in tessellation.pipeline.capture.constant_buffers() {
+            let captured_constants = draw
+                .tessellation
+                .map(|tessellation| {
+                    (
+                        &tessellation.pipeline.capture,
+                        tessellation.vertex_constants,
+                    )
+                })
+                .or_else(|| {
+                    inline::passthrough_adjacency(draw)
+                        .map(|geometry| (&geometry.pipeline.capture, geometry.vertex_constants))
+                });
+            if let Some((capture, values)) = captured_constants {
+                for constant in capture.constant_buffers() {
                     let slot = constant.slot as usize;
-                    let memory = tessellation
-                        .vertex_constants
-                        .get(slot)
-                        .and_then(Option::as_ref);
+                    let memory = values.get(slot).and_then(Option::as_ref);
                     bindings[slot] = Some((memory, u64::from(constant.registers) * 16));
                 }
             } else {

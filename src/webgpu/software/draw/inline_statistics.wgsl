@@ -14,7 +14,10 @@ fn software_inline_statistics() {
             if inline_emitted { primitives++; }
         }
         if !SOFTWARE_INLINE_INDEXED && primitives != 0u {
-            if SOFTWARE_INLINE_STRIP {
+            if SOFTWARE_ADJACENCY_WIDTH != 0u {
+                vertices = primitives * SOFTWARE_ADJACENCY_STEP
+                    + SOFTWARE_ADJACENCY_WIDTH - SOFTWARE_ADJACENCY_STEP;
+            } else if SOFTWARE_INLINE_STRIP {
                 vertices = primitives + SOFTWARE_CORNERS - 1u;
             } else {
                 vertices = primitives * SOFTWARE_CORNERS;
@@ -23,10 +26,12 @@ fn software_inline_statistics() {
         if vertices != 0u { software_add_statistic(0u, vertices); }
         if primitives != 0u {
             software_add_statistic(1u, primitives);
-            let shaded = primitives * SOFTWARE_CORNERS;
+            let input_width = select(SOFTWARE_CORNERS, SOFTWARE_ADJACENCY_WIDTH,
+                SOFTWARE_ADJACENCY_WIDTH != 0u);
+            let shaded = primitives * input_width;
             software_add_statistic(2u, shaded);
             let part = primitives >> 16u;
-            let carry = ((part & 65535u) * SOFTWARE_CORNERS + (((primitives & 65535u) * SOFTWARE_CORNERS) >> 16u)) >> 16u;
+            let carry = ((part & 65535u) * input_width + (((primitives & 65535u) * input_width) >> 16u)) >> 16u;
             if carry != 0u { atomicAdd(&primitive_page.statistics[5u], carry); }
         }
     }

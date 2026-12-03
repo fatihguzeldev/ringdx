@@ -197,12 +197,36 @@ pub enum TessellationPartitioning {
     FractionalEven,
 }
 
+#[cfg(target_arch = "wasm32")]
+impl TessellationPartitioning {
+    pub(crate) fn shader_word(self) -> u32 {
+        match self {
+            Self::Integer => 0,
+            Self::Pow2 => 1,
+            Self::FractionalOdd => 2,
+            Self::FractionalEven => 3,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum TessellationOutput {
     Points,
     Lines,
     TrianglesClockwise,
     TrianglesCounterClockwise,
+}
+
+#[cfg(target_arch = "wasm32")]
+impl TessellationOutput {
+    pub(crate) fn shader_word(self) -> u32 {
+        match self {
+            Self::Points => 0,
+            Self::Lines => 1,
+            Self::TrianglesClockwise => 2,
+            Self::TrianglesCounterClockwise => 3,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -232,7 +256,15 @@ pub struct HullShader {
     uses_texture_load: bool,
     storage: Vec<super::StorageUse>,
     #[cfg(target_arch = "wasm32")]
-    demand: Option<(Vec<HullPhase>, bool)>,
+    demand: Option<InvariantHull>,
+}
+
+#[cfg(target_arch = "wasm32")]
+#[derive(Debug)]
+struct InvariantHull {
+    phases: Vec<HullPhase>,
+    passthrough: bool,
+    factors: [u32; 6],
 }
 
 #[derive(Debug)]
@@ -574,8 +606,14 @@ impl HullShader {
             })
             .collect();
         #[cfg(target_arch = "wasm32")]
-        let demand = wgsl::tessellation_demand::unit_triangle(layout, &compiled, &patch)
-            .then_some((compiled, passthrough));
+        let demand =
+            wgsl::tessellation_demand::invariant_factors(&compiled, &patch).map(|factors| {
+                InvariantHull {
+                    phases: compiled,
+                    passthrough,
+                    factors,
+                }
+            });
         Ok(Self {
             layout,
             inputs: input,
@@ -602,8 +640,8 @@ impl HullShader {
         vertex: &Shader,
         domain: &DomainShader,
         pixel: Option<&Shader>,
-    ) -> Result<Option<String>, ShaderError> {
-        let Some((phases, passthrough)) = &self.demand else {
+    ) -> Result<Option<wgsl::tessellation_demand::DemandTessellation>, ShaderError> {
+        let Some(demand) = &self.demand else {
             return Ok(None);
         };
         wgsl::tessellation_demand::link(
@@ -612,8 +650,7 @@ impl HullShader {
             pixel,
             self.layout,
             self.sizes,
-            phases,
-            *passthrough,
+            (&demand.phases, demand.passthrough, demand.factors),
         )
     }
 

@@ -15,7 +15,7 @@ use crate::{
     shaders::dxbc::{
         ComputeConstantBuffer, DOMAIN_CONSTANT_BINDING_BASE, HULL_CONSTANT_BINDING_BASE,
         ResourceStage, SampledResources, StorageUse, SystemValue, TessellationDomain,
-        TessellationOutput, TessellationPartitioning,
+        TessellationOutput,
     },
 };
 use std::{
@@ -28,6 +28,7 @@ use wgpu::{
     util::DeviceExt,
 };
 
+mod demand;
 mod statistics;
 
 const THREADS: u32 = 64;
@@ -45,6 +46,7 @@ type ProgramKey = (
 #[derive(Default)]
 pub(super) struct State {
     meshes: HashMap<TessellationDomain, wgpu::ComputePipeline>,
+    demand_meshes: demand::Cache,
     finish: Option<Finish>,
     scratch: Option<(ScratchLayout, Rc<Scratch>)>,
     limit_measured_hull: Option<wgpu::ComputePipeline>,
@@ -924,17 +926,7 @@ fn factor_addresses(plan: &TessellationPipeline) -> [[u32; 4]; 2] {
         }
     }
     let layout = plan.hull.layout();
-    inside[2] = match layout.partitioning {
-        TessellationPartitioning::Integer => 0,
-        TessellationPartitioning::Pow2 => 1,
-        TessellationPartitioning::FractionalOdd => 2,
-        TessellationPartitioning::FractionalEven => 3,
-    };
-    inside[3] = match layout.output {
-        TessellationOutput::Points => 0,
-        TessellationOutput::Lines => 1,
-        TessellationOutput::TrianglesClockwise => 2,
-        TessellationOutput::TrianglesCounterClockwise => 3,
-    };
+    inside[2] = layout.partitioning.shader_word();
+    inside[3] = layout.output.shader_word();
     [edges, inside]
 }

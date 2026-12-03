@@ -236,6 +236,8 @@ pub(crate) struct DemandExpansion {
     pub(crate) pipeline: Rc<Pipeline>,
     pub(crate) vertices_per_item: u32,
     pub(crate) inputs_per_item: u32,
+    pub(crate) input_overlap: u32,
+    pub(crate) mesh_source: Option<Rc<str>>,
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -254,6 +256,8 @@ impl DemandExpansion {
             pipeline: Rc::new(pipeline),
             vertices_per_item,
             inputs_per_item,
+            input_overlap: 0,
+            mesh_source: None,
         }
     }
 }

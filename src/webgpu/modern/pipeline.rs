@@ -35,7 +35,7 @@ pub(super) struct Key {
     pub(super) pulled: bool,
     pub(super) pull_varyings: bool,
     pub(super) raw_pull: Option<RawPull>,
-    pub(super) demand_vertex: bool,
+    pub(super) demand_vertex: Option<super::demand::Vertex>,
     storage_constants: u32,
     pub(super) storage_layout: Option<typed::Layout>,
 }
@@ -112,7 +112,7 @@ impl Key {
             pulled,
             pull_varyings,
             raw_pull: None,
-            demand_vertex: false,
+            demand_vertex: None,
             storage_constants,
             storage_layout: None,
             strip_index: if input::strip(draw.pipeline.topology) {
@@ -307,11 +307,16 @@ impl State {
             key.storage_layout.as_ref(),
             key.sampled_atlas,
         );
-        let ids = (key.demand_vertex
+        let ids = (key.demand_vertex.is_some()
             || key.raw_pull.is_some()
             || program.uses_vertex_id()
             || program.uses_instance_id())
-        .then(|| self.draw_ids.layout(device).clone());
+        .then(|| {
+            self.draw_ids.layout_with_mesh(
+                device,
+                key.demand_vertex == Some(super::demand::Vertex::Mesh),
+            ).clone()
+        });
         let auxiliary = if let Some(pull) = key.raw_pull {
             Some(
                 self.pull
@@ -384,7 +389,7 @@ impl State {
             layout: layout.as_ref(),
             vertex: wgpu::VertexState {
                 module: &shader,
-                entry_point: Some(if key.demand_vertex {
+                entry_point: Some(if key.demand_vertex.is_some() {
                     "vertex_demand"
                 } else if key.raw_pull.is_some() {
                     "vertex_raw_pulled"

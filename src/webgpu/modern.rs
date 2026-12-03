@@ -215,7 +215,7 @@ pub(super) struct IndirectRaster {
     captured: Option<wgpu::Buffer>,
     primitive_ids: CapturedPrimitiveIds,
     raw_pull: Option<RawPull>,
-    demand_vertex: bool,
+    demand_vertex: Option<demand::Vertex>,
     inline_software: bool,
 }
 
@@ -255,7 +255,7 @@ impl IndirectRaster {
             captured: Some(captured.clone()),
             primitive_ids,
             raw_pull: None,
-            demand_vertex: false,
+            demand_vertex: None,
             inline_software: false,
         }
     }
@@ -728,7 +728,7 @@ impl Renderer {
                 primitive_ids: CapturedPrimitiveIds::default(),
                 raw_pull: None,
                 inline_software: true,
-                demand_vertex: false,
+                demand_vertex: None,
             }),
         )
     }
@@ -769,7 +769,7 @@ impl Renderer {
                 captured: None,
                 primitive_ids: CapturedPrimitiveIds::default(),
                 raw_pull,
-                demand_vertex: false,
+                demand_vertex: None,
                 inline_software: false,
             }),
         )
@@ -911,6 +911,9 @@ impl Renderer {
             pass.dispatch_workgroups(1, 1, 1);
         }
         self.queue.submit([encoder.finish()]);
+        if let Some(result) = self.render_expanded_auto(draw, &arguments, scopes) {
+            return result;
+        }
         let upper = Draw {
             range: 0..capacity,
             instances: 0..1,
@@ -938,7 +941,7 @@ impl Renderer {
                 captured: None,
                 primitive_ids: CapturedPrimitiveIds::default(),
                 raw_pull: None,
-                demand_vertex: false,
+                demand_vertex: None,
                 inline_software: false,
             }),
         )
@@ -1310,7 +1313,7 @@ impl Renderer {
             storage_constants,
         );
         key.raw_pull = raw_pull;
-        key.demand_vertex = indirect.is_some_and(|args| args.demand_vertex);
+        key.demand_vertex = indirect.and_then(|args| args.demand_vertex);
         key.storage_layout = storage_textures.as_ref().map(typed::Inputs::layout);
         let writable = key.write_masks;
         let bindings = if let Some(recent) = self
@@ -1501,7 +1504,7 @@ impl Renderer {
             captured: None,
             primitive_ids: CapturedPrimitiveIds::default(),
             raw_pull: None,
-            demand_vertex: false,
+            demand_vertex: None,
             inline_software: false,
         })
     }

@@ -21,6 +21,7 @@ impl Binding {
 #[derive(Default)]
 pub(super) struct Cache {
     layout: Option<wgpu::BindGroupLayout>,
+    demand_mesh_layout: Option<wgpu::BindGroupLayout>,
     pages: Option<UploadPages>,
     groups: Vec<(Weak<wgpu::Buffer>, wgpu::BindGroup)>,
     last: Option<Rc<Binding>>,
@@ -28,10 +29,18 @@ pub(super) struct Cache {
 
 impl Cache {
     pub(super) fn layout(&mut self, device: &wgpu::Device) -> &wgpu::BindGroupLayout {
-        self.layout.get_or_insert_with(|| {
-            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-                label: Some("Direct3D system value offset layout"),
-                entries: &[wgpu::BindGroupLayoutEntry {
+        self.layout_with_mesh(device, false)
+    }
+
+    pub(super) fn layout_with_mesh(
+        &mut self,
+        device: &wgpu::Device,
+        mesh: bool,
+    ) -> &wgpu::BindGroupLayout {
+        let layout = if mesh { &mut self.demand_mesh_layout } else { &mut self.layout };
+        layout.get_or_insert_with(|| {
+            let entries = [
+                wgpu::BindGroupLayoutEntry {
                     binding: 0,
                     visibility: wgpu::ShaderStages::VERTEX,
                     ty: wgpu::BindingType::Buffer {
@@ -40,7 +49,21 @@ impl Cache {
                         min_binding_size: NonZeroU64::new(SIZE),
                     },
                     count: None,
-                }],
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::VERTEX,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Storage { read_only: true },
+                        has_dynamic_offset: false,
+                        min_binding_size: NonZeroU64::new(SIZE),
+                    },
+                    count: None,
+                },
+            ];
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("Direct3D system value offset layout"),
+                entries: &entries[..1 + usize::from(mesh)],
             })
         })
     }
@@ -122,13 +145,23 @@ impl Cache {
         device: &wgpu::Device,
         values: &wgpu::Buffer,
     ) -> Rc<Binding> {
+        self.gpu_binding_with_mesh(device, values, None)
+    }
+
+    pub(super) fn gpu_binding_with_mesh(
+        &mut self,
+        device: &wgpu::Device,
+        values: &wgpu::Buffer,
+        mesh: Option<&wgpu::Buffer>,
+    ) -> Rc<Binding> {
+        let entries = [
+            wgpu::BindGroupEntry { binding: 0, resource: values.as_entire_binding() },
+            wgpu::BindGroupEntry { binding: 1, resource: mesh.unwrap_or(values).as_entire_binding() },
+        ];
         let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("Direct3D indirect draw system values"),
-            layout: self.layout(device),
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: values.as_entire_binding(),
-            }],
+            layout: self.layout_with_mesh(device, mesh.is_some()),
+            entries: &entries[..1 + usize::from(mesh.is_some())],
         });
         Rc::new(Binding {
             upload: None,

@@ -254,16 +254,18 @@ pub(super) fn link(
     );
     #[cfg(target_arch = "wasm32")]
     if plan.inputs.is_empty()
-        && let Some(source) = hull
+        && let Some(demand) = hull
             .link_demand(vertex, domain, pixel)
             .map_err(shader_error)?
     {
-        plan.demand = Some(modern::DemandExpansion::new(
+        let mut expansion = modern::DemandExpansion::new(
             &raster,
-            source,
-            3,
+            demand.vertex_source,
+            demand.vertices_per_patch,
             layout.input_control_points,
-        ));
+        );
+        expansion.mesh_source = demand.mesh_source.map(Rc::from);
+        plan.demand = Some(expansion);
     }
     Ok((raster, plan, None))
 }

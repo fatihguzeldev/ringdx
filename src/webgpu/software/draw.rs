@@ -16,7 +16,7 @@ use crate::{
         ShaderStage,
         dxbc::{
             ComputeShader, PixelBufferArena, ResourceStage, SOFTWARE_CONSTANT_ARENA_BINDING,
-            SystemValue,
+            SOFTWARE_VERTEX_CONSTANTS_BINDING, SystemValue,
         },
     },
     webgpu::{
@@ -73,6 +73,7 @@ pub(super) struct State {
     inline_arena: Option<Rc<InlineArena>>,
     combined_color: Option<wgpu::Buffer>,
     constant_arena: Option<wgpu::Buffer>,
+    vertex_constant_arena: Option<wgpu::Buffer>,
     predicate_reduction: Option<wgpu::ComputePipeline>,
     count_reduction: Option<wgpu::ComputePipeline>,
     statistics_reduction: Option<wgpu::ComputePipeline>,
@@ -138,6 +139,15 @@ impl ConstantStorage {
             Err(RenderError::Unsupported)
         }
     }
+}
+
+fn inline_vertex_constant_bytes(draw: &Draw<'_>) -> u64 {
+    draw.pipeline
+        .constant_buffers()
+        .iter()
+        .filter(|buffer| buffer.stage == ShaderStage::Vertex)
+        .map(|buffer| u64::from(buffer.registers) * 16)
+        .sum()
 }
 
 impl Program {
@@ -758,11 +768,21 @@ impl Renderer {
         {
             return None;
         }
+        let vertex_constant_bytes = inline_vertex_constant_bytes(draw);
+        if vertex_constant_bytes
+            > self
+                .limits
+                .max_storage_buffer_binding_size
+                .min(self.limits.max_buffer_size)
+        {
+            return None;
+        }
+        let vertex_constants = u32::from(vertex_constant_bytes != 0);
         let fits = |mode: inline::Mode| {
             ConstantStorage::select(
                 &self.limits,
                 draw,
-                4 + mode.storage(draw),
+                4 + mode.storage(draw) + vertex_constants,
                 1 + mode.uniforms(draw) + u32::from(pixel.uses_texture_metadata()),
             )
             .is_ok()
@@ -911,7 +931,12 @@ impl Renderer {
         let srvs = draw.pipeline.buffer_srvs[1].len() as u32;
         let counters = u32::from(draw.pipeline.pixel_uav_counter_mask() != 0);
         // The vertex data or indirect packet, the primitive page, color and depth are always bound.
-        let storage = 4 + inline_storage + atomics;
+        let inline_constant_bytes = if inline_vertex {
+            inline_vertex_constant_bytes(draw)
+        } else {
+            0
+        };
+        let storage = 4 + inline_storage + atomics + u32::from(inline_constant_bytes != 0);
         let choose_constants = |extra_storage, extra_uniforms| {
             ConstantStorage::select(
                 &self.limits,
@@ -1208,6 +1233,46 @@ impl Renderer {
                 )
             })
             .transpose()?;
+        let inline_constants = if inline_constant_bytes != 0 {
+            let stash = &mut self.software.draw.vertex_constant_arena;
+            if stash
+                .as_ref()
+                .is_none_or(|buffer| buffer.size() < inline_constant_bytes)
+            {
+                *stash = Some(self.device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("Direct3D software vertex constant storage"),
+                    size: inline_constant_bytes,
+                    usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                }));
+            }
+            let arena = stash.as_ref().unwrap().clone();
+            let mut bindings: Vec<_> = draw
+                .pipeline
+                .constant_buffers()
+                .iter()
+                .filter(|constant| constant.stage == ShaderStage::Vertex)
+                .collect();
+            bindings.sort_unstable_by_key(|constant| constant.slot);
+            let mut offset = 0;
+            for constant in bindings {
+                let memory = constants
+                    .get(constant.slot as usize)
+                    .and_then(Option::as_ref);
+                let size = u64::from(constant.registers) * 16;
+                let source = self.compute_uniform(memory, size)?;
+                encoder.copy_buffer_to_buffer(&source, 0, &arena, offset, size);
+                offset += size;
+            }
+            debug_assert_eq!(offset, inline_constant_bytes);
+            Some((
+                SOFTWARE_VERTEX_CONSTANTS_BINDING,
+                inline_constant_bytes,
+                arena,
+            ))
+        } else {
+            None
+        };
         if let Some(spill) = constant_storage.packed {
             let arena = &mut self.software.draw.constant_arena;
             if arena
@@ -1233,6 +1298,7 @@ impl Renderer {
             debug_assert_eq!(offset, spill.bytes);
             pixel_constants.push((SOFTWARE_CONSTANT_ARENA_BINDING, spill.bytes, buffer.clone()));
         }
+        pixel_constants.extend(inline_constants.iter().cloned());
         if let Some(arena) = &arena {
             arena.transfer(&mut encoder, true);
         }
@@ -1395,7 +1461,7 @@ impl Renderer {
                     &mut pass,
                     setup,
                     &buffers[..if inline_vertex { 2 } else { buffers.len() }],
-                    &[],
+                    inline_constants.as_slice(),
                     regions.as_ref(),
                     inline.as_ref(),
                 );

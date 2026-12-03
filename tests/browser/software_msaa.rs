@@ -13,12 +13,20 @@ impl ringdx::graphics::Renderer for CountedOcclusionProbe<'_> {
         self.0.supports_occlusion_predicates()
     }
 
+    fn supports_pipeline_statistics(&self) -> bool {
+        self.0.supports_pipeline_statistics()
+    }
+
     fn supports_modern_draw(&self) -> bool {
         self.0.supports_modern_draw()
     }
 
     fn device_limits(&self) -> ringdx::graphics::DeviceLimits {
         self.0.device_limits()
+    }
+
+    fn modern_vertex_streams(&self) -> u32 {
+        self.0.modern_vertex_streams()
     }
 
     fn modern_texture_support(
@@ -297,6 +305,171 @@ impl Probe {
             }
             map.unmap().map_err(js)?;
         }
+        let indexed_positions = [
+            [-1.0f32, 1., 0.5, 1.],
+            [-1., -1., 0.5, 1.],
+            [1., 1., 0.5, 1.],
+            [1., -1., 0.5, 1.],
+        ];
+        let separate_positions = device.create_buffer(
+            BufferDesc { byte_width: size_of_val(&indexed_positions) as u32, bind: BufferBind::VERTEX, usage: BufferUsage::Immutable },
+            Some(bytemuck::bytes_of(&indexed_positions)),
+        ).map_err(js)?;
+        let colors = [99u8, 0, 0, 0, 255, 99, 0, 255, 0, 255, 99, 255, 0, 0, 255];
+        let separate_colors = device.create_buffer(
+            BufferDesc { byte_width: colors.len() as u32, bind: BufferBind::VERTEX, usage: BufferUsage::Immutable },
+            Some(&colors),
+        ).map_err(js)?;
+        let indexed_layout = device.create_input_layout_with_step_rates(
+            &[
+                element("POSITION", 0),
+                InputElement { slot: 1, format: VertexFormat::Unorm8x4, per_instance: true, ..element("COLOR", 0) },
+            ],
+            &[0, 2],
+            &vertex,
+        ).map_err(js)?;
+        let create_indices = |bytes: &[u8]| device.create_buffer(
+            BufferDesc { byte_width: bytes.len() as u32, bind: BufferBind::INDEX, usage: BufferUsage::Immutable },
+            Some(bytes),
+        ).map_err(js);
+        let strip_indices = create_indices(bytemuck::bytes_of(&[99u16, 99, 1, 2, 3, 4, u16::MAX, 1, 2, 3, 4, u16::MAX, 1]))?;
+        let list_indices = create_indices(bytemuck::bytes_of(&[99u32, 99, 1, 2, 3, u32::MAX, 1, 2, 3, 1]))?;
+        let indexed_args = device.create_indirect_buffer(
+            BufferDesc { byte_width: 24, bind: BufferBind::UNORDERED_ACCESS, usage: BufferUsage::Default },
+            None,
+            Some(bytemuck::bytes_of(&[0u32, 0, 3, 1, (-1i32) as u32, 1])),
+        ).map_err(js)?;
+        let indexed_counts = device.create_typed_buffer_unordered_access_view(&indexed_args, TypedFormat::R32Uint, 0..2).map_err(js)?;
+        ctx.set_pixel_shader(Some(&pixel)).map_err(js)?;
+        ctx.set_input_layout(Some(&indexed_layout)).map_err(js)?;
+        ctx.set_vertex_buffer(0, Some(&separate_positions), 16, 0).map_err(js)?;
+        ctx.set_vertex_buffer(1, Some(&separate_colors), 5, 1).map_err(js)?;
+        ctx.set_render_target(Some(&rtv)).map_err(js)?;
+        let pipeline_stats = device.create_pipeline_statistics_query()
+            .map_err(|error| js(format!("Software indexed pipeline statistics query creation: {error:?}")))?;
+        for (topology, input, width, index_offset, count, samples) in [
+            (Assembly::TriangleStrip, &strip_indices, IndexWidth::U16, 2, 4, 96),
+            (Assembly::TriangleStrip, &strip_indices, IndexWidth::U16, 2, 11, 192),
+            // Four samples lie on the excluded top-left triangle diagonal, leaving 14 out of 32.
+            (Assembly::Triangles, &list_indices, IndexWidth::U32, 4, 8, 2 * 3 * 14),
+        ] {
+            ctx.update_buffer(&count_source, bytemuck::bytes_of(&[0u32, count])).map_err(js)?;
+            ctx.set_compute_unordered_access_view(0, Some(&indexed_counts)).map_err(js)?;
+            ctx.dispatch(renderer, [1, 1, 1]).map_err(js)?;
+            ctx.set_compute_unordered_access_view(0, None).map_err(js)?;
+            ctx.set_topology(Some(topology)).map_err(js)?;
+            ctx.set_index_buffer(Some(input), width, index_offset).map_err(js)?;
+            ctx.begin_pipeline_statistics(&pipeline_stats).map_err(js)?;
+            ctx.draw_indexed_instanced(renderer, count, 3, 1, -1, 1)
+                .map_err(|error| js(format!("Direct indexed software {topology:?} count {count}: {error:?}")))?;
+            ctx.end_pipeline_statistics(renderer, &pipeline_stats).map_err(js)?;
+            renderer.wait().await.map_err(js)?;
+            let direct_stats = observe_query(renderer, || ctx.get_pipeline_statistics(&pipeline_stats))
+                .await.map_err(|error| js(format!("Direct indexed software statistics: {error:?}")))?;
+            ctx.clear_render_target_view(renderer, &rtv, [0., 0., 1., 1.]).map_err(js)?;
+            ctx.begin_occlusion_query(&query).map_err(js)?;
+            ctx.begin_pipeline_statistics(&pipeline_stats).map_err(js)?;
+            let reads = renderer.statistics().readbacks;
+            ctx.draw_indexed_instanced_indirect(renderer, &indexed_args, 4)
+                .map_err(|error| js(format!("Opaque indexed software {topology:?} count {count}: {error:?}")))?;
+            if renderer.statistics().readbacks != reads {
+                return Err(js("Indexed software raster read GPU argument bytes"));
+            }
+            ctx.end_occlusion_query(renderer, &query).map_err(js)?;
+            ctx.end_pipeline_statistics(renderer, &pipeline_stats).map_err(js)?;
+            renderer.wait().await.map_err(js)?;
+            let actual = observe_query(renderer, || ctx.get_occlusion_query_data(&query)).await?;
+            if actual != Some(samples) {
+                return Err(js(format!("Indexed software {topology:?} count {count}: {actual:?}, expected {samples} samples")));
+            }
+            let stats = observe_query(renderer, || ctx.get_pipeline_statistics(&pipeline_stats))
+                .await.map_err(|error| js(format!("Opaque indexed software statistics: {error:?}")))?;
+            if stats.is_none() || stats != direct_stats {
+                return Err(js(format!("Opaque indexed software {topology:?} statistics: {stats:?}, direct {direct_stats:?}")));
+            }
+            ctx.resolve_texture_2d(renderer, (&resolved, 0, 0), (&multisample, 0, 0)).map_err(js)?;
+            ctx.copy_texture_2d(renderer, &staging, &resolved).map_err(js)?;
+            let map = ctx.map_texture_2d(renderer, &staging, 0, 0, MapMode::Read).await.map_err(js)?;
+            if map.bytes().unwrap()[..4] != [255, 0, 0, 255] {
+                return Err(js(format!("Indexed software {topology:?} color: {:?}", &map.bytes().unwrap()[..4])));
+            }
+            map.unmap().map_err(js)?;
+        }
+        ctx.set_index_buffer(None, IndexWidth::U16, 0).map_err(js)?;
+        ctx.set_input_layout(Some(&layout)).map_err(js)?;
+        ctx.set_vertex_buffer(1, None, 0, 0).map_err(js)?;
+        ctx.set_topology(Some(Assembly::Triangles)).map_err(js)?;
+        let wide_names: Vec<_> = ["POSITION".to_owned(), "COLOR".to_owned()].into_iter()
+            .chain((2..32).map(|slot| format!("EXTRA{slot}"))).collect();
+        let wide_names: Vec<_> = wide_names.iter().map(String::as_str).collect();
+        let wide_shader = device.create_vertex_shader(&modern_shader_bytes::wide_vertex_shader(&wide_names)).map_err(js)?;
+        let wide_attributes: Vec<_> = wide_names.iter().enumerate().map(|(slot, semantic)| InputElement {
+            slot: slot as u32, per_instance: slot != 0, ..element(semantic, 0)
+        }).collect();
+        let wide_layout = device.create_input_layout(&wide_attributes, &wide_shader).map_err(js)?;
+        let packed_test_positions = vertices.map(|[x, y, z, w, _, _, _, _]| [x, y, z, w]);
+        let make_vertex_data = |bytes: &[u8]| device.create_buffer(
+            BufferDesc { byte_width: bytes.len() as u32, bind: BufferBind::VERTEX, usage: BufferUsage::Immutable },
+            Some(bytes),
+        ).map_err(js);
+        let wide_positions = make_vertex_data(bytemuck::bytes_of(&packed_test_positions))?;
+        let wide_color = make_vertex_data(bytemuck::bytes_of(&[1.0f32, 0., 0., 1.]))?;
+        let wide_empty = make_vertex_data(&[0; 16])?;
+        let vertex_constant = device.create_buffer(
+            BufferDesc { byte_width: 16, bind: BufferBind::CONSTANT, usage: BufferUsage::Immutable },
+            Some(bytemuck::bytes_of(&[1.0f32, 0.25, 1., 1.])),
+        ).map_err(js)?;
+        let constant_vertex = device.create_vertex_shader(&modern_shader_bytes::constant_vertex_shader()).map_err(js)?;
+        let raster_args = device.create_indirect_buffer(
+            BufferDesc { byte_width: 16, bind: BufferBind(0), usage: BufferUsage::Default },
+            None, None,
+        ).map_err(js)?;
+        ctx.update_buffer(&count_source, bytemuck::bytes_of(&[0u32, 3])).map_err(js)?;
+        let raster_writer_args = device.create_indirect_buffer(
+            BufferDesc { byte_width: 20, bind: BufferBind::UNORDERED_ACCESS, usage: BufferUsage::Default },
+            None, Some(bytemuck::bytes_of(&[0u32, 0, 1, 0, 0])),
+        ).map_err(js)?;
+        let raster_writer = device.create_typed_buffer_unordered_access_view(&raster_writer_args, TypedFormat::R32Uint, 0..2).map_err(js)?;
+        ctx.set_compute_unordered_access_view(0, Some(&raster_writer)).map_err(js)?;
+        ctx.dispatch(renderer, [1, 1, 1]).map_err(js)?;
+        ctx.set_compute_unordered_access_view(0, None).map_err(js)?;
+        ctx.copy_buffer_region_with_renderer(renderer, &raster_args, 0, &raster_writer_args, 4..20).map_err(js)?;
+
+        ctx.set_vertex_buffer(0, Some(&wide_positions), 16, 0).map_err(js)?;
+        ctx.set_vertex_buffer(1, Some(&wide_color), 16, 0).map_err(js)?;
+        for slot in 2..32 {
+            ctx.set_vertex_buffer(slot, Some(&wide_empty), 16, 0).map_err(js)?;
+        }
+        for (shader, input, expected, wide) in [
+            (&wide_shader, &wide_layout, [255, 0, 0, 255], true),
+            (&constant_vertex, &layout, [0, 64, 0, 255], false),
+        ] {
+            if !wide {
+                ctx.set_vertex_buffer(0, Some(&buffer), 32, 0).map_err(js)?;
+                ctx.set_constant_buffer(ShaderStage::Vertex, 1, Some(&vertex_constant)).map_err(js)?;
+            }
+            ctx.set_vertex_shader(Some(shader)).map_err(js)?;
+            ctx.set_input_layout(Some(input)).map_err(js)?;
+            ctx.clear_render_target_view(renderer, &rtv, [0., 0., 1., 1.]).map_err(js)?;
+            let reads = renderer.statistics().readbacks;
+            ctx.draw_instanced_indirect(renderer, &raster_args, 0)
+                .map_err(|error| js(format!("Opaque software input test, 32 streams={wide}: {error:?}")))?;
+            if renderer.statistics().readbacks != reads {
+                return Err(js("Software raster vertex input test read GPU argument bytes"));
+            }
+            ctx.resolve_texture_2d(renderer, (&resolved, 0, 0), (&multisample, 0, 0)).map_err(js)?;
+            ctx.copy_texture_2d(renderer, &staging, &resolved).map_err(js)?;
+            let map = ctx.map_texture_2d(renderer, &staging, 0, 0, MapMode::Read).await.map_err(js)?;
+            if map.bytes().unwrap()[..4] != expected {
+                return Err(js(format!("Opaque software input test, 32 streams={wide}: {:?}", &map.bytes().unwrap()[..4])));
+            }
+            map.unmap().map_err(js)?;
+        }
+        ctx.set_constant_buffer(ShaderStage::Vertex, 1, None).map_err(js)?;
+        for slot in 1..32 {
+            ctx.set_vertex_buffer(slot, None, 0, 0).map_err(js)?;
+        }
+        ctx.set_vertex_shader(Some(&vertex)).map_err(js)?;
         ctx.set_sampler(ShaderStage::Pixel, 2, None).map_err(js)?;
         ctx.set_shader_resource(ShaderStage::Pixel, 4, None).map_err(js)?;
         ctx.set_constant_buffer(ShaderStage::Pixel, 13, None).map_err(js)?;

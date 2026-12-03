@@ -2,7 +2,7 @@ use super::{
     BITS, Registers, emit_constants, emit_numeric_helpers, emit_program, emit_program_with_discard,
     emit_registers, scoped_constant,
 };
-use crate::shaders::dxbc::{PixelBufferArena, SOFTWARE_CONSTANT_ARENA_BINDING, Shader};
+use crate::shaders::dxbc::{PixelBufferArena, SOFTWARE_CONSTANT_ARENA_BINDING, SOFTWARE_VERTEX_CONSTANTS_BINDING, Shader};
 use std::fmt::Write;
 
 mod quad;
@@ -100,7 +100,8 @@ pub(in crate::shaders::dxbc) fn emit_software_fragment(
 }
 
 fn emit_inline_vertex(source: &mut String, vertex: &Shader) {
-    emit_constants(source, vertex);
+    let mut constants = String::new();
+    emit_constants(&mut constants, vertex);
     writeln!(
         source,
         "fn dx_software_vertex(inputs: array<{BITS}, 32>) -> array<{BITS}, 32> {{"
@@ -120,6 +121,35 @@ fn emit_inline_vertex(source: &mut String, vertex: &Shader) {
         }
     }
     source.push_str("return outputs;\n}\n");
+    if vertex.program.constants.is_empty() {
+        source.push_str(&constants);
+        return;
+    }
+    // Structure fields follow the register-aligned slot order of the renderer's copies.
+    let mut declarations = String::from("struct DxSoftwareVertexConstants {\n");
+    for slot in 0..14 {
+        let Some(buffer) = vertex
+            .program
+            .constants
+            .iter()
+            .find(|buffer| buffer.slot == slot)
+        else {
+            continue;
+        };
+        let field = scoped_constant(vertex.stage, slot);
+        let table = format!("array<{BITS}, {}>", buffer.registers);
+        writeln!(declarations, "    {field}: {table},").unwrap();
+        constants = constants.replace(
+            &format!("@group(0) @binding({slot}) var<uniform> {field}: {table};\n"),
+            "",
+        );
+        let from = format!("{field}[");
+        let to = format!("dx_software_vertex_constants.{field}[");
+        constants = constants.replace(&from, &to);
+        *source = source.replace(&from, &to);
+    }
+    writeln!(source, "{declarations}}}\n@group(0) @binding({SOFTWARE_VERTEX_CONSTANTS_BINDING}) var<storage, read> dx_software_vertex_constants: DxSoftwareVertexConstants;").unwrap();
+    source.push_str(&constants);
 }
 
 fn pack_constants(mut source: String, shader: &Shader, mask: u32) -> String {

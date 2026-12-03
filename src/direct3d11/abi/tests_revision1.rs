@@ -64,7 +64,7 @@ fn device1_and_context1_keep_identity_and_project_all_stage_ranges() {
             (ConstantStage::Pixel, 4),
             (ConstantStage::Compute, 5),
         ] {
-            let first_constant = 4096 + 16 * index;
+            let first_constant: u32 = 4096 + 16 * index;
             host.store(128, &first_constant.to_le_bytes());
             host.store(144, &16u32.to_le_bytes());
             ready(process.invoke(

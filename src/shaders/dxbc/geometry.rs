@@ -183,6 +183,31 @@ impl GeometryShader {
         wgsl::geometry_demand::stream_output(vertex, &self.shader, topology)
     }
 
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn supports_resident_raster(
+        &self,
+        vertex: &Shader,
+        topology: crate::graphics::modern::InputTopology,
+    ) -> bool {
+        wgsl::geometry_demand::supports_resident_raster(vertex, &self.shader, topology)
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn resident_raster_words(&self, indexed: bool, adjacency_tail: bool) -> u32 {
+        wgsl::geometry_demand::resident_raster_words(&self.shader, indexed && adjacency_tail)
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn resident_raster_source(
+        &self,
+        vertex: &Shader,
+        pixel: Option<&Shader>,
+        (topology, indexed): (crate::graphics::modern::InputTopology, bool),
+        buffers: (super::PixelBufferArena, u32),
+    ) -> (String, String) {
+        wgsl::geometry_demand::resident_raster(vertex, &self.shader, pixel, topology, indexed, buffers)
+    }
+
     pub fn inputs(&self) -> &[Input] {
         &self.shader.input
     }

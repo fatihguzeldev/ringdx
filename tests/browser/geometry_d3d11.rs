@@ -501,6 +501,83 @@ impl Probe {
         Ok(())
     }
 
+    pub async fn verify_gpu_geometry_resident_raster(&mut self) -> Result<(), JsValue> {
+        use ringdx::{
+            direct3d11::{BufferBind, BufferDesc, BufferLayout, BufferUsage, CpuAccess, Device, MapMode,
+                Texture2DDesc, TextureBind, TextureUsage},
+            graphics::{Cull, modern::Viewport, programmable::{Assembly, IndexWidth}},
+        };
+        let renderer = &mut self.renderer;
+        let factory = ringdx::dxgi::Factory::new(vec![ringdx::dxgi::AdapterDesc::new(168)]).map_err(js)?;
+        let device = Device::new(factory.enum_adapter(0).map_err(js)?, renderer);
+        let context = device.immediate_context();
+        let vertex = device.create_vertex_shader(&modern_shader_bytes::terminal_vertex_id_patch_input(1)).map_err(js)?;
+        let geometry = device.create_geometry_shader(&modern_shader_bytes::constant_geometry_shader()).map_err(js)?;
+        let pixel = device.create_pixel_shader(&modern_shader_bytes::flat_pixel_shader()).map_err(js)?;
+        context.set_vertex_shader(Some(&vertex)).map_err(js)?;
+        context.set_geometry_shader(Some(&geometry)).map_err(js)?;
+        context.set_pixel_shader(Some(&pixel)).map_err(js)?;
+        context.set_topology(Some(Assembly::Triangles)).map_err(js)?;
+        context.set_cull_mode(Cull::None).map_err(js)?;
+        context.set_viewport(Some(Viewport { x: 0., y: 0., width: 8., height: 8., near: 0., far: 1. })).map_err(js)?;
+        let constant = device.create_buffer(BufferDesc { byte_width: 32, bind: BufferBind::CONSTANT,
+            usage: BufferUsage::Immutable }, Some(bytemuck::bytes_of(&[[0f32, 0., 0.25, 0.]; 2]))).map_err(js)?;
+        context.set_geometry_constant_buffer(13, Some(&constant)).map_err(js)?;
+        let desc = Texture2DDesc { width: 8, height: 8, mip_levels: 1, format: PixelFormat::Abgr8888,
+            bind: TextureBind::RENDER_TARGET, usage: TextureUsage::Default };
+        let output = device.create_texture_2d(desc, None).map_err(js)?;
+        let target = device.create_render_target_view(&output).map_err(js)?;
+        let staging = device.create_texture_2d(Texture2DDesc { bind: TextureBind(0),
+            usage: TextureUsage::Staging(CpuAccess::Read), ..desc }, None).map_err(js)?;
+        context.set_render_target(Some(&target)).map_err(js)?;
+        let indices = device.create_buffer(BufferDesc { byte_width: 16, bind: BufferBind::INDEX,
+            usage: BufferUsage::Immutable }, Some(bytemuck::bytes_of(&[9u16, 0, 1, 2, u16::MAX, 3, 4, 5]))).map_err(js)?;
+        for (indexed, count) in [(false, 6u32), (true, 7)] {
+            context.set_index_buffer(indexed.then_some(&indices), IndexWidth::U16, 0).map_err(js)?;
+            let data = [0u32, 1, u32::from(indexed), 0, 17];
+            let words = if indexed { &data[..] } else { &data[..4] };
+            let arguments = device.create_indirect_buffer(BufferDesc {
+                byte_width: size_of_val(words) as u32, bind: BufferBind::UNORDERED_ACCESS,
+                usage: BufferUsage::Default,
+            }, Some(BufferLayout::Structured { stride: 4 }), Some(bytemuck::cast_slice(words))).map_err(js)?;
+            let count_view = device.create_buffer_unordered_access_view(&arguments, 0..1).map_err(js)?;
+            let query = device.create_occlusion_query().map_err(js)?;
+            for (delta, active) in [(count, true), (2u32.wrapping_sub(count), false)] {
+                let produce = device.create_compute_shader(&modern_shader_bytes::compute_add_structured_word(delta)).map_err(js)?;
+                context.set_compute_shader(Some(&produce)).map_err(js)?;
+                context.set_compute_unordered_access_view(0, Some(&count_view)).map_err(js)?;
+                context.dispatch(renderer, [1, 1, 1]).map_err(js)?;
+                context.set_compute_unordered_access_view(0, None).map_err(js)?;
+                context.clear_render_target_view(renderer, &target, [1., 0., 0., 1.]).map_err(js)?;
+                context.begin_occlusion_query(&query).map_err(js)?;
+                let reads = renderer.statistics().readbacks;
+                if indexed {
+                    context.draw_indexed_instanced_indirect(renderer, &arguments, 0)
+                } else {
+                    context.draw_instanced_indirect(renderer, &arguments, 0)
+                }.map_err(js)?;
+                context.end_occlusion_query(renderer, &query).map_err(js)?;
+                if renderer.statistics().readbacks != reads {
+                    return Err(js("Resident geometry raster or query completion mapped GPU state"));
+                }
+                context.copy_texture_2d(renderer, &staging, &output).map_err(js)?;
+                let map = context.map_texture_2d(renderer, &staging, 0, 0, MapMode::Read).await.map_err(js)?;
+                let offset = 4 * map.row_pitch() as usize + 3 * 4;
+                let actual = &map.bytes().unwrap()[offset..offset + 4];
+                let expected = if active { [0, 255, 128, 255] } else { [255, 0, 0, 255] };
+                if actual != expected {
+                    return Err(js(format!("Resident geometry raster indexed={indexed}, active={active}: {actual:?}, expected {expected:?}")));
+                }
+                map.unmap().map_err(js)?;
+                let samples = observe_query(renderer, || context.get_occlusion_query_data(&query)).await?;
+                if samples.is_none_or(|samples| (samples != 0) != active) {
+                    return Err(js(format!("Resident geometry raster indexed={indexed}, active={active}: samples {samples:?}")));
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub async fn verify_modern_geometry(
         &mut self,
         submissions: &js_sys::Function,

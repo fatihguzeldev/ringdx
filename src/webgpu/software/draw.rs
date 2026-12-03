@@ -10,7 +10,7 @@ use crate::{
             BufferData, BufferMemory, COLOR_TARGET_SLOTS, Dispatch, DispatchGroups, Draw, Pipeline,
             SoftwareStages, SoftwareVertex, StorageView,
         },
-        programmable::{Assembly, Blend, FillMode},
+        programmable::{Assembly, Blend, FillMode, IndexWidth},
     },
     shaders::{
         ShaderStage,
@@ -202,8 +202,8 @@ fn fragment_binding_plan(
         + u32::from(draw.pipeline.selects_viewport())
         + storage_textures.map_or(0, typed::Inputs::uniform_count)
         + u32::from(sampled.uses_texture_metadata());
-    let vertex =
-        inline.is_some() && draw.tessellation.is_none() && !draw.pipeline.buffer_srvs[0].is_empty();
+    let vertex = inline.is_some() && draw.tessellation.is_none() && draw.geometry.is_none()
+        && !draw.pipeline.buffer_srvs[0].is_empty();
     let force_pages = capture_buffers::requires_individual_paging(
         draw.pipeline.buffer_srvs[1].iter().copied(),
         draw.buffer_srvs[1],
@@ -285,7 +285,7 @@ fn fragment_binding_plan(
 }
 
 fn inline_vertex_constant_bytes(draw: &Draw<'_>) -> u64 {
-    if draw.tessellation.is_some() {
+    if draw.tessellation.is_some() || draw.geometry.is_some() {
         return 0;
     }
     draw.pipeline
@@ -360,6 +360,17 @@ fn software_region(index: u32) -> SoftwareRegion {{ return draw_regions[index]; 
         };
         let mut resident_source = None;
         let mut fragment = match &stages.pixel {
+            pixel if matches!(key.inline_vertex, Some(inline::Mode::Geometry { .. })) => {
+                let pipeline = draw.geometry.ok_or(RenderError::InvalidCall)?.pipeline;
+                let vertex = pipeline.resident_vertex.as_deref().ok_or(RenderError::InvalidCall)?;
+                let shader = pipeline.stage.shader().ok_or(RenderError::InvalidCall)?;
+                let (fragment, producer) = shader.resident_raster_source(
+                    vertex, pixel.as_deref(), (pipeline.topology, draw.indices.is_some()),
+                    (key.buffer_arena[1], key.packed_constants),
+                );
+                resident_source = Some(producer);
+                fragment
+            }
             Some(pixel)
                 if let Some(mode @ inline::Mode::Tessellation { .. }) = key.inline_vertex =>
             {
@@ -611,10 +622,7 @@ fn software_fragment(primitive:SoftwarePrimitive, row:u32, triangle:RasterTriang
         } else {
             std::borrow::Cow::Borrowed(RASTER)
         };
-        let raster_entry = if matches!(
-            key.inline_vertex,
-            Some(inline::Mode::Tessellation { pooled: true, .. })
-        ) {
+        let raster_entry = if key.inline_vertex.is_some_and(|mode| mode.workspace_bytes() != 0) {
             include_str!("draw_resident_tiled.wgsl")
         } else if draw.pipeline.requires_serial_pixel_fences() {
             let native_storage = key.storage_layout.is_some_and(|layout| {
@@ -931,13 +939,13 @@ impl Renderer {
         })
     }
 
-    fn resident_mesh_group_limit(&self) -> u32 {
+    fn resident_mesh_group_limit(&self, workspace_bytes: u64) -> u32 {
         let limit = self
             .limits
             .max_storage_buffer_binding_size
             .min(self.limits.max_buffer_size)
             .min(RESIDENT_MESH_POOL_BYTES);
-        (limit / crate::webgpu::tessellation::RESIDENT_MESH_BYTES)
+        (limit / workspace_bytes)
             .min(u64::from(self.limits.max_compute_workgroups_per_dimension)) as u32
     }
 
@@ -949,10 +957,7 @@ impl Renderer {
         let Some(SoftwareStages { vertex, pixel, .. }) = &draw.pipeline.software else {
             return None;
         };
-        if draw.geometry.is_some()
-            || draw.raster.fill == FillMode::Points
-            || draw.pipeline.selects_viewport()
-        {
+        if draw.raster.fill == FillMode::Points || draw.pipeline.selects_viewport() {
             return None;
         }
         let storage_textures = if draw.pipeline.pixel_storage_textures.is_empty() {
@@ -975,12 +980,42 @@ impl Renderer {
             fragment_binding_plan(&self.limits, draw, storage_textures.as_ref(), Some(mode)).is_ok()
         };
         let indexed = draw.indices.is_some();
+        if let Some(geometry) = draw.geometry {
+            let pipeline = geometry.pipeline;
+            pipeline.resident_vertex.as_ref()?;
+            let shader = pipeline.stage.shader()?;
+            let adjacency_tail = pipeline.topology == crate::graphics::modern::InputTopology::Adjacency(
+                crate::graphics::modern::Adjacency::TriangleStrip,
+            );
+            let mode = inline::Mode::Geometry {
+                indexed,
+                workspace_bytes: shader.resident_raster_words(indexed, adjacency_tail) * 4,
+            };
+            let constants = inline::geometry_constant_bytes(draw);
+            return (draw.tessellation.is_none()
+                && draw.pipeline_statistics.is_empty()
+                && draw.raster.fill == FillMode::Solid
+                && !draw.pipeline.requires_serial_pixel_fences()
+                && draw.render_layers.layer_count() == 1
+                && draw.buffer_targets.iter().all(Option::is_none)
+                && draw.indices.as_ref().is_none_or(|index| {
+                    let width = match index.format { IndexWidth::U16 => 2, IndexWidth::U32 => 4 };
+                    index.byte_offset.is_multiple_of(width)
+                        && u64::from(index.data.size()).next_multiple_of(4) <= self.limits.max_storage_buffer_binding_size
+                })
+                && (constants == 0 || self.limits.max_bindings_per_bind_group
+                    > crate::shaders::dxbc::CAPTURE_SRV_ARENA_BINDING
+                    && constants <= self.limits.max_storage_buffer_binding_size.min(self.limits.max_buffer_size))
+                && self.resident_mesh_group_limit(mode.workspace_bytes()) != 0
+                && fits(mode))
+                .then_some(mode);
+        }
         let tessellation = if let Some(tessellation) = draw.tessellation {
             let pooled = tessellation.pipeline.hull.resident_uses_pool();
             if draw.raster.fill != FillMode::Solid
                 || pixel.is_none()
                 || draw.pipeline.requires_serial_pixel_fences()
-                || pooled && self.resident_mesh_group_limit() == 0
+                || pooled && self.resident_mesh_group_limit(crate::webgpu::tessellation::RESIDENT_MESH_BYTES) == 0
             {
                 return None;
             }
@@ -1042,7 +1077,7 @@ impl Renderer {
             Assembly::Triangles => (3, false),
             Assembly::TriangleStrip => (3, true),
         };
-        if draw.geometry.is_some() || draw.raster.fill == FillMode::Points {
+        if (draw.geometry.is_some() && !inline_vertex) || draw.raster.fill == FillMode::Points {
             return Err(RenderError::Unsupported);
         }
         let mut color_layouts = [None; COLOR_TARGET_SLOTS];
@@ -1360,12 +1395,10 @@ impl Renderer {
             tile
         };
         let paged = tile(scissor.top).bottom < scissor.bottom;
-        let mesh_pool = matches!(
-            inline_mode,
-            Some(inline::Mode::Tessellation { pooled: true, .. })
-        );
+        let workspace_bytes = inline_mode.map_or(0, inline::Mode::workspace_bytes);
+        let mesh_pool = workspace_bytes != 0;
         let pool_groups = if mesh_pool {
-            self.resident_mesh_group_limit()
+            self.resident_mesh_group_limit(workspace_bytes)
         } else {
             0
         };
@@ -1398,11 +1431,11 @@ impl Renderer {
         };
         let pool_workers = workgroups(height)[0].max(mesh_measure_groups);
         let pool = (mesh_pool && pool_workers != 0).then(|| {
-            let bytes = u64::from(pool_workers) * crate::webgpu::tessellation::RESIDENT_MESH_BYTES;
+            let bytes = u64::from(pool_workers) * workspace_bytes;
             let cached = &mut self.software.draw.resident_mesh_pool;
             if cached.as_ref().is_none_or(|buffer| buffer.size() < bytes) {
                 *cached = Some(self.device.create_buffer(&wgpu::BufferDescriptor {
-                    label: Some("Direct3D resident tessellation mesh workspace"),
+                    label: Some("Direct3D resident software raster workspace"),
                     size: bytes,
                     usage: wgpu::BufferUsages::STORAGE,
                     mapped_at_creation: false,

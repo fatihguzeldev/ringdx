@@ -8,7 +8,7 @@ use crate::{
         modern::{Adjacency, InputTopology},
         programmable::Assembly,
     },
-    shaders::dxbc::{GeometryOutput, Input, Shader, ShaderError, Stage, SystemValue, tokens::Step},
+    shaders::dxbc::{GeometryOutput, Input, PixelBufferArena, Shader, ShaderError, Stage, SystemValue, tokens::Step},
 };
 use std::fmt::Write;
 
@@ -103,7 +103,7 @@ pub(in crate::shaders::dxbc) fn stream_output(
         input,
         topology_arity(topology),
     );
-    pack_stream_constants(&mut result, [vertex, geometry]);
+    pack_constants(&mut result, [vertex, geometry], 7);
     result.push_str(include_str!("../../../graphics/ia_index.wgsl"));
     result.push_str(include_str!("../../../graphics/stream_output_demand.wgsl"));
     result.push_str(include_str!("geometry_stream_demand.wgsl"));
@@ -118,7 +118,87 @@ fn eligible(vertex: &Shader, geometry: &Shader, input: InputTopology) -> bool {
         && demand_vertex_has_only_ids(vertex)
 }
 
-fn pack_stream_constants(result: &mut String, stages: [&Shader; 2]) {
+pub(in crate::shaders::dxbc) fn supports_resident_raster(
+    vertex: &Shader,
+    geometry: &Shader,
+    topology: InputTopology,
+) -> bool {
+    eligible(vertex, geometry, topology)
+        && geometry.program.geometry.outputs[0].is_some()
+        && demand_stage_uses_only_constants(vertex)
+        && demand_stage_uses_only_constants(geometry)
+}
+
+fn resident_vertex_count(geometry: &Shader, extra_tail: bool) -> u32 {
+    geometry.program.geometry.max_vertices.unwrap()
+        * geometry.program.geometry.instances.unwrap_or(1) * (1 + u32::from(extra_tail))
+}
+
+fn resident_components(geometry: &Shader) -> u32 {
+    geometry.program.declared_outputs.iter().map(|mask| mask.count_ones()).sum()
+}
+
+pub(in crate::shaders::dxbc) fn resident_raster_words(geometry: &Shader, extra_tail: bool) -> u32 {
+    resident_vertex_count(geometry, extra_tail) * (resident_components(geometry) + 1)
+}
+
+pub(in crate::shaders::dxbc) fn resident_raster(
+    vertex: &Shader,
+    geometry: &Shader,
+    pixel: Option<&Shader>,
+    topology: InputTopology,
+    indexed: bool,
+    (arena, packed_constants): (PixelBufferArena, u32),
+) -> (String, String) {
+    let empty = Shader::empty_pixel();
+    let pixel = pixel.unwrap_or(&empty);
+    let fragment = super::software_fragment::emit_software_fragment_with_stages(
+        pixel, arena, packed_constants, None, &[pixel, vertex, geometry],
+    );
+    let mut producer = String::new();
+    emit_stages(&mut producer, vertex, geometry, topology,
+        topology_arity(geometry.program.geometry.outputs[0].unwrap()));
+    pack_constants(&mut producer, [vertex, geometry], 66);
+    if indexed {
+        producer.push_str(include_str!("../../../graphics/ia_index.wgsl"));
+        producer.push_str("@group(0) @binding(5) var<uniform> geom_index_bounds: vec4u;\n\
+            @group(0) @binding(64) var<storage, read> dx_ia_indices: array<u32>;\n\
+            fn resident_index(row: u32) -> u32 { return dx_ia_index(captured_arguments[2] + row, geom_index_bounds); }\n\
+            fn resident_cut() -> u32 { return select(65535u, 0xffffffffu, geom_index_bounds.y == 4u); }\n");
+    } else {
+        producer.push_str("fn resident_index(row: u32) -> u32 { return row; }\n\
+            fn resident_cut() -> u32 { return 0u; }\n");
+    }
+    let extra_tail = indexed && topology == InputTopology::Adjacency(Adjacency::TriangleStrip);
+    let vertices = resident_vertex_count(geometry, extra_tail);
+    let words = resident_raster_words(geometry, extra_tail);
+    let components = resident_components(geometry);
+    writeln!(producer, "const RESIDENT_INDEXED = {indexed};\nconst RESIDENT_WORDS = {words}u;\n\
+        const RESIDENT_COMPONENTS = {components}u;\nconst RESIDENT_PRIMITIVES = {}u;", vertices * components).unwrap();
+    producer.push_str("fn resident_store_vertex(base: u32, values: DemandOutputs) {\n");
+    let mut component = 0;
+    for (slot, &mask) in geometry.program.declared_outputs.iter().enumerate() {
+        for lane in super::lanes(mask) {
+            writeln!(producer, "resident_outputs[base + {component}u] = values[{slot}u][{lane}u];").unwrap();
+            component += 1;
+        }
+    }
+    producer.push_str("}\nfn resident_load_vertex(base: u32, slot: u32) -> vec4u {\nswitch slot {\n");
+    let mut component = 0;
+    for (slot, &mask) in geometry.program.declared_outputs.iter().enumerate().filter(|(_, mask)| **mask != 0) {
+        let mut lanes = ["0u".to_owned(), "0u".to_owned(), "0u".to_owned(), "0u".to_owned()];
+        for lane in super::lanes(mask) {
+            lanes[lane as usize] = format!("resident_outputs[base + {component}u]");
+            component += 1;
+        }
+        writeln!(producer, "case {slot}u: {{ return vec4u({}); }}", lanes.join(", ")).unwrap();
+    }
+    producer.push_str("default: { return vec4u(0u); }\n}\n}\n");
+    producer.push_str(include_str!("geometry_resident.wgsl"));
+    (fragment, producer)
+}
+
+fn pack_constants(result: &mut String, stages: [&Shader; 2], arena_binding: u32) {
     if stages
         .iter()
         .all(|shader| shader.program.constants.is_empty())
@@ -142,7 +222,7 @@ fn pack_stream_constants(result: &mut String, stages: [&Shader; 2]) {
             );
         }
     }
-    writeln!(result, "struct CaptureConstants {{\n{fields}}}\n@group(0) @binding(7) var<storage, read> dx_capture_constants: CaptureConstants;").unwrap();
+    writeln!(result, "struct CaptureConstants {{\n{fields}}}\n@group(0) @binding({arena_binding}) var<storage, read> dx_capture_constants: CaptureConstants;").unwrap();
 }
 
 fn topology_arity(topology: GeometryOutput) -> u32 {

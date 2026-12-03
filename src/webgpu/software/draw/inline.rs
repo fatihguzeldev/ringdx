@@ -17,6 +17,7 @@ use std::{fmt::Write, rc::Rc};
 
 const STREAM_BINDING: u32 = 32;
 const INDEX_BINDING: u32 = 64;
+pub(super) const GEOMETRY_CONSTANTS_BINDING: u32 = 66;
 
 #[derive(Clone, Copy, Eq, Hash, PartialEq)]
 pub(super) enum Mode {
@@ -32,6 +33,10 @@ pub(super) enum Mode {
         pooled: bool,
         arena: Option<InlineArenaMode>,
     },
+    Geometry {
+        indexed: bool,
+        workspace_bytes: u32,
+    },
 }
 
 impl Mode {
@@ -43,7 +48,7 @@ impl Mode {
         match self {
             Self::Arena { arena, .. } => Some(arena),
             Self::Tessellation { arena, .. } => arena,
-            Self::Direct { .. } => None,
+            Self::Direct { .. } | Self::Geometry { .. } => None,
         }
     }
 
@@ -51,11 +56,23 @@ impl Mode {
         match self {
             Self::Direct { indexed }
             | Self::Arena { indexed, .. }
-            | Self::Tessellation { indexed, .. } => indexed,
+            | Self::Tessellation { indexed, .. }
+            | Self::Geometry { indexed, .. } => indexed,
+        }
+    }
+
+    pub(super) fn workspace_bytes(self) -> u64 {
+        match self {
+            Self::Tessellation { pooled: true, .. } => crate::webgpu::tessellation::RESIDENT_MESH_BYTES,
+            Self::Geometry { workspace_bytes, .. } => u64::from(workspace_bytes),
+            _ => 0,
         }
     }
 
     pub(super) fn storage(self, draw: &Draw<'_>) -> u32 {
+        if let Self::Geometry { indexed, .. } = self {
+            return 1 + u32::from(indexed) + u32::from(geometry_constant_bytes(draw) != 0);
+        }
         let ia = match self.arena() {
             Some(InlineArenaMode::Buffer) => 1,
             Some(InlineArenaMode::Paged) => 0,
@@ -65,12 +82,32 @@ impl Mode {
     }
 
     pub(super) fn uniforms(self, draw: &Draw<'_>) -> u32 {
+        if let Self::Geometry { indexed, .. } = self {
+            return u32::from(indexed);
+        }
         u32::from(self.arena().is_some() || Self::direct_storage(draw) != 0)
     }
 
     pub(super) fn paged(self) -> bool {
         self.arena() == Some(InlineArenaMode::Paged)
     }
+}
+
+fn geometry_constants<'a>(draw: &Draw<'a>) -> impl Iterator<Item = (Option<&'a crate::graphics::modern::BufferMemory>, u64)> + use<'a> {
+    draw.geometry.into_iter().flat_map(|geometry| {
+        let shader = geometry.pipeline.stage.shader().unwrap();
+        [
+            (geometry.pipeline.capture.constant_buffers(), geometry.vertex_constants),
+            (shader.constant_buffers(), geometry.geometry_constants),
+        ].into_iter().flat_map(|(used, bound)| used.iter().map(move |constant| {
+            let memory = bound.get(constant.slot as usize).and_then(Option::as_ref);
+            (memory, u64::from(constant.registers) * 16)
+        }))
+    })
+}
+
+pub(super) fn geometry_constant_bytes(draw: &Draw<'_>) -> u64 {
+    geometry_constants(draw).map(|(_, size)| size).sum()
 }
 
 pub(super) fn input_layouts<'a>(draw: &'a Draw<'_>) -> &'a [VertexInput] {
@@ -89,6 +126,7 @@ pub(super) struct DrawBindings {
     params: Option<wgpu::Buffer>,
     arena: Option<Rc<InlineArena>>,
     vertex_buffers: Option<VertexBuffers>,
+    geometry_constants: Option<capture_buffers::Arena>,
 }
 
 enum VertexBuffers {
@@ -157,9 +195,22 @@ impl DrawBindings {
             params: None,
             arena: None,
             vertex_buffers: None,
+            geometry_constants: None,
         };
+        let geometry = matches!(mode, Mode::Geometry { .. });
+        if geometry {
+            let sources = geometry_constants(draw).map(|(memory, size)| {
+                Ok((renderer.compute_uniform(memory, size)?, size))
+            }).collect::<Result<Vec<_>>>()?;
+            if !sources.is_empty() {
+                let arena = renderer.compute_buffer_arena(ResourceStage::Geometry, std::iter::empty(),
+                    &[], sources, &mut [], capture_buffers::Paging::Disabled)?;
+                arena.gather(encoder);
+                bindings.geometry_constants = Some(arena);
+            }
+        }
         let declarations = &draw.pipeline.buffer_srvs[0];
-        if !declarations.is_empty() && !matches!(mode, Mode::Tessellation { .. }) {
+        if !declarations.is_empty() && !geometry && !matches!(mode, Mode::Tessellation { .. }) {
             let views = draw.buffer_srvs[0];
             bindings.vertex_buffers = Some(if vertex_mode == PixelBufferArena::Direct {
                 let slots = [
@@ -207,6 +258,7 @@ impl DrawBindings {
         let mut values = Vec::new();
         let streams = input_layouts(draw)
             .iter()
+            .filter(|_| !geometry)
             .map(|layout| {
                 let Some(stream) = draw
                     .streams
@@ -257,6 +309,12 @@ impl DrawBindings {
                 size: wgpu::BufferSize::new(self.size),
             }),
         });
+        if let Some(arena) = &self.geometry_constants {
+            entries.push(wgpu::BindGroupEntry {
+                binding: GEOMETRY_CONSTANTS_BINDING,
+                resource: arena.buffer().unwrap().as_entire_binding(),
+            });
+        }
         match &self.vertex_buffers {
             Some(VertexBuffers::Direct(buffers)) => entries.extend(buffers.entries()),
             Some(VertexBuffers::Packed(arena, bounds)) => entries.extend([

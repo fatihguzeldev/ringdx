@@ -292,6 +292,15 @@ pub(super) fn link(
     } else {
         None
     };
+    #[cfg(target_arch = "wasm32")]
+    let resident_vertex = if inputs.is_empty()
+        && program.stream_output.is_none()
+        && stage.shader().is_some_and(|shader| shader.supports_resident_raster(vertex, topology))
+    {
+        Some(Rc::new(vertex.clone()))
+    } else {
+        None
+    };
     Ok((
         raster,
         modern::GeometryPipeline {
@@ -306,6 +315,8 @@ pub(super) fn link(
             demand,
             #[cfg(target_arch = "wasm32")]
             capture_demand,
+            #[cfg(target_arch = "wasm32")]
+            resident_vertex,
         },
     ))
 }

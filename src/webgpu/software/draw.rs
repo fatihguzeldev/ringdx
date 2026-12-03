@@ -902,6 +902,7 @@ fn software_fragment(primitive:SoftwarePrimitive, row:u32, triangle:RasterTriang
         };
         let inline_statistics = key.inline_vertex.is_some() && key.pipeline_statistics;
         let statistics_entry = match key.inline_vertex.filter(|_| inline_statistics) {
+            Some(inline::Mode::Geometry { .. }) => include_str!("draw/geometry_statistics.wgsl"),
             Some(inline::Mode::Tessellation { .. }) => {
                 include_str!("draw/resident_statistics.wgsl")
             }
@@ -1253,8 +1254,7 @@ impl Renderer {
                     crate::graphics::modern::Adjacency::TriangleStrip,
                 );
             let workspace_bytes = shader.resident_raster_words(indexed, adjacency_tail) * 4;
-            let supported = draw.pipeline_statistics.is_empty()
-                && !draw.pipeline.requires_serial_pixel_fences()
+            let supported = !draw.pipeline.requires_serial_pixel_fences()
                 && draw.render_layers.layer_count() == 1
                 && draw.buffer_targets.iter().all(Option::is_none)
                 && geometry_constants_fit()
@@ -1737,8 +1737,10 @@ impl Renderer {
                 [width.div_ceil(8), rows.div_ceil(8), 1]
             }
         };
-        let measure_mesh = matches!(inline_mode, Some(inline::Mode::Tessellation { .. }))
-            && !draw.pipeline_statistics.is_empty();
+        let measure_mesh = matches!(
+            inline_mode,
+            Some(inline::Mode::Tessellation { .. } | inline::Mode::Geometry { .. })
+        ) && !draw.pipeline_statistics.is_empty();
         let mesh_measure_groups = if measure_mesh {
             if mesh_pool {
                 pool_groups.min(64)

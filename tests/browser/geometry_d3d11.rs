@@ -578,6 +578,8 @@ impl Probe {
             }, Some(BufferLayout::Structured { stride: 4 }), Some(bytemuck::cast_slice(words))).map_err(js)?;
             let count_view = device.create_buffer_unordered_access_view(&arguments, 0..1).map_err(js)?;
             let query = device.create_occlusion_query().map_err(js)?;
+            let statistics = (!tessellated)
+                .then(|| device.create_pipeline_statistics_query()).transpose().map_err(js)?;
             for (delta, active) in [(count, true), (2u32.wrapping_sub(count), false)] {
                 let produce = device.create_compute_shader(&modern_shader_bytes::compute_add_structured_word(delta)).map_err(js)?;
                 context.set_compute_shader(Some(&produce)).map_err(js)?;
@@ -586,6 +588,9 @@ impl Probe {
                 context.set_compute_unordered_access_view(0, None).map_err(js)?;
                 context.clear_render_target_view(renderer, &target, [1., 0., 0., 1.]).map_err(js)?;
                 context.begin_occlusion_query(&query).map_err(js)?;
+                if let Some(statistics) = &statistics {
+                    context.begin_pipeline_statistics(statistics).map_err(js)?;
+                }
                 let reads = renderer.statistics().readbacks;
                 if indexed {
                     context.draw_indexed_instanced_indirect(renderer, &arguments, 0)
@@ -593,6 +598,9 @@ impl Probe {
                     context.draw_instanced_indirect(renderer, &arguments, 0)
                 }.map_err(js)?;
                 context.end_occlusion_query(renderer, &query).map_err(js)?;
+                if let Some(statistics) = &statistics {
+                    context.end_pipeline_statistics(renderer, statistics).map_err(js)?;
+                }
                 if renderer.statistics().readbacks != reads {
                     return Err(js("Resident geometry raster or query completion mapped GPU state"));
                 }
@@ -608,6 +616,18 @@ impl Probe {
                 let samples = observe_query(renderer, || context.get_occlusion_query_data(&query)).await?;
                 if samples.is_none_or(|samples| (samples != 0) != active) {
                     return Err(js(format!("Resident geometry raster indexed={indexed}, active={active}: samples {samples:?}")));
+                }
+                if let Some(statistics) = &statistics {
+                    let measured = observe_query(renderer, || context.get_pipeline_statistics(statistics)).await?;
+                    let vertices = if active { u64::from(vertex_count) } else { 2 * u64::from(indexed) };
+                    let primitives = if active { u64::from(vertex_count / 3) } else { 0 };
+                    if measured.is_none_or(|result| result.ia_vertices != vertices
+                        || result.ia_primitives != primitives || result.vs_invocations != primitives * 3
+                        || result.gs_invocations != primitives || result.gs_primitives != primitives
+                        || result.clipping_invocations != primitives || (result.ps_invocations != 0) != active)
+                    {
+                        return Err(js(format!("Opaque resident GS counters indexed={indexed}, active={active}: {measured:?}")));
+                    }
                 }
             }
         }

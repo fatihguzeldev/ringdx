@@ -8,6 +8,9 @@ var<private> resident_lane: u32;
 var<private> resident_base: u32;
 var<private> resident_run: u32;
 var<private> resident_next_id: u32;
+var<private> resident_measure: bool;
+var<private> resident_accepted: u32;
+var<private> resident_input_primitives: u32;
 var<workgroup> resident_shape: vec2u;
 var<workgroup> resident_count: u32;
 var<workgroup> resident_triangle: SoftwarePrimitive;
@@ -22,6 +25,7 @@ fn resident_indexed_primitive(start: u32, local: u32, instance: u32, tail: bool)
     }
     resident_geometry(resident_next_id);
     resident_next_id++;
+    resident_input_primitives++;
 }
 
 fn resident_indexed_row(row: u32, instance: u32) {
@@ -29,7 +33,8 @@ fn resident_indexed_row(row: u32, instance: u32) {
         resident_run = 0u;
         resident_next_id = 0u;
     }
-    if inline_index(row) == inline_cut() {
+    resident_accepted = u32(inline_index(row) != inline_cut());
+    if resident_accepted == 0u {
         if GEOMETRY_ADJACENCY_TAIL && resident_run >= dx_geom_corners {
             resident_indexed_primitive(row - resident_run, (resident_run - dx_geom_corners) / 2u,
                 instance, true);
@@ -64,7 +69,7 @@ fn primitive_count() -> u32 { return dx_geom_count(captured_arguments[0]); }
 fn software_raster_rows() -> u32 { return resident_shape.x; }
 fn software_instances() -> u32 { return resident_shape.y; }
 fn software_raster_shape(pixel_live: bool) -> vec2u { return workgroupUniformLoad(&resident_shape); }
-fn software_measure_clipping() -> bool { return false; }
+fn software_measure_clipping() -> bool { return resident_measure; }
 fn inline_primitive_id(row: u32) -> u32 { return row; }
 
 fn software_vertex(primitive: u32, corner: u32, slot: u32) -> vec4u {
@@ -76,11 +81,14 @@ fn software_raster_begin(row: u32, instance: u32) -> u32 {
     storageBarrier();
     if resident_lane == 0u {
         reset_geometry_output();
+        resident_input_primitives = 0u;
         if SOFTWARE_INLINE_INDEXED {
             resident_indexed_row(row, instance);
         } else {
             dx_geom_assemble(row, instance, primitive_count());
             resident_geometry(row);
+            resident_accepted = select(dx_geom_step, dx_geom_corners, row == 0u);
+            resident_input_primitives = 1u;
         }
         resident_count = geometry_primitives;
     }

@@ -356,7 +356,14 @@ impl Renderer {
         let packed_uavs = writable.as_ref().map(|plan| plan.layout);
         let writable = writable
             .as_ref()
-            .map(|plan| plan.bind(self, dispatch.unordered_access, &mut bounds))
+            .map(|plan| {
+                plan.bind(
+                    self,
+                    uav_arena::Owner::Compute,
+                    dispatch.unordered_access,
+                    &mut bounds,
+                )
+            })
             .transpose()?;
         if let Some(writable) = &writable {
             buffers.extend(

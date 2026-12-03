@@ -189,6 +189,11 @@ impl Renderer {
                     .iter()
                     .flatten()
                     .any(|stream| aliased(&stream.data))
+                || draw
+                    .buffer_targets
+                    .iter()
+                    .flatten()
+                    .any(|target| target.buffer.id() == id)
                 || draw.indices.is_some_and(|indices| aliased(&indices.data))
                 || draw
                     .constants

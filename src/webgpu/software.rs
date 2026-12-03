@@ -50,6 +50,7 @@ pub(super) struct State {
     draw: draw::State,
     pub(super) ordered_transfers: super::compute::typed::OrderedTransfers,
     buffer_arena: Option<wgpu::Buffer>,
+    pub(super) writable_scratch: Vec<Option<wgpu::Buffer>>,
     native: native::State,
     native_depth: native_depth::State,
     depth_view: depth_view::State,

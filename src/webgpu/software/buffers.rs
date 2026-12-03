@@ -194,7 +194,14 @@ impl Renderer {
                 scratch.as_ref().unwrap().clone()
             });
         let packed = packed
-            .map(|plan| plan.bind(self, draw.pixel_uavs, &mut metadata))
+            .map(|plan| {
+                plan.bind(
+                    self,
+                    uav_arena::Owner::Graphics,
+                    draw.pixel_uavs,
+                    &mut metadata,
+                )
+            })
             .transpose()?;
         let bounds = self
             .device

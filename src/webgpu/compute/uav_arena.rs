@@ -4,6 +4,12 @@ use crate::{
     shaders::dxbc::{PackedUavs, StorageUse, UAV_SLOTS},
 };
 
+#[derive(Clone, Copy)]
+pub(in crate::webgpu) enum Owner {
+    Compute,
+    Graphics,
+}
+
 pub(in crate::webgpu) struct WritablePlan {
     pub layout: PackedUavs,
     size: Vec<u64>,
@@ -91,6 +97,7 @@ impl WritablePlan {
     pub fn bind(
         &self,
         renderer: &mut Renderer,
+        owner: Owner,
         views: &[Option<StorageView>],
         bounds: &mut [[u32; 4]],
     ) -> Result<Arena> {
@@ -101,10 +108,14 @@ impl WritablePlan {
             .min(renderer.limits.max_buffer_size);
         for (index, &size) in self.size.iter().enumerate() {
             let size = size.max(4);
-            if renderer.compute.writable_scratch.len() <= index {
-                renderer.compute.writable_scratch.push(None);
+            let scratch = match owner {
+                Owner::Compute => &mut renderer.compute.writable_scratch,
+                Owner::Graphics => &mut renderer.software.writable_scratch,
+            };
+            if scratch.len() <= index {
+                scratch.push(None);
             }
-            let cached = &mut renderer.compute.writable_scratch[index];
+            let cached = &mut scratch[index];
             if cached.as_ref().is_none_or(|buffer| buffer.size() < size) {
                 *cached = Some(renderer.device.create_buffer(&wgpu::BufferDescriptor {
                     label: Some("Direct3D writable buffer arena"),

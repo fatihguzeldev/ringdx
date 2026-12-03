@@ -2,7 +2,7 @@ use super::{Device, Error, FeatureLevel, ImmediateContext, Result};
 use crate::graphics::TypedFormat as Typed;
 use crate::graphics::{
     BlitCompletion, CompressedFormat as Bc, GpuOcclusionCount, GpuPipelineStatistics, GpuPredicate,
-    GpuStreamOutputStatistics, GpuTimestamp, PackedRgbFormat, PixelFormat, Renderer,
+    GpuStreamOutputStatistics, GpuTimestamp, PackedRgbFormat, PixelFormat, Renderer, VideoFormat,
     modern::TextureSupport,
 };
 use std::{cell::RefCell, rc::Rc};
@@ -217,7 +217,11 @@ const fn typed(format: Typed) -> (u32, PixelFormat) {
     (format as u32, PixelFormat::Typed(format))
 }
 
-pub(super) const TEXTURE_FORMATS: [(u32, PixelFormat); 73] = [
+const fn video(format: VideoFormat) -> (u32, PixelFormat) {
+    (format as u32, PixelFormat::Video(format))
+}
+
+pub(super) const TEXTURE_FORMATS: [(u32, PixelFormat); 83] = [
     (20, PixelFormat::Z32FloatS8),
     (28, PixelFormat::Abgr8888),
     (40, PixelFormat::Z32Float),
@@ -303,6 +307,16 @@ pub(super) const TEXTURE_FORMATS: [(u32, PixelFormat); 73] = [
     typed(Typed::Bgr565Unorm),
     typed(Typed::Bgra5551Unorm),
     typed(Typed::Bgra4444Unorm),
+    video(VideoFormat::Ayuv),
+    video(VideoFormat::Y410),
+    video(VideoFormat::Y416),
+    video(VideoFormat::Nv12),
+    video(VideoFormat::P010),
+    video(VideoFormat::P016),
+    video(VideoFormat::Yuy2),
+    video(VideoFormat::Y210),
+    video(VideoFormat::Y216),
+    video(VideoFormat::Nv11),
 ];
 
 #[derive(Clone, Copy)]

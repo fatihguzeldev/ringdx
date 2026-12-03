@@ -10,6 +10,8 @@ mod image;
 mod memory;
 pub(crate) mod typed_format;
 pub use typed_format::TypedFormat;
+pub mod video_format;
+pub use video_format::{VideoFormat, VideoView};
 pub mod modern;
 pub mod programmable;
 pub use memory::{VideoMemory, VideoReservation};

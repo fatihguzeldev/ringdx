@@ -5,7 +5,8 @@ pub use caller_memory::CallerImageMemory;
 #[path = "image_lock.rs"]
 mod image_lock;
 use super::{
-    CompressedFormat, Rect, TypedFormat, VideoMemory, VideoReservation, memory::ImageBudget,
+    CompressedFormat, Rect, TypedFormat, VideoFormat, VideoMemory, VideoReservation,
+    memory::ImageBudget,
 };
 pub(crate) use image_lock::ImageMapping;
 use std::{
@@ -50,6 +51,7 @@ pub enum PixelFormat {
     Compressed(CompressedFormat),
     PackedRgb(PackedRgbFormat),
     Typed(TypedFormat),
+    Video(VideoFormat),
     V8U8,
     L6V5U5,
     Z16Lockable,
@@ -66,7 +68,7 @@ impl PixelFormat {
     /// Returns zero when storage is defined in compressed texel blocks.
     pub const fn bytes_per_pixel(self) -> u32 {
         match self {
-            Self::Compressed(_) | Self::PackedRgb(_) => 0,
+            Self::Compressed(_) | Self::PackedRgb(_) | Self::Video(_) => 0,
             Self::Z32FloatS8 => 8,
             Self::Typed(format) => format.bytes_per_pixel(),
             Self::Index8 | Self::Stencil8Lockable | Self::R8Unorm | Self::A8Unorm => 1,
@@ -582,7 +584,13 @@ impl Image {
         self.0.id
     }
     pub fn width(&self) -> u32 {
-        self.0.width
+        if matches!(self.1, Some(PixelFormat::PackedRgb(_)))
+            && self.0.format == PixelFormat::Typed(TypedFormat::Rgba8Uint)
+        {
+            self.0.width * 2
+        } else {
+            self.0.width
+        }
     }
     pub fn height(&self) -> u32 {
         self.0.height
@@ -614,6 +622,19 @@ impl Image {
             return Err(ImageError::InvalidLayout);
         }
         Ok(Self(self.0.clone(), (original != format).then_some(format)))
+    }
+
+    pub(crate) fn reinterpret_video(&self, format: PixelFormat) -> Result<Self, ImageError> {
+        if format == PixelFormat::PackedRgb(PackedRgbFormat::R8G8B8G8Unorm)
+            && self.0.format == PixelFormat::Typed(TypedFormat::Rgba8Uint)
+        {
+            self.0
+                .width
+                .checked_mul(2)
+                .ok_or(ImageError::InvalidLayout)?;
+            return Ok(Self(self.0.clone(), Some(format)));
+        }
+        self.reinterpret(format)
     }
     pub fn sample_count(&self) -> u32 {
         u32::from(self.0.samples)

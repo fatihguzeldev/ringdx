@@ -1,6 +1,6 @@
 use super::adapter::WeakDevice;
 use super::{Adapter, Device, DisplayMode, Error, Result};
-use crate::graphics::{Image, PixelFormat};
+use crate::graphics::{BlitCompletion, Image, PixelFormat};
 use std::{cell::RefCell, rc::Rc};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -50,6 +50,22 @@ impl Monitor {
         !self.state.borrow().retired
     }
 
+    pub async fn wait_for_vblank(&self, tick: BlitCompletion) -> Result<()> {
+        let retirement = {
+            let mut state = self.state.borrow_mut();
+            if state.retired {
+                return Err(Error::NOT_CURRENTLY_AVAILABLE);
+            }
+            state.retirement.get_or_insert_default().clone()
+        };
+        tick.wait_or(&retirement).await;
+        if retirement.is_complete() {
+            Err(Error::NOT_CURRENTLY_AVAILABLE)
+        } else {
+            Ok(())
+        }
+    }
+
     fn check_owner(&self, device: &Device, state: &OutputState) -> Result<()> {
         device.check_live()?;
         if !device.adapter().same_session(&self.adapter) {
@@ -80,8 +96,8 @@ impl Monitor {
     pub fn release_ownership(&self) {
         let mut state = self.state.borrow_mut();
         state.explicit = false;
-        if !state.fullscreen && !state.retired {
-            *state = OutputState::default();
+        if !state.fullscreen {
+            state.clear_claim();
         }
     }
 
@@ -163,16 +179,24 @@ pub(crate) struct OutputState {
     explicit: bool,
     fullscreen: bool,
     retired: bool,
+    retirement: Option<BlitCompletion>,
     frame: Option<Image>,
     gamma: Option<GammaControl>,
 }
 
 impl OutputState {
-    pub fn retire(&mut self) {
-        *self = Self {
-            retired: true,
-            ..Self::default()
-        };
+    pub fn retire(&mut self) -> Option<BlitCompletion> {
+        self.clear_claim();
+        self.retired = true;
+        self.retirement.take()
+    }
+
+    fn clear_claim(&mut self) {
+        self.owner = None;
+        self.explicit = false;
+        self.fullscreen = false;
+        self.frame = None;
+        self.gamma = None;
     }
 
     fn owner(&self) -> Option<Device> {
@@ -184,7 +208,7 @@ impl OutputState {
             && self.owner.is_some()
             && self.owner().is_none_or(|owner| owner.check_live().is_err())
         {
-            *self = Self::default();
+            self.clear_claim();
         }
     }
 
@@ -228,7 +252,7 @@ impl Drop for OutputClaim {
             state.frame = None;
             state.gamma = None;
         } else {
-            *state = OutputState::default();
+            state.clear_claim();
         }
     }
 }

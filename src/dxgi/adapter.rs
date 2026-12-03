@@ -1,6 +1,6 @@
 use super::swap_chain::present::PendingPresents;
 use super::{Error, Monitor, MonitorDesc, Result, monitor::OutputState};
-use crate::graphics::{DeviceLoss, DeviceLossReason, Renderer};
+use crate::graphics::{BlitCompletion, DeviceLoss, DeviceLossReason, Renderer};
 use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
@@ -205,12 +205,19 @@ impl Snapshot {
         Ok(())
     }
 
-    fn retire_outputs_except(&self, replacement: &Self) {
-        for (key, state) in &self.live_outputs {
-            if !replacement.live_outputs.contains_key(key) {
-                state.borrow_mut().retire();
-            }
+    fn retire_outputs_except(&self, replacement: &Self) -> Result<Vec<BlitCompletion>> {
+        let removed = self
+            .live_outputs
+            .iter()
+            .filter(|(key, _)| !replacement.live_outputs.contains_key(key));
+        let mut wakes = Vec::new();
+        wakes
+            .try_reserve_exact(removed.clone().count())
+            .map_err(|_| Error::OUT_OF_MEMORY)?;
+        for (_, output) in removed {
+            wakes.extend(output.borrow_mut().retire());
         }
+        Ok(wakes)
     }
 
     fn last_luid(&self) -> u64 {
@@ -260,13 +267,18 @@ impl AdapterRegistry {
             .checked_add(1)
             .ok_or(Error::OUT_OF_MEMORY)?;
         let mut next = Snapshot::checked(adapters, generation)?;
-        if next.adapters != current.adapters {
-            next.prepare_output_states(Some(&current))?;
-            current.retire_outputs_except(&next);
-            self.0
-                .last_luid
-                .set(self.0.last_luid.get().max(next.last_luid()));
-            *current = Rc::new(next);
+        if next.adapters == current.adapters {
+            return Ok(());
+        }
+        next.prepare_output_states(Some(&current))?;
+        let wakes = current.retire_outputs_except(&next)?;
+        self.0
+            .last_luid
+            .set(self.0.last_luid.get().max(next.last_luid()));
+        *current = Rc::new(next);
+        drop(current);
+        for wake in wakes {
+            wake.complete();
         }
         Ok(())
     }
@@ -512,7 +524,7 @@ impl Adapter {
             .unwrap_or_else(|| {
                 let mut state = OutputState::default();
                 if self.factory.has_output_snapshot() {
-                    state.retire();
+                    let _ = state.retire();
                 }
                 Rc::new(RefCell::new(state))
             });

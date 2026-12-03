@@ -117,7 +117,9 @@ impl Process {
                     };
                     let dxgi = device.dxgi_device();
                     dxgi.check_live()?;
-                    if dxgi.adapter().desc().luid != monitor.adapter.desc().luid {
+                    if !dxgi.adapter().same_session(&monitor.adapter)
+                        || dxgi.adapter().desc().luid != monitor.adapter.desc().luid
+                    {
                         return Err(Error::INVALID_CALL);
                     }
                     Some(device)
@@ -155,10 +157,11 @@ impl Process {
             10 => {
                 args.count(0)?;
                 let desc = output_description(host, monitor)?;
-                if !desc.attached_to_desktop {
+                if !desc.attached_to_desktop || !monitor.is_connected() {
                     return Err(dxgi::Error::NOT_CURRENTLY_AVAILABLE.into());
                 }
-                host.dxgi_wait_for_vblank(monitor.target())?.wait().await;
+                let tick = host.dxgi_wait_for_vblank(monitor.target())?;
+                monitor.wait_for_vblank(tick).await?;
                 Ok(0)
             }
             11 => {

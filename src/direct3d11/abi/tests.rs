@@ -102,6 +102,7 @@ struct Guest {
     exclusive_error: Option<Error>,
     shared_resources: Option<crate::direct3d::programmed::SharedResources>,
     keyed_deadline: Option<crate::graphics::BlitCompletion>,
+    vblank: Option<crate::graphics::BlitCompletion>,
 }
 
 impl Guest {
@@ -124,6 +125,7 @@ impl Guest {
             exclusive_error: None,
             shared_resources: None,
             keyed_deadline: None,
+            vblank: None,
         }
     }
 
@@ -144,6 +146,16 @@ impl Guest {
 }
 
 impl Host for Guest {
+    fn dxgi_wait_for_vblank(
+        &self,
+        target: dxgi::MonitorTarget,
+    ) -> Result<crate::graphics::BlitCompletion> {
+        self.dxgi_monitor(target)?;
+        self.vblank
+            .clone()
+            .ok_or(dxgi::Error::NOT_CURRENTLY_AVAILABLE.into())
+    }
+
     fn dxgi_timeout(&self, timeout_ms: u32) -> Result<impl Future<Output = ()> + 'static> {
         assert_eq!(timeout_ms, 4);
         let deadline = self
@@ -5836,5 +5848,135 @@ fn dxgi_fullscreen_retains_explicit_output_generation_and_resolves_live_windows(
         );
         ready(process.invoke(&mut host, &mut backend, chain, get, &[0, out])).unwrap();
         assert_eq!(memory::pointer(&host, out).unwrap(), live);
+    }
+}
+
+#[test]
+fn dxgi_output_wait_cancels_on_detach_and_mode_query_requires_its_session() {
+    use crate::dxgi::{AdapterDesc, AdapterRegistry, AdapterSnapshot, MonitorDesc};
+    use crate::graphics::BlitCompletion;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicU32, Ordering},
+    };
+
+    #[derive(Default)]
+    struct WakeCount(AtomicU32);
+    impl std::task::Wake for WakeCount {
+        fn wake(self: Arc<Self>) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let mut host = Guest::new(width);
+        let mut monitor_desc = MonitorDesc {
+            adapter_luid: 9,
+            handle: host.base + 480,
+            device_name: [0; 32],
+            desktop_rect: [0, 0, 64, 64],
+            attached_to_desktop: true,
+            rotation: 1,
+        };
+        host.dxgi_monitor = Some((host.base + 512, monitor_desc));
+        let adapter_desc = AdapterDesc::new(monitor_desc.adapter_luid);
+        let snapshot = AdapterSnapshot::new(adapter_desc, vec![monitor_desc]);
+        let registry = AdapterRegistry::new(vec![snapshot]).unwrap();
+        let factory = registry.create_factory();
+        let adapter = factory.enum_adapter(0).unwrap();
+        let monitor = adapter.enum_output(0).unwrap();
+        let foreign =
+            AdapterRegistry::new(vec![AdapterSnapshot::new(adapter_desc, Vec::new())]).unwrap();
+        let foreign_adapter = foreign.create_factory().enum_adapter(0).unwrap();
+        let mut process = Process::new(factory);
+        let mut backend = WindowBackend;
+        let out = host.base + 16;
+        process
+            .output(
+                &mut host,
+                out,
+                Object::Monitor(monitor.clone()),
+                Interface::DxgiOutput,
+            )
+            .unwrap();
+        let output = memory::pointer(&host, out).unwrap();
+        process
+            .output(
+                &mut host,
+                out,
+                Object::Device(Device::new(adapter, &backend)),
+                Interface::DxgiDevice,
+            )
+            .unwrap();
+        let device = memory::pointer(&host, out).unwrap();
+        process
+            .output(
+                &mut host,
+                out,
+                Object::Device(Device::new(foreign_adapter, &backend)),
+                Interface::DxgiDevice,
+            )
+            .unwrap();
+        let foreign_device = memory::pointer(&host, out).unwrap();
+        let mode = host.store(
+            64,
+            [64u32, 64, 60, 1, 24, 0, 0]
+                .map(u32::to_le_bytes)
+                .as_flattened(),
+        );
+        let matched = host.store(112, &[0x7b; 28]);
+        assert_eq!(
+            ready(process.invoke(
+                &mut host,
+                &mut backend,
+                output,
+                9,
+                &[mode, matched, foreign_device]
+            )),
+            Err(Error::INVALID_CALL)
+        );
+        assert_eq!(&host.memory[112..140], &[0x7b; 28]);
+        assert_eq!(
+            ready(process.invoke(&mut host, &mut backend, output, 9, &[mode, matched, device])),
+            Ok(0)
+        );
+        assert_eq!(memory::at_u32(&host.memory, 112), 64);
+
+        let first_tick = BlitCompletion::default();
+        first_tick.complete();
+        host.vblank = Some(first_tick);
+        assert_eq!(
+            ready(process.invoke(&mut host, &mut backend, output, 10, &[])),
+            Ok(0)
+        );
+
+        let tick = BlitCompletion::default();
+        host.vblank = Some(tick.clone());
+        let calls = Arc::new(WakeCount::default());
+        let waker = Waker::from(calls.clone());
+        let mut cx = Context::from_waker(&waker);
+        let unavailable = Err(dxgi::Error::NOT_CURRENTLY_AVAILABLE.into());
+        {
+            let mut wait = std::pin::pin!(process.invoke(&mut host, &mut backend, output, 10, &[]));
+            assert_eq!(wait.as_mut().poll(&mut cx), Poll::Pending);
+            monitor.release_ownership();
+            monitor_desc.desktop_rect[2] = 128;
+            registry
+                .publish(vec![AdapterSnapshot::new(adapter_desc, vec![monitor_desc])])
+                .unwrap();
+            assert_eq!(calls.0.load(Ordering::Relaxed), 0);
+            assert_eq!(wait.as_mut().poll(&mut cx), Poll::Pending);
+            registry
+                .publish(vec![AdapterSnapshot::new(adapter_desc, vec![])])
+                .unwrap();
+            assert_eq!(calls.0.load(Ordering::Relaxed), 1);
+            assert_eq!(wait.as_mut().poll(&mut cx), Poll::Ready(unavailable));
+        }
+        tick.complete();
+        assert_eq!(calls.0.load(Ordering::Relaxed), 1);
+        assert_eq!(
+            ready(process.invoke(&mut host, &mut backend, output, 10, &[])),
+            unavailable
+        );
     }
 }

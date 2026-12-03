@@ -68,18 +68,18 @@ impl Process {
             16 => {
                 args.count(1)?;
                 device.dxgi_device().check_renderer(renderer)?;
+                if args[0] == 0 {
+                    return Err(Error::INVALID_ARGUMENT);
+                }
                 let event = host.dxgi_retain_queue_event(args[0])?;
                 device.immediate_context().flush(renderer)?;
                 if let Some(receipt) = renderer
                     .blit_completion()
                     .map_err(|err| device.render_error(err))?
                 {
-                    let lifetime = device.dxgi_device().backend().cloned();
-                    receipt.on_complete(move || {
-                        if lifetime.as_ref().is_none_or(|loss| !loss.is_lost()) {
-                            event();
-                        }
-                    });
+                    receipt
+                        .signal_queue_event(event)
+                        .map_err(|err| device.render_error(err))?;
                 } else {
                     event();
                 }
@@ -120,3 +120,6 @@ impl Process {
         Ok(resources)
     }
 }
+
+#[cfg(test)]
+mod tests;

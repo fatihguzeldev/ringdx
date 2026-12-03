@@ -224,12 +224,13 @@ pub trait Host {
         Err::<std::future::Ready<()>, _>(dxgi::Error::NOT_CURRENTLY_AVAILABLE.into())
     }
 
-    /// Retains one validated generation of the host event until signaling or retirement.
+    /// Returns the same callback identity for each retain of a live event generation.
+    /// The callback targets the retained event even after its numeric handle is reused.
     fn dxgi_retain_queue_event(
         &self,
         _handle: u64,
     ) -> Result<std::sync::Arc<dyn Fn() + Send + Sync>> {
-        Err(dxgi::Error::INVALID_HANDLE.into())
+        Err(Error::INVALID_ARGUMENT)
     }
 
     fn dxgi_offered_memory_pressure(&self, _adapter_luid: u64) -> u64 {

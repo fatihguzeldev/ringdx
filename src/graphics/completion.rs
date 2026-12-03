@@ -1,3 +1,4 @@
+use super::RenderError;
 use std::{
     future::{Future, poll_fn},
     pin::pin,
@@ -10,11 +11,13 @@ use std::{
 
 type Waiter = Mutex<Waker>;
 type Callback = Box<dyn FnOnce() + Send>;
+type QueueEvent = Arc<dyn Fn() + Send + Sync>;
 
 #[derive(Default)]
 struct Observers {
     waiters: Vec<Weak<Waiter>>,
     callbacks: Vec<Callback>,
+    queue_events: Vec<QueueEvent>,
 }
 
 #[derive(Debug, Default)]
@@ -29,6 +32,7 @@ impl std::fmt::Debug for Observers {
             .debug_struct("Observers")
             .field("waiters", &self.waiters.len())
             .field("callbacks", &self.callbacks.len())
+            .field("queue_events", &self.queue_events.len())
             .finish()
     }
 }
@@ -46,6 +50,9 @@ impl BlitCompletion {
             let observers = std::mem::take(&mut *observers.lock().unwrap());
             for callback in observers.callbacks {
                 callback();
+            }
+            for event in observers.queue_events {
+                event();
             }
             for entry in observers.waiters {
                 if let Some(task) = entry.upgrade() {
@@ -68,6 +75,28 @@ impl BlitCompletion {
             }
         }
         callback();
+    }
+
+    pub(crate) fn signal_queue_event(&self, event: QueueEvent) -> Result<(), RenderError> {
+        if !self.is_complete() {
+            let mut observers = self.0.observers.get_or_init(Mutex::default).lock().unwrap();
+            if !self.is_complete() {
+                if !observers
+                    .queue_events
+                    .iter()
+                    .any(|prior| Arc::ptr_eq(prior, &event))
+                {
+                    observers
+                        .queue_events
+                        .try_reserve(1)
+                        .map_err(|_| RenderError::OutOfMemory)?;
+                    observers.queue_events.push(event);
+                }
+                return Ok(());
+            }
+        }
+        event();
+        Ok(())
     }
 
     pub async fn wait(&self) {

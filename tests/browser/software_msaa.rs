@@ -523,6 +523,24 @@ impl Probe {
         }
         ctx.set_output_merger(None, Some((1, &[OutputUavSlot { view: None, initial_count: u32::MAX }]))).map_err(js)?;
         ctx.set_stage_buffer_resource(ResourceStage::Pixel, 0, None).map_err(js)?;
+        ctx.set_pixel_shader(None).map_err(js)?;
+        ctx.set_render_targets(None, Some(&dsv)).map_err(js)?;
+        ctx.clear_depth_stencil_view(renderer, &dsv, Some(1.), None).map_err(js)?;
+        for expected in [32, 0] {
+            let depth_query = device.create_occlusion_query().map_err(js)?;
+            ctx.begin_occlusion_query(&depth_query).map_err(js)?;
+            let reads = renderer.statistics().readbacks;
+            ctx.draw_instanced_indirect(renderer, &raster_args, 0).map_err(js)?;
+            ctx.end_occlusion_query(renderer, &depth_query).map_err(js)?;
+            if renderer.statistics().readbacks != reads {
+                return Err(js("Opaque depth-only draw read GPU arguments or query results"));
+            }
+            let passed = observe_query(renderer, || ctx.get_occlusion_query_data(&depth_query)).await?;
+            if passed != Some(expected) {
+                return Err(js(format!("Opaque depth-only raster count: {passed:?}, expected {expected}")));
+            }
+        }
+        ctx.set_render_targets(None, None).map_err(js)?;
         ctx.set_pixel_shader(Some(&pixel)).map_err(js)?;
 
         let bytes = bytemuck::bytes_of(&vertices).repeat(129);

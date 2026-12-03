@@ -1172,6 +1172,11 @@ impl Shader {
             && !self.uses_texture_metadata()
     }
 
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn software_vertex_source(&self, buffer_arena: PixelBufferArena) -> String {
+        wgsl::emit_software_vertex(self, buffer_arena)
+    }
+
     pub(crate) fn software_fragment_needs_quad(&self) -> bool {
         self.program.pixel_needs_quad
     }

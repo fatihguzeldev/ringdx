@@ -38,19 +38,7 @@ pub(super) fn emit_software_fragment_with_stages(
     emit_constants(&mut source, shader);
     emit_numeric_helpers(&mut source, numeric);
     if let Some((vertex, vertex_buffers)) = inline_vertex {
-        emit_inline_vertex(&mut source, vertex);
-        if vertex_buffers == PixelBufferArena::Direct {
-            super::compute::emit_raster_buffer_srvs(&mut source, vertex, 0);
-        } else {
-            writeln!(source, "@group(0) @binding({STORAGE_BOUNDS_BINDING}) var<uniform> dx_vertex_bounds: array<{BITS}, {BUFFER_SRV_SLOTS}>;").unwrap();
-            super::compute::emit_capture_arena_srvs(
-                &mut source,
-                vertex.stage,
-                vertex.program.storage.iter().copied(),
-                vertex_buffers == PixelBufferArena::Paged,
-                "dx_vertex_bounds",
-            );
-        }
+        emit_inline_vertex(&mut source, vertex, vertex_buffers);
     }
     if buffer_arena == PixelBufferArena::Direct {
         super::compute::emit_storage_bindings(&mut source, shader, 1);
@@ -130,7 +118,30 @@ pub(super) fn emit_software_fragment_with_stages(
     source
 }
 
-fn emit_inline_vertex(source: &mut String, vertex: &Shader) {
+#[cfg(target_arch = "wasm32")]
+pub(in crate::shaders::dxbc) fn emit_software_vertex(
+    vertex: &Shader,
+    buffer_arena: PixelBufferArena,
+) -> String {
+    let mut source = String::new();
+    emit_numeric_helpers(&mut source, &[vertex]);
+    emit_inline_vertex(&mut source, vertex, buffer_arena);
+    source
+}
+
+fn emit_inline_vertex(source: &mut String, vertex: &Shader, buffer_arena: PixelBufferArena) {
+    if buffer_arena == PixelBufferArena::Direct {
+        super::compute::emit_raster_buffer_srvs(source, vertex, 0);
+    } else {
+        writeln!(source, "@group(0) @binding({STORAGE_BOUNDS_BINDING}) var<uniform> dx_vertex_bounds: array<{BITS}, {BUFFER_SRV_SLOTS}>;").unwrap();
+        super::compute::emit_capture_arena_srvs(
+            source,
+            vertex.stage,
+            vertex.program.storage.iter().copied(),
+            buffer_arena == PixelBufferArena::Paged,
+            "dx_vertex_bounds",
+        );
+    }
     let mut constants = String::new();
     emit_constants(&mut constants, vertex);
     writeln!(

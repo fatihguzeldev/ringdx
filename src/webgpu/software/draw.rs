@@ -333,10 +333,16 @@ fn software_region(index: u32) -> SoftwareRegion {{ return draw_regions[index]; 
                 .software_fragment_source_with_vertex(key.buffer_arena[1], key.packed_constants,
                     inline_vertex.map(|vertex| (vertex, key.buffer_arena[0])))
                 .map_err(|_| RenderError::Unsupported)?,
-            None => "struct DxSoftwareFragment { survives:bool, colors:array<vec4<u32>,8>, depth:f32, coverage:u32 }
-            fn dx_software_fragment(values:array<vec4<u32>,32>, depth:f32, input_coverage:u32)->DxSoftwareFragment {
-                var result: DxSoftwareFragment; result.survives=true; result.depth=depth; result.coverage=0xffffffffu; return result;
-            }".to_owned(),
+            None => {
+                let mut source = inline_vertex.map_or_else(String::new, |vertex| {
+                    vertex.software_vertex_source(key.buffer_arena[0])
+                });
+                source.push_str("\nstruct DxSoftwareFragment { survives:bool, colors:array<vec4<u32>,8>, depth:f32, coverage:u32 }
+                    fn dx_software_fragment(values:array<vec4<u32>,32>, depth:f32, input_coverage:u32)->DxSoftwareFragment {
+                        var result: DxSoftwareFragment; result.survives=true; result.depth=depth; result.coverage=0xffffffffu; return result;
+                    }");
+                source
+            }
         };
         if key.separate_constants != 0 {
             fragment = uniforms::storage_source(&fragment, key.separate_constants);
@@ -884,12 +890,7 @@ impl Renderer {
     }
 
     fn software_inline_mode(&self, draw: &Draw<'_>) -> Option<inline::Mode> {
-        let Some(SoftwareStages {
-            vertex,
-            pixel: Some(_),
-            ..
-        }) = &draw.pipeline.software
-        else {
+        let Some(SoftwareStages { vertex, pixel, .. }) = &draw.pipeline.software else {
             return None;
         };
         if draw.geometry.is_some()
@@ -922,6 +923,7 @@ impl Renderer {
             let pooled = tessellation.pipeline.hull.resident_uses_pool();
             let mode = inline::Mode::Tessellation { pooled };
             return (!indexed
+                && pixel.is_some()
                 && !draw.pipeline.requires_serial_pixel_fences()
                 && tessellation.pipeline.resident_vertex.is_some()
                 && (!pooled || self.resident_mesh_group_limit() != 0)

@@ -44,6 +44,8 @@ pub(super) use compute::emit_compute_buffer_arena;
 pub(super) use compute::{emit_compute, emit_storage_textures};
 pub(super) use geometry::emit_geometry;
 pub(super) use software_fragment::emit_software_fragment;
+#[cfg(target_arch = "wasm32")]
+pub(super) use software_fragment::emit_software_vertex;
 pub(super) use tessellation::{emit_domain, emit_hull};
 
 const LANES: &[u8; 4] = b"xyzw";

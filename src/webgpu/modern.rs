@@ -1165,6 +1165,13 @@ impl Renderer {
             pass.dispatch_workgroups(1, 1, 1);
         }
         self.queue.submit([encoder.finish()]);
+        if super::software::writes_before_raster(draw) {
+            return self.render_opaque_software(
+                draw,
+                (arguments, 0, InlinePacketKind::Arguments),
+                scopes,
+            );
+        }
         if let Some(result) = self.render_expanded_auto(draw, &arguments, scopes) {
             return result;
         }

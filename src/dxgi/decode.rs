@@ -1,4 +1,4 @@
-use super::{Device, Error, PresentStatus, Result};
+use super::{Device, Error, Factory, PresentStatus, Result};
 use crate::graphics::{
     BlitCompletion, FlipStatistics, FlipTiming, Image, PixelFormat, Rect, Renderer, SignedRect,
     TypedFormat, VideoPresentation,
@@ -95,10 +95,14 @@ pub struct DecodeSwapChain {
     pending: VecDeque<BlitCompletion>,
 }
 
-struct CompositionTarget(Box<dyn super::CoreWindowLease>);
+struct CompositionTarget {
+    lease: Box<dyn super::CoreWindowLease>,
+    _reservation: Rc<()>,
+}
 
 impl DecodeSwapChain {
-    pub(crate) fn new(
+    pub fn new(
+        factory: &Factory,
         device: Device,
         renderer: &mut impl Renderer,
         buffers: DecodeBuffers,
@@ -107,7 +111,14 @@ impl DecodeSwapChain {
         flags: u32,
     ) -> Result<Self> {
         device.check_renderer(renderer)?;
-        if !device.same_device(&buffers.0.device) || lease.window() == 0 {
+        if !device.same_device(&buffers.0.device)
+            || lease.window() == 0
+            || !device.adapter().parent().same_object(factory)
+                && factory
+                    .adapter_with_luid(device.adapter().desc().luid)
+                    .ok()
+                    .is_none_or(|adapter| !adapter.same_session(device.adapter()))
+        {
             return Err(Error::INVALID_CALL);
         }
         if flags & (0x400 | 0x8 | 0x20) != 0 {
@@ -130,11 +141,15 @@ impl DecodeSwapChain {
                 }
             })
             .map_err(|error| device.render_error(error))?;
+        let reservation = factory.reserve_flip_window(lease.window())?;
         let rect = SignedRect::new(0, 0, extent[0] as i32, extent[1] as i32);
         Ok(Self {
             device,
             buffers,
-            target_lease: Rc::new(CompositionTarget(lease)),
+            target_lease: Rc::new(CompositionTarget {
+                lease,
+                _reservation: reservation,
+            }),
             restricted_output,
             source: rect,
             target: rect,
@@ -239,7 +254,7 @@ impl DecodeSwapChain {
             .frames
             .get(index)
             .ok_or(Error::INVALID_CALL)?;
-        let window = self.target_lease.0.window();
+        let window = self.target_lease.lease.window();
         let hidden = renderer.output_hidden(window, 0);
         if hidden.as_ref().is_some_and(BlitCompletion::is_complete) {
             return Ok(PresentStatus::Occluded);

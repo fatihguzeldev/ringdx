@@ -8,6 +8,31 @@ use crate::{
 };
 use std::{cell::RefCell, rc::Rc};
 
+struct RunningPresent<'a> {
+    state: &'a RefCell<Option<dxgi::DecodeSwapChain>>,
+    chain: Option<dxgi::DecodeSwapChain>,
+}
+
+impl<'a> RunningPresent<'a> {
+    fn begin(state: &'a RefCell<Option<dxgi::DecodeSwapChain>>) -> Result<Self> {
+        let chain = state
+            .try_borrow_mut()
+            .map_err(|_| Error::INVALID_CALL)?
+            .take()
+            .ok_or(Error::INVALID_CALL)?;
+        Ok(Self {
+            state,
+            chain: Some(chain),
+        })
+    }
+}
+
+impl Drop for RunningPresent<'_> {
+    fn drop(&mut self) {
+        self.state.replace(self.chain.take());
+    }
+}
+
 impl Process {
     pub(super) fn create_decode_swap_chain(
         &mut self,
@@ -22,14 +47,6 @@ impl Process {
             return Err(Error::INVALID_ARGUMENT);
         };
         let device = device.dxgi_device();
-        if !device.adapter().parent().same_object(factory)
-            && factory
-                .adapter_with_luid(device.adapter().desc().luid)
-                .ok()
-                .is_none_or(|adapter| !adapter.same_session(device.adapter()))
-        {
-            return Err(Error::INVALID_CALL);
-        }
         let flags = u32::from_le_bytes(memory::read(host, args[2])?);
         let restricted_output = if args[4] == 0 {
             None
@@ -49,6 +66,7 @@ impl Process {
         let lease = host.dxgi_composition_surface(args[1])?;
         let buffers = host.dxgi_decoded_buffers(args[3])?;
         let chain = dxgi::DecodeSwapChain::new(
+            factory,
             device.clone(),
             renderer,
             buffers,
@@ -59,7 +77,7 @@ impl Process {
         self.output(
             host,
             args[5],
-            Object::DecodeSwapChain(Rc::new(RefCell::new(chain))),
+            Object::DecodeSwapChain(Rc::new(RefCell::new(Some(chain)))),
             Interface::DxgiDecodeSwapChain,
         )?;
         Ok(0)
@@ -69,23 +87,28 @@ impl Process {
         &self,
         host: &mut impl Host,
         renderer: &mut impl Renderer,
-        chain: &Rc<RefCell<dxgi::DecodeSwapChain>>,
+        state: &RefCell<Option<dxgi::DecodeSwapChain>>,
         slot: u32,
         args: Arguments<'_>,
     ) -> Result<u64> {
-        let mut chain = chain.try_borrow_mut().map_err(|_| Error::INVALID_CALL)?;
+        if slot == 3 {
+            args.count(3)?;
+            let mut present = RunningPresent::begin(state)?;
+            let status = present
+                .chain
+                .as_mut()
+                .unwrap()
+                .present(renderer, args.u32(0), args.u32(1), args.u32(2))
+                .await?;
+            return Ok(if status == dxgi::PresentStatus::Occluded {
+                0x087a_0001
+            } else {
+                0
+            });
+        }
+        let mut chain = state.try_borrow_mut().map_err(|_| Error::INVALID_CALL)?;
+        let chain = chain.as_mut().ok_or(Error::INVALID_CALL)?;
         match slot {
-            3 => {
-                args.count(3)?;
-                let status = chain
-                    .present(renderer, args.u32(0), args.u32(1), args.u32(2))
-                    .await?;
-                Ok(if status == dxgi::PresentStatus::Occluded {
-                    0x087a_0001
-                } else {
-                    0
-                })
-            }
             4 | 5 => {
                 args.count(1)?;
                 let bytes = memory::read::<16>(host, args[0])?;

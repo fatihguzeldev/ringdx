@@ -224,6 +224,7 @@ impl Process {
             }
             Object::DecodeSwapChain(chain) if interface == Interface::DxgiSwapChainMedia => {
                 let chain = chain.try_borrow().map_err(|_| Error::INVALID_CALL)?;
+                let chain = chain.as_ref().ok_or(Error::INVALID_CALL)?;
                 self.dxgi_media_call(host, slot, args, || chain.latest_timing())
             }
             Object::DecodeSwapChain(chain) => {

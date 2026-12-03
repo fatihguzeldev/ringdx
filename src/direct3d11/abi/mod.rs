@@ -262,7 +262,7 @@ enum Object {
     Immediate(ImmediateContext),
     Deferred(Rc<RefCell<DeferredContext>>),
     SwapChain(Rc<RefCell<CreatedSwapChain>>),
-    DecodeSwapChain(Rc<RefCell<dxgi::DecodeSwapChain>>),
+    DecodeSwapChain(Rc<RefCell<Option<dxgi::DecodeSwapChain>>>),
     Buffer(Buffer),
     Texture2D(Texture2D),
     SubresourceSurface(Rc<dxgi_resource12::SubresourceSurface>),

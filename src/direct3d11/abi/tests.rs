@@ -105,6 +105,7 @@ struct Guest {
     resizable_window: Option<[u32; 2]>,
     window_monitoring: Option<Option<(u64, u32)>>,
     dxgi_monitor: Option<(u64, dxgi::MonitorDesc)>,
+    dxgi_stereo_modes: Vec<dxgi::DisplayMode>,
     exclusive: Option<Rc<ExclusiveOutput>>,
     exclusive_error: Option<Error>,
     shared_resources: Option<crate::direct3d::programmed::SharedResources>,
@@ -130,6 +131,7 @@ impl Guest {
             resizable_window: None,
             window_monitoring: None,
             dxgi_monitor: None,
+            dxgi_stereo_modes: Vec::new(),
             exclusive: None,
             exclusive_error: None,
             shared_resources: None,
@@ -156,6 +158,20 @@ impl Guest {
 }
 
 impl Host for Guest {
+    fn dxgi_stereo_display_modes(
+        &self,
+        target: dxgi::MonitorTarget,
+        include_disabled: bool,
+    ) -> Result<Vec<dxgi::DisplayMode>> {
+        self.dxgi_monitor(target)?;
+        Ok(self
+            .dxgi_stereo_modes
+            .iter()
+            .copied()
+            .take(if include_disabled { 2 } else { 1 })
+            .collect())
+    }
+
     fn dxgi_capture_source(
         &self,
         _target: dxgi::MonitorTarget,

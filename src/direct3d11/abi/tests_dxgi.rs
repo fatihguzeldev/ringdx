@@ -661,3 +661,72 @@ fn desktop_duplication_admits_four_processes_across_factories_in_the_same_sessio
     );
     duplicate(&mut processes[4], &mut backend, 16, 32).unwrap();
 }
+
+#[test]
+fn output1_enumerates_only_host_stereo_modes_and_matches_the_requested_kind() {
+    let (mut host, mut backend) = (Guest::new(PointerWidth::Bits64), Backend);
+    let factory = factory();
+    let adapter = factory.enum_adapter(0).unwrap();
+    host.dxgi_monitor = Some((
+        19,
+        dxgi::MonitorDesc {
+            adapter_luid: adapter.desc().luid,
+            handle: 19,
+            device_name: [0; 32],
+            desktop_rect: [0, 0, 64, 32],
+            attached_to_desktop: true,
+            rotation: 1,
+        },
+    ));
+    let mode = dxgi::DisplayMode {
+        extent: [32, 16],
+        refresh: [60, 1],
+        format: Some(crate::graphics::PixelFormat::Argb8888),
+        scanline_ordering: 1,
+        scaling: 1,
+    };
+    host.dxgi_stereo_modes = vec![
+        mode,
+        dxgi::DisplayMode {
+            extent: [16, 8],
+            ..mode
+        },
+    ];
+    let mut process = Process::new(factory);
+    let out = host.base + 8;
+    process
+        .output(
+            &mut host,
+            out,
+            Object::Monitor(adapter.monitor(19)),
+            Interface::DxgiOutput1,
+        )
+        .unwrap();
+    let output = address(&host, 8);
+    let count = host.base + 24;
+    let descs = host.base + 128;
+    for (flags, expected) in [(0, 1u32), (4, 2), (12, 3)] {
+        host.store(24, &3u32.to_le_bytes());
+        ready(process.invoke(
+            &mut host,
+            &mut backend,
+            output,
+            19,
+            &[87, flags, count, descs],
+        ))
+        .unwrap();
+        assert_eq!(&host.memory[24..28], &expected.to_le_bytes());
+        assert_eq!(&host.memory[156..160], &[0; 4]);
+        if flags != 0 {
+            assert_eq!(&host.memory[188..192], &1u32.to_le_bytes());
+        }
+    }
+    let requested = store_words(&mut host, 256, [32, 16, 60, 1, 87, 1, 1, 1]);
+    ready(process.invoke(&mut host, &mut backend, output, 20, &[requested, descs, 0])).unwrap();
+    assert_eq!(&host.memory[128..132], &32u32.to_le_bytes());
+    assert_eq!(&host.memory[156..160], &1u32.to_le_bytes());
+    host.store(284, &[0; 4]);
+    ready(process.invoke(&mut host, &mut backend, output, 20, &[requested, descs, 0])).unwrap();
+    assert_eq!(&host.memory[128..132], &64u32.to_le_bytes());
+    assert_eq!(&host.memory[156..160], &[0; 4]);
+}

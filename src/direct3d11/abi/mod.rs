@@ -203,6 +203,14 @@ pub trait Host {
         Ok(None)
     }
 
+    fn dxgi_stereo_display_modes(
+        &self,
+        _target: dxgi::MonitorTarget,
+        _include_disabled: bool,
+    ) -> Result<Vec<dxgi::DisplayMode>> {
+        Ok(Vec::new())
+    }
+
     fn dxgi_wait_for_vblank(
         &self,
         _target: dxgi::MonitorTarget,

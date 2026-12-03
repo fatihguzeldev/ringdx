@@ -109,12 +109,12 @@ impl Process {
             9 | 20 => {
                 args.count(3)?;
                 let revised = slot == 20;
-                if revised {
+                let stereo = if revised {
                     let bytes = memory::read::<32>(host, args[0])?;
-                    if memory::at_u32(&bytes, 28) != 0 {
-                        return Err(dxgi::Error::NOT_FOUND.into());
-                    }
-                }
+                    memory::at_u32(&bytes, 28) != 0
+                } else {
+                    false
+                };
                 let mut input = read_mode(host, args[0])?;
                 let size = if revised { 32 } else { 28 };
                 memory::validate_output(host, args[1], size)?;
@@ -136,7 +136,14 @@ impl Process {
                 };
                 let output = output_description(host, monitor)?;
                 let current = nominal_mode(output, PixelFormat::Argb8888)?;
-                let mut catalog = display_catalog(host, monitor, output)?;
+                let mut catalog = if stereo {
+                    if !output.attached_to_desktop {
+                        return Err(dxgi::Error::NOT_FOUND.into());
+                    }
+                    host.dxgi_stereo_display_modes(monitor.target(), false)?
+                } else {
+                    display_catalog(host, monitor, output)?
+                };
                 if let Some(device) = &device {
                     catalog.retain(|mode| {
                         mode.format
@@ -162,6 +169,7 @@ impl Process {
                 let mode = dxgi::closest_mode(catalog, input, current)?;
                 let mut bytes = [0; 32];
                 bytes[..28].copy_from_slice(&encode_mode(mode)?);
+                bytes[28..].copy_from_slice(&u32::from(stereo).to_le_bytes());
                 memory::bytes(host, args[1], &bytes[..size])
             }
             10 => {
@@ -354,7 +362,20 @@ fn display_modes(
         return Err(Error::INVALID_CALL);
     }
     let modes = dxgi::matching_modes(display_catalog(host, monitor, output)?, format, flags & 3)?;
-    let count = u32::try_from(modes.len()).map_err(|_| Error::OUT_OF_MEMORY)?;
+    let stereo = if revised && flags & 4 != 0 && output.attached_to_desktop {
+        dxgi::matching_modes(
+            host.dxgi_stereo_display_modes(monitor.target(), flags & 8 != 0)?,
+            format,
+            flags & 3,
+        )?
+    } else {
+        Vec::new()
+    };
+    let total = modes
+        .len()
+        .checked_add(stereo.len())
+        .ok_or(Error::OUT_OF_MEMORY)?;
+    let count = u32::try_from(total).map_err(|_| Error::OUT_OF_MEMORY)?;
     let count_bytes = count.to_le_bytes();
     if args[3] == 0 {
         return memory::bytes(host, args[2], &count_bytes);
@@ -363,8 +384,7 @@ fn display_modes(
         memory::bytes(host, args[2], &count_bytes)?;
         return Err(dxgi::Error::MORE_DATA.into());
     }
-    let length = modes
-        .len()
+    let length = total
         .checked_mul(if revised { 32 } else { 28 })
         .ok_or(Error::OUT_OF_MEMORY)?;
     memory::validate_output(host, args[3], length)?;
@@ -372,10 +392,12 @@ fn display_modes(
     bytes
         .try_reserve_exact(length)
         .map_err(|_| Error::OUT_OF_MEMORY)?;
-    for mode in modes {
-        bytes.extend_from_slice(&encode_mode(mode)?);
-        if revised {
-            bytes.extend_from_slice(&[0; 4]);
+    for (stereo, modes) in [(0u32, modes), (1, stereo)] {
+        for mode in modes {
+            bytes.extend_from_slice(&encode_mode(mode)?);
+            if revised {
+                bytes.extend_from_slice(&stereo.to_le_bytes());
+            }
         }
     }
     host.publish(&[

@@ -6,6 +6,9 @@ pub use adapter::{
     DriverInterface, Factory,
 };
 
+mod keyed;
+pub(crate) use keyed::{KeyedOwner, KeyedState, KeyedWait};
+
 mod fullscreen;
 pub(crate) use fullscreen::FullscreenState;
 pub use fullscreen::{DisplayMode, FrameStatistics, FullscreenLease, ModeChange};

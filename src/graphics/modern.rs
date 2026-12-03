@@ -310,6 +310,14 @@ impl GeometryPipeline {
     }
 
     #[cfg(target_arch = "wasm32")]
+    pub(crate) fn producer_stream(&self) -> Option<u8> {
+        self.rasterized_stream().or_else(|| {
+            let stage = self.stage.shader()?;
+            (0..4).find(|&stream| stage.stream_topology(stream).is_some())
+        })
+    }
+
+    #[cfg(target_arch = "wasm32")]
     pub(crate) fn raster_outputs(&self) -> &[crate::shaders::dxbc::Input] {
         self.rasterized_stream()
             .and_then(|stream| self.stage.stream_outputs(stream))

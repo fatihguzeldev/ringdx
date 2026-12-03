@@ -26,10 +26,36 @@ use crate::{
 use std::rc::{Rc, Weak};
 use wgpu::util::DeviceExt;
 
+pub(in crate::webgpu) mod ordered;
 mod paged;
 
 type Declaration = [[u32; 4]; 129];
 type DemandDeclaration = [[u32; 4]; 135];
+fn stream_declaration(
+    geometry: GeometryDraw<'_>,
+    layout: &StreamOutputLayout,
+) -> DemandDeclaration {
+    let mut declaration = [[0; 4]; 135];
+    let mut next = 0;
+    for (slot, (slot_layout, target)) in
+        layout.slots.iter().zip(geometry.stream_outputs).enumerate()
+    {
+        let Some(slot_layout) = slot_layout else {
+            continue;
+        };
+        declaration[0][slot] = slot_layout.stride;
+        declaration[1][slot] = target.as_ref().map_or(0, |target| target.memory.size());
+        let end = next + slot_layout.components.len();
+        declaration[2 + slot] = [next as u32, end as u32, u32::from(slot_layout.stream), 0];
+        for (index, &[from, to]) in slot_layout.components.iter().enumerate() {
+            let field = next + index;
+            declaration[6 + field / 4][field % 4] = from | (to << 16);
+        }
+        next = end;
+    }
+    declaration
+}
+
 const CURSOR_BYTES: u64 = STREAM_OUTPUT_CURSOR_BYTES as u64;
 const PACKET_OFFSET: u64 = 4 * CURSOR_BYTES + 64;
 const CAPTURE_STATE_BYTES: u64 = 208;
@@ -669,7 +695,7 @@ impl Renderer {
         } else {
             (arguments, offset)
         };
-        let mut declaration: DemandDeclaration = [[0; 4]; 135];
+        let mut declaration = stream_declaration(geometry, layout);
         let measure = u32::from(!draw.pipeline_statistics.is_empty());
         declaration[134][3] = measure;
         let index_source = draw
@@ -683,27 +709,16 @@ impl Renderer {
             })
             .transpose()?
             .flatten();
-        let mut next = 0;
         let mut targets = Vec::new();
         for (slot, (slot_layout, target)) in
             layout.slots.iter().zip(geometry.stream_outputs).enumerate()
         {
-            let Some(slot_layout) = slot_layout else {
+            if slot_layout.is_none() {
                 continue;
-            };
-            declaration[0][slot] = slot_layout.stride;
-            let end = next + slot_layout.components.len();
-            declaration[2 + slot] = [next as u32, end as u32, u32::from(slot_layout.stream), 0];
-            for (index, &[from, to]) in slot_layout.components.iter().enumerate() {
-                // Each of four streams can declare 128 lanes. One word stores both indices.
-                let field = next + index;
-                declaration[6 + field / 4][field % 4] = from | (to << 16);
             }
-            next = end;
             let Some(target) = target else {
                 continue;
             };
-            declaration[1][slot] = target.memory.size();
             targets.push((
                 slot,
                 target,

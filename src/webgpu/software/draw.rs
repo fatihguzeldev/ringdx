@@ -26,7 +26,7 @@ use crate::{
     webgpu::{
         Renderer, Result,
         compute::{capture_buffers, typed},
-        geometry::{Page, PrimitiveAssembly},
+        geometry::{Page, PrimitiveAssembly, stream_output::ordered as ordered_stream},
         modern::{
             CapturedPrimitiveIds, InlineArena, InlineArenaMode,
             textures::{SamplerSettings, SoftwareSampledBindings, raster_samples},
@@ -150,6 +150,7 @@ struct ProgramKey {
     logic: bool,
     ordered_vertices: bool,
     ordered_attachments: bool,
+    ordered_stream: Option<ordered_stream::Layout>,
     inline_vertex: Option<inline::Mode>,
     shared_depth: bool,
     shared_tessellation: bool,
@@ -369,6 +370,16 @@ fn fragment_binding_plan(
     let uavs = draw.pipeline.pixel_uavs.len() as u32;
     let srvs = draw.pipeline.buffer_srvs[1].len() as u32;
     let counters = u32::from(draw.pipeline.pixel_uav_counter_mask() != 0);
+    let stream = if writes_before_raster(draw) {
+        ordered_stream::Layout::for_draw(limits, draw)?
+    } else {
+        None
+    };
+    let storage_texture_count = stream.map_or(0, ordered_stream::Layout::storage_textures)
+        + storage_textures.map_or(0, typed::Inputs::storage_texture_count);
+    if storage_texture_count > limits.max_storage_textures_per_shader_stage {
+        return Err(RenderError::Unsupported);
+    }
     let share_depth = draw.depth.is_some() && has_color_attachment(draw);
     let resident_constant_bytes = draw
         .tessellation
@@ -388,13 +399,15 @@ fn fragment_binding_plan(
         + inline.map_or(0, |mode| mode.storage(draw))
         + u32::from(resident_constant_bytes != 0)
         + u32::from(inline.is_some() && inline_vertex_constant_bytes(draw) != 0)
-        + storage_textures.map_or(0, typed::Inputs::atomic_buffer_count);
+        + storage_textures.map_or(0, typed::Inputs::atomic_buffer_count)
+        + stream.map_or(0, ordered_stream::Layout::storage_buffers);
     let sampled = sampled_resources(draw, inline);
     let uniforms = 1
         + inline.map_or(0, |mode| mode.uniforms(draw))
         + u32::from(draw.pipeline.selects_viewport())
         + storage_textures.map_or(0, typed::Inputs::uniform_count)
-        + u32::from(sampled.uses_texture_metadata());
+        + u32::from(sampled.uses_texture_metadata())
+        + u32::from(stream.is_some());
     let (vertex_declarations, _) = inline::vertex_buffer_inputs(draw);
     let vertex = inline.is_some() && !vertex_declarations.is_empty();
     let force_pages = capture_buffers::requires_individual_paging(
@@ -675,8 +688,9 @@ impl Program {
         let position = outputs
             .iter()
             .find(|input| input.system_value == SystemValue::Position)
-            .ok_or(RenderError::InvalidCall)?
-            .location;
+            .map(|input| input.location)
+            .or_else(|| (!draw.raster_enabled && key.ordered_vertices).then_some(0))
+            .ok_or(RenderError::InvalidCall)?;
         let viewport_output = outputs
             .iter()
             .find(|input| input.system_value == SystemValue::ViewportArrayIndex);
@@ -748,9 +762,7 @@ fn software_select_layer(row: u32) {}"
                     (
                         pipeline.topology,
                         draw.indices.is_some(),
-                        pipeline
-                            .rasterized_stream()
-                            .ok_or(RenderError::InvalidCall)?,
+                        pipeline.producer_stream().ok_or(RenderError::InvalidCall)?,
                     ),
                     (
                         [
@@ -792,7 +804,7 @@ fn software_select_layer(row: u32) {}"
                             (
                                 geometry.pipeline.stage.shader().unwrap().as_ref(),
                                 geometry.pipeline.topology,
-                                geometry.pipeline.rasterized_stream().unwrap(),
+                                geometry.pipeline.producer_stream().unwrap(),
                                 key.buffer_arena[4],
                             )
                         }),
@@ -1286,6 +1298,15 @@ fn write_depth_word(word: u32, value: u32) { write_color_word(word, value); }",
             )
         } else {
             source
+        };
+        let source = if let Some(stream) = key.ordered_stream {
+            let source = source.replace(
+                "/* software_stream_emit */",
+                "_ = dx_capture_emit(count, stream, restart, values);",
+            );
+            format!("{}\n{source}", stream.source())
+        } else {
+            source + "\nfn ordered_stream_begin() {}\nfn ordered_stream_end() {}"
         };
         let source = if key.inline_vertex.is_some() {
             source.replace("captured_arguments", "primitive_page.arguments")
@@ -1827,7 +1848,10 @@ impl Renderer {
             } else {
                 0
             };
-            if geometry.captures_stream_output() && !self.can_encode_geometry_stream(draw) {
+            if geometry.captures_stream_output()
+                && !writes_before_raster(draw)
+                && !self.can_encode_geometry_stream(draw)
+            {
                 return None;
             }
             Some((vertex, workspace_bytes))
@@ -1838,8 +1862,10 @@ impl Renderer {
             let geometry_bytes = if let Some(geometry) = draw.geometry {
                 let pipeline = geometry.pipeline;
                 let shader = pipeline.stage.shader()?;
-                let stream = pipeline.rasterized_stream()?;
-                if (geometry.captures_stream_output() && !self.can_encode_geometry_stream(draw))
+                let stream = pipeline.producer_stream()?;
+                if (geometry.captures_stream_output()
+                    && !writes_before_raster(draw)
+                    && !self.can_encode_geometry_stream(draw))
                     || !shader.supports_composed_raster(pipeline.topology, stream)
                     || !geometry_constants_fit()
                 {
@@ -2118,13 +2144,12 @@ impl Renderer {
         let first_layer = output_layer[1] == 0;
         let inline_vertex = inline_mode.is_some();
         let ordered_vertices = writes_before_raster(draw);
-        if ordered_vertices
-            && (inline_mode.is_none()
-                || output_layer != [0; 2]
-                || draw
-                    .geometry
-                    .is_some_and(|pass| pass.captures_stream_output()))
-        {
+        let ordered_stream = if ordered_vertices {
+            ordered_stream::Layout::for_draw(&self.limits, draw)?
+        } else {
+            None
+        };
+        if ordered_vertices && (inline_mode.is_none() || output_layer != [0; 2]) {
             return Err(RenderError::Unsupported);
         }
         let (corners, strip) = match draw.pipeline.topology {
@@ -2252,7 +2277,8 @@ impl Renderer {
             if !AttachmentArena::supported(self) {
                 return Err(RenderError::Unsupported);
             }
-            let limit = self.limits.max_storage_textures_per_shader_stage;
+            let limit = self.limits.max_storage_textures_per_shader_stage
+                - ordered_stream.map_or(0, ordered_stream::Layout::storage_textures);
             if storage_textures
                 .as_ref()
                 .map_or(0, typed::Inputs::storage_texture_count)
@@ -2346,6 +2372,7 @@ impl Renderer {
             logic: draw.raster.logic_op.is_some(),
             ordered_vertices,
             ordered_attachments: needs_ordered_attachments,
+            ordered_stream,
             storage_layout,
             buffer_arena,
             packed_uavs: packed_uavs.as_ref().map(|plan| plan.layout),
@@ -2678,7 +2705,8 @@ impl Renderer {
             self.geometry_buffer(1, header_bytes + length * edges * program.primitive_bytes)?
         };
         let mut pending_arena = None;
-        let (stream_writes, stage_buffers) = if first_layer
+        let (mut stream_writes, stage_buffers) = if first_layer
+            && !ordered_vertices
             && let Some(arguments) = inline_arguments
             && draw
                 .geometry
@@ -2702,6 +2730,17 @@ impl Renderer {
         } else {
             Default::default()
         };
+        let ordered_stream = ordered_stream
+            .map(|layout| {
+                ordered_stream::Packet::prepare(
+                    self,
+                    &mut encoder,
+                    draw.geometry.unwrap(),
+                    layout,
+                    &program.draw.get_bind_group_layout(ordered_stream::GROUP),
+                )
+            })
+            .transpose()?;
         let inline = inline_mode
             .map(|mode| {
                 inline::DrawBindings::new(
@@ -3121,6 +3160,9 @@ impl Renderer {
                 if let Some(resources) = &fragment_resources {
                     pass.set_bind_group(1, &resources.group, &[]);
                 }
+                if let Some(packet) = &ordered_stream {
+                    packet.bind(&mut pass);
+                }
                 let [x, y, z] = workgroups(tile.bottom - tile.top);
                 let indirect = guarded.as_ref().or_else(|| guarded_tiles.get(&[x, y, z]));
                 if let Some(indirect) = indirect {
@@ -3215,6 +3257,9 @@ impl Renderer {
                 [1, 1],
                 None,
             );
+        }
+        if let Some(packet) = ordered_stream {
+            packet.finish(self, &mut encoder, &mut stream_writes)?;
         }
         if let Some(counters) = &counters {
             counters.transfer(&mut encoder, false);

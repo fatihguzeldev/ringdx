@@ -1448,7 +1448,8 @@ impl Renderer {
         let empty_scissor =
             scissor.is_some_and(|rect| rect.left >= rect.right || rect.top >= rect.bottom);
         let empty_viewport = !selects_viewport && (v.width == 0.0 || v.height == 0.0);
-        if let Some(geometry) = draw.geometry
+        if !ordered_vertices
+            && let Some(geometry) = draw.geometry
             && geometry.pipeline.stream_output().is_some_and(|layout| {
                 layout.rasterized_stream.is_none()
                     || !draw.raster_enabled

@@ -715,8 +715,14 @@ impl ContextState {
             targets: bindings.targets.clone(),
             depth: bindings.depth.clone(),
             pipeline,
-            raster_enabled: bindings.pixel_shader.is_some()
-                || bindings.output.depth_stencil_enabled(),
+            raster_enabled: (bindings.pixel_shader.is_some()
+                || bindings.output.depth_stencil_enabled())
+                && geometry.as_ref().is_none_or(|geometry| {
+                    geometry
+                        .plan
+                        .stream_output()
+                        .is_none_or(|output| output.rasterized_stream.is_some())
+                }),
             geometry,
             tessellation,
             streams,

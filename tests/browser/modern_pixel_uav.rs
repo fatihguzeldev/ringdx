@@ -2266,7 +2266,8 @@ impl Probe {
         use ringdx::{
             direct3d11::{
                 BufferBind, BufferDesc, BufferLayout, BufferUsage, CpuAccess, Device, InputElement,
-                MapMode, OutputUav, OutputUavSlot, Texture2DDesc, TextureBind, TextureUsage,
+                MapMode, OutputUav, OutputUavSlot, StreamOutputElement, StreamOutputTarget,
+                Texture2DDesc, TextureBind, TextureUsage,
             },
             dxgi::{AdapterDesc, Factory},
             graphics::{Cull, modern::{VertexFormat, Viewport}, programmable::Assembly},
@@ -2276,7 +2277,13 @@ impl Probe {
         let device = Device::new(factory.enum_adapter(0).map_err(js)?, renderer);
         let context = device.immediate_context();
         let vertex = device.create_vertex_shader(&modern_shader_bytes::position_only_vertex_shader()).map_err(js)?;
-        let geometry = device.create_geometry_shader(&modern_shader_bytes::layered_atomic_geometry_shader()).map_err(js)?;
+        let bytecode = modern_shader_bytes::layered_atomic_geometry_shader();
+        let output = [StreamOutputElement {
+            semantic: Some("SV_Position"), semantic_index: 0, first_component: 0,
+            components: 4, output_slot: 0,
+        }];
+        let geometry = device.create_geometry_shader_with_stream_output(&bytecode, &output, &[16], true).map_err(js)?;
+        let capture_only = device.create_geometry_shader_with_stream_output(&bytecode, &output, &[16], false).map_err(js)?;
         let pixel = device.create_pixel_shader(&modern_shader_bytes::flat_pixel_shader()).map_err(js)?;
         let input = device.create_input_layout(&[InputElement {
             semantic: "POSITION", semantic_index: 0, format: VertexFormat::Float4,
@@ -2286,6 +2293,10 @@ impl Probe {
         let vertices = device.create_buffer(BufferDesc {
             byte_width: 48, bind: BufferBind::VERTEX, usage: BufferUsage::Immutable,
         }, Some(bytemuck::bytes_of(&points))).map_err(js)?;
+        let streamed = device.create_buffer(BufferDesc {
+            byte_width: 96, bind: BufferBind::STREAM_OUTPUT, usage: BufferUsage::Default,
+        }, None).map_err(js)?;
+        context.set_stream_output_targets(&[Some(StreamOutputTarget { buffer: &streamed, offset: 0 })]).map_err(js)?;
         context.set_input_layout(Some(&input)).map_err(js)?;
         context.set_vertex_buffer(0, Some(&vertices), 16, 0).map_err(js)?;
         context.set_vertex_shader(Some(&vertex)).map_err(js)?;
@@ -2313,6 +2324,8 @@ impl Probe {
         context.begin_pipeline_statistics(&statistics).map_err(js)?;
         context.draw(renderer, 3, 0).map_err(js)?;
         context.end_pipeline_statistics(renderer, &statistics).map_err(js)?;
+        context.set_geometry_shader(Some(&capture_only)).map_err(js)?;
+        context.draw(renderer, 3, 0).map_err(js)?;
         renderer.wait().await.map_err(js)?;
         if renderer.statistics().readbacks != before {
             return Err(js("Ordered array attachment draw mapped its producer packet"));
@@ -2330,8 +2343,20 @@ impl Probe {
         }, None).map_err(js)?;
         context.copy_buffer_with_renderer(renderer, &staging, &counter).map_err(js)?;
         let map = context.map_buffer_with_renderer(renderer, &staging, MapMode::Read).await.map_err(js)?;
-        if map.bytes() != Some(&1u32.to_le_bytes()) {
+        if map.bytes() != Some(&2u32.to_le_bytes()) {
             return Err(js(format!("Layered output repeated the geometry producer: {:?}", map.bytes())));
+        }
+        map.unmap().map_err(js)?;
+        let staging = device.create_buffer(BufferDesc {
+            byte_width: 96, bind: BufferBind(0), usage: BufferUsage::Staging(CpuAccess::Read),
+        }, None).map_err(js)?;
+        context.set_stream_output_targets(&[]).map_err(js)?;
+        context.copy_buffer_with_renderer(renderer, &staging, &streamed).map_err(js)?;
+        let map = context.map_buffer_with_renderer(renderer, &staging, MapMode::Read).await.map_err(js)?;
+        for copy in map.bytes().unwrap().chunks_exact(48) {
+            if copy != bytemuck::bytes_of(&points) {
+                return Err(js(format!("Ordered stream output did not retain the geometry packet: {copy:?}")));
+            }
         }
         map.unmap().map_err(js)?;
         let staging = device.create_texture_2d(Texture2DDesc {

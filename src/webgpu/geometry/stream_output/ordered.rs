@@ -1,0 +1,279 @@
+use super::{
+    CAPTURE_STATE_BYTES, CURSOR_BYTES, DemandCapture, Renderer, Result, State, bind, encode,
+    kernel, paged, stream_declaration,
+};
+use crate::graphics::{
+    RenderError,
+    modern::{BufferMemory, Draw, GeometryDraw, StreamOutputBuffer, StreamOutputLayout},
+};
+use wgpu::util::DeviceExt;
+
+pub(in crate::webgpu) const GROUP: u32 = 2;
+
+#[derive(Clone, Copy, Eq, Hash, PartialEq)]
+pub(in crate::webgpu) struct Layout(u32);
+
+impl Layout {
+    pub(in crate::webgpu) fn for_draw(
+        limits: &wgpu::Limits,
+        draw: &Draw<'_>,
+    ) -> Result<Option<Self>> {
+        let Some(geometry) = draw.geometry.filter(GeometryDraw::captures_stream_output) else {
+            return Ok(None);
+        };
+        if geometry.pipeline.stage.shader().is_none() || limits.max_bind_groups <= GROUP {
+            return Err(RenderError::Unsupported);
+        }
+        let layout = geometry.pipeline.stream_output().unwrap();
+        let mut pages = 0;
+        for (slot, (field, target)) in layout.slots.iter().zip(geometry.stream_outputs).enumerate()
+        {
+            if field.is_some()
+                && let Some(target) = target
+            {
+                let bytes = target.memory.size();
+                if u64::from(bytes).next_multiple_of(4) > limits.max_storage_buffer_binding_size {
+                    if limits.max_texture_dimension_2d < paged::EDGE
+                        || paged::layers(bytes) > limits.max_texture_array_layers
+                    {
+                        return Err(RenderError::Unsupported);
+                    }
+                    pages |= 1 << slot;
+                }
+            }
+        }
+        Ok(Some(Self(pages)))
+    }
+
+    pub(in crate::webgpu) fn storage_textures(self) -> u32 {
+        self.0.count_ones()
+    }
+
+    pub(in crate::webgpu) fn storage_buffers(self) -> u32 {
+        5 - self.storage_textures()
+    }
+
+    pub(in crate::webgpu) fn source(self) -> String {
+        let source = concat!(
+            include_str!("../../../graphics/stream_output_demand.wgsl"),
+            include_str!("../../../shaders/dxbc/wgsl/geometry_stream_output_io.wgsl"),
+            "
+const dx_capture_has_geometry = true;
+fn ordered_stream_begin() { dx_capture_result = dx_capture_state; }
+fn ordered_stream_end() { dx_capture_state = dx_capture_result; }
+",
+        );
+        let source = if self.0 == 0 {
+            source.to_owned()
+        } else {
+            paged::specialize(source.to_owned(), self.0)
+        };
+        source.replace("@group(0)", &format!("@group({GROUP})"))
+    }
+}
+
+struct Target<'a> {
+    slot: usize,
+    target: &'a StreamOutputBuffer,
+    words: wgpu::Buffer,
+    cursor: wgpu::Buffer,
+}
+
+pub(in crate::webgpu) struct Packet<'a> {
+    bound: wgpu::BindGroup,
+    state: wgpu::Buffer,
+    targets: Vec<Target<'a>>,
+    layout: &'a StreamOutputLayout,
+    queries: &'a [crate::graphics::modern::StreamOutputQueryScope],
+    pages: u32,
+}
+
+impl<'a> Packet<'a> {
+    pub(in crate::webgpu) fn prepare(
+        renderer: &mut Renderer,
+        encoder: &mut wgpu::CommandEncoder,
+        geometry: GeometryDraw<'a>,
+        layout: Layout,
+        group_layout: &wgpu::BindGroupLayout,
+    ) -> Result<Self> {
+        let streams = geometry
+            .pipeline
+            .stream_output()
+            .ok_or(RenderError::InvalidCall)?;
+        let declaration = stream_declaration(geometry, streams);
+        let declaration = renderer
+            .device
+            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("Direct3D ordered stream-output layout"),
+                contents: bytemuck::cast_slice(&declaration),
+                usage: wgpu::BufferUsages::UNIFORM,
+            });
+        let mut targets = Vec::new();
+        for (slot, target) in geometry.stream_outputs.iter().enumerate() {
+            if streams.slots[slot].is_none() {
+                continue;
+            }
+            if let Some(target) = target {
+                let words = renderer.realize_buffer_memory(&target.memory)?;
+                let cursor = renderer.realize_buffer_memory(&target.cursor)?;
+                targets.push(Target {
+                    slot,
+                    target,
+                    words,
+                    cursor,
+                });
+            }
+        }
+        let demand = renderer
+            .geometry
+            .stream_output
+            .get_or_insert_with(|| State::new(&renderer.device))
+            .demand
+            .get_or_insert_with(|| DemandCapture::new(&renderer.device));
+        let state = demand.state.clone();
+        encoder.clear_buffer(&state, 0, Some(CAPTURE_STATE_BYTES));
+        let mut bindings = [state.as_entire_binding(), declaration.as_entire_binding()]
+            .into_iter()
+            .enumerate()
+            .map(|(binding, resource)| wgpu::BindGroupEntry {
+                binding: binding as u32,
+                resource,
+            })
+            .collect::<Vec<_>>();
+        for (slot, (dummy, cached)) in demand.dummy.iter().zip(&mut demand.paged).enumerate() {
+            let resource = if let Some(target) = targets.iter().find(|target| target.slot == slot) {
+                encoder.copy_buffer_to_buffer(
+                    &target.cursor,
+                    0,
+                    &state,
+                    slot as u64 * CURSOR_BYTES,
+                    CURSOR_BYTES,
+                );
+                if layout.0 & (1 << slot) != 0 {
+                    let output =
+                        paged::Output::get(cached, &renderer.device, target.target.memory.size());
+                    wgpu::BindingResource::TextureView(&output.view)
+                } else {
+                    target.words.as_entire_binding()
+                }
+            } else {
+                dummy.as_entire_binding()
+            };
+            bindings.push(wgpu::BindGroupEntry {
+                binding: slot as u32 + 2,
+                resource,
+            });
+        }
+        let bound = renderer
+            .device
+            .create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("Direct3D ordered stream-output"),
+                layout: group_layout,
+                entries: &bindings,
+            });
+        Ok(Self {
+            bound,
+            state,
+            targets,
+            layout: streams,
+            queries: geometry.queries,
+            pages: layout.0,
+        })
+    }
+
+    pub(in crate::webgpu) fn bind(&self, pass: &mut wgpu::ComputePass<'_>) {
+        pass.set_bind_group(GROUP, &self.bound, &[]);
+    }
+
+    pub(in crate::webgpu) fn finish(
+        self,
+        renderer: &mut Renderer,
+        encoder: &mut wgpu::CommandEncoder,
+        writes: &mut Vec<BufferMemory>,
+    ) -> Result<()> {
+        let queries = self
+            .queries
+            .iter()
+            .map(|query| {
+                renderer
+                    .realize_buffer_memory(&query.memory)
+                    .map(|buffer| (query, buffer))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let demand = renderer
+            .geometry
+            .stream_output
+            .as_mut()
+            .unwrap()
+            .demand
+            .as_mut()
+            .unwrap();
+        for Target {
+            slot,
+            target,
+            words,
+            cursor,
+        } in self.targets
+        {
+            if self.pages & (1 << slot) != 0 {
+                let copy = demand
+                    .copy_paged
+                    .get_or_insert_with(|| paged::CopyOutput::new(&renderer.device));
+                copy.encode(
+                    &renderer.device,
+                    encoder,
+                    paged::Transfer {
+                        layout: self.layout,
+                        slot,
+                        output: demand.paged[slot].as_ref().unwrap(),
+                        capture: &self.state,
+                        cursor: &cursor,
+                        buffer: &words,
+                        bytes: target.memory.size(),
+                    },
+                );
+            }
+            encoder.copy_buffer_to_buffer(
+                &self.state,
+                slot as u64 * CURSOR_BYTES,
+                &cursor,
+                0,
+                CURSOR_BYTES,
+            );
+            writes.extend([target.memory.clone(), target.cursor.clone()]);
+        }
+        for (query, buffer) in queries {
+            let pipeline = demand.queries[usize::from(query.overflow)].get_or_insert_with(|| {
+                kernel(
+                    &renderer.device,
+                    "Direct3D ordered stream-output queries",
+                    concat!(
+                        include_str!("../../../graphics/stream_output_demand.wgsl"),
+                        include_str!("demand_query.wgsl"),
+                    ),
+                    if query.overflow {
+                        "accumulate_overflow"
+                    } else {
+                        "accumulate_statistics"
+                    },
+                    None,
+                )
+            });
+            let params = renderer
+                .device
+                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("Direct3D ordered stream-output query stream"),
+                    contents: bytemuck::bytes_of(&[u32::from(query.stream.unwrap_or(4)), 0, 0, 0]),
+                    usage: wgpu::BufferUsages::UNIFORM,
+                });
+            let group = bind(
+                &renderer.device,
+                &pipeline.get_bind_group_layout(0),
+                [&self.state, &buffer, &params],
+            );
+            encode(encoder, pipeline, &group, [1, 1]);
+            writes.push(query.memory.clone());
+        }
+        Ok(())
+    }
+}

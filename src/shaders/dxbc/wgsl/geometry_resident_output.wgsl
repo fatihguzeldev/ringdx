@@ -8,6 +8,7 @@ fn geom_finish(_invocation: u32, _count: u32) {}
 
 fn geom_emit(_invocation: u32, count: u32, stream: u32, restart: bool,
              values: ptr<function, DemandOutputs>) -> u32 {
+    /* software_stream_emit */
     // A geometry shader with multiple streams can emit only points.
     if stream != GEOMETRY_RASTER_STREAM {
         geometry_other_primitives++;

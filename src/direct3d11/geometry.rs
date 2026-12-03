@@ -327,21 +327,29 @@ pub(super) fn link(
         None
     };
     #[cfg(target_arch = "wasm32")]
-    let resident = program
+    let stream = program
         .stream_output
         .as_ref()
-        .map_or(Some(0), |layout| layout.rasterized_stream)
-        .and_then(|stream| match stage.shader() {
-            Some(shader) if shader.supports_resident_raster(vertex, topology, stream) => Some(
-                modern::ResidentRasterStages::new(vertex, [shader.sampled_resources()], pixel),
-            ),
-            None if matches!(topology, InputTopology::Adjacency(_))
-                && vertex.supports_software_inline_vertex() =>
-            {
-                Some(modern::ResidentRasterStages::new(vertex, [], pixel))
-            }
-            _ => None,
-        });
+        .map_or(Some(0), |layout| layout.rasterized_stream);
+    #[cfg(target_arch = "wasm32")]
+    let stream = stream.or_else(|| {
+        let shader = stage.shader()?;
+        (shader.uav_shader().is_some() || vertex.has_unordered_access())
+            .then(|| (0..4).find(|&stream| shader.stream_topology(stream).is_some()))
+            .flatten()
+    });
+    #[cfg(target_arch = "wasm32")]
+    let resident = stream.and_then(|stream| match stage.shader() {
+        Some(shader) if shader.supports_resident_raster(vertex, topology, stream) => Some(
+            modern::ResidentRasterStages::new(vertex, [shader.sampled_resources()], pixel),
+        ),
+        None if matches!(topology, InputTopology::Adjacency(_))
+            && vertex.supports_software_inline_vertex() =>
+        {
+            Some(modern::ResidentRasterStages::new(vertex, [], pixel))
+        }
+        _ => None,
+    });
     Ok((
         raster,
         modern::GeometryPipeline {

@@ -594,7 +594,7 @@ pub struct Pipeline {
     pub(crate) pixel_uavs: Vec<crate::shaders::dxbc::StorageUse>,
     pub(crate) buffer_srvs: [Vec<crate::shaders::dxbc::StorageUse>; 2],
     pub(crate) pixel_storage_textures: Vec<crate::shaders::dxbc::StorageTextureUse>,
-    pub(crate) pixel_counter_mask: u8,
+    pub(crate) pixel_counter_mask: u64,
     pub(crate) writes_depth: bool,
     pub(crate) writes_coverage: bool,
     pub(crate) reads_coverage: bool,
@@ -779,7 +779,7 @@ impl Pipeline {
         self.force_early_depth_stencil
     }
 
-    pub fn pixel_uav_counter_mask(&self) -> u8 {
+    pub fn pixel_uav_counter_mask(&self) -> u64 {
         self.pixel_counter_mask
     }
 

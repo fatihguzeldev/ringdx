@@ -3,7 +3,7 @@ use crate::{
     graphics::{RenderError, modern::StorageTexture},
     shaders::dxbc::{
         AtomicTexturePages, STORAGE_TEXTURE_ATOMIC_DATA_BASE, STORAGE_TEXTURE_ATOMIC_MAX_BUFFERS,
-        StorageTextureUse, atomic_texture_buffer_count,
+        StorageTextureUse, UAV_SLOTS, atomic_texture_buffer_count,
     },
 };
 
@@ -30,16 +30,28 @@ pub(super) fn pack_layers(layers: &[usize], limit: usize) -> Option<Vec<usize>> 
 }
 
 // Each shader slot gets its shape, pitch, word offset and page row count.
-pub(super) type Metadata = [[u32; 4]; 16];
+pub(super) type Metadata = [[u32; 4]; UAV_SLOTS * 2];
 
-#[derive(Default)]
 pub(super) struct Plan {
     pub(super) groups: AtomicTexturePages,
-    offsets: [u64; 8],
-    pitches: [u32; 8],
-    texel_bytes: [u32; 8],
-    page_rows: [u32; 8],
+    offsets: [u64; UAV_SLOTS],
+    pitches: [u32; UAV_SLOTS],
+    texel_bytes: [u32; UAV_SLOTS],
+    page_rows: [u32; UAV_SLOTS],
     sizes: Vec<u64>,
+}
+
+impl Default for Plan {
+    fn default() -> Self {
+        Self {
+            groups: [None; UAV_SLOTS],
+            offsets: [0; UAV_SLOTS],
+            pitches: [0; UAV_SLOTS],
+            texel_bytes: [0; UAV_SLOTS],
+            page_rows: [0; UAV_SLOTS],
+            sizes: Vec::new(),
+        }
+    }
 }
 
 impl Plan {
@@ -222,7 +234,7 @@ impl Arena {
     pub(super) fn new(
         renderer: &Renderer,
         plan: &Plan,
-        views: &[Option<StorageTexture<'_>>; 8],
+        views: &[Option<StorageTexture<'_>>; UAV_SLOTS],
         bindings: &[StorageTextureUse],
         metadata: &mut Metadata,
     ) -> Self {
@@ -243,8 +255,8 @@ impl Arena {
         let mut planes = Vec::new();
         let mut compact = Vec::new();
         let mut raw = Vec::new();
-        let writable = bindings.iter().fold(0u8, |mask, binding| {
-            mask | (u8::from(binding.write) << binding.slot)
+        let writable = bindings.iter().fold(0u64, |mask, binding| {
+            mask | (u64::from(binding.write) << binding.slot)
         });
         for (slot, group) in plan.groups.into_iter().enumerate() {
             let Some([first, _]) = group else { continue };

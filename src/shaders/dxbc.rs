@@ -153,6 +153,42 @@ pub(crate) const EXTENDED_STAGE_SRV_GROUP: u32 = 1;
 pub(crate) const EXTENDED_STAGE_SRV_ARENA: u32 = 152;
 pub(crate) const BUFFER_SRV_PAGE_EDGE: u32 = 4096;
 pub(crate) const BUFFER_SRV_SLOTS: usize = 128;
+pub(crate) const LEGACY_UAV_SLOTS: usize = 8;
+pub(crate) const UAV_SLOTS: usize = 64;
+pub(crate) const COMPUTE_UAV_ARENA_BASE: u32 = 224;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+pub(crate) struct PackedUavs {
+    pub banks: [u8; UAV_SLOTS],
+    pub count: u8,
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) struct ComputeStorageLayout<'a> {
+    pub packed_srvs: bool,
+    pub packed_constants: u32,
+    pub paged: bool,
+    pub ordered_atomics: bool,
+    pub packed_uavs: Option<&'a PackedUavs>,
+    pub formats: Option<&'a [Option<StorageTextureFormat>; UAV_SLOTS]>,
+    pub atomic_groups: &'a AtomicTexturePages,
+}
+
+pub(crate) const fn pixel_uav_binding(slot: u32) -> u32 {
+    if slot < LEGACY_UAV_SLOTS as u32 {
+        PIXEL_UAV_BINDING_BASE + slot
+    } else {
+        920 + slot - LEGACY_UAV_SLOTS as u32
+    }
+}
+
+pub(crate) const fn storage_texture_binding(base: u32, slot: u32) -> u32 {
+    if base == PIXEL_STORAGE_TEXTURE_BASE && slot >= LEGACY_UAV_SLOTS as u32 {
+        780 + slot - LEGACY_UAV_SLOTS as u32
+    } else {
+        base + slot
+    }
+}
 
 #[cfg(target_arch = "wasm32")]
 pub(crate) use wgsl::{emit_capture_buffer_srvs, pack_stage_buffer_srvs};
@@ -160,7 +196,7 @@ pub const STORAGE_COUNTERS_BINDING: u32 = 151;
 pub(crate) const COHERENT_GROUPS_BINDING: u32 = 154;
 
 const CAPTURE_INPUT_SLOT: u32 = BUFFER_SRV_SLOTS as u32;
-const CAPTURE_INPUT_BOUNDS: u32 = BUFFER_SRV_SLOTS as u32 + 8;
+const CAPTURE_INPUT_BOUNDS: u32 = (BUFFER_SRV_SLOTS + UAV_SLOTS) as u32;
 pub(crate) const COMPUTE_BOUNDS_COUNT: usize = CAPTURE_INPUT_BOUNDS as usize + 1;
 const CAPTURE_INPUT_BINDING: u32 = 153;
 pub(crate) const CAPTURE_SRV_ARENA_BINDING: u32 = 152;
@@ -215,6 +251,9 @@ impl StorageUse {
     pub const fn binding(self) -> u32 {
         match self.bounds_index() {
             CAPTURE_INPUT_BOUNDS => CAPTURE_INPUT_BINDING,
+            index if index >= (BUFFER_SRV_SLOTS + LEGACY_UAV_SLOTS) as u32 => {
+                160 + index - (BUFFER_SRV_SLOTS + LEGACY_UAV_SLOTS) as u32
+            }
             index => 14 + index,
         }
     }
@@ -231,7 +270,7 @@ pub(crate) const STORAGE_TEXTURE_ATOMIC_DATA_BASE: u32 = PIXEL_BUFFER_PAGES_BIND
 pub(crate) const STORAGE_TEXTURE_ATOMIC_MAX_BUFFERS: usize = 128;
 pub(crate) const STORAGE_TEXTURE_METADATA: u32 =
     STORAGE_TEXTURE_ATOMIC_DATA_BASE + STORAGE_TEXTURE_ATOMIC_MAX_BUFFERS as u32;
-pub(crate) type AtomicTexturePages = [Option<[u8; 2]>; 8];
+pub(crate) type AtomicTexturePages = [Option<[u8; 2]>; UAV_SLOTS];
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
@@ -298,7 +337,7 @@ pub struct ComputeShader {
     #[cfg(target_arch = "wasm32")]
     compute_entry: Option<std::ops::Range<usize>>,
     #[cfg(target_arch = "wasm32")]
-    ordered_workgroup: Option<Box<Shader>>,
+    variant_program: Option<Box<Shader>>,
     storage_textures: Vec<StorageTextureUse>,
     workgroup_size: [u32; 3],
     workgroup_storage_bytes: u32,
@@ -349,14 +388,14 @@ impl ComputeShader {
             input,
             output,
         };
-        let (mut source, _srv_source, _compute_entry) = wgsl::emit_compute(&shader, false);
+        let (mut source, _srv_source, _compute_entry) = wgsl::emit_compute(&shader, false, None);
         #[cfg(target_arch = "wasm32")]
         let storage_suffix = source.len();
         wgsl::emit_storage_textures(
             &mut source,
             &shader.program.storage_textures,
-            &[None; 8],
-            &[None; 8],
+            &[None; UAV_SLOTS],
+            &[None; UAV_SLOTS],
             [STORAGE_TEXTURE_GROUP, 0],
         );
         Ok(Self {
@@ -387,12 +426,17 @@ impl ComputeShader {
             #[cfg(target_arch = "wasm32")]
             compute_entry: _compute_entry,
             #[cfg(target_arch = "wasm32")]
-            ordered_workgroup: (shader.program.workgroup_size != Some([1; 3])
+            variant_program: ((shader.program.workgroup_size != Some([1; 3])
                 && shader
                     .program
                     .storage_textures
                     .iter()
                     .any(|usage| usage.atomic()))
+                || shader
+                    .program
+                    .storage
+                    .iter()
+                    .any(|storage| storage.access == StorageAccess::ReadWrite))
             .then(|| Box::new(shader.clone())),
             workgroup_size: shader.program.workgroup_size.unwrap(),
             uses_texture_load: shader.uses_texture_load(),
@@ -432,35 +476,38 @@ impl ComputeShader {
     pub(crate) fn physical_storage(
         &self,
         packed_srvs: bool,
+        packed_uavs: bool,
     ) -> impl Iterator<Item = StorageUse> + '_ {
         self.storage
             .iter()
             .copied()
             .enumerate()
             .filter_map(move |(index, buffer)| {
-                (!packed_srvs
-                    || index < self.buffer_srvs.first
-                    || buffer.access != StorageAccess::ReadOnly)
-                    .then_some(buffer)
+                let packed = match buffer.access {
+                    StorageAccess::ReadOnly => packed_srvs && index >= self.buffer_srvs.first,
+                    StorageAccess::ReadWrite => packed_uavs,
+                };
+                (!packed).then_some(buffer)
             })
     }
 
     #[cfg(target_arch = "wasm32")]
-    pub(crate) fn source_with_storage(
-        &self,
-        packed_srvs: bool,
-        packed_constants: u32,
-        paged: bool,
-        ordered_atomics: bool,
-        formats: Option<&[Option<StorageTextureFormat>; 8]>,
-        atomic_groups: &AtomicTexturePages,
-    ) -> String {
-        let ordered_source = self
-            .ordered_workgroup
+    pub(crate) fn source_with_storage(&self, layout: ComputeStorageLayout<'_>) -> String {
+        let ComputeStorageLayout {
+            packed_srvs,
+            packed_constants,
+            paged,
+            ordered_atomics,
+            packed_uavs,
+            formats,
+            atomic_groups,
+        } = layout;
+        let variant = self
+            .variant_program
             .as_deref()
-            .filter(|_| ordered_atomics)
-            .map(|shader| wgsl::emit_compute(shader, true));
-        let (shader_body, srv_range, entry) = match &ordered_source {
+            .filter(|_| ordered_atomics || packed_uavs.is_some())
+            .map(|shader| wgsl::emit_compute(shader, ordered_atomics, packed_uavs));
+        let (shader_body, srv_range, entry) = match &variant {
             Some((body, srv, entry)) => (body.as_str(), srv, entry),
             None => {
                 let end = if formats.is_some() {
@@ -549,7 +596,7 @@ impl ComputeShader {
         if self.workgroup_size == [1; 3] {
             Some(self.workgroup_storage_bytes)
         } else {
-            self.ordered_workgroup
+            self.variant_program
                 .as_deref()
                 .map(wgsl::ordered_compute_storage_bytes)
         }
@@ -1018,7 +1065,7 @@ impl Shader {
                 #[cfg(target_arch = "wasm32")]
                 compute_entry: None,
                 #[cfg(target_arch = "wasm32")]
-                ordered_workgroup: None,
+                variant_program: None,
                 storage_textures: Vec::new(),
             },
             input_registers: input_registers as u32,
@@ -1175,6 +1222,16 @@ impl Shader {
             output,
             program,
         })
+    }
+
+    pub(crate) fn uses_extended_uav_slots(&self) -> bool {
+        self.program.storage.iter().any(|binding| {
+            binding.access == StorageAccess::ReadWrite && binding.slot >= LEGACY_UAV_SLOTS as u32
+        }) || self
+            .program
+            .storage_textures
+            .iter()
+            .any(|binding| binding.slot >= LEGACY_UAV_SLOTS as u32)
     }
 
     pub fn version(&self) -> (u8, u8) {
@@ -1422,8 +1479,8 @@ fn emit_pixel_storage_fallback(source: &mut String, pixel: &Shader) {
         wgsl::emit_storage_textures(
             source,
             &pixel.program.storage_textures,
-            &[None; 8],
-            &[None; 8],
+            &[None; UAV_SLOTS],
+            &[None; UAV_SLOTS],
             [SAMPLED_RESOURCE_GROUP, PIXEL_STORAGE_TEXTURE_BASE],
         );
     }
@@ -1433,7 +1490,7 @@ fn emit_pixel_storage_fallback(source: &mut String, pixel: &Shader) {
 pub(crate) fn specialize_pixel_storage(
     source: &str,
     bindings: &[StorageTextureUse],
-    formats: &[Option<StorageTextureFormat>; 8],
+    formats: &[Option<StorageTextureFormat>; UAV_SLOTS],
     atomic_groups: &AtomicTexturePages,
     group: u32,
 ) -> String {
@@ -1467,7 +1524,7 @@ pub struct Pipeline {
     pixel_uavs: Vec<StorageUse>,
     raster_buffer_srvs: [Vec<StorageUse>; 2],
     pixel_storage_textures: Vec<StorageTextureUse>,
-    pixel_counter_mask: u8,
+    pixel_counter_mask: u64,
     writes_depth: bool,
     writes_coverage: bool,
     reads_coverage: bool,
@@ -1660,7 +1717,7 @@ impl Pipeline {
         self.pixel_target_components
     }
 
-    pub fn pixel_uav_counter_mask(&self) -> u8 {
+    pub fn pixel_uav_counter_mask(&self) -> u64 {
         self.pixel_counter_mask
     }
 

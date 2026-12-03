@@ -51,7 +51,9 @@ impl Orders {
 // Only spill-sized views can move. Multi-page views reserve contiguous pages
 // before this search, and their unused bytes can still hold small views.
 pub(super) fn exact(items: &[Item], occupied: &[u64], limit: u64) -> Option<Vec<(usize, u64)>> {
-    assert!(items.len() <= 8);
+    if items.len() > 8 {
+        return best_fit(items, occupied, limit);
+    }
     let count = 1 << items.len();
     let full = count - 1;
     let mut costs = vec![(usize::MAX, u64::MAX); count];
@@ -123,4 +125,37 @@ pub(super) fn exact(items: &[Item], occupied: &[u64], limit: u64) -> Option<Vec<
         remaining ^= mask;
     }
     Some(output)
+}
+
+fn best_fit(items: &[Item], occupied: &[u64], limit: u64) -> Option<Vec<(usize, u64)>> {
+    let mut order: Vec<_> = (0..items.len()).collect();
+    order.sort_unstable_by_key(|&index| std::cmp::Reverse(items[index].bytes));
+    let mut used = occupied.to_vec();
+    let mut placements = vec![(0, 0); items.len()];
+    for index in order {
+        let item = items[index];
+        if item.bytes > limit {
+            return None;
+        }
+        let existing = used
+            .iter()
+            .enumerate()
+            .filter_map(|(group, extent)| {
+                let aligned = extent.checked_next_multiple_of(item.alignment)?;
+                let end = aligned.checked_add(item.bytes)?;
+                (end <= limit).then_some((limit - end, group, aligned))
+            })
+            .min();
+        let (group, offset) = existing.map_or_else(
+            || {
+                let group = used.len();
+                used.push(0);
+                (group, 0)
+            },
+            |(_, group, offset)| (group, offset),
+        );
+        used[group] = offset + item.bytes;
+        placements[index] = (group, offset);
+    }
+    Some(placements)
 }

@@ -8,6 +8,99 @@ pub(super) struct View<F> {
 }
 
 pub(super) fn pack<F: Copy + Eq>(
+    views: &[Option<View<F>>; crate::shaders::dxbc::UAV_SLOTS],
+    layer_limit: usize,
+    merges: u32,
+) -> Option<(u64, Vec<u64>)> {
+    let slots: Vec<_> = views
+        .iter()
+        .enumerate()
+        .filter_map(|(slot, view)| view.map(|view| (slot, view)))
+        .collect();
+    if slots.len() <= 8 {
+        let packed = std::array::from_fn(|index| slots.get(index).map(|(_, view)| *view));
+        let (bytes, groups) = exact(&packed, layer_limit, merges)?;
+        return Some((
+            bytes,
+            groups
+                .into_iter()
+                .map(|group| {
+                    slots
+                        .iter()
+                        .enumerate()
+                        .fold(0, |result, (index, (slot, _))| {
+                            result | (u64::from(group & (1 << index) != 0) << slot)
+                        })
+                })
+                .collect(),
+        ));
+    }
+    greedy(&slots, layer_limit, merges)
+}
+
+fn greedy<F: Copy + Eq>(
+    views: &[(usize, View<F>)],
+    layer_limit: usize,
+    merges: u32,
+) -> Option<(u64, Vec<u64>)> {
+    let mut groups: Vec<_> = views
+        .iter()
+        .map(|(slot, view)| (1u64 << slot, *view))
+        .collect();
+    for _ in 0..merges {
+        let mut best = None;
+        for (start, (_, first)) in groups.iter().enumerate() {
+            for (end, (_, second)) in groups.iter().enumerate().skip(start + 1) {
+                if first.format != second.format || first.layers + second.layers > layer_limit {
+                    continue;
+                }
+                let shape = View {
+                    width: first.width.max(second.width),
+                    height: first.height.max(second.height),
+                    layers: first.layers + second.layers,
+                    ..*first
+                };
+                let cost = bytes(shape)
+                    - (if groups[start].0.count_ones() > 1 {
+                        bytes(*first)
+                    } else {
+                        0
+                    })
+                    - (if groups[end].0.count_ones() > 1 {
+                        bytes(*second)
+                    } else {
+                        0
+                    });
+                if best
+                    .as_ref()
+                    .is_none_or(|(minimum, _, _, _)| cost < *minimum)
+                {
+                    best = Some((cost, start, end, shape));
+                }
+            }
+        }
+        let (_, start, end, shape) = best?;
+        let (mask, _) = groups.remove(end);
+        groups[start] = (groups[start].0 | mask, shape);
+    }
+    let (bytes, masks) = groups
+        .into_iter()
+        .filter(|(mask, _)| mask.count_ones() > 1)
+        .fold((0, Vec::new()), |(amount, mut result), (mask, view)| {
+            result.push(mask);
+            (amount + bytes(view), result)
+        });
+    Some((bytes, masks))
+}
+
+fn bytes<F>(view: View<F>) -> u64 {
+    u64::from(view.width)
+        * u64::from(view.height)
+        * view.layers as u64
+        * u64::from(view.texel_bytes)
+}
+
+fn exact<F: Copy + Eq>(
     views: &[Option<View<F>>; 8],
     layer_limit: usize,
     merges: u32,

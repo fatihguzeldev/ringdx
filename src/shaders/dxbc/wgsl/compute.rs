@@ -2,10 +2,11 @@ use super::{
     BITS, Registers, emit_constants, emit_numeric_helpers, emit_program, lane, source_bits,
 };
 use crate::shaders::dxbc::{
-    AtomicTexturePages, BUFFER_SRV_SLOTS, COMPUTE_BOUNDS_COUNT, EXTENDED_STAGE_SRV_GROUP,
-    STORAGE_BOUNDS_BINDING, STORAGE_COUNTERS_BINDING, STORAGE_TEXTURE_ATOMIC_DATA_BASE,
-    STORAGE_TEXTURE_METADATA, Shader, Stage, StorageAccess, StorageKind, StorageTextureFormat,
-    StorageTextureUse, StorageUse, TextureComponent, TextureDimension, atomic_texture_buffer_count,
+    AtomicTexturePages, BUFFER_SRV_SLOTS, COMPUTE_BOUNDS_COUNT, COMPUTE_UAV_ARENA_BASE,
+    EXTENDED_STAGE_SRV_GROUP, PackedUavs, STORAGE_BOUNDS_BINDING, STORAGE_COUNTERS_BINDING,
+    STORAGE_TEXTURE_ATOMIC_DATA_BASE, STORAGE_TEXTURE_METADATA, Shader, Stage, StorageAccess,
+    StorageKind, StorageTextureFormat, StorageTextureUse, StorageUse, TextureComponent,
+    TextureDimension, UAV_SLOTS, atomic_texture_buffer_count,
     tokens::{AtomicOp, ComputeInput, Register, Source, Storage},
 };
 use std::fmt::Write;
@@ -114,7 +115,7 @@ fn emit_storage_buffer(
     let (group, physical, index) = if stage == Stage::Pixel {
         (
             pixel_group,
-            crate::shaders::dxbc::PIXEL_UAV_BINDING_BASE + storage.slot,
+            crate::shaders::dxbc::pixel_uav_binding(storage.slot),
             storage.slot,
         )
     } else {
@@ -388,7 +389,7 @@ pub(super) fn emit_pixel_buffer_arena(
     writeln!(
         result,
         "@group({group}) @binding({PIXEL_UAV_BOUNDS_BINDING}) var<uniform> cs_bounds: array<{BITS}, {}>;",
-        BUFFER_SRV_SLOTS + 8
+        BUFFER_SRV_SLOTS + UAV_SLOTS
     ).unwrap();
     let atomics = atomic::uses(shader);
     for &storage in &shader.program.storage {
@@ -666,7 +667,13 @@ pub(super) fn emit_storage_bindings(result: &mut String, shader: &Shader, pixel_
         .iter()
         .any(|usage| usage.access == StorageAccess::ReadWrite)
     {
-        emit_storage_bindings_with_atomics(result, shader, pixel_group, &atomic::uses(shader));
+        emit_storage_bindings_with_atomics(
+            result,
+            shader,
+            pixel_group,
+            &atomic::uses(shader),
+            None,
+        );
         if uses_counters(shader) {
             emit_counter_bindings(
                 result,
@@ -683,6 +690,7 @@ fn emit_storage_bindings_with_atomics(
     shader: &Shader,
     pixel_group: u32,
     atomics: &atomic::Uses,
+    packed_uavs: Option<&PackedUavs>,
 ) -> std::ops::Range<usize> {
     let program = &shader.program;
     let mut srv_source_start = None;
@@ -691,7 +699,7 @@ fn emit_storage_bindings_with_atomics(
             (
                 pixel_group,
                 crate::shaders::dxbc::PIXEL_UAV_BOUNDS_BINDING,
-                8,
+                UAV_SLOTS,
             )
         } else {
             (0, STORAGE_BOUNDS_BINDING, COMPUTE_BOUNDS_COUNT)
@@ -701,6 +709,12 @@ fn emit_storage_bindings_with_atomics(
             "@group({group}) @binding({binding}) var<uniform> cs_bounds: array<{BITS}, {slots}>;"
         )
         .unwrap();
+        if let Some(packed) = packed_uavs {
+            for bank in 0..u32::from(packed.count) {
+                let binding = COMPUTE_UAV_ARENA_BASE + bank;
+                writeln!(result, "@group(0) @binding({binding}) var<storage, read_write> cs_uav_arena{bank}: array<atomic<u32>>;").unwrap();
+            }
+        }
         let (writable, readable) = (
             program
                 .storage
@@ -721,18 +735,36 @@ fn emit_storage_bindings_with_atomics(
             }
             let binding = storage.binding();
             let operations = atomics.get(&Some(binding));
-            emit_storage_buffer(
-                result,
-                storage,
-                operations.is_some(),
-                shader.stage,
-                pixel_group,
-            );
+            let data = if let Some(packed) =
+                packed_uavs.filter(|_| storage.access == StorageAccess::ReadWrite)
+            {
+                let bank = packed.banks[storage.slot as usize];
+                let data = format!("cs_uav_arena{bank}");
+                emit_access(
+                    result,
+                    &binding.to_string(),
+                    (&data, false),
+                    &format!("cs_bounds[{}]", storage.bounds_index()),
+                    storage.kind,
+                    true,
+                    true,
+                );
+                data
+            } else {
+                emit_storage_buffer(
+                    result,
+                    storage,
+                    operations.is_some(),
+                    shader.stage,
+                    pixel_group,
+                );
+                format!("cs_buffer{binding}")
+            };
             if let Some(operations) = operations {
                 atomic::emit(
                     result,
                     &binding.to_string(),
-                    &format!("cs_buffer{binding}"),
+                    &data,
                     operations.iter().copied(),
                 );
             }
@@ -752,7 +784,7 @@ fn uses_counters(shader: &Shader) -> bool {
 fn emit_counter_bindings(result: &mut String, group: u32, binding: u32, bounds_index: u32) {
     writeln!(
         result,
-        "@group({group}) @binding({binding}) var<storage, read_write> cs_counters: array<atomic<u32>, 8>;"
+        "@group({group}) @binding({binding}) var<storage, read_write> cs_counters: array<atomic<u32>, {UAV_SLOTS}>;"
     )
     .unwrap();
     emit_counter_access(result, "cs_counters", bounds_index);
@@ -776,6 +808,7 @@ fn cs_decrement(slot: u32) -> u32 {{
 pub(in crate::shaders::dxbc) fn emit_compute(
     shader: &Shader,
     ordered_images: bool,
+    packed_uavs: Option<&PackedUavs>,
 ) -> (
     String,
     std::ops::Range<usize>,
@@ -786,7 +819,8 @@ pub(in crate::shaders::dxbc) fn emit_compute(
     let mut result = String::new();
     emit_constants(&mut result, shader);
     super::textures::emit(&mut result, &[shader], shader.uses_texture_load());
-    let srv_source = emit_storage_bindings_with_atomics(&mut result, shader, 0, &atomics);
+    let srv_source =
+        emit_storage_bindings_with_atomics(&mut result, shader, 0, &atomics, packed_uavs);
     if uses_counters(shader) {
         emit_counter_bindings(&mut result, 0, STORAGE_COUNTERS_BINDING, 128);
     }
@@ -995,7 +1029,7 @@ pub(super) fn load_image(sources: &[Source], registers: Registers) -> String {
 pub(in crate::shaders::dxbc) fn emit_storage_textures(
     result: &mut String,
     bindings: &[StorageTextureUse],
-    formats: &[Option<StorageTextureFormat>; 8],
+    formats: &[Option<StorageTextureFormat>; UAV_SLOTS],
     atomic_groups: &AtomicTexturePages,
     [group, base]: [u32; 2],
 ) {
@@ -1009,7 +1043,7 @@ pub(in crate::shaders::dxbc) fn emit_storage_textures(
             .any(|binding| binding.dimensions_only() && formats[binding.slot as usize].is_some())
     {
         let metadata = STORAGE_TEXTURE_METADATA;
-        writeln!(result, "@group({group}) @binding({metadata}) var<uniform> cs_image_metadata: array<{BITS}, 16>;").unwrap();
+        writeln!(result, "@group({group}) @binding({metadata}) var<uniform> cs_image_metadata: array<{BITS}, {}>;", UAV_SLOTS * 2).unwrap();
     }
     for arena in 0..count {
         let binding = STORAGE_TEXTURE_ATOMIC_DATA_BASE + arena;
@@ -1127,7 +1161,7 @@ pub(in crate::shaders::dxbc) fn emit_storage_textures(
             TextureComponent::Sint => "i32",
         };
         if physical_slot == slot {
-            let index = base + slot;
+            let index = crate::shaders::dxbc::storage_texture_binding(base, slot);
             let dimension = if shared.is_some() {
                 "2d_array"
             } else {

@@ -1,4 +1,4 @@
-use super::{Device, Error, ImmediateContext, OUTPUTS, Result, UavClear};
+use super::{Device, Error, ImmediateContext, Result, UavClear};
 use crate::{
     direct3d11::{
         AttachmentState, Texture2D, Texture3D, TextureBind, TextureResource, TextureStorage,
@@ -354,7 +354,7 @@ impl ImmediateContext {
     ) -> Result<()> {
         self.check_compute()?;
         let slot = slot as usize;
-        if slot >= OUTPUTS || view.is_some_and(|view| !self.0.same_object(&view.0)) {
+        if slot >= self.uav_slots() || view.is_some_and(|view| !self.0.same_object(&view.0)) {
             return Err(Error::INVALID_ARGUMENT);
         }
         if view.is_some_and(|view| view.1.is_offered()) {

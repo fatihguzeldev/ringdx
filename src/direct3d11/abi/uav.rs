@@ -177,7 +177,13 @@ impl Process {
         let start = args.u32(0);
         let count = args.u32(1);
         let end = start.checked_add(count).ok_or(Error::INVALID_ARGUMENT)?;
-        if end > if uav { 8 } else { 128 } {
+        if end
+            > if uav {
+                immediate_view(context).uav_slots() as u32
+            } else {
+                128
+            }
+        {
             return Err(Error::INVALID_ARGUMENT);
         }
         if count == 0 {

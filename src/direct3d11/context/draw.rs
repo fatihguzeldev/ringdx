@@ -527,7 +527,7 @@ impl ContextState {
                 }
             }
         }
-        let mut pixel_uavs = Default::default();
+        let mut pixel_uavs = std::array::from_fn(|_| None);
         let slots: &mut [Option<modern::StorageView>; super::om_uav::UAV_SLOTS] = &mut pixel_uavs;
         for usage in &pipeline.pixel_uavs {
             let counter = bindings

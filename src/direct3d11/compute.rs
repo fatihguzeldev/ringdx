@@ -22,7 +22,7 @@ pub use typed::TextureUnorderedAccessView;
 pub(super) use typed::TypedView;
 
 const RESOURCES: usize = 128;
-const OUTPUTS: usize = 8;
+const OUTPUTS: usize = dxbc::UAV_SLOTS;
 const CONSTANTS: usize = 14;
 const SAMPLERS: usize = 16;
 
@@ -295,13 +295,25 @@ impl ShaderResource {
     }
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub(super) struct ComputeBindings {
     pub(super) shader: Option<BoundShader<dxbc::ComputeShader>>,
     resources: Vec<Option<ShaderResource>>,
     samplers: [Option<Rc<SamplerBinding>>; SAMPLERS],
     outputs: [Option<Rc<View>>; OUTPUTS],
     texture_outputs: [Option<Rc<typed::TypedView>>; OUTPUTS],
+}
+
+impl Default for ComputeBindings {
+    fn default() -> Self {
+        Self {
+            shader: None,
+            resources: Vec::new(),
+            samplers: Default::default(),
+            outputs: std::array::from_fn(|_| None),
+            texture_outputs: std::array::from_fn(|_| None),
+        }
+    }
 }
 
 impl ComputeBindings {
@@ -416,9 +428,21 @@ impl Device {
     ) -> Result<ComputeShader> {
         self.check_compute()?;
         let shader = ShaderProgram::create(self, bytecode, linkage, |_, bytes| {
-            dxbc::ComputeShader::parse(bytes)
-                .map(Rc::new)
-                .map_err(shader_error)
+            let shader = dxbc::ComputeShader::parse(bytes).map_err(shader_error)?;
+            if self
+                .feature_level()
+                .is_some_and(|level| level < FeatureLevel::Level11_1)
+                && (shader.storage_buffers().iter().any(|view| {
+                    view.access == dxbc::StorageAccess::ReadWrite
+                        && view.slot >= dxbc::LEGACY_UAV_SLOTS as u32
+                }) || shader
+                    .storage_textures()
+                    .iter()
+                    .any(|view| view.slot >= dxbc::LEGACY_UAV_SLOTS as u32))
+            {
+                return Err(Error::UNSUPPORTED);
+            }
+            Ok(Rc::new(shader))
         })?;
         Ok(ComputeShader(self.clone(), shader))
     }
@@ -748,7 +772,7 @@ impl ImmediateContext {
     ) -> Result<Option<BufferMemory>> {
         self.check_compute()?;
         let slot = slot as usize;
-        if slot >= OUTPUTS || view.is_some_and(|view| !self.0.same_object(&view.0)) {
+        if slot >= self.uav_slots() || view.is_some_and(|view| !self.0.same_object(&view.0)) {
             return Err(Error::INVALID_ARGUMENT);
         }
         if view.is_some_and(|view| view.1.storage.is_offered()) {

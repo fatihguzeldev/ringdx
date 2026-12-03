@@ -8,12 +8,13 @@ use crate::{
         modern::{BufferData, BufferMemory, Draw, StorageView},
     },
     shaders::dxbc::{
-        PIXEL_UAV_BINDING_BASE, PIXEL_UAV_BOUNDS_BINDING, PIXEL_UAV_COUNTERS_BINDING, StorageUse,
+        PIXEL_UAV_BOUNDS_BINDING, PIXEL_UAV_COUNTERS_BINDING, StorageUse, UAV_SLOTS,
+        pixel_uav_binding,
     },
 };
 use wgpu::util::DeviceExt;
 
-const BOUNDS_BYTES: u64 = 8 * 16;
+const BOUNDS_BYTES: u64 = UAV_SLOTS as u64 * 16;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct Key {
@@ -23,8 +24,11 @@ pub(super) struct Key {
     format: Option<TypedFormat>,
 }
 
-pub(super) fn keys(usages: &[StorageUse], views: &[Option<StorageView>]) -> [Option<Key>; 8] {
-    let mut result = [None; 8];
+pub(super) fn keys(
+    usages: &[StorageUse],
+    views: &[Option<StorageView>],
+) -> [Option<Key>; UAV_SLOTS] {
+    let mut result = [None; UAV_SLOTS];
     for usage in usages {
         if let Some(view) = views.get(usage.slot as usize).and_then(Option::as_ref) {
             result[usage.slot as usize] = Some(Key {
@@ -47,7 +51,7 @@ pub(super) fn layout(
         return;
     }
     entries.extend(usages.iter().map(|usage| wgpu::BindGroupLayoutEntry {
-        binding: PIXEL_UAV_BINDING_BASE + usage.slot,
+        binding: pixel_uav_binding(usage.slot),
         visibility: wgpu::ShaderStages::FRAGMENT,
         ty: wgpu::BindingType::Buffer {
             ty: wgpu::BufferBindingType::Storage { read_only: false },
@@ -83,7 +87,7 @@ pub(super) fn layout(
 fn counter_views<'a>(
     draw: &'a Draw<'_>,
 ) -> impl Iterator<Item = (usize, Option<&'a BufferMemory>)> + Clone {
-    (0..8)
+    (0..UAV_SLOTS)
         .filter(|&slot| draw.pipeline.pixel_uav_counter_mask() & (1 << slot) != 0)
         .map(|slot| {
             let counter = draw
@@ -162,7 +166,7 @@ impl Renderer {
         {
             return Err(RenderError::Unsupported);
         }
-        let mut ids = [None; 8];
+        let mut ids = [None; UAV_SLOTS];
         for usage in &draw.pipeline.pixel_uavs {
             let slot = usage.slot as usize;
             let Some(view) = draw.pixel_uavs.get(slot).and_then(Option::as_ref) else {
@@ -251,7 +255,7 @@ impl Renderer {
         if usages.is_empty() {
             return Ok(None);
         }
-        let mut metadata = [[0u32; 4]; 8];
+        let mut metadata = [[0u32; 4]; UAV_SLOTS];
         let mut buffers = Vec::with_capacity(usages.len());
         let mut null = None;
         for usage in usages {
@@ -265,7 +269,8 @@ impl Renderer {
                 let buffer = null.get_or_insert_with(|| {
                     self.device.create_buffer(&wgpu::BufferDescriptor {
                         label: Some("Unbound Direct3D pixel UAV"),
-                        size: u64::from(self.limits.min_storage_buffer_offset_alignment) * 8,
+                        size: u64::from(self.limits.min_storage_buffer_offset_alignment)
+                            * UAV_SLOTS as u64,
                         usage: wgpu::BufferUsages::STORAGE,
                         mapped_at_creation: false,
                     })
@@ -276,7 +281,7 @@ impl Renderer {
                     4,
                 )
             };
-            buffers.push((PIXEL_UAV_BINDING_BASE + usage.slot, buffer, base, size));
+            buffers.push((pixel_uav_binding(usage.slot), buffer, base, size));
         }
         if counters {
             buffers.push((

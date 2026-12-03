@@ -116,6 +116,13 @@ impl Device {
         {
             return Err(Error::UNSUPPORTED);
         }
+        if self
+            .feature_level()
+            .is_some_and(|level| level < super::FeatureLevel::Level11_1)
+            && shader.uses_extended_uav_slots()
+        {
+            return Err(Error::UNSUPPORTED);
+        }
         Ok(Rc::new(shader))
     }
 

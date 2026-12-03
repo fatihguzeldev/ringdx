@@ -92,7 +92,7 @@ pub(super) fn exceeds_arena_binding(draw: &Draw<'_>, limits: &wgpu::Limits, page
 
 impl Renderer {
     pub(super) fn software_buffer_arena(&mut self, draw: &Draw<'_>, paged: bool) -> Result<Arena> {
-        let mut metadata = [[0u32; 4]; BUFFER_SRV_SLOTS + 8];
+        let mut metadata = [[0u32; 4]; BUFFER_SRV_SLOTS + crate::shaders::dxbc::UAV_SLOTS];
         let pages = if paged {
             if PIXEL_BUFFER_PAGES_BINDING >= self.limits.max_bindings_per_bind_group {
                 return Err(RenderError::Unsupported);

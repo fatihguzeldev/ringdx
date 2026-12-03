@@ -1040,7 +1040,7 @@ pub(in crate::webgpu) struct Bindings {
     pub group: wgpu::BindGroup,
     pub(in crate::webgpu) typed: Option<typed::Resources>,
     views: Vec<Option<View>>,
-    storage: [Option<uav::Key>; 8],
+    storage: [Option<uav::Key>; crate::shaders::dxbc::UAV_SLOTS],
     srvs: [Vec<Option<srv::View>>; 2],
     samplers: Vec<Option<SamplerBinding>>,
     raster_samples: [u32; 2],
@@ -1089,7 +1089,7 @@ impl Bindings {
         program: Resources<'_>,
         view: impl Fn(TextureUse) -> Option<&'a TextureView>,
         sampler: impl Fn(SamplerUse) -> Option<SamplerBinding>,
-        storage: &[Option<uav::Key>; 8],
+        storage: &[Option<uav::Key>; crate::shaders::dxbc::UAV_SLOTS],
     ) -> bool {
         &self.storage == storage
             && self.atlas_mode == program.atlas

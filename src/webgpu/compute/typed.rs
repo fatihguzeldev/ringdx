@@ -202,13 +202,25 @@ pub(in crate::webgpu) fn support(value: PixelFormat, features: wgpu::Features, r
     Format::select(value, features).is_some_and(|format| format.supports(features, read))
 }
 
-type Formats = [Option<Format>; 8];
+use crate::shaders::dxbc::{UAV_SLOTS, storage_texture_binding};
 
-#[derive(Clone, Copy, Debug, Default, Hash, PartialEq, Eq)]
+type Formats = [Option<Format>; UAV_SLOTS];
+
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 pub(in crate::webgpu) struct Layout {
     pub formats: Formats,
     pub atomic_groups: AtomicTexturePages,
-    dimensions: u8,
+    dimensions: u64,
+}
+
+impl Default for Layout {
+    fn default() -> Self {
+        Self {
+            formats: [None; UAV_SLOTS],
+            atomic_groups: [None; UAV_SLOTS],
+            dimensions: 0,
+        }
+    }
 }
 
 impl Layout {
@@ -247,7 +259,7 @@ pub(super) struct Bindings {
 }
 
 pub(in crate::webgpu) struct Resources {
-    images: [Vec<u64>; 8],
+    images: [Vec<u64>; UAV_SLOTS],
     views: Vec<(u32, wgpu::TextureView)>,
     metadata: Option<wgpu::Buffer>,
     layers: Vec<Rc<Transfer>>,
@@ -262,7 +274,7 @@ impl Resources {
         self.views
             .iter()
             .map(move |(slot, gpu)| wgpu::BindGroupEntry {
-                binding: base + slot,
+                binding: storage_texture_binding(base, *slot),
                 resource: wgpu::BindingResource::TextureView(gpu),
             })
             .chain(self.metadata.iter().map(|buffer| wgpu::BindGroupEntry {
@@ -361,10 +373,10 @@ impl Slots {
 
 pub(in crate::webgpu) struct Inputs<'a> {
     formats: Formats,
-    views: [Option<StorageTexture<'a>>; 8],
+    views: [Option<StorageTexture<'a>>; UAV_SLOTS],
     textures: u32,
     atomics: atomic::Plan,
-    dimensions: u8,
+    dimensions: u64,
 }
 
 impl<'a> Inputs<'a> {
@@ -479,14 +491,14 @@ impl<'a> Inputs<'a> {
         fits: Option<&dyn Fn(&Self) -> bool>,
     ) -> Result<Self> {
         let mut inputs = Self {
-            formats: [None; 8],
-            views: [None; 8],
+            formats: [None; UAV_SLOTS],
+            views: [None; UAV_SLOTS],
             textures: 0,
             atomics: atomic::Plan::default(),
             dimensions: 0,
         };
         let features = renderer.device.features();
-        let mut alternatives = [None; 8];
+        let mut alternatives = [None; UAV_SLOTS];
         let mut ids = std::collections::HashSet::new();
         for &binding in bindings {
             let slot = binding.slot as usize;
@@ -515,7 +527,8 @@ impl<'a> Inputs<'a> {
             if view.images.len() > layered_limit as usize
                 || view.dimension == TextureDimension::D3
                     && head.width().max(head.height()) > layered_limit
-                || slots.binding_base + binding.slot >= renderer.limits.max_bindings_per_bind_group
+                || storage_texture_binding(slots.binding_base, binding.slot)
+                    >= renderer.limits.max_bindings_per_bind_group
                 || renderer.limits.max_bind_groups <= slots.group
             {
                 return Err(RenderError::Unsupported);
@@ -591,12 +604,7 @@ impl<'a> Inputs<'a> {
         fits: &dyn Fn(&Self) -> bool,
     ) -> Result<()> {
         let normal = self.formats;
-        let candidates = alternatives
-            .iter()
-            .enumerate()
-            .fold(0u8, |mask, (slot, format)| {
-                mask | (u8::from(format.is_some()) << slot)
-            });
+        let masks = self.format_candidates(&alternatives);
         let pack_buffers =
             |formats: &Formats, exact: bool, share: bool| -> Result<(atomic::Plan, u32)> {
                 let mut textures = 0;
@@ -635,8 +643,7 @@ impl<'a> Inputs<'a> {
                 break;
             }
             let mut best = None;
-            let mut mask = candidates;
-            loop {
+            for &mask in &masks {
                 let formats = std::array::from_fn(|slot| {
                     if mask & (1 << slot) == 0 {
                         normal[slot]
@@ -690,10 +697,6 @@ impl<'a> Inputs<'a> {
                         }
                     }
                 }
-                if mask == 0 {
-                    break;
-                }
-                mask = (mask - 1) & candidates;
             }
             if let Some((_, formats, textures, buffers)) = best {
                 self.formats = formats;
@@ -703,6 +706,44 @@ impl<'a> Inputs<'a> {
             }
         }
         Err(RenderError::Unsupported)
+    }
+
+    fn format_candidates(&self, alternatives: &Formats) -> Vec<u64> {
+        let mask = alternatives
+            .iter()
+            .enumerate()
+            .fold(0u64, |mask, (slot, view)| {
+                mask | (u64::from(view.is_some()) << slot)
+            });
+        if mask.count_ones() <= 8 {
+            return std::iter::successors(Some(mask), |&mask_left| {
+                (mask_left != 0).then(|| (mask_left - 1) & mask)
+            })
+            .collect();
+        }
+
+        let mut by_footprint: Vec<_> = alternatives
+            .iter()
+            .enumerate()
+            .filter_map(|(slot, format)| {
+                format.and_then(|_| self.views[slot]).map(|view| {
+                    let image = &view.images[0];
+                    let bytes = u64::from(image.width())
+                        * u64::from(image.height())
+                        * view.images.len() as u64
+                        * u64::from(image.format().bytes_per_pixel());
+                    (bytes, slot)
+                })
+            })
+            .collect();
+        by_footprint.sort_unstable();
+        let mut result = vec![0];
+        let mut selected = 0;
+        for (_, slot) in by_footprint {
+            selected |= 1 << slot;
+            result.push(selected);
+        }
+        result
     }
 
     fn share_texture_slots(
@@ -758,7 +799,7 @@ impl<'a> Inputs<'a> {
             return bytes;
         }
         let mut bytes = 0;
-        let mut classified = 0u8;
+        let mut classified = 0u64;
         for first in 0..formats.len() {
             if *textures <= limit {
                 break;
@@ -926,7 +967,7 @@ impl<'a> Inputs<'a> {
         ordered: Option<&OrderedTransfers>,
     ) -> Result<Resources> {
         let mut layers = Vec::new();
-        let mut metadata = atomic::Metadata::default();
+        let mut metadata: atomic::Metadata = [[0; 4]; UAV_SLOTS * 2];
         let atomics = (self.atomic_buffer_count() != 0).then(|| {
             atomic::Arena::new(
                 renderer,
@@ -1130,9 +1171,16 @@ impl LayerRevision {
     }
 }
 
-#[derive(Default)]
 pub(in crate::webgpu) struct OrderedTransfers {
-    slots: RefCell<[Option<Rc<Transfer>>; 8]>,
+    slots: RefCell<[Option<Rc<Transfer>>; UAV_SLOTS]>,
+}
+
+impl Default for OrderedTransfers {
+    fn default() -> Self {
+        Self {
+            slots: RefCell::new(std::array::from_fn(|_| None)),
+        }
+    }
 }
 
 impl OrderedTransfers {
@@ -1417,7 +1465,7 @@ pub(in crate::webgpu) fn extend_layout(
                 }
             };
         entries.push(wgpu::BindGroupLayoutEntry {
-            binding: base + binding.slot,
+            binding: storage_texture_binding(base, binding.slot),
             visibility,
             ty: wgpu::BindingType::StorageTexture {
                 access,

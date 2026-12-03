@@ -7,11 +7,11 @@ use crate::{
         texture::ViewState,
     },
     graphics::modern::{BufferMemory, StorageTextureView, StorageView},
-    shaders::dxbc::{CounterUse, StorageUse},
+    shaders::dxbc::{CounterUse, LEGACY_UAV_SLOTS, StorageUse},
 };
 use std::rc::Rc;
 
-pub(super) const UAV_SLOTS: usize = 8;
+pub(super) use crate::shaders::dxbc::UAV_SLOTS;
 
 #[derive(Clone, Copy)]
 pub enum OutputUav<'a> {
@@ -32,8 +32,27 @@ pub(in crate::direct3d11) type OutputTargets<'a> = (
 pub(in crate::direct3d11) type OutputUavRange<'a> = (u32, &'a [OutputUavSlot<'a>]);
 type Counters = [Option<(BufferMemory, u32)>; UAV_SLOTS];
 
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub(in crate::direct3d11) struct OutputUavs([Option<UavBinding>; UAV_SLOTS]);
+
+impl Default for OutputUavs {
+    fn default() -> Self {
+        Self(std::array::from_fn(|_| None))
+    }
+}
+
+impl ImmediateContext {
+    pub(in crate::direct3d11) fn uav_slots(&self) -> usize {
+        if self
+            .execution_feature_level()
+            .is_none_or(|level| level >= crate::direct3d11::FeatureLevel::Level11_1)
+        {
+            UAV_SLOTS
+        } else {
+            LEGACY_UAV_SLOTS
+        }
+    }
+}
 
 impl OutputUavs {
     pub(super) fn unbind_offered(&mut self) {
@@ -167,8 +186,8 @@ impl ImmediateContext {
         if let Some((targets, depth)) = targets {
             self.validate_render_target_slots(targets, depth)?;
         }
-        let mut outputs: [Option<UavBinding>; UAV_SLOTS] = Default::default();
-        let mut counters: Counters = Default::default();
+        let mut outputs: [Option<UavBinding>; UAV_SLOTS] = std::array::from_fn(|_| None);
+        let mut counters: Counters = std::array::from_fn(|_| None);
         if let Some((start, views)) = uavs {
             if !views.is_empty() {
                 self.0.check_compute()?;
@@ -177,7 +196,7 @@ impl ImmediateContext {
             let end = start
                 .checked_add(views.len())
                 .ok_or(Error::INVALID_ARGUMENT)?;
-            if end > UAV_SLOTS || targets.is_some_and(|(targets, _)| start < targets.len()) {
+            if end > self.uav_slots() || targets.is_some_and(|(targets, _)| start < targets.len()) {
                 return Err(Error::INVALID_ARGUMENT);
             }
             for (index, slot) in views.iter().enumerate() {

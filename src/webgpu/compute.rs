@@ -9,9 +9,10 @@ use crate::{
         modern::{BufferMemory, Dispatch, DispatchGroups, StorageView, TextureBindings},
     },
     shaders::dxbc::{
-        CAPTURE_SRV_ARENA_BINDING, COHERENT_GROUPS_BINDING, COMPUTE_BOUNDS_COUNT, ComputeShader,
-        ResourceStage, STORAGE_BOUNDS_BINDING, STORAGE_COUNTERS_BINDING, SampledResources,
-        StorageAccess, StorageUse,
+        CAPTURE_SRV_ARENA_BINDING, COHERENT_GROUPS_BINDING, COMPUTE_BOUNDS_COUNT,
+        COMPUTE_UAV_ARENA_BASE, ComputeShader, ComputeStorageLayout, PackedUavs, ResourceStage,
+        STORAGE_BOUNDS_BINDING, STORAGE_COUNTERS_BINDING, SampledResources, StorageAccess,
+        StorageUse,
     },
 };
 use std::{
@@ -26,10 +27,11 @@ mod ranges;
 pub(super) mod stage_buffers;
 mod statistics;
 pub(super) mod typed;
+pub(super) mod uav_arena;
 
 const BOUNDS_COUNT: usize = COMPUTE_BOUNDS_COUNT;
 const BOUNDS_BYTES: u64 = BOUNDS_COUNT as u64 * 16;
-const COUNTER_SLOTS: usize = 8;
+const COUNTER_SLOTS: usize = crate::shaders::dxbc::UAV_SLOTS;
 const ORDERED_RANGES_PER_SUBMISSION: u32 = 4;
 use ranges::{COHERENT_ARGS_BYTES, CoherentGroups, ORDERED_PASSES_PER_COMMAND};
 pub(super) const COUNTER_BYTES: u64 = COUNTER_SLOTS as u64 * 4;
@@ -40,6 +42,7 @@ type PipelineKey = (
     sampled::SamplerSettings,
     sampled::atlas::Mode,
     bool,
+    Option<PackedUavs>,
 );
 
 #[derive(Default)]
@@ -51,6 +54,7 @@ pub(super) struct State {
     padded: Vec<PaddedUniform>,
     null_storage: HashMap<u32, wgpu::Buffer>,
     counter_scratch: Option<wgpu::Buffer>,
+    writable_scratch: Vec<Option<wgpu::Buffer>>,
     buffer_srvs: [Option<wgpu::Buffer>; 6],
     paged_buffer_srvs: [Option<capture_buffers::Paged>; 6],
     commands: Vec<Command>,
@@ -66,6 +70,7 @@ pub(super) struct Command {
     coherent_groups: Option<CoherentGroups>,
     counters: Option<CounterCopies>,
     buffer_srvs: Option<capture_buffers::Arena>,
+    writable: Option<uav_arena::Arena>,
     sampled: Option<Rc<sampled::Bindings>>,
     typed: Option<Rc<typed::Bindings>>,
     statistics: Option<statistics::Command>,
@@ -134,6 +139,7 @@ struct ComputeBindingPlan {
     packed_srvs: bool,
     paged_srvs: bool,
     physical_storage_count: u32,
+    writable: Option<uav_arena::WritablePlan>,
     packed_constants: u32,
     spilled: u32,
 }
@@ -235,6 +241,7 @@ impl Renderer {
             packed_srvs,
             paged_srvs,
             physical_storage_count,
+            writable,
             packed_constants,
             spilled,
         } = plan;
@@ -300,7 +307,7 @@ impl Renderer {
             });
         }
         let mut bounds = [[0; 4]; BOUNDS_COUNT];
-        for storage in shader.physical_storage(packed_srvs) {
+        for storage in shader.physical_storage(packed_srvs, writable.is_some()) {
             let view = storage_view(dispatch, storage);
             let (buffer, offset, size) = if let Some(view) = view {
                 let (offset, size, range) = storage_range(view, storage.access, &self.limits)?;
@@ -346,6 +353,25 @@ impl Renderer {
         } else {
             None
         };
+        let packed_uavs = writable.as_ref().map(|plan| plan.layout);
+        let writable = writable
+            .as_ref()
+            .map(|plan| plan.bind(self, dispatch.unordered_access, &mut bounds))
+            .transpose()?;
+        if let Some(writable) = &writable {
+            buffers.extend(
+                writable
+                    .banks()
+                    .iter()
+                    .enumerate()
+                    .map(|(index, (buffer, size))| BoundBuffer {
+                        binding: COMPUTE_UAV_ARENA_BASE + index as u32,
+                        buffer: buffer.clone(),
+                        offset: 0,
+                        size: *size,
+                    }),
+            );
+        }
         let counters = self.prepare_counters(dispatch)?;
         if let Some(counters) = &counters {
             buffers.push(BoundBuffer {
@@ -388,6 +414,7 @@ impl Renderer {
             sampler_biases,
             atlas,
             paged,
+            packed_uavs,
         );
         let compiled = self.compute.pipeline(
             &self.device,
@@ -480,6 +507,7 @@ impl Renderer {
             coherent_groups,
             counters,
             buffer_srvs,
+            writable,
             sampled,
             typed: image_group,
             statistics,
@@ -758,6 +786,7 @@ impl Renderer {
 impl Command {
     fn needs_separate_passes(&self) -> bool {
         self.counters.is_some()
+            || self.writable.is_some()
             || self
                 .coherent_groups
                 .as_ref()
@@ -787,6 +816,9 @@ impl Command {
         }
         if let Some(srvs) = &self.buffer_srvs {
             srvs.gather(encoder);
+        }
+        if let Some(writable) = &self.writable {
+            writable.copy(encoder, true);
         }
         if let Some(typed) = &self.typed {
             typed.resources.copy_in(encoder);
@@ -819,6 +851,9 @@ impl Command {
         }
         if let Some(counters) = &self.counters {
             counters.transfer(encoder, false);
+        }
+        if let Some(writable) = &self.writable {
+            writable.copy(encoder, false);
         }
         if let Some(typed) = &self.typed {
             typed.resources.copy_out(encoder);
@@ -898,21 +933,52 @@ fn compute_binding_plan(
         storage
     };
     let separate_storage = physical_storage_count + fixed_storage + spill.bindings.count_ones();
-    let (packed_constants, spilled) = if separate_storage > max_storage {
-        if spill.bindings == 0
-            || physical_storage_count + fixed_storage + u32::from(!packed_srvs) > max_storage
-        {
-            return Err(RenderError::Unsupported);
-        }
+    let (packed_constants, spilled) = if separate_storage > max_storage && spill.bindings != 0 {
         (spill.bindings, 0)
     } else {
         (0, spill.bindings)
+    };
+    let uavs = shader
+        .storage_buffers()
+        .iter()
+        .filter(|view| view.access == StorageAccess::ReadWrite);
+    let extra_storage =
+        fixed_storage + spilled.count_ones() + u32::from(packed_constants != 0 && !packed_srvs);
+    let needs_packing = physical_storage_count + extra_storage > max_storage
+        || uavs.clone().any(|view| {
+            view.binding() >= limits.max_bindings_per_bind_group
+                || storage_view(dispatch, *view)
+                    .is_some_and(|storage| storage_range(storage, view.access, limits).is_err())
+        });
+    let (physical_storage_count, writable) = if needs_packing {
+        let count = uavs.clone().count() as u32;
+        if count == 0 {
+            return Err(RenderError::Unsupported);
+        }
+        let without_uavs = physical_storage_count - count;
+        let available = max_storage
+            .saturating_sub(extra_storage + without_uavs)
+            .min(
+                limits
+                    .max_bindings_per_bind_group
+                    .saturating_sub(COMPUTE_UAV_ARENA_BASE),
+            );
+        let plan = uav_arena::WritablePlan::prepare(
+            uavs.copied(),
+            dispatch.unordered_access,
+            limits,
+            available,
+        )?;
+        (without_uavs + u32::from(plan.layout.count), Some(plan))
+    } else {
+        (physical_storage_count, None)
     };
     Ok(ComputeBindingPlan {
         coherent_groups,
         packed_srvs,
         paged_srvs,
         physical_storage_count,
+        writable,
         packed_constants,
         spilled,
     })
@@ -981,7 +1047,7 @@ impl State {
         packed_srvs: bool,
         packed_constants: u32,
     ) -> Result<&mut Compiled> {
-        let (_, storage_layout, biases, atlas, paged) = key;
+        let (_, storage_layout, biases, atlas, paged, packed_uavs) = key;
         if !self.pipelines.contains_key(key) {
             if self.pipelines.len() >= 64 {
                 self.pipelines
@@ -1008,7 +1074,7 @@ impl State {
                     u64::from(constant.registers) * 16,
                 ));
             }
-            for storage in shader.physical_storage(packed_srvs) {
+            for storage in shader.physical_storage(packed_srvs, packed_uavs.is_some()) {
                 entries.push(buffer_layout(
                     storage.binding(),
                     wgpu::BufferBindingType::Storage {
@@ -1016,6 +1082,15 @@ impl State {
                     },
                     4,
                 ));
+            }
+            if let Some(packed) = packed_uavs {
+                for bank in 0..u32::from(packed.count) {
+                    entries.push(buffer_layout(
+                        COMPUTE_UAV_ARENA_BASE + bank,
+                        wgpu::BufferBindingType::Storage { read_only: false },
+                        4,
+                    ));
+                }
             }
             if packed_srvs || packed_constants != 0 {
                 entries.push(if *paged {
@@ -1077,20 +1152,23 @@ impl State {
             let formats = storage_layout
                 .formats
                 .map(|value| value.map(typed::Format::wgsl));
-            let mut source = if packed_srvs || packed_constants != 0 || typed.is_some() {
-                shader
-                    .source_with_storage(
-                        packed_srvs,
-                        packed_constants,
-                        *paged,
-                        ordered_atomics,
-                        typed.as_ref().map(|_| &formats),
-                        &storage_layout.atomic_groups,
-                    )
-                    .into()
-            } else {
-                std::borrow::Cow::Borrowed(shader.source())
-            };
+            let mut source =
+                if packed_srvs || packed_constants != 0 || typed.is_some() || packed_uavs.is_some()
+                {
+                    shader
+                        .source_with_storage(ComputeStorageLayout {
+                            packed_srvs,
+                            packed_constants,
+                            paged: *paged,
+                            ordered_atomics,
+                            packed_uavs: packed_uavs.as_ref(),
+                            formats: typed.as_ref().map(|_| &formats),
+                            atomic_groups: &storage_layout.atomic_groups,
+                        })
+                        .into()
+                } else {
+                    std::borrow::Cow::Borrowed(shader.source())
+                };
             if storage_layout.packed() {
                 source = super::software::with_color_encoding(&source).into();
             }
@@ -1216,22 +1294,7 @@ fn validate(dispatch: &Dispatch<'_>, limits: &wgpu::Limits) -> Result<()> {
     ];
     let group = shader.workgroup_size();
     let storage_count = shader.storage_buffers().len() as u32;
-    let srvs = shader.buffer_srv_count() as u32;
-    let minimum_storage = storage_count - srvs + u32::from(srvs != 0);
     let counters = uses_counters(shader);
-    let storage = minimum_storage + u32::from(counters);
-    let fits_storage = storage <= limits.max_storage_buffers_per_shader_stage
-        || srvs != 0
-            && storage - 1 <= limits.max_storage_buffers_per_shader_stage
-            && (capture_buffers::requires_individual_paging(
-                shader.buffer_srvs(),
-                dispatch.shader_resources,
-                limits,
-            ) || capture_buffers::requires_paging(
-                shader.buffer_srvs(),
-                dispatch.shader_resources,
-                limits,
-            ));
     if group
         .into_iter()
         .zip(group_limits)
@@ -1240,7 +1303,6 @@ fn validate(dispatch: &Dispatch<'_>, limits: &wgpu::Limits) -> Result<()> {
         || shader.workgroup_storage_bytes() > limits.max_compute_workgroup_storage_size
         || matches!(dispatch.groups, DispatchGroups::Direct(groups)
             if groups.into_iter().any(|count| count > limits.max_compute_workgroups_per_dimension))
-        || !fits_storage
         || counters
             && (STORAGE_COUNTERS_BINDING >= limits.max_bindings_per_bind_group
                 || COUNTER_BYTES > limits.max_storage_buffer_binding_size)
@@ -1298,11 +1360,7 @@ fn validate(dispatch: &Dispatch<'_>, limits: &wgpu::Limits) -> Result<()> {
         {
             return Err(RenderError::InvalidCall);
         }
-        if write {
-            storage_range(view, storage.access, limits)?;
-        } else {
-            storage_range_at_alignment(view, storage.access, 4)?;
-        }
+        storage_range_at_alignment(view, storage.access, 4)?;
         accesses.push((view.buffer.id(), write));
     }
     Ok(())

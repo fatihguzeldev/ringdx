@@ -39,7 +39,7 @@ pub(super) mod raw;
 mod subroutines;
 mod uniform_resources;
 use flow::Flow;
-const MAX_STORAGE_BINDINGS: usize = 136;
+const MAX_STORAGE_BINDINGS: usize = super::BUFFER_SRV_SLOTS + super::UAV_SLOTS;
 const MAX_SHARED_WORDS: u32 = 8192;
 const GLOBALLY_COHERENT: u32 = 1 << 16;
 
@@ -812,7 +812,7 @@ pub(super) struct Program {
     pub workgroup_size: Option<[u32; 3]>,
     pub storage: Vec<StorageUse>,
     pub storage_textures: Vec<StorageTextureUse>,
-    pub globally_coherent_uavs: u8,
+    pub globally_coherent_uavs: u64,
     pub global_uav_fence: bool,
     pub uniform_controls: Vec<usize>,
     pub split_fences: BTreeMap<usize, Vec<(usize, bool)>>,
@@ -2130,7 +2130,7 @@ impl Program {
                     let shape = (controls >> 11) & 31;
                     if shape == 1 {
                         if controls & !GLOBALLY_COHERENT != 1 << 11
-                            || slot >= 8
+                            || slot >= super::UAV_SLOTS as u32
                             || !matches!(operand.selection, Selection::Empty)
                             || !matches!(operand.modifier, Modifier::Identity)
                             || program.storage_at(operand.register).is_some()
@@ -2177,7 +2177,7 @@ impl Program {
                             "DXBC typed UAV dimension or access flags",
                         ));
                     }
-                    if slot >= 8
+                    if slot >= super::UAV_SLOTS as u32
                         || !matches!(operand.selection, Selection::Empty)
                         || !matches!(operand.modifier, Modifier::Identity)
                         || program.storage_at(operand.register).is_some()
@@ -2228,7 +2228,7 @@ impl Program {
                         ));
                     }
                     let (access, slot) = match (code, operand.register) {
-                        (157..=158, Register::Uav(slot)) if slot < 8 => {
+                        (157..=158, Register::Uav(slot)) if slot < super::UAV_SLOTS as u32 => {
                             (StorageAccess::ReadWrite, slot)
                         }
                         (161..=162, Register::Resource(slot)) if slot < 128 => {

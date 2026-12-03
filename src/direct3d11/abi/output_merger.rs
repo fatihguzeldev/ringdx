@@ -28,7 +28,9 @@ impl Process {
         let keep_targets = with_uavs && target_count == KEEP;
         if (!keep_targets && target_count > SLOTS)
             || (count != KEEP
-                && (start.checked_add(count).is_none_or(|end| end > SLOTS)
+                && (start
+                    .checked_add(count)
+                    .is_none_or(|end| end > immediate_view(context).uav_slots() as u32)
                     || !keep_targets && start < target_count))
         {
             return Ok(0);
@@ -61,7 +63,8 @@ impl Process {
                 depth = Some(view);
             }
         }
-        let mut views: [Option<Object>; COLOR_TARGET_SLOTS] = Default::default();
+        let mut views: [Option<Object>; crate::shaders::dxbc::UAV_SLOTS] =
+            std::array::from_fn(|_| None);
         if count != KEEP {
             let len = count as usize * pointer as usize;
             if len != 0 {
@@ -78,7 +81,7 @@ impl Process {
         let mut uavs = [OutputUavSlot {
             view: None,
             initial_count: u32::MAX,
-        }; COLOR_TARGET_SLOTS];
+        }; crate::shaders::dxbc::UAV_SLOTS];
         for (index, view) in views.iter().enumerate() {
             let Some(view) = view else {
                 continue;
@@ -129,7 +132,10 @@ impl Process {
         } else {
             (0, 0)
         };
-        let Some(end) = start.checked_add(count).filter(|&end| end <= SLOTS) else {
+        let Some(end) = start
+            .checked_add(count)
+            .filter(|&end| end <= immediate_view(context).uav_slots() as u32)
+        else {
             return Ok(0);
         };
         if target_count > SLOTS {

@@ -1020,8 +1020,10 @@ async function run() {
   } finally {
     GPUBuffer.prototype.mapAsync = dxgiMapAsync;
   }
-  if (dxgiMaps - beforeSpanningMaps !== 2) {
-    throw Error("DXGI spanning flip expected just the two explicit capture staging maps");
+  const spanningMaps = dxgiMaps - beforeSpanningMaps;
+  // The visible, masked, and replacement outputs each use one explicit staging map.
+  if (spanningMaps !== 3) {
+    throw Error(`DXGI spanning flip expected 3 explicit capture staging maps, observed ${spanningMaps}`);
   }
   await verifyModernD3d11(candidate);
   const displayCanvas = document.createElement("canvas");

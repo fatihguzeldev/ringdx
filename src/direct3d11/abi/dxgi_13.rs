@@ -85,18 +85,22 @@ impl Process {
             Object::Factory(factory) if interface == Interface::DxgiFactoryMedia && slot == 3 => {
                 args.count(5)?;
                 memory::validate_output(host, args[4], memory::pointer_bytes(host))?;
-                let lease = (args[1] != 0)
-                    .then(|| host.dxgi_composition_surface(args[1]))
-                    .transpose()?;
+                if args[1] == 0 {
+                    return Err(Error::INVALID_CALL);
+                }
+                let lease = host.dxgi_composition_surface(args[1])?;
+                if lease.window() == 0 {
+                    return Err(Error(0x8007_0006));
+                }
                 let request = VersionedChainRequest {
                     device: args[0],
                     target: SwapChainTarget::Composition,
-                    window: lease.as_ref().map_or(0, |lease| lease.window()),
+                    window: lease.window(),
                     desc: args[2],
                     fullscreen: 0,
                     restriction: args[3],
                     output: args[4],
-                    target_lease: lease,
+                    target_lease: Some(lease),
                 };
                 let result = self
                     .create_dxgi_versioned_chain(host, renderer, &factory, request)

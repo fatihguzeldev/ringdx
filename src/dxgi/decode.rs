@@ -237,12 +237,17 @@ impl DecodeSwapChain {
         interval: u32,
         flags: u32,
     ) -> Result<PresentStatus> {
-        use crate::dxgi::{PRESENT_RESTART, PRESENT_TEST};
-        const DO_NOT_WAIT: u32 = 0x8;
-        const RESTRICT_TO_OUTPUT: u32 = 0x10;
+        use super::{
+            PRESENT_DO_NOT_WAIT, PRESENT_RESTART, PRESENT_RESTRICT_TO_OUTPUT, PRESENT_TEST,
+        };
         if interval > 4
-            || flags & !(PRESENT_TEST | PRESENT_RESTART | DO_NOT_WAIT | RESTRICT_TO_OUTPUT) != 0
-            || flags & RESTRICT_TO_OUTPUT != 0 && self.restricted_output.is_none()
+            || flags
+                & !(PRESENT_TEST
+                    | PRESENT_RESTART
+                    | PRESENT_DO_NOT_WAIT
+                    | PRESENT_RESTRICT_TO_OUTPUT)
+                != 0
+            || flags & PRESENT_RESTRICT_TO_OUTPUT != 0 && self.restricted_output.is_none()
         {
             return Err(Error::INVALID_CALL);
         }
@@ -267,7 +272,7 @@ impl DecodeSwapChain {
             if self.pending.len() < self.device.maximum_frame_latency() as usize {
                 break;
             }
-            if flags & DO_NOT_WAIT != 0 {
+            if flags & PRESENT_DO_NOT_WAIT != 0 {
                 return Err(Error::WAS_STILL_DRAWING);
             }
             let first = self.pending.front().unwrap();
@@ -312,7 +317,7 @@ impl DecodeSwapChain {
             restart: flags & PRESENT_RESTART != 0,
             restricted_output: self
                 .restricted_output
-                .filter(|_| flags & RESTRICT_TO_OUTPUT != 0),
+                .filter(|_| flags & PRESENT_RESTRICT_TO_OUTPUT != 0),
             statistics: &self.statistics,
             surface_lease: self.target_lease.clone(),
         };

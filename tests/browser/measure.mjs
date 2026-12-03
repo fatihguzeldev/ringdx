@@ -573,7 +573,8 @@ async function verifyOrderedAtomicCompute(setup, adapter) {
   const createTexture = GPUDevice.prototype.createTexture;
   let maps = 0, ordered = 0;
   const copyBufferToTexture = GPUCommandEncoder.prototype.copyBufferToTexture;
-  let atomicWritebacks = 0, groupedShadows = 0;
+  const dispatchIndirect = GPUComputePassEncoder.prototype.dispatchWorkgroupsIndirect;
+  let atomicWritebacks = 0, groupedShadows = 0, orderedIndirectRanges = 0;
   const sizedAtomicBuffers = [];
   GPUBuffer.prototype.mapAsync = function (...args) {
     maps++;
@@ -596,6 +597,10 @@ async function verifyOrderedAtomicCompute(setup, adapter) {
     if (source.buffer.label === "Direct3D typed atomic UAV contents") atomicWritebacks++;
     return copyBufferToTexture.call(this, source, ...rest);
   };
+  GPUComputePassEncoder.prototype.dispatchWorkgroupsIndirect = function (buffer, offset) {
+    if (buffer.label === "Direct3D coherent dispatch ranges") orderedIndirectRanges++;
+    return dispatchIndirect.call(this, buffer, offset);
+  };
   try {
     await verify(probe, "verify_ordered_texture_atomics_compute", () => maps);
     if (ordered !== 2 || sizedAtomicBuffers.length !== 0)
@@ -611,9 +616,12 @@ async function verifyOrderedAtomicCompute(setup, adapter) {
       throw Error("Typed UAV pressure copied the read-only buffer arena back to its texture");
     for (const varyingExtent of [false, true]) {
       const beforeGroups = groupedShadows;
+      const beforeRanges = orderedIndirectRanges;
       await verify(probe, "verify_grouped_typed_uav_binding_pressure", () => maps, varyingExtent);
       if (groupedShadows === beforeGroups)
         throw Error("Oversized typed UAVs did not share a physical array binding");
+      if (varyingExtent && orderedIndirectRanges <= beforeRanges + 1)
+        throw Error("Padded typed UAVs did not run in multiple GPU-authored ranges");
       if (JSON.stringify(sizedAtomicBuffers) !== "[256,256]")
         throw Error("Grouped typed UAV pressure allocated a storage buffer for an oversized texture");
     }
@@ -623,6 +631,7 @@ async function verifyOrderedAtomicCompute(setup, adapter) {
     GPUDevice.prototype.createBuffer = createBuffer;
     GPUDevice.prototype.createTexture = createTexture;
     GPUCommandEncoder.prototype.copyBufferToTexture = copyBufferToTexture;
+    GPUComputePassEncoder.prototype.dispatchWorkgroupsIndirect = dispatchIndirect;
     probe.free();
     gpu.destroy();
   }

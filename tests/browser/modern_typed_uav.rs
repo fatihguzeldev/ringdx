@@ -851,7 +851,6 @@ impl Probe {
         };
         let counter = device.create_storage_buffer(output, BufferLayout::Structured { stride: 4 }, None).map_err(js)?;
         let counter_view = device.create_buffer_unordered_access_view_with_counter(&counter, 0..1, UavCounter::Counter).map_err(js)?;
-        context.set_compute_unordered_access_view_with_initial_count(0, Some(&counter_view), 0).map_err(js)?;
         for slot in 1..3 {
             let buffer = device.create_storage_buffer(output, BufferLayout::Raw, None).map_err(js)?;
             let uav = device.create_buffer_unordered_access_view(&buffer, 0..1).map_err(js)?;
@@ -879,10 +878,30 @@ impl Probe {
         }
         let code = modern_shader_bytes::compute_grouped_texture_atomics(varying_extent);
         let shader = device.create_compute_shader(&code).map_err(|error| js(format!("Grouped typed pressure shader: {error:?}")))?;
-        context.set_compute_shader(Some(&shader)).map_err(js)?;
         let before_maps = maps.call0(&JsValue::UNDEFINED)?;
         let readbacks = renderer.statistics().readbacks;
-        context.dispatch(renderer, [1; 3]).map_err(|error| js(format!("Grouped typed pressure dispatch: {error:?}")))?;
+        let groups = if varying_extent { 32_769 } else { 1 };
+        let arguments = if varying_extent {
+            let packet = device.create_indirect_buffer(
+                BufferDesc { byte_width: 16, ..output },
+                Some(BufferLayout::Structured { stride: 4 }),
+                Some(bytemuck::bytes_of(&[u32::MAX, 0, 1, 1])),
+            ).map_err(js)?;
+            let argument_width = device.create_buffer_unordered_access_view(&packet, 1..2).map_err(js)?;
+            let producer = device.create_compute_shader(&modern_shader_bytes::compute_add_structured_word(groups)).map_err(js)?;
+            context.set_compute_shader(Some(&producer)).map_err(js)?;
+            context.set_compute_unordered_access_view(0, Some(&argument_width)).map_err(js)?;
+            context.dispatch(renderer, [1; 3]).map_err(js)?;
+            Some(packet)
+        } else {
+            None
+        };
+        context.set_compute_unordered_access_view_with_initial_count(0, Some(&counter_view), 0).map_err(js)?;
+        context.set_compute_shader(Some(&shader)).map_err(js)?;
+        match arguments {
+            Some(packet) => context.dispatch_indirect(renderer, &packet, 4),
+            None => context.dispatch(renderer, [1; 3]),
+        }.map_err(|error| js(format!("Grouped typed pressure dispatch: {error:?}")))?;
 
         let result = device.create_texture_2d(Texture2DDesc {
             width: 10, height: 1, bind: TextureBind(0), usage: TextureUsage::Staging(CpuAccess::Read),
@@ -904,12 +923,13 @@ impl Probe {
             return Err(js("Grouped typed UAVs used implicit readback"));
         }
         let read = context.map_texture_2d(renderer, &result, 0, 0, MapMode::Read).await.map_err(js)?;
-        if read.bytes().unwrap() != bytemuck::bytes_of(&[13u32, 3, 14, 4, 15, 5, 16, 6, 17, 7]) {
+        let expected = [13u32, 3 * groups, 14, 4 * groups, 15, 5 * groups, 16, 6 * groups, 17, 7 * groups];
+        if read.bytes().unwrap() != bytemuck::bytes_of(&expected) {
             return Err(js(format!("Grouped typed UAV result {:?}", read.bytes())));
         }
         read.unmap().map_err(js)?;
         let read = context.map_buffer_with_renderer(renderer, &count, MapMode::Read).await.map_err(js)?;
-        if read.bytes().unwrap() != 1u32.to_le_bytes() {
+        if read.bytes().unwrap() != groups.to_le_bytes() {
             return Err(js(format!("Grouped typed UAV counter {:?}", read.bytes())));
         }
         read.unmap().map_err(js)

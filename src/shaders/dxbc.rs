@@ -295,6 +295,12 @@ pub(crate) struct PackedTextureStore {
     pub bytes: u32,
 }
 
+impl PackedTextureStore {
+    pub(crate) fn single_component_word(self) -> bool {
+        self.bytes == 4 && self.widths == [32, 0, 0, 0] && self.channels[0] == 0
+    }
+}
+
 pub(crate) fn atomic_texture_buffer_count(pages: &AtomicTexturePages) -> u32 {
     pages
         .iter()

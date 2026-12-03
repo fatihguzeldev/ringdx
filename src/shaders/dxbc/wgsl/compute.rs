@@ -1179,12 +1179,12 @@ pub(in crate::shaders::dxbc) fn emit_storage_textures(
             continue;
         }
         if let Some(StorageTextureFormat::Packed(store)) = format {
-            packed::emit(
-                result,
-                binding,
-                store,
-                atomic_groups[slot as usize].unwrap(),
-            );
+            let arena = atomic_groups[slot as usize].unwrap();
+            if store.single_component_word() {
+                emit_atomic_image(result, binding, Some(arena));
+            } else {
+                packed::emit(result, binding, store, arena);
+            }
             continue;
         }
         let Some((format, shared)) = format.and_then(|format| match format {

@@ -1190,7 +1190,7 @@ impl State {
                 } else {
                     std::borrow::Cow::Borrowed(shader.source())
                 };
-            if storage_layout.packed() {
+            if storage_layout.uses_packed_color_codec() {
                 source = super::software::with_color_encoding(&source).into();
             }
             if spilled != 0 {

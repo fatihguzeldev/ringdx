@@ -74,6 +74,24 @@ impl Format {
         Self::buffered(value, format)
     }
 
+    fn for_binding(
+        value: PixelFormat,
+        features: wgpu::Features,
+        read_write_textures: bool,
+        binding: StorageTextureUse,
+    ) -> Option<Self> {
+        let format = Self::select(value, features)?;
+        if binding.read
+            && !binding.atomic()
+            && format.mandatory_load()
+            && (!read_write_textures || !format.supports(features, true))
+        {
+            Self::buffered(value, format.0)
+        } else {
+            Some(format)
+        }
+    }
+
     fn buffered(value: PixelFormat, resident: W) -> Option<Self> {
         let layout = software::ColorLayout::select(value)?;
         let widths = layout.widths;
@@ -231,11 +249,11 @@ impl Default for Layout {
 }
 
 impl Layout {
-    pub(in crate::webgpu) fn packed(&self) -> bool {
-        self.formats
-            .iter()
-            .zip(self.atomic_groups)
-            .any(|(&format, group)| group.is_some() && format.is_some_and(Format::packed))
+    pub(in crate::webgpu) fn uses_packed_color_codec(&self) -> bool {
+        self.formats.iter().zip(self.atomic_groups).any(|(&format, group)| {
+            group.is_some()
+                && matches!(format, Some(Format(_, StorageTextureFormat::Packed(store))) if !store.single_component_word())
+        })
     }
 
     pub(in crate::webgpu) fn uses_ordered_atomics(&self) -> bool {
@@ -567,7 +585,13 @@ impl<'a> Inputs<'a> {
                 return Err(RenderError::InvalidCall);
             }
             let value = head.format();
-            let mut format = Format::select(value, features).ok_or(RenderError::Unsupported)?;
+            let format = Format::for_binding(
+                value,
+                features,
+                renderer.read_write_storage_textures,
+                binding,
+            )
+            .ok_or(RenderError::Unsupported)?;
             if format.component(features) != binding.component {
                 return Err(RenderError::InvalidCall);
             }
@@ -586,13 +610,6 @@ impl<'a> Inputs<'a> {
                 || renderer.limits.max_bind_groups <= slots.group
             {
                 return Err(RenderError::Unsupported);
-            }
-            if binding.read
-                && !binding.atomic()
-                && format.mandatory_load()
-                && (!renderer.read_write_storage_textures || !format.supports(features, true))
-            {
-                format = Format::buffered(value, format.0).ok_or(RenderError::Unsupported)?;
             }
             if binding.dimensions_only() {
                 inputs.dimensions |= 1 << slot;
@@ -1238,8 +1255,13 @@ pub(in crate::webgpu) fn pixel_buffer_budget(
         };
         let view = view.as_storage_texture();
         let image = view.images.first().ok_or(RenderError::InvalidCall)?;
-        let format = Format::select(image.format(), renderer.device.features())
-            .ok_or(RenderError::Unsupported)?;
+        let format = Format::for_binding(
+            image.format(),
+            renderer.device.features(),
+            renderer.read_write_storage_textures,
+            *binding,
+        )
+        .ok_or(RenderError::Unsupported)?;
         if let Some(bytes) = format.buffer_texel_bytes(*binding) {
             atomics.add(slot, view, bytes, renderer.atomic_storage_binding_size)?;
         } else if !binding.dimensions_only() {

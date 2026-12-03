@@ -27,9 +27,10 @@ impl Probe {
         context.set_vertex_buffer(0, Some(&vertex), 16, 0).map_err(js)?;
         context.set_cull_mode(Cull::None).map_err(js)?;
         context.set_topology(Some(Assembly::Triangles)).map_err(js)?;
+        let initial = [777u32, 777, 777, 777, 0, 0, 777, 777];
         let buffer = device.create_storage_buffer(BufferDesc {
             byte_width: 32, bind: BufferBind::UNORDERED_ACCESS, usage: BufferUsage::Default,
-        }, BufferLayout::Raw, Some(bytemuck::bytes_of(&[777u32, 777, 777, 777, 0, 0, 777, 777]))).map_err(js)?;
+        }, BufferLayout::Raw, Some(bytemuck::bytes_of(&initial))).map_err(js)?;
         let raw = device.create_buffer_unordered_access_view(&buffer, 4..6).map_err(js)?;
         let staging = device.create_buffer(BufferDesc {
             byte_width: 32, bind: BufferBind(0), usage: BufferUsage::Staging(CpuAccess::Read),
@@ -61,33 +62,50 @@ impl Probe {
             OutputUavSlot {view: Some(OutputUav::Buffer(&raw)), initial_count: u32::MAX},
             OutputUavSlot {view: Some(OutputUav::Texture(&image)), initial_count: u32::MAX},
         ]))).map_err(js)?;
-        context.draw(renderer, 3, 0).map_err(js)?;
-        context.copy_buffer_with_renderer(renderer, &staging, &buffer).map_err(js)?;
-        let read = context.map_buffer_with_renderer(renderer, &staging, MapMode::Read).await.map_err(js)?;
-        let expected = [777u32, 777, 777, 777, 4 * height, 4 * height + 33, 777, 777];
-        if read.bytes().unwrap() != bytemuck::bytes_of(&expected) {
-            return Err(js(format!("Fenced pixel last arrival: {:?}, wanted {expected:?}", read.bytes())));
-        }
-        read.unmap().map_err(js)?;
-        context.copy_texture_2d(renderer, &stage_image, &texture).map_err(js)?;
-        let data = context.map_texture_2d(renderer, &stage_image, 0, 0, MapMode::Read).await.map_err(js)?;
-        for y in 0..height {
-            let row = (y * data.row_pitch()) as usize;
-            let expected: [u32; 4] = std::array::from_fn(|x| 4 * y + x as u32 + 17);
-            if &data.bytes().unwrap()[row..row + 16] != bytemuck::bytes_of(&expected) {
-                return Err(js(format!("Fenced pixel typed output row {y}: {:?}", &data.bytes().unwrap()[row..row + 16])));
+        let packet_desc = BufferDesc { byte_width: 16, bind: BufferBind(0), usage: BufferUsage::Default };
+        let source = device.create_buffer(BufferDesc { bind: BufferBind::VERTEX, ..packet_desc }, Some(bytemuck::bytes_of(&[3u32, 1, 0, 0]))).map_err(js)?;
+        let indirect = device.create_indirect_buffer(packet_desc, None, None).map_err(js)?;
+        context.copy_buffer_with_renderer(renderer, &indirect, &source).map_err(js)?;
+        for opaque in [false, true] {
+            let reads = renderer.statistics().readbacks;
+            if opaque {
+                context.update_buffer(&buffer, bytemuck::bytes_of(&initial)).map_err(js)?;
+                context.clear_render_target_view(renderer, &target, [0.; 4]).map_err(js)?;
+                context.clear_texture_unordered_access_view_uint(renderer, &image, [0; 4]).map_err(js)?;
+                context.draw_instanced_indirect(renderer, &indirect, 0).map_err(js)?;
+            } else {
+                context.draw(renderer, 3, 0).map_err(js)?;
             }
-        }
-        data.unmap().map_err(js)?;
-        context.copy_texture_2d(renderer, &stage_color, &color).map_err(js)?;
-        let result = context.map_texture_2d(renderer, &stage_color, 0, 0, MapMode::Read).await.map_err(js)?;
-        for y in 0..height {
-            let row = (y * result.row_pitch()) as usize;
-            if &result.bytes().unwrap()[row..row + 16] != [[0, 255, 0, 255]; 4].as_flattened() {
-                return Err(js(format!("Fenced pixel color output row {y}: {:?}", &result.bytes().unwrap()[row..row + 16])));
+            if renderer.statistics().readbacks != reads {
+                return Err(js("Fenced pixel raster read opaque GPU inputs"));
             }
+            context.copy_buffer_with_renderer(renderer, &staging, &buffer).map_err(js)?;
+            let read = context.map_buffer_with_renderer(renderer, &staging, MapMode::Read).await.map_err(js)?;
+            let expected = [777u32, 777, 777, 777, 4 * height, 4 * height + 33, 777, 777];
+            if read.bytes().unwrap() != bytemuck::bytes_of(&expected) {
+                return Err(js(format!("Fenced pixel last arrival, opaque={opaque}: {:?}, wanted {expected:?}", read.bytes())));
+            }
+            read.unmap().map_err(js)?;
+            context.copy_texture_2d(renderer, &stage_image, &texture).map_err(js)?;
+            let data = context.map_texture_2d(renderer, &stage_image, 0, 0, MapMode::Read).await.map_err(js)?;
+            for y in 0..height {
+                let row = (y * data.row_pitch()) as usize;
+                let expected: [u32; 4] = std::array::from_fn(|x| 4 * y + x as u32 + 17);
+                if &data.bytes().unwrap()[row..row + 16] != bytemuck::bytes_of(&expected) {
+                    return Err(js(format!("Fenced pixel typed output, opaque={opaque}, row {y}: {:?}", &data.bytes().unwrap()[row..row + 16])));
+                }
+            }
+            data.unmap().map_err(js)?;
+            context.copy_texture_2d(renderer, &stage_color, &color).map_err(js)?;
+            let result = context.map_texture_2d(renderer, &stage_color, 0, 0, MapMode::Read).await.map_err(js)?;
+            for y in 0..height {
+                let row = (y * result.row_pitch()) as usize;
+                if &result.bytes().unwrap()[row..row + 16] != [[0, 255, 0, 255]; 4].as_flattened() {
+                    return Err(js(format!("Fenced pixel color output, opaque={opaque}, row {y}: {:?}", &result.bytes().unwrap()[row..row + 16])));
+                }
+            }
+            result.unmap().map_err(js)?;
         }
-        result.unmap().map_err(js)?;
         Ok(())
     }
 

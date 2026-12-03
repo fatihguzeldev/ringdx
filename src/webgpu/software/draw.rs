@@ -853,7 +853,6 @@ impl Renderer {
         if draw.geometry.is_some()
             || draw.raster.fill != FillMode::Solid
             || draw.pipeline.selects_viewport()
-            || draw.pipeline.requires_serial_pixel_fences()
         {
             return None;
         }
@@ -888,6 +887,7 @@ impl Renderer {
             let mode = inline::Mode::Tessellation { pooled };
             return (!indexed
                 && draw.pipeline_statistics.is_empty()
+                && !draw.pipeline.requires_serial_pixel_fences()
                 && tessellation.pipeline.resident_vertex.is_some()
                 && (!pooled || self.resident_mesh_group_limit() != 0)
                 && fits(mode))

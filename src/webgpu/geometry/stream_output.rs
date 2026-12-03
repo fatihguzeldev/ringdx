@@ -20,7 +20,7 @@ use crate::{
             InlineArena, InlineArenaMode,
             textures::{SamplerSettings, SoftwareSampledBindings, atlas, software_draw_atlas},
         },
-        software::{capture_fetch_source, prepare_input_arena},
+        software::{capture_fetch_source, capture_index_source, prepare_input_arena},
     },
 };
 use std::rc::{Rc, Weak};
@@ -127,11 +127,12 @@ impl<'a> CapturePlan<'a> {
             return None;
         }
         let storage = 5 - pages + u32::from(constants_size != 0) + u32::from(mesh);
-        let inputs = geometry
-            .pipeline
-            .capture_vertex
-            .as_ref()
-            .map(|_| {
+        let paged_index = draw.indices.is_some_and(|index| {
+            u64::from(index.data.size()).next_multiple_of(4)
+                > limits.max_storage_buffer_binding_size
+        });
+        let inputs = (geometry.pipeline.capture_vertex.is_some() || paged_index)
+            .then(|| {
                 renderer.software_inline_arena_mode(
                     draw,
                     draw.tessellation
@@ -164,12 +165,9 @@ impl<'a> CapturePlan<'a> {
                             .max_storage_buffer_binding_size
                             .min(limits.max_buffer_size))
             || limits.max_uniform_buffer_binding_size < size_of::<DemandDeclaration>() as u64
-            || draw.indices.is_some_and(|index| {
-                !index.byte_offset.is_multiple_of(index_width)
-                    || inputs.is_none()
-                        && u64::from(index.data.size()).next_multiple_of(4)
-                            > limits.max_storage_buffer_binding_size
-            })
+            || draw
+                .indices
+                .is_some_and(|index| !index.byte_offset.is_multiple_of(index_width))
         {
             return None;
         }
@@ -469,10 +467,17 @@ impl DemandCapture {
                 })
             });
         let shader_source = inputs.map(|(mode, _)| {
-            let vertex = plan.geometry.pipeline.capture_vertex.as_ref().unwrap();
-            let mut wgsl = capture_fetch_source(draw, vertex, mode, CAPTURE_IA_BINDINGS);
-            wgsl.push_str(source);
-            wgsl
+            if let Some(vertex) = &plan.geometry.pipeline.capture_vertex {
+                let mut wgsl = capture_fetch_source(draw, vertex, mode, CAPTURE_IA_BINDINGS);
+                wgsl.push_str(source);
+                wgsl
+            } else {
+                let direct = concat!(
+                    include_str!("../../graphics/ia_index.wgsl"),
+                    include_str!("../../shaders/dxbc/wgsl/geometry_stream_index.wgsl"),
+                );
+                source.replace(direct, &capture_index_source(mode, CAPTURE_IA_BINDINGS))
+            }
         });
         let mut wgsl = shader_source.map_or_else(
             || std::borrow::Cow::Borrowed(source.as_ref()),
@@ -914,9 +919,7 @@ impl Renderer {
             if let (Some(layout), Some(bound)) = (layout, bound)
                 && layout.stream == stream
             {
-                if u64::from(bound.memory.size()).next_multiple_of(4) > limit
-                    && window_size == 0
-                {
+                if u64::from(bound.memory.size()).next_multiple_of(4) > limit && window_size == 0 {
                     return Err(RenderError::Unsupported);
                 }
                 resources.push((

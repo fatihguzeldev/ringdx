@@ -39,7 +39,9 @@ use std::{
 
 mod distances;
 mod inline;
-pub(in crate::webgpu) use inline::{capture_fetch_source, prepare_input_arena};
+pub(in crate::webgpu) use inline::{
+    capture_fetch_source, capture_index_source, prepare_input_arena,
+};
 mod pull_interpolation;
 
 const PAGE_PRIMITIVES: u32 = 128;

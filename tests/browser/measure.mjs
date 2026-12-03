@@ -639,13 +639,16 @@ async function run() {
         GPUAdapter.prototype.requestDevice = requestDevice;
       }
       let outputPages = 0;
+      let indexPages = 0;
       const createTexture = GPUDevice.prototype.createTexture;
       GPUDevice.prototype.createTexture = function (descriptor) {
         if (descriptor.label === "Direct3D paged stream output") outputPages++;
+        if (descriptor.label === "Direct3D paged raw vertex inputs") indexPages++;
         return createTexture.call(this, descriptor);
       };
       try {
         await verify(limited, "verify_opaque_paged_stream_output", () => mapRequests, () => outputPages);
+        await verify(limited, "verify_opaque_paged_stream_output_indices", () => mapRequests, () => indexPages);
       } finally {
         GPUDevice.prototype.createTexture = createTexture;
         limited.free();

@@ -619,6 +619,31 @@ pub(in crate::webgpu) fn capture_fetch_source(
     result
 }
 
+pub(in crate::webgpu) fn capture_index_source(
+    arena: InlineArenaMode,
+    [metadata, data]: [u32; 2],
+) -> String {
+    let mut source =
+        format!("@group(0) @binding({metadata}) var<uniform> inline_metadata: array<vec4u, 33>;\n");
+    emit_arena_words(&mut source, arena, data);
+    source.push_str(include_str!("inline_arena_index.wgsl"));
+    source.push_str("fn dx_capture_index(row: u32) -> u32 { return inline_arena_index(dx_capture_result.arguments[2] + row); }\n");
+    source
+}
+
+fn emit_arena_words(source: &mut String, mode: InlineArenaMode, data: u32) {
+    if mode.paged() {
+        let words_per_page = BUFFER_SRV_PAGE_EDGE * BUFFER_SRV_PAGE_EDGE;
+        writeln!(source, "@group(0) @binding({data}) var inline_arena: texture_2d_array<u32>;
+fn inline_word_at(word: u32) -> u32 {{
+    let xy = vec2i(i32(word % {BUFFER_SRV_PAGE_EDGE}u), i32((word / {BUFFER_SRV_PAGE_EDGE}u) % {BUFFER_SRV_PAGE_EDGE}u));
+    return textureLoad(inline_arena, xy, i32(word / {words_per_page}u), 0).x;
+}}").unwrap();
+    } else {
+        writeln!(source, "@group(0) @binding({data}) var<storage, read> inline_arena: array<u32>;\nfn inline_word_at(word: u32) -> u32 {{ return inline_arena[word]; }}").unwrap();
+    }
+}
+
 fn input_source(
     draw: &Draw<'_>,
     shader: &Shader,
@@ -659,20 +684,12 @@ fn input_source(
         "const SOFTWARE_INLINE_INDEXED = {indexed};\nconst SOFTWARE_INLINE_STRIP = {strip};"
     )
     .unwrap();
-    if arena {
-        if mode.paged() {
-            let words_per_page = BUFFER_SRV_PAGE_EDGE * BUFFER_SRV_PAGE_EDGE;
-            writeln!(source, "@group(0) @binding({data}) var inline_arena: texture_2d_array<u32>;
-fn inline_word_at(word: u32) -> u32 {{
-    let xy = vec2i(i32(word % {BUFFER_SRV_PAGE_EDGE}u), i32((word / {BUFFER_SRV_PAGE_EDGE}u) % {BUFFER_SRV_PAGE_EDGE}u));
-    return textureLoad(inline_arena, xy, i32(word / {words_per_page}u), 0).x;
-}}").unwrap();
-        } else {
-            writeln!(source, "@group(0) @binding({data}) var<storage, read> inline_arena: array<u32>;\nfn inline_word_at(word: u32) -> u32 {{ return inline_arena[word]; }}").unwrap();
-        }
+    if let Some(mode) = mode.arena() {
+        emit_arena_words(&mut source, mode, data);
         source.push_str(include_str!("inline_arena.wgsl"));
     }
     if arena && indexed {
+        source.push_str(include_str!("inline_arena_index.wgsl"));
         source.push_str("fn inline_index(row: u32) -> u32 { return inline_arena_index(inline_argument(2u) + row); }\nfn inline_cut() -> u32 { return select(65535u, 0xffffffffu, inline_metadata[32u].w == 4u); }\n");
     } else if indexed {
         writeln!(

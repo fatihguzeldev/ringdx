@@ -8,7 +8,9 @@ pub(super) mod buffers;
 mod color_layout;
 mod depth_view;
 mod draw;
-pub(super) use draw::{capture_fetch_source, prepare_input_arena, routes_output_layers};
+pub(super) use draw::{
+    capture_fetch_source, capture_index_source, prepare_input_arena, routes_output_layers,
+};
 mod mip;
 mod native;
 mod native_depth;

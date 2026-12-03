@@ -1986,3 +1986,68 @@ impl Probe {
         Ok(())
     }
 }
+
+#[wasm_bindgen]
+impl Probe {
+    pub async fn verify_opaque_paged_stream_output_indices(
+        &mut self, maps: &js_sys::Function, pages: &js_sys::Function,
+    ) -> Result<(), JsValue> {
+        use ringdx::{
+            direct3d11::{BufferBind, BufferDesc, BufferLayout, BufferUsage, CpuAccess, Device, MapMode,
+                StreamOutputElement, StreamOutputTarget},
+            graphics::programmable::{Assembly, IndexWidth},
+        };
+        let renderer = &mut self.renderer;
+        let factory = ringdx::dxgi::Factory::new(vec![ringdx::dxgi::AdapterDesc::new(209)]).map_err(js)?;
+        let device = Device::new(factory.enum_adapter(0).map_err(js)?, renderer);
+        let context = device.immediate_context();
+        let vertex_code = modern_shader_bytes::terminal_vertex_id_patch_input(0);
+        let vertex = device.create_vertex_shader(&vertex_code).map_err(js)?;
+        let geometry = device.create_geometry_shader_with_stream_output(&vertex_code, &[
+            StreamOutputElement { semantic: Some("SV_Position"), semantic_index: 0,
+                first_component: 0, components: 1, output_slot: 0 },
+        ], &[4], false).map_err(js)?;
+        context.set_vertex_shader(Some(&vertex)).map_err(js)?;
+        context.set_geometry_shader(Some(&geometry)).map_err(js)?;
+        context.set_topology(Some(Assembly::Points)).map_err(js)?;
+        let info = |byte_width, bind| BufferDesc { byte_width, bind, usage: BufferUsage::Default };
+        let indices = device.create_buffer(info(132 * 1024 * 1024, BufferBind::INDEX), None).map_err(js)?;
+        let values = device.create_buffer(info(4, BufferBind::INDEX),
+            Some(bytemuck::bytes_of(&[1u16, 2]))).map_err(js)?;
+        let start = 128 * 1024 * 1024;
+        context.copy_buffer_region_with_renderer(renderer, &indices, start, &values, 0..4).map_err(js)?;
+        context.set_index_buffer(Some(&indices), IndexWidth::U16, 0).map_err(js)?;
+        let target = device.create_buffer(info(16, BufferBind::STREAM_OUTPUT), None).map_err(js)?;
+        context.set_stream_output_targets(&[Some(StreamOutputTarget { buffer: &target, offset: 4 })]).map_err(js)?;
+        let arguments = device.create_indirect_buffer(info(20, BufferBind::UNORDERED_ACCESS),
+            Some(BufferLayout::Structured { stride: 4 }), Some(bytemuck::bytes_of(&[0u32, 1, start / 2, 0, 0]))).map_err(js)?;
+        let view = device.create_buffer_unordered_access_view(&arguments, 0..1).map_err(js)?;
+        let compute = device.create_compute_shader(&modern_shader_bytes::compute_add_structured_word(2)).map_err(js)?;
+        context.set_compute_shader(Some(&compute)).map_err(js)?;
+        context.set_compute_unordered_access_view(0, Some(&view)).map_err(js)?;
+        context.dispatch(renderer, [1, 1, 1]).map_err(js)?;
+        context.set_compute_unordered_access_view(0, None).map_err(js)?;
+        let before = maps.call0(&JsValue::UNDEFINED)?;
+        let reads = renderer.statistics().readbacks;
+        context.draw_indexed_instanced_indirect_with_readback(renderer, &arguments, 0).await.map_err(js)?;
+        renderer.wait().await.map_err(js)?;
+        if maps.call0(&JsValue::UNDEFINED)? != before || renderer.statistics().readbacks != reads {
+            return Err(js("Stream output read back its paged index inputs"));
+        }
+        let allocations = pages.call0(&JsValue::UNDEFINED)?.as_f64();
+        if allocations != Some(1.) {
+            return Err(js(format!("Paged stream output indices expected one input texture, saw {allocations:?}")));
+        }
+        context.set_stream_output_targets(&[]).map_err(js)?;
+        let staging = device.create_buffer(BufferDesc {
+            byte_width: 16, bind: BufferBind(0), usage: BufferUsage::Staging(CpuAccess::Read),
+        }, None).map_err(js)?;
+        context.copy_buffer_with_renderer(renderer, &staging, &target).map_err(js)?;
+        let map = context.map_buffer_with_renderer(renderer, &staging, MapMode::Read).await.map_err(js)?;
+        if map.bytes().unwrap() != bytemuck::bytes_of(&[0f32, 0.5, -0.5, 0.]) {
+            return Err(js(format!("Stream output fetched incorrect paged indices: {:?}", map.bytes())));
+        }
+        map.unmap().map_err(js)?;
+        Ok(())
+    }
+}

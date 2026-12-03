@@ -419,7 +419,7 @@ fn nt_shared_textures_reject_depth_stencil_and_resource_clamp_before_publication
         let entries = process.entries.len();
         let pointer_size = memory::pointer_bytes(&host);
         let method = DeviceMethod::CreateTexture2D as u32;
-        for (format, bind, misc) in [(44, 0x48, 0), (28, 0x28, 0x80)] {
+        for (format, bind, misc) in [(44, 0x48, 0), (44, 0x08, 0), (28, 0x28, 0x80)] {
             let words = [2, 2, 1, 1, format, 1, 0, 0, bind, 0, misc];
             let ordinary = store_words(&mut host, 64, words);
             assert_eq!(

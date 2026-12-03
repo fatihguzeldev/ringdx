@@ -103,6 +103,10 @@ impl SharedTextures {
             || allocation.levels[0].sample_count() != 1
             || allocation.desc.usage != TextureUsage::Default
             || allocation.desc.bind.contains(TextureBind::DEPTH_STENCIL)
+            || matches!(
+                depth,
+                Some(DepthTextureFormat::R24G8Typeless | DepthTextureFormat::R32G8X24Typeless)
+            )
             || allocation.guest_resource_clamp
             || allocation.shared.is_some()
             || keyed && allocation.gdi_compatible

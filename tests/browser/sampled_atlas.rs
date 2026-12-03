@@ -3,9 +3,9 @@ impl Probe {
     pub async fn verify_sampled_texture_atlas(&mut self) -> Result<(), JsValue> {
         use ringdx::{
             direct3d11::{
-                BufferBind, BufferDesc, BufferUsage, CpuAccess, Device, InputElement, MapMode,
-                SamplerDesc, Texture2DDesc, Texture3DDesc, TextureBind, TextureData, TextureUsage,
-                VolumeData,
+                BufferBind, BufferDesc, BufferLayout, BufferUsage, CpuAccess, Device, InputElement,
+                MapMode, OutputUav, OutputUavSlot, SamplerDesc, Texture2DDesc, Texture3DDesc,
+                TextureBind, TextureData, TextureUsage, VolumeData,
             },
             dxgi::{AdapterDesc, Factory},
             graphics::{
@@ -296,7 +296,8 @@ impl Probe {
             }
             map.unmap().map_err(js)?;
             if let Some(query) = &query {
-                let covered = observe_query(renderer, || ctx.get_occlusion_query_data(query)).await?;
+                let covered =
+                    observe_query(renderer, || ctx.get_occlusion_query_data(query)).await?;
                 if covered != Some(1) {
                     return Err(js(format!(
                         "128-slot sampled query: {covered:?}, expected 1"
@@ -310,6 +311,120 @@ impl Probe {
             .map_err(js)?;
         check(renderer, expected + last_term, false).await?;
         check(renderer, expected + last_term, true).await?;
+
+        let combined = device
+            .create_pixel_shader(&modern_shader_bytes::wide_sampled_atlas_atomic_shader())
+            .map_err(js)?;
+        let atomic_desc = Texture2DDesc {
+            format: PixelFormat::Typed(F::R32Uint),
+            bind: TextureBind::UNORDERED_ACCESS,
+            ..target_desc
+        };
+        let atomic = device.create_texture_2d(atomic_desc, None).map_err(js)?;
+        let atomic_view = device
+            .create_texture_unordered_access_view(&atomic, 0)
+            .map_err(js)?;
+        let atomic_read = device
+            .create_texture_2d(
+                Texture2DDesc {
+                    bind: TextureBind(0),
+                    usage: TextureUsage::Staging(CpuAccess::Read),
+                    ..atomic_desc
+                },
+                None,
+            )
+            .map_err(js)?;
+        let packet = device
+            .create_indirect_buffer(
+                BufferDesc {
+                    byte_width: 16,
+                    bind: BufferBind::UNORDERED_ACCESS,
+                    usage: BufferUsage::Default,
+                },
+                Some(BufferLayout::Structured { stride: 4 }),
+                Some(bytemuck::bytes_of(&[0u32, 1, 0, 0])),
+            )
+            .map_err(js)?;
+        let count = device
+            .create_buffer_unordered_access_view(&packet, 0..1)
+            .map_err(js)?;
+        let producer = device
+            .create_compute_shader(&modern_shader_bytes::compute_add_structured_word(3))
+            .map_err(js)?;
+        ctx.set_compute_shader(Some(&producer)).map_err(js)?;
+        ctx.set_compute_unordered_access_view(0, Some(&count))
+            .map_err(js)?;
+        ctx.dispatch(renderer, [1, 1, 1]).map_err(js)?;
+        ctx.set_compute_unordered_access_view(0, None).map_err(js)?;
+        ctx.set_pixel_shader(Some(&combined)).map_err(js)?;
+        ctx.set_output_merger(
+            Some((&[Some(&rtv)], None)),
+            Some((
+                1,
+                &[OutputUavSlot {
+                    view: Some(OutputUav::Texture(&atomic_view)),
+                    initial_count: u32::MAX,
+                }],
+            )),
+        )
+        .map_err(js)?;
+        ctx.clear_render_target_view(renderer, &rtv, [0., 0., 0., 1.])
+            .map_err(js)?;
+        let query = device.create_occlusion_query().map_err(js)?;
+        ctx.begin_occlusion_query(&query).map_err(js)?;
+        let reads = renderer.statistics().readbacks;
+        ctx.draw_instanced_indirect(renderer, &packet, 0)
+            .map_err(js)?;
+        ctx.end_occlusion_query(renderer, &query).map_err(js)?;
+        ctx.copy_texture_2d(renderer, &read, &target).map_err(js)?;
+        ctx.copy_texture_2d(renderer, &atomic_read, &atomic)
+            .map_err(js)?;
+        if renderer.statistics().readbacks != reads {
+            return Err(js(
+                "Combined sampled-atlas/atomic draw mapped its arguments",
+            ));
+        }
+        let color = ctx
+            .map_texture_2d(renderer, &read, 0, 0, MapMode::Read)
+            .await
+            .map_err(js)?;
+        let rgba = [(expected + last_term) as f32, 0., 0., 1.];
+        if &color.bytes().unwrap()[..16] != bytemuck::bytes_of(&rgba) {
+            return Err(js(format!(
+                "Combined sampled-atlas output: {:?}, expected {rgba:?}",
+                color.bytes()
+            )));
+        }
+        color.unmap().map_err(js)?;
+        let counter = ctx
+            .map_texture_2d(renderer, &atomic_read, 0, 0, MapMode::Read)
+            .await
+            .map_err(js)?;
+        if &counter.bytes().unwrap()[..4] != bytemuck::bytes_of(&3u32) {
+            return Err(js(format!(
+                "Combined sampled-atlas atomic: {:?}, expected 3",
+                counter.bytes()
+            )));
+        }
+        counter.unmap().map_err(js)?;
+        let covered = observe_query(renderer, || ctx.get_occlusion_query_data(&query)).await?;
+        if covered != Some(1) {
+            return Err(js(format!(
+                "Combined sampled-atlas query: {covered:?}, expected 1"
+            )));
+        }
+        ctx.set_output_merger(
+            Some((&[Some(&rtv)], None)),
+            Some((
+                1,
+                &[OutputUavSlot {
+                    view: None,
+                    initial_count: u32::MAX,
+                }],
+            )),
+        )
+        .map_err(js)?;
+        ctx.set_pixel_shader(Some(&ps)).map_err(js)?;
         // Two logical slots reference the very same mip and both must see each ordered GPU update.
         ctx.set_shader_resource(ShaderStage::Pixel, 11, alias.as_ref())
             .map_err(js)?;

@@ -5548,7 +5548,19 @@ pub fn position_only_vertex_shader() -> Vec<u8> {
 
 #[allow(dead_code)]
 pub fn wide_sampled_atlas_shader() -> Vec<u8> {
+    wide_sampled_atlas_program(false)
+}
+
+#[allow(dead_code)]
+pub fn wide_sampled_atlas_atomic_shader() -> Vec<u8> {
+    wide_sampled_atlas_program(true)
+}
+
+fn wide_sampled_atlas_program(atomic: bool) -> Vec<u8> {
     let mut code = vec![0x0300_005a, 0x0010_6000, 0]; // dcl_sampler s0
+    if atomic {
+        code.extend([0x0400_189c, 0x0011_e000, 1, 0x4444]); // RWTexture2D<uint> u1
+    }
     for slot in 0..128 {
         let (dimension, component) = match slot % 4 {
             1 => (8, 0x4444), // Texture2DArray<uint>
@@ -5629,6 +5641,10 @@ pub fn wide_sampled_atlas_shader() -> Vec<u8> {
             0x0010_000a,
             0,
         ]);
+    }
+    if atomic {
+        // The returned prior value is unused. Add once at texel (0, 0).
+        code.extend([0x0a00_00ad, 0x0011_e000, 1, 0x4002, 0, 0, 0, 0, 0x4001, 3]);
     }
     code.extend([0x0500_0036, 0x0010_20f2, 0, 0x0010_0e46, 0, 0x0100_003e]);
     shader(0x50, &[], &[("SV_Target", 64, 0)], &code)

@@ -1,5 +1,6 @@
 @compute @workgroup_size(1)
 fn software_draw() {
+    software_begin_serial();
     let size = draw_params.scissor.zw - draw_params.scissor.xy;
     for (var y = 0u; y < size.y; y++) {
         for (var x = 0u; x < size.x; x++) {

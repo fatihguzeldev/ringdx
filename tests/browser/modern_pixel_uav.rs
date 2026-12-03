@@ -62,11 +62,35 @@ impl Probe {
             OutputUavSlot {view: Some(OutputUav::Buffer(&raw)), initial_count: u32::MAX},
             OutputUavSlot {view: Some(OutputUav::Texture(&image)), initial_count: u32::MAX},
         ]))).map_err(js)?;
-        let packet_desc = BufferDesc { byte_width: 16, bind: BufferBind(0), usage: BufferUsage::Default };
-        let source = device.create_buffer(BufferDesc { bind: BufferBind::VERTEX, ..packet_desc }, Some(bytemuck::bytes_of(&[3u32, 1, 0, 0]))).map_err(js)?;
-        let indirect = device.create_indirect_buffer(packet_desc, None, None).map_err(js)?;
-        context.copy_buffer_with_renderer(renderer, &indirect, &source).map_err(js)?;
-        for opaque in [false, true] {
+        let packet_desc = BufferDesc {
+            byte_width: 16, bind: BufferBind::UNORDERED_ACCESS, usage: BufferUsage::Default,
+        };
+        let indirect = device.create_indirect_buffer(
+            packet_desc, Some(BufferLayout::Structured { stride: 4 }),
+            Some(bytemuck::bytes_of(&[0u32, 1, 0, 0])),
+        ).map_err(js)?;
+        let count = device.create_buffer_unordered_access_view(&indirect, 0..1).map_err(js)?;
+        let producer = device.create_compute_shader(&modern_shader_bytes::compute_add_structured_word(3)).map_err(js)?;
+        context.set_compute_shader(Some(&producer)).map_err(js)?;
+        context.set_compute_unordered_access_view(0, Some(&count)).map_err(js)?;
+        context.dispatch(renderer, [1, 1, 1]).map_err(js)?;
+        context.set_compute_unordered_access_view(0, None).map_err(js)?;
+        for (opaque, tessellated) in [(false, false), (true, false), (true, true)] {
+            if tessellated {
+                let vs = device.create_vertex_shader(&modern_shader_bytes::textured_vertex_shader(false)).map_err(js)?;
+                let input = device.create_input_layout(&[InputElement {
+                    semantic: "POSITION", semantic_index: 0, format: VertexFormat::Float4,
+                    slot: 0, offset: 0, per_instance: false,
+                }], &vs).map_err(js)?;
+                let (hull, domain) = modern_shader_bytes::triangle_tessellation_shaders(2.);
+                let hull = device.create_hull_shader(&hull).map_err(js)?;
+                let domain = device.create_domain_shader(&domain).map_err(js)?;
+                context.set_vertex_shader(Some(&vs)).map_err(js)?;
+                context.set_input_layout(Some(&input)).map_err(js)?;
+                context.set_hull_shader(Some(&hull)).map_err(js)?;
+                context.set_domain_shader(Some(&domain)).map_err(js)?;
+                context.set_patch_topology(Some(3)).map_err(js)?;
+            }
             let reads = renderer.statistics().readbacks;
             if opaque {
                 context.update_buffer(&buffer, bytemuck::bytes_of(&initial)).map_err(js)?;
@@ -83,7 +107,7 @@ impl Probe {
             let read = context.map_buffer_with_renderer(renderer, &staging, MapMode::Read).await.map_err(js)?;
             let expected = [777u32, 777, 777, 777, 4 * height, 4 * height + 33, 777, 777];
             if read.bytes().unwrap() != bytemuck::bytes_of(&expected) {
-                return Err(js(format!("Fenced pixel last arrival, opaque={opaque}: {:?}, wanted {expected:?}", read.bytes())));
+                return Err(js(format!("Fenced pixel last arrival, opaque={opaque}, tessellation={tessellated}: {:?}, wanted {expected:?}", read.bytes())));
             }
             read.unmap().map_err(js)?;
             context.copy_texture_2d(renderer, &stage_image, &texture).map_err(js)?;
@@ -92,7 +116,7 @@ impl Probe {
                 let row = (y * data.row_pitch()) as usize;
                 let expected: [u32; 4] = std::array::from_fn(|x| 4 * y + x as u32 + 17);
                 if &data.bytes().unwrap()[row..row + 16] != bytemuck::bytes_of(&expected) {
-                    return Err(js(format!("Fenced pixel typed output, opaque={opaque}, row {y}: {:?}", &data.bytes().unwrap()[row..row + 16])));
+                    return Err(js(format!("Fenced pixel typed output, opaque={opaque}, tessellation={tessellated}, row {y}: {:?}", &data.bytes().unwrap()[row..row + 16])));
                 }
             }
             data.unmap().map_err(js)?;
@@ -101,7 +125,7 @@ impl Probe {
             for y in 0..height {
                 let row = (y * result.row_pitch()) as usize;
                 if &result.bytes().unwrap()[row..row + 16] != [[0, 255, 0, 255]; 4].as_flattened() {
-                    return Err(js(format!("Fenced pixel color output, opaque={opaque}, row {y}: {:?}", &result.bytes().unwrap()[row..row + 16])));
+                    return Err(js(format!("Fenced pixel color output, opaque={opaque}, tessellation={tessellated}, row {y}: {:?}", &result.bytes().unwrap()[row..row + 16])));
                 }
             }
             result.unmap().map_err(js)?;

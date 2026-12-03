@@ -861,12 +861,10 @@ fn software_fragment(primitive:SoftwarePrimitive, row:u32, triangle:RasterTriang
         } else {
             std::borrow::Cow::Borrowed(RASTER)
         };
-        let raster_entry = if key
+        let uses_workspace = key
             .inline_vertex
-            .is_some_and(|mode| mode.workspace_bytes() != 0)
-        {
-            include_str!("draw_resident_tiled.wgsl")
-        } else if draw.pipeline.requires_serial_pixel_fences() {
+            .is_some_and(|mode| mode.workspace_bytes() != 0);
+        let raster_entry = if draw.pipeline.requires_serial_pixel_fences() {
             let native_storage = key.storage_layout.is_some_and(|layout| {
                 draw.pipeline.pixel_storage_textures.iter().any(|view| {
                     (view.read || view.write)
@@ -887,7 +885,19 @@ fn software_fragment(primitive:SoftwarePrimitive, row:u32, triangle:RasterTriang
                 "fn software_publish_image_writes() {{ {barrier} }}"
             )
             .unwrap();
+            let workspace = if uses_workspace {
+                "resident_set_workgroup(0u);"
+            } else {
+                ""
+            };
+            writeln!(
+                fragment,
+                "fn software_begin_serial() {{ software_begin_workgroup(0u); {workspace} }}"
+            )
+            .unwrap();
             include_str!("draw_serial.wgsl")
+        } else if uses_workspace {
+            include_str!("draw_resident_tiled.wgsl")
         } else {
             include_str!("draw_parallel.wgsl")
         };
@@ -1285,9 +1295,7 @@ impl Renderer {
             let pooled = geometry_bytes != 0 || tessellation.pipeline.hull.resident_uses_pool();
             let workspace_bytes =
                 crate::webgpu::tessellation::RESIDENT_MESH_BYTES + u64::from(geometry_bytes);
-            if draw.pipeline.requires_serial_pixel_fences()
-                || pooled && self.resident_mesh_group_limit(workspace_bytes) == 0
-            {
+            if pooled && self.resident_mesh_group_limit(workspace_bytes) == 0 {
                 return None;
             }
             Some((

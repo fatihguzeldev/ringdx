@@ -1156,7 +1156,13 @@ impl Transfer {
         write: bool,
         cached: bool,
     ) -> Result<Self> {
-        let size = image::extent(view.images[0].width(), view.images[0].height());
+        let mut size = image::extent(view.images[0].width(), view.images[0].height());
+        if format.shared_slot().is_some() {
+            for image in &view.images[1..] {
+                size.width = size.width.max(image.width());
+                size.height = size.height.max(image.height());
+            }
+        }
         let volume = view.dimension == TextureDimension::D3;
         let render_format = format.storage_format();
         let bridge = if volume || render_format != format.0 {
@@ -1250,6 +1256,7 @@ impl Transfer {
             {
                 continue;
             }
+            let extent = image::extent(plane.width(), plane.height());
             let planar_copy = plane.as_image_copy();
             let mut array_copy = self.combined.as_image_copy();
             array_copy.origin.z = layer as u32;
@@ -1259,7 +1266,7 @@ impl Transfer {
                 (array_copy, planar_copy)
             };
             if let Some(bridge) = &self.bridge {
-                for y in (0..self.extent.height).step_by(bridge.rows as usize) {
+                for y in (0..extent.height).step_by(bridge.rows as usize) {
                     from.origin.y = y;
                     to.origin.y = y;
                     image::copy_layer_via_buffer(
@@ -1269,13 +1276,13 @@ impl Transfer {
                         &bridge.buffer,
                         bridge.pitch,
                         wgpu::Extent3d {
-                            height: bridge.rows.min(self.extent.height - y),
-                            ..self.extent
+                            height: bridge.rows.min(extent.height - y),
+                            ..extent
                         },
                     );
                 }
             } else {
-                encoder.copy_texture_to_texture(from, to, self.extent);
+                encoder.copy_texture_to_texture(from, to, extent);
             }
         }
     }

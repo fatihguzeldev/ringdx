@@ -23,6 +23,30 @@ impl Renderer for Backend {
         unreachable!()
     }
 
+    fn with_present_window<T>(
+        &mut self,
+        _: u64,
+        _: u64,
+        submit: impl FnOnce(&mut Self) -> std::result::Result<T, RenderError>,
+    ) -> std::result::Result<T, RenderError> {
+        submit(self)
+    }
+
+    fn present_image(&mut self, _: &Image) -> std::result::Result<(), RenderError> {
+        Ok(())
+    }
+
+    fn copy_rect(
+        &mut self,
+        _: &Image,
+        _: crate::graphics::Rect,
+        _: &Image,
+        _: u32,
+        _: u32,
+    ) -> std::result::Result<(), RenderError> {
+        Ok(())
+    }
+
     fn device_loss(&self) -> Option<DeviceLoss> {
         self.device_inspections
             .set(self.device_inspections.get() + 1);
@@ -461,4 +485,66 @@ fn feature_level_nine_volume_limit_does_not_inherit_renderer_capacity() {
         mid.create_texture_3d(Texture3DDesc { width: 512, ..desc }, None)
             .is_ok()
     );
+}
+
+#[test]
+fn flip_present_unbinds_the_logical_render_target_only_when_it_rotates() {
+    let factory = factory();
+    let mut renderer = Backend::default();
+    let device = Device::new(factory.enum_adapter(0).unwrap(), &renderer);
+    let context = device.immediate_context();
+    let mut chain = ready(CreatedSwapChain::create(
+        &factory,
+        &mut renderer,
+        device.clone(),
+        dxgi::SwapChainDesc {
+            width: 4,
+            height: 4,
+            format: PixelFormat::Abgr8888,
+            buffer_count: 3,
+            effect: dxgi::SwapEffect::FlipSequential,
+            output: dxgi::Output::Window {
+                handle: 22,
+                extent: [4, 4],
+            },
+        },
+        dxgi::SwapChainDetails::default(),
+    ))
+    .unwrap();
+    let buffer = chain.dxgi().get_buffer(0).unwrap();
+    let texture = device.texture_from_back_buffer(buffer.clone()).unwrap();
+    let target = device.create_render_target_view(&texture).unwrap();
+    context.set_render_targets(Some(&target), None).unwrap();
+    assert!(context.render_targets().0.is_some());
+    let original = buffer.storage_id();
+    assert_eq!(
+        ready(chain.present(&mut renderer, 0, dxgi::PRESENT_TEST)),
+        Ok(dxgi::PresentStatus::Tested)
+    );
+    assert!(context.render_targets().0.is_some());
+    assert_eq!(
+        ready(chain.present(&mut renderer, 5, 0)),
+        Err(Error::INVALID_CALL)
+    );
+    assert!(context.render_targets().0.is_some());
+    assert_eq!(buffer.storage_id(), original);
+    assert_eq!(
+        ready(chain.present(&mut renderer, 0, 0)),
+        Ok(dxgi::PresentStatus::Presented)
+    );
+    assert!(context.render_targets().0.is_none());
+    let rotated = buffer.storage_id();
+    assert_ne!(rotated, original);
+    context.set_render_targets(Some(&target), None).unwrap();
+    assert_eq!(
+        ready(chain.present1(
+            &mut renderer,
+            0,
+            dxgi::PRESENT_DO_NOT_SEQUENCE,
+            dxgi::PresentParameters::default()
+        )),
+        Ok(dxgi::PresentStatus::Presented)
+    );
+    assert!(context.render_targets().0.is_some());
+    assert_eq!(buffer.storage_id(), rotated);
 }

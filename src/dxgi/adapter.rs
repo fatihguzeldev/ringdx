@@ -409,11 +409,11 @@ impl Factory {
             .registry
             .as_ref()
             .map_or(&self.0.flip_windows, |registry| &registry.0.flip_windows);
-        if let Some(owner) = windows
+        let owner = windows
             .borrow()
             .get(&handle)
-            .and_then(|lease| lease.device.upgrade())
-        {
+            .and_then(|lease| lease.device.upgrade());
+        if let Some(owner) = owner {
             owner.presents().retire_completed();
         }
         let mut windows = windows.borrow_mut();

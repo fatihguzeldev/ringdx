@@ -1142,6 +1142,8 @@ mod tests {
             Err(Error::NOT_CURRENTLY_AVAILABLE)
         );
         let original_capture = mb.capture_generation().unwrap();
+        let original_restriction = mb.presentation_restriction().unwrap();
+        assert!(original_restriction.allows(10));
 
         let mut changed = output(51, 10);
         changed.desktop_rect[2] = 800;
@@ -1160,6 +1162,7 @@ mod tests {
         );
         assert_eq!(mb.adapter.snapshot_monitor(10), Some(output(51, 10)));
         assert!(original_capture.is_complete());
+        assert!(original_restriction.allows(10));
         let current_capture = mc.capture_generation().unwrap();
         assert!(!current_capture.is_complete());
 
@@ -1167,6 +1170,7 @@ mod tests {
             .publish(vec![AdapterSnapshot::new(desc, vec![])])
             .unwrap();
         assert!(current_capture.is_complete());
+        assert!(!original_restriction.allows(10));
         assert_eq!(
             mb.take_ownership(&g2, 2),
             Err(Error::NOT_CURRENTLY_AVAILABLE)
@@ -1178,6 +1182,8 @@ mod tests {
             .unwrap()
             .enum_output(0)
             .unwrap();
+        assert!(md.presentation_restriction().unwrap().allows(10));
+        assert!(!original_restriction.allows(10));
         md.take_ownership(&g2, 2).unwrap();
         assert_eq!(
             mb.take_ownership(&g2, 2),

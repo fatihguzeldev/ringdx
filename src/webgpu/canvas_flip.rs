@@ -7,7 +7,8 @@ use super::{
 };
 use crate::graphics::{
     BlitCompletion, DeviceLoss, FlipPresentation, FlipStatistics, FlipUpdate, Image, PixelFormat,
-    PresentationTransform, Rect, RenderError, VideoPresentation, flip_timeline::FlipTimeline,
+    PresentOutputRestriction, PresentationTransform, Rect, RenderError, VideoPresentation,
+    flip_timeline::FlipTimeline,
 };
 use std::{
     any::Any,
@@ -52,7 +53,7 @@ struct Frame {
     background: [f32; 4],
     alpha: u32,
     scaling: u32,
-    restricted_output: Option<u64>,
+    restricted_output: Option<PresentOutputRestriction>,
     statistics: Option<FlipStatistics>,
     window_lease: Option<Rc<()>>,
     surface_lease: Option<Rc<dyn Any>>,
@@ -61,7 +62,8 @@ struct Frame {
 impl Frame {
     fn shows_on(&self, monitor: u64) -> bool {
         self.restricted_output
-            .is_none_or(|allowed| allowed == monitor)
+            .as_ref()
+            .is_none_or(|restriction| restriction.allows(monitor))
     }
 
     fn metadata(&self) -> FlipPresentation<'_> {
@@ -74,7 +76,7 @@ impl Frame {
             background: self.background,
             alpha: self.alpha,
             scaling: self.scaling,
-            restricted_output: self.restricted_output,
+            restricted_output: self.restricted_output.as_ref(),
             statistics: None,
             window_lease: None,
             surface_lease: None,
@@ -135,7 +137,7 @@ impl TimedOutput {
                 background: metadata.background,
                 alpha: metadata.alpha,
                 scaling: metadata.scaling,
-                restricted_output: metadata.restricted_output,
+                restricted_output: metadata.restricted_output.cloned(),
                 statistics: metadata.statistics.cloned(),
                 window_lease: metadata.window_lease.cloned(),
                 surface_lease: metadata.surface_lease.cloned(),
@@ -211,7 +213,7 @@ impl TimedOutput {
         let extent = self.target.extent();
         let region = self.target.slices.borrow().region(
             extent,
-            frame.restricted_output,
+            frame.restricted_output.as_ref(),
             self.target.virtual_output(),
         );
         let alpha = if matches!(region, VisibleRegion::Hidden) {

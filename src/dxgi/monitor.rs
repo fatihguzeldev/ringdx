@@ -1,6 +1,6 @@
 use super::adapter::WeakDevice;
 use super::{Adapter, Device, DisplayMode, Error, Result};
-use crate::graphics::{BlitCompletion, Image, PixelFormat};
+use crate::graphics::{BlitCompletion, Image, PixelFormat, PresentOutputRestriction};
 use std::{cell::RefCell, rc::Rc};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -57,6 +57,11 @@ impl Monitor {
     pub(super) fn retirement_notice(&self) -> Option<BlitCompletion> {
         let mut state = self.state.borrow_mut();
         (!state.retired).then(|| state.retirement.get_or_insert_default().clone())
+    }
+
+    pub(crate) fn presentation_restriction(&self) -> Option<PresentOutputRestriction> {
+        self.retirement_notice()
+            .map(|retired| PresentOutputRestriction::new(self.handle, retired))
     }
 
     pub(super) fn capture_generation(&self) -> Result<BlitCompletion> {

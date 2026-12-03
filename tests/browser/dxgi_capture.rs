@@ -374,7 +374,7 @@ async fn verify_spanning_frame(
     maps: &js_sys::Function,
 ) -> Result<(), JsValue> {
     use ringdx::{
-        graphics::{Clear, Image, Rect, Renderer as _},
+        graphics::{BlitCompletion, Clear, Image, PresentOutputRestriction, Rect, Renderer as _},
         webgpu::WindowOutputSlice,
     };
     let readbacks = renderer.statistics().readbacks;
@@ -428,7 +428,9 @@ async fn verify_spanning_frame(
         .request_present_window_slice(key, 12)
         .await
         .map_err(js)?;
-    submit_restricted_window(renderer, &source, window, 11)?;
+    let retirement = BlitCompletion::default();
+    let restriction = PresentOutputRestriction::new(11, retirement.clone());
+    submit_restricted_window(renderer, &source, window, &restriction)?;
     wait_for_flip_canvas(renderer, window).await?;
     observe_canvas.call0(&JsValue::UNDEFINED)?;
 
@@ -450,15 +452,33 @@ async fn verify_spanning_frame(
             "a spanning flip lost its GPU-only per-monitor protection",
         ));
     }
+    let black = [0, 0, 0, 255].repeat(4);
     verify_guest_capture(renderer, maps, 11, permitted, &[0, 0, 255, 255].repeat(4)).await?;
-    verify_guest_capture(renderer, maps, 12, restricted, &[0, 0, 0, 255].repeat(4)).await
+    verify_guest_capture(renderer, maps, 12, restricted, &black).await?;
+
+    let replacement = renderer
+        .request_present_window_slice(key, 11)
+        .await
+        .map_err(js)?;
+    submit_restricted_window(renderer, &source, window, &restriction)?;
+    // Retire the queued frame's allowed monitor before refresh. The replacement retains
+    // the same numerical handle and can only capture a masked frame.
+    retirement.complete();
+    wait_for_flip_canvas(renderer, window).await?;
+    let replacement = frame(replacement)?;
+    if !replacement.protected_masked_out || replacement.copied_bytes() != 0 {
+        return Err(js(
+            "a queued flip revealed pixels after its monitor retired",
+        ));
+    }
+    verify_guest_capture(renderer, maps, 11, replacement, &black).await
 }
 
 fn submit_restricted_window(
     renderer: &mut Renderer,
     image: &ringdx::graphics::Image,
     window: u64,
-    monitor: u64,
+    restriction: &ringdx::graphics::PresentOutputRestriction,
 ) -> Result<(), JsValue> {
     use ringdx::graphics::{FlipPresentation, Renderer as _};
     renderer
@@ -474,7 +494,7 @@ fn submit_restricted_window(
                         background: [0., 0., 0., 1.],
                         alpha: 3,
                         scaling: 0,
-                        restricted_output: Some(monitor),
+                        restricted_output: Some(restriction),
                         layout: Default::default(),
                         statistics: None,
                         window_lease: None,
@@ -520,7 +540,7 @@ async fn measure_gpu_capture(
     now: &js_sys::Function,
 ) -> Result<Vec<f64>, JsValue> {
     use ringdx::{
-        graphics::{Clear, Image, Rect, Renderer as _},
+        graphics::{BlitCompletion, Clear, Image, PresentOutputRestriction, Rect, Renderer as _},
         webgpu::WindowOutputSlice,
     };
     let clock = || -> Result<f64, JsValue> {
@@ -557,13 +577,14 @@ async fn measure_gpu_capture(
     let initial_reads = renderer.statistics().readbacks;
     let mut copied = 0;
     let mut rows = Vec::with_capacity(samples as usize * 2 + 2);
+    let restriction = PresentOutputRestriction::new(11, BlitCompletion::default());
     for frame in 0..warm.saturating_add(samples) {
         let begin = clock()?;
         let capture = renderer
             .request_present_window_slice(Some(window), 11)
             .await
             .map_err(js)?;
-        submit_restricted_window(renderer, &image, window, 11)?;
+        submit_restricted_window(renderer, &image, window, &restriction)?;
         let preparation = clock()? - begin;
         capture.available().wait().await;
         let snapshot = capture

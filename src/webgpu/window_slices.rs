@@ -1,5 +1,7 @@
 use super::{Renderer, Resident, Result, attachment};
-use crate::graphics::{BlitCompletion, Image, PixelFormat, Rect, RenderError};
+use crate::graphics::{
+    BlitCompletion, Image, PixelFormat, PresentOutputRestriction, Rect, RenderError,
+};
 use std::{
     cell::Cell,
     rc::{Rc, Weak},
@@ -141,11 +143,14 @@ impl WindowSlices {
     pub(super) fn region(
         &self,
         extent: [u32; 2],
-        monitor: Option<u64>,
+        restriction: Option<&PresentOutputRestriction>,
         standalone: Option<u64>,
     ) -> VisibleRegion {
-        let Some(monitor) = monitor else {
+        let Some(restriction) = restriction else {
             return VisibleRegion::Full;
+        };
+        let Some(monitor) = restriction.live_monitor() else {
+            return VisibleRegion::Hidden;
         };
         if self.layout.is_empty() {
             return if Some(monitor) == standalone {

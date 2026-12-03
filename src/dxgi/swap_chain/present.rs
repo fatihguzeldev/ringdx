@@ -291,11 +291,17 @@ impl SwapChain {
         }
 
         let fullscreen = self.active_fullscreen().map(|state| state.monitor.clone());
-        let restricted_output = if flags & PRESENT_RESTRICT_TO_OUTPUT == 0 {
-            None
-        } else {
-            self.restriction.as_ref().map(|monitor| monitor.handle)
-        };
+        let restriction = self
+            .restriction
+            .as_ref()
+            .filter(|_| flags & PRESENT_RESTRICT_TO_OUTPUT != 0);
+        let restricted_output = restriction
+            .map(|monitor| {
+                monitor
+                    .presentation_restriction()
+                    .ok_or(Error::INVALID_CALL)
+            })
+            .transpose()?;
         let offscreen = window.is_none();
         let mut sealed = None;
 
@@ -303,7 +309,7 @@ impl SwapChain {
         let previous = self.presentation.previous.as_ref();
         let must_seal = offscreen
             || fullscreen.as_ref().is_some_and(|monitor| {
-                restricted_output.is_none_or(|output| output == monitor.handle)
+                restriction.is_none_or(|output| output.same_output(monitor))
             })
             || partial
             || versioned
@@ -474,7 +480,7 @@ impl SwapChain {
                         restart: flags & PRESENT_RESTART != 0,
                         rotation,
                         gamma: gamma.as_ref(),
-                        restricted_output,
+                        restricted_output: restricted_output.as_ref(),
                         layout: self.presentation_transform(),
                         statistics: self.presentation_statistics(),
                         window_lease: self.buffers.window_lease.as_ref(),
@@ -538,8 +544,8 @@ impl SwapChain {
         self.presentation.has_current = true;
         self.presentation.accepted = self.presentation.accepted.wrapping_add(1);
         if let Some(monitor) = fullscreen {
-            let scanout = restricted_output
-                .is_none_or(|output| output == monitor.handle)
+            let scanout = restriction
+                .is_none_or(|output| output.same_output(&monitor) && output.is_connected())
                 .then_some((displayed, rotation));
             monitor.publish_frame(&self.device, scanout);
         }

@@ -49,6 +49,26 @@ pub struct FlipTiming {
     pub clock_ns: u64,
 }
 
+#[derive(Clone)]
+pub struct PresentOutputRestriction {
+    monitor: u64,
+    retired: BlitCompletion,
+}
+
+impl PresentOutputRestriction {
+    pub fn new(monitor: u64, retired: BlitCompletion) -> Self {
+        Self { monitor, retired }
+    }
+
+    pub fn live_monitor(&self) -> Option<u64> {
+        (!self.retired.is_complete()).then_some(self.monitor)
+    }
+
+    pub fn allows(&self, monitor: u64) -> bool {
+        self.live_monitor() == Some(monitor)
+    }
+}
+
 /// A decoder slice and its presentation geometry, captured by the accepted frame.
 pub struct VideoPresentation<'a> {
     pub luma: &'a Image,
@@ -61,7 +81,7 @@ pub struct VideoPresentation<'a> {
     pub chroma_siting: [f32; 2],
     pub interval: u8,
     pub restart: bool,
-    pub restricted_output: Option<u64>,
+    pub restricted_output: Option<&'a PresentOutputRestriction>,
     pub statistics: &'a FlipStatistics,
     pub surface_lease: std::rc::Rc<dyn std::any::Any>,
 }
@@ -515,7 +535,7 @@ pub struct FlipPresentation<'a> {
     pub background: [f32; 4],
     pub alpha: u32,
     pub scaling: u32,
-    pub restricted_output: Option<u64>,
+    pub restricted_output: Option<&'a PresentOutputRestriction>,
     pub layout: PresentationTransform,
     pub statistics: Option<&'a FlipStatistics>,
     pub window_lease: Option<&'a std::rc::Rc<()>>,

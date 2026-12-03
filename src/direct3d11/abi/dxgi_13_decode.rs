@@ -60,12 +60,16 @@ impl Process {
             {
                 return Err(Error::INVALID_CALL);
             }
-            Some(output.handle)
+            Some(
+                output
+                    .presentation_restriction()
+                    .ok_or(Error::INVALID_CALL)?,
+            )
         };
         memory::span(host, args[3], memory::pointer_bytes(host))?;
         let lease = host.dxgi_composition_surface(args[1])?;
         let buffers = host.dxgi_decoded_buffers(args[3])?;
-        let chain = dxgi::DecodeSwapChain::new(
+        let chain = dxgi::DecodeSwapChain::new_with_restriction(
             factory,
             device.clone(),
             renderer,

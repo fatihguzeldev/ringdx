@@ -1,7 +1,7 @@
 use super::{Device, Error, Factory, PresentStatus, Result};
 use crate::graphics::{
-    BlitCompletion, FlipStatistics, FlipTiming, Image, PixelFormat, Rect, Renderer, SignedRect,
-    TypedFormat, VideoPresentation,
+    BlitCompletion, FlipStatistics, FlipTiming, Image, PixelFormat, PresentOutputRestriction, Rect,
+    Renderer, SignedRect, TypedFormat, VideoPresentation,
 };
 use std::{cell::RefCell, collections::VecDeque, rc::Rc};
 
@@ -84,7 +84,7 @@ pub struct DecodeSwapChain {
     device: Device,
     buffers: DecodeBuffers,
     target_lease: Rc<CompositionTarget>,
-    restricted_output: Option<u64>,
+    restricted_output: Option<PresentOutputRestriction>,
     source: SignedRect,
     target: SignedRect,
     extent: [u32; 2],
@@ -108,6 +108,35 @@ impl DecodeSwapChain {
         buffers: DecodeBuffers,
         lease: Box<dyn super::CoreWindowLease>,
         restricted_output: Option<u64>,
+        flags: u32,
+    ) -> Result<Self> {
+        let restricted_output = restricted_output
+            .map(|handle| {
+                factory
+                    .adapter_with_luid(device.adapter().desc().luid)?
+                    .monitor(handle)
+                    .presentation_restriction()
+                    .ok_or(Error::INVALID_CALL)
+            })
+            .transpose()?;
+        Self::new_with_restriction(
+            factory,
+            device,
+            renderer,
+            buffers,
+            lease,
+            restricted_output,
+            flags,
+        )
+    }
+
+    pub(crate) fn new_with_restriction(
+        factory: &Factory,
+        device: Device,
+        renderer: &mut impl Renderer,
+        buffers: DecodeBuffers,
+        lease: Box<dyn super::CoreWindowLease>,
+        restricted_output: Option<PresentOutputRestriction>,
         flags: u32,
     ) -> Result<Self> {
         device.check_renderer(renderer)?;
@@ -247,7 +276,12 @@ impl DecodeSwapChain {
                     | PRESENT_DO_NOT_WAIT
                     | PRESENT_RESTRICT_TO_OUTPUT)
                 != 0
-            || flags & PRESENT_RESTRICT_TO_OUTPUT != 0 && self.restricted_output.is_none()
+            || flags & PRESENT_RESTRICT_TO_OUTPUT != 0
+                && self
+                    .restricted_output
+                    .as_ref()
+                    .and_then(PresentOutputRestriction::live_monitor)
+                    .is_none()
         {
             return Err(Error::INVALID_CALL);
         }
@@ -317,6 +351,7 @@ impl DecodeSwapChain {
             restart: flags & PRESENT_RESTART != 0,
             restricted_output: self
                 .restricted_output
+                .as_ref()
                 .filter(|_| flags & PRESENT_RESTRICT_TO_OUTPUT != 0),
             statistics: &self.statistics,
             surface_lease: self.target_lease.clone(),

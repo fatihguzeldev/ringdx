@@ -18,6 +18,8 @@ mod dxgi_12_present;
 mod dxgi_capture;
 mod dxgi_device2;
 mod dxgi_resource12;
+mod dxgi_13;
+mod dxgi_13_decode;
 mod frame;
 mod fullscreen;
 mod interfaces;
@@ -92,6 +94,34 @@ pub trait Host {
     }
 
     fn release_mapping(&mut self, _address: u64) {}
+
+    /// Export this auto-reset event through the process's handle table.
+    fn dxgi_frame_latency_handle(&mut self, _event: &dxgi::FrameLatencyEvent) -> Result<u64> {
+        Err(dxgi::Error::NOT_CURRENTLY_AVAILABLE.into())
+    }
+
+    fn dxgi_debug_available(&self) -> bool {
+        false
+    }
+
+    fn dxgi_attach_factory_debug_stream(&mut self, _factory: &dxgi::Factory) {}
+
+    /// Publish a host-owned debugging interface and its guest reference together.
+    fn dxgi_publish_debug_interface(&mut self, _iid: [u8; 16], _output: u64) -> Result<()> {
+        Err(NO_INTERFACE)
+    }
+
+    fn dxgi_composition_surface(&mut self, _handle: u64) -> Result<Box<dyn dxgi::CoreWindowLease>> {
+        Err(Error(0x8007_0006))
+    }
+
+    fn dxgi_decoded_buffers(&mut self, _address: u64) -> Result<dxgi::DecodeBuffers> {
+        Err(Error(0x8007_0006))
+    }
+
+    fn dxgi_presentation_qpc(&self, clock_ns: u64) -> i64 {
+        clock_ns.min(i64::MAX as u64) as i64
+    }
 
     fn dxgi_gdi_available(&self) -> bool {
         false
@@ -232,6 +262,7 @@ enum Object {
     Immediate(ImmediateContext),
     Deferred(Rc<RefCell<DeferredContext>>),
     SwapChain(Rc<RefCell<CreatedSwapChain>>),
+    DecodeSwapChain(Rc<RefCell<dxgi::DecodeSwapChain>>),
     Buffer(Buffer),
     Texture2D(Texture2D),
     SubresourceSurface(Rc<dxgi_resource12::SubresourceSurface>),
@@ -288,6 +319,7 @@ impl Object {
             Self::DeviceContextState(_) => Interface::DeviceContextState,
             Self::Immediate(_) | Self::Deferred(_) => Interface::DeviceContext,
             Self::SwapChain(_) => Interface::DxgiSwapChain,
+            Self::DecodeSwapChain(_) => Interface::DxgiDecodeSwapChain,
             Self::Buffer(_) => Interface::Buffer,
             Self::Texture2D(texture)
                 if matches!(
@@ -319,6 +351,24 @@ impl Object {
     }
 
     fn vtable(&self, requested: Interface) -> Option<Interface> {
+        if matches!(
+            (self, requested),
+            (
+                Self::Factory(_),
+                Interface::DxgiFactory3 | Interface::DxgiFactoryMedia
+            ) | (Self::Device(_), Interface::DxgiDevice3)
+                | (
+                    Self::SwapChain(_),
+                    Interface::DxgiSwapChain2 | Interface::DxgiSwapChainMedia
+                )
+                | (Self::DecodeSwapChain(_), Interface::DxgiSwapChainMedia)
+                | (
+                    Self::Monitor(_),
+                    Interface::DxgiOutput2 | Interface::DxgiOutput3
+                )
+        ) {
+            return Some(requested);
+        }
         let primary = self.primary();
         if primary.derives(requested) {
             Some(primary)
@@ -380,6 +430,7 @@ impl Object {
             Self::Adapter(value) => value.native_owner(),
             Self::Monitor(value) => (0, weak_native(value)),
             Self::Duplication(value) => (0, weak_native(value)),
+            Self::DecodeSwapChain(value) => (0, weak_native(value)),
             Self::Device(value) => (0, weak_native(&value.1)),
             Self::DeviceContextState(value) => (0, weak_native(&value.1)),
             Self::Immediate(value) => (0, weak_native(&value.1)),
@@ -694,17 +745,7 @@ impl Process {
         iid: u64,
         output: u64,
     ) -> Result<()> {
-        memory::validate_output(host, output, memory::pointer_bytes(host))?;
-        let requested = memory::iid(host, iid)?;
-        if !Interface::DxgiFactory1.derives(requested) {
-            return Err(NO_INTERFACE);
-        }
-        self.output(
-            host,
-            output,
-            Object::Factory(self.factory.at_current_snapshot()),
-            requested,
-        )
+        self.create_dxgi_factory_with_flags(host, 0, iid, output)
     }
 
     pub async fn invoke(

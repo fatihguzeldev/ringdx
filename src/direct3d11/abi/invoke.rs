@@ -24,6 +24,11 @@ impl Process {
         slot: u32,
         args: Arguments<'_>,
     ) -> Result<u64> {
+        if super::dxgi_13::handles(reference.interface, slot) {
+            return self
+                .dxgi_13_call(host, renderer, reference.interface, object, slot, args)
+                .await;
+        }
         match object {
             _ if reference.interface == Interface::DxgiResource1 && slot >= 12 => {
                 self.dxgi_resource1_call(host, object, slot, args)

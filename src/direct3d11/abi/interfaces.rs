@@ -112,6 +112,14 @@ interfaces! {
     DxgiAdapter2 = ("IDXGIAdapter2", 0x0aa1_ae0a_fa0e_4b84_8644_e05f_f8e5_acb5, 12, DxgiAdapter1),
     DxgiDevice1 = ("IDXGIDevice1", 0x77db_970f_6276_48ba_ba28_0701_43b4_392c, 14, DxgiDevice),
     DxgiDevice2 = ("IDXGIDevice2", 0x0500_8617_fbfd_4051_a790_1448_84b4_f6a9, 17, DxgiDevice1),
+    DxgiFactory3 = ("IDXGIFactory3", 0x2548_3823_cd46_4c7d_86ca_47aa_95b8_37bd, 26, DxgiFactory2),
+    DxgiDevice3 = ("IDXGIDevice3", 0x6007_896c_3244_4afd_bf18_a6d3_beda_5023, 18, DxgiDevice2),
+    DxgiSwapChain2 = ("IDXGISwapChain2", 0xa8be_2ac4_199f_4946_b331_7959_9fb9_8de7, 36, DxgiSwapChain1),
+    DxgiOutput2 = ("IDXGIOutput2", 0x595e_39d1_2724_4663_99b1_da96_9de2_8364, 24, DxgiOutput1),
+    DxgiOutput3 = ("IDXGIOutput3", 0x8a6b_b301_7e7e_41f4_a8e0_5b32_f7f9_9b18, 25, DxgiOutput2),
+    DxgiFactoryMedia = ("IDXGIFactoryMedia", 0x41e7_d1f2_a591_4f7b_a2e5_fa9c_843e_1c12, 5, Unknown),
+    DxgiSwapChainMedia = ("IDXGISwapChainMedia", 0xdd95_b90b_f05f_4f6a_bd65_25bf_b264_bd84, 6, Unknown),
+    DxgiDecodeSwapChain = ("IDXGIDecodeSwapChain", 0x2633_066b_4514_4c7a_8fd8_12ea_9805_9d18, 12, Unknown),
 }
 
 macro_rules! method_slots {

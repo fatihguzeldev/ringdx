@@ -1,0 +1,297 @@
+use super::{
+    Error, Host, Interface, NO_INTERFACE, Object, Process, Result, Value, Write,
+    dxgi_12_present::VersionedChainRequest,
+    memory::{self, Arguments},
+};
+use crate::{
+    dxgi::{self, SwapChainTarget},
+    graphics::{PointerWidth, Renderer},
+};
+
+pub(super) fn handles(interface: Interface, slot: u32) -> bool {
+    match interface {
+        Interface::DxgiFactory3 => slot == 25,
+        Interface::DxgiDevice3 => slot == 17,
+        Interface::DxgiSwapChain2 => slot >= 29,
+        Interface::DxgiOutput2 | Interface::DxgiOutput3 => slot >= 23,
+        Interface::DxgiFactoryMedia
+        | Interface::DxgiSwapChainMedia
+        | Interface::DxgiDecodeSwapChain => slot >= 3,
+        _ => false,
+    }
+}
+
+impl Process {
+    pub fn create_dxgi_factory_with_flags(
+        &mut self,
+        host: &mut impl Host,
+        flags: u32,
+        iid: u64,
+        output: u64,
+    ) -> Result<()> {
+        memory::validate_output(host, output, memory::pointer_bytes(host))?;
+        if flags & !1 != 0 {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        let requested = memory::iid(host, iid)?;
+        if !Interface::DxgiFactory3.derives(requested) && requested != Interface::DxgiFactoryMedia {
+            return Err(NO_INTERFACE);
+        }
+        if flags != 0 && !host.dxgi_debug_available() {
+            return Err(Error::SDK_COMPONENT_MISSING);
+        }
+        let factory = self.factory.at_current_snapshot_with_flags(flags);
+        self.output(host, output, Object::Factory(factory.clone()), requested)?;
+        if flags != 0 {
+            factory.diagnose("CreateDXGIFactory2", 0);
+            host.dxgi_attach_factory_debug_stream(&factory);
+        }
+        Ok(())
+    }
+
+    pub(super) fn dxgi_get_debug_interface(
+        &mut self,
+        host: &mut impl Host,
+        flags: u32,
+        iid: u64,
+        output: u64,
+    ) -> Result<u64> {
+        memory::validate_output(host, output, memory::pointer_bytes(host))?;
+        if flags != 0 {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        let iid = memory::read::<16>(host, iid)?;
+        if !host.dxgi_debug_available() {
+            return Err(NO_INTERFACE);
+        }
+        host.dxgi_publish_debug_interface(iid, output)?;
+        Ok(0)
+    }
+
+    pub(super) async fn dxgi_13_call(
+        &mut self,
+        host: &mut impl Host,
+        renderer: &mut impl Renderer,
+        interface: Interface,
+        object: Object,
+        slot: u32,
+        args: Arguments<'_>,
+    ) -> Result<u64> {
+        match object {
+            Object::Factory(factory) if interface == Interface::DxgiFactory3 => {
+                args.count(0)?;
+                Ok(u64::from(factory.creation_flags()))
+            }
+            Object::Factory(factory) if interface == Interface::DxgiFactoryMedia && slot == 3 => {
+                args.count(5)?;
+                memory::validate_output(host, args[4], memory::pointer_bytes(host))?;
+                let lease = (args[1] != 0)
+                    .then(|| host.dxgi_composition_surface(args[1]))
+                    .transpose()?;
+                let request = VersionedChainRequest {
+                    device: args[0],
+                    target: SwapChainTarget::Composition,
+                    window: lease.as_ref().map_or(0, |lease| lease.window()),
+                    desc: args[2],
+                    fullscreen: 0,
+                    restriction: args[3],
+                    output: args[4],
+                    target_lease: lease,
+                };
+                let result = self
+                    .create_dxgi_versioned_chain(host, renderer, &factory, request)
+                    .await;
+                factory.diagnose(
+                    "CreateSwapChainForCompositionSurfaceHandle",
+                    result
+                        .as_ref()
+                        .map_or_else(|error| error.0, |status| *status as u32),
+                );
+                result
+            }
+            Object::Factory(factory) if interface == Interface::DxgiFactoryMedia => {
+                self.create_decode_swap_chain(host, renderer, &factory, args)
+            }
+            Object::Device(device) => {
+                args.count(0)?;
+                match device.dxgi_device().trim(renderer) {
+                    Ok(()) | Err(dxgi::Error::DEVICE_REMOVED) => Ok(0),
+                    Err(error) => Err(error.into()),
+                }
+            }
+            Object::Monitor(monitor) => {
+                if slot == 23 {
+                    args.count(0)?;
+                    return Ok(0);
+                }
+                args.count(3)?;
+                memory::validate_output(host, args[2], 4)?;
+                let Object::Device(device) = self.get(host, args[1], Interface::Unknown)? else {
+                    return Err(Error::INVALID_ARGUMENT);
+                };
+                let adapter = device.dxgi_device().adapter();
+                if args.u32(0) == 0
+                    || adapter.desc().luid != monitor.adapter.desc().luid
+                    || !adapter.same_session(&monitor.adapter)
+                {
+                    return Err(Error::INVALID_ARGUMENT);
+                }
+                device.dxgi_device().check_live()?;
+                device.check_format_support(args.u32(0))?;
+                memory::bytes(host, args[2], &[0; 4])
+            }
+            Object::SwapChain(chain) if interface == Interface::DxgiSwapChainMedia => {
+                let chain = chain.try_borrow().map_err(|_| Error::INVALID_CALL)?;
+                self.dxgi_swap_chain_media_call(host, chain.dxgi(), slot, args)
+            }
+            Object::SwapChain(chain) if slot == 33 => {
+                args.count(0)?;
+                let event = chain
+                    .try_borrow()
+                    .map_err(|_| Error::INVALID_CALL)?
+                    .dxgi()
+                    .frame_latency_event()
+                    .cloned();
+                let Some(event) = event else {
+                    return Ok(0);
+                };
+                let handle = host.dxgi_frame_latency_handle(&event)?;
+                if handle == 0
+                    || host.pointer_width() == PointerWidth::Bits32 && handle > u64::from(u32::MAX)
+                {
+                    return Err(Error::INVALID_CALL);
+                }
+                Ok(handle)
+            }
+            Object::SwapChain(chain) => {
+                let mut chain = chain.try_borrow_mut().map_err(|_| Error::INVALID_CALL)?;
+                let chain = chain.dxgi_mut();
+                match slot {
+                    29 => {
+                        args.count(2)?;
+                        chain.set_source_size([args.u32(0), args.u32(1)])?;
+                        Ok(0)
+                    }
+                    30 => {
+                        args.count(2)?;
+                        let [width, height] = chain.source_size()?;
+                        memory::validate_output(host, args[0], 4)?;
+                        memory::validate_output(host, args[1], 4)?;
+                        host.publish(&[
+                            Write {
+                                address: args[0],
+                                value: Value::Bytes(&width.to_le_bytes()),
+                            },
+                            Write {
+                                address: args[1],
+                                value: Value::Bytes(&height.to_le_bytes()),
+                            },
+                        ])?;
+                        Ok(0)
+                    }
+                    31 => {
+                        args.count(1)?;
+                        chain.set_maximum_frame_latency(args.u32(0))?;
+                        Ok(0)
+                    }
+                    32 => {
+                        args.count(1)?;
+                        memory::bytes(host, args[0], &chain.maximum_frame_latency()?.to_le_bytes())
+                    }
+                    34 => {
+                        args.count(1)?;
+                        chain.matrix_transform()?;
+                        if args[0] == 0 {
+                            return Err(Error::INVALID_ARGUMENT);
+                        }
+                        let data = memory::read::<24>(host, args[0])?;
+                        let matrix = std::array::from_fn(|index| {
+                            f32::from_bits(memory::at_u32(&data, index * 4))
+                        });
+                        chain.set_matrix_transform(matrix)?;
+                        Ok(0)
+                    }
+                    35 => {
+                        args.count(1)?;
+                        let matrix = chain.matrix_transform()?;
+                        if args[0] == 0 {
+                            return Err(Error::INVALID_ARGUMENT);
+                        }
+                        memory::bytes(host, args[0], matrix.map(f32::to_le_bytes).as_flattened())
+                    }
+                    _ => Err(Error::INVALID_CALL),
+                }
+            }
+            Object::DecodeSwapChain(chain) if interface == Interface::DxgiSwapChainMedia => {
+                let chain = chain.try_borrow().map_err(|_| Error::INVALID_CALL)?;
+                self.dxgi_media_call(host, slot, args, || chain.latest_timing())
+            }
+            Object::DecodeSwapChain(chain) => {
+                self.dxgi_decode_call(host, renderer, &chain, slot, args)
+                    .await
+            }
+            _ => Err(NO_INTERFACE),
+        }
+    }
+
+    fn dxgi_swap_chain_media_call(
+        &self,
+        host: &mut impl Host,
+        chain: &dxgi::SwapChain,
+        slot: u32,
+        args: Arguments<'_>,
+    ) -> Result<u64> {
+        chain.device().check_live()?;
+        self.dxgi_media_call(host, slot, args, || chain.latest_flip_timing())
+    }
+
+    fn dxgi_media_call(
+        &self,
+        host: &mut impl Host,
+        slot: u32,
+        args: Arguments<'_>,
+        timing: impl FnOnce() -> dxgi::Result<crate::graphics::FlipTiming>,
+    ) -> Result<u64> {
+        match slot {
+            3 => {
+                args.count(1)?;
+                memory::validate_output(host, args[0], 40)?;
+                let timing = timing()?;
+                let mut bytes = [0; 40];
+                for (index, score) in [timing.presents, timing.refresh, timing.refresh]
+                    .into_iter()
+                    .enumerate()
+                {
+                    bytes[index * 4..index * 4 + 4].copy_from_slice(&score.to_le_bytes());
+                }
+                let qpc = host.dxgi_presentation_qpc(timing.clock_ns);
+                bytes[16..24].copy_from_slice(&qpc.to_le_bytes());
+                memory::bytes(host, args[0], &bytes)
+            }
+            4 => {
+                args.count(1)?;
+                if args.u32(0) != 0 {
+                    return Err(Error::UNSUPPORTED);
+                }
+                Ok(0)
+            }
+            5 => {
+                args.count(3)?;
+                memory::validate_output(host, args[1], 4)?;
+                memory::validate_output(host, args[2], 4)?;
+                host.publish(&[
+                    Write {
+                        address: args[1],
+                        value: Value::Bytes(&[0; 4]),
+                    },
+                    Write {
+                        address: args[2],
+                        value: Value::Bytes(&[0; 4]),
+                    },
+                ])?;
+                Ok(0)
+            }
+            _ => Err(Error::INVALID_CALL),
+        }
+    }
+}

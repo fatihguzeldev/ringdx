@@ -202,6 +202,15 @@ pub(super) fn frame_statistics(
         let observed = state.frame_statistics();
         chain.device().check_live()?;
         observed?
+    } else if chain.desc().effect == dxgi::SwapEffect::FlipSequential {
+        let timing = chain.latest_flip_timing()?;
+        dxgi::FrameStatistics {
+            present_count: timing.presents,
+            present_refresh_count: timing.refresh,
+            sync_refresh_count: timing.refresh,
+            sync_qpc_time: host.dxgi_presentation_qpc(timing.clock_ns),
+            sync_gpu_time: 0,
+        }
     } else {
         dxgi::FrameStatistics::default()
     };

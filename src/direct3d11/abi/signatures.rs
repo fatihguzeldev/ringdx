@@ -333,6 +333,27 @@ impl Interface {
             Self::DxgiAdapter2 => const { &[h(2)] },
             Self::DxgiDevice1 => const { &[h(2), h(2)] },
             Self::DxgiDevice2 => const { &[h(4), h(4), h(2)] },
+            Self::DxgiFactory3 | Self::DxgiOutput2 => const { &[u(1)] },
+            Self::DxgiDevice3 => const { &[v(1)] },
+            Self::DxgiSwapChain2 => {
+                const {
+                    &[
+                        h(3),
+                        h(3),
+                        h(2),
+                        h(2),
+                        Signature::new(1, ReturnKind::Pointer),
+                        h(2),
+                        h(2),
+                    ]
+                }
+            }
+            Self::DxgiOutput3 => const { &[h(4)] },
+            Self::DxgiFactoryMedia => const { &[h(6), h(7)] },
+            Self::DxgiSwapChainMedia => const { &[h(2), h(2), h(4)] },
+            Self::DxgiDecodeSwapChain => {
+                const { &[h(4), h(2), h(2), h(3), h(2), h(2), h(3), h(2), u(1)] }
+            }
         }
     }
 }

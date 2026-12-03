@@ -17,6 +17,7 @@ pub enum Frame {
 pub enum ReturnValue {
     HResult(u32),
     Unsigned(u32),
+    Pointer(u64),
     Float(f32),
     Void,
     /// Deliver a noncontinuable exception to the guest instead of retiring the call.
@@ -51,12 +52,15 @@ pub enum Export {
     D3D11CreateDeviceAndSwapChain,
     CreateDxgiFactory,
     CreateDxgiFactory1,
+    CreateDxgiFactory2,
+    DxgiGetDebugInterface1,
 }
 
 #[derive(Clone, Copy)]
 pub(super) enum ReturnKind {
     HResult,
     Unsigned,
+    Pointer,
     Float,
     Void,
 }
@@ -90,6 +94,7 @@ impl Signature {
                 ReturnValue::HResult(result.unwrap_or_else(|error| error.0.into()) as u32)
             }
             ReturnKind::Unsigned => ReturnValue::Unsigned(result? as u32),
+            ReturnKind::Pointer => ReturnValue::Pointer(result?),
             ReturnKind::Float => ReturnValue::Float(f32::from_bits(result? as u32)),
             ReturnKind::Void => {
                 result?;
@@ -272,6 +277,7 @@ impl Process {
             Export::D3D11CreateDevice => 10,
             Export::D3D11CreateDeviceAndSwapChain => 12,
             Export::CreateDxgiFactory | Export::CreateDxgiFactory1 => 2,
+            Export::CreateDxgiFactory2 | Export::DxgiGetDebugInterface1 => 3,
         };
         let signature = Signature::new(count, ReturnKind::HResult);
         let words = frame.args(host, signature, None)?;
@@ -286,6 +292,12 @@ impl Process {
             Export::CreateDxgiFactory | Export::CreateDxgiFactory1 => self
                 .create_dxgi_factory(host, words[0], words[1])
                 .map(|()| 0),
+            Export::CreateDxgiFactory2 => self
+                .create_dxgi_factory_with_flags(host, words[0] as u32, words[1], words[2])
+                .map(|()| 0),
+            Export::DxgiGetDebugInterface1 => {
+                self.dxgi_get_debug_interface(host, words[0] as u32, words[1], words[2])
+            }
         };
         signature.complete(frame, result)
     }

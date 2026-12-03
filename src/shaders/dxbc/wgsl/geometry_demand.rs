@@ -109,7 +109,7 @@ pub(in crate::shaders::dxbc) fn stream_output(
         topology_arity(topology),
         false,
     );
-    pack_constants(&mut result, [vertex, geometry], 7);
+    pack_constants(&mut result, &[vertex, geometry], 7);
     result.push_str("const dx_capture_has_geometry = true;\n");
     finish_stream_output(&mut result);
     Some(result)
@@ -137,7 +137,8 @@ pub(in crate::shaders::dxbc) fn passthrough_stream_output(
     let mut source = String::new();
     emit_numeric_helpers(&mut source, &[vertex]);
     emit_constants(&mut source, vertex);
-    emit_assembly(&mut source, input);
+    emit_ia_shape(&mut source, input);
+    emit_ia_walk(&mut source);
     let input_array = (input.input_corners() * registers).max(1);
     let [first, second, third] = mapping;
     writeln!(
@@ -162,7 +163,7 @@ fn dx_demand_geometry(primitive: u32, instance: u32) {{
     )
     .unwrap();
     emit_vertex(&mut source, vertex, registers, false);
-    pack_constants(&mut source, [vertex], 7);
+    pack_constants(&mut source, &[vertex], 7);
     finish_stream_output(&mut source);
     Some(source)
 }
@@ -185,9 +186,15 @@ pub(in crate::shaders::dxbc) fn supports_resident_raster(
     geometry: &Shader,
     topology: InputTopology,
 ) -> bool {
+    supports_resident_geometry(geometry, topology) && demand_stage_uses_only_constants(vertex)
+}
+
+pub(in crate::shaders::dxbc) fn supports_resident_geometry(
+    geometry: &Shader,
+    topology: InputTopology,
+) -> bool {
     eligible(geometry, topology)
         && geometry.program.geometry.outputs[0].is_some()
-        && demand_stage_uses_only_constants(vertex)
         && demand_stage_uses_only_constants(geometry)
 }
 
@@ -236,8 +243,67 @@ pub(in crate::shaders::dxbc) fn resident_raster(
         topology_arity(geometry.program.geometry.outputs[0].unwrap()),
         true,
     );
-    pack_constants(&mut producer, [vertex, geometry], 66);
+    pack_constants(&mut producer, &[vertex, geometry], 66);
     let extra_tail = indexed && topology == InputTopology::Adjacency(Adjacency::TriangleStrip);
+    emit_resident_output(
+        &mut producer,
+        geometry,
+        extra_tail,
+        "resident_outputs",
+        "resident_base",
+    );
+    producer.push_str(include_str!("geometry_resident.wgsl"));
+    (fragment, producer)
+}
+
+pub(super) fn emit_composed_resident(
+    producer: &mut String,
+    geometry: &Shader,
+    topology: InputTopology,
+    domain: &Shader,
+) {
+    emit_constants(producer, geometry);
+    let (input_stride, _) = emit_geometry_program(
+        producer,
+        geometry,
+        topology,
+        topology_arity(geometry.program.geometry.outputs[0].unwrap()),
+    );
+    pack_constants(producer, &[geometry], 66);
+    emit_resident_output(
+        producer,
+        geometry,
+        false,
+        "resident_mesh_pool",
+        "resident_base + POOL_MESH_WORDS",
+    );
+    producer.push_str("fn geometry_capture_domain(corner: u32) {\n");
+    for (slot, &mask) in domain
+        .program
+        .declared_outputs
+        .iter()
+        .enumerate()
+        .take(input_stride as usize)
+    {
+        if mask != 0 {
+            writeln!(
+                producer,
+                "geom_input[corner * {input_stride}u + {slot}u] = domain_output[{slot}u];"
+            )
+            .unwrap();
+        }
+    }
+    producer.push_str("}\n");
+    producer.push_str(include_str!("geometry_resident_tessellated.wgsl"));
+}
+
+fn emit_resident_output(
+    producer: &mut String,
+    geometry: &Shader,
+    extra_tail: bool,
+    storage: &str,
+    base: &str,
+) {
     let vertices = resident_vertex_count(geometry, extra_tail);
     let words = resident_raster_words(geometry, extra_tail);
     let components = resident_components(geometry);
@@ -248,13 +314,20 @@ pub(in crate::shaders::dxbc) fn resident_raster(
         vertices * components
     )
     .unwrap();
+    writeln!(
+        producer,
+        "fn geometry_storage_base() -> u32 {{ return {base}; }}\n\
+        fn geometry_put(word: u32, value: u32) {{ {storage}[word] = value; }}\n\
+        fn geometry_get(word: u32) -> u32 {{ return {storage}[word]; }}"
+    )
+    .unwrap();
     producer.push_str("fn resident_store_vertex(base: u32, values: DemandOutputs) {\n");
     let mut component = 0;
     for (slot, &mask) in geometry.program.declared_outputs.iter().enumerate() {
         for lane in super::lanes(mask) {
             writeln!(
                 producer,
-                "resident_outputs[base + {component}u] = values[{slot}u][{lane}u];"
+                "geometry_put(base + {component}u, values[{slot}u][{lane}u]);"
             )
             .unwrap();
             component += 1;
@@ -277,7 +350,7 @@ pub(in crate::shaders::dxbc) fn resident_raster(
             "0u".to_owned(),
         ];
         for lane in super::lanes(mask) {
-            lanes[lane as usize] = format!("resident_outputs[base + {component}u]");
+            lanes[lane as usize] = format!("geometry_get(base + {component}u)");
             component += 1;
         }
         writeln!(
@@ -288,11 +361,10 @@ pub(in crate::shaders::dxbc) fn resident_raster(
         .unwrap();
     }
     producer.push_str("default: { return vec4u(0u); }\n}\n}\n");
-    producer.push_str(include_str!("geometry_resident.wgsl"));
-    (fragment, producer)
+    producer.push_str(include_str!("geometry_resident_output.wgsl"));
 }
 
-fn pack_constants<const N: usize>(result: &mut String, stages: [&Shader; N], arena_binding: u32) {
+fn pack_constants(result: &mut String, stages: &[&Shader], arena_binding: u32) {
     if stages
         .iter()
         .all(|shader| shader.program.constants.is_empty())
@@ -337,12 +409,24 @@ fn emit_stages(
 ) -> u32 {
     emit_constants(result, vertex);
     emit_constants(result, geometry);
+    let (input_stride, input_overlap) = emit_geometry_program(result, geometry, input, arity);
+    emit_ia_walk(result);
+    emit_vertex(result, vertex, input_stride, fetch);
+    input_overlap
+}
+
+fn emit_geometry_program(
+    result: &mut String,
+    geometry: &Shader,
+    input: InputTopology,
+    arity: u32,
+) -> (u32, u32) {
     let gs = &geometry.program;
     let max_vertices = gs.geometry.max_vertices.unwrap();
     let instances = gs.geometry.instances.unwrap_or(1);
     let input_stride = crate::shaders::dxbc::geometry::input_register_count(gs);
     let input_corners = input.input_corners();
-    let input_overlap = emit_assembly(result, input);
+    let input_overlap = emit_ia_shape(result, input);
     let input_array = (input_stride * input_corners).max(1);
     let output_registers = crate::shaders::dxbc::geometry::output_register_count(gs).max(1);
     writeln!(
@@ -355,7 +439,6 @@ var<private> geom_input: array<vec4u, {input_array}>;"
     )
     .unwrap();
     emit_indexed_input(result, Stage::Geometry, input_corners, &gs.indexed_input);
-    emit_vertex(result, vertex, input_stride, fetch);
     writeln!(
         result,
         "fn dx_demand_geometry(geom_primitive: u32, geom_instance: u32) {{
@@ -369,10 +452,10 @@ var<private> geom_input: array<vec4u, {input_array}>;"
     .unwrap();
     emit_program(result, geometry);
     result.push_str("}\n");
-    input_overlap
+    (input_stride, input_overlap)
 }
 
-fn emit_assembly(result: &mut String, input: InputTopology) -> u32 {
+fn emit_ia_shape(result: &mut String, input: InputTopology) -> u32 {
     let input_corners = input.input_corners();
     let [input_overlap, input_flags] = match input {
         InputTopology::Regular(Assembly::LineStrip) => [1, 1],
@@ -390,6 +473,10 @@ const dx_geom_step = {input_step}u;
 const dx_geom_flags = {input_flags}u;"
     )
     .unwrap();
+    input_overlap
+}
+
+fn emit_ia_walk(result: &mut String) {
     result.push_str(include_str!("../../../graphics/ia_primitive.wgsl"));
     result.push_str(
         "
@@ -405,7 +492,6 @@ fn dx_geom_assemble(primitive: u32, instance: u32, count: u32) {
 }
 ",
     );
-    input_overlap
 }
 
 fn emit_bound(program: &crate::shaders::dxbc::tokens::Program, declared: u32) -> u32 {

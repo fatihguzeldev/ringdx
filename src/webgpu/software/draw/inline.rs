@@ -31,6 +31,7 @@ pub(super) enum Mode {
     Tessellation {
         indexed: bool,
         pooled: bool,
+        geometry_bytes: u32,
         arena: Option<InlineArenaMode>,
     },
     Geometry {
@@ -64,10 +65,20 @@ impl Mode {
 
     pub(super) fn workspace_bytes(self) -> u64 {
         match self {
-            Self::Tessellation { pooled: true, .. } => crate::webgpu::tessellation::RESIDENT_MESH_BYTES,
-            Self::Geometry { workspace_bytes, .. } => u64::from(workspace_bytes),
+            Self::Tessellation {
+                pooled: true,
+                geometry_bytes,
+                ..
+            } => crate::webgpu::tessellation::RESIDENT_MESH_BYTES + u64::from(geometry_bytes),
+            Self::Geometry {
+                workspace_bytes, ..
+            } => u64::from(workspace_bytes),
             _ => 0,
         }
+    }
+
+    pub(super) fn composed_geometry(self) -> bool {
+        matches!(self, Self::Tessellation { geometry_bytes, .. } if geometry_bytes != 0)
     }
 
     pub(super) fn storage(self, draw: &Draw<'_>) -> u32 {
@@ -77,7 +88,10 @@ impl Mode {
             None => Self::direct_storage(draw),
         };
         let workspace = u32::from(self.workspace_bytes() != 0);
-        let geometry_constants = u32::from(matches!(self, Self::Geometry { .. }) && geometry_constant_bytes(draw) != 0);
+        let geometry_constants = u32::from(
+            (matches!(self, Self::Geometry { .. }) || self.composed_geometry())
+                && geometry_constant_bytes(draw) != 0,
+        );
         ia + workspace + geometry_constants
     }
 
@@ -90,16 +104,28 @@ impl Mode {
     }
 }
 
-fn geometry_constants<'a>(draw: &Draw<'a>) -> impl Iterator<Item = (Option<&'a crate::graphics::modern::BufferMemory>, u64)> + use<'a> {
-    draw.geometry.into_iter().flat_map(|geometry| {
+fn geometry_constants<'a>(
+    draw: &Draw<'a>,
+) -> impl Iterator<Item = (Option<&'a crate::graphics::modern::BufferMemory>, u64)> + use<'a> {
+    let tessellated = draw.tessellation.is_some();
+    draw.geometry.into_iter().flat_map(move |geometry| {
         let shader = geometry.pipeline.stage.shader().unwrap();
+        let vertex = if tessellated {
+            &[]
+        } else {
+            geometry.pipeline.capture.constant_buffers()
+        };
         [
-            (geometry.pipeline.capture.constant_buffers(), geometry.vertex_constants),
+            (vertex, geometry.vertex_constants),
             (shader.constant_buffers(), geometry.geometry_constants),
-        ].into_iter().flat_map(|(used, bound)| used.iter().map(move |constant| {
-            let memory = bound.get(constant.slot as usize).and_then(Option::as_ref);
-            (memory, u64::from(constant.registers) * 16)
-        }))
+        ]
+        .into_iter()
+        .flat_map(|(used, bound)| {
+            used.iter().map(move |constant| {
+                let memory = bound.get(constant.slot as usize).and_then(Option::as_ref);
+                (memory, u64::from(constant.registers) * 16)
+            })
+        })
     })
 }
 
@@ -197,14 +223,20 @@ impl DrawBindings {
             vertex_buffers: None,
             geometry_constants: None,
         };
-        let geometry = matches!(mode, Mode::Geometry { .. });
+        let geometry = matches!(mode, Mode::Geometry { .. }) || mode.composed_geometry();
         if geometry {
-            let sources = geometry_constants(draw).map(|(memory, size)| {
-                Ok((renderer.compute_uniform(memory, size)?, size))
-            }).collect::<Result<Vec<_>>>()?;
+            let sources = geometry_constants(draw)
+                .map(|(memory, size)| Ok((renderer.compute_uniform(memory, size)?, size)))
+                .collect::<Result<Vec<_>>>()?;
             if !sources.is_empty() {
-                let arena = renderer.compute_buffer_arena(ResourceStage::Geometry, std::iter::empty(),
-                    &[], sources, &mut [], capture_buffers::Paging::Disabled)?;
+                let arena = renderer.compute_buffer_arena(
+                    ResourceStage::Geometry,
+                    std::iter::empty(),
+                    &[],
+                    sources,
+                    &mut [],
+                    capture_buffers::Paging::Disabled,
+                )?;
                 arena.gather(encoder);
                 bindings.geometry_constants = Some(arena);
             }

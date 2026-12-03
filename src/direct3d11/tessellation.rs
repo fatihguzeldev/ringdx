@@ -213,6 +213,26 @@ pub(super) fn link(
             Assembly::Triangles
         }
     };
+    #[cfg(target_arch = "wasm32")]
+    if hull.supports_resident(vertex, domain) {
+        let mut producer_samples = modern::TessellationSamples::default();
+        for stage in [
+            vertex.sampled_resources(),
+            hull.sampled_resources(),
+            domain.sampled_resources(),
+        ] {
+            producer_samples.extend(stage);
+        }
+        let mut raster_samples = producer_samples.clone();
+        if let Some(pixel) = pixel {
+            raster_samples.extend(pixel.sampled_resources());
+        }
+        plan.resident = Some(modern::ResidentTessellation {
+            vertex: vertex.clone(),
+            producer_samples,
+            raster_samples,
+        });
+    }
     if let Some(geometry) = geometry {
         let topology = InputTopology::Regular(topology);
         let (raster, stage) =
@@ -258,26 +278,6 @@ pub(super) fn link(
         }],
         topology,
     );
-    #[cfg(target_arch = "wasm32")]
-    if hull.supports_resident(vertex, domain) {
-        let mut producer_samples = modern::TessellationSamples::default();
-        for stage in [
-            vertex.sampled_resources(),
-            hull.sampled_resources(),
-            domain.sampled_resources(),
-        ] {
-            producer_samples.extend(stage);
-        }
-        let mut raster_samples = producer_samples.clone();
-        if let Some(pixel) = pixel {
-            raster_samples.extend(pixel.sampled_resources());
-        }
-        plan.resident = Some(modern::ResidentTessellation {
-            vertex: vertex.clone(),
-            producer_samples,
-            raster_samples,
-        });
-    }
     #[cfg(target_arch = "wasm32")]
     if plan.inputs.is_empty()
         && let Some(demand) = hull

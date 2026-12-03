@@ -681,6 +681,10 @@ impl HullShader {
         pixel: &Shader,
         buffer_arena: super::PixelBufferArena,
         coalesced_constants: u32,
+        geometry: Option<(
+            &super::GeometryShader,
+            crate::graphics::modern::InputTopology,
+        )>,
     ) -> Result<Option<(String, String)>, ShaderError> {
         let Some(demand) = &self.demand else {
             return Ok(None);
@@ -701,6 +705,7 @@ impl HullShader {
                 constants: &self.constants,
             },
             (buffer_arena, coalesced_constants),
+            geometry.map(|(shader, topology)| (&shader.shader, topology)),
         )))
     }
 

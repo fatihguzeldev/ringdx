@@ -11,8 +11,6 @@ var<workgroup> resident_shape: vec2u;
 var<workgroup> resident_count: u32;
 var<workgroup> resident_patch_id: u32;
 var<workgroup> resident_patch_complete: bool;
-var<workgroup> resident_vertices: array<array<vec4u, 32>, 3>;
-var<workgroup> resident_raster: SoftwarePrimitive;
 
 fn patch_word(base: u32, offset: u32) -> u32 {
     let word = base + offset;
@@ -42,10 +40,6 @@ fn software_measure_clipping() -> bool { return resident_measure; }
 fn inline_primitive_id(row: u32) -> u32 {
     if SOFTWARE_INLINE_INDEXED { return resident_patch_id; }
     return row;
-}
-
-fn software_vertex(primitive: u32, corner: u32, slot: u32) -> vec4u {
-    return resident_vertices[min(corner, SOFTWARE_CORNERS - 1u)][slot];
 }
 
 fn resident_prepare_patch(row: u32, instance: u32) -> u32 {
@@ -79,7 +73,7 @@ fn resident_prepare_patch(row: u32, instance: u32) -> u32 {
     var mesh = Mesh(0u, 0u, 0u);
     fixed_domain(&mesh, 0u);
     resident_domain_points = mesh.point_count;
-    return select(mesh.index_count, mesh.point_count, params.inside.w == 0u) / SOFTWARE_CORNERS;
+    return select(mesh.index_count, mesh.point_count, params.inside.w == 0u) / RESIDENT_DOMAIN_CORNERS;
 }
 
 fn software_raster_begin(row: u32, instance: u32) -> u32 {
@@ -89,21 +83,8 @@ fn software_raster_begin(row: u32, instance: u32) -> u32 {
     return workgroupUniformLoad(&resident_count);
 }
 
-fn software_raster_primitive(item: u32, row: u32, instance: u32, subprimitive: u32) -> SoftwarePrimitive {
-    // Other lanes can still be interpolating the previous primitive.
-    workgroupBarrier();
-    if resident_lane == 0u {
-        for (var corner = 0u; corner < SOFTWARE_CORNERS; corner++) {
-            let index = subprimitive * SOFTWARE_CORNERS + corner;
-            let point = select(resident_load_index(index), index, params.inside.w == 0u);
-            dx_demand_domain(bitcast<vec3f>(point_coords(resident_load_point(point))), resident_patch_id);
-            var outputs: array<vec4u, 32>;
-            for (var slot = 0u; slot < RESIDENT_DOMAIN_REGISTERS; slot++) {
-                outputs[slot] = domain_output[slot];
-            }
-            resident_vertices[corner] = outputs;
-        }
-        resident_raster = software_build_primitive(resident_patch_id);
-    }
-    return workgroupUniformLoad(&resident_raster);
+fn resident_domain_vertex(primitive: u32, corner: u32) {
+    let index = primitive * RESIDENT_DOMAIN_CORNERS + corner;
+    let point = select(resident_load_index(index), index, params.inside.w == 0u);
+    dx_demand_domain(bitcast<vec3f>(point_coords(resident_load_point(point))), resident_patch_id);
 }

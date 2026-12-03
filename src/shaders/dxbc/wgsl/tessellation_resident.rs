@@ -1,4 +1,5 @@
 use super::{BITS, constant_binding_base, scoped_constant, software_fragment, tessellation};
+use crate::graphics::modern::InputTopology;
 use crate::shaders::dxbc::{
     ComputeConstantBuffer, Input, PixelBufferArena, RESIDENT_TESSELLATION_CONSTANTS_BINDING,
     Shader, Stage, SystemValue, TessellationDomain, TessellationOutput,
@@ -60,10 +61,12 @@ pub(in crate::shaders::dxbc) fn link(
         constants,
     }: Patch<'_>,
     (buffer_arena, coalesced_constants): (PixelBufferArena, u32),
+    geometry: Option<(&Shader, InputTopology)>,
 ) -> (String, String) {
     let numeric: Vec<_> = [pixel, vertex, domain]
         .into_iter()
         .chain(phases.iter().map(|phase| &phase.shader))
+        .chain(geometry.map(|(shader, _)| shader))
         .collect();
     let fragment = software_fragment::emit_software_fragment_with_stages(
         pixel,
@@ -111,13 +114,30 @@ pub(in crate::shaders::dxbc) fn link(
     source.push_str(include_str!(
         "../../../webgpu/tessellation/mesh_resident.wgsl"
     ));
-    if uses_pool(layout) {
+    if uses_pool(layout) || geometry.is_some() {
         source.push_str(include_str!(
             "../../../webgpu/tessellation/mesh_resident_pool.wgsl"
         ));
+        let additional = if geometry.is_some() {
+            " + RESIDENT_WORDS"
+        } else {
+            ""
+        };
+        writeln!(
+            source,
+            "const RESIDENT_WORKSPACE_WORDS = POOL_MESH_WORDS{additional};"
+        )
+        .unwrap();
     } else {
         source.push_str(include_str!(
             "../../../webgpu/tessellation/mesh_resident_local.wgsl"
+        ));
+    }
+    if let Some((geometry, topology)) = geometry {
+        super::geometry_demand::emit_composed_resident(&mut source, geometry, topology, domain);
+    } else {
+        source.push_str(include_str!(
+            "../../../webgpu/tessellation/mesh_resident_draw.wgsl"
         ));
     }
 
@@ -148,17 +168,22 @@ pub(in crate::shaders::dxbc) fn link(
     let side = (layout.maximum_tessellation_factor.ceil() as u32 + 2).max(4);
     let point_capacity = side * side;
     // A triangulated disk has fewer than two triangles per generated point.
+    let domain_corners = match layout.output {
+        TessellationOutput::Points => 1,
+        TessellationOutput::Lines => 2,
+        TessellationOutput::TrianglesClockwise | TessellationOutput::TrianglesCounterClockwise => 3,
+    };
     let index_capacity = point_capacity
-        * match layout.output {
-            TessellationOutput::Points => 1,
-            TessellationOutput::Lines => 2,
-            TessellationOutput::TrianglesClockwise
-            | TessellationOutput::TrianglesCounterClockwise => 6,
+        * if domain_corners == 3 {
+            6
+        } else {
+            domain_corners
         };
     writeln!(source,
         "
 const params = MeshParams(vec4u(0u), vec4u({a}u, {b}u, {c}u, {d}u), vec4u({e}u, {f}u, {partitioning}u, {output}u));
 const PATCH_CORNERS = {corners}u;
+const RESIDENT_DOMAIN_CORNERS = {domain_corners}u;
 const RESIDENT_DOMAIN_REGISTERS = {registers}u;
 const RESIDENT_POINT_CAPACITY = {point_capacity};
 const RESIDENT_INDEX_CAPACITY = {index_capacity};

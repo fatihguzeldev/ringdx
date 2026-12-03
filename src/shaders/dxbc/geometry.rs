@@ -93,7 +93,7 @@ impl StreamOutputSource {
 
 #[derive(Debug)]
 pub struct GeometryShader {
-    shader: Shader,
+    pub(super) shader: Shader,
     source: String,
     streams: [Vec<Input>; 4],
 }
@@ -198,6 +198,14 @@ impl GeometryShader {
         topology: crate::graphics::modern::InputTopology,
     ) -> bool {
         wgsl::geometry_demand::supports_resident_raster(vertex, &self.shader, topology)
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn supports_composed_raster(
+        &self,
+        topology: crate::graphics::modern::InputTopology,
+    ) -> bool {
+        wgsl::geometry_demand::supports_resident_geometry(&self.shader, topology)
     }
 
     #[cfg(target_arch = "wasm32")]

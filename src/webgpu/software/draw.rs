@@ -454,6 +454,12 @@ fn software_region(index: u32) -> SoftwareRegion {{ return draw_regions[index]; 
                         pixel,
                         key.buffer_arena[1],
                         key.packed_constants,
+                        draw.geometry.map(|geometry| {
+                            (
+                                geometry.pipeline.stage.shader().unwrap().as_ref(),
+                                geometry.pipeline.topology,
+                            )
+                        }),
                     )
                     .map_err(|_| RenderError::Unsupported)?
                     .ok_or(RenderError::Unsupported)?;
@@ -752,7 +758,14 @@ fn software_fragment(primitive:SoftwarePrimitive, row:u32, triangle:RasterTriang
             include_str!("line.wgsl"),
             raster.as_ref(),
             input_source.as_ref(),
-            include_str!("draw/primitive_batch.wgsl"),
+            if key
+                .inline_vertex
+                .is_some_and(inline::Mode::composed_geometry)
+            {
+                ""
+            } else {
+                include_str!("draw/primitive_batch.wgsl")
+            },
             statistics_entry,
             raster_entry,
             statistics,
@@ -1061,50 +1074,75 @@ impl Renderer {
             fragment_binding_plan(&self.limits, draw, storage_textures.as_ref(), Some(mode)).is_ok()
         };
         let indexed = draw.indices.is_some();
-        let geometry = if let Some(geometry) = draw.geometry {
+        let geometry_constants_fit = || {
+            let bytes = inline::geometry_constant_bytes(draw);
+            bytes == 0
+                || self.limits.max_bindings_per_bind_group
+                    > crate::shaders::dxbc::CAPTURE_SRV_ARENA_BINDING
+                    && bytes
+                        <= self
+                            .limits
+                            .max_storage_buffer_binding_size
+                            .min(self.limits.max_buffer_size)
+        };
+        let geometry = if let Some(geometry) = draw.geometry.filter(|_| draw.tessellation.is_none())
+        {
             let pipeline = geometry.pipeline;
             let vertex = pipeline.resident_vertex.as_deref()?;
             let shader = pipeline.stage.shader()?;
-            let adjacency_tail = pipeline.topology == crate::graphics::modern::InputTopology::Adjacency(
-                crate::graphics::modern::Adjacency::TriangleStrip,
-            );
+            let adjacency_tail = pipeline.topology
+                == crate::graphics::modern::InputTopology::Adjacency(
+                    crate::graphics::modern::Adjacency::TriangleStrip,
+                );
             let workspace_bytes = shader.resident_raster_words(indexed, adjacency_tail) * 4;
-            let constants = inline::geometry_constant_bytes(draw);
-            let supported = draw.tessellation.is_none()
-                && draw.pipeline_statistics.is_empty()
+            let supported = draw.pipeline_statistics.is_empty()
                 && draw.raster.fill == FillMode::Solid
                 && !draw.pipeline.requires_serial_pixel_fences()
                 && draw.render_layers.layer_count() == 1
                 && draw.buffer_targets.iter().all(Option::is_none)
-                && (constants == 0 || self.limits.max_bindings_per_bind_group
-                    > crate::shaders::dxbc::CAPTURE_SRV_ARENA_BINDING
-                    && constants <= self.limits.max_storage_buffer_binding_size.min(self.limits.max_buffer_size))
+                && geometry_constants_fit()
                 && self.resident_mesh_group_limit(u64::from(workspace_bytes)) != 0;
             Some(supported.then_some((vertex, workspace_bytes))?)
         } else {
             None
         };
         let tessellation = if let Some(tessellation) = draw.tessellation {
-            let pooled = tessellation.pipeline.hull.resident_uses_pool();
+            let geometry_bytes = if let Some(geometry) = draw.geometry {
+                let pipeline = geometry.pipeline;
+                let shader = pipeline.stage.shader()?;
+                if pipeline.stream_output().is_some()
+                    || !shader.supports_composed_raster(pipeline.topology)
+                    || !geometry_constants_fit()
+                    || !draw.pipeline_statistics.is_empty()
+                    || draw.render_layers.layer_count() != 1
+                    || draw.buffer_targets.iter().any(Option::is_some)
+                {
+                    return None;
+                }
+                shader.resident_raster_words(false, false) * 4
+            } else {
+                0
+            };
+            let pooled = geometry_bytes != 0 || tessellation.pipeline.hull.resident_uses_pool();
+            let workspace_bytes =
+                crate::webgpu::tessellation::RESIDENT_MESH_BYTES + u64::from(geometry_bytes);
             if draw.raster.fill != FillMode::Solid
                 || pixel.is_none()
                 || draw.pipeline.requires_serial_pixel_fences()
-                || pooled
-                    && self
-                        .resident_mesh_group_limit(crate::webgpu::tessellation::RESIDENT_MESH_BYTES)
-                        == 0
+                || pooled && self.resident_mesh_group_limit(workspace_bytes) == 0
             {
                 return None;
             }
             Some((
                 tessellation.pipeline.resident.as_ref()?.vertex.as_ref(),
                 pooled,
+                geometry_bytes,
             ))
         } else {
             None
         };
         let vertex = match (geometry, tessellation, vertex) {
-            (Some((vertex, _)), _, _) | (_, Some((vertex, _)), _) => vertex,
+            (Some((vertex, _)), _, _) | (_, Some((vertex, _, _)), _) => vertex,
             (_, None, SoftwareVertex::Guest(vertex)) => vertex,
             _ => return None,
         };
@@ -1112,10 +1150,15 @@ impl Renderer {
             return None;
         }
         let mode = |arena| match (geometry, tessellation, arena) {
-            (Some((_, workspace_bytes)), _, _) => inline::Mode::Geometry { indexed, workspace_bytes, arena },
-            (_, Some((_, pooled)), _) => inline::Mode::Tessellation {
+            (Some((_, workspace_bytes)), _, _) => inline::Mode::Geometry {
+                indexed,
+                workspace_bytes,
+                arena,
+            },
+            (_, Some((_, pooled, geometry_bytes)), _) => inline::Mode::Tessellation {
                 indexed,
                 pooled,
+                geometry_bytes,
                 arena,
             },
             (_, _, Some(arena)) => inline::Mode::Arena { indexed, arena },

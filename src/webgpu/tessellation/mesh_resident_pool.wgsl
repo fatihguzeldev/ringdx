@@ -2,7 +2,7 @@
 const POOL_MESH_WORDS = 2u * MAX_POINTS + MAX_INDICES;
 var<private> resident_base: u32;
 
-fn resident_set_workgroup(group: u32) { resident_base = group * POOL_MESH_WORDS; }
+fn resident_set_workgroup(group: u32) { resident_base = group * RESIDENT_WORKSPACE_WORDS; }
 
 fn resident_store_point(index: u32, uv: vec2u) {
     let address = resident_base + index * 2u;

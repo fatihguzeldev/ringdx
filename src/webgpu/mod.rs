@@ -888,8 +888,7 @@ impl Render for Renderer {
                     features,
                     false,
                 ),
-                typed_uav_load: self.read_write_storage_textures
-                    && compute::typed::support(PixelFormat::Typed(format), features, true),
+                typed_uav_load: compute::typed::support(PixelFormat::Typed(format), features, true),
                 typed_uav_atomics: matches!(
                     format,
                     TypedFormat::R32Float | TypedFormat::R32Uint | TypedFormat::R32Sint

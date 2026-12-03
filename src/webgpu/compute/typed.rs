@@ -94,13 +94,17 @@ impl Format {
         ))
     }
 
+    fn mandatory_load(self) -> bool {
+        matches!(self.0, W::R32Float | W::R32Uint | W::R32Sint)
+    }
+
     fn supports(self, features: wgpu::Features, read: bool) -> bool {
         if self.packed() {
-            return !read;
+            return !read || self.mandatory_load();
         }
         let flags = self.0.guaranteed_format_features(features).flags;
         if read {
-            matches!(self.0, W::R32Float | W::R32Uint | W::R32Sint)
+            self.mandatory_load()
                 && flags.contains(Flags::STORAGE_READ_WRITE | Flags::STORAGE_READ_ONLY)
         } else {
             flags.contains(Flags::STORAGE_WRITE_ONLY)
@@ -199,7 +203,10 @@ impl Format {
 }
 
 pub(in crate::webgpu) fn support(value: PixelFormat, features: wgpu::Features, read: bool) -> bool {
-    Format::select(value, features).is_some_and(|format| format.supports(features, read))
+    Format::select(value, features).is_some_and(|format| {
+        format.supports(features, read)
+            || read && format.mandatory_load() && Format::buffered(value, format.0).is_some()
+    })
 }
 
 use crate::shaders::dxbc::{UAV_SLOTS, storage_texture_binding, storage_texture_metadata_slots};
@@ -538,7 +545,8 @@ impl<'a> Inputs<'a> {
             {
                 return Err(RenderError::InvalidCall);
             }
-            let format = Format::select(head.format(), features).ok_or(RenderError::Unsupported)?;
+            let value = head.format();
+            let mut format = Format::select(value, features).ok_or(RenderError::Unsupported)?;
             if format.component(features) != binding.component {
                 return Err(RenderError::InvalidCall);
             }
@@ -558,11 +566,18 @@ impl<'a> Inputs<'a> {
             {
                 return Err(RenderError::Unsupported);
             }
+            if binding.read
+                && !binding.atomic()
+                && format.mandatory_load()
+                && (!renderer.read_write_storage_textures || !format.supports(features, true))
+            {
+                format = Format::buffered(value, format.0).ok_or(RenderError::Unsupported)?;
+            }
             if binding.dimensions_only() {
                 inputs.dimensions |= 1 << slot;
             } else if let Some(bytes) = format.buffer_texel_bytes(binding) {
-                if binding.atomic() && !matches!(format.0, W::R32Float | W::R32Uint | W::R32Sint)
-                    || format.packed() && binding.read
+                if binding.atomic() && !format.mandatory_load()
+                    || !binding.atomic() && !format.supports(features, binding.read)
                 {
                     return Err(RenderError::Unsupported);
                 }
@@ -583,7 +598,8 @@ impl<'a> Inputs<'a> {
                 }
                 inputs.textures += 1;
                 if fits.is_some() {
-                    alternatives[slot] = Format::buffered(head.format(), format.0);
+                    alternatives[slot] = Format::buffered(value, format.0)
+                        .filter(|format| format.supports(features, binding.read));
                 }
             }
             ids.try_reserve(view.images.len())

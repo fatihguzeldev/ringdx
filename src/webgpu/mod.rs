@@ -104,6 +104,8 @@ pub struct Statistics {
     /// Host bytes passed to surface and palette texture uploads.
     pub texture_bytes_uploaded: u64,
     pub readbacks: u64,
+    /// Device-local copies used to construct dirty/scroll flip history, excluding final display copies.
+    pub flip_history_copy_bytes: u64,
     pub source_key_blits: u64,
     pub geometry_bytes_uploaded: u64,
     /// Vertex and index bytes copied into mutable per-batch geometry streams.
@@ -1544,6 +1546,19 @@ impl Render for Renderer {
     ) -> Result<()> {
         self.generate_mip_plane(source, adjacent, dest, None)
     }
+    fn supports_flip_history_update(&self) -> bool {
+        true
+    }
+
+    fn present_updated_flip_image(
+        &mut self,
+        history: &Image,
+        update: crate::graphics::FlipUpdate<'_>,
+        metadata: crate::graphics::FlipPresentation<'_>,
+    ) -> Result<crate::graphics::BlitCompletion> {
+        self.queue_updated_flip(history, update, metadata)
+    }
+
     fn copy_image_regions(
         &mut self,
         destination: &Image,

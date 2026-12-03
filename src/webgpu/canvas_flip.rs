@@ -5,7 +5,7 @@ use super::{
     video::{self, VideoCanvas, VideoSource},
 };
 use crate::graphics::{
-    BlitCompletion, DeviceLoss, FlipPresentation, FlipStatistics, Image, PixelFormat,
+    BlitCompletion, DeviceLoss, FlipPresentation, FlipStatistics, FlipUpdate, Image, PixelFormat,
     PresentationTransform, RenderError, VideoPresentation, flip_timeline::FlipTimeline,
 };
 use std::{
@@ -64,28 +64,33 @@ impl FlipPump {
             closed: BlitCompletion::default(),
         }))
     }
+}
 
-    fn push(&self, source: Source, metadata: FlipPresentation<'_>) -> Result<BlitCompletion> {
-        let retire = BlitCompletion::default();
-        let output = &self.0;
-        let restart = if metadata.restart {
+impl TimedOutput {
+    fn reserve(&self, restart: bool) -> Result<Option<FlipTimeline<Frame>>> {
+        if restart {
             let mut replacement = FlipTimeline::default();
             replacement
                 .reserve()
                 .map_err(|_| RenderError::OutOfMemory)?;
-            Some(std::mem::replace(
-                &mut *output.pending.borrow_mut(),
-                replacement,
-            ))
-        } else {
-            output
-                .pending
-                .borrow_mut()
-                .reserve()
-                .map_err(|_| RenderError::OutOfMemory)?;
-            None
-        };
-        output.pending.borrow_mut().push(
+            return Ok(Some(replacement));
+        }
+        self.pending
+            .borrow_mut()
+            .reserve()
+            .map_err(|_| RenderError::OutOfMemory)?;
+        Ok(None)
+    }
+
+    fn publish(
+        self: &Rc<Self>,
+        source: Source,
+        metadata: FlipPresentation<'_>,
+        replacement: Option<FlipTimeline<Frame>>,
+    ) -> BlitCompletion {
+        let retire = BlitCompletion::default();
+        let restart = replacement.map(|replacement| self.pending.replace(replacement));
+        self.pending.borrow_mut().push(
             metadata.interval,
             Frame {
                 source,
@@ -104,13 +109,13 @@ impl FlipPump {
         );
         if let Some(mut restart) = restart {
             for (_, obsolete) in restart.cancel() {
-                output.retire(obsolete);
+                self.retire(obsolete);
             }
         }
-        if !output.running.replace(true) {
-            wasm_bindgen_futures::spawn_local(drive(Rc::downgrade(output)));
+        if !self.running.replace(true) {
+            wasm_bindgen_futures::spawn_local(drive(Rc::downgrade(self)));
         }
-        Ok(retire)
+        retire
     }
 }
 
@@ -308,26 +313,50 @@ impl Renderer {
         )
     }
 
+    pub(super) fn queue_updated_flip(
+        &mut self,
+        history: &Image,
+        update: FlipUpdate<'_>,
+        metadata: FlipPresentation<'_>,
+    ) -> Result<BlitCompletion> {
+        if history.sample_count() != 1 || metadata.rotation > 4 || metadata.interval > 4 {
+            return Err(RenderError::InvalidCall);
+        }
+        let output = self.ready_flip(metadata.alpha)?;
+        let reservation = output.reserve(metadata.restart)?;
+        let resident = self.copy_flip_update(history, update)?;
+        let source = Source::Rgba(resident.gpu.view.clone(), history.format());
+        Ok(output.publish(source, metadata, reservation))
+    }
+
     fn enqueue_flip(
         &mut self,
         source: Source,
         metadata: FlipPresentation<'_>,
     ) -> Result<BlitCompletion> {
+        let output = self.ready_flip(metadata.alpha)?;
+        let reservation = output.reserve(metadata.restart)?;
+        Ok(output.publish(source, metadata, reservation))
+    }
+
+    fn ready_flip(&mut self, alpha: u32) -> Result<Rc<TimedOutput>> {
         let output = self.outputs.current().ok_or(RenderError::Unsupported)?;
         let clock = output.clock.clone().ok_or(RenderError::Unsupported)?;
-        output.target.supported_alpha(metadata.alpha)?;
+        output.target.supported_alpha(alpha)?;
         self.flush()?;
         let output = self.outputs.current().ok_or(RenderError::Unsupported)?;
         if output.flip.is_none() {
             let pump = FlipPump::new(self, output.target.clone(), clock);
             self.outputs.current_mut().unwrap().flip = Some(pump);
         }
-        self.outputs
+        Ok(self
+            .outputs
             .current()
             .unwrap()
             .flip
             .as_ref()
             .unwrap()
-            .push(source, metadata)
+            .0
+            .clone())
     }
 }

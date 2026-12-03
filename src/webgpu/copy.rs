@@ -1,5 +1,53 @@
-use super::{Renderer, Result, image};
-use crate::graphics::{Image, ImageCopy, PixelFormat, Rect, RenderError, modern::Predicate};
+use super::{Renderer, Resident, Result, image};
+use crate::graphics::{
+    FlipUpdate, Image, ImageCopy, PixelFormat, Rect, RenderError, modern::Predicate,
+};
+use std::rc::Rc;
+
+fn legal_color_copy(source: &Image, destination: &Image, region: Rect, origin: [u32; 2]) -> bool {
+    let width = region.right.saturating_sub(region.left);
+    let height = region.bottom.saturating_sub(region.top);
+    source.id() != destination.id()
+        && source.sample_count() == 1
+        && destination.sample_count() == 1
+        && source.format() == destination.format()
+        && !source.format().is_depth()
+        && source.format().block_extent() == 1
+        && width != 0
+        && height != 0
+        && region.right <= source.width()
+        && region.bottom <= source.height()
+        && origin[0]
+            .checked_add(width)
+            .is_some_and(|end| end <= destination.width())
+        && origin[1]
+            .checked_add(height)
+            .is_some_and(|end| end <= destination.height())
+}
+
+fn copy_color_region(
+    encoder: &mut wgpu::CommandEncoder,
+    source: &Resident,
+    destination: &Resident,
+    region: Rect,
+    origin: [u32; 2],
+) {
+    let mut input = source.gpu.texture.as_image_copy();
+    input.origin.x = region.left;
+    input.origin.y = region.top;
+    let mut output = destination.gpu.texture.as_image_copy();
+    output.origin.x = origin[0];
+    output.origin.y = origin[1];
+    encoder.copy_texture_to_texture(
+        input,
+        output,
+        image::extent(region.right - region.left, region.bottom - region.top),
+    );
+}
+
+fn copy_pixels(region: Rect) -> u64 {
+    u64::from(region.right - region.left) * u64::from(region.bottom - region.top)
+}
 
 impl Renderer {
     /// Copy native-format color pixels in command order, including overlapping aliases.
@@ -122,28 +170,9 @@ impl Renderer {
         let Some(first) = copies.first() else {
             return Ok(());
         };
-        if destination.sample_count() != 1
-            || destination.format().is_depth()
-            || destination.format().block_extent() != 1
-            || !copies.iter().all(|copy| {
-                let rect = copy.region;
-                let size = [
-                    rect.right.saturating_sub(rect.left),
-                    rect.bottom.saturating_sub(rect.top),
-                ];
-                copy.source.id() != destination.id()
-                    && copy.source.sample_count() == 1
-                    && copy.source.format() == destination.format()
-                    && !size.contains(&0)
-                    && rect.right <= copy.source.width()
-                    && rect.bottom <= copy.source.height()
-                    && copy.destination[0]
-                        .checked_add(size[0])
-                        .is_some_and(|end| end <= destination.width())
-                    && copy.destination[1]
-                        .checked_add(size[1])
-                        .is_some_and(|end| end <= destination.height())
-            })
+        if !copies
+            .iter()
+            .all(|copy| legal_color_copy(copy.source, destination, copy.region, copy.destination))
         {
             return Err(RenderError::InvalidCall);
         }
@@ -165,25 +194,77 @@ impl Renderer {
                 resident = Some((copy.source.id(), self.realize(copy.source, false)?));
             }
             let (_, source) = resident.as_ref().unwrap();
-            let mut input = source.gpu.texture.as_image_copy();
-            input.origin.x = copy.region.left;
-            input.origin.y = copy.region.top;
-            let mut output = target.gpu.texture.as_image_copy();
-            output.origin.x = copy.destination[0];
-            output.origin.y = copy.destination[1];
-            encoder.copy_texture_to_texture(
-                input,
-                output,
-                image::extent(
-                    copy.region.right - copy.region.left,
-                    copy.region.bottom - copy.region.top,
-                ),
-            );
+            copy_color_region(&mut encoder, source, &target, copy.region, copy.destination);
         }
         self.flush()?;
         self.queue.submit([encoder.finish()]);
         self.mark(destination);
+        self.stats.flip_history_copy_bytes += copies
+            .iter()
+            .map(|copy| copy_pixels(copy.region))
+            .sum::<u64>()
+            * u64::from(destination.format().bytes_per_pixel());
         Ok(())
+    }
+
+    pub(super) fn copy_flip_update(
+        &mut self,
+        history: &Image,
+        update: FlipUpdate<'_>,
+    ) -> Result<Rc<Resident>> {
+        if update.dirty.is_empty()
+            || !update
+                .dirty
+                .iter()
+                .all(|rect| legal_color_copy(update.source, history, *rect, [rect.left, rect.top]))
+        {
+            return Err(RenderError::InvalidCall);
+        }
+        let scroll = update
+            .scroll
+            .map(|scroll| {
+                if !legal_color_copy(history, scroll.scratch, scroll.source, [0, 0]) {
+                    return Err(RenderError::InvalidCall);
+                }
+                let region = Rect {
+                    left: 0,
+                    top: 0,
+                    right: scroll.source.right - scroll.source.left,
+                    bottom: scroll.source.bottom - scroll.source.top,
+                };
+                if !legal_color_copy(scroll.scratch, history, region, scroll.destination) {
+                    return Err(RenderError::InvalidCall);
+                }
+                let scratch = self.realize(scroll.scratch, false)?;
+                Ok((scroll, scratch, region))
+            })
+            .transpose()?;
+        let source = self.realize(update.source, false)?;
+        let target = self.realize(history, false)?;
+        self.flush()?;
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("DXGI retained flip damage"),
+            });
+        let mut pixels = 0;
+        if let Some((scroll, scratch, region)) = &scroll {
+            copy_color_region(&mut encoder, &target, scratch, scroll.source, [0, 0]);
+            copy_color_region(&mut encoder, scratch, &target, *region, scroll.destination);
+            pixels += 2 * copy_pixels(*region);
+        }
+        for &rect in update.dirty {
+            copy_color_region(&mut encoder, &source, &target, rect, [rect.left, rect.top]);
+            pixels += copy_pixels(rect);
+        }
+        self.queue.submit([encoder.finish()]);
+        if let Some((scroll, _, _)) = scroll {
+            self.mark(scroll.scratch);
+        }
+        self.mark(history);
+        self.stats.flip_history_copy_bytes +=
+            pixels * u64::from(history.format().bytes_per_pixel());
+        Ok(target)
     }
 
     pub(super) fn resolve_color(&mut self, source: &Image, dest: &Image) -> Result<()> {

@@ -421,6 +421,8 @@ struct PackedAtlas {
     origins: Option<Box<atlas::Origins>>,
 }
 
+type LayoutEstimate<'views, 'callback> = dyn Fn(&Inputs<'views>) -> Option<u64> + 'callback;
+
 impl<'a> Inputs<'a> {
     pub(super) fn new(renderer: &Renderer, dispatch: &Dispatch<'a>) -> Result<Self> {
         Self::for_compute(renderer, dispatch, None)
@@ -437,7 +439,7 @@ impl<'a> Inputs<'a> {
     fn for_compute(
         renderer: &Renderer,
         dispatch: &Dispatch<'a>,
-        estimate: Option<&dyn Fn(&Self) -> Option<u64>>,
+        estimate: Option<&LayoutEstimate<'a, '_>>,
     ) -> Result<Self> {
         Self::prepare(
             renderer,
@@ -477,7 +479,7 @@ impl<'a> Inputs<'a> {
         draw: &Draw<'a>,
         group: u32,
         reserved_textures: u32,
-        estimate: Option<&dyn Fn(&Self) -> Option<u64>>,
+        estimate: Option<&LayoutEstimate<'a, '_>>,
     ) -> Result<Self> {
         Self::prepare(
             renderer,
@@ -559,7 +561,7 @@ impl<'a> Inputs<'a> {
         view_at: impl Fn(usize) -> Option<StorageTexture<'a>>,
         read_images: impl Iterator<Item = &'a Image>,
         slots: Slots,
-        estimate: Option<&dyn Fn(&Self) -> Option<u64>>,
+        estimate: Option<&LayoutEstimate<'a, '_>>,
     ) -> Result<Self> {
         let mut inputs = Self {
             formats: [None; UAV_SLOTS],
@@ -686,7 +688,7 @@ impl<'a> Inputs<'a> {
         bindings: &[StorageTextureUse],
         alternatives: Formats,
         texture_limit: u32,
-        estimate: &dyn Fn(&Self) -> Option<u64>,
+        estimate: &LayoutEstimate<'a, '_>,
     ) -> Result<()> {
         let normal = self.formats;
         let masks = self.format_candidates(

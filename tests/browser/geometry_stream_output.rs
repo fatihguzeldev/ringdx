@@ -1721,3 +1721,103 @@ impl Probe {
         Ok(())
     }
 }
+
+#[wasm_bindgen]
+impl Probe {
+    pub async fn verify_opaque_paged_stream_output(
+        &mut self, maps: &js_sys::Function, pages: &js_sys::Function,
+    ) -> Result<(), JsValue> {
+        use ringdx::{
+            direct3d11::{BufferBind, BufferDesc, BufferLayout, BufferUsage, CpuAccess, Device, MapMode,
+                StreamOutputElement, StreamOutputTarget},
+            graphics::programmable::Assembly,
+        };
+        let renderer = &mut self.renderer;
+        let factory = ringdx::dxgi::Factory::new(vec![ringdx::dxgi::AdapterDesc::new(208)]).map_err(js)?;
+        let device = Device::new(factory.enum_adapter(0).map_err(js)?, renderer);
+        let context = device.immediate_context();
+        let vertex_code = modern_shader_bytes::terminal_vertex_id_patch_input(0);
+        let vertex = device.create_vertex_shader(&vertex_code).map_err(js)?;
+        let element = |semantic, first_component, output_slot| StreamOutputElement {
+            semantic, semantic_index: 0, first_component, components: 1, output_slot,
+        };
+        let geometry = device.create_geometry_shader_with_stream_output(&vertex_code, &[
+            element(Some("COLOR"), 1, 0), element(None, 0, 0),
+            element(Some("SV_Position"), 3, 0), element(Some("SV_Position"), 2, 1),
+        ], &[16, 4], false).map_err(js)?;
+        context.set_vertex_shader(Some(&vertex)).map_err(js)?;
+        context.set_geometry_shader(Some(&geometry)).map_err(js)?;
+        context.set_topology(Some(Assembly::Points)).map_err(js)?;
+        let boundary = 16 * 1024 * 1024 - 256;
+        let size = 132 * 1024 * 1024;
+        let marker = 0x43aa_4422u32;
+        let make = |bytes: &[u32]| device.create_buffer(BufferDesc {
+            byte_width: size_of_val(bytes) as u32,
+            bind: BufferBind::STREAM_OUTPUT,
+            usage: BufferUsage::Default,
+        }, Some(bytemuck::cast_slice(bytes))).map_err(js);
+        let target = device.create_buffer(BufferDesc {
+            byte_width: size, bind: BufferBind::STREAM_OUTPUT, usage: BufferUsage::Default,
+        }, None).map_err(js)?;
+        let direct = make(&[marker; 16])?;
+        let initial = make(&[marker; 16])?;
+        context.copy_buffer_region_with_renderer(renderer, &target, boundary - 8, &initial, 0..64).map_err(js)?;
+        let staging = device.create_buffer(BufferDesc {
+            byte_width: 64, bind: BufferBind(0), usage: BufferUsage::Staging(CpuAccess::Read),
+        }, None).map_err(js)?;
+        let arguments = device.create_indirect_buffer(BufferDesc {
+            byte_width: 16, bind: BufferBind::UNORDERED_ACCESS, usage: BufferUsage::Default,
+        }, Some(BufferLayout::Structured { stride: 4 }), Some(bytemuck::bytes_of(&[0u32, 1, 0, 0]))).map_err(js)?;
+        let view = device.create_buffer_unordered_access_view(&arguments, 0..1).map_err(js)?;
+        let so = [
+            Some(StreamOutputTarget { buffer: &target, offset: boundary - 4 }),
+            Some(StreamOutputTarget { buffer: &direct, offset: 0 }),
+        ];
+        let maps = || maps.call0(&JsValue::UNDEFINED);
+        for count in [0u32, 2] {
+            let compute = device.create_compute_shader(&modern_shader_bytes::compute_add_structured_word(count)).map_err(js)?;
+            context.set_compute_shader(Some(&compute)).map_err(js)?;
+            context.set_compute_unordered_access_view(0, Some(&view)).map_err(js)?;
+            context.dispatch(renderer, [1, 1, 1]).map_err(js)?;
+            context.set_compute_unordered_access_view(0, None).map_err(js)?;
+            context.set_stream_output_targets(&so).map_err(js)?;
+            let statistics = device.create_stream_output_statistics(Some(0)).map_err(js)?;
+            context.begin_stream_output_statistics(&statistics).map_err(js)?;
+            let before = maps()?;
+            let reads = renderer.statistics().readbacks;
+            context.draw_instanced_indirect_with_readback(renderer, &arguments, 0).await.map_err(js)?;
+            context.end_stream_output_statistics(renderer, &statistics).map_err(js)?;
+            renderer.wait().await.map_err(js)?;
+            if maps()? != before || renderer.statistics().readbacks != reads {
+                return Err(js("Paged stream output mapped its indirect packet or progress"));
+            }
+            context.set_stream_output_targets(&[]).map_err(js)?;
+            for (buffer, start, large) in [(&target, boundary - 8, true), (&direct, 0, false)] {
+                context.copy_buffer_region_with_renderer(renderer, &staging, 0, buffer, start..start + 64).map_err(js)?;
+                let map = context.map_buffer_with_renderer(renderer, &staging, MapMode::Read).await.map_err(js)?;
+                let mut expected = [marker; 16];
+                if count != 0 {
+                    if large {
+                        for word in [1, 3, 5, 7] { expected[word] = 1.0f32.to_bits(); }
+                    } else {
+                        expected[0] = 0.5f32.to_bits();
+                        expected[1] = 0.5f32.to_bits();
+                    }
+                }
+                if map.bytes().unwrap() != bytemuck::bytes_of(&expected) {
+                    return Err(js(format!("Stream output page preservation, large={large}, count={count}: {:?}", map.bytes())));
+                }
+                map.unmap().map_err(js)?;
+            }
+            let counters = observe_query(renderer, || context.get_stream_output_statistics_data(&statistics)).await?;
+            if counters.is_none_or(|s| s.primitives_written != u64::from(count) || s.primitives_storage_needed != u64::from(count)) {
+                return Err(js(format!("Paged stream output counters: {counters:?}")));
+            }
+        }
+        let allocations = pages.call0(&JsValue::UNDEFINED)?.as_f64();
+        if allocations != Some(1.) {
+            return Err(js(format!("Paged stream output expected one writable texture, observed {allocations:?}")));
+        }
+        Ok(())
+    }
+}

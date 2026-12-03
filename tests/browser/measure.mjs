@@ -611,6 +611,35 @@ async function run() {
     await verify(candidate, "verify_null_geometry_stream_output", () => mapRequests);
     await verify(candidate, "verify_opaque_wide_stream_output", () => mapRequests);
     await verify(candidate, "verify_opaque_null_tessellation_stream_output", () => mapRequests);
+    const bindingLimit = 128 * 1024 * 1024;
+    if (adapter.limits.maxStorageBufferBindingSize >= bindingLimit
+        && adapter.limits.maxBufferSize >= 132 * 1024 * 1024) {
+      const requestDevice = GPUAdapter.prototype.requestDevice;
+      GPUAdapter.prototype.requestDevice = function (descriptor) {
+        return requestDevice.call(this, {
+          ...descriptor,
+          requiredLimits: { ...descriptor.requiredLimits, maxStorageBufferBindingSize: bindingLimit },
+        });
+      };
+      let limited;
+      try {
+        limited = await setup(document.createElement("canvas"));
+      } finally {
+        GPUAdapter.prototype.requestDevice = requestDevice;
+      }
+      let outputPages = 0;
+      const createTexture = GPUDevice.prototype.createTexture;
+      GPUDevice.prototype.createTexture = function (descriptor) {
+        if (descriptor.label === "Direct3D paged stream output") outputPages++;
+        return createTexture.call(this, descriptor);
+      };
+      try {
+        await verify(limited, "verify_opaque_paged_stream_output", () => mapRequests, () => outputPages);
+      } finally {
+        GPUDevice.prototype.createTexture = createTexture;
+        limited.free();
+      }
+    }
     for (const gpuPacket of [false, true]) {
       await verify(candidate, "verify_d3d11_geometry_multi_streams", gpuPacket, () => mapRequests);
     }

@@ -26,6 +26,8 @@ use crate::{
 use std::rc::{Rc, Weak};
 use wgpu::util::DeviceExt;
 
+mod paged;
+
 type Declaration = [[u32; 4]; 129];
 type DemandDeclaration = [[u32; 4]; 135];
 const CURSOR_BYTES: u64 = STREAM_OUTPUT_CURSOR_BYTES as u64;
@@ -52,6 +54,7 @@ struct CapturePlan<'a> {
     mesh: bool,
     inputs: Option<InlineArenaMode>,
     sampled: SampledResources<'a>,
+    paged_outputs: u32,
 }
 
 impl<'a> CapturePlan<'a> {
@@ -101,7 +104,29 @@ impl<'a> CapturePlan<'a> {
         let mesh = draw
             .tessellation
             .is_some_and(|tessellation| tessellation.pipeline.hull.resident_uses_pool());
-        let storage = 5 + u32::from(constants_size != 0) + u32::from(mesh);
+        let mut paged_outputs = 0u32;
+        for (slot, (declaration, target)) in
+            layout.slots.iter().zip(geometry.stream_outputs).enumerate()
+        {
+            if declaration.is_some()
+                && let Some(target) = target
+            {
+                let size = target.memory.size();
+                if u64::from(size).next_multiple_of(4) > limits.max_storage_buffer_binding_size {
+                    if limits.max_texture_dimension_2d < paged::EDGE
+                        || paged::layers(size) > limits.max_texture_array_layers
+                    {
+                        return None;
+                    }
+                    paged_outputs |= 1 << slot;
+                }
+            }
+        }
+        let pages = paged_outputs.count_ones();
+        if pages > limits.max_storage_textures_per_shader_stage {
+            return None;
+        }
+        let storage = 5 - pages + u32::from(constants_size != 0) + u32::from(mesh);
         let inputs = geometry
             .pipeline
             .capture_vertex
@@ -145,17 +170,6 @@ impl<'a> CapturePlan<'a> {
                         && u64::from(index.data.size()).next_multiple_of(4)
                             > limits.max_storage_buffer_binding_size
             })
-            || layout
-                .slots
-                .iter()
-                .zip(geometry.stream_outputs)
-                .any(|(slot, bound)| {
-                    slot.is_some()
-                        && bound.as_ref().is_some_and(|bound| {
-                            u64::from(bound.memory.size()).next_multiple_of(4)
-                                > limits.max_storage_buffer_binding_size
-                        })
-                })
         {
             return None;
         }
@@ -169,6 +183,7 @@ impl<'a> CapturePlan<'a> {
             mesh,
             inputs,
             sampled,
+            paged_outputs,
         })
     }
 }
@@ -244,6 +259,8 @@ struct DemandCapture {
     queries: [Option<wgpu::ComputePipeline>; 3],
     mesh: Option<wgpu::Buffer>,
     programs: Vec<Rc<DemandProgram>>,
+    paged: [Option<paged::Output>; 4],
+    copy_paged: Option<paged::CopyOutput>,
 }
 
 struct DemandProgram {
@@ -253,6 +270,7 @@ struct DemandProgram {
     pipeline: wgpu::ComputePipeline,
     sampled_bindings: SoftwareSampledBindings,
     sampled_layout: Option<wgpu::BindGroupLayout>,
+    paged_outputs: u32,
 }
 
 #[derive(Default, PartialEq, Eq)]
@@ -307,6 +325,8 @@ impl DemandCapture {
             queries: Default::default(),
             programs: Vec::new(),
             mesh: None,
+            paged: Default::default(),
+            copy_paged: None,
         }
     }
 
@@ -324,6 +344,7 @@ impl DemandCapture {
                 && std::ptr::addr_eq(entry.source.as_ptr(), Rc::as_ptr(source))
                 && entry.inputs == inputs
                 && entry.sampling == sampling
+                && entry.paged_outputs == plan.paged_outputs
         }) {
             return Ok(entry.clone());
         }
@@ -339,7 +360,11 @@ impl DemandCapture {
         )?;
         let sampled_layout = sampled_bindings.layout(device, plan.sampled, sampling.atlas);
         let has_constants = plan.constants_size != 0;
-        let layout = (has_constants || plan.mesh || inputs.is_some() || sampled_layout.is_some())
+        let layout = (has_constants
+            || plan.mesh
+            || inputs.is_some()
+            || sampled_layout.is_some()
+            || plan.paged_outputs != 0)
             .then(|| {
                 use wgpu::BufferBindingType::{Storage, Uniform};
                 let read = Storage { read_only: true };
@@ -347,11 +372,14 @@ impl DemandCapture {
                 let mut entries = vec![
                     compute::buffer_layout(0, write, CAPTURE_STATE_BYTES),
                     compute::buffer_layout(1, Uniform, size_of::<DemandDeclaration>() as u64),
-                    compute::buffer_layout(2, write, 4),
-                    compute::buffer_layout(3, write, 4),
-                    compute::buffer_layout(4, write, 4),
-                    compute::buffer_layout(5, write, 4),
                 ];
+                entries.extend((0..4).map(|slot| {
+                    if plan.paged_outputs & (1 << slot) == 0 {
+                        compute::buffer_layout(slot + 2, write, 4)
+                    } else {
+                        paged::target_layout(slot + 2)
+                    }
+                }));
                 let [metadata, data] = CAPTURE_IA_BINDINGS;
                 if inputs.is_some_and(|(mode, _)| mode.paged()) {
                     entries.push(texture_layout(data));
@@ -402,6 +430,10 @@ impl DemandCapture {
                 sampled_bindings.specialize(sampling.atlas.source(wgsl, 1).into_owned()),
             );
         }
+        if plan.paged_outputs != 0 {
+            wgsl =
+                std::borrow::Cow::Owned(paged::specialize(wgsl.into_owned(), plan.paged_outputs));
+        }
         let pipeline = kernel(
             device,
             "Direct3D indirect stream output",
@@ -416,6 +448,7 @@ impl DemandCapture {
             pipeline,
             sampled_bindings,
             sampled_layout,
+            paged_outputs: plan.paged_outputs,
         });
         self.programs.push(entry.clone());
         Ok(entry)
@@ -652,9 +685,18 @@ impl Renderer {
             PACKET_OFFSET,
             u64::from(words) * 4,
         );
-        let mut slots: [&wgpu::Buffer; 4] = std::array::from_fn(|slot| &demand.dummy[slot]);
-        for (slot, _, target, cursor) in &targets {
-            slots[*slot] = target;
+        let mut slots: [_; 4] = std::array::from_fn(|slot| demand.dummy[slot].as_entire_binding());
+        for (index, (resource, cached)) in slots.iter_mut().zip(&mut demand.paged).enumerate() {
+            if let Some((_, target, buffer, _)) = targets.iter().find(|target| target.0 == index) {
+                *resource = if plan.paged_outputs & (1 << index) != 0 {
+                    let output = paged::Output::get(cached, &self.device, target.memory.size());
+                    wgpu::BindingResource::TextureView(&output.view)
+                } else {
+                    buffer.as_entire_binding()
+                };
+            }
+        }
+        for (slot, _, _, cursor) in &targets {
             encoder.copy_buffer_to_buffer(
                 cursor,
                 0,
@@ -666,18 +708,15 @@ impl Renderer {
         let group_layout = pipeline.get_bind_group_layout(0);
         let index = index_source.as_ref().unwrap_or(&state.empty);
         let mut entries = [
-            &demand.state,
-            &declaration,
-            slots[0],
-            slots[1],
-            slots[2],
-            slots[3],
+            demand.state.as_entire_binding(),
+            declaration.as_entire_binding(),
         ]
         .into_iter()
+        .chain(slots)
         .enumerate()
-        .map(|(binding, buffer)| wgpu::BindGroupEntry {
+        .map(|(binding, resource)| wgpu::BindGroupEntry {
             binding: binding as u32,
-            resource: buffer.as_entire_binding(),
+            resource,
         })
         .collect::<Vec<_>>();
         let [metadata, data] = CAPTURE_IA_BINDINGS;
@@ -716,7 +755,25 @@ impl Renderer {
         } else {
             encode(encoder, pipeline, &group, [1, 1]);
         }
-        for (slot, _, _, cursor) in &targets {
+        for (slot, target, buffer, cursor) in &targets {
+            if plan.paged_outputs & (1 << slot) != 0 {
+                let copy = demand
+                    .copy_paged
+                    .get_or_insert_with(|| paged::CopyOutput::new(&self.device));
+                copy.encode(
+                    &self.device,
+                    encoder,
+                    paged::Transfer {
+                        layout,
+                        slot: *slot,
+                        output: demand.paged[*slot].as_ref().unwrap(),
+                        capture: &demand.state,
+                        cursor,
+                        buffer,
+                        bytes: target.memory.size(),
+                    },
+                );
+            }
             encoder.copy_buffer_to_buffer(
                 &demand.state,
                 *slot as u64 * CURSOR_BYTES,

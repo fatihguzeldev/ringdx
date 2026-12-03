@@ -39,8 +39,12 @@ impl Process {
             _ if reference.interface.derives(Interface::Resource) && matches!(slot, 8 | 9) => {
                 self.resource_priority(reference, slot, args)
             }
-            Object::Device(device) if reference.interface == Interface::Device => {
-                self.device_call(host, device, DeviceMethod::from_slot(slot).unwrap(), args)
+            Object::Device(device) if reference.interface.derives(Interface::Device) => {
+                if let Some(method) = DeviceMethod::from_slot(slot) {
+                    self.device_call(host, device, method, args)
+                } else {
+                    self.device1_call(host, device, slot, args)
+                }
             }
             Object::Device(device) if matches!(slot, 6 | 7 | 10..=13) => {
                 self.dxgi_device_call(host, &device, slot, args)
@@ -67,7 +71,9 @@ impl Process {
                     .await
             }
             Object::Immediate(_) | Object::Deferred(_) => {
-                let method = ContextMethod::from_slot(slot).unwrap();
+                let Some(method) = ContextMethod::from_slot(slot) else {
+                    return self.context1_call(host, renderer, object, slot, args);
+                };
                 match method {
                     ContextMethod::Map => {
                         self.map(host, renderer, object, reference.id, args).await

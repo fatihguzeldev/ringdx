@@ -25,6 +25,7 @@ mod monitor;
 mod output_merger;
 mod private_data;
 mod queries;
+mod revision1;
 mod shaders;
 mod sharing;
 mod signatures;
@@ -272,6 +273,15 @@ impl Object {
         let primary = self.primary();
         if primary.derives(requested) {
             Some(primary)
+        } else if matches!(
+            (self, requested),
+            (Self::Device(_), Interface::Device1)
+                | (
+                    Self::Immediate(_) | Self::Deferred(_),
+                    Interface::DeviceContext1
+                )
+        ) {
+            Some(requested)
         } else if matches!(self, Self::Device(_)) && Interface::DxgiDevice1.derives(requested) {
             Some(Interface::DxgiDevice1)
         } else if primary.derives(Interface::Resource) && Interface::DxgiResource.derives(requested)

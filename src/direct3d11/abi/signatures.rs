@@ -228,6 +228,32 @@ impl Interface {
                     ]
                 }
             }
+            Self::Device1 => const { &[v(2), h(3), h(3), h(3), h(8), h(4), h(5)] },
+            Self::DeviceContext1 => {
+                const {
+                    &[
+                        v(10),
+                        v(8),
+                        v(2),
+                        v(2),
+                        v(6),
+                        v(6),
+                        v(6),
+                        v(6),
+                        v(6),
+                        v(6),
+                        v(6),
+                        v(6),
+                        v(6),
+                        v(6),
+                        v(6),
+                        v(6),
+                        v(3),
+                        v(5),
+                        v(4),
+                    ]
+                }
+            }
             Self::DxgiObject => const { &[h(4), h(3), h(4), h(3)] },
             Self::DxgiDeviceSubObject => const { &[h(3)] },
             Self::DxgiResource => const { &[h(2), h(2), h(2), h(2)] },

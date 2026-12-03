@@ -19,6 +19,11 @@ pub(super) enum Operation {
 
 impl Operation {
     pub(super) fn slot(interface: Interface, slot: u32) -> Option<Self> {
+        let interface = if interface == Interface::Device1 {
+            Interface::Device
+        } else {
+            interface
+        };
         match (interface, slot) {
             (Interface::Device, 34) => Some(Self::Get),
             (Interface::Device, 35) => Some(Self::Set),

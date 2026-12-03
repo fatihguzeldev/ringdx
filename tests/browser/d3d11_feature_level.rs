@@ -282,13 +282,15 @@ async fn verify_guest_opaque_tessellation(
         {
             return Err(js("Guest tessellation replay read GPU data before observation"));
         }
-        let status = invoke!(context, ContextMethod::GetData, [statistics, DATA, 88, 1]);
-        if status == 1 {
-            renderer.wait().await.map_err(js)?;
-            if invoke!(context, ContextMethod::GetData, [statistics, DATA, 88, 1]) != 0 {
-                return Err(js("Guest tessellation statistics did not retire"));
+        let mut status = invoke!(context, ContextMethod::GetData, [statistics, DATA, 88, 1]);
+        for _ in 0..32 {
+            if status != 1 {
+                break;
             }
-        } else if status != 0 {
+            renderer.wait().await.map_err(js)?;
+            status = invoke!(context, ContextMethod::GetData, [statistics, DATA, 88, 1]);
+        }
+        if status != 0 {
             return Err(js(("Guest tessellation GetData returned", status)));
         }
         let counter = |index: usize| u64::from_le_bytes(

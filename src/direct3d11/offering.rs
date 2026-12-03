@@ -260,14 +260,12 @@ impl Offers {
         device.dxgi_device().check_live()?;
         self.check_offer(&prepared)?;
         let mut records = self.records.borrow_mut();
-        let mut order = self.last_order.get();
-        self.last_order.set(
-            order
-                .checked_add(prepared.len() as u64)
-                .ok_or(Error::OUT_OF_MEMORY)?,
-        );
-        for (id, backing, weak) in prepared {
-            order += 1;
+        let previous = self.last_order.get();
+        let last = previous
+            .checked_add(prepared.len() as u64)
+            .ok_or(Error::OUT_OF_MEMORY)?;
+        self.last_order.set(last);
+        for (order, (id, backing, weak)) in (previous + 1..=last).zip(prepared) {
             backing.unbind(device);
             backing.set_offered(true);
             records.insert(

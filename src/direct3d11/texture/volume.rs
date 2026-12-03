@@ -277,8 +277,7 @@ impl ImmediateContext {
         }
         self.copy_volume_planes(
             renderer,
-            &dest.1.levels,
-            &source.1.levels,
+            (&dest.1.levels, &source.1.levels),
             None,
             [0, 0],
             false,
@@ -340,8 +339,7 @@ impl ImmediateContext {
             .ok_or(Error::INVALID_ARGUMENT)?;
         self.copy_volume_planes(
             renderer,
-            dest,
-            source,
+            (dest, source),
             Some(region.rect),
             [x, y],
             allow_overlap,
@@ -375,8 +373,7 @@ impl ImmediateContext {
     fn copy_volume_planes(
         &self,
         renderer: &mut impl Renderer,
-        dest: &[Image],
-        source: &[Image],
+        (dest, source): (&[Image], &[Image]),
         rect: Option<Rect>,
         origin: [u32; 2],
         allow_overlap: bool,

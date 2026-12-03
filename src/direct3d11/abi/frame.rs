@@ -257,7 +257,7 @@ impl Process {
         let wait = GuestCaptureAcquire::prepare(
             host,
             reference,
-            &duplication,
+            duplication,
             memory::Arguments::new(&words[1..4]),
         );
         Ok(DesktopAcquireFrame {

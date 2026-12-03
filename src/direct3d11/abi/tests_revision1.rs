@@ -209,7 +209,10 @@ fn context1_clear_clips_signed_rectangles_and_captures_deferred_arguments() {
     .unwrap();
     host.store(128, &[0; 16]);
     host.store(160, &[0; 32]);
-    let list = deferred.borrow_mut().finish_command_list(false).unwrap();
+    let list = deferred
+        .borrow_mut()
+        .finish_command_list_with_state(false)
+        .unwrap();
     device
         .immediate_context()
         .execute_command_list_with_state(backend, &list, false)

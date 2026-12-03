@@ -3,8 +3,9 @@ impl Probe {
     pub async fn verify_modern_constant_slots(&mut self) -> Result<(), JsValue> {
         use ringdx::{
             direct3d11::{
-                BufferBind, BufferDesc, BufferUsage, CpuAccess, Device, InputElement, MapMode,
-                Texture2DDesc, TextureBind, TextureUsage,
+                BufferBind, BufferDesc, BufferLayout, BufferUsage, ConstantStage, ContextInterface,
+                CpuAccess, Device, FeatureLevel, InputElement, MapMode, Texture2DDesc, TextureBind,
+                TextureUsage,
             },
             dxgi,
             graphics::{
@@ -121,6 +122,152 @@ impl Probe {
                 &map.bytes().unwrap()[..4]
             )));
         }
-        map.unmap().map_err(js)
+        map.unmap().map_err(js)?;
+
+        let viewport = Viewport {
+            x: 0.,
+            y: 0.,
+            width: 2.,
+            height: 2.,
+            near: 0.,
+            far: 1.,
+        };
+        let ring = device
+            .create_buffer(
+                BufferDesc {
+                    byte_width: 65_808,
+                    bind: BufferBind::CONSTANT,
+                    usage: BufferUsage::Default,
+                },
+                None,
+            )
+            .map_err(js)?;
+        let upload = device
+            .create_buffer(
+                BufferDesc {
+                    byte_width: 32,
+                    bind: BufferBind(0),
+                    usage: BufferUsage::Default,
+                },
+                None,
+            )
+            .map_err(js)?;
+        let arguments = device
+            .create_indirect_buffer(
+                BufferDesc {
+                    byte_width: 16,
+                    bind: BufferBind::UNORDERED_ACCESS,
+                    usage: BufferUsage::Default,
+                },
+                Some(BufferLayout::Structured { stride: 4 }),
+                Some(bytemuck::bytes_of(&[2u32, 1, 0, 0])),
+            )
+            .map_err(js)?;
+        let count = device
+            .create_buffer_unordered_access_view(&arguments, 0..1)
+            .map_err(js)?;
+        let add = device
+            .create_compute_shader(&modern_shader_bytes::compute_add_structured_word(1))
+            .map_err(js)?;
+        ctx.set_compute_shader(Some(&add)).map_err(js)?;
+        ctx.set_compute_unordered_access_view(0, Some(&count))
+            .map_err(js)?;
+        ctx.dispatch(renderer, [1, 1, 1]).map_err(js)?;
+        ctx.set_compute_unordered_access_view(0, None).map_err(js)?;
+
+        let mut deferred = device.create_deferred_context().map_err(js)?;
+        deferred.set_vertex_shader(Some(&vs)).map_err(js)?;
+        deferred.set_pixel_shader(Some(&ps)).map_err(js)?;
+        deferred.set_input_layout(Some(&layout)).map_err(js)?;
+        deferred
+            .set_topology(Some(Assembly::Triangles))
+            .map_err(js)?;
+        deferred.set_cull_mode(Cull::None).map_err(js)?;
+        deferred
+            .set_vertex_buffer(0, Some(&vb), 16, 0)
+            .map_err(js)?;
+        deferred.set_render_target(Some(&target)).map_err(js)?;
+        deferred.set_viewport(Some(viewport)).map_err(js)?;
+        for (stage, slot, offset) in [
+            (ConstantStage::Vertex, 0, 4096),
+            (ConstantStage::Pixel, 0, 4112),
+            (ConstantStage::Pixel, 1, 4128),
+        ] {
+            deferred
+                .set_constant_buffer_range(stage, slot, Some(&ring), Some([offset, 16]))
+                .map_err(js)?;
+        }
+        deferred
+            .clear_render_target_view(&target, [1., 1., 1., 1.])
+            .map_err(js)?;
+        deferred
+            .draw_instanced_indirect(&arguments, 0)
+            .map_err(js)?;
+        let commands = deferred.finish_command_list().map_err(js)?;
+
+        let versioned = device
+            .create_context_state(
+                renderer,
+                0,
+                &[FeatureLevel::Level11_0 as u32],
+                ContextInterface::Direct3D11_1,
+            )
+            .map_err(js)?;
+        let original = ctx.swap_device_context_state(&versioned).map_err(js)?;
+        ctx.set_constant_buffer_range(ConstantStage::Vertex, 0, Some(&ring), Some([0, 16]))
+            .map_err(js)?;
+        let late = device.create_texture_2d(copy.desc(), None).map_err(js)?;
+        let readbacks = renderer.statistics().readbacks;
+        for (values, state, staging, restore) in [
+            (
+                [[0.25f32, 0., 0., 0.5], [0., 0.5, 0., 0.5]],
+                &original,
+                &copy,
+                true,
+            ),
+            (
+                [[0.5, 0., 0., 0.5], [0., 0., 0.25, 0.5]],
+                &versioned,
+                &late,
+                false,
+            ),
+        ] {
+            ctx.swap_device_context_state(state).map_err(js)?;
+            ctx.update_buffer_region(renderer, &upload, 0, bytemuck::bytes_of(&values))
+                .map_err(js)?;
+            ctx.copy_buffer_region_with_renderer(renderer, &ring, 65_536, &upload, 0..16)
+                .map_err(js)?;
+            ctx.copy_buffer_region_with_renderer(renderer, &ring, 65_792, &upload, 16..32)
+                .map_err(js)?;
+            ctx.execute_command_list_with_state(renderer, &commands, restore)
+                .map_err(js)?;
+            let actual = ctx
+                .constant_buffer_range(ConstantStage::Vertex, 0)
+                .map(|(_, range)| range);
+            if actual != restore.then_some([0, 4096]) {
+                return Err(js(format!(
+                    "Revision one replay left context range {actual:?}"
+                )));
+            }
+            ctx.copy_texture_2d(renderer, staging, &output)
+                .map_err(js)?;
+        }
+        if renderer.statistics().readbacks != readbacks {
+            return Err(js("Revision one replay read GPU data on the CPU"));
+        }
+        for (staging, expected) in [(&copy, [64, 128, 0, 255]), (&late, [128, 0, 64, 255])] {
+            let map = ctx
+                .map_texture_2d(renderer, staging, 0, 0, MapMode::Read)
+                .await
+                .map_err(js)?;
+            let pixel = &map.bytes().unwrap()[..4];
+            if pixel != expected {
+                return Err(js(format!(
+                    "Revision one replay produced {pixel:?}, expected {expected:?}"
+                )));
+            }
+            map.unmap().map_err(js)?;
+        }
+        Ok(())
     }
 }

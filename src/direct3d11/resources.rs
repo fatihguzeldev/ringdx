@@ -109,7 +109,13 @@ impl BufferStorage {
         if self.is_mapped() {
             return Err(Error::INVALID_CALL);
         }
-        self.memory.cpu_contents().ok_or(Error::WAS_STILL_DRAWING)
+        if let Some(contents) = self.memory.cpu_contents() {
+            Ok(contents)
+        } else if self.memory.is_initial_zero() {
+            copy_contents(self.desc.byte_width, None)
+        } else {
+            Err(Error::WAS_STILL_DRAWING)
+        }
     }
 
     pub(super) fn draw_data(&self) -> Result<BufferData> {
@@ -311,11 +317,19 @@ impl Device {
         if desc.usage == BufferUsage::Immutable && initial.is_none() {
             return Err(Error::INVALID_ARGUMENT);
         }
-        let bytes = copy_contents(desc.byte_width, initial)?;
-        let memory = if indirect {
-            BufferMemory::new_indirect(bytes)
+        let memory = if initial.is_none()
+            && desc.usage == BufferUsage::Default
+            && desc.bind == BufferBind::UNORDERED_ACCESS
+            && !indirect
+        {
+            BufferMemory::zeroed(desc.byte_width)
         } else {
-            BufferMemory::new(bytes)
+            let bytes = copy_contents(desc.byte_width, initial)?;
+            if indirect {
+                BufferMemory::new_indirect(bytes)
+            } else {
+                BufferMemory::new(bytes)
+            }
         };
         Ok(Buffer(
             self.clone(),

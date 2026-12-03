@@ -84,6 +84,51 @@ fn unordered_access_buffer_allocation_requires_a_compute_profile() {
 }
 
 #[test]
+fn default_storage_keeps_implicit_zeros_until_host_copy() {
+    let device = device();
+    let context = device.immediate_context();
+    let desc = BufferDesc {
+        byte_width: 16,
+        bind: BufferBind::UNORDERED_ACCESS,
+        usage: BufferUsage::Default,
+    };
+    let source = device
+        .create_storage_buffer(desc, BufferLayout::Raw, None)
+        .unwrap();
+    let staging = device
+        .create_buffer(
+            BufferDesc {
+                bind: BufferBind(0),
+                usage: BufferUsage::Staging(CpuAccess::Read),
+                ..desc
+            },
+            None,
+        )
+        .unwrap();
+    assert!(source.1.memory.is_initial_zero());
+    assert!(source.1.memory.cpu_contents().is_none());
+    assert!(matches!(
+        context.map_buffer(&source, MapMode::Read),
+        Err(Error::INVALID_ARGUMENT)
+    ));
+    context.copy_buffer(&staging, &source).unwrap();
+    let read = context.map_buffer(&staging, MapMode::Read).unwrap();
+    assert_eq!(read.bytes().unwrap(), &[0u8; 16]);
+    read.unmap().unwrap();
+    assert!(source.1.memory.cpu_contents().is_none());
+
+    let initial = [0x5au8; 16];
+    let initialized = device
+        .create_storage_buffer(desc, BufferLayout::Raw, Some(&initial))
+        .unwrap();
+    assert!(!initialized.1.memory.is_initial_zero());
+    assert_eq!(&*initialized.1.snapshot().unwrap(), &initial);
+    context.update_buffer(&source, &initial).unwrap();
+    assert!(!source.1.memory.is_initial_zero());
+    assert_eq!(&*source.1.snapshot().unwrap(), &initial);
+}
+
+#[test]
 fn dynamic_map_is_exclusive_and_publishes_an_immutable_snapshot_on_unmap() {
     let device = device();
     let context = device.immediate_context();

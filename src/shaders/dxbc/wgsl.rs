@@ -939,8 +939,9 @@ fn emit_action(result: &mut String, shader: &Shader, i: usize, step: &Step, regi
         Step::Barrier {
             shared, storage, ..
         } => {
-            // Software raster executes all UAV-fenced fragments in one physical lane.
-            if shader.stage == Stage::Pixel {
+            // Graphics-stage fences run in a single physical lane. Fenced pre-raster
+            // UAV textures and shared UAV buffers use atomic buffer access in this lane.
+            if shader.stage != Stage::Compute {
                 return;
             }
             if *shared {

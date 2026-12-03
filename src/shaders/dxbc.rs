@@ -1315,11 +1315,18 @@ impl Shader {
     }
 
     pub(crate) fn has_unordered_access(&self) -> bool {
-        self.program
-            .storage
-            .iter()
-            .any(|usage| usage.access == StorageAccess::ReadWrite)
+        (!matches!(self.stage, Stage::Pixel | Stage::Compute) && self.program.global_uav_fence)
+            || self
+                .program
+                .storage
+                .iter()
+                .any(|usage| usage.access == StorageAccess::ReadWrite)
             || !self.program.storage_textures.is_empty()
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn has_global_uav_fence(&self) -> bool {
+        self.program.global_uav_fence
     }
 
     #[cfg(target_arch = "wasm32")]

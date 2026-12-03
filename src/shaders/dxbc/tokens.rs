@@ -3441,7 +3441,7 @@ impl Program {
                     }));
                 }
                 190 if stage == Stage::Compute && controls != 0 && controls & !0x7800 == 0
-                    || stage == Stage::Pixel && version == (5, 0) && controls == 0x4000 =>
+                    || version == (5, 0) && controls == 0x4000 =>
                 {
                     declarations = false;
                     let storage = controls & 0x6000 != 0;

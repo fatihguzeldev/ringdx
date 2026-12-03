@@ -79,12 +79,14 @@ impl Format {
         features: wgpu::Features,
         read_write_textures: bool,
         binding: StorageTextureUse,
+        force_buffered: bool,
     ) -> Option<Self> {
         let format = Self::select(value, features)?;
-        if binding.read
-            && !binding.atomic()
-            && format.mandatory_load()
-            && (!read_write_textures || !format.supports(features, true))
+        if force_buffered
+            || binding.read
+                && !binding.atomic()
+                && format.mandatory_load()
+                && (!read_write_textures || !format.supports(features, true))
         {
             Self::buffered(value, format.0)
         } else {
@@ -389,6 +391,7 @@ struct Slots {
     group: u32,
     binding_base: u32,
     reserved_textures: u32,
+    force_buffered: u64,
 }
 
 impl Slots {
@@ -396,6 +399,7 @@ impl Slots {
         group: crate::shaders::dxbc::STORAGE_TEXTURE_GROUP,
         binding_base: 0,
         reserved_textures: 0,
+        force_buffered: 0,
     };
 }
 
@@ -522,6 +526,7 @@ impl<'a> Inputs<'a> {
                 group,
                 binding_base: PIXEL_STORAGE_TEXTURE_BASE,
                 reserved_textures,
+                force_buffered: software::fenced_preraster_texture_slots(draw),
             },
             estimate,
         )
@@ -592,11 +597,13 @@ impl<'a> Inputs<'a> {
                 return Err(RenderError::InvalidCall);
             }
             let value = head.format();
+            let force_buffered = slots.force_buffered & (1 << slot) != 0;
             let format = Format::for_binding(
                 value,
                 features,
                 renderer.read_write_storage_textures,
                 binding,
+                force_buffered,
             )
             .ok_or(RenderError::Unsupported)?;
             if format.component(features) != binding.component {
@@ -627,7 +634,7 @@ impl<'a> Inputs<'a> {
                     return Err(RenderError::Unsupported);
                 }
                 if estimate.is_some() {
-                    if renderer.read_write_storage_textures && binding.atomic() {
+                    if !force_buffered && renderer.read_write_storage_textures && binding.atomic() {
                         alternatives[slot] = format.ordered_atomic(features);
                     }
                 } else {
@@ -1281,9 +1288,13 @@ pub(in crate::webgpu) fn pixel_buffer_budget(
     draw: &Draw<'_>,
     renderer: &Renderer,
 ) -> Result<[u32; 2]> {
+    if draw.pipeline.pixel_storage_textures.is_empty() {
+        return Ok([0; 2]);
+    }
     let mut atomics = atomic::Plan::default();
     let mut dimensions = false;
     let mut textures = 0;
+    let force_buffered = software::fenced_preraster_texture_slots(draw);
     for binding in &draw.pipeline.pixel_storage_textures {
         let slot = binding.slot as usize;
         let Some(view) = draw
@@ -1300,6 +1311,7 @@ pub(in crate::webgpu) fn pixel_buffer_budget(
             renderer.device.features(),
             renderer.read_write_storage_textures,
             *binding,
+            force_buffered & (1 << slot) != 0,
         )
         .ok_or(RenderError::Unsupported)?;
         if let Some(bytes) = format.buffer_texel_bytes(*binding) {

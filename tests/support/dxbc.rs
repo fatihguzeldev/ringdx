@@ -6594,7 +6594,7 @@ fn use_texture_atomics(mut words: Vec<u32>) -> Vec<u32> {
     let declaration = words.iter().position(|&word| word == 0x0300_009d).unwrap();
     words.splice(
         declaration..declaration + 3,
-        [0x0400_189c, 0x0011_e000, 1, 0x4444],
+        [0x0401_189c, 0x0011_e000, 1, 0x4444],
     );
     let atom = words
         .iter()
@@ -6605,6 +6605,7 @@ fn use_texture_atomics(mut words: Vec<u32>) -> Vec<u32> {
     let texel = words[address + 1] / 4;
     words[atom] += 3 << 24;
     words.splice(address..address + 2, [0x0000_4002, texel, 0, 0, 0]);
+    words.insert(atom + size + 3, 0x0100_40be); // sync_uglobal
     words
 }
 

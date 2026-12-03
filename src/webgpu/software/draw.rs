@@ -115,6 +115,7 @@ fn raster_workgroups(
 
 fn ordered_raster_lanes(draw: &Draw<'_>, ordered_atomics: bool) -> u32 {
     if draw.pipeline.requires_serial_pixel_fences()
+        || fenced_preraster_shaders(draw).next().is_some()
         || ordered_atomics
         || !draw.pipeline.pixel_storage_textures.is_empty()
     {
@@ -288,6 +289,20 @@ fn tessellation_uav_shaders<'a>(draw: &Draw<'a>) -> impl Iterator<Item = &'a Sha
             .uav_shaders()
             .chain(pass.pipeline.domain.uav_shader())
     })
+}
+
+fn fenced_preraster_shaders<'a>(draw: &Draw<'a>) -> impl Iterator<Item = &'a Shader> + use<'a> {
+    vertex_uav_shader(draw)
+        .into_iter()
+        .chain(geometry_uav_shader(draw))
+        .chain(tessellation_uav_shaders(draw))
+        .filter(|shader| shader.has_global_uav_fence())
+}
+
+pub(in crate::webgpu) fn fenced_preraster_texture_slots(draw: &Draw<'_>) -> u64 {
+    fenced_preraster_shaders(draw)
+        .flat_map(Shader::texture_uavs)
+        .fold(0, |slots, binding| slots | 1 << binding.slot)
 }
 
 pub(in crate::webgpu) fn writes_before_raster(draw: &Draw<'_>) -> bool {

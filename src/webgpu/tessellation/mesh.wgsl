@@ -33,12 +33,6 @@ const MAX_INDICES = 24576u;
 const ONE = 65536u;
 const HALF = 32768u;
 
-@group(0) @binding(0) var<storage, read> patch_data: array<u32>;
-@group(0) @binding(1) var<storage, read_write> points: array<vec4<u32>>;
-@group(0) @binding(2) var<storage, read_write> indices: array<u32>;
-@group(0) @binding(3) var<storage, read_write> counts: array<vec4<u32>>;
-@group(0) @binding(4) var<uniform> params: MeshParams;
-
 struct Edge {
     fixed: u32,
     odd: bool,
@@ -59,7 +53,7 @@ fn positive_factor(bits: u32) -> bool {
 }
 
 fn read_factor(base: u32, offset: u32) -> f32 {
-    let bits = patch_data[base + offset];
+    let bits = patch_word(base, offset);
     if is_nan(bits) || bits >> 31u != 0u {
         return 0.0;
     }
@@ -137,20 +131,6 @@ struct Mesh {
     index_count: u32,
 }
 
-fn point(mesh: ptr<function, Mesh>, uv: vec2<u32>) {
-    let u = f32(uv.x) * (1.0 / 65536.0);
-    let v = f32(uv.y) * (1.0 / 65536.0);
-    let w = f32(ONE - min(uv.x + uv.y, ONE)) * (1.0 / 65536.0);
-    points[(*mesh).row * MAX_POINTS + (*mesh).point_count] =
-        vec4<u32>(bitcast<vec3<u32>>(vec3<f32>(u, v, w)), (*mesh).row);
-    (*mesh).point_count += 1u;
-}
-
-fn index(mesh: ptr<function, Mesh>, value: u32) {
-    indices[(*mesh).row * MAX_INDICES + (*mesh).index_count] = value;
-    (*mesh).index_count += 1u;
-}
-
 fn triangle(mesh: ptr<function, Mesh>, a: u32, b: u32, c: u32) {
     let reverse = params.inside.w == 3u;
     index(mesh, a);
@@ -159,8 +139,8 @@ fn triangle(mesh: ptr<function, Mesh>, a: u32, b: u32, c: u32) {
 }
 
 fn mesh_isoline(mesh: ptr<function, Mesh>, base: u32) {
-    if !positive_factor(patch_data[base + params.edges.x])
-        || !positive_factor(patch_data[base + params.edges.y]) {
+    if !positive_factor(patch_word(base, params.edges.x))
+        || !positive_factor(patch_word(base, params.edges.y)) {
         return;
     }
     let density = edge(read_factor(base, params.edges.x), 0u, false, false);
@@ -178,19 +158,9 @@ fn mesh_isoline(mesh: ptr<function, Mesh>, base: u32) {
     }
 }
 
-// The fixed-function stage dispatches one independent invocation per input patch.
-@compute @workgroup_size(64)
-fn subdivide(@builtin(global_invocation_id) inv: vec3<u32>) {
-    if inv.x >= params.strides.x {
-        return;
-    }
-    var mesh = Mesh(inv.x, 0u, 0u);
-    let base = inv.x * params.strides.y * 4u;
-    fixed_domain(&mesh, base);
-    if params.inside.w == 0u {
-        for (var at = 0u; at < mesh.point_count; at += 1u) {
-            index(&mesh, at);
-        }
-    }
-    counts[inv.x] = vec4<u32>(mesh.point_count, mesh.index_count, 0u, 0u);
+fn point_coords(uv: vec2u) -> vec3u {
+    let u = f32(uv.x) * (1.0 / 65536.0);
+    let v = f32(uv.y) * (1.0 / 65536.0);
+    let w = f32(ONE - min(uv.x + uv.y, ONE)) * (1.0 / 65536.0);
+    return bitcast<vec3u>(vec3f(u, v, w));
 }

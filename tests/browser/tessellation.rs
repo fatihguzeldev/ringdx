@@ -16,12 +16,13 @@ pub fn tessellation_shader_sources() -> Result<js_sys::Array, JsValue> {
 #[wasm_bindgen]
 pub fn tessellation_mesh_sources() -> js_sys::Array {
     let mesh = include_str!("../../src/webgpu/tessellation/mesh.wgsl");
+    let storage = include_str!("../../src/webgpu/tessellation/mesh_storage.wgsl");
     let surfaces = include_str!("../../src/webgpu/tessellation/surfaces.wgsl");
     let unit_triangle = include_str!("../../src/graphics/tessellation_unit_triangle.wgsl");
     ["mesh_isoline", "mesh_triangle", "mesh_quad"]
         .into_iter()
         .map(|name| JsValue::from_str(&format!(
-            "{mesh}\n{unit_triangle}\n{surfaces}\nfn fixed_domain(mesh: ptr<function, Mesh>, base: u32) {{ {name}(mesh, base); }}"
+            "{mesh}\n{storage}\n{unit_triangle}\n{surfaces}\nfn fixed_domain(mesh: ptr<function, Mesh>, base: u32) {{ {name}(mesh, base); }}"
         )))
         .collect()
 }

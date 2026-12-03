@@ -132,7 +132,7 @@ fn mesh_triangle(mesh: ptr<function, Mesh>, base: u32) {
     var force_frame = false;
     for (var e = 0u; e < 3u; e += 1u) {
         let slot = params.edges[e];
-        if !positive_factor(patch_data[base + slot]) {
+        if !positive_factor(patch_word(base, slot)) {
             return;
         }
         let value = read_factor(base, slot);
@@ -216,7 +216,7 @@ fn mesh_quad(mesh: ptr<function, Mesh>, base: u32) {
     var force_frame = any(inside_values > vec2<f32>(1.00000762939453125));
     for (var e = 0u; e < 4u; e += 1u) {
         let slot = params.edges[e];
-        if !positive_factor(patch_data[base + slot]) {
+        if !positive_factor(patch_word(base, slot)) {
             return;
         }
         let f = read_factor(base, slot);

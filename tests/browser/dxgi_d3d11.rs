@@ -844,6 +844,55 @@ async fn verify_flip_present1(
     chain.present1(renderer, 1, 0, params).await.map_err(js)?;
     wait_for_flip_canvas(renderer, window).await?;
     capture.call1(&JsValue::UNDEFINED, &JsValue::from_f64(1.))?;
+
+    let tiny = source([0, 0, 0, 0, 0, 0, 241, 151])?;
+    for (frame, left, scroll, expected_bytes) in [
+        (2., 3, None, 4),
+        (
+            3.,
+            2,
+            Some(dxgi::PresentScroll {
+                destination: Rect {
+                    left: 1,
+                    top: 1,
+                    right: 3,
+                    bottom: 2,
+                },
+                offset: [1, 0],
+            }),
+            20,
+        ),
+    ] {
+        context
+            .copy_texture_region(renderer, (&texture, 0, [0; 2]), (&tiny, 0, None))
+            .map_err(js)?;
+        let bytes = renderer.statistics().flip_history_copy_bytes;
+        chain
+            .present1(
+                renderer,
+                1,
+                0,
+                dxgi::PresentParameters {
+                    dirty: &[Rect {
+                        left,
+                        top: 1,
+                        right: left + 1,
+                        bottom: 2,
+                    }],
+                    scroll,
+                },
+            )
+            .await
+            .map_err(js)?;
+        let copied = renderer.statistics().flip_history_copy_bytes - bytes;
+        if copied != expected_bytes {
+            return Err(js(format!(
+                "DXGI flip copied {copied} history bytes, expected {expected_bytes}"
+            )));
+        }
+        wait_for_flip_canvas(renderer, window).await?;
+        capture.call1(&JsValue::UNDEFINED, &JsValue::from_f64(frame))?;
+    }
     if renderer.statistics().readbacks != readbacks || maps.call0(&JsValue::UNDEFINED)? != before {
         return Err(js("DXGI incremental flip performed a hidden readback"));
     }

@@ -854,6 +854,8 @@ async function run() {
   const flipFrames = [
     [10, 20, 30, 40, 50, 60, 70, 80],
     [10, 10, 217, 30, 193, 50, 60, 70],
+    [10, 10, 217, 30, 193, 50, 60, 151],
+    [10, 10, 217, 30, 193, 193, 241, 151],
   ];
   let observedFlips = 0;
   GPUBuffer.prototype.mapAsync = function (...args) {

@@ -2,6 +2,8 @@ mod completion;
 pub(crate) mod compressed;
 #[cfg(any(target_arch = "wasm32", test))]
 pub(crate) mod compressed_decode;
+#[cfg(any(target_arch = "wasm32", test))]
+pub(crate) mod flip_timeline;
 pub use completion::BlitCompletion;
 pub use compressed::CompressedFormat;
 mod image;

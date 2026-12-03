@@ -518,6 +518,7 @@ async function run() {
   } finally {
     GPUDevice.prototype.createBuffer = createOffsetBuffer;
   }
+  await verify(candidate, "verify_opaque_indexed_missing_vertex_elements");
   await verify(candidate, "verify_modern_outputs");
   await verify(candidate, "verify_d3d11_clip_distances");
   await verify(candidate, "verify_modern_buffer_targets");

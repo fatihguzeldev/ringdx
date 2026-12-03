@@ -271,3 +271,219 @@ impl Probe {
         Ok(())
     }
 }
+
+#[wasm_bindgen]
+impl Probe {
+    pub async fn verify_opaque_indexed_missing_vertex_elements(&mut self) -> Result<(), JsValue> {
+        use ringdx::{
+            direct3d11::{
+                BufferBind, BufferDesc, BufferLayout, BufferUsage, CpuAccess, Device, InputElement,
+                MapMode, Texture2DDesc, TextureBind, TextureUsage,
+            },
+            graphics::{
+                Cull,
+                modern::{PackedVertexFormat, VertexFormat, Viewport},
+                programmable::{Assembly, IndexWidth},
+            },
+        };
+        let renderer = &mut self.renderer;
+        let factory =
+            ringdx::dxgi::Factory::new(vec![ringdx::dxgi::AdapterDesc::new(311)]).map_err(js)?;
+        let device = Device::new(factory.enum_adapter(0).map_err(js)?, renderer);
+        let context = device.immediate_context();
+        let desc = Texture2DDesc {
+            width: 4,
+            height: 4,
+            mip_levels: 1,
+            format: PixelFormat::Abgr8888,
+            bind: TextureBind::RENDER_TARGET,
+            usage: TextureUsage::Default,
+        };
+        let image = device.create_texture_2d(desc, None).map_err(js)?;
+        let target = device.create_render_target_view(&image).map_err(js)?;
+        let staging = device
+            .create_texture_2d(
+                Texture2DDesc {
+                    bind: TextureBind(0),
+                    usage: TextureUsage::Staging(CpuAccess::Read),
+                    ..desc
+                },
+                None,
+            )
+            .map_err(js)?;
+        let vertex = device
+            .create_vertex_shader(&modern_shader_bytes::vertex_shader())
+            .map_err(js)?;
+        let pixel = device
+            .create_pixel_shader(&modern_shader_bytes::flat_pixel_shader())
+            .map_err(js)?;
+        let element = |semantic, slot, format| InputElement {
+            semantic,
+            semantic_index: 0,
+            slot,
+            offset: 0,
+            format,
+            per_instance: false,
+        };
+        let layout = device
+            .create_input_layout(
+                &[
+                    element("POSITION", 0, VertexFormat::Float4),
+                    element(
+                        "COLOR",
+                        1,
+                        VertexFormat::Packed(PackedVertexFormat::Float11x2x10),
+                    ),
+                ],
+                &vertex,
+            )
+            .map_err(js)?;
+        let positions: [[f32; 4]; 6] = [
+            [-1., 1., 0.5, 1.],
+            [1., 1., 0.5, 1.],
+            [-1., -1., 0.5, 1.],
+            [1., 1., 0.5, 1.],
+            [1., -1., 0.5, 1.],
+            [-1., -1., 0.5, 1.],
+        ];
+        let upload = |data: &[u8]| {
+            device
+                .create_buffer(
+                    BufferDesc {
+                        byte_width: data.len() as u32,
+                        bind: BufferBind::VERTEX,
+                        usage: BufferUsage::Immutable,
+                    },
+                    Some(data),
+                )
+                .map_err(js)
+        };
+        let positions = upload(bytemuck::bytes_of(&positions))?;
+        // Only the first triangle supplies color. The three-component format defaults alpha to one.
+        let colors = upload(bytemuck::bytes_of(&[0x3c0u32 << 11; 3]))?;
+        let index_bytes = 24;
+        let index_source = device
+            .create_storage_buffer(
+                BufferDesc {
+                    byte_width: 32,
+                    bind: BufferBind::UNORDERED_ACCESS,
+                    usage: BufferUsage::Default,
+                },
+                BufferLayout::Structured { stride: 4 },
+                None,
+            )
+            .map_err(js)?;
+        let indices = device
+            .create_buffer(
+                BufferDesc {
+                    byte_width: index_bytes,
+                    bind: BufferBind::INDEX,
+                    usage: BufferUsage::Default,
+                },
+                None,
+            )
+            .map_err(js)?;
+        let index_uav = device
+            .create_buffer_unordered_access_view(&index_source, 0..8)
+            .map_err(js)?;
+        let fill = device
+            .create_compute_shader(&modern_shader_bytes::compute_fill_shader_from(0))
+            .map_err(js)?;
+        context.set_compute_shader(Some(&fill)).map_err(js)?;
+        context
+            .set_compute_unordered_access_view(0, Some(&index_uav))
+            .map_err(js)?;
+        context.dispatch(renderer, [2, 1, 1]).map_err(js)?;
+        context
+            .set_compute_unordered_access_view(0, None)
+            .map_err(js)?;
+        context
+            .copy_buffer_region_with_renderer(renderer, &indices, 0, &index_source, 0..index_bytes)
+            .map_err(js)?;
+        let packet = device
+            .create_indirect_buffer(
+                BufferDesc {
+                    byte_width: 20,
+                    bind: BufferBind::UNORDERED_ACCESS,
+                    usage: BufferUsage::Default,
+                },
+                Some(BufferLayout::Structured { stride: 4 }),
+                Some(bytemuck::bytes_of(&[0u32, 1, 0, 0, 0])),
+            )
+            .map_err(js)?;
+        let count = device
+            .create_buffer_unordered_access_view(&packet, 0..1)
+            .map_err(js)?;
+        let produce = device
+            .create_compute_shader(&modern_shader_bytes::compute_add_structured_word(6))
+            .map_err(js)?;
+        context.set_compute_shader(Some(&produce)).map_err(js)?;
+        context
+            .set_compute_unordered_access_view(0, Some(&count))
+            .map_err(js)?;
+        context.dispatch(renderer, [1, 1, 1]).map_err(js)?;
+        context
+            .set_compute_unordered_access_view(0, None)
+            .map_err(js)?;
+        context.set_input_layout(Some(&layout)).map_err(js)?;
+        context
+            .set_vertex_buffer(0, Some(&positions), 16, 0)
+            .map_err(js)?;
+        context
+            .set_vertex_buffer(1, Some(&colors), 4, 0)
+            .map_err(js)?;
+        context.set_vertex_shader(Some(&vertex)).map_err(js)?;
+        context.set_pixel_shader(Some(&pixel)).map_err(js)?;
+        context
+            .set_index_buffer(Some(&indices), IndexWidth::U32, 0)
+            .map_err(js)?;
+        context
+            .set_topology(Some(Assembly::Triangles))
+            .map_err(js)?;
+        context.set_cull_mode(Cull::None).map_err(js)?;
+        context
+            .set_viewport(Some(Viewport {
+                x: 0.,
+                y: 0.,
+                width: 4.,
+                height: 4.,
+                near: 0.,
+                far: 1.,
+            }))
+            .map_err(js)?;
+        context.set_render_target(Some(&target)).map_err(js)?;
+        context
+            .clear_render_target_view(renderer, &target, [0., 0., 1., 1.])
+            .map_err(js)?;
+        let reads = renderer.statistics().readbacks;
+        context
+            .draw_indexed_instanced_indirect(renderer, &packet, 0)
+            .map_err(js)?;
+        if renderer.statistics().readbacks != reads {
+            return Err(js(
+                "GPU-owned indexed draw mapped its arguments or input streams",
+            ));
+        }
+        context
+            .copy_texture_2d(renderer, &staging, &image)
+            .map_err(js)?;
+        let map = context
+            .map_texture_2d(renderer, &staging, 0, 0, MapMode::Read)
+            .await
+            .map_err(js)?;
+        let bytes = map.bytes().unwrap();
+        let second = 3 * map.row_pitch() as usize + 3 * 4;
+        if bytes[..4] != [0, 255, 0, 255] || bytes[second..second + 4] != [0, 0, 0, 255] {
+            return Err(js(format!(
+                "Indexed triangles retained {:?} and used defaults {:?}",
+                &bytes[..4],
+                &bytes[second..second + 4]
+            )));
+        }
+        map.unmap().map_err(js)?;
+        if renderer.statistics().readbacks != reads + 1 {
+            return Err(js("Expected exactly one explicit output surface read"));
+        }
+        Ok(())
+    }
+}

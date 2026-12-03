@@ -298,7 +298,11 @@ enum TextureStorage {
 
 impl Texture2D {
     pub fn is_gdi_compatible(&self) -> bool {
-        matches!(&self.storage, TextureStorage::Owned(allocation) if allocation.gdi_compatible)
+        match &self.storage {
+            TextureStorage::Owned(allocation) => allocation.gdi_compatible,
+            TextureStorage::BackBuffer(buffer) => buffer.is_gdi_compatible(),
+            TextureStorage::Shared(_) => false,
+        }
     }
 
     pub fn device(&self) -> Device {

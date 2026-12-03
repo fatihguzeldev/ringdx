@@ -302,6 +302,10 @@ pub(super) fn link(
                     .collect()
             });
     #[cfg(target_arch = "wasm32")]
+    let capture_vertex_buffers = capture_demand
+        .as_ref()
+        .map_or_else(Vec::new, |_| vertex.resident_buffer_srvs().to_vec());
+    #[cfg(target_arch = "wasm32")]
     let capture_vertex = (capture_demand.is_some() && !inputs.is_empty()).then(|| vertex.clone());
     #[cfg(target_arch = "wasm32")]
     let passthrough_raster = if let InputTopology::Regular(topology) = topology
@@ -361,6 +365,8 @@ pub(super) fn link(
             capture_demand,
             #[cfg(target_arch = "wasm32")]
             capture_samples,
+            #[cfg(target_arch = "wasm32")]
+            capture_vertex_buffers,
             #[cfg(target_arch = "wasm32")]
             capture_vertex,
             #[cfg(target_arch = "wasm32")]

@@ -40,7 +40,7 @@ use std::{
 mod distances;
 mod inline;
 pub(in crate::webgpu) use inline::{
-    capture_fetch_source, capture_index_source, prepare_input_arena,
+    capture_fetch_source, capture_index_source, prepare_input_arena, resident_stage_buffer_inputs,
 };
 mod pull_interpolation;
 
@@ -245,7 +245,7 @@ fn fragment_binding_plan(
         + u32::from(draw.pipeline.selects_viewport())
         + storage_textures.map_or(0, typed::Inputs::uniform_count)
         + u32::from(sampled.uses_texture_metadata());
-    let (vertex_declarations, vertex_views) = inline::vertex_buffer_inputs(draw);
+    let (vertex_declarations, _) = inline::vertex_buffer_inputs(draw);
     let vertex = inline.is_some() && !vertex_declarations.is_empty();
     let force_pages = capture_buffers::requires_individual_paging(
         draw.pipeline.buffer_srvs[1].iter().copied(),
@@ -319,104 +319,20 @@ fn fragment_binding_plan(
         inline,
         Some(inline::Mode::Tessellation { .. } | inline::Mode::Geometry { .. })
     ) {
-        use crate::shaders::dxbc::{BUFFER_SRV_SLOTS, RESIDENT_STAGE_SRV_BASES};
-        use PixelBufferArena::{Direct, Linear, Paged};
-        let inputs = inline::resident_stage_buffer_inputs(draw);
-        let [hull, domain, geometry] = std::array::from_fn(|index| {
-            let (_, used, views) = inputs[index];
-            let base = RESIDENT_STAGE_SRV_BASES[index];
-            let namespace = base + (BUFFER_SRV_SLOTS as u32) < limits.max_bindings_per_bind_group;
-            (used, views, namespace, namespace)
-        });
-        let stages = [
-            (
-                vertex_declarations,
-                vertex_views,
-                inline::direct_vertex_buffers_fit(limits),
-                crate::shaders::dxbc::CAPTURE_SRV_ARENA_BINDING
-                    < limits.max_bindings_per_bind_group,
-            ),
-            hull,
-            domain,
-            geometry,
-        ];
-        let uniforms = inputs
-            .iter()
-            .filter(|(_, used, _)| !used.is_empty())
-            .count() as u32;
-        if (vertex || uniforms != 0)
-            && (BUFFER_SRV_SLOTS * 16) as u64 > limits.max_uniform_buffer_binding_size
-        {
-            return Err(RenderError::Unsupported);
-        }
-        let direct_cost = |(used, views, direct, _): (
-            &[crate::shaders::dxbc::StorageUse],
-            &[Option<StorageView>],
-            bool,
-            bool,
-        )| {
-            (used.is_empty()
-                || direct
-                    && !capture_buffers::requires_individual_paging(
-                        used.iter().copied(),
-                        views,
-                        limits,
-                    ))
-            .then_some(used.len() as u32)
-        };
-        if let [Some(vs), Some(hull), Some(domain), Some(geometry)] = stages.map(direct_cost)
-            && let Ok(plan) =
-                choose_pixel(Direct, vs, [Direct; 3], hull + domain + geometry, uniforms)
-        {
-            return Ok(plan);
-        }
-        let costs = stages.map(|(used, views, direct, packed)| {
-            if used.is_empty() {
-                return [Some(0), None, None];
-            }
-            [
-                direct_cost((used, views, direct, packed)),
-                (packed && !capture_buffers::requires_paging(used.iter().copied(), views, limits))
-                    .then_some(1),
-                (packed
-                    && limits.max_texture_dimension_2d
-                        >= crate::shaders::dxbc::BUFFER_SRV_PAGE_EDGE)
-                    .then_some(0),
-            ]
-        });
-        let modes = [Direct, Linear, Paged];
-        let mut best = None;
-        // At most 81 arrangements are considered after separate bindings fail.
-        for layout in 1..81 {
-            let indices = std::array::from_fn(|stage| layout / 3_usize.pow(stage as u32) % 3);
-            let [vs, hull, domain, geometry] = indices;
-            let [
-                Some(vs_cost),
-                Some(hull_cost),
-                Some(domain_cost),
-                Some(geometry_cost),
-            ] = std::array::from_fn(|stage| costs[stage][indices[stage]])
-            else {
-                continue;
-            };
-            let score = indices.into_iter().map(|mode| [0, 1, 4][mode]).sum::<u32>();
-            if best
-                .as_ref()
-                .is_some_and(|(previous, _)| *previous <= score)
-            {
-                continue;
-            }
-            if let Ok(plan) = choose_pixel(
-                modes[vs],
-                vs_cost,
-                [modes[hull], modes[domain], modes[geometry]],
-                hull_cost + domain_cost + geometry_cost,
-                uniforms,
-            ) {
-                best = Some((score, plan));
-            }
-        }
-        return best.map(|(_, plan)| plan).ok_or(RenderError::Unsupported);
+        let inputs = inline::resident_stage_buffer_inputs(draw, vertex_declarations);
+        return crate::webgpu::compute::stage_buffers::plan_resident(
+            limits,
+            inputs,
+            |[vs, hs, ds, gs], [vertex, hull, domain, geometry], uniforms| {
+                choose_pixel(
+                    vs,
+                    vertex,
+                    [hs, ds, gs],
+                    hull + domain + geometry,
+                    uniforms - u32::from(!vertex_declarations.is_empty()),
+                )
+            },
+        );
     }
     let choose_pixel = |vertex_buffers, vertex_storage| {
         choose_pixel(

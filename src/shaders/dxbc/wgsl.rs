@@ -17,6 +17,8 @@ pub(crate) use compute::pack_stage_buffer_srvs;
 mod geometry;
 #[cfg(target_arch = "wasm32")]
 pub(super) mod geometry_demand;
+#[cfg(target_arch = "wasm32")]
+pub(crate) use geometry_demand::emit_capture_buffer_srvs;
 mod pull_interpolation;
 mod resource_info;
 mod software_fragment;
@@ -1096,15 +1098,21 @@ fn demand_stage_is_resource_free(shader: &Shader) -> bool {
 
 #[cfg(target_arch = "wasm32")]
 fn demand_stage_uses_only_constants(shader: &Shader) -> bool {
-    demand_stage_has_no_storage(shader)
+    shader.program.storage.is_empty()
+        && shader.program.storage_textures.is_empty()
         && shader.program.textures.is_empty()
         && shader.program.samplers.is_empty()
         && !shader.uses_texture_load()
 }
 
 #[cfg(target_arch = "wasm32")]
-fn demand_stage_has_no_storage(shader: &Shader) -> bool {
-    shader.program.storage.is_empty() && shader.program.storage_textures.is_empty()
+fn demand_stage_uses_read_only_resources(shader: &Shader) -> bool {
+    shader.program.storage_textures.is_empty()
+        && shader
+            .program
+            .storage
+            .iter()
+            .all(|buffer| buffer.access == super::StorageAccess::ReadOnly)
 }
 
 #[cfg(target_arch = "wasm32")]

@@ -1,7 +1,8 @@
 use super::{
-    BITS, constant_binding_base, demand_stage_has_no_storage, demand_stage_is_resource_free,
-    demand_vertex_has_only_ids, emit_constants, emit_demand_vertex_body, emit_indexed_input,
-    emit_numeric_helpers, emit_program, scoped_constant,
+    BITS, constant_binding_base, demand_stage_is_resource_free,
+    demand_stage_uses_read_only_resources, demand_vertex_has_only_ids, emit_constants,
+    emit_demand_vertex_body, emit_indexed_input, emit_numeric_helpers, emit_program,
+    scoped_constant,
 };
 use crate::{
     graphics::{
@@ -10,7 +11,7 @@ use crate::{
     },
     shaders::dxbc::{
         GeometryInput, GeometryOutput, Input, PixelBufferArena, RESIDENT_STAGE_SRV_BASES, Shader,
-        ShaderError, Stage, StorageAccess, SystemValue, tokens::Step,
+        ShaderError, Stage, StorageUse, SystemValue, tessellation::HullPhaseKind, tokens::Step,
     },
 };
 use std::fmt::Write;
@@ -101,8 +102,8 @@ pub(in crate::shaders::dxbc) fn stream_output(
         .next()?;
     if !accepts_patch_input(geometry, input)
         || (!fetch && !demand_vertex_has_only_ids(vertex))
-        || !demand_stage_has_no_storage(vertex)
-        || !demand_stage_has_no_storage(geometry)
+        || !demand_stage_uses_read_only_resources(vertex)
+        || !demand_stage_uses_read_only_resources(geometry)
     {
         return None;
     }
@@ -133,7 +134,9 @@ pub(in crate::shaders::dxbc) fn passthrough_stream_output(
     input: InputTopology,
     fetch: bool,
 ) -> Option<String> {
-    if (!fetch && !demand_vertex_has_only_ids(vertex)) || !demand_stage_has_no_storage(vertex) {
+    if (!fetch && !demand_vertex_has_only_ids(vertex))
+        || !demand_stage_uses_read_only_resources(vertex)
+    {
         return None;
     }
     let (arity, mapping) = match input {
@@ -215,7 +218,8 @@ pub(in crate::shaders::dxbc) fn supports_resident_raster(
     topology: InputTopology,
     stream: u8,
 ) -> bool {
-    supports_resident_geometry(geometry, topology, stream) && supports_raster_resources(vertex)
+    supports_resident_geometry(geometry, topology, stream)
+        && demand_stage_uses_read_only_resources(vertex)
 }
 
 pub(in crate::shaders::dxbc) fn supports_resident_geometry(
@@ -225,16 +229,24 @@ pub(in crate::shaders::dxbc) fn supports_resident_geometry(
 ) -> bool {
     accepts_patch_input(geometry, topology)
         && geometry.program.geometry.outputs[usize::from(stream)].is_some()
-        && supports_raster_resources(geometry)
+        && demand_stage_uses_read_only_resources(geometry)
 }
 
-fn supports_raster_resources(shader: &Shader) -> bool {
-    shader.program.storage_textures.is_empty()
-        && shader
-            .program
-            .storage
-            .iter()
-            .all(|buffer| buffer.access == StorageAccess::ReadOnly)
+pub(crate) fn emit_capture_buffer_srvs(
+    source: &mut String,
+    [vertex, hull, domain, geometry]: [&[StorageUse]; 4],
+    [vertex_mode, hull_mode, domain_mode, geometry_mode]: [PixelBufferArena; 4],
+) {
+    use super::compute;
+    super::software_fragment::emit_inline_vertex_buffers(source, vertex, vertex_mode);
+    let stages = [
+        (Stage::Hull(HullPhaseKind::ControlPoint), hull, hull_mode),
+        (Stage::Domain, domain, domain_mode),
+        (Stage::Geometry, geometry, geometry_mode),
+    ];
+    for ((stage, uses, mode), base) in stages.into_iter().zip(RESIDENT_STAGE_SRV_BASES) {
+        compute::emit_resident_stage_srvs(source, stage, uses, base, mode);
+    }
 }
 
 fn resident_vertex_count(geometry: &Shader, extra_tail: bool) -> u32 {
@@ -282,7 +294,11 @@ pub(in crate::shaders::dxbc) fn resident_raster(
         true,
     );
     pack_constants(&mut producer, &[vertex, geometry], 66);
-    super::software_fragment::emit_inline_vertex_buffers(&mut producer, vertex, vertex_buffers);
+    super::software_fragment::emit_inline_vertex_buffers(
+        &mut producer,
+        &vertex.program.storage,
+        vertex_buffers,
+    );
     emit_geometry_srvs(&mut producer, geometry, geometry_buffers);
     let extra_tail = indexed && topology == InputTopology::Adjacency(Adjacency::TriangleStrip);
     emit_resident_output(

@@ -4,7 +4,7 @@ use super::{
 };
 use crate::shaders::dxbc::{
     BUFFER_SRV_SLOTS, PixelBufferArena, SOFTWARE_CONSTANT_ARENA_BINDING,
-    SOFTWARE_VERTEX_CONSTANTS_BINDING, STORAGE_BOUNDS_BINDING, Shader,
+    SOFTWARE_VERTEX_CONSTANTS_BINDING, STORAGE_BOUNDS_BINDING, Shader, Stage, StorageUse,
 };
 use std::fmt::Write;
 
@@ -137,17 +137,20 @@ pub(in crate::shaders::dxbc) fn emit_software_vertex(
 
 pub(super) fn emit_inline_vertex_buffers(
     source: &mut String,
-    vertex: &Shader,
+    storage: &[StorageUse],
     buffer_arena: PixelBufferArena,
 ) {
+    if storage.is_empty() {
+        return;
+    }
     if buffer_arena == PixelBufferArena::Direct {
-        super::compute::emit_raster_buffer_srvs(source, vertex, 0);
+        super::compute::emit_raster_buffer_srvs_for_stage(source, Stage::Vertex, storage, 0);
     } else {
         writeln!(source, "@group(0) @binding({STORAGE_BOUNDS_BINDING}) var<uniform> dx_vertex_bounds: array<{BITS}, {BUFFER_SRV_SLOTS}>;").unwrap();
         super::compute::emit_capture_arena_srvs(
             source,
-            vertex.stage,
-            vertex.program.storage.iter().copied(),
+            Stage::Vertex,
+            storage.iter().copied(),
             buffer_arena == PixelBufferArena::Paged,
             "dx_vertex_bounds",
         );
@@ -155,7 +158,7 @@ pub(super) fn emit_inline_vertex_buffers(
 }
 
 fn emit_inline_vertex(source: &mut String, vertex: &Shader, buffer_arena: PixelBufferArena) {
-    emit_inline_vertex_buffers(source, vertex, buffer_arena);
+    emit_inline_vertex_buffers(source, &vertex.program.storage, buffer_arena);
     let mut constants = String::new();
     emit_constants(&mut constants, vertex);
     emit_vertex_function(source, vertex);

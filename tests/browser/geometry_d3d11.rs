@@ -1557,11 +1557,11 @@ impl Probe {
 
 #[wasm_bindgen]
 impl Probe {
-    pub async fn verify_gpu_geometry_buffer_srvs(&mut self, packed: bool, tessellated: bool) -> Result<(), JsValue> {
+    pub async fn verify_gpu_geometry_buffer_srvs(&mut self, packed: bool, tessellated: bool, capture: bool, paged: bool) -> Result<(), JsValue> {
         use ringdx::{
             direct3d11::{BufferBind, BufferDesc, BufferLayout, BufferUsage, CpuAccess, Device,
-                MapMode, Texture2DDesc, TextureBind, TextureUsage},
-            graphics::{Cull, modern::Viewport, programmable::Assembly},
+                MapMode, StreamOutputElement, StreamOutputTarget, Texture2DDesc, TextureBind, TextureUsage},
+            graphics::{Cull, StreamOutputStatistics, modern::Viewport, programmable::Assembly},
             shaders::dxbc::ResourceStage,
         };
         let renderer = &mut self.renderer;
@@ -1570,16 +1570,25 @@ impl Probe {
         let context = device.immediate_context();
         let vertex = device.create_vertex_shader(&modern_shader_bytes::terminal_vertex_id_patch_input(0)).map_err(js)?;
         let pixel = device.create_pixel_shader(&modern_shader_bytes::flat_pixel_shader()).map_err(js)?;
-        let geometry = device.create_geometry_shader(&if packed { modern_shader_bytes::wide_buffer_geometry_shader() }
-            else { modern_shader_bytes::buffer_geometry_shader() }).map_err(js)?;
+        let gs = if packed { modern_shader_bytes::wide_buffer_geometry_shader() }
+            else { modern_shader_bytes::buffer_geometry_shader() };
+        let geometry = if capture {
+            device.create_geometry_shader_with_stream_output(&gs, &[StreamOutputElement {
+                semantic: Some("COLOR"), semantic_index: 0, first_component: 0, components: 4, output_slot: 0,
+            }], &[16], true)
+        } else { device.create_geometry_shader(&gs) }.map_err(js)?;
         context.set_vertex_shader(Some(&vertex)).map_err(js)?;
         context.set_geometry_shader(Some(&geometry)).map_err(js)?;
         context.set_pixel_shader(Some(&pixel)).map_err(js)?;
         if packed {
             let data = [1f32, 1., 1., 1., 1. / 256.];
-            let storage = device.create_storage_buffer(BufferDesc { byte_width: 20, bind: BufferBind::SHADER_RESOURCE,
-                usage: BufferUsage::Default }, BufferLayout::Raw, Some(bytemuck::bytes_of(&data))).map_err(js)?;
-            let view = device.create_buffer_shader_resource_view(&storage, 4..5).map_err(js)?;
+            let bytes = if paged { 132 * 1024 * 1024 } else { 20 };
+            let storage = device.create_storage_buffer(BufferDesc { byte_width: bytes, bind: BufferBind::SHADER_RESOURCE,
+                usage: BufferUsage::Default }, BufferLayout::Raw, (!paged).then_some(bytemuck::bytes_of(&data))).map_err(js)?;
+            if paged {
+                context.update_buffer_region(renderer, &storage, 16, bytemuck::bytes_of(&data[4])).map_err(js)?;
+            }
+            let view = device.create_buffer_shader_resource_view(&storage, 4..bytes / 4).map_err(js)?;
             for slot in 0..128 {
                 context.set_stage_buffer_resource(ResourceStage::Geometry, slot, Some(&view)).map_err(js)?;
             }
@@ -1592,7 +1601,22 @@ impl Probe {
             context.set_stage_buffer_resource(ResourceStage::Geometry, 4, Some(&view)).map_err(js)?;
         }
         if tessellated {
-            let (hull, domain) = modern_shader_bytes::varying_triangle_tessellation_shaders();
+            let (hull, domain) = if capture { modern_shader_bytes::buffer_tessellation_shaders() }
+                else { modern_shader_bytes::varying_triangle_tessellation_shaders() };
+            if capture {
+                let hull = [[1f32; 6], [0., 0., 1., 0., 1., 0.], [0., 0., 0., 0., 0., 1.]];
+                let domain = [0f32, 0., 0., 0., 0., 1., 0., 0., 1., 1., 1., 1., 1., 1.];
+                for (stage, data, layout, range) in [
+                    (ResourceStage::Hull, bytemuck::bytes_of(&hull), BufferLayout::Structured { stride: 24 }, 1..3),
+                    (ResourceStage::Domain, bytemuck::bytes_of(&domain), BufferLayout::Raw, 4..8),
+                ] {
+                    let storage = device.create_storage_buffer(BufferDesc {
+                        byte_width: data.len() as u32, bind: BufferBind::SHADER_RESOURCE, usage: BufferUsage::Default,
+                    }, layout, Some(data)).map_err(js)?;
+                    let srv = device.create_buffer_shader_resource_view(&storage, range).map_err(js)?;
+                    context.set_stage_buffer_resource(stage, 4, Some(&srv)).map_err(js)?;
+                }
+            }
             let hull = device.create_hull_shader(&hull).map_err(js)?;
             let domain = device.create_domain_shader(&domain).map_err(js)?;
             context.set_hull_shader(Some(&hull)).map_err(js)?;
@@ -1620,19 +1644,82 @@ impl Probe {
         context.set_compute_unordered_access_view(0, Some(&count)).map_err(js)?;
         context.dispatch(renderer, [1, 1, 1]).map_err(js)?;
         context.set_compute_unordered_access_view(0, None).map_err(js)?;
+        let capture = if capture {
+            let output = device.create_buffer(BufferDesc { byte_width: 48, bind: BufferBind::STREAM_OUTPUT,
+                usage: BufferUsage::Default }, None).map_err(js)?;
+            let staging = device.create_buffer(BufferDesc { byte_width: 48, bind: BufferBind(0),
+                usage: BufferUsage::Staging(CpuAccess::Read) }, None).map_err(js)?;
+            let query = device.create_stream_output_statistics(None).map_err(js)?;
+            context.set_stream_output_targets(&[Some(StreamOutputTarget { buffer: &output, offset: 0 })]).map_err(js)?;
+            context.begin_stream_output_statistics(&query).map_err(js)?;
+            Some((output, staging, query))
+        } else { None };
         let reads = renderer.statistics().readbacks;
         context.draw_instanced_indirect(renderer, &arguments, 0).map_err(js)?;
+        if let Some((output, staging, query)) = &capture {
+            context.end_stream_output_statistics(renderer, query).map_err(js)?;
+            context.set_stream_output_targets(&[]).map_err(js)?;
+            context.copy_buffer_with_renderer(renderer, staging, output).map_err(js)?;
+        }
         if renderer.statistics().readbacks != reads {
             return Err(js("Resident geometry buffers read back the opaque packet"));
         }
         context.copy_texture_2d(renderer, &staging, &output).map_err(js)?;
         let map = context.map_texture_2d(renderer, &staging, 0, 0, MapMode::Read).await.map_err(js)?;
         let offset = 4 * map.row_pitch() as usize + 3 * 4;
-        let actual = &map.bytes().unwrap()[offset..offset + 4];
-        if actual != [0, 255, 128, 0] {
-            return Err(js(format!("Resident geometry buffers packed={packed}, tessellated={tessellated}: {actual:?}")));
+        let red = if capture.is_some() && tessellated { 255 } else { 0 };
+        let bytes = map.bytes().unwrap();
+        let expected = [red, 255, 128, 0];
+        if (capture.is_none() && bytes[offset..offset + 4] != expected)
+            || (capture.is_some() && !bytes.chunks_exact(4).any(|actual| actual == expected))
+        {
+            return Err(js(format!("Resident geometry buffers packed={packed}, tessellated={tessellated}: {:?}", &bytes[offset..offset + 4])));
         }
-        map.unmap().map_err(js)
+        map.unmap().map_err(js)?;
+        if let Some((output, staging, query)) = &capture {
+            let map = context.map_buffer_with_renderer(renderer, staging, MapMode::Read).await.map_err(js)?;
+            let expected = [[f32::from(red) / 255., 1., 0.5, 0.]; 3];
+            if map.bytes().unwrap() != bytemuck::bytes_of(&expected) {
+                return Err(js(format!("Streamed geometry buffers packed={packed}, tessellated={tessellated}: {:?}", map.bytes().unwrap())));
+            }
+            map.unmap().map_err(js)?;
+            let statistics = observe_query(renderer, || context.get_stream_output_statistics_data(query)).await?;
+            if statistics != Some(StreamOutputStatistics { primitives_written: 1, primitives_storage_needed: 1 }) {
+                return Err(js(format!("Streamed geometry buffer statistics: {statistics:?}")));
+            }
+            if !tessellated {
+                let vs_code = modern_shader_bytes::streamed_vertex_buffer_shader(packed);
+                let vertex = device.create_vertex_shader(&vs_code).map_err(js)?;
+                let passthrough = device.create_geometry_shader_with_stream_output(&vs_code, &[StreamOutputElement {
+                    semantic: Some("COLOR"), semantic_index: 0, first_component: 0, components: 4, output_slot: 0,
+                }], &[16], false).map_err(js)?;
+                let value = if packed { 1. / 256. } else { 0.5f32 };
+                let data = [1f32, 1., 1., 1., value];
+                let buffer = device.create_storage_buffer(BufferDesc {
+                    byte_width: size_of_val(&data) as u32, bind: BufferBind::SHADER_RESOURCE, usage: BufferUsage::Default,
+                }, BufferLayout::Raw, Some(bytemuck::bytes_of(&data))).map_err(js)?;
+                let view = device.create_buffer_shader_resource_view(&buffer, 4..5).map_err(js)?;
+                for slot in if packed { 0..128 } else { 4..5 } {
+                    context.set_stage_buffer_resource(ResourceStage::Vertex, slot, Some(&view)).map_err(js)?;
+                }
+                context.set_vertex_shader(Some(&vertex)).map_err(js)?;
+                context.set_geometry_shader(Some(&passthrough)).map_err(js)?;
+                context.set_stream_output_targets(&[Some(StreamOutputTarget { buffer: output, offset: 0 })]).map_err(js)?;
+                let reads = renderer.statistics().readbacks;
+                context.draw_instanced_indirect(renderer, &arguments, 0).map_err(js)?;
+                context.set_stream_output_targets(&[]).map_err(js)?;
+                context.copy_buffer_with_renderer(renderer, staging, output).map_err(js)?;
+                if renderer.statistics().readbacks != reads {
+                    return Err(js("Vertex-only stream output read back the opaque packet"));
+                }
+                let map = context.map_buffer_with_renderer(renderer, staging, MapMode::Read).await.map_err(js)?;
+                if map.bytes().unwrap() != bytemuck::bytes_of(&[[0.5f32, 1., 0., 1.]; 3]) {
+                    return Err(js(format!("Streamed vertex buffer packed={packed}: {:?}", map.bytes().unwrap())));
+                }
+                map.unmap().map_err(js)?;
+            }
+        }
+        Ok(())
     }
 }
 

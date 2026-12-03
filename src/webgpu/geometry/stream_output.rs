@@ -8,19 +8,19 @@ use crate::{
         programmable::IndexWidth,
     },
     shaders::dxbc::{
-        CAPTURE_SRV_ARENA_BINDING, ComputeConstantBuffer, ResourceStage, SampledResources,
-        TEXTURE_METADATA_VECTORS,
+        CAPTURE_SRV_ARENA_BINDING, ComputeConstantBuffer, PixelBufferArena, ResourceStage,
+        SampledResources, TEXTURE_METADATA_VECTORS, emit_capture_buffer_srvs,
     },
     webgpu::{
-        compute::{
-            self,
-            capture_buffers::{Paging, sampled_limits, texture_layout},
-        },
+        compute::{self, capture_buffers::texture_layout, stage_buffers},
         modern::{
             InlineArena, InlineArenaMode,
             textures::{SamplerSettings, SoftwareSampledBindings, atlas, software_draw_atlas},
         },
-        software::{capture_fetch_source, capture_index_source, prepare_input_arena},
+        software::{
+            capture_fetch_source, capture_index_source, prepare_input_arena,
+            resident_stage_buffer_inputs,
+        },
     },
 };
 use std::rc::{Rc, Weak};
@@ -55,6 +55,8 @@ struct CapturePlan<'a> {
     inputs: Option<InlineArenaMode>,
     sampled: SampledResources<'a>,
     paged_outputs: u32,
+    stages: [stage_buffers::ResidentStage<'a>; 4],
+    stage_modes: [PixelBufferArena; 4],
 }
 
 impl<'a> CapturePlan<'a> {
@@ -131,33 +133,59 @@ impl<'a> CapturePlan<'a> {
             u64::from(index.data.size()).next_multiple_of(4)
                 > limits.max_storage_buffer_binding_size
         });
-        let inputs = (geometry.pipeline.capture_vertex.is_some() || paged_index)
-            .then(|| {
-                renderer.software_inline_arena_mode(
-                    draw,
-                    draw.tessellation
-                        .map_or(&geometry.pipeline.inputs, |tessellation| {
-                            &tessellation.pipeline.inputs
-                        }),
-                    storage < limits.max_storage_buffers_per_shader_stage,
-                )
+        let stages = resident_stage_buffer_inputs(draw, &geometry.pipeline.capture_vertex_buffers);
+        let choose_inputs = |allow_storage| {
+            (geometry.pipeline.capture_vertex.is_some() || paged_index)
+                .then(|| {
+                    renderer.software_inline_arena_mode(
+                        draw,
+                        draw.tessellation
+                            .map_or(&geometry.pipeline.inputs, |tessellation| {
+                                &tessellation.pipeline.inputs
+                            }),
+                        allow_storage,
+                    )
+                })
+                .transpose()
+                .ok()
+        };
+        let fit = |inputs: Option<InlineArenaMode>| {
+            let storage = storage + u32::from(inputs.is_none_or(|mode| !mode.paged()));
+            stage_buffers::plan_resident(limits, stages, |stage_modes, costs, uniforms| {
+                let pages = capture_sample_pages(inputs, stage_modes);
+                if storage + costs.into_iter().sum::<u32>()
+                    > limits.max_storage_buffers_per_shader_stage
+                    || !supports_capture_sampling(
+                        sampled,
+                        uniforms + u32::from(inputs.is_some()),
+                        pages,
+                        limits,
+                    )
+                {
+                    return Err(RenderError::Unsupported);
+                }
+                Ok((inputs, stage_modes))
             })
-            .transpose()
-            .ok()?;
-        if !supports_capture_sampling(sampled, inputs, limits)
-            || storage + u32::from(inputs.is_none_or(|mode| !mode.paged()))
-                > limits.max_storage_buffers_per_shader_stage
-            || inputs.is_some_and(|mode| {
-                limits.max_bindings_per_bind_group <= CAPTURE_IA_BINDINGS[0]
-                    || limits.max_uniform_buffers_per_shader_stage < 2
-                    || mode.paged() && limits.max_sampled_textures_per_shader_stage == 0
-            })
-            || (mesh
-                && (CAPTURE_MESH_BINDING >= limits.max_bindings_per_bind_group
-                    || super::super::tessellation::RESIDENT_MESH_BYTES
-                        > limits
-                            .max_storage_buffer_binding_size
-                            .min(limits.max_buffer_size)))
+            .ok()
+        };
+        let inputs = choose_inputs(storage < limits.max_storage_buffers_per_shader_stage)?;
+        let (inputs, stage_modes) = fit(inputs).or_else(|| {
+            if inputs == Some(InlineArenaMode::Buffer) {
+                fit(choose_inputs(false)?)
+            } else {
+                None
+            }
+        })?;
+        if inputs.is_some_and(|mode| {
+            limits.max_bindings_per_bind_group <= CAPTURE_IA_BINDINGS[0]
+                || limits.max_uniform_buffers_per_shader_stage < 2
+                || mode.paged() && limits.max_sampled_textures_per_shader_stage == 0
+        }) || (mesh
+            && (CAPTURE_MESH_BINDING >= limits.max_bindings_per_bind_group
+                || super::super::tessellation::RESIDENT_MESH_BYTES
+                    > limits
+                        .max_storage_buffer_binding_size
+                        .min(limits.max_buffer_size)))
             || constants_size != 0
                 && (limits.max_bindings_per_bind_group <= CAPTURE_SRV_ARENA_BINDING
                     || constants_size
@@ -182,19 +210,32 @@ impl<'a> CapturePlan<'a> {
             inputs,
             sampled,
             paged_outputs,
+            stages,
+            stage_modes,
         })
     }
 }
 
+fn capture_sample_pages(inputs: Option<InlineArenaMode>, stages: [PixelBufferArena; 4]) -> u32 {
+    stages
+        .into_iter()
+        .filter(|mode| *mode == PixelBufferArena::Paged)
+        .count() as u32
+        + u32::from(inputs.is_some_and(InlineArenaMode::paged))
+}
+
 fn supports_capture_sampling(
     sampled: SampledResources<'_>,
-    inputs: Option<InlineArenaMode>,
+    uniforms: u32,
+    pages: u32,
     limits: &wgpu::Limits,
 ) -> bool {
-    let paged = inputs.is_some_and(InlineArenaMode::paged);
-    let sampled_limit = limits
+    let Some(sampled_limit) = limits
         .max_sampled_textures_per_shader_stage
-        .saturating_sub(u32::from(paged));
+        .checked_sub(pages)
+    else {
+        return false;
+    };
     let requires_atlas = sampled.textures.len() as u32 > sampled_limit
         || sampled
             .samplers
@@ -202,11 +243,11 @@ fn supports_capture_sampling(
             .filter(|sampler| sampler.native)
             .count() as u32
             > limits.max_samplers_per_shader_stage;
+    let metadata = sampled.uses_texture_metadata();
     (!requires_atlas || sampled_limit >= 2)
-        && (!sampled.uses_texture_metadata()
-            || (limits.max_uniform_buffers_per_shader_stage >= 2 + u32::from(inputs.is_some())
-                && limits.max_uniform_buffer_binding_size
-                    >= (TEXTURE_METADATA_VECTORS * 16) as u64))
+        && uniforms + 1 + u32::from(metadata) <= limits.max_uniform_buffers_per_shader_stage
+        && (!metadata
+            || limits.max_uniform_buffer_binding_size >= (TEXTURE_METADATA_VECTORS * 16) as u64)
 }
 
 pub(in crate::webgpu) fn supported(limits: &wgpu::Limits) -> bool {
@@ -315,6 +356,7 @@ struct DemandCapture {
     dummy: [wgpu::Buffer; 4],
     queries: [Option<wgpu::ComputePipeline>; 3],
     mesh: Option<wgpu::Buffer>,
+    constants: Option<wgpu::Buffer>,
     programs: Vec<Rc<DemandProgram>>,
     paged: [Option<paged::Output>; 4],
     copy_paged: Option<paged::CopyOutput>,
@@ -324,6 +366,7 @@ struct DemandProgram {
     source: Weak<str>,
     inputs: Option<(InlineArenaMode, bool)>,
     sampling: CaptureSampling,
+    stage_modes: [PixelBufferArena; 4],
     pipeline: wgpu::ComputePipeline,
     sampled_bindings: SoftwareSampledBindings,
     sampled_layout: Option<wgpu::BindGroupLayout>,
@@ -342,10 +385,9 @@ impl CaptureSampling {
         if sampled.textures.is_empty() && sampled.samplers.is_empty() {
             return Self::default();
         }
-        let limits = sampled_limits(
-            &renderer.limits,
-            plan.inputs.is_some_and(InlineArenaMode::paged),
-        );
+        let mut limits = renderer.limits.clone();
+        limits.max_sampled_textures_per_shader_stage -=
+            capture_sample_pages(plan.inputs, plan.stage_modes);
         let atlas = software_draw_atlas(draw, sampled, &limits, renderer.features);
         Self {
             atlas,
@@ -384,6 +426,7 @@ impl DemandCapture {
             mesh: None,
             paged: Default::default(),
             copy_paged: None,
+            constants: None,
         }
     }
 
@@ -400,6 +443,7 @@ impl DemandCapture {
             entry.source.strong_count() != 0
                 && std::ptr::addr_eq(entry.source.as_ptr(), Rc::as_ptr(source))
                 && entry.inputs == inputs
+                && entry.stage_modes == plan.stage_modes
                 && entry.sampling == sampling
                 && entry.paged_outputs == plan.paged_outputs
         }) {
@@ -417,9 +461,14 @@ impl DemandCapture {
         )?;
         let sampled_layout = sampled_bindings.layout(device, plan.sampled, sampling.atlas);
         let has_constants = plan.constants_size != 0;
+        let stages_bound = plan
+            .stages
+            .iter()
+            .any(|stage| !stage.declarations.is_empty());
         let layout = (has_constants
             || plan.mesh
             || inputs.is_some()
+            || stages_bound
             || sampled_layout.is_some()
             || plan.paged_outputs != 0)
             .then(|| {
@@ -452,6 +501,9 @@ impl DemandCapture {
                 if plan.mesh {
                     entries.push(compute::buffer_layout(CAPTURE_MESH_BINDING, write, 4));
                 }
+                for (stage, mode) in plan.stages.into_iter().zip(plan.stage_modes) {
+                    stage.extend_layout(&mut entries, mode);
+                }
                 let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
                     label: Some("Direct3D stream output producer bindings"),
                     entries: &entries,
@@ -483,6 +535,13 @@ impl DemandCapture {
             || std::borrow::Cow::Borrowed(source.as_ref()),
             std::borrow::Cow::Owned,
         );
+        if stages_bound {
+            emit_capture_buffer_srvs(
+                wgsl.to_mut(),
+                plan.stages.map(|stage| stage.declarations),
+                plan.stage_modes,
+            );
+        }
         if sampled_layout.is_some() {
             wgsl = CAPTURE_SAMPLE_STAGES
                 .into_iter()
@@ -509,6 +568,7 @@ impl DemandCapture {
             source: Rc::downgrade(source),
             inputs,
             sampling,
+            stage_modes: plan.stage_modes,
             pipeline,
             sampled_bindings,
             sampled_layout,
@@ -655,27 +715,15 @@ impl Renderer {
         {
             return Ok(Vec::new());
         }
-        let constants = if constants_size == 0 {
-            None
-        } else {
-            let mut copies = Vec::new();
-            // Shader fields follow the stage order of the capture plan.
-            for (used, bound) in constants {
-                for constant in used {
-                    let memory = bound.get(constant.slot as usize).and_then(Option::as_ref);
-                    let bytes = u64::from(constant.registers) * 16;
-                    copies.push((self.compute_uniform(memory, bytes)?, bytes));
-                }
+        let mut constant_copies = Vec::new();
+        // Shader fields follow the stage order of the capture plan.
+        for (used, bound) in constants {
+            for constant in used {
+                let memory = bound.get(constant.slot as usize).and_then(Option::as_ref);
+                let bytes = u64::from(constant.registers) * 16;
+                constant_copies.push((self.compute_uniform(memory, bytes)?, bytes));
             }
-            Some(self.compute_buffer_arena(
-                ResourceStage::Geometry,
-                std::iter::empty(),
-                &[],
-                copies,
-                &mut [],
-                Paging::Disabled,
-            )?)
-        };
+        }
         let mut queries = geometry
             .queries
             .iter()
@@ -699,6 +747,10 @@ impl Renderer {
         let inputs = inputs
             .map(|mode| prepare_input_arena(self, draw, mode, encoder, pending_arena))
             .transpose()?;
+        let mut stage_buffers = [None, None, None, None];
+        for (index, (stage, mode)) in plan.stages.into_iter().zip(plan.stage_modes).enumerate() {
+            stage_buffers[index] = stage.prepare(self, encoder, mode)?;
+        }
         let sampling = CaptureSampling::for_draw(self, &plan, draw);
         let program = self
             .geometry
@@ -792,12 +844,36 @@ impl Renderer {
                 resource: index.as_entire_binding(),
             });
         }
-        if let Some(constants) = &constants {
-            constants.gather(encoder);
+        if !constant_copies.is_empty() {
+            let cache = &mut demand.constants;
+            if cache
+                .as_ref()
+                .is_none_or(|buffer| buffer.size() < constants_size)
+            {
+                *cache = Some(self.device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("Direct3D resident stream output constants"),
+                    size: constants_size,
+                    usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                }));
+            }
+            let constants = cache.as_ref().unwrap();
+            let mut offset = 0;
+            for (source, size) in constant_copies {
+                encoder.copy_buffer_to_buffer(&source, 0, constants, offset, size);
+                offset += size;
+            }
             entries.push(wgpu::BindGroupEntry {
                 binding: 7,
-                resource: constants.buffer().unwrap().as_entire_binding(),
+                resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                    buffer: constants,
+                    offset: 0,
+                    size: wgpu::BufferSize::new(constants_size),
+                }),
             });
+        }
+        for stage in stage_buffers.iter().flatten() {
+            stage.append(&mut entries);
         }
         if let Some(mesh) = mesh {
             entries.push(wgpu::BindGroupEntry {

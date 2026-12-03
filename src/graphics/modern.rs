@@ -235,6 +235,8 @@ pub struct GeometryPipeline {
     #[cfg(target_arch = "wasm32")]
     pub(crate) capture_samples: RasterSampledResources,
     #[cfg(target_arch = "wasm32")]
+    pub(crate) capture_vertex_buffers: Vec<crate::shaders::dxbc::StorageUse>,
+    #[cfg(target_arch = "wasm32")]
     pub(crate) capture_vertex: Option<Rc<crate::shaders::dxbc::Shader>>,
     #[cfg(target_arch = "wasm32")]
     pub(crate) passthrough_raster: Option<Rc<Pipeline>>,

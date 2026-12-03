@@ -9,7 +9,7 @@ use crate::{
         ResourceStage, STORAGE_BOUNDS_BINDING, Shader, StorageUse, SystemValue, raster_srv_binding,
     },
     webgpu::{
-        compute::{capture_buffers, stage_buffers},
+        compute::stage_buffers,
         modern::{InlineArena, InlineArenaMode},
     },
 };
@@ -151,18 +151,8 @@ pub(super) struct DrawBindings {
     index: Option<wgpu::Buffer>,
     params: Option<wgpu::Buffer>,
     arena: Option<Rc<InlineArena>>,
-    vertex_buffers: Option<StageBuffers>,
-    stage_buffers: [Option<StageBuffers>; 3],
+    stage_buffers: [Option<stage_buffers::ResidentBindings>; 4],
     geometry_constants: Option<wgpu::Buffer>,
-}
-
-enum StageBuffers {
-    Direct(stage_buffers::BufferSrvs),
-    Packed {
-        arena: capture_buffers::Arena,
-        bounds: wgpu::Buffer,
-        bindings: [u32; 2],
-    },
 }
 
 pub(super) fn vertex_buffer_inputs<'a>(
@@ -181,9 +171,10 @@ pub(super) fn vertex_buffer_inputs<'a>(
     (uses, draw.buffer_srvs[0])
 }
 
-type StageBufferInputs<'a> = (ResourceStage, &'a [StorageUse], &'a [Option<StorageView>]);
-
-pub(super) fn resident_stage_buffer_inputs<'a>(draw: &Draw<'a>) -> [StageBufferInputs<'a>; 3] {
+pub(in crate::webgpu) fn resident_stage_buffer_inputs<'a>(
+    draw: &Draw<'a>,
+    vertex: &'a [StorageUse],
+) -> [stage_buffers::ResidentStage<'a>; 4] {
     let hull = draw
         .tessellation
         .map_or((ResourceStage::Hull, &[][..], &[][..]), |tessellation| {
@@ -212,7 +203,33 @@ pub(super) fn resident_stage_buffer_inputs<'a>(draw: &Draw<'a>) -> [StageBufferI
             ))
         })
         .unwrap_or((ResourceStage::Geometry, &[], &[]));
-    [hull, domain, geometry]
+    let direct = [
+        raster_srv_binding(0, 0),
+        raster_srv_binding(0, BUFFER_SRV_SLOTS as u32),
+    ];
+    let vertex = stage_buffers::ResidentStage {
+        stage: ResourceStage::Vertex,
+        declarations: vertex,
+        views: draw.buffer_srvs[0],
+        direct,
+        packed: [
+            crate::shaders::dxbc::CAPTURE_SRV_ARENA_BINDING,
+            STORAGE_BOUNDS_BINDING,
+        ],
+    };
+    let [hull, domain, geometry] = std::array::from_fn(|index| {
+        let (stage, declarations, views) = [hull, domain, geometry][index];
+        let base = RESIDENT_STAGE_SRV_BASES[index];
+        let bindings = [base, base + BUFFER_SRV_SLOTS as u32];
+        stage_buffers::ResidentStage {
+            stage,
+            declarations,
+            views,
+            direct: bindings,
+            packed: bindings,
+        }
+    });
+    [vertex, hull, domain, geometry]
 }
 
 pub(super) fn direct_vertex_buffers_fit(limits: &wgpu::Limits) -> bool {
@@ -289,8 +306,7 @@ impl DrawBindings {
             index: None,
             params: None,
             arena: None,
-            vertex_buffers: None,
-            stage_buffers: [None, None, None],
+            stage_buffers: [None, None, None, None],
             geometry_constants: None,
         };
         let geometry = matches!(mode, Mode::Geometry { .. }) || mode.composed_geometry();
@@ -321,79 +337,16 @@ impl DrawBindings {
             }
             bindings.geometry_constants = Some(arena);
         }
-        let (declarations, views) = vertex_buffer_inputs(draw);
-        if !declarations.is_empty() {
-            bindings.vertex_buffers = Some(if buffer_modes[0] == PixelBufferArena::Direct {
-                let slots = [
-                    raster_srv_binding(0, 0),
-                    raster_srv_binding(0, BUFFER_SRV_SLOTS as u32),
-                ];
-                StageBuffers::Direct(renderer.buffer_srv_resources(declarations, views, slots)?)
-            } else {
-                let mut bounds = [[0; 4]; BUFFER_SRV_SLOTS];
-                let arena = renderer.compute_buffer_arena(
-                    ResourceStage::Vertex,
-                    declarations.iter().copied(),
-                    views,
-                    Vec::new(),
-                    &mut bounds,
-                    if buffer_modes[0] == PixelBufferArena::Paged {
-                        capture_buffers::Paging::Required
-                    } else {
-                        capture_buffers::Paging::Disabled
-                    },
-                )?;
-                arena.gather(encoder);
-                StageBuffers::Packed {
-                    arena,
-                    bounds: uniform(&renderer.device, bounds.as_flattened()),
-                    bindings: [
-                        crate::shaders::dxbc::CAPTURE_SRV_ARENA_BINDING,
-                        STORAGE_BOUNDS_BINDING,
-                    ],
-                }
-            });
-        }
-        if geometry || matches!(mode, Mode::Tessellation { .. }) {
-            for (i, (stage, declarations, views)) in
-                resident_stage_buffer_inputs(draw).into_iter().enumerate()
-            {
-                if declarations.is_empty() {
-                    continue;
-                }
-                let base = RESIDENT_STAGE_SRV_BASES[i];
-                let slots = [base, base + BUFFER_SRV_SLOTS as u32];
-                let mode = buffer_modes[2 + i];
-                let buffers = if mode == PixelBufferArena::Direct {
-                    StageBuffers::Direct(renderer.buffer_srv_resources(
-                        declarations,
-                        views,
-                        slots,
-                    )?)
-                } else {
-                    let mut bounds = [[0; 4]; BUFFER_SRV_SLOTS];
-                    let paging = if mode == PixelBufferArena::Paged {
-                        capture_buffers::Paging::Required
-                    } else {
-                        capture_buffers::Paging::Disabled
-                    };
-                    let arena = renderer.compute_buffer_arena(
-                        stage,
-                        declarations.iter().copied(),
-                        views,
-                        Vec::new(),
-                        &mut bounds,
-                        paging,
-                    )?;
-                    arena.gather(encoder);
-                    StageBuffers::Packed {
-                        arena,
-                        bounds: uniform(&renderer.device, bounds.as_flattened()),
-                        bindings: slots,
-                    }
-                };
-                bindings.stage_buffers[i] = Some(buffers);
-            }
+        let (declarations, _) = vertex_buffer_inputs(draw);
+        let stages = resident_stage_buffer_inputs(draw, declarations);
+        let modes = [
+            buffer_modes[0],
+            buffer_modes[2],
+            buffer_modes[3],
+            buffer_modes[4],
+        ];
+        for (index, (stage, mode)) in stages.into_iter().zip(modes).enumerate() {
+            bindings.stage_buffers[index] = stage.prepare(renderer, encoder, mode)?;
         }
         if let Some(arena) = mode.arena() {
             bindings.arena = Some(prepare_input_arena(
@@ -464,28 +417,8 @@ impl DrawBindings {
                 resource: arena.as_entire_binding(),
             });
         }
-        for buffers in self
-            .vertex_buffers
-            .iter()
-            .chain(self.stage_buffers.iter().flatten())
-        {
-            match buffers {
-                StageBuffers::Direct(buffers) => entries.extend(buffers.entries()),
-                StageBuffers::Packed {
-                    arena,
-                    bounds,
-                    bindings,
-                } => entries.extend([
-                    wgpu::BindGroupEntry {
-                        binding: bindings[0],
-                        ..arena.entry()
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: bindings[1],
-                        resource: bounds.as_entire_binding(),
-                    },
-                ]),
-            }
+        for buffers in self.stage_buffers.iter().flatten() {
+            buffers.append(entries);
         }
         if let Some(arena) = &self.arena {
             arena.append(entries, 5, 0);

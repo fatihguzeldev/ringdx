@@ -243,15 +243,22 @@ pub(crate) fn pack_stage_buffer_srvs(source: &str, paged: bool) -> String {
 }
 
 pub(super) fn emit_raster_buffer_srvs(result: &mut String, shader: &Shader, group: u32) {
-    let stage = usize::from(shader.stage == Stage::Pixel);
+    emit_raster_buffer_srvs_for_stage(result, shader.stage, &shader.program.storage, group);
+}
+
+pub(super) fn emit_raster_buffer_srvs_for_stage(
+    result: &mut String,
+    shader_stage: Stage,
+    storage: &[StorageUse],
+    group: u32,
+) {
+    let stage = usize::from(shader_stage == Stage::Pixel);
     let bounds = if stage == 0 {
         "vs_srv_bounds"
     } else {
         "ps_srv_bounds"
     };
-    let resources = shader
-        .program
-        .storage
+    let resources = storage
         .iter()
         .copied()
         .filter(|buffer| buffer.access == StorageAccess::ReadOnly);
@@ -266,7 +273,7 @@ pub(super) fn emit_raster_buffer_srvs(result: &mut String, shader: &Shader, grou
             result,
             buffer,
             false,
-            &shader_storage_label(shader.stage, Storage::External(buffer)),
+            &shader_storage_label(shader_stage, Storage::External(buffer)),
             [group, physical, buffer.slot],
             bounds,
         );

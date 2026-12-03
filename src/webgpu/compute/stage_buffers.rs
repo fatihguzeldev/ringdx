@@ -314,3 +314,197 @@ impl Renderer {
         })
     }
 }
+
+#[derive(Clone, Copy)]
+pub(in crate::webgpu) struct ResidentStage<'a> {
+    pub stage: ResourceStage,
+    pub declarations: &'a [StorageUse],
+    pub views: &'a [Option<StorageView>],
+    pub direct: [u32; 2],
+    pub packed: [u32; 2],
+}
+
+impl ResidentStage<'_> {
+    pub(in crate::webgpu) fn extend_layout(
+        self,
+        entries: &mut Vec<wgpu::BindGroupLayoutEntry>,
+        mode: crate::shaders::dxbc::PixelBufferArena,
+    ) {
+        use crate::shaders::dxbc::PixelBufferArena;
+        if self.declarations.is_empty() {
+            return;
+        }
+        if mode == PixelBufferArena::Direct {
+            extend_layout(
+                entries,
+                self.declarations,
+                self.direct,
+                wgpu::ShaderStages::COMPUTE,
+            );
+        } else {
+            let [data, bounds] = self.packed;
+            entries.push(if mode == PixelBufferArena::Paged {
+                capture_buffers::texture_layout(data)
+            } else {
+                buffer_layout(data, BufferBindingType::Storage { read_only: true }, 4)
+            });
+            entries.push(buffer_layout(
+                bounds,
+                BufferBindingType::Uniform,
+                BOUNDS_BYTES,
+            ));
+        }
+    }
+
+    pub(in crate::webgpu) fn prepare(
+        self,
+        renderer: &mut Renderer,
+        encoder: &mut wgpu::CommandEncoder,
+        mode: crate::shaders::dxbc::PixelBufferArena,
+    ) -> Result<Option<ResidentBindings>> {
+        use crate::shaders::dxbc::PixelBufferArena;
+        if self.declarations.is_empty() {
+            return Ok(None);
+        }
+        if mode == PixelBufferArena::Direct {
+            return renderer
+                .buffer_srv_resources(self.declarations, self.views, self.direct)
+                .map(ResidentBindings::Direct)
+                .map(Some);
+        }
+        let mut bounds = [[0; 4]; BUFFER_SRV_SLOTS];
+        let arena = renderer.compute_buffer_arena(
+            self.stage,
+            self.declarations.iter().copied(),
+            self.views,
+            Vec::new(),
+            &mut bounds,
+            if mode == PixelBufferArena::Paged {
+                capture_buffers::Paging::Required
+            } else {
+                capture_buffers::Paging::Disabled
+            },
+        )?;
+        arena.gather(encoder);
+        let bounds = renderer
+            .device
+            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("Direct3D packed resident buffer SRV ranges"),
+                contents: bytemuck::cast_slice(&bounds),
+                usage: wgpu::BufferUsages::UNIFORM,
+            });
+        Ok(Some(ResidentBindings::Packed {
+            arena,
+            bounds,
+            bindings: self.packed,
+        }))
+    }
+
+    fn direct_cost(self, limits: &wgpu::Limits) -> Option<u32> {
+        (self.declarations.is_empty()
+            || self.direct[1] < limits.max_bindings_per_bind_group
+                && !capture_buffers::requires_individual_paging(
+                    self.declarations.iter().copied(),
+                    self.views,
+                    limits,
+                ))
+        .then_some(self.declarations.len() as u32)
+    }
+
+    fn costs(self, limits: &wgpu::Limits) -> [Option<u32>; 3] {
+        if self.declarations.is_empty() {
+            return [Some(0), None, None];
+        }
+        let packed = self
+            .packed
+            .into_iter()
+            .all(|binding| binding < limits.max_bindings_per_bind_group);
+        [
+            self.direct_cost(limits),
+            (packed
+                && !capture_buffers::requires_paging(
+                    self.declarations.iter().copied(),
+                    self.views,
+                    limits,
+                ))
+            .then_some(1),
+            (packed
+                && limits.max_texture_dimension_2d >= crate::shaders::dxbc::BUFFER_SRV_PAGE_EDGE)
+                .then_some(0),
+        ]
+    }
+}
+
+pub(in crate::webgpu) enum ResidentBindings {
+    Direct(BufferSrvs),
+    Packed {
+        arena: capture_buffers::Arena,
+        bounds: wgpu::Buffer,
+        bindings: [u32; 2],
+    },
+}
+
+impl ResidentBindings {
+    pub(in crate::webgpu) fn append<'a>(&'a self, entries: &mut Vec<wgpu::BindGroupEntry<'a>>) {
+        match self {
+            Self::Direct(buffers) => entries.extend(buffers.entries()),
+            Self::Packed {
+                arena,
+                bounds,
+                bindings,
+            } => entries.extend([
+                wgpu::BindGroupEntry {
+                    binding: bindings[0],
+                    ..arena.entry()
+                },
+                wgpu::BindGroupEntry {
+                    binding: bindings[1],
+                    resource: bounds.as_entire_binding(),
+                },
+            ]),
+        }
+    }
+}
+
+pub(in crate::webgpu) fn plan_resident<T>(
+    limits: &wgpu::Limits,
+    stages: [ResidentStage<'_>; 4],
+    mut fit: impl FnMut([crate::shaders::dxbc::PixelBufferArena; 4], [u32; 4], u32) -> Result<T>,
+) -> Result<T> {
+    use crate::shaders::dxbc::PixelBufferArena::{Direct, Linear, Paged};
+    let uniforms = stages
+        .iter()
+        .filter(|stage| !stage.declarations.is_empty())
+        .count() as u32;
+    if uniforms != 0 && BOUNDS_BYTES > limits.max_uniform_buffer_binding_size {
+        return Err(RenderError::Unsupported);
+    }
+    if let [Some(vs), Some(hs), Some(ds), Some(gs)] = stages.map(|stage| stage.direct_cost(limits))
+        && let Ok(plan) = fit([Direct; 4], [vs, hs, ds, gs], uniforms)
+    {
+        return Ok(plan);
+    }
+    let costs = stages.map(|stage| stage.costs(limits));
+    let modes = [Direct, Linear, Paged];
+    let mut best = None;
+    // Each stage has three possible representations. Keep the cheapest valid combination.
+    for layout in 1..81 {
+        let indices = std::array::from_fn(|stage| layout / 3_usize.pow(stage as u32) % 3);
+        let [Some(vs), Some(hs), Some(ds), Some(gs)] =
+            std::array::from_fn(|stage| costs[stage][indices[stage]])
+        else {
+            continue;
+        };
+        let score = indices.into_iter().map(|mode| [0, 1, 4][mode]).sum::<u32>();
+        if best
+            .as_ref()
+            .is_some_and(|(previous, _)| *previous <= score)
+        {
+            continue;
+        }
+        if let Ok(plan) = fit(indices.map(|mode| modes[mode]), [vs, hs, ds, gs], uniforms) {
+            best = Some((score, plan));
+        }
+    }
+    best.map(|(_, plan)| plan).ok_or(RenderError::Unsupported)
+}

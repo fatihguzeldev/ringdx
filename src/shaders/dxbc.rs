@@ -155,7 +155,7 @@ pub(crate) const BUFFER_SRV_PAGE_EDGE: u32 = 4096;
 pub(crate) const BUFFER_SRV_SLOTS: usize = 128;
 
 #[cfg(target_arch = "wasm32")]
-pub(crate) use wgsl::pack_stage_buffer_srvs;
+pub(crate) use wgsl::{emit_capture_buffer_srvs, pack_stage_buffer_srvs};
 pub const STORAGE_COUNTERS_BINDING: u32 = 151;
 pub(crate) const COHERENT_GROUPS_BINDING: u32 = 154;
 

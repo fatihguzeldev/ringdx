@@ -2273,6 +2273,48 @@ pub fn load_vertex_shader(slot: u32) -> Vec<u8> {
 }
 
 #[allow(dead_code)]
+pub fn streamed_vertex_buffer_shader(packed: bool) -> Vec<u8> {
+    let mut instructions = vec![0x0400_0067, 0x0010_20f2, 0, 1, 0x0300_0065, 0x0010_20f2, 1];
+    if packed {
+        instructions.extend(wide_raw_buffers());
+        instructions.extend([0x0200_0068, 2]);
+        instructions.extend(sum_raw_buffer_lane(0));
+    } else {
+        instructions.extend(RAW_T4);
+    }
+    instructions.extend([
+        0x0800_0036,
+        0x0010_20f2,
+        0,
+        0x4002,
+        0,
+        0,
+        0x3f00_0000,
+        0x3f80_0000,
+        0x0800_0036,
+        0x0010_20f2,
+        1,
+        0x4002,
+        0,
+        0x3f80_0000,
+        0,
+        0x3f80_0000,
+    ]);
+    if packed {
+        instructions.extend(constant_to_color(0));
+    } else {
+        instructions.extend(raw_load(0x0010_2012, 1, 0));
+    }
+    instructions.push(0x0100_003e);
+    shader(
+        0x0001_0050,
+        &[],
+        &[("SV_Position", 1, 0), ("COLOR", 0, 1)],
+        &instructions,
+    )
+}
+
+#[allow(dead_code)]
 pub fn raw_buffer_position_vertex_shader() -> Vec<u8> {
     #[rustfmt::skip]
     let code = [

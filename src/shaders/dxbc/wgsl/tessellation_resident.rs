@@ -1,5 +1,5 @@
 use super::{
-    BITS, constant_binding_base, demand_stage_has_no_storage, demand_vertex_has_only_ids,
+    BITS, constant_binding_base, demand_stage_uses_read_only_resources, demand_vertex_has_only_ids,
     emit_demand_vertex_body, emit_numeric_helpers, scoped_constant, software_fragment,
     tessellation,
 };
@@ -150,17 +150,19 @@ pub(in crate::shaders::dxbc) fn link(
             RESIDENT_TESSELLATION_CONSTANTS_BINDING,
         );
     }
-    for ((stage, buffers), (base, mode)) in [
-        (Stage::Hull(HullPhaseKind::ControlPoint), buffers),
-        (Stage::Domain, domain.program.storage.as_slice()),
-    ]
-    .into_iter()
-    .zip(
-        crate::shaders::dxbc::RESIDENT_STAGE_SRV_BASES
-            .into_iter()
-            .zip(stage_buffers.into_iter().skip(1)),
-    ) {
-        super::compute::emit_resident_stage_srvs(&mut source, stage, buffers, base, mode);
+    if !capture {
+        for ((stage, buffers), (base, mode)) in [
+            (Stage::Hull(HullPhaseKind::ControlPoint), buffers),
+            (Stage::Domain, domain.program.storage.as_slice()),
+        ]
+        .into_iter()
+        .zip(
+            crate::shaders::dxbc::RESIDENT_STAGE_SRV_BASES
+                .into_iter()
+                .zip(stage_buffers.into_iter().skip(1)),
+        ) {
+            super::compute::emit_resident_stage_srvs(&mut source, stage, buffers, base, mode);
+        }
     }
     if !fetch_vertex {
         source.push_str("fn dx_demand_vertex(vertex_id: u32, instance_id: u32, point: u32) {\n");
@@ -328,7 +330,7 @@ pub(in crate::shaders::dxbc) fn link_capture(
             .outputs
             .iter()
             .position(Option::is_some)? as u8;
-        if !demand_stage_has_no_storage(shader)
+        if !demand_stage_uses_read_only_resources(shader)
             || !super::geometry_demand::supports_resident_geometry(shader, topology, stream)
         {
             return None;
@@ -339,12 +341,12 @@ pub(in crate::shaders::dxbc) fn link_capture(
     };
     if !supports(patch.layout, vertex, domain)
         || (!fetch_vertex && !demand_vertex_has_only_ids(vertex))
-        || !demand_stage_has_no_storage(vertex)
-        || !demand_stage_has_no_storage(domain)
+        || !demand_stage_uses_read_only_resources(vertex)
+        || !demand_stage_uses_read_only_resources(domain)
         || !patch
             .phases
             .iter()
-            .all(|phase| demand_stage_has_no_storage(&phase.shader))
+            .all(|phase| demand_stage_uses_read_only_resources(&phase.shader))
     {
         return None;
     }

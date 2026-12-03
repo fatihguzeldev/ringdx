@@ -927,6 +927,29 @@ async function run() {
     throw Error("DXGI flip fixture missed the frame or performed a readback");
   }
   await verify(candidate, "verify_dxgi_reclaim_typed_image");
+  const spanning = document.createElement("canvas");
+  spanning.width = 4;
+  spanning.height = 2;
+  const spanningResult = new OffscreenCanvas(4, 2).getContext("2d");
+  const beforeSpanningMaps = dxgiMaps;
+  GPUBuffer.prototype.mapAsync = function (...args) {
+    dxgiMaps++;
+    return dxgiMapAsync.apply(this, args);
+  };
+  try {
+    await verify(candidate, "verify_dxgi_spanning_window", spanning, () => {
+      spanningResult.drawImage(spanning, 0, 0);
+      const bytes = spanningResult.getImageData(0, 0, 4, 2).data;
+      if (bytes.some((byte, i) => byte !== [i % 16 < 8 ? 255 : 0, 0, 0, 255][i % 4])) {
+        throw Error(`DXGI spanning flip exposed another monitor's pixels: ${bytes}`);
+      }
+    }, () => dxgiMaps);
+  } finally {
+    GPUBuffer.prototype.mapAsync = dxgiMapAsync;
+  }
+  if (dxgiMaps - beforeSpanningMaps !== 2) {
+    throw Error("DXGI spanning flip expected just the two explicit capture staging maps");
+  }
   await verifyModernD3d11(candidate);
   const displayCanvas = document.createElement("canvas");
   displayCanvas.width = 2;

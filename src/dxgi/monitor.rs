@@ -59,6 +59,14 @@ impl Monitor {
         (!state.retired).then(|| state.retirement.get_or_insert_default().clone())
     }
 
+    pub(super) fn capture_generation(&self) -> Result<BlitCompletion> {
+        let mut state = self.state.borrow_mut();
+        if state.retired {
+            return Err(Error::ACCESS_LOST);
+        }
+        Ok(state.capture_generation.get_or_insert_default().clone())
+    }
+
     pub async fn wait_for_vblank(&self, tick: BlitCompletion) -> Result<()> {
         let retirement = self
             .retirement_notice()
@@ -185,15 +193,20 @@ pub(crate) struct OutputState {
     fullscreen: bool,
     retired: bool,
     retirement: Option<BlitCompletion>,
+    capture_generation: Option<BlitCompletion>,
     frame: Option<(Image, u32)>,
     gamma: Option<GammaControl>,
 }
 
 impl OutputState {
-    pub fn retire(&mut self) -> Option<BlitCompletion> {
+    pub fn retire(&mut self) -> [Option<BlitCompletion>; 2] {
         self.clear_claim();
         self.retired = true;
-        self.retirement.take()
+        [self.retirement.take(), self.end_capture_generation()]
+    }
+
+    pub fn end_capture_generation(&mut self) -> Option<BlitCompletion> {
+        self.capture_generation.take()
     }
 
     fn clear_claim(&mut self) {

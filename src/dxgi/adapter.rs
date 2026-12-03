@@ -206,18 +206,34 @@ impl Snapshot {
     }
 
     fn retire_outputs_except(&self, replacement: &Self) -> Result<Vec<BlitCompletion>> {
-        let removed = self
-            .live_outputs
-            .iter()
-            .filter(|(key, _)| !replacement.live_outputs.contains_key(key));
         let mut wakes = Vec::new();
         wakes
-            .try_reserve_exact(removed.clone().count())
+            .try_reserve_exact(self.live_outputs.len().saturating_mul(2))
             .map_err(|_| Error::OUT_OF_MEMORY)?;
-        for (_, output) in removed {
-            wakes.extend(output.borrow_mut().retire());
+        for (key, output) in &self.live_outputs {
+            if !replacement.live_outputs.contains_key(key) {
+                wakes.extend(output.borrow_mut().retire().into_iter().flatten());
+            } else if self.capture_mode(*key) != replacement.capture_mode(*key) {
+                wakes.extend(output.borrow_mut().end_capture_generation());
+            }
         }
         Ok(wakes)
+    }
+
+    fn capture_mode(&self, (adapter, handle): (u64, u64)) -> Option<([u32; 2], u32)> {
+        let output = self
+            .adapters
+            .iter()
+            .find(|snapshot| snapshot.desc.luid == adapter)?
+            .outputs
+            .as_deref()?
+            .iter()
+            .find(|output| output.handle == handle)?;
+        let [left, top, right, bottom] = output.desktop_rect;
+        Some((
+            [left.abs_diff(right), top.abs_diff(bottom)],
+            output.rotation,
+        ))
     }
 
     fn last_luid(&self) -> u64 {
@@ -1122,6 +1138,7 @@ mod tests {
         assert_eq!(ma.take_ownership(&gd), Err(Error::INVALID_CALL));
         ma.take_ownership(&g1).unwrap();
         assert_eq!(mb.take_ownership(&g2), Err(Error::NOT_CURRENTLY_AVAILABLE));
+        let original_capture = mb.capture_generation().unwrap();
 
         let mut changed = output(51, 10);
         changed.desktop_rect[2] = 800;
@@ -1136,10 +1153,14 @@ mod tests {
             .unwrap();
         assert_eq!(mc.take_ownership(&g2), Err(Error::NOT_CURRENTLY_AVAILABLE));
         assert_eq!(mb.adapter.snapshot_monitor(10), Some(output(51, 10)));
+        assert!(original_capture.is_complete());
+        let current_capture = mc.capture_generation().unwrap();
+        assert!(!current_capture.is_complete());
 
         registry
             .publish(vec![AdapterSnapshot::new(desc, vec![])])
             .unwrap();
+        assert!(current_capture.is_complete());
         assert_eq!(mb.take_ownership(&g2), Err(Error::NOT_CURRENTLY_AVAILABLE));
         registry.publish(vec![first]).unwrap();
         let md = registry

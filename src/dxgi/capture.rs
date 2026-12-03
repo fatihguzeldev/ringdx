@@ -89,6 +89,7 @@ impl CaptureSessions {
         {
             return Err(Error::UNSUPPORTED);
         }
+        let generation = monitor.capture_generation()?;
         let output = monitor.output_identity();
         let mut applications = self.0.borrow_mut();
         if !applications.contains_key(&process) && applications.len() >= 4 {
@@ -110,6 +111,7 @@ impl CaptureSessions {
             sessions: Rc::clone(self),
             process,
             monitor,
+            generation,
             device,
             source,
             desc,
@@ -126,6 +128,7 @@ pub(crate) struct CaptureSession {
     sessions: Rc<CaptureSessions>,
     process: u64,
     monitor: Rc<Monitor>,
+    generation: BlitCompletion,
     device: Device,
     source: Box<dyn CaptureSource>,
     desc: CaptureDesc,
@@ -177,7 +180,7 @@ impl CaptureSession {
 
     fn check_live(&self) -> Result<()> {
         if self.closed.is_complete()
-            || !self.monitor.is_connected()
+            || self.generation.is_complete()
             || self.device.check_live().is_err()
             || self.source.description() != self.desc
         {
@@ -280,12 +283,7 @@ impl CaptureAcquire {
                 match observation {
                     CapturePoll::Frame(frame) => return Ok(frame),
                     CapturePoll::Pending(receipt) => {
-                        let retirement = self
-                            .source
-                            .monitor
-                            .retirement_notice()
-                            .ok_or(Error::ACCESS_LOST)?;
-                        let mut available = pin!(receipt.wait_or(&retirement));
+                        let mut available = pin!(receipt.wait_or(&self.source.generation));
                         let mut closed = pin!(self.source.closed.wait());
                         poll_fn(|cx| {
                             if closed.as_mut().poll(cx).is_ready() {

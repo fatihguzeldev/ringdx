@@ -23,7 +23,7 @@ pub struct PresentScroll {
     pub offset: [i32; 2],
 }
 
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 pub struct PresentParameters<'a> {
     pub dirty: &'a [Rect],
     pub scroll: Option<PresentScroll>,

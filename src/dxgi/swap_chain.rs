@@ -238,7 +238,7 @@ impl Factory {
         details: SwapChainDetails,
     ) -> Result<SwapChain> {
         if !self.same_object(device.adapter().parent())
-            && (desc.effect != SwapEffect::FlipSequential
+            && (!details.versioned && desc.effect != SwapEffect::FlipSequential
                 || self
                     .adapter_with_luid(device.adapter().desc().luid)
                     .ok()

@@ -16,6 +16,7 @@ struct Cpu {
     shown: Vec<u64>,
     receipt: Option<BlitCompletion>,
     hidden: Option<BlitCompletion>,
+    copies: usize,
 }
 
 impl Renderer for Cpu {
@@ -51,11 +52,19 @@ impl Renderer for Cpu {
         x: u32,
         y: u32,
     ) -> std::result::Result<(), RenderError> {
-        assert_eq!(region, source.bounds());
-        assert_eq!(region, destination.bounds());
-        assert_eq!([x, y], [0, 0]);
+        self.copies += 1;
         source
-            .try_read(|bytes| destination.replace_bytes(bytes))
+            .try_read(|bytes| {
+                destination.try_write(|dst| {
+                    let span = (region.right - region.left) as usize * 4;
+                    for row in 0..(region.bottom - region.top) {
+                        let target = ((y + row) * destination.pitch() + x * 4) as usize;
+                        let input =
+                            ((region.top + row) * source.pitch() + region.left * 4) as usize;
+                        dst[target..target + span].copy_from_slice(&bytes[input..input + span]);
+                    }
+                })
+            })
             .unwrap()
             .unwrap();
         Ok(())
@@ -478,4 +487,202 @@ fn a_retiring_frame_does_not_consume_a_replacement_back_buffer_slot() {
     );
     assert!(!old_receipt.is_complete());
     assert_eq!(renderer.shown.last(), Some(&replacement));
+}
+
+#[test]
+fn flip_window_is_reserved_until_views_and_accepted_work_retire_across_factories() {
+    let mut renderer = Cpu::default();
+    let registry = crate::dxgi::AdapterRegistry::new(vec![crate::dxgi::AdapterSnapshot::new(
+        AdapterDesc::new(1),
+        Vec::new(),
+    )])
+    .unwrap();
+    let first = registry.create_factory();
+    let second = registry.create_factory();
+    let device = Device::new(first.enum_adapter(0).unwrap(), &renderer);
+    let target = Output::Window {
+        handle: 19,
+        extent: [2, 2],
+    };
+    let desc = SwapChainDesc {
+        width: 2,
+        height: 2,
+        format: PixelFormat::Abgr8888,
+        buffer_count: 3,
+        effect: SwapEffect::FlipSequential,
+        output: target,
+    };
+    let mut chain = ready(first.create_swap_chain(&device, &mut renderer, desc)).unwrap();
+    assert!(matches!(
+        ready(second.create_swap_chain(&device, &mut renderer, desc)),
+        Err(Error::INVALID_CALL)
+    ));
+    let view = chain.get_buffer(0).unwrap();
+    let initial_storage = view.storage_id();
+    let pending = BlitCompletion::default();
+    renderer.receipt = Some(pending.clone());
+    assert_eq!(
+        ready(chain.present(&mut renderer, 0, 0)),
+        Ok(PresentStatus::Presented)
+    );
+    assert_ne!(view.storage_id(), initial_storage);
+    assert!(view.same_object(&chain.get_buffer(0).unwrap()));
+    assert_eq!(renderer.copies, 0);
+    drop(chain);
+    drop(view);
+    assert!(matches!(
+        ready(second.create_swap_chain(&device, &mut renderer, desc)),
+        Err(Error::INVALID_CALL)
+    ));
+    pending.complete();
+    renderer.failure = Some(RenderError::OutOfMemory);
+    assert!(matches!(
+        ready(second.create_swap_chain(&device, &mut renderer, desc)),
+        Err(Error::OUT_OF_MEMORY)
+    ));
+    assert!(ready(second.create_swap_chain(&device, &mut renderer, desc)).is_ok());
+}
+
+#[test]
+fn flip_partial_uses_the_last_accepted_image_then_scrolls_and_overwrites_dirty_pixels() {
+    use crate::{
+        dxgi::{PRESENT_DO_NOT_WAIT, PresentParameters, PresentScroll},
+        graphics::Rect,
+    };
+    let mut renderer = Cpu::default();
+    let factory = Factory::new(vec![AdapterDesc::new(1)]).unwrap();
+    let device = Device::new(factory.enum_adapter(0).unwrap(), &renderer);
+    let mut chain = ready(factory.create_swap_chain(
+        &device,
+        &mut renderer,
+        SwapChainDesc {
+            width: 4,
+            height: 2,
+            format: PixelFormat::Abgr8888,
+            buffer_count: 3,
+            effect: SwapEffect::FlipSequential,
+            output: Output::Headless,
+        },
+    ))
+    .unwrap();
+    let buffer = chain.get_buffer(0).unwrap();
+    let input = |colors: [u8; 8]| {
+        buffer.image().write(|bytes| {
+            for (pixel, color) in bytes.chunks_exact_mut(4).zip(colors) {
+                pixel.fill(color);
+            }
+        });
+    };
+    input([1, 2, 3, 4, 5, 6, 7, 8]);
+    ready(chain.present(&mut renderer, 0, 0)).unwrap();
+    let first = chain.offscreen_frame().unwrap().unwrap();
+    input([0, 0, 99, 0, 88, 0, 0, 0]);
+    let parameters = PresentParameters {
+        dirty: &[
+            Rect {
+                left: 2,
+                top: 0,
+                right: 3,
+                bottom: 1,
+            },
+            Rect {
+                left: 0,
+                top: 1,
+                right: 1,
+                bottom: 2,
+            },
+        ],
+        scroll: Some(PresentScroll {
+            destination: Rect {
+                left: 1,
+                top: 0,
+                right: 4,
+                bottom: 2,
+            },
+            offset: [1, 0],
+        }),
+    };
+    let current = buffer.storage_id();
+    assert_eq!(
+        ready(chain.present1(&mut renderer, 0, PRESENT_TEST, parameters)),
+        Ok(PresentStatus::Tested)
+    );
+    assert_eq!(chain.present_count(), 1);
+    assert_eq!(buffer.storage_id(), current);
+    let invalid = PresentParameters {
+        dirty: &[Rect {
+            left: 4,
+            top: 0,
+            right: 5,
+            bottom: 1,
+        }],
+        scroll: None,
+    };
+    assert_eq!(
+        ready(chain.present1(&mut renderer, 0, PRESENT_DO_NOT_WAIT, invalid)),
+        Err(Error::INVALID_CALL)
+    );
+    assert_eq!(buffer.storage_id(), current);
+    ready(chain.present1(&mut renderer, 0, 0, parameters)).unwrap();
+    let second = chain.offscreen_frame().unwrap().unwrap();
+    let observed = Image::new(4, 2, PixelFormat::Abgr8888).unwrap();
+    first.copy_to(&mut renderer, &observed).unwrap();
+    let pixels = |bytes: &[u8]| {
+        bytes
+            .chunks_exact(4)
+            .map(|pixel| pixel[0])
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(observed.try_read(pixels).unwrap(), [1, 2, 3, 4, 5, 6, 7, 8]);
+    second.copy_to(&mut renderer, &observed).unwrap();
+    assert_eq!(
+        observed.try_read(pixels).unwrap(),
+        [1, 1, 99, 3, 88, 5, 6, 7]
+    );
+    assert_ne!(buffer.storage_id(), current);
+}
+
+#[test]
+fn flip_frame_admission_does_not_rotate_when_a_nonblocking_present_is_full() {
+    use crate::dxgi::PRESENT_DO_NOT_WAIT;
+    let mut renderer = Cpu::default();
+    let mut chain = create(
+        &mut renderer,
+        SwapEffect::FlipSequential,
+        Output::Window {
+            handle: 19,
+            extent: [2; 2],
+        },
+    );
+    let hidden = BlitCompletion::default();
+    hidden.complete();
+    renderer.hidden = Some(hidden);
+    let first = BlitCompletion::default();
+    renderer.receipt = Some(first.clone());
+    assert_eq!(
+        ready(chain.present(&mut renderer, 2, 0)),
+        Ok(PresentStatus::Presented)
+    );
+    let source = chain.get_buffer(0).unwrap().storage_id();
+    assert_eq!(
+        ready(chain.present(&mut renderer, 0, PRESENT_DO_NOT_WAIT)),
+        Err(Error::WAS_STILL_DRAWING)
+    );
+    assert_eq!(chain.present_count(), 1);
+    assert_eq!(chain.get_buffer(0).unwrap().storage_id(), source);
+    first.complete();
+    assert_eq!(
+        ready(chain.present(&mut renderer, 0, PRESENT_DO_NOT_WAIT)),
+        Ok(PresentStatus::Presented)
+    );
+    chain.fullscreen_mode_changed();
+    assert_eq!(
+        ready(chain.present(&mut renderer, 0, 0)),
+        Err(Error::INVALID_CALL)
+    );
+    ready(chain.resize_buffers(&mut renderer, resize())).unwrap();
+    assert_eq!(
+        ready(chain.present(&mut renderer, 0, 0)),
+        Ok(PresentStatus::Presented)
+    );
 }

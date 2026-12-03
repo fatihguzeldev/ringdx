@@ -42,14 +42,15 @@ impl Probe {
     pub async fn verify_software_msaa(&mut self) -> Result<(), JsValue> {
         use ringdx::{
             direct3d11::{
-                BufferBind, BufferDesc, BufferLayout, BufferUsage, CpuAccess, DepthStencilDesc,
-                Device, InputElement, MapMode, RasterizerDesc, RasterizerOptions, StreamOutputElement,
-                StreamOutputTarget, Texture2DDesc, TextureBind, TextureUsage,
+                BufferBind, BufferDesc, BufferUsage, CpuAccess, DepthStencilDesc,
+                Device, InputElement, MapMode, RasterizerDesc, RasterizerOptions, SamplerDesc,
+                StreamOutputElement, StreamOutputTarget, Texture2DDesc, TextureBind, TextureData,
+                TextureUsage,
             },
             dxgi,
             graphics::{
-                Compare, Cull, StencilOp, StencilState,
-                modern::{VertexFormat, Viewport},
+                AddressMode, Compare, Cull, StencilOp, StencilState, TypedFormat,
+                modern::{Filter, VertexFormat, Viewport},
                 programmable::{Assembly, FillMode, IndexWidth},
             },
             shaders::ShaderStage,
@@ -159,48 +160,150 @@ impl Probe {
             far: 1.,
         }))
         .map_err(js)?;
+
+        let mut indirect_vertices = [[2., 2., 0.5, 1., 1., 1., 1., 1.]; 3].to_vec();
+        indirect_vertices.extend(vertices.repeat(129));
+        let last = indirect_vertices.len() - 3;
+        for vertex in &mut indirect_vertices[last..] {
+            vertex[4..].copy_from_slice(&[1., 0., 0., 1.]);
+        }
+        let indirect_stream = device.create_buffer(
+            BufferDesc {
+                byte_width: (indirect_vertices.len() * size_of::<[f32; 8]>()) as u32,
+                bind: BufferBind::VERTEX,
+                usage: BufferUsage::Immutable,
+            },
+            Some(bytemuck::cast_slice(&indirect_vertices)),
+        ).map_err(js)?;
+        ctx.set_vertex_buffer(0, Some(&indirect_stream), 32, 0).map_err(js)?;
         let arguments = device.create_indirect_buffer(
             BufferDesc { byte_width: 20, bind: BufferBind::UNORDERED_ACCESS, usage: BufferUsage::Default },
-            Some(BufferLayout::Structured { stride: 4 }),
-            Some(bytemuck::bytes_of(&[0u32, 0, 1, 0, 0])),
+            None,
+            Some(bytemuck::bytes_of(&[0u32, 0, 2, 3, 5])),
         ).map_err(js)?;
-        let counts = device.create_buffer_unordered_access_view(&arguments, 1..2).map_err(js)?;
-        let compute = device.create_compute_shader(&modern_shader_bytes::compute_fill_shader_from(3)).map_err(js)?;
+        let aligned_arguments = device.create_indirect_buffer(
+            BufferDesc { byte_width: 16, bind: BufferBind(0), usage: BufferUsage::Default },
+            None,
+            None,
+        ).map_err(js)?;
+        let wrapping_starts = device.create_indirect_buffer(
+            BufferDesc { byte_width: 8, bind: BufferBind(0), usage: BufferUsage::Default },
+            None,
+            Some(bytemuck::bytes_of(&[u32::MAX - 2, u32::MAX])),
+        ).map_err(|error| js(format!("Software wrapping indirect arguments: {error:?}")))?;
+        let count_source = device.create_buffer(
+            BufferDesc { byte_width: 8, bind: BufferBind::SHADER_RESOURCE, usage: BufferUsage::Default },
+            None,
+        ).map_err(js)?;
+        let counts = device.create_typed_buffer_unordered_access_view(&arguments, TypedFormat::R32Uint, 0..2).map_err(js)?;
+        let source = device.create_typed_buffer_shader_resource_view(&count_source, TypedFormat::R32Uint, 0..2).map_err(js)?;
+        let compute = device.create_compute_shader(&modern_shader_bytes::compute_typed_buffer_shader()).map_err(js)?;
         ctx.set_compute_shader(Some(&compute)).map_err(js)?;
-        ctx.set_compute_unordered_access_view(0, Some(&counts)).map_err(js)?;
-        ctx.dispatch(renderer, [1, 1, 1]).map_err(js)?;
-        ctx.set_compute_unordered_access_view(0, None).map_err(js)?;
-
+        ctx.set_compute_shader_resource(4, Some(&source)).map_err(js)?;
+        let constant_pixel = device.create_pixel_shader(&modern_shader_bytes::constant_pixel_shader()).map_err(js)?;
+        let packed_pixel = device.create_pixel_shader(&modern_shader_bytes::full_constant_shader(true, 0)).map_err(js)?;
+        let sampled_pixel = device.create_pixel_shader(&modern_shader_bytes::sample_pixel_shader(3)).map_err(js)?;
+        let constant_bytes = [0.0f32, 0., 0., 1.];
+        let constant = device.create_buffer(
+            BufferDesc { byte_width: 16, bind: BufferBind::CONSTANT, usage: BufferUsage::Immutable },
+            Some(bytemuck::bytes_of(&constant_bytes)),
+        ).map_err(js)?;
+        let packed_bytes = [0.0f32, 0., 0., 0., 0.25, 0., 0.5, 0.];
+        let packed = device.create_buffer(
+            BufferDesc { byte_width: 32, bind: BufferBind::CONSTANT, usage: BufferUsage::Immutable },
+            Some(bytemuck::bytes_of(&packed_bytes)),
+        ).map_err(js)?;
+        let color_source = device.create_texture_2d(
+            Texture2DDesc {
+                width: 1,
+                height: 1,
+                bind: TextureBind::SHADER_RESOURCE,
+                ..desc
+            },
+            Some(&[TextureData { bytes: &[23, 67, 181, 255], row_pitch: 4 }]),
+        ).map_err(js)?;
+        let color_view = device.create_shader_resource_view(&color_source, 0, 1).map_err(js)?;
+        let sampler = device.create_sampler_state(SamplerDesc {
+            min: Filter::Point,
+            mag: Filter::Point,
+            mip: Filter::Point,
+            u: AddressMode::Clamp,
+            v: AddressMode::Clamp,
+            w: AddressMode::Clamp,
+            lod_min: 0.,
+            lod_max: f32::MAX,
+        }).map_err(js)?;
+        ctx.set_constant_buffer(ShaderStage::Pixel, 1, Some(&constant)).map_err(js)?;
+        ctx.set_constant_buffer(ShaderStage::Pixel, 13, Some(&packed)).map_err(js)?;
+        ctx.set_shader_resource(ShaderStage::Pixel, 4, Some(&color_view)).map_err(js)?;
+        ctx.set_sampler(ShaderStage::Pixel, 2, Some(&sampler)).map_err(js)?;
         let one_sample = device.create_render_target_view(&resolved).map_err(js)?;
         let query = device.create_occlusion_query().map_err(js)?;
-        for (target, expected, asynchronous) in [(&one_sample, 4, true), (&rtv, 32, false), (&rtv, 0, true)] {
-            if expected == 0 {
-                let clear_count = device.create_compute_shader(&modern_shader_bytes::compute_fill_shader_from(0)).map_err(js)?;
-                ctx.set_compute_shader(Some(&clear_count)).map_err(js)?;
-                ctx.set_compute_unordered_access_view(0, Some(&counts)).map_err(js)?;
-                ctx.dispatch(renderer, [1, 1, 1]).map_err(js)?;
-                ctx.set_compute_unordered_access_view(0, None).map_err(js)?;
-            }
+        for (shader, target, samples, vertices, expected, expected_pixel, suppress) in [
+            (&pixel, &one_sample, 1, 3, 8, [0, 255, 0, 255], false),
+            (&pixel, &rtv, 8, 129 * 3, 8256, [255, 0, 0, 255], false),
+            (&pixel, &rtv, 8, 0, 0, [0, 0, 255, 255], false),
+            (&pixel, &rtv, 8, 3, 0, [0, 0, 255, 255], true),
+            (&constant_pixel, &rtv, 8, 3, 64, [0, 0, 0, 255], false),
+            (&packed_pixel, &rtv, 8, 3, 64, [64, 255, 128, 255], false),
+            (&sampled_pixel, &rtv, 8, 3, 64, [181, 67, 23, 255], false),
+            (&pixel, &rtv, 8, 9, 64, [0, 255, 0, 255], false),
+        ] {
+            // The shader copies a resource value, so the destination count cannot be inferred from DXBC literals.
+            ctx.update_buffer(&count_source, bytemuck::bytes_of(&[0u32, vertices])).map_err(js)?;
+            ctx.set_compute_unordered_access_view(0, Some(&counts)).map_err(js)?;
+            ctx.dispatch(renderer, [1, 1, 1]).map_err(js)?;
+            ctx.set_compute_unordered_access_view(0, None).map_err(js)?;
+            ctx.set_pixel_shader(Some(shader)).map_err(js)?;
             ctx.set_render_target(Some(target)).map_err(js)?;
             ctx.set_blend_state(None, None, u32::MAX).map_err(js)?;
+            ctx.clear_render_target_view(renderer, target, [0., 0., 1., 1.]).map_err(js)?;
+            if vertices == 9 {
+                ctx.copy_buffer_region_with_renderer(renderer, &arguments, 12, &wrapping_starts, 0..8).map_err(js)?;
+            }
+            let (args, offset) = if vertices > 3 {
+                ctx.copy_buffer_region_with_renderer(renderer, &aligned_arguments, 0, &arguments, 4..20).map_err(js)?;
+                (&aligned_arguments, 0)
+            } else {
+                (&arguments, 4)
+            };
+            if suppress {
+                let predicate = device.create_occlusion_predicate().map_err(js)?;
+                ctx.begin_occlusion_predicate(&predicate).map_err(js)?;
+                ctx.end_occlusion_predicate(renderer, &predicate).map_err(js)?;
+                ctx.set_predication(Some(&predicate), false).map_err(js)?;
+            }
             ctx.begin_occlusion_query(&query).map_err(js)?;
             let reads = renderer.statistics().readbacks;
-            if asynchronous {
-                ctx.draw_instanced_indirect_with_readback(renderer, &arguments, 4).await
-            } else {
-                ctx.draw_instanced_indirect(renderer, &arguments, 4)
-            }.map_err(|err| js(format!("Numeric indirect samples {expected}: {err:?}")))?;
-            let actual_reads = renderer.statistics().readbacks - reads;
-            if actual_reads != 0 {
-                return Err(js(format!("Software indirect draw for {expected} samples mapped its arguments {actual_reads} times")));
+            ctx.draw_instanced_indirect(renderer, args, offset)
+                .map_err(|err| js(format!("Software indirect {vertices} vertices at {samples}x: {err:?}")))?;
+            if renderer.statistics().readbacks != reads {
+                return Err(js("Software indirect draw read its GPU packet back"));
             }
+            ctx.set_predication(None, false).map_err(js)?;
             ctx.end_occlusion_query(renderer, &query).map_err(js)?;
             renderer.wait().await.map_err(js)?;
             let actual = ctx.get_occlusion_query_data(&query).map_err(js)?;
             if actual != Some(expected) {
-                return Err(js(format!("Numeric indirect samples: {actual:?}, expected {expected}")));
+                return Err(js(format!("Numeric software indirect samples: {actual:?}, expected {expected}")));
             }
+            if samples != 1 {
+                ctx.resolve_texture_2d(renderer, (&resolved, 0, 0), (&multisample, 0, 0)).map_err(js)?;
+            }
+            ctx.copy_texture_2d(renderer, &staging, &resolved).map_err(js)?;
+            let map = ctx.map_texture_2d(renderer, &staging, 0, 0, MapMode::Read).await.map_err(js)?;
+            if map.bytes().unwrap()[..4] != expected_pixel {
+                return Err(js(format!("Software indirect color {:?}, expected {expected_pixel:?}", &map.bytes().unwrap()[..4])));
+            }
+            map.unmap().map_err(js)?;
         }
+        ctx.set_sampler(ShaderStage::Pixel, 2, None).map_err(js)?;
+        ctx.set_shader_resource(ShaderStage::Pixel, 4, None).map_err(js)?;
+        ctx.set_constant_buffer(ShaderStage::Pixel, 13, None).map_err(js)?;
+        ctx.set_constant_buffer(ShaderStage::Pixel, 1, None).map_err(js)?;
+        ctx.set_pixel_shader(Some(&pixel)).map_err(js)?;
+        ctx.set_compute_shader_resource(4, None).map_err(js)?;
+        ctx.set_vertex_buffer(0, Some(&buffer), 32, 0).map_err(js)?;
 
         let bytes = bytemuck::bytes_of(&vertices).repeat(129);
         let feedback = device.create_buffer(
@@ -1177,7 +1280,6 @@ impl Probe {
         ctx.set_topology(Some(Assembly::Triangles)).map_err(js)?;
         ctx.set_vertex_buffer(0, Some(&buffer), 32, 0).map_err(js)?;
         ctx.set_rasterizer_state(None).map_err(js)?;
-        use ringdx::graphics::TypedFormat;
         ctx.set_depth_stencil_state(None, 0).map_err(js)?;
         let mip_tex = device
             .create_texture_2d(

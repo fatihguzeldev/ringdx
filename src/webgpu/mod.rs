@@ -442,6 +442,20 @@ impl Renderer {
     fn gpu(&mut self, img: &Image) -> Result<GpuImage> {
         Ok(self.realize(img, false)?.gpu.clone())
     }
+    fn resident_image_format(&self, image: &Image) -> Result<wgpu::TextureFormat> {
+        let features = self.device.features();
+        let format = match image.format() {
+            PixelFormat::Typed(format) => {
+                typed::Layout::resident_format(format, features).ok_or(RenderError::Unsupported)?
+            }
+            _ => image::format(image)?,
+        };
+        if !features.contains(format.required_features()) {
+            return Err(RenderError::Unsupported);
+        }
+        Ok(format)
+    }
+
     fn realize(&mut self, img: &Image, overwrite: bool) -> Result<Rc<Resident>> {
         self.live()?;
         if img.leased() {
@@ -465,15 +479,7 @@ impl Renderer {
         if img.width() > limit || img.height() > limit {
             return Err(RenderError::Unsupported);
         }
-        let format = if let PixelFormat::Typed(format) = img.format() {
-            let features = self.device.features();
-            typed::Layout::resident_format(format, features).ok_or(RenderError::Unsupported)?
-        } else {
-            image::format(img)?
-        };
-        if !self.device.features().contains(format.required_features()) {
-            return Err(RenderError::Unsupported);
-        }
+        let format = self.resident_image_format(img)?;
         let multisampled = img.sample_count() != 1;
         let flags = format
             .guaranteed_format_features(self.device.features())

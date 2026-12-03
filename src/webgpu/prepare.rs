@@ -87,7 +87,7 @@ impl Renderer {
             let reservation = image
                 .reserve_video_memory()
                 .map_err(|_| RenderError::OutOfMemory)?;
-            let format = image::format(image)?;
+            let format = self.resident_image_format(image)?;
             let single = || {
                 image::GpuImage::new(
                     &self.device,
@@ -117,7 +117,7 @@ impl Renderer {
             prepared.push((
                 image.id(),
                 Rc::new(Resident {
-                    srgb_view: None,
+                    srgb_view: image.format().is_srgb().then(|| gpu.srgb_view()),
                     reservation,
                     owner: image.downgrade(),
                     gpu,

@@ -250,6 +250,10 @@ impl GeometryShader {
         self.shader.program.version
     }
 
+    pub(crate) fn requires_unordered_access(&self) -> bool {
+        self.shader.requires_unordered_access()
+    }
+
     pub(crate) fn uav_shader(&self) -> Option<&Shader> {
         self.shader.has_unordered_access().then_some(&self.shader)
     }

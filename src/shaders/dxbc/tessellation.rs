@@ -170,6 +170,10 @@ impl DomainShader {
         self.shader.has_unordered_access()
     }
 
+    pub(crate) fn requires_unordered_access(&self) -> bool {
+        self.shader.requires_unordered_access()
+    }
+
     pub fn sampled_resources(&self) -> super::SampledResources<'_> {
         self.shader.sampled_resources()
     }
@@ -653,7 +657,6 @@ impl HullShader {
                 && storage.is_empty()
                 && uavs.is_empty()
                 && texture_uavs.is_empty()
-                && !global_uav_fence
                 && textures.is_empty()
                 && samplers.is_empty()
                 && !uses_texture_load
@@ -738,7 +741,11 @@ impl HullShader {
     }
 
     pub(crate) fn has_unordered_access(&self) -> bool {
-        self.global_uav_fence || !self.uavs.is_empty() || !self.texture_uavs.is_empty()
+        !self.uavs.is_empty() || !self.texture_uavs.is_empty()
+    }
+
+    pub(crate) fn requires_unordered_access(&self) -> bool {
+        self.has_unordered_access() || self.global_uav_fence
     }
 
     #[cfg(target_arch = "wasm32")]

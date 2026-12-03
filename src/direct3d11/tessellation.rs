@@ -38,7 +38,7 @@ macro_rules! shader_handles {
                 self.check_tessellation()?;
                 let program = ShaderProgram::create(self, bytecode, linkage, |device, bytes| {
                     let shader = dxbc::$handle::parse(bytes).map_err(shader_error)?;
-                    if shader.has_unordered_access() && device.feature_level().is_some_and(|level| level < FeatureLevel::Level11_1) {
+                    if shader.requires_unordered_access() && device.feature_level().is_some_and(|level| level < FeatureLevel::Level11_1) {
                         return Err(Error::UNSUPPORTED);
                     }
                     Ok(Rc::new(shader))

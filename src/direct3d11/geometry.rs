@@ -183,7 +183,7 @@ impl Device {
     fn parse_geometry_shader(&self, bytecode: &[u8]) -> Result<dxbc::GeometryShader> {
         self.dxgi_device().check_live()?;
         let geometry = dxbc::GeometryShader::parse(bytecode).map_err(shader_error)?;
-        if geometry.uav_shader().is_some()
+        if geometry.requires_unordered_access()
             && self
                 .feature_level()
                 .is_some_and(|level| level < FeatureLevel::Level11_1)

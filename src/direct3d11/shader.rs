@@ -120,7 +120,7 @@ impl Device {
             .feature_level()
             .is_some_and(|level| level < super::FeatureLevel::Level11_1)
             && (shader.uses_extended_uav_slots()
-                || stage == ShaderStage::Vertex && shader.has_unordered_access())
+                || stage == ShaderStage::Vertex && shader.requires_unordered_access())
         {
             return Err(Error::UNSUPPORTED);
         }

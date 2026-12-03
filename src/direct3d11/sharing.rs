@@ -763,6 +763,63 @@ mod tests {
     }
 
     #[test]
+    fn nt_shared_deferred_updates_check_handle_rights_and_current_mutex_owner() {
+        let (mut renderer, creator, consumer, shares, original) = setup();
+        let bytes = [1, 2, 3, 4];
+
+        for access in [SharedResourceAccess::READ, SharedResourceAccess::READ_WRITE] {
+            let mut source = creator.create_texture_2d(original.desc(), None).unwrap();
+            shares.enable_nt_sharing(&mut source).unwrap();
+            let handle = shares
+                .create_resource_handle(&source, access, None)
+                .unwrap();
+            let alias = shares
+                .open_resource_handle(&consumer, handle.token())
+                .unwrap();
+            let mut recording = consumer.create_deferred_context().unwrap();
+            recording
+                .update_texture_2d(
+                    &alias,
+                    0,
+                    None,
+                    TextureData {
+                        bytes: &bytes,
+                        row_pitch: 4,
+                    },
+                )
+                .unwrap();
+            let commands = recording.finish_command_list().unwrap();
+            let context = consumer.immediate_context();
+            let mutex = alias.keyed_mutex().unwrap();
+
+            if access.writable() {
+                assert_eq!(
+                    context.execute_command_list(&mut renderer, &commands),
+                    Err(Error::INVALID_CALL)
+                );
+            }
+            mutex.try_acquire(0).unwrap();
+            let (expected, contents) = if access.writable() {
+                (Ok(()), bytes)
+            } else {
+                (Err(Error(0x8007_0005)), [0; 4])
+            };
+            assert_eq!(
+                context.execute_command_list(&mut renderer, &commands),
+                expected
+            );
+            assert_eq!(
+                source
+                    .image()
+                    .try_read(|data| <[u8; 4]>::try_from(data).unwrap())
+                    .unwrap(),
+                contents
+            );
+            mutex.release(&mut renderer, 0).unwrap();
+        }
+    }
+
+    #[test]
     fn gdi_eligibility_follows_a_writable_shared_backing() {
         let (_, a, b, registry, original) = setup();
         let mut texture = a.create_texture_2d(original.desc(), None).unwrap();

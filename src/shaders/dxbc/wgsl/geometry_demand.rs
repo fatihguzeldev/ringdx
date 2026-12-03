@@ -139,15 +139,12 @@ pub(in crate::shaders::dxbc) fn passthrough_stream_output(
     {
         return None;
     }
-    let (arity, mapping) = match input {
-        InputTopology::Regular(Assembly::Points) => (1, [0, 0, 0]),
-        InputTopology::Regular(Assembly::Lines | Assembly::LineStrip) => (2, [0, 1, 0]),
-        InputTopology::Regular(Assembly::Triangles | Assembly::TriangleStrip) => (3, [0, 1, 2]),
-        InputTopology::Adjacency(Adjacency::LineList | Adjacency::LineStrip) => (2, [1, 2, 0]),
+    let (arity, corner) = match input {
+        InputTopology::Adjacency(Adjacency::LineList | Adjacency::LineStrip) => (2, "i + 1u"),
         InputTopology::Adjacency(Adjacency::TriangleList | Adjacency::TriangleStrip) => {
-            (3, [0, 2, 4])
+            (3, "i * 2u")
         }
-        InputTopology::Patch(_) => return None,
+        _ => (input.input_corners(), "i"),
     };
     let registers =
         crate::shaders::dxbc::tokens::register_count(&vertex.program.declared_outputs).max(1);
@@ -158,7 +155,6 @@ pub(in crate::shaders::dxbc) fn passthrough_stream_output(
     emit_ia_shape(&mut source, input);
     emit_ia_walk(&mut source);
     let input_array = (input.input_corners() * registers).max(1);
-    let [first, second, third] = mapping;
     writeln!(
         source,
         "
@@ -169,14 +165,16 @@ alias DemandOutputs = array<vec4u, {registers}>;
 var<private> geom_input: array<vec4u, {input_array}>;
 
 fn dx_demand_geometry(primitive: u32, instance: u32) {{
-    const corners = array<u32, 3>({first}u, {second}u, {third}u);
+    let bytes = dx_capture_reserve_primitive(0u, dx_geom_arity);
+    if all(bytes == vec4u()) {{ return; }}
     for (var i = 0u; i < dx_geom_arity; i++) {{
         var outputs: DemandOutputs;
         for (var slot = 0u; slot < {registers}u; slot++) {{
-            outputs[slot] = geom_input[corners[i] * {registers}u + slot];
+            outputs[slot] = geom_input[({corner}) * {registers}u + slot];
         }}
-        _ = geom_emit(0u, i, 0u, i == 0u, &outputs);
+        dx_capture_vertex(outputs, i, 0u);
     }}
+    dx_capture_commit_primitive(0u, bytes);
 }}"
     )
     .unwrap();

@@ -65,6 +65,34 @@ fn dx_capture_vertex(vertex: DemandOutputs, corner: u32, stream: u32) {
     }
 }
 
+fn dx_capture_reserve_primitive(stream: u32, arity: u32) -> vec4u {
+    let streams = vec4u(dx_capture_layout.fields_per_target[0].z, dx_capture_layout.fields_per_target[1].z,
+        dx_capture_layout.fields_per_target[2].z, dx_capture_layout.fields_per_target[3].z);
+    let bytes = select(vec4u(), dx_capture_layout.strides, streams == vec4u(stream)) * arity;
+    if all(bytes == vec4u()) { return bytes; }
+    dx_capture_result.needed[stream] = dx_capture_add(dx_capture_result.needed[stream], vec2u(1u, 0u));
+    var blocked = false;
+    for (var slot = 0u; slot < 4u; slot++) {
+        if bytes[slot] == 0u { continue; }
+        let cursor = dx_capture_result.cursors[slot];
+        let capacity = dx_capture_layout.capacities[slot];
+        let available = capacity - min(cursor.x, capacity);
+        if available < bytes[slot] {
+            dx_capture_result.cursors[slot].y = 1u;
+            blocked = true;
+        }
+        blocked = blocked || cursor.y != 0u;
+    }
+    return select(bytes, vec4u(), blocked);
+}
+
+fn dx_capture_commit_primitive(stream: u32, bytes: vec4u) {
+    for (var slot = 0u; slot < 4u; slot++) {
+        dx_capture_result.cursors[slot].x += bytes[slot];
+    }
+    dx_capture_result.written[stream] = dx_capture_add(dx_capture_result.written[stream], vec2u(1u, 0u));
+}
+
 fn geom_finish(_invocation: u32, _count: u32) {}
 
 fn geom_emit(
@@ -77,26 +105,8 @@ fn geom_emit(
         if dx_capture_has_geometry && dx_capture_layout.index.w != 0u {
             dx_capture_statistic(4u, vec2u(1u, 0u));
         }
-        let streams = vec4u(dx_capture_layout.fields_per_target[0].z, dx_capture_layout.fields_per_target[1].z,
-            dx_capture_layout.fields_per_target[2].z, dx_capture_layout.fields_per_target[3].z);
-        let strides = select(vec4u(), dx_capture_layout.strides, streams == vec4u(stream));
-        if all(strides == vec4u()) { return count + 1u; }
-        dx_capture_result.needed[stream] =
-            dx_capture_add(dx_capture_result.needed[stream], vec2u(1u, 0u));
-        let bytes = strides * dx_geom_arity;
-        var blocked = false;
-        for (var slot = 0u; slot < 4u; slot++) {
-            if bytes[slot] == 0u { continue; }
-            let cursor = dx_capture_result.cursors[slot];
-            let capacity = dx_capture_layout.capacities[slot];
-            let available = capacity - min(cursor.x, capacity);
-            if available < bytes[slot] {
-                dx_capture_result.cursors[slot].y = 1u;
-                blocked = true;
-            }
-            blocked = blocked || cursor.y != 0u;
-        }
-        if !blocked {
+        let bytes = dx_capture_reserve_primitive(stream, dx_geom_arity);
+        if any(bytes != vec4u()) {
             if dx_geom_arity == 3u {
                 dx_capture_vertex(dx_capture_earlier, 0u, stream);
                 if (dx_capture_length & 1u) == 0u {
@@ -110,11 +120,7 @@ fn geom_emit(
                 if dx_geom_arity == 2u { dx_capture_vertex(dx_capture_previous, 0u, stream); }
                 dx_capture_vertex(*values, dx_geom_arity - 1u, stream);
             }
-            for (var slot = 0u; slot < 4u; slot++) {
-                dx_capture_result.cursors[slot].x += bytes[slot];
-            }
-            dx_capture_result.written[stream] =
-                dx_capture_add(dx_capture_result.written[stream], vec2u(1u, 0u));
+            dx_capture_commit_primitive(stream, bytes);
         }
     }
     if dx_geom_arity == 3u { dx_capture_earlier = dx_capture_previous; }

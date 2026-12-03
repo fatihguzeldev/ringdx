@@ -55,7 +55,7 @@ fn capture_stream_output() {
     let instances = dx_capture_result.arguments[1];
     let count = dx_geom_count(vertices);
     if instances == 0u || vertices == 0u
-        || (count == 0u && (dx_capture_layout.index.y == 0u || dx_capture_layout.index.w == 0u)) {
+        || (count == 0u && dx_capture_layout.index.w == 0u) {
         return;
     }
     let limit = 0xffffffffu;
@@ -71,7 +71,7 @@ fn capture_stream_output() {
                 dx_geom_assemble(primitive, instance, count);
                 dx_capture_primitive(primitive);
             }
-            dx_capture_measure(count * dx_geom_step + dx_geom_overlap, count);
+            dx_capture_measure(vertices, count);
         }
     }
     dx_capture_state = dx_capture_result;

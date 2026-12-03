@@ -592,6 +592,99 @@ async fn verify_stream_output_formats(
 
 #[wasm_bindgen]
 impl Probe {
+    pub async fn verify_opaque_null_patch_stream_output(&mut self, map_requests: &js_sys::Function) -> Result<(), JsValue> {
+        use ringdx::{
+            direct3d11::{BufferBind, BufferDesc, BufferLayout, BufferUsage, CpuAccess, Device, InputElement, MapMode,
+                StreamOutputElement, StreamOutputTarget},
+            dxgi::{AdapterDesc, Factory},
+            graphics::{modern::VertexFormat, programmable::IndexWidth},
+        };
+        let renderer = &mut self.renderer;
+        let factory = Factory::new(vec![AdapterDesc::new(105)]).map_err(js)?;
+        let device = Device::new(factory.enum_adapter(0).map_err(js)?, renderer);
+        let context = device.immediate_context();
+        let bytecode = modern_shader_bytes::geometry_vertex_shader();
+        let vertex = device.create_vertex_shader(&bytecode).map_err(js)?;
+        let capture = device.create_geometry_shader_with_stream_output(&bytecode, &[
+            StreamOutputElement { semantic: Some("COLOR"), semantic_index: 0, first_component: 0, components: 1, output_slot: 0 },
+        ], &[4], false).map_err(js)?;
+        let input = device.create_input_layout(&[
+            InputElement { semantic: "POSITION", semantic_index: 0, slot: 0, offset: 0, format: VertexFormat::Float3, per_instance: false },
+            InputElement { semantic: "COLOR", semantic_index: 0, slot: 0, offset: 12, format: VertexFormat::Float4, per_instance: false },
+        ], &vertex).map_err(js)?;
+        let initial = 0x8123_4567u32;
+        let controls: [[f32; 7]; 32] = std::array::from_fn(|i| [0., 0., 0.5, (i+1) as f32, 0., 0., 1.]);
+        let indices: Vec<_> = [99u16, 0, 1, u16::MAX].into_iter().chain(0..32).chain([0, 1]).collect();
+        let immutable = |bytes: &[u8], bind| device.create_buffer(BufferDesc {
+            byte_width: bytes.len() as u32, bind, usage: BufferUsage::Immutable,
+        }, Some(bytes)).map_err(js);
+        let source = immutable(bytemuck::bytes_of(&controls), BufferBind::VERTEX)?;
+        let indices = immutable(bytemuck::cast_slice(&indices), BufferBind::INDEX)?;
+        context.set_vertex_shader(Some(&vertex)).map_err(js)?;
+        context.set_geometry_shader(Some(&capture)).map_err(js)?;
+        context.set_input_layout(Some(&input)).map_err(js)?;
+        context.set_vertex_buffer(0, Some(&source), 28, 0).map_err(js)?;
+        context.set_patch_topology(Some(32)).map_err(js)?;
+        let maps = || map_requests.call0(&JsValue::UNDEFINED).map(|value| value.as_f64());
+        for (indexed, count, capacity, accepted, patches, written) in [
+            (false, 32, 32, 32, 1, 1), (true, 37, 32, 36, 1, 1), (false, 32, 31, 32, 1, 0),
+            (false, 3, 32, 3, 0, 0),
+        ] {
+            let feedback_desc = BufferDesc { byte_width: capacity * 4,
+                bind: BufferBind::STREAM_OUTPUT, usage: BufferUsage::Default };
+            let output = device.create_buffer(feedback_desc,
+                Some(bytemuck::cast_slice(&vec![initial; capacity as usize]))).map_err(js)?;
+            let staging = device.create_buffer(BufferDesc { bind: BufferBind(0),
+                usage: BufferUsage::Staging(CpuAccess::Read), ..feedback_desc }, None).map_err(js)?;
+            context.set_index_buffer(indexed.then_some(&indices), IndexWidth::U16, 0).map_err(js)?;
+            let words = [0u32, 1, u32::from(indexed), 0, 0];
+            let arguments = device.create_indirect_buffer(BufferDesc {
+                byte_width: if indexed { 20 } else { 16 }, bind: BufferBind::UNORDERED_ACCESS, usage: BufferUsage::Default,
+            }, Some(BufferLayout::Structured { stride: 4 }), Some(bytemuck::cast_slice(&words[..4 + usize::from(indexed)]))).map_err(js)?;
+            let first_word = device.create_buffer_unordered_access_view(&arguments, 0..1).map_err(js)?;
+            let produce = device.create_compute_shader(&modern_shader_bytes::compute_add_structured_word(count)).map_err(js)?;
+            context.set_compute_shader(Some(&produce)).map_err(js)?;
+            context.set_compute_unordered_access_view(0, Some(&first_word)).map_err(js)?;
+            context.dispatch(renderer, [1, 1, 1]).map_err(js)?;
+            context.set_compute_unordered_access_view(0, None).map_err(js)?;
+            context.set_stream_output_targets(&[Some(StreamOutputTarget { buffer: &output, offset: 0 })]).map_err(js)?;
+            let stream = device.create_stream_output_statistics(None).map_err(js)?;
+            let pipe = device.create_pipeline_statistics_query().map_err(js)?;
+            context.begin_stream_output_statistics(&stream).map_err(js)?;
+            context.begin_pipeline_statistics(&pipe).map_err(js)?;
+            let reads = renderer.statistics().readbacks;
+            let before = maps()?;
+            if indexed {
+                context.draw_indexed_instanced_indirect_with_readback(renderer, &arguments, 0).await
+            } else {
+                context.draw_instanced_indirect_with_readback(renderer, &arguments, 0).await
+            }.map_err(js)?;
+            context.end_stream_output_statistics(renderer, &stream).map_err(js)?;
+            context.end_pipeline_statistics(renderer, &pipe).map_err(js)?;
+            context.set_stream_output_targets(&[]).map_err(js)?;
+            renderer.wait().await.map_err(js)?;
+            if reads != renderer.statistics().readbacks || before != maps()? {
+                return Err(js(format!("NULL GS patch indexed={indexed} count={count} mapped GPU state")));
+            }
+            let stream = observe_query(renderer, || context.get_stream_output_statistics_data(&stream)).await?;
+            let pipe = observe_query(renderer, || context.get_pipeline_statistics(&pipe)).await?;
+            if stream.is_none_or(|s| s.primitives_written != written || s.primitives_storage_needed != patches)
+                || pipe.is_none_or(|p| p.ia_vertices != accepted || p.ia_primitives != patches
+                    || p.vs_invocations != patches * 32 || p.gs_invocations != 0 || p.ps_invocations != 0)
+            {
+                return Err(js(format!("NULL GS patch {count} into {capacity} counters: {stream:?}, {pipe:?}")));
+            }
+            context.copy_buffer_with_renderer(renderer, &staging, &output).map_err(js)?;
+            let map = context.map_buffer_with_renderer(renderer, &staging, MapMode::Read).await.map_err(js)?;
+            let expected: Vec<_> = (1..=capacity).map(|vertex| if written != 0 { (vertex as f32).to_bits() } else { initial }).collect();
+            if map.bytes().unwrap() != bytemuck::cast_slice(&expected) {
+                return Err(js(format!("NULL GS patch {count} into {capacity} output: {:?}", map.bytes())));
+            }
+            map.unmap().map_err(js)?;
+        }
+        Ok(())
+    }
+
     pub async fn verify_opaque_null_tessellation_stream_output(&mut self, map_requests: &js_sys::Function) -> Result<(), JsValue> {
         use ringdx::{
             direct3d11::{BufferBind, BufferDesc, BufferLayout, BufferUsage, CpuAccess, DepthStencilDesc, Device, InputElement, MapMode,

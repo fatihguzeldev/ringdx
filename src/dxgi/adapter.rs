@@ -1,5 +1,5 @@
 use super::swap_chain::present::PendingPresents;
-use super::{Error, Monitor, MonitorDesc, Result};
+use super::{Error, Monitor, MonitorDesc, Result, monitor::OutputState};
 use crate::graphics::{DeviceLoss, DeviceLossReason, Renderer};
 use std::{
     cell::{Cell, RefCell},
@@ -147,6 +147,7 @@ impl AdapterSnapshot {
 struct Snapshot {
     generation: u64,
     adapters: Vec<AdapterSnapshot>,
+    live_outputs: HashMap<(u64, u64), Rc<RefCell<OutputState>>>,
 }
 
 impl Snapshot {
@@ -184,7 +185,32 @@ impl Snapshot {
         Ok(Self {
             generation,
             adapters,
+            live_outputs: HashMap::new(),
         })
+    }
+
+    fn prepare_output_states(&mut self, previous: Option<&Self>) -> Result<()> {
+        for adapter in &self.adapters {
+            let outputs = adapter.outputs.as_deref().unwrap_or_default();
+            self.live_outputs
+                .try_reserve(outputs.len())
+                .map_err(|_| Error::OUT_OF_MEMORY)?;
+            for output in outputs.iter().filter(|output| output.attached_to_desktop) {
+                let key = (adapter.desc.luid, output.handle);
+                let state = previous.and_then(|snapshot| snapshot.live_outputs.get(&key));
+                self.live_outputs
+                    .insert(key, state.cloned().unwrap_or_default());
+            }
+        }
+        Ok(())
+    }
+
+    fn retire_outputs_except(&self, replacement: &Self) {
+        for (key, state) in &self.live_outputs {
+            if !replacement.live_outputs.contains_key(key) {
+                state.borrow_mut().retire();
+            }
+        }
     }
 
     fn last_luid(&self) -> u64 {
@@ -206,7 +232,8 @@ pub struct AdapterRegistry(Rc<RegistryState>);
 
 impl AdapterRegistry {
     pub fn new(adapters: Vec<AdapterSnapshot>) -> Result<Self> {
-        let snapshot = Snapshot::checked(adapters, 1)?;
+        let mut snapshot = Snapshot::checked(adapters, 1)?;
+        snapshot.prepare_output_states(None)?;
         Ok(Self(Rc::new(RegistryState {
             last_luid: Cell::new(snapshot.last_luid()),
             current: RefCell::new(Rc::new(snapshot)),
@@ -230,8 +257,10 @@ impl AdapterRegistry {
             .generation
             .checked_add(1)
             .ok_or(Error::OUT_OF_MEMORY)?;
-        let next = Snapshot::checked(adapters, generation)?;
+        let mut next = Snapshot::checked(adapters, generation)?;
         if next.adapters != current.adapters {
+            next.prepare_output_states(Some(&current))?;
+            current.retire_outputs_except(&next);
             self.0
                 .last_luid
                 .set(self.0.last_luid.get().max(next.last_luid()));
@@ -422,6 +451,14 @@ impl Adapter {
         self.index == other.index && self.factory.same_object(&other.factory)
     }
 
+    pub(crate) fn same_session(&self, other: &Self) -> bool {
+        self.factory.same_object(&other.factory)
+            || matches!(
+                (&self.factory.0.registry, &other.factory.0.registry),
+                (Some(a), Some(b)) if Rc::ptr_eq(&a.0, &b.0)
+            )
+    }
+
     pub(crate) fn monitor(&self, handle: u64) -> Rc<Monitor> {
         let mut known = self.factory.0.monitors.borrow_mut();
         let key = (self.index, handle);
@@ -429,7 +466,21 @@ impl Adapter {
             return monitor;
         }
         known.retain(|_, owner| owner.strong_count() != 0);
-        let monitor = Rc::new(Monitor::new(self.clone(), handle));
+        let state = self
+            .factory
+            .0
+            .snapshot
+            .live_outputs
+            .get(&(self.desc().luid, handle))
+            .cloned()
+            .unwrap_or_else(|| {
+                let mut state = OutputState::default();
+                if self.factory.has_output_snapshot() {
+                    state.retire();
+                }
+                Rc::new(RefCell::new(state))
+            });
+        let monitor = Rc::new(Monitor::with_state(self.clone(), handle, state));
         known.insert(key, Rc::downgrade(&monitor));
         monitor
     }
@@ -451,6 +502,14 @@ struct DeviceState {
 #[derive(Clone)]
 pub struct Device(Rc<DeviceState>);
 
+pub(crate) struct WeakDevice(Weak<DeviceState>);
+
+impl WeakDevice {
+    pub(crate) fn upgrade(&self) -> Option<Device> {
+        self.0.upgrade().map(Device)
+    }
+}
+
 impl Device {
     pub fn new(adapter: Adapter, renderer: &impl Renderer) -> Self {
         let backend = renderer.device_loss();
@@ -466,6 +525,10 @@ impl Device {
 
     pub fn adapter(&self) -> &Adapter {
         &self.0.adapter
+    }
+
+    pub(crate) fn downgrade(&self) -> WeakDevice {
+        WeakDevice(Rc::downgrade(&self.0))
     }
 
     pub fn gpu_thread_priority(&self) -> i32 {
@@ -780,5 +843,59 @@ mod tests {
             Err(Error::DEVICE_REMOVED)
         );
         assert_eq!(device.maximum_frame_latency(), 3);
+    }
+
+    #[test]
+    fn output_claims_share_registry_state_and_survive_only_its_live_generation() {
+        let desc = AdapterDesc::new(51);
+        let first = AdapterSnapshot::new(desc, vec![output(51, 10)]);
+        let registry = AdapterRegistry::new(vec![first.clone()]).unwrap();
+        let a = registry.create_factory().enum_adapter(0).unwrap();
+        let b = registry.create_factory().enum_adapter(0).unwrap();
+        let ma = a.enum_output(0).unwrap();
+        let mb = b.enum_output(0).unwrap();
+        assert!(!Rc::ptr_eq(&ma, &mb));
+        let g1 = Device::new(a, &Cpu::default());
+        let g2 = Device::new(b, &Cpu::default());
+        let foreign = AdapterRegistry::new(vec![first.clone()]).unwrap();
+        let gd = Device::new(
+            foreign.create_factory().enum_adapter(0).unwrap(),
+            &Cpu::default(),
+        );
+        assert_eq!(ma.take_ownership(&gd), Err(Error::INVALID_CALL));
+        ma.take_ownership(&g1).unwrap();
+        assert_eq!(mb.take_ownership(&g2), Err(Error::NOT_CURRENTLY_AVAILABLE));
+
+        let mut changed = output(51, 10);
+        changed.desktop_rect[2] = 800;
+        registry
+            .publish(vec![AdapterSnapshot::new(desc, vec![changed])])
+            .unwrap();
+        let mc = registry
+            .create_factory()
+            .enum_adapter(0)
+            .unwrap()
+            .enum_output(0)
+            .unwrap();
+        assert_eq!(mc.take_ownership(&g2), Err(Error::NOT_CURRENTLY_AVAILABLE));
+        assert_eq!(mb.adapter.snapshot_monitor(10), Some(output(51, 10)));
+
+        registry
+            .publish(vec![AdapterSnapshot::new(desc, vec![])])
+            .unwrap();
+        assert_eq!(mb.take_ownership(&g2), Err(Error::NOT_CURRENTLY_AVAILABLE));
+        registry.publish(vec![first]).unwrap();
+        let md = registry
+            .create_factory()
+            .enum_adapter(0)
+            .unwrap()
+            .enum_output(0)
+            .unwrap();
+        md.take_ownership(&g2).unwrap();
+        assert_eq!(mb.take_ownership(&g2), Err(Error::NOT_CURRENTLY_AVAILABLE));
+        let weak = g2.downgrade();
+        drop(g2);
+        assert!(weak.upgrade().is_none());
+        md.take_ownership(&g1).unwrap();
     }
 }

@@ -18,6 +18,29 @@ use std::{
 mod nt;
 pub use nt::{SharedResourceAccess, SharedResourceHandle};
 
+pub(super) const RESTRICTED_CONTENT: u32 = 0x1000;
+pub(super) const SHARED_RESOURCE_RESTRICTIONS: u32 = 0x2000 | 0x4000;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ShareKind {
+    Legacy,
+    Keyed,
+    Nt,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct ShareRestrictions {
+    owner: u64,
+    flags: u32,
+}
+
+impl ShareRestrictions {
+    pub(super) fn from_misc(owner: u64, misc: u32) -> Option<Self> {
+        let flags = misc & SHARED_RESOURCE_RESTRICTIONS;
+        (flags != 0).then_some(Self { owner, flags })
+    }
+}
+
 #[derive(Clone, Default)]
 pub struct SharedTextures {
     legacy: Rc<RefCell<HashMap<SharedToken, SharedHandle>>>,
@@ -45,31 +68,29 @@ pub(super) struct SharedTexture {
     adapter: dxgi::Adapter,
     backend: Option<DeviceLoss>,
     nt_exported: Option<Cell<bool>>,
+    restrictions: Option<ShareRestrictions>,
+}
+
+impl SharedTexture {
+    fn check_process(&self, process: Option<u64>) -> Result<()> {
+        if self.restrictions.is_some_and(|r| process != Some(r.owner)) {
+            return Err(Error(0x8007_0005));
+        }
+        Ok(())
+    }
 }
 
 impl SharedTextures {
     pub fn export(&self, texture: &mut Texture2D) -> Result<()> {
-        self.check_or_export(texture, false, false, true)
+        self.check_or_export(texture, ShareKind::Legacy, None, true)
     }
 
     pub fn export_keyed(&self, texture: &mut Texture2D) -> Result<()> {
-        self.check_or_export(texture, true, false, true)
-    }
-
-    pub(super) fn validate_export(&self, texture: &mut Texture2D) -> Result<()> {
-        self.check_or_export(texture, false, false, false)
-    }
-
-    pub(super) fn validate_keyed_export(&self, texture: &mut Texture2D) -> Result<()> {
-        self.check_or_export(texture, true, false, false)
+        self.check_or_export(texture, ShareKind::Keyed, None, true)
     }
 
     pub fn enable_nt_sharing(&self, texture: &mut Texture2D) -> Result<()> {
-        self.check_or_export(texture, true, true, true)
-    }
-
-    pub(super) fn validate_nt_sharing(&self, texture: &mut Texture2D) -> Result<()> {
-        self.check_or_export(texture, true, true, false)
+        self.check_or_export(texture, ShareKind::Nt, None, true)
     }
 
     #[cfg(test)]
@@ -77,15 +98,17 @@ impl SharedTextures {
         self.legacy.borrow().len()
     }
 
-    fn check_or_export(
+    pub(super) fn check_or_export(
         &self,
         texture: &mut Texture2D,
-        keyed: bool,
-        nt: bool,
+        kind: ShareKind,
+        restrictions: Option<ShareRestrictions>,
         export: bool,
     ) -> Result<()> {
         let device = texture.device.dxgi_device();
         device.check_live()?;
+        let keyed = kind != ShareKind::Legacy;
+        let nt = kind == ShareKind::Nt;
         let extended = nt || texture.device.feature_level() == Some(FeatureLevel::Level11_1);
         let dimension = texture.dimension();
         let layers = texture.array_size();
@@ -141,6 +164,7 @@ impl SharedTextures {
             adapter: device.adapter().clone(),
             backend: device.backend().cloned(),
             nt_exported: nt.then(Cell::default),
+            restrictions,
         });
         if let Some(keyed) = &shared.keyed {
             texture.device.context_state().track_keyed(keyed)?;
@@ -184,6 +208,15 @@ impl SharedTextures {
     }
 
     pub fn open(&self, device: &Device, token: SharedToken) -> Result<Option<Texture2D>> {
+        self.open_for_process(device, token, None)
+    }
+
+    pub(super) fn open_for_process(
+        &self,
+        device: &Device,
+        token: SharedToken,
+        process: Option<u64>,
+    ) -> Result<Option<Texture2D>> {
         let Some((shared, read_only)) = self.legacy.borrow().get(&token).and_then(|entry| {
             entry
                 .backing
@@ -199,6 +232,7 @@ impl SharedTextures {
             return Err(Error::INVALID_ARGUMENT);
         }
         dxgi.check_backend(shared.backend.as_ref())?;
+        shared.check_process(process)?;
         if let Some(keyed) = &shared.keyed {
             device.context_state().track_keyed(keyed)?;
         }
@@ -214,6 +248,17 @@ impl SharedTextures {
 }
 
 impl Texture2D {
+    pub(super) fn shared_restriction_flags(&self) -> u32 {
+        match &self.storage {
+            TextureStorage::Owned(allocation) => allocation
+                .shared
+                .as_ref()
+                .and_then(|share| share.restrictions)
+                .map_or(0, |restrictions| restrictions.flags),
+            _ => 0,
+        }
+    }
+
     pub fn shares_nt_backing(&self) -> bool {
         matches!(&self.storage, TextureStorage::Owned(allocation)
             if allocation.shared.as_ref().is_some_and(|shared| shared.nt_exported.is_some()))

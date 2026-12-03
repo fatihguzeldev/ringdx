@@ -135,11 +135,18 @@ impl Process {
             let access =
                 SharedResourceAccess::from_raw(args.u32(1)).ok_or(Error::INVALID_ARGUMENT)?;
             let name = read_name(host, args[0], super::NOT_IMPLEMENTED)?;
-            self.shared_textures
-                .open_resource_by_name(device, &name, access)?
+            self.shared_textures.open_resource_by_name_for_process(
+                device,
+                &name,
+                access,
+                Some(self.process_id),
+            )?
         } else {
-            self.shared_textures
-                .open_resource_handle(device, SharedToken(args[0]))?
+            self.shared_textures.open_resource_handle_for_process(
+                device,
+                SharedToken(args[0]),
+                Some(self.process_id),
+            )?
         };
         self.output(host, args[offset + 1], Object::Texture2D(texture), iid)?;
         Ok(0)

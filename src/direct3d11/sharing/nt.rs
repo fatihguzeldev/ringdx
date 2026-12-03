@@ -153,6 +153,15 @@ impl SharedTextures {
     }
 
     pub fn open_resource_handle(&self, device: &Device, token: SharedToken) -> Result<Texture2D> {
+        self.open_resource_handle_for_process(device, token, None)
+    }
+
+    pub(in crate::direct3d11) fn open_resource_handle_for_process(
+        &self,
+        device: &Device,
+        token: SharedToken,
+        process: Option<u64>,
+    ) -> Result<Texture2D> {
         let (backing, access) = {
             let entries = self.named.0.borrow();
             let share = entries
@@ -162,7 +171,7 @@ impl SharedTextures {
                 .ok_or(dxgi::Error::INVALID_HANDLE)?;
             (Rc::clone(&share.backing), share.access)
         };
-        Self::open_nt_backing(device, backing, access)
+        Self::open_nt_backing(device, backing, access, process)
     }
 
     pub fn open_resource_by_name(
@@ -170,6 +179,16 @@ impl SharedTextures {
         device: &Device,
         name: &[u16],
         access: SharedResourceAccess,
+    ) -> Result<Texture2D> {
+        self.open_resource_by_name_for_process(device, name, access, None)
+    }
+
+    pub(in crate::direct3d11) fn open_resource_by_name_for_process(
+        &self,
+        device: &Device,
+        name: &[u16],
+        access: SharedResourceAccess,
+        process: Option<u64>,
     ) -> Result<Texture2D> {
         validate_name(name)?;
         let backing = {
@@ -185,13 +204,14 @@ impl SharedTextures {
             }
             Rc::clone(&share.backing)
         };
-        Self::open_nt_backing(device, backing, access)
+        Self::open_nt_backing(device, backing, access, process)
     }
 
     fn open_nt_backing(
         device: &Device,
         backing: Rc<SharedTexture>,
         access: SharedResourceAccess,
+        process: Option<u64>,
     ) -> Result<Texture2D> {
         let dxgi = device.dxgi_device();
         if !dxgi.adapter().same_session(&backing.adapter)
@@ -200,6 +220,7 @@ impl SharedTextures {
             return Err(Error::INVALID_ARGUMENT);
         }
         dxgi.check_backend(backing.backend.as_ref())?;
+        backing.check_process(process)?;
         if let Some(keyed) = &backing.keyed {
             device.context_state().track_keyed(keyed)?;
         }

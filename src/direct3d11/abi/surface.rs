@@ -154,7 +154,11 @@ impl Process {
             .map_err(|_| Error::OUT_OF_MEMORY)?;
         for _ in 0..count {
             let texture = if let Some(token) = shared {
-                let texture = match self.shared_textures.open(device, token)? {
+                let texture = match self.shared_textures.open_for_process(
+                    device,
+                    token,
+                    Some(self.process_id),
+                )? {
                     Some(texture) => texture,
                     None => device.open_shared_resource(
                         host.legacy_shared_resources()

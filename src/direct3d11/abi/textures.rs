@@ -7,7 +7,9 @@ use crate::{
     direct3d11::{
         AttachmentState, BufferUsage, DepthTextureFormat, Device, Texture1DDesc, Texture2D,
         Texture2DDesc, Texture3DDesc, TextureBind, TextureData, TextureResource, TextureStorage,
-        TextureUsage, VolumeData, queries, texture::ColorFamily,
+        TextureUsage, VolumeData, queries,
+        sharing::{RESTRICTED_CONTENT, SHARED_RESOURCE_RESTRICTIONS, ShareKind, ShareRestrictions},
+        texture::ColorFamily,
     },
     graphics::{
         PixelFormat,
@@ -46,7 +48,7 @@ impl Process {
         }
         let generate_mips = descriptor.generate_mips()?;
         let resource_clamp = descriptor.resource_clamp()?;
-        let sharing = descriptor.options().0 & (SHARED | NT_KEYED);
+        let sharing = descriptor.options().0 & (SHARED | NT_KEYED | SHARED_RESOURCE_RESTRICTIONS);
         let gdi_compatible = descriptor.options().0 & GDI_COMPATIBLE != 0;
         if gdi_compatible && !host.dxgi_gdi_available() {
             return Err(crate::dxgi::Error::UNSUPPORTED.into());
@@ -73,7 +75,10 @@ impl Process {
                 ..
             }) => {
                 if typeless_depth.is_some() && !staging_depth {
-                    if misc & !(4 | SHARED | RESOURCE_CLAMP | NT_KEYED) != 0 {
+                    if misc
+                        & !(4 | SHARED | RESOURCE_CLAMP | NT_KEYED | SHARED_RESOURCE_RESTRICTIONS)
+                        != 0
+                    {
                         return Err(Error::UNSUPPORTED);
                     }
                     let mut texture = device.create_typeless_depth_texture_2d_with_pattern(
@@ -155,16 +160,17 @@ impl Process {
             let Object::Texture2D(texture) = &mut object else {
                 unreachable!()
             };
-            match (sharing, address == 0) {
-                (NT_KEYED, true) => self.shared_textures.validate_nt_sharing(texture)?,
-                (NT_KEYED, false) => self.shared_textures.enable_nt_sharing(texture)?,
-                (SHARED_KEYED_MUTEX, true) => {
-                    self.shared_textures.validate_keyed_export(texture)?
-                }
-                (SHARED_KEYED_MUTEX, false) => self.shared_textures.export_keyed(texture)?,
-                (_, true) => self.shared_textures.validate_export(texture)?,
-                (_, false) => self.shared_textures.export(texture)?,
+            let kind = match sharing & (SHARED | NT_KEYED) {
+                NT_KEYED => ShareKind::Nt,
+                SHARED_KEYED_MUTEX => ShareKind::Keyed,
+                _ => ShareKind::Legacy,
             };
+            self.shared_textures.check_or_export(
+                texture,
+                kind,
+                ShareRestrictions::from_misc(self.process_id, sharing),
+                address != 0,
+            )?;
         }
         self.publish_texture(host, address, object)
     }
@@ -461,6 +467,7 @@ impl Process {
                 };
                 let misc = cube
                     | sharing
+                    | texture.shared_restriction_flags()
                     | (u32::from(texture.shares_nt_backing()) * SHARED_NTHANDLE)
                     | (u32::from(texture.is_gdi_compatible()) * GDI_COMPATIBLE)
                     | match &texture.storage {
@@ -870,9 +877,26 @@ fn read_2d(host: &impl Host, address: u64) -> Result<Two> {
     if misc & SHARED_NTHANDLE != 0 && misc & SHARED_KEYED_MUTEX == 0 {
         return Err(Error::INVALID_ARGUMENT);
     }
-    if misc & !(4 | GENERATE_MIPS | SHARED | RESOURCE_CLAMP | NT_KEYED | GDI_COMPATIBLE) != 0
-        || misc & SHARED != 0 && misc & !GDI_COMPATIBLE != SHARED
+    if misc & SHARED_RESOURCE_RESTRICTIONS != 0 && misc & (SHARED | SHARED_KEYED_MUTEX) == 0 {
+        return Err(Error::INVALID_ARGUMENT);
+    }
+    if misc
+        & !(4
+            | GENERATE_MIPS
+            | SHARED
+            | RESOURCE_CLAMP
+            | NT_KEYED
+            | GDI_COMPATIBLE
+            | RESTRICTED_CONTENT
+            | SHARED_RESOURCE_RESTRICTIONS)
+        != 0
+        || misc & SHARED != 0
+            && misc & !(GDI_COMPATIBLE | RESTRICTED_CONTENT | SHARED_RESOURCE_RESTRICTIONS)
+                != SHARED
     {
+        return Err(Error::UNSUPPORTED);
+    }
+    if misc & RESTRICTED_CONTENT != 0 {
         return Err(Error::UNSUPPORTED);
     }
     let samples = word(20);

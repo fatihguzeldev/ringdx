@@ -15,14 +15,18 @@ impl Process {
         let iid = memory::iid(host, args[1])?;
         memory::validate_output(host, args[2], memory::pointer_bytes(host))?;
         let token = SharedToken(args[0]);
-        let texture = match self.shared_textures.open(device, token)? {
-            Some(texture) => texture,
-            None => device.open_shared_resource(
-                host.legacy_shared_resources()
-                    .ok_or(Error::INVALID_ARGUMENT)?,
-                token,
-            )?,
-        };
+        let texture =
+            match self
+                .shared_textures
+                .open_for_process(device, token, Some(self.process_id))?
+            {
+                Some(texture) => texture,
+                None => device.open_shared_resource(
+                    host.legacy_shared_resources()
+                        .ok_or(Error::INVALID_ARGUMENT)?,
+                    token,
+                )?,
+            };
         self.output(host, args[2], Object::Texture2D(texture), iid)?;
         Ok(0)
     }

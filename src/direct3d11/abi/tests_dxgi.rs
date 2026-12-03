@@ -453,6 +453,137 @@ fn nt_shared_textures_reject_depth_stencil_and_resource_clamp_before_publication
 }
 
 #[test]
+fn restricted_texture_shares_are_opened_only_by_the_creating_guest() {
+    use crate::direct3d11::SharedTextures;
+
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let (mut owner, mut peer, mut backend) = (Guest::new(width), Guest::new(width), Backend);
+        let factory = factory();
+        let adapter = factory.enum_adapter(0).unwrap();
+        let shares = SharedTextures::default();
+        let mut creator = Process::with_shared_textures(factory.clone(), shares.clone());
+        let mut consumer = Process::with_shared_textures(factory, shares);
+        for (process, host) in [(&mut creator, &mut owner), (&mut consumer, &mut peer)] {
+            let out = host.base + 8;
+            process
+                .output(
+                    host,
+                    out,
+                    Object::Device(Device::new(adapter.clone(), &backend)),
+                    Interface::Device1,
+                )
+                .unwrap();
+        }
+        let source = address(&owner, 8);
+        let destination = address(&peer, 8);
+        let owner_iid = owner.store(176, &Interface::Texture2D.iid());
+        let peer_iid = peer.store(176, &Interface::Texture2D.iid());
+        let resource_iid = owner.store(160, &Interface::DxgiResource1.iid());
+        let texture_out = owner.base + 16;
+        let resource_out = owner.base + 24;
+        let handle_out = owner.base + 32;
+        let owner_out = owner.base + 40;
+        let peer_out = peer.base + 40;
+        let desc_out = owner.base + 320;
+        let read = 0x8000_0000;
+        let create = DeviceMethod::CreateTexture2D as u32;
+        let legacy_open = DeviceMethod::OpenSharedResource as u32;
+        for (i, (kind, restriction)) in [(2, 0x2000), (0x100, 0x4000), (0x900, 0x6000)]
+            .into_iter()
+            .enumerate()
+        {
+            let misc = kind | restriction;
+            let desc = store_words(&mut owner, 96, [2, 2, 1, 1, 28, 1, 0, 0, 0x28, 0, misc]);
+            ready(creator.invoke(
+                &mut owner,
+                &mut backend,
+                source,
+                create,
+                &[desc, 0, texture_out],
+            ))
+            .unwrap();
+            let texture = address(&owner, 16);
+            ready(creator.invoke(
+                &mut owner,
+                &mut backend,
+                texture,
+                0,
+                &[resource_iid, resource_out],
+            ))
+            .unwrap();
+            let resource = address(&owner, 24);
+            let name = [b'a' + i as u8, 0, 0, 0];
+            let owner_name = owner.store(192, &name);
+            let peer_name = peer.store(192, &name);
+            let open = if kind == 0x900 {
+                ready(creator.invoke(
+                    &mut owner,
+                    &mut backend,
+                    resource,
+                    13,
+                    &[0, read, owner_name, handle_out],
+                ))
+                .unwrap();
+                48
+            } else {
+                ready(creator.invoke(&mut owner, &mut backend, resource, 8, &[handle_out]))
+                    .unwrap();
+                legacy_open
+            };
+            let token = address(&owner, 32);
+            ready(creator.invoke(
+                &mut owner,
+                &mut backend,
+                source,
+                open,
+                &[token, owner_iid, owner_out],
+            ))
+            .unwrap();
+            let opened = address(&owner, 40);
+            ready(creator.invoke(&mut owner, &mut backend, opened, 10, &[desc_out])).unwrap();
+            assert_eq!(&owner.memory[360..364], &misc.to_le_bytes());
+
+            let before = consumer.entries.len();
+            assert_eq!(
+                ready(consumer.invoke(
+                    &mut peer,
+                    &mut backend,
+                    destination,
+                    open,
+                    &[token, peer_iid, peer_out]
+                )),
+                Err(Error(0x8007_0005)),
+            );
+            if kind == 0x900 {
+                assert_eq!(
+                    ready(consumer.invoke(
+                        &mut peer,
+                        &mut backend,
+                        destination,
+                        49,
+                        &[peer_name, read, peer_iid, peer_out]
+                    )),
+                    Err(Error(0x8007_0005)),
+                );
+            }
+            assert_eq!(consumer.entries.len(), before);
+            assert_eq!(address(&peer, 40), 0);
+        }
+
+        for (misc, expected) in [
+            (0x2000, Error::INVALID_ARGUMENT),
+            (0x1000 | 2, Error::UNSUPPORTED),
+        ] {
+            let desc = store_words(&mut owner, 96, [2, 2, 1, 1, 28, 1, 0, 0, 0x28, 0, misc]);
+            assert_eq!(
+                ready(creator.invoke(&mut owner, &mut backend, source, create, &[desc, 0, 0])),
+                Err(expected),
+            );
+        }
+    }
+}
+
+#[test]
 fn versioned_shared_resource_calls_preserve_rights_and_guest_identity() {
     for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
         let (mut host, mut backend) = (Guest::new(width), Backend);

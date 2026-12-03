@@ -261,21 +261,39 @@ impl Probe {
         context.set_compute_unordered_access_view(0, Some(&output)).map_err(js)?;
         context.dispatch(renderer, [1, 1, 1]).map_err(js)?;
         context.set_compute_unordered_access_view(0, None).map_err(js)?;
-        let before = maps.call0(&JsValue::UNDEFINED)?;
-        let readbacks = renderer.statistics().readbacks;
-        context.begin_occlusion_query(&count).map_err(js)?;
-        context.begin_occlusion_predicate(&visible).map_err(js)?;
-        context.draw_instanced_indirect_with_readback(renderer, &args, 0).await.map_err(js)?;
-        context.end_occlusion_predicate(renderer, &visible).map_err(js)?;
-        context.end_occlusion_query(renderer, &count).map_err(js)?;
-        renderer.wait().await.map_err(js)?;
-        if renderer.statistics().readbacks != readbacks || maps.call0(&JsValue::UNDEFINED)? != before {
-            return Err(js("Targetless occlusion mapped indirect arguments or query progress"));
-        }
-        let samples = observe_query(renderer, || context.get_occlusion_query_data(&count)).await?;
-        let visible = observe_query(renderer, || context.get_occlusion_predicate_data(&visible)).await?;
-        if samples != Some(16) || visible != Some(true) {
-            return Err(js(format!("Targetless occlusion returned {samples:?} samples, predicate {visible:?}")));
+        let disabled = device.create_depth_stencil_state(DepthStencilDesc {
+            depth_enable: false,
+            depth_write: false,
+            ..Default::default()
+        }).map_err(js)?;
+        for (pixel_enabled, depth_enabled, mask, expected) in [
+            (true, true, u32::MAX, 16),
+            (true, true, 0, 0),
+            (true, true, 2, 0),
+            (false, false, u32::MAX, 0),
+            (false, true, u32::MAX, 16),
+        ] {
+            context.set_pixel_shader(pixel_enabled.then_some(&pixel)).map_err(js)?;
+            context.set_depth_stencil_state((!depth_enabled).then_some(&disabled), 0).map_err(js)?;
+            context.set_blend_state(None, None, mask).map_err(js)?;
+            let before = maps.call0(&JsValue::UNDEFINED)?;
+            let readbacks = renderer.statistics().readbacks;
+            context.begin_occlusion_query(&count).map_err(js)?;
+            context.begin_occlusion_predicate(&visible).map_err(js)?;
+            context.draw_instanced_indirect_with_readback(renderer, &args, 0).await.map_err(js)?;
+            context.end_occlusion_predicate(renderer, &visible).map_err(js)?;
+            context.end_occlusion_query(renderer, &count).map_err(js)?;
+            renderer.wait().await.map_err(js)?;
+            if renderer.statistics().readbacks != readbacks || maps.call0(&JsValue::UNDEFINED)? != before {
+                return Err(js("Targetless occlusion mapped indirect arguments or query progress"));
+            }
+            let samples = observe_query(renderer, || context.get_occlusion_query_data(&count)).await?;
+            let predicate = observe_query(renderer, || context.get_occlusion_predicate_data(&visible)).await?;
+            if samples != Some(expected) || predicate != Some(expected != 0) {
+                return Err(js(format!(
+                    "Targetless occlusion with PS={pixel_enabled}, depth={depth_enabled}, mask={mask:#x}:                     got {samples:?} samples, predicate {predicate:?}; expected {expected} samples"
+                )));
+            }
         }
         Ok(())
     }

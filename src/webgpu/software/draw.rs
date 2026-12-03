@@ -2583,7 +2583,7 @@ fn params(
             Cull::Clockwise => 1,
             Cull::CounterClockwise => 2,
         },
-        attachment.map_or(1, |_| draw.raster.sample_mask),
+        draw.raster.sample_mask,
         u32::from(count),
     ]);
     words.extend([

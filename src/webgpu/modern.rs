@@ -600,6 +600,14 @@ impl Renderer {
         self.render_indirect_arguments(draw, &bytes, scopes)
     }
 
+    fn has_draw_effects(draw: &Draw<'_>) -> bool {
+        draw.raster_enabled
+            || !draw.pipeline_statistics.is_empty()
+            || draw
+                .geometry
+                .is_some_and(|geometry| geometry.captures_stream_output())
+    }
+
     fn try_render_indirect(
         &mut self,
         draw: &Draw<'_>,
@@ -607,6 +615,9 @@ impl Renderer {
         key: IndirectPacketKey,
         scopes: &[BufferMemory],
     ) -> Option<Result<()>> {
+        if !Self::has_draw_effects(draw) {
+            return Some(Ok(()));
+        }
         let route = match self.indirect_route(draw, arguments, scopes) {
             Ok(route) => route,
             Err(error) => return Some(Err(error)),
@@ -1082,7 +1093,7 @@ impl Renderer {
             return Err(RenderError::InvalidCall);
         }
         let capacity = bytes.saturating_sub(offset) / stride;
-        if capacity == 0 {
+        if capacity == 0 || !Self::has_draw_effects(draw) {
             return Ok(());
         }
         self.flush()?;
@@ -1213,6 +1224,7 @@ impl Renderer {
         indirect: Option<&IndirectRaster>,
     ) -> Result<()> {
         if indirect.is_none()
+            && draw.raster_enabled
             && draw.predicate.is_some()
             && draw.instances.start != 0
             && draw.geometry.is_none()
@@ -1225,8 +1237,9 @@ impl Renderer {
             return self.render_portable_predicated_instances(draw, scopes);
         }
         // Captured pages make their own transfers. Resident stages rasterize in this draw.
-        let rasterizes_here = (draw.geometry.is_none() && draw.tessellation.is_none())
-            || indirect.is_some_and(|args| args.inline_software.is_some());
+        let rasterizes_here = draw.raster_enabled
+            && ((draw.geometry.is_none() && draw.tessellation.is_none())
+                || indirect.is_some_and(|args| args.inline_software.is_some()));
         let buffer_targets = rasterizes_here && draw.buffer_targets.iter().any(Option::is_some);
         if buffer_targets {
             self.copy_buffer_targets(draw, true)?;
@@ -1344,7 +1357,9 @@ impl Renderer {
         {
             return Err(RenderError::InvalidCall);
         }
-        if indirect.is_none() && (draw.range.is_empty() || draw.instances.is_empty()) {
+        if !Self::has_draw_effects(draw)
+            || indirect.is_none() && (draw.range.is_empty() || draw.instances.is_empty())
+        {
             return Ok(());
         }
         let specialized = self.specialize_texture_views(draw)?;
@@ -1373,11 +1388,8 @@ impl Renderer {
         if let Some(geometry) = draw.geometry
             && geometry.pipeline.stream_output().is_some_and(|layout| {
                 layout.rasterized_stream.is_none()
-                    || if measuring {
-                        !draw.raster_enabled
-                    } else {
-                        bounds.is_none() || empty_scissor || empty_viewport
-                    }
+                    || !draw.raster_enabled
+                    || !measuring && (bounds.is_none() || empty_scissor || empty_viewport)
             })
         {
             if indirect.is_some_and(|args| args.output_layer[1] != 0) {
@@ -1439,7 +1451,7 @@ impl Renderer {
             if !measuring && (empty_scissor || empty_viewport) {
                 return Ok(());
             }
-            let rasterize = !measuring || draw.raster_enabled;
+            let rasterize = draw.raster_enabled;
             if !inline_software && let Some(pass) = draw.tessellation {
                 input::validate(draw, &self.limits, &mut self.modern.scanned, 32, false)?;
                 return self.run_tessellation(draw, pass, scopes, geometry_bounds, rasterize);

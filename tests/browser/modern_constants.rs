@@ -146,7 +146,7 @@ impl Probe {
             .create_buffer(
                 BufferDesc {
                     byte_width: 32,
-                    bind: BufferBind(0),
+                    bind: BufferBind::VERTEX,
                     usage: BufferUsage::Default,
                 },
                 None,

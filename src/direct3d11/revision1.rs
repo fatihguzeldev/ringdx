@@ -389,7 +389,7 @@ mod tests {
         let mut deferred = device.create_deferred_context().unwrap();
         let desc = BufferDesc {
             byte_width: 16,
-            bind: BufferBind(0),
+            bind: BufferBind::VERTEX,
             usage: BufferUsage::Default,
         };
         let buffer = device.create_buffer(desc, None).unwrap();

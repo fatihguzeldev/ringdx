@@ -1210,7 +1210,7 @@ impl Renderer {
         let Some(SoftwareStages { vertex, pixel, .. }) = &draw.pipeline.software else {
             return None;
         };
-        if draw.raster.fill == FillMode::Points || draw.pipeline.selects_viewport() {
+        if draw.raster.fill == FillMode::Points {
             return None;
         }
         let storage_textures = if draw.pipeline.pixel_storage_textures.is_empty() {

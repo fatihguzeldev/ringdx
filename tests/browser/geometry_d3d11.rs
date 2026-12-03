@@ -1058,27 +1058,43 @@ impl Probe {
             .map_err(|err| js(format!("viewport selection scissor: {err:?}")))?;
         let check =
             async |renderer: &mut Renderer, range: std::ops::Range<u32>, expected: [[u8; 4]; 8]| {
-                context
-                    .clear_render_target_view(renderer, &target, [0., 0., 1., 1.])
-                    .map_err(js)?;
-                context
-                    .draw(renderer, range.end - range.start, range.start)
-                    .map_err(|err| js(format!("viewport selection draw {range:?}: {err:?}")))?;
-                context
-                    .copy_texture_2d(renderer, &readback, &output)
-                    .map_err(js)?;
-                let map = context
-                    .map_texture_2d(renderer, &readback, 0, 0, MapMode::Read)
-                    .await
-                    .map_err(js)?;
-                for (index, pixel) in map.bytes().unwrap().chunks_exact(4).enumerate() {
-                    if pixel != expected[index % 8] {
-                        return Err(js(format!(
-                            "Geometry viewport routing pixel {index}: {pixel:?}"
-                        )));
+                let count = range.end - range.start;
+                let packet = device.create_indirect_buffer(
+                    BufferDesc { byte_width: 20, bind: BufferBind::UNORDERED_ACCESS, usage: BufferUsage::Default },
+                    Some(BufferLayout::Structured { stride: 4 }),
+                    Some(bytemuck::bytes_of(&[u32::MAX, 0u32, 1, range.start, 0])),
+                ).map_err(js)?;
+                let arguments = device.create_buffer_unordered_access_view(&packet, 1..2).map_err(js)?;
+                let producer = device.create_compute_shader(
+                    &modern_shader_bytes::compute_add_structured_word(count),
+                ).map_err(js)?;
+                context.set_compute_shader(Some(&producer)).map_err(js)?;
+                context.set_compute_unordered_access_view(0, Some(&arguments)).map_err(js)?;
+                context.dispatch(renderer, [1, 1, 1]).map_err(js)?;
+                context.set_compute_unordered_access_view(0, None).map_err(js)?;
+                for indirect in [false, true] {
+                    context.clear_render_target_view(renderer, &target, [0., 0., 1., 1.]).map_err(js)?;
+                    let reads = renderer.statistics().readbacks;
+                    if indirect {
+                        context.draw_instanced_indirect(renderer, &packet, 4).map_err(js)?;
+                    } else {
+                        context.draw(renderer, count, range.start).map_err(js)?;
                     }
+                    context.copy_texture_2d(renderer, &readback, &output).map_err(js)?;
+                    if renderer.statistics().readbacks != reads {
+                        return Err(js("Opaque viewport selection mapped the draw's arguments"));
+                    }
+                    let map = context.map_texture_2d(renderer, &readback, 0, 0, MapMode::Read).await.map_err(js)?;
+                    for (index, pixel) in map.bytes().unwrap().chunks_exact(4).enumerate() {
+                        if pixel != expected[index % 8] {
+                            return Err(js(format!(
+                                "Geometry viewport routing indirect={indirect}, pixel {index}: {pixel:?}"
+                            )));
+                        }
+                    }
+                    map.unmap().map_err(js)?;
                 }
-                map.unmap().map_err(js)
+                Ok(())
             };
         let red = [255, 0, 0, 255];
         let green = [0, 255, 0, 255];

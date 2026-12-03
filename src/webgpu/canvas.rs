@@ -56,6 +56,21 @@ impl Renderer {
         };
         let resident = self.realize(image, false)?;
         let gpu = &resident.gpu;
+        let canvas = self.outputs.current().ok_or(RenderError::Unsupported)?;
+        if matches!(encoding, Encoding::Display)
+            && matches!(
+                image.format(),
+                PixelFormat::Argb8888
+                    | PixelFormat::Abgr8888
+                    | PixelFormat::Argb8888Srgb
+                    | PixelFormat::Abgr8888Srgb
+            )
+            && canvas.config.usage.contains(wgpu::TextureUsages::COPY_DST)
+            && canvas.config.format == gpu.texture.format()
+            && [canvas.html.width(), canvas.html.height()] == [image.width(), image.height()]
+        {
+            return self.show_texture_copy(&gpu.texture);
+        }
         let sampled = if typed_display {
             gpu.sampled
                 .get_or_init(|| self.shaders.texture(&self.device, &gpu.view))
@@ -68,34 +83,29 @@ impl Renderer {
         self.show_encoded(sampled, Encoding::Display)
     }
 
+    fn show_texture_copy(&mut self, source: &wgpu::Texture) -> Result<()> {
+        self.flush()?;
+        let canvas = self.outputs.current_mut().ok_or(RenderError::Unsupported)?;
+        let frame = canvas.acquire(&self.device, self.limits.max_texture_dimension_2d)?;
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("DirectX identity present"),
+            });
+        encoder.copy_texture_to_texture(
+            source.as_image_copy(),
+            frame.texture.as_image_copy(),
+            source.size(),
+        );
+        self.queue.submit([encoder.finish()]);
+        self.queue.present(frame);
+        Ok(())
+    }
+
     fn show_encoded(&mut self, sampled: &wgpu::BindGroup, encoding: Encoding) -> Result<()> {
         self.flush()?;
         let canvas = self.outputs.current_mut().ok_or(RenderError::Unsupported)?;
-        let (w, h) = (canvas.html.width(), canvas.html.height());
-        if w == 0 || h == 0 {
-            return Err(RenderError::WouldBlock);
-        }
-        let limit = self.limits.max_texture_dimension_2d;
-        if w > limit || h > limit {
-            return Err(RenderError::InvalidCall);
-        }
-        if w != canvas.config.width || h != canvas.config.height {
-            canvas.config.width = w;
-            canvas.config.height = h;
-            canvas.surface.configure(&self.device, &canvas.config);
-        }
-        let frame = match canvas.surface.get_current_texture() {
-            wgpu::CurrentSurfaceTexture::Success(f)
-            | wgpu::CurrentSurfaceTexture::Suboptimal(f) => f,
-            wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => {
-                return Err(RenderError::WouldBlock);
-            }
-            wgpu::CurrentSurfaceTexture::Outdated => {
-                canvas.surface.configure(&self.device, &canvas.config);
-                return Err(RenderError::WouldBlock);
-            }
-            _ => return Err(RenderError::DeviceLost),
-        };
+        let frame = canvas.acquire(&self.device, self.limits.max_texture_dimension_2d)?;
         let view = frame.texture.create_view(&Default::default());
         let mut encoder = self.device.create_command_encoder(&Default::default());
         {
@@ -178,6 +188,37 @@ impl Outputs {
 }
 
 impl Canvas {
+    fn acquire(
+        &mut self,
+        device: &wgpu::Device,
+        extent_limit: u32,
+    ) -> Result<wgpu::SurfaceTexture> {
+        let (width, height) = (self.html.width(), self.html.height());
+        if width == 0 || height == 0 {
+            return Err(RenderError::WouldBlock);
+        }
+        if width > extent_limit || height > extent_limit {
+            return Err(RenderError::InvalidCall);
+        }
+        if width != self.config.width || height != self.config.height {
+            self.config.width = width;
+            self.config.height = height;
+            self.surface.configure(device, &self.config);
+        }
+        match self.surface.get_current_texture() {
+            wgpu::CurrentSurfaceTexture::Success(frame)
+            | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => Ok(frame),
+            wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => {
+                Err(RenderError::WouldBlock)
+            }
+            wgpu::CurrentSurfaceTexture::Outdated => {
+                self.surface.configure(device, &self.config);
+                Err(RenderError::WouldBlock)
+            }
+            _ => Err(RenderError::DeviceLost),
+        }
+    }
+
     pub(super) fn configure(
         html: web_sys::HtmlCanvasElement,
         surface: wgpu::Surface<'static>,
@@ -189,9 +230,10 @@ impl Canvas {
         if html.width() > limit || html.height() > limit {
             return Err(RenderError::InvalidCall);
         }
-        let config = surface
+        let mut config = surface
             .get_default_config(adapter, html.width().max(1), html.height().max(1))
             .ok_or(RenderError::Unsupported)?;
+        config.usage |= surface.get_capabilities(adapter).usages & wgpu::TextureUsages::COPY_DST;
         surface.configure(device, &config);
         let pipeline = shaders.pipeline(device, config.format, None);
         let clock = html

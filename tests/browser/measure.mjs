@@ -38,8 +38,14 @@ async function verifyDxgiD3d11(probe) {
   canvas.height = 2;
   const expected = [[255, 64, 0, 255], [0, 128, 255, 255], [64, 255, 0, 255], [255, 128, 64, 255], [64, 128, 255, 255], [64, 255, 0, 255], [255, 0, 64, 255]];
   const original = GPUDevice.prototype.createTexture;
+  const copyTexture = GPUCommandEncoder.prototype.copyTextureToTexture;
   let failAfter = 0;
   let captures = 0;
+  let finalCopies = 0;
+  GPUCommandEncoder.prototype.copyTextureToTexture = function (...args) {
+    if (this.label === "DirectX identity present") finalCopies++;
+    return copyTexture.apply(this, args);
+  };
   GPUDevice.prototype.createTexture = function (descriptor) {
     if (failAfter && --failAfter === 0) {
       descriptor = {
@@ -62,8 +68,11 @@ async function verifyDxgiD3d11(probe) {
     }, () => { failAfter = 2; });
     if (failAfter || captures !== 12)
       throw Error("DXGI fixture missed a frame or the replacement allocation failure");
+    if (navigator.gpu.getPreferredCanvasFormat() === "bgra8unorm" && finalCopies !== 12)
+      throw Error(`DXGI BGRA presentation missed the identity copy route (${finalCopies})`);
   } finally {
     GPUDevice.prototype.createTexture = original;
+    GPUCommandEncoder.prototype.copyTextureToTexture = copyTexture;
   }
 }
 

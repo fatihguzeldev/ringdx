@@ -9,7 +9,7 @@ fn software_inline_statistics() {
         var vertices = 0u;
         var primitives = 0u;
         for (var row = 0u; row < rows; row++) {
-            _ = software_raster_primitive(row, row, instance, 0u);
+            _ = inline_build_primitive(row, instance);
             if SOFTWARE_INLINE_INDEXED && inline_accepted { vertices++; }
             if inline_emitted { primitives++; }
         }

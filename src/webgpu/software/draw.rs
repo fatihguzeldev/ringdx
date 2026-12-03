@@ -894,7 +894,7 @@ impl Renderer {
             return None;
         };
         if draw.geometry.is_some()
-            || draw.raster.fill != FillMode::Solid
+            || draw.raster.fill == FillMode::Points
             || draw.pipeline.selects_viewport()
         {
             return None;
@@ -923,6 +923,7 @@ impl Renderer {
             let pooled = tessellation.pipeline.hull.resident_uses_pool();
             let mode = inline::Mode::Tessellation { pooled };
             return (!indexed
+                && draw.raster.fill == FillMode::Solid
                 && pixel.is_some()
                 && !draw.pipeline.requires_serial_pixel_fences()
                 && tessellation.pipeline.resident_vertex.is_some()

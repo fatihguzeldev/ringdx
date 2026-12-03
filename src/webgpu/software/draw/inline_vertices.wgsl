@@ -9,6 +9,7 @@ var<private> inline_current_id: u32;
 var<private> inline_count_clipping: bool;
 var<private> inline_accepted: bool;
 var<private> inline_emitted: bool;
+var<private> inline_edges: array<SoftwarePrimitive, 3>;
 
 fn inline_decode(words: vec4u, format: u32, components: u32, default_w: u32) -> vec4u {
     if (format & 0x80000000u) != 0u { return dx_ia_convert_packed(words.xy, format); }
@@ -61,7 +62,6 @@ fn software_vertex(primitive: u32, corner: u32, slot: u32) -> vec4u {
 
 fn inline_primitive_id(row: u32) -> u32 { return inline_current_id; }
 fn software_measure_clipping() -> bool { return inline_count_clipping; }
-fn software_raster_begin(row: u32, instance: u32) -> u32 { return 1u; }
 
 fn inline_set_order(first: u32) {
     inline_order = (vec3u(first) + vec3u(0u, 1u, 2u)) % vec3u(SOFTWARE_CORNERS);
@@ -75,7 +75,7 @@ fn inline_shade(raw: u32, slot: u32, instance: u32) {
     inline_vertices[slot] = dx_software_vertex(software_inline_inputs(vec2u(raw + bias, raw), instance));
 }
 
-fn software_raster_primitive(item: u32, row: u32, instance: u32, subprimitive: u32) -> SoftwarePrimitive {
+fn inline_build_primitive(row: u32, instance: u32) -> SoftwarePrimitive {
     inline_emitted = false;
     if SOFTWARE_INLINE_INDEXED {
         if row == 0u {
@@ -123,4 +123,18 @@ fn software_raster_primitive(item: u32, row: u32, instance: u32, subprimitive: u
     }
     inline_emitted = true;
     return software_build_primitive(row);
+}
+
+
+fn software_raster_begin(row: u32, instance: u32) -> u32 {
+    if !software_wireframe() { return 1u; }
+    let triangle = inline_build_primitive(row, instance);
+    if triangle.lengths.x == 0u { return 0u; }
+    inline_edges = wireframe_edges(triangle);
+    return 3u;
+}
+
+fn software_raster_primitive(item: u32, row: u32, instance: u32, subprimitive: u32) -> SoftwarePrimitive {
+    if software_wireframe() { return inline_edges[subprimitive]; }
+    return inline_build_primitive(row, instance);
 }

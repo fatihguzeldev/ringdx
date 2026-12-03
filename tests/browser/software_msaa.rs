@@ -1467,10 +1467,24 @@ impl Probe {
         let triangle = make_buffer(&[a, b, c])?;
         let edges = make_buffer(&[a, b, b, c, c, a])?;
         ctx.set_render_targets(Some(&rtv), None).map_err(js)?;
+        let packet = device.create_indirect_buffer(
+            BufferDesc { byte_width: 20, bind: BufferBind::UNORDERED_ACCESS, usage: BufferUsage::Default },
+            Some(BufferLayout::Structured { stride: 4 }),
+            Some(bytemuck::bytes_of(&[u32::MAX, 0u32, 1, 0, 0])),
+        ).map_err(js)?;
+        let count = device.create_buffer_unordered_access_view(&packet, 1..2).map_err(js)?;
+        let write_count = device.create_compute_shader(
+            &modern_shader_bytes::compute_add_structured_word(3),
+        ).map_err(js)?;
+        ctx.set_compute_shader(Some(&write_count)).map_err(js)?;
+        ctx.set_compute_unordered_access_view(0, Some(&count)).map_err(js)?;
+        ctx.dispatch(renderer, [1, 1, 1]).map_err(js)?;
+        ctx.set_compute_unordered_access_view(0, None).map_err(js)?;
         let mut baseline = None;
-        for (topology, fill, source, vertices) in [
-            (Assembly::Lines, FillMode::Solid, &edges, 6),
-            (Assembly::Triangles, FillMode::Wireframe, &triangle, 3),
+        for (topology, fill, source, vertices, indirect) in [
+            (Assembly::Lines, FillMode::Solid, &edges, 6, false),
+            (Assembly::Triangles, FillMode::Wireframe, &triangle, 3, false),
+            (Assembly::Triangles, FillMode::Wireframe, &triangle, 3, true),
         ] {
             let state = device
                 .create_rasterizer_state_with_options(
@@ -1491,7 +1505,15 @@ impl Probe {
             ctx.clear_render_target_view(renderer, &rtv, [1., 0., 0., 1.])
                 .map_err(js)?;
             ctx.begin_occlusion_query(&query).map_err(js)?;
-            ctx.draw(renderer, vertices, 0).map_err(js)?;
+            if indirect {
+                let reads = renderer.statistics().readbacks;
+                ctx.draw_instanced_indirect(renderer, &packet, 4).map_err(js)?;
+                if renderer.statistics().readbacks != reads {
+                    return Err(js("Opaque wireframe draw read back its packet"));
+                }
+            } else {
+                ctx.draw(renderer, vertices, 0).map_err(js)?;
+            }
             ctx.end_occlusion_query(renderer, &query).map_err(js)?;
             ctx.resolve_texture_2d(renderer, (&resolved, 0, 0), (&multisample, 0, 0))
                 .map_err(js)?;

@@ -291,7 +291,7 @@ fn software_pixel(at: vec2<u32>) -> u32 {
     }
     var passed = 0u;
     let wireframe = software_wireframe();
-    let edges = select(1u, 3u, wireframe);
+    let edges = select(1u, 3u, wireframe && !SOFTWARE_INLINE_VERTEX);
     let count = rows * edges;
     var instance = 0u;
     var item = 0u;

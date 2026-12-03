@@ -82,7 +82,7 @@ impl Mode {
         Self::select_group(declarations, pairs, limits, features, view, false, false)
     }
 
-    pub(super) fn select_compute<'a>(
+    pub(super) fn select_software<'a>(
         resources: crate::shaders::dxbc::SampledResources<'_>,
         limits: &wgpu::Limits,
         features: wgpu::Features,
@@ -100,15 +100,7 @@ impl Mode {
                 .iter()
                 .filter(|sampler| sampler.native)
                 .count() as u32
-                > limits.max_samplers_per_shader_stage
-                || resources
-                    .textures
-                    .iter()
-                    .any(|texture| texture.binding() >= limits.max_bindings_per_bind_group)
-                || resources
-                    .samplers
-                    .iter()
-                    .any(|sampler| sampler.binding() >= limits.max_bindings_per_bind_group),
+                > limits.max_samplers_per_shader_stage,
         )
     }
 

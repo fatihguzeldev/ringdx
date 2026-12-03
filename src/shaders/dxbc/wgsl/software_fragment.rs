@@ -135,7 +135,11 @@ pub(in crate::shaders::dxbc) fn emit_software_vertex(
     source
 }
 
-fn emit_inline_vertex(source: &mut String, vertex: &Shader, buffer_arena: PixelBufferArena) {
+pub(super) fn emit_inline_vertex_buffers(
+    source: &mut String,
+    vertex: &Shader,
+    buffer_arena: PixelBufferArena,
+) {
     if buffer_arena == PixelBufferArena::Direct {
         super::compute::emit_raster_buffer_srvs(source, vertex, 0);
     } else {
@@ -148,6 +152,10 @@ fn emit_inline_vertex(source: &mut String, vertex: &Shader, buffer_arena: PixelB
             "dx_vertex_bounds",
         );
     }
+}
+
+fn emit_inline_vertex(source: &mut String, vertex: &Shader, buffer_arena: PixelBufferArena) {
+    emit_inline_vertex_buffers(source, vertex, buffer_arena);
     let mut constants = String::new();
     emit_constants(&mut constants, vertex);
     emit_vertex_function(source, vertex);

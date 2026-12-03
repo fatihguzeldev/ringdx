@@ -163,9 +163,10 @@ pub(super) fn emit_binding(
             )
             .unwrap();
         } else {
+            let physical = super::sampled_binding(group, binding);
             writeln!(
                 out,
-                "@group({group}) @binding({binding}) var dx_tex{binding}: {ty}<{scalar}>;"
+                "@group({group}) @binding({physical}) var dx_tex{binding}: {ty}<{scalar}>;"
             )
             .unwrap();
         }

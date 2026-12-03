@@ -200,8 +200,7 @@ pub(in crate::shaders::dxbc) fn supports_resident_raster(
     topology: InputTopology,
     stream: u8,
 ) -> bool {
-    supports_resident_geometry(geometry, topology, stream)
-        && demand_stage_uses_only_constants(vertex)
+    supports_resident_geometry(geometry, topology, stream) && supports_raster_resources(vertex)
 }
 
 pub(in crate::shaders::dxbc) fn supports_resident_geometry(
@@ -211,10 +210,12 @@ pub(in crate::shaders::dxbc) fn supports_resident_geometry(
 ) -> bool {
     !matches!(topology, InputTopology::Patch(_))
         && geometry.program.geometry.outputs[usize::from(stream)].is_some()
-        && geometry.program.storage_textures.is_empty()
-        && geometry.program.textures.is_empty()
-        && geometry.program.samplers.is_empty()
-        && geometry
+        && supports_raster_resources(geometry)
+}
+
+fn supports_raster_resources(shader: &Shader) -> bool {
+    shader.program.storage_textures.is_empty()
+        && shader
             .program
             .storage
             .iter()
@@ -245,7 +246,7 @@ pub(in crate::shaders::dxbc) fn resident_raster(
     geometry: &Shader,
     pixel: Option<&Shader>,
     (topology, indexed, stream): (InputTopology, bool, u8),
-    (arena, geometry_buffers, packed_constants): (PixelBufferArena, PixelBufferArena, u32),
+    ([vertex_buffers, arena, geometry_buffers], packed_constants): ([PixelBufferArena; 3], u32),
 ) -> (String, String) {
     let empty = Shader::empty_pixel();
     let pixel = pixel.unwrap_or(&empty);
@@ -266,6 +267,7 @@ pub(in crate::shaders::dxbc) fn resident_raster(
         true,
     );
     pack_constants(&mut producer, &[vertex, geometry], 66);
+    super::software_fragment::emit_inline_vertex_buffers(&mut producer, vertex, vertex_buffers);
     emit_geometry_srvs(&mut producer, geometry, geometry_buffers);
     let extra_tail = indexed && topology == InputTopology::Adjacency(Adjacency::TriangleStrip);
     emit_resident_output(

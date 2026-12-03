@@ -624,6 +624,7 @@ impl ResourceStage {
             Self::Pixel => 1,
             Self::Hull => 2,
             Self::Domain => 3,
+            Self::Geometry => 4,
             _ => 0,
         }
     }
@@ -681,7 +682,7 @@ impl TextureUse {
 }
 
 // Separate metadata lanes keep the shader-stage register files independent.
-const TEXTURE_METADATA_LANES: usize = 4;
+const TEXTURE_METADATA_LANES: usize = 5;
 pub(crate) const TEXTURE_SAMPLES_OFFSET: usize = TEXTURE_METADATA_LANES;
 pub(crate) const TEXTURE_PRESENT_OFFSET: usize = TEXTURE_SAMPLES_OFFSET + TEXTURE_METADATA_LANES;
 pub(crate) const TEXTURE_CENTER_OFFSET: usize = TEXTURE_PRESENT_OFFSET + TEXTURE_METADATA_LANES;
@@ -731,13 +732,23 @@ impl SamplePair {
 const SAMPLED_STAGE_BINDINGS: u32 = (TextureUse::SLOTS + SamplerUse::SLOTS) as u32;
 pub(crate) const HULL_SAMPLED_BASE: u32 = STORAGE_TEXTURE_ATOMIC_METADATA + 1;
 const DOMAIN_SAMPLED_BASE: u32 = HULL_SAMPLED_BASE + SAMPLED_STAGE_BINDINGS;
+const GEOMETRY_SAMPLED_BASE: u32 = DOMAIN_SAMPLED_BASE + SAMPLED_STAGE_BINDINGS;
 #[cfg(target_arch = "wasm32")]
 pub(crate) const SAMPLED_TEXTURE_BINDING_COUNT: usize =
-    3 * SAMPLED_STAGE_BINDINGS as usize + TextureUse::SLOTS;
+    4 * SAMPLED_STAGE_BINDINGS as usize + TextureUse::SLOTS;
+
+pub(crate) const fn native_sampled_binding(binding: u32) -> u32 {
+    if binding >= GEOMETRY_SAMPLED_BASE {
+        binding - GEOMETRY_SAMPLED_BASE
+    } else {
+        binding
+    }
+}
 
 const fn resource_binding_base(stage: ResourceStage) -> u32 {
     match stage {
-        ResourceStage::Pixel | ResourceStage::Compute | ResourceStage::Geometry => 0,
+        ResourceStage::Pixel | ResourceStage::Compute => 0,
+        ResourceStage::Geometry => GEOMETRY_SAMPLED_BASE,
         ResourceStage::Hull => HULL_SAMPLED_BASE,
         ResourceStage::Domain => DOMAIN_SAMPLED_BASE,
         ResourceStage::Vertex => SAMPLED_STAGE_BINDINGS,

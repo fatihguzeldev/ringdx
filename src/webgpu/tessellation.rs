@@ -179,7 +179,9 @@ impl Renderer {
         let primitives = if indexed {
             vertices.div_ceil(corners)
         } else {
-            (vertices / corners).max(u32::from(vertices != 0 && !draw.pipeline_statistics.is_empty()))
+            (vertices / corners).max(u32::from(
+                vertices != 0 && !draw.pipeline_statistics.is_empty(),
+            ))
         };
         if primitives == 0 {
             return Ok(());
@@ -460,7 +462,11 @@ impl Renderer {
         [hull_sampled, domain_sampled]: [Option<&textures::Bindings>; 2],
         [hull_buffers, domain_buffers]: [Option<&wgpu::BindGroup>; 2],
         [edges, inside]: [[u32; 4]; 2],
-        (draw_count, assembly, rasterize): (Option<&wgpu::Buffer>, Option<&PrimitiveAssembly>, bool),
+        (draw_count, assembly, rasterize): (
+            Option<&wgpu::Buffer>,
+            Option<&PrimitiveAssembly>,
+            bool,
+        ),
     ) -> Result<()> {
         let plan = pass.pipeline;
         let layout = plan.hull.layout();
@@ -484,7 +490,11 @@ impl Renderer {
                 primitives_per_instance: count,
                 ..page
             };
-            (Some(assembly.draw(draw, count * corners)), Some(arguments), capture)
+            (
+                Some(assembly.draw(draw, count * corners)),
+                Some(arguments),
+                capture,
+            )
         } else {
             (None, None, page)
         };
@@ -540,7 +550,11 @@ impl Renderer {
         };
         let hull_words = [
             [
-                if indexed { count } else { count.min(accepted / corners) },
+                if indexed {
+                    count
+                } else {
+                    count.min(accepted / corners)
+                },
                 0,
                 plan.capture_register_count(),
                 capture_page.first_primitive,
@@ -552,7 +566,12 @@ impl Renderer {
                 &mut encoder,
                 hull_words,
                 draw_count,
-                [corners, u32::from(indexed), u32::from(!draw.pipeline_statistics.is_empty()), 0],
+                [
+                    corners,
+                    u32::from(indexed),
+                    u32::from(!draw.pipeline_statistics.is_empty()),
+                    0,
+                ],
             )
         } else {
             self.tessellation_uniform(&hull_words)

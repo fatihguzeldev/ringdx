@@ -250,7 +250,7 @@ impl ImmediateContext {
 }
 
 pub(super) fn link(
-    vertex: &dxbc::Shader,
+    vertex: &Rc<dxbc::Shader>,
     program: &Program,
     pixel: Option<&dxbc::Shader>,
     inputs: Vec<modern::VertexInput>,
@@ -292,19 +292,17 @@ pub(super) fn link(
         None
     };
     #[cfg(target_arch = "wasm32")]
-    let capture_vertex =
-        (capture_demand.is_some() && !inputs.is_empty()).then(|| Rc::new(vertex.clone()));
+    let capture_vertex = (capture_demand.is_some() && !inputs.is_empty()).then(|| vertex.clone());
     #[cfg(target_arch = "wasm32")]
-    let resident_vertex = program
+    let resident = program
         .stream_output
         .as_ref()
         .map_or(Some(0), |layout| layout.rasterized_stream)
-        .filter(|&stream| {
-            stage
-                .shader()
-                .is_some_and(|shader| shader.supports_resident_raster(vertex, topology, stream))
-        })
-        .map(|_| Rc::new(vertex.clone()));
+        .zip(stage.shader())
+        .filter(|&(stream, shader)| shader.supports_resident_raster(vertex, topology, stream))
+        .map(|(_, shader)| {
+            modern::ResidentRasterStages::new(vertex, [shader.sampled_resources()], pixel)
+        });
     Ok((
         raster,
         modern::GeometryPipeline {
@@ -322,7 +320,7 @@ pub(super) fn link(
             #[cfg(target_arch = "wasm32")]
             capture_vertex,
             #[cfg(target_arch = "wasm32")]
-            resident_vertex,
+            resident,
         },
     ))
 }

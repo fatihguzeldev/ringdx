@@ -1243,7 +1243,7 @@ impl Probe {
                     context.set_stage_buffer_resource(ResourceStage::Domain, 4, None).map_err(js)?;
                 }
             }
-            let opaque_packet = gs.is_none().then_some(&opaque);
+            let opaque_packet = (gs.is_none() || resource == StageResources::Textures).then_some(&opaque);
             for packet in std::iter::once(None).chain(opaque_packet.map(Some)) {
                 let vertex_resources = vertex_resources.as_ref().filter(|_| packet.is_some());
                 let mut expected = expected;
@@ -1286,7 +1286,8 @@ impl Probe {
                 if let Some(statistics) = statistics {
                     let statistics = observe_query(renderer, || context.get_pipeline_statistics(&statistics)).await?;
                     if statistics.is_none_or(|statistics| statistics.hs_invocations != 1
-                        || statistics.ds_invocations < 3 || statistics.ps_invocations == 0)
+                        || statistics.ds_invocations < 3 || statistics.ps_invocations == 0
+                        || (statistics.gs_invocations != 0) != gs.is_some())
                     {
                         return Err(js(format!("Opaque sampled patch statistics: {statistics:?}")));
                     }
@@ -1455,6 +1456,42 @@ impl Probe {
                 return Err(js("Opaque tessellation did not sample the vertex shader's texture"));
             }
             map.unmap().map_err(js)?;
+
+            context.set_hull_shader(None).map_err(js)?;
+            context.set_domain_shader(None).map_err(js)?;
+            context.set_topology(Some(ringdx::graphics::programmable::Assembly::Triangles)).map_err(js)?;
+            let last_texture = device.create_texture_2d(Texture2DDesc {
+                width: 1, height: 1, mip_levels: 1, format: PixelFormat::Abgr8888,
+                bind: TextureBind::SHADER_RESOURCE, usage: TextureUsage::Immutable,
+            }, Some(&[TextureData { bytes: &[0, 0, 96, 255], row_pitch: 4 }])).map_err(js)?;
+            let last_view = device.create_shader_resource_view(&last_texture, 0, 1).map_err(js)?;
+            let wide = device.create_geometry_shader(&modern_shader_bytes::wide_geometry_texture_shader()).map_err(js)?;
+            for (gs, atlas, expected) in [(&geometry, false, [0, 0, 128, 0]), (&wide, true, [0, 0, 96, 0])] {
+                context.set_geometry_shader(Some(gs)).map_err(js)?;
+                context.set_stage_shader_resource(ResourceStage::Geometry, 4, (!atlas).then_some(&srv)).map_err(js)?;
+                context.set_stage_shader_resource(ResourceStage::Geometry, 127, atlas.then_some(&last_view)).map_err(js)?;
+                context.clear_render_target_view(renderer, &target, [1., 0., 0., 1.]).map_err(js)?;
+                let statistics = device.create_pipeline_statistics_query().map_err(js)?;
+                context.begin_pipeline_statistics(&statistics).map_err(js)?;
+                let reads = renderer.statistics().readbacks;
+                context.draw_instanced_indirect(renderer, &opaque, 0).map_err(js)?;
+                context.end_pipeline_statistics(renderer, &statistics).map_err(js)?;
+                context.copy_texture_2d(renderer, &staging, &output).map_err(js)?;
+                if renderer.statistics().readbacks != reads {
+                    return Err(js("Opaque sampled geometry mapped its arguments"));
+                }
+                let map = context.map_texture_2d(renderer, &staging, 0, 0, MapMode::Read).await.map_err(js)?;
+                let offset = map.row_pitch() as usize + 4;
+                let actual = &map.bytes().unwrap()[offset..offset + 4];
+                if actual != expected {
+                    return Err(js(format!("Standalone opaque sampled GS atlas={atlas}: {actual:?}, expected {expected:?}")));
+                }
+                map.unmap().map_err(js)?;
+                let statistics = observe_query(renderer, || context.get_pipeline_statistics(&statistics)).await?;
+                if statistics.is_none_or(|value| value.gs_invocations != 1 || value.ps_invocations == 0) {
+                    return Err(js(format!("Standalone opaque sampled GS statistics: {statistics:?}")));
+                }
+            }
         }
         Ok(())
     }

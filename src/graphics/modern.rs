@@ -233,7 +233,7 @@ pub struct GeometryPipeline {
     #[cfg(target_arch = "wasm32")]
     pub(crate) capture_vertex: Option<Rc<crate::shaders::dxbc::Shader>>,
     #[cfg(target_arch = "wasm32")]
-    pub(crate) resident_vertex: Option<Rc<crate::shaders::dxbc::Shader>>,
+    pub(crate) resident: Option<ResidentRasterStages>,
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -361,20 +361,44 @@ pub struct TessellationPipeline {
     #[cfg(target_arch = "wasm32")]
     pub(crate) demand: Option<DemandExpansion>,
     #[cfg(target_arch = "wasm32")]
-    pub(crate) resident: Option<ResidentTessellation>,
+    pub(crate) resident: Option<ResidentRasterStages>,
 }
 
 #[cfg(target_arch = "wasm32")]
 #[derive(Debug)]
-pub(crate) struct ResidentTessellation {
+pub(crate) struct ResidentRasterStages {
     pub(crate) vertex: Rc<crate::shaders::dxbc::Shader>,
-    pub(crate) producer_samples: TessellationSamples,
-    pub(crate) raster_samples: TessellationSamples,
+    pub(crate) producer_samples: RasterSampledResources,
+    pub(crate) raster_samples: RasterSampledResources,
+}
+
+#[cfg(target_arch = "wasm32")]
+impl ResidentRasterStages {
+    pub(crate) fn new<'a>(
+        vertex: &Rc<crate::shaders::dxbc::Shader>,
+        stages: impl IntoIterator<Item = crate::shaders::dxbc::SampledResources<'a>>,
+        pixel: Option<&crate::shaders::dxbc::Shader>,
+    ) -> Self {
+        let mut producer_samples = RasterSampledResources::default();
+        producer_samples.extend(vertex.sampled_resources());
+        for stage in stages {
+            producer_samples.extend(stage);
+        }
+        let mut raster_samples = producer_samples.clone();
+        if let Some(pixel) = pixel {
+            raster_samples.extend(pixel.sampled_resources());
+        }
+        Self {
+            vertex: vertex.clone(),
+            producer_samples,
+            raster_samples,
+        }
+    }
 }
 
 #[cfg(target_arch = "wasm32")]
 #[derive(Clone, Debug, Default)]
-pub(crate) struct TessellationSamples {
+pub(crate) struct RasterSampledResources {
     textures: Vec<crate::shaders::dxbc::TextureUse>,
     samplers: Vec<crate::shaders::dxbc::SamplerUse>,
     pairs: Vec<crate::shaders::dxbc::SamplePair>,
@@ -382,7 +406,7 @@ pub(crate) struct TessellationSamples {
 }
 
 #[cfg(target_arch = "wasm32")]
-impl TessellationSamples {
+impl RasterSampledResources {
     pub(crate) fn extend(&mut self, resources: crate::shaders::dxbc::SampledResources<'_>) {
         self.textures.extend_from_slice(resources.textures);
         self.samplers.extend_from_slice(resources.samplers);

@@ -26,7 +26,7 @@ use crate::{
         geometry::{Page, PrimitiveAssembly},
         modern::{
             CapturedPrimitiveIds, InlineArena, InlineArenaMode,
-            textures::{SamplerSettings, raster_samples},
+            textures::{SamplerSettings, SoftwareSampledBindings, raster_samples},
             uniforms,
         },
     },
@@ -60,7 +60,7 @@ struct ProgramKey {
     buffer_arena: [PixelBufferArena; 5],
     separate_constants: u32,
     packed_constants: u32,
-    sampler_biases: [SamplerSettings; 4],
+    sampler_biases: [SamplerSettings; 5],
     sampled_atlas: crate::webgpu::modern::textures::atlas::Mode,
     pipeline_statistics: bool,
     inline_vertex: Option<inline::Mode>,
@@ -107,6 +107,7 @@ struct Program {
     setup: Option<wgpu::ComputePipeline>,
     draw: wgpu::ComputePipeline,
     fragment_resources: Option<wgpu::BindGroupLayout>,
+    sampled_bindings: SoftwareSampledBindings,
 }
 
 #[derive(Clone, Copy)]
@@ -172,18 +173,19 @@ pub(in crate::webgpu) fn routes_output_layers(draw: &Draw<'_>) -> bool {
     })
 }
 
-fn resident_tessellation_samples<'a>(
+fn resident_raster_stages<'a>(
     draw: &'a Draw<'_>,
     mode: Option<inline::Mode>,
-) -> Option<&'a crate::graphics::modern::ResidentTessellation> {
-    if !matches!(mode, Some(inline::Mode::Tessellation { .. })) {
-        return None;
+) -> Option<&'a crate::graphics::modern::ResidentRasterStages> {
+    match mode {
+        Some(inline::Mode::Geometry { .. }) => draw.geometry?.pipeline.resident.as_ref(),
+        Some(inline::Mode::Tessellation { .. }) => draw.tessellation?.pipeline.resident.as_ref(),
+        _ => None,
     }
-    draw.tessellation?.pipeline.resident.as_ref()
 }
 
 fn sampled_resources<'a>(draw: &'a Draw<'_>, mode: Option<inline::Mode>) -> SampledResources<'a> {
-    if let Some(resident) = resident_tessellation_samples(draw, mode) {
+    if let Some(resident) = resident_raster_stages(draw, mode) {
         return resident.raster_samples.resources();
     }
     if inline_vertex_samples(draw, mode).is_some() {
@@ -242,9 +244,7 @@ fn fragment_binding_plan(
         + storage_textures.map_or(0, typed::Inputs::uniform_count)
         + u32::from(sampled.uses_texture_metadata());
     let (vertex_declarations, vertex_views) = inline::vertex_buffer_inputs(draw);
-    let vertex = inline.is_some()
-        && (draw.geometry.is_none() || draw.tessellation.is_some())
-        && !vertex_declarations.is_empty();
+    let vertex = inline.is_some() && !vertex_declarations.is_empty();
     let force_pages = capture_buffers::requires_individual_paging(
         draw.pipeline.buffer_srvs[1].iter().copied(),
         draw.buffer_srvs[1],
@@ -589,10 +589,11 @@ fn software_region(index: u32) -> SoftwareRegion {{ return draw_regions[index]; 
         let mut fragment = match &stages.pixel {
             pixel if let Some(mode @ inline::Mode::Geometry { .. }) = key.inline_vertex => {
                 let pipeline = draw.geometry.ok_or(RenderError::InvalidCall)?.pipeline;
-                let vertex = pipeline
-                    .resident_vertex
-                    .as_deref()
-                    .ok_or(RenderError::InvalidCall)?;
+                let vertex = &pipeline
+                    .resident
+                    .as_ref()
+                    .ok_or(RenderError::InvalidCall)?
+                    .vertex;
                 let shader = pipeline.stage.shader().ok_or(RenderError::InvalidCall)?;
                 let (fragment, producer) = shader.resident_raster_source(
                     vertex,
@@ -605,8 +606,11 @@ fn software_region(index: u32) -> SoftwareRegion {{ return draw_regions[index]; 
                             .ok_or(RenderError::InvalidCall)?,
                     ),
                     (
-                        key.buffer_arena[1],
-                        key.buffer_arena[4],
+                        [
+                            key.buffer_arena[0],
+                            key.buffer_arena[1],
+                            key.buffer_arena[4],
+                        ],
                         key.packed_constants,
                     ),
                 );
@@ -683,19 +687,6 @@ fn software_region(index: u32) -> SoftwareRegion {{ return draw_regions[index]; 
                 1,
             );
         }
-        let source = key
-            .sampler_biases
-            .iter()
-            .zip([
-                ResourceStage::Vertex,
-                ResourceStage::Pixel,
-                ResourceStage::Hull,
-                ResourceStage::Domain,
-            ])
-            .fold(fragment.into(), |source, (settings, stage)| {
-                settings.specialize(source, stage)
-            });
-        fragment = key.sampled_atlas.source(source, 1).into_owned();
         fragment.push_str("
 struct SoftwareFragmentInputs {
     registers: array<vec4<u32>, 32>,
@@ -970,9 +961,28 @@ fn software_fragment(primitive:SoftwarePrimitive, row:u32, triangle:RasterTriang
             &distances,
         ]
         .join("\n");
+        let source = key
+            .sampler_biases
+            .iter()
+            .zip([
+                ResourceStage::Vertex,
+                ResourceStage::Pixel,
+                ResourceStage::Hull,
+                ResourceStage::Domain,
+                ResourceStage::Geometry,
+            ])
+            .fold(source.into(), |source, (settings, stage)| {
+                settings.specialize(source, stage)
+            });
+        let sampled = sampled_resources(draw, key.inline_vertex);
+        let sampled_bindings = SoftwareSampledBindings::new(
+            sampled,
+            key.sampled_atlas,
+            device.limits().max_bindings_per_bind_group,
+        )?;
+        let source = sampled_bindings.specialize(key.sampled_atlas.source(source, 1).into_owned());
         let label = "Direct3D software raster";
         let raster_pipeline = kernel(device, label, &source, "software_draw");
-        let sampled = sampled_resources(draw, key.inline_vertex);
         let fragment_resources = (sampled.uses_texture_metadata()
             || !sampled.samplers.is_empty()
             || !draw.pipeline.pixel_uavs.is_empty()
@@ -996,6 +1006,7 @@ fn software_fragment(primitive:SoftwarePrimitive, row:u32, triangle:RasterTriang
             },
             draw: raster_pipeline,
             fragment_resources,
+            sampled_bindings,
         })
     }
 }
@@ -1291,7 +1302,7 @@ impl Renderer {
         let geometry = if let Some(geometry) = draw.geometry.filter(|_| draw.tessellation.is_none())
         {
             let pipeline = geometry.pipeline;
-            let vertex = pipeline.resident_vertex.as_deref()?;
+            let vertex = pipeline.resident.as_ref()?.vertex.as_ref();
             let shader = pipeline.stage.shader()?;
             let adjacency_tail = pipeline.topology
                 == crate::graphics::modern::InputTopology::Adjacency(
@@ -1512,8 +1523,9 @@ impl Renderer {
             self.prepare_raster_buffer_srvs(draw, 1..2)?;
         }
         let storage_layout = storage_textures.as_ref().map(typed::Inputs::layout);
-        let tessellation_samples = resident_tessellation_samples(draw, inline_mode);
-        let tessellation = draw.tessellation.filter(|_| tessellation_samples.is_some());
+        let resident_stages = resident_raster_stages(draw, inline_mode);
+        let tessellation = draw.tessellation.filter(|_| resident_stages.is_some());
+        let geometry = draw.geometry.filter(|_| resident_stages.is_some());
         let key = ProgramKey {
             pipeline: Rc::as_ptr(draw.pipeline),
             storage_layout,
@@ -1521,7 +1533,7 @@ impl Renderer {
             separate_constants: constant_storage.separate,
             packed_constants: constant_storage.packed.map_or(0, |spill| spill.bindings),
             sampler_biases: [
-                if let Some(resident) = tessellation_samples {
+                if let Some(resident) = resident_stages {
                     SamplerSettings::stage_atlas(
                         resident.vertex.sampled_resources(),
                         crate::graphics::modern::TextureBindings {
@@ -1557,6 +1569,18 @@ impl Renderer {
                         sampled_atlas.enabled(),
                     )
                 }),
+                geometry.map_or_else(SamplerSettings::default, |geometry| {
+                    geometry.pipeline.stage.shader().map_or_else(
+                        SamplerSettings::default,
+                        |shader| {
+                            SamplerSettings::stage_atlas(
+                                shader.sampled_resources(),
+                                geometry.resources,
+                                sampled_atlas.enabled(),
+                            )
+                        },
+                    )
+                }),
             ],
             sampled_atlas,
             pipeline_statistics: !draw.pipeline_statistics.is_empty(),
@@ -1589,14 +1613,14 @@ impl Renderer {
                 self.software_fragment_resources(
                     draw,
                     (sampled, true),
-                    layout,
+                    (layout, &program.sampled_bindings),
                     storage_textures.as_ref(),
                     arena.as_ref(),
                     sampled_atlas,
                 )
             })
             .transpose()?;
-        let statistics_resources = tessellation_samples
+        let statistics_resources = resident_stages
             .map(|resident| resident.producer_samples.resources())
             .or_else(|| inline_vertex_samples(draw, inline_mode))
             .filter(|producer| {
@@ -1607,7 +1631,7 @@ impl Renderer {
                 self.software_fragment_resources(
                     draw,
                     (vertex, false),
-                    &setup.get_bind_group_layout(1),
+                    (&setup.get_bind_group_layout(1), &program.sampled_bindings),
                     None,
                     None,
                     sampled_atlas.for_subset(vertex.textures),

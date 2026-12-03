@@ -599,6 +599,9 @@ async function run() {
     }
     for (const tessellated of [false, true]) {
       await verify(candidate, "verify_gpu_geometry_raster_stream", tessellated);
+      for (const packed of [false, true]) {
+        await verify(candidate, "verify_gpu_geometry_buffer_srvs", packed, tessellated);
+      }
     }
     await verify(candidate, "verify_opaque_buffer_render_targets", () => mapRequests);
     await verify(candidate, "verify_opaque_layered_pixel_fences", () => mapRequests);

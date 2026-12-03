@@ -15,10 +15,11 @@ use crate::{
         },
     },
     shaders::dxbc::{
-        ComputeShader, PIXEL_STORAGE_TEXTURE_BASE, ResourceStage, SamplePair, SampledResources,
-        SamplerUse, StorageTextureUse, StorageUse, TEXTURE_CENTER_OFFSET, TEXTURE_CLAMP_OFFSET,
-        TEXTURE_METADATA_VECTORS, TEXTURE_PRESENT_OFFSET, TEXTURE_RASTER_OFFSET,
-        TEXTURE_SAMPLES_OFFSET, TextureUse,
+        ComputeShader, HULL_SAMPLED_BASE, PIXEL_STORAGE_TEXTURE_BASE, ResourceStage, SamplePair,
+        SampledResources, SamplerUse, StorageTextureUse, StorageUse, TEXTURE_CENTER_OFFSET,
+        TEXTURE_CLAMP_OFFSET, TEXTURE_METADATA_VECTORS, TEXTURE_PRESENT_OFFSET,
+        TEXTURE_RASTER_OFFSET, TEXTURE_SAMPLES_OFFSET, TextureUse, native_sampled_binding,
+        raster_srv_binding,
     },
 };
 use std::{
@@ -78,6 +79,7 @@ fn visibility(stage: ResourceStage) -> wgpu::ShaderStages {
 
 fn draw_bindings<'a>(draw: &'a Draw<'_>, stage: ResourceStage) -> Option<TextureBindings<'a>> {
     match stage {
+        ResourceStage::Geometry => draw.geometry.map(|geometry| geometry.resources),
         ResourceStage::Hull => draw
             .tessellation
             .map(|tessellation| tessellation.hull_resources),
@@ -372,6 +374,7 @@ struct StorageInputs<'a, 'b> {
     typed: Option<&'b typed::Inputs<'a>>,
     buffer_srvs: [&'a [Option<StorageView>]; 2],
     arena: Option<&'b Arena>,
+    software_bindings: Option<&'b SoftwareSampledBindings>,
 }
 
 impl<'a, 'b> StorageInputs<'a, 'b> {
@@ -381,6 +384,7 @@ impl<'a, 'b> StorageInputs<'a, 'b> {
             typed,
             buffer_srvs: draw.buffer_srvs,
             arena: None,
+            software_bindings: None,
         }
     }
 }
@@ -493,13 +497,96 @@ pub(in crate::webgpu) fn draw_atlas(
     })
 }
 
+#[derive(Default)]
+pub(in crate::webgpu) struct SoftwareSampledBindings(Vec<(u32, u32)>);
+
+impl SoftwareSampledBindings {
+    pub(in crate::webgpu) fn new(
+        resources: SampledResources<'_>,
+        atlas: atlas::Mode,
+        limit: u32,
+    ) -> Result<Self> {
+        if resources
+            .textures
+            .iter()
+            .all(|texture| texture.binding() < limit)
+            && resources
+                .samplers
+                .iter()
+                .all(|sampler| sampler.binding() < limit)
+        {
+            return Ok(Self::default());
+        }
+        let resources = Resources {
+            atlas,
+            ..resources.into()
+        };
+        let live = resources
+            .textures
+            .iter()
+            .map(|texture| texture.binding())
+            .filter(|&binding| atlas.retains(binding))
+            .chain(resources.native_samplers().map(SamplerUse::binding));
+        let mut occupied = vec![false; limit as usize];
+        let mut overflow = Vec::new();
+        for binding in live {
+            if let Some(slot) = occupied.get_mut(binding as usize) {
+                *slot = true;
+            } else {
+                overflow.push(binding);
+            }
+        }
+        overflow.sort_unstable();
+        overflow.dedup();
+        let available = (0..limit).filter(|&binding| {
+            // Storage and atlas declarations share group 1. Vertex buffer
+            // SRV declarations use group 0, leaving their range free here.
+            !(TEXTURE_LOAD_DEFAULTS_BINDING..raster_srv_binding(0, 0)).contains(&binding)
+                && !(raster_srv_binding(1, 0)..HULL_SAMPLED_BASE).contains(&binding)
+                && !occupied[binding as usize]
+        });
+        let count = overflow.len();
+        let bindings: Vec<_> = overflow.into_iter().zip(available).collect();
+        if bindings.len() != count {
+            return Err(RenderError::Unsupported);
+        }
+        Ok(Self(bindings))
+    }
+
+    fn physical(&self, logical: u32) -> u32 {
+        self.0
+            .binary_search_by_key(&logical, |&(binding, _)| binding)
+            .map_or(logical, |index| self.0[index].1)
+    }
+
+    pub(in crate::webgpu) fn specialize(&self, source: String) -> String {
+        let declaration = "@group(1) @binding(";
+        if self.0.is_empty() {
+            return source;
+        }
+        let mut result = String::with_capacity(source.len());
+        let mut rest = source.as_str();
+        while let Some((head, tail)) = rest.split_once(declaration) {
+            let (binding, tail) = tail.split_once(')').expect("WGSL resource binding");
+            let logical = binding.parse().expect("WGSL numeric binding");
+            result.push_str(head);
+            result.push_str(declaration);
+            result.push_str(&self.physical(logical).to_string());
+            result.push(')');
+            rest = tail;
+        }
+        result.push_str(rest);
+        result
+    }
+}
+
 pub(in crate::webgpu) fn software_draw_atlas(
     draw: &Draw<'_>,
     resources: SampledResources<'_>,
     limits: &wgpu::Limits,
     features: wgpu::Features,
 ) -> atlas::Mode {
-    atlas::Mode::select_compute(resources, limits, features, |binding| {
+    atlas::Mode::select_software(resources, limits, features, |binding| {
         view(draw, binding.stage, binding.slot)
     })
 }
@@ -530,7 +617,7 @@ pub(super) fn validate(
     program.atlas = atlas;
     let mut texture_counts = [atlas.binding_count(); 2];
     for &binding in textures {
-        if binding.binding() >= limits.max_bindings_per_bind_group {
+        if native_sampled_binding(binding.binding()) >= limits.max_bindings_per_bind_group {
             return Err(RenderError::Unsupported);
         }
         let multisampled = binding.dimension.is_multisampled();
@@ -554,7 +641,7 @@ pub(super) fn validate(
     }
     let mut sampler_counts = [0; 2];
     for &binding in samplers {
-        if binding.binding() >= limits.max_bindings_per_bind_group {
+        if native_sampled_binding(binding.binding()) >= limits.max_bindings_per_bind_group {
             return Err(RenderError::Unsupported);
         }
         sampler_counts[stage_index(binding.stage)] += 1;
@@ -779,14 +866,12 @@ pub(in crate::webgpu) fn validate_stage_layout_atlas(
         || atlas && atlas::METADATA >= limits.max_bindings_per_bind_group
         || !atlas && resources.textures.len() as u32 > limits.max_sampled_textures_per_shader_stage
         || resources.samplers.len() as u32 > limits.max_samplers_per_shader_stage
-        || resources
-            .textures
-            .iter()
-            .any(|texture| texture.binding() >= limits.max_bindings_per_bind_group)
-        || resources
-            .samplers
-            .iter()
-            .any(|sampler| sampler.binding() >= limits.max_bindings_per_bind_group)
+        || resources.textures.iter().any(|texture| {
+            native_sampled_binding(texture.binding()) >= limits.max_bindings_per_bind_group
+        })
+        || resources.samplers.iter().any(|sampler| {
+            native_sampled_binding(sampler.binding()) >= limits.max_bindings_per_bind_group
+        })
         || resources.uses_texture_metadata()
             && TEXTURE_LOAD_DEFAULTS_BINDING >= limits.max_bindings_per_bind_group
     {
@@ -833,7 +918,7 @@ fn resource_entries(
             .iter()
             .filter(|texture| program.atlas.retains(texture.binding()))
             .map(|&texture| wgpu::BindGroupLayoutEntry {
-                binding: texture.binding(),
+                binding: native_sampled_binding(texture.binding()),
                 visibility: visibility(texture.stage),
                 ty: wgpu::BindingType::Texture {
                     sample_type: match texture.component {
@@ -854,7 +939,7 @@ fn resource_entries(
         program
             .native_samplers()
             .map(|sampler| wgpu::BindGroupLayoutEntry {
-                binding: sampler.binding(),
+                binding: native_sampled_binding(sampler.binding()),
                 visibility: visibility(sampler.stage),
                 ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                 count: None,
@@ -1275,6 +1360,7 @@ impl Renderer {
                 typed: None,
                 buffer_srvs: [&[], &[]],
                 arena: None,
+                software_bindings: None,
             },
         )
     }
@@ -1283,7 +1369,7 @@ impl Renderer {
         &mut self,
         draw: &Draw<'_>,
         (sampled, pixel): (SampledResources<'_>, bool),
-        layout: &wgpu::BindGroupLayout,
+        (layout, software_bindings): (&wgpu::BindGroupLayout, &SoftwareSampledBindings),
         typed: Option<&typed::Inputs<'_>>,
         arena: Option<&Arena>,
         atlas: atlas::Mode,
@@ -1335,6 +1421,7 @@ impl Renderer {
             |binding| sampler(draw, binding.stage, binding.slot),
             StorageInputs {
                 arena,
+                software_bindings: Some(software_bindings),
                 ..StorageInputs::draw(draw, typed)
             },
         )
@@ -1381,7 +1468,14 @@ impl Renderer {
             typed,
             buffer_srvs,
             arena,
+            software_bindings,
         } = storage;
+        let physical = |binding| {
+            software_bindings.map_or_else(
+                || native_sampled_binding(binding),
+                |bindings| bindings.physical(binding),
+            )
+        };
         let storage = uav::keys(program.pixel_uavs, pixel_uavs);
         if arena.is_none()
             && let Some((_, bound)) =
@@ -1593,13 +1687,13 @@ impl Renderer {
                 .filter(|&&binding| !virtualized(binding))
                 .zip(&textures)
                 .map(|(&binding, view)| wgpu::BindGroupEntry {
-                    binding: binding.binding(),
+                    binding: physical(binding.binding()),
                     resource: wgpu::BindingResource::TextureView(view),
                 }),
         );
         entries.extend(program.native_samplers().zip(&native_samplers).map(
             |(binding, sampler)| wgpu::BindGroupEntry {
-                binding: binding.binding(),
+                binding: physical(binding.binding()),
                 resource: wgpu::BindingResource::Sampler(sampler),
             },
         ));

@@ -3650,7 +3650,7 @@ pub fn sampled_tessellation_shaders() -> (Vec<u8>, Vec<u8>) {
         false,
         false,
         false,
-        Some(ExtendedResource::Texture),
+        Some(ExtendedResource::Texture(1)),
         false,
     )
 }
@@ -3735,7 +3735,7 @@ enum ExtendedResource {
     Buffer,
     WideBuffer,
     TypedBuffer,
-    Texture,
+    Texture(u32),
     Multisample(u32),
 }
 
@@ -4014,7 +4014,7 @@ fn triangle_tessellation_program(
                     sum_constant_lane(1).into_iter().chain(constant_to_color(1)),
                 );
             }
-            ExtendedResource::Texture => {
+            ExtendedResource::Texture(_) => {
                 hull.splice(color..color + 7, sample_level(0x0010_20f2));
             }
             ExtendedResource::Buffer => {
@@ -4052,7 +4052,7 @@ fn triangle_tessellation_program(
                     sum_constant_lane(0).into_iter().chain(constant_to_color(0)),
                 );
             }
-            ExtendedResource::Texture => {
+            ExtendedResource::Texture(_) => {
                 hull.splice(factor..factor + 5, texture_load(0x0010_2012, 0));
                 hull.splice(6..6, TEXTURE_T4.into_iter().chain(SAMPLER_S2));
                 domain.splice(2..2, TEXTURE_T4);
@@ -4285,7 +4285,12 @@ pub fn geometry_shader_for_patch(rows: u32) -> Vec<u8> {
 
 #[allow(dead_code)]
 pub fn sampled_geometry_shader() -> Vec<u8> {
-    control_point_geometry_shader(3, 3, Some(ExtendedResource::Texture))
+    control_point_geometry_shader(3, 3, Some(ExtendedResource::Texture(1)))
+}
+
+#[allow(dead_code)]
+pub fn wide_geometry_texture_shader() -> Vec<u8> {
+    control_point_geometry_shader(3, 3, Some(ExtendedResource::Texture(128)))
 }
 
 #[allow(dead_code)]
@@ -4551,9 +4556,23 @@ fn control_point_geometry_shader(
             program.extend([0x0200_0068, 1]);
             program.extend(sum_constant_lane(2));
         }
-        Some(ExtendedResource::Texture) => {
+        Some(ExtendedResource::Texture(1)) => {
             program.extend(TEXTURE_T4);
             program.extend(SAMPLER_S2);
+        }
+        Some(ExtendedResource::Texture(count)) => {
+            for slot in 0..count {
+                let [opcode, operand, _, component] = TEXTURE_T4;
+                program.extend([opcode, operand, slot, component]);
+            }
+            program.extend([0x0200_0068, 2]);
+            program.extend([0x0500_0036, 0x0010_0042, 0, 0x4001, 0]); // mov r0.z, 0
+            for slot in 0..count {
+                let mut load = texture_load(0x0010_0042, 1);
+                load[9] = slot;
+                program.extend(load);
+                program.extend([0x0700_0000, 0x0010_0042, 0, 0x0010_0e46, 0, 0x0010_0e46, 1]);
+            }
         }
         Some(ExtendedResource::Buffer) => program.extend(STRUCTURED_T4),
         Some(ExtendedResource::WideBuffer) => {
@@ -4588,7 +4607,8 @@ fn control_point_geometry_shader(
         ]);
         match resource {
             Some(ExtendedResource::Constants) => program.extend(constant_to_color(2)),
-            Some(ExtendedResource::Texture) => program.extend(sample_level(0x0010_2042)),
+            Some(ExtendedResource::Texture(1)) => program.extend(sample_level(0x0010_2042)),
+            Some(ExtendedResource::Texture(_)) => program.extend(constant_to_color(2)),
             Some(ExtendedResource::Buffer) => program.extend(structured_load(0x0010_2042, 1, 0, 4)),
             Some(ExtendedResource::WideBuffer) => program.extend(constant_to_color(2)),
             Some(ExtendedResource::Multisample(_)) => program.extend([

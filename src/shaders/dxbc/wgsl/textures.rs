@@ -656,6 +656,14 @@ pub(super) fn hoist_gradient(result: &mut String, shader: &Shader, inst: &Instru
     writeln!(result, "let dy{i} = dpdy(uv{i});").unwrap();
 }
 
+fn sampled_binding(group: u32, binding: u32) -> u32 {
+    if group == SAMPLED_RESOURCE_GROUP {
+        crate::shaders::dxbc::native_sampled_binding(binding)
+    } else {
+        binding
+    }
+}
+
 pub(super) fn emit(result: &mut String, shaders: &[&Shader], uses_texture_load: bool) {
     emit_group(result, shaders, uses_texture_load, SAMPLED_RESOURCE_GROUP);
 }
@@ -765,10 +773,11 @@ pub(super) fn emit_group(
             )
             .unwrap();
             if sampler.native {
+                let physical = sampled_binding(group, binding);
                 atlas::sampler_variant(result, |output| {
                     writeln!(
                         output,
-                        "@group({group}) @binding({binding}) var dx_samp{binding}: sampler;"
+                        "@group({group}) @binding({physical}) var dx_samp{binding}: sampler;"
                     )
                     .unwrap();
                 });

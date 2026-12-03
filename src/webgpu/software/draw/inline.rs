@@ -171,6 +171,10 @@ pub(super) fn vertex_buffer_inputs<'a>(
     let uses = draw
         .tessellation
         .and_then(|tessellation| tessellation.pipeline.resident.as_ref())
+        .or_else(|| {
+            draw.geometry
+                .and_then(|geometry| geometry.pipeline.resident.as_ref())
+        })
         .map_or(draw.pipeline.buffer_srvs[0].as_slice(), |resident| {
             resident.vertex.resident_buffer_srvs()
         });
@@ -318,7 +322,7 @@ impl DrawBindings {
             bindings.geometry_constants = Some(arena);
         }
         let (declarations, views) = vertex_buffer_inputs(draw);
-        if !declarations.is_empty() && (!geometry || mode.composed_geometry()) {
+        if !declarations.is_empty() {
             bindings.vertex_buffers = Some(if buffer_modes[0] == PixelBufferArena::Direct {
                 let slots = [
                     raster_srv_binding(0, 0),

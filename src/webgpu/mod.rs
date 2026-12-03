@@ -834,7 +834,7 @@ impl Render for Renderer {
             render_targets: self.limits.max_color_attachments.min(
                 self.limits.max_color_attachment_bytes_per_sample / modern::COLOR_ATTACHMENT_COST,
             ),
-            buffer_bytes: self.limits.max_buffer_size,
+            buffer_bytes: self.limits.max_buffer_size.min(D3D11_MIN_ATOMIC_WINDOW_BYTES),
             multisample_four: true,
         }
     }

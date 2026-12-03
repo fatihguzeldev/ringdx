@@ -426,14 +426,20 @@ impl Probe {
             Some((&[], None)),
             Some((0, &[OutputUavSlot {view: Some(OutputUav::Buffer(&first)), initial_count: u32::MAX}])),
         ).map_err(js)?;
+        let masked_query = device.create_occlusion_query().map_err(js)?;
+        context.begin_occlusion_query(&masked_query).map_err(js)?;
         context.draw(renderer, 3, 0).map_err(js)?;
+        context.end_occlusion_query(renderer, &masked_query).map_err(js)?;
         context.copy_buffer_with_renderer(renderer, &stage_buf, &memory).map_err(js)?;
         let map = context.map_buffer_with_renderer(renderer, &stage_buf, MapMode::Read).await.map_err(js)?;
         expected[5] = 33;
         if map.bytes().unwrap() != bytemuck::bytes_of(&expected) {
-            return Err(js(format!("RTV-less UAV draw should use viewport/scissor and ignore sample mask: {:?}", map.bytes())));
+            return Err(js(format!("Masked RTV-less draw lost its viewport/scissor UAV writes: {:?}", map.bytes())));
         }
         map.unmap().map_err(js)?;
+        if observe_query(renderer, || context.get_occlusion_query_data(&masked_query)).await? != Some(0) {
+            return Err(js("Masked RTV-less UAV draw counted an occlusion sample"));
+        }
 
         let args = device
             .create_indirect_buffer(

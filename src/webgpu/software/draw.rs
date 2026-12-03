@@ -2535,6 +2535,10 @@ fn params(
     (colors, rows, output_layer): (&ColorBindings<'_>, [u32; 4], [u32; 2]),
 ) -> Vec<u32> {
     let samples = attachment.map_or(1, Image::sample_count);
+    let uav_only = attachment.is_none()
+        && (draw.pixel_uavs.iter().any(Option::is_some)
+            || draw.pixel_storage_textures.iter().any(Option::is_some));
+    let count = count && (!uav_only || draw.raster.sample_mask & 1 != 0);
     let viewport = draw.viewport;
     let depth_format = draw
         .depth
@@ -2583,7 +2587,7 @@ fn params(
             Cull::Clockwise => 1,
             Cull::CounterClockwise => 2,
         },
-        draw.raster.sample_mask,
+        if uav_only { 1 } else { draw.raster.sample_mask },
         u32::from(count),
     ]);
     words.extend([

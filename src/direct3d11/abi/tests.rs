@@ -3916,18 +3916,27 @@ fn guest_deferred_disjoint_query_replays_and_defers_observation() {
             };
         }
 
-        assert_eq!(call!(device, DeviceMethod::CreateQuery, &[desc, out]), Ok(0));
+        assert_eq!(
+            call!(device, DeviceMethod::CreateQuery, &[desc, out]),
+            Ok(0)
+        );
         let query = memory::pointer(&host, out).unwrap();
         call!(device, DeviceMethod::GetImmediateContext, &[out]).unwrap();
         let immediate = memory::pointer(&host, out).unwrap();
         call!(device, DeviceMethod::CreateDeferredContext, &[0, out]).unwrap();
         let deferred = memory::pointer(&host, out).unwrap();
-        assert_eq!(call!(deferred, ContextMethod::End, &[query]), Err(Error::INVALID_CALL));
+        assert_eq!(
+            call!(deferred, ContextMethod::End, &[query]),
+            Err(Error::INVALID_CALL)
+        );
 
         for explicit_end in [true, false] {
             let before = backend.0.len();
             assert_eq!(call!(deferred, ContextMethod::Begin, &[query]), Ok(0));
-            assert_eq!(call!(deferred, ContextMethod::Begin, &[query]), Err(Error::INVALID_CALL));
+            assert_eq!(
+                call!(deferred, ContextMethod::Begin, &[query]),
+                Err(Error::INVALID_CALL)
+            );
             if explicit_end {
                 call!(deferred, ContextMethod::End, &[query]).unwrap();
             }
@@ -3949,12 +3958,24 @@ fn guest_deferred_disjoint_query_replays_and_defers_observation() {
             let before = backend.0.len();
             call!(immediate, ContextMethod::ExecuteCommandList, &[commands, 0]).unwrap();
             assert_eq!(backend.0.len(), before + 2);
-            assert_eq!(call!(immediate, ContextMethod::GetData, &[query, 0, 0, 1]), Ok(1));
-            assert_eq!(call!(immediate, ContextMethod::GetData, &[query, out, 16, 1]), Ok(1));
+            assert_eq!(
+                call!(immediate, ContextMethod::GetData, &[query, 0, 0, 1]),
+                Ok(1)
+            );
+            assert_eq!(
+                call!(immediate, ContextMethod::GetData, &[query, out, 16, 1]),
+                Ok(1)
+            );
             backend.0[before].finish(Ok(10));
             backend.0[before + 1].finish(Ok(20));
-            assert_eq!(call!(immediate, ContextMethod::GetData, &[query, out, 16, 1]), Ok(0));
-            assert_eq!(memory::read::<8>(&host, out).unwrap(), 1_000_000u64.to_le_bytes());
+            assert_eq!(
+                call!(immediate, ContextMethod::GetData, &[query, out, 16, 1]),
+                Ok(0)
+            );
+            assert_eq!(
+                memory::read::<8>(&host, out).unwrap(),
+                1_000_000u64.to_le_bytes()
+            );
             assert_eq!(memory::read::<8>(&host, out + 8).unwrap(), [0; 8]);
         }
     }

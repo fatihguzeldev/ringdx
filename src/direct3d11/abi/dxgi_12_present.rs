@@ -164,7 +164,7 @@ impl Process {
         let status = if fullscreen {
             0
         } else {
-            super::fullscreen::enter_fullscreen(host, chain, restriction)?
+            super::fullscreen::enter_fullscreen(host, chain, restriction, true)?
         };
         self.output(
             host,

@@ -1,5 +1,7 @@
 use super::{Error, Host, Interface, Object, Process, Result, Value, Write, memory, monitor};
-use crate::dxgi::{self, FullscreenState, ModeChange, Monitor, MonitorTarget, Output, SwapChain};
+use crate::dxgi::{
+    self, FullscreenState, ModeChange, Monitor, MonitorTarget, Output, SwapChain, SwapChainTarget,
+};
 use std::rc::Rc;
 
 const MODE_CHANGE_IN_PROGRESS: u64 = 0x087a0008;
@@ -12,6 +14,13 @@ impl Process {
         fullscreen: bool,
         address: u64,
     ) -> Result<u64> {
+        match chain.target() {
+            SwapChainTarget::Composition => return Err(Error::INVALID_CALL),
+            SwapChainTarget::CoreWindow(_) if fullscreen => {
+                return Err(dxgi::Error::NOT_CURRENTLY_AVAILABLE.into());
+            }
+            _ => (),
+        }
         if !fullscreen {
             if address != 0 {
                 return Err(Error::INVALID_CALL);
@@ -39,7 +48,7 @@ impl Process {
             }
             Some(monitor)
         };
-        enter_fullscreen(host, chain, explicit)
+        enter_fullscreen(host, chain, explicit, false)
     }
 
     pub(super) fn get_fullscreen(
@@ -83,6 +92,7 @@ pub(super) fn enter_fullscreen(
     host: &mut impl Host,
     chain: &mut SwapChain,
     explicit: Option<Rc<Monitor>>,
+    initial: bool,
 ) -> Result<u64> {
     chain.device().check_live()?;
     if chain.frame_latency_event().is_some() {
@@ -143,6 +153,7 @@ pub(super) fn enter_fullscreen(
                 state.claim = claim;
                 state.rotation = desc.rotation;
                 state.invalidate_statistics();
+                chain.fullscreen_mode_changed();
                 Ok(0)
             }
             ModeChange::Complete(()) => {
@@ -160,7 +171,9 @@ pub(super) fn enter_fullscreen(
     )? {
         ModeChange::Complete(lease) if lease.is_active() && claim.is_live() => {
             chain.fullscreen = Some(FullscreenState::new(monitor, lease, claim, desc.rotation));
-            chain.fullscreen_mode_changed();
+            if !initial {
+                chain.fullscreen_mode_changed();
+            }
             Ok(0)
         }
         ModeChange::Complete(_) => Err(dxgi::Error::NOT_CURRENTLY_AVAILABLE.into()),

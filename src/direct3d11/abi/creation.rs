@@ -267,7 +267,7 @@ impl GuestSwapChainDesc {
         if self.windowed {
             return Ok(0);
         }
-        match super::fullscreen::enter_fullscreen(host, chain, None) {
+        match super::fullscreen::enter_fullscreen(host, chain, None, true) {
             Ok(0) => Ok(0),
             Ok(_) => Ok(OCCLUDED),
             Err(error) if error == dxgi::Error::NOT_CURRENTLY_AVAILABLE.into() => Ok(OCCLUDED),

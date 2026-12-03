@@ -777,3 +777,66 @@ fn dxgi_virtual_stereo_window_cookies_unregister_only_as_stereo() {
         Err(Error::INVALID_CALL)
     );
 }
+
+#[test]
+fn dxgi_flip_created_fullscreen_presents_before_any_explicit_transition() {
+    use crate::dxgi::{AdapterDesc, AdapterRegistry, AdapterSnapshot, MonitorDesc};
+    let mut guest = Guest::new(PointerWidth::Bits32);
+    let window = 13;
+    let monitor = MonitorDesc {
+        adapter_luid: 7,
+        handle: 14,
+        device_name: [0; 32],
+        desktop_rect: [0, 0, 64, 64],
+        attached_to_desktop: true,
+        rotation: 1,
+    };
+    guest.dxgi_monitor = Some((window, monitor));
+    guest.exclusive = Some(Rc::new(ExclusiveOutput::default()));
+    let registry = AdapterRegistry::new(vec![AdapterSnapshot::new(
+        AdapterDesc::new(7),
+        vec![monitor],
+    )])
+    .unwrap();
+    let factory = registry.create_factory();
+    let mut renderer = WindowBackend::default();
+    let device = Device::new(factory.enum_adapter(0).unwrap(), &renderer);
+    let mut process = Process::new(factory.clone());
+    for (offset, object, interface) in [
+        (8, Object::Device(device), Interface::Device),
+        (16, Object::Factory(factory), Interface::DxgiFactory2),
+    ] {
+        let output = guest.base + offset;
+        process
+            .output(&mut guest, output, object, interface)
+            .unwrap();
+    }
+    let device = address(&guest, 8);
+    let factory = address(&guest, 16);
+    let desc = store_words(&mut guest, 64, [64, 64, 28, 0, 1, 0, 0x20, 2, 0, 3, 3, 0]);
+    let mode = store_words(&mut guest, 112, [60, 1, 0, 0, 0]);
+    let out = guest.base + 24;
+    ready(process.invoke(
+        &mut guest,
+        &mut renderer,
+        factory,
+        15,
+        &[device, window, desc, mode, 0, out],
+    ))
+    .unwrap();
+
+    let chain = address(&guest, 24);
+    let parameters = store_words(&mut guest, 144, [0, 0, 0, 0]);
+    assert_eq!(
+        ready(process.invoke(&mut guest, &mut renderer, chain, 22, &[0, 0, parameters])),
+        Ok(0)
+    );
+    assert_eq!(
+        ready(process.invoke(&mut guest, &mut renderer, chain, 10, &[0, 0])),
+        Ok(0)
+    );
+    assert_eq!(
+        ready(process.invoke(&mut guest, &mut renderer, chain, 22, &[0, 0, parameters])),
+        Err(Error::INVALID_CALL)
+    );
+}

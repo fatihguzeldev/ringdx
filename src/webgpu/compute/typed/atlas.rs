@@ -196,3 +196,84 @@ fn search(
         members = (members - 1) & rest;
     }
 }
+
+pub(super) type Origins = [[u32; 3]; crate::shaders::dxbc::UAV_SLOTS];
+
+pub(super) fn pack_spatial<F: Copy + Eq>(
+    views: &[Option<View<F>>; crate::shaders::dxbc::UAV_SLOTS],
+    limits: [u32; 3],
+    merges: u32,
+) -> Option<(u64, Vec<u64>, Origins)> {
+    struct Group<F> {
+        format: F,
+        extent: [u32; 3],
+        mask: u64,
+        texel_bytes: u32,
+    }
+
+    fn footprint(extent: [u32; 3], texel_bytes: u32) -> u64 {
+        extent.into_iter().map(u64::from).product::<u64>() * u64::from(texel_bytes)
+    }
+
+    let mut groups: Vec<_> = views
+        .iter()
+        .enumerate()
+        .filter_map(|(index, view)| {
+            view.map(|view| Group {
+                format: view.format,
+                extent: [view.width, view.height, view.layers as u32],
+                mask: 1 << index,
+                texel_bytes: view.texel_bytes,
+            })
+        })
+        .collect();
+    let mut origins: Origins = [[0; 3]; crate::shaders::dxbc::UAV_SLOTS];
+    for _ in 0..merges {
+        let mut best = None;
+        for (start, first) in groups.iter().enumerate() {
+            for (end, second) in groups.iter().enumerate().skip(start + 1) {
+                if first.format != second.format {
+                    continue;
+                }
+                let shared = [first, second]
+                    .into_iter()
+                    .filter(|group| group.mask.count_ones() > 1)
+                    .map(|group| footprint(group.extent, group.texel_bytes))
+                    .sum::<u64>();
+                for axis in [2, 0, 1] {
+                    let mut extent =
+                        std::array::from_fn(|dim| first.extent[dim].max(second.extent[dim]));
+                    extent[axis] = first.extent[axis] + second.extent[axis];
+                    if extent.iter().zip(limits).any(|(&size, limit)| size > limit) {
+                        continue;
+                    }
+                    let bytes = footprint(extent, first.texel_bytes) - shared;
+                    if best
+                        .as_ref()
+                        .is_none_or(|(minimum, _, _, _, _)| bytes < *minimum)
+                    {
+                        best = Some((bytes, start, end, axis, extent));
+                    }
+                }
+            }
+        }
+        let (_, start, end, axis, extent) = best?;
+        let mut shifted = groups.remove(end).mask;
+        let first = &mut groups[start];
+        first.mask |= shifted;
+        while shifted != 0 {
+            let slot = shifted.trailing_zeros() as usize;
+            shifted &= shifted - 1;
+            origins[slot][axis] += first.extent[axis];
+        }
+        first.extent = extent;
+    }
+    let (bytes, masks) = groups
+        .into_iter()
+        .filter(|group| group.mask.count_ones() > 1)
+        .fold((0, Vec::new()), |(bytes, mut masks), group| {
+            masks.push(group.mask);
+            (bytes + footprint(group.extent, group.texel_bytes), masks)
+        });
+    Some((bytes, masks, origins))
+}

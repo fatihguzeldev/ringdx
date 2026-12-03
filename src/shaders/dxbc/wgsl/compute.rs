@@ -1277,7 +1277,9 @@ pub(in crate::shaders::dxbc) fn emit_storage_textures(
             let offset = shape + 1;
             (
                 format!("let p = {coords};\n    let size = cs_image_metadata[{shape}].xyz;"),
-                format!("vec2<i32>(p.xy), i32(p.z + cs_image_metadata[{offset}].x)"),
+                format!(
+                    "vec2<i32>(p.xy + cs_image_metadata[{offset}].xy), i32(p.z + cs_image_metadata[{offset}].z)"
+                ),
                 "any(p >= size)".into(),
             )
         } else {

@@ -271,6 +271,7 @@ pub(in crate::webgpu) struct Resources {
     metadata: Option<wgpu::Buffer>,
     layers: Vec<Rc<Transfer>>,
     atomics: Option<atomic::Arena>,
+    atlas_origins: Option<Box<atlas::Origins>>,
 }
 
 impl Resources {
@@ -386,6 +387,20 @@ pub(in crate::webgpu) struct Inputs<'a> {
     textures: u32,
     atomics: atomic::Plan,
     dimensions: u64,
+    atlas_origins: Option<Box<atlas::Origins>>,
+}
+
+#[derive(Clone, Copy)]
+enum TexturePacking {
+    Layers,
+    PaddedLayers,
+    Spatial,
+}
+
+#[derive(Default)]
+struct PackedAtlas {
+    bytes: u64,
+    origins: Option<Box<atlas::Origins>>,
 }
 
 impl<'a> Inputs<'a> {
@@ -533,6 +548,7 @@ impl<'a> Inputs<'a> {
             textures: 0,
             atomics: atomic::Plan::default(),
             dimensions: 0,
+            atlas_origins: None,
         };
         let features = renderer.device.features();
         let mut alternatives = [None; UAV_SLOTS];
@@ -691,9 +707,14 @@ impl<'a> Inputs<'a> {
                 };
                 Ok((buffers, textures))
             };
-        // Prefer separate bindings, then exact extents, then a padded shared shadow.
-        for pad in [None, Some(false), Some(true)] {
-            let share = pad.is_some();
+        // Prefer separate bindings, then layer-only shadows, then spatial atlases.
+        for packing in [
+            None,
+            Some(TexturePacking::Layers),
+            Some(TexturePacking::PaddedLayers),
+            Some(TexturePacking::Spatial),
+        ] {
+            let share = packing.is_some();
             if share && !renderer.read_write_storage_textures {
                 break;
             }
@@ -707,28 +728,27 @@ impl<'a> Inputs<'a> {
                     }
                 });
                 let ordered = uses_ordered_atomics(&formats);
-                if best
-                    .as_ref()
-                    .is_none_or(|(score, _, _, _): &((bool, u64, u32), _, _, _)| {
-                        !ordered || score.0
-                    })
-                {
+                if best.as_ref().is_none_or(
+                    |(score, _, _, _, _): &((bool, u64, u32), _, _, _, _)| !ordered || score.0,
+                ) {
                     for exact in [false, true] {
                         let Ok((buffers, mut textures)) = pack_buffers(&formats, exact, share)
                         else {
                             continue;
                         };
                         let mut formats = formats;
-                        let shared_bytes = pad.map_or(0, |pad| {
-                            self.share_texture_slots(
-                                renderer,
-                                &mut formats,
-                                &buffers.groups,
-                                &mut textures,
-                                texture_limit,
-                                pad,
-                            )
-                        });
+                        let atlas = packing
+                            .map(|packing| {
+                                self.share_texture_slots(
+                                    renderer,
+                                    &mut formats,
+                                    &buffers.groups,
+                                    &mut textures,
+                                    texture_limit,
+                                    packing,
+                                )
+                            })
+                            .unwrap_or_default();
                         self.formats = formats;
                         self.textures = textures;
                         self.atomics = buffers;
@@ -738,18 +758,19 @@ impl<'a> Inputs<'a> {
                         {
                             let score = (
                                 ordered,
-                                self.atomics.bytes() + shared_bytes,
+                                self.atomics.bytes() + atlas.bytes,
                                 self.atomics.count(),
                             );
                             if best
                                 .as_ref()
-                                .is_none_or(|(previous, _, _, _)| score < *previous)
+                                .is_none_or(|(previous, _, _, _, _)| score < *previous)
                             {
                                 best = Some((
                                     score,
                                     formats,
                                     textures,
                                     std::mem::take(&mut self.atomics),
+                                    atlas.origins,
                                 ));
                             }
                             break;
@@ -757,10 +778,11 @@ impl<'a> Inputs<'a> {
                     }
                 }
             }
-            if let Some((_, formats, textures, buffers)) = best {
+            if let Some((_, formats, textures, buffers, origins)) = best {
                 self.formats = formats;
                 self.textures = textures;
                 self.atomics = buffers;
+                self.atlas_origins = origins;
                 return Ok(());
             }
         }
@@ -828,11 +850,11 @@ impl<'a> Inputs<'a> {
         buffers: &AtomicTexturePages,
         textures: &mut u32,
         limit: u32,
-        pad: bool,
-    ) -> u64 {
+        packing: TexturePacking,
+    ) -> PackedAtlas {
         let merges = textures.saturating_sub(limit);
         if merges == 0 {
-            return 0;
+            return PackedAtlas::default();
         }
         let layer_limit = renderer.limits.max_texture_array_layers as usize;
         let features = renderer.device.features();
@@ -846,7 +868,7 @@ impl<'a> Inputs<'a> {
                     .flags
                     .contains(Flags::STORAGE_READ_WRITE)
         };
-        if pad {
+        if !matches!(packing, TexturePacking::Layers) {
             let views = std::array::from_fn(|slot| {
                 let format = formats[slot].filter(|&format| candidate(slot, format))?;
                 let images = self.views[slot].unwrap().images;
@@ -859,8 +881,16 @@ impl<'a> Inputs<'a> {
                     texel_bytes: image.format().bytes_per_pixel(),
                 })
             });
-            let Some((bytes, groups)) = atlas::pack(&views, layer_limit, merges) else {
-                return 0;
+            let packed = if matches!(packing, TexturePacking::Spatial) {
+                let size = renderer.limits.max_texture_dimension_2d;
+                atlas::pack_spatial(&views, [size, size, layer_limit as u32], merges)
+                    .map(|(bytes, groups, origins)| (bytes, groups, Some(Box::new(origins))))
+            } else {
+                atlas::pack(&views, layer_limit, merges)
+                    .map(|(bytes, groups)| (bytes, groups, None))
+            };
+            let Some((bytes, groups, origins)) = packed else {
+                return PackedAtlas::default();
             };
             for group in groups {
                 let owner = group.trailing_zeros() as usize;
@@ -871,7 +901,7 @@ impl<'a> Inputs<'a> {
                 }
             }
             *textures -= merges;
-            return bytes;
+            return PackedAtlas { bytes, origins };
         }
         let mut bytes = 0;
         let mut classified = 0u64;
@@ -948,7 +978,10 @@ impl<'a> Inputs<'a> {
                 }
             }
         }
-        bytes
+        PackedAtlas {
+            bytes,
+            origins: None,
+        }
     }
 
     pub(in crate::webgpu) fn validate_budget(
@@ -985,15 +1018,17 @@ impl<'a> Inputs<'a> {
     }
 
     pub(in crate::webgpu) fn matches_resources(&self, resources: &Resources) -> bool {
-        self.views
-            .iter()
-            .zip(&resources.images)
-            .all(|(view, previous)| {
-                view.iter()
-                    .flat_map(|view| view.images)
-                    .map(Image::id)
-                    .eq(previous.iter().copied())
-            })
+        self.atlas_origins == resources.atlas_origins
+            && self
+                .views
+                .iter()
+                .zip(&resources.images)
+                .all(|(view, previous)| {
+                    view.iter()
+                        .flat_map(|view| view.images)
+                        .map(Image::id)
+                        .eq(previous.iter().copied())
+                })
     }
 
     pub(super) fn bind(
@@ -1081,6 +1116,7 @@ impl<'a> Inputs<'a> {
                             })
                     });
                     let mut images = Vec::new();
+                    let mut origins = Vec::new();
                     let mut any_write = false;
                     let mut any_read_only = false;
                     for (member_slot, write, logical) in members.clone() {
@@ -1090,7 +1126,19 @@ impl<'a> Inputs<'a> {
                             logical.len() as u32,
                             0,
                         ];
-                        metadata[member_slot * 2 + 1][0] = images.len() as u32;
+                        let [x, y, z] = if let Some(origins) = &self.atlas_origins {
+                            origins[member_slot]
+                        } else {
+                            [0, 0, images.len() as u32]
+                        };
+                        metadata[member_slot * 2 + 1] = [x, y, z, 0];
+                        if self.atlas_origins.is_some() {
+                            origins.extend((0..logical.len() as u32).map(|layer| wgpu::Origin3d {
+                                x,
+                                y,
+                                z: z + layer,
+                            }));
+                        }
                         images.extend_from_slice(logical);
                         any_write |= write;
                         any_read_only |= !write;
@@ -1111,8 +1159,12 @@ impl<'a> Inputs<'a> {
                         dimension: TextureDimension::D2Array,
                     };
                     let transfer = match ordered {
-                        Some(cache) => cache.layer(renderer, slot, array, format, writes)?,
-                        None => Rc::new(Transfer::new(renderer, array, format, writes, false)?),
+                        Some(cache) => {
+                            cache.layer(renderer, slot, array, format, writes, &origins)?
+                        }
+                        None => Rc::new(Transfer::new(
+                            renderer, array, format, writes, &origins, false,
+                        )?),
                     };
                     let gpu = transfer.combined.create_view(&wgpu::TextureViewDescriptor {
                         dimension: Some(wgpu::TextureViewDimension::D2Array),
@@ -1129,9 +1181,9 @@ impl<'a> Inputs<'a> {
                 let writes = TransferWrites::Uniform(binding.write);
                 let transfer = match ordered {
                     Some(cache) if matches!(format.1, StorageTextureFormat::OrderedAtomic(_)) => {
-                        cache.layer(renderer, slot, view, format, writes)?
+                        cache.layer(renderer, slot, view, format, writes, &[])?
                     }
-                    _ => Rc::new(Transfer::new(renderer, view, format, writes, false)?),
+                    _ => Rc::new(Transfer::new(renderer, view, format, writes, &[], false)?),
                 };
                 let gpu = transfer.combined.create_view(&wgpu::TextureViewDescriptor {
                     dimension: Some(view_dimension(view.dimension)),
@@ -1163,6 +1215,7 @@ impl<'a> Inputs<'a> {
             }),
             layers,
             atomics,
+            atlas_origins: self.atlas_origins.clone(),
         })
     }
 }
@@ -1222,7 +1275,7 @@ struct Transfer {
     combined: wgpu::Texture,
     planes: Vec<wgpu::Texture>,
     dimension: TextureDimension,
-    extent: wgpu::Extent3d,
+    origins: Box<[wgpu::Origin3d]>,
     bridge: Option<TransferBridge>,
     versions: Vec<LayerRevision>,
     writes: TransferWrites,
@@ -1283,6 +1336,7 @@ impl OrderedTransfers {
         view: StorageTexture<'_>,
         format: Format,
         writes: TransferWrites,
+        origins: &[wgpu::Origin3d],
     ) -> Result<Rc<Transfer>> {
         let mut slots = self.slots.borrow_mut();
         let cached = &mut slots[slot];
@@ -1291,6 +1345,7 @@ impl OrderedTransfers {
             && previous.combined.format() == format.storage_format()
             && previous.dimension == view.dimension
             && previous.planes.len() == view.images.len()
+            && previous.origins.as_ref() == origins
             && previous
                 .versions
                 .iter()
@@ -1304,7 +1359,9 @@ impl OrderedTransfers {
         {
             return Ok(previous.clone());
         }
-        let transferred = Rc::new(Transfer::new(renderer, view, format, writes, true)?);
+        let transferred = Rc::new(Transfer::new(
+            renderer, view, format, writes, origins, true,
+        )?);
         *cached = Some(transferred.clone());
         Ok(transferred)
     }
@@ -1335,6 +1392,7 @@ impl Transfer {
         view: StorageTexture<'_>,
         format: Format,
         writes: TransferWrites,
+        origins: &[wgpu::Origin3d],
         cached: bool,
     ) -> Result<Self> {
         let mut size = image::extent(view.images[0].width(), view.images[0].height());
@@ -1371,12 +1429,18 @@ impl Transfer {
         } else {
             None
         };
+        size.depth_or_array_layers = view.images.len() as u32;
+        if !origins.is_empty() {
+            size.depth_or_array_layers = 1;
+            for (image, origin) in view.images.iter().zip(origins) {
+                size.width = size.width.max(origin.x + image.width());
+                size.height = size.height.max(origin.y + image.height());
+                size.depth_or_array_layers = size.depth_or_array_layers.max(origin.z + 1);
+            }
+        }
         let combined = renderer.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("Direct3D layered typed UAV"),
-            size: wgpu::Extent3d {
-                depth_or_array_layers: view.images.len() as u32,
-                ..size
-            },
+            size,
             format: render_format,
             dimension: if volume {
                 wgpu::TextureDimension::D3
@@ -1398,7 +1462,7 @@ impl Transfer {
                 .map(|image| renderer.images[&image.id()].gpu.texture.clone())
                 .collect(),
             dimension: view.dimension,
-            extent: size,
+            origins: origins.into(),
             bridge,
             versions: if cached {
                 view.images
@@ -1417,9 +1481,9 @@ impl Transfer {
 
     fn scratch_bytes(&self) -> u64 {
         let bytes = self.combined.format().block_copy_size(None).unwrap();
-        u64::from(self.extent.width)
-            * u64::from(self.extent.height)
-            * self.planes.len() as u64
+        u64::from(self.combined.width())
+            * u64::from(self.combined.height())
+            * u64::from(self.combined.depth_or_array_layers())
             * u64::from(bytes)
             + self
                 .bridge
@@ -1443,16 +1507,20 @@ impl Transfer {
             let extent = image::extent(plane.width(), plane.height());
             let planar_copy = plane.as_image_copy();
             let mut array_copy = self.combined.as_image_copy();
-            array_copy.origin.z = layer as u32;
+            array_copy.origin = self.origins.get(layer).copied().unwrap_or(wgpu::Origin3d {
+                z: layer as u32,
+                ..Default::default()
+            });
             let (mut from, mut to) = if copy_in {
                 (planar_copy, array_copy)
             } else {
                 (array_copy, planar_copy)
             };
             if let Some(bridge) = &self.bridge {
+                let (from_y, to_y) = (from.origin.y, to.origin.y);
                 for y in (0..extent.height).step_by(bridge.rows as usize) {
-                    from.origin.y = y;
-                    to.origin.y = y;
+                    from.origin.y = from_y + y;
+                    to.origin.y = to_y + y;
                     image::copy_layer_via_buffer(
                         encoder,
                         from,

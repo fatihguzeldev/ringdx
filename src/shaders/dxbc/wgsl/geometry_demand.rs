@@ -86,12 +86,14 @@ var<private> geom_input: array<vec4u, {input_array}>;"
 @vertex fn vertex_demand(
     @builtin(vertex_index) candidate: u32, @builtin(instance_index) source: u32,
 ) -> LinkedVaryings {
-    let linear = source + dx_geom_params.w;
+    let next_item = u32(candidate >= dx_geom_params.y);
+    let linear = source * dx_geom_params.w + next_item;
+    let local = candidate - next_item * dx_geom_params.y;
     let vertex_count = max(dx_geom_params.x, 1u);
     let vertex = linear % vertex_count;
     dx_demand_vertex(vertex, linear / vertex_count);
-    dx_geom_target = candidate % dx_geom_candidates;
-    dx_demand_geometry(vertex, candidate / dx_geom_candidates);
+    dx_geom_target = local % dx_geom_candidates;
+    dx_demand_geometry(vertex, local / dx_geom_candidates);
     if !dx_geom_valid {
         var inactive: LinkedVaryings;
         inactive.position = vec4f(2.0, 2.0, 0.0, 1.0);

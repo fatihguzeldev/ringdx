@@ -154,7 +154,8 @@ pub(in crate::shaders::dxbc) fn link(
 @vertex fn vertex_demand(
     @builtin(vertex_index) candidate: u32, @builtin(instance_index) source: u32,
 ) -> LinkedVaryings {{
-    let linear = source + dx_tess_params.w;
+    let next_item = u32(candidate >= dx_tess_params.y);
+    let linear = source * dx_tess_params.w + next_item;
     let patches = max(dx_tess_params.x / {corners}u, 1u);
     let patch_id = linear % patches;
     let instance_id = linear / patches;
@@ -162,7 +163,8 @@ pub(in crate::shaders::dxbc) fn link(
         dx_demand_vertex(patch_id * {corners}u + point, instance_id, point);
     }}
     dx_demand_hull(patch_id);
-    let fixed = unit_triangle_point(unit_triangle_corner(candidate, {reverse}));
+    let local = candidate - next_item * dx_tess_params.y;
+    let fixed = unit_triangle_point(unit_triangle_corner(local, {reverse}));
     let uv = vec2f(fixed) * (1.0 / 65536.0);
     dx_demand_domain(vec3f(uv, 1.0 - uv.x - uv.y), patch_id);
     return dx_run_vertex("

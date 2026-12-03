@@ -12,7 +12,7 @@ pub(super) struct State {
 struct Cached {
     key: IndirectPacketKey,
     layout: Layout,
-    packets: [IndirectRaster; 2],
+    packet: IndirectRaster,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -60,21 +60,18 @@ impl Renderer {
             Ok(None) => {}
         }
         Some((|| {
-            let packets = self.demand_packets(draw, arguments, key, layout)?;
-            for packet in &packets {
-                self.render_modern_draw(&native, scopes, Some(packet))?;
-            }
-            Ok(())
+            let packet = self.demand_packet(draw, arguments, key, layout)?;
+            self.render_modern_draw(&native, scopes, Some(&packet))
         })())
     }
 
-    fn demand_packets(
+    fn demand_packet(
         &mut self,
         draw: &Draw<'_>,
         arguments: &BufferMemory,
         key: IndirectPacketKey,
         layout: Layout,
-    ) -> Result<[IndirectRaster; 2]> {
+    ) -> Result<IndirectRaster> {
         let predicate = draw.predicate;
         if predicate.is_none()
             && let Some(entry) = self
@@ -85,7 +82,7 @@ impl Renderer {
                 .flatten()
                 .find(|entry| entry.key == key && entry.layout == layout)
         {
-            return Ok(entry.packets.clone());
+            return Ok(entry.packet.clone());
         }
         let source = self.realize_buffer_memory(arguments)?;
         let (source, offset) = if let Some(predicate) = predicate {
@@ -103,16 +100,16 @@ impl Renderer {
         } else {
             (source, u64::from(key.offset))
         };
-        let packets = self.prepare_demand(&source, offset, layout)?;
+        let packet = self.prepare_demand(&source, offset, layout)?;
         if predicate.is_none() {
             self.modern.demand.recent.rotate_right(1);
             self.modern.demand.recent[0] = Some(Cached {
                 key,
                 layout,
-                packets: packets.clone(),
+                packet: packet.clone(),
             });
         }
-        Ok(packets)
+        Ok(packet)
     }
 
     fn prepare_demand(
@@ -120,7 +117,7 @@ impl Renderer {
         source: &wgpu::Buffer,
         offset: u64,
         layout: Layout,
-    ) -> Result<[IndirectRaster; 2]> {
+    ) -> Result<IndirectRaster> {
         self.flush()?;
         let buffer = |label, size, usage| {
             self.device.create_buffer(&wgpu::BufferDescriptor {
@@ -130,18 +127,16 @@ impl Renderer {
                 mapped_at_creation: false,
             })
         };
-        let commands = buffer(
+        let command = buffer(
             "Direct3D shader expansion indirect draws",
-            32,
+            16,
             wgpu::BufferUsages::INDIRECT,
         );
-        let values = [0, 1].map(|_| {
-            buffer(
-                "Direct3D shader expansion indirect dimensions",
-                16,
-                wgpu::BufferUsages::UNIFORM,
-            )
-        });
+        let dimensions = buffer(
+            "Direct3D shader expansion indirect dimensions",
+            16,
+            wgpu::BufferUsages::UNIFORM,
+        );
         let alignment = u64::from(self.limits.min_storage_buffer_offset_alignment);
         let base = offset / alignment * alignment;
         let relative = offset - base;
@@ -192,15 +187,11 @@ impl Renderer {
                 },
                 wgpu::BindGroupEntry {
                     binding: 2,
-                    resource: commands.as_entire_binding(),
+                    resource: command.as_entire_binding(),
                 },
                 wgpu::BindGroupEntry {
                     binding: 3,
-                    resource: values[0].as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 4,
-                    resource: values[1].as_entire_binding(),
+                    resource: dimensions.as_entire_binding(),
                 },
             ],
         });
@@ -212,19 +203,15 @@ impl Renderer {
             pass.dispatch_workgroups(1, 1, 1);
         }
         self.queue.submit([encoder.finish()]);
-        Ok(std::array::from_fn(|slot| IndirectRaster {
-            buffer: commands.clone(),
-            offset: (slot * 16) as u64,
-            ids: Some(
-                self.modern
-                    .draw_ids
-                    .gpu_binding(&self.device, &values[slot]),
-            ),
+        Ok(IndirectRaster {
+            buffer: command,
+            offset: 0,
+            ids: Some(self.modern.draw_ids.gpu_binding(&self.device, &dimensions)),
             bounds_geometry: false,
             captured: None,
             primitive_ids: CapturedPrimitiveIds::default(),
             raw_pull: None,
             demand_vertex: true,
-        }))
+        })
     }
 }

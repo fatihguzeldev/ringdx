@@ -1,8 +1,7 @@
 @group(0) @binding(0) var<storage, read> source: array<u32>;
 @group(0) @binding(1) var<uniform> config: vec4u;
-@group(0) @binding(2) var<storage, read_write> commands: array<vec4u, 2>;
+@group(0) @binding(2) var<storage, read_write> command: vec4u;
 @group(0) @binding(3) var<storage, read_write> dimensions: vec4u;
-@group(0) @binding(4) var<storage, read_write> last_dimensions: vec4u;
 
 @compute @workgroup_size(1)
 fn prepare_draws() {
@@ -21,13 +20,12 @@ fn prepare_draws() {
         return;
     }
     let quota = limit / items;
-    dimensions = vec4u(vertices, 0u, 0u, 0u);
     if instances <= quota {
-        commands[0] = vec4u(config.x, items * instances, 0u, 0u);
+        command = vec4u(config.x, items * instances, 0u, 0u);
+        dimensions = vec4u(vertices, config.x, 0u, 1u);
     } else {
-        // D3D11 permits 2^32 logical inputs, one more than a WebGPU instance count.
-        commands[0] = vec4u(config.x, limit, 0u, 0u);
-        commands[1] = vec4u(config.x, 1u, 0u, 0u);
-        last_dimensions = vec4u(vertices, 0u, 0u, limit);
+        // Pair adjacent logical inputs to fit the full D3D11 limit in a u32 instance count.
+        command = vec4u(config.x * 2u, 0x80000000u, 0u, 0u);
+        dimensions = vec4u(vertices, config.x, 0u, 2u);
     }
 }

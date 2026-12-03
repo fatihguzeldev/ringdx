@@ -2032,8 +2032,8 @@ impl Probe {
         ctx.set_viewport(Some(Viewport {
             x: 0.,
             y: 0.,
-            width: 8.,
-            height: 8.,
+            width: 96.,
+            height: 96.,
             near: 0.,
             far: 1.,
         }))
@@ -2065,7 +2065,7 @@ impl Probe {
         let counter = device
             .create_storage_buffer(
                 BufferDesc {
-                    byte_width: 8,
+                    byte_width: 96,
                     bind: BufferBind::UNORDERED_ACCESS,
                     usage: BufferUsage::Default,
                 },
@@ -2088,8 +2088,8 @@ impl Probe {
         }
         .map_err(js)?;
         let targets = Texture2DDesc {
-            width: 8,
-            height: 8,
+            width: 96,
+            height: 96,
             mip_levels: 1,
             format: PixelFormat::Abgr8888,
             bind: TextureBind::RENDER_TARGET,
@@ -2110,7 +2110,7 @@ impl Probe {
         let staging = device
             .create_buffer(
                 BufferDesc {
-                    byte_width: 8,
+                    byte_width: 96,
                     bind: BufferBind(0),
                     usage: BufferUsage::Staging(CpuAccess::Read),
                 },
@@ -2182,8 +2182,8 @@ impl Probe {
         ctx.set_viewport(Some(Viewport {
             x: 0.,
             y: 0.,
-            width: 8.,
-            height: 8.,
+            width: 96.,
+            height: 96.,
             near: 0.,
             far: 1.,
         }))
@@ -2237,10 +2237,11 @@ impl Probe {
             .map_texture_2d(renderer, &stage_color, 0, 0, MapMode::Read)
             .await
             .map_err(js)?;
-        if map.bytes().unwrap()[..4] != [0, 255, 0, 255] {
+        let sample = 70 * map.row_pitch() as usize + 5 * 4;
+        if map.bytes().unwrap()[sample..sample + 4] != [0, 255, 0, 255] {
             return Err(js(format!(
                 "Rasterizer did not use the stored VS atomic return: {:?}",
-                &map.bytes().unwrap()[..4]
+                &map.bytes().unwrap()[sample..sample + 4]
             )));
         }
         map.unmap().map_err(js)?;
@@ -2248,10 +2249,11 @@ impl Probe {
             .map_texture_2d(renderer, &stage_tessellation, 0, 0, MapMode::Read)
             .await
             .map_err(js)?;
-        if map.bytes().unwrap()[..4] != [0, 255, 0, 255] {
+        let sample = 70 * map.row_pitch() as usize + 5 * 4;
+        if map.bytes().unwrap()[sample..sample + 4] != [0, 255, 0, 255] {
             return Err(js(format!(
                 "Rasterizer did not use the retained DS output: {:?}",
-                &map.bytes().unwrap()[..4]
+                &map.bytes().unwrap()[sample..sample + 4]
             )));
         }
         map.unmap().map_err(js)

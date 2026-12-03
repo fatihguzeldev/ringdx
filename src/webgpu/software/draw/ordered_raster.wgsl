@@ -1,15 +1,29 @@
-@compute @workgroup_size(1)
-fn software_draw() {
-    software_begin_serial();
+var<workgroup> ordered_primitive: SoftwarePrimitive;
+var<workgroup> ordered_produced: bool;
+var<workgroup> ordered_row: u32;
+
+@compute @workgroup_size(ORDERED_RASTER_LANES)
+fn software_draw(@builtin(local_invocation_index) lane: u32) {
+    software_begin_ordered(lane);
     let index_count = captured_arguments[0];
     let instance_count = captured_arguments[1];
     for (var instance = 0u; instance < instance_count; instance++) {
         var cursor: OrderedVertexCursor;
-        while ordered_vertex_next(&cursor, index_count, instance, SOFTWARE_INLINE_INDEXED, SOFTWARE_INLINE_STRIP, SOFTWARE_CORNERS) {
-            if (draw_params.raster_state.w & 4u) == 0u { continue; }
-            let row = inline_current_id;
-            let primitive = software_build_primitive(row);
-            ordered_consume_primitive(primitive, row);
+        loop {
+            workgroupBarrier();
+            if lane == 0u {
+                ordered_produced = ordered_vertex_next(&cursor, index_count, instance, SOFTWARE_INLINE_INDEXED, SOFTWARE_INLINE_STRIP, SOFTWARE_CORNERS);
+                if ordered_produced && (draw_params.raster_state.w & 4u) != 0u {
+                    ordered_row = inline_current_id;
+                    ordered_primitive = software_build_primitive(ordered_row);
+                }
+            }
+            if !workgroupUniformLoad(&ordered_produced) { break; }
+            if (draw_params.raster_state.w & 4u) != 0u {
+                let primitive = workgroupUniformLoad(&ordered_primitive);
+                let row = workgroupUniformLoad(&ordered_row);
+                ordered_consume_primitive(primitive, row, lane);
+            }
         }
     }
 }

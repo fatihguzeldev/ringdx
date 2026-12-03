@@ -109,6 +109,17 @@ fn raster_workgroups(
     }
 }
 
+fn ordered_raster_lanes(draw: &Draw<'_>, ordered_atomics: bool) -> u32 {
+    if draw.pipeline.requires_serial_pixel_fences()
+        || ordered_atomics
+        || !draw.pipeline.pixel_storage_textures.is_empty()
+    {
+        1
+    } else {
+        64
+    }
+}
+
 fn primitive_page_header(draw: &Draw<'_>) -> u32 {
     PRIMITIVE_PAGE_HEADER_BYTES + u32::from(!draw.pipeline_statistics.is_empty()) * STATISTIC_BYTES
 }
@@ -1072,6 +1083,10 @@ fn software_fragment(primitive:SoftwarePrimitive, row:u32, triangle:RasterTriang
             )
             .unwrap();
             if key.ordered_vertices {
+                let lanes = ordered_raster_lanes(draw, ordered_atomics);
+                writeln!(fragment,
+                    "const ORDERED_RASTER_LANES = {lanes}u;\nfn software_begin_ordered(lane: u32) {{ software_begin_workgroup(lane); {workspace} }}",
+                ).unwrap();
                 if key.inline_vertex.is_some_and(|mode| {
                     matches!(
                         mode,
@@ -1102,7 +1117,17 @@ fn software_fragment(primitive:SoftwarePrimitive, row:u32, triangle:RasterTriang
         let input_source = if let Some(producer) = resident_source {
             std::borrow::Cow::Owned(producer)
         } else if let Some((vertex, mode)) = inline_vertex.zip(key.inline_vertex) {
-            std::borrow::Cow::Owned(inline::shader_source(draw, vertex, mode))
+            let source = inline::shader_source(draw, vertex, mode);
+            std::borrow::Cow::Owned(if key.ordered_vertices {
+                source
+                    .replace(
+                        "var<private> inline_vertices:",
+                        "var<workgroup> inline_vertices:",
+                    )
+                    .replace("var<private> inline_order:", "var<workgroup> inline_order:")
+            } else {
+                source
+            })
         } else {
             std::borrow::Cow::Borrowed(include_str!("draw/captured_vertices.wgsl"))
         };
@@ -2085,9 +2110,11 @@ impl Renderer {
         let tessellation = draw.tessellation.filter(|_| resident_stages.is_some());
         let geometry = draw.geometry.filter(|_| resident_stages.is_some());
         let shared_depth = constant_storage.shared_depth;
-        let serial = ordered_vertices
-            || draw.pipeline.requires_serial_pixel_fences()
-            || storage_layout.is_some_and(|layout| layout.uses_ordered_atomics());
+        let ordered_atomics = storage_layout.is_some_and(|layout| layout.uses_ordered_atomics());
+        let serial =
+            ordered_vertices || draw.pipeline.requires_serial_pixel_fences() || ordered_atomics;
+        let limit_serial_tile =
+            serial && (!ordered_vertices || ordered_raster_lanes(draw, ordered_atomics) == 1);
         let shared = self.shared_tessellation_work(draw, inline_mode, scissor, serial);
         let key = ProgramKey {
             pipeline: Rc::as_ptr(draw.pipeline),
@@ -2342,7 +2369,7 @@ impl Renderer {
         let width = scissor.right.saturating_sub(scissor.left);
         let tile = |top| {
             let mut tile = colors.tile(scissor, depth.as_ref(), top);
-            if serial {
+            if limit_serial_tile {
                 let rows = (SERIAL_TILE_PIXELS / width.max(1)).max(1);
                 tile.bottom = tile.bottom.min(top + rows);
             }

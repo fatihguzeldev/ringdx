@@ -59,16 +59,16 @@ impl Cache {
     pub(super) fn index_view(&self, id: u64) -> Option<wgpu::TextureView> {
         self.inputs.get(&id).map(|entry| entry.view.clone())
     }
-    pub(super) fn prune(&mut self, queue: &wgpu::Queue) {
+    pub(super) fn prune(&mut self, queue: &crate::webgpu::Queue) {
         self.retire(queue, |_, i| i.owner.upgrade().is_none());
     }
-    pub(super) fn release_all(&mut self, queue: &wgpu::Queue) {
+    pub(super) fn release_all(&mut self, queue: &crate::webgpu::Queue) {
         self.retire(queue, |_, _| true);
     }
-    pub(super) fn evict(&mut self, queue: &wgpu::Queue, id: u64) {
+    pub(super) fn evict(&mut self, queue: &crate::webgpu::Queue, id: u64) {
         self.retire(queue, |k, _| *k == id);
     }
-    fn retire(&mut self, queue: &wgpu::Queue, mut remove: impl FnMut(&u64, &Input) -> bool) {
+    fn retire(&mut self, queue: &crate::webgpu::Queue, mut remove: impl FnMut(&u64, &Input) -> bool) {
         let mut reservations = Vec::new();
         self.inputs.retain(|key, input| {
             if !remove(key, input) {
@@ -90,7 +90,7 @@ impl Cache {
     pub(super) fn upload(
         &mut self,
         device: &wgpu::Device,
-        queue: &wgpu::Queue,
+        queue: &crate::webgpu::Queue,
         image: &Image,
         colors: bool,
     ) -> Result<u64> {

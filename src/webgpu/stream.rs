@@ -239,7 +239,7 @@ fn upload_plan(
 #[cfg(target_arch = "wasm32")]
 pub(super) struct UploadContext<'a> {
     pub device: &'a wgpu::Device,
-    pub queue: &'a wgpu::Queue,
+    pub queue: &'a crate::webgpu::Queue,
     pub encoder: &'a mut wgpu::CommandEncoder,
     pub limits: &'a wgpu::Limits,
     pub pipeline: &'a std::cell::OnceCell<wgpu::ComputePipeline>,

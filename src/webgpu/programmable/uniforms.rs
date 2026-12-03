@@ -207,7 +207,7 @@ impl Uniforms {
         self.palettes.clear();
         self.pages.clear();
     }
-    pub fn flush(&mut self, queue: &wgpu::Queue) {
+    pub fn flush(&mut self, queue: &crate::webgpu::Queue) {
         self.pages.flush(queue);
     }
     pub fn retire(&mut self) {

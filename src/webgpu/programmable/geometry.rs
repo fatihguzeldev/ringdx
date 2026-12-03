@@ -160,7 +160,7 @@ impl Geometry {
     pub(super) fn bind(
         &mut self,
         device: &wgpu::Device,
-        queue: &wgpu::Queue,
+        queue: &crate::webgpu::Queue,
         data: &Rc<[u8]>,
         window: std::ops::Range<usize>,
         bytes: &mut u64,

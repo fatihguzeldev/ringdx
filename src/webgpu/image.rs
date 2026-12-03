@@ -154,7 +154,7 @@ pub(super) enum UploadTarget<'a> {
 
 pub(super) fn upload(
     device: &wgpu::Device,
-    queue: &wgpu::Queue,
+    queue: &crate::webgpu::Queue,
     image: &Image,
     destination: UploadTarget<'_>,
     region: crate::graphics::Rect,
@@ -327,7 +327,7 @@ pub(super) fn upload(
 }
 
 pub(super) fn write(
-    queue: &wgpu::Queue,
+    queue: &crate::webgpu::Queue,
     dest: wgpu::TexelCopyTextureInfo<'_>,
     bytes: &[u8],
     pitch: u32,

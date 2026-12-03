@@ -35,7 +35,7 @@ impl Cache {
     pub(super) fn get(
         &mut self,
         device: &wgpu::Device,
-        queue: &wgpu::Queue,
+        queue: &crate::webgpu::Queue,
         storage: &Rc<[DrawVertex]>,
         limit: u64,
     ) -> Result<Option<(wgpu::Buffer, u64)>> {

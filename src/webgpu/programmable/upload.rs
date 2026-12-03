@@ -83,7 +83,7 @@ impl UploadPages {
         self.pages.clear();
     }
 
-    pub fn flush(&mut self, queue: &wgpu::Queue) {
+    pub fn flush(&mut self, queue: &crate::webgpu::Queue) {
         for page in &mut self.pages {
             if !page.pending.is_empty() {
                 page.pending

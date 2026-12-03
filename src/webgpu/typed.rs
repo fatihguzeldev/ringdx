@@ -126,7 +126,7 @@ impl Layout {
 
     pub(super) fn upload(
         self,
-        queue: &wgpu::Queue,
+        queue: &crate::webgpu::Queue,
         source: &Image,
         target: wgpu::TexelCopyTextureInfo<'_>,
     ) -> Result<u64> {

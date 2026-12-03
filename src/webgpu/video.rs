@@ -107,7 +107,7 @@ impl Pipeline {
 
 pub(super) fn submit_video_display(
     device: &wgpu::Device,
-    queue: &wgpu::Queue,
+    queue: &crate::webgpu::Queue,
     frame: wgpu::SurfaceTexture,
     source: &VideoSource,
     cache: &mut VideoCanvas,

@@ -124,7 +124,7 @@ impl Compositor {
             output: None,
         }
     }
-    fn update_gamma(&mut self, q: &wgpu::Queue, ramp: &Rc<[[u16; 256]; 3]>) {
+    fn update_gamma(&mut self, q: &crate::webgpu::Queue, ramp: &Rc<[[u16; 256]; 3]>) {
         if self.current.as_ref().is_some_and(|r| Rc::ptr_eq(r, ramp)) {
             return;
         }

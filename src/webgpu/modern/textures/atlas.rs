@@ -327,7 +327,7 @@ pub(in crate::webgpu) struct Atlas {
 }
 
 impl Atlas {
-    fn new(device: &wgpu::Device, queue: &wgpu::Queue, plan: &Plan<'_>) -> Self {
+    fn new(device: &wgpu::Device, queue: &crate::webgpu::Queue, plan: &Plan<'_>) -> Self {
         let storage = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("Direct3D sampled resource atlas"),
             size: plan.extents[0].unwrap(),

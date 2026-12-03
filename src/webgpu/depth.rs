@@ -175,7 +175,7 @@ impl Transfer {
     pub fn upload(
         &self,
         device: &wgpu::Device,
-        queue: &wgpu::Queue,
+        queue: &crate::webgpu::Queue,
         gpu: &GpuImage,
         bytes: &[u8],
         pitch: u32,

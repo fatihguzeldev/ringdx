@@ -15,6 +15,7 @@ mod modern_buffers;
 mod predication;
 mod prepare;
 mod programmable;
+mod queue;
 mod readback;
 mod refresh;
 pub(crate) use composite::Layer;
@@ -32,6 +33,7 @@ mod tessellation;
 mod typed;
 mod unordered_clear;
 mod video;
+use queue::Queue;
 use stream::Stream;
 
 use crate::graphics::{
@@ -126,7 +128,7 @@ pub struct Renderer {
     fallback_adapter: bool,
     read_write_storage_textures: bool,
     device: wgpu::Device,
-    queue: wgpu::Queue,
+    queue: Queue,
     fault: Arc<AtomicU8>,
     device_loss: crate::graphics::DeviceLoss,
     outputs: canvas::Outputs,
@@ -266,6 +268,7 @@ impl Renderer {
             })
             .await
             .map_err(|_| RenderError::Unsupported)?;
+        let queue = Queue::new(queue);
         let adapter_info = adapter.get_info();
         let fallback_adapter = adapter_info.device_type == wgpu::DeviceType::Cpu;
         let fault = Arc::new(AtomicU8::new(0));
@@ -1424,11 +1427,7 @@ impl Render for Renderer {
     }
     fn blit_completion(&mut self) -> Result<Option<crate::graphics::BlitCompletion>> {
         self.flush()?;
-        let pending = crate::graphics::BlitCompletion::default();
-        let finished = pending.clone();
-        self.queue
-            .on_submitted_work_done(move || finished.complete());
-        Ok(Some(pending))
+        Ok(Some(self.queue.checkpoint()))
     }
     async fn prepare_images(&mut self, images: &[Image]) -> Result<()> {
         self.prepare_surface_images(images).await

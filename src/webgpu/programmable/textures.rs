@@ -38,7 +38,7 @@ impl DirectUpload {
 
     fn upload(
         self,
-        queue: &wgpu::Queue,
+        queue: &crate::webgpu::Queue,
         source: &Image,
         target: wgpu::TexelCopyTextureInfo<'_>,
     ) -> Result<u64> {
@@ -51,7 +51,7 @@ impl DirectUpload {
 }
 
 pub(in crate::webgpu) fn upload_packed_rgb(
-    queue: &wgpu::Queue,
+    queue: &crate::webgpu::Queue,
     source: &Image,
     mut target: wgpu::TexelCopyTextureInfo<'_>,
     format: PackedRgbFormat,

@@ -550,7 +550,7 @@ impl Renderer {
     }
 }
 
-fn write_buffer(queue: &wgpu::Queue, buffer: &wgpu::Buffer, bytes: &[u8]) {
+fn write_buffer(queue: &crate::webgpu::Queue, buffer: &wgpu::Buffer, bytes: &[u8]) {
     let whole = bytes.len() & !3;
     if whole != 0 {
         queue.write_buffer(buffer, 0, &bytes[..whole]);

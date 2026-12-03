@@ -86,7 +86,7 @@ impl CanvasTransform {
 
     fn update(
         &mut self,
-        queue: &wgpu::Queue,
+        queue: &crate::webgpu::Queue,
         size: [u32; 2],
         encoding: Encoding,
         metadata: &FlipPresentation<'_>,
@@ -133,7 +133,7 @@ impl CanvasTransform {
 
 pub(super) fn submit_display(
     device: &wgpu::Device,
-    queue: &wgpu::Queue,
+    queue: &crate::webgpu::Queue,
     frame: wgpu::SurfaceTexture,
     source: &wgpu::TextureView,
     source_format: PixelFormat,

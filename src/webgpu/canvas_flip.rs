@@ -19,7 +19,7 @@ pub(super) struct FlipPump(Rc<TimedOutput>);
 struct TimedOutput {
     target: Rc<CanvasTarget>,
     device: wgpu::Device,
-    queue: wgpu::Queue,
+    queue: crate::webgpu::Queue,
     loss: DeviceLoss,
     clock: Clock,
     pending: RefCell<FlipTimeline<Frame>>,

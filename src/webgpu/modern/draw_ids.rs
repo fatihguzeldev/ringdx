@@ -179,7 +179,7 @@ impl Cache {
         })
     }
 
-    pub(super) fn flush(&mut self, queue: &wgpu::Queue) {
+    pub(super) fn flush(&mut self, queue: &crate::webgpu::Queue) {
         if let Some(pages) = &mut self.pages {
             pages.flush(queue);
         }

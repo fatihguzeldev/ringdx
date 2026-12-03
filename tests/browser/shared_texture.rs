@@ -1,5 +1,120 @@
 #[wasm_bindgen]
 impl Probe {
+    pub async fn verify_dxgi_keyed_mutex(
+        &mut self,
+        maps: &js_sys::Function,
+    ) -> Result<(), JsValue> {
+        use ringdx::{
+            direct3d11::{
+                CpuAccess, Device, Error, MapMode, SharedTextures, Texture2DDesc, TextureBind,
+                TextureUsage,
+            },
+            dxgi,
+        };
+
+        let renderer = &mut self.renderer;
+        let factory = dxgi::Factory::new(vec![dxgi::AdapterDesc::new(0)]).map_err(js)?;
+        let adapter = factory.enum_adapter(0).map_err(js)?;
+        let producer = Device::new(adapter.clone(), renderer);
+        let consumer = Device::new(adapter, renderer);
+        let a = producer.immediate_context();
+        let b = consumer.immediate_context();
+        let desc = Texture2DDesc {
+            width: 1,
+            height: 1,
+            mip_levels: 1,
+            format: PixelFormat::Argb8888,
+            bind: TextureBind::RENDER_TARGET | TextureBind::SHADER_RESOURCE,
+            usage: TextureUsage::Default,
+        };
+        let registry = SharedTextures::default();
+        let mut texture = producer.create_texture_2d(desc, None).map_err(js)?;
+        registry.export_keyed(&mut texture).map_err(js)?;
+        let token = texture
+            .shared_token()
+            .ok_or_else(|| js("missing share handle"))?;
+        let alias_a = registry
+            .open(&producer, token)
+            .map_err(js)?
+            .ok_or_else(|| js("missing producer alias"))?;
+        let alias_b = registry
+            .open(&consumer, token)
+            .map_err(js)?
+            .ok_or_else(|| js("missing consumer alias"))?;
+        let out_a = producer.create_render_target_view(&alias_a).map_err(js)?;
+        let out_b = consumer.create_render_target_view(&alias_b).map_err(js)?;
+        let mutex_a = texture
+            .keyed_mutex()
+            .ok_or_else(|| js("missing producer mutex"))?;
+        let mutex_b = alias_b
+            .keyed_mutex()
+            .ok_or_else(|| js("missing consumer mutex"))?;
+        let staging = consumer
+            .create_texture_2d(
+                Texture2DDesc {
+                    width: 2,
+                    bind: TextureBind(0),
+                    usage: TextureUsage::Staging(CpuAccess::Read),
+                    ..desc
+                },
+                None,
+            )
+            .map_err(js)?;
+        let stats = renderer.statistics();
+        let observed_maps = maps.call0(&JsValue::UNDEFINED)?;
+        let key = 0x12ab_45cd_9876_0011;
+        mutex_a.try_acquire(0).map_err(js)?;
+        a.set_render_target(Some(&out_a)).map_err(js)?;
+        a.clear_render_target_view(renderer, &out_a, [1., 0., 0., 1.])
+            .map_err(js)?;
+        if mutex_b.try_acquire(key) != Err(dxgi::Error(0x102)) {
+            return Err(js("consumer acquired before the matching release"));
+        }
+        mutex_a.release(renderer, key).map_err(js)?;
+        if a.render_target().is_some() {
+            return Err(js("release left a render target bound to an alias"));
+        }
+        mutex_b.try_acquire(key).map_err(js)?;
+        b.copy_texture_region(renderer, (&staging, 0, [0, 0]), (&alias_b, 0, None))
+            .map_err(js)?;
+        b.clear_render_target_view(renderer, &out_b, [0., 1., 0., 1.])
+            .map_err(js)?;
+        if mutex_a.release(renderer, 0) != Err(dxgi::Error(0x8000_4005))
+            || a.clear_render_target_view(renderer, &out_a, [0., 0., 1., 1.])
+                != Err(Error::INVALID_CALL)
+        {
+            return Err(js(
+                "prior owner changed a resource still owned by its consumer",
+            ));
+        }
+        a.draw(renderer, 3, 0).map_err(js)?;
+        b.copy_texture_region(renderer, (&staging, 0, [1, 0]), (&alias_b, 0, None))
+            .map_err(js)?;
+        mutex_b.release(renderer, 0).map_err(js)?;
+        renderer.wait().await.map_err(js)?;
+        let after = renderer.statistics();
+        if after.readbacks != stats.readbacks
+            || after.texture_bytes_uploaded != stats.texture_bytes_uploaded
+            || maps.call0(&JsValue::UNDEFINED)? != observed_maps
+        {
+            return Err(js(
+                "keyed handoff used an implicit map or CPU texture upload",
+            ));
+        }
+        let staging = b
+            .map_texture_2d(renderer, &staging, 0, 0, MapMode::Read)
+            .await
+            .map_err(js)?;
+        let pixels = staging.bytes().unwrap();
+        if pixels[..8] != [0, 0, 255, 255, 0, 255, 0, 255] {
+            return Err(js(format!(
+                "keyed handoff returned unexpected BGRA pixels: {:?}",
+                &pixels[..8]
+            )));
+        }
+        staging.unmap().map_err(js)
+    }
+
     pub async fn verify_d3d9_shared_texture(&mut self) -> Result<(), JsValue> {
         use d3d::programmed::{
             Factory, Pool, PresentationParameters, SharedResources, SharedTextureDesc, SurfaceKind,

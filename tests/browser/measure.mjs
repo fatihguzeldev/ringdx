@@ -700,6 +700,18 @@ async function run() {
     }
   }
   await verifyDxgiD3d11(candidate);
+  const dxgiMapAsync = GPUBuffer.prototype.mapAsync;
+  let dxgiMaps = 0;
+  GPUBuffer.prototype.mapAsync = function (...args) {
+    dxgiMaps++;
+    return dxgiMapAsync.apply(this, args);
+  };
+  try {
+    await verify(candidate, "verify_dxgi_keyed_mutex", () => dxgiMaps);
+  } finally {
+    GPUBuffer.prototype.mapAsync = dxgiMapAsync;
+  }
+  if (dxgiMaps !== 1) throw Error("DXGI keyed mutex fixture expected just the explicit result map");
   await verifyModernD3d11(candidate);
   const displayCanvas = document.createElement("canvas");
   displayCanvas.width = 2;

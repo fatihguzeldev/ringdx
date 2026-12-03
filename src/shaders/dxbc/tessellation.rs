@@ -679,7 +679,7 @@ impl HullShader {
         &self,
         vertex: &Shader,
         domain: &DomainShader,
-        pixel: &Shader,
+        pixel: Option<&Shader>,
         (buffer_arena, stage_buffers): (super::PixelBufferArena, [super::PixelBufferArena; 3]),
         coalesced_constants: u32,
         geometry: Option<(

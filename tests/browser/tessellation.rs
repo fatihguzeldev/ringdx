@@ -122,6 +122,66 @@ impl Probe {
 
 #[wasm_bindgen]
 impl Probe {
+    pub async fn verify_opaque_tessellation_depth_only(&mut self, maps: &js_sys::Function) -> Result<(), JsValue> {
+        use ringdx::{
+            direct3d11::{BufferBind, BufferDesc, BufferLayout, BufferUsage, Device,
+                Texture2DDesc, TextureBind, TextureUsage},
+            graphics::{Cull, modern::Viewport},
+        };
+        let renderer = &mut self.renderer;
+        let factory = ringdx::dxgi::Factory::new(vec![ringdx::dxgi::AdapterDesc::new(93)]).map_err(js)?;
+        let device = Device::new(factory.enum_adapter(0).map_err(js)?, renderer);
+        let context = device.immediate_context();
+        let depth = device.create_multisampled_texture_2d(Texture2DDesc {
+            width: 8, height: 8, mip_levels: 1, format: PixelFormat::Z32Float,
+            bind: TextureBind::DEPTH_STENCIL, usage: TextureUsage::Default,
+        }, 8).map_err(js)?;
+        let depth = device.create_depth_stencil_view(&depth, 0).map_err(js)?;
+        let vertex = device.create_vertex_shader(&modern_shader_bytes::terminal_vertex_id_patch_input(0)).map_err(js)?;
+        let (hull, domain) = modern_shader_bytes::varying_triangle_tessellation_shaders();
+        let hull = device.create_hull_shader(&hull).map_err(js)?;
+        let domain = device.create_domain_shader(&domain).map_err(js)?;
+        context.set_vertex_shader(Some(&vertex)).map_err(js)?;
+        context.set_hull_shader(Some(&hull)).map_err(js)?;
+        context.set_domain_shader(Some(&domain)).map_err(js)?;
+        context.set_render_targets(None, Some(&depth)).map_err(js)?;
+        context.set_viewport(Some(Viewport { x: 0., y: 0., width: 8., height: 8., near: 0., far: 1. })).map_err(js)?;
+        context.set_patch_topology(Some(3)).map_err(js)?;
+        context.set_cull_mode(Cull::None).map_err(js)?;
+        context.clear_depth_stencil_view(renderer, &depth, Some(1.0), None).map_err(js)?;
+
+        let packet = device.create_indirect_buffer(
+            BufferDesc { byte_width: 16, bind: BufferBind::UNORDERED_ACCESS, usage: BufferUsage::Default },
+            Some(BufferLayout::Structured { stride: 4 }),
+            Some(bytemuck::bytes_of(&[0u32, 1, 17, 9])),
+        ).map_err(js)?;
+        let count = device.create_buffer_unordered_access_view(&packet, 0..1).map_err(js)?;
+        let producer = device.create_compute_shader(&modern_shader_bytes::compute_add_structured_word(3)).map_err(js)?;
+        context.set_compute_shader(Some(&producer)).map_err(js)?;
+        context.set_compute_unordered_access_view(0, Some(&count)).map_err(js)?;
+        context.dispatch(renderer, [1, 1, 1]).map_err(js)?;
+        context.set_compute_unordered_access_view(0, None).map_err(js)?;
+        let map_count = || maps.call0(&JsValue::UNDEFINED).map(|count| count.as_f64().unwrap());
+        let before_maps = map_count()?;
+        let before_reads = renderer.statistics().readbacks;
+        let queries = [device.create_occlusion_query().map_err(js)?, device.create_occlusion_query().map_err(js)?];
+        for query in &queries {
+            context.begin_occlusion_query(query).map_err(js)?;
+            context.draw_instanced_indirect(renderer, &packet, 0).map_err(js)?;
+            context.end_occlusion_query(renderer, query).map_err(js)?;
+        }
+        renderer.wait().await.map_err(js)?;
+        if renderer.statistics().readbacks != before_reads || map_count()? != before_maps {
+            return Err(js("Depth-only opaque tessellation mapped its arguments or query results"));
+        }
+        let first = observe_query(renderer, || context.get_occlusion_query_data(&queries[0])).await?;
+        let second = observe_query(renderer, || context.get_occlusion_query_data(&queries[1])).await?;
+        if first.is_none_or(|samples| samples == 0) || second != Some(0) {
+            return Err(js(format!("8× depth-only tessellation counted {first:?}, then {second:?}")));
+        }
+        Ok(())
+    }
+
     pub async fn verify_opaque_indexed_tessellation(&mut self, maps: &js_sys::Function) -> Result<(), JsValue> {
         use ringdx::{
             direct3d11::{

@@ -60,7 +60,7 @@ pub(in crate::shaders::dxbc) struct Patch<'a> {
 pub(in crate::shaders::dxbc) fn link(
     vertex: &Shader,
     domain: &Shader,
-    pixel: &Shader,
+    pixel: Option<&Shader>,
     Patch {
         layout,
         sizes,
@@ -78,6 +78,8 @@ pub(in crate::shaders::dxbc) fn link(
     geometry: Option<(&Shader, InputTopology)>,
     capture: bool,
 ) -> (String, String) {
+    let empty = Shader::empty_pixel();
+    let pixel = pixel.unwrap_or(&empty);
     let numeric: Vec<_> = [pixel, vertex, domain]
         .into_iter()
         .chain(phases.iter().map(|phase| &phase.shader))
@@ -278,7 +280,7 @@ pub(in crate::shaders::dxbc) fn link_capture(
         link(
             vertex,
             domain,
-            &Shader::empty_pixel(),
+            None,
             patch,
             (PixelBufferArena::Direct, [PixelBufferArena::Direct; 3], 0),
             Some(geometry),

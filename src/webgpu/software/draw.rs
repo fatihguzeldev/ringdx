@@ -588,9 +588,7 @@ fn software_region(index: u32) -> SoftwareRegion {{ return draw_regions[index]; 
                 resident_source = Some(source);
                 fragment
             }
-            Some(pixel)
-                if let Some(mode @ inline::Mode::Tessellation { .. }) = key.inline_vertex =>
-            {
+            pixel if let Some(mode @ inline::Mode::Tessellation { .. }) = key.inline_vertex => {
                 let pipeline = draw.tessellation.ok_or(RenderError::InvalidCall)?.pipeline;
                 let vertex = &pipeline
                     .resident
@@ -602,7 +600,7 @@ fn software_region(index: u32) -> SoftwareRegion {{ return draw_regions[index]; 
                     .link_resident(
                         vertex,
                         &pipeline.domain,
-                        pixel,
+                        pixel.as_deref(),
                         (
                             key.buffer_arena[1],
                             [
@@ -1207,7 +1205,7 @@ impl Renderer {
     }
 
     fn software_inline_mode(&self, draw: &Draw<'_>) -> Option<inline::Mode> {
-        let Some(SoftwareStages { vertex, pixel, .. }) = &draw.pipeline.software else {
+        let Some(SoftwareStages { vertex, .. }) = &draw.pipeline.software else {
             return None;
         };
         if draw.raster.fill == FillMode::Points {
@@ -1287,8 +1285,7 @@ impl Renderer {
             let pooled = geometry_bytes != 0 || tessellation.pipeline.hull.resident_uses_pool();
             let workspace_bytes =
                 crate::webgpu::tessellation::RESIDENT_MESH_BYTES + u64::from(geometry_bytes);
-            if pixel.is_none()
-                || draw.pipeline.requires_serial_pixel_fences()
+            if draw.pipeline.requires_serial_pixel_fences()
                 || pooled && self.resident_mesh_group_limit(workspace_bytes) == 0
             {
                 return None;

@@ -98,6 +98,7 @@ struct Guest {
     interfaces: HashMap<u64, InterfaceRef>,
     mapped: bool,
     gdi: Option<Rc<std::cell::Cell<u32>>>,
+    desktop: Option<Rc<tests_dxgi::TestDesktop>>,
     resizable_window: Option<[u32; 2]>,
     window_monitoring: Option<Option<(u64, u32)>>,
     dxgi_monitor: Option<(u64, dxgi::MonitorDesc)>,
@@ -121,6 +122,7 @@ impl Guest {
             interfaces: HashMap::new(),
             mapped: false,
             gdi: None,
+            desktop: None,
             resizable_window: None,
             window_monitoring: None,
             dxgi_monitor: None,
@@ -149,6 +151,16 @@ impl Guest {
 }
 
 impl Host for Guest {
+    fn dxgi_capture_source(
+        &self,
+        _target: dxgi::MonitorTarget,
+    ) -> Result<Box<dyn dxgi::CaptureSource>> {
+        self.desktop
+            .as_ref()
+            .map(|source| Box::new(source.clone()) as Box<dyn dxgi::CaptureSource>)
+            .ok_or(dxgi::Error::UNSUPPORTED.into())
+    }
+
     fn dxgi_wait_for_vblank(
         &self,
         target: dxgi::MonitorTarget,

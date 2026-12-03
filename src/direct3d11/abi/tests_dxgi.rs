@@ -178,3 +178,377 @@ fn dxgi_gdi_lease_keeps_access_exclusive_and_publishes_tracked_damage() {
         );
     }
 }
+
+#[derive(Default)]
+pub(super) struct TestDesktop {
+    sequence: Cell<u64>,
+    available: crate::graphics::BlitCompletion,
+}
+
+impl dxgi::CaptureSource for Rc<TestDesktop> {
+    fn description(&self) -> dxgi::CaptureDesc {
+        dxgi::CaptureDesc {
+            mode: dxgi::DisplayMode {
+                extent: [2, 2],
+                refresh: [60, 1],
+                format: Some(crate::graphics::PixelFormat::Argb8888),
+                scanline_ordering: 1,
+                scaling: 1,
+            },
+            rotation: 1,
+            system_memory: true,
+        }
+    }
+
+    fn poll(&self, after: u64) -> dxgi::Result<dxgi::CapturePoll> {
+        let sequence = self.sequence.get();
+        if sequence <= after {
+            return Ok(dxgi::CapturePoll::Pending(self.available.clone()));
+        }
+        let image = crate::graphics::Image::new(2, 2, crate::graphics::PixelFormat::Argb8888)?;
+        image.replace_bytes(&[27; 16])?;
+        Ok(dxgi::CapturePoll::Frame(Box::new(dxgi::CaptureFrame {
+            sequence,
+            image,
+            present_time: 123,
+            mouse_time: 122,
+            accumulated: 1,
+            rects_coalesced: false,
+            protected_masked_out: true,
+            cursor: Some([1, 0]),
+            cursor_shape: None,
+            moves: Vec::new(),
+            dirty: None,
+        })))
+    }
+}
+
+#[test]
+fn desktop_duplication_parks_without_holding_guest_and_publishes_one_frame() {
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let (mut host, mut backend) = (Guest::new(width), Backend);
+        let factory = factory();
+        let adapter = factory.enum_adapter(0).unwrap();
+        let device = Device::new(adapter.clone(), &backend);
+        let mut process = Process::new(factory);
+        let out = host.base + 8;
+        let device_out = host.base + 16;
+        let duplication_out = host.base + 24;
+        process
+            .output(
+                &mut host,
+                out,
+                Object::Monitor(adapter.monitor(19)),
+                Interface::DxgiOutput1,
+            )
+            .unwrap();
+        process
+            .output(
+                &mut host,
+                device_out,
+                Object::Device(device),
+                Interface::Device,
+            )
+            .unwrap();
+        let output = address(&host, 8);
+        let device = address(&host, 16);
+        let desktop = Rc::new(TestDesktop::default());
+        assert_eq!(
+            ready(process.invoke(
+                &mut host,
+                &mut backend,
+                output,
+                22,
+                &[device, duplication_out]
+            )),
+            Err(dxgi::Error::UNSUPPORTED.into())
+        );
+        host.desktop = Some(desktop.clone());
+        ready(process.invoke(
+            &mut host,
+            &mut backend,
+            output,
+            22,
+            &[device, duplication_out],
+        ))
+        .unwrap();
+        let duplication = address(&host, 24);
+        assert_eq!(
+            ready(process.invoke(
+                &mut host,
+                &mut backend,
+                output,
+                22,
+                &[device, duplication_out]
+            )),
+            Err(dxgi::Error::INVALID_ARGUMENT.into())
+        );
+        let description = host.base + 96;
+        let destinations = [host.base + 160, host.base + 208];
+        let call = frame(
+            &mut host,
+            512,
+            &[
+                duplication,
+                u64::from(u32::MAX),
+                destinations[0],
+                destinations[1],
+            ],
+            None,
+        );
+        let mut parked =
+            std::pin::pin!(process.prepare_desktop_acquire(&host, call).unwrap().wait());
+        let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+        assert!(parked.as_mut().poll(&mut context).is_pending());
+        ready(process.invoke(&mut host, &mut backend, duplication, 7, &[description])).unwrap();
+        assert_eq!(
+            u32::from_le_bytes(host.memory[128..132].try_into().unwrap()),
+            1
+        );
+        let zero = [0, destinations[0], destinations[1]];
+        assert_eq!(
+            ready(process.invoke(&mut host, &mut backend, duplication, 8, &zero)),
+            Err(dxgi::Error::INVALID_CALL.into())
+        );
+        let required = host.base + 232;
+        let dirty = host.base + 248;
+        desktop.sequence.set(1);
+        desktop.available.complete();
+        let std::task::Poll::Ready(reply) = parked.poll(&mut context) else {
+            panic!("capture event did not resume the guest")
+        };
+        let completed = reply.finish(&mut process, &mut host).unwrap();
+        assert_eq!(completed.value, ReturnValue::HResult(0));
+        assert_eq!(
+            completed.x86_stack_argument_bytes,
+            if width == PointerWidth::Bits32 { 16 } else { 0 }
+        );
+        assert_ne!(address(&host, 208), 0);
+        assert_eq!(
+            u32::from_le_bytes(host.memory[200..204].try_into().unwrap()),
+            16
+        );
+        host.memory[248..264].fill(0xef);
+        assert_eq!(
+            ready(process.invoke(
+                &mut host,
+                &mut backend,
+                duplication,
+                9,
+                &[8, dirty, required]
+            )),
+            Err(dxgi::Error::MORE_DATA.into())
+        );
+        assert_eq!(&host.memory[248..264], &[0xef; 16]);
+        assert_eq!(
+            u32::from_le_bytes(host.memory[232..236].try_into().unwrap()),
+            16
+        );
+        ready(process.invoke(
+            &mut host,
+            &mut backend,
+            duplication,
+            9,
+            &[16, dirty, required],
+        ))
+        .unwrap();
+        assert_eq!(
+            &host.memory[248..264],
+            [0u32, 0, 2, 2].map(u32::to_le_bytes).as_flattened()
+        );
+        let mapped = host.base + 272;
+        ready(process.invoke(&mut host, &mut backend, duplication, 12, &[mapped])).unwrap();
+        assert_eq!(
+            address(&host, 272 + memory::pointer_bytes(&host)),
+            host.base + 896
+        );
+        assert_eq!(&host.memory[896..912], &[27; 16]);
+        assert_eq!(
+            ready(process.invoke(&mut host, &mut backend, duplication, 14, &[])),
+            Err(dxgi::Error::INVALID_CALL.into())
+        );
+        ready(process.invoke(&mut host, &mut backend, duplication, 13, &[])).unwrap();
+        ready(process.invoke(&mut host, &mut backend, duplication, 14, &[])).unwrap();
+        assert_eq!(
+            ready(process.invoke(&mut host, &mut backend, duplication, 8, &zero)),
+            Err(dxgi::Error::WAIT_TIMEOUT.into())
+        );
+    }
+}
+
+#[test]
+fn versioned_shared_resource_calls_preserve_rights_and_guest_identity() {
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let (mut host, mut backend) = (Guest::new(width), Backend);
+        let factory = factory();
+        let adapter = factory.enum_adapter(0).unwrap();
+        let source = Device::new(adapter.clone(), &backend);
+        let destination = Device::new(adapter, &backend);
+        let mut process = Process::new(factory.clone());
+        let source_out = host.base + 8;
+        let destination_out = host.base + 16;
+        let factory_out = host.base + 24;
+        process
+            .output(
+                &mut host,
+                source_out,
+                Object::Device(source),
+                Interface::Device1,
+            )
+            .unwrap();
+        process
+            .output(
+                &mut host,
+                destination_out,
+                Object::Device(destination),
+                Interface::Device1,
+            )
+            .unwrap();
+        process
+            .output(
+                &mut host,
+                factory_out,
+                Object::Factory(factory),
+                Interface::DxgiFactory2,
+            )
+            .unwrap();
+        let source = address(&host, 8);
+        let destination = address(&host, 16);
+        let factory = address(&host, 24);
+        let texture_out = host.base + 32;
+        let resource_out = host.base + 40;
+        let surface_out = host.base + 48;
+        let handle_out = host.base + 56;
+        let other_out = host.base + 64;
+        let index_out = host.base + 72;
+        let luid_out = host.base + 80;
+        let desc = store_words(&mut host, 96, [2, 2, 1, 1, 87, 1, 0, 0, 0x28, 0, 0x900]);
+        let resource_iid = host.store(160, &Interface::DxgiResource1.iid());
+        let texture_iid = host.store(176, &Interface::Texture2D.iid());
+        let name = host.store(192, &[b'r', 0, b'x', 0, 0, 0]);
+        ready(process.invoke(&mut host, &mut backend, source, 5, &[desc, 0, texture_out])).unwrap();
+        let texture = address(&host, 32);
+        ready(process.invoke(
+            &mut host,
+            &mut backend,
+            texture,
+            0,
+            &[resource_iid, resource_out],
+        ))
+        .unwrap();
+        let resource = address(&host, 40);
+        assert_eq!(
+            ready(process.invoke(&mut host, &mut backend, resource, 12, &[1, surface_out])),
+            Err(Error::INVALID_CALL)
+        );
+        ready(process.invoke(&mut host, &mut backend, resource, 12, &[0, surface_out])).unwrap();
+        let surface = address(&host, 48);
+        host.memory[72..76].fill(0xff);
+        ready(process.invoke(
+            &mut host,
+            &mut backend,
+            surface,
+            13,
+            &[texture_iid, other_out, index_out],
+        ))
+        .unwrap();
+        assert_eq!(
+            host.interface(address(&host, 64)).unwrap().id,
+            host.interface(texture).unwrap().id
+        );
+        assert_eq!(&host.memory[72..76], &[0; 4]);
+        let read = 0x8000_0000;
+        let bad_out = host.base + 1022;
+        assert_eq!(
+            ready(process.invoke(
+                &mut host,
+                &mut backend,
+                resource,
+                13,
+                &[0, read, name, bad_out]
+            )),
+            Err(POINTER)
+        );
+        ready(process.invoke(
+            &mut host,
+            &mut backend,
+            resource,
+            13,
+            &[0, read, name, handle_out],
+        ))
+        .unwrap();
+        let handle = address(&host, 56);
+        assert_ne!(handle, 0);
+        assert!(
+            ready(process.invoke(
+                &mut host,
+                &mut backend,
+                resource,
+                13,
+                &[0, read, name, handle_out]
+            ))
+            .is_err()
+        );
+        ready(process.invoke(&mut host, &mut backend, factory, 17, &[handle, luid_out])).unwrap();
+        let Object::Device(owner) = process.get(&host, source, Interface::Device1).unwrap() else {
+            unreachable!()
+        };
+        assert_eq!(
+            &host.memory[80..88],
+            &owner.dxgi_device().adapter().desc().luid.to_le_bytes()
+        );
+        assert_eq!(
+            ready(process.invoke(
+                &mut host,
+                &mut backend,
+                destination,
+                49,
+                &[name, 1, texture_iid, other_out]
+            )),
+            Err(dxgi::Error::ACCESS_DENIED.into())
+        );
+        ready(process.invoke(
+            &mut host,
+            &mut backend,
+            destination,
+            49,
+            &[name, read, texture_iid, other_out],
+        ))
+        .unwrap();
+        let named = address(&host, 64);
+        ready(process.invoke(
+            &mut host,
+            &mut backend,
+            destination,
+            48,
+            &[handle, texture_iid, other_out],
+        ))
+        .unwrap();
+        let opened = address(&host, 64);
+        let identities =
+            [texture, named, opened].map(|address| host.interface(address).unwrap().id);
+        assert_ne!(identities[0], identities[1]);
+        assert_ne!(identities[1], identities[2]);
+        let images = [texture, named, opened].map(|address| {
+            let Object::Texture2D(texture) =
+                process.get(&host, address, Interface::Texture2D).unwrap()
+            else {
+                unreachable!()
+            };
+            texture.image().id()
+        });
+        assert_eq!(images, [images[0]; 3]);
+        process.close_dxgi_shared_handle(handle).unwrap();
+        assert_eq!(
+            ready(process.invoke(
+                &mut host,
+                &mut backend,
+                destination,
+                48,
+                &[handle, texture_iid, other_out]
+            )),
+            Err(dxgi::Error::INVALID_HANDLE.into())
+        );
+        assert!(process.get(&host, opened, Interface::Texture2D).is_ok());
+    }
+}

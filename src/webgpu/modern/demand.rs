@@ -212,6 +212,7 @@ impl Renderer {
             primitive_ids: CapturedPrimitiveIds::default(),
             raw_pull: None,
             demand_vertex: true,
+            inline_software: false,
         })
     }
 }

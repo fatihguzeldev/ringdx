@@ -1135,6 +1135,15 @@ impl Shader {
         buffer_arena: PixelBufferArena,
         coalesced_constants: u32,
     ) -> Result<String, ShaderError> {
+        self.software_fragment_source_with_vertex(buffer_arena, coalesced_constants, None)
+    }
+
+    pub(crate) fn software_fragment_source_with_vertex(
+        &self,
+        buffer_arena: PixelBufferArena,
+        coalesced_constants: u32,
+        inline_vertex: Option<&Shader>,
+    ) -> Result<String, ShaderError> {
         if self.stage != Stage::Pixel {
             return Err(ShaderError::invalid(
                 0,
@@ -1145,7 +1154,18 @@ impl Shader {
             self,
             buffer_arena,
             coalesced_constants,
+            inline_vertex,
         ))
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn supports_software_inline_vertex(&self) -> bool {
+        self.stage == Stage::Vertex
+            && self.program.constants.is_empty()
+            && self.program.storage.is_empty()
+            && self.program.textures.is_empty()
+            && self.program.samplers.is_empty()
+            && !self.uses_texture_metadata()
     }
 
     pub(crate) fn software_fragment_needs_quad(&self) -> bool {

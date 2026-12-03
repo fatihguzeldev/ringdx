@@ -137,7 +137,6 @@ fn software_fragment(primitive:SoftwarePrimitive, row:u32, tri:RasterTriangle, w
 ",
         include_str!("../src/webgpu/software/line.wgsl"),
         include_str!("../src/webgpu/software/draw.wgsl"),
-        include_str!("../src/webgpu/software/draw/captured_vertices.wgsl"),
         include_str!("../src/webgpu/software/draw_parallel.wgsl"),
         include_str!("../src/webgpu/software/statistics.wgsl"),
         include_str!("../src/webgpu/software/viewport_default.wgsl"),
@@ -146,17 +145,32 @@ fn software_fragment(primitive:SoftwarePrimitive, row:u32, tri:RasterTriangle, w
         "/* SOFTWARE_STATISTIC_FIELDS */",
         "padding: u32, statistics: array<atomic<u32>, 22>,",
     );
-    for count in [0, 8] {
-        let variant = source.replace(
-            "const RASTER_EXTRA_CLIP_PLANES = 0u;",
-            &format!("const RASTER_EXTRA_CLIP_PLANES = {count}u;"),
-        );
-        let module = naga::front::wgsl::parse_str(&variant).unwrap();
-        naga::valid::Validator::new(
-            naga::valid::ValidationFlags::all(),
-            naga::valid::Capabilities::empty(),
-        )
-        .validate(&module)
-        .unwrap();
+    for provider in [
+        include_str!("../src/webgpu/software/draw/captured_vertices.wgsl"),
+        concat!(
+            include_str!("../src/webgpu/software/draw/inline_vertices.wgsl"),
+            "
+fn software_inline_inputs(vertex: u32, instance: u32) -> array<vec4u, 32> {
+    var inputs: array<vec4u, 32>;
+    inputs[0] = inline_attribute(vertex + captured_arguments[2], 0u, 4u, 0u);
+    return inputs;
+}
+fn dx_software_vertex(inputs: array<vec4u, 32>) -> array<vec4u, 32> { return inputs; }
+",
+        ),
+    ] {
+        for count in [0, 8] {
+            let variant = format!("{source}\n{provider}").replace(
+                "const RASTER_EXTRA_CLIP_PLANES = 0u;",
+                &format!("const RASTER_EXTRA_CLIP_PLANES = {count}u;"),
+            );
+            let module = naga::front::wgsl::parse_str(&variant).unwrap();
+            naga::valid::Validator::new(
+                naga::valid::ValidationFlags::all(),
+                naga::valid::Capabilities::empty(),
+            )
+            .validate(&module)
+            .unwrap();
+        }
     }
 }

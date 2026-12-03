@@ -214,6 +214,7 @@ pub(super) struct IndirectRaster {
     primitive_ids: CapturedPrimitiveIds,
     raw_pull: Option<RawPull>,
     demand_vertex: bool,
+    inline_software: bool,
 }
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -224,6 +225,7 @@ pub(super) struct RawPull {
 
 enum IndirectRoute {
     Gpu(Option<RawPull>),
+    InlineSoftware,
     Cpu,
 }
 
@@ -251,6 +253,7 @@ impl IndirectRaster {
             primitive_ids,
             raw_pull: None,
             demand_vertex: false,
+            inline_software: false,
         }
     }
 }
@@ -476,12 +479,19 @@ impl Renderer {
         arguments: &BufferMemory,
         scopes: &[BufferMemory],
     ) -> Result<IndirectRoute> {
-        if draw.tessellation.is_some()
-            || draw.geometry.is_some()
-            || !self
-                .features
-                .contains(wgpu::Features::INDIRECT_FIRST_INSTANCE)
-            || self.uses_software_raster(draw, scopes, false)
+        if draw.tessellation.is_some() || draw.geometry.is_some() {
+            return Ok(IndirectRoute::Cpu);
+        }
+        if self.uses_software_raster(draw, scopes, false) {
+            return Ok(if self.can_inline_software_indirect(draw) {
+                IndirectRoute::InlineSoftware
+            } else {
+                IndirectRoute::Cpu
+            });
+        }
+        if !self
+            .features
+            .contains(wgpu::Features::INDIRECT_FIRST_INSTANCE)
         {
             return Ok(IndirectRoute::Cpu);
         }
@@ -582,8 +592,14 @@ impl Renderer {
         if let IndirectRoute::Gpu(raw_pull) = route {
             return Some(self.render_native_indirect(draw, arguments, key, scopes, raw_pull));
         }
-        if let Some(result) = self.render_cached_indirect(draw, arguments, key, scopes) {
+        let inline_software = matches!(route, IndirectRoute::InlineSoftware);
+        if let Some(result) =
+            self.render_cached_indirect(draw, arguments, key, scopes, inline_software)
+        {
             return Some(result);
+        }
+        if inline_software {
+            return Some(self.render_inline_software_indirect(draw, arguments, key, scopes));
         }
         self.render_expanded_indirect(draw, arguments, key, scopes)
     }
@@ -594,19 +610,37 @@ impl Renderer {
         arguments: &BufferMemory,
         key: IndirectPacketKey,
         scopes: &[BufferMemory],
+        inline_software: bool,
     ) -> Option<Result<()>> {
         if arguments.is_initial_zero() {
             return Some(Ok(()));
         }
+        let render = |renderer: &mut Self, data: &[u8]| {
+            if inline_software {
+                let mut words = data
+                    .chunks_exact(4)
+                    .map(|bytes| u32::from_le_bytes(bytes.try_into().unwrap()));
+                let vertex_count = words.next().unwrap();
+                let instances = words.next().unwrap();
+                let first_vertex = words.next().unwrap();
+                let first_instance = words.next().unwrap();
+                if first_vertex.checked_add(vertex_count).is_none()
+                    || first_instance.checked_add(instances).is_none()
+                {
+                    return renderer.render_inline_software_indirect(draw, arguments, key, scopes);
+                }
+            }
+            renderer.render_indirect_arguments(draw, data, scopes)
+        };
         if let Some(bytes) = arguments.cpu_contents() {
             let start = key.offset as usize;
             let end = start + key.size as usize;
-            return Some(self.render_indirect_arguments(draw, &bytes[start..end], scopes));
+            return Some(render(self, &bytes[start..end]));
         }
         let mut packet = [0u32; 5];
         let words = &mut packet[..key.size as usize / 4];
         if arguments.read_known_words(key.offset, words) {
-            return Some(self.render_indirect_arguments(draw, bytemuck::cast_slice(words), scopes));
+            return Some(render(self, bytemuck::cast_slice(words)));
         }
         let cached = self
             .modern
@@ -616,7 +650,7 @@ impl Renderer {
             .find(|entry| entry.key == key)?
             .value
             .clone();
-        Some(self.render_indirect_arguments(draw, &cached, scopes))
+        Some(render(self, &cached))
     }
 
     fn render_indirect_arguments(
@@ -673,6 +707,31 @@ impl Renderer {
             .unwrap_or(Err(RenderError::Unsupported))
     }
 
+    fn render_inline_software_indirect(
+        &mut self,
+        draw: &Draw<'_>,
+        arguments: &BufferMemory,
+        key: IndirectPacketKey,
+        scopes: &[BufferMemory],
+    ) -> Result<()> {
+        let buffer = self.realize_buffer_memory(arguments)?;
+        self.render_modern_draw(
+            draw,
+            scopes,
+            Some(&IndirectRaster {
+                buffer,
+                offset: u64::from(key.offset),
+                ids: None,
+                bounds_geometry: false,
+                captured: None,
+                primitive_ids: CapturedPrimitiveIds::default(),
+                raw_pull: None,
+                inline_software: true,
+                demand_vertex: false,
+            }),
+        )
+    }
+
     fn render_native_indirect(
         &mut self,
         draw: &Draw<'_>,
@@ -712,6 +771,7 @@ impl Renderer {
                 primitive_ids: CapturedPrimitiveIds::default(),
                 raw_pull,
                 demand_vertex: false,
+                inline_software: false,
             }),
         )
     }
@@ -870,6 +930,7 @@ impl Renderer {
                 primitive_ids: CapturedPrimitiveIds::default(),
                 raw_pull: None,
                 demand_vertex: false,
+                inline_software: false,
             }),
         )
     }
@@ -1009,8 +1070,9 @@ impl Renderer {
         let samples = first_attachment.map_or(1, Image::sample_count);
         let captured = indirect.is_some_and(|args| args.captured.is_some());
         if self.uses_software_raster(draw, scopes, captured) {
-            if indirect.is_some_and(|args| !args.bounds_geometry && args.captured.is_none())
-                || remap.is_some()
+            if indirect.is_some_and(|args| {
+                !args.bounds_geometry && args.captured.is_none() && !args.inline_software
+            }) || remap.is_some()
             {
                 return Err(RenderError::Unsupported);
             }
@@ -1036,6 +1098,9 @@ impl Renderer {
             }
             let captured = indirect
                 .and_then(|args| Some((args.captured.as_ref()?, &args.buffer, args.primitive_ids)));
+            let inline = indirect
+                .filter(|args| args.inline_software)
+                .map(|args| (&args.buffer, args.offset));
             let guest_bounds = if captured.is_none() {
                 geometry_bounds
             } else {
@@ -1056,9 +1121,23 @@ impl Renderer {
                     right: 0,
                     bottom: 0,
                 };
-                return self.render_software(&frontend, empty, scopes, captured, guest_bounds);
+                return self.render_software(
+                    &frontend,
+                    empty,
+                    scopes,
+                    captured,
+                    guest_bounds,
+                    inline,
+                );
             }
-            return self.render_software(draw, scissor.unwrap(), scopes, captured, guest_bounds);
+            return self.render_software(
+                draw,
+                scissor.unwrap(),
+                scopes,
+                captured,
+                guest_bounds,
+                inline,
+            );
         }
         if !matches!(samples, 1 | 4)
             || draw
@@ -1376,6 +1455,7 @@ impl Renderer {
                 primitive_ids: CapturedPrimitiveIds::default(),
                 raw_pull: indirect.raw_pull,
                 demand_vertex: indirect.demand_vertex,
+                inline_software: false,
             });
         }
         if draw.instances.start != 0
@@ -1413,6 +1493,7 @@ impl Renderer {
             primitive_ids: CapturedPrimitiveIds::default(),
             raw_pull: None,
             demand_vertex: false,
+            inline_software: false,
         })
     }
 

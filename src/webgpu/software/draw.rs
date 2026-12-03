@@ -8,7 +8,7 @@ use crate::{
         Cull, Image, Rect, RenderError, StencilState,
         modern::{
             BufferData, BufferMemory, COLOR_TARGET_SLOTS, Dispatch, DispatchGroups, Draw, Pipeline,
-            SoftwareStages, SoftwareVertex, StorageView,
+            SoftwareStages, SoftwareVertex, StorageView, VertexFormat,
         },
         programmable::{Assembly, Blend, FillMode},
     },
@@ -16,7 +16,7 @@ use crate::{
         ShaderStage,
         dxbc::{
             ComputeShader, PixelBufferArena, ResourceStage, SOFTWARE_CONSTANT_ARENA_BINDING,
-            SystemValue,
+            Shader, SystemValue,
         },
     },
     webgpu::{
@@ -58,6 +58,7 @@ struct ProgramKey {
     sampler_biases: SamplerSettings,
     sampled_atlas: crate::webgpu::modern::textures::atlas::Mode,
     pipeline_statistics: bool,
+    inline_vertex: bool,
 }
 
 #[derive(Default)]
@@ -66,6 +67,8 @@ pub(super) struct State {
     empty: Option<wgpu::Buffer>,
     empty_depth: Option<wgpu::Buffer>,
     empty_count: Option<wgpu::Buffer>,
+    inline_packet: Option<wgpu::Buffer>,
+    inline_input: Option<([u32; 4], wgpu::Buffer)>,
     combined_color: Option<wgpu::Buffer>,
     constant_arena: Option<wgpu::Buffer>,
     predicate_reduction: Option<wgpu::ComputePipeline>,
@@ -85,13 +88,19 @@ struct CaptureBuffers {
     output_memory: BufferMemory,
 }
 
+struct InlineDraw {
+    packet: wgpu::Buffer,
+    offset: u64,
+    stream: Option<(wgpu::Buffer, wgpu::Buffer)>,
+}
+
 struct Program {
     capture: Option<Capture>,
     output_registers: u32,
     position: u32,
     color_slots: usize,
     primitive_bytes: u32,
-    setup: wgpu::ComputePipeline,
+    setup: Option<wgpu::ComputePipeline>,
     draw: wgpu::ComputePipeline,
     fragment_resources: Option<(wgpu::BindGroupLayout, bool)>,
 }
@@ -100,6 +109,39 @@ struct Program {
 struct ConstantStorage {
     separate: u32,
     packed: Option<uniforms::Spill>,
+}
+
+impl ConstantStorage {
+    fn select(limits: &wgpu::Limits, draw: &Draw<'_>, storage: u32, uniforms: u32) -> Result<Self> {
+        let spill = uniforms::spill_bindings(
+            limits,
+            draw.pipeline
+                .constant_buffers()
+                .iter()
+                .filter(|constant| constant.stage == ShaderStage::Pixel)
+                .map(|constant| (constant.binding(), u64::from(constant.registers) * 16)),
+            uniforms,
+        )?;
+        let max_storage = limits.max_storage_buffers_per_shader_stage;
+        if storage + spill.bindings.count_ones() <= max_storage {
+            Ok(Self {
+                separate: spill.bindings,
+                packed: None,
+            })
+        } else if storage < max_storage
+            && spill.bytes
+                <= limits
+                    .max_storage_buffer_binding_size
+                    .min(limits.max_buffer_size)
+        {
+            Ok(Self {
+                separate: 0,
+                packed: Some(spill),
+            })
+        } else {
+            Err(RenderError::Unsupported)
+        }
+    }
 }
 
 impl Program {
@@ -111,6 +153,15 @@ impl Program {
         key: &ProgramKey,
     ) -> Result<Self> {
         let (capture, output_registers) = match &stages.vertex {
+            SoftwareVertex::Guest(vertex) if key.inline_vertex => (
+                None,
+                vertex
+                    .outputs()
+                    .iter()
+                    .map(|param| param.location + 1)
+                    .max()
+                    .unwrap_or(0),
+            ),
             SoftwareVertex::Guest(vertex) => {
                 let translated = vertex
                     .vertex_capture()
@@ -124,6 +175,10 @@ impl Program {
                 )
             }
             SoftwareVertex::Captured { registers, .. } => (None, *registers),
+        };
+        let inline_vertex = match &stages.vertex {
+            SoftwareVertex::Guest(vertex) if key.inline_vertex => Some(vertex.as_ref()),
+            _ => None,
         };
         let outputs = stages.vertex.outputs();
         let (clip_planes, distances) = distances::source(outputs);
@@ -153,7 +208,11 @@ fn software_region(index: u32) -> SoftwareRegion {{ return draw_regions[index]; 
         };
         let mut fragment = if let Some(pixel) = &stages.pixel {
             pixel
-                .software_fragment_source_with_arena(key.buffer_arena, key.packed_constants)
+                .software_fragment_source_with_vertex(
+                    key.buffer_arena,
+                    key.packed_constants,
+                    inline_vertex,
+                )
                 .map_err(|_| RenderError::Unsupported)?
         } else {
             "struct DxSoftwareFragment { survives:bool, colors:array<vec4<u32>,8>, depth:f32, coverage:u32 }
@@ -182,6 +241,7 @@ struct SoftwareFragmentInputs {
     registers: array<vec4<u32>, 32>,
     depth: f32,
 }
+
 fn software_fragment_inputs(row:u32, triangle:RasterTriangle, reciprocal:vec3<f32>, pixel:vec2<i32>, centroid:vec2<i32>, sample:vec2<i32>, front_facing:bool, sample_index:u32, primitive_id:u32) -> SoftwareFragmentInputs {
     let center = raster_interpolate(triangle, pixel, reciprocal);
     let at_centroid = raster_interpolate(triangle, centroid, reciprocal);
@@ -294,6 +354,8 @@ fn software_fragment_inputs(row:u32, triangle:RasterTriangle, reciprocal:vec3<f3
             .find(|output| output.system_value == SystemValue::PrimitiveId)
         {
             writeln!(fragment, "\nfn software_primitive_id(row: u32) -> u32 {{ return software_vertex(row, 0u, {}u)[{}u]; }}", output.location, output.mask.trailing_zeros()).unwrap();
+        } else if key.inline_vertex {
+            fragment.push_str("\nfn software_primitive_id(row: u32) -> u32 { return row; }\n");
         } else {
             fragment.push_str("\nfn software_primitive_id(row: u32) -> u32 {\n    switch draw_params.primitive_ids.y {\n        case 1u: { return captured_arguments[3] + draw_params.assembly.x + row; }\n        case 2u: { return captured_arguments[4u + draw_params.assembly.x + row]; }\n        case 3u: { return 0u; }\n        default: { return (draw_params.primitive_ids.x + row) % draw_params.primitive_ids.z; }\n    }\n}\n");
         }
@@ -393,6 +455,13 @@ fn software_fragment(primitive:SoftwarePrimitive, row:u32, triangle:RasterTriang
         } else {
             include_str!("draw_parallel.wgsl")
         };
+        let input_source = if let Some(vertex) = inline_vertex {
+            let mut source = include_str!("draw/inline_vertices.wgsl").to_owned();
+            emit_inline_inputs(&mut source, draw, vertex);
+            std::borrow::Cow::Owned(source)
+        } else {
+            std::borrow::Cow::Borrowed(include_str!("draw/captured_vertices.wgsl"))
+        };
         let source = [
             &raster_core,
             OUTPUT,
@@ -400,7 +469,7 @@ fn software_fragment(primitive:SoftwarePrimitive, row:u32, triangle:RasterTriang
             &fragment,
             include_str!("line.wgsl"),
             &raster,
-            include_str!("draw/captured_vertices.wgsl"),
+            &input_source,
             raster_entry,
             statistics,
             &viewport_source,
@@ -427,11 +496,53 @@ fn software_fragment(primitive:SoftwarePrimitive, row:u32, triangle:RasterTriang
             position,
             color_slots,
             primitive_bytes: PRIMITIVE_BYTES + clip_planes * RASTER_VERTEX_BYTES,
-            setup: kernel(device, label, &source, "software_setup"),
+            setup: (!key.inline_vertex).then(|| kernel(device, label, &source, "software_setup")),
             draw,
             fragment_resources,
         })
     }
+}
+
+fn emit_inline_inputs(source: &mut String, draw: &Draw<'_>, shader: &Shader) {
+    source.push_str("\nfn software_inline_inputs(vertex: u32, instance: u32) -> array<vec4u, 32> {\nvar values: array<vec4u, 32>;\n");
+    for input in shader.inputs() {
+        let slot = input.location;
+        match input.system_value {
+            SystemValue::Arbitrary => {
+                let attribute = draw
+                    .pipeline
+                    .inputs()
+                    .iter()
+                    .flat_map(|stream| &stream.attributes)
+                    .find(|attribute| attribute.location == slot)
+                    .expect("inline vertex input was qualified");
+                let components = attribute.format.components();
+                let default_w = match attribute.format {
+                    VertexFormat::Float1
+                    | VertexFormat::Float2
+                    | VertexFormat::Float3
+                    | VertexFormat::Float4 => 1.0f32.to_bits(),
+                    _ => 1,
+                };
+                writeln!(source, "values[{slot}] = inline_attribute(vertex + captured_arguments[2], {}u, {components}u, {default_w}u);", attribute.offset).unwrap();
+            }
+            SystemValue::VertexId | SystemValue::InstanceId => {
+                let value = if input.system_value == SystemValue::VertexId {
+                    "vertex"
+                } else {
+                    "instance"
+                };
+                writeln!(
+                    source,
+                    "values[{slot}][{}u] = {value};",
+                    input.mask.trailing_zeros()
+                )
+                .unwrap();
+            }
+            _ => unreachable!("invalid vertex input"),
+        }
+    }
+    source.push_str("return values;\n}\n");
 }
 
 enum AttachmentWords {
@@ -664,6 +775,77 @@ impl Renderer {
         })
     }
 
+    pub(in crate::webgpu) fn can_inline_software_indirect(&self, draw: &Draw<'_>) -> bool {
+        let Some(SoftwareStages {
+            vertex: SoftwareVertex::Guest(vertex),
+            pixel: Some(pixel),
+            ..
+        }) = &draw.pipeline.software
+        else {
+            return false;
+        };
+        if draw.geometry.is_some()
+            || draw.tessellation.is_some()
+            || draw.indices.is_some()
+            || draw.pipeline.topology != Assembly::Triangles
+            || draw.raster.fill != FillMode::Solid
+            || draw.pipeline.selects_viewport()
+            || draw.pipeline.requires_serial_pixel_fences()
+            || !draw.pipeline_statistics.is_empty()
+            || !draw.pipeline.pixel_uavs.is_empty()
+            || !draw.pipeline.pixel_storage_textures.is_empty()
+            || !draw.pipeline.buffer_srvs[1].is_empty()
+            || !vertex.supports_software_inline_vertex()
+            || draw.pipeline.inputs().len() > 1
+        {
+            return false;
+        }
+        let stream = draw.pipeline.inputs().len() as u32;
+        if ConstantStorage::select(
+            &self.limits,
+            draw,
+            4 + stream,
+            1 + stream + u32::from(pixel.uses_texture_metadata()),
+        )
+        .is_err()
+        {
+            return false;
+        }
+        let Some(layout) = draw.pipeline.inputs().first() else {
+            return vertex
+                .inputs()
+                .iter()
+                .all(|input| input.system_value != SystemValue::Arbitrary);
+        };
+        let Some(stream) = draw
+            .streams
+            .get(layout.slot as usize)
+            .and_then(Option::as_ref)
+        else {
+            return false;
+        };
+        !layout.per_instance
+            && !stream.per_instance
+            && stream.slot == layout.slot
+            && stream.byte_offset.is_multiple_of(4)
+            && stream.stride.is_multiple_of(4)
+            && stream.stride <= self.limits.max_vertex_buffer_array_stride
+            && u64::from(stream.data.size()).next_multiple_of(4)
+                <= self.limits.max_storage_buffer_binding_size
+            && layout.attributes.iter().all(|attribute| {
+                attribute.offset.is_multiple_of(4)
+                    && attribute.format.bytes() == attribute.format.components() * 4
+                    && !matches!(attribute.format, VertexFormat::Packed(_))
+            })
+            && vertex.inputs().iter().all(|input| {
+                input.system_value != SystemValue::Arbitrary
+                    || layout
+                        .attributes
+                        .iter()
+                        .any(|attribute| attribute.location == input.location)
+            })
+    }
+
     pub(in crate::webgpu) fn render_software(
         &mut self,
         draw: &Draw<'_>,
@@ -671,7 +853,9 @@ impl Renderer {
         scopes: &[BufferMemory],
         captured: Option<(&wgpu::Buffer, &wgpu::Buffer, CapturedPrimitiveIds)>,
         guest_bounds: Option<&wgpu::Buffer>,
+        inline_arguments: Option<(&wgpu::Buffer, u64)>,
     ) -> Result<()> {
+        let inline_vertex = inline_arguments.is_some();
         let (corners, strip) = match draw.pipeline.topology {
             Assembly::Points => (1, false),
             Assembly::Lines => (2, false),
@@ -715,7 +899,11 @@ impl Renderer {
         {
             return Err(RenderError::Unsupported);
         }
-        let vertex_count = draw.range.end - draw.range.start;
+        let vertex_count = if inline_vertex {
+            corners
+        } else {
+            draw.range.end - draw.range.start
+        };
         if vertex_count < corners {
             return Ok(());
         }
@@ -728,9 +916,13 @@ impl Renderer {
         } else {
             vertex_count / corners
         };
-        let total = units
-            .checked_mul(draw.instances.end - draw.instances.start)
-            .ok_or(RenderError::Unsupported)?;
+        let total = if inline_vertex {
+            1
+        } else {
+            units
+                .checked_mul(draw.instances.end - draw.instances.start)
+                .ok_or(RenderError::Unsupported)?
+        };
         if total == 0 {
             return Ok(());
         }
@@ -752,7 +944,9 @@ impl Renderer {
         let atomics = storage_textures
             .as_ref()
             .map_or(0, typed::Inputs::atomic_buffer_count);
+        let inline_stream = u32::from(inline_vertex && !draw.pipeline.inputs().is_empty());
         let pixel_uniforms = 1
+            + inline_stream
             + u32::from(draw.pipeline.selects_viewport())
             + storage_textures
                 .as_ref()
@@ -766,38 +960,15 @@ impl Renderer {
         let uavs = draw.pipeline.pixel_uavs.len() as u32;
         let srvs = draw.pipeline.buffer_srvs[1].len() as u32;
         let counters = u32::from(draw.pipeline.pixel_uav_counter_mask() != 0);
+        // The vertex data or indirect packet, the primitive page, color and depth are always bound.
+        let storage = 4 + inline_stream + atomics;
         let choose_constants = |extra_storage, extra_uniforms| {
-            let spill = uniforms::spill_bindings(
+            ConstantStorage::select(
                 &self.limits,
-                draw.pipeline
-                    .constant_buffers()
-                    .iter()
-                    .filter(|constant| constant.stage == ShaderStage::Pixel)
-                    .map(|constant| (constant.binding(), u64::from(constant.registers) * 16)),
+                draw,
+                storage + extra_storage,
                 pixel_uniforms + extra_uniforms,
-            )?;
-            // Captured vertices, the primitive page, color and depth are always present.
-            let storage = 4 + atomics + extra_storage;
-            let max_storage = self.limits.max_storage_buffers_per_shader_stage;
-            if storage + spill.bindings.count_ones() <= max_storage {
-                Ok(ConstantStorage {
-                    separate: spill.bindings,
-                    packed: None,
-                })
-            } else if storage < max_storage
-                && spill.bytes
-                    <= self
-                        .limits
-                        .max_storage_buffer_binding_size
-                        .min(self.limits.max_buffer_size)
-            {
-                Ok(ConstantStorage {
-                    separate: 0,
-                    packed: Some(spill),
-                })
-            } else {
-                Err(RenderError::Unsupported)
-            }
+            )
         };
         let direct = choose_constants(
             uavs + srvs + counters,
@@ -862,6 +1033,7 @@ impl Renderer {
             ),
             sampled_atlas,
             pipeline_statistics: !draw.pipeline_statistics.is_empty(),
+            inline_vertex,
         };
         let state = &mut self.software.draw;
         let program = if let Some((_, program)) = state.programs.get(&key) {
@@ -879,7 +1051,7 @@ impl Renderer {
                 .insert(key, (Rc::downgrade(draw.pipeline), program.clone()));
             program
         };
-        if program.capture.is_some() == captured.is_some() {
+        if !inline_vertex && program.capture.is_some() == captured.is_some() {
             return Err(RenderError::InvalidCall);
         }
         self.flush()?;
@@ -1072,6 +1244,57 @@ impl Renderer {
             }
         }
         let mut encoder = self.device.create_command_encoder(&Default::default());
+        let inline = inline_arguments
+            .map(|(source, offset)| -> Result<_> {
+                let (packet, offset) = if offset
+                    .is_multiple_of(u64::from(self.limits.min_storage_buffer_offset_alignment))
+                {
+                    (source.clone(), offset)
+                } else {
+                    let packet = self
+                        .software
+                        .draw
+                        .inline_packet
+                        .get_or_insert_with(|| {
+                            self.device.create_buffer(&wgpu::BufferDescriptor {
+                                label: Some("Direct3D aligned software indirect arguments"),
+                                size: 16,
+                                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                                mapped_at_creation: false,
+                            })
+                        })
+                        .clone();
+                    encoder.copy_buffer_to_buffer(source, offset, &packet, 0, 16);
+                    (packet, 0)
+                };
+                let stream = draw
+                    .pipeline
+                    .inputs()
+                    .first()
+                    .map(|layout| -> Result<_> {
+                        let stream = draw.streams[layout.slot as usize]
+                            .as_ref()
+                            .ok_or(RenderError::InvalidCall)?;
+                        let buffer = match &stream.data {
+                            BufferData::Host(bytes) => self.bind_program_buffer(bytes)?,
+                            BufferData::Device(memory) => self.realize_buffer_memory(memory)?,
+                        };
+                        let values = [stream.byte_offset, stream.stride, stream.data.size(), 0];
+                        let cache = &mut self.software.draw.inline_input;
+                        if cache.as_ref().is_none_or(|(current, _)| *current != values) {
+                            *cache = Some((values, uniform(&self.device, &values)));
+                        }
+                        let params = cache.as_ref().unwrap().1.clone();
+                        Ok((buffer, params))
+                    })
+                    .transpose()?;
+                Ok(InlineDraw {
+                    packet,
+                    offset,
+                    stream,
+                })
+            })
+            .transpose()?;
         if let Some(spill) = constant_storage.packed {
             let arena = &mut self.software.draw.constant_arena;
             if arena
@@ -1129,76 +1352,77 @@ impl Renderer {
                 page_units
             };
             let assembled_count;
-            let (output, vertex_count, first_captured) =
-                if let Some((output, vertex_count, _)) = captured {
-                    (output, vertex_count, first)
-                } else {
-                    let capture = program.capture.as_ref().unwrap();
-                    let buffers = capture_buffers.as_ref().unwrap();
-                    let vertices = primitives_on_page * corners;
-                    let expanded;
-                    let (input, capture_start, vertex_count) = if let Some(assembly) = &assembly {
-                        assembled_count = assembly.encode(
-                            self,
-                            &mut encoder,
-                            draw,
-                            &Page {
-                                count: page_units,
-                                first_primitive: first_on_instance,
-                                first_instance: 0,
-                                primitives_per_instance: units,
-                            },
-                        );
-                        let instance = draw.instances.start + first / units;
-                        expanded = Draw {
-                            instances: instance..instance + 1,
-                            ..assembly.draw(draw, vertices)
-                        };
-                        (&expanded, 0, &assembled_count)
-                    } else {
-                        (draw, first, &empty_count)
-                    };
-                    self.assemble_raster_vertices(
+            let (output, vertex_count, first_captured) = if inline.is_some() {
+                (&empty, &empty, 0)
+            } else if let Some((output, vertex_count, _)) = captured {
+                (output, vertex_count, first)
+            } else {
+                let capture = program.capture.as_ref().unwrap();
+                let buffers = capture_buffers.as_ref().unwrap();
+                let vertices = primitives_on_page * corners;
+                let expanded;
+                let (input, capture_start, vertex_count) = if let Some(assembly) = &assembly {
+                    assembled_count = assembly.encode(
+                        self,
                         &mut encoder,
-                        input,
-                        capture.registers,
-                        corners,
-                        [primitives_on_page, capture_start],
-                        &buffers.input,
-                    )?;
-                    let view = |buffer: &BufferMemory, bytes| {
-                        Some(StorageView {
-                            counter: None,
-                            typed_format: None,
-                            buffer: buffer.clone(),
-                            offset: 0,
-                            size: vertices * bytes,
-                        })
-                    };
-                    let input = [view(&buffers.input_memory, (capture.registers + 1) * 16)];
-                    let shader_resources = crate::webgpu::compute::capture_inputs(
-                        &capture.shader,
-                        draw.buffer_srvs[0],
-                        &input,
-                    );
-                    self.prepare_compute(
-                        raster_samples(draw),
-                        &Dispatch {
-                            pipeline_statistics: &[],
-                            textures: draw.textures[0],
-                            samplers: draw.samplers[0],
-                            predicate: None,
-                            shader: &capture.shader,
-                            groups: DispatchGroups::Direct([vertices.div_ceil(64), 1, 1]),
-                            constants: &constants,
-                            shader_resources: &shader_resources,
-                            unordered_access: &[view(&buffers.output_memory, output_bytes)],
-                            storage_textures: &[],
+                        draw,
+                        &Page {
+                            count: page_units,
+                            first_primitive: first_on_instance,
+                            first_instance: 0,
+                            primitives_per_instance: units,
                         },
-                    )?
-                    .encode(&mut encoder);
-                    (&buffers.output, vertex_count, 0)
+                    );
+                    let instance = draw.instances.start + first / units;
+                    expanded = Draw {
+                        instances: instance..instance + 1,
+                        ..assembly.draw(draw, vertices)
+                    };
+                    (&expanded, 0, &assembled_count)
+                } else {
+                    (draw, first, &empty_count)
                 };
+                self.assemble_raster_vertices(
+                    &mut encoder,
+                    input,
+                    capture.registers,
+                    corners,
+                    [primitives_on_page, capture_start],
+                    &buffers.input,
+                )?;
+                let view = |buffer: &BufferMemory, bytes| {
+                    Some(StorageView {
+                        counter: None,
+                        typed_format: None,
+                        buffer: buffer.clone(),
+                        offset: 0,
+                        size: vertices * bytes,
+                    })
+                };
+                let input = [view(&buffers.input_memory, (capture.registers + 1) * 16)];
+                let shader_resources = crate::webgpu::compute::capture_inputs(
+                    &capture.shader,
+                    draw.buffer_srvs[0],
+                    &input,
+                );
+                self.prepare_compute(
+                    raster_samples(draw),
+                    &Dispatch {
+                        pipeline_statistics: &[],
+                        textures: draw.textures[0],
+                        samplers: draw.samplers[0],
+                        predicate: None,
+                        shader: &capture.shader,
+                        groups: DispatchGroups::Direct([vertices.div_ceil(64), 1, 1]),
+                        constants: &constants,
+                        shader_resources: &shader_resources,
+                        unordered_access: &[view(&buffers.output_memory, output_bytes)],
+                        storage_textures: &[],
+                    },
+                )?
+                .encode(&mut encoder);
+                (&buffers.output, vertex_count, 0)
+            };
             let setup_groups = primitives_on_page.div_ceil(64);
             let guarded_setup = if !draw.pipeline_statistics.is_empty()
                 && let Some(predicate) = draw.predicate
@@ -1245,26 +1469,28 @@ impl Renderer {
                 )
             };
             let config = configuration(scissor);
-            let mut pass = encoder.begin_compute_pass(&Default::default());
-            bind(
-                &self.device,
-                &mut pass,
-                &program.setup,
-                &[
-                    (0, output),
-                    (1, &primitive_page),
-                    (4, &config),
-                    (6, vertex_count),
-                ],
-                &[],
-                regions.as_ref(),
-            );
-            if let Some(indirect) = &guarded_setup {
-                pass.dispatch_workgroups_indirect(indirect, 0);
-            } else {
-                pass.dispatch_workgroups(setup_groups, 1, 1);
+            if let Some(setup) = &program.setup {
+                let mut pass = encoder.begin_compute_pass(&Default::default());
+                bind(
+                    &self.device,
+                    &mut pass,
+                    setup,
+                    &[
+                        (0, output),
+                        (1, &primitive_page),
+                        (4, &config),
+                        (6, vertex_count),
+                    ],
+                    &[],
+                    regions.as_ref(),
+                    None,
+                );
+                if let Some(indirect) = &guarded_setup {
+                    pass.dispatch_workgroups_indirect(indirect, 0);
+                } else {
+                    pass.dispatch_workgroups(setup_groups, 1, 1);
+                }
             }
-            drop(pass);
             let mut top = scissor.top;
             while top < scissor.bottom {
                 let tile = tile(top);
@@ -1275,19 +1501,22 @@ impl Renderer {
                     configuration(tile)
                 });
                 let mut pass = encoder.begin_compute_pass(&Default::default());
+                let standard_bindings = [
+                    (1, &primitive_page),
+                    (2, color_words),
+                    (3, depth_words),
+                    (4, tile_config.as_ref().unwrap_or(&config)),
+                    (0, output),
+                ];
+                let buffers = &standard_bindings[..5 - usize::from(inline_vertex)];
                 bind(
                     &self.device,
                     &mut pass,
                     &program.draw,
-                    &[
-                        (0, output),
-                        (1, &primitive_page),
-                        (2, color_words),
-                        (3, depth_words),
-                        (4, tile_config.as_ref().unwrap_or(&config)),
-                    ],
+                    buffers,
                     &pixel_constants,
                     regions.as_ref(),
+                    inline.as_ref(),
                 );
                 if let Some(resources) = &fragment_resources {
                     pass.set_bind_group(1, &resources.group, &[]);
@@ -1418,6 +1647,7 @@ fn bind(
     buffers: &[(u32, &wgpu::Buffer)],
     constants: &[(u32, u64, wgpu::Buffer)],
     regions: Option<&wgpu::Buffer>,
+    inline: Option<&InlineDraw>,
 ) {
     let mut entries: Vec<_> = buffers
         .iter()
@@ -1431,6 +1661,26 @@ fn bind(
             binding: region::BINDING,
             resource: regions.as_entire_binding(),
         });
+    }
+    if let Some(inline) = inline {
+        entries.push(wgpu::BindGroupEntry {
+            binding: 6,
+            resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                buffer: &inline.packet,
+                offset: inline.offset,
+                size: wgpu::BufferSize::new(16),
+            }),
+        });
+        if let Some((buffer, params)) = &inline.stream {
+            entries.push(wgpu::BindGroupEntry {
+                binding: 0,
+                resource: buffer.as_entire_binding(),
+            });
+            entries.push(wgpu::BindGroupEntry {
+                binding: 5,
+                resource: params.as_entire_binding(),
+            });
+        }
     }
     entries.extend(
         constants

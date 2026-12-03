@@ -1,5 +1,5 @@
 use super::{
-    BITS, Registers, emit_constants, emit_numeric_helpers, emit_program_with_discard,
+    BITS, Registers, emit_constants, emit_numeric_helpers, emit_program, emit_program_with_discard,
     emit_registers, scoped_constant,
 };
 use crate::shaders::dxbc::{PixelBufferArena, SOFTWARE_CONSTANT_ARENA_BINDING, Shader};
@@ -11,10 +11,16 @@ pub(in crate::shaders::dxbc) fn emit_software_fragment(
     shader: &Shader,
     buffer_arena: PixelBufferArena,
     coalesced_constants: u32,
+    inline_vertex: Option<&Shader>,
 ) -> String {
     let mut source = String::new();
     emit_constants(&mut source, shader);
-    emit_numeric_helpers(&mut source, &[shader]);
+    if let Some(vertex) = inline_vertex {
+        emit_numeric_helpers(&mut source, &[shader, vertex]);
+        emit_inline_vertex(&mut source, vertex);
+    } else {
+        emit_numeric_helpers(&mut source, &[shader]);
+    }
     if buffer_arena == PixelBufferArena::Direct {
         super::compute::emit_storage_bindings(&mut source, shader, 1);
         super::compute::emit_raster_buffer_srvs(&mut source, shader, 1);
@@ -91,6 +97,29 @@ pub(in crate::shaders::dxbc) fn emit_software_fragment(
         return pack_constants(source, shader, coalesced_constants);
     }
     source
+}
+
+fn emit_inline_vertex(source: &mut String, vertex: &Shader) {
+    emit_constants(source, vertex);
+    writeln!(
+        source,
+        "fn dx_software_vertex(inputs: array<{BITS}, 32>) -> array<{BITS}, 32> {{"
+    )
+    .unwrap();
+    emit_registers(source, vertex);
+    for (slot, &read) in vertex.program.input_read.iter().enumerate() {
+        if read != 0 {
+            writeln!(source, "v{slot} = inputs[{slot}];").unwrap();
+        }
+    }
+    emit_program(source, vertex);
+    writeln!(source, "var outputs: array<{BITS}, 32>;").unwrap();
+    for (slot, &mask) in vertex.program.declared_outputs.iter().enumerate() {
+        if mask != 0 {
+            writeln!(source, "outputs[{slot}] = o{slot};").unwrap();
+        }
+    }
+    source.push_str("return outputs;\n}\n");
 }
 
 fn pack_constants(mut source: String, shader: &Shader, mask: u32) -> String {

@@ -4880,6 +4880,7 @@ struct ExclusiveOutput {
     released: std::cell::Cell<u32>,
     pending: std::cell::Cell<bool>,
     disjoint: std::cell::Cell<bool>,
+    timing_unavailable: std::cell::Cell<bool>,
     display_mode: std::cell::Cell<Option<dxgi::DisplayMode>>,
 }
 
@@ -4907,6 +4908,9 @@ impl dxgi::FullscreenLease for TestFullscreen {
     }
 
     fn frame_statistics(&self) -> dxgi::Result<dxgi::FrameStatistics> {
+        if self.0.timing_unavailable.get() {
+            return Err(dxgi::Error::UNSUPPORTED);
+        }
         if self.0.disjoint.replace(false) {
             return Err(dxgi::Error::FRAME_STATISTICS_DISJOINT);
         }
@@ -5397,6 +5401,26 @@ fn guest_factory_creates_swap_chains_and_reports_live_descriptions() {
         );
         assert_eq!(memory::at_u32(&host.memory, 160 + window_end), 0);
 
+        let stats = host.store(336, &[0x91; 36]);
+        assert_eq!(
+            ready(process.invoke(&mut host, &mut backend, chain, 16, &[stats])),
+            Err(dxgi::Error::FRAME_STATISTICS_DISJOINT.into())
+        );
+        assert_eq!(host.memory[336..372], [0x91; 36]);
+        assert_eq!(
+            ready(process.invoke(&mut host, &mut backend, chain, 16, &[stats])),
+            Ok(0)
+        );
+
+        let invalid_mode = host.store(264, &[0; 28]);
+        assert_eq!(
+            ready(process.invoke(&mut host, &mut backend, chain, 14, &[invalid_mode])),
+            Err(Error::INVALID_CALL)
+        );
+        assert_eq!(
+            ready(process.invoke(&mut host, &mut backend, chain, 16, &[stats])),
+            Ok(0)
+        );
         let mode_words = [800u32, 600, 120, 1, 89, 1, 2].map(u32::to_le_bytes);
         let mode = host.store(264, mode_words.as_flattened());
         assert_eq!(
@@ -5415,8 +5439,7 @@ fn guest_factory_creates_swap_chains_and_reports_live_descriptions() {
                 scaling: 2,
             })
         );
-        let stats = host.store(336, &[0x91; 36]);
-        state.disjoint.set(true);
+        host.store(336, &[0x91; 36]);
         assert_eq!(
             ready(process.invoke(&mut host, &mut backend, chain, 16, &[stats])),
             Err(dxgi::Error::FRAME_STATISTICS_DISJOINT.into())
@@ -5433,6 +5456,36 @@ fn guest_factory_creates_swap_chains_and_reports_live_descriptions() {
         assert_eq!(host.memory[352..360], 0x1234_5678_9abc_i64.to_le_bytes());
         assert_eq!(host.memory[360..368], [0; 8]);
         assert_eq!(host.memory[368..372], [0x91; 4]);
+
+        assert_eq!(
+            ready(process.invoke(&mut host, &mut backend, chain, 13, &[0, 4, 2, 0, 0])),
+            Ok(0)
+        );
+        host.store(336, &[0x91; 36]);
+        state.disjoint.set(true);
+        assert_eq!(
+            ready(process.invoke(&mut host, &mut backend, chain, 16, &[stats])),
+            Err(dxgi::Error::FRAME_STATISTICS_DISJOINT.into())
+        );
+        assert_eq!(host.memory[336..372], [0x91; 36]);
+        assert_eq!(
+            ready(process.invoke(&mut host, &mut backend, chain, 16, &[stats])),
+            Ok(0)
+        );
+        state.timing_unavailable.set(true);
+        assert_eq!(
+            ready(process.invoke(&mut host, &mut backend, chain, 16, &[stats])),
+            Err(dxgi::Error::FRAME_STATISTICS_DISJOINT.into())
+        );
+        state.timing_unavailable.set(false);
+        assert_eq!(
+            ready(process.invoke(&mut host, &mut backend, chain, 16, &[stats])),
+            Err(dxgi::Error::FRAME_STATISTICS_DISJOINT.into())
+        );
+        assert_eq!(
+            ready(process.invoke(&mut host, &mut backend, chain, 16, &[stats])),
+            Ok(0)
+        );
         state.pending.set(true);
         assert_eq!(
             ready(process.invoke(&mut host, &mut backend, chain, 10, &[0, 0])),

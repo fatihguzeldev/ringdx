@@ -137,6 +137,7 @@ pub(super) fn enter_fullscreen(
                 state.monitor = monitor;
                 state.claim = claim;
                 state.rotation = desc.rotation;
+                state.invalidate_statistics();
                 Ok(0)
             }
             ModeChange::Complete(()) => {
@@ -153,12 +154,7 @@ pub(super) fn enter_fullscreen(
         chain.details().flags & 2 != 0,
     )? {
         ModeChange::Complete(lease) if lease.is_active() && claim.is_live() => {
-            chain.fullscreen = Some(FullscreenState {
-                monitor,
-                lease,
-                claim,
-                rotation: desc.rotation,
-            });
+            chain.fullscreen = Some(FullscreenState::new(monitor, lease, claim, desc.rotation));
             Ok(0)
         }
         ModeChange::Complete(_) => Err(dxgi::Error::NOT_CURRENTLY_AVAILABLE.into()),
@@ -175,10 +171,12 @@ pub(super) fn resize_target(chain: &mut SwapChain, mode: dxgi::DisplayMode) -> R
         return Ok(None);
     };
     Ok(Some(match state.lease.resize_target(mode)? {
-        ModeChange::Complete(extent) => {
+        ModeChange::Complete(extent) if state.claim.is_live() && state.lease.is_active() => {
+            state.invalidate_statistics();
             chain.set_window_extent(extent)?;
             0
         }
+        ModeChange::Complete(_) => return Err(dxgi::Error::NOT_CURRENTLY_AVAILABLE.into()),
         ModeChange::InProgress => MODE_CHANGE_IN_PROGRESS,
     }))
 }
@@ -194,11 +192,13 @@ pub(super) fn frame_statistics(
     memory::validate_output(host, address, 32)?;
     chain.device().check_live()?;
     // Windowed bitblt chains return all-zero statistics.
-    let stats = chain
-        .active_fullscreen()
-        .map(|state| state.lease.frame_statistics())
-        .transpose()?
-        .unwrap_or_default();
+    let stats = if let Some(state) = chain.active_fullscreen() {
+        let observed = state.frame_statistics();
+        chain.device().check_live()?;
+        observed?
+    } else {
+        FrameStatistics::default()
+    };
     write_statistics(host, address, stats)
 }
 

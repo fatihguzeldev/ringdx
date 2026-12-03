@@ -1,6 +1,6 @@
-use super::{Error, Monitor, MonitorDesc, Result};
+use super::{Error, Monitor, MonitorDesc, OutputClaim, Result};
 use crate::graphics::PixelFormat;
-use std::rc::Rc;
+use std::{cell::Cell, rc::Rc};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ModeChange<T> {
@@ -49,6 +49,49 @@ pub trait FullscreenLease {
 pub(crate) struct FullscreenState {
     pub monitor: Rc<Monitor>,
     pub lease: Box<dyn FullscreenLease>,
-    pub claim: super::OutputClaim,
+    pub claim: OutputClaim,
     pub rotation: u32,
+    statistics_disjoint: Cell<bool>,
+}
+
+impl FullscreenState {
+    pub fn new(
+        monitor: Rc<Monitor>,
+        lease: Box<dyn FullscreenLease>,
+        claim: OutputClaim,
+        rotation: u32,
+    ) -> Self {
+        Self {
+            monitor,
+            lease,
+            claim,
+            rotation,
+            statistics_disjoint: Cell::new(true),
+        }
+    }
+
+    pub fn invalidate_statistics(&self) {
+        self.statistics_disjoint.set(true);
+    }
+
+    pub fn frame_statistics(&self) -> Result<FrameStatistics> {
+        let observed = self.lease.frame_statistics();
+        if !self.lease.is_active() || !self.claim.is_live() {
+            return Err(Error::FRAME_STATISTICS_DISJOINT);
+        }
+        match observed {
+            Ok(_) if self.statistics_disjoint.replace(false) => {
+                Err(Error::FRAME_STATISTICS_DISJOINT)
+            }
+            Err(Error::FRAME_STATISTICS_DISJOINT) => {
+                self.statistics_disjoint.set(false);
+                observed
+            }
+            Err(Error::UNSUPPORTED | Error::NOT_CURRENTLY_AVAILABLE) => {
+                self.invalidate_statistics();
+                Err(Error::FRAME_STATISTICS_DISJOINT)
+            }
+            _ => observed,
+        }
+    }
 }

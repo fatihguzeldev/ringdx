@@ -306,6 +306,9 @@ impl SwapChain {
         self.details = details;
         self.generation = generation;
         self.presentation.has_current = false;
+        if let Some(fullscreen) = self.active_fullscreen() {
+            fullscreen.invalidate_statistics();
+        }
         Ok(())
     }
 

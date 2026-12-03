@@ -215,7 +215,7 @@ pub struct SwapChain {
     background: [f32; 4],
     rotation: u32,
     fullscreen_resize_required: bool,
-    _core_window: Option<Box<dyn CoreWindowLease>>,
+    surface_lease: Option<Rc<dyn std::any::Any>>,
     pub(crate) fullscreen: Option<FullscreenState>,
 }
 
@@ -260,7 +260,6 @@ impl Factory {
                 .map_err(|error| device.render_error(error))?;
         }
         let window_lease = if desc.effect == SwapEffect::FlipSequential
-            && details.target != SwapChainTarget::Composition
             && let Output::Window { handle, .. } = desc.output
         {
             Some(self.reserve_flip_window(handle, device)?)
@@ -284,7 +283,7 @@ impl Factory {
             background: [0.0; 4],
             rotation: 1,
             fullscreen_resize_required: false,
-            _core_window: None,
+            surface_lease: None,
         })
     }
 }
@@ -323,7 +322,7 @@ impl SwapChain {
     }
 
     pub(crate) fn retain_core_window(&mut self, lease: Box<dyn CoreWindowLease>) {
-        self._core_window = Some(lease);
+        self.surface_lease = Some(Rc::new(lease));
     }
 
     pub fn associate_composition_output(

@@ -90,6 +90,7 @@ struct Pending {
     receipt: BlitCompletion,
     _source: Image,
     _window_lease: Option<Rc<()>>,
+    _surface_lease: Option<Rc<dyn std::any::Any>>,
     independent: bool,
 }
 
@@ -443,6 +444,7 @@ impl SwapChain {
                             layout: self.presentation_transform(),
                             statistics: self.presentation_statistics(),
                             window_lease: self.buffers.window_lease.as_ref(),
+                            surface_lease: self.surface_lease.as_ref(),
                             background: self.background,
                             alpha: self.details.alpha_mode,
                             scaling: self.details.scaling_mode,
@@ -469,6 +471,7 @@ impl SwapChain {
                 receipt: pending.clone(),
                 _source: displayed.clone(),
                 _window_lease: self.buffers.window_lease.clone(),
+                _surface_lease: self.surface_lease.clone(),
                 independent,
             });
         }

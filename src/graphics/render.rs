@@ -519,6 +519,7 @@ pub struct FlipPresentation<'a> {
     pub layout: PresentationTransform,
     pub statistics: Option<&'a FlipStatistics>,
     pub window_lease: Option<&'a std::rc::Rc<()>>,
+    pub surface_lease: Option<&'a std::rc::Rc<dyn std::any::Any>>,
 }
 
 #[derive(Clone, Copy, Debug)]

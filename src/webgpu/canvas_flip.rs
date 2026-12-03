@@ -65,12 +65,7 @@ impl FlipPump {
         }))
     }
 
-    fn push(
-        &self,
-        source: Source,
-        metadata: FlipPresentation<'_>,
-        surface_lease: Option<Rc<dyn Any>>,
-    ) -> Result<BlitCompletion> {
+    fn push(&self, source: Source, metadata: FlipPresentation<'_>) -> Result<BlitCompletion> {
         let retire = BlitCompletion::default();
         let output = &self.0;
         let restart = if metadata.restart {
@@ -104,7 +99,7 @@ impl FlipPump {
                 restricted_output: metadata.restricted_output,
                 statistics: metadata.statistics.cloned(),
                 window_lease: metadata.window_lease.cloned(),
-                surface_lease,
+                surface_lease: metadata.surface_lease.cloned(),
             },
         );
         if let Some(mut restart) = restart {
@@ -202,6 +197,7 @@ impl TimedOutput {
                             restricted_output: frame.restricted_output,
                             statistics: None,
                             window_lease: None,
+                            surface_lease: None,
                         },
                         &mut self.cache.borrow_mut(),
                     ),
@@ -277,7 +273,6 @@ impl Renderer {
         self.enqueue_flip(
             Source::Rgba(resident.gpu.view.clone(), image.format()),
             metadata,
-            None,
         )
     }
 
@@ -308,8 +303,8 @@ impl Renderer {
                 restricted_output: video.restricted_output,
                 statistics: Some(video.statistics),
                 window_lease: None,
+                surface_lease: Some(&video.surface_lease),
             },
-            Some(video.surface_lease),
         )
     }
 
@@ -317,7 +312,6 @@ impl Renderer {
         &mut self,
         source: Source,
         metadata: FlipPresentation<'_>,
-        surface_lease: Option<Rc<dyn Any>>,
     ) -> Result<BlitCompletion> {
         let output = self.outputs.current().ok_or(RenderError::Unsupported)?;
         let clock = output.clock.clone().ok_or(RenderError::Unsupported)?;
@@ -334,6 +328,6 @@ impl Renderer {
             .flip
             .as_ref()
             .unwrap()
-            .push(source, metadata, surface_lease)
+            .push(source, metadata)
     }
 }

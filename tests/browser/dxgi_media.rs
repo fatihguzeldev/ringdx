@@ -205,6 +205,7 @@ async fn verify_dxgi_crop_and_matrix(
         restricted_output: None,
         statistics: None,
         window_lease: None,
+        surface_lease: None,
     };
     let layouts = [
         PresentationTransform {

@@ -331,6 +331,7 @@ impl Renderer {
                 restricted_output: None,
                 scaling: 0,
                 window_lease: None,
+                surface_lease: None,
                 statistics: None,
             },
             &mut canvas.transformed,

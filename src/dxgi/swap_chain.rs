@@ -6,6 +6,8 @@ pub(super) mod present;
 use present::PresentState;
 mod frame;
 pub use frame::OffscreenFrame;
+mod v13;
+use v13::Version13;
 
 pub(crate) const NONPREROTATED: u32 = 1;
 pub(crate) const ALLOW_MODE_SWITCH: u32 = 2;
@@ -208,6 +210,7 @@ pub struct SwapChain {
     generation: u64,
     buffers: Rc<BufferGeneration>,
     presentation: PresentState,
+    version13: Version13,
     restriction: Option<Rc<Monitor>>,
     background: [f32; 4],
     rotation: u32,
@@ -259,6 +262,7 @@ impl Factory {
             None
         };
         let buffers = prepare(device, renderer, desc, details.samples, window_lease).await?;
+        let version13 = Version13::new(device, desc, details.flags);
         Ok(SwapChain {
             device: device.clone(),
             factory: self.clone(),
@@ -268,6 +272,7 @@ impl Factory {
             generation: 1,
             buffers,
             presentation: PresentState::default(),
+            version13,
             fullscreen: None,
             restriction: None,
             background: [0.0; 4],
@@ -460,6 +465,7 @@ impl SwapChain {
         self.desc = desc;
         self.details = details;
         self.generation = generation;
+        self.version13.resized(desc.buffer_count, generation);
         self.presentation.reset_buffer_generation();
         self.fullscreen_resize_required = false;
         if let Some(fullscreen) = self.active_fullscreen() {

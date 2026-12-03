@@ -85,6 +85,9 @@ pub(super) fn enter_fullscreen(
     explicit: Option<Rc<Monitor>>,
 ) -> Result<u64> {
     chain.device().check_live()?;
+    if chain.frame_latency_event().is_some() {
+        return Err(dxgi::Error::INVALID_CALL.into());
+    }
     let Output::Window { handle, .. } = chain.desc().output else {
         return Err(dxgi::Error::NOT_CURRENTLY_AVAILABLE.into());
     };

@@ -188,3 +188,160 @@ impl Allocation {
             .get(base + layers.start as usize..base + layers.end as usize)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        direct3d11::{CpuAccess, MapMode, SharedResourceAccess, SharedTextures},
+        dxgi::{AdapterDesc, Factory},
+        graphics::{Clear, DeviceLoss, Draw, RenderError, Renderer, TypedFormat},
+    };
+    use std::{
+        future::Future,
+        pin::pin,
+        task::{Context, Poll, Waker},
+    };
+
+    #[derive(Default)]
+    struct Backend(DeviceLoss);
+
+    impl Renderer for Backend {
+        fn device_loss(&self) -> Option<DeviceLoss> {
+            Some(self.0.clone())
+        }
+        fn draw(&mut self, _: Draw<'_>) -> std::result::Result<(), RenderError> {
+            unreachable!()
+        }
+        fn clear(&mut self, _: Clear<'_>) -> std::result::Result<(), RenderError> {
+            unreachable!()
+        }
+        fn submit_pending(&mut self) -> std::result::Result<(), RenderError> {
+            Ok(())
+        }
+    }
+
+    fn ready<T>(future: impl Future<Output = T>) -> T {
+        let mut task = Context::from_waker(Waker::noop());
+        match pin!(future).poll(&mut task) {
+            Poll::Ready(value) => value,
+            Poll::Pending => panic!("CPU-backed fixture unexpectedly blocked"),
+        }
+    }
+
+    #[test]
+    fn video_formats_use_the_declared_dxgi_row_and_slice_layout() {
+        for (format, pitch, length) in [
+            (VideoFormat::Ayuv, 32, 128),
+            (VideoFormat::Y410, 32, 128),
+            (VideoFormat::Y416, 64, 256),
+            (VideoFormat::Nv12, 8, 48),
+            (VideoFormat::P010, 16, 96),
+            (VideoFormat::P016, 16, 96),
+            (VideoFormat::Yuy2, 16, 64),
+            (VideoFormat::Y210, 32, 128),
+            (VideoFormat::Y216, 32, 128),
+            (VideoFormat::Nv11, 8, 64),
+        ] {
+            assert_eq!(VideoFormat::from_dxgi(format as u32), Some(format));
+            assert_eq!(format.row_pitch(8), Some(pitch));
+            assert_eq!(format.data_size(8, 4, pitch), Some(length));
+            assert_eq!(format.data_size(8, 4, pitch - 1), None);
+        }
+        let packed = VideoFormat::Yuy2
+            .plane_for_view(
+                PixelFormat::PackedRgb(crate::graphics::PackedRgbFormat::R8G8B8G8Unorm),
+                VideoView::Sampled,
+            )
+            .unwrap();
+        let img = Image::new(4, 4, PixelFormat::Typed(TypedFormat::Rgba8Uint)).unwrap();
+        let alias = img.reinterpret_video(packed.1).unwrap();
+        assert_eq!(alias.id(), img.id());
+        assert_eq!(
+            (alias.width(), alias.height(), alias.pitch()),
+            (8, 4, img.pitch())
+        );
+    }
+
+    #[test]
+    fn nt_shared_nv11_array_copies_and_maps_both_planes_in_guest_layout() {
+        let mut backend = Backend::default();
+        let factory = Factory::new(vec![AdapterDesc::new(1)]).unwrap();
+        let adapter = factory.enum_adapter(0).unwrap();
+        let creator = Device::new(adapter.clone(), &backend);
+        let consumer = Device::new(adapter, &backend);
+        let desc = Texture2DDesc {
+            width: 8,
+            height: 4,
+            mip_levels: 1,
+            format: PixelFormat::Video(VideoFormat::Nv11),
+            bind: TextureBind::SHADER_RESOURCE,
+            usage: TextureUsage::Default,
+        };
+        let initial = [0; 64];
+        let mut texture = creator
+            .create_texture_2d_array(
+                desc,
+                2,
+                Some(
+                    &[TextureData {
+                        bytes: &initial,
+                        row_pitch: 8,
+                    }; 2],
+                ),
+            )
+            .unwrap();
+        let shares = SharedTextures::default();
+        shares.enable_nt_sharing(&mut texture).unwrap();
+        let handle = shares
+            .create_resource_handle(&texture, SharedResourceAccess::READ_WRITE, None)
+            .unwrap();
+        let alias = shares
+            .open_resource_handle(&consumer, handle.token())
+            .unwrap();
+        assert_eq!(alias.desc(), desc);
+        let owner = texture.keyed_mutex().unwrap();
+        owner.try_acquire(0).unwrap();
+        let pattern = std::array::from_fn::<_, 64, _>(|index| (index + 10) as u8);
+        creator
+            .immediate_context()
+            .update_texture_2d_at_layer(
+                &mut backend,
+                &texture,
+                0,
+                1,
+                None,
+                TextureData {
+                    bytes: &pattern,
+                    row_pitch: 8,
+                },
+            )
+            .unwrap();
+        owner.release(&mut backend, 1).unwrap();
+        alias.keyed_mutex().unwrap().try_acquire(1).unwrap();
+        let context = consumer.immediate_context();
+        let stage = consumer
+            .create_texture_2d(
+                Texture2DDesc {
+                    bind: TextureBind(0),
+                    usage: TextureUsage::Staging(CpuAccess::Read),
+                    ..desc
+                },
+                None,
+            )
+            .unwrap();
+        context
+            .copy_texture_region_at_layer(
+                &mut backend,
+                (&stage, 0, 0, [0, 0]),
+                (&alias, 0, 1, None),
+            )
+            .unwrap();
+        let mapping =
+            ready(context.map_texture_2d(&mut backend, &stage, 0, 0, MapMode::Read)).unwrap();
+        let bytes = mapping.bytes().unwrap();
+        assert_eq!(mapping.row_pitch(), 8);
+        assert_eq!(&bytes[..48], &pattern[..48]);
+        assert_eq!(&bytes[48..], &[0; 16]);
+    }
+}

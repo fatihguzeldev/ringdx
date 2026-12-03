@@ -263,6 +263,10 @@ pub struct Image(Rc<Storage>, Option<PixelFormat>);
 pub struct WeakImage(Weak<Storage>, Option<PixelFormat>);
 
 impl WeakImage {
+    pub(crate) fn is_live(&self) -> bool {
+        self.0.strong_count() != 0
+    }
+
     pub fn upgrade(&self) -> Option<Image> {
         self.0.upgrade().map(|storage| Image(storage, self.1))
     }

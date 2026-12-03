@@ -7,7 +7,7 @@ use crate::{
     graphics::{BlitCompletion, Image, Renderer, WeakImage},
 };
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::HashMap,
     rc::{Rc, Weak},
 };
@@ -185,20 +185,38 @@ impl Backing {
 }
 
 impl WeakBacking {
-    fn upgrade(&self) -> Option<Backing> {
+    fn is_live(&self) -> bool {
         match self {
-            Self::Buffer(buffer) => buffer.upgrade().map(Backing::Buffer),
-            Self::Images(images) => images
-                .iter()
-                .map(WeakImage::upgrade)
-                .collect::<Option<Vec<_>>>()
-                .map(Backing::Images),
+            Self::Buffer(buffer) => buffer.strong_count() != 0,
+            Self::Images(images) => images.iter().all(WeakImage::is_live),
         }
+    }
+
+    fn upgrade(&self) -> Result<Option<Backing>> {
+        Ok(match self {
+            Self::Buffer(buffer) => buffer.upgrade().map(Backing::Buffer),
+            Self::Images(images) => {
+                let mut backing = Vec::new();
+                backing
+                    .try_reserve_exact(images.len())
+                    .map_err(|_| Error::OUT_OF_MEMORY)?;
+                for image in images {
+                    let Some(image) = image.upgrade() else {
+                        return Ok(None);
+                    };
+                    backing.push(image);
+                }
+                Some(Backing::Images(backing))
+            }
+        })
     }
 }
 
 #[derive(Default)]
-pub(crate) struct Offers(RefCell<HashMap<Id, Offer>>);
+pub(crate) struct Offers {
+    records: RefCell<HashMap<Id, Offer>>,
+    last_order: Cell<u64>,
+}
 
 struct Offer {
     backend: dxgi::Device,
@@ -207,7 +225,7 @@ struct Offer {
     priority: OfferPriority,
     order: u64,
     discarded: bool,
-    reclaiming: bool,
+    transitioning: bool,
 }
 
 impl Offers {
@@ -228,37 +246,26 @@ impl Offers {
             .map_err(|_| Error::OUT_OF_MEMORY)?;
         for resource in resources {
             let backing = resource.backing(device)?;
-            if backing.busy() || prepared.iter().any(|(id, _, _)| *id == backing.id()) {
+            if prepared.iter().any(|(id, _, _)| *id == backing.id()) {
                 return Err(Error::INVALID_ARGUMENT);
             }
             let weak = backing.downgrade()?;
             prepared.push((backing.id(), backing, weak));
         }
-        self.0
-            .borrow_mut()
-            .try_reserve(prepared.len())
-            .map_err(|_| Error::OUT_OF_MEMORY)?;
+        self.check_offer(&prepared)?;
         device.immediate_context().flush(renderer)?;
         let retirement = renderer
             .blit_completion()
             .map_err(|error| device.render_error(error))?;
         device.dxgi_device().check_live()?;
-        let mut records = self.0.borrow_mut();
-        if prepared.iter().any(|(id, _, _)| {
-            records
-                .get(id)
-                .is_some_and(|offer| offer.backing.upgrade().is_some())
-        }) {
-            return Err(Error::INVALID_ARGUMENT);
-        }
-        let mut order = records
-            .values()
-            .map(|offer| offer.order)
-            .max()
-            .unwrap_or_default();
-        order
-            .checked_add(prepared.len() as u64)
-            .ok_or(Error::OUT_OF_MEMORY)?;
+        self.check_offer(&prepared)?;
+        let mut records = self.records.borrow_mut();
+        let mut order = self.last_order.get();
+        self.last_order.set(
+            order
+                .checked_add(prepared.len() as u64)
+                .ok_or(Error::OUT_OF_MEMORY)?,
+        );
         for (id, backing, weak) in prepared {
             order += 1;
             backing.unbind(device);
@@ -272,11 +279,26 @@ impl Offers {
                     priority,
                     order,
                     discarded: false,
-                    reclaiming: false,
+                    transitioning: false,
                 },
             );
         }
         Ok(())
+    }
+
+    fn check_offer(&self, prepared: &[(Id, Backing, WeakBacking)]) -> Result<()> {
+        let mut records = self.records.borrow_mut();
+        if prepared.iter().any(|(id, backing, _)| {
+            backing.busy() || records.get(id).is_some_and(|offer| offer.backing.is_live())
+        }) {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        if records.capacity() - records.len() < prepared.len() {
+            records.retain(|_, offer| offer.backing.is_live());
+        }
+        records
+            .try_reserve(prepared.len())
+            .map_err(|_| Error::OUT_OF_MEMORY)
     }
 
     pub(super) fn prepare_reclaim(
@@ -292,13 +314,13 @@ impl Offers {
         requested
             .try_reserve_exact(resources.len())
             .map_err(|_| Error::OUT_OF_MEMORY)?;
-        let mut records = self.0.borrow_mut();
+        let mut records = self.records.borrow_mut();
         for resource in resources {
             let backing = resource.backing(device)?;
             let id = backing.id();
             let offer = records
                 .get(&id)
-                .filter(|offer| !offer.reclaiming)
+                .filter(|offer| !offer.transitioning)
                 .ok_or(Error::INVALID_ARGUMENT)?;
             if requested.iter().any(|(prior, _, _)| *prior == id) {
                 return Err(Error::INVALID_ARGUMENT);
@@ -306,7 +328,7 @@ impl Offers {
             requested.push((id, backing, offer.discarded));
         }
         for (id, _, _) in &requested {
-            records.get_mut(id).unwrap().reclaiming = true;
+            records.get_mut(id).unwrap().transitioning = true;
         }
         Ok(Reclaim {
             offers: self,
@@ -316,33 +338,67 @@ impl Offers {
     }
 
     pub fn discard(&self, renderer: &mut impl Renderer, required_bytes: u64) -> Result<u64> {
-        let mut records = self.0.borrow_mut();
-        records.retain(|_, offer| offer.backing.upgrade().is_some());
         let mut eligible = Vec::new();
-        eligible
-            .try_reserve_exact(records.len())
-            .map_err(|_| Error::OUT_OF_MEMORY)?;
-        eligible.extend(records.iter_mut().filter(|(_, offer)| {
-            !offer.discarded
-                && !offer.reclaiming
-                && offer
-                    .retirement
-                    .as_ref()
-                    .is_none_or(BlitCompletion::is_complete)
-                && offer.backend.check_renderer(renderer).is_ok()
-        }));
-        eligible.sort_unstable_by_key(|(_, offer)| (offer.priority, offer.order));
+        {
+            let mut records = self.records.borrow_mut();
+            records.retain(|_, offer| offer.backing.is_live());
+            eligible
+                .try_reserve_exact(records.len())
+                .map_err(|_| Error::OUT_OF_MEMORY)?;
+            eligible.extend(records.iter().filter_map(|(id, offer)| {
+                offer
+                    .can_discard()
+                    .then_some((*id, offer.priority, offer.order))
+            }));
+        }
+        eligible.sort_unstable_by_key(|(_, priority, order)| (*priority, *order));
         let mut bytes = 0u64;
-        for (_, offer) in eligible {
+        for (id, _, order) in eligible {
             if bytes >= required_bytes {
                 break;
             }
-            if let Some(backing) = offer.backing.upgrade() {
-                bytes = bytes.saturating_add(backing.discard(renderer).map_err(dxgi::Error::from)?);
+            let (backing, backend) = {
+                let mut records = self.records.borrow_mut();
+                let Some(offer) = records
+                    .get_mut(&id)
+                    .filter(|offer| offer.order == order && offer.can_discard())
+                else {
+                    continue;
+                };
+                let Some(backing) = offer.backing.upgrade()? else {
+                    continue;
+                };
+                offer.transitioning = true;
+                (backing, offer.backend.clone())
+            };
+            let result = if backend.check_renderer(renderer).is_ok() {
+                backing
+                    .discard(renderer)
+                    .map(Some)
+                    .map_err(dxgi::Error::from)
+            } else {
+                Ok(None)
+            };
+            let mut records = self.records.borrow_mut();
+            let offer = records.get_mut(&id).unwrap();
+            offer.transitioning = false;
+            if let Some(released) = result? {
+                bytes = bytes.saturating_add(released);
                 offer.discarded = true;
             }
         }
         Ok(bytes)
+    }
+}
+
+impl Offer {
+    fn can_discard(&self) -> bool {
+        !self.discarded
+            && !self.transitioning
+            && self
+                .retirement
+                .as_ref()
+                .is_none_or(BlitCompletion::is_complete)
     }
 }
 
@@ -409,7 +465,7 @@ impl Reclaim<'_> {
     }
 
     pub fn commit(mut self) {
-        let mut records = self.offers.0.borrow_mut();
+        let mut records = self.offers.records.borrow_mut();
         for (id, backing, _) in &self.requested {
             records.remove(id);
             backing.set_offered(false);
@@ -421,9 +477,9 @@ impl Reclaim<'_> {
 impl Drop for Reclaim<'_> {
     fn drop(&mut self) {
         if !self.committed {
-            let mut records = self.offers.0.borrow_mut();
+            let mut records = self.offers.records.borrow_mut();
             for (id, _, _) in &self.requested {
-                records.get_mut(id).unwrap().reclaiming = false;
+                records.get_mut(id).unwrap().transitioning = false;
             }
         }
     }

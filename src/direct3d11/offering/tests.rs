@@ -11,7 +11,11 @@ use std::{
 };
 
 #[derive(Default)]
-struct Backend;
+struct Backend {
+    retirement: Option<BlitCompletion>,
+    reenter: Option<super::super::SharedTextures>,
+    discarded: Vec<u64>,
+}
 
 impl Renderer for Backend {
     fn draw(&mut self, _: Draw<'_>) -> std::result::Result<(), RenderError> {
@@ -20,6 +24,22 @@ impl Renderer for Backend {
 
     fn clear(&mut self, _: Clear<'_>) -> std::result::Result<(), RenderError> {
         unreachable!()
+    }
+
+    fn blit_completion(&mut self) -> std::result::Result<Option<BlitCompletion>, RenderError> {
+        Ok(self.retirement.clone())
+    }
+
+    fn discard_offered_buffer(
+        &mut self,
+        buffer: &crate::graphics::modern::BufferMemory,
+        _: Option<&crate::graphics::modern::BufferMemory>,
+    ) -> std::result::Result<(), RenderError> {
+        self.discarded.push(buffer.id());
+        if let Some(registry) = self.reenter.take() {
+            assert_eq!(registry.discard_offered_resources(self, 1), Ok(0));
+        }
+        Ok(())
     }
 }
 
@@ -50,7 +70,7 @@ fn ready<T>(future: impl Future<Output = T>) -> T {
 
 #[test]
 fn offering_is_atomic_and_rejects_new_bindings_until_reclaimed() {
-    let mut renderer = Backend;
+    let mut renderer = Backend::default();
     let device = device(&renderer);
     let context = device.immediate_context();
     let registry = super::super::SharedTextures::default();
@@ -125,4 +145,76 @@ fn offering_is_atomic_and_rejects_new_bindings_until_reclaimed() {
         .unwrap();
     assert!(context.vertex_buffer(0).is_some());
     assert!(context.shader_resource(ShaderStage::Pixel, 0).is_some());
+}
+
+#[test]
+fn pressure_waits_for_gpu_retirement_and_can_reenter_the_offer_registry() {
+    let mut renderer = Backend::default();
+    let device = device(&renderer);
+    let registry = super::super::SharedTextures::default();
+    let low = buffer(&device, BufferUsage::Default);
+    let high = buffer(&device, BufferUsage::Default);
+    let offered_low = [OfferResource::Buffer(low.clone())];
+    let offered_high = [OfferResource::Buffer(high.clone())];
+    let retirement = BlitCompletion::default();
+    renderer.retirement = Some(retirement.clone());
+    for (resources, priority) in [
+        (&offered_high, OfferPriority::High),
+        (&offered_low, OfferPriority::Low),
+    ] {
+        registry
+            .offer_resources(&device, &mut renderer, resources, priority)
+            .unwrap();
+    }
+    assert_eq!(registry.discard_offered_resources(&mut renderer, 16), Ok(0));
+    assert!(renderer.discarded.is_empty());
+
+    retirement.complete();
+    assert_eq!(
+        registry.discard_offered_resources(&mut renderer, 16),
+        Ok(16)
+    );
+    assert_eq!(renderer.discarded, [low.1.memory.id()]);
+    assert_eq!(
+        ready(registry.reclaim_resources(&device, &mut renderer, &offered_high)).unwrap(),
+        [false]
+    );
+    assert_eq!(&*high.1.snapshot().unwrap(), &[42; 16]);
+
+    registry
+        .offer_resources(&device, &mut renderer, &offered_high, OfferPriority::Low)
+        .unwrap();
+    renderer.reenter = Some(registry.clone());
+    assert_eq!(
+        registry.discard_offered_resources(&mut renderer, 16),
+        Ok(16)
+    );
+    assert_eq!(renderer.discarded, [low.1.memory.id(), high.1.memory.id()]);
+    assert_eq!(
+        ready(registry.reclaim_resources(&device, &mut renderer, &offered_low)).unwrap(),
+        [true]
+    );
+    assert_eq!(
+        ready(registry.reclaim_resources(&device, &mut renderer, &offered_high)).unwrap(),
+        [true]
+    );
+}
+
+#[test]
+fn ordinary_offers_prune_released_allocations_without_pressure() {
+    let mut renderer = Backend::default();
+    let device = device(&renderer);
+    let registry = super::super::SharedTextures::default();
+    for _ in 0..128 {
+        let buffer = buffer(&device, BufferUsage::Default);
+        registry
+            .offer_resources(
+                &device,
+                &mut renderer,
+                &[OfferResource::Buffer(buffer)],
+                OfferPriority::Low,
+            )
+            .unwrap();
+    }
+    assert!(registry.offers.records.borrow().len() <= 3);
 }

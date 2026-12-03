@@ -399,6 +399,60 @@ fn desktop_duplication_parks_without_holding_guest_and_publishes_one_frame() {
 }
 
 #[test]
+fn nt_shared_textures_reject_depth_stencil_and_resource_clamp_before_publication() {
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let (mut host, mut backend) = (Guest::new(width), Backend);
+        let factory = factory();
+        let device = Device::new(factory.enum_adapter(0).unwrap(), &backend);
+        let mut process = Process::new(factory);
+        let device_out = host.base + 8;
+        let texture_out = host.base + 16;
+        process
+            .output(
+                &mut host,
+                device_out,
+                Object::Device(device),
+                Interface::Device1,
+            )
+            .unwrap();
+        let device = address(&host, 8);
+        let entries = process.entries.len();
+        let pointer_size = memory::pointer_bytes(&host);
+        let method = DeviceMethod::CreateTexture2D as u32;
+        for (format, bind, misc) in [(44, 0x48, 0), (28, 0x28, 0x80)] {
+            let words = [2, 2, 1, 1, format, 1, 0, 0, bind, 0, misc];
+            let ordinary = store_words(&mut host, 64, words);
+            assert_eq!(
+                ready(process.invoke(&mut host, &mut backend, device, method, &[ordinary, 0, 0])),
+                Ok(1),
+            );
+
+            let mut shared = words;
+            shared[10] |= 0x900;
+            let shared = store_words(&mut host, 112, shared);
+            host.memory[16..16 + pointer_size].fill(0x5a);
+            for output in [0, texture_out] {
+                assert_eq!(
+                    ready(process.invoke(
+                        &mut host,
+                        &mut backend,
+                        device,
+                        method,
+                        &[shared, 0, output]
+                    )),
+                    Err(Error::INVALID_ARGUMENT),
+                );
+                assert_eq!(process.entries.len(), entries);
+                assert_eq!(
+                    &host.memory[16..16 + pointer_size],
+                    &[0x5a; 8][..pointer_size]
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn versioned_shared_resource_calls_preserve_rights_and_guest_identity() {
     for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
         let (mut host, mut backend) = (Guest::new(width), Backend);

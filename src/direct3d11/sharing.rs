@@ -1,6 +1,7 @@
 use super::{
     DepthTextureFormat, Device, Error, FeatureLevel, Image, Result, SamplePattern, Texture2D,
-    Texture2DDesc, TextureStorage, TextureUsage, context::ContextState, texture::clone_images,
+    Texture2DDesc, TextureBind, TextureStorage, TextureUsage, context::ContextState,
+    texture::clone_images,
 };
 use crate::{
     direct3d::programmed::{SharedToken, new_shared_token},
@@ -101,6 +102,8 @@ impl SharedTextures {
         if !extended && allocation.levels.len() != 1
             || allocation.levels[0].sample_count() != 1
             || allocation.desc.usage != TextureUsage::Default
+            || allocation.desc.bind.contains(TextureBind::DEPTH_STENCIL)
+            || allocation.guest_resource_clamp
             || allocation.shared.is_some()
             || keyed && allocation.gdi_compatible
         {
@@ -354,7 +357,7 @@ impl KeyedMutex {
 mod tests {
     use super::*;
     use crate::{
-        direct3d11::{TextureBind, TextureData},
+        direct3d11::TextureData,
         graphics::{Clear, Draw, PixelFormat, RenderError},
     };
 

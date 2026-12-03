@@ -1737,7 +1737,7 @@ impl Renderer {
         });
         match ordinary {
             Err(RenderError::Unsupported) => {
-                typed::Inputs::for_pixel_fallback(self, draw, 1, |inputs| {
+                typed::Inputs::for_pixel_fallback(self, draw, 1, 0, |inputs| {
                     fragment_binding_plan(&self.limits, draw, Some(inputs), None).is_ok()
                 })
                 .map(Some)
@@ -1763,7 +1763,7 @@ impl Renderer {
             Err(RenderError::Unsupported) => {}
             Err(_) => return None,
         }
-        let inputs = typed::Inputs::for_pixel_fallback(self, draw, 1, |inputs| {
+        let inputs = typed::Inputs::for_pixel_fallback(self, draw, 1, 0, |inputs| {
             self.software_inline_layout(draw, Some(inputs)).is_some()
         })
         .ok()?;
@@ -2258,10 +2258,8 @@ impl Renderer {
                 .map_or(0, typed::Inputs::storage_texture_count)
                 >= limit
             {
-                let inputs = typed::Inputs::for_pixel_fallback(self, draw, 1, |inputs| {
-                    inputs.storage_texture_count() < limit
-                        && fragment_binding_plan(&self.limits, draw, Some(inputs), inline_mode)
-                            .is_ok()
+                let inputs = typed::Inputs::for_pixel_fallback(self, draw, 1, 1, |inputs| {
+                    fragment_binding_plan(&self.limits, draw, Some(inputs), inline_mode).is_ok()
                 })?;
                 binding_plan =
                     fragment_binding_plan(&self.limits, draw, Some(&inputs), inline_mode)?;

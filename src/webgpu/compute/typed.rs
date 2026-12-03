@@ -369,12 +369,14 @@ impl Resources {
 struct Slots {
     group: u32,
     binding_base: u32,
+    reserved_textures: u32,
 }
 
 impl Slots {
     const COMPUTE: Self = Self {
         group: crate::shaders::dxbc::STORAGE_TEXTURE_GROUP,
         binding_base: 0,
+        reserved_textures: 0,
     };
 }
 
@@ -423,22 +425,24 @@ impl<'a> Inputs<'a> {
         draw: &Draw<'a>,
         group: u32,
     ) -> Result<Self> {
-        Self::pixel(renderer, draw, group, None)
+        Self::pixel(renderer, draw, group, 0, None)
     }
 
     pub(in crate::webgpu) fn for_pixel_fallback(
         renderer: &Renderer,
         draw: &Draw<'a>,
         group: u32,
+        reserved_textures: u32,
         fits: impl Fn(&Self) -> bool,
     ) -> Result<Self> {
-        Self::pixel(renderer, draw, group, Some(&fits))
+        Self::pixel(renderer, draw, group, reserved_textures, Some(&fits))
     }
 
     fn pixel(
         renderer: &Renderer,
         draw: &Draw<'a>,
         group: u32,
+        reserved_textures: u32,
         fits: Option<&dyn Fn(&Self) -> bool>,
     ) -> Result<Self> {
         Self::prepare(
@@ -481,6 +485,7 @@ impl<'a> Inputs<'a> {
             Slots {
                 group,
                 binding_base: PIXEL_STORAGE_TEXTURE_BASE,
+                reserved_textures,
             },
             fits,
         )
@@ -620,7 +625,11 @@ impl<'a> Inputs<'a> {
             inputs.views[slot] = Some(view);
         }
         if let Some(fits) = fits {
-            inputs.select_formats(renderer, bindings, alternatives, fits)?;
+            let texture_limit = renderer
+                .limits
+                .max_storage_textures_per_shader_stage
+                .saturating_sub(slots.reserved_textures);
+            inputs.select_formats(renderer, bindings, alternatives, texture_limit, fits)?;
         }
         if inputs.uniform_count() != 0
             && STORAGE_TEXTURE_METADATA >= renderer.limits.max_bindings_per_bind_group
@@ -642,6 +651,7 @@ impl<'a> Inputs<'a> {
         renderer: &Renderer,
         bindings: &[StorageTextureUse],
         alternatives: Formats,
+        texture_limit: u32,
         fits: &dyn Fn(&Self) -> bool,
     ) -> Result<()> {
         let normal = self.formats;
@@ -662,7 +672,7 @@ impl<'a> Inputs<'a> {
                         }
                     })
                     .collect();
-                if !share && textures > renderer.limits.max_storage_textures_per_shader_stage {
+                if !share && textures > texture_limit {
                     return Err(RenderError::Unsupported);
                 }
                 let limit = renderer.atomic_storage_binding_size;
@@ -711,13 +721,17 @@ impl<'a> Inputs<'a> {
                                 &mut formats,
                                 &buffers.groups,
                                 &mut textures,
+                                texture_limit,
                                 pad,
                             )
                         });
                         self.formats = formats;
                         self.textures = textures;
                         self.atomics = buffers;
-                        if self.validate_budget(renderer, 0, 0).is_ok() && fits(self) {
+                        if self.textures <= texture_limit
+                            && self.validate_budget(renderer, 0, 0).is_ok()
+                            && fits(self)
+                        {
                             let score = (
                                 ordered,
                                 self.atomics.bytes() + shared_bytes,
@@ -793,9 +807,9 @@ impl<'a> Inputs<'a> {
         formats: &mut Formats,
         buffers: &AtomicTexturePages,
         textures: &mut u32,
+        limit: u32,
         pad: bool,
     ) -> u64 {
-        let limit = renderer.limits.max_storage_textures_per_shader_stage;
         let merges = textures.saturating_sub(limit);
         if merges == 0 {
             return 0;

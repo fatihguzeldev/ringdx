@@ -4,6 +4,7 @@ pub(super) use color_layout::{ColorLayout, Kind};
 use std::{collections::HashMap, rc::Rc};
 use wgpu::util::DeviceExt;
 
+mod attachment_arena;
 pub(super) mod buffers;
 mod color_layout;
 mod depth_view;
@@ -48,6 +49,7 @@ pub(super) struct State {
     resolve: Option<wgpu::ComputePipeline>,
     sampled: sample_planes::State,
     draw: draw::State,
+    attachment_arena: attachment_arena::State,
     pub(super) ordered_transfers: super::compute::typed::OrderedTransfers,
     buffer_arena: Option<wgpu::Buffer>,
     pub(super) writable_scratch: Vec<Option<wgpu::Buffer>>,

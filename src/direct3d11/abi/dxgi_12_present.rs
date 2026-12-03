@@ -359,6 +359,9 @@ fn read_swap_chain_desc(
 ) -> Result<(SwapChainDesc, SwapChainDetails)> {
     let bytes = memory::read::<48>(host, address)?;
     let word = |index: usize| memory::at_u32(&bytes, 4 * index);
+    if target == SwapChainTarget::Composition && (word(0) == 0 || word(1) == 0) {
+        return Err(Error::INVALID_CALL);
+    }
     let usage = word(6);
     if usage & !(0x10 | 0x20 | 0x40 | 0x400) != 0 {
         return Err(Error::INVALID_CALL);

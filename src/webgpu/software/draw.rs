@@ -426,7 +426,7 @@ fn fragment_binding_plan(
             uavs + srvs + counters,
             u32::from(uavs != 0) + u32::from(srvs != 0),
         );
-        let vertex_writes = writes_before_raster(draw);
+        let vertex_writes = writes_before_raster(draw) && uavs != 0;
         let (constants, pixel_buffers, packed_uavs) = match direct {
             Ok(constants) if !(force_pages || write_alignment || vertex_writes) => {
                 (constants, PixelBufferArena::Direct, None)

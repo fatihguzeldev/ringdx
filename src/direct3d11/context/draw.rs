@@ -263,6 +263,21 @@ impl ContextState {
             )
             .map_err(shader_error)?;
         }
+        if gs.is_some() || tessellation.is_some() {
+            let textures = [Some(vertex.as_ref()), pixel.map(Rc::as_ref), gs, ds]
+                .into_iter()
+                .flatten()
+                .flat_map(dxbc::Shader::texture_uavs)
+                .chain(
+                    tessellation
+                        .iter()
+                        .flat_map(|plan| plan.hull.texture_uavs()),
+                )
+                .copied();
+            raster.pixel_storage_textures =
+                dxbc::merge_graphics_texture_uavs(textures, &raster.pixel_uavs)
+                    .map_err(shader_error)?;
+        }
         if !raster.pixel_uavs.is_empty() {
             let counters = [Some(vertex.as_ref()), pixel.map(Rc::as_ref), gs, ds]
                 .into_iter()

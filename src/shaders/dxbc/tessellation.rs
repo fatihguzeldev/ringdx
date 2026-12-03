@@ -271,6 +271,7 @@ pub struct HullShader {
     storage: Vec<super::StorageUse>,
     uavs: Vec<super::StorageUse>,
     uav_counters: Vec<super::CounterUse>,
+    texture_uavs: Vec<super::StorageTextureUse>,
     #[cfg(target_arch = "wasm32")]
     demand: Option<DemandHull>,
 }
@@ -614,6 +615,13 @@ impl HullShader {
                 .flat_map(|phase| phase.shader.unordered_access_counters())
                 .copied(),
         )?;
+        let texture_uavs = super::merge_graphics_texture_uavs(
+            compiled
+                .iter()
+                .flat_map(|phase| phase.shader.texture_uavs())
+                .copied(),
+            &uavs,
+        )?;
         let source = wgsl::emit_hull(
             layout,
             &compiled,
@@ -664,6 +672,7 @@ impl HullShader {
             storage,
             uavs,
             uav_counters,
+            texture_uavs,
             #[cfg(target_arch = "wasm32")]
             demand,
         })
@@ -716,8 +725,12 @@ impl HullShader {
         &self.uavs
     }
 
+    pub(crate) fn texture_uavs(&self) -> &[super::StorageTextureUse] {
+        &self.texture_uavs
+    }
+
     pub(crate) fn has_unordered_access(&self) -> bool {
-        !self.uavs.is_empty()
+        !self.uavs.is_empty() || !self.texture_uavs.is_empty()
     }
 
     #[cfg(target_arch = "wasm32")]

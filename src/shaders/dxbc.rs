@@ -1300,6 +1300,10 @@ impl Shader {
             .filter(|usage| usage.access == StorageAccess::ReadWrite)
     }
 
+    pub(crate) fn texture_uavs(&self) -> &[StorageTextureUse] {
+        &self.program.storage_textures
+    }
+
     pub(crate) fn has_unordered_access(&self) -> bool {
         self.program
             .storage
@@ -1554,6 +1558,38 @@ pub(crate) fn merge_graphics_uavs(
     Ok(slots.into_iter().flatten().collect())
 }
 
+pub(crate) fn merge_graphics_texture_uavs(
+    uses: impl IntoIterator<Item = StorageTextureUse>,
+    buffers: &[StorageUse],
+) -> Result<Vec<StorageTextureUse>, ShaderError> {
+    let mut slots = [None; UAV_SLOTS];
+    for current in uses {
+        if buffers.iter().any(|buffer| buffer.slot == current.slot) {
+            return Err(ShaderError::invalid(
+                0,
+                "buffer and texture UAVs share one graphics slot",
+            ));
+        }
+        let slot = &mut slots[current.slot as usize];
+        if let Some(previous) = slot {
+            let previous: &mut StorageTextureUse = previous;
+            if previous.dimension != current.dimension || previous.component != current.component {
+                return Err(ShaderError::invalid(
+                    0,
+                    "conflicting graphics texture UAV declarations",
+                ));
+            }
+            previous.read |= current.read;
+            previous.write |= current.write;
+            previous.dimensions |= current.dimensions;
+            previous.atomic_ops |= current.atomic_ops;
+        } else {
+            *slot = Some(current);
+        }
+    }
+    Ok(slots.into_iter().flatten().collect())
+}
+
 pub(crate) fn merge_graphics_uav_counters(
     uses: impl IntoIterator<Item = CounterUse>,
 ) -> Result<Vec<CounterUse>, ShaderError> {
@@ -1678,6 +1714,13 @@ impl Pipeline {
             .collect();
         let graphics_uavs =
             merge_graphics_uavs([vertex, pixel].into_iter().flat_map(Shader::buffer_uavs))?;
+        let graphics_textures = merge_graphics_texture_uavs(
+            [vertex, pixel]
+                .into_iter()
+                .flat_map(Shader::texture_uavs)
+                .copied(),
+            &graphics_uavs,
+        )?;
         Ok(Self {
             source,
             constants,
@@ -1704,7 +1747,7 @@ impl Pipeline {
                     .filter(|usage| usage.access == StorageAccess::ReadOnly)
                     .collect()
             }),
-            pixel_storage_textures: pixel.program.storage_textures.clone(),
+            pixel_storage_textures: graphics_textures,
             pixel_counter_mask: pixel
                 .program
                 .counters

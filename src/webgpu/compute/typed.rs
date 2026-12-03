@@ -449,6 +449,27 @@ impl<'a> Inputs<'a> {
                         .iter()
                         .flatten()
                         .flat_map(|texture| texture.levels.iter())
+                }))
+                .chain(draw.geometry.iter().flat_map(|geometry| {
+                    geometry
+                        .resources
+                        .textures
+                        .iter()
+                        .flatten()
+                        .flat_map(|texture| texture.levels.iter())
+                }))
+                .chain(draw.tessellation.iter().flat_map(|tessellation| {
+                    [
+                        tessellation.hull_resources.textures,
+                        tessellation.domain_resources.textures,
+                    ]
+                    .into_iter()
+                    .flat_map(|slots| {
+                        slots
+                            .iter()
+                            .flatten()
+                            .flat_map(|texture| texture.levels.iter())
+                    })
                 })),
             Slots {
                 group,
@@ -464,6 +485,10 @@ impl<'a> Inputs<'a> {
             atomic_groups: self.atomics.groups,
             dimensions: self.dimensions,
         }
+    }
+
+    pub(in crate::webgpu) fn storage_texture_count(&self) -> u32 {
+        self.textures
     }
 
     pub(in crate::webgpu) fn atomic_buffer_count(&self) -> u32 {

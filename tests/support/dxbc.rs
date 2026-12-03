@@ -609,6 +609,52 @@ pub fn extended_uav_shader(pixel: bool, slots: &[u32], value_base: u32) -> Vec<u
 }
 
 #[allow(dead_code)]
+pub fn extended_texture_uav_shader(pixel: bool, slot: u32, value: u32) -> Vec<u8> {
+    let mut instructions = vec![0x0400_189c, 0x0011_e000, slot, 0x4444];
+    if pixel {
+        instructions.extend([0x0200_0068, 1]);
+        instructions.extend([
+            0x0c00_00b4,
+            0x0010_0012,
+            0,
+            0x0011_e000,
+            slot,
+            0x4002,
+            1,
+            0,
+            0,
+            0,
+            0x4001,
+            value,
+        ]);
+    } else {
+        instructions.extend([0x0400_009b, 1, 1, 1]);
+        instructions.extend([
+            0x0d00_00a4,
+            0x0011_e0f2,
+            slot,
+            0x4002,
+            1,
+            0,
+            0,
+            0,
+            0x4002,
+            value,
+            0,
+            0,
+            0,
+        ]);
+    }
+    instructions.push(0x0100_003e);
+    shader(
+        if pixel { 0x50 } else { 0x0005_0050 },
+        &[],
+        &[],
+        &instructions,
+    )
+}
+
+#[allow(dead_code)]
 pub fn compute_add_structured_word(value: u32) -> Vec<u8> {
     #[rustfmt::skip]
     let instructions = [

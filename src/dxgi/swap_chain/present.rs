@@ -418,10 +418,14 @@ impl SwapChain {
         } else {
             source
         };
-        let rotation = self.active_fullscreen().map_or(1, |state| {
-            applied_display_rotation(self.details.flags, state.rotation).max(1)
+        let rotation = self.active_fullscreen().map_or(0, |state| {
+            applied_display_rotation(self.details.flags, state.rotation)
         });
-        let rotation = 1 + (rotation - 1 + self.rotation - 1) % 4;
+        let rotation = if flip {
+            1 + (rotation.max(1) - 1 + self.rotation - 1) % 4
+        } else {
+            rotation
+        };
         let result = if let Some(handle) = window {
             let gamma = fullscreen
                 .as_ref()

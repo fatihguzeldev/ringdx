@@ -460,6 +460,9 @@ impl ImmediateContext {
 
     pub fn map_buffer(&self, buffer: &Buffer, mode: MapMode) -> Result<BufferMapping> {
         let desc = self.check_buffer_map(buffer, mode)?;
+        if buffer.1.is_mapped() {
+            return Err(Error::INVALID_CALL);
+        }
         let bytes = match mode {
             MapMode::WriteDiscard => MappingBytes::Write(copy_bytes(desc.byte_width, None)?),
             MapMode::Read => MappingBytes::Read(buffer.1.snapshot()?),

@@ -44,8 +44,20 @@ async fn verify_dxgi_back_buffer(
 ) -> Result<(), JsValue> {
     use ringdx::{direct3d11, dxgi};
     let extent = [canvas.width(), canvas.height()];
-    let factory = dxgi::Factory::new(vec![dxgi::AdapterDesc::new(7)]).map_err(js)?;
-    let device = direct3d11::Device::new(factory.enum_adapter(0).map_err(js)?, renderer);
+    let snapshot = dxgi::AdapterSnapshot::for_renderer(
+        dxgi::AdapterDesc::new(7), Vec::new(), renderer,
+    );
+    let registry = dxgi::AdapterRegistry::new(vec![snapshot]).map_err(js)?;
+    let factory = registry.create_factory();
+    let adapter = factory.enum_adapter1(0).map_err(js)?;
+    let expected_flags = match ringdx::graphics::Renderer::is_fallback_adapter(renderer) {
+        Some(true) => 2,
+        _ => 0,
+    };
+    if adapter.desc1().flags() != expected_flags || !factory.is_current() {
+        return Err(JsValue::from_str("DXGI snapshot did not report the granted browser adapter"));
+    }
+    let device = direct3d11::Device::new(adapter, renderer);
     let context = device.immediate_context();
     let before = renderer.statistics();
     let mut chain = factory

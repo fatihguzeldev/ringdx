@@ -120,6 +120,7 @@ pub struct Renderer {
     limits: wgpu::Limits,
     features: wgpu::Features,
     atomic_storage_binding_size: u64,
+    adapter_description: String,
     fallback_adapter: bool,
     read_write_storage_textures: bool,
     device: wgpu::Device,
@@ -263,7 +264,8 @@ impl Renderer {
             })
             .await
             .map_err(|_| RenderError::Unsupported)?;
-        let fallback_adapter = adapter.get_info().device_type == wgpu::DeviceType::Cpu;
+        let adapter_info = adapter.get_info();
+        let fallback_adapter = adapter_info.device_type == wgpu::DeviceType::Cpu;
         let fault = Arc::new(AtomicU8::new(0));
         let loss = fault.clone();
         let device_loss = crate::graphics::DeviceLoss::default();
@@ -297,6 +299,7 @@ impl Renderer {
             limits,
             features,
             atomic_storage_binding_size,
+            adapter_description: adapter_info.name,
             fallback_adapter,
             read_write_storage_textures: instance
                 .wgsl_language_features()
@@ -818,6 +821,10 @@ impl Render for Renderer {
             buffer_bytes: self.limits.max_buffer_size,
             multisample_four: true,
         }
+    }
+
+    fn adapter_description(&self) -> Option<&str> {
+        (!self.adapter_description.is_empty()).then_some(&self.adapter_description)
     }
 
     fn is_fallback_adapter(&self) -> Option<bool> {

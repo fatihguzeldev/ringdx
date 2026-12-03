@@ -1,12 +1,16 @@
 use super::{Error, Output, Renderer, Result, SwapChain};
-use crate::graphics::BlitCompletion;
-use std::{collections::VecDeque, rc::Rc};
+use crate::graphics::{BlitCompletion, Image};
+use std::{
+    collections::VecDeque,
+    future::{Future, poll_fn},
+    pin::pin,
+    rc::Rc,
+    task::Poll,
+};
 
 pub const PRESENT_TEST: u32 = 1;
 pub const PRESENT_DO_NOT_SEQUENCE: u32 = 2;
 pub const PRESENT_RESTART: u32 = 4;
-
-const DEVICE_FRAME_LIMIT: usize = 3;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PresentStatus {
@@ -27,10 +31,22 @@ struct Pending {
     owner: Rc<()>,
     generation: u64,
     receipt: BlitCompletion,
+    _source: Image,
 }
 
 #[derive(Default)]
-pub(in crate::dxgi) struct PendingPresents(VecDeque<Pending>);
+pub(in crate::dxgi) struct PendingPresents {
+    frames: VecDeque<Pending>,
+    admission_change: Option<BlitCompletion>,
+}
+
+enum Admission {
+    Ready,
+    Busy {
+        retirement: BlitCompletion,
+        admission_change: Option<BlitCompletion>,
+    },
+}
 
 impl PendingPresents {
     fn prepare(
@@ -38,24 +54,38 @@ impl PendingPresents {
         owner: &Rc<()>,
         generation: u64,
         capacity: usize,
-    ) -> Result<Option<BlitCompletion>> {
-        self.0.retain(|frame| !frame.receipt.is_complete());
-        if self.0.len() == DEVICE_FRAME_LIMIT {
-            return Ok(self.0.front().map(|frame| frame.receipt.clone()));
-        }
+        device_limit: usize,
+    ) -> Result<Admission> {
+        self.frames.retain(|frame| !frame.receipt.is_complete());
         let mut matching = self
-            .0
+            .frames
             .iter()
             .filter(|frame| frame.generation == generation && Rc::ptr_eq(&frame.owner, owner));
         if matching.clone().count() >= capacity {
-            return Ok(matching.next().map(|frame| frame.receipt.clone()));
+            return Ok(Admission::Busy {
+                retirement: matching.next().unwrap().receipt.clone(),
+                admission_change: None,
+            });
         }
-        self.0.try_reserve(1).map_err(|_| Error::OUT_OF_MEMORY)?;
-        Ok(None)
+        if self.frames.len() >= device_limit {
+            return Ok(Admission::Busy {
+                retirement: self.frames.front().unwrap().receipt.clone(),
+                admission_change: Some(self.admission_change.get_or_insert_default().clone()),
+            });
+        }
+        self.frames
+            .try_reserve(1)
+            .map_err(|_| Error::OUT_OF_MEMORY)?;
+        Ok(Admission::Ready)
+    }
+
+    pub(in crate::dxgi) fn take_admission_change(&mut self) -> Option<BlitCompletion> {
+        self.admission_change.take()
     }
 
     pub(in crate::dxgi) fn clear(&mut self) {
-        self.0.clear();
+        self.frames.clear();
+        self.admission_change = None;
     }
 }
 
@@ -109,31 +139,37 @@ impl SwapChain {
 
         let mut refresh_window = window.filter(|_| sync_interval != 0);
         loop {
-            let receipt = self.device.presents().prepare(
+            let admission = self.device.presents().prepare(
                 &self.presentation.owner,
                 self.generation,
                 self.desc.buffer_count as usize,
+                self.device.maximum_frame_latency() as usize,
             )?;
-            let wait = if receipt.is_some() {
-                receipt
-            } else if let Some(handle) = refresh_window.take() {
-                let deadline = renderer.with_present_window(handle, 0, |renderer| {
-                    renderer.next_display_refresh(sync_interval as u8)
-                });
-                deadline.map_err(|error| self.device.render_error(error))?
-            } else {
-                break;
+            let (wait, admission_change) = match admission {
+                Admission::Busy {
+                    retirement,
+                    admission_change,
+                } => (Some(retirement), admission_change),
+                Admission::Ready => match refresh_window.take() {
+                    Some(handle) => (
+                        renderer
+                            .with_present_window(handle, 0, |renderer| {
+                                renderer.next_display_refresh(sync_interval as u8)
+                            })
+                            .map_err(|error| self.device.render_error(error))?,
+                        None,
+                    ),
+                    None => break,
+                },
             };
             if let Some(wait) = wait {
                 self.device
                     .loss()
-                    .while_live(async {
-                        if let Some(hidden) = &hidden {
-                            wait.wait_or(hidden).await;
-                        } else {
-                            wait.wait().await;
-                        }
-                    })
+                    .while_live(wait_for_present(
+                        &wait,
+                        hidden.as_ref(),
+                        admission_change.as_ref(),
+                    ))
                     .await
                     .map_err(|error| self.device.render_error(error))?;
             }
@@ -158,10 +194,11 @@ impl SwapChain {
         let receipt = result.map_err(|error| self.device.render_error(error))?;
         self.device.check_live()?;
         if let Some(receipt) = receipt.filter(|receipt| !receipt.is_complete()) {
-            self.device.presents().0.push_back(Pending {
+            self.device.presents().frames.push_back(Pending {
                 owner: self.presentation.owner.clone(),
                 generation: self.generation,
                 receipt,
+                _source: source.clone(),
             });
         }
         if sequence {
@@ -171,4 +208,31 @@ impl SwapChain {
         self.presentation.accepted = self.presentation.accepted.wrapping_add(1);
         Ok(PresentStatus::Presented)
     }
+}
+
+async fn wait_for_present(
+    retirement: &BlitCompletion,
+    hidden: Option<&BlitCompletion>,
+    admission_change: Option<&BlitCompletion>,
+) {
+    let mut retirement = pin!(retirement.wait());
+    let mut hidden = pin!(hidden.map(BlitCompletion::wait));
+    let mut change = pin!(admission_change.map(BlitCompletion::wait));
+    poll_fn(|context| {
+        if retirement.as_mut().poll(context).is_ready()
+            || hidden
+                .as_mut()
+                .as_pin_mut()
+                .is_some_and(|wait| wait.poll(context).is_ready())
+            || change
+                .as_mut()
+                .as_pin_mut()
+                .is_some_and(|wait| wait.poll(context).is_ready())
+        {
+            Poll::Ready(())
+        } else {
+            Poll::Pending
+        }
+    })
+    .await
 }

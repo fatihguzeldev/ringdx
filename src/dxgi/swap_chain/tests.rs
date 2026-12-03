@@ -305,6 +305,57 @@ fn full_chain_drops_no_frames_and_wakes_on_visibility_or_device_loss() {
 }
 
 #[test]
+fn device_latency_changes_recheck_backpressure_without_retiring_frames() {
+    let mut renderer = Cpu::default();
+    let mut chain = create(
+        &mut renderer,
+        SwapEffect::Sequential,
+        Output::Window {
+            handle: 19,
+            extent: [2, 2],
+        },
+    );
+    let device = chain.device().clone();
+    let prior = BlitCompletion::default();
+    renderer.receipt = Some(prior.clone());
+    device.set_maximum_frame_latency(1).unwrap();
+    ready(chain.present(&mut renderer, 0, 0)).unwrap();
+
+    #[derive(Default)]
+    struct WakeCount(std::sync::atomic::AtomicU32);
+    impl std::task::Wake for WakeCount {
+        fn wake(self: std::sync::Arc<Self>) {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+
+    let woke = std::sync::Arc::new(WakeCount::default());
+    let waker = Waker::from(woke.clone());
+    let mut context = Context::from_waker(&waker);
+    {
+        let mut more = std::pin::pin!(chain.present(&mut renderer, 0, 0));
+        assert!(more.as_mut().poll(&mut context).is_pending());
+        device.set_maximum_frame_latency(2).unwrap();
+        assert_eq!(woke.0.load(std::sync::atomic::Ordering::Relaxed), 1);
+        assert_eq!(
+            more.as_mut().poll(&mut context),
+            Poll::Ready(Ok(PresentStatus::Presented))
+        );
+    }
+    assert!(!prior.is_complete());
+    assert_eq!(chain.present_count(), 2);
+
+    device.set_maximum_frame_latency(1).unwrap();
+    let mut more = std::pin::pin!(chain.present(&mut renderer, 0, 0));
+    assert!(more.as_mut().poll(&mut context).is_pending());
+    prior.complete();
+    assert_eq!(
+        more.as_mut().poll(&mut context),
+        Poll::Ready(Ok(PresentStatus::Presented))
+    );
+}
+
+#[test]
 fn a_retiring_frame_does_not_consume_a_replacement_back_buffer_slot() {
     let mut renderer = Cpu::default();
     let mut chain = create(

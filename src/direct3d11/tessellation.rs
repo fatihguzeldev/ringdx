@@ -37,7 +37,11 @@ macro_rules! shader_handles {
             pub fn $create_linked(&self, bytecode: &[u8], linkage: Option<&ClassLinkage>) -> Result<$handle> {
                 self.check_tessellation()?;
                 let program = ShaderProgram::create(self, bytecode, linkage, |_, bytes| {
-                    dxbc::$handle::parse(bytes).map(Rc::new).map_err(shader_error)
+                    let shader = dxbc::$handle::parse(bytes).map_err(shader_error)?;
+                    if shader.has_unordered_access() && self.feature_level().is_some_and(|level| level < FeatureLevel::Level11_1) {
+                        return Err(Error::UNSUPPORTED);
+                    }
+                    Ok(Rc::new(shader))
                 })?;
                 Ok($handle(self.clone(), program))
             }
@@ -284,4 +288,23 @@ pub(super) fn link(
         plan.demand = Some(expansion);
     }
     Ok((raster, plan, None))
+}
+
+#[cfg(test)]
+#[test]
+fn tessellation_atomic_shaders_reflect_the_shared_output_merger_slot() {
+    let (hull, domain) = super::test_dxbc::atomic_tessellation_shaders();
+    let hull = dxbc::HullShader::parse(&hull).unwrap();
+    let domain = dxbc::DomainShader::parse(&domain).unwrap();
+    hull.link_domain(&domain).unwrap();
+    assert!(hull.storage_buffers().is_empty());
+    assert!(domain.storage_buffers().is_empty());
+    assert_eq!(hull.buffer_uavs()[0].slot, 1);
+    assert!(
+        domain
+            .uav_shader()
+            .unwrap()
+            .buffer_uavs()
+            .eq(hull.buffer_uavs().iter().copied())
+    );
 }

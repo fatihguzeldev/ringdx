@@ -73,6 +73,7 @@ fn resident_prepare_mesh(row: u32, instance: u32) -> u32 {
     var mesh = Mesh(0u, 0u, 0u);
     fixed_domain(&mesh, 0u);
     resident_domain_points = mesh.point_count;
+    resident_capture_domain(mesh.point_count);
     return select(mesh.index_count, mesh.point_count, params.inside.w == 0u) / RESIDENT_DOMAIN_CORNERS;
 }
 
@@ -95,5 +96,5 @@ fn software_raster_begin(row: u32, instance: u32) -> u32 {
 fn resident_domain_vertex(primitive: u32, corner: u32) {
     let index = primitive * RESIDENT_DOMAIN_CORNERS + corner;
     let point = select(resident_load_index(index), index, params.inside.w == 0u);
-    dx_demand_domain(bitcast<vec3f>(point_coords(resident_load_point(point))), resident_patch_id);
+    resident_eval_domain(point);
 }

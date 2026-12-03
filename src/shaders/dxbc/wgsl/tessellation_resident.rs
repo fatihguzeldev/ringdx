@@ -19,7 +19,7 @@ pub(in crate::shaders::dxbc) fn supports(
 ) -> bool {
     (1.0..=64.0).contains(&layout.maximum_tessellation_factor)
         && supports_read_only_stage(vertex)
-        && supports_read_only_stage(domain)
+        && domain.program.storage_textures.is_empty()
         && domain.output.iter().all(|output| {
             matches!(
                 output.system_value,
@@ -43,7 +43,7 @@ fn supports_read_only_stage(shader: &Shader) -> bool {
 pub(in crate::shaders::dxbc) fn supports_hull(phases: &[HullPhase]) -> bool {
     phases
         .iter()
-        .all(|phase| supports_read_only_stage(&phase.shader))
+        .all(|phase| phase.shader.program.storage_textures.is_empty())
 }
 
 pub(in crate::shaders::dxbc) fn uses_pool(layout: HullLayout) -> bool {
@@ -87,6 +87,7 @@ pub(in crate::shaders::dxbc) fn link(
     execution: Execution,
 ) -> (String, String) {
     let capture = matches!(execution, Execution::StreamOutput { .. });
+    let retain_domain = domain.has_unordered_access();
     let fetch_vertex = !matches!(
         execution,
         Execution::StreamOutput {
@@ -153,7 +154,13 @@ pub(in crate::shaders::dxbc) fn link(
     if !capture {
         for ((stage, buffers), (base, mode)) in [
             (Stage::Hull(HullPhaseKind::ControlPoint), buffers),
-            (Stage::Domain, domain.program.storage.as_slice()),
+            (
+                Stage::Domain,
+                &domain.program.storage[..domain
+                    .program
+                    .storage
+                    .partition_point(|buffer| buffer.access == StorageAccess::ReadOnly)],
+            ),
         ]
         .into_iter()
         .zip(
@@ -193,7 +200,7 @@ pub(in crate::shaders::dxbc) fn link(
     source.push_str(include_str!(
         "../../../webgpu/tessellation/mesh_resident.wgsl"
     ));
-    if uses_pool(layout) || (!capture && geometry.is_some()) {
+    if uses_pool(layout) || (!capture && geometry.is_some()) || retain_domain {
         let storage = if capture {
             source.push_str(
                 "@group(0) @binding(10) var<storage, read_write> resident_mesh_pool: array<u32>;\n",
@@ -211,15 +218,36 @@ pub(in crate::shaders::dxbc) fn link(
         } else {
             ""
         };
+        let retained = if retain_domain {
+            " + RESIDENT_DOMAIN_REGISTERS * MAX_POINTS * 4u"
+        } else {
+            ""
+        };
         writeln!(
             source,
-            "const RESIDENT_WORKSPACE_WORDS = POOL_MESH_WORDS{additional};"
+            "const RESIDENT_WORKSPACE_WORDS = POOL_MESH_WORDS{additional}{retained};"
         )
         .unwrap();
+        if retain_domain {
+            writeln!(source, "fn resident_domain_base() -> u32 {{ return resident_base + POOL_MESH_WORDS{additional}; }}").unwrap();
+            source.push_str(include_str!(
+                "../../../webgpu/tessellation/domain_resident_packet.wgsl"
+            ));
+        }
     } else {
         source.push_str(include_str!(
             "../../../webgpu/tessellation/mesh_resident_local.wgsl"
         ));
+    }
+    if !retain_domain {
+        source.push_str(
+            "
+fn resident_capture_domain(count: u32) {}
+fn resident_eval_domain(point: u32) {
+    dx_demand_domain(bitcast<vec3f>(point_coords(resident_load_point(point))), resident_patch_id);
+}
+",
+        );
     }
     if capture {
         let geometry_constants = if let Some((geometry, topology, stream, _)) = geometry {

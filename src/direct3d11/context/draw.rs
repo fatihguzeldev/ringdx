@@ -240,17 +240,25 @@ impl ContextState {
             instance_steps,
             ..raster
         };
-        if let Some(shader) = geometry_plan
+        let gs = geometry_plan
             .as_ref()
             .and_then(|plan| plan.stage.shader())
-            .and_then(|shader| shader.uav_shader())
-        {
+            .and_then(|shader| shader.uav_shader());
+        let hs = tessellation
+            .as_ref()
+            .map_or(&[][..], |plan| plan.hull.buffer_uavs());
+        let ds = tessellation
+            .as_ref()
+            .and_then(|plan| plan.domain.uav_shader());
+        if gs.is_some() || !hs.is_empty() || ds.is_some() {
             raster.pixel_uavs = dxbc::merge_graphics_uavs(
                 raster
                     .pixel_uavs
                     .iter()
                     .copied()
-                    .chain(shader.buffer_uavs()),
+                    .chain(gs.into_iter().flat_map(dxbc::Shader::buffer_uavs))
+                    .chain(hs.iter().copied())
+                    .chain(ds.into_iter().flat_map(dxbc::Shader::buffer_uavs)),
             )
             .map_err(shader_error)?;
         }
@@ -345,6 +353,16 @@ impl ContextState {
             .vertex_shader
             .as_ref()
             .is_some_and(|vertex| vertex.program.has_unordered_access())
+            || bindings
+                .tessellation
+                .hull
+                .as_ref()
+                .is_some_and(|hull| hull.program.has_unordered_access())
+            || bindings
+                .tessellation
+                .domain
+                .as_ref()
+                .is_some_and(|domain| domain.program.has_unordered_access())
             || bindings
                 .geometry
                 .shader

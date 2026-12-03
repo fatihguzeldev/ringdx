@@ -32,6 +32,7 @@ pub(super) enum Mode {
         indexed: bool,
         pooled: bool,
         geometry_bytes: u32,
+        domain_bytes: u32,
         arena: Option<InlineArenaMode>,
     },
     Geometry {
@@ -68,8 +69,13 @@ impl Mode {
             Self::Tessellation {
                 pooled: true,
                 geometry_bytes,
+                domain_bytes,
                 ..
-            } => crate::webgpu::tessellation::RESIDENT_MESH_BYTES + u64::from(geometry_bytes),
+            } => {
+                crate::webgpu::tessellation::RESIDENT_MESH_BYTES
+                    + u64::from(geometry_bytes)
+                    + u64::from(domain_bytes)
+            }
             Self::Geometry {
                 workspace_bytes, ..
             } => u64::from(workspace_bytes),

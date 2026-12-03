@@ -255,8 +255,21 @@ fn geometry_uav_shader<'a>(draw: &Draw<'a>) -> Option<&'a Shader> {
         .and_then(|geometry| geometry.pipeline.stage.shader()?.uav_shader())
 }
 
+fn tessellation_uav_shaders<'a>(draw: &Draw<'a>) -> impl Iterator<Item = &'a Shader> + use<'a> {
+    draw.tessellation.into_iter().flat_map(|pass| {
+        pass.pipeline
+            .hull
+            .uav_shaders()
+            .chain(pass.pipeline.domain.uav_shader())
+    })
+}
+
 pub(in crate::webgpu) fn writes_before_raster(draw: &Draw<'_>) -> bool {
-    writes_from_vertex_stage(draw) || geometry_uav_shader(draw).is_some()
+    writes_from_vertex_stage(draw)
+        || geometry_uav_shader(draw).is_some()
+        || draw.tessellation.is_some_and(|pass| {
+            pass.pipeline.hull.has_unordered_access() || pass.pipeline.domain.has_unordered_access()
+        })
 }
 
 pub(in crate::webgpu) fn routes_output_layers(draw: &Draw<'_>) -> bool {
@@ -780,6 +793,7 @@ fn software_region(index: u32) -> SoftwareRegion {{ return draw_regions[index]; 
                     .filter(|shader| key.ordered_vertices && shader.has_unordered_access())
                     .into_iter()
                     .chain(geometry_uav_shader(draw))
+                    .chain(tessellation_uav_shaders(draw))
                     .collect::<Vec<_>>(),
             );
         }
@@ -1640,9 +1654,18 @@ impl Renderer {
             } else {
                 0
             };
-            let pooled = geometry_bytes != 0 || tessellation.pipeline.hull.resident_uses_pool();
-            let workspace_bytes =
-                crate::webgpu::tessellation::RESIDENT_MESH_BYTES + u64::from(geometry_bytes);
+            let domain = &tessellation.pipeline.domain;
+            let domain_bytes = if domain.has_unordered_access() {
+                crate::webgpu::tessellation::MAX_POINTS * domain.output_register_count() * 16
+            } else {
+                0
+            };
+            let pooled = domain.has_unordered_access()
+                || geometry_bytes != 0
+                || tessellation.pipeline.hull.resident_uses_pool();
+            let workspace_bytes = crate::webgpu::tessellation::RESIDENT_MESH_BYTES
+                + u64::from(geometry_bytes)
+                + u64::from(domain_bytes);
             if pooled && self.resident_mesh_group_limit(workspace_bytes) == 0 {
                 return None;
             }
@@ -1650,12 +1673,13 @@ impl Renderer {
                 tessellation.pipeline.resident.as_ref()?.vertex.as_ref(),
                 pooled,
                 geometry_bytes,
+                domain_bytes,
             ))
         } else {
             None
         };
         let vertex = match (geometry, tessellation, vertex) {
-            (Some((vertex, _)), _, _) | (_, Some((vertex, _, _)), _) => vertex,
+            (Some((vertex, _)), _, _) | (_, Some((vertex, _, _, _)), _) => vertex,
             (_, None, SoftwareVertex::Guest(vertex)) => vertex,
             _ => return None,
         };
@@ -1668,10 +1692,11 @@ impl Renderer {
                 workspace_bytes,
                 arena,
             },
-            (_, Some((_, pooled, geometry_bytes)), _) => inline::Mode::Tessellation {
+            (_, Some((_, pooled, geometry_bytes, domain_bytes)), _) => inline::Mode::Tessellation {
                 indexed,
                 pooled,
                 geometry_bytes,
+                domain_bytes,
                 arena,
             },
             (_, _, Some(arena)) => inline::Mode::Arena { indexed, arena },
@@ -1847,6 +1872,8 @@ impl Renderer {
         });
         let workspace = if workspace_bytes == 0 {
             0
+        } else if writes_before_raster(draw) {
+            workspace_bytes
         } else {
             let groups = self.resident_mesh_group_limit(workspace_bytes);
             let [width, height] = scissor

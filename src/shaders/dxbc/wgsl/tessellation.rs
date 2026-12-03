@@ -82,7 +82,10 @@ var<private> domain_output: array<{BITS}, {outputs}>;\n"
         .unwrap();
     } else {
         super::textures::emit(&mut result, &[shader], shader.uses_texture_load());
-        super::compute::emit_buffer_srvs(&mut result, shader.stage, &program.storage);
+        let end = program
+            .storage
+            .partition_point(|buffer| buffer.access == super::super::StorageAccess::ReadOnly);
+        super::compute::emit_buffer_srvs(&mut result, shader.stage, &program.storage[..end]);
         emit_numeric_helpers(&mut result, &[shader]);
         writeln!(
             result,

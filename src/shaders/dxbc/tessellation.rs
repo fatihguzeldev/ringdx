@@ -113,13 +113,17 @@ impl DomainShader {
                 "DXBC domain stage interface",
             ));
         }
-        let shader = Shader {
+        let mut shader = Shader {
             stage: Stage::Domain,
             downlevel: None,
             program: Program::parse(program, Stage::Domain, &input, &output, &patch)?,
             input,
             output,
         };
+        shader
+            .program
+            .storage
+            .sort_by_key(|buffer| buffer.access == super::StorageAccess::ReadWrite);
         let source = wgsl::emit_domain(&shader);
         Ok(Self {
             shader,
@@ -153,7 +157,17 @@ impl DomainShader {
     }
 
     pub fn storage_buffers(&self) -> &[super::StorageUse] {
-        &self.shader.program.storage
+        let storage = &self.shader.program.storage;
+        &storage
+            [..storage.partition_point(|buffer| buffer.access == super::StorageAccess::ReadOnly)]
+    }
+
+    pub(crate) fn uav_shader(&self) -> Option<&Shader> {
+        self.has_unordered_access().then_some(&self.shader)
+    }
+
+    pub(crate) fn has_unordered_access(&self) -> bool {
+        self.shader.has_unordered_access()
     }
 
     pub fn sampled_resources(&self) -> super::SampledResources<'_> {
@@ -255,6 +269,7 @@ pub struct HullShader {
     sample_pairs: Vec<super::SamplePair>,
     uses_texture_load: bool,
     storage: Vec<super::StorageUse>,
+    uavs: Vec<super::StorageUse>,
     #[cfg(target_arch = "wasm32")]
     demand: Option<DemandHull>,
 }
@@ -564,7 +579,7 @@ impl HullShader {
             }
             for &buffer in &phase.shader.program.storage {
                 if storage
-                    .insert(buffer.slot, buffer)
+                    .insert(buffer.bounds_index(), buffer)
                     .is_some_and(|previous| previous != buffer)
                 {
                     return Err(ShaderError::invalid(
@@ -581,13 +596,17 @@ impl HullShader {
             }
             uses_texture_load |= resources.uses_texture_load;
         }
-        if storage.keys().any(|slot| textures.contains_key(slot)) {
+        if storage.values().any(|buffer| {
+            buffer.access == super::StorageAccess::ReadOnly && textures.contains_key(&buffer.slot)
+        }) {
             return Err(ShaderError::invalid(
                 program.offset,
                 "inconsistent DXBC hull phase resource kind",
             ));
         }
-        let storage: Vec<_> = storage.into_values().collect();
+        let (storage, uavs): (Vec<_>, Vec<_>) = storage
+            .into_values()
+            .partition(|buffer| buffer.access == super::StorageAccess::ReadOnly);
         let source = wgsl::emit_hull(
             layout,
             &compiled,
@@ -609,6 +628,7 @@ impl HullShader {
         let demand = wgsl::tessellation_resident::supports_hull(&compiled).then(|| DemandHull {
             factors: if constants.is_empty()
                 && storage.is_empty()
+                && uavs.is_empty()
                 && textures.is_empty()
                 && samplers.is_empty()
                 && !uses_texture_load
@@ -635,6 +655,7 @@ impl HullShader {
             sample_pairs: pairs.into_values().collect(),
             uses_texture_load,
             storage,
+            uavs,
             #[cfg(target_arch = "wasm32")]
             demand,
         })
@@ -667,6 +688,24 @@ impl HullShader {
     pub(crate) fn supports_resident(&self, vertex: &Shader, domain: &DomainShader) -> bool {
         self.demand.is_some()
             && wgsl::tessellation_resident::supports(self.layout, vertex, &domain.shader)
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn uav_shaders(&self) -> impl Iterator<Item = &Shader> {
+        self.demand.iter().flat_map(|hull| {
+            hull.phases
+                .iter()
+                .map(|phase| &phase.shader)
+                .filter(|shader| shader.has_unordered_access())
+        })
+    }
+
+    pub(crate) fn buffer_uavs(&self) -> &[super::StorageUse] {
+        &self.uavs
+    }
+
+    pub(crate) fn has_unordered_access(&self) -> bool {
+        !self.uavs.is_empty()
     }
 
     #[cfg(target_arch = "wasm32")]
@@ -856,7 +895,7 @@ impl HullPrelude {
         let code = token & 2047;
         let controls = token >> 11 & 8191;
         let invalid = || ShaderError::invalid(at, "invalid DXBC hull global declaration");
-        if matches!(code, 88..=90 | 161..=162) {
+        if matches!(code, 88..=90 | 157..=158 | 161..=162) {
             return Ok(false);
         }
         if token >> 31 != 0 || instruction.len() != 1 + usize::from(code == 152) {

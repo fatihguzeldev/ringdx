@@ -3723,15 +3723,20 @@ fn words(data: &[u32]) -> Vec<u8> {
 
 #[allow(dead_code)]
 pub fn patch_only_tessellation_shaders() -> (Vec<u8>, Vec<u8>) {
-    patch_only_tessellation(0)
+    patch_only_tessellation(0, false)
 }
 
 #[allow(dead_code)]
 pub fn patch_only_tessellation_with_subsets(rows: u32) -> (Vec<u8>, Vec<u8>) {
-    patch_only_tessellation(rows)
+    patch_only_tessellation(rows, false)
 }
 
-fn patch_only_tessellation(rows: u32) -> (Vec<u8>, Vec<u8>) {
+#[allow(dead_code)]
+pub fn atomic_tessellation_shaders() -> (Vec<u8>, Vec<u8>) {
+    patch_only_tessellation(0, true)
+}
+
+fn patch_only_tessellation(rows: u32, atomic: bool) -> (Vec<u8>, Vec<u8>) {
     let patch = [
         ("SV_TessFactor", 13, 0),
         ("SV_TessFactor", 13, 1),
@@ -3776,6 +3781,25 @@ fn patch_only_tessellation(rows: u32) -> (Vec<u8>, Vec<u8>) {
         0x0100_003e,
     ];
     let mut hull = hull.to_vec();
+    let mut domain = domain.to_vec();
+    if atomic {
+        #[rustfmt::skip]
+        hull.splice(6..6, [0x0300_009d, 0x0011_e000, 1]); // common UAV declaration
+        #[rustfmt::skip]
+        hull.splice(29..29, [
+            0x0700_00ad, 0x0011_e000, 1, 0x4001, 0, 0x4001, 1, // atomic_iadd u1, 0, 1
+        ]);
+        #[rustfmt::skip]
+        domain.splice(14..14, [0x0300_009d, 0x0011_e000, 1, 0x0200_0068, 1]);
+        #[rustfmt::skip]
+        domain.splice(domain.len() - 6..domain.len() - 1, [
+            0x0900_00b4, 0x0010_0012, 0, 0x0011_e000, 1, 0x4001, 4, 0x4001, 1, // imm_atomic_iadd r0.x, u1, 4, 1
+            0x0700_004f, 0x0010_0012, 0, 0x0010_000a, 0, 0x4001, 7, // ult r0.x, r0.x, 7
+            0x0f00_0037, 0x0010_20f2, 1, 0x0010_000a, 0, // movc o1, r0.x, green, red
+            0x4002, 0, one, 0, one,
+            0x4002, one, 0, 0, one,
+        ]);
+    }
     let input = if rows == 0 {
         [].as_slice()
     } else {

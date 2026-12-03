@@ -391,24 +391,31 @@ pub(in crate::shaders::dxbc) fn specialize_software_uav_arena(
     let mut result = String::with_capacity(source.len());
     result.push_str(before);
     emit_pixel_arena(&mut result, shader, 1, true, Some(packed));
+    let mut stage_uavs = std::collections::BTreeMap::<_, (_, std::collections::BTreeSet<_>)>::new();
     for producer in producers {
         let atomics = atomic::uses(producer);
         for storage in producer.buffer_uavs() {
             let label = shader_storage_label(producer.stage, Storage::External(storage));
-            let buffer = format!("ps_uav_bank{}", packed.banks[storage.slot as usize]);
-            emit_access(
-                &mut result,
-                &label,
-                (&buffer, false),
-                &format!("cs_bounds[{}]", storage.bounds_index()),
-                storage.kind,
-                true,
-                true,
-            );
-            if let Some(operations) = atomics.get(&Some(storage.binding())) {
-                atomic::emit(&mut result, &label, &buffer, operations.iter().copied());
+            let (_, operations) = stage_uavs
+                .entry(label)
+                .or_insert_with(|| (storage, Default::default()));
+            if let Some(used) = atomics.get(&Some(storage.binding())) {
+                operations.extend(used.iter().copied());
             }
         }
+    }
+    for (label, (storage, operations)) in stage_uavs {
+        let buffer = format!("ps_uav_bank{}", packed.banks[storage.slot as usize]);
+        emit_access(
+            &mut result,
+            &label,
+            (&buffer, false),
+            &format!("cs_bounds[{}]", storage.bounds_index()),
+            storage.kind,
+            true,
+            true,
+        );
+        atomic::emit(&mut result, &label, &buffer, operations);
     }
     result.push_str(after);
     result

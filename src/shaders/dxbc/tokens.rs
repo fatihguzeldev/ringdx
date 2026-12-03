@@ -2211,7 +2211,11 @@ impl Program {
                             && (code >= 161
                                 || matches!(
                                     stage,
-                                    Stage::Vertex | Stage::Geometry | Stage::Pixel
+                                    Stage::Vertex
+                                        | Stage::Geometry
+                                        | Stage::Hull(_)
+                                        | Stage::Domain
+                                        | Stage::Pixel
                                 )) =>
                 {
                     const ORDER_PRESERVING_COUNTER: u32 = 1 << 23;
@@ -3131,8 +3135,14 @@ impl Program {
                 166 | 168
                     if controls == 0
                         && (stage == Stage::Compute
-                            || matches!(stage, Stage::Vertex | Stage::Geometry | Stage::Pixel)
-                                && version == (5, 0)) =>
+                            || matches!(
+                                stage,
+                                Stage::Vertex
+                                    | Stage::Geometry
+                                    | Stage::Hull(_)
+                                    | Stage::Domain
+                                    | Stage::Pixel
+                            ) && version == (5, 0)) =>
                 {
                     declarations = false;
                     let destination = operands.operand()?;
@@ -3238,8 +3248,14 @@ impl Program {
                 169..=177 | 180..=189
                     if controls == 0
                         && (stage == Stage::Compute
-                            || matches!(stage, Stage::Vertex | Stage::Geometry | Stage::Pixel)
-                                && version == (5, 0)) =>
+                            || matches!(
+                                stage,
+                                Stage::Vertex
+                                    | Stage::Geometry
+                                    | Stage::Hull(_)
+                                    | Stage::Domain
+                                    | Stage::Pixel
+                            ) && version == (5, 0)) =>
                 {
                     declarations = false;
                     let operation = AtomicOp::decode(code);

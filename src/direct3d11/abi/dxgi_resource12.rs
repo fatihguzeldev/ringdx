@@ -75,6 +75,7 @@ impl Process {
                     &texture,
                     access,
                     name.as_deref(),
+                    Some(self.process_id),
                 )?;
                 let token = handle.token();
                 memory::bytes(host, args[3], &token.0.to_le_bytes()[..pointer])?;
@@ -160,9 +161,11 @@ impl Process {
     ) -> Result<u64> {
         args.count(2)?;
         memory::validate_output(host, args[1], 8)?;
-        let luid = self
-            .shared_textures
-            .shared_resource_luid(factory, SharedToken(args[0]))?;
+        let luid = self.shared_textures.shared_resource_luid(
+            factory,
+            SharedToken(args[0]),
+            self.process_id,
+        )?;
         memory::bytes(host, args[1], &luid.to_le_bytes())
     }
 }

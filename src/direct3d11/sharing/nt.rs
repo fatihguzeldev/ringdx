@@ -94,7 +94,7 @@ impl SharedTextures {
         access: SharedResourceAccess,
         name: Option<&[u16]>,
     ) -> Result<SharedResourceHandle> {
-        let handle = self.prepare_resource_handle(texture, access, name)?;
+        let handle = self.prepare_resource_handle(texture, access, name, None)?;
         handle.publish();
         Ok(handle)
     }
@@ -104,6 +104,7 @@ impl SharedTextures {
         texture: &Texture2D,
         access: SharedResourceAccess,
         name: Option<&[u16]>,
+        process: Option<u64>,
     ) -> Result<SharedResourceHandle> {
         texture.device.dxgi_device().check_live()?;
         if let Some(name) = name {
@@ -113,6 +114,7 @@ impl SharedTextures {
             return Err(Error::INVALID_CALL);
         };
         let shared = allocation.shared.as_ref().ok_or(Error::INVALID_CALL)?;
+        shared.check_process(process)?;
         let exported = shared.nt_exported.as_ref().ok_or(Error::INVALID_CALL)?;
         if exported.get() {
             return Err(Error::INVALID_CALL);
@@ -231,27 +233,29 @@ impl SharedTextures {
         &self,
         factory: &dxgi::Factory,
         token: SharedToken,
+        process: u64,
     ) -> Result<u64> {
-        let adapter = self
+        let backing = self
             .named
             .0
             .borrow()
             .tokens
             .get(&token)
             .filter(|share| share.committed)
-            .map(|share| share.backing.adapter.clone())
+            .map(|share| Rc::clone(&share.backing))
             .or_else(|| {
                 self.legacy
                     .borrow()
                     .get(&token)
                     .and_then(|entry| entry.backing.upgrade())
-                    .map(|shared| shared.adapter.clone())
             })
             .ok_or(dxgi::Error::INVALID_HANDLE)?;
-        let local = factory.adapter_with_luid(adapter.desc().luid)?;
-        if !local.same_session(&adapter) {
+        let luid = backing.adapter.desc().luid;
+        let local = factory.adapter_with_luid(luid)?;
+        if !local.same_session(&backing.adapter) {
             return Err(dxgi::Error::INVALID_HANDLE.into());
         }
-        Ok(adapter.desc().luid)
+        backing.check_process(Some(process))?;
+        Ok(luid)
     }
 }

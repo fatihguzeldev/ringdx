@@ -462,7 +462,7 @@ fn restricted_texture_shares_are_opened_only_by_the_creating_guest() {
         let adapter = factory.enum_adapter(0).unwrap();
         let shares = SharedTextures::default();
         let mut creator = Process::with_shared_textures(factory.clone(), shares.clone());
-        let mut consumer = Process::with_shared_textures(factory, shares);
+        let mut consumer = Process::with_shared_textures(factory.clone(), shares);
         for (process, host) in [(&mut creator, &mut owner), (&mut consumer, &mut peer)] {
             let out = host.base + 8;
             process
@@ -473,9 +473,20 @@ fn restricted_texture_shares_are_opened_only_by_the_creating_guest() {
                     Interface::Device1,
                 )
                 .unwrap();
+            let factory_out = host.base + 48;
+            process
+                .output(
+                    host,
+                    factory_out,
+                    Object::Factory(factory.clone()),
+                    Interface::DxgiFactory2,
+                )
+                .unwrap();
         }
         let source = address(&owner, 8);
         let destination = address(&peer, 8);
+        let owner_factory = address(&owner, 48);
+        let peer_factory = address(&peer, 48);
         let owner_iid = owner.store(176, &Interface::Texture2D.iid());
         let peer_iid = peer.store(176, &Interface::Texture2D.iid());
         let resource_iid = owner.store(160, &Interface::DxgiResource1.iid());
@@ -484,6 +495,8 @@ fn restricted_texture_shares_are_opened_only_by_the_creating_guest() {
         let handle_out = owner.base + 32;
         let owner_out = owner.base + 40;
         let peer_out = peer.base + 40;
+        let owner_luid = owner.base + 56;
+        let peer_luid = peer.base + 56;
         let desc_out = owner.base + 320;
         let read = 0x8000_0000;
         let create = DeviceMethod::CreateTexture2D as u32;
@@ -555,6 +568,14 @@ fn restricted_texture_shares_are_opened_only_by_the_creating_guest() {
                 Err(Error(0x8007_0005)),
             );
             if kind == 0x900 {
+                ready(creator.invoke(
+                    &mut owner,
+                    &mut backend,
+                    source,
+                    49,
+                    &[owner_name, read, owner_iid, owner_out],
+                ))
+                .unwrap();
                 assert_eq!(
                     ready(consumer.invoke(
                         &mut peer,
@@ -566,6 +587,24 @@ fn restricted_texture_shares_are_opened_only_by_the_creating_guest() {
                     Err(Error(0x8007_0005)),
                 );
             }
+            ready(creator.invoke(
+                &mut owner,
+                &mut backend,
+                owner_factory,
+                17,
+                &[token, owner_luid],
+            ))
+            .unwrap();
+            assert_eq!(
+                ready(consumer.invoke(
+                    &mut peer,
+                    &mut backend,
+                    peer_factory,
+                    17,
+                    &[token, peer_luid]
+                )),
+                Err(Error(0x8007_0005)),
+            );
             assert_eq!(consumer.entries.len(), before);
             assert_eq!(address(&peer, 40), 0);
         }

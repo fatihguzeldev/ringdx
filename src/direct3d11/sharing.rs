@@ -551,7 +551,7 @@ mod tests {
         shares.enable_nt_sharing(&mut texture).unwrap();
         let name: Vec<_> = "RingDX test image".encode_utf16().collect();
         let before = shares
-            .prepare_resource_handle(&texture, SharedResourceAccess::READ, Some(&name))
+            .prepare_resource_handle(&texture, SharedResourceAccess::READ, Some(&name), None)
             .unwrap();
         assert!(
             shares

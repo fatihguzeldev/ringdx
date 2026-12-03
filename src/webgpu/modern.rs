@@ -733,7 +733,7 @@ impl Renderer {
                 None
             };
             let mut pending = None;
-            let writes = self.encode_geometry_stream_packet(
+            let (writes, _) = self.encode_geometry_stream_packet(
                 &mut encoder,
                 &capture,
                 &arguments_gpu,

@@ -620,7 +620,7 @@ impl Renderer {
     ) -> Result<()> {
         let mut encoder = self.device.create_command_encoder(&Default::default());
         let mut pending = None;
-        let writes = self.encode_geometry_stream_packet(
+        let (writes, _) = self.encode_geometry_stream_packet(
             &mut encoder,
             draw,
             arguments,
@@ -642,7 +642,7 @@ impl Renderer {
         arguments: &wgpu::Buffer,
         offset: u64,
         pending_arena: &mut Option<Rc<InlineArena>>,
-    ) -> Result<Vec<BufferMemory>> {
+    ) -> Result<(Vec<BufferMemory>, stage_buffers::PreparedResidentStages)> {
         let plan = CapturePlan::new(self, draw).ok_or(RenderError::Unsupported)?;
         let CapturePlan {
             geometry,
@@ -713,7 +713,7 @@ impl Renderer {
         }
         if targets.is_empty() && geometry.queries.is_empty() && draw.pipeline_statistics.is_empty()
         {
-            return Ok(Vec::new());
+            return Ok(Default::default());
         }
         let mut constant_copies = Vec::new();
         // Shader fields follow the stage order of the capture plan.
@@ -747,10 +747,8 @@ impl Renderer {
         let inputs = inputs
             .map(|mode| prepare_input_arena(self, draw, mode, encoder, pending_arena))
             .transpose()?;
-        let mut stage_buffers = [None, None, None, None];
-        for (index, (stage, mode)) in plan.stages.into_iter().zip(plan.stage_modes).enumerate() {
-            stage_buffers[index] = stage.prepare(self, encoder, mode)?;
-        }
+        let mut stage_buffers = stage_buffers::PreparedResidentStages::default();
+        stage_buffers.prepare(self, encoder, plan.stages, plan.stage_modes)?;
         let sampling = CaptureSampling::for_draw(self, &plan, draw);
         let program = self
             .geometry
@@ -872,9 +870,7 @@ impl Renderer {
                 }),
             });
         }
-        for stage in stage_buffers.iter().flatten() {
-            stage.append(&mut entries);
-        }
+        stage_buffers.append(&mut entries);
         if let Some(mesh) = mesh {
             entries.push(wgpu::BindGroupEntry {
                 binding: CAPTURE_MESH_BINDING,
@@ -959,11 +955,12 @@ impl Renderer {
                 encode(encoder, pipeline, &group, [1, 1]);
             }
         }
-        Ok(targets
+        let writes = targets
             .into_iter()
             .flat_map(|(_, target, _, _)| [target.memory.clone(), target.cursor.clone()])
             .chain(queries.into_iter().map(|(scope, _, _, _)| scope.clone()))
-            .collect())
+            .collect();
+        Ok((writes, stage_buffers))
     }
 
     pub(super) fn encode_stream_output(

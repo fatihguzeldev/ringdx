@@ -1777,7 +1777,7 @@ impl Renderer {
         let mut encoder = self.device.create_command_encoder(&Default::default());
         let mut raster_packet = None;
         let mut pending_arena = None;
-        let stream_writes = if first_layer
+        let (stream_writes, stage_buffers) = if first_layer
             && let Some((source, offset)) = inline_arguments
             && let Some(geometry) = draw
                 .geometry
@@ -1812,7 +1812,7 @@ impl Renderer {
                 &mut pending_arena,
             )?
         } else {
-            Vec::new()
+            Default::default()
         };
         let inline = raster_packet
             .as_ref()
@@ -1825,7 +1825,7 @@ impl Renderer {
                     draw,
                     source,
                     offset,
-                    (inline_mode.unwrap(), buffer_arena),
+                    (inline_mode.unwrap(), buffer_arena, stage_buffers),
                     &mut pending_arena,
                 )
             })

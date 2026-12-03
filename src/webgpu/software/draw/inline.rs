@@ -151,7 +151,7 @@ pub(super) struct DrawBindings {
     index: Option<wgpu::Buffer>,
     params: Option<wgpu::Buffer>,
     arena: Option<Rc<InlineArena>>,
-    stage_buffers: [Option<stage_buffers::ResidentBindings>; 4],
+    stage_buffers: stage_buffers::PreparedResidentStages,
     geometry_constants: Option<wgpu::Buffer>,
 }
 
@@ -268,7 +268,11 @@ impl DrawBindings {
         draw: &Draw<'_>,
         source: &wgpu::Buffer,
         offset: u64,
-        (mode, buffer_modes): (Mode, [PixelBufferArena; 5]),
+        (mode, buffer_modes, stage_buffers): (
+            Mode,
+            [PixelBufferArena; 5],
+            stage_buffers::PreparedResidentStages,
+        ),
         pending_arena: &mut Option<Rc<InlineArena>>,
     ) -> Result<Self> {
         let size = if draw.indices.is_some() { 20 } else { 16 };
@@ -306,7 +310,7 @@ impl DrawBindings {
             index: None,
             params: None,
             arena: None,
-            stage_buffers: [None, None, None, None],
+            stage_buffers,
             geometry_constants: None,
         };
         let geometry = matches!(mode, Mode::Geometry { .. }) || mode.composed_geometry();
@@ -345,9 +349,9 @@ impl DrawBindings {
             buffer_modes[3],
             buffer_modes[4],
         ];
-        for (index, (stage, mode)) in stages.into_iter().zip(modes).enumerate() {
-            bindings.stage_buffers[index] = stage.prepare(renderer, encoder, mode)?;
-        }
+        bindings
+            .stage_buffers
+            .prepare(renderer, encoder, stages, modes)?;
         if let Some(arena) = mode.arena() {
             bindings.arena = Some(prepare_input_arena(
                 renderer,
@@ -417,9 +421,7 @@ impl DrawBindings {
                 resource: arena.as_entire_binding(),
             });
         }
-        for buffers in self.stage_buffers.iter().flatten() {
-            buffers.append(entries);
-        }
+        self.stage_buffers.append(entries);
         if let Some(arena) = &self.arena {
             arena.append(entries, 5, 0);
             return;

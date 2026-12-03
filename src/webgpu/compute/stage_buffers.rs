@@ -466,6 +466,42 @@ impl ResidentBindings {
     }
 }
 
+#[derive(Default)]
+pub(in crate::webgpu) struct PreparedResidentStages {
+    bindings: [Option<(crate::shaders::dxbc::PixelBufferArena, ResidentBindings)>; 4],
+}
+
+impl PreparedResidentStages {
+    // This projection belongs to one draw and its command encoder. Stream output and
+    // rasterization can consume the same inputs without scheduling a second gather.
+    pub(in crate::webgpu) fn prepare(
+        &mut self,
+        renderer: &mut Renderer,
+        encoder: &mut wgpu::CommandEncoder,
+        stages: [ResidentStage<'_>; 4],
+        modes: [crate::shaders::dxbc::PixelBufferArena; 4],
+    ) -> Result<()> {
+        for ((existing, stage), mode) in self.bindings.iter_mut().zip(stages).zip(modes) {
+            if existing
+                .as_ref()
+                .is_some_and(|(prepared, _)| *prepared == mode)
+            {
+                continue;
+            }
+            *existing = stage
+                .prepare(renderer, encoder, mode)?
+                .map(|bindings| (mode, bindings));
+        }
+        Ok(())
+    }
+
+    pub(in crate::webgpu) fn append<'a>(&'a self, entries: &mut Vec<wgpu::BindGroupEntry<'a>>) {
+        for (_, stage) in self.bindings.iter().flatten() {
+            stage.append(entries);
+        }
+    }
+}
+
 pub(in crate::webgpu) fn plan_resident<T>(
     limits: &wgpu::Limits,
     stages: [ResidentStage<'_>; 4],

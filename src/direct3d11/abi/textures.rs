@@ -890,9 +890,6 @@ fn read_2d(host: &impl Host, address: u64) -> Result<Two> {
             | RESTRICTED_CONTENT
             | SHARED_RESOURCE_RESTRICTIONS)
         != 0
-        || misc & SHARED != 0
-            && misc & !(GDI_COMPATIBLE | RESTRICTED_CONTENT | SHARED_RESOURCE_RESTRICTIONS)
-                != SHARED
     {
         return Err(Error::UNSUPPORTED);
     }

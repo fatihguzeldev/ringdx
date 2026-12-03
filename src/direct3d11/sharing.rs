@@ -21,6 +21,18 @@ pub use nt::{SharedResourceAccess, SharedResourceHandle};
 pub(super) const RESTRICTED_CONTENT: u32 = 0x1000;
 pub(super) const SHARED_RESOURCE_RESTRICTIONS: u32 = 0x2000 | 0x4000;
 
+pub(super) const EXTENDED_SHARED_TEXTURE_FORMATS: &[u32] = &[
+    1, 2, 3, 4, 9, 10, 11, 12, 13, 14, 24, 25, 27, 28, 29, 30, 31, 32, 39, 41, 42, 43, 53, 54, 56,
+    57, 58, 59, 60, 61, 62, 63, 64, 65, 87, 88, 90, 91, 92, 93, 100, 101, 102, 103, 104, 105, 107,
+    108, 109, 110,
+];
+
+fn shareable_dxgi_format(format: u32) -> bool {
+    // The FL11.1 format table additionally admits these formats on eligible Texture2Ds.
+    EXTENDED_SHARED_TEXTURE_FORMATS.contains(&format)
+        || matches!(format, 23 | 40 | 49 | 55 | 70..=78 | 89 | 106)
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum ShareKind {
     Legacy,
@@ -109,7 +121,8 @@ impl SharedTextures {
         device.check_live()?;
         let keyed = kind != ShareKind::Legacy;
         let nt = kind == ShareKind::Nt;
-        let extended = nt || texture.device.feature_level() == Some(FeatureLevel::Level11_1);
+        let level = texture.device.feature_level();
+        let extended = nt || level.is_some_and(|level| level >= FeatureLevel::Level11_1);
         let dimension = texture.dimension();
         let layers = texture.array_size();
         if dimension != TextureDimension::D2
@@ -122,7 +135,20 @@ impl SharedTextures {
             return Err(Error::INVALID_ARGUMENT);
         };
         let allocation = Rc::get_mut(allocation).ok_or(Error::INVALID_ARGUMENT)?;
-        if !extended && allocation.levels.len() != 1
+        let format = depth
+            .map(|format| format as u32)
+            .or_else(|| allocation.typeless_color.map(|family| family.id))
+            .or_else(|| {
+                super::queries::TEXTURE_FORMATS
+                    .iter()
+                    .find_map(|&(raw, format)| (format == allocation.desc.format).then_some(raw))
+            })
+            .ok_or(Error::INVALID_ARGUMENT)?;
+        if !shareable_dxgi_format(format)
+            || level.is_some_and(|level| level <= FeatureLevel::Level9_3)
+                && matches!(format, 28 | 29)
+            || !extended
+                && (allocation.desc.mip_levels != 1 || allocation.guest_generate_mips == Some(true))
             || allocation.levels[0].sample_count() != 1
             || allocation.desc.usage != TextureUsage::Default
             || allocation.desc.bind.contains(TextureBind::DEPTH_STENCIL)
@@ -488,6 +514,34 @@ mod tests {
         ));
         let opened = shares.open(&consumer, token).unwrap().unwrap();
         assert_eq!(opened.image().id(), texture.image().id());
+    }
+
+    #[test]
+    fn share_creation_distinguishes_eligible_compressed_formats() {
+        use crate::graphics::CompressedFormat;
+
+        let (_, creator, _, shares, _) = setup();
+        for (format, expected) in [
+            (CompressedFormat::Bc1Unorm, Ok(())),
+            (CompressedFormat::Bc4Unorm, Err(Error::INVALID_ARGUMENT)),
+            (CompressedFormat::Bc7Unorm, Err(Error::INVALID_ARGUMENT)),
+        ] {
+            let mut texture = creator
+                .create_texture_2d(
+                    Texture2DDesc {
+                        width: 4,
+                        height: 4,
+                        mip_levels: 1,
+                        format: PixelFormat::Compressed(format),
+                        bind: TextureBind::SHADER_RESOURCE,
+                        usage: TextureUsage::Default,
+                    },
+                    None,
+                )
+                .unwrap();
+            assert_eq!(shares.enable_nt_sharing(&mut texture), expected);
+            assert_eq!(texture.shares_nt_backing(), expected.is_ok());
+        }
     }
 
     #[test]

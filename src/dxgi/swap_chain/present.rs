@@ -15,7 +15,7 @@ pub const PRESENT_TEST: u32 = 1;
 pub const PRESENT_DO_NOT_SEQUENCE: u32 = 2;
 pub const PRESENT_RESTART: u32 = 4;
 pub const PRESENT_DO_NOT_WAIT: u32 = 8;
-pub const PRESENT_RESTRICT_TO_OUTPUT: u32 = 0x40;
+pub const PRESENT_RESTRICT_TO_OUTPUT: u32 = 0x10;
 
 #[derive(Clone, Copy, Debug)]
 pub struct PresentScroll {
@@ -222,7 +222,10 @@ impl SwapChain {
         let fullscreen = self.active_fullscreen();
         let mut supported = PRESENT_TEST | PRESENT_DO_NOT_SEQUENCE;
         if versioned {
-            supported |= PRESENT_DO_NOT_WAIT | PRESENT_RESTRICT_TO_OUTPUT;
+            supported |= PRESENT_DO_NOT_WAIT;
+        }
+        if flip {
+            supported |= PRESENT_RESTRICT_TO_OUTPUT;
         }
         if flip && fullscreen.is_some() {
             supported |= PRESENT_RESTART;

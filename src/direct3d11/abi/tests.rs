@@ -6152,7 +6152,7 @@ fn present1_decodes_native_width_guest_parameters_before_mutating_the_chain() {
         let mut renderer = Backend;
         let factory = dxgi::Factory::new(vec![dxgi::AdapterDesc::new(1)]).unwrap();
         let device = Device::new(factory.enum_adapter(0).unwrap(), &renderer);
-        let swap = ready(CreatedSwapChain::create(
+        let mut swap = ready(CreatedSwapChain::create(
             &factory,
             &mut renderer,
             device,
@@ -6167,6 +6167,8 @@ fn present1_decodes_native_width_guest_parameters_before_mutating_the_chain() {
             dxgi::SwapChainDetails::default(),
         ))
         .unwrap();
+        swap.dxgi_mut()
+            .set_restriction(Some(factory.enum_adapter(0).unwrap().monitor(87)));
         let shared = Rc::new(RefCell::new(swap));
         let mut process = Process::new(factory);
         let out = host.base + 16;
@@ -6202,6 +6204,15 @@ fn present1_decodes_native_width_guest_parameters_before_mutating_the_chain() {
             ))
         };
         assert_eq!(invoke(&mut process, &mut host, &mut renderer), Ok(0));
+        // Use ABI literals to distinguish RESTRICT_TO_OUTPUT from STEREO_TEMPORARY_MONO.
+        assert_eq!(
+            ready(process.invoke(&mut host, &mut renderer, swap, 22, &[0, 0x11, parameters])),
+            Ok(0)
+        );
+        assert_eq!(
+            ready(process.invoke(&mut host, &mut renderer, swap, 22, &[0, 0x41, parameters])),
+            Err(Error::INVALID_CALL)
+        );
         host.store(32 + 3 * pointer, &[0; 8][..pointer]);
         assert_eq!(
             invoke(&mut process, &mut host, &mut renderer),

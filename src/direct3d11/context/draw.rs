@@ -125,13 +125,21 @@ impl ContextState {
             .as_ref()
             .map(|shader| &shader.program)
             .ok_or(Error::INVALID_ARGUMENT)?;
-        let pixel = bindings.pixel_shader.as_ref().map(|shader| &shader.program);
         let layout = bindings.layout.as_ref();
         let geometry = bindings
             .geometry
             .shader
             .as_ref()
             .map(|shader| &shader.program);
+        let pixel = bindings
+            .pixel_shader
+            .as_ref()
+            .map(|shader| &shader.program)
+            .filter(|_| {
+                geometry
+                    .and_then(|program| program.stream_output.as_deref())
+                    .is_none_or(|stream| stream.rasterized_stream.is_some())
+            });
         let hull = bindings
             .tessellation
             .hull

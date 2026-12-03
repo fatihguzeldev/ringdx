@@ -1683,6 +1683,41 @@ impl Renderer {
         }
     }
 
+    pub(in crate::webgpu) fn prefer_binned_direct_tessellation(
+        &self,
+        draw: &Draw<'_>,
+        scissor: Rect,
+    ) -> bool {
+        let width = scissor.right.saturating_sub(scissor.left);
+        let height = scissor.bottom.saturating_sub(scissor.top);
+        if draw.indices.is_some()
+            || draw.range.start != 0
+            || draw.instances.start != 0
+            || u64::from(width) * u64::from(height) < 1024 * 1024
+        {
+            return false;
+        }
+        let (Some(tessellation), Some(vertices), Some(instances)) = (
+            draw.tessellation,
+            draw.range.end.checked_sub(draw.range.start),
+            draw.instances.end.checked_sub(draw.instances.start),
+        ) else {
+            return false;
+        };
+        let Some((mode, inputs)) = self.software_inline_mode(draw) else {
+            return false;
+        };
+        let serial = draw.pipeline.requires_serial_pixel_fences()
+            || inputs
+                .as_ref()
+                .is_some_and(typed::Inputs::uses_ordered_atomics);
+        let work = self.shared_tessellation_work(draw, Some(mode), scissor, serial);
+        let patches =
+            u64::from(vertices / tessellation.pipeline.hull.layout().input_control_points)
+                * u64::from(instances);
+        patches > u64::from(work.projected_patches) && patches <= u64::from(work.patches)
+    }
+
     pub(in crate::webgpu) fn pin_inline_control_page(
         &mut self,
         encoder: &mut wgpu::CommandEncoder,

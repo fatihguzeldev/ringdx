@@ -1236,6 +1236,26 @@ impl Renderer {
         {
             return self.render_portable_predicated_instances(draw, scopes);
         }
+        if indirect.is_none()
+            && draw.raster_enabled
+            && draw.tessellation.is_some()
+            && let Some((_, scissor)) = Self::raster_clip(draw, scopes)
+            && self.prefer_binned_direct_tessellation(draw, scissor)
+        {
+            let words = [draw.range.end, draw.instances.end, 0, 0];
+            let packet = self
+                .device
+                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("Direct3D binned tessellation arguments"),
+                    contents: bytemuck::cast_slice(&words),
+                    usage: wgpu::BufferUsages::COPY_SRC,
+                });
+            return self.render_opaque_software(
+                draw,
+                (packet, 0, InlinePacketKind::Arguments),
+                scopes,
+            );
+        }
         // Captured pages make their own transfers. Resident stages rasterize in this draw.
         let rasterizes_here = draw.raster_enabled
             && ((draw.geometry.is_none() && draw.tessellation.is_none())

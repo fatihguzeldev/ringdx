@@ -285,16 +285,21 @@ pub(super) fn link(
             .as_ref()
             .is_some_and(|layout| layout.rasterized_stream.is_none())
     {
-        stage
-            .shader()
-            .and_then(|shader| shader.capture_demand(vertex, topology))
-            .map(Rc::from)
+        match &stage {
+            GeometryStage::Shader(shader) => shader.capture_demand(vertex, topology),
+            GeometryStage::Passthrough(_) => {
+                dxbc::GeometryShader::passthrough_capture_demand(vertex, topology)
+            }
+        }
+        .map(Rc::from)
     } else {
         None
     };
     #[cfg(target_arch = "wasm32")]
     let resident_vertex = if program.stream_output.is_none()
-        && stage.shader().is_some_and(|shader| shader.supports_resident_raster(vertex, topology))
+        && stage
+            .shader()
+            .is_some_and(|shader| shader.supports_resident_raster(vertex, topology))
     {
         Some(Rc::new(vertex.clone()))
     } else {

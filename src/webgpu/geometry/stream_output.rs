@@ -163,13 +163,19 @@ impl Renderer {
         let geometry = draw.geometry?;
         let source = geometry.pipeline.capture_demand.as_ref()?;
         let layout = geometry.pipeline.stream_output()?;
-        let shader = geometry.pipeline.stage.shader()?;
         let constants = [
             (
                 geometry.pipeline.capture.constant_buffers(),
                 geometry.vertex_constants,
             ),
-            (shader.constant_buffers(), geometry.geometry_constants),
+            (
+                geometry
+                    .pipeline
+                    .stage
+                    .shader()
+                    .map_or(&[][..], |shader| shader.constant_buffers()),
+                geometry.geometry_constants,
+            ),
         ];
         let constants_size = constants
             .iter()

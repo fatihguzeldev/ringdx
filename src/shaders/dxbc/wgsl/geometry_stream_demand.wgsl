@@ -33,7 +33,8 @@ fn dx_capture_mul(value: u32, factor: u32) -> vec2u {
 fn dx_capture_measure(vertices: u32, primitives: u32) {
     if dx_capture_layout.index.w == 0u { return; }
     let counts = array<vec2u, 4>(vec2u(vertices, 0u), vec2u(primitives, 0u),
-        dx_capture_mul(primitives, dx_geom_corners), dx_capture_mul(primitives, dx_geom_instances));
+        dx_capture_mul(primitives, dx_geom_corners),
+        dx_capture_mul(primitives, select(0u, dx_geom_instances, dx_capture_has_geometry)));
     for (var i = 0u; i < 4u; i++) {
         dx_capture_result.statistics[i] = dx_capture_add(dx_capture_result.statistics[i], counts[i]);
     }

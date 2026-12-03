@@ -499,7 +499,7 @@ async fn verify_stream_output_formats(
 ) -> Result<(), JsValue> {
     use ringdx::{
         direct3d11::{
-            BufferBind, BufferDesc, BufferUsage, CpuAccess, MapMode, StreamOutputElement,
+            BufferBind, BufferDesc, BufferLayout, BufferUsage, CpuAccess, MapMode, StreamOutputElement,
             StreamOutputTarget, queries::FORMAT_SO_BUFFER,
         },
         graphics::programmable::Assembly,
@@ -539,7 +539,28 @@ async fn verify_stream_output_formats(
         let bound = targets.each_ref().map(|buffer| Some(StreamOutputTarget { buffer, offset: 4 }));
         context.set_geometry_shader(Some(&geometry)).map_err(js)?;
         context.set_stream_output_targets(&bound).map_err(js)?;
-        context.draw(renderer, 2, 0).map_err(js)?;
+        if components == 4 {
+            let packet = device.create_indirect_buffer(
+                BufferDesc { byte_width: 20, bind: BufferBind::UNORDERED_ACCESS, usage: BufferUsage::Default },
+                Some(BufferLayout::Structured { stride: 4 }),
+                Some(bytemuck::bytes_of(&[u32::MAX, 0u32, 1, 7, 3])),
+            ).map_err(js)?;
+            let count = device.create_buffer_unordered_access_view(&packet, 1..2).map_err(js)?;
+            let producer = device.create_compute_shader(
+                &modern_shader_bytes::compute_add_structured_word(2),
+            ).map_err(js)?;
+            context.set_compute_shader(Some(&producer)).map_err(js)?;
+            context.set_compute_unordered_access_view(0, Some(&count)).map_err(js)?;
+            context.dispatch(renderer, [1, 1, 1]).map_err(js)?;
+            context.set_compute_unordered_access_view(0, None).map_err(js)?;
+            let reads = renderer.statistics().readbacks;
+            context.draw_instanced_indirect(renderer, &packet, 4).map_err(js)?;
+            if renderer.statistics().readbacks != reads {
+                return Err(js("Opaque null geometry stream output mapped its packet"));
+            }
+        } else {
+            context.draw(renderer, 2, 0).map_err(js)?;
+        }
         context.set_stream_output_targets(&[]).map_err(js)?;
         for ((target, format), values) in targets.iter().zip(formats).zip(values) {
             if device.check_format_support(format).map_err(js)? & FORMAT_SO_BUFFER == 0 {

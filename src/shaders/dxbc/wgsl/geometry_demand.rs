@@ -8,7 +8,10 @@ use crate::{
         modern::{Adjacency, InputTopology},
         programmable::Assembly,
     },
-    shaders::dxbc::{GeometryOutput, Input, PixelBufferArena, Shader, ShaderError, Stage, SystemValue, tokens::Step},
+    shaders::dxbc::{
+        GeometryOutput, Input, PixelBufferArena, Shader, ShaderError, Stage, SystemValue,
+        tokens::Step,
+    },
 };
 use std::fmt::Write;
 
@@ -107,10 +110,67 @@ pub(in crate::shaders::dxbc) fn stream_output(
         false,
     );
     pack_constants(&mut result, [vertex, geometry], 7);
+    result.push_str("const dx_capture_has_geometry = true;\n");
+    finish_stream_output(&mut result);
+    Some(result)
+}
+
+pub(in crate::shaders::dxbc) fn passthrough_stream_output(
+    vertex: &Shader,
+    input: InputTopology,
+) -> Option<String> {
+    if !demand_vertex_has_only_ids(vertex) || !demand_stage_uses_only_constants(vertex) {
+        return None;
+    }
+    let (arity, mapping) = match input {
+        InputTopology::Regular(Assembly::Points) => (1, [0, 0, 0]),
+        InputTopology::Regular(Assembly::Lines | Assembly::LineStrip) => (2, [0, 1, 0]),
+        InputTopology::Regular(Assembly::Triangles | Assembly::TriangleStrip) => (3, [0, 1, 2]),
+        InputTopology::Adjacency(Adjacency::LineList | Adjacency::LineStrip) => (2, [1, 2, 0]),
+        InputTopology::Adjacency(Adjacency::TriangleList | Adjacency::TriangleStrip) => {
+            (3, [0, 2, 4])
+        }
+        InputTopology::Patch(_) => return None,
+    };
+    let registers =
+        crate::shaders::dxbc::tokens::register_count(&vertex.program.declared_outputs).max(1);
+    let mut source = String::new();
+    emit_numeric_helpers(&mut source, &[vertex]);
+    emit_constants(&mut source, vertex);
+    emit_assembly(&mut source, input);
+    let input_array = (input.input_corners() * registers).max(1);
+    let [first, second, third] = mapping;
+    writeln!(
+        source,
+        "
+const dx_capture_has_geometry = false;
+const dx_geom_arity = {arity}u;
+const dx_geom_instances = 1u;
+alias DemandOutputs = array<vec4u, {registers}>;
+var<private> geom_input: array<vec4u, {input_array}>;
+
+fn dx_demand_geometry(primitive: u32, instance: u32) {{
+    const corners = array<u32, 3>({first}u, {second}u, {third}u);
+    for (var i = 0u; i < dx_geom_arity; i++) {{
+        var outputs: DemandOutputs;
+        for (var slot = 0u; slot < {registers}u; slot++) {{
+            outputs[slot] = geom_input[corners[i] * {registers}u + slot];
+        }}
+        _ = geom_emit(0u, i, 0u, i == 0u, &outputs);
+    }}
+}}"
+    )
+    .unwrap();
+    emit_vertex(&mut source, vertex, registers, false);
+    pack_constants(&mut source, [vertex], 7);
+    finish_stream_output(&mut source);
+    Some(source)
+}
+
+fn finish_stream_output(result: &mut String) {
     result.push_str(include_str!("../../../graphics/ia_index.wgsl"));
     result.push_str(include_str!("../../../graphics/stream_output_demand.wgsl"));
     result.push_str(include_str!("geometry_stream_demand.wgsl"));
-    Some(result)
 }
 
 fn eligible(geometry: &Shader, input: InputTopology) -> bool {
@@ -133,11 +193,17 @@ pub(in crate::shaders::dxbc) fn supports_resident_raster(
 
 fn resident_vertex_count(geometry: &Shader, extra_tail: bool) -> u32 {
     geometry.program.geometry.max_vertices.unwrap()
-        * geometry.program.geometry.instances.unwrap_or(1) * (1 + u32::from(extra_tail))
+        * geometry.program.geometry.instances.unwrap_or(1)
+        * (1 + u32::from(extra_tail))
 }
 
 fn resident_components(geometry: &Shader) -> u32 {
-    geometry.program.declared_outputs.iter().map(|mask| mask.count_ones()).sum()
+    geometry
+        .program
+        .declared_outputs
+        .iter()
+        .map(|mask| mask.count_ones())
+        .sum()
 }
 
 pub(in crate::shaders::dxbc) fn resident_raster_words(geometry: &Shader, extra_tail: bool) -> u32 {
@@ -155,42 +221,78 @@ pub(in crate::shaders::dxbc) fn resident_raster(
     let empty = Shader::empty_pixel();
     let pixel = pixel.unwrap_or(&empty);
     let fragment = super::software_fragment::emit_software_fragment_with_stages(
-        pixel, arena, packed_constants, None, &[pixel, vertex, geometry],
+        pixel,
+        arena,
+        packed_constants,
+        None,
+        &[pixel, vertex, geometry],
     );
     let mut producer = String::new();
-    emit_stages(&mut producer, vertex, geometry, topology,
-        topology_arity(geometry.program.geometry.outputs[0].unwrap()), true);
+    emit_stages(
+        &mut producer,
+        vertex,
+        geometry,
+        topology,
+        topology_arity(geometry.program.geometry.outputs[0].unwrap()),
+        true,
+    );
     pack_constants(&mut producer, [vertex, geometry], 66);
     let extra_tail = indexed && topology == InputTopology::Adjacency(Adjacency::TriangleStrip);
     let vertices = resident_vertex_count(geometry, extra_tail);
     let words = resident_raster_words(geometry, extra_tail);
     let components = resident_components(geometry);
-    writeln!(producer, "const RESIDENT_WORDS = {words}u;\n\
-        const RESIDENT_COMPONENTS = {components}u;\nconst RESIDENT_PRIMITIVES = {}u;", vertices * components).unwrap();
+    writeln!(
+        producer,
+        "const RESIDENT_WORDS = {words}u;\n\
+        const RESIDENT_COMPONENTS = {components}u;\nconst RESIDENT_PRIMITIVES = {}u;",
+        vertices * components
+    )
+    .unwrap();
     producer.push_str("fn resident_store_vertex(base: u32, values: DemandOutputs) {\n");
     let mut component = 0;
     for (slot, &mask) in geometry.program.declared_outputs.iter().enumerate() {
         for lane in super::lanes(mask) {
-            writeln!(producer, "resident_outputs[base + {component}u] = values[{slot}u][{lane}u];").unwrap();
+            writeln!(
+                producer,
+                "resident_outputs[base + {component}u] = values[{slot}u][{lane}u];"
+            )
+            .unwrap();
             component += 1;
         }
     }
-    producer.push_str("}\nfn resident_load_vertex(base: u32, slot: u32) -> vec4u {\nswitch slot {\n");
+    producer
+        .push_str("}\nfn resident_load_vertex(base: u32, slot: u32) -> vec4u {\nswitch slot {\n");
     let mut component = 0;
-    for (slot, &mask) in geometry.program.declared_outputs.iter().enumerate().filter(|(_, mask)| **mask != 0) {
-        let mut lanes = ["0u".to_owned(), "0u".to_owned(), "0u".to_owned(), "0u".to_owned()];
+    for (slot, &mask) in geometry
+        .program
+        .declared_outputs
+        .iter()
+        .enumerate()
+        .filter(|(_, mask)| **mask != 0)
+    {
+        let mut lanes = [
+            "0u".to_owned(),
+            "0u".to_owned(),
+            "0u".to_owned(),
+            "0u".to_owned(),
+        ];
         for lane in super::lanes(mask) {
             lanes[lane as usize] = format!("resident_outputs[base + {component}u]");
             component += 1;
         }
-        writeln!(producer, "case {slot}u: {{ return vec4u({}); }}", lanes.join(", ")).unwrap();
+        writeln!(
+            producer,
+            "case {slot}u: {{ return vec4u({}); }}",
+            lanes.join(", ")
+        )
+        .unwrap();
     }
     producer.push_str("default: { return vec4u(0u); }\n}\n}\n");
     producer.push_str(include_str!("geometry_resident.wgsl"));
     (fragment, producer)
 }
 
-fn pack_constants(result: &mut String, stages: [&Shader; 2], arena_binding: u32) {
+fn pack_constants<const N: usize>(result: &mut String, stages: [&Shader; N], arena_binding: u32) {
     if stages
         .iter()
         .all(|shader| shader.program.constants.is_empty())
@@ -240,14 +342,7 @@ fn emit_stages(
     let instances = gs.geometry.instances.unwrap_or(1);
     let input_stride = crate::shaders::dxbc::geometry::input_register_count(gs);
     let input_corners = input.input_corners();
-    let [input_overlap, input_flags] = match input {
-        InputTopology::Regular(Assembly::LineStrip) => [1, 1],
-        InputTopology::Regular(Assembly::TriangleStrip) => [2, 1],
-        InputTopology::Adjacency(Adjacency::LineStrip) => [3, 5],
-        InputTopology::Adjacency(Adjacency::TriangleStrip) => [4, 9],
-        _ => [0, 0],
-    };
-    let input_step = input_corners - input_overlap;
+    let input_overlap = emit_assembly(result, input);
     let input_array = (input_stride * input_corners).max(1);
     let output_registers = crate::shaders::dxbc::geometry::output_register_count(gs).max(1);
     writeln!(
@@ -255,15 +350,10 @@ fn emit_stages(
         "const geom_max_vertices = {max_vertices}u;
 const dx_geom_arity = {arity}u;
 const dx_geom_instances = {instances}u;
-const dx_geom_corners = {input_corners}u;
-const dx_geom_overlap = {input_overlap}u;
-const dx_geom_step = {input_step}u;
-const dx_geom_flags = {input_flags}u;
 alias DemandOutputs = array<vec4u, {output_registers}>;
 var<private> geom_input: array<vec4u, {input_array}>;"
     )
     .unwrap();
-    result.push_str(include_str!("../../../graphics/ia_primitive.wgsl"));
     emit_indexed_input(result, Stage::Geometry, input_corners, &gs.indexed_input);
     emit_vertex(result, vertex, input_stride, fetch);
     writeln!(
@@ -278,8 +368,31 @@ var<private> geom_input: array<vec4u, {input_array}>;"
     )
     .unwrap();
     emit_program(result, geometry);
+    result.push_str("}\n");
+    input_overlap
+}
+
+fn emit_assembly(result: &mut String, input: InputTopology) -> u32 {
+    let input_corners = input.input_corners();
+    let [input_overlap, input_flags] = match input {
+        InputTopology::Regular(Assembly::LineStrip) => [1, 1],
+        InputTopology::Regular(Assembly::TriangleStrip) => [2, 1],
+        InputTopology::Adjacency(Adjacency::LineStrip) => [3, 5],
+        InputTopology::Adjacency(Adjacency::TriangleStrip) => [4, 9],
+        _ => [0, 0],
+    };
+    let input_step = input_corners - input_overlap;
+    writeln!(
+        result,
+        "const dx_geom_corners = {input_corners}u;
+const dx_geom_overlap = {input_overlap}u;
+const dx_geom_step = {input_step}u;
+const dx_geom_flags = {input_flags}u;"
+    )
+    .unwrap();
+    result.push_str(include_str!("../../../graphics/ia_primitive.wgsl"));
     result.push_str(
-        "}
+        "
 fn dx_geom_count(vertices: u32) -> u32 {
     return (vertices - min(vertices, dx_geom_overlap)) / dx_geom_step;
 }
@@ -330,7 +443,11 @@ fn emit_vertex(result: &mut String, vertex: &Shader, input_stride: u32, fetch: b
         .take(input_stride as usize)
     {
         if *mask != 0 {
-            let value = if fetch { format!("outputs[{register}]") } else { format!("o{register}") };
+            let value = if fetch {
+                format!("outputs[{register}]")
+            } else {
+                format!("o{register}")
+            };
             writeln!(
                 result,
                 "geom_input[corner * {input_stride}u + {register}u] = {value};"

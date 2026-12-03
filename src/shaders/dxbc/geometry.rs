@@ -175,6 +175,14 @@ impl GeometryShader {
     }
 
     #[cfg(target_arch = "wasm32")]
+    pub(crate) fn passthrough_capture_demand(
+        vertex: &Shader,
+        topology: crate::graphics::modern::InputTopology,
+    ) -> Option<String> {
+        wgsl::geometry_demand::passthrough_stream_output(vertex, topology)
+    }
+
+    #[cfg(target_arch = "wasm32")]
     pub(crate) fn capture_demand(
         &self,
         vertex: &Shader,
@@ -205,7 +213,14 @@ impl GeometryShader {
         (topology, indexed): (crate::graphics::modern::InputTopology, bool),
         buffers: (super::PixelBufferArena, u32),
     ) -> (String, String) {
-        wgsl::geometry_demand::resident_raster(vertex, &self.shader, pixel, topology, indexed, buffers)
+        wgsl::geometry_demand::resident_raster(
+            vertex,
+            &self.shader,
+            pixel,
+            topology,
+            indexed,
+            buffers,
+        )
     }
 
     pub fn inputs(&self) -> &[Input] {

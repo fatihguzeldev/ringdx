@@ -1,4 +1,4 @@
-@group(0) @binding(0) var<storage, read_write> resident_mesh_pool: array<u32>;
+@group(0) @binding(10) var<storage, read_write> resident_mesh_pool: array<u32>;
 const POOL_MESH_WORDS = 2u * MAX_POINTS + MAX_INDICES;
 var<private> resident_base: u32;
 

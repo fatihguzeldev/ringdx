@@ -149,6 +149,7 @@ fn software_fragment(primitive:SoftwarePrimitive, row:u32, tri:RasterTriangle, w
         include_str!("../src/webgpu/software/draw/captured_vertices.wgsl"),
         concat!(
             include_str!("../src/graphics/ia_vertex.wgsl"),
+            include_str!("../src/webgpu/software/draw/inline_fetch.wgsl"),
             include_str!("../src/webgpu/software/draw/inline_vertices.wgsl"),
             include_str!("../src/webgpu/software/draw/inline_statistics.wgsl"),
             "

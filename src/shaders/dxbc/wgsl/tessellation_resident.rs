@@ -1,7 +1,4 @@
-use super::{
-    demand_stage_is_resource_free, demand_vertex_has_only_ids, emit_constants,
-    emit_demand_vertex_body, software_fragment, tessellation,
-};
+use super::{demand_stage_is_resource_free, software_fragment, tessellation};
 use crate::shaders::dxbc::{
     Input, PixelBufferArena, Shader, SystemValue, TessellationDomain, TessellationOutput,
     tessellation::{HullLayout, HullPhase},
@@ -15,7 +12,6 @@ pub(in crate::shaders::dxbc) fn supports(
     domain: &Shader,
 ) -> bool {
     (1.0..=64.0).contains(&layout.maximum_tessellation_factor)
-        && demand_vertex_has_only_ids(vertex)
         && demand_stage_is_resource_free(vertex)
         && demand_stage_is_resource_free(domain)
         && domain.output.iter().all(|output| {
@@ -59,7 +55,7 @@ pub(in crate::shaders::dxbc) fn link(
         pixel,
         buffer_arena,
         coalesced_constants,
-        None,
+        Some((vertex, PixelBufferArena::Direct)),
         &numeric,
     );
     let mut source = String::new();
@@ -81,14 +77,12 @@ pub(in crate::shaders::dxbc) fn link(
             patch_registers.max(1),
         ]),
     ));
-    emit_constants(&mut source, vertex);
-    source.push_str("fn dx_demand_vertex(vertex_id: u32, instance_id: u32, point: u32) {\n");
-    emit_demand_vertex_body(&mut source, vertex);
+    source.push_str("fn dx_demand_vertex(raw: u32, instance: u32, point: u32) {\n    let outputs = software_inline_vertex(raw, instance);\n");
     for (slot, mask) in vertex.program.declared_outputs.iter().enumerate() {
         if *mask != 0 {
             writeln!(
                 source,
-                "    hull_input[point * {capture_stride}u + {slot}u] = o{slot};"
+                "    hull_input[point * {capture_stride}u + {slot}u] = outputs[{slot}];"
             )
             .unwrap();
         }

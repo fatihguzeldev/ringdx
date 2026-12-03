@@ -122,6 +122,122 @@ impl Probe {
 
 #[wasm_bindgen]
 impl Probe {
+    pub async fn verify_opaque_indexed_tessellation(&mut self, maps: &js_sys::Function) -> Result<(), JsValue> {
+        use ringdx::{
+            direct3d11::{
+                BufferBind, BufferDesc, BufferLayout, BufferUsage, CpuAccess, Device,
+                InputElement, MapMode, Texture2DDesc, TextureBind, TextureUsage,
+            },
+            graphics::{
+                Cull,
+                modern::{VertexFormat, Viewport},
+                programmable::IndexWidth,
+            },
+        };
+        let renderer = &mut self.renderer;
+        let factory = ringdx::dxgi::Factory::new(vec![ringdx::dxgi::AdapterDesc::new(93)]).map_err(js)?;
+        let device = Device::new(factory.enum_adapter(0).map_err(js)?, renderer);
+        let context = device.immediate_context();
+        let desc = Texture2DDesc {
+            width: 8, height: 8, mip_levels: 1, format: PixelFormat::Abgr8888,
+            bind: TextureBind::RENDER_TARGET, usage: TextureUsage::Default,
+        };
+        let output = device.create_texture_2d(desc, None).map_err(js)?;
+        let staging = device.create_texture_2d(Texture2DDesc {
+            bind: TextureBind(0), usage: TextureUsage::Staging(CpuAccess::Read), ..desc
+        }, None).map_err(js)?;
+        let target = device.create_render_target_view(&output).map_err(js)?;
+        let vertex = device.create_vertex_shader(&modern_shader_bytes::geometry_vertex_shader()).map_err(js)?;
+        let pixel = device.create_pixel_shader(&modern_shader_bytes::flat_pixel_shader()).map_err(js)?;
+        let (hull, domain) = modern_shader_bytes::triangle_tessellation_shaders(2.);
+        let hull = device.create_hull_shader(&hull).map_err(js)?;
+        let domain = device.create_domain_shader(&domain).map_err(js)?;
+        let input = device.create_input_layout_with_step_rates(&[
+            InputElement { semantic: "POSITION", semantic_index: 0, slot: 0, offset: 0,
+                format: VertexFormat::Float3, per_instance: false },
+            InputElement { semantic: "COLOR", semantic_index: 0, slot: 1, offset: 0,
+                format: VertexFormat::Float4, per_instance: true },
+        ], &[0, 2], &vertex).map_err(js)?;
+        let immutable = |bytes: &[u8], bind| device.create_buffer(BufferDesc {
+            byte_width: bytes.len() as u32, bind, usage: BufferUsage::Immutable,
+        }, Some(bytes)).map_err(js);
+        let positions = [[-1., 1., 0.5f32], [1., 1., 0.5], [-1., -1., 0.5]];
+        let mut colors = [[1., 0., 0., 1.0f32]; 10];
+        colors[9] = [0., 1., 0., 1.];
+        let positions = immutable(bytemuck::bytes_of(&positions), BufferBind::VERTEX)?;
+        let colors = immutable(bytemuck::bytes_of(&colors), BufferBind::VERTEX)?;
+        context.set_vertex_buffer(0, Some(&positions), 12, 0).map_err(js)?;
+        context.set_vertex_buffer(1, Some(&colors), 16, 0).map_err(js)?;
+        context.set_input_layout(Some(&input)).map_err(js)?;
+        context.set_render_target(Some(&target)).map_err(js)?;
+        context.set_vertex_shader(Some(&vertex)).map_err(js)?;
+        context.set_hull_shader(Some(&hull)).map_err(js)?;
+        context.set_domain_shader(Some(&domain)).map_err(js)?;
+        context.set_pixel_shader(Some(&pixel)).map_err(js)?;
+        context.set_viewport(Some(Viewport { x: 0., y: 0., width: 8., height: 8., near: 0., far: 1. })).map_err(js)?;
+        context.set_patch_topology(Some(3)).map_err(js)?;
+        context.set_cull_mode(Cull::None).map_err(js)?;
+        let map_count = || maps.call0(&JsValue::UNDEFINED).map(|count| count.as_f64().unwrap());
+        let u16_indices = [99u16, 99, 5, u16::MAX, 2, 3, 4, 99];
+        let u32_indices = [99u32, 99, 5, u32::MAX, 2, 3, 4, 99];
+        for (format, offset, indices) in [
+            (IndexWidth::U16, 2, bytemuck::bytes_of(&u16_indices)),
+            (IndexWidth::U32, 4, bytemuck::bytes_of(&u32_indices)),
+        ] {
+            let index = immutable(indices, BufferBind::INDEX)?;
+            context.set_index_buffer(Some(&index), format, offset).map_err(js)?;
+            let packet = device.create_indirect_buffer(
+                BufferDesc { byte_width: 24, bind: BufferBind::UNORDERED_ACCESS, usage: BufferUsage::Default },
+                Some(BufferLayout::Structured { stride: 4 }),
+                Some(bytemuck::bytes_of(&[u32::MAX, 0, 1, 1, (-2i32) as u32, 9])),
+            ).map_err(js)?;
+            let arguments = device.create_buffer_unordered_access_view(&packet, 1..2).map_err(js)?;
+            for (delta, vertices, patches, expected) in [
+                (5, 4, 1, [0, 255, 0, 255]),
+                (u32::MAX, 3, 0, [0, 0, 255, 255]),
+            ] {
+                let producer = device.create_compute_shader(
+                    &modern_shader_bytes::compute_add_structured_word(delta)
+                ).map_err(js)?;
+                context.set_compute_shader(Some(&producer)).map_err(js)?;
+                context.set_compute_unordered_access_view(0, Some(&arguments)).map_err(js)?;
+                context.dispatch(renderer, [1, 1, 1]).map_err(js)?;
+                context.set_compute_unordered_access_view(0, None).map_err(js)?;
+                context.clear_render_target_view(renderer, &target, [0., 0., 1., 1.]).map_err(js)?;
+                let query = device.create_pipeline_statistics_query().map_err(js)?;
+                let reads = renderer.statistics().readbacks;
+                let before_maps = map_count()?;
+                context.begin_pipeline_statistics(&query).map_err(js)?;
+                context.draw_indexed_instanced_indirect(renderer, &packet, 4).map_err(js)?;
+                context.end_pipeline_statistics(renderer, &query).map_err(js)?;
+                context.copy_texture_2d(renderer, &staging, &output).map_err(js)?;
+                renderer.wait().await.map_err(js)?;
+                if renderer.statistics().readbacks != reads || map_count()? != before_maps {
+                    return Err(js("Opaque indexed tessellation issued a GPU-to-CPU transfer"));
+                }
+                let mapped = context.map_texture_2d(renderer, &staging, 0, 0, MapMode::Read).await.map_err(js)?;
+                let sample = mapped.row_pitch() as usize + 4;
+                let pixel = &mapped.bytes().unwrap()[sample..sample + 4];
+                if pixel != expected {
+                    return Err(js(format!("Indexed tessellation offset {offset} produced {pixel:?}, expected {expected:?}")));
+                }
+                mapped.unmap().map_err(js)?;
+                let statistics = observe_query(renderer, || context.get_pipeline_statistics(&query))
+                    .await?.ok_or_else(|| js("Missing indexed tessellation statistics"))?;
+                if statistics.ia_vertices != vertices
+                    || statistics.ia_primitives != patches
+                    || statistics.vs_invocations != patches * 3
+                    || statistics.hs_invocations != patches
+                    || (statistics.ds_invocations > 0) != (patches != 0)
+                    || (statistics.ps_invocations > 0) != (patches != 0)
+                {
+                    return Err(js(format!("Indexed tessellation statistics at offset {offset}: {statistics:?}")));
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub async fn verify_modern_tessellation(
         &mut self,
         count_allocations: &js_sys::Function,

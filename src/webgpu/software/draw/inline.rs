@@ -1,7 +1,7 @@
 use super::{Renderer, Result, uniform};
 use crate::{
     graphics::{
-        modern::{BufferData, Draw, VertexFormat},
+        modern::{BufferData, Draw, VertexFormat, VertexInput},
         programmable::{Assembly, IndexWidth},
     },
     shaders::dxbc::{
@@ -28,47 +28,56 @@ pub(super) enum Mode {
         arena: InlineArenaMode,
     },
     Tessellation {
+        indexed: bool,
         pooled: bool,
+        arena: Option<InlineArenaMode>,
     },
 }
 
 impl Mode {
     pub(super) fn direct_storage(draw: &Draw<'_>) -> u32 {
-        draw.pipeline.inputs().len() as u32 + u32::from(draw.indices.is_some())
+        input_layouts(draw).len() as u32 + u32::from(draw.indices.is_some())
+    }
+
+    fn arena(self) -> Option<InlineArenaMode> {
+        match self {
+            Self::Arena { arena, .. } => Some(arena),
+            Self::Tessellation { arena, .. } => arena,
+            Self::Direct { .. } => None,
+        }
+    }
+
+    fn indexed(self) -> bool {
+        match self {
+            Self::Direct { indexed }
+            | Self::Arena { indexed, .. }
+            | Self::Tessellation { indexed, .. } => indexed,
+        }
     }
 
     pub(super) fn storage(self, draw: &Draw<'_>) -> u32 {
-        match self {
-            Self::Direct { .. } => Self::direct_storage(draw),
-            Self::Arena {
-                arena: InlineArenaMode::Buffer,
-                ..
-            } => 1,
-            Self::Arena {
-                arena: InlineArenaMode::Paged,
-                ..
-            } => 0,
-            Self::Tessellation { pooled } => u32::from(pooled),
-        }
+        let ia = match self.arena() {
+            Some(InlineArenaMode::Buffer) => 1,
+            Some(InlineArenaMode::Paged) => 0,
+            None => Self::direct_storage(draw),
+        };
+        ia + u32::from(matches!(self, Self::Tessellation { pooled: true, .. }))
     }
 
     pub(super) fn uniforms(self, draw: &Draw<'_>) -> u32 {
-        match self {
-            Self::Direct { .. } => u32::from(Self::direct_storage(draw) != 0),
-            Self::Arena { .. } => 1,
-            Self::Tessellation { .. } => 0,
-        }
+        u32::from(self.arena().is_some() || Self::direct_storage(draw) != 0)
     }
 
     pub(super) fn paged(self) -> bool {
-        matches!(
-            self,
-            Self::Arena {
-                arena: InlineArenaMode::Paged,
-                ..
-            }
-        )
+        self.arena() == Some(InlineArenaMode::Paged)
     }
+}
+
+pub(super) fn input_layouts<'a>(draw: &'a Draw<'_>) -> &'a [VertexInput] {
+    draw.tessellation.map_or_else(
+        || draw.pipeline.inputs(),
+        |tessellation| tessellation.pipeline.inputs.as_slice(),
+    )
 }
 
 pub(super) struct DrawBindings {
@@ -176,30 +185,27 @@ impl DrawBindings {
                 VertexBuffers::Packed(arena, uniform(&renderer.device, bounds.as_flattened()))
             });
         }
-        if let Mode::Arena { arena, .. } = mode {
+        if let Some(arena) = mode.arena() {
+            let layouts = input_layouts(draw);
             let cached = renderer
                 .software
                 .draw
                 .inline_arena
                 .as_ref()
-                .filter(|prepared| prepared.matches(draw, arena))
+                .filter(|prepared| prepared.matches(draw, layouts, arena))
                 .cloned();
             bindings.arena = Some(if let Some(cached) = cached {
                 cached
             } else {
-                let prepared = Rc::new(renderer.software_inline_arena(draw, arena, encoder)?);
+                let prepared =
+                    Rc::new(renderer.software_inline_arena(draw, layouts, arena, encoder)?);
                 renderer.software.draw.inline_arena = Some(prepared.clone());
                 prepared
             });
             return Ok(bindings);
         }
-        if matches!(mode, Mode::Tessellation { .. }) {
-            return Ok(bindings);
-        }
         let mut values = Vec::new();
-        let streams = draw
-            .pipeline
-            .inputs()
+        let streams = input_layouts(draw)
             .iter()
             .map(|layout| {
                 let Some(stream) = draw
@@ -308,7 +314,7 @@ pub(super) fn direct_buffers_fit(draw: &Draw<'_>, limit: u64) -> bool {
     draw.indices
         .into_iter()
         .map(|index| &index.data)
-        .chain(draw.pipeline.inputs().iter().filter_map(|layout| {
+        .chain(input_layouts(draw).iter().filter_map(|layout| {
             draw.streams
                 .get(layout.slot as usize)
                 .and_then(Option::as_ref)
@@ -320,7 +326,7 @@ pub(super) fn direct_buffers_fit(draw: &Draw<'_>, limit: u64) -> bool {
 pub(super) fn eligible(draw: &Draw<'_>, shader: &Shader) -> bool {
     draw.indices
         .is_none_or(|index| index.byte_offset.is_multiple_of(index_width(index.format)))
-        && draw.pipeline.inputs().iter().all(|layout| {
+        && input_layouts(draw).iter().all(|layout| {
             draw.streams
                 .get(layout.slot as usize)
                 .and_then(Option::as_ref)
@@ -338,7 +344,7 @@ pub(super) fn eligible(draw: &Draw<'_>, shader: &Shader) -> bool {
             .inputs()
             .iter()
             .all(|input| match input.system_value {
-                SystemValue::Arbitrary => draw.pipeline.inputs().iter().any(|layout| {
+                SystemValue::Arbitrary => input_layouts(draw).iter().any(|layout| {
                     layout
                         .attributes
                         .iter()
@@ -350,18 +356,19 @@ pub(super) fn eligible(draw: &Draw<'_>, shader: &Shader) -> bool {
 }
 
 pub(super) fn shader_source(draw: &Draw<'_>, shader: &Shader, mode: Mode) -> String {
+    let mut source = fetch_source(draw, shader, mode);
+    source.push_str(include_str!("inline_vertices.wgsl"));
+    source
+}
+
+pub(super) fn fetch_source(draw: &Draw<'_>, shader: &Shader, mode: Mode) -> String {
     let mut source = String::from(concat!(
         include_str!("../../../graphics/ia_vertex.wgsl"),
-        include_str!("inline_vertices.wgsl"),
+        include_str!("inline_fetch.wgsl"),
     ));
-    let layouts = draw.pipeline.inputs();
-    let indexed = match mode {
-        Mode::Arena { indexed, .. } | Mode::Direct { indexed } => indexed,
-        Mode::Tessellation { .. } => {
-            unreachable!("resident tessellation supplies its linked producer")
-        }
-    };
-    let arena = matches!(mode, Mode::Arena { .. });
+    let layouts = input_layouts(draw);
+    let indexed = mode.indexed();
+    let arena = mode.arena().is_some();
     let strip = matches!(
         draw.pipeline.topology,
         Assembly::LineStrip | Assembly::TriangleStrip

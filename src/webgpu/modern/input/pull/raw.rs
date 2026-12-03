@@ -2,7 +2,7 @@ use super::{Renderer, Result, State, cuts};
 use crate::{
     graphics::{
         RenderError,
-        modern::{BufferData, Draw, IndexBuffer, WeakBufferMemory},
+        modern::{BufferData, Draw, IndexBuffer, VertexInput, WeakBufferMemory},
         programmable::IndexWidth,
     },
     shaders::dxbc::BUFFER_SRV_PAGE_EDGE as PAGE_EDGE,
@@ -221,7 +221,11 @@ impl<'a> Plan<'a> {
         Ok((offset / 4) as u32)
     }
 
-    fn software(draw: &'a Draw<'_>, limits: &wgpu::Limits) -> Result<Self> {
+    fn software(
+        draw: &'a Draw<'_>,
+        layouts: &[VertexInput],
+        limits: &wgpu::Limits,
+    ) -> Result<Self> {
         if limits.max_uniform_buffer_binding_size < (SLOTS * 16) as u64 {
             return Err(RenderError::Unsupported);
         }
@@ -232,7 +236,7 @@ impl<'a> Plan<'a> {
             index_rows: None,
             size: 0,
         };
-        for layout in draw.pipeline.inputs() {
+        for layout in layouts {
             let slot = layout.slot as usize;
             if slot >= INDEX_SLOT {
                 return Err(RenderError::InvalidCall);
@@ -373,13 +377,18 @@ pub(in crate::webgpu) struct InlineArena {
 }
 
 impl InlineArena {
-    pub(in crate::webgpu) fn matches(&self, draw: &Draw<'_>, mode: RawMode) -> bool {
+    pub(in crate::webgpu) fn matches(
+        &self,
+        draw: &Draw<'_>,
+        layouts: &[VertexInput],
+        mode: RawMode,
+    ) -> bool {
         self.mode == mode
-            && self.streams.len() == draw.pipeline.inputs().len()
+            && self.streams.len() == layouts.len()
             && self
                 .streams
                 .iter()
-                .zip(draw.pipeline.inputs())
+                .zip(layouts)
                 .all(|((slot, prior), layout)| {
                     *slot == layout.slot as usize
                         && match (prior, draw.streams.get(*slot).and_then(Option::as_ref)) {
@@ -420,9 +429,10 @@ impl Renderer {
     pub(in crate::webgpu) fn software_inline_arena_mode(
         &self,
         draw: &Draw<'_>,
+        layouts: &[VertexInput],
         allow_linear: bool,
     ) -> Result<RawMode> {
-        let plan = Plan::software(draw, &self.limits)?;
+        let plan = Plan::software(draw, layouts, &self.limits)?;
         if allow_linear && plan.check(&self.limits, RawMode::Buffer).is_ok() {
             return Ok(RawMode::Buffer);
         }
@@ -433,10 +443,11 @@ impl Renderer {
     pub(in crate::webgpu) fn software_inline_arena(
         &mut self,
         draw: &Draw<'_>,
+        layouts: &[VertexInput],
         mode: RawMode,
         encoder: &mut wgpu::CommandEncoder,
     ) -> Result<InlineArena> {
-        let plan = Plan::software(draw, &self.limits)?;
+        let plan = Plan::software(draw, layouts, &self.limits)?;
         plan.check(&self.limits, mode)?;
         let data = match (mode, &plan.copies[..plan.copy_count]) {
             (RawMode::Buffer, [Some(source)]) => RawData::Buffer(match source.data {
@@ -452,9 +463,7 @@ impl Renderer {
                 contents: bytemuck::cast_slice(&plan.metadata),
                 usage: wgpu::BufferUsages::UNIFORM,
             });
-        let streams = draw
-            .pipeline
-            .inputs()
+        let streams = layouts
             .iter()
             .map(|layout| {
                 let slot = layout.slot as usize;

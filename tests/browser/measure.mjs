@@ -582,6 +582,7 @@ async function run() {
   };
   try {
     await verify(candidate, "verify_gpu_deferred_factor_two", () => mapRequests);
+    await verify(candidate, "verify_opaque_indexed_tessellation", () => mapRequests);
     await verify(candidate, "verify_timestamp_queries", () => queryReads);
     await verify(candidate, "verify_d3d11_timestamps", () => queryReads);
     await verify(candidate, "verify_d3d11_predication", () => queryReads);

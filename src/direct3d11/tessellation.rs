@@ -257,7 +257,7 @@ pub(super) fn link(
         topology,
     );
     #[cfg(target_arch = "wasm32")]
-    if plan.inputs.is_empty() && hull.supports_resident(vertex, domain) {
+    if hull.supports_resident(vertex, domain) {
         plan.resident_vertex = Some(vertex.clone());
     }
     #[cfg(target_arch = "wasm32")]

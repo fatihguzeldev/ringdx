@@ -43,6 +43,7 @@ mod pull_interpolation;
 const PAGE_PRIMITIVES: u32 = 128;
 // Limit sequential pixel work per dispatch when a UAV fence requires device-wide ordering.
 const SERIAL_TILE_PIXELS: u32 = 4096;
+const RESIDENT_MESH_BINDING: u32 = 10;
 const RESIDENT_MESH_POOL_BYTES: u64 = 32 << 20;
 const PRIMITIVE_BYTES: u32 = 320;
 const RASTER_VERTEX_BYTES: u32 = 32;
@@ -316,22 +317,36 @@ fn software_region(index: u32) -> SoftwareRegion {{ return draw_regions[index]; 
         };
         let mut resident_source = None;
         let mut fragment = match &stages.pixel {
-            Some(pixel) if matches!(key.inline_vertex, Some(inline::Mode::Tessellation { .. })) => {
+            Some(pixel)
+                if let Some(mode @ inline::Mode::Tessellation { .. }) = key.inline_vertex =>
+            {
                 let pipeline = draw.tessellation.ok_or(RenderError::InvalidCall)?.pipeline;
-                let vertex = pipeline.resident_vertex.as_deref().ok_or(RenderError::InvalidCall)?;
-                let (fragment, producer) = pipeline.hull.link_resident(
-                    vertex,
-                    &pipeline.domain,
-                    pixel,
-                    key.buffer_arena[1],
-                    key.packed_constants,
-                ).map_err(|_| RenderError::Unsupported)?.ok_or(RenderError::Unsupported)?;
-                resident_source = Some(producer);
+                let vertex = pipeline
+                    .resident_vertex
+                    .as_deref()
+                    .ok_or(RenderError::InvalidCall)?;
+                let (fragment, producer) = pipeline
+                    .hull
+                    .link_resident(
+                        vertex,
+                        &pipeline.domain,
+                        pixel,
+                        key.buffer_arena[1],
+                        key.packed_constants,
+                    )
+                    .map_err(|_| RenderError::Unsupported)?
+                    .ok_or(RenderError::Unsupported)?;
+                let mut source = inline::fetch_source(draw, vertex, mode);
+                source.push_str(&producer);
+                resident_source = Some(source);
                 fragment
             }
             Some(pixel) => pixel
-                .software_fragment_source_with_vertex(key.buffer_arena[1], key.packed_constants,
-                    inline_vertex.map(|vertex| (vertex, key.buffer_arena[0])))
+                .software_fragment_source_with_vertex(
+                    key.buffer_arena[1],
+                    key.packed_constants,
+                    inline_vertex.map(|vertex| (vertex, key.buffer_arena[0])),
+                )
                 .map_err(|_| RenderError::Unsupported)?,
             None => {
                 let mut source = inline_vertex.map_or_else(String::new, |vertex| {
@@ -554,8 +569,10 @@ fn software_fragment(primitive:SoftwarePrimitive, row:u32, triangle:RasterTriang
         } else {
             std::borrow::Cow::Borrowed(RASTER)
         };
-        let raster_entry = if key.inline_vertex == Some(inline::Mode::Tessellation { pooled: true })
-        {
+        let raster_entry = if matches!(
+            key.inline_vertex,
+            Some(inline::Mode::Tessellation { pooled: true, .. })
+        ) {
             include_str!("draw_resident_tiled.wgsl")
         } else if draw.pipeline.requires_serial_pixel_fences() {
             let native_storage = key.storage_layout.is_some_and(|layout| {
@@ -919,36 +936,47 @@ impl Renderer {
             fragment_binding_plan(&self.limits, draw, storage_textures.as_ref(), Some(mode)).is_ok()
         };
         let indexed = draw.indices.is_some();
-        if let Some(tessellation) = draw.tessellation {
+        let tessellation = if let Some(tessellation) = draw.tessellation {
             let pooled = tessellation.pipeline.hull.resident_uses_pool();
-            let mode = inline::Mode::Tessellation { pooled };
-            return (!indexed
-                && draw.raster.fill == FillMode::Solid
-                && pixel.is_some()
-                && !draw.pipeline.requires_serial_pixel_fences()
-                && tessellation.pipeline.resident_vertex.is_some()
-                && (!pooled || self.resident_mesh_group_limit() != 0)
-                && fits(mode))
-            .then_some(mode);
-        }
-        let SoftwareVertex::Guest(vertex) = vertex else {
-            return None;
+            if draw.raster.fill != FillMode::Solid
+                || pixel.is_none()
+                || draw.pipeline.requires_serial_pixel_fences()
+                || pooled && self.resident_mesh_group_limit() == 0
+            {
+                return None;
+            }
+            Some((tessellation.pipeline.resident_vertex.as_deref()?, pooled))
+        } else {
+            None
+        };
+        let vertex = match (tessellation, vertex) {
+            (Some((vertex, _)), _) => vertex,
+            (None, SoftwareVertex::Guest(vertex)) => vertex,
+            _ => return None,
         };
         if !vertex.supports_software_inline_vertex() || !inline::eligible(draw, vertex) {
             return None;
         }
-        let direct = inline::Mode::Direct { indexed };
+        let mode = |arena| match (tessellation, arena) {
+            (Some((_, pooled)), _) => inline::Mode::Tessellation {
+                indexed,
+                pooled,
+                arena,
+            },
+            (None, Some(arena)) => inline::Mode::Arena { indexed, arena },
+            (None, None) => inline::Mode::Direct { indexed },
+        };
+        let direct = mode(None);
         if fits(direct)
             && inline::direct_buffers_fit(draw, self.limits.max_storage_buffer_binding_size)
         {
             return Some(direct);
         }
-        let linear = inline::Mode::Arena {
-            indexed,
-            arena: InlineArenaMode::Buffer,
-        };
-        let arena = self.software_inline_arena_mode(draw, fits(linear)).ok()?;
-        let mode = inline::Mode::Arena { indexed, arena };
+        let linear = mode(Some(InlineArenaMode::Buffer));
+        let arena = self
+            .software_inline_arena_mode(draw, inline::input_layouts(draw), fits(linear))
+            .ok()?;
+        let mode = mode(Some(arena));
         fits(mode).then_some(mode)
     }
 
@@ -1283,7 +1311,10 @@ impl Renderer {
             tile
         };
         let paged = tile(scissor.top).bottom < scissor.bottom;
-        let mesh_pool = inline_mode == Some(inline::Mode::Tessellation { pooled: true });
+        let mesh_pool = matches!(
+            inline_mode,
+            Some(inline::Mode::Tessellation { pooled: true, .. })
+        );
         let pool_groups = if mesh_pool {
             self.resident_mesh_group_limit()
         } else {
@@ -1589,7 +1620,8 @@ impl Renderer {
                 let buffers = [
                     (1, &primitive_page),
                     (4, &config),
-                    (0, pool.as_ref().unwrap_or(output)),
+                    pool.as_ref()
+                        .map_or((0, output), |pool| (RESIDENT_MESH_BINDING, pool)),
                     (6, vertex_count),
                 ];
                 bind(
@@ -1626,7 +1658,8 @@ impl Renderer {
                     (2, color_words),
                     (3, depth_words),
                     (4, tile_config.as_ref().unwrap_or(&config)),
-                    (0, pool.as_ref().unwrap_or(output)),
+                    pool.as_ref()
+                        .map_or((0, output), |pool| (RESIDENT_MESH_BINDING, pool)),
                 ];
                 let buffers = &standard_bindings[..5 - usize::from(inline_vertex && !mesh_pool)];
                 bind(

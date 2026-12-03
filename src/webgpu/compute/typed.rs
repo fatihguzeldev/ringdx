@@ -19,6 +19,7 @@ use wgpu::{
     util::DeviceExt,
 };
 
+mod atlas;
 mod atomic;
 pub(super) use atomic::RawCopyCache as RawAtomicTransferCache;
 pub(super) use atomic::TransferCache as AtomicTransferCache;
@@ -714,6 +715,10 @@ impl<'a> Inputs<'a> {
         pad: bool,
     ) -> u64 {
         let limit = renderer.limits.max_storage_textures_per_shader_stage;
+        let merges = textures.saturating_sub(limit);
+        if merges == 0 {
+            return 0;
+        }
         let layer_limit = renderer.limits.max_texture_array_layers as usize;
         let features = renderer.device.features();
         let candidate = |slot: usize, format: Format| {
@@ -726,6 +731,33 @@ impl<'a> Inputs<'a> {
                     .flags
                     .contains(Flags::STORAGE_READ_WRITE)
         };
+        if pad {
+            let views = std::array::from_fn(|slot| {
+                let format = formats[slot].filter(|&format| candidate(slot, format))?;
+                let images = self.views[slot].unwrap().images;
+                let image = &images[0];
+                Some(atlas::View {
+                    format: (format.0, format.storage_format()),
+                    width: image.width(),
+                    height: image.height(),
+                    layers: images.len(),
+                    texel_bytes: image.format().bytes_per_pixel(),
+                })
+            });
+            let Some((bytes, groups)) = atlas::pack(&views, layer_limit, merges) else {
+                return 0;
+            };
+            for group in groups {
+                let owner = group.trailing_zeros() as usize;
+                for (slot, format) in formats.iter_mut().enumerate() {
+                    if group & (1 << slot) != 0 {
+                        *format = format.map(|format| format.share(owner));
+                    }
+                }
+            }
+            *textures -= merges;
+            return bytes;
+        }
         let mut bytes = 0;
         let mut classified = 0u8;
         for first in 0..formats.len() {
@@ -749,7 +781,7 @@ impl<'a> Inputs<'a> {
                             && next.0 == format.0
                             && next.storage_format() == format.storage_format()
                     })
-                    && (pad || self.views[slot].unwrap().images[0].bounds() == extent)
+                    && self.views[slot].unwrap().images[0].bounds() == extent
                 {
                     members.push(slot);
                     classified |= 1 << slot;

@@ -385,6 +385,7 @@ async fn verify_dxgi_fullscreen_without_host(
         dxgi::{self, AdapterDesc, Factory},
         graphics::PointerWidth,
     };
+    const FEATURE_LEVEL: u32 = 0xb100;
     for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
         let factory = Factory::new(vec![AdapterDesc::new(7)]).map_err(js)?;
         let mut process = Process::new(factory);
@@ -409,14 +410,14 @@ async fn verify_dxgi_fullscreen_without_host(
         host.memory[handle..tail].copy_from_slice(&window.to_le_bytes()[..pointer_size]);
         // Request exclusive fullscreen at creation.
         host.memory[tail + 4..tail + 8].copy_from_slice(&1u32.to_le_bytes());
-        host.memory[232..240].copy_from_slice(bytemuck::bytes_of(&[0xb100u32, 0xb000]));
+        host.words(232, &[FEATURE_LEVEL]);
         let words = [
             0,
             DRIVER_HARDWARE,
             0,
             0,
             232,
-            2,
+            1,
             SDK_VERSION,
             descriptor as u32,
             16,
@@ -536,10 +537,10 @@ async fn verify_dxgi_fullscreen_without_host(
         let cleanup = if width == PointerWidth::Bits32 { 48 } else { 0 };
         if creation.value != ReturnValue::HResult(0)
             || creation.x86_stack_argument_bytes != cleanup
-            || host.memory[200..204] != 0xb000u32.to_le_bytes()
+            || host.memory[200..204] != FEATURE_LEVEL.to_le_bytes()
         {
             return Err(js(format!(
-                "combined windowed FL11_0 creation differed for {width:?}: {creation:?}"
+                "combined windowed FL11_1 creation differed for {width:?}: {creation:?}"
             )));
         }
         let swap = host.pointer(16).map_err(js)?;
@@ -577,9 +578,12 @@ async fn verify_dxgi_fullscreen_without_host(
             )
             .await
             .map_err(js)?;
-        if swap_device != device || host.pointer(224).map_err(js)? != device || level != 0xb000 {
+        if swap_device != device
+            || host.pointer(224).map_err(js)? != device
+            || level != u64::from(FEATURE_LEVEL)
+        {
             return Err(js(format!(
-                "combined FL11_0 creation changed device identity for {width:?}"
+                "combined FL11_1 creation changed device identity for {width:?}"
             )));
         }
         verify_swap_chain_shader_input(renderer, &mut process, &mut host, swap, extent, capture)

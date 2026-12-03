@@ -135,6 +135,7 @@ pub(super) fn format(image: &Image) -> Result<wgpu::TextureFormat, RenderError> 
                 | PixelFormat::Compressed(_)
                 | PixelFormat::PackedRgb(_)
                 | PixelFormat::Typed(_)
+                | PixelFormat::Video(_)
         ) || f.lockable_plane() =>
         {
             return Err(RenderError::Unsupported);

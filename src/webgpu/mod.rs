@@ -857,6 +857,9 @@ impl Render for Renderer {
     ) -> crate::graphics::modern::TextureSupport {
         use crate::graphics::modern::TextureSupport;
 
+        if let PixelFormat::Video(format) = format {
+            return video::texture_support(self, format);
+        }
         if format == PixelFormat::Typed(crate::graphics::TypedFormat::Rgb10A2XrBias) {
             return TextureSupport {
                 texture_2d: true,

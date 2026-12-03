@@ -37,6 +37,21 @@ impl VideoPlane {
         ]
     }
 
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn normalized(self) -> PixelFormat {
+        let format = match self.format {
+            PixelFormat::Typed(T::R8Uint) => T::R8Unorm,
+            PixelFormat::Typed(T::Rg8Uint) => T::Rg8Unorm,
+            PixelFormat::Typed(T::R16Uint) => T::R16Unorm,
+            PixelFormat::Typed(T::Rg16Uint) => T::Rg16Unorm,
+            PixelFormat::Typed(T::Rgba8Uint) => T::Rgba8Unorm,
+            PixelFormat::Typed(T::Rgba16Uint) => T::Rgba16Unorm,
+            PixelFormat::Typed(T::R32Uint) => T::Rgb10A2Unorm,
+            _ => unreachable!("VideoFormat only constructs unsigned video planes"),
+        };
+        PixelFormat::Typed(format)
+    }
+
     pub(crate) fn rectangle(self, rect: Rect) -> Option<Rect> {
         let x = self.horizontal_divisor;
         let y = self.vertical_divisor;

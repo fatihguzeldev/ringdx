@@ -1,5 +1,31 @@
-use super::{attachment, composite};
-use crate::graphics::{TypedFormat, VideoPresentation};
+use super::{Renderer, attachment, composite};
+use crate::graphics::{
+    Renderer as _, TypedFormat, VideoFormat, VideoPresentation, VideoView, modern::TextureSupport,
+};
+
+pub(super) fn texture_support(renderer: &Renderer, format: VideoFormat) -> TextureSupport {
+    let planes = (0..format.plane_count()).map(|index| {
+        let plane = format.plane(index).unwrap();
+        (
+            renderer.modern_texture_support(plane.format),
+            renderer.modern_texture_support(plane.normalized()),
+        )
+    });
+    let render_target = format.supports_view(VideoView::RenderTarget)
+        && planes.clone().all(|(raw, view)| raw.render_target && view.render_target);
+    TextureSupport {
+        texture_2d: planes.clone().all(|(raw, view)| raw.texture_2d && view.texture_2d),
+        shader_load: planes.clone().all(|(raw, view)| raw.shader_load && view.shader_load),
+        shader_sample: planes.clone().all(|(_, view)| view.shader_sample),
+        typed_uav_store: planes.clone().all(|(raw, view)| raw.typed_uav_store && view.typed_uav_store),
+        mip: format.supports_mips() && planes.clone().all(|(raw, view)| raw.mip && view.mip),
+        mip_autogen: format == VideoFormat::Ayuv && planes.clone().all(|(_, view)| view.mip_autogen),
+        render_target,
+        blendable: render_target && planes.clone().all(|(_, view)| view.blendable),
+        cpu_lockable: planes.clone().all(|(raw, view)| raw.cpu_lockable && view.cpu_lockable),
+        ..Default::default()
+    }
+}
 
 pub(super) struct VideoSource {
     pub luma: wgpu::TextureView,

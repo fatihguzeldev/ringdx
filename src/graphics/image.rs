@@ -65,7 +65,7 @@ pub enum PixelFormat {
 }
 
 impl PixelFormat {
-    /// Returns zero when storage is defined in compressed texel blocks.
+    /// Returns zero for block-encoded formats and video resource descriptors.
     pub const fn bytes_per_pixel(self) -> u32 {
         match self {
             Self::Compressed(_) | Self::PackedRgb(_) | Self::Video(_) => 0,
@@ -118,6 +118,10 @@ impl PixelFormat {
     }
 
     pub(crate) const fn row_bytes(self, width: u32) -> Option<u32> {
+        if matches!(self, Self::Video(_)) {
+            // Video resources allocate their physical planes as separate images.
+            return None;
+        }
         width
             .div_ceil(self.block_extent())
             .checked_mul(self.block_bytes())

@@ -152,7 +152,10 @@ impl Probe {
         Ok(())
     }
 
-    pub async fn verify_d3d11_pixel_uav(&mut self) -> Result<(), JsValue> {
+    pub async fn verify_d3d11_pixel_uav(
+        &mut self,
+        maps: &js_sys::Function,
+    ) -> Result<(), JsValue> {
         use ringdx::{
             direct3d11::{
                 BufferBind, BufferDesc, BufferLayout, BufferUsage, CpuAccess, Device, InputElement,
@@ -431,6 +434,57 @@ impl Probe {
             return Err(js(format!("RTV-less UAV draw should use viewport/scissor and ignore sample mask: {:?}", map.bytes())));
         }
         map.unmap().map_err(js)?;
+
+        let args = device
+            .create_indirect_buffer(
+                BufferDesc {
+                    byte_width: 16,
+                    bind: BufferBind::UNORDERED_ACCESS,
+                    usage: BufferUsage::Default,
+                },
+                Some(BufferLayout::Structured { stride: 4 }),
+                Some(bytemuck::bytes_of(&[0u32, 1, 0, 0])),
+            )
+            .map_err(js)?;
+        let count = device.create_buffer_unordered_access_view(&args, 0..1).map_err(js)?;
+        let producer = device
+            .create_compute_shader(&modern_shader_bytes::compute_add_structured_word(3))
+            .map_err(js)?;
+        context.set_compute_shader(Some(&producer)).map_err(js)?;
+        context.set_compute_unordered_access_view(0, Some(&count)).map_err(js)?;
+        context.dispatch(renderer, [1, 1, 1]).map_err(js)?;
+        context.set_compute_unordered_access_view(0, None).map_err(js)?;
+        let map_count = || maps.call0(&JsValue::UNDEFINED).map(|count| count.as_f64().unwrap());
+        for (origin, extent, clip, pixels) in [
+            (1., 3., 1, 9),
+            (0.75, 3.75, 1, 9),
+            (-0.25, 3.75, 0, 9),
+            (0.75, 3.75, 3, 1),
+        ] {
+            context
+                .set_viewport(Some(Viewport {
+                    x: origin, y: origin, width: extent, height: extent, near: 0., far: 1.,
+                }))
+                .map_err(js)?;
+            context.set_scissor_rect(Some(SignedRect::new(clip, clip, 5, 5))).map_err(js)?;
+            let reads = renderer.statistics().readbacks;
+            let requested = map_count()?;
+            context.draw_instanced_indirect_with_readback(renderer, &args, 0).await.map_err(js)?;
+            renderer.wait().await.map_err(js)?;
+            if renderer.statistics().readbacks != reads || map_count()? != requested {
+                return Err(js("RTV-less fractional viewport mapped opaque draw arguments"));
+            }
+            context.copy_buffer_with_renderer(renderer, &stage_buf, &memory).map_err(js)?;
+            let map = context.map_buffer_with_renderer(renderer, &stage_buf, MapMode::Read).await.map_err(js)?;
+            expected[5] += 7 * pixels;
+            if map.bytes().unwrap() != bytemuck::bytes_of(&expected) {
+                return Err(js(format!("RTV-less viewport origin={origin}, extent={extent}, scissor={clip}: wanted {pixels} fragments, got {:?}", map.bytes())));
+            }
+            map.unmap().map_err(js)?;
+            if renderer.statistics().readbacks != reads + 1 || map_count()? != requested + 1. {
+                return Err(js("Explicit fractional viewport observation did not map once"));
+            }
+        }
         let structured = device.create_storage_buffer(
             BufferDesc {byte_width: 64, bind: BufferBind::UNORDERED_ACCESS, usage: BufferUsage::Default},
             BufferLayout::Structured {stride: 4}, None,

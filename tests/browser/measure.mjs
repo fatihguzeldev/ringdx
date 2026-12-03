@@ -502,7 +502,6 @@ async function run() {
   await verify(candidate, "verify_d3d11_compact_packed_uav");
   await verify(candidate, "verify_d3d11_texture_uav_clears");
   await verifyLimitedAtomicPaging(setup);
-  await verify(candidate, "verify_d3d11_pixel_uav");
   await verify(candidate, "verify_d3d11_fenced_pixel_uav");
 
 
@@ -603,6 +602,7 @@ async function run() {
       }
     }
     await verify(candidate, "verify_opaque_buffer_render_targets", () => mapRequests);
+    await verify(candidate, "verify_d3d11_pixel_uav", () => mapRequests);
     await verify(candidate, "verify_opaque_layered_pixel_fences", () => mapRequests);
     await verify(candidate, "verify_stream_output_overflow_append", () => mapRequests);
     await verify(candidate, "verify_timestamp_queries", () => queryReads);

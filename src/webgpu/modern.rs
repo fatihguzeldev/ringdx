@@ -1265,6 +1265,9 @@ impl Renderer {
         let first_attachment = draw.attachments().next();
         let selects_viewport = draw.pipeline.selects_viewport();
         let measuring = !draw.pipeline_statistics.is_empty();
+        let v = draw.viewport;
+        let right = v.x + v.width;
+        let bottom = v.y + v.height;
         let bounds = first_attachment.map(Image::bounds).or_else(|| {
             (!draw.pipeline.pixel_uavs.is_empty()
                 || !draw.pipeline.pixel_storage_textures.is_empty()
@@ -1281,19 +1284,14 @@ impl Renderer {
                     // D3D11 §16.11 clips targetless rasterization to a 2D texture's
                     // maximum extent, even when the viewport extends beyond it.
                     let bound = |edge: f32| edge.clamp(0., 16_384.) as u32;
-                    let x = draw.viewport.x.floor();
-                    let y = draw.viewport.y.floor();
                     Rect {
-                        left: bound(x),
-                        top: bound(y),
-                        right: bound(x + draw.viewport.width.floor()),
-                        bottom: bound(y + draw.viewport.height.floor()),
+                        left: bound(v.x),
+                        top: bound(v.y),
+                        right: bound(right),
+                        bottom: bound(bottom),
                     }
                 })
         });
-        let v = draw.viewport;
-        let right = v.x + v.width;
-        let bottom = v.y + v.height;
         let scissor = bounds.map(|bounds| {
             if selects_viewport {
                 return super::software::regions_bounds(draw, bounds);

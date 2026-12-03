@@ -362,10 +362,11 @@ impl ImmediateContext {
         }
         let mut state = self.context_state().bindings.borrow_mut();
         if let Some(view) = view {
+            state.compute.texture_outputs.reserve_slot(slot)?;
             if state.om.unbind_texture(&view.1) {
                 state.discard_prepared();
             }
-            for previous in &mut state.compute.texture_outputs {
+            for previous in state.compute.texture_outputs.iter_mut() {
                 if previous
                     .as_ref()
                     .is_some_and(|previous| previous.overlaps(&view.1))
@@ -375,8 +376,11 @@ impl ImmediateContext {
             }
             state.unbind_for_compute_write(&view.1);
         }
-        state.compute.outputs[slot] = None;
-        state.compute.texture_outputs[slot] = view.map(|view| view.1.clone());
+        state.compute.outputs.set(slot, None);
+        state
+            .compute
+            .texture_outputs
+            .set(slot, view.map(|view| view.1.clone()));
         Ok(())
     }
 

@@ -5,6 +5,7 @@ use super::{
     sampling::{DRAW_RESOURCE_STAGES, SAMPLER_SLOTS, has_conditional_npot_wrap, resource_index},
     stage_index,
 };
+use crate::direct3d11::uav_slots::UavSlots;
 use crate::{
     direct3d11::shader::{arbitrary_input_count, component_type, shader_error},
     graphics::{
@@ -68,7 +69,7 @@ pub(super) struct PreparedDraw {
     rotating_srvs: Vec<(Rc<crate::direct3d11::texture::ViewState>, usize)>,
     keyed_resources: Vec<Rc<crate::dxgi::KeyedState>>,
     shader_resources: [Vec<Option<modern::StorageView>>; DRAW_RESOURCE_STAGES],
-    pixel_uavs: [Option<modern::StorageView>; super::om_uav::UAV_SLOTS],
+    pixel_uavs: UavSlots<modern::StorageView>,
     pixel_storage_textures: Vec<Option<modern::StorageTextureView>>,
     samplers: [[Option<modern::SamplerBinding>; SAMPLER_SLOTS]; DRAW_RESOURCE_STAGES],
     viewport: modern::Viewport,
@@ -527,14 +528,17 @@ impl ContextState {
                 }
             }
         }
-        let mut pixel_uavs = std::array::from_fn(|_| None);
-        let slots: &mut [Option<modern::StorageView>; super::om_uav::UAV_SLOTS] = &mut pixel_uavs;
+        let mut pixel_uavs = UavSlots::default();
         for usage in &pipeline.pixel_uavs {
             let counter = bindings
                 .pixel_shader
                 .as_ref()
                 .and_then(|shader| shader.program.unordered_access_counter(usage.slot));
-            slots[usage.slot as usize] = bindings.om.buffer_packet(*usage, counter)?;
+            if let Some(view) = bindings.om.buffer_packet(*usage, counter)? {
+                let slot = usage.slot as usize;
+                pixel_uavs.reserve_slot(slot)?;
+                pixel_uavs.set(slot, Some(view));
+            }
         }
         let mut pixel_storage_textures = Vec::new();
         for usage in &pipeline.pixel_storage_textures {

@@ -5,6 +5,7 @@ use crate::{
         compute::{TypedView, UavBinding},
         resources::BufferStorage,
         texture::ViewState,
+        uav_slots::UavSlots,
     },
     graphics::modern::{BufferMemory, StorageTextureView, StorageView},
     shaders::dxbc::{CounterUse, LEGACY_UAV_SLOTS, StorageUse},
@@ -32,14 +33,8 @@ pub(in crate::direct3d11) type OutputTargets<'a> = (
 pub(in crate::direct3d11) type OutputUavRange<'a> = (u32, &'a [OutputUavSlot<'a>]);
 type Counters = [Option<(BufferMemory, u32)>; UAV_SLOTS];
 
-#[derive(Clone)]
-pub(in crate::direct3d11) struct OutputUavs([Option<UavBinding>; UAV_SLOTS]);
-
-impl Default for OutputUavs {
-    fn default() -> Self {
-        Self(std::array::from_fn(|_| None))
-    }
-}
+#[derive(Clone, Default)]
+pub(in crate::direct3d11) struct OutputUavs(UavSlots<UavBinding>);
 
 impl ImmediateContext {
     pub(in crate::direct3d11) fn uav_slots(&self) -> usize {
@@ -56,7 +51,7 @@ impl ImmediateContext {
 
 impl OutputUavs {
     pub(super) fn unbind_offered(&mut self) {
-        for slot in &mut self.0 {
+        for slot in self.0.iter_mut() {
             if slot.as_ref().is_some_and(UavBinding::is_offered) {
                 *slot = None;
             }
@@ -65,7 +60,7 @@ impl OutputUavs {
 
     pub(in crate::direct3d11) fn unbind_buffer(&mut self, resource: &Rc<BufferStorage>) -> bool {
         let mut changed = false;
-        for slot in &mut self.0 {
+        for slot in self.0.iter_mut() {
             if slot
                 .as_ref()
                 .and_then(UavBinding::buffer_storage)
@@ -80,7 +75,7 @@ impl OutputUavs {
 
     pub(in crate::direct3d11) fn unbind_texture(&mut self, view: &TypedView) -> bool {
         let mut changed = false;
-        for slot in &mut self.0 {
+        for slot in self.0.iter_mut() {
             if matches!(slot, Some(UavBinding::Texture(bound)) if view.overlaps(bound)) {
                 *slot = None;
                 changed = true;
@@ -94,7 +89,7 @@ impl OutputUavs {
         image: &crate::graphics::Image,
     ) -> bool {
         let mut changed = false;
-        for slot in &mut self.0 {
+        for slot in self.0.iter_mut() {
             if matches!(slot, Some(UavBinding::Texture(bound)) if bound.covers(image)) {
                 *slot = None;
                 changed = true;
@@ -108,7 +103,7 @@ impl OutputUavs {
         usage: StorageUse,
         counter: Option<CounterUse>,
     ) -> Result<Option<StorageView>> {
-        match &self.0[usage.slot as usize] {
+        match self.0.get(usage.slot as usize).and_then(Option::as_ref) {
             Some(UavBinding::Buffer(view)) => view.packet(usage.kind, counter).map(Some),
             Some(UavBinding::Texture(_)) => Err(Error::INVALID_CALL),
             None => Ok(None),
@@ -116,7 +111,7 @@ impl OutputUavs {
     }
 
     pub(super) fn texture_packet(&self, slot: u32) -> Result<Option<StorageTextureView>> {
-        match &self.0[slot as usize] {
+        match self.0.get(slot as usize).and_then(Option::as_ref) {
             Some(UavBinding::Texture(view)) => Ok(Some(view.packet())),
             Some(UavBinding::Buffer(_)) => Err(Error::INVALID_CALL),
             None => Ok(None),
@@ -124,7 +119,7 @@ impl OutputUavs {
     }
 
     pub(super) fn keyed_texture(&self, slot: usize) -> Option<&Rc<crate::dxgi::KeyedState>> {
-        match self.0[slot].as_ref()? {
+        match self.0.get(slot)?.as_ref()? {
             UavBinding::Texture(view) => view.keyed_state(),
             UavBinding::Buffer(_) => None,
         }
@@ -186,7 +181,7 @@ impl ImmediateContext {
         if let Some((targets, depth)) = targets {
             self.validate_render_target_slots(targets, depth)?;
         }
-        let mut outputs: [Option<UavBinding>; UAV_SLOTS] = std::array::from_fn(|_| None);
+        let mut outputs: UavSlots<UavBinding> = UavSlots::default();
         let mut counters: Counters = std::array::from_fn(|_| None);
         if let Some((start, views)) = uavs {
             if !views.is_empty() {
@@ -208,8 +203,9 @@ impl ImmediateContext {
                     return Err(Error::INVALID_CALL);
                 }
                 let index = start + index;
-                if outputs[..index]
+                if outputs
                     .iter()
+                    .take(index)
                     .flatten()
                     .any(|other| view.overlaps(other))
                     || targets.is_some_and(|(targets, depth)| {
@@ -226,7 +222,8 @@ impl ImmediateContext {
                 if slot.initial_count != u32::MAX {
                     counters[index] = view.counter().map(|memory| (memory, slot.initial_count));
                 }
-                outputs[index] = Some(view);
+                outputs.reserve_slot(index)?;
+                outputs.set(index, Some(view));
             }
         }
         reset_counters(counters)?;
@@ -321,8 +318,18 @@ impl ImmediateContext {
                     bound.compute.unbind_conflicting_texture(view);
                 }
             }
-            for (slot, desired) in bound.om.0.iter_mut().zip(outputs) {
-                changed |= replace(slot, desired, UavBinding::same_view);
+            let previous = &bound.om.0;
+            let same = previous.len() == outputs.len()
+                && previous.iter().zip(outputs.iter()).all(|(previous, next)| {
+                    match (previous, next) {
+                        (None, None) => true,
+                        (Some(previous), Some(next)) => previous.same_view(next),
+                        _ => false,
+                    }
+                });
+            if !same {
+                bound.om.0 = outputs;
+                changed = true;
             }
         }
         if changed {

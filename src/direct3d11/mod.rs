@@ -41,6 +41,7 @@ mod state_cache;
 mod stream_output;
 mod tessellation;
 mod texture;
+mod uav_slots;
 pub use crate::{
     graphics::{PipelineStatistics, StreamOutputStatistics, modern::Adjacency},
     shaders::dxbc::CounterMode as UavCounter,

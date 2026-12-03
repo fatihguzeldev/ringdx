@@ -5,6 +5,7 @@ use super::{
     resources::BufferStorage,
     shader::shader_error,
     texture::ViewState,
+    uav_slots::UavSlots,
 };
 use crate::{
     graphics::{
@@ -22,7 +23,6 @@ pub use typed::TextureUnorderedAccessView;
 pub(super) use typed::TypedView;
 
 const RESOURCES: usize = 128;
-const OUTPUTS: usize = dxbc::UAV_SLOTS;
 const CONSTANTS: usize = 14;
 const SAMPLERS: usize = 16;
 
@@ -295,25 +295,13 @@ impl ShaderResource {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub(super) struct ComputeBindings {
     pub(super) shader: Option<BoundShader<dxbc::ComputeShader>>,
     resources: Vec<Option<ShaderResource>>,
     samplers: [Option<Rc<SamplerBinding>>; SAMPLERS],
-    outputs: [Option<Rc<View>>; OUTPUTS],
-    texture_outputs: [Option<Rc<typed::TypedView>>; OUTPUTS],
-}
-
-impl Default for ComputeBindings {
-    fn default() -> Self {
-        Self {
-            shader: None,
-            resources: Vec::new(),
-            samplers: Default::default(),
-            outputs: std::array::from_fn(|_| None),
-            texture_outputs: std::array::from_fn(|_| None),
-        }
-    }
+    outputs: UavSlots<Rc<View>>,
+    texture_outputs: UavSlots<Rc<typed::TypedView>>,
 }
 
 impl ComputeBindings {
@@ -323,12 +311,12 @@ impl ComputeBindings {
                 *slot = None;
             }
         }
-        for slot in &mut self.outputs {
+        for slot in self.outputs.iter_mut() {
             if slot.as_ref().is_some_and(|view| view.storage.is_offered()) {
                 *slot = None;
             }
         }
-        for slot in &mut self.texture_outputs {
+        for slot in self.texture_outputs.iter_mut() {
             if slot.as_ref().is_some_and(|view| view.is_offered()) {
                 *slot = None;
             }
@@ -342,7 +330,7 @@ impl ComputeBindings {
                 *input = None;
             }
         }
-        for output in &mut self.outputs {
+        for output in self.outputs.iter_mut() {
             if output
                 .as_ref()
                 .is_some_and(|view| Rc::ptr_eq(&view.storage, resource))
@@ -361,7 +349,7 @@ impl ComputeBindings {
     }
 
     pub(super) fn unbind_texture_output_image(&mut self, image: &crate::graphics::Image) {
-        for output in &mut self.texture_outputs {
+        for output in self.texture_outputs.iter_mut() {
             if output.as_ref().is_some_and(|view| view.covers(image)) {
                 *output = None;
             }
@@ -369,7 +357,7 @@ impl ComputeBindings {
     }
 
     pub(super) fn unbind_attachment_output(&mut self, attachment: &AttachmentState) {
-        for output in &mut self.texture_outputs {
+        for output in self.texture_outputs.iter_mut() {
             if output
                 .as_ref()
                 .is_some_and(|view| view.overlaps_attachment(attachment))
@@ -380,7 +368,7 @@ impl ComputeBindings {
     }
 
     pub(super) fn unbind_conflicting_texture(&mut self, target: &typed::TypedView) {
-        for output in &mut self.texture_outputs {
+        for output in self.texture_outputs.iter_mut() {
             if output.as_ref().is_some_and(|view| target.overlaps(view)) {
                 *output = None;
             }
@@ -780,6 +768,7 @@ impl ImmediateContext {
         }
         let mut state = self.context_state().bindings.borrow_mut();
         if let Some(view) = view {
+            state.compute.outputs.reserve_slot(slot)?;
             state.unbind_input_buffer(&view.1.storage);
             state.unbind_stream_output(&view.1.storage);
             state.unbind_buffer_attachments(&view.1.storage);
@@ -801,8 +790,8 @@ impl ImmediateContext {
                 }
             }
         }
-        compute.texture_outputs[slot] = None;
-        compute.outputs[slot] = view.map(|view| view.1.clone());
+        compute.texture_outputs.set(slot, None);
+        compute.outputs.set(slot, view.map(|view| view.1.clone()));
         Ok(view
             .and_then(|view| view.1.counter.as_ref())
             .filter(|_| initial_count != u32::MAX)
@@ -1004,55 +993,61 @@ impl ImmediateContext {
             }
         }
         let mut shader_resources = std::array::from_fn::<_, RESOURCES, _>(|_| None);
-        let mut unordered_access = std::array::from_fn::<_, OUTPUTS, _>(|_| None);
+        let mut unordered_access = UavSlots::default();
         for reflected in shader.storage_buffers() {
             let slot = reflected.slot as usize;
-            let (view, target) = match reflected.access {
-                dxbc::StorageAccess::ReadOnly => (
-                    match compute.resources.get(slot).and_then(Option::as_ref) {
+            match reflected.access {
+                dxbc::StorageAccess::ReadOnly => {
+                    let view = match compute.resources.get(slot).and_then(Option::as_ref) {
                         Some(ShaderResource::Buffer(view)) => Some(view),
                         Some(ShaderResource::Texture(_)) => return Err(Error::INVALID_CALL),
                         None => None,
-                    },
-                    &mut shader_resources[slot],
-                ),
+                    };
+                    shader_resources[slot] = view
+                        .map(|view| view.packet(reflected.kind, None))
+                        .transpose()?;
+                }
                 dxbc::StorageAccess::ReadWrite => {
-                    if compute.texture_outputs[slot].is_some() {
+                    if compute
+                        .texture_outputs
+                        .get(slot)
+                        .is_some_and(Option::is_some)
+                    {
                         return Err(Error::INVALID_CALL);
                     }
-                    (compute.outputs[slot].as_ref(), &mut unordered_access[slot])
+                    if let Some(view) = compute.outputs.get(slot).and_then(Option::as_ref) {
+                        let counter = shader
+                            .counters()
+                            .iter()
+                            .find(|counter| counter.slot == reflected.slot)
+                            .copied();
+                        unordered_access.reserve_slot(slot)?;
+                        unordered_access.set(slot, Some(view.packet(reflected.kind, counter)?));
+                    }
                 }
-            };
-            let counter = if reflected.access == dxbc::StorageAccess::ReadWrite {
-                shader
-                    .counters()
-                    .iter()
-                    .find(|counter| counter.slot == reflected.slot)
-                    .copied()
-            } else {
-                None
-            };
-            *target = view
-                .map(|view| view.packet(reflected.kind, counter))
-                .transpose()?;
+            }
         }
-        let mut storage_textures = [None; OUTPUTS];
+        let mut storage_textures = UavSlots::default();
         for binding in shader.storage_textures() {
             let slot = binding.slot as usize;
-            if compute.outputs[slot].is_some() {
+            if compute.outputs.get(slot).is_some_and(Option::is_some) {
                 return Err(Error::INVALID_CALL);
             }
-            if let Some(view) = &compute.texture_outputs[slot] {
+            if let Some(view) = compute.texture_outputs.get(slot).and_then(Option::as_ref) {
                 if view
                     .keyed_state()
                     .is_some_and(|keyed| !keyed.allows(self.0.context_state()))
                 {
                     return Err(Error::INVALID_CALL);
                 }
-                storage_textures[slot] = Some(StorageTexture {
-                    images: &view.images,
-                    dimension: view.dimension,
-                });
+                storage_textures.reserve_slot(slot)?;
+                storage_textures.set(
+                    slot,
+                    Some(StorageTexture {
+                        images: &view.images,
+                        dimension: view.dimension,
+                    }),
+                );
             }
         }
         let mut textures = Vec::new();

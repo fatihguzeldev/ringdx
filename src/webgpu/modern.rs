@@ -311,9 +311,33 @@ impl State {
         self.pipelines.len()
     }
 
+    pub(super) fn evict_uniform_buffer(&mut self, memory: &BufferMemory, buffer: &wgpu::Buffer) {
+        self.uniforms.evict_ranged_buffer(buffer);
+        self.retain_uniform_bindings(|bindings| !bindings.references_buffer(memory));
+    }
+
+    pub(super) fn trim_uniform_bindings(&mut self) {
+        self.uniforms.clear_ranged_bindings();
+        self.retain_uniform_bindings(|_| false);
+    }
+
+    fn retain_uniform_bindings(&mut self, keep: impl Fn(&uniforms::Bindings) -> bool) {
+        self.uniforms.retain_recent_bindings(&keep);
+        for recent in &mut self.recent {
+            if recent
+                .as_ref()
+                .and_then(|bindings| bindings.uniforms.as_ref())
+                .is_some_and(|bindings| !keep(bindings))
+            {
+                *recent = None;
+            }
+        }
+    }
+
     pub(super) fn prune_bindings(&mut self) {
         self.texture_cache.retain(textures::Bindings::live);
-        self.uniforms.prune_bindings();
+        self.uniforms
+            .retain_recent_bindings(uniforms::Bindings::live);
         self.packed.prune();
         for recent in &mut self.recent {
             if recent.as_ref().is_some_and(|entry| {

@@ -2,7 +2,7 @@ use super::Renderer;
 use crate::{
     graphics::{
         RenderError,
-        modern::{BufferData, ConstantBuffer, Draw, Pipeline, WeakBufferMemory},
+        modern::{BufferData, BufferMemory, ConstantBuffer, Draw, Pipeline, WeakBufferMemory},
     },
     shaders::ShaderStage,
 };
@@ -360,6 +360,13 @@ impl Bindings {
         self.bound.iter().flatten().all(Source::live)
     }
 
+    pub(super) fn references_buffer(&self, memory: &BufferMemory) -> bool {
+        self.bound
+            .iter()
+            .flatten()
+            .any(|source| matches!(source, Source::Device { owner, .. } if owner.refers_to(memory)))
+    }
+
     pub(super) fn matches(&self, draw: &Draw<'_>) -> bool {
         self.bound
             .iter()
@@ -373,12 +380,25 @@ impl Bindings {
 }
 
 impl Cache {
-    pub(super) fn prune_bindings(&mut self) {
+    pub(super) fn retain_recent_bindings(&mut self, keep: impl Fn(&Bindings) -> bool) {
         for entry in &mut self.groups {
-            if entry.as_ref().is_some_and(|(_, binding)| !binding.live()) {
+            if entry.as_ref().is_some_and(|(_, binding)| !keep(binding)) {
                 *entry = None;
             }
         }
+    }
+
+    pub(super) fn evict_ranged_buffer(&mut self, buffer: &wgpu::Buffer) {
+        self.ranged_groups.retain(|group, _| {
+            group
+                .bindings
+                .iter()
+                .all(|binding| binding.buffer != *buffer)
+        });
+    }
+
+    pub(super) fn clear_ranged_bindings(&mut self) {
+        self.ranged_groups.clear();
     }
 
     fn upload(

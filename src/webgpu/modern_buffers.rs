@@ -132,9 +132,10 @@ impl Renderer {
     ) -> Result<()> {
         self.live()?;
         self.flush()?;
-        self.modern_buffers.entries.remove(&memory.id());
-        if let Some(cursor) = cursor {
-            self.modern_buffers.entries.remove(&cursor.id());
+        for memory in std::iter::once(memory).chain(cursor) {
+            if let Some(resident) = self.modern_buffers.entries.remove(&memory.id()) {
+                self.modern.evict_uniform_buffer(memory, &resident.buffer);
+            }
         }
         Ok(())
     }

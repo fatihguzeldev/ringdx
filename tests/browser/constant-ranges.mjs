@@ -39,7 +39,7 @@ async function run() {
     [GPUCommandEncoder.prototype, "beginComputePass", "computePasses"],
     [GPUBuffer.prototype, "mapAsync", "mapRequests"],
   ];
-  const counters = Array.from({ length: 5 }, () => ({
+  const counters = Array.from({ length: 6 }, () => ({
     ...Object.fromEntries(operations.map(([, , key]) => [key, 0])),
     bufferBytesCopied: 0,
     textureBytesCopied: 0,
@@ -98,6 +98,10 @@ async function run() {
     probe.free();
   }
   if (errors.length) throw Error(errors.join("\n"));
+  const afterTrim = counters[5];
+  if (afterTrim.constantBindGroups !== 1 || afterTrim.uploadBytes || afterTrim.mapRequests) {
+    throw Error(`Expected one binding recreation after Trim: ${JSON.stringify(afterTrim)}`);
+  }
   const draws = 10_000;
   const scenarios = ["fixed", "rotating-16-ranges"].map((name, mode) => {
     const counts = counters[mode];

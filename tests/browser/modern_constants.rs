@@ -483,6 +483,14 @@ impl Probe {
             context.draw(renderer, 3, 0).map_err(js)?;
             verify(renderer, expected).await?;
         }
+
+        device.dxgi_device().trim(renderer).map_err(js)?;
+        phase.call1(&JsValue::UNDEFINED, &JsValue::from(5))?;
+        context.draw(renderer, 3, 0).map_err(js)?;
+        context.draw(renderer, 3, 0).map_err(js)?;
+        renderer.wait().await.map_err(js)?;
+        phase.call1(&JsValue::UNDEFINED, &JsValue::from(-1))?;
+        verify(renderer, [0, 0, 255, 255]).await?;
         Ok(samples)
     }
 }

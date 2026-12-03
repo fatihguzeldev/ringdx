@@ -41,6 +41,11 @@ impl WeakBufferMemory {
     pub fn is_live(&self) -> bool {
         self.0.strong_count() != 0
     }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn refers_to(&self, memory: &BufferMemory) -> bool {
+        std::ptr::eq(self.0.as_ptr(), Rc::as_ptr(&memory.0))
+    }
 }
 
 impl BufferMemory {

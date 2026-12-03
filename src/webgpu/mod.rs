@@ -1415,6 +1415,7 @@ impl Render for Renderer {
         self.vertex_stream = Default::default();
         self.index_stream = Default::default();
         self.prepared_slots = Default::default();
+        self.modern.trim_uniform_bindings();
         self.compact()
     }
     fn write_depth_plane(

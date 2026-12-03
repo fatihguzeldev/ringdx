@@ -54,6 +54,7 @@ pub(super) struct State {
     buffer_srvs: [Option<wgpu::Buffer>; 6],
     paged_buffer_srvs: [Option<capture_buffers::Paged>; 6],
     commands: Vec<Command>,
+    extra_ordered_passes: u32,
     statistics: Option<wgpu::ComputePipeline>,
 }
 
@@ -221,7 +222,10 @@ impl Renderer {
             return Ok(());
         }
         validate(dispatch, &self.limits)?;
-        if self.compute.commands.is_empty() || self.compute.commands.len() >= 16_384 {
+        if self.compute.commands.is_empty()
+            || self.compute.commands.len() >= 16_384
+            || u64::from(self.compute.extra_ordered_passes) >= ORDERED_PASSES_PER_COMMAND
+        {
             self.flush()?;
         }
 
@@ -230,6 +234,7 @@ impl Renderer {
             .commands
             .try_reserve(1)
             .map_err(|_| RenderError::OutOfMemory)?;
+        self.compute.extra_ordered_passes += command.passes() - 1;
         self.compute.commands.push(command);
         for &storage in dispatch.shader.storage_buffers() {
             if storage.access == StorageAccess::ReadWrite
@@ -663,7 +668,7 @@ impl Renderer {
         let mut encoder = self.device.create_command_encoder(&Default::default());
         let mut queued = self.compute.commands.iter().peekable();
         while let Some(command) = queued.peek() {
-            if command.requires_transfers() {
+            if command.needs_separate_passes() {
                 queued.next().unwrap().encode(&mut encoder);
                 continue;
             }
@@ -675,7 +680,7 @@ impl Renderer {
             let mut group = None;
             let mut resources = None;
             let mut typed_group = None;
-            while let Some(command) = queued.next_if(|command| !command.requires_transfers()) {
+            while let Some(command) = queued.next_if(|command| !command.needs_separate_passes()) {
                 if pipeline != Some(&command.pipeline) {
                     pass.set_pipeline(&command.pipeline);
                     pipeline = Some(&command.pipeline);
@@ -712,6 +717,7 @@ impl Renderer {
         }
         self.queue.submit([encoder.finish()]);
         self.compute.commands.clear();
+        self.compute.extra_ordered_passes = 0;
     }
 
     pub(super) fn compute_uniform(
@@ -774,7 +780,7 @@ impl Renderer {
 }
 
 impl Command {
-    fn requires_transfers(&self) -> bool {
+    fn needs_separate_passes(&self) -> bool {
         self.counters.is_some()
             || self
                 .coherent_groups
@@ -806,11 +812,7 @@ impl Command {
         if let Some(counters) = &self.counters {
             counters.transfer(encoder, true);
         }
-        let passes = self
-            .coherent_groups
-            .as_ref()
-            .map_or(1, |groups| groups.passes);
-        for range in 0..passes {
+        for range in 0..self.passes() {
             let mut pass = encoder.begin_compute_pass(&Default::default());
             pass.set_pipeline(&self.pipeline);
             self.bind_arguments(&mut pass, range);
@@ -836,6 +838,12 @@ impl Command {
         if let Some(typed) = &self.typed {
             typed.resources.copy_out(encoder);
         }
+    }
+
+    fn passes(&self) -> u32 {
+        self.coherent_groups
+            .as_ref()
+            .map_or(1, |groups| groups.passes)
     }
 
     fn bind_arguments(&self, pass: &mut wgpu::ComputePass<'_>, range: u32) {

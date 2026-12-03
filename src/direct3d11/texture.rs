@@ -2,7 +2,7 @@ use super::{Device, Error, FeatureLevel, ImmediateContext, Result, Texture2D, Te
 use crate::{
     dxgi,
     graphics::{
-        CompressedFormat, Image, ImageError, PixelFormat, Rect, Renderer, TypedFormat,
+        CompressedFormat, Image, ImageError, PixelFormat, Rect, Renderer, TypedFormat, VideoFormat,
         modern::{SamplePattern, TextureDimension},
     },
 };
@@ -21,6 +21,7 @@ mod mapping;
 pub(super) use mapping::DeferredVolumeMapping;
 pub use mapping::{TextureMapping, VolumeMapping};
 mod transfer;
+mod video;
 mod view;
 mod volume;
 pub use depth::{DepthStencilView, DepthTextureFormat};
@@ -36,6 +37,7 @@ impl TextureBind {
     pub const RENDER_TARGET: Self = Self(0x20);
     pub const DEPTH_STENCIL: Self = Self(0x40);
     pub const UNORDERED_ACCESS: Self = Self(0x80);
+    pub const DECODER: Self = Self(0x200);
 
     pub fn contains(self, flags: Self) -> bool {
         self.0 & flags.0 == flags.0
@@ -533,6 +535,9 @@ impl Device {
             0
         };
         match desc.format {
+            PixelFormat::Video(video) => {
+                Self::validate_video_texture(desc, video, dimension, samples, pattern)?;
+            }
             format
                 if format.rgba8_target()
                     && (!cube
@@ -611,10 +616,21 @@ impl Device {
             dimension,
             layers,
         };
+        let planes = match desc.format {
+            PixelFormat::Video(format) => format.plane_count(),
+            _ => 1,
+        };
         allocation
             .levels
-            .try_reserve_exact((desc.mip_levels * layers) as usize)
+            .try_reserve_exact((desc.mip_levels * layers) as usize * planes)
             .map_err(|_| Error::OUT_OF_MEMORY)?;
+        if let PixelFormat::Video(format) = desc.format {
+            allocation.allocate_video_planes(format, initial)?;
+            return Ok(Texture2D {
+                device: self.clone(),
+                storage: TextureStorage::Owned(Rc::new(allocation)),
+            });
+        }
         for mip in 0..desc.mip_levels {
             let width = (desc.width >> mip).max(1);
             let height = (desc.height >> mip).max(1);

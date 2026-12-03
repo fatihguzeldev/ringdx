@@ -769,6 +769,20 @@ impl Descriptor {
         for (index, desc) in descs.chunks_exact(stride).enumerate() {
             let mip = index as u32 % mips;
             let [width, height, depth] = size.map(|x| (x >> mip).max(1));
+            if let PixelFormat::Video(format) = format {
+                let pitch = memory::at_u32(desc, pointer);
+                let size = format
+                    .data_size(width, height, pitch)
+                    .ok_or(Error::INVALID_ARGUMENT)?;
+                let data =
+                    memory::read_vec(host, memory::at_pointer(host, desc, 0), size as usize)?;
+                levels.push(InitialData {
+                    bytes: data,
+                    row_pitch: pitch,
+                    slice_pitch: size,
+                });
+                continue;
+            }
             let row = format.row_bytes(width).ok_or(Error::INVALID_ARGUMENT)?;
             let rows = format.rows(height);
             let supplied_row = memory::at_u32(desc, pointer);

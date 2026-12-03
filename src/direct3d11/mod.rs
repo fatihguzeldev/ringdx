@@ -326,10 +326,20 @@ impl Texture2D {
     }
 
     pub fn dimensions(&self) -> (u32, u32) {
+        if let TextureStorage::Owned(owned) = &self.storage
+            && matches!(owned.desc.format, PixelFormat::Video(_))
+        {
+            return (owned.desc.width, owned.desc.height);
+        }
         (self.image().width(), self.image().height())
     }
 
     pub fn format(&self) -> PixelFormat {
+        if let TextureStorage::Owned(owned) = &self.storage
+            && matches!(owned.desc.format, PixelFormat::Video(_))
+        {
+            return owned.desc.format;
+        }
         self.image().format()
     }
 

@@ -9,8 +9,8 @@ use crate::{
         programmable::Assembly,
     },
     shaders::dxbc::{
-        GeometryOutput, Input, PixelBufferArena, RESIDENT_STAGE_SRV_BASES, Shader, ShaderError,
-        Stage, StorageAccess, SystemValue, tokens::Step,
+        GeometryInput, GeometryOutput, Input, PixelBufferArena, RESIDENT_STAGE_SRV_BASES, Shader,
+        ShaderError, Stage, StorageAccess, SystemValue, tokens::Step,
     },
 };
 use std::fmt::Write;
@@ -99,7 +99,7 @@ pub(in crate::shaders::dxbc) fn stream_output(
         .into_iter()
         .flatten()
         .next()?;
-    if matches!(input, InputTopology::Patch(_))
+    if !accepts_patch_input(geometry, input)
         || (!fetch && !demand_vertex_has_only_ids(vertex))
         || !demand_stage_has_no_storage(vertex)
         || !demand_stage_has_no_storage(geometry)
@@ -193,8 +193,17 @@ fn finish_stream_output(result: &mut String, fetch: bool) {
     result.push_str(include_str!("geometry_stream_demand.wgsl"));
 }
 
+fn accepts_patch_input(geometry: &Shader, input: InputTopology) -> bool {
+    match input {
+        InputTopology::Patch(points) => {
+            geometry.program.geometry.input == Some(GeometryInput::Patch(points))
+        }
+        _ => true,
+    }
+}
+
 fn eligible(geometry: &Shader, input: InputTopology) -> bool {
-    !matches!(input, InputTopology::Patch(_))
+    accepts_patch_input(geometry, input)
         && geometry.program.geometry.outputs[1..]
             .iter()
             .all(Option::is_none)
@@ -214,7 +223,7 @@ pub(in crate::shaders::dxbc) fn supports_resident_geometry(
     topology: InputTopology,
     stream: u8,
 ) -> bool {
-    !matches!(topology, InputTopology::Patch(_))
+    accepts_patch_input(geometry, topology)
         && geometry.program.geometry.outputs[usize::from(stream)].is_some()
         && supports_raster_resources(geometry)
 }

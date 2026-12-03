@@ -314,6 +314,117 @@ impl Probe {
         Ok(())
     }
 
+    pub async fn verify_opaque_geometry_patches(&mut self, map_requests: &js_sys::Function) -> Result<(), JsValue> {
+        use ringdx::{
+            direct3d11::{BufferBind, BufferDesc, BufferLayout, BufferUsage, CpuAccess, Device, InputElement, MapMode,
+                StreamOutputElement, StreamOutputTarget, Texture2DDesc, TextureBind, TextureUsage},
+            dxgi::{AdapterDesc, Factory},
+            graphics::{Cull, modern::{VertexFormat, Viewport}, programmable::IndexWidth},
+        };
+        let renderer = &mut self.renderer;
+        let factory = Factory::new(vec![AdapterDesc::new(282)]).map_err(js)?;
+        let device = Device::new(factory.enum_adapter(0).map_err(js)?, renderer);
+        let context = device.immediate_context();
+        let vertex = device.create_vertex_shader(&modern_shader_bytes::geometry_vertex_shader()).map_err(js)?;
+        let pixel = device.create_pixel_shader(&modern_shader_bytes::flat_pixel_shader()).map_err(js)?;
+        let input = device.create_input_layout(&[
+            InputElement { semantic: "POSITION", semantic_index: 0, slot: 0, offset: 0, format: VertexFormat::Float3, per_instance: false },
+            InputElement { semantic: "COLOR", semantic_index: 0, slot: 0, offset: 12, format: VertexFormat::Float4, per_instance: false },
+        ], &vertex).map_err(js)?;
+        context.set_vertex_shader(Some(&vertex)).map_err(js)?;
+        context.set_pixel_shader(Some(&pixel)).map_err(js)?;
+        context.set_input_layout(Some(&input)).map_err(js)?;
+        context.set_cull_mode(Cull::None).map_err(js)?;
+        context.set_viewport(Some(Viewport {x: 0., y: 0., width: 8., height: 8., near: 0., far: 1.})).map_err(js)?;
+        let desc = Texture2DDesc { width: 8, height: 8, mip_levels: 1, format: PixelFormat::Abgr8888,
+            bind: TextureBind::RENDER_TARGET, usage: TextureUsage::Default };
+        let image = device.create_texture_2d(desc, None).map_err(js)?;
+        let target = device.create_render_target_view(&image).map_err(js)?;
+        let pixels = device.create_texture_2d(Texture2DDesc { bind: TextureBind(0),
+            usage: TextureUsage::Staging(CpuAccess::Read), ..desc }, None).map_err(js)?;
+        let feedback_desc = BufferDesc { byte_width: 12, bind: BufferBind::STREAM_OUTPUT, usage: BufferUsage::Default };
+        let output = device.create_buffer(feedback_desc, None).map_err(js)?;
+        let staging = device.create_buffer(BufferDesc { bind: BufferBind(0),
+            usage: BufferUsage::Staging(CpuAccess::Read), ..feedback_desc }, None).map_err(js)?;
+        let immutable = |bytes: &[u8], bind| device.create_buffer(BufferDesc {
+            byte_width: bytes.len() as u32, bind, usage: BufferUsage::Immutable,
+        }, Some(bytes)).map_err(js);
+        let maps = || map_requests.call0(&JsValue::UNDEFINED).map(|value| value.as_f64());
+        for (points, indexed, raster) in [(5u8, false, true), (32, true, true), (32, true, false)] {
+            let bytecode = modern_shader_bytes::geometry_shader_for_patch(u32::from(points));
+            let geometry = device.create_geometry_shader_with_stream_output(&bytecode, &[
+                StreamOutputElement { semantic: Some("COLOR"), semantic_index: 0, first_component: 0, components: 1, output_slot: 0 },
+            ], &[4], raster).map_err(js)?;
+            context.set_geometry_shader(Some(&geometry)).map_err(js)?;
+            context.set_patch_topology(Some(points)).map_err(js)?;
+            context.set_render_target(raster.then_some(&target)).map_err(js)?;
+            let mut controls = [[10f32, 10., 0.5, 1., 0., 0., 1.]; 32];
+            controls[0] = [-1., 1., 0.5, 1., 0., 0., 1.];
+            controls[1] = [0., 1., 0.5, 1., 0., 0., 1.];
+            controls[usize::from(points)-1] = [-1., -1., 0.5, 1., 0., 0., 1.];
+            let vertices = immutable(bytemuck::bytes_of(&controls), BufferBind::VERTEX)?;
+            context.set_vertex_buffer(0, Some(&vertices), 28, 0).map_err(js)?;
+            let indices: Vec<_> = [99u16, u16::MAX].into_iter().chain(0..u16::from(points)).collect();
+            let indices = immutable(bytemuck::cast_slice(&indices), BufferBind::INDEX)?;
+            context.set_index_buffer(indexed.then_some(&indices), IndexWidth::U16, 0).map_err(js)?;
+            let words = [0u32, 1, u32::from(indexed), 0, 0];
+            let arguments = device.create_indirect_buffer(BufferDesc {
+                byte_width: if indexed { 20 } else { 16 }, bind: BufferBind::UNORDERED_ACCESS, usage: BufferUsage::Default,
+            }, Some(BufferLayout::Structured { stride: 4 }), Some(bytemuck::cast_slice(&words[..4 + usize::from(indexed)]))).map_err(js)?;
+            let count = device.create_buffer_unordered_access_view(&arguments, 0..1).map_err(js)?;
+            let producer = device.create_compute_shader(&modern_shader_bytes::compute_add_structured_word(u32::from(points) + u32::from(indexed))).map_err(js)?;
+            context.set_compute_shader(Some(&producer)).map_err(js)?;
+            context.set_compute_unordered_access_view(0, Some(&count)).map_err(js)?;
+            context.dispatch(renderer, [1, 1, 1]).map_err(js)?;
+            context.set_compute_unordered_access_view(0, None).map_err(js)?;
+            context.clear_render_target_view(renderer, &target, [0., 0., 1., 1.]).map_err(js)?;
+            context.set_stream_output_targets(&[Some(StreamOutputTarget { buffer: &output, offset: 0 })]).map_err(js)?;
+            let stream = device.create_stream_output_statistics(None).map_err(js)?;
+            let pipeline = device.create_pipeline_statistics_query().map_err(js)?;
+            context.begin_stream_output_statistics(&stream).map_err(js)?;
+            context.begin_pipeline_statistics(&pipeline).map_err(js)?;
+            let reads = renderer.statistics().readbacks;
+            let before = maps()?;
+            if indexed {
+                context.draw_indexed_instanced_indirect_with_readback(renderer, &arguments, 0).await
+            } else {
+                context.draw_instanced_indirect_with_readback(renderer, &arguments, 0).await
+            }.map_err(|error| js(format!("Untessellated opaque geometry patch {points}: {error:?}")))?;
+            context.end_stream_output_statistics(renderer, &stream).map_err(js)?;
+            context.end_pipeline_statistics(renderer, &pipeline).map_err(js)?;
+            context.set_stream_output_targets(&[]).map_err(js)?;
+            renderer.wait().await.map_err(js)?;
+            if renderer.statistics().readbacks != reads || maps()? != before {
+                return Err(js(format!("Geometry patch {points} mapped opaque GPU state")));
+            }
+            let stream = observe_query(renderer, || context.get_stream_output_statistics_data(&stream)).await?;
+            let pipeline = observe_query(renderer, || context.get_pipeline_statistics(&pipeline)).await?;
+            if stream.is_none_or(|s| s.primitives_written != 1 || s.primitives_storage_needed != 1)
+                || pipeline.is_none_or(|p| p.ia_vertices != u64::from(points) || p.ia_primitives != 1
+                    || p.vs_invocations != u64::from(points) || p.gs_invocations != 1 || p.gs_primitives != 1
+                    || p.hs_invocations != 0 || p.ds_invocations != 0 || (p.ps_invocations != 0) != raster)
+            {
+                return Err(js(format!("Geometry patch {points} counters: {stream:?} {pipeline:?}")));
+            }
+            context.copy_buffer_with_renderer(renderer, &staging, &output).map_err(js)?;
+            let map = context.map_buffer_with_renderer(renderer, &staging, MapMode::Read).await.map_err(js)?;
+            if map.bytes().unwrap() != bytemuck::bytes_of(&[1f32; 3]) {
+                return Err(js(format!("Geometry patch {points} output: {:?}", map.bytes())));
+            }
+            map.unmap().map_err(js)?;
+            context.copy_texture_2d(renderer, &pixels, &image).map_err(js)?;
+            let map = context.map_texture_2d(renderer, &pixels, 0, 0, MapMode::Read).await.map_err(js)?;
+            let sample = map.row_pitch() as usize + 4;
+            let actual = &map.bytes().unwrap()[sample..sample+4];
+            let expected = if raster { [255, 0, 0, 0] } else { [0, 0, 255, 255] };
+            if actual != expected {
+                return Err(js(format!("Geometry patch {points} raster={raster}: {actual:?}, expected {expected:?}")));
+            }
+            map.unmap().map_err(js)?;
+        }
+        Ok(())
+    }
+
     pub async fn verify_modern_tessellation(
         &mut self,
         count_allocations: &js_sys::Function,

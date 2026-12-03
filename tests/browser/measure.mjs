@@ -651,6 +651,7 @@ async function run() {
         limited.free();
       }
     }
+    await verify(candidate, "verify_opaque_geometry_patches", () => mapRequests);
     for (const gpuPacket of [false, true]) {
       await verify(candidate, "verify_d3d11_geometry_multi_streams", gpuPacket, () => mapRequests);
     }

@@ -130,6 +130,7 @@ const build = {
 const warm = Number(process.env.WARM ?? defaultWarm),
   samples = Number(process.env.SAMPLES ?? defaultSamples),
   sessions = Number(process.env.SESSIONS ?? 3);
+const timeout = Number(process.env.BROWSER_TIMEOUT_MS ?? (profile === "corpus" ? 900000 : 240000));
 if (
   ![warm, samples, sessions].every(Number.isSafeInteger) ||
   warm < 0 ||
@@ -137,6 +138,8 @@ if (
   sessions < 1
 )
   throw Error("invalid measurement counts");
+if (!Number.isSafeInteger(timeout) || timeout < 1 || timeout > 0x7fff_ffff)
+  throw Error("invalid browser fixture timeout");
 const results = [];
 for (let i = 0; i < sessions; i++) {
   const { promise, resolve: finish, reject: fail } = Promise.withResolvers();
@@ -205,7 +208,7 @@ for (let i = 0; i < sessions; i++) {
   browser.once("exit", (code) => fail(Error("Browser exited " + code)));
   const timer = setTimeout(
     () => fail(Error("browser fixture timed out")),
-    profile === "corpus" ? 900000 : 240000,
+    timeout,
   );
   try {
     const data = await promise;

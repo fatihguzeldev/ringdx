@@ -444,7 +444,7 @@ fn versioned_shared_resource_calls_preserve_rights_and_guest_identity() {
         let other_out = host.base + 64;
         let index_out = host.base + 72;
         let luid_out = host.base + 80;
-        let desc = store_words(&mut host, 96, [2, 2, 1, 1, 87, 1, 0, 0, 0x28, 0, 0x900]);
+        let desc = store_words(&mut host, 96, [2, 2, 2, 2, 87, 1, 0, 0, 0x28, 0, 0x900]);
         let resource_iid = host.store(160, &Interface::DxgiResource1.iid());
         let texture_iid = host.store(176, &Interface::Texture2D.iid());
         let name = host.store(192, &[b'r', 0, b'x', 0, 0, 0]);
@@ -465,10 +465,10 @@ fn versioned_shared_resource_calls_preserve_rights_and_guest_identity() {
         .unwrap();
         let resource = address(&host, 40);
         assert_eq!(
-            ready(process.invoke(&mut host, &mut backend, resource, 12, &[1, surface_out])),
+            ready(process.invoke(&mut host, &mut backend, resource, 12, &[4, surface_out])),
             Err(Error::INVALID_CALL)
         );
-        ready(process.invoke(&mut host, &mut backend, resource, 12, &[0, surface_out])).unwrap();
+        ready(process.invoke(&mut host, &mut backend, resource, 12, &[3, surface_out])).unwrap();
         let surface = address(&host, 48);
         host.memory[72..76].fill(0xff);
         ready(process.invoke(
@@ -483,7 +483,7 @@ fn versioned_shared_resource_calls_preserve_rights_and_guest_identity() {
             host.interface(address(&host, 64)).unwrap().id,
             host.interface(texture).unwrap().id
         );
-        assert_eq!(&host.memory[72..76], &[0; 4]);
+        assert_eq!(&host.memory[72..76], &3u32.to_le_bytes());
         let read = 0x8000_0000;
         let bad_out = host.base + 1022;
         assert_eq!(
@@ -562,7 +562,15 @@ fn versioned_shared_resource_calls_preserve_rights_and_guest_identity() {
             else {
                 unreachable!()
             };
-            texture.image().id()
+            assert_eq!(texture.array_size(), 2);
+            assert_eq!(texture.desc().mip_levels, 2);
+            std::array::from_fn::<_, 4, _>(|index| {
+                texture
+                    .storage
+                    .subresource((index % 2) as u32, (index / 2) as u32)
+                    .unwrap()
+                    .id()
+            })
         });
         assert_eq!(images, [images[0]; 3]);
         process.close_dxgi_shared_handle(handle).unwrap();

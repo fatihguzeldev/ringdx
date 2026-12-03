@@ -203,7 +203,7 @@ impl SharedTextures {
         if let Some(keyed) = &backing.keyed {
             device.context_state().track_keyed(keyed)?;
         }
-        Ok(device.adopt_shared_texture(backing, None, access))
+        device.adopt_shared_texture(backing, None, access)
     }
 
     pub(crate) fn shared_resource_luid(

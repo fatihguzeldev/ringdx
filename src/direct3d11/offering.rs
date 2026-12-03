@@ -1,6 +1,6 @@
 use super::{
     Buffer, BufferUsage, Device, Error, Result, Texture2D, Texture3D, TextureStorage, TextureUsage,
-    resources::BufferStorage,
+    resources::BufferStorage, texture::clone_images,
 };
 use crate::{
     dxgi,
@@ -84,15 +84,6 @@ impl OfferResource {
             _ => Err(Error::INVALID_ARGUMENT),
         }
     }
-}
-
-fn clone_images(images: &[Image]) -> Result<Vec<Image>> {
-    let mut result = Vec::new();
-    result
-        .try_reserve_exact(images.len())
-        .map_err(|_| Error::OUT_OF_MEMORY)?;
-    result.extend_from_slice(images);
-    Ok(result)
 }
 
 impl Backing {

@@ -104,6 +104,15 @@ pub(super) struct Allocation {
     layers: u32,
 }
 
+pub(super) fn clone_images(images: &[Image]) -> Result<Vec<Image>> {
+    let mut result = Vec::new();
+    result
+        .try_reserve_exact(images.len())
+        .map_err(|_| Error::OUT_OF_MEMORY)?;
+    result.extend_from_slice(images);
+    Ok(result)
+}
+
 impl Allocation {
     pub(super) fn same_backing(&self, other: &Self) -> bool {
         std::ptr::eq(self, other)
@@ -262,32 +271,32 @@ impl Device {
         shared: Rc<super::sharing::SharedTexture>,
         handle: Option<crate::direct3d::programmed::SharedToken>,
         access: super::sharing::SharedResourceAccess,
-    ) -> Texture2D {
+    ) -> Result<Texture2D> {
         let mut desc = shared.desc;
         if !access.writable() {
             desc.bind.0 &= TextureBind::SHADER_RESOURCE.0;
         } else if !access.readable() {
             desc.bind.0 &= !(TextureBind::SHADER_RESOURCE.0 | TextureBind::UNORDERED_ACCESS.0);
         }
-        Texture2D {
+        Ok(Texture2D {
             device: self.clone(),
             storage: TextureStorage::Owned(Rc::new(Allocation {
                 desc,
-                levels: vec![shared.image.clone()],
+                levels: clone_images(&shared.images)?,
                 typeless_depth: shared.depth,
                 typeless_color: shared.family,
                 sample_pattern: shared.sample_pattern,
-                guest_generate_mips: Some(false),
-                guest_resource_clamp: false,
+                guest_generate_mips: shared.generate_mips,
+                guest_resource_clamp: shared.resource_clamp,
                 gdi_compatible: shared.gdi_compatible && access.writable() && access.readable(),
                 min_lod: Default::default(),
-                dimension: TextureDimension::D2,
-                layers: 1,
+                dimension: shared.dimension,
+                layers: shared.layers,
                 shared: Some(shared),
                 shared_handle: handle,
                 shared_access: access,
             })),
-        }
+        })
     }
 
     pub fn create_texture_2d(

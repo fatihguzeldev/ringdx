@@ -1,6 +1,6 @@
 use super::{
-    DepthTextureFormat, Device, Error, Image, Result, SamplePattern, Texture2D, Texture2DDesc,
-    TextureStorage, TextureUsage, context::ContextState,
+    DepthTextureFormat, Device, Error, FeatureLevel, Image, Result, SamplePattern, Texture2D,
+    Texture2DDesc, TextureStorage, TextureUsage, context::ContextState, texture::clone_images,
 };
 use crate::{
     direct3d::programmed::{SharedToken, new_shared_token},
@@ -31,10 +31,14 @@ struct SharedHandle {
 
 pub(super) struct SharedTexture {
     pub(super) desc: Texture2DDesc,
-    pub(super) image: Image,
+    pub(super) images: Vec<Image>,
+    pub(super) dimension: TextureDimension,
+    pub(super) layers: u32,
     pub(super) family: Option<super::texture::ColorFamily>,
     pub(super) depth: Option<DepthTextureFormat>,
     pub(super) sample_pattern: SamplePattern,
+    pub(super) generate_mips: Option<bool>,
+    pub(super) resource_clamp: bool,
     pub(super) gdi_compatible: bool,
     pub(super) keyed: Option<Rc<KeyedState>>,
     adapter: dxgi::Adapter,
@@ -81,7 +85,12 @@ impl SharedTextures {
     ) -> Result<()> {
         let device = texture.device.dxgi_device();
         device.check_live()?;
-        if texture.dimension() != TextureDimension::D2 {
+        let extended = nt || texture.device.feature_level() == Some(FeatureLevel::Level11_1);
+        let dimension = texture.dimension();
+        let layers = texture.array_size();
+        if dimension != TextureDimension::D2
+            && !(extended && dimension == TextureDimension::D2Array)
+        {
             return Err(Error::INVALID_ARGUMENT);
         }
         let depth = texture.typeless_depth_format();
@@ -89,7 +98,7 @@ impl SharedTextures {
             return Err(Error::INVALID_ARGUMENT);
         };
         let allocation = Rc::get_mut(allocation).ok_or(Error::INVALID_ARGUMENT)?;
-        if allocation.levels.len() != 1
+        if !extended && allocation.levels.len() != 1
             || allocation.levels[0].sample_count() != 1
             || allocation.desc.usage != TextureUsage::Default
             || allocation.shared.is_some()
@@ -112,10 +121,14 @@ impl SharedTextures {
         };
         let shared = Rc::new(SharedTexture {
             desc: allocation.desc,
-            image: allocation.levels[0].clone(),
+            images: clone_images(&allocation.levels)?,
+            dimension,
+            layers,
             family: allocation.typeless_color,
             depth,
             sample_pattern: allocation.sample_pattern,
+            generate_mips: allocation.guest_generate_mips,
+            resource_clamp: allocation.guest_resource_clamp,
             gdi_compatible: allocation.gdi_compatible,
             keyed: keyed.then(|| Rc::new(KeyedState::new(device.backend().cloned()))),
             adapter: device.adapter().clone(),
@@ -185,11 +198,9 @@ impl SharedTextures {
         } else {
             SharedResourceAccess::READ_WRITE
         };
-        Ok(Some(device.adopt_shared_texture(
-            shared,
-            Some(token),
-            access,
-        )))
+        device
+            .adopt_shared_texture(shared, Some(token), access)
+            .map(Some)
     }
 }
 
@@ -327,9 +338,11 @@ impl KeyedMutex {
                     .map_err(|error| device.dxgi_device().render_error(error))
             },
             || {
-                device
-                    .context_state()
-                    .unbind_shared_image(self.texture.image())
+                if let TextureStorage::Owned(allocation) = &self.texture.storage {
+                    for image in &allocation.levels {
+                        device.context_state().unbind_shared_image(image);
+                    }
+                }
             },
         )
     }

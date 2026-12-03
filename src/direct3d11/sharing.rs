@@ -186,7 +186,9 @@ impl SharedTextures {
             return Ok(None);
         };
         let dxgi = device.dxgi_device();
-        if dxgi.adapter().desc().luid != shared.adapter.desc().luid {
+        if !dxgi.adapter().same_session(&shared.adapter)
+            || dxgi.adapter().desc().luid != shared.adapter.desc().luid
+        {
             return Err(Error::INVALID_ARGUMENT);
         }
         dxgi.check_backend(shared.backend.as_ref())?;
@@ -420,6 +422,20 @@ mod tests {
         let mut texture = a.create_texture_2d(desc, Some(&[data])).unwrap();
         registry.export_keyed(&mut texture).unwrap();
         (backend, a, b, registry, texture)
+    }
+
+    #[test]
+    fn legacy_handles_do_not_cross_sessions_with_the_same_adapter_and_backend() {
+        let (backend, _, consumer, shares, texture) = setup();
+        let token = texture.shared_token().unwrap();
+        let foreign_factory = dxgi::Factory::new(vec![dxgi::AdapterDesc::new(1)]).unwrap();
+        let foreign = Device::new(foreign_factory.enum_adapter(0).unwrap(), &backend);
+        assert!(matches!(
+            shares.open(&foreign, token),
+            Err(Error::INVALID_ARGUMENT)
+        ));
+        let opened = shares.open(&consumer, token).unwrap().unwrap();
+        assert_eq!(opened.image().id(), texture.image().id());
     }
 
     #[test]

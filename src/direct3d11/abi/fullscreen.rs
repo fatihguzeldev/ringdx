@@ -22,7 +22,9 @@ impl Process {
             {
                 return Ok(MODE_CHANGE_IN_PROGRESS);
             }
-            chain.fullscreen = None;
+            if chain.fullscreen.take().is_some() {
+                chain.fullscreen_mode_changed();
+            }
             return Ok(0);
         }
 
@@ -155,6 +157,7 @@ pub(super) fn enter_fullscreen(
     )? {
         ModeChange::Complete(lease) if lease.is_active() && claim.is_live() => {
             chain.fullscreen = Some(FullscreenState::new(monitor, lease, claim, desc.rotation));
+            chain.fullscreen_mode_changed();
             Ok(0)
         }
         ModeChange::Complete(_) => Err(dxgi::Error::NOT_CURRENTLY_AVAILABLE.into()),

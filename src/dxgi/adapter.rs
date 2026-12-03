@@ -304,10 +304,23 @@ impl AdapterRegistry {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NotificationTarget {
+    Window { handle: u64, message: u32 },
+    Event(u64),
+}
+
+struct Notification {
+    stereo: bool,
+    _lease: Box<dyn std::any::Any>,
+}
+
 struct FactoryState {
     snapshot: Rc<Snapshot>,
     registry: Option<AdapterRegistry>,
     associated_window: Cell<Option<(u64, u32)>>,
+    notifications: RefCell<HashMap<u32, Notification>>,
+    notification_cookie: Cell<u32>,
     monitors: RefCell<HashMap<(usize, u64), Weak<Monitor>>>,
     local_capture_sessions: Rc<super::capture::CaptureSessions>,
     stereo_request: Cell<bool>,
@@ -337,6 +350,8 @@ impl Factory {
             snapshot,
             registry,
             associated_window: Cell::default(),
+            notifications: RefCell::default(),
+            notification_cookie: Cell::default(),
             monitors: RefCell::default(),
             local_capture_sessions: Rc::default(),
             stereo_request: Cell::default(),
@@ -364,6 +379,47 @@ impl Factory {
         let lease = Rc::new(());
         windows.insert(handle, Rc::downgrade(&lease));
         Ok(lease)
+    }
+
+    pub(crate) fn register_notification(
+        &self,
+        stereo: bool,
+        lease: Box<dyn std::any::Any>,
+    ) -> Result<u32> {
+        let cookie = self
+            .0
+            .notification_cookie
+            .get()
+            .checked_add(1)
+            .ok_or(Error::OUT_OF_MEMORY)?;
+        let mut notifications = self.0.notifications.borrow_mut();
+        notifications
+            .try_reserve(1)
+            .map_err(|_| Error::OUT_OF_MEMORY)?;
+        notifications.insert(
+            cookie,
+            Notification {
+                stereo,
+                _lease: lease,
+            },
+        );
+        self.0.notification_cookie.set(cookie);
+        Ok(cookie)
+    }
+
+    pub(crate) fn unregister_notification(&self, cookie: u32, stereo: bool) -> Result<()> {
+        let registration = {
+            let mut notifications = self.0.notifications.borrow_mut();
+            if notifications
+                .get(&cookie)
+                .is_none_or(|item| item.stereo != stereo)
+            {
+                return Err(Error::INVALID_CALL);
+            }
+            notifications.remove(&cookie)
+        };
+        drop(registration);
+        Ok(())
     }
 
     pub fn snapshot_generation(&self) -> u64 {

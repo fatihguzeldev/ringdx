@@ -88,6 +88,44 @@ impl CreatedSwapChain {
         Ok(Self { device, chain })
     }
 
+    pub(super) async fn present(
+        &mut self,
+        renderer: &mut impl Renderer,
+        interval: u32,
+        flags: u32,
+    ) -> Result<dxgi::PresentStatus> {
+        let status = self.chain.present(renderer, interval, flags).await?;
+        self.release_flip_bindings(status, flags);
+        Ok(status)
+    }
+
+    pub(super) async fn present1(
+        &mut self,
+        renderer: &mut impl Renderer,
+        interval: u32,
+        flags: u32,
+        parameters: dxgi::PresentParameters<'_>,
+    ) -> Result<dxgi::PresentStatus> {
+        let status = self
+            .chain
+            .present1(renderer, interval, flags, parameters)
+            .await?;
+        self.release_flip_bindings(status, flags);
+        Ok(status)
+    }
+
+    fn release_flip_bindings(&self, status: dxgi::PresentStatus, flags: u32) {
+        if status == dxgi::PresentStatus::Presented
+            && flags & dxgi::PRESENT_DO_NOT_SEQUENCE == 0
+            && self.chain.desc().effect == dxgi::SwapEffect::FlipSequential
+            && let Ok(back_buffer) = self.chain.get_buffer(0)
+        {
+            self.device
+                .context_state()
+                .unbind_shared_image(back_buffer.image());
+        }
+    }
+
     pub fn device(&self) -> &Device {
         &self.device
     }

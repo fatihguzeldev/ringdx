@@ -3,7 +3,7 @@ use crate::graphics::{ImageError, RenderError};
 mod adapter;
 pub use adapter::{
     Adapter, AdapterClass, AdapterDesc, AdapterMetadata, AdapterRegistry, AdapterSnapshot, Device,
-    DriverInterface, Factory,
+    DriverInterface, Factory, NotificationTarget,
 };
 
 mod keyed;

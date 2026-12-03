@@ -201,6 +201,7 @@ impl BufferGeneration {
 
 pub struct SwapChain {
     device: Device,
+    factory: Factory,
     desc: SwapChainDesc,
     details: SwapChainDetails,
     output: Output,
@@ -260,6 +261,7 @@ impl Factory {
         let buffers = prepare(device, renderer, desc, details.samples, window_lease).await?;
         Ok(SwapChain {
             device: device.clone(),
+            factory: self.clone(),
             desc,
             details,
             output: desc.output,
@@ -279,6 +281,10 @@ impl Factory {
 impl SwapChain {
     pub fn device(&self) -> &Device {
         &self.device
+    }
+
+    pub fn factory(&self) -> &Factory {
+        &self.factory
     }
 
     pub fn desc(&self) -> SwapChainDesc {

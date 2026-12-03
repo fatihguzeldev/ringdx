@@ -604,6 +604,7 @@ impl Renderer {
 
     fn has_draw_effects(draw: &Draw<'_>) -> bool {
         draw.raster_enabled
+            || super::software::writes_from_vertex_stage(draw)
             || !draw.pipeline_statistics.is_empty()
             || draw
                 .geometry
@@ -619,6 +620,9 @@ impl Renderer {
     ) -> Option<Result<()>> {
         if !Self::has_draw_effects(draw) {
             return Some(Ok(()));
+        }
+        if super::software::writes_from_vertex_stage(draw) {
+            return Some(self.render_inline_software_indirect(draw, arguments, key, scopes));
         }
         let route = match self.indirect_route(draw, arguments, scopes) {
             Ok(route) => route,
@@ -924,6 +928,13 @@ impl Renderer {
         scopes: &[BufferMemory],
     ) -> Result<()> {
         let layer_count = draw.render_layers.layer_count();
+        if super::software::writes_from_vertex_stage(draw)
+            && (draw.geometry.is_some()
+                || draw.tessellation.is_some()
+                || layer_count > 1 && super::software::routes_output_layers(draw))
+        {
+            return Err(RenderError::Unsupported);
+        }
         let mut indirect = IndirectRaster {
             buffer,
             offset,
@@ -1225,6 +1236,32 @@ impl Renderer {
         scopes: &[BufferMemory],
         indirect: Option<&IndirectRaster>,
     ) -> Result<()> {
+        if indirect.is_none() && super::software::writes_from_vertex_stage(draw) {
+            let indexed = draw.indices.is_some();
+            let words = [
+                draw.range.end.saturating_sub(draw.range.start),
+                draw.instances.end.saturating_sub(draw.instances.start),
+                draw.range.start,
+                if indexed {
+                    draw.base_vertex as u32
+                } else {
+                    draw.instances.start
+                },
+                draw.instances.start,
+            ];
+            let buffer = self
+                .device
+                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("Direct3D ordered vertex arguments"),
+                    contents: bytemuck::cast_slice(&words[..4 + usize::from(indexed)]),
+                    usage: wgpu::BufferUsages::COPY_SRC,
+                });
+            return self.render_opaque_software(
+                draw,
+                (buffer, 0, InlinePacketKind::Arguments),
+                scopes,
+            );
+        }
         if indirect.is_none()
             && draw.raster_enabled
             && draw.predicate.is_some()
@@ -1400,7 +1437,15 @@ impl Renderer {
         let selects_viewport = draw.pipeline.selects_viewport();
         let measuring = !draw.pipeline_statistics.is_empty();
         let v = draw.viewport;
+        let ordered_vertices = super::software::writes_from_vertex_stage(draw);
+        let empty = Rect {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        };
         let (bounds, scissor) = Self::raster_clip(draw, scopes)
+            .or_else(|| ordered_vertices.then_some((empty, empty)))
             .map_or((None, None), |(bounds, scissor)| {
                 (Some(bounds), Some(scissor))
             });
@@ -1470,7 +1515,7 @@ impl Renderer {
                     return Err(RenderError::InvalidCall);
                 }
             }
-            if !measuring && (empty_scissor || empty_viewport) {
+            if !measuring && !ordered_vertices && (empty_scissor || empty_viewport) {
                 return Ok(());
             }
             let rasterize = draw.raster_enabled;

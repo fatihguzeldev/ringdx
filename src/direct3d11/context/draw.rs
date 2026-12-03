@@ -327,9 +327,13 @@ impl ContextState {
             return Ok(None);
         };
         let measuring = self.pipeline_statistics.borrow().is_some();
+        let vertex_writes = bindings
+            .vertex_shader
+            .as_ref()
+            .is_some_and(|vertex| vertex.program.has_unordered_access());
         let viewport = match bindings.viewports.first().copied() {
             Some(viewport) => viewport,
-            None if stream_output || measuring => modern::Viewport {
+            None if stream_output || measuring || vertex_writes => modern::Viewport {
                 x: 0.,
                 y: 0.,
                 width: 0.,
@@ -350,6 +354,7 @@ impl ContextState {
             !self.occlusion.borrow().is_empty() || !self.counted_occlusion.borrow().is_empty();
         if !stream_output
             && !measuring
+            && !vertex_writes
             && (no_viewport_area
                 || (bindings.targets.iter().all(Option::is_none)
                     && bindings.depth.is_none()

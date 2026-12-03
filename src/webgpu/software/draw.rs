@@ -133,6 +133,7 @@ struct ProgramKey {
     depth_attachment: bool,
     forced_samples: u32,
     logic: bool,
+    ordered_vertices: bool,
     inline_vertex: Option<inline::Mode>,
     shared_depth: bool,
     shared_tessellation: bool,
@@ -241,6 +242,12 @@ fn inline_vertex_samples<'a>(
     } else {
         None
     }
+}
+
+pub(in crate::webgpu) fn writes_from_vertex_stage(draw: &Draw<'_>) -> bool {
+    draw.pipeline.software.as_ref().is_some_and(|stages| {
+        matches!(&stages.vertex, SoftwareVertex::Guest(shader) if shader.has_unordered_access())
+    })
 }
 
 pub(in crate::webgpu) fn routes_output_layers(draw: &Draw<'_>) -> bool {
@@ -978,7 +985,8 @@ fn software_fragment(primitive:SoftwarePrimitive, row:u32, triangle:RasterTriang
         let ordered_atomics = key
             .storage_layout
             .is_some_and(|layout| layout.uses_ordered_atomics());
-        let serial = draw.pipeline.requires_serial_pixel_fences() || ordered_atomics;
+        let serial =
+            key.ordered_vertices || draw.pipeline.requires_serial_pixel_fences() || ordered_atomics;
         debug_assert!(!serial || !key.shared_tessellation);
         let raster_entry = if serial {
             let native_storage = key.storage_layout.is_some_and(|layout| {
@@ -1014,7 +1022,14 @@ fn software_fragment(primitive:SoftwarePrimitive, row:u32, triangle:RasterTriang
                 "fn software_begin_serial() {{ software_begin_workgroup(0u); {workspace} }}"
             )
             .unwrap();
-            include_str!("draw_serial.wgsl")
+            if key.ordered_vertices {
+                concat!(
+                    include_str!("draw/ordered_vertex.wgsl"),
+                    include_str!("draw/ordered_raster.wgsl"),
+                )
+            } else {
+                include_str!("draw_serial.wgsl")
+            }
         } else if uses_workspace {
             writeln!(
                 fragment,
@@ -1839,6 +1854,18 @@ impl Renderer {
         let output_layer = inline_arguments.map_or([0; 2], |arguments| arguments.output_layer);
         let first_layer = output_layer[1] == 0;
         let inline_vertex = inline_mode.is_some();
+        let ordered_vertices = writes_from_vertex_stage(draw);
+        if ordered_vertices
+            && (!matches!(
+                inline_mode,
+                Some(inline::Mode::Direct { .. } | inline::Mode::Arena { .. })
+            ) || draw.tessellation.is_some()
+                || draw.geometry.is_some()
+                || !draw.pipeline_statistics.is_empty()
+                || output_layer != [0; 2])
+        {
+            return Err(RenderError::Unsupported);
+        }
         let (corners, strip) = match draw.pipeline.topology {
             Assembly::Points => (1, false),
             Assembly::Lines => (2, false),
@@ -1978,7 +2005,8 @@ impl Renderer {
         let tessellation = draw.tessellation.filter(|_| resident_stages.is_some());
         let geometry = draw.geometry.filter(|_| resident_stages.is_some());
         let shared_depth = constant_storage.shared_depth;
-        let serial = draw.pipeline.requires_serial_pixel_fences()
+        let serial = ordered_vertices
+            || draw.pipeline.requires_serial_pixel_fences()
             || storage_layout.is_some_and(|layout| layout.uses_ordered_atomics());
         let shared = self.shared_tessellation_work(draw, inline_mode, scissor, serial);
         let key = ProgramKey {
@@ -1987,6 +2015,7 @@ impl Renderer {
             depth_attachment: draw.depth.is_some(),
             forced_samples: draw.raster.forced_sample_count,
             logic: draw.raster.logic_op.is_some(),
+            ordered_vertices,
             storage_layout,
             buffer_arena,
             packed_uavs: packed_uavs.as_ref().map(|plan| plan.layout),
@@ -2240,6 +2269,10 @@ impl Renderer {
             tile
         };
         let paged = tile(scissor.top).bottom < scissor.bottom;
+        if ordered_vertices && paged {
+            // Each execution must own all consumers of the producer registers.
+            return Err(RenderError::Unsupported);
+        }
         let workspace_bytes = inline_mode.map_or(0, inline::Mode::workspace_bytes);
         let mesh_pool = workspace_bytes != 0;
         let pool_groups = if mesh_pool {
@@ -2672,7 +2705,8 @@ impl Renderer {
                 }
             }
             let mut top = scissor.top;
-            while top < scissor.bottom {
+            let mut run_frontend = ordered_vertices && top == scissor.bottom;
+            while top < scissor.bottom || run_frontend {
                 let tile = tile(top);
                 let color_words = colors.binding(top).map(|(words, _)| words);
                 let depth_words = depth
@@ -2756,6 +2790,7 @@ impl Renderer {
                     colors.stage_rows(&mut encoder, depth_copy_back, tile, false);
                 }
                 top = tile.bottom;
+                run_frontend = false;
             }
             first += page_units;
         }

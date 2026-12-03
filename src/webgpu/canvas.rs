@@ -1,6 +1,9 @@
 use super::{Renderer, Result, attachment};
 use crate::graphics::{FlipPresentation, Image, PixelFormat, RenderError, TypedFormat};
-use std::{cell::RefCell, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
 
 pub(super) struct Canvas {
     pub(super) clock: Option<super::refresh::Clock>,
@@ -20,6 +23,7 @@ pub(super) struct CanvasTarget {
     config: RefCell<wgpu::SurfaceConfiguration>,
     opaque: wgpu::CompositeAlphaMode,
     supports_alpha: bool,
+    output: Cell<Option<u64>>,
 }
 
 #[derive(Clone, Copy)]
@@ -327,6 +331,7 @@ impl Renderer {
                 restricted_output: None,
                 scaling: 0,
                 window_lease: None,
+                statistics: None,
             },
             &mut canvas.transformed,
         )
@@ -445,6 +450,10 @@ impl CanvasTarget {
         }
     }
 
+    pub(super) fn virtual_output(&self) -> Option<u64> {
+        self.output.get()
+    }
+
     fn format(&self) -> wgpu::TextureFormat {
         self.config.borrow().format
     }
@@ -537,6 +546,7 @@ impl Canvas {
                 opaque: config.alpha_mode,
                 config: RefCell::new(config),
                 supports_alpha,
+                output: Cell::default(),
             }),
             flip: None,
             pipeline,
@@ -586,6 +596,25 @@ impl Renderer {
         self.outputs.windows.insert(window, output);
         Ok(())
     }
+    /// Associate a browser canvas with the virtual monitor identity used by DXGI restrictions.
+    pub fn set_present_window_output(
+        &mut self,
+        window: Option<u64>,
+        output: Option<u64>,
+    ) -> Result<()> {
+        self.live()?;
+        if output == Some(0) {
+            return Err(RenderError::InvalidCall);
+        }
+        let canvas = match window {
+            Some(window) => self.outputs.windows.get(&window),
+            None => self.outputs.primary.as_ref(),
+        }
+        .ok_or(RenderError::InvalidCall)?;
+        canvas.target.output.set(output);
+        Ok(())
+    }
+
     pub fn unregister_present_window(&mut self, window: u64) -> Result<()> {
         if self.outputs.selected == Some(window) {
             return Err(RenderError::InvalidCall);

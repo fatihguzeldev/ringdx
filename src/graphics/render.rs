@@ -516,6 +516,9 @@ pub struct FlipPresentation<'a> {
     pub alpha: u32,
     pub scaling: u32,
     pub restricted_output: Option<u64>,
+    pub layout: PresentationTransform,
+    pub statistics: Option<&'a FlipStatistics>,
+    pub window_lease: Option<&'a std::rc::Rc<()>>,
 }
 
 #[derive(Clone, Copy, Debug)]

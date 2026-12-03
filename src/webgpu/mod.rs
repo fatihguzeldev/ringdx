@@ -3,6 +3,7 @@ mod blocks;
 mod browser_errors;
 mod canvas;
 mod canvas_copy;
+mod canvas_flip;
 mod cast;
 mod composite;
 mod compressed;
@@ -1266,6 +1267,13 @@ impl Render for Renderer {
         } else {
             self.present_transformed(image, rotation, gamma)
         }
+    }
+    fn present_flip_image(
+        &mut self,
+        image: &Image,
+        metadata: crate::graphics::FlipPresentation<'_>,
+    ) -> Result<Option<crate::graphics::BlitCompletion>> {
+        self.queue_flip(image, metadata).map(Some)
     }
     fn with_present_window<T>(
         &mut self,

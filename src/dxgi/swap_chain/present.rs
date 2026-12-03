@@ -275,7 +275,11 @@ impl SwapChain {
             let admission = self.device.presents().prepare(
                 &self.presentation.owner,
                 self.generation,
-                self.desc.buffer_count as usize - usize::from(flip),
+                if flip {
+                    (self.desc.buffer_count as usize - 1).min(self.flip_present_limit())
+                } else {
+                    self.desc.buffer_count as usize
+                },
                 self.device.maximum_frame_latency() as usize,
             )?;
             let no_wait = flags & PRESENT_DO_NOT_WAIT != 0;
@@ -381,6 +385,9 @@ impl SwapChain {
                             rotation,
                             gamma: gamma.as_ref(),
                             restricted_output,
+                            layout: self.presentation_transform(),
+                            statistics: self.presentation_statistics(),
+                            window_lease: self.buffers.window_lease.as_ref(),
                             background: self.background,
                             alpha: self.details.alpha_mode,
                             scaling: self.details.scaling_mode,
@@ -400,6 +407,9 @@ impl SwapChain {
         };
         let receipt = result.map_err(|error| self.device.render_error(error))?;
         self.device.check_live()?;
+        if flip {
+            self.publish_flip_latency(receipt.as_ref());
+        }
         if let Some(pending) = receipt.as_ref().filter(|receipt| !receipt.is_complete()) {
             self.device.presents().frames.push_back(Pending {
                 owner: self.presentation.owner.clone(),

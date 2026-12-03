@@ -21,6 +21,7 @@ pub(super) struct VersionedChainRequest {
     pub fullscreen: u64,
     pub restriction: u64,
     pub output: u64,
+    pub target_lease: Option<Box<dyn dxgi::CoreWindowLease>>,
 }
 
 impl Process {
@@ -47,6 +48,7 @@ impl Process {
                     fullscreen: args[3],
                     restriction: args[4],
                     output: args[5],
+                    target_lease: None,
                 }
             }
             16 => {
@@ -59,6 +61,7 @@ impl Process {
                     fullscreen: 0,
                     restriction: args[3],
                     output: args[4],
+                    target_lease: None,
                 }
             }
             18 | 19 | 21 | 22 => return register_notification(host, factory, slot, args),
@@ -77,6 +80,7 @@ impl Process {
                     fullscreen: 0,
                     restriction: args[2],
                     output: args[3],
+                    target_lease: None,
                 }
             }
             _ => return Err(NOT_IMPLEMENTED),
@@ -134,7 +138,7 @@ impl Process {
                 }
                 Some(host.dxgi_retain_core_window(reference)?)
             }
-            _ => None,
+            _ => request.target_lease,
         };
         let window = lease
             .as_ref()

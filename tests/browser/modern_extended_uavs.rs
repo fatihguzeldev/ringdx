@@ -16,7 +16,11 @@ impl Probe {
 
         let renderer = &mut self.renderer;
         let factory = Factory::new(vec![AdapterDesc::new(290)]).map_err(js)?;
-        let device = Device::new(factory.enum_adapter(0).map_err(js)?, renderer);
+        let device = if wide {
+            Device::new(factory.enum_adapter(0).map_err(js)?, renderer)
+        } else {
+            qualified_level_11_1_device(&factory, renderer)?
+        };
         let context = device.immediate_context();
         let desc = BufferDesc {
             byte_width: if wide { 256 } else { 32 },

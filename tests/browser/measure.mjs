@@ -524,7 +524,7 @@ async function verifyPackedTypedUavLoads(setup) {
     return create.call(this, descriptor);
   };
   try {
-    await verify(probe, "verify_d3d11_wide_typed_uavs", false);
+    await verify(probe, "verify_d3d11_wide_typed_uavs", false, false);
     if (packedBuffers === 0) throw Error("Mandatory typed UAV loads did not use packed storage");
   } finally {
     GPUDevice.prototype.createBuffer = create;
@@ -565,7 +565,7 @@ async function verifySpatialTypedUavAtlas(setup) {
     return create.call(this, descriptor);
   };
   try {
-    await verify(probe, "verify_d3d11_wide_typed_uavs", true);
+    await verify(probe, "verify_d3d11_wide_typed_uavs", true, false);
     if (atlases.length < 2 || !atlases.some((size) => size.width > 1025 && size.height > 1))
       throw Error("Expected full-layer writable UAV views to use a spatial atlas");
   } finally {
@@ -1052,7 +1052,7 @@ async function run() {
   await verify(candidate, "verify_d3d11_opaque_vertex_uav");
   await verify(candidate, "verify_d3d11_ordered_attachment_layers");
   await verify(candidate, "verify_d3d11_extended_uav_slots", false);
-  await verify(candidate, "verify_d3d11_wide_typed_uavs", false);
+  await verify(candidate, "verify_d3d11_wide_typed_uavs", false, true);
   await verifyPackedTypedUavLoads(setup);
   await verifySpatialTypedUavAtlas(setup);
   await verifyMultibankUavs(setup);
@@ -1076,6 +1076,7 @@ async function run() {
   await verify(candidate, "verify_d3d11_compute_textures");
   await verify(candidate, "verify_d3d11_compute_full_texture_file");
   await verify(candidate, "verify_d3d11_level_11_creation");
+  await verify(candidate, "verify_d3d11_level_11_1_creation");
   await verifyLimitedD3d11FeatureLevels(setup);
   await verify(candidate, "verify_d3d11_compute_multisample_planes");
   await verify(candidate, "verify_d3d11_typed_texture_uav");

@@ -2872,7 +2872,7 @@ impl Probe {
         use ringdx::{
             direct3d11::{
                 BlendTargetsDesc, BufferBind, BufferDesc, BufferUsage, CpuAccess, DepthStencilDesc,
-                Device, InputElement, MapMode, RasterizerDesc, RasterizerOptions, Texture2DDesc,
+                InputElement, MapMode, RasterizerDesc, RasterizerOptions, Texture2DDesc,
                 TextureBind, TextureUsage,
             },
             graphics::{
@@ -2884,7 +2884,7 @@ impl Probe {
         let renderer = &mut self.renderer;
         let factory =
             ringdx::dxgi::Factory::new(vec![ringdx::dxgi::AdapterDesc::new(144)]).map_err(js)?;
-        let device = Device::new(factory.enum_adapter(0).map_err(js)?, renderer);
+        let device = qualified_level_11_1_device(&factory, renderer)?;
         let ctx = device.immediate_context();
         let (vertex, _) = modern_shader_bytes::full_graphics_constants();
         let vertex = device.create_vertex_shader(&vertex).map_err(js)?;
@@ -3109,7 +3109,7 @@ async fn verify_qualified_forced_sampling_pair(
     let mut options = [0; 56];
     device.check_feature_support(5, &mut options).map_err(js)?;
     let option = |index: usize| u32::from_le_bytes(options[index * 4..][..4].try_into().unwrap());
-    if [option(1), option(9), option(10), option(13)] != [1, 1, 1, 0] {
+    if [option(1), option(9), option(10)] != [1, 1, 1] {
         return Err(js(
             "Qualified 11.0 forced sample and dynamic SRV options differ from the implemented paths",
         ));

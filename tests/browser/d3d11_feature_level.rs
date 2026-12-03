@@ -11,6 +11,10 @@ impl Probe {
         if !matches!(create_device(&factory, &self.renderer, request, outputs), Err(Error::UNSUPPORTED)) {
             return Err(js("FL11_0 was selected below the mandatory UAV and occlusion budgets"));
         }
+        let request = DeviceRequest { feature_levels: Some(&[0xb100]), ..request };
+        if !matches!(create_device(&factory, &self.renderer, request, outputs), Err(Error::UNSUPPORTED)) {
+            return Err(js("FL11_1 was selected below the mandatory UAV and occlusion budgets"));
+        }
         Ok(())
     }
 
@@ -64,7 +68,7 @@ impl Probe {
             direct3d11::{
                 self, BufferBind, BufferDesc, BufferUsage, CpuAccess, FeatureLevel,
                 InputElement, MapMode, Texture2DDesc, TextureBind, TextureData, TextureUsage,
-                abi::{ContextMethod, DeviceMethod, Export, Frame, Interface, Process, ReturnValue},
+                abi::{ContextMethod, DeviceMethod, Export, Interface, Process, ReturnValue},
                 creation::{DeviceOutputs, DeviceRequest, DRIVER_HARDWARE, SDK_VERSION},
             },
             dxgi::{AdapterDesc, Factory},
@@ -73,7 +77,7 @@ impl Probe {
         };
         let renderer = &mut self.renderer;
         let factory = Factory::new(vec![AdapterDesc::new(284)]).map_err(js)?;
-        let levels = [0xb100, 0xb000];
+        let levels = [0xb000, 0xa100];
         let request = DeviceRequest { feature_levels: Some(&levels), ..Default::default() };
         let outputs = DeviceOutputs { device: true, immediate_context: true };
         for request in [DeviceRequest::default(), DeviceRequest { feature_levels: Some(&[0xb000, 0xa100]), ..Default::default() }] {
@@ -94,29 +98,16 @@ impl Probe {
             let mut process = Process::new(factory.clone());
             host.memory[8..16].copy_from_slice(bytemuck::bytes_of(&levels));
             let args: [u32; 10] = [0, DRIVER_HARDWARE, 0, 0, 8, 2, SDK_VERSION, 24, 40, 48];
-            let frame_args = |host: &mut FeatureLevelGuest, words: &[u32]| match width {
-                PointerWidth::Bits32 => {
-                    host.memory[132..132 + words.len() * 4].copy_from_slice(bytemuck::cast_slice(words));
-                    Frame::X86 { stack_pointer: 128 }
-                }
-                PointerWidth::Bits64 => {
-                    for (index, value) in words[4..].iter().enumerate() {
-                        let start = 168 + index * 8;
-                        host.memory[start..start + 8].copy_from_slice(&u64::from(*value).to_le_bytes());
-                    }
-                    Frame::X64 { stack_pointer: 128, integer: [0, DRIVER_HARDWARE.into(), 0, 0], xmm_low_word: [0; 4] }
-                }
-            };
             let dry = [0, DRIVER_HARDWARE, 0, 0, 8, 2, SDK_VERSION, 0, 88, 0];
             let dry_swap = [0, DRIVER_HARDWARE, 0, 0, 8, 2, SDK_VERSION, u32::MAX, 0, 0, 88, 0];
             for (export, words) in [(Export::D3D11CreateDevice, dry.as_slice()), (Export::D3D11CreateDeviceAndSwapChain, dry_swap.as_slice())] {
-                let frame = frame_args(&mut host, words);
+                let frame = host.export_frame(words);
                 let completion = process.invoke_export(&mut host, renderer, export, frame).await.map_err(js)?;
                 if completion.value != ReturnValue::HResult(1) || host.memory[88..92] != 0xb000u32.to_le_bytes() || !host.interfaces.is_empty() {
                     return Err(js(format!("FL11_0 query-only guest {export:?} returned {completion:?}")));
                 }
             }
-            let frame = frame_args(&mut host, &args);
+            let frame = host.export_frame(&args);
             let completion = process.invoke_export(&mut host, renderer, Export::D3D11CreateDevice, frame).await.map_err(js)?;
             if completion.value != ReturnValue::HResult(0) || completion.x86_stack_argument_bytes != if width == PointerWidth::Bits32 { 40 } else { 0 } {
                 return Err(js(format!("FL11_0 guest creation returned {completion:?}")));
@@ -183,6 +174,114 @@ impl Probe {
         }
         map.unmap().map_err(js)
     }
+
+    pub async fn verify_d3d11_level_11_1_creation(&mut self) -> Result<(), JsValue> {
+        use ringdx::{
+            direct3d11::{
+                abi::{ContextMethod, DeviceMethod, Export, Interface, Process, ReturnValue},
+                creation::{DRIVER_HARDWARE, SDK_VERSION},
+                queries::FEATURE_D3D11_OPTIONS,
+            },
+            dxgi::{AdapterDesc, Factory},
+            graphics::PointerWidth,
+        };
+        const LEVEL: u32 = 0xb100;
+        let renderer = &mut self.renderer;
+        let factory = Factory::new(vec![AdapterDesc::new(286)]).map_err(js)?;
+        for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+            let mut host = FeatureLevelGuest {
+                width,
+                memory: [0; 2048],
+                interfaces: Vec::new(),
+                window: None,
+            };
+            let mut process = Process::new(factory.clone());
+            host.words(8, &[LEVEL]);
+            let dry = [0, DRIVER_HARDWARE, 0, 0, 8, 1, SDK_VERSION, 0, 40, 0];
+            let dry_swap = [0, DRIVER_HARDWARE, 0, 0, 8, 1, SDK_VERSION, 0, 0, 0, 40, 0];
+            for (export, words) in [
+                (Export::D3D11CreateDevice, dry.as_slice()),
+                (Export::D3D11CreateDeviceAndSwapChain, dry_swap.as_slice()),
+            ] {
+                let frame = host.export_frame(words);
+                let result = process
+                    .invoke_export(&mut host, renderer, export, frame)
+                    .await
+                    .map_err(js)?;
+                if result.value != ReturnValue::HResult(1)
+                    || host.memory[40..44] != LEVEL.to_le_bytes()
+                    || !host.interfaces.is_empty()
+                {
+                    return Err(js(format!("FL11_1 query-only guest {width:?} {export:?}: {result:?}")));
+                }
+            }
+            let args = [0, DRIVER_HARDWARE, 0, 0, 8, 1, SDK_VERSION, 24, 40, 48];
+            let frame = host.export_frame(&args);
+            let result = process
+                .invoke_export(&mut host, renderer, Export::D3D11CreateDevice, frame)
+                .await
+                .map_err(js)?;
+            if result.value != ReturnValue::HResult(0)
+                || result.x86_stack_argument_bytes != if width == PointerWidth::Bits32 { 40 } else { 0 }
+            {
+                return Err(js(format!("FL11_1 explicit guest creation {width:?}: {result:?}")));
+            }
+            let device = host.pointer(24).map_err(js)?;
+            let context = host.pointer(48).map_err(js)?;
+            let level = process
+                .invoke(&mut host, renderer, device, DeviceMethod::GetFeatureLevel as u32, &[])
+                .await
+                .map_err(js)?;
+            process
+                .invoke(&mut host, renderer, context, ContextMethod::GetDevice as u32, &[72])
+                .await
+                .map_err(js)?;
+            if level != u64::from(LEVEL) || host.memory[40..44] != LEVEL.to_le_bytes()
+                || host.pointer(72).map_err(js)? != device
+                || host.reference(device).map_err(js)?.interface() != Interface::Device
+                || host.reference(context).map_err(js)?.interface() != Interface::DeviceContext
+            {
+                return Err(js(format!("FL11_1 guest device or context identity differs for {width:?}")));
+            }
+            process
+                .invoke(
+                    &mut host, renderer, device, DeviceMethod::CheckFeatureSupport as u32,
+                    &[u64::from(FEATURE_D3D11_OPTIONS), 256, 56],
+                )
+                .await
+                .map_err(js)?;
+            for (index, bytes) in host.memory[256..312].chunks_exact(4).enumerate() {
+                let reported = u32::from_le_bytes(bytes.try_into().unwrap());
+                let optional = index == 11 || index == 12;
+                if reported > 1 || (!optional && reported != 1) {
+                    return Err(js(format!("FL11_1 guest {width:?} D3D11 option {index}: {reported}")));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+fn qualified_level_11_1_device(
+    factory: &ringdx::dxgi::Factory,
+    renderer: &Renderer,
+) -> Result<ringdx::direct3d11::Device, JsValue> {
+    use ringdx::direct3d11::creation::{DeviceOutputs, DeviceRequest, create_device};
+    create_device(
+        factory,
+        renderer,
+        DeviceRequest {
+            feature_levels: Some(&[0xb100]),
+            ..Default::default()
+        },
+        DeviceOutputs {
+            device: true,
+            immediate_context: false,
+        },
+    )
+    .map_err(js)?
+    .device
+    .ok_or_else(|| js("No device returned for explicit FL11_1"))
 }
 
 async fn verify_guest_opaque_tessellation(
@@ -336,6 +435,27 @@ impl FeatureLevelGuest {
     fn words(&mut self, offset: usize, words: &[u32]) {
         let bytes = bytemuck::cast_slice(words);
         self.memory[offset..offset + bytes.len()].copy_from_slice(bytes);
+    }
+
+    fn export_frame(&mut self, words: &[u32]) -> ringdx::direct3d11::abi::Frame {
+        use ringdx::{direct3d11::abi::Frame, graphics::PointerWidth};
+        match self.width {
+            PointerWidth::Bits32 => {
+                self.words(132, words);
+                Frame::X86 { stack_pointer: 128 }
+            }
+            PointerWidth::Bits64 => {
+                for (index, value) in words[4..].iter().enumerate() {
+                    let start = 168 + index * 8;
+                    self.memory[start..start + 8].copy_from_slice(&u64::from(*value).to_le_bytes());
+                }
+                Frame::X64 {
+                    stack_pointer: 128,
+                    integer: [words[0], words[1], words[2], words[3]].map(u64::from),
+                    xmm_low_word: [0; 4],
+                }
+            }
+        }
     }
 
     fn method_frame(&mut self, receiver: u64, args: &[u64]) -> ringdx::direct3d11::abi::Frame {

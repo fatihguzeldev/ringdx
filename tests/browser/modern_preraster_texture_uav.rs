@@ -3,7 +3,7 @@ impl Probe {
     pub async fn verify_d3d11_preraster_texture_uavs(&mut self) -> Result<(), JsValue> {
         use ringdx::{
             direct3d11::{
-                BufferBind, BufferDesc, BufferLayout, BufferUsage, CpuAccess, Device, InputElement,
+                BufferBind, BufferDesc, BufferLayout, BufferUsage, CpuAccess, InputElement,
                 MapMode, OutputUav, OutputUavSlot, Texture2DDesc, TextureBind, TextureUsage,
             },
             dxgi::{AdapterDesc, Factory},
@@ -15,7 +15,7 @@ impl Probe {
         };
         let renderer = &mut self.renderer;
         let factory = Factory::new(vec![AdapterDesc::new(302)]).map_err(js)?;
-        let device = Device::new(factory.enum_adapter(0).map_err(js)?, renderer);
+        let device = qualified_level_11_1_device(&factory, renderer)?;
         let ctx = device.immediate_context();
 
         let geometry = [

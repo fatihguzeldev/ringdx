@@ -1,6 +1,10 @@
 #[wasm_bindgen]
 impl Probe {
-    pub async fn verify_d3d11_wide_typed_uavs(&mut self, spatial: bool) -> Result<(), JsValue> {
+    pub async fn verify_d3d11_wide_typed_uavs(
+        &mut self,
+        spatial: bool,
+        qualified: bool,
+    ) -> Result<(), JsValue> {
         use ringdx::{
             direct3d11::{
                 BufferBind, BufferDesc, BufferUsage, CpuAccess, Device, InputElement, MapMode,
@@ -16,7 +20,11 @@ impl Probe {
 
         let renderer = &mut self.renderer;
         let factory = Factory::new(vec![AdapterDesc::new(290)]).map_err(js)?;
-        let device = Device::new(factory.enum_adapter(0).map_err(js)?, renderer);
+        let device = if qualified {
+            qualified_level_11_1_device(&factory, renderer)?
+        } else {
+            Device::new(factory.enum_adapter(0).map_err(js)?, renderer)
+        };
         let context = device.immediate_context();
         let width = if spatial { 1025 } else { 3 };
         let guard = vec![0x3300_0000u32; width as usize];

@@ -194,6 +194,7 @@ pub const FORMAT2_UAV_ATOMIC_UNSIGNED_MIN_OR_MAX: u32 = 0x20;
 pub const FORMAT2_UAV_TYPED_LOAD: u32 = 0x40;
 pub const FORMAT2_UAV_TYPED_STORE: u32 = 0x80;
 pub const FORMAT2_OUTPUT_MERGER_LOGIC_OP: u32 = 0x100;
+pub(super) const OUTPUT_LOGIC_FORMATS: &[u32] = &[3, 7, 12, 17, 25, 30, 36, 42, 50, 57, 62];
 
 pub const FEATURE_THREADING: u32 = 0;
 pub const FEATURE_DOUBLES: u32 = 1;
@@ -367,7 +368,7 @@ impl FormatSupport {
                 let roles = texture_roles(support);
                 let logic_op = if output_logic
                     && roles & FORMAT_RENDER_TARGET != 0
-                    && matches!(format, PixelFormat::Typed(format) if matches!(format as u32, 3 | 7 | 12 | 17 | 25 | 30 | 36 | 42 | 50 | 57 | 62))
+                    && matches!(format, PixelFormat::Typed(format) if OUTPUT_LOGIC_FORMATS.contains(&(format as u32)))
                 {
                     FORMAT2_OUTPUT_MERGER_LOGIC_OP
                 } else {

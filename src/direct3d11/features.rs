@@ -314,7 +314,9 @@ pub(super) fn qualify_with_formats(
             if level >= FeatureLevel::Level11_0 {
                 return renderer.supports_d3d11_resource_limits()
                     && renderer.supports_d3d11_compute_limits()
-                    && level11_0::formats_qualify(formats, level);
+                    && level11_0::formats_qualify(formats, level)
+                    && (level < FeatureLevel::Level11_1
+                        || level11_1_backend_requirements(renderer, formats, level));
             }
             let supports = |format, flag| formats.supports(Some(level), format) & flag != 0;
             if level >= FeatureLevel::Level10_0
@@ -344,6 +346,20 @@ pub(super) fn qualify_with_formats(
             }
         },
     )
+}
+
+fn level11_1_backend_requirements(
+    renderer: &impl Renderer,
+    formats: &super::queries::FormatSupport,
+    level: FeatureLevel,
+) -> bool {
+    use super::queries::{FORMAT2_OUTPUT_MERGER_LOGIC_OP, OUTPUT_LOGIC_FORMATS};
+    renderer.supports_output_logic()
+        && renderer.supports_forced_sampling()
+        && renderer.supports_versioned_transfers()
+        && OUTPUT_LOGIC_FORMATS.iter().all(|&format| {
+            formats.supports2(Some(level), format) & FORMAT2_OUTPUT_MERGER_LOGIC_OP != 0
+        })
 }
 
 fn qualify_with(

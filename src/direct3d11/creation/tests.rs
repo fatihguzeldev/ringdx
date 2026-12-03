@@ -139,6 +139,65 @@ fn shader_objects_enforce_the_device_feature_level() {
     }
 }
 
+#[test]
+fn extended_unordered_access_slots_require_feature_level_11_1() {
+    use crate::direct3d11::OutputUavSlot;
+
+    let factory = factory();
+    let renderer = Backend::default();
+    for level in [FeatureLevel::Level11_0, FeatureLevel::Level11_1] {
+        let device = prepare(&factory, &renderer, DeviceRequest::default(), |_, _| {
+            Ok(level)
+        })
+        .unwrap()
+        .finish(
+            &renderer,
+            DeviceOutputs {
+                device: true,
+                immediate_context: false,
+            },
+        )
+        .device
+        .unwrap();
+        let context = device.immediate_context();
+        let extended = level == FeatureLevel::Level11_1;
+        let binding = OutputUavSlot {
+            view: None,
+            initial_count: u32::MAX,
+        };
+        for (slot, valid) in [(7, true), (8, extended), (63, extended), (64, false)] {
+            let expected = if valid {
+                Ok(())
+            } else {
+                Err(Error::INVALID_ARGUMENT)
+            };
+            assert_eq!(
+                context.set_compute_unordered_access_view(slot, None),
+                expected
+            );
+            assert_eq!(
+                context.set_output_merger(None, Some((slot, &[binding]))),
+                expected
+            );
+        }
+        for slot in [7, 63] {
+            let supported = slot == 7 || extended;
+            assert_eq!(
+                device
+                    .create_compute_shader(&dxbc_fixtures::extended_uav_shader(false, &[slot], 0))
+                    .is_ok(),
+                supported,
+            );
+            assert_eq!(
+                device
+                    .create_pixel_shader(&dxbc_fixtures::extended_uav_shader(true, &[slot], 0))
+                    .is_ok(),
+                supported,
+            );
+        }
+    }
+}
+
 fn ready<F: Future>(future: F) -> F::Output {
     match pin!(future).poll(&mut Context::from_waker(Waker::noop())) {
         Poll::Ready(v) => v,

@@ -34,6 +34,7 @@ impl Renderer {
         }
         let demand = match (draw.geometry, draw.tessellation) {
             (Some(geometry), None) => geometry.pipeline.demand.as_ref()?,
+            (None, Some(tessellation)) => tessellation.pipeline.demand.as_ref()?,
             _ => return None,
         };
         let layout = Layout {

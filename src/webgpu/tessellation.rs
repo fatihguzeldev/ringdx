@@ -652,8 +652,8 @@ impl Renderer {
                 TessellationDomain::Triangle => "mesh_triangle",
                 TessellationDomain::Quad => "mesh_quad",
             };
-            let source = format!("{}\n{}\nfn fixed_domain(mesh: ptr<function, Mesh>, base: u32) {{ {name}(mesh, base); }}",
-                include_str!("tessellation/mesh.wgsl"), include_str!("tessellation/surfaces.wgsl"));
+            let source = format!("{}\n{}\n{}\nfn fixed_domain(mesh: ptr<function, Mesh>, base: u32) {{ {name}(mesh, base); }}",
+                include_str!("tessellation/mesh.wgsl"), include_str!("../graphics/tessellation_unit_triangle.wgsl"), include_str!("tessellation/surfaces.wgsl"));
             kernel(device, "Direct3D fixed tessellation", &source, "subdivide", None)
         });
         let group = bind(

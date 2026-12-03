@@ -22,6 +22,7 @@ mod resource_info;
 mod software_fragment;
 mod tessellation;
 #[cfg(target_arch = "wasm32")]
+pub(super) mod tessellation_demand;
 mod textures;
 #[cfg(target_arch = "wasm32")]
 pub(crate) use textures::enable_compressed_atlas_banks;

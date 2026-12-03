@@ -13,9 +13,10 @@ fn validate(source: &str) {
 fn fixed_tessellator_kernels_are_valid_webgpu() {
     let mesh = include_str!("../src/webgpu/tessellation/mesh.wgsl");
     let surfaces = include_str!("../src/webgpu/tessellation/surfaces.wgsl");
+    let unit_triangle = include_str!("../src/graphics/tessellation_unit_triangle.wgsl");
     for entry in ["mesh_isoline", "mesh_triangle", "mesh_quad"] {
         validate(&format!(
-            "{mesh}\n{surfaces}\nfn fixed_domain(mesh: ptr<function, Mesh>, base: u32) {{ {entry}(mesh, base); }}"
+            "{mesh}\n{unit_triangle}\n{surfaces}\nfn fixed_domain(mesh: ptr<function, Mesh>, base: u32) {{ {entry}(mesh, base); }}"
         ));
     }
     validate(include_str!("../src/webgpu/tessellation/finish.wgsl"));

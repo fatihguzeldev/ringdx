@@ -6,6 +6,10 @@ use crate::shaders::dxbc::{DOMAIN_WORKGROUP_SIZE, Shader, Stage, tokens::registe
 use std::fmt::Write;
 
 pub(in crate::shaders::dxbc) fn emit_domain(shader: &Shader) -> String {
+    emit_domain_program(shader, None)
+}
+
+pub(super) fn emit_domain_program(shader: &Shader, demand: Option<[u32; 2]>) -> String {
     let program = &shader.program;
     let control_points = program.domain.control_points.unwrap();
     let control_registers = register_count(&program.input_masks);
@@ -27,13 +31,22 @@ pub(in crate::shaders::dxbc) fn emit_domain(shader: &Shader) -> String {
     } else {
         ""
     };
-    let mut result = format!(
-        "@group(0) @binding(0) var<storage, read> domain_input: array<{BITS}>;
+    let mut result = if let Some([control_words, patch_words]) = demand {
+        let outputs = outputs.max(1);
+        format!(
+            "var<private> domain_input: array<{BITS}, {control_words}>;
+var<private> domain_patch: array<{BITS}, {patch_words}>;
+var<private> domain_output: array<{BITS}, {outputs}>;\n"
+        )
+    } else {
+        format!(
+            "@group(0) @binding(0) var<storage, read> domain_input: array<{BITS}>;
 @group(0) @binding(1) var<storage, read> domain_patch: array<{BITS}>;
 @group(0) @binding(2) var<storage, read> domain_work: array<{BITS}>;
 @group(0) @binding(3) var<storage, read_write> domain_output: array<{BITS}>;
 {config_decl}\n"
-    );
+        )
+    };
     emit_indexed_input(
         &mut result,
         Stage::Domain,
@@ -52,12 +65,28 @@ pub(in crate::shaders::dxbc) fn emit_domain(shader: &Shader) -> String {
         .unwrap();
     }
     emit_constants(&mut result, shader);
-    super::textures::emit(&mut result, &[shader], shader.uses_texture_load());
-    super::compute::emit_buffer_srvs(&mut result, &program.storage);
-    emit_numeric_helpers(&mut result, &[shader]);
-    writeln!(
-        result,
-        "@compute @workgroup_size({DOMAIN_WORKGROUP_SIZE})
+    if let Some([control_words, patch_words]) = demand {
+        let control_stride = control_words.checked_div(control_points).unwrap_or(0);
+        writeln!(
+            result,
+            "fn dx_demand_domain(coordinate: vec3f, domain_primitive: u32) {{
+    domain_input = hull_cp_input;
+    domain_patch = hull_patch;
+    let invocation = 0u;
+    let domain_position = {BITS}(bitcast<vec3u>(coordinate), 0u);
+    let domain_input_stride = {control_stride}u;
+    let domain_patch_stride = {patch_words}u;
+    let domain_input_base = 0u;
+    let domain_patch_base = 0u;"
+        )
+        .unwrap();
+    } else {
+        super::textures::emit(&mut result, &[shader], shader.uses_texture_load());
+        super::compute::emit_buffer_srvs(&mut result, &program.storage);
+        emit_numeric_helpers(&mut result, &[shader]);
+        writeln!(
+            result,
+            "@compute @workgroup_size({DOMAIN_WORKGROUP_SIZE})
 fn domain_main(@builtin(global_invocation_id) id: vec3<u32>) {{
     let domain_config = {strides};
     if id.x >= domain_config.x {{ return; }}
@@ -68,8 +97,9 @@ fn domain_main(@builtin(global_invocation_id) id: vec3<u32>) {{
     let domain_patch_stride = select({patch_registers}u, domain_config.w, domain_config.w != 0u);
     let domain_input_base = work.w * {control_points}u * domain_input_stride;
     let domain_patch_base = work.w * domain_patch_stride;"
-    )
-    .unwrap();
+        )
+        .unwrap();
+    }
     for (slot, mask) in program.declared_outputs.iter().enumerate() {
         if *mask != 0 {
             writeln!(result, "var o{slot}: {BITS};").unwrap();
@@ -97,6 +127,26 @@ pub(in crate::shaders::dxbc) fn emit_hull(
     [inputs, outputs, patch_registers]: [u32; 3],
     passthrough: bool,
 ) -> String {
+    emit_hull_program(
+        layout,
+        phases,
+        constants,
+        storage,
+        [inputs, outputs, patch_registers],
+        passthrough,
+        None,
+    )
+}
+
+pub(super) fn emit_hull_program(
+    layout: crate::shaders::dxbc::tessellation::HullLayout,
+    phases: &[crate::shaders::dxbc::tessellation::HullPhase],
+    constants: Vec<crate::shaders::dxbc::ComputeConstantBuffer>,
+    storage: &[crate::shaders::dxbc::StorageUse],
+    [inputs, outputs, patch_registers]: [u32; 3],
+    passthrough: bool,
+    demand_input_stride: Option<u32>,
+) -> String {
     use super::emit_indexed_read;
     use crate::shaders::dxbc::{
         tessellation::{HULL_WORKGROUP_SIZE, HullPhaseKind},
@@ -106,12 +156,23 @@ pub(in crate::shaders::dxbc) fn emit_hull(
     let inputs_per_patch = layout.input_control_points;
     let output_points = layout.output_control_points;
     let output_words = output_points * outputs;
-    let mut result = format!(
-        "@group(0) @binding(0) var<storage, read> hull_input: array<{BITS}>;
+    let mut result = if let Some(stride) = demand_input_stride {
+        let input_words = (inputs_per_patch * stride).max(1);
+        let output_words = output_words.max(1);
+        let patch_words = patch_registers.max(1);
+        format!(
+            "var<private> hull_input: array<{BITS}, {input_words}>;
+var<private> hull_cp_input: array<{BITS}, {output_words}>;
+var<private> hull_patch: array<{BITS}, {patch_words}>;\n"
+        )
+    } else {
+        format!(
+            "@group(0) @binding(0) var<storage, read> hull_input: array<{BITS}>;
 @group(0) @binding(1) var<storage, read_write> hull_cp_input: array<{BITS}>;
 @group(0) @binding(2) var<storage, read_write> hull_patch: array<{BITS}>;
 @group(0) @binding(3) var<uniform> hull_config: {BITS};\n"
-    );
+        )
+    };
     let refs: Vec<_> = phases.iter().map(|phase| &phase.shader).collect();
     let scope = Shader {
         stage: Stage::Hull(HullPhaseKind::ControlPoint),
@@ -138,13 +199,15 @@ pub(in crate::shaders::dxbc) fn emit_hull(
         output: Vec::new(),
     };
     emit_constants(&mut result, &scope);
-    super::textures::emit(
-        &mut result,
-        &refs,
-        refs.iter().any(|phase| phase.uses_texture_load()),
-    );
-    super::compute::emit_buffer_srvs(&mut result, storage);
-    emit_numeric_helpers(&mut result, &refs);
+    if demand_input_stride.is_none() {
+        super::textures::emit(
+            &mut result,
+            &refs,
+            refs.iter().any(|phase| phase.uses_texture_load()),
+        );
+        super::compute::emit_buffer_srvs(&mut result, storage);
+        emit_numeric_helpers(&mut result, &refs);
+    }
     if refs
         .iter()
         .any(|phase| phase.program.indexed_input.relative_input)
@@ -226,15 +289,29 @@ pub(in crate::shaders::dxbc) fn emit_hull(
         }
         result.push_str("}\n");
     }
-    writeln!(
-        result,
-        "@compute @workgroup_size({HULL_WORKGROUP_SIZE})
+    if let Some(stride) = demand_input_stride {
+        writeln!(
+            result,
+            "fn dx_demand_hull(primitive: u32) {{
+    let record = 0u;
+    let input_stride = {stride}u;"
+        )
+        .unwrap();
+    } else {
+        writeln!(
+            result,
+            "@compute @workgroup_size({HULL_WORKGROUP_SIZE})
 fn hull_main(@builtin(global_invocation_id) id: vec3<u32>) {{
     if id.x >= hull_config.x {{ return; }}
     let record = hull_config.y + id.x;
     let primitive = hull_config.w + id.x;
-    let input_stride = select({inputs}u, hull_config.z, hull_config.z != 0u);
-    for (var slot = 0u; slot < {patch_registers}u; slot++) {{
+    let input_stride = select({inputs}u, hull_config.z, hull_config.z != 0u);"
+        )
+        .unwrap();
+    }
+    writeln!(
+        result,
+        "    for (var slot = 0u; slot < {patch_registers}u; slot++) {{
         hull_patch[record * {patch_registers}u + slot] = {BITS}(0u);
     }}"
     )

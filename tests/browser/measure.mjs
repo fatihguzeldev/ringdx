@@ -562,6 +562,7 @@ async function run() {
     };
     try {
       await verify(candidate, "verify_modern_tessellation", () => allocations);
+      await verify(candidate, "verify_cold_gpu_indirect_tessellation");
     } finally {
       GPUDevice.prototype.createBuffer = createBuffer;
     }

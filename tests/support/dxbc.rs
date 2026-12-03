@@ -206,6 +206,44 @@ pub fn terminal_vertex_id_geometry_input(terminal: u32) -> Vec<u8> {
 }
 
 #[allow(dead_code)]
+pub fn terminal_vertex_id_patch_input(terminal: u32) -> Vec<u8> {
+    #[rustfmt::skip]
+    let mut instructions = vec![
+        0x0400_0060, 0x0010_1012, 0, 6, // dcl_input_sgv v0.x, vertex_id
+        0x0400_0067, 0x0010_20f2, 0, 1, // dcl_output_siv o0, position
+        0x0300_0065, 0x0010_20f2, 1, // dcl_output o1
+        0x0200_0068, 2,
+        0x0800_0036, 0x0010_00f2, 1, 0x4002, 0x4080_0000, 0, 0x3f00_0000, 0x3f80_0000,
+    ];
+    for (corner, [x, y]) in [[-0.5f32, -0.5], [0.5, -0.5], [-0.5, 0.5]]
+        .into_iter()
+        .enumerate()
+    {
+        #[rustfmt::skip]
+        instructions.extend([
+            0x0700_0020, 0x0010_0012, 0, 0x0010_100a, 0, 0x4001, 3 * terminal + corner as u32,
+            0x0c00_0037, 0x0010_0032, 1, 0x0010_000a, 0,
+            0x4002, x.to_bits(), y.to_bits(), 0, 0, 0x0010_0e46, 1,
+        ]);
+    }
+    #[rustfmt::skip]
+    instructions.extend([
+        0x0500_0036, 0x0010_20f2, 0, 0x0010_0e46, 1,
+        0x0800_0036, 0x0010_20f2, 1, 0x4002, 0, 0x3f80_0000, 0, 0x3f80_0000,
+        0x0100_003e,
+    ]);
+    let mut bytes = shader(
+        0x0001_0050,
+        &[("SV_VertexID", 6, 0)],
+        &[("SV_Position", 1, 0), ("COLOR", 0, 1)],
+        &instructions,
+    );
+    let input = u32::from_le_bytes(bytes[32..36].try_into().unwrap()) as usize;
+    bytes[input + 36..input + 40].copy_from_slice(&0x101u32.to_le_bytes());
+    bytes
+}
+
+#[allow(dead_code)]
 pub fn geometry_point_to_quad_shader(max_vertices: u32) -> Vec<u8> {
     #[rustfmt::skip]
     let mut instructions = vec![

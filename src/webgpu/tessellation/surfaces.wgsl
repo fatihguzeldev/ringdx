@@ -140,6 +140,16 @@ fn mesh_triangle(mesh: ptr<function, Mesh>, base: u32) {
         exterior[e] = edge(value, mode, false, false);
     }
     let interior = edge(read_factor(base, params.inside.x), mode, force_frame, true);
+    if interior.fixed == ONE && all(vec3<u32>(exterior[0].fixed, exterior[1].fixed, exterior[2].fixed) == vec3<u32>(ONE)) {
+        let first = (*mesh).point_count;
+        for (var corner = 0u; corner < 3u; corner++) {
+            point(mesh, unit_triangle_point(corner));
+            if params.inside.w != 0u {
+                index(mesh, first + unit_triangle_corner(corner, params.inside.w == 3u));
+            }
+        }
+        return;
+    }
     let edge_starts = (*mesh).point_count;
     for (var e = 0u; e < 3u; e += 1u) {
         let f = exterior[e];
@@ -150,12 +160,6 @@ fn mesh_triangle(mesh: ptr<function, Mesh>, base: u32) {
                 vec2<u32>(0u, value), e == 0u);
             point(mesh, coordinate);
         }
-    }
-    if interior.fixed == ONE && all(vec3<u32>(exterior[0].fixed, exterior[1].fixed, exterior[2].fixed) == vec3<u32>(ONE)) {
-        if params.inside.w != 0u {
-            triangle(mesh, 0u, 1u, 2u);
-        }
-        return;
     }
     let interior_count = max(select(3u, 4u, interior.odd), interior.count);
     let inside_start = (*mesh).point_count;

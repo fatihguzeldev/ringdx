@@ -17,12 +17,84 @@ pub fn tessellation_shader_sources() -> Result<js_sys::Array, JsValue> {
 pub fn tessellation_mesh_sources() -> js_sys::Array {
     let mesh = include_str!("../../src/webgpu/tessellation/mesh.wgsl");
     let surfaces = include_str!("../../src/webgpu/tessellation/surfaces.wgsl");
+    let unit_triangle = include_str!("../../src/graphics/tessellation_unit_triangle.wgsl");
     ["mesh_isoline", "mesh_triangle", "mesh_quad"]
         .into_iter()
         .map(|name| JsValue::from_str(&format!(
-            "{mesh}\n{surfaces}\nfn fixed_domain(mesh: ptr<function, Mesh>, base: u32) {{ {name}(mesh, base); }}"
+            "{mesh}\n{unit_triangle}\n{surfaces}\nfn fixed_domain(mesh: ptr<function, Mesh>, base: u32) {{ {name}(mesh, base); }}"
         )))
         .collect()
+}
+
+#[wasm_bindgen]
+impl Probe {
+    pub async fn verify_cold_gpu_indirect_tessellation(&mut self) -> Result<(), JsValue> {
+        use ringdx::{
+            direct3d11::{BufferBind, BufferDesc, BufferLayout, BufferUsage, CpuAccess,
+                Device, MapMode, Texture2DDesc, TextureBind, TextureUsage},
+            graphics::{Cull, modern::Viewport},
+        };
+        let renderer = &mut self.renderer;
+        let factory = ringdx::dxgi::Factory::new(vec![ringdx::dxgi::AdapterDesc::new(93)]).map_err(js)?;
+        let device = Device::new(factory.enum_adapter(0).map_err(js)?, renderer);
+        let context = device.immediate_context();
+        let desc = Texture2DDesc { width: 8, height: 8, mip_levels: 1, format: PixelFormat::Abgr8888,
+            bind: TextureBind::RENDER_TARGET, usage: TextureUsage::Default };
+        let output = device.create_texture_2d(desc, None).map_err(js)?;
+        let staging = device.create_texture_2d(Texture2DDesc {
+            bind: TextureBind(0), usage: TextureUsage::Staging(CpuAccess::Read), ..desc
+        }, None).map_err(js)?;
+        let target = device.create_render_target_view(&output).map_err(js)?;
+        let terminal = 4096;
+        let vertex = device.create_vertex_shader(
+            &modern_shader_bytes::terminal_vertex_id_patch_input(terminal)
+        ).map_err(js)?;
+        let (hs, ds) = modern_shader_bytes::triangle_tessellation_shaders(1.);
+        let hull = device.create_hull_shader(&hs).map_err(js)?;
+        let domain = device.create_domain_shader(&ds).map_err(js)?;
+        let pixel = device.create_pixel_shader(&modern_shader_bytes::flat_pixel_shader()).map_err(js)?;
+        context.set_vertex_shader(Some(&vertex)).map_err(js)?;
+        context.set_hull_shader(Some(&hull)).map_err(js)?;
+        context.set_domain_shader(Some(&domain)).map_err(js)?;
+        context.set_pixel_shader(Some(&pixel)).map_err(js)?;
+        context.set_patch_topology(Some(3)).map_err(js)?;
+        context.set_render_target(Some(&target)).map_err(js)?;
+        context.set_cull_mode(Cull::None).map_err(js)?;
+        context.set_viewport(Some(Viewport {
+            x: 0., y: 0., width: 8., height: 8., near: 0., far: 1.,
+        })).map_err(js)?;
+        let packet = device.create_indirect_buffer(
+            BufferDesc { byte_width: 20, bind: BufferBind::UNORDERED_ACCESS, usage: BufferUsage::Default },
+            Some(BufferLayout::Structured { stride: 4 }),
+            Some(bytemuck::bytes_of(&[u32::MAX, 3u32, 1, 17, 9])),
+        ).map_err(js)?;
+        let arguments = device.create_buffer_unordered_access_view(&packet, 1..2).map_err(js)?;
+        for (delta, expected) in [(terminal * 3, [0, 255, 0, 255]), (u32::MAX, [0, 0, 255, 255])] {
+            let producer = device.create_compute_shader(
+                &modern_shader_bytes::compute_add_structured_word(delta)
+            ).map_err(js)?;
+            context.set_compute_shader(Some(&producer)).map_err(js)?;
+            context.set_compute_unordered_access_view(0, Some(&arguments)).map_err(js)?;
+            context.dispatch(renderer, [1, 1, 1]).map_err(js)?;
+            context.set_compute_unordered_access_view(0, None).map_err(js)?;
+            context.clear_render_target_view(renderer, &target, [0., 0., 1., 1.]).map_err(js)?;
+            let reads = renderer.statistics().readbacks;
+            context.draw_instanced_indirect(renderer, &packet, 4).map_err(js)?;
+            if renderer.statistics().readbacks != reads {
+                return Err(js("opaque GPU tessellation arguments were read back"));
+            }
+            context.copy_texture_2d(renderer, &staging, &output).map_err(js)?;
+            let mapping = context.map_texture_2d(renderer, &staging, 0, 0, MapMode::Read)
+                .await.map_err(js)?;
+            let sample = 5 * mapping.row_pitch() as usize + 3 * 4;
+            let actual = &mapping.bytes().unwrap()[sample..sample + 4];
+            if actual != expected {
+                return Err(js(format!("opaque GPU tessellation pixel {actual:?}, expected {expected:?}")));
+            }
+            mapping.unmap().map_err(js)?;
+        }
+        Ok(())
+    }
 }
 
 #[wasm_bindgen]

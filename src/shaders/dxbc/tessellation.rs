@@ -231,8 +231,11 @@ pub struct HullShader {
     sample_pairs: Vec<super::SamplePair>,
     uses_texture_load: bool,
     storage: Vec<super::StorageUse>,
+    #[cfg(target_arch = "wasm32")]
+    demand: Option<(Vec<HullPhase>, bool)>,
 }
 
+#[derive(Debug)]
 pub(super) struct HullPhase {
     pub shader: Shader,
     pub instances: u32,
@@ -570,6 +573,9 @@ impl HullShader {
                 (kind, phase.instances)
             })
             .collect();
+        #[cfg(target_arch = "wasm32")]
+        let demand = wgsl::tessellation_demand::unit_triangle(layout, &compiled, &patch)
+            .then_some((compiled, passthrough));
         Ok(Self {
             layout,
             inputs: input,
@@ -585,7 +591,30 @@ impl HullShader {
             sample_pairs: pairs.into_values().collect(),
             uses_texture_load,
             storage,
+            #[cfg(target_arch = "wasm32")]
+            demand,
         })
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn link_demand(
+        &self,
+        vertex: &Shader,
+        domain: &DomainShader,
+        pixel: Option<&Shader>,
+    ) -> Result<Option<String>, ShaderError> {
+        let Some((phases, passthrough)) = &self.demand else {
+            return Ok(None);
+        };
+        wgsl::tessellation_demand::link(
+            vertex,
+            &domain.shader,
+            pixel,
+            self.layout,
+            self.sizes,
+            phases,
+            *passthrough,
+        )
     }
 
     pub fn source(&self) -> &str {

@@ -329,6 +329,8 @@ pub struct TessellationPipeline {
     pub(crate) input_registers: u32,
     pub(crate) capture_registers: u32,
     pub(crate) inputs: Vec<VertexInput>,
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) demand: Option<DemandExpansion>,
 }
 
 impl TessellationPipeline {

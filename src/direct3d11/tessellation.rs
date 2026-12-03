@@ -193,13 +193,16 @@ pub(super) fn link(
     hull.link_vertex(vertex).map_err(shader_error)?;
     hull.link_domain(domain).map_err(shader_error)?;
     let capture = vertex.vertex_capture().map_err(shader_error)?;
-    let plan = modern::TessellationPipeline {
+    #[allow(unused_mut)]
+    let mut plan = modern::TessellationPipeline {
         hull: hull.clone(),
         domain: domain.clone(),
         capture: Rc::new(capture.program),
         input_registers: capture.input_registers,
         capture_registers: capture.output_registers,
         inputs,
+        #[cfg(target_arch = "wasm32")]
+        demand: None,
     };
     let topology = match layout.output {
         TessellationOutput::Points => Assembly::Points,
@@ -240,17 +243,27 @@ pub(super) fn link(
             format: modern::VertexFormat::Uint4,
         })
         .collect();
-    Ok((
-        modern::Pipeline::from_dxbc(
-            &linked,
-            vec![modern::VertexInput {
-                slot: 0,
-                attributes,
-                per_instance: false,
-            }],
-            topology,
-        ),
-        plan,
-        None,
-    ))
+    let raster = modern::Pipeline::from_dxbc(
+        &linked,
+        vec![modern::VertexInput {
+            slot: 0,
+            attributes,
+            per_instance: false,
+        }],
+        topology,
+    );
+    #[cfg(target_arch = "wasm32")]
+    if plan.inputs.is_empty()
+        && let Some(source) = hull
+            .link_demand(vertex, domain, pixel)
+            .map_err(shader_error)?
+    {
+        plan.demand = Some(modern::DemandExpansion::new(
+            &raster,
+            source,
+            3,
+            layout.input_control_points,
+        ));
+    }
+    Ok((raster, plan, None))
 }

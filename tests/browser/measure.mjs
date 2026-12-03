@@ -507,7 +507,17 @@ async function run() {
 
 
   await verify(candidate, "verify_d3d11_uav_counters");
-  await verify(candidate, "verify_modern_indirect_draw");
+  let offsetBuffers = 0;
+  const createOffsetBuffer = GPUDevice.prototype.createBuffer;
+  GPUDevice.prototype.createBuffer = function (descriptor) {
+    if (descriptor.label === "Direct3D indirect draw system offsets") offsetBuffers++;
+    return createOffsetBuffer.call(this, descriptor);
+  };
+  try {
+    await verify(candidate, "verify_modern_indirect_draw", () => offsetBuffers);
+  } finally {
+    GPUDevice.prototype.createBuffer = createOffsetBuffer;
+  }
   await verify(candidate, "verify_modern_outputs");
   await verify(candidate, "verify_d3d11_clip_distances");
   await verify(candidate, "verify_modern_buffer_targets");

@@ -173,12 +173,27 @@ impl Probe {
 
         let one_sample = device.create_render_target_view(&resolved).map_err(js)?;
         let query = device.create_occlusion_query().map_err(js)?;
-        for (target, expected) in [(&one_sample, 4), (&rtv, 32)] {
+        for (target, expected, expected_reads) in [(&one_sample, 4, 1), (&rtv, 32, 0), (&rtv, 0, 1)] {
+            if expected == 0 {
+                let clear_count = device.create_compute_shader(&modern_shader_bytes::compute_fill_shader_from(0)).map_err(js)?;
+                ctx.set_compute_shader(Some(&clear_count)).map_err(js)?;
+                ctx.set_compute_unordered_access_view(0, Some(&counts)).map_err(js)?;
+                ctx.dispatch(renderer, [1, 1, 1]).map_err(js)?;
+                ctx.set_compute_unordered_access_view(0, None).map_err(js)?;
+            }
             ctx.set_render_target(Some(target)).map_err(js)?;
             ctx.set_blend_state(None, None, u32::MAX).map_err(js)?;
             ctx.begin_occlusion_query(&query).map_err(js)?;
-            ctx.draw_instanced_indirect_with_readback(renderer, &arguments, 4).await
-                .map_err(|err| js(format!("Numeric indirect samples {expected}: {err:?}")))?;
+            let reads = renderer.statistics().readbacks;
+            if expected_reads != 0 {
+                ctx.draw_instanced_indirect_with_readback(renderer, &arguments, 4).await
+            } else {
+                ctx.draw_instanced_indirect(renderer, &arguments, 4)
+            }.map_err(|err| js(format!("Numeric indirect samples {expected}: {err:?}")))?;
+            let actual_reads = renderer.statistics().readbacks - reads;
+            if actual_reads != expected_reads {
+                return Err(js(format!("Numeric indirect samples {expected}: {actual_reads} argument reads, expected {expected_reads}")));
+            }
             ctx.end_occlusion_query(renderer, &query).map_err(js)?;
             renderer.wait().await.map_err(js)?;
             let actual = ctx.get_occlusion_query_data(&query).map_err(js)?;

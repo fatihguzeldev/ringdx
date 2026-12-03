@@ -310,6 +310,17 @@ impl Probe {
         check_pixels(&map, true)?;
         map.unmap().map_err(js)?;
 
+        context.clear_render_target_view(renderer, &target, blue).map_err(js)?;
+        let reads = renderer.statistics().readbacks;
+        context.draw_instanced_indirect(renderer, &nonindexed_args, 4).map_err(js)?;
+        if renderer.statistics().readbacks != reads {
+            return Err(js("Tessellation reread an unchanged indirect packet"));
+        }
+        context.copy_texture_2d(renderer, &readback, &output).map_err(js)?;
+        let map = context.map_texture_2d(renderer, &readback, 0, 0, MapMode::Read).await.map_err(js)?;
+        check_pixels(&map, true)?;
+        map.unmap().map_err(js)?;
+
         let indexed_args = indirect_args(&[0xdeadbeef, 0, 2, 1, 1, 4])?;
         let indexed_count = device.create_buffer_unordered_access_view(&indexed_args, 1..2).map_err(js)?;
         let first_patch_count = device.create_compute_shader(&modern_shader_bytes::compute_fill_shader_from(3)).map_err(js)?;

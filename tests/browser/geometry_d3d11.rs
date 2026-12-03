@@ -161,37 +161,80 @@ impl Probe {
         verify_pixels(&map)?;
         map.unmap().map_err(js)?;
 
-        let words = [1u32, 1, 1, 0, 1, 1, 1, 1, 0];
+        let words = [0u32, 2, 1, 3, 0, 2, 1, -1i32 as u32, 5];
         let arguments = device.create_indirect_buffer(
             BufferDesc {
                 byte_width: size_of_val(&words) as u32,
                 usage: BufferUsage::Default,
-                bind: BufferBind(0),
+                bind: BufferBind::UNORDERED_ACCESS,
             },
-            None,
+            Some(BufferLayout::Structured { stride: 4 }),
             Some(bytemuck::bytes_of(&words)),
         ).map_err(js)?;
+        let produce_count = device.create_compute_shader(&modern_shader_bytes::compute_fill_shader_from(1)).map_err(js)?;
+        context.set_compute_shader(Some(&produce_count)).map_err(js)?;
+        for slot in [0, 4] {
+            let count = device.create_buffer_unordered_access_view(&arguments, slot..slot + 1).map_err(js)?;
+            context.set_compute_unordered_access_view(0, Some(&count)).map_err(js)?;
+            context.dispatch(renderer, [1, 1, 1]).map_err(js)?;
+        }
+        context.set_compute_unordered_access_view(0, None).map_err(js)?;
+        context.set_compute_shader(None).map_err(js)?;
         let indices = device.create_buffer(
             BufferDesc { byte_width: 4, usage: BufferUsage::Immutable, bind: BufferBind::INDEX },
-            Some(bytemuck::bytes_of(&[99u16, 0])),
+            Some(bytemuck::bytes_of(&[99u16, 2])),
         ).map_err(js)?;
-        for indexed in [false, true] {
-            context.clear_render_target_view(renderer, &target, [0., 0., 1., 1.]).map_err(js)?;
-            if indexed {
-                context.set_index_buffer(Some(&indices), IndexWidth::U16, 0).map_err(js)?;
-                context.draw_indexed_instanced_indirect(renderer, &arguments, 16)
-            } else {
-                context.draw_instanced_indirect(renderer, &arguments, 0)
-            }.map_err(|err| js(format!("geometry indirect draw (indexed={indexed}): {err:?}")))?;
-            context.copy_texture_2d(renderer, &readback, &output).map_err(js)?;
-            let map = context.map_texture_2d(renderer, &readback, 0, 0, MapMode::Read).await.map_err(js)?;
-            for (x, expected) in [(1, [0, 0, 255, 255]), (5, [0, 255, 0, 255])] {
-                let offset = 5 * map.row_pitch() as usize + x * 4;
-                if map.bytes().unwrap()[offset..offset + 4] != expected {
-                    return Err(js(format!("geometry indirect draw (indexed={indexed}) pixel {x}: {:?}, expected {expected:?}", &map.bytes().unwrap()[offset..offset + 4])));
+        let statistics = device.create_pipeline_statistics_query().map_err(js)?;
+        for (rewritten, draws) in [
+            (false, &[(false, 1), (true, 1), (false, 0), (true, 0)][..]),
+            (true, &[(false, 1), (false, 0)][..]),
+        ] {
+            if rewritten {
+                let first_vertex = device.create_buffer_unordered_access_view(&arguments, 2..3).map_err(js)?;
+                let produce_first = device.create_compute_shader(&modern_shader_bytes::compute_fill_shader_from(0)).map_err(js)?;
+                context.set_compute_shader(Some(&produce_first)).map_err(js)?;
+                context.set_compute_unordered_access_view(0, Some(&first_vertex)).map_err(js)?;
+                context.dispatch(renderer, [1, 1, 1]).map_err(js)?;
+                context.set_compute_unordered_access_view(0, None).map_err(js)?;
+                context.set_compute_shader(None).map_err(js)?;
+            }
+            for &(indexed, expected_reads) in draws {
+                context.clear_render_target_view(renderer, &target, [0., 0., 1., 1.]).map_err(js)?;
+                context.begin_pipeline_statistics(&statistics).map_err(js)?;
+                let reads = renderer.statistics().readbacks;
+                if indexed {
+                    context.set_index_buffer(Some(&indices), IndexWidth::U16, 0).map_err(js)?;
+                    context.draw_indexed_instanced_indirect_with_readback(renderer, &arguments, 16).await
+                } else {
+                    context.draw_instanced_indirect_with_readback(renderer, &arguments, 0).await
+                }.map_err(|err| js(format!("geometry indirect draw (indexed={indexed}): {err:?}")))?;
+                let reads = renderer.statistics().readbacks - reads;
+                if reads != expected_reads {
+                    return Err(js(format!("geometry indirect draw (indexed={indexed}, rewritten={rewritten}) read its arguments {reads} times, expected {expected_reads}")));
+                }
+                context.end_pipeline_statistics(renderer, &statistics).map_err(js)?;
+                renderer.wait().await.map_err(js)?;
+                context.copy_texture_2d(renderer, &readback, &output).map_err(js)?;
+                let map = context.map_texture_2d(renderer, &readback, 0, 0, MapMode::Read).await.map_err(js)?;
+                let blue = [0, 0, 255, 255];
+                let pixels = if rewritten {
+                    [(1, [255, 0, 0, 255]), (5, blue)]
+                } else {
+                    [(1, blue), (5, [0, 255, 0, 255])]
+                };
+                for (x, expected) in pixels {
+                    let offset = 5 * map.row_pitch() as usize + x * 4;
+                    if map.bytes().unwrap()[offset..offset + 4] != expected {
+                        return Err(js(format!("geometry indirect draw (indexed={indexed}, rewritten={rewritten}) pixel {x}: {:?}, expected {expected:?}", &map.bytes().unwrap()[offset..offset + 4])));
+                    }
+                }
+                map.unmap().map_err(js)?;
+                let result = context.get_pipeline_statistics(&statistics).map_err(js)?
+                    .ok_or_else(|| js("indirect geometry statistics were unavailable after readback"))?;
+                if (result.ia_vertices, result.ia_primitives, result.gs_invocations) != (2, 2, 2) {
+                    return Err(js(format!("geometry indirect draw (indexed={indexed}) lost an instance: {result:?}")));
                 }
             }
-            map.unmap().map_err(js)?;
         }
         context.set_index_buffer(None, IndexWidth::U16, 0).map_err(js)?;
 

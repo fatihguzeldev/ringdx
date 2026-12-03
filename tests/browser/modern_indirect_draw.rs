@@ -1,6 +1,6 @@
 #[wasm_bindgen]
 impl Probe {
-    pub async fn verify_modern_indirect_draw(&mut self) -> Result<(), JsValue> {
+    pub async fn verify_modern_indirect_draw(&mut self, allocations: &js_sys::Function) -> Result<(), JsValue> {
         use ringdx::{
             direct3d11::{
                 BufferBind, BufferDesc, BufferLayout, BufferUsage, CpuAccess, Device, Error,
@@ -152,32 +152,32 @@ impl Probe {
             .map_err(js)?;
         let second = defer.finish_command_list().map_err(js)?;
 
-        for (commands, expected) in [(&first, [0, 32, 128, 255]), (&second, [64, 0, 128, 255])] {
-            let reads = renderer.statistics().readbacks;
-            context
-                .execute_command_list(renderer, commands)
-                .map_err(js)?;
-            context
-                .copy_texture_2d(renderer, &staging, &texture)
-                .map_err(js)?;
-            if renderer.statistics().readbacks != reads {
-                return Err(js("indirect draw read its arguments back to the CPU"));
-            }
-            let map = context
-                .map_texture_2d(renderer, &staging, 0, 0, MapMode::Read)
-                .await
-                .map_err(js)?;
-            for y in 0..4 {
-                let row = y * map.row_pitch() as usize;
-                for pixel in map.bytes().unwrap()[row..row + 16].chunks_exact(4) {
-                    if pixel != expected {
-                        return Err(js(format!(
-                            "indirect draw produced {pixel:?}, expected {expected:?}"
-                        )));
+        let offset_allocations = || -> Result<f64, JsValue> {
+            allocations.call0(&JsValue::UNDEFINED)?.as_f64().ok_or_else(|| js("missing indirect allocation count"))
+        };
+        for create_offsets in [1., 0.] {
+            for (commands, expected) in [(&first, [0, 32, 128, 255]), (&second, [64, 0, 128, 255])] {
+                let reads = renderer.statistics().readbacks;
+                let offsets = offset_allocations()?;
+                context.execute_command_list(renderer, commands).map_err(js)?;
+                context.copy_texture_2d(renderer, &staging, &texture).map_err(js)?;
+                if renderer.statistics().readbacks != reads {
+                    return Err(js("indirect draw read its arguments back to the CPU"));
+                }
+                if offset_allocations()? != offsets + create_offsets {
+                    return Err(js("indirect draw allocated the wrong number of system-offset buffers"));
+                }
+                let map = context.map_texture_2d(renderer, &staging, 0, 0, MapMode::Read).await.map_err(js)?;
+                for y in 0..4 {
+                    let row = y * map.row_pitch() as usize;
+                    for pixel in map.bytes().unwrap()[row..row + 16].chunks_exact(4) {
+                        if pixel != expected {
+                            return Err(js(format!("indirect draw produced {pixel:?}, expected {expected:?}")));
+                        }
                     }
                 }
+                map.unmap().map_err(js)?;
             }
-            map.unmap().map_err(js)?;
         }
         Ok(())
     }

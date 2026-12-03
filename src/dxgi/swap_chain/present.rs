@@ -90,12 +90,19 @@ struct Pending {
     receipt: BlitCompletion,
     _source: Image,
     _window_lease: Option<Rc<()>>,
+    independent: bool,
 }
 
 #[derive(Default)]
 pub(in crate::dxgi) struct PendingPresents {
     frames: VecDeque<Pending>,
     admission_change: Option<BlitCompletion>,
+}
+
+struct AdmissionLimits {
+    slots: usize,
+    chain: Option<usize>,
+    device: Option<usize>,
 }
 
 enum Admission {
@@ -111,23 +118,33 @@ impl PendingPresents {
         &mut self,
         owner: &Rc<()>,
         generation: u64,
-        capacity: usize,
-        device_limit: usize,
+        limits: AdmissionLimits,
     ) -> Result<Admission> {
-        self.frames.retain(|frame| !frame.receipt.is_complete());
+        self.retire_completed();
         let mut matching = self
             .frames
             .iter()
             .filter(|frame| frame.generation == generation && Rc::ptr_eq(&frame.owner, owner));
-        if matching.clone().count() >= capacity {
+        let occupied = matching.clone().count();
+        if occupied >= limits.slots {
             return Ok(Admission::Busy {
                 retirement: matching.next().unwrap().receipt.clone(),
                 admission_change: None,
             });
         }
-        if self.frames.len() >= device_limit {
+        if limits.chain.is_some_and(|limit| occupied >= limit) {
             return Ok(Admission::Busy {
-                retirement: self.frames.front().unwrap().receipt.clone(),
+                retirement: matching.next().unwrap().receipt.clone(),
+                admission_change: Some(self.admission_change.get_or_insert_default().clone()),
+            });
+        }
+        let mut dependent = self.frames.iter().filter(|frame| !frame.independent);
+        if limits
+            .device
+            .is_some_and(|limit| dependent.clone().count() >= limit)
+        {
+            return Ok(Admission::Busy {
+                retirement: dependent.next().unwrap().receipt.clone(),
                 admission_change: Some(self.admission_change.get_or_insert_default().clone()),
             });
         }
@@ -135,6 +152,10 @@ impl PendingPresents {
             .try_reserve(1)
             .map_err(|_| Error::OUT_OF_MEMORY)?;
         Ok(Admission::Ready)
+    }
+
+    pub(in crate::dxgi) fn retire_completed(&mut self) {
+        self.frames.retain(|frame| !frame.receipt.is_complete());
     }
 
     pub(in crate::dxgi) fn take_admission_change(&mut self) -> Option<BlitCompletion> {
@@ -268,6 +289,12 @@ impl SwapChain {
                     || self.desc.buffer_count == 1
                     || self.desc.effect == SwapEffect::Discard);
         let mut refresh_window = window.filter(|_| sync_interval != 0 && !flip);
+        let independent = self.frame_latency_event().is_some();
+        let no_wait = flags & PRESENT_DO_NOT_WAIT != 0;
+        if no_wait && refresh_window.is_some() {
+            return Err(Error::WAS_STILL_DRAWING);
+        }
+        let mut resolved_partial = None;
         loop {
             if hidden.as_ref().is_some_and(BlitCompletion::is_complete) {
                 return Ok(PresentStatus::Occluded);
@@ -275,14 +302,12 @@ impl SwapChain {
             let admission = self.device.presents().prepare(
                 &self.presentation.owner,
                 self.generation,
-                if flip {
-                    (self.desc.buffer_count as usize - 1).min(self.flip_present_limit())
-                } else {
-                    self.desc.buffer_count as usize
+                AdmissionLimits {
+                    slots: self.desc.buffer_count as usize - usize::from(flip),
+                    chain: independent.then(|| self.flip_present_limit()),
+                    device: (!independent).then(|| self.device.maximum_frame_latency() as usize),
                 },
-                self.device.maximum_frame_latency() as usize,
             )?;
-            let no_wait = flags & PRESENT_DO_NOT_WAIT != 0;
             let (wait, admission_change) = match admission {
                 Admission::Busy { .. } if no_wait => return Err(Error::WAS_STILL_DRAWING),
                 Admission::Busy {
@@ -298,8 +323,21 @@ impl SwapChain {
                     );
                     continue;
                 }
+                Admission::Ready
+                    if resolved_partial.is_none()
+                        && partial
+                        && previous.is_some()
+                        && source.sample_count() > 1 =>
+                {
+                    resolved_partial = Some(
+                        self.presentation
+                            .frames
+                            .allocate(&self.device, renderer, source, false)
+                            .await?,
+                    );
+                    continue;
+                }
                 Admission::Ready => match refresh_window.take() {
-                    Some(_) if no_wait => return Err(Error::WAS_STILL_DRAWING),
                     Some(handle) => (
                         renderer
                             .with_present_window(handle, 0, |renderer| {
@@ -346,8 +384,16 @@ impl SwapChain {
                         destination,
                     });
                 }
+                let dirty_source = if let Some(resolved) = &resolved_partial {
+                    renderer
+                        .resolve_color(source, resolved)
+                        .map_err(|error| self.device.render_error(error))?;
+                    resolved
+                } else {
+                    source
+                };
                 copies.extend(parameters.dirty.iter().map(|region| ImageCopy {
-                    source,
+                    source: dirty_source,
                     region: *region,
                     destination: [region.left, region.top],
                 }));
@@ -417,6 +463,7 @@ impl SwapChain {
                 receipt: pending.clone(),
                 _source: displayed.clone(),
                 _window_lease: self.buffers.window_lease.clone(),
+                independent,
             });
         }
         if versioned {

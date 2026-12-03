@@ -257,7 +257,7 @@ impl Factory {
             && details.target != SwapChainTarget::Composition
             && let Output::Window { handle, .. } = desc.output
         {
-            Some(self.reserve_flip_window(handle)?)
+            Some(self.reserve_flip_window(handle, device)?)
         } else {
             None
         };

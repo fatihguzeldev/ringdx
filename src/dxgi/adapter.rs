@@ -229,10 +229,15 @@ impl Snapshot {
     }
 }
 
+struct FlipReservation {
+    window: Weak<()>,
+    device: WeakDevice,
+}
+
 struct RegistryState {
     current: RefCell<Rc<Snapshot>>,
     window_factory: RefCell<Weak<FactoryState>>,
-    flip_windows: RefCell<HashMap<u64, Weak<()>>>,
+    flip_windows: RefCell<HashMap<u64, FlipReservation>>,
     last_luid: Cell<u64>,
     capture_sessions: Rc<super::capture::CaptureSessions>,
 }
@@ -324,7 +329,7 @@ struct FactoryState {
     monitors: RefCell<HashMap<(usize, u64), Weak<Monitor>>>,
     local_capture_sessions: Rc<super::capture::CaptureSessions>,
     stereo_request: Cell<bool>,
-    flip_windows: RefCell<HashMap<u64, Weak<()>>>,
+    flip_windows: RefCell<HashMap<u64, FlipReservation>>,
     creation_flags: u32,
     diagnostics: RefCell<std::collections::VecDeque<Diagnostic>>,
 }
@@ -398,25 +403,38 @@ impl Factory {
         }
     }
 
-    pub(super) fn reserve_flip_window(&self, handle: u64) -> Result<Rc<()>> {
+    pub(super) fn reserve_flip_window(&self, handle: u64, device: &Device) -> Result<Rc<()>> {
         let windows = self
             .0
             .registry
             .as_ref()
             .map_or(&self.0.flip_windows, |registry| &registry.0.flip_windows);
+        if let Some(owner) = windows
+            .borrow()
+            .get(&handle)
+            .and_then(|lease| lease.device.upgrade())
+        {
+            owner.presents().retire_completed();
+        }
         let mut windows = windows.borrow_mut();
         if windows
             .get(&handle)
-            .is_some_and(|lease| lease.strong_count() != 0)
+            .is_some_and(|lease| lease.window.strong_count() != 0)
         {
             return Err(Error::INVALID_CALL);
         }
         if windows.len() == windows.capacity() {
-            windows.retain(|_, lease| lease.strong_count() != 0);
+            windows.retain(|_, lease| lease.window.strong_count() != 0);
             windows.try_reserve(1).map_err(|_| Error::OUT_OF_MEMORY)?;
         }
         let lease = Rc::new(());
-        windows.insert(handle, Rc::downgrade(&lease));
+        windows.insert(
+            handle,
+            FlipReservation {
+                window: Rc::downgrade(&lease),
+                device: device.downgrade(),
+            },
+        );
         Ok(lease)
     }
 

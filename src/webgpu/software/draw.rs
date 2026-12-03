@@ -47,7 +47,6 @@ mod pull_interpolation;
 const PAGE_PRIMITIVES: u32 = 128;
 // Limit sequential pixel work per dispatch when a UAV fence requires device-wide ordering.
 const SERIAL_TILE_PIXELS: u32 = 4096;
-const RESIDENT_MESH_BINDING: u32 = 10;
 const RESIDENT_MESH_POOL_BYTES: u64 = 32 << 20;
 const PRIMITIVE_BYTES: u32 = 320;
 const RASTER_VERTEX_BYTES: u32 = 32;
@@ -56,6 +55,9 @@ const STATISTIC_BYTES: u32 =
     (crate::graphics::PipelineStatistics::SIZE as u32).next_multiple_of(16);
 
 const INLINE_PACKET_BYTES: u32 = 20;
+const INLINE_CONTROL_PAGE_BYTES: u64 = (PRIMITIVE_PAGE_HEADER_BYTES
+    + STATISTIC_BYTES
+    + INLINE_PACKET_BYTES.next_multiple_of(16)) as u64;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(in crate::webgpu) enum InlinePacketKind {
@@ -69,6 +71,23 @@ pub(in crate::webgpu) struct InlineArguments<'a> {
     pub offset: u64,
     pub kind: InlinePacketKind,
     pub output_layer: [u32; 2],
+}
+
+fn raster_workgroups(width: u32, rows: u32, serial: bool, pool_groups: u32) -> [u32; 3] {
+    if serial {
+        [1, 1, 1]
+    } else if pool_groups != 0 {
+        [
+            width
+                .div_ceil(8)
+                .saturating_mul(rows.div_ceil(8))
+                .min(pool_groups),
+            1,
+            1,
+        ]
+    } else {
+        [width.div_ceil(8), rows.div_ceil(8), 1]
+    }
 }
 
 fn primitive_page_header(draw: &Draw<'_>) -> u32 {
@@ -102,7 +121,6 @@ pub(super) struct State {
     constant_arena: Option<wgpu::Buffer>,
     vertex_constant_arena: Option<wgpu::Buffer>,
     geometry_constant_arena: Option<wgpu::Buffer>,
-    resident_mesh_pool: Option<wgpu::Buffer>,
     resident_constant_arena: Option<wgpu::Buffer>,
     predicate_reduction: Option<wgpu::ComputePipeline>,
     count_reduction: Option<wgpu::ComputePipeline>,
@@ -852,11 +870,18 @@ fn software_fragment(primitive:SoftwarePrimitive, row:u32, triangle:RasterTriang
                 "fn software_count_clipping(invocations: u32, primitives: u32) {}\nfn software_count_pixel() {}\nfn software_count_input(rows: u32) {}",
             )
         };
+        let uses_workspace = key
+            .inline_vertex
+            .is_some_and(|mode| mode.workspace_bytes() != 0);
         let raster = if key.inline_vertex.is_some() {
-            std::borrow::Cow::Owned(raster.replace(
-                "rows: array<SoftwarePrimitive>",
-                "@align(16) arguments: array<u32, 5>",
-            ))
+            let inline_fields = if uses_workspace {
+                "@align(16) arguments: array<u32, 5>, @align(16) workspace: array<u32>,"
+            } else {
+                "@align(16) arguments: array<u32, 5>,"
+            };
+            std::borrow::Cow::Owned(
+                raster.replace("rows: array<SoftwarePrimitive>,", inline_fields),
+            )
         } else {
             raster
         };
@@ -868,9 +893,6 @@ fn software_fragment(primitive:SoftwarePrimitive, row:u32, triangle:RasterTriang
         } else {
             std::borrow::Cow::Borrowed(RASTER)
         };
-        let uses_workspace = key
-            .inline_vertex
-            .is_some_and(|mode| mode.workspace_bytes() != 0);
         let raster_entry = if draw.pipeline.requires_serial_pixel_fences() {
             let native_storage = key.storage_layout.is_some_and(|layout| {
                 draw.pipeline.pixel_storage_textures.iter().any(|view| {
@@ -1283,6 +1305,7 @@ impl Renderer {
             .limits
             .max_storage_buffer_binding_size
             .min(self.limits.max_buffer_size)
+            .saturating_sub(INLINE_CONTROL_PAGE_BYTES)
             .min(RESIDENT_MESH_POOL_BYTES);
         (limit / workspace_bytes).min(u64::from(self.limits.max_compute_workgroups_per_dimension))
             as u32
@@ -1420,36 +1443,71 @@ impl Renderer {
         fits(mode).then_some(mode)
     }
 
-    pub(in crate::webgpu) fn prepare_inline_control_page(
+    fn prepare_inline_control_page(
         &mut self,
         encoder: &mut wgpu::CommandEncoder,
         draw: &Draw<'_>,
         source: &wgpu::Buffer,
         offset: u64,
+        workspace_bytes: u64,
     ) -> (wgpu::Buffer, u64) {
-        let page = if let Some(page) = &self.software.draw.inline_control_page {
-            page.clone()
-        } else {
-            let size = u64::from(
-                PRIMITIVE_PAGE_HEADER_BYTES
-                    + STATISTIC_BYTES
-                    + INLINE_PACKET_BYTES.next_multiple_of(16),
-            );
-            let page = self.device.create_buffer(&wgpu::BufferDescriptor {
+        let size = INLINE_CONTROL_PAGE_BYTES + workspace_bytes;
+        let cache = &mut self.software.draw.inline_control_page;
+        if cache.as_ref().is_none_or(|page| page.size() < size) {
+            *cache = Some(self.device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("Direct3D resident raster control"),
                 size,
                 usage: wgpu::BufferUsages::STORAGE
                     | wgpu::BufferUsages::COPY_SRC
                     | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
-            });
-            self.software.draw.inline_control_page = Some(page.clone());
-            page
-        };
+            }));
+        }
+        let page = cache.as_ref().unwrap().clone();
         let packet_offset = u64::from(primitive_page_header(draw));
         let packet_bytes = u64::from(INLINE_PACKET_BYTES - 4 * u32::from(draw.indices.is_none()));
         encoder.copy_buffer_to_buffer(source, offset, &page, packet_offset, packet_bytes);
         (page, packet_offset)
+    }
+
+    pub(in crate::webgpu) fn pin_inline_control_page(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        draw: &Draw<'_>,
+        scissor: Option<Rect>,
+        source: &wgpu::Buffer,
+        offset: u64,
+    ) -> Result<(wgpu::Buffer, u64)> {
+        let mode = self
+            .software_inline_mode(draw)
+            .ok_or(RenderError::Unsupported)?;
+        let workspace_bytes = mode.workspace_bytes();
+        let workspace = if workspace_bytes == 0 {
+            0
+        } else {
+            let groups = self.resident_mesh_group_limit(workspace_bytes);
+            let [width, height] = scissor
+                .filter(|_| draw.pipeline_statistics.is_empty() || draw.raster_enabled)
+                .map_or([0; 2], |scissor| {
+                    [
+                        scissor.right.saturating_sub(scissor.left),
+                        scissor.bottom.saturating_sub(scissor.top),
+                    ]
+                });
+            let raster = raster_workgroups(
+                width,
+                height,
+                draw.pipeline.requires_serial_pixel_fences(),
+                groups,
+            )[0];
+            let measure = if draw.pipeline_statistics.is_empty() {
+                0
+            } else {
+                groups.min(64)
+            };
+            (u64::from(raster.max(measure)) * workspace_bytes).max(4)
+        };
+        Ok(self.prepare_inline_control_page(encoder, draw, source, offset, workspace))
     }
 
     pub(in crate::webgpu) fn render_software(
@@ -1830,22 +1888,7 @@ impl Renderer {
         } else {
             0
         };
-        let workgroups = |rows: u32| {
-            if serial {
-                [1, 1, 1]
-            } else if mesh_pool {
-                [
-                    width
-                        .div_ceil(8)
-                        .saturating_mul(rows.div_ceil(8))
-                        .min(pool_groups),
-                    1,
-                    1,
-                ]
-            } else {
-                [width.div_ceil(8), rows.div_ceil(8), 1]
-            }
-        };
+        let workgroups = |rows: u32| raster_workgroups(width, rows, serial, pool_groups);
         let measure_mesh = matches!(
             inline_mode,
             Some(inline::Mode::Tessellation { .. } | inline::Mode::Geometry { .. })
@@ -1861,19 +1904,11 @@ impl Renderer {
             0
         };
         let pool_workers = workgroups(height)[0].max(mesh_measure_groups);
-        let pool = (mesh_pool && pool_workers != 0).then(|| {
-            let bytes = u64::from(pool_workers) * workspace_bytes;
-            let cached = &mut self.software.draw.resident_mesh_pool;
-            if cached.as_ref().is_none_or(|buffer| buffer.size() < bytes) {
-                *cached = Some(self.device.create_buffer(&wgpu::BufferDescriptor {
-                    label: Some("Direct3D resident software raster workspace"),
-                    size: bytes,
-                    usage: wgpu::BufferUsages::STORAGE,
-                    mapped_at_creation: false,
-                }));
-            }
-            cached.as_ref().unwrap().clone()
-        });
+        let workspace = if mesh_pool {
+            (u64::from(pool_workers) * workspace_bytes).max(4)
+        } else {
+            0
+        };
         let mut guarded = None;
         let mut guarded_tiles = HashMap::new();
         if let Some(predicate) = draw.predicate {
@@ -1906,10 +1941,16 @@ impl Renderer {
                         draw,
                         arguments.buffer,
                         arguments.offset,
+                        workspace,
                     )
                     .0
                 }
-                InlinePacketKind::ControlPage => arguments.buffer.clone(),
+                InlinePacketKind::ControlPage => {
+                    if arguments.buffer.size() < INLINE_CONTROL_PAGE_BYTES + workspace {
+                        return Err(RenderError::Unsupported);
+                    }
+                    arguments.buffer.clone()
+                }
             };
             if !scopes.is_empty()
                 || !draw.occlusion_counts.is_empty()
@@ -2227,19 +2268,14 @@ impl Renderer {
                 let buffers = [
                     (1, &primitive_page),
                     (4, &config),
-                    pool.as_ref()
-                        .map_or((0, output), |pool| (RESIDENT_MESH_BINDING, pool)),
+                    (0, output),
                     (6, vertex_count),
                 ];
                 bind(
                     &self.device,
                     &mut pass,
                     setup,
-                    buffers[..if inline_vertex {
-                        2 + usize::from(mesh_pool)
-                    } else {
-                        buffers.len()
-                    }]
+                    buffers[..if inline_vertex { 2 } else { buffers.len() }]
                         .iter()
                         .copied(),
                     inline_constants.iter().flatten(),
@@ -2273,10 +2309,7 @@ impl Renderer {
                     (2, color_words),
                     (3, depth_words),
                     (4, Some(tile_config.as_ref().unwrap_or(&config))),
-                    pool.as_ref()
-                        .map_or((0, (!inline_vertex).then_some(output)), |pool| {
-                            (RESIDENT_MESH_BINDING, Some(pool))
-                        }),
+                    (0, (!inline_vertex).then_some(output)),
                 ]
                 .into_iter()
                 .filter_map(|(binding, buffer)| Some((binding, buffer?)));

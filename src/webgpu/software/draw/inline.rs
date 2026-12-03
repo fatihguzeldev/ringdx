@@ -87,12 +87,11 @@ impl Mode {
             Some(InlineArenaMode::Paged) => 0,
             None => Self::direct_storage(draw),
         };
-        let workspace = u32::from(self.workspace_bytes() != 0);
         let geometry_constants = u32::from(
             (matches!(self, Self::Geometry { .. }) || self.composed_geometry())
                 && geometry_constant_bytes(draw) != 0,
         );
-        ia + workspace + geometry_constants
+        ia + geometry_constants
     }
 
     pub(super) fn uniforms(self, draw: &Draw<'_>) -> u32 {

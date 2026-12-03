@@ -194,9 +194,18 @@ pub(in crate::shaders::dxbc) fn link(
         "../../../webgpu/tessellation/mesh_resident.wgsl"
     ));
     if uses_pool(layout) || (!capture && geometry.is_some()) {
-        source.push_str(include_str!(
-            "../../../webgpu/tessellation/mesh_resident_pool.wgsl"
-        ));
+        let storage = if capture {
+            source.push_str(
+                "@group(0) @binding(10) var<storage, read_write> resident_mesh_pool: array<u32>;\n",
+            );
+            "resident_mesh_pool"
+        } else {
+            "primitive_page.workspace"
+        };
+        source.push_str(
+            &include_str!("../../../webgpu/tessellation/mesh_resident_pool.wgsl")
+                .replace("RESIDENT_MESH_STORAGE", storage),
+        );
         let additional = if !capture && geometry.is_some() {
             " + RESIDENT_WORDS"
         } else {

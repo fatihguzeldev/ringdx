@@ -299,14 +299,7 @@ pub(in crate::shaders::dxbc) fn resident_raster(
     );
     emit_geometry_srvs(&mut producer, geometry, geometry_buffers);
     let extra_tail = indexed && topology == InputTopology::Adjacency(Adjacency::TriangleStrip);
-    emit_resident_output(
-        &mut producer,
-        geometry,
-        extra_tail,
-        stream,
-        "resident_outputs",
-        "resident_base",
-    );
+    emit_resident_output(&mut producer, geometry, extra_tail, stream, "resident_base");
     producer.push_str(include_str!("geometry_resident.wgsl"));
     (fragment, producer)
 }
@@ -328,7 +321,6 @@ pub(super) fn emit_composed_resident(
         geometry,
         false,
         stream,
-        "resident_mesh_pool",
         "resident_base + POOL_MESH_WORDS",
     );
     producer.push_str(include_str!("geometry_resident_tessellated.wgsl"));
@@ -378,7 +370,6 @@ fn emit_resident_output(
     geometry: &Shader,
     extra_tail: bool,
     stream: u8,
-    storage: &str,
     base: &str,
 ) {
     let vertices = resident_vertex_count(geometry, extra_tail);
@@ -395,8 +386,8 @@ fn emit_resident_output(
     writeln!(
         producer,
         "fn geometry_storage_base() -> u32 {{ return {base}; }}\n\
-        fn geometry_put(word: u32, value: u32) {{ {storage}[word] = value; }}\n\
-        fn geometry_get(word: u32) -> u32 {{ return {storage}[word]; }}"
+        fn geometry_put(word: u32, value: u32) {{ primitive_page.workspace[word] = value; }}\n\
+        fn geometry_get(word: u32) -> u32 {{ return primitive_page.workspace[word]; }}"
     )
     .unwrap();
     producer.push_str("fn resident_store_vertex(base: u32, values: DemandOutputs) {\n");

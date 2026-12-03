@@ -2,8 +2,6 @@ const SOFTWARE_INLINE_VERTEX = true;
 const GEOMETRY_STRIP = (dx_geom_flags & 1u) != 0u;
 const GEOMETRY_ADJACENCY_TAIL = GEOMETRY_STRIP && (dx_geom_flags & 8u) != 0u;
 
-@group(0) @binding(10) var<storage, read_write> resident_outputs: array<u32>;
-
 var<private> resident_lane: u32;
 var<private> resident_base: u32;
 var<private> resident_run: u32;

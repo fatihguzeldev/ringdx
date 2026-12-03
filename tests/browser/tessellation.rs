@@ -126,6 +126,126 @@ impl Probe {
 
 #[wasm_bindgen]
 impl Probe {
+    pub async fn measure_resident_tessellation(
+        &mut self, width: u32, factor64: bool, samples: u32, patches: u32, repetitions: u32,
+        now: &js_sys::Function, maps: &js_sys::Function,
+    ) -> Result<js_sys::Array, JsValue> {
+        use ringdx::{
+            direct3d11::{BufferBind, BufferDesc, BufferLayout, BufferUsage, Device, InputElement,
+                Texture2DDesc, TextureBind, TextureUsage},
+            graphics::{Cull, modern::{VertexFormat, Viewport}},
+        };
+        let renderer = &mut self.renderer;
+        let factory = ringdx::dxgi::Factory::new(vec![ringdx::dxgi::AdapterDesc::new(93)]).map_err(js)?;
+        let device = Device::new(factory.enum_adapter(0).map_err(js)?, renderer);
+        let context = device.immediate_context();
+        let height = if width == 3840 { 2160 } else { width };
+        let desc = Texture2DDesc {
+            width, height, mip_levels: 1, format: PixelFormat::Z32Float,
+            bind: TextureBind::DEPTH_STENCIL, usage: TextureUsage::Default,
+        };
+        let depth = if samples == 1 {
+            device.create_texture_2d(desc, None)
+        } else {
+            device.create_multisampled_texture_2d(desc, samples)
+        }.map_err(js)?;
+        let depth = device.create_depth_stencil_view(&depth, 0).map_err(js)?;
+        let vertex_shader = if patches == 1 {
+            modern_shader_bytes::terminal_vertex_id_patch_input(0)
+        } else {
+            modern_shader_bytes::geometry_vertex_shader()
+        };
+        let vertex = device.create_vertex_shader(&vertex_shader).map_err(js)?;
+        if patches > 1 {
+            let mut positions = Vec::new();
+            for patch in 0..patches {
+                let depth = 0.875 - 0.5 * patch as f32 / patches as f32;
+                for (x, y) in [(-0.5, -0.5), (0.5, -0.5), (-0.5, 0.5)] {
+                    positions.extend([x, y, depth, 0.0, 0.0, 1.0, 0.0, 1.0]);
+                }
+            }
+            let input = device.create_input_layout(&[
+                InputElement { semantic: "POSITION", semantic_index: 0, slot: 0, offset: 0,
+                    format: VertexFormat::Float3, per_instance: false },
+                InputElement { semantic: "COLOR", semantic_index: 0, slot: 0, offset: 16,
+                    format: VertexFormat::Float4, per_instance: false },
+            ], &vertex).map_err(js)?;
+            let bytes = bytemuck::cast_slice(&positions);
+            let buffer = device.create_buffer(BufferDesc {
+                byte_width: bytes.len() as u32, bind: BufferBind::VERTEX, usage: BufferUsage::Immutable,
+            }, Some(bytes)).map_err(js)?;
+            context.set_vertex_buffer(0, Some(&buffer), 32, 0).map_err(js)?;
+            context.set_input_layout(Some(&input)).map_err(js)?;
+        }
+        let (hull, domain) = if factor64 {
+            modern_shader_bytes::varying_maximum_triangle_tessellation_shaders()
+        } else {
+            modern_shader_bytes::varying_large_triangle_tessellation_shaders()
+        };
+        let hull = device.create_hull_shader(&hull).map_err(js)?;
+        let domain = device.create_domain_shader(&domain).map_err(js)?;
+        context.set_vertex_shader(Some(&vertex)).map_err(js)?;
+        context.set_hull_shader(Some(&hull)).map_err(js)?;
+        context.set_domain_shader(Some(&domain)).map_err(js)?;
+        context.set_render_targets(None, Some(&depth)).map_err(js)?;
+        context.set_viewport(Some(Viewport { x: 0., y: 0., width: width as f32, height: height as f32, near: 0., far: 1. })).map_err(js)?;
+        context.set_patch_topology(Some(3)).map_err(js)?;
+        context.set_cull_mode(Cull::None).map_err(js)?;
+
+        let packet = device.create_indirect_buffer(
+            BufferDesc { byte_width: 16, bind: BufferBind::UNORDERED_ACCESS, usage: BufferUsage::Default },
+            Some(BufferLayout::Structured { stride: 4 }),
+            Some(bytemuck::bytes_of(&[0u32, 1, 0, 0])),
+        ).map_err(js)?;
+        let count = device.create_buffer_unordered_access_view(&packet, 0..1).map_err(js)?;
+        let producer = device.create_compute_shader(&modern_shader_bytes::compute_add_structured_word(3 * patches)).map_err(js)?;
+        context.set_compute_shader(Some(&producer)).map_err(js)?;
+        context.set_compute_unordered_access_view(0, Some(&count)).map_err(js)?;
+        context.dispatch(renderer, [1, 1, 1]).map_err(js)?;
+        context.set_compute_unordered_access_view(0, None).map_err(js)?;
+        renderer.wait().await.map_err(js)?;
+        let map_count = || maps.call0(&JsValue::UNDEFINED).map(|count| count.as_f64().unwrap());
+        let js_now = || now.call0(&JsValue::UNDEFINED).map(|value| value.as_f64().unwrap());
+        let before_maps = map_count()?;
+        let before_reads = renderer.statistics().readbacks;
+        let timings = js_sys::Array::new();
+        let query = device.create_occlusion_query().map_err(js)?;
+        for index in 0..=repetitions {
+            context.clear_depth_stencil_view(renderer, &depth, Some(1.0), None).map_err(js)?;
+            renderer.wait().await.map_err(js)?;
+            let start = js_now()?;
+            if index == repetitions {
+                context.begin_occlusion_query(&query).map_err(js)?;
+            }
+            context.draw_instanced_indirect(renderer, &packet, 0).map_err(js)?;
+            if index == repetitions {
+                context.end_occlusion_query(renderer, &query).map_err(js)?;
+            }
+            renderer.wait().await.map_err(js)?;
+            if index != 0 {
+                timings.push(&JsValue::from_f64(js_now()? - start));
+            }
+        }
+        if renderer.statistics().readbacks != before_reads || map_count()? != before_maps {
+            return Err(js("Dense opaque tessellation mapped its arguments or query results"));
+        }
+        let passed = observe_query(renderer, || context.get_occlusion_query_data(&query)).await?
+            .ok_or_else(|| js("Dense tessellation returned no occlusion data"))?;
+        if passed == 0 { return Err(js("Dense tessellation covered no samples")); }
+        context.clear_depth_stencil_view(renderer, &depth, Some(1.0), None).map_err(js)?;
+        context.begin_occlusion_query(&query).map_err(js)?;
+        context.draw(renderer, 3 * patches, 0).map_err(js)?;
+        context.end_occlusion_query(renderer, &query).map_err(js)?;
+        let expected = observe_query(renderer, || context.get_occlusion_query_data(&query)).await?;
+        if expected != Some(passed) {
+            return Err(js(format!("Opaque {patches}-patch tessellation covered {passed} samples, direct reference {expected:?}")));
+        }
+        Ok(js_sys::Array::of2(&timings, &JsValue::from_f64(passed as f64)))
+    }
+}
+
+#[wasm_bindgen]
+impl Probe {
     pub async fn verify_opaque_tessellation_depth_only(&mut self, maps: &js_sys::Function) -> Result<(), JsValue> {
         use ringdx::{
             direct3d11::{BufferBind, BufferDesc, BufferLayout, BufferUsage, Device,

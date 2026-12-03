@@ -48,6 +48,7 @@ const chrome =
     ? "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
     : "google-chrome");
 const profiles = {
+  dense: ["dense-resident.mjs", "dense-samples.json", 0, 8],
   standard: ["measure.mjs", "samples.json", 120, 600],
   exact: ["exact-pipeline.mjs", "exact-samples.json", 120, 600],
   corpus: ["shader_corpus.mjs", "shader-corpus.json", 0, 4096],
@@ -176,7 +177,8 @@ for (let i = 0; i < sessions; i++) {
     "&samples=" +
     samples +
     "&profile=" +
-    encodeURIComponent(profile);
+    encodeURIComponent(profile) +
+    (process.env.DENSE_STRESS === "1" ? "&stress=1" : "");
   const firefox = process.env.FIREFOX;
   const args = firefox
     ? ["-headless", "-no-remote", "-profile", userDataDir, url]

@@ -186,7 +186,7 @@ impl Probe {
         Ok(())
     }
 
-    pub async fn verify_opaque_indexed_tessellation(&mut self, maps: &js_sys::Function) -> Result<(), JsValue> {
+    pub async fn verify_opaque_indexed_tessellation(&mut self, maps: &js_sys::Function, extent: u32) -> Result<(), JsValue> {
         use ringdx::{
             direct3d11::{
                 BufferBind, BufferDesc, BufferLayout, BufferUsage, CpuAccess, Device,
@@ -203,7 +203,7 @@ impl Probe {
         let device = Device::new(factory.enum_adapter(0).map_err(js)?, renderer);
         let context = device.immediate_context();
         let desc = Texture2DDesc {
-            width: 8, height: 8, mip_levels: 1, format: PixelFormat::Abgr8888,
+            width: extent, height: extent, mip_levels: 1, format: PixelFormat::Abgr8888,
             bind: TextureBind::RENDER_TARGET, usage: TextureUsage::Default,
         };
         let output = device.create_texture_2d(desc, None).map_err(js)?;
@@ -213,7 +213,11 @@ impl Probe {
         let target = device.create_render_target_view(&output).map_err(js)?;
         let vertex = device.create_vertex_shader(&modern_shader_bytes::geometry_vertex_shader()).map_err(js)?;
         let pixel = device.create_pixel_shader(&modern_shader_bytes::flat_pixel_shader()).map_err(js)?;
-        let (hull, domain) = modern_shader_bytes::triangle_tessellation_shaders(2.);
+        let (hull, domain) = if extent == 8 {
+            modern_shader_bytes::triangle_tessellation_shaders(2.)
+        } else {
+            modern_shader_bytes::varying_maximum_triangle_tessellation_shaders()
+        };
         let hull = device.create_hull_shader(&hull).map_err(js)?;
         let domain = device.create_domain_shader(&domain).map_err(js)?;
         let input = device.create_input_layout_with_step_rates(&[
@@ -238,7 +242,7 @@ impl Probe {
         context.set_hull_shader(Some(&hull)).map_err(js)?;
         context.set_domain_shader(Some(&domain)).map_err(js)?;
         context.set_pixel_shader(Some(&pixel)).map_err(js)?;
-        context.set_viewport(Some(Viewport { x: 0., y: 0., width: 8., height: 8., near: 0., far: 1. })).map_err(js)?;
+        context.set_viewport(Some(Viewport { x: 0., y: 0., width: extent as f32, height: extent as f32, near: 0., far: 1. })).map_err(js)?;
         context.set_patch_topology(Some(3)).map_err(js)?;
         context.set_cull_mode(Cull::None).map_err(js)?;
         let map_count = || maps.call0(&JsValue::UNDEFINED).map(|count| count.as_f64().unwrap());

@@ -821,7 +821,9 @@ async function run() {
     await verify(candidate, "verify_d3d11_clip_distances", () => mapRequests);
     await verifyFactorTwo(candidate, () => mapRequests);
     await verify(candidate, "verify_opaque_tessellation_depth_only", () => mapRequests);
-    await verify(candidate, "verify_opaque_indexed_tessellation", () => mapRequests);
+    for (const extent of [8, 131]) {
+      await verify(candidate, "verify_opaque_indexed_tessellation", () => mapRequests, extent);
+    }
     const maps = () => mapRequests;
     await verify(candidate, "verify_opaque_passthrough_adjacency", maps);
     for (const tessellated of [false, true]) {

@@ -1069,6 +1069,10 @@ fn software_fragment(primitive:SoftwarePrimitive, row:u32, triangle:RasterTriang
             format!("const SHARED_DOMAIN_LANES = {lanes}u;\n{source}")
                 .replace("software_pixel(start + lane.xy)", "software_shared_pixel(start + lane.xy)")
                 .replace(
+                    "if SOFTWARE_INLINE_INDEXED { return resident_patch_id; }",
+                    "if SOFTWARE_INLINE_INDEXED && !shared_read_vertices { return resident_patch_id; }",
+                )
+                .replace(
                     "return resident_vertices[min(corner, SOFTWARE_CORNERS - 1u)][slot];",
                     "if shared_read_vertices { return shared_vertex(min(corner, SOFTWARE_CORNERS - 1u), slot); }
                      return resident_vertices[min(corner, SOFTWARE_CORNERS - 1u)][slot];",
@@ -1612,7 +1616,6 @@ impl Renderer {
         if !matches!(
             mode,
             Some(inline::Mode::Tessellation {
-                indexed: false,
                 pooled: true,
                 geometry_bytes: 0,
                 ..

@@ -49,6 +49,19 @@ fn shared_vertex(corner: u32, slot: u32) -> vec4u {
         primitive_page.workspace[address + 2u], primitive_page.workspace[address + 3u]);
 }
 
+fn shared_prepare_patch(row: u32, instance: u32) -> u32 {
+    if !SOFTWARE_INLINE_INDEXED { return resident_prepare_patch(row, instance); }
+    // The input count divided by control-point width is an upper bound on the
+    // number of complete patches. Strip cuts can leave reserved slots empty.
+    resident_domain_points = 0u;
+    for (var index = 0u; index < primitive_page.arguments[0]; index++) {
+        if resident_assemble_index(index) && resident_patch_id == row {
+            return resident_prepare_mesh(row, instance);
+        }
+    }
+    return 0u;
+}
+
 @compute @workgroup_size(SHARED_DOMAIN_LANES)
 fn software_shared_mesh(@builtin(local_invocation_index) lane: u32, @builtin(workgroup_id) group: vec3u) {
     if lane == 0u { shared_patches = shared_patch_count(); }
@@ -59,7 +72,7 @@ fn software_shared_mesh(@builtin(local_invocation_index) lane: u32, @builtin(wor
     let instance = group.x / rows;
     resident_base = base;
     if lane == 0u {
-        let count = resident_prepare_patch(row, instance);
+        let count = shared_prepare_patch(row, instance);
         primitive_page.workspace[base + shared_header_word()] = count;
         shared_domain_points = resident_domain_points;
     }

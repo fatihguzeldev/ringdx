@@ -42,29 +42,29 @@ fn inline_primitive_id(row: u32) -> u32 {
     return row;
 }
 
-fn resident_prepare_patch(row: u32, instance: u32) -> u32 {
-    if SOFTWARE_INLINE_INDEXED {
-        resident_patch_complete = false;
-        if row == 0u {
-            resident_input_count = 0u;
-            resident_next_patch = 0u;
-        }
-        let raw = inline_index(row);
-        resident_index_accepted = raw != inline_cut();
-        if !resident_index_accepted {
-            resident_input_count = 0u;
-            return 0u;
-        }
-        resident_input_indices[resident_input_count] = raw;
-        resident_input_count++;
-        if resident_input_count != PATCH_CORNERS { return 0u; }
+fn resident_assemble_index(row: u32) -> bool {
+    resident_patch_complete = false;
+    if row == 0u {
         resident_input_count = 0u;
-        resident_patch_complete = true;
-        resident_patch_id = resident_next_patch;
-        resident_next_patch++;
-    } else {
-        resident_patch_id = row;
+        resident_next_patch = 0u;
     }
+    let raw = inline_index(row);
+    resident_index_accepted = raw != inline_cut();
+    if !resident_index_accepted {
+        resident_input_count = 0u;
+        return false;
+    }
+    resident_input_indices[resident_input_count] = raw;
+    resident_input_count++;
+    if resident_input_count != PATCH_CORNERS { return false; }
+    resident_input_count = 0u;
+    resident_patch_complete = true;
+    resident_patch_id = resident_next_patch;
+    resident_next_patch++;
+    return true;
+}
+
+fn resident_prepare_mesh(row: u32, instance: u32) -> u32 {
     for (var input_point = 0u; input_point < PATCH_CORNERS; input_point++) {
         let raw = select(row * PATCH_CORNERS + input_point, resident_input_indices[input_point], SOFTWARE_INLINE_INDEXED);
         dx_demand_vertex(raw, instance, input_point);
@@ -74,6 +74,15 @@ fn resident_prepare_patch(row: u32, instance: u32) -> u32 {
     fixed_domain(&mesh, 0u);
     resident_domain_points = mesh.point_count;
     return select(mesh.index_count, mesh.point_count, params.inside.w == 0u) / RESIDENT_DOMAIN_CORNERS;
+}
+
+fn resident_prepare_patch(row: u32, instance: u32) -> u32 {
+    if SOFTWARE_INLINE_INDEXED {
+        if !resident_assemble_index(row) { return 0u; }
+    } else {
+        resident_patch_id = row;
+    }
+    return resident_prepare_mesh(row, instance);
 }
 
 fn software_raster_begin(row: u32, instance: u32) -> u32 {

@@ -237,6 +237,7 @@ pub(crate) type AtomicTexturePages = [Option<[u8; 2]>; 8];
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 pub(crate) enum StorageTextureFormat {
     Native(&'static str),
+    OrderedAtomic(&'static str),
     Packed(PackedTextureStore),
 }
 
@@ -289,6 +290,8 @@ pub struct ComputeShader {
     buffer_srvs: ComputeBufferSrvs,
     #[cfg(target_arch = "wasm32")]
     storage_suffix: usize,
+    #[cfg(target_arch = "wasm32")]
+    compute_entry: Option<std::ops::Range<usize>>,
     storage_textures: Vec<StorageTextureUse>,
     workgroup_size: [u32; 3],
     workgroup_storage_bytes: u32,
@@ -339,7 +342,7 @@ impl ComputeShader {
             input,
             output,
         };
-        let (mut source, _srv_source) = wgsl::emit_compute(&shader);
+        let (mut source, _srv_source, _compute_entry) = wgsl::emit_compute(&shader);
         #[cfg(target_arch = "wasm32")]
         let storage_suffix = source.len();
         wgsl::emit_storage_textures(
@@ -374,6 +377,8 @@ impl ComputeShader {
             },
             #[cfg(target_arch = "wasm32")]
             storage_suffix,
+            #[cfg(target_arch = "wasm32")]
+            compute_entry: _compute_entry,
             workgroup_size: shader.program.workgroup_size.unwrap(),
             uses_texture_load: shader.uses_texture_load(),
             workgroup_storage_bytes: (shader.program.shared_words
@@ -431,6 +436,7 @@ impl ComputeShader {
         packed_srvs: bool,
         packed_constants: u32,
         paged: bool,
+        ordered_atomics: bool,
         formats: Option<&[Option<StorageTextureFormat>; 8]>,
         atomic_groups: &AtomicTexturePages,
     ) -> String {
@@ -439,15 +445,27 @@ impl ComputeShader {
         } else {
             self.source.len()
         };
-        let mut source = if packed_srvs {
+        let mut source = String::new();
+        let mut start = 0;
+        if packed_srvs {
             let srv = &self.buffer_srvs;
-            let mut source = self.source[..srv.source.start].to_owned();
+            source.push_str(&self.source[..srv.source.start]);
             wgsl::emit_compute_buffer_arena(&mut source, srv.stage, self.buffer_srvs(), paged);
-            source.push_str(&self.source[srv.source.end..end]);
-            source
+            start = srv.source.end;
+        }
+        if ordered_atomics && let Some(entry) = &self.compute_entry {
+            source.push_str(&self.source[start..entry.start]);
+            source.push_str(wgsl::ORDERED_COMPUTE_GROUP);
+            source.push_str(&self.source[entry.end..end]);
+            wgsl::emit_ordered_compute_entry(
+                &mut source,
+                self.workgroup_size,
+                self.workgroup_storage_bytes != 0,
+                true,
+            );
         } else {
-            self.source[..end].to_owned()
-        };
+            source.push_str(&self.source[start..end]);
+        }
         if let Some(formats) = formats {
             wgsl::emit_storage_textures(
                 &mut source,
@@ -952,6 +970,8 @@ impl Shader {
                 indirect_write: None,
                 #[cfg(target_arch = "wasm32")]
                 storage_suffix: 0,
+                #[cfg(target_arch = "wasm32")]
+                compute_entry: None,
                 storage_textures: Vec::new(),
             },
             input_registers: input_registers as u32,

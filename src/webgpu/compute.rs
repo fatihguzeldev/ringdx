@@ -145,6 +145,15 @@ struct PaddedUniform {
     buffer: wgpu::Buffer,
 }
 
+struct ComputeBindingPlan {
+    coherent_groups: bool,
+    packed_srvs: bool,
+    paged_srvs: bool,
+    physical_storage_count: u32,
+    packed_constants: u32,
+    spilled: u32,
+}
+
 impl Renderer {
     pub(super) fn run_compute(&mut self, dispatch: &Dispatch<'_>) -> Result<()> {
         self.live()?;
@@ -215,59 +224,29 @@ impl Renderer {
         if dispatch.shader.needs_texture_fences() && !self.read_write_storage_textures {
             return Err(RenderError::Unsupported);
         }
-        if dispatch.shader.needs_coherent_groups()
-            && COHERENT_GROUPS_BINDING >= self.limits.max_bindings_per_bind_group
-        {
-            return Err(RenderError::Unsupported);
-        }
-        let typed = typed::Inputs::new(self, dispatch)?;
-        typed.validate_budget(self, 0, 0)?;
         let shader = dispatch.shader;
-        let storage = shader.storage_buffers().len() as u32;
-        let atomics = typed.atomic_buffer_count();
-        let constants = shader
-            .constant_buffers()
-            .iter()
-            .map(|cb| (cb.slot, u64::from(cb.registers) * 16));
-        let uniforms = u32::from(storage != 0)
-            + u32::from(shader.uses_texture_metadata())
-            + u32::from(shader.needs_coherent_groups())
-            + typed.uniform_count();
-        let fixed_storage = u32::from(uses_counters(shader)) + atomics;
-        let buffer_srvs = shader.buffer_srv_count() as u32;
-        let spill = uniforms::spill_bindings(&self.limits, constants, uniforms)?;
-        let max_storage = self.limits.max_storage_buffers_per_shader_stage;
-        let individual_paging = capture_buffers::requires_individual_paging(
-            shader.buffer_srvs(),
-            dispatch.shader_resources,
-            &self.limits,
-        );
-        let packed_srvs = individual_paging
-            || buffer_srvs > 1
-                && storage + fixed_storage + spill.bindings.count_ones() > max_storage;
-        let paged_srvs = packed_srvs
-            && (individual_paging
-                || capture_buffers::requires_paging(
-                    shader.buffer_srvs(),
-                    dispatch.shader_resources,
-                    &self.limits,
-                ));
-        let physical_storage_count = if packed_srvs {
-            storage - buffer_srvs + u32::from(!paged_srvs)
-        } else {
-            storage
-        };
-        let separate_storage = physical_storage_count + fixed_storage + spill.bindings.count_ones();
-        let (packed_constants, spilled) = if separate_storage > max_storage {
-            if spill.bindings == 0
-                || physical_storage_count + fixed_storage + u32::from(!packed_srvs) > max_storage
+        let initial = typed::Inputs::new(self, dispatch).and_then(|typed| {
+            compute_binding_plan(self, dispatch, &typed).map(|plan| (typed, plan))
+        });
+        let (typed, plan) = match initial {
+            Err(RenderError::Unsupported)
+                if shader.workgroup_size() == [1; 3]
+                    && shader.storage_textures().iter().any(|usage| usage.atomic()) =>
             {
-                return Err(RenderError::Unsupported);
+                let typed = typed::Inputs::new_ordered(self, dispatch)?;
+                let plan = compute_binding_plan(self, dispatch, &typed)?;
+                (typed, plan)
             }
-            (spill.bindings, 0)
-        } else {
-            (0, spill.bindings)
+            result => result?,
         };
+        let ComputeBindingPlan {
+            coherent_groups,
+            packed_srvs,
+            paged_srvs,
+            physical_storage_count,
+            packed_constants,
+            spilled,
+        } = plan;
         let groups = if let Some(predicate) = dispatch.predicate {
             let guarded = match dispatch.groups {
                 DispatchGroups::Direct(groups) => {
@@ -292,9 +271,7 @@ impl Renderer {
         } else {
             self.compute_workgroups(dispatch)?
         };
-        let coherent_groups = shader
-            .needs_coherent_groups()
-            .then(|| CoherentGroups::new(&self.device, &groups));
+        let coherent_groups = coherent_groups.then(|| CoherentGroups::new(&self.device, &groups));
         let mut buffers =
             Vec::with_capacity(shader.constant_buffers().len() + physical_storage_count as usize);
         let mut arena_constants = Vec::new();
@@ -796,6 +773,71 @@ impl Command {
     }
 }
 
+fn compute_binding_plan(
+    renderer: &Renderer,
+    dispatch: &Dispatch<'_>,
+    typed: &typed::Inputs<'_>,
+) -> Result<ComputeBindingPlan> {
+    let shader = dispatch.shader;
+    let limits = &renderer.limits;
+    let coherent_groups = shader.needs_coherent_groups() || typed.uses_ordered_atomics();
+    if coherent_groups && COHERENT_GROUPS_BINDING >= limits.max_bindings_per_bind_group {
+        return Err(RenderError::Unsupported);
+    }
+    typed.validate_budget(renderer, 0, 0)?;
+    let storage = shader.storage_buffers().len() as u32;
+    let constants = shader
+        .constant_buffers()
+        .iter()
+        .map(|cb| (cb.slot, u64::from(cb.registers) * 16));
+    let uniforms = u32::from(storage != 0)
+        + u32::from(shader.uses_texture_metadata())
+        + u32::from(coherent_groups)
+        + typed.uniform_count();
+    let fixed_storage = u32::from(uses_counters(shader)) + typed.atomic_buffer_count();
+    let buffer_srvs = shader.buffer_srv_count() as u32;
+    let spill = uniforms::spill_bindings(limits, constants, uniforms)?;
+    let max_storage = limits.max_storage_buffers_per_shader_stage;
+    let individual_paging = capture_buffers::requires_individual_paging(
+        shader.buffer_srvs(),
+        dispatch.shader_resources,
+        limits,
+    );
+    let packed_srvs = individual_paging
+        || buffer_srvs > 1 && storage + fixed_storage + spill.bindings.count_ones() > max_storage;
+    let paged_srvs = packed_srvs
+        && (individual_paging
+            || capture_buffers::requires_paging(
+                shader.buffer_srvs(),
+                dispatch.shader_resources,
+                limits,
+            ));
+    let physical_storage_count = if packed_srvs {
+        storage - buffer_srvs + u32::from(!paged_srvs)
+    } else {
+        storage
+    };
+    let separate_storage = physical_storage_count + fixed_storage + spill.bindings.count_ones();
+    let (packed_constants, spilled) = if separate_storage > max_storage {
+        if spill.bindings == 0
+            || physical_storage_count + fixed_storage + u32::from(!packed_srvs) > max_storage
+        {
+            return Err(RenderError::Unsupported);
+        }
+        (spill.bindings, 0)
+    } else {
+        (0, spill.bindings)
+    };
+    Ok(ComputeBindingPlan {
+        coherent_groups,
+        packed_srvs,
+        paged_srvs,
+        physical_storage_count,
+        packed_constants,
+        spilled,
+    })
+}
+
 impl State {
     pub(super) fn uses_image(&self, id: u64) -> bool {
         self.commands.iter().any(|command| {
@@ -908,7 +950,8 @@ impl State {
                     COUNTER_BYTES,
                 ));
             }
-            if shader.needs_coherent_groups() {
+            let ordered_atomics = storage_layout.uses_ordered_atomics();
+            if shader.needs_coherent_groups() || ordered_atomics {
                 entries.push(buffer_layout(
                     COHERENT_GROUPS_BINDING,
                     wgpu::BufferBindingType::Uniform,
@@ -943,6 +986,7 @@ impl State {
                         packed_srvs,
                         packed_constants,
                         *paged,
+                        ordered_atomics,
                         typed.as_ref().map(|_| &formats),
                         &storage_layout.atomic_groups,
                     )

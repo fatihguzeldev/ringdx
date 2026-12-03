@@ -118,6 +118,17 @@ impl Format {
         matches!(self.1, StorageTextureFormat::Packed(_))
     }
 
+    fn ordered_atomic(self, features: wgpu::Features) -> Option<Self> {
+        match self.1 {
+            StorageTextureFormat::Native(format)
+                if matches!(self.0, W::R32Uint | W::R32Sint) && self.supports(features, true) =>
+            {
+                Some(Self(self.0, StorageTextureFormat::OrderedAtomic(format)))
+            }
+            _ => None,
+        }
+    }
+
     fn buffer_texel_bytes(self, binding: StorageTextureUse) -> Option<u32> {
         if binding.dimensions_only() {
             return None;
@@ -154,6 +165,17 @@ impl Layout {
             .zip(self.atomic_groups)
             .any(|(&format, group)| group.is_some() && format.is_some_and(Format::packed))
     }
+
+    pub(in crate::webgpu) fn uses_ordered_atomics(&self) -> bool {
+        uses_ordered_atomics(&self.formats)
+    }
+}
+
+fn uses_ordered_atomics(formats: &Formats) -> bool {
+    formats
+        .iter()
+        .flatten()
+        .any(|format| matches!(format.1, StorageTextureFormat::OrderedAtomic(_)))
 }
 
 pub(super) struct Bindings {
@@ -248,6 +270,14 @@ pub(in crate::webgpu) struct Inputs<'a> {
 
 impl<'a> Inputs<'a> {
     pub(super) fn new(renderer: &Renderer, dispatch: &Dispatch<'a>) -> Result<Self> {
+        Self::for_compute(renderer, dispatch, false)
+    }
+
+    pub(super) fn new_ordered(renderer: &Renderer, dispatch: &Dispatch<'a>) -> Result<Self> {
+        Self::for_compute(renderer, dispatch, true)
+    }
+
+    fn for_compute(renderer: &Renderer, dispatch: &Dispatch<'a>, ordered: bool) -> Result<Self> {
         Self::prepare(
             renderer,
             dispatch.shader.storage_textures(),
@@ -258,6 +288,7 @@ impl<'a> Inputs<'a> {
                 .flatten()
                 .flat_map(|view| view.levels.iter()),
             Slots::COMPUTE,
+            ordered,
         )
     }
 
@@ -266,6 +297,18 @@ impl<'a> Inputs<'a> {
         draw: &Draw<'a>,
         group: u32,
     ) -> Result<Self> {
+        Self::pixel(renderer, draw, group, false)
+    }
+
+    pub(in crate::webgpu) fn for_ordered_pixel(
+        renderer: &Renderer,
+        draw: &Draw<'a>,
+        group: u32,
+    ) -> Result<Self> {
+        Self::pixel(renderer, draw, group, true)
+    }
+
+    fn pixel(renderer: &Renderer, draw: &Draw<'a>, group: u32, ordered: bool) -> Result<Self> {
         Self::prepare(
             renderer,
             &draw.pipeline.pixel_storage_textures,
@@ -286,6 +329,7 @@ impl<'a> Inputs<'a> {
                 group,
                 binding_base: PIXEL_STORAGE_TEXTURE_BASE,
             },
+            ordered,
         )
     }
 
@@ -305,12 +349,17 @@ impl<'a> Inputs<'a> {
         u32::from(self.atomic_buffer_count() != 0 || self.dimensions != 0)
     }
 
+    pub(in crate::webgpu) fn uses_ordered_atomics(&self) -> bool {
+        uses_ordered_atomics(&self.formats)
+    }
+
     fn prepare(
         renderer: &Renderer,
         bindings: &[StorageTextureUse],
         view_at: impl Fn(usize) -> Option<StorageTexture<'a>>,
         read_images: impl Iterator<Item = &'a Image>,
         slots: Slots,
+        ordered: bool,
     ) -> Result<Self> {
         let mut inputs = Self {
             formats: [None; 8],
@@ -334,7 +383,8 @@ impl<'a> Inputs<'a> {
             {
                 return Err(RenderError::InvalidCall);
             }
-            let format = Format::select(head.format(), features).ok_or(RenderError::Unsupported)?;
+            let mut format =
+                Format::select(head.format(), features).ok_or(RenderError::Unsupported)?;
             if format.component(features) != binding.component {
                 return Err(RenderError::InvalidCall);
             }
@@ -353,7 +403,14 @@ impl<'a> Inputs<'a> {
             {
                 return Err(RenderError::Unsupported);
             }
-            if binding.dimensions_only() {
+            if ordered
+                && renderer.read_write_storage_textures
+                && binding.atomic()
+                && let Some(ordered_format) = format.ordered_atomic(features)
+            {
+                format = ordered_format;
+                inputs.textures += 1;
+            } else if binding.dimensions_only() {
                 inputs.dimensions |= 1 << slot;
             } else if let Some(bytes) = format.buffer_texel_bytes(binding) {
                 if binding.atomic() && !matches!(format.0, W::R32Float | W::R32Uint | W::R32Sint)
@@ -388,6 +445,9 @@ impl<'a> Inputs<'a> {
             }
             inputs.formats[slot] = Some(format);
             inputs.views[slot] = Some(view);
+        }
+        if ordered && !inputs.uses_ordered_atomics() {
+            return Err(RenderError::Unsupported);
         }
         if inputs.uniform_count() != 0
             && STORAGE_TEXTURE_METADATA >= renderer.limits.max_bindings_per_bind_group
@@ -712,16 +772,20 @@ pub(in crate::webgpu) fn extend_layout(
         });
     }
     for binding in bindings {
-        let Some(Format(format, _)) = layout.formats[binding.slot as usize] else {
+        let Some(Format(format, kind)) = layout.formats[binding.slot as usize] else {
             continue;
         };
         if binding.dimensions_only() || layout.atomic_groups[binding.slot as usize].is_some() {
             continue;
         }
-        let access = match (binding.read, binding.write) {
-            (true, true) => Access::ReadWrite,
-            (true, false) => Access::ReadOnly,
-            _ => Access::WriteOnly,
+        let access = if matches!(kind, StorageTextureFormat::OrderedAtomic(_)) {
+            Access::ReadWrite
+        } else {
+            match (binding.read, binding.write) {
+                (true, true) => Access::ReadWrite,
+                (true, false) => Access::ReadOnly,
+                _ => Access::WriteOnly,
+            }
         };
         entries.push(wgpu::BindGroupLayoutEntry {
             binding: base + binding.slot,

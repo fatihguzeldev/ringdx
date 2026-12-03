@@ -1,4 +1,4 @@
-use super::{Registers, Shader, storage_label};
+use super::{BITS, Registers, Shader, storage_label};
 use crate::shaders::dxbc::{
     StorageKind,
     tokens::{Atomic, AtomicOp, AtomicTarget, Step, Storage},
@@ -73,10 +73,7 @@ pub(in crate::shaders::dxbc::wgsl) fn evaluate(
                 (target, span)
             }
         }
-        AtomicTarget::Texture(slot) => (
-            format!("_image{slot}"),
-            format!("cs_image_range{slot}(atomic_address{i})"),
-        ),
+        AtomicTarget::Texture(slot) => (format!("_image{slot}"), format!("atomic_address{i}")),
     };
     let value = source_bits(inst.value, registers);
     let compare = inst.compare.map_or_else(
@@ -155,13 +152,13 @@ pub(super) fn emit_null_image(
 ) {
     for operation in operations {
         writeln!(result,
-            "fn cs_atomic_{}_image{slot}(span: vec2<u32>, value: u32, compare: u32) -> u32 {{ return 0u; }}",
+            "fn cs_atomic_{}_image{slot}(address: {BITS}, value: u32, compare: u32) -> u32 {{ return 0u; }}",
             name(operation),
         ).unwrap();
     }
 }
 
-pub(super) fn emit_paged_image(
+pub(super) fn emit_buffer_image(
     result: &mut String,
     slot: u32,
     buffers: &[String],
@@ -177,10 +174,56 @@ pub(super) fn emit_paged_image(
     }
     for operation in operations {
         let op = name(operation);
-        writeln!(result, "fn cs_atomic_{op}_image{slot}(span: vec2<u32>, value: u32, compare: u32) -> u32 {{\n    switch span.y {{").unwrap();
+        writeln!(result, "fn cs_atomic_{op}_image{slot}(address: {BITS}, value: u32, compare: u32) -> u32 {{\n    let span = cs_image_range{slot}(address);").unwrap();
+        if buffers.len() == 1 {
+            writeln!(
+                result,
+                "    return cs_atomic_{op}_image{slot}_page0(span, value, compare);\n}}"
+            )
+            .unwrap();
+            continue;
+        }
+        result.push_str("    switch span.y {\n");
         for index in 0..buffers.len() {
             writeln!(result, "        case {}u: {{ return cs_atomic_{op}_image{slot}_page{index}(span, value, compare); }}", index + 1).unwrap();
         }
         result.push_str("        default: { return 0u; }\n    }\n}\n");
+    }
+}
+
+pub(super) fn emit_ordered_image(
+    result: &mut String,
+    slot: u32,
+    operations: impl IntoIterator<Item = AtomicOp>,
+) {
+    for operation in operations {
+        let op = name(operation);
+        let next = match operation {
+            AtomicOp::Add => "old + value",
+            AtomicOp::And => "old & value",
+            AtomicOp::Or => "old | value",
+            AtomicOp::Xor => "old ^ value",
+            AtomicOp::Exchange | AtomicOp::CompareExchange => "value",
+            AtomicOp::MinSigned => "bitcast<u32>(min(bitcast<i32>(old), bitcast<i32>(value)))",
+            AtomicOp::MaxSigned => "bitcast<u32>(max(bitcast<i32>(old), bitcast<i32>(value)))",
+            AtomicOp::MinUnsigned => "min(old, value)",
+            AtomicOp::MaxUnsigned => "max(old, value)",
+        };
+        let compare = if operation == AtomicOp::CompareExchange {
+            "if old != compare { return old; }"
+        } else {
+            ""
+        };
+        writeln!(
+            result,
+            "fn cs_atomic_{op}_image{slot}(address: {BITS}, value: u32, compare: u32) -> u32 {{
+    if !cs_image_contains{slot}(address) {{ return 0u; }}
+    let old = cs_read_image{slot}(address).x;
+    {compare}
+    cs_write_image{slot}(address, {BITS}({next}, 0u, 0u, 0u));
+    return old;
+}}"
+        )
+        .unwrap();
     }
 }

@@ -900,7 +900,10 @@ fn software_fragment(primitive:SoftwarePrimitive, row:u32, triangle:RasterTriang
         } else {
             std::borrow::Cow::Borrowed(RASTER)
         };
-        let raster_entry = if draw.pipeline.requires_serial_pixel_fences() {
+        let ordered_atomics = key
+            .storage_layout
+            .is_some_and(|layout| layout.uses_ordered_atomics());
+        let raster_entry = if draw.pipeline.requires_serial_pixel_fences() || ordered_atomics {
             let native_storage = key.storage_layout.is_some_and(|layout| {
                 draw.pipeline.pixel_storage_textures.iter().any(|view| {
                     (view.read || view.write)
@@ -911,7 +914,7 @@ fn software_fragment(primitive:SoftwarePrimitive, row:u32, triangle:RasterTriang
                         )
                 })
             });
-            let barrier = if native_storage {
+            let barrier = if native_storage || ordered_atomics {
                 "textureBarrier();"
             } else {
                 ""
@@ -1329,19 +1332,57 @@ impl Renderer {
     }
 
     pub(in crate::webgpu) fn captured_fragment_fits(&self, draw: &Draw<'_>) -> bool {
-        self.pixel_texture_inputs(draw, 1)
-            .and_then(|textures| fragment_binding_plan(&self.limits, draw, textures.as_ref(), None))
-            .is_ok()
+        self.captured_fragment_inputs(draw).is_ok()
     }
 
-    fn software_inline_mode(&self, draw: &Draw<'_>) -> Option<inline::Mode> {
+    fn ordered_fragment_inputs<'a>(&self, draw: &Draw<'a>) -> Result<typed::Inputs<'a>> {
+        let inputs = typed::Inputs::for_ordered_pixel(self, draw, 1)?;
+        inputs.validate_budget(self, 0, 0)?;
+        Ok(inputs)
+    }
+
+    fn captured_fragment_inputs<'a>(&self, draw: &Draw<'a>) -> Result<Option<typed::Inputs<'a>>> {
+        let plan = |inputs: Option<typed::Inputs<'a>>| {
+            fragment_binding_plan(&self.limits, draw, inputs.as_ref(), None)?;
+            Ok(inputs)
+        };
+        match self.pixel_texture_inputs(draw, 1).and_then(plan) {
+            Err(RenderError::Unsupported) => plan(Some(self.ordered_fragment_inputs(draw)?)),
+            result => result,
+        }
+    }
+
+    fn software_inline_mode<'a>(
+        &self,
+        draw: &Draw<'a>,
+    ) -> Option<(inline::Mode, Option<typed::Inputs<'a>>)> {
+        let select = |inputs: Option<typed::Inputs<'a>>| {
+            let mode = self.software_inline_layout(draw, inputs.as_ref())?;
+            Some((mode, inputs))
+        };
+        match self.pixel_texture_inputs(draw, 1) {
+            Ok(inputs) => {
+                if let Some(plan) = select(inputs) {
+                    return Some(plan);
+                }
+            }
+            Err(RenderError::Unsupported) => {}
+            Err(_) => return None,
+        }
+        select(Some(self.ordered_fragment_inputs(draw).ok()?))
+    }
+
+    fn software_inline_layout(
+        &self,
+        draw: &Draw<'_>,
+        storage_textures: Option<&typed::Inputs<'_>>,
+    ) -> Option<inline::Mode> {
         let Some(SoftwareStages { vertex, .. }) = &draw.pipeline.software else {
             return None;
         };
         if draw.raster.fill == FillMode::Points {
             return None;
         }
-        let storage_textures = self.pixel_texture_inputs(draw, 1).ok()?;
         let vertex_constant_bytes = inline_vertex_constant_bytes(draw);
         if vertex_constant_bytes
             > self
@@ -1352,7 +1393,7 @@ impl Renderer {
             return None;
         }
         let fits = |mode: inline::Mode| {
-            fragment_binding_plan(&self.limits, draw, storage_textures.as_ref(), Some(mode)).is_ok()
+            fragment_binding_plan(&self.limits, draw, storage_textures, Some(mode)).is_ok()
         };
         let indexed = draw.indices.is_some();
         let geometry_constants_fit = || {
@@ -1493,7 +1534,7 @@ impl Renderer {
         source: &wgpu::Buffer,
         offset: u64,
     ) -> Result<(wgpu::Buffer, u64)> {
-        let mode = self
+        let (mode, inputs) = self
             .software_inline_mode(draw)
             .ok_or(RenderError::Unsupported)?;
         let workspace_bytes = mode.workspace_bytes();
@@ -1512,7 +1553,10 @@ impl Renderer {
             let raster = raster_workgroups(
                 width,
                 height,
-                draw.pipeline.requires_serial_pixel_fences(),
+                draw.pipeline.requires_serial_pixel_fences()
+                    || inputs
+                        .as_ref()
+                        .is_some_and(typed::Inputs::uses_ordered_atomics),
                 groups,
             )[0];
             let measure = if draw.pipeline_statistics.is_empty() {
@@ -1534,12 +1578,13 @@ impl Renderer {
         guest_bounds: Option<&wgpu::Buffer>,
         inline_arguments: Option<InlineArguments<'_>>,
     ) -> Result<()> {
-        let inline_mode = inline_arguments
+        let inline_plan = inline_arguments
             .map(|_| {
                 self.software_inline_mode(draw)
                     .ok_or(RenderError::Unsupported)
             })
             .transpose()?;
+        let inline_mode = inline_plan.as_ref().map(|(mode, _)| *mode);
         let output_layer = inline_arguments.map_or([0; 2], |arguments| arguments.output_layer);
         let first_layer = output_layer[1] == 0;
         let inline_vertex = inline_mode.is_some();
@@ -1628,7 +1673,10 @@ impl Renderer {
             .software
             .as_ref()
             .ok_or(RenderError::Unsupported)?;
-        let storage_textures = self.pixel_texture_inputs(draw, 1)?;
+        let storage_textures = match inline_plan {
+            Some((_, inputs)) => inputs,
+            None => self.captured_fragment_inputs(draw)?,
+        };
         let (constant_storage, buffer_arena) =
             fragment_binding_plan(&self.limits, draw, storage_textures.as_ref(), inline_mode)?;
         self.realize_pixel_textures(storage_textures.as_ref())?;
@@ -1895,7 +1943,10 @@ impl Renderer {
             })
             .collect::<Result<_>>()?;
         let height = scissor.bottom - scissor.top;
-        let serial = draw.pipeline.requires_serial_pixel_fences();
+        let serial = draw.pipeline.requires_serial_pixel_fences()
+            || storage_textures
+                .as_ref()
+                .is_some_and(typed::Inputs::uses_ordered_atomics);
         let width = scissor.right.saturating_sub(scissor.left);
         let tile = |top| {
             let mut tile = colors.tile(scissor, depth.as_ref(), top);

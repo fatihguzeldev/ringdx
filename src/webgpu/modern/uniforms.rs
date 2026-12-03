@@ -39,13 +39,15 @@ pub(super) fn needs_buffer_packing(
 ) -> bool {
     let pipeline = draw.pipeline;
     if pipeline.software.is_none()
-        || pipeline.buffer_srvs.iter().all(Vec::is_empty) && pipeline.pixel_uavs.is_empty()
+        || pipeline.buffer_srvs.iter().all(Vec::is_empty)
+            && pipeline.pixel_uavs.is_empty()
+            && pipeline.pixel_storage_textures.is_empty()
     {
         return false;
     }
-    let Ok(pixel_textures) = super::super::compute::typed::pixel_buffer_budget(draw, renderer)
-    else {
-        return false;
+    let pixel_textures = match super::super::compute::typed::pixel_buffer_budget(draw, renderer) {
+        Ok(budget) => budget,
+        Err(error) => return error == RenderError::Unsupported,
     };
     let limits = &renderer.limits;
     if crate::webgpu::compute::capture_buffers::requires_individual_paging(

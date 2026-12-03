@@ -773,7 +773,13 @@ fn cs_decrement(slot: u32) -> u32 {{
     .unwrap();
 }
 
-pub(in crate::shaders::dxbc) fn emit_compute(shader: &Shader) -> (String, std::ops::Range<usize>) {
+pub(in crate::shaders::dxbc) fn emit_compute(
+    shader: &Shader,
+) -> (
+    String,
+    std::ops::Range<usize>,
+    Option<std::ops::Range<usize>>,
+) {
     let program = &shader.program;
     let atomics = atomic::uses(shader);
     let mut result = String::new();
@@ -828,9 +834,18 @@ pub(in crate::shaders::dxbc) fn emit_compute(shader: &Shader) -> (String, std::o
     emit_numeric_helpers(&mut result, &[shader]);
     let [x, y, z] = program.workgroup_size.unwrap();
     if program.needs_coherent_groups() {
-        emit_coherent_groups(&mut result, shader);
-        return (result, srv_source);
+        result.push_str(ORDERED_COMPUTE_GROUP);
+        emit_compute_body(&mut result, shader);
+        result.push_str("}\n");
+        emit_ordered_compute_entry(
+            &mut result,
+            [x, y, z],
+            !program.shared_memory.is_empty(),
+            program.has_storage_textures(),
+        );
+        return (result, srv_source, None);
     }
+    let entry_start = result.len();
     writeln!(
         result,
         "@compute @workgroup_size({x}, {y}, {z})\nfn compute_main("
@@ -846,9 +861,10 @@ pub(in crate::shaders::dxbc) fn emit_compute(shader: &Shader) -> (String, std::o
         }
     }
     result.push_str(") {\n");
+    let entry = entry_start..result.len();
     emit_compute_body(&mut result, shader);
     result.push_str("}\n");
-    (result, srv_source)
+    (result, srv_source, Some(entry))
 }
 
 fn emit_compute_body(result: &mut String, shader: &Shader) {
@@ -906,19 +922,18 @@ fn cs_control(value: u32, index: u32) -> u32 {
     .unwrap();
 }
 
-fn emit_coherent_groups(result: &mut String, shader: &Shader) {
+pub(in crate::shaders::dxbc) const ORDERED_COMPUTE_GROUP: &str = "fn cs_guest_group(cs_dispatch: vec3<u32>, cs_group: vec3<u32>, cs_local: vec3<u32>, cs_index: u32) {\n";
+
+pub(in crate::shaders::dxbc) fn emit_ordered_compute_entry(
+    result: &mut String,
+    [x, y, z]: [u32; 3],
+    shared_memory: bool,
+    storage_textures: bool,
+) {
     use crate::shaders::dxbc::COHERENT_GROUPS_BINDING;
-    let program = &shader.program;
-    let [x, y, z] = program.workgroup_size.unwrap();
     writeln!(
         result,
         "@group(0) @binding({COHERENT_GROUPS_BINDING}) var<uniform> cs_group_counts: vec4<u32>;
-fn cs_guest_group(cs_dispatch: vec3<u32>, cs_group: vec3<u32>, cs_local: vec3<u32>, cs_index: u32) {{"
-    ).unwrap();
-    emit_compute_body(result, shader);
-    writeln!(
-        result,
-        "}}
 @compute @workgroup_size({x}, {y}, {z})
 fn compute_main(@builtin(local_invocation_id) local: vec3<u32>, @builtin(local_invocation_index) index: u32) {{
     for (var z = 0u; z < cs_group_counts.z; z++) {{
@@ -928,10 +943,10 @@ fn compute_main(@builtin(local_invocation_id) local: vec3<u32>, @builtin(local_i
                 cs_guest_group(group * vec3<u32>({x}u, {y}u, {z}u) + local, group, local, index);
                 storageBarrier();"
     ).unwrap();
-    if !program.shared_memory.is_empty() {
+    if shared_memory {
         result.push_str("workgroupBarrier();\n");
     }
-    if program.has_storage_textures() {
+    if storage_textures {
         result.push_str("textureBarrier();\n");
     }
     result.push_str("} } } }\n");
@@ -969,18 +984,20 @@ pub(in crate::shaders::dxbc) fn emit_storage_textures(
     for &binding in bindings {
         let slot = binding.slot;
         let format = formats[slot as usize];
+        let ordered = matches!(format, Some(StorageTextureFormat::OrderedAtomic(_)));
         if binding.dimensions {
             super::resource_info::emit_uav(
                 result,
                 binding,
                 format.is_some(),
-                binding.atomic() || matches!(format, Some(StorageTextureFormat::Packed(_))),
+                binding.atomic() && !ordered
+                    || matches!(format, Some(StorageTextureFormat::Packed(_))),
             );
             if binding.dimensions_only() {
                 continue;
             }
         }
-        if binding.atomic() {
+        if binding.atomic() && !ordered {
             emit_atomic_image(result, binding, atomic_groups[slot as usize]);
             continue;
         }
@@ -993,7 +1010,10 @@ pub(in crate::shaders::dxbc) fn emit_storage_textures(
             );
             continue;
         }
-        let Some(StorageTextureFormat::Native(format)) = format else {
+        let Some(
+            StorageTextureFormat::Native(format) | StorageTextureFormat::OrderedAtomic(format),
+        ) = format
+        else {
             if binding.read {
                 writeln!(
                     result,
@@ -1044,7 +1064,7 @@ pub(in crate::shaders::dxbc) fn emit_storage_textures(
             ),
             _ => unreachable!("validated typed UAV dimension"),
         };
-        let access = match (binding.read, binding.write) {
+        let access = match (binding.read || ordered, binding.write || ordered) {
             (true, true) => "read_write",
             (true, false) => "read",
             (false, _) => "write",
@@ -1066,7 +1086,17 @@ pub(in crate::shaders::dxbc) fn emit_storage_textures(
         } else {
             (coordinate.to_owned(), bound.to_owned())
         };
-        if binding.read {
+        if ordered {
+            writeln!(
+                result,
+                "fn cs_image_contains{slot}(address: {BITS}) -> bool {{
+    let size = textureDimensions({image});
+    return !({bound});
+}}"
+            )
+            .unwrap();
+        }
+        if binding.read || ordered {
             let alpha = if binding.component == TextureComponent::Float {
                 "0x3f800000u"
             } else {
@@ -1082,7 +1112,7 @@ pub(in crate::shaders::dxbc) fn emit_storage_textures(
             )
             .unwrap();
         }
-        if binding.write {
+        if binding.write || ordered {
             writeln!(
                 result,
                 "fn cs_write_image{slot}(address: {BITS}, value: {BITS}) {{
@@ -1093,14 +1123,21 @@ pub(in crate::shaders::dxbc) fn emit_storage_textures(
             )
             .unwrap();
         }
+        if ordered {
+            atomic::emit_ordered_image(result, slot, texture_atomic_ops(binding));
+        }
     }
+}
+
+fn texture_atomic_ops(binding: StorageTextureUse) -> impl Iterator<Item = AtomicOp> + Clone {
+    AtomicOp::ALL
+        .into_iter()
+        .filter(move |operation| binding.atomic_ops & operation.bit() != 0)
 }
 
 fn emit_atomic_image(result: &mut String, binding: StorageTextureUse, arena: Option<[u8; 2]>) {
     let slot = binding.slot;
-    let functions = AtomicOp::ALL
-        .into_iter()
-        .filter(|operation| binding.atomic_ops & operation.bit() != 0);
+    let functions = texture_atomic_ops(binding);
     if let Some([first, pages]) = arena {
         let data: Vec<_> = (first..first + pages)
             .map(|group| format!("cs_atomic_image_data{group}"))
@@ -1125,11 +1162,7 @@ fn emit_atomic_image(result: &mut String, binding: StorageTextureUse, arena: Opt
 }}"
         )
         .unwrap();
-        if pages == 1 {
-            atomic::emit(result, &format!("_image{slot}"), &data[0], functions);
-        } else {
-            atomic::emit_paged_image(result, slot, &data, functions);
-        }
+        atomic::emit_buffer_image(result, slot, &data, functions);
         if binding.read {
             let alpha = if binding.component == TextureComponent::Float {
                 "0x3f800000u"
@@ -1150,11 +1183,6 @@ fn emit_atomic_image(result: &mut String, binding: StorageTextureUse, arena: Opt
             result.push_str("}\n");
         }
     } else {
-        writeln!(
-            result,
-            "fn cs_image_range{slot}(address: {BITS}) -> vec2<u32> {{ return vec2<u32>(0u); }}"
-        )
-        .unwrap();
         atomic::emit_null_image(result, slot, functions);
         if binding.read {
             writeln!(

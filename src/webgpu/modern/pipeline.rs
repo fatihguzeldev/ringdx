@@ -217,7 +217,7 @@ impl State {
                 &layout.atomic_groups,
                 textures::GROUP,
             ));
-            if layout.packed() {
+            if layout.uses_packed_color_codec() {
                 source = super::super::software::with_color_encoding(&source).into();
             }
         }

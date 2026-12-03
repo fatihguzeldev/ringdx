@@ -526,19 +526,19 @@ impl SwapChain {
                 independent,
             });
         }
-        if versioned {
-            self.presentation.previous = Some(displayed.clone());
-        }
         if sequence {
             self.buffers.rotate();
         }
         self.presentation.has_current = true;
         self.presentation.accepted = self.presentation.accepted.wrapping_add(1);
-        if flip {
-            self.publish_flip_latency(receipt.as_ref());
-        }
         if let Some(monitor) = fullscreen {
             monitor.publish_frame(&self.device, displayed, rotation);
+        }
+        if versioned && !update_history {
+            self.presentation.previous = Some(displayed.clone());
+        }
+        if flip {
+            self.publish_flip_latency(receipt.as_ref());
         }
         if let Some(image) = sealed.filter(|_| offscreen) {
             self.presentation.frames.publish(

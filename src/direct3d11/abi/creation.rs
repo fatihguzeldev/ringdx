@@ -316,6 +316,7 @@ pub(super) fn swap_chain_desc(host: &impl Host, address: u64) -> Result<GuestSwa
     let effect = match word(tail + 4) {
         0 => SwapEffect::Discard,
         1 => SwapEffect::Sequential,
+        3 => SwapEffect::FlipSequential,
         _ => return Err(Error::UNSUPPORTED),
     };
     Ok(GuestSwapChainDesc {
@@ -339,6 +340,7 @@ pub(super) fn swap_chain_desc(host: &impl Host, address: u64) -> Result<GuestSwa
             sample_pattern,
             usage,
             flags,
+            ..Default::default()
         },
     })
 }

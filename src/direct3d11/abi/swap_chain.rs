@@ -76,6 +76,7 @@ pub(super) fn get_desc(host: &mut impl Host, address: u64, chain: &dxgi::SwapCha
     let effect = match desc.effect {
         SwapEffect::Discard => 0u32,
         SwapEffect::Sequential => 1,
+        SwapEffect::FlipSequential => 3,
     };
     bytes[tail + 4..tail + 8].copy_from_slice(&effect.to_le_bytes());
     bytes[tail + 8..tail + 12].copy_from_slice(&details.flags.to_le_bytes());

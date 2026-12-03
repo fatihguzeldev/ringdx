@@ -232,6 +232,7 @@ impl Snapshot {
 struct RegistryState {
     current: RefCell<Rc<Snapshot>>,
     window_factory: RefCell<Weak<FactoryState>>,
+    flip_windows: RefCell<HashMap<u64, Weak<()>>>,
     last_luid: Cell<u64>,
     capture_sessions: Rc<super::capture::CaptureSessions>,
 }
@@ -248,6 +249,7 @@ impl AdapterRegistry {
             current: RefCell::new(Rc::new(snapshot)),
             window_factory: RefCell::default(),
             capture_sessions: Rc::default(),
+            flip_windows: RefCell::default(),
         })))
     }
 
@@ -309,6 +311,7 @@ struct FactoryState {
     monitors: RefCell<HashMap<(usize, u64), Weak<Monitor>>>,
     local_capture_sessions: Rc<super::capture::CaptureSessions>,
     stereo_request: Cell<bool>,
+    flip_windows: RefCell<HashMap<u64, Weak<()>>>,
 }
 
 #[derive(Clone)]
@@ -337,7 +340,30 @@ impl Factory {
             monitors: RefCell::default(),
             local_capture_sessions: Rc::default(),
             stereo_request: Cell::default(),
+            flip_windows: RefCell::default(),
         }))
+    }
+
+    pub(super) fn reserve_flip_window(&self, handle: u64) -> Result<Rc<()>> {
+        let windows = self
+            .0
+            .registry
+            .as_ref()
+            .map_or(&self.0.flip_windows, |registry| &registry.0.flip_windows);
+        let mut windows = windows.borrow_mut();
+        if windows
+            .get(&handle)
+            .is_some_and(|lease| lease.strong_count() != 0)
+        {
+            return Err(Error::INVALID_CALL);
+        }
+        if windows.len() == windows.capacity() {
+            windows.retain(|_, lease| lease.strong_count() != 0);
+            windows.try_reserve(1).map_err(|_| Error::OUT_OF_MEMORY)?;
+        }
+        let lease = Rc::new(());
+        windows.insert(handle, Rc::downgrade(&lease));
+        Ok(lease)
     }
 
     pub fn snapshot_generation(&self) -> u64 {

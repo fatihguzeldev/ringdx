@@ -1,4 +1,4 @@
-use super::{Device, Error, Factory, FullscreenState, Result};
+use super::{Device, Error, Factory, FullscreenState, Monitor, Result};
 use crate::graphics::{Image, PixelFormat, Renderer, modern::SamplePattern};
 use std::{cell::Cell, rc::Rc};
 
@@ -11,6 +11,27 @@ pub(crate) const NONPREROTATED: u32 = 1;
 pub(crate) const ALLOW_MODE_SWITCH: u32 = 2;
 pub(crate) const GDI_COMPATIBLE: u32 = 4;
 pub(crate) const BASE_SWAP_CHAIN_FLAGS: u32 = NONPREROTATED | ALLOW_MODE_SWITCH | GDI_COMPATIBLE;
+pub(crate) const FRAME_LATENCY_WAITABLE_OBJECT: u32 = 0x40;
+const RESTRICTED_CONTENT: u32 = 0x08;
+const RESTRICT_SHARED_RESOURCE_DRIVER: u32 = 0x10;
+const DISPLAY_ONLY: u32 = 0x20;
+const FOREGROUND_LAYER: u32 = 0x80;
+const FULLSCREEN_VIDEO: u32 = 0x100;
+const YUV_VIDEO: u32 = 0x200;
+const HW_PROTECTED: u32 = 0x400;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SwapChainTarget {
+    #[default]
+    Hwnd,
+    CoreWindow(u64),
+    Composition,
+}
+
+/// Host ownership of a CoreWindow resolved to its virtual window.
+pub trait CoreWindowLease {
+    fn window(&self) -> u64;
+}
 
 fn applied_display_rotation(flags: u32, output_rotation: u32) -> u32 {
     if flags & NONPREROTATED == 0 {
@@ -24,6 +45,7 @@ fn applied_display_rotation(flags: u32, output_rotation: u32) -> u32 {
 pub enum SwapEffect {
     Discard,
     Sequential,
+    FlipSequential,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -51,6 +73,9 @@ pub(crate) struct SwapChainDetails {
     pub sample_pattern: SamplePattern,
     pub usage: u32,
     pub flags: u32,
+    pub target: SwapChainTarget,
+    pub alpha_mode: u32,
+    pub scaling_mode: u32,
 }
 
 impl Default for SwapChainDetails {
@@ -63,6 +88,9 @@ impl Default for SwapChainDetails {
             sample_pattern: SamplePattern::Default,
             usage: 0x20,
             flags: 0,
+            target: SwapChainTarget::Hwnd,
+            alpha_mode: 0,
+            scaling_mode: 0,
         }
     }
 }
@@ -148,6 +176,7 @@ impl BackBuffer {
 struct BufferGeneration {
     physical: Vec<Image>,
     first: Cell<usize>,
+    window_lease: Option<Rc<()>>,
 }
 
 impl BufferGeneration {
@@ -176,6 +205,10 @@ pub struct SwapChain {
     generation: u64,
     buffers: Rc<BufferGeneration>,
     presentation: PresentState,
+    restriction: Option<Rc<Monitor>>,
+    background: [f32; 4],
+    rotation: u32,
+    core_window: Option<Box<dyn CoreWindowLease>>,
     pub(crate) fullscreen: Option<FullscreenState>,
 }
 
@@ -197,7 +230,13 @@ impl Factory {
         desc: SwapChainDesc,
         details: SwapChainDetails,
     ) -> Result<SwapChain> {
-        if !self.same_object(device.adapter().parent()) {
+        if !self.same_object(device.adapter().parent())
+            && (desc.effect != SwapEffect::FlipSequential
+                || self
+                    .adapter_with_luid(device.adapter().desc().luid)
+                    .ok()
+                    .is_none_or(|adapter| !adapter.same_session(device.adapter())))
+        {
             return Err(Error::INVALID_CALL);
         }
         device.check_renderer(renderer)?;
@@ -207,7 +246,15 @@ impl Factory {
                 .with_present_window(handle, 0, |_| Ok(()))
                 .map_err(|error| device.render_error(error))?;
         }
-        let buffers = prepare(device, renderer, desc, details.samples).await?;
+        let window_lease = if desc.effect == SwapEffect::FlipSequential
+            && details.target != SwapChainTarget::Composition
+            && let Output::Window { handle, .. } = desc.output
+        {
+            Some(self.reserve_flip_window(handle)?)
+        } else {
+            None
+        };
+        let buffers = prepare(device, renderer, desc, details.samples, window_lease).await?;
         Ok(SwapChain {
             device: device.clone(),
             desc,
@@ -217,6 +264,10 @@ impl Factory {
             buffers,
             presentation: PresentState::default(),
             fullscreen: None,
+            restriction: None,
+            background: [0.0; 4],
+            rotation: 1,
+            core_window: None,
         })
     }
 }
@@ -232,6 +283,72 @@ impl SwapChain {
 
     pub(crate) fn details(&self) -> SwapChainDetails {
         self.details
+    }
+
+    pub fn target(&self) -> SwapChainTarget {
+        self.details.target
+    }
+
+    pub fn output(&self) -> Output {
+        self.output
+    }
+
+    pub(crate) fn set_restriction(&mut self, restriction: Option<Rc<Monitor>>) {
+        self.restriction = restriction;
+    }
+
+    pub(crate) fn restriction(&self) -> Option<&Rc<Monitor>> {
+        self.restriction.as_ref()
+    }
+
+    pub(crate) fn retain_core_window(&mut self, lease: Box<dyn CoreWindowLease>) {
+        self.core_window = Some(lease);
+    }
+
+    pub fn associate_composition_output(
+        &mut self,
+        renderer: &mut impl Renderer,
+        output: Output,
+    ) -> Result<()> {
+        if self.target() != SwapChainTarget::Composition {
+            return Err(Error::INVALID_CALL);
+        }
+        self.device.check_renderer(renderer)?;
+        if let Output::Window { handle, .. } = output {
+            if handle == 0 {
+                return Err(Error::INVALID_CALL);
+            }
+            renderer
+                .with_present_window(handle, 0, |_| Ok(()))
+                .map_err(|error| self.device.render_error(error))?;
+        }
+        self.output = output;
+        self.desc.output = output;
+        Ok(())
+    }
+
+    pub(crate) fn background(&self) -> [f32; 4] {
+        self.background
+    }
+
+    pub(crate) fn set_background(&mut self, color: [f32; 4]) -> Result<()> {
+        if !color.iter().all(|value| value.is_finite()) {
+            return Err(Error::INVALID_CALL);
+        }
+        self.background = color;
+        Ok(())
+    }
+
+    pub(crate) fn rotation(&self) -> u32 {
+        self.rotation
+    }
+
+    pub(crate) fn set_rotation(&mut self, rotation: u32) -> Result<()> {
+        if !(1..=4).contains(&rotation) || self.desc.effect != SwapEffect::FlipSequential {
+            return Err(Error::INVALID_CALL);
+        }
+        self.rotation = rotation;
+        Ok(())
     }
 
     #[cfg(test)]
@@ -290,6 +407,9 @@ impl SwapChain {
     ) -> Result<()> {
         self.device.check_renderer(renderer)?;
         self.check_replaceable()?;
+        if (flags ^ self.details.flags) & FRAME_LATENCY_WAITABLE_OBJECT != 0 {
+            return Err(Error::INVALID_CALL);
+        }
         let generation = self.generation.checked_add(1).ok_or(Error::OUT_OF_MEMORY)?;
         let details = SwapChainDetails {
             flags,
@@ -311,7 +431,14 @@ impl SwapChain {
             },
             details,
         )?;
-        let buffers = prepare(&self.device, renderer, desc, self.details.samples).await?;
+        let buffers = prepare(
+            &self.device,
+            renderer,
+            desc,
+            self.details.samples,
+            self.buffers.window_lease.clone(),
+        )
+        .await?;
         self.check_replaceable()?;
         self.buffers = buffers;
         self.desc = desc;
@@ -338,8 +465,32 @@ fn checked_desc(
     mut desc: SwapChainDesc,
     details: SwapChainDetails,
 ) -> Result<SwapChainDesc> {
-    if details.flags & !BASE_SWAP_CHAIN_FLAGS != 0 {
+    let flip = desc.effect == SwapEffect::FlipSequential;
+    if details.flags & (RESTRICTED_CONTENT | HW_PROTECTED) != 0 {
+        return Err(Error(0x887a002a)); // DXGI_ERROR_CANNOT_PROTECT_CONTENT
+    }
+    if details.flags
+        & (RESTRICT_SHARED_RESOURCE_DRIVER
+            | DISPLAY_ONLY
+            | FOREGROUND_LAYER
+            | FULLSCREEN_VIDEO
+            | YUV_VIDEO)
+        != 0
+        || details.flags & !(BASE_SWAP_CHAIN_FLAGS | FRAME_LATENCY_WAITABLE_OBJECT) != 0
+    {
         return Err(Error::UNSUPPORTED);
+    }
+    if !flip
+        && (details.flags & FRAME_LATENCY_WAITABLE_OBJECT != 0
+            || details.target == SwapChainTarget::Composition)
+        || details.alpha_mode > 3
+        || details.scaling_mode > 2
+        || details.target == SwapChainTarget::Composition && details.scaling_mode != 0
+        || details.target == SwapChainTarget::Hwnd
+            && (details.scaling_mode == 2 || matches!(details.alpha_mode, 1 | 2))
+        || flip && (!(2..=16).contains(&desc.buffer_count) || details.samples != 1)
+    {
+        return Err(Error::INVALID_CALL);
     }
     if details.scanline_ordering > 3
         || details.scaling > 2
@@ -359,6 +510,19 @@ fn checked_desc(
         }
     }
     if desc.width == 0 || desc.height == 0 || !(1..=16).contains(&desc.buffer_count) {
+        return Err(Error::INVALID_CALL);
+    }
+    if flip
+        && !matches!(
+            desc.format,
+            PixelFormat::Argb8888
+                | PixelFormat::Abgr8888
+                | PixelFormat::Typed(
+                    crate::graphics::TypedFormat::Rgb10A2Unorm
+                        | crate::graphics::TypedFormat::Rgba16Float
+                )
+        )
+    {
         return Err(Error::INVALID_CALL);
     }
     let limit = renderer.device_limits().texture_2d;
@@ -410,10 +574,11 @@ async fn prepare(
     renderer: &mut impl Renderer,
     desc: SwapChainDesc,
     samples: u32,
+    window_lease: Option<Rc<()>>,
 ) -> Result<Rc<BufferGeneration>> {
     let count = match desc.effect {
         SwapEffect::Discard => 1,
-        SwapEffect::Sequential => desc.buffer_count as usize,
+        SwapEffect::Sequential | SwapEffect::FlipSequential => desc.buffer_count as usize,
     };
     let mut images = Vec::new();
     images
@@ -435,6 +600,7 @@ async fn prepare(
     Ok(Rc::new(BufferGeneration {
         physical: images,
         first: Cell::new(0),
+        window_lease,
     }))
 }
 

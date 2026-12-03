@@ -138,55 +138,66 @@ impl Arena {
                     copy.destination,
                     copy.size,
                 ),
-                Backing::Texture(paged) => copy.pack_texture(encoder, &paged.texture),
+                Backing::Texture(paged) => copy_buffer_words_to_pages(
+                    encoder,
+                    &copy.source,
+                    copy.offset,
+                    &paged.texture,
+                    copy.destination,
+                    copy.size,
+                ),
             }
         }
     }
 }
 
-impl Copy {
-    fn pack_texture(&self, encoder: &mut wgpu::CommandEncoder, target: &wgpu::Texture) {
-        let mut first = self.destination / 4;
-        let mut offset = self.offset;
-        let mut left = self.size / 4;
-        while left != 0 {
-            let x = (first % u64::from(PAGE_EDGE)) as u32;
-            let y = ((first % PAGE_WORDS) / u64::from(PAGE_EDGE)) as u32;
-            let layer = (first / PAGE_WORDS) as u32;
-            let (width, rows) = if x == 0 && left >= u64::from(PAGE_EDGE) {
-                (
-                    PAGE_EDGE,
-                    (left / u64::from(PAGE_EDGE)).min(u64::from(PAGE_EDGE - y)) as u32,
-                )
-            } else {
-                (left.min(u64::from(PAGE_EDGE - x)) as u32, 1)
-            };
-            encoder.copy_buffer_to_texture(
-                wgpu::TexelCopyBufferInfo {
-                    buffer: &self.source,
-                    layout: wgpu::TexelCopyBufferLayout {
-                        offset,
-                        bytes_per_row: (rows > 1).then_some(PAGE_EDGE * 4),
-                        rows_per_image: None,
-                    },
+pub(in crate::webgpu) fn copy_buffer_words_to_pages(
+    encoder: &mut wgpu::CommandEncoder,
+    source: &wgpu::Buffer,
+    mut offset: u64,
+    target: &wgpu::Texture,
+    destination: u64,
+    size: u64,
+) {
+    let mut first = destination / 4;
+    let mut left = size / 4;
+    while left != 0 {
+        let x = (first % u64::from(PAGE_EDGE)) as u32;
+        let y = ((first % PAGE_WORDS) / u64::from(PAGE_EDGE)) as u32;
+        let layer = (first / PAGE_WORDS) as u32;
+        let (width, rows) = if x == 0 && left >= u64::from(PAGE_EDGE) {
+            (
+                PAGE_EDGE,
+                (left / u64::from(PAGE_EDGE)).min(u64::from(PAGE_EDGE - y)) as u32,
+            )
+        } else {
+            (left.min(u64::from(PAGE_EDGE - x)) as u32, 1)
+        };
+        encoder.copy_buffer_to_texture(
+            wgpu::TexelCopyBufferInfo {
+                buffer: source,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset,
+                    bytes_per_row: (rows > 1).then_some(PAGE_EDGE * 4),
+                    rows_per_image: None,
                 },
-                wgpu::TexelCopyTextureInfo {
-                    texture: target,
-                    mip_level: 0,
-                    origin: wgpu::Origin3d { x, y, z: layer },
-                    aspect: wgpu::TextureAspect::All,
-                },
-                wgpu::Extent3d {
-                    width,
-                    height: rows,
-                    depth_or_array_layers: 1,
-                },
-            );
-            let words = u64::from(width) * u64::from(rows);
-            offset += words * 4;
-            first += words;
-            left -= words;
-        }
+            },
+            wgpu::TexelCopyTextureInfo {
+                texture: target,
+                mip_level: 0,
+                origin: wgpu::Origin3d { x, y, z: layer },
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::Extent3d {
+                width,
+                height: rows,
+                depth_or_array_layers: 1,
+            },
+        );
+        let words = u64::from(width) * u64::from(rows);
+        offset += words * 4;
+        first += words;
+        left -= words;
     }
 }
 

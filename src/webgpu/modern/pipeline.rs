@@ -1,6 +1,6 @@
 use super::super::compute::typed;
 use super::{
-    State,
+    RawPull, State,
     input::{self, INPUT_SLOTS},
     textures, uniforms,
 };
@@ -34,6 +34,7 @@ pub(super) struct Key {
     remap_vertex_id: bool,
     pub(super) pulled: bool,
     pub(super) pull_varyings: bool,
+    pub(super) raw_pull: Option<RawPull>,
     storage_constants: u32,
     pub(super) storage_layout: Option<typed::Layout>,
 }
@@ -109,6 +110,7 @@ impl Key {
             remap_vertex_id,
             pulled,
             pull_varyings,
+            raw_pull: None,
             storage_constants,
             storage_layout: None,
             strip_index: if input::strip(draw.pipeline.topology) {
@@ -228,11 +230,20 @@ impl State {
                 }
                 None => return Err(RenderError::Unsupported),
             };
-            source.to_mut().push_str(&vertex.vertex_pull_source(
-                &program.inputs,
-                &key.strides,
-                key.remap_vertex_id,
-            ));
+            if let Some(pull) = key.raw_pull {
+                source.to_mut().push_str(&vertex.vertex_raw_pull_source(
+                    &program.inputs,
+                    &program.instance_steps,
+                    pull.mode.paged(),
+                    pull.index_arity,
+                ));
+            } else {
+                source.to_mut().push_str(&vertex.vertex_pull_source(
+                    &program.inputs,
+                    &key.strides,
+                    key.remap_vertex_id,
+                ));
+            }
         }
         if key.storage_constants != 0 {
             source =
@@ -293,9 +304,15 @@ impl State {
             key.storage_layout.as_ref(),
             key.sampled_atlas,
         );
-        let ids = (program.uses_vertex_id() || program.uses_instance_id())
-            .then(|| self.draw_ids.layout(device).clone());
-        let auxiliary = if key.pulled {
+        let ids =
+            (key.raw_pull.is_some() || program.uses_vertex_id() || program.uses_instance_id())
+                .then(|| self.draw_ids.layout(device).clone());
+        let auxiliary = if let Some(pull) = key.raw_pull {
+            Some(
+                self.pull
+                    .raw_layout(device, pull.mode, pull.index_arity != 0),
+            )
+        } else if key.pulled {
             Some(self.pull.layout(device, key.pull_varyings))
         } else {
             key.remap_vertex_id.then(|| self.index_remap_layout(device))
@@ -362,7 +379,9 @@ impl State {
             layout: layout.as_ref(),
             vertex: wgpu::VertexState {
                 module: &shader,
-                entry_point: Some(if key.pulled {
+                entry_point: Some(if key.raw_pull.is_some() {
+                    "vertex_raw_pulled"
+                } else if key.pulled {
                     "vertex_pulled"
                 } else if key.remap_vertex_id {
                     "vertex_remapped"

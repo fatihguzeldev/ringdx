@@ -63,6 +63,7 @@ pub(super) fn needs_buffer_packing(
             pulled,
             false,
             pull_varyings,
+            None,
             pixel_textures
         ),
         Err(RenderError::Unsupported)
@@ -75,9 +76,10 @@ pub(super) fn storage_bindings(
     pulled: bool,
     remapped: bool,
     pull_varyings: bool,
+    raw_pull: Option<super::RawPull>,
     [pixel_storage, pixel_uniforms]: [u32; 2],
 ) -> Result<u32> {
-    let ids = pipeline.uses_vertex_id() || pipeline.uses_instance_id();
+    let ids = raw_pull.is_some() || pipeline.uses_vertex_id() || pipeline.uses_instance_id();
     if ids
         && (limits.max_bind_groups < 2
             || limits.max_dynamic_uniform_buffers_per_pipeline_layout == 0)
@@ -95,8 +97,16 @@ pub(super) fn storage_bindings(
             + pixel_uniforms
             + u32::from(!pipeline.buffer_srvs[1].is_empty()),
     ];
+    let input_storage = match raw_pull {
+        Some(pull) => {
+            u32::from(pull.mode == super::input::pull::RawMode::Buffer)
+                + u32::from(pull.index_arity != 0)
+        }
+        None if pulled => 3,
+        None => u32::from(remapped),
+    };
     let storage = [
-        pipeline.buffer_srvs[0].len() as u32 + if pulled { 3 } else { u32::from(remapped) },
+        pipeline.buffer_srvs[0].len() as u32 + input_storage,
         pipeline.buffer_srvs[1].len() as u32
             + u32::from(pull_varyings)
             + pipeline.pixel_uavs.len() as u32

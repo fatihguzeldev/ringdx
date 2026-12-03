@@ -775,6 +775,17 @@ impl Shader {
         wgsl::vertex_pull::emit(self, inputs, strides, remapped)
     }
 
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn vertex_raw_pull_source(
+        &self,
+        inputs: &[crate::graphics::modern::VertexInput],
+        instance_steps: &[u32],
+        paged: bool,
+        index_arity: u32,
+    ) -> String {
+        wgsl::vertex_pull::emit_raw(self, inputs, instance_steps, paged, index_arity)
+    }
+
     pub fn vertex_capture(&self) -> Result<VertexCapture, ShaderError> {
         if self.stage != Stage::Vertex {
             return Err(ShaderError::invalid(

@@ -4,9 +4,15 @@ use crate::{
     webgpu::Renderer,
 };
 
+mod cuts;
+mod raw;
+pub(in crate::webgpu::modern) use raw::{RawInputs, RawMode};
+
 #[derive(Default)]
 pub(in crate::webgpu::modern) struct State {
     layouts: [Option<wgpu::BindGroupLayout>; 2],
+    raw_layouts: [Option<wgpu::BindGroupLayout>; 4],
+    raw_cuts: cuts::Cache,
     empty: Option<wgpu::Buffer>,
 }
 

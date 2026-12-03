@@ -191,6 +191,25 @@ pub(super) fn validate(
     streams: u32,
     may_gather: bool,
 ) -> Result<Validated> {
+    validate_inputs(draw, limits, scanned, streams, may_gather, false)
+}
+
+pub(super) fn validate_raw_indirect(
+    draw: &Draw<'_>,
+    limits: &wgpu::Limits,
+    scanned: &mut IndexBounds,
+) -> Result<Validated> {
+    validate_inputs(draw, limits, scanned, INPUT_SLOTS as u32, false, true)
+}
+
+fn validate_inputs(
+    draw: &Draw<'_>,
+    limits: &wgpu::Limits,
+    scanned: &mut IndexBounds,
+    streams: u32,
+    may_gather: bool,
+    raw_indirect: bool,
+) -> Result<Validated> {
     let view = draw.viewport;
     let extent = limits.max_texture_dimension_2d as f32;
     let invalid_viewport = ![view.x, view.y, view.width, view.height, view.near, view.far]
@@ -215,7 +234,7 @@ pub(super) fn validate(
         |index| matches!(&index.data, BufferData::Device(memory) if !memory.is_initial_zero()),
     );
     let gather = may_gather && gpu_indices;
-    let pulls_attributes = draw.geometry.is_some() || draw.tessellation.is_some();
+    let pulls_attributes = raw_indirect || draw.geometry.is_some() || draw.tessellation.is_some();
     let mut vertices = if let Some(idx) = draw.indices {
         if u64::from(idx.data.size()).next_multiple_of(4) > limits.max_buffer_size {
             return Err(RenderError::Unsupported);

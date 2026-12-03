@@ -41,7 +41,7 @@ pub(super) struct State {
     uniforms: uniforms::Cache,
     draw_ids: draw_ids::Cache,
     indirect_packets: [Option<CachedIndirect<Rc<[u8]>>>; 4],
-    indirect_ids: [Option<CachedIndirect<Rc<draw_ids::Binding>>>; 4],
+    indirect_gpu: [Option<CachedIndirect<IndirectGpuPacket>>; 4],
     draw_auto: Option<wgpu::ComputePipeline>,
     index_remap_layout: Option<wgpu::BindGroupLayout>,
     texture_cache: textures::Cache,
@@ -70,6 +70,12 @@ impl IndirectPacketKey {
 struct CachedIndirect<T> {
     key: IndirectPacketKey,
     value: T,
+}
+
+#[derive(Clone)]
+struct IndirectGpuPacket {
+    ids: Rc<draw_ids::Binding>,
+    nonindexed: Option<wgpu::Buffer>,
 }
 
 struct ColorAttachment {
@@ -152,6 +158,7 @@ struct Bindings {
     textures: Option<Rc<textures::Bindings>>,
     pulled: Option<wgpu::BindGroup>,
     pulled_indices: Option<wgpu::BindGroup>,
+    raw_inputs: Option<input::pull::RawInputs>,
 }
 
 impl Bindings {
@@ -165,6 +172,10 @@ impl Bindings {
         &self.key == key
             && (!key.pulled || self.pulled_indices.as_ref() == original_ids.map(|ids| &ids.group))
             && self
+                .raw_inputs
+                .as_ref()
+                .is_none_or(|inputs| inputs.matches(draw))
+            && self
                 .streams
                 .iter()
                 .zip(&draw.pipeline.inputs)
@@ -172,13 +183,14 @@ impl Bindings {
                     let stream = draw.streams[input.slot as usize].as_ref().unwrap();
                     bound.matches(&stream.data, stream.byte_offset)
                 })
-            && match (&self.index, draw.indices) {
-                (None, None) => true,
-                (Some((bound, width)), Some(index)) => {
-                    *width == index.format && bound.matches(&index.data, index.byte_offset)
-                }
-                _ => false,
-            }
+            && (key.raw_pull.is_some_and(|pull| pull.index_arity != 0)
+                || match (&self.index, draw.indices) {
+                    (None, None) => true,
+                    (Some((bound, width)), Some(index)) => {
+                        *width == index.format && bound.matches(&index.data, index.byte_offset)
+                    }
+                    _ => false,
+                })
             && self
                 .uniforms
                 .as_ref()
@@ -198,6 +210,18 @@ pub(super) struct IndirectRaster {
     bounds_geometry: bool,
     captured: Option<wgpu::Buffer>,
     primitive_ids: CapturedPrimitiveIds,
+    raw_pull: Option<RawPull>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub(super) struct RawPull {
+    mode: input::pull::RawMode,
+    index_arity: u32,
+}
+
+enum IndirectRoute {
+    Gpu(Option<RawPull>),
+    Cpu,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -222,6 +246,7 @@ impl IndirectRaster {
             bounds_geometry: false,
             captured: Some(captured.clone()),
             primitive_ids,
+            raw_pull: None,
         }
     }
 }
@@ -277,6 +302,10 @@ impl State {
                 entry.owner.strong_count() == 0
                     || entry.streams.iter().any(|stream| !stream.live())
                     || entry.index.as_ref().is_some_and(|(index, _)| !index.live())
+                    || entry
+                        .raw_inputs
+                        .as_ref()
+                        .is_some_and(|inputs| !inputs.live())
                     || entry
                         .uniforms
                         .as_ref()
@@ -437,14 +466,80 @@ impl Renderer {
             || uniforms::needs_buffer_packing(draw, self, wide_varyings && captured)
     }
 
-    fn needs_cpu_indirect(&self, draw: &Draw<'_>, scopes: &[BufferMemory]) -> bool {
-        draw.tessellation.is_some()
+    fn indirect_route(
+        &self,
+        draw: &Draw<'_>,
+        arguments: &BufferMemory,
+        scopes: &[BufferMemory],
+    ) -> Result<IndirectRoute> {
+        if draw.tessellation.is_some()
             || draw.geometry.is_some()
             || !self
                 .features
                 .contains(wgpu::Features::INDIRECT_FIRST_INSTANCE)
-            || input::needs_indirect_packing(draw, &self.limits)
             || self.uses_software_raster(draw, scopes, false)
+        {
+            return Ok(IndirectRoute::Cpu);
+        }
+        if !input::needs_indirect_packing(draw, &self.limits) {
+            return Ok(IndirectRoute::Gpu(None));
+        }
+        // The ordinary packer can limit uploads to the exact CPU-known draw range.
+        if arguments.cpu_contents().is_some() || arguments.is_initial_zero() {
+            return Ok(IndirectRoute::Cpu);
+        }
+        let index_arity = if draw
+            .indices
+            .is_some_and(|index| index.data.host().is_none())
+        {
+            match draw.pipeline.topology {
+                Assembly::Points => 1,
+                Assembly::Lines => 2,
+                Assembly::Triangles => 3,
+                _ => return Ok(IndirectRoute::Cpu),
+            }
+        } else {
+            0
+        };
+        let mode = self.raw_pull_mode(draw, index_arity).and_then(|mode| {
+            let pull = RawPull { mode, index_arity };
+            let (limits, atlas) = self.raw_shader_textures(draw, Some(pull));
+            textures::validate(draw, &limits, self.features, atlas)?;
+            uniforms::storage_bindings(
+                draw.pipeline,
+                &limits,
+                true,
+                false,
+                false,
+                Some(pull),
+                typed::pixel_buffer_budget(draw, self)?,
+            )?;
+            Ok(pull)
+        });
+        match mode {
+            Ok(mode) => Ok(IndirectRoute::Gpu(Some(mode))),
+            Err(RenderError::Unsupported) => Ok(IndirectRoute::Cpu),
+            Err(error) => Err(error),
+        }
+    }
+
+    fn raw_shader_textures(
+        &self,
+        draw: &Draw<'_>,
+        raw_pull: Option<RawPull>,
+    ) -> (std::borrow::Cow<'_, wgpu::Limits>, textures::atlas::Mode) {
+        let limits = super::compute::capture_buffers::sampled_limits(
+            &self.limits,
+            raw_pull.is_some_and(|pull| pull.mode.paged()),
+        );
+        let atlas = textures::draw_atlas(
+            draw,
+            draw.pipeline.textures(),
+            draw.pipeline.sample_pairs(),
+            &limits,
+            self.features,
+        );
+        (limits, atlas)
     }
 
     pub(super) async fn render_indirect_with_readback(
@@ -457,8 +552,8 @@ impl Renderer {
         self.live()?;
         let range = indirect_argument_range(draw, arguments, offset)?;
         let key = IndirectPacketKey::new(arguments, &range);
-        if !self.needs_cpu_indirect(draw, scopes) {
-            return self.render_native_indirect(draw, arguments, key, scopes);
+        if let IndirectRoute::Gpu(raw_pull) = self.indirect_route(draw, arguments, scopes)? {
+            return self.render_native_indirect(draw, arguments, key, scopes, raw_pull);
         }
         if let Some(result) = self.render_cached_indirect(draw, arguments, key, scopes) {
             return result;
@@ -536,12 +631,14 @@ impl Renderer {
         self.live()?;
         let range = indirect_argument_range(draw, arguments, offset)?;
         let key = IndirectPacketKey::new(arguments, &range);
-        if self.needs_cpu_indirect(draw, scopes) {
-            return self
+        match self.indirect_route(draw, arguments, scopes)? {
+            IndirectRoute::Cpu => self
                 .render_cached_indirect(draw, arguments, key, scopes)
-                .unwrap_or(Err(RenderError::Unsupported));
+                .unwrap_or(Err(RenderError::Unsupported)),
+            IndirectRoute::Gpu(raw_pull) => {
+                self.render_native_indirect(draw, arguments, key, scopes, raw_pull)
+            }
         }
-        self.render_native_indirect(draw, arguments, key, scopes)
     }
 
     fn render_native_indirect(
@@ -550,38 +647,52 @@ impl Renderer {
         arguments: &BufferMemory,
         key: IndirectPacketKey,
         scopes: &[BufferMemory],
+        raw_pull: Option<RawPull>,
     ) -> Result<()> {
         let buffer = self.realize_buffer_memory(arguments)?;
-        let ids = if draw.pipeline.uses_vertex_id() || draw.pipeline.uses_instance_id() {
-            Some(self.indirect_id_offsets(key, &buffer)?)
+        let lookup = raw_pull.is_some_and(|pull| pull.index_arity != 0);
+        let gpu_packet = if raw_pull.is_some()
+            || draw.pipeline.uses_vertex_id()
+            || draw.pipeline.uses_instance_id()
+        {
+            Some(self.prepare_indirect_gpu_packet(key, &buffer, lookup)?)
         } else {
             None
+        };
+        let ids = gpu_packet.as_ref().map(|packet| packet.ids.clone());
+        let (buffer, offset) = if let Some(packet) = gpu_packet
+            .and_then(|packet| packet.nonindexed)
+            .filter(|_| lookup)
+        {
+            (packet, 0)
+        } else {
+            (buffer, u64::from(key.offset))
         };
         self.render_modern_draw(
             draw,
             scopes,
             Some(&IndirectRaster {
                 buffer,
-                offset: u64::from(key.offset),
+                offset,
                 ids,
                 bounds_geometry: false,
                 captured: None,
                 primitive_ids: CapturedPrimitiveIds::default(),
+                raw_pull,
             }),
         )
     }
 
-    fn indirect_id_offsets(
+    fn prepare_indirect_gpu_packet(
         &mut self,
         key: IndirectPacketKey,
         source: &wgpu::Buffer,
-    ) -> Result<Rc<draw_ids::Binding>> {
-        if let Some(cached) = self
-            .modern
-            .indirect_ids
-            .iter()
-            .flatten()
-            .find(|entry| entry.key == key)
+        lookup_indices: bool,
+    ) -> Result<IndirectGpuPacket> {
+        if let Some(cached) =
+            self.modern.indirect_gpu.iter().flatten().find(|entry| {
+                entry.key == key && (!lookup_indices || entry.value.nonindexed.is_some())
+            })
         {
             return Ok(cached.value.clone());
         }
@@ -596,14 +707,33 @@ impl Renderer {
         let base = if key.size == 20 { 12 } else { 8 };
         let mut encoder = self.device.create_command_encoder(&Default::default());
         encoder.copy_buffer_to_buffer(source, u64::from(key.offset) + base, &values, 0, 8);
-        self.queue.submit([encoder.finish()]);
-        let binding = self.modern.draw_ids.gpu_binding(&self.device, &values);
-        self.modern.indirect_ids.rotate_right(1);
-        self.modern.indirect_ids[0] = Some(CachedIndirect {
-            key,
-            value: binding.clone(),
+        let nonindexed = lookup_indices.then(|| {
+            let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("Direct3D indirect index lookup arguments"),
+                size: 16,
+                usage: wgpu::BufferUsages::INDIRECT
+                    | wgpu::BufferUsages::STORAGE
+                    | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            let start = u64::from(key.offset);
+            encoder.copy_buffer_to_buffer(source, start, &buffer, 0, 12);
+            encoder.copy_buffer_to_buffer(source, start + 16, &buffer, 12, 4);
+            encoder.copy_buffer_to_buffer(source, start, &values, 8, 4);
+            encoder.copy_buffer_to_buffer(source, start + 8, &values, 12, 4);
+            buffer
         });
-        Ok(binding)
+        self.queue.submit([encoder.finish()]);
+        let packet = IndirectGpuPacket {
+            ids: self.modern.draw_ids.gpu_binding(&self.device, &values),
+            nonindexed,
+        };
+        self.modern.indirect_gpu.rotate_right(1);
+        self.modern.indirect_gpu[0] = Some(CachedIndirect {
+            key,
+            value: packet.clone(),
+        });
+        Ok(packet)
     }
 
     pub(super) fn render_auto(
@@ -705,6 +835,7 @@ impl Renderer {
                 bounds_geometry: true,
                 captured: None,
                 primitive_ids: CapturedPrimitiveIds::default(),
+                raw_pull: None,
             }),
         )
     }
@@ -990,25 +1121,33 @@ impl Renderer {
             return self.run_geometry(draw, geometry, scopes, true, geometry_bounds);
         }
         let overflow = draw.pipeline.inputs.len() > physical_streams as usize;
+        let raw_pull = indirect.and_then(|args| args.raw_pull);
         let pull_varyings = wide_varyings && captured;
-        let pulled = pull_varyings || input::needs_vertex_pull(&draw.pipeline.inputs, &self.limits);
+        let pulled = raw_pull.is_some()
+            || pull_varyings
+            || input::needs_vertex_pull(&draw.pipeline.inputs, &self.limits);
         let available_streams = if overflow {
             guest_streams(&self.limits)
         } else {
             physical_streams
         };
-        let validated = input::validate(
-            draw,
-            &self.limits,
-            &mut self.modern.scanned,
-            available_streams,
-            indirect.is_none() && remap.is_none(),
-        )?;
-        if overflow
-            || validated.repair
-            || validated.gather
-            || (!already_packed
-                && ((pulled && !pull_varyings) || draw.pipeline.has_stepped_instances()))
+        let validated = if raw_pull.is_some() {
+            input::validate_raw_indirect(draw, &self.limits, &mut self.modern.scanned)?
+        } else {
+            input::validate(
+                draw,
+                &self.limits,
+                &mut self.modern.scanned,
+                available_streams,
+                indirect.is_none() && remap.is_none(),
+            )?
+        };
+        if raw_pull.is_none()
+            && (overflow
+                || validated.repair
+                || validated.gather
+                || (!already_packed
+                    && ((pulled && !pull_varyings) || draw.pipeline.has_stepped_instances())))
         {
             let mut cache = std::mem::take(&mut self.modern.packed);
             let packed = cache.prepare(self, draw, validated.vertices, validated.gather);
@@ -1022,14 +1161,8 @@ impl Renderer {
                 true,
             );
         }
-        let sampled_atlas = textures::draw_atlas(
-            draw,
-            draw.pipeline.textures(),
-            draw.pipeline.sample_pairs(),
-            &self.limits,
-            self.features,
-        );
-        textures::validate(draw, &self.limits, self.features, sampled_atlas)?;
+        let (texture_limits, sampled_atlas) = self.raw_shader_textures(draw, raw_pull);
+        textures::validate(draw, &texture_limits, self.features, sampled_atlas)?;
         self.prepare_raster_buffer_srvs(draw, 0..2)?;
         let storage_textures = self.prepare_pixel_textures(draw, textures::GROUP)?;
         let remap_ids = remap.and_then(|remap| remap.ids.as_ref());
@@ -1039,6 +1172,7 @@ impl Renderer {
             pulled,
             remap_ids.is_some(),
             pull_varyings,
+            raw_pull,
             storage_textures.as_ref().map_or([0; 2], |inputs| {
                 [inputs.atomic_buffer_count(), inputs.uniform_count()]
             }),
@@ -1053,6 +1187,7 @@ impl Renderer {
             ([remap_ids.is_some(), pulled, pull_varyings], sampled_atlas),
             storage_constants,
         );
+        key.raw_pull = raw_pull;
         key.storage_layout = storage_textures.as_ref().map(typed::Inputs::layout);
         let writable = key.write_masks;
         let bindings = if let Some(recent) = self
@@ -1183,7 +1318,10 @@ impl Renderer {
     ) -> Result<IndirectRaster> {
         use super::predication::Arguments;
 
-        let indexed = draw.indices.is_some();
+        let indexed = draw.indices.is_some()
+            && !indirect
+                .and_then(|args| args.raw_pull)
+                .is_some_and(|pull| pull.index_arity != 0);
         let count = if indexed { 5 } else { 4 };
         if let Some(indirect) = indirect {
             let arguments = self.guard_arguments(
@@ -1201,6 +1339,7 @@ impl Renderer {
                 bounds_geometry: false,
                 captured: None,
                 primitive_ids: CapturedPrimitiveIds::default(),
+                raw_pull: indirect.raw_pull,
             });
         }
         if draw.instances.start != 0
@@ -1236,6 +1375,7 @@ impl Renderer {
             bounds_geometry: false,
             captured: None,
             primitive_ids: CapturedPrimitiveIds::default(),
+            raw_pull: None,
         })
     }
 
@@ -1326,23 +1466,34 @@ impl Renderer {
                 buffer,
             })
         };
-        let streams = draw
-            .pipeline
-            .inputs
-            .iter()
-            .map(|input| {
-                let stream = draw.streams[input.slot as usize].as_ref().unwrap();
-                buffer(&stream.data, stream.byte_offset)
-            })
-            .collect::<Result<Vec<_>>>()?;
+        let streams = if key.raw_pull.is_some() {
+            Vec::new()
+        } else {
+            draw.pipeline
+                .inputs
+                .iter()
+                .map(|input| {
+                    let stream = draw.streams[input.slot as usize].as_ref().unwrap();
+                    buffer(&stream.data, stream.byte_offset)
+                })
+                .collect::<Result<Vec<_>>>()?
+        };
         let index = draw
             .indices
+            .filter(|_| !key.raw_pull.is_some_and(|pull| pull.index_arity != 0))
             .map(|indices| Ok((buffer(&indices.data, indices.byte_offset)?, indices.format)))
             .transpose()?;
-        let pulled = key
-            .pulled
-            .then(|| self.bind_pulled_inputs(draw, remap, key.pull_varyings))
+        let raw_inputs = key
+            .raw_pull
+            .map(|pull| self.bind_raw_pulled_inputs(draw, pull.mode, pull.index_arity))
             .transpose()?;
+        let pulled = if let Some(raw) = &raw_inputs {
+            Some(raw.group.clone())
+        } else {
+            key.pulled
+                .then(|| self.bind_pulled_inputs(draw, remap, key.pull_varyings))
+                .transpose()?
+        };
         let uniforms = constants
             .as_ref()
             .map(|layout| self.bind_draw_uniforms(layout, draw))
@@ -1358,6 +1509,7 @@ impl Renderer {
             textures,
             pulled,
             pulled_indices,
+            raw_inputs,
         })
     }
 

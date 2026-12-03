@@ -68,7 +68,11 @@ impl Cache {
     pub(super) fn evict(&mut self, queue: &crate::webgpu::Queue, id: u64) {
         self.retire(queue, |k, _| *k == id);
     }
-    fn retire(&mut self, queue: &crate::webgpu::Queue, mut remove: impl FnMut(&u64, &Input) -> bool) {
+    fn retire(
+        &mut self,
+        queue: &crate::webgpu::Queue,
+        mut remove: impl FnMut(&u64, &Input) -> bool,
+    ) {
         let mut reservations = Vec::new();
         self.inputs.retain(|key, input| {
             if !remove(key, input) {

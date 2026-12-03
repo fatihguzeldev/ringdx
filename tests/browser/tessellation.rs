@@ -1102,7 +1102,7 @@ impl Probe {
                 (None, false, [0, 255, 0, 255]),
             ]
         };
-        let opaque = if matches!(resource, StageResources::Constants | StageResources::Textures) {
+        let opaque = {
             let packet = device.create_indirect_buffer(
                 BufferDesc {
                     byte_width: 16, bind: BufferBind::UNORDERED_ACCESS, usage: BufferUsage::Default,
@@ -1118,9 +1118,7 @@ impl Probe {
             context.set_compute_unordered_access_view(0, Some(&count)).map_err(js)?;
             context.dispatch(renderer, [1, 1, 1]).map_err(js)?;
             context.set_compute_unordered_access_view(0, None).map_err(js)?;
-            Some(packet)
-        } else {
-            None
+            packet
         };
         for (gs, bound, expected) in draws.into_iter().take(2 + usize::from(resource != StageResources::Textures)) {
             context.set_geometry_shader(gs).map_err(js)?;
@@ -1131,7 +1129,7 @@ impl Probe {
                     context.set_stage_buffer_resource(ResourceStage::Domain, 4, None).map_err(js)?;
                 }
             }
-            let opaque_packet = opaque.as_ref().filter(|_| gs.is_none());
+            let opaque_packet = gs.is_none().then_some(&opaque);
             for packet in std::iter::once(None).chain(opaque_packet.map(Some)) {
                 context.clear_render_target_view(renderer, &target, [0., 0., 0., 1.]).map_err(js)?;
                 let statistics = (packet.is_some() && resource == StageResources::Textures)
@@ -1170,11 +1168,11 @@ impl Probe {
                 }
             }
         }
-        if let Some(packet) = opaque.as_ref().filter(|_| resource == StageResources::Constants) {
+        if resource == StageResources::Constants {
             context.set_hull_constant_buffer(13, None).map_err(js)?;
             context.clear_render_target_view(renderer, &target, [0., 0., 0., 1.]).map_err(js)?;
             let reads = renderer.statistics().readbacks;
-            context.draw_instanced_indirect(renderer, packet, 0).map_err(js)?;
+            context.draw_instanced_indirect(renderer, &opaque, 0).map_err(js)?;
             context.copy_texture_2d(renderer, &staging, &output).map_err(js)?;
             if renderer.statistics().readbacks != reads {
                 return Err(js("Opaque hull-factor culling mapped its arguments"));
@@ -1321,7 +1319,7 @@ impl Probe {
             context.set_input_layout(Some(&input)).map_err(js)?;
             context.clear_render_target_view(renderer, &target, [0., 0., 0., 1.]).map_err(js)?;
             let reads = renderer.statistics().readbacks;
-            context.draw_instanced_indirect(renderer, opaque.as_ref().unwrap(), 0).map_err(js)?;
+            context.draw_instanced_indirect(renderer, &opaque, 0).map_err(js)?;
             context.copy_texture_2d(renderer, &staging, &output).map_err(js)?;
             if renderer.statistics().readbacks != reads {
                 return Err(js("Opaque vertex-textured patch mapped its arguments"));

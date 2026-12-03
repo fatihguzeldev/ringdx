@@ -608,6 +608,7 @@ impl HullShader {
         #[cfg(target_arch = "wasm32")]
         let demand = wgsl::tessellation_resident::supports_hull(&compiled).then(|| DemandHull {
             factors: if constants.is_empty()
+                && storage.is_empty()
                 && textures.is_empty()
                 && samplers.is_empty()
                 && !uses_texture_load
@@ -679,7 +680,7 @@ impl HullShader {
         vertex: &Shader,
         domain: &DomainShader,
         pixel: &Shader,
-        buffer_arena: super::PixelBufferArena,
+        (buffer_arena, stage_buffers): (super::PixelBufferArena, [super::PixelBufferArena; 2]),
         coalesced_constants: u32,
         geometry: Option<(
             &super::GeometryShader,
@@ -703,8 +704,9 @@ impl HullShader {
                 passthrough: demand.passthrough,
                 factors: &self.patch,
                 constants: &self.constants,
+                buffers: &self.storage,
             },
-            (buffer_arena, coalesced_constants),
+            (buffer_arena, stage_buffers, coalesced_constants),
             geometry.map(|(shader, topology)| (&shader.shader, topology)),
         )))
     }

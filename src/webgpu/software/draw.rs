@@ -56,7 +56,7 @@ const STATISTIC_BYTES: u32 =
 struct ProgramKey {
     pipeline: *const Pipeline,
     storage_layout: Option<typed::Layout>,
-    buffer_arena: [PixelBufferArena; 2],
+    buffer_arena: [PixelBufferArena; 4],
     separate_constants: u32,
     packed_constants: u32,
     sampler_biases: [SamplerSettings; 4],
@@ -202,7 +202,7 @@ fn fragment_binding_plan(
     draw: &Draw<'_>,
     storage_textures: Option<&typed::Inputs<'_>>,
     inline: Option<inline::Mode>,
-) -> Result<(ConstantStorage, [PixelBufferArena; 2])> {
+) -> Result<(ConstantStorage, [PixelBufferArena; 4])> {
     let uavs = draw.pipeline.pixel_uavs.len() as u32;
     let srvs = draw.pipeline.buffer_srvs[1].len() as u32;
     let counters = u32::from(draw.pipeline.pixel_uav_counter_mask() != 0);
@@ -238,13 +238,17 @@ fn fragment_binding_plan(
         draw.buffer_srvs[1],
         limits,
     );
-    let choose_pixel = |vertex_buffers, vertex_storage| {
+    let choose_pixel = |vertex_buffers,
+                        vertex_storage,
+                        stage_buffers: [PixelBufferArena; 2],
+                        stage_storage,
+                        stage_uniforms| {
         let choose_constants = |extra_storage, extra_uniforms| {
             ConstantStorage::select(
                 limits,
                 draw,
-                storage + vertex_storage + extra_storage,
-                uniforms + u32::from(vertex) + extra_uniforms,
+                storage + vertex_storage + stage_storage + extra_storage,
+                uniforms + u32::from(vertex) + stage_uniforms + extra_uniforms,
             )
         };
         let direct = choose_constants(
@@ -266,7 +270,11 @@ fn fragment_binding_plan(
             Err(error) => return Err(error),
             Ok(_) => unreachable!("paging requires a buffer binding"),
         };
-        let pages = u32::from(vertex_buffers == PixelBufferArena::Paged)
+        let pages = stage_buffers
+            .into_iter()
+            .filter(|mode| *mode == PixelBufferArena::Paged)
+            .count() as u32
+            + u32::from(vertex_buffers == PixelBufferArena::Paged)
             + u32::from(pixel_buffers == PixelBufferArena::Paged)
             + u32::from(inline.is_some_and(inline::Mode::paged));
         let available = limits
@@ -282,7 +290,84 @@ fn fragment_binding_plan(
         if pages > limits.max_sampled_textures_per_shader_stage || requires_atlas && available < 2 {
             return Err(RenderError::Unsupported);
         }
-        Ok((constants, [vertex_buffers, pixel_buffers]))
+        Ok((
+            constants,
+            [
+                vertex_buffers,
+                pixel_buffers,
+                stage_buffers[0],
+                stage_buffers[1],
+            ],
+        ))
+    };
+    if let Some(tessellation) = draw
+        .tessellation
+        .filter(|_| matches!(inline, Some(inline::Mode::Tessellation { .. })))
+    {
+        use crate::shaders::dxbc::{BUFFER_SRV_SLOTS, RESIDENT_TESSELLATION_SRV_BASES};
+        let stages = inline::tessellation_buffer_inputs(tessellation);
+        let uniforms = stages
+            .iter()
+            .filter(|(_, used, _)| !used.is_empty())
+            .count() as u32;
+        if uniforms != 0 && (BUFFER_SRV_SLOTS * 16) as u64 > limits.max_uniform_buffer_binding_size
+        {
+            return Err(RenderError::Unsupported);
+        }
+        let cost = |stage: usize, mode| {
+            let (_, used, views) = stages[stage];
+            if used.is_empty() {
+                return (mode == PixelBufferArena::Direct).then_some(0);
+            }
+            if RESIDENT_TESSELLATION_SRV_BASES[stage] + BUFFER_SRV_SLOTS as u32
+                >= limits.max_bindings_per_bind_group
+            {
+                return None;
+            }
+            match mode {
+                PixelBufferArena::Direct => (!capture_buffers::requires_individual_paging(
+                    used.iter().copied(),
+                    views,
+                    limits,
+                ))
+                .then_some(used.len() as u32),
+                PixelBufferArena::Linear => {
+                    (!capture_buffers::requires_paging(used.iter().copied(), views, limits))
+                        .then_some(1)
+                }
+                PixelBufferArena::Paged => (limits.max_texture_dimension_2d
+                    >= crate::shaders::dxbc::BUFFER_SRV_PAGE_EDGE)
+                    .then_some(0),
+            }
+        };
+        use PixelBufferArena::{Direct, Linear, Paged};
+        for modes in [
+            [Direct, Direct],
+            [Direct, Linear],
+            [Linear, Direct],
+            [Linear, Linear],
+            [Direct, Paged],
+            [Paged, Direct],
+            [Linear, Paged],
+            [Paged, Linear],
+            [Paged, Paged],
+        ] {
+            if let (Some(hull), Some(domain)) = (cost(0, modes[0]), cost(1, modes[1]))
+                && let Ok(plan) = choose_pixel(Direct, 0, modes, hull + domain, uniforms)
+            {
+                return Ok(plan);
+            }
+        }
+        return Err(RenderError::Unsupported);
+    }
+    let choose_pixel = |vertex_buffers, vertex_storage| {
+        choose_pixel(
+            vertex_buffers,
+            vertex_storage,
+            [PixelBufferArena::Direct; 2],
+            0,
+            0,
+        )
     };
     if !vertex {
         return choose_pixel(PixelBufferArena::Direct, 0);
@@ -452,7 +537,10 @@ fn software_region(index: u32) -> SoftwareRegion {{ return draw_regions[index]; 
                         vertex,
                         &pipeline.domain,
                         pixel,
-                        key.buffer_arena[1],
+                        (
+                            key.buffer_arena[1],
+                            [key.buffer_arena[2], key.buffer_arena[3]],
+                        ),
                         key.packed_constants,
                         draw.geometry.map(|geometry| {
                             (
@@ -1292,6 +1380,10 @@ impl Renderer {
         );
         let available =
             capture_buffers::sampled_limits(&available, buffer_arena[0] == PixelBufferArena::Paged);
+        let available =
+            capture_buffers::sampled_limits(&available, buffer_arena[2] == PixelBufferArena::Paged);
+        let available =
+            capture_buffers::sampled_limits(&available, buffer_arena[3] == PixelBufferArena::Paged);
         let available = capture_buffers::sampled_limits(
             &available,
             inline_mode.is_some_and(inline::Mode::paged),
@@ -1633,7 +1725,7 @@ impl Renderer {
                     draw,
                     source,
                     offset,
-                    (inline_mode.unwrap(), buffer_arena[0]),
+                    (inline_mode.unwrap(), buffer_arena),
                 )
             })
             .transpose()?;

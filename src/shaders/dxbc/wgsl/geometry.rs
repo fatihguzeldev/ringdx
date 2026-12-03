@@ -80,7 +80,7 @@ fn geom_emit(invocation: u32, count: u32, stream: u32, restart: bool, values: pt
     );
     emit_constants(&mut result, shader);
     super::textures::emit(&mut result, &[shader], shader.uses_texture_load());
-    super::compute::emit_buffer_srvs(&mut result, &program.storage);
+    super::compute::emit_buffer_srvs(&mut result, shader.stage, &program.storage);
     emit_numeric_helpers(&mut result, &[shader]);
     writeln!(
         result,

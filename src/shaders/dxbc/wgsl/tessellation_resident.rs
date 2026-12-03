@@ -2,7 +2,7 @@ use super::{BITS, constant_binding_base, scoped_constant, software_fragment, tes
 use crate::graphics::modern::InputTopology;
 use crate::shaders::dxbc::{
     ComputeConstantBuffer, Input, PixelBufferArena, RESIDENT_TESSELLATION_CONSTANTS_BINDING,
-    Shader, Stage, SystemValue, TessellationDomain, TessellationOutput,
+    Shader, Stage, StorageAccess, StorageUse, SystemValue, TessellationDomain, TessellationOutput,
     tessellation::{HullLayout, HullPhase, HullPhaseKind},
     tokens::register_count,
 };
@@ -15,8 +15,9 @@ pub(in crate::shaders::dxbc) fn supports(
 ) -> bool {
     (1.0..=64.0).contains(&layout.maximum_tessellation_factor)
         && vertex.program.constants.is_empty()
-        && supports_sampled_stage(vertex)
-        && supports_sampled_stage(domain)
+        && vertex.program.storage.is_empty()
+        && supports_read_only_stage(vertex)
+        && supports_read_only_stage(domain)
         && domain.output.iter().all(|output| {
             matches!(
                 output.system_value,
@@ -25,14 +26,19 @@ pub(in crate::shaders::dxbc) fn supports(
         })
 }
 
-fn supports_sampled_stage(shader: &Shader) -> bool {
-    shader.program.storage.is_empty() && shader.program.storage_textures.is_empty()
+fn supports_read_only_stage(shader: &Shader) -> bool {
+    shader.program.storage_textures.is_empty()
+        && shader
+            .program
+            .storage
+            .iter()
+            .all(|buffer| buffer.access == StorageAccess::ReadOnly)
 }
 
 pub(in crate::shaders::dxbc) fn supports_hull(phases: &[HullPhase]) -> bool {
     phases
         .iter()
-        .all(|phase| supports_sampled_stage(&phase.shader))
+        .all(|phase| supports_read_only_stage(&phase.shader))
 }
 
 pub(in crate::shaders::dxbc) fn uses_pool(layout: HullLayout) -> bool {
@@ -46,6 +52,7 @@ pub(in crate::shaders::dxbc) struct Patch<'a> {
     pub passthrough: bool,
     pub factors: &'a [Input],
     pub constants: &'a [ComputeConstantBuffer],
+    pub buffers: &'a [StorageUse],
 }
 
 pub(in crate::shaders::dxbc) fn link(
@@ -59,8 +66,13 @@ pub(in crate::shaders::dxbc) fn link(
         passthrough,
         factors,
         constants,
+        buffers,
     }: Patch<'_>,
-    (buffer_arena, coalesced_constants): (PixelBufferArena, u32),
+    (buffer_arena, stage_buffers, coalesced_constants): (
+        PixelBufferArena,
+        [PixelBufferArena; 2],
+        u32,
+    ),
     geometry: Option<(&Shader, InputTopology)>,
 ) -> (String, String) {
     let numeric: Vec<_> = [pixel, vertex, domain]
@@ -95,6 +107,18 @@ pub(in crate::shaders::dxbc) fn link(
         ]),
     ));
     source = pack_stage_constants(source, constants, &domain.program.constants);
+    for ((stage, buffers), (base, mode)) in [
+        (Stage::Hull(HullPhaseKind::ControlPoint), buffers),
+        (Stage::Domain, domain.program.storage.as_slice()),
+    ]
+    .into_iter()
+    .zip(
+        crate::shaders::dxbc::RESIDENT_TESSELLATION_SRV_BASES
+            .into_iter()
+            .zip(stage_buffers),
+    ) {
+        super::compute::emit_resident_stage_srvs(&mut source, stage, buffers, base, mode);
+    }
     source.push_str("fn dx_demand_vertex(raw: u32, instance: u32, point: u32) {\n    let outputs = software_inline_vertex(raw, instance);\n");
     for (slot, mask) in vertex.program.declared_outputs.iter().enumerate() {
         if *mask != 0 {

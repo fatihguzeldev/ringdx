@@ -84,11 +84,13 @@ pub(super) fn buffer_info(shader: &Shader, resource: Source) -> String {
 }
 
 fn shader_storage_label(stage: Stage, storage: Storage) -> String {
-    if stage == Stage::Vertex {
-        format!("v{}", storage_label(storage))
-    } else {
-        storage_label(storage)
-    }
+    let prefix = match stage {
+        Stage::Vertex => "v",
+        Stage::Hull(_) => "h",
+        Stage::Domain => "d",
+        _ => "",
+    };
+    format!("{prefix}{}", storage_label(storage))
 }
 
 pub(super) fn storage_label(storage: Storage) -> String {
@@ -129,7 +131,7 @@ fn emit_storage_buffer(
     );
 }
 
-pub(super) fn emit_buffer_srvs(result: &mut String, storage: &[StorageUse]) {
+pub(super) fn emit_buffer_srvs(result: &mut String, stage: Stage, storage: &[StorageUse]) {
     if !storage.is_empty() {
         writeln!(
             result,
@@ -142,7 +144,7 @@ pub(super) fn emit_buffer_srvs(result: &mut String, storage: &[StorageUse]) {
                 result,
                 buffer,
                 false,
-                &buffer.binding().to_string(),
+                &shader_storage_label(stage, Storage::External(buffer)),
                 [EXTENDED_STAGE_SRV_GROUP, buffer.binding(), buffer.slot],
                 "cs_bounds",
             );
@@ -162,7 +164,7 @@ pub(super) fn emit_buffer_srvs(result: &mut String, storage: &[StorageUse]) {
             for &buffer in storage {
                 emit_access(
                     result,
-                    &buffer.binding().to_string(),
+                    &shader_storage_label(stage, Storage::External(buffer)),
                     ("dx_stage_srvs", paged),
                     &format!("cs_bounds[{}]", buffer.slot),
                     buffer.kind,
@@ -172,6 +174,50 @@ pub(super) fn emit_buffer_srvs(result: &mut String, storage: &[StorageUse]) {
             }
         }
         writeln!(result, "{EXTENDED_SRV_END}").unwrap();
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(super) fn emit_resident_stage_srvs(
+    result: &mut String,
+    stage: Stage,
+    storage: &[StorageUse],
+    base: u32,
+    mode: super::super::PixelBufferArena,
+) {
+    use super::super::PixelBufferArena;
+    if storage.is_empty() {
+        return;
+    }
+    let bounds_binding = base + BUFFER_SRV_SLOTS as u32;
+    let bounds = format!("{}_srv_bounds", super::stage_prefix(stage));
+    writeln!(result, "@group(0) @binding({bounds_binding}) var<uniform> {bounds}: array<{BITS}, {BUFFER_SRV_SLOTS}>;").unwrap();
+    if mode == PixelBufferArena::Direct {
+        for &buffer in storage {
+            emit_buffer_at(
+                result,
+                buffer,
+                false,
+                &shader_storage_label(stage, Storage::External(buffer)),
+                [0, base + buffer.slot, buffer.slot],
+                &bounds,
+            );
+        }
+    } else {
+        let paged = mode == PixelBufferArena::Paged;
+        let words = format!("{}_srv_words", super::stage_prefix(stage));
+        emit_read_only_arena(result, 0, base, &words, paged);
+        for &buffer in storage {
+            emit_access(
+                result,
+                &shader_storage_label(stage, Storage::External(buffer)),
+                (&words, paged),
+                &format!("{bounds}[{}]", buffer.slot),
+                buffer.kind,
+                false,
+                false,
+            );
+        }
     }
 }
 

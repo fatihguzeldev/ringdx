@@ -82,7 +82,7 @@ var<private> domain_output: array<{BITS}, {outputs}>;\n"
         .unwrap();
     } else {
         super::textures::emit(&mut result, &[shader], shader.uses_texture_load());
-        super::compute::emit_buffer_srvs(&mut result, &program.storage);
+        super::compute::emit_buffer_srvs(&mut result, shader.stage, &program.storage);
         emit_numeric_helpers(&mut result, &[shader]);
         writeln!(
             result,
@@ -205,7 +205,7 @@ var<private> hull_patch: array<{BITS}, {patch_words}>;\n"
             &refs,
             refs.iter().any(|phase| phase.uses_texture_load()),
         );
-        super::compute::emit_buffer_srvs(&mut result, storage);
+        super::compute::emit_buffer_srvs(&mut result, scope.stage, storage);
         emit_numeric_helpers(&mut result, &refs);
     }
     if refs

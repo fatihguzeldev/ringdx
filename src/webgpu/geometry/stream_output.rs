@@ -2,11 +2,14 @@ use super::{Renderer, Result, bind, encode, kernel};
 use crate::graphics::{
     RenderError,
     modern::{BufferMemory, Draw, GeometryDraw},
+    programmable::IndexWidth,
 };
 use std::rc::{Rc, Weak};
 use wgpu::util::DeviceExt;
 
 type Declaration = [[u32; 4]; 129];
+type DemandDeclaration = [[u32; 4]; 135];
+const PACKET_OFFSET: u64 = 32;
 
 pub(in crate::webgpu) fn supported(limits: &wgpu::Limits) -> bool {
     // The count pass binds the geometry arguments, four cursors and a write plan.
@@ -51,7 +54,6 @@ impl State {
 }
 
 struct DemandCapture {
-    arguments: wgpu::Buffer,
     state: wgpu::Buffer,
     dummy: [wgpu::Buffer; 4],
     query: wgpu::ComputePipeline,
@@ -69,14 +71,9 @@ impl DemandCapture {
             })
         };
         Self {
-            arguments: buffer(
-                "Direct3D stream output indirect packet",
-                16,
-                wgpu::BufferUsages::COPY_DST,
-            ),
             state: buffer(
-                "Direct3D stream output GPU cursors and counts",
-                32,
+                "Direct3D stream output GPU cursors, counts and packet",
+                64,
                 wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC,
             ),
             dummy: std::array::from_fn(|_| {
@@ -130,10 +127,19 @@ impl Renderer {
         let geometry = draw.geometry?;
         let source = geometry.pipeline.capture_demand.as_ref()?;
         let layout = geometry.pipeline.stream_output()?;
+        let index_width = draw.indices.map_or(0, |index| match index.format {
+            IndexWidth::U16 => 2,
+            IndexWidth::U32 => 4,
+        });
         if draw.tessellation.is_some()
-            || draw.indices.is_some()
             || !draw.pipeline_statistics.is_empty()
             || layout.rasterized_stream.is_some()
+            || self.limits.max_uniform_buffer_binding_size < size_of::<DemandDeclaration>() as u64
+            || draw.indices.is_some_and(|index| {
+                !index.byte_offset.is_multiple_of(index_width)
+                    || u64::from(index.data.size()).next_multiple_of(4)
+                        > self.limits.max_storage_buffer_binding_size
+            })
             || layout
                 .slots
                 .iter()
@@ -151,6 +157,7 @@ impl Renderer {
         Some((|| {
             self.flush()?;
             let arguments = self.realize_buffer_memory(arguments)?;
+            let words = if draw.indices.is_some() { 5 } else { 4 };
             let (arguments, offset) = if let Some(predicate) = draw.predicate {
                 (
                     self.guard_arguments(
@@ -158,7 +165,7 @@ impl Renderer {
                         crate::webgpu::predication::Arguments::Indirect {
                             buffer: &arguments,
                             offset: u64::from(offset),
-                            count: 4,
+                            count: words,
                         },
                     )?,
                     0,
@@ -166,7 +173,19 @@ impl Renderer {
             } else {
                 (arguments, u64::from(offset))
             };
-            let mut declaration = [[0u32; 4]; 134];
+            let mut declaration: DemandDeclaration = [[0; 4]; 135];
+            let index_source = draw
+                .indices
+                .map(|index| {
+                    declaration[134] = [
+                        index.byte_offset,
+                        index_width,
+                        index.data.size(),
+                        index.byte_offset,
+                    ];
+                    self.geometry_source(&index.data)
+                })
+                .transpose()?;
             let mut next = 0;
             let mut targets = Vec::new();
             for (slot, (slot_layout, target)) in
@@ -218,8 +237,14 @@ impl Renderer {
                     usage: wgpu::BufferUsages::UNIFORM,
                 });
             let mut encoder = self.device.create_command_encoder(&Default::default());
-            encoder.copy_buffer_to_buffer(&arguments, offset, &demand.arguments, 0, 16);
             encoder.clear_buffer(&demand.state, 0, None);
+            encoder.copy_buffer_to_buffer(
+                &arguments,
+                offset,
+                &demand.state,
+                PACKET_OFFSET,
+                u64::from(words) * 4,
+            );
             let mut slots: [&wgpu::Buffer; 4] = std::array::from_fn(|slot| &demand.dummy[slot]);
             for (slot, _, target, cursor) in &targets {
                 slots[*slot] = target;
@@ -229,13 +254,13 @@ impl Renderer {
                 &self.device,
                 &pipeline.get_bind_group_layout(0),
                 [
-                    &demand.arguments,
                     &demand.state,
                     &declaration,
                     slots[0],
                     slots[1],
                     slots[2],
                     slots[3],
+                    index_source.as_ref().unwrap_or(&state.empty),
                 ],
             );
             encode(&mut encoder, &pipeline, &group, [1, 1]);

@@ -406,6 +406,11 @@ pub fn geometry_line_system_ids_shader() -> Vec<u8> {
     geometry_system_ids_for_input(2)
 }
 
+#[allow(dead_code)]
+pub fn geometry_triangle_adjacency_system_ids_shader() -> Vec<u8> {
+    geometry_system_ids_for_input(7)
+}
+
 fn geometry_system_ids_for_input(primitive: u32) -> Vec<u8> {
     #[rustfmt::skip]
     let instructions = [

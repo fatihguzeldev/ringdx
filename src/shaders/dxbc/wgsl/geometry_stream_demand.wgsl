@@ -3,21 +3,23 @@ struct CaptureLayout {
     capacities: vec4u,
     fields_per_target: array<vec4u, 4>,
     fields: array<vec4u, 128>,
+    index: vec4u,
 }
 
 struct CaptureState {
     cursors: vec4u,
     written: vec2u,
     needed: vec2u,
+    arguments: array<u32, 5>,
 }
 
-@group(0) @binding(0) var<storage, read> dx_capture_arguments: vec4u;
-@group(0) @binding(1) var<storage, read_write> dx_capture_state: CaptureState;
-@group(0) @binding(2) var<uniform> dx_capture_layout: CaptureLayout;
-@group(0) @binding(3) var<storage, read_write> dx_capture_target0: array<u32>;
-@group(0) @binding(4) var<storage, read_write> dx_capture_target1: array<u32>;
-@group(0) @binding(5) var<storage, read_write> dx_capture_target2: array<u32>;
-@group(0) @binding(6) var<storage, read_write> dx_capture_target3: array<u32>;
+@group(0) @binding(0) var<storage, read_write> dx_capture_state: CaptureState;
+@group(0) @binding(1) var<uniform> dx_capture_layout: CaptureLayout;
+@group(0) @binding(2) var<storage, read_write> dx_capture_target0: array<u32>;
+@group(0) @binding(3) var<storage, read_write> dx_capture_target1: array<u32>;
+@group(0) @binding(4) var<storage, read_write> dx_capture_target2: array<u32>;
+@group(0) @binding(5) var<storage, read_write> dx_capture_target3: array<u32>;
+@group(0) @binding(6) var<storage, read> dx_ia_indices: array<u32>;
 
 var<private> dx_capture_length: u32;
 var<private> dx_capture_previous: DemandOutputs;
@@ -84,10 +86,68 @@ fn geom_emit(
     return count + 1u;
 }
 
+fn dx_capture_primitive(primitive: u32) {
+    for (var invocation = 0u; invocation < dx_geom_instances; invocation++) {
+        dx_capture_length = 0u;
+        dx_demand_geometry(primitive, invocation);
+    }
+}
+
+fn dx_capture_index(row: u32) -> u32 {
+    return dx_ia_index(dx_capture_result.arguments[2] + row, dx_capture_layout.index);
+}
+
+fn dx_capture_indexed_primitive(start: u32, local: u32, primitive: u32, instance: u32, tail: bool) {
+    for (var corner = 0u; corner < dx_geom_corners; corner++) {
+        let row = dx_ia_corner(start, local, corner,
+            dx_geom_corners, dx_geom_corners, dx_geom_flags, tail);
+        dx_demand_vertex(dx_capture_index(row), instance, corner);
+    }
+    dx_capture_primitive(primitive);
+}
+
+fn dx_capture_indexed_instance(count: u32, instance: u32) {
+    let cut = select(65535u, 0xffffffffu, dx_capture_layout.index.y == 4u);
+    let strip = (dx_geom_flags & 1u) != 0u;
+    let adjacency_strip = strip && (dx_geom_flags & 8u) != 0u;
+    var length = 0u;
+    var primitive = 0u;
+    for (var row = 0u; row < count; row++) {
+        if dx_capture_index(row) == cut {
+            if adjacency_strip && length >= dx_geom_corners {
+                dx_capture_indexed_primitive(row - length, (length - dx_geom_corners) / 2u,
+                    primitive, instance, true);
+                primitive++;
+            }
+            length = 0u;
+            continue;
+        }
+        length++;
+        let start = row + 1u - length;
+        if adjacency_strip {
+            // Interior adjacency needs the following pair. A cut or the end supplies the tail.
+            if length >= 8u && (length & 1u) == 0u {
+                dx_capture_indexed_primitive(start, (length - 8u) / 2u, primitive, instance, false);
+                primitive++;
+            }
+        } else if length >= dx_geom_corners {
+            dx_capture_indexed_primitive(start, length - dx_geom_corners,
+                primitive, instance, false);
+            primitive++;
+            if !strip { length = 0u; }
+        }
+    }
+    if adjacency_strip && length >= dx_geom_corners {
+        dx_capture_indexed_primitive(count - length, (length - dx_geom_corners) / 2u,
+            primitive, instance, true);
+    }
+}
+
 @compute @workgroup_size(1)
 fn capture_stream_output() {
-    let vertices = dx_capture_arguments.x;
-    let instances = dx_capture_arguments.y;
+    dx_capture_result = dx_capture_state;
+    let vertices = dx_capture_result.arguments[0];
+    let instances = dx_capture_result.arguments[1];
     let count = dx_geom_count(vertices);
     if count == 0u || instances == 0u { return; }
     let limit = 0xffffffffu;
@@ -95,13 +155,13 @@ fn capture_stream_output() {
     if instances > quota && (instances - quota != 1u || limit % vertices != vertices - 1u) {
         return;
     }
-    dx_capture_result.cursors = dx_capture_state.cursors;
     for (var instance = 0u; instance < instances; instance++) {
-        for (var primitive = 0u; primitive < count; primitive++) {
-            dx_geom_assemble(primitive, instance, count);
-            for (var invocation = 0u; invocation < dx_geom_instances; invocation++) {
-                dx_capture_length = 0u;
-                dx_demand_geometry(primitive, invocation);
+        if dx_capture_layout.index.y != 0u {
+            dx_capture_indexed_instance(vertices, instance);
+        } else {
+            for (var primitive = 0u; primitive < count; primitive++) {
+                dx_geom_assemble(primitive, instance, count);
+                dx_capture_primitive(primitive);
             }
         }
     }

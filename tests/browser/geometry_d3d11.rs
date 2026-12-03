@@ -301,6 +301,99 @@ impl Probe {
         Ok(())
     }
 
+    pub async fn verify_gpu_indexed_stream_output(&mut self) -> Result<(), JsValue> {
+        use ringdx::{
+            direct3d11::{Adjacency, BufferBind, BufferDesc, BufferLayout, BufferUsage, CpuAccess,
+                Device, MapMode, StreamOutputElement, StreamOutputTarget},
+            graphics::{StreamOutputStatistics, programmable::{Assembly, IndexWidth}},
+        };
+
+        let renderer = &mut self.renderer;
+        let factory = ringdx::dxgi::Factory::new(vec![ringdx::dxgi::AdapterDesc::new(166)]).map_err(js)?;
+        let device = Device::new(factory.enum_adapter(0).map_err(js)?, renderer);
+        let context = device.immediate_context();
+        let vertex = device.create_vertex_shader(&modern_shader_bytes::terminal_vertex_id_geometry_input(0)).map_err(js)?;
+        context.set_vertex_shader(Some(&vertex)).map_err(js)?;
+        let untouched = 0xcdef_ab89u32;
+        let staging = device.create_buffer(BufferDesc {
+            byte_width: 48, bind: BufferBind(0), usage: BufferUsage::Staging(CpuAccess::Read),
+        }, None).map_err(js)?;
+        for (adjacency, [first, second, primitives], format) in [
+            (false, [2, 4097, 4097], IndexWidth::U16),
+            (true, [7, 4098, 2048], IndexWidth::U32),
+        ] {
+            let geometry = device.create_geometry_shader_with_stream_output(
+                &if adjacency { modern_shader_bytes::geometry_triangle_adjacency_system_ids_shader() }
+                    else { modern_shader_bytes::geometry_line_system_ids_shader() },
+                &[StreamOutputElement { semantic: Some("VALUE"), semantic_index: 0,
+                    first_component: 0, components: 4, output_slot: 0 }],
+                &[16], false,
+            ).map_err(js)?;
+            context.set_geometry_shader(Some(&geometry)).map_err(js)?;
+            if adjacency {
+                context.set_adjacency_topology(Some(Adjacency::TriangleStrip)).map_err(js)?;
+            } else {
+                context.set_topology(Some(Assembly::LineStrip)).map_err(js)?;
+            }
+            let cut = if format == IndexWidth::U16 { u32::from(u16::MAX) } else { u32::MAX };
+            let mut values = vec![0u32; 3];
+            values.extend(0..first);
+            values.push(cut);
+            values.extend(0..second);
+            values.extend([cut, 0]);
+            let (bytes, width) = if format == IndexWidth::U16 {
+                (values.iter().flat_map(|v| (*v as u16).to_le_bytes()).collect::<Vec<_>>(), 2)
+            } else {
+                (bytemuck::cast_slice(&values).to_vec(), 4)
+            };
+            let index = device.create_buffer(BufferDesc {
+                byte_width: bytes.len() as u32, bind: BufferBind::INDEX, usage: BufferUsage::Immutable,
+            }, Some(&bytes)).map_err(js)?;
+            context.set_index_buffer(Some(&index), format, width).map_err(js)?;
+            let arguments = device.create_indirect_buffer(
+                BufferDesc { byte_width: 24, bind: BufferBind::UNORDERED_ACCESS, usage: BufferUsage::Default },
+                Some(BufferLayout::Structured { stride: 4 }),
+                Some(bytemuck::bytes_of(&[0x1234_5678u32, 0, 1, 2, (-3i32) as u32, 11])),
+            ).map_err(js)?;
+            let count_view = device.create_buffer_unordered_access_view(&arguments, 1..2).map_err(js)?;
+            for (delta, needed) in [(first + second + 3, primitives * 2), (0u32.wrapping_sub(second + 2), 2)] {
+                let producer = device.create_compute_shader(&modern_shader_bytes::compute_add_structured_word(delta)).map_err(js)?;
+                context.set_compute_shader(Some(&producer)).map_err(js)?;
+                context.set_compute_unordered_access_view(0, Some(&count_view)).map_err(js)?;
+                context.dispatch(renderer, [1, 1, 1]).map_err(js)?;
+                context.set_compute_unordered_access_view(0, None).map_err(js)?;
+                let feedback = device.create_buffer(BufferDesc {
+                    byte_width: 48, bind: BufferBind::STREAM_OUTPUT, usage: BufferUsage::Default,
+                }, Some(bytemuck::bytes_of(&[untouched; 12]))).map_err(js)?;
+                context.set_stream_output_targets(&[Some(StreamOutputTarget { buffer: &feedback, offset: 0 })]).map_err(js)?;
+                let query = device.create_stream_output_statistics(Some(0)).map_err(js)?;
+                context.begin_stream_output_statistics(&query).map_err(js)?;
+                let reads = renderer.statistics().readbacks;
+                context.draw_indexed_instanced_indirect(renderer, &arguments, 4).map_err(js)?;
+                if renderer.statistics().readbacks != reads {
+                    return Err(js("Indexed stream output read back GPU argument data"));
+                }
+                context.end_stream_output_statistics(renderer, &query).map_err(js)?;
+                context.set_stream_output_targets(&[]).map_err(js)?;
+                context.copy_buffer_with_renderer(renderer, &staging, &feedback).map_err(js)?;
+                let map = context.map_buffer_with_renderer(renderer, &staging, MapMode::Read).await.map_err(js)?;
+                let mut expected = [0, 0, 0, 0, 0, 1, 0, 0, untouched, untouched, untouched, untouched];
+                if needed > 2 { expected[8..].copy_from_slice(&[1, 0, 0, 0]); }
+                if map.bytes().unwrap() != bytemuck::bytes_of(&expected) {
+                    return Err(js(format!("Indexed stream output lost primitive order across a restart: {format:?}, {:?}", map.bytes())));
+                }
+                map.unmap().map_err(js)?;
+                    let measured = observe_query(renderer, || context.get_stream_output_statistics_data(&query)).await?;
+                let expected = StreamOutputStatistics { primitives_written: u64::from(needed.min(3)),
+                    primitives_storage_needed: u64::from(needed) };
+                if measured != Some(expected) {
+                    return Err(js(format!("Indexed stream output statistics {format:?} {measured:?}, expected {expected:?}")));
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub async fn verify_modern_geometry(
         &mut self,
         submissions: &js_sys::Function,

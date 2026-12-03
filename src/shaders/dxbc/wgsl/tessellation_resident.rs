@@ -1,7 +1,11 @@
-use super::{demand_stage_is_resource_free, software_fragment, tessellation};
+use super::{
+    BITS, constant_binding_base, demand_stage_is_resource_free, demand_stage_uses_only_constants,
+    scoped_constant, software_fragment, tessellation,
+};
 use crate::shaders::dxbc::{
-    Input, PixelBufferArena, Shader, SystemValue, TessellationDomain, TessellationOutput,
-    tessellation::{HullLayout, HullPhase},
+    ComputeConstantBuffer, Input, PixelBufferArena, RESIDENT_TESSELLATION_CONSTANTS_BINDING,
+    Shader, Stage, SystemValue, TessellationDomain, TessellationOutput,
+    tessellation::{HullLayout, HullPhase, HullPhaseKind},
     tokens::register_count,
 };
 use std::fmt::Write;
@@ -13,13 +17,19 @@ pub(in crate::shaders::dxbc) fn supports(
 ) -> bool {
     (1.0..=64.0).contains(&layout.maximum_tessellation_factor)
         && demand_stage_is_resource_free(vertex)
-        && demand_stage_is_resource_free(domain)
+        && demand_stage_uses_only_constants(domain)
         && domain.output.iter().all(|output| {
             matches!(
                 output.system_value,
                 SystemValue::Arbitrary | SystemValue::Position
             )
         })
+}
+
+pub(in crate::shaders::dxbc) fn supports_hull(phases: &[HullPhase]) -> bool {
+    phases
+        .iter()
+        .all(|phase| demand_stage_uses_only_constants(&phase.shader))
 }
 
 pub(in crate::shaders::dxbc) fn uses_pool(layout: HullLayout) -> bool {
@@ -32,6 +42,7 @@ pub(in crate::shaders::dxbc) struct Patch<'a> {
     pub phases: &'a [HullPhase],
     pub passthrough: bool,
     pub factors: &'a [Input],
+    pub constants: &'a [ComputeConstantBuffer],
 }
 
 pub(in crate::shaders::dxbc) fn link(
@@ -44,6 +55,7 @@ pub(in crate::shaders::dxbc) fn link(
         phases,
         passthrough,
         factors,
+        constants,
     }: Patch<'_>,
     (buffer_arena, coalesced_constants): (PixelBufferArena, u32),
 ) -> (String, String) {
@@ -63,7 +75,7 @@ pub(in crate::shaders::dxbc) fn link(
     source.push_str(&tessellation::emit_hull_program(
         layout,
         phases,
-        Vec::new(),
+        constants.to_vec(),
         &[],
         sizes,
         passthrough,
@@ -77,6 +89,7 @@ pub(in crate::shaders::dxbc) fn link(
             patch_registers.max(1),
         ]),
     ));
+    source = pack_stage_constants(source, constants, &domain.program.constants);
     source.push_str("fn dx_demand_vertex(raw: u32, instance: u32, point: u32) {\n    let outputs = software_inline_vertex(raw, instance);\n");
     for (slot, mask) in vertex.program.declared_outputs.iter().enumerate() {
         if *mask != 0 {
@@ -150,4 +163,36 @@ const RESIDENT_INDEX_CAPACITY = {index_capacity};
 fn fixed_domain(mesh: ptr<function, Mesh>, base: u32) {{ {mesh}(mesh, base); }}"
     ).unwrap();
     (fragment, source)
+}
+
+fn pack_stage_constants(
+    mut source: String,
+    hull: &[ComputeConstantBuffer],
+    domain: &[ComputeConstantBuffer],
+) -> String {
+    if hull.is_empty() && domain.is_empty() {
+        return source;
+    }
+    let mut fields = String::new();
+    // Reflection order matches the renderer's Hull then Domain copies.
+    for (stage, constants) in [
+        (Stage::Hull(HullPhaseKind::ControlPoint), hull),
+        (Stage::Domain, domain),
+    ] {
+        for constant in constants {
+            let binding = constant_binding_base(stage) + constant.slot;
+            let name = scoped_constant(stage, constant.slot);
+            let table = format!("array<{BITS}, {}>", constant.registers);
+            writeln!(fields, "    {name}: {table},").unwrap();
+            source = source.replace(
+                &format!("@group(0) @binding({binding}) var<uniform> {name}: {table};\n"),
+                "",
+            );
+            source = source.replace(&format!("{name}["), &format!("resident_constants.{name}["));
+        }
+    }
+    let binding = RESIDENT_TESSELLATION_CONSTANTS_BINDING;
+    format!(
+        "struct ResidentConstants {{\n{fields}}}\n@group(0) @binding({binding}) var<storage, read> resident_constants: ResidentConstants;\n{source}"
+    )
 }

@@ -1101,6 +1101,26 @@ impl Probe {
                 (None, false, [0, 255, 0, 255]),
             ]
         };
+        let opaque = if resource == StageResources::Constants {
+            let packet = device.create_indirect_buffer(
+                BufferDesc {
+                    byte_width: 16, bind: BufferBind::UNORDERED_ACCESS, usage: BufferUsage::Default,
+                },
+                Some(BufferLayout::Structured { stride: 4 }),
+                Some(bytemuck::bytes_of(&[0u32, 1, 0, 0])),
+            ).map_err(js)?;
+            let count = device.create_buffer_unordered_access_view(&packet, 0..1).map_err(js)?;
+            let producer = device.create_compute_shader(
+                &modern_shader_bytes::compute_add_structured_word(3),
+            ).map_err(js)?;
+            context.set_compute_shader(Some(&producer)).map_err(js)?;
+            context.set_compute_unordered_access_view(0, Some(&count)).map_err(js)?;
+            context.dispatch(renderer, [1, 1, 1]).map_err(js)?;
+            context.set_compute_unordered_access_view(0, None).map_err(js)?;
+            Some(packet)
+        } else {
+            None
+        };
         for (gs, bound, expected) in draws.into_iter().take(2 + usize::from(resource != StageResources::Textures)) {
             context.set_geometry_shader(gs).map_err(js)?;
             if !bound {
@@ -1110,15 +1130,42 @@ impl Probe {
                     context.set_stage_buffer_resource(ResourceStage::Domain, 4, None).map_err(js)?;
                 }
             }
+            let opaque_packet = opaque.as_ref().filter(|_| gs.is_none());
+            for packet in std::iter::once(None).chain(opaque_packet.map(Some)) {
+                context.clear_render_target_view(renderer, &target, [0., 0., 0., 1.]).map_err(js)?;
+                let reads = renderer.statistics().readbacks;
+                if let Some(packet) = packet {
+                    context.draw_instanced_indirect(renderer, packet, 0).map_err(js)?;
+                } else {
+                    context.draw(renderer, 3, 0).map_err(|err| {
+                        js(format!("Extended-stage {resource:?} draw, GS {} and DS bound {bound}: {err:?}", gs.is_some()))
+                    })?;
+                }
+                if packet.is_some() && renderer.statistics().readbacks != reads {
+                    return Err(js("Opaque hull/domain constant draw mapped its arguments"));
+                }
+                context.copy_texture_2d(renderer, &staging, &output).map_err(js)?;
+                let map = context.map_texture_2d(renderer, &staging, 0, 0, MapMode::Read).await.map_err(js)?;
+                let offset = map.row_pitch() as usize + 4;
+                if map.bytes().unwrap()[offset..offset+4] != expected {
+                    return Err(js(format!("Extended-stage resource commands ({resource:?}, GS {}, DS bound {bound}): {:?}, expected {expected:?}", gs.is_some(), &map.bytes().unwrap()[offset..offset+4])));
+                }
+                map.unmap().map_err(js)?;
+            }
+        }
+        if let Some(packet) = opaque {
+            context.set_hull_constant_buffer(13, None).map_err(js)?;
             context.clear_render_target_view(renderer, &target, [0., 0., 0., 1.]).map_err(js)?;
-            context.draw(renderer, 3, 0).map_err(|err| {
-                js(format!("Extended-stage {resource:?} draw, GS {} and DS bound {bound}: {err:?}", gs.is_some()))
-            })?;
+            let reads = renderer.statistics().readbacks;
+            context.draw_instanced_indirect(renderer, &packet, 0).map_err(js)?;
             context.copy_texture_2d(renderer, &staging, &output).map_err(js)?;
+            if renderer.statistics().readbacks != reads {
+                return Err(js("Opaque hull-factor culling mapped its arguments"));
+            }
             let map = context.map_texture_2d(renderer, &staging, 0, 0, MapMode::Read).await.map_err(js)?;
             let offset = map.row_pitch() as usize + 4;
-            if map.bytes().unwrap()[offset..offset+4] != expected {
-                return Err(js(format!("Extended-stage resource commands ({resource:?}, GS {}, DS bound {bound}): {:?}, expected {expected:?}", gs.is_some(), &map.bytes().unwrap()[offset..offset+4])));
+            if map.bytes().unwrap()[offset..offset + 4] != [0, 0, 0, 255] {
+                return Err(js("Unbound hull constant did not cull the opaque patch"));
             }
             map.unmap().map_err(js)?;
         }

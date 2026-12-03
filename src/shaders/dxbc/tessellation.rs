@@ -606,8 +606,12 @@ impl HullShader {
             })
             .collect();
         #[cfg(target_arch = "wasm32")]
-        let demand = wgsl::tessellation_demand::resource_free_hull(&compiled).then(|| DemandHull {
-            factors: wgsl::tessellation_demand::invariant_factors(&compiled, &patch),
+        let demand = wgsl::tessellation_resident::supports_hull(&compiled).then(|| DemandHull {
+            factors: if constants.is_empty() {
+                wgsl::tessellation_demand::invariant_factors(&compiled, &patch)
+            } else {
+                None
+            },
             phases: compiled,
             passthrough,
         });
@@ -690,6 +694,7 @@ impl HullShader {
                 phases: &demand.phases,
                 passthrough: demand.passthrough,
                 factors: &self.patch,
+                constants: &self.constants,
             },
             (buffer_arena, coalesced_constants),
         )))

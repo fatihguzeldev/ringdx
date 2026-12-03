@@ -8,15 +8,16 @@ use crate::{
         Cull, Image, Rect, RenderError, StencilState,
         modern::{
             BufferData, BufferMemory, COLOR_TARGET_SLOTS, Dispatch, DispatchGroups, Draw, Pipeline,
-            SoftwareStages, SoftwareVertex, StorageView,
+            SoftwareStages, SoftwareVertex, StorageView, TessellationDraw,
         },
         programmable::{Assembly, Blend, FillMode, IndexWidth},
     },
     shaders::{
         ShaderStage,
         dxbc::{
-            ComputeShader, PixelBufferArena, ResourceStage, SOFTWARE_CONSTANT_ARENA_BINDING,
-            SOFTWARE_VERTEX_CONSTANTS_BINDING, SampledResources, SystemValue,
+            ComputeShader, PixelBufferArena, RESIDENT_TESSELLATION_CONSTANTS_BINDING,
+            ResourceStage, SOFTWARE_CONSTANT_ARENA_BINDING, SOFTWARE_VERTEX_CONSTANTS_BINDING,
+            SampledResources, SystemValue,
         },
     },
     webgpu::{
@@ -77,6 +78,7 @@ pub(super) struct State {
     constant_arena: Option<wgpu::Buffer>,
     vertex_constant_arena: Option<wgpu::Buffer>,
     resident_mesh_pool: Option<wgpu::Buffer>,
+    resident_constant_arena: Option<wgpu::Buffer>,
     predicate_reduction: Option<wgpu::ComputePipeline>,
     count_reduction: Option<wgpu::ComputePipeline>,
     statistics_reduction: Option<wgpu::ComputePipeline>,
@@ -192,8 +194,20 @@ fn fragment_binding_plan(
     let srvs = draw.pipeline.buffer_srvs[1].len() as u32;
     let counters = u32::from(draw.pipeline.pixel_uav_counter_mask() != 0);
     // Slot zero contains either captured vertices or the indirect packet.
+    let resident_constant_bytes = draw
+        .tessellation
+        .filter(|_| matches!(inline, Some(inline::Mode::Tessellation { .. })))
+        .map_or(0, resident_constant_bytes);
+    if resident_constant_bytes
+        > limits
+            .max_storage_buffer_binding_size
+            .min(limits.max_buffer_size)
+    {
+        return Err(RenderError::Unsupported);
+    }
     let storage = 4
         + inline.map_or(0, |mode| mode.storage(draw))
+        + u32::from(resident_constant_bytes != 0)
         + u32::from(inline.is_some() && inline_vertex_constant_bytes(draw) != 0)
         + storage_textures.map_or(0, typed::Inputs::atomic_buffer_count);
     let sampled = sampled_resources(draw, inline);
@@ -293,6 +307,36 @@ fn inline_vertex_constant_bytes(draw: &Draw<'_>) -> u64 {
         .iter()
         .filter(|buffer| buffer.stage == ShaderStage::Vertex)
         .map(|buffer| u64::from(buffer.registers) * 16)
+        .sum()
+}
+
+fn resident_constant_inputs(
+    tessellation: TessellationDraw<'_>,
+) -> impl Iterator<Item = (u64, Option<&BufferMemory>)> {
+    [
+        (
+            tessellation.pipeline.hull.constant_buffers(),
+            tessellation.hull_constants,
+        ),
+        (
+            tessellation.pipeline.domain.constant_buffers(),
+            tessellation.domain_constants,
+        ),
+    ]
+    .into_iter()
+    .flat_map(|(declarations, values)| {
+        declarations.iter().map(move |constant| {
+            (
+                u64::from(constant.registers) * 16,
+                values.get(constant.slot as usize).and_then(Option::as_ref),
+            )
+        })
+    })
+}
+
+fn resident_constant_bytes(tessellation: TessellationDraw<'_>) -> u64 {
+    resident_constant_inputs(tessellation)
+        .map(|(bytes, _)| bytes)
         .sum()
 }
 
@@ -1478,7 +1522,7 @@ impl Renderer {
                 )
             })
             .transpose()?;
-        let inline_constants = if inline_constant_bytes != 0 {
+        let mut inline_constants = if inline_constant_bytes != 0 {
             let stash = &mut self.software.draw.vertex_constant_arena;
             if stash
                 .as_ref()
@@ -1518,6 +1562,32 @@ impl Renderer {
         } else {
             None
         };
+        if let Some(tessellation) = draw
+            .tessellation
+            .filter(|_| matches!(inline_mode, Some(inline::Mode::Tessellation { .. })))
+        {
+            let bytes = resident_constant_bytes(tessellation);
+            if bytes != 0 {
+                let cached = &mut self.software.draw.resident_constant_arena;
+                if cached.as_ref().is_none_or(|buffer| buffer.size() < bytes) {
+                    *cached = Some(self.device.create_buffer(&wgpu::BufferDescriptor {
+                        label: Some("Direct3D resident tessellation constants"),
+                        size: bytes,
+                        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                        mapped_at_creation: false,
+                    }));
+                }
+                let buffer = cached.as_ref().unwrap().clone();
+                let mut offset = 0;
+                for (size, memory) in resident_constant_inputs(tessellation) {
+                    let source = self.compute_uniform(memory, size)?;
+                    encoder.copy_buffer_to_buffer(&source, 0, &buffer, offset, size);
+                    offset += size;
+                }
+                debug_assert!(inline_constants.is_none());
+                inline_constants = Some((RESIDENT_TESSELLATION_CONSTANTS_BINDING, bytes, buffer));
+            }
+        }
         if let Some(spill) = constant_storage.packed {
             let arena = &mut self.software.draw.constant_arena;
             if arena

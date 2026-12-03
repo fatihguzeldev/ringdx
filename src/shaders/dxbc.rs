@@ -134,6 +134,8 @@ pub(crate) enum PixelBufferArena {
 pub(crate) const PIXEL_BUFFER_PAGES_BINDING: u32 = 589;
 pub(crate) const SOFTWARE_CONSTANT_ARENA_BINDING: u32 = 7;
 pub(crate) const SOFTWARE_VERTEX_CONSTANTS_BINDING: u32 = 9;
+#[cfg(target_arch = "wasm32")]
+pub(crate) const RESIDENT_TESSELLATION_CONSTANTS_BINDING: u32 = 11;
 pub(crate) const PIXEL_UAV_BINDING_BASE: u32 = TEXTURE_LOAD_DEFAULTS_BINDING + 1;
 pub(crate) const PIXEL_UAV_BOUNDS_BINDING: u32 = PIXEL_UAV_BINDING_BASE + 8;
 pub(crate) const PIXEL_UAV_COUNTERS_BINDING: u32 = PIXEL_UAV_BOUNDS_BINDING + 1;

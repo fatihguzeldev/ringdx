@@ -940,7 +940,10 @@ fn software_fragment(primitive:SoftwarePrimitive, row:u32, triangle:RasterTriang
                         && !view.atomic()
                         && matches!(
                             layout.formats[view.slot as usize].map(typed::Format::wgsl),
-                            Some(crate::shaders::dxbc::StorageTextureFormat::Native(_))
+                            Some(
+                                crate::shaders::dxbc::StorageTextureFormat::Native(_)
+                                    | crate::shaders::dxbc::StorageTextureFormat::Shared { .. }
+                            )
                         )
                 })
             });

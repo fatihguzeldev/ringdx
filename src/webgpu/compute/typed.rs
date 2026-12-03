@@ -143,9 +143,37 @@ impl Format {
 
     fn storage_format(self) -> W {
         match self.1 {
-            StorageTextureFormat::OrderedAtomic("r32uint") => W::R32Uint,
+            StorageTextureFormat::OrderedAtomic("r32uint")
+            | StorageTextureFormat::Shared {
+                format: "r32uint",
+                ordered: true,
+                ..
+            } => W::R32Uint,
             _ => self.0,
         }
+    }
+
+    fn shared_slot(self) -> Option<usize> {
+        match self.1 {
+            StorageTextureFormat::Shared { slot, .. } => Some(usize::from(slot)),
+            _ => None,
+        }
+    }
+
+    fn share(self, slot: usize) -> Self {
+        let (format, ordered) = match self.1 {
+            StorageTextureFormat::Native(format) => (format, false),
+            StorageTextureFormat::OrderedAtomic(format) => (format, true),
+            _ => unreachable!("storage texture selected for sharing"),
+        };
+        Self(
+            self.0,
+            StorageTextureFormat::Shared {
+                format,
+                slot: slot as u8,
+                ordered,
+            },
+        )
     }
 
     fn needs_shadow(self, dimension: TextureDimension) -> bool {
@@ -196,10 +224,20 @@ impl Layout {
 }
 
 fn uses_ordered_atomics(formats: &Formats) -> bool {
+    formats.iter().flatten().any(|format| {
+        matches!(
+            format.1,
+            StorageTextureFormat::OrderedAtomic(_)
+                | StorageTextureFormat::Shared { ordered: true, .. }
+        )
+    })
+}
+
+fn uses_shared_textures(formats: &Formats) -> bool {
     formats
         .iter()
         .flatten()
-        .any(|format| matches!(format.1, StorageTextureFormat::OrderedAtomic(_)))
+        .any(|format| format.shared_slot().is_some())
 }
 
 pub(super) struct Bindings {
@@ -420,7 +458,11 @@ impl<'a> Inputs<'a> {
     }
 
     pub(in crate::webgpu) fn uniform_count(&self) -> u32 {
-        u32::from(self.atomic_buffer_count() != 0 || self.dimensions != 0)
+        u32::from(
+            self.atomic_buffer_count() != 0
+                || self.dimensions != 0
+                || uses_shared_textures(&self.formats),
+        )
     }
 
     pub(in crate::webgpu) fn uses_ordered_atomics(&self) -> bool {
@@ -554,87 +596,174 @@ impl<'a> Inputs<'a> {
             .fold(0u8, |mask, (slot, format)| {
                 mask | (u8::from(format.is_some()) << slot)
             });
-        let pack_buffers = |formats: &Formats, exact: bool| -> Result<(atomic::Plan, u32)> {
-            let mut textures = 0;
-            let requests: Vec<_> = bindings
-                .iter()
-                .filter_map(|binding| {
-                    let slot = binding.slot as usize;
-                    let format = formats[slot].filter(|_| !binding.dimensions_only())?;
-                    if let Some(bytes) = format.buffer_texel_bytes(*binding) {
-                        Some((slot, self.views[slot].unwrap(), bytes))
-                    } else {
-                        textures += 1;
-                        None
-                    }
-                })
-                .collect();
-            if textures > renderer.limits.max_storage_textures_per_shader_stage {
-                return Err(RenderError::Unsupported);
-            }
-            let limit = renderer.atomic_storage_binding_size;
-            let buffers = if exact {
-                atomic::Plan::exact(requests.into_iter(), limit)?
-            } else {
-                let mut buffers = atomic::Plan::default();
-                for (slot, view, bytes) in requests {
-                    buffers.add(slot, view, bytes, limit)?;
-                }
-                buffers
-            };
-            Ok((buffers, textures))
-        };
-        // Eight logical UAVs bound the search. Only rank complete stage layouts.
-        let mut best = None;
-        let mut mask = candidates;
-        loop {
-            let formats = std::array::from_fn(|slot| {
-                if mask & (1 << slot) == 0 {
-                    normal[slot]
-                } else {
-                    alternatives[slot]
-                }
-            });
-            if best
-                .as_ref()
-                .is_none_or(|(score, _, _, _): &((bool, u64, u32), _, _, _)| {
-                    !uses_ordered_atomics(&formats) || score.0
-                })
-            {
-                for exact in [false, true] {
-                    let Ok((buffers, textures)) = pack_buffers(&formats, exact) else {
-                        continue;
-                    };
-                    self.formats = formats;
-                    self.textures = textures;
-                    self.atomics = buffers;
-                    if self.validate_budget(renderer, 0, 0).is_ok() && fits(self) {
-                        let score = (
-                            uses_ordered_atomics(&formats),
-                            self.atomics.bytes(),
-                            self.atomics.count(),
-                        );
-                        if best
-                            .as_ref()
-                            .is_none_or(|(previous, _, _, _)| score < *previous)
-                        {
-                            best =
-                                Some((score, formats, textures, std::mem::take(&mut self.atomics)));
+        let pack_buffers =
+            |formats: &Formats, exact: bool, share: bool| -> Result<(atomic::Plan, u32)> {
+                let mut textures = 0;
+                let requests: Vec<_> = bindings
+                    .iter()
+                    .filter_map(|binding| {
+                        let slot = binding.slot as usize;
+                        let format = formats[slot].filter(|_| !binding.dimensions_only())?;
+                        if let Some(bytes) = format.buffer_texel_bytes(*binding) {
+                            Some((slot, self.views[slot].unwrap(), bytes))
+                        } else {
+                            textures += 1;
+                            None
                         }
-                        break;
-                    }
+                    })
+                    .collect();
+                if !share && textures > renderer.limits.max_storage_textures_per_shader_stage {
+                    return Err(RenderError::Unsupported);
                 }
-            }
-            if mask == 0 {
+                let limit = renderer.atomic_storage_binding_size;
+                let buffers = if exact {
+                    atomic::Plan::exact(requests.into_iter(), limit)?
+                } else {
+                    let mut buffers = atomic::Plan::default();
+                    for (slot, view, bytes) in requests {
+                        buffers.add(slot, view, bytes, limit)?;
+                    }
+                    buffers
+                };
+                Ok((buffers, textures))
+            };
+        // Eight logical UAVs bound the search. Try a shared shadow only when separate bindings fail.
+        for share in [false, true] {
+            if share && !renderer.read_write_storage_textures {
                 break;
             }
-            mask = (mask - 1) & candidates;
+            let mut best = None;
+            let mut mask = candidates;
+            loop {
+                let formats = std::array::from_fn(|slot| {
+                    if mask & (1 << slot) == 0 {
+                        normal[slot]
+                    } else {
+                        alternatives[slot]
+                    }
+                });
+                let ordered = uses_ordered_atomics(&formats);
+                if best
+                    .as_ref()
+                    .is_none_or(|(score, _, _, _): &((bool, u64, u32), _, _, _)| {
+                        !ordered || score.0
+                    })
+                {
+                    for exact in [false, true] {
+                        let Ok((buffers, mut textures)) = pack_buffers(&formats, exact, share)
+                        else {
+                            continue;
+                        };
+                        let mut formats = formats;
+                        let shared_bytes = if share {
+                            self.share_texture_slots(
+                                renderer,
+                                &mut formats,
+                                &buffers.groups,
+                                &mut textures,
+                            )
+                        } else {
+                            0
+                        };
+                        self.formats = formats;
+                        self.textures = textures;
+                        self.atomics = buffers;
+                        if self.validate_budget(renderer, 0, 0).is_ok() && fits(self) {
+                            let score = (
+                                ordered,
+                                self.atomics.bytes() + shared_bytes,
+                                self.atomics.count(),
+                            );
+                            if best
+                                .as_ref()
+                                .is_none_or(|(previous, _, _, _)| score < *previous)
+                            {
+                                best = Some((
+                                    score,
+                                    formats,
+                                    textures,
+                                    std::mem::take(&mut self.atomics),
+                                ));
+                            }
+                            break;
+                        }
+                    }
+                }
+                if mask == 0 {
+                    break;
+                }
+                mask = (mask - 1) & candidates;
+            }
+            if let Some((_, formats, textures, buffers)) = best {
+                self.formats = formats;
+                self.textures = textures;
+                self.atomics = buffers;
+                return Ok(());
+            }
         }
-        let (_, formats, textures, buffers) = best.ok_or(RenderError::Unsupported)?;
-        self.formats = formats;
-        self.textures = textures;
-        self.atomics = buffers;
-        Ok(())
+        Err(RenderError::Unsupported)
+    }
+
+    fn share_texture_slots(
+        &self,
+        renderer: &Renderer,
+        formats: &mut Formats,
+        buffers: &AtomicTexturePages,
+        textures: &mut u32,
+    ) -> u64 {
+        let limit = renderer.limits.max_storage_textures_per_shader_stage;
+        let layer_limit = renderer.limits.max_texture_array_layers as usize;
+        let features = renderer.device.features();
+        let candidate = |slot: usize, format: Format| {
+            self.dimensions & (1 << slot) == 0
+                && buffers[slot].is_none()
+                && format.shared_slot().is_none()
+                && format
+                    .storage_format()
+                    .guaranteed_format_features(features)
+                    .flags
+                    .contains(Flags::STORAGE_READ_WRITE)
+        };
+        let mut bytes = 0;
+        for first in 0..formats.len() {
+            if *textures <= limit {
+                break;
+            }
+            let Some(format) = formats[first].filter(|&format| candidate(first, format)) else {
+                continue;
+            };
+            let head = self.views[first].unwrap().images;
+            let mut layers = head.len();
+            let extent = head[0].bounds();
+            let plane_bytes = u64::from(head[0].width())
+                * u64::from(head[0].height())
+                * u64::from(head[0].format().bytes_per_pixel());
+            for slot in first + 1..formats.len() {
+                if *textures <= limit {
+                    break;
+                }
+                let Some(next) = formats[slot].filter(|&next| {
+                    candidate(slot, next)
+                        && next.0 == format.0
+                        && next.storage_format() == format.storage_format()
+                }) else {
+                    continue;
+                };
+                let images = self.views[slot].unwrap().images;
+                if images[0].bounds() != extent || layers + images.len() > layer_limit {
+                    continue;
+                }
+                if layers == head.len() {
+                    formats[first] = Some(format.share(first));
+                    bytes += head.len() as u64 * plane_bytes;
+                }
+                formats[slot] = Some(next.share(first));
+                bytes += images.len() as u64 * plane_bytes;
+                layers += images.len();
+                *textures -= 1;
+            }
+        }
+        bytes
     }
 
     pub(in crate::webgpu) fn validate_budget(
@@ -713,7 +842,7 @@ impl<'a> Inputs<'a> {
         renderer: &Renderer,
         bindings: &[StorageTextureUse],
     ) -> Result<Resources> {
-        let ordered = self.uses_ordered_atomics();
+        let ordered = self.uses_ordered_atomics() || uses_shared_textures(&self.formats);
         let cache = &renderer.software.ordered_transfers;
         if ordered {
             cache.retain_for(self);
@@ -753,6 +882,43 @@ impl<'a> Inputs<'a> {
                 continue;
             }
             let format = self.formats[slot].unwrap();
+            if let Some(owner) = format.shared_slot() {
+                if owner == slot {
+                    let mut images = Vec::new();
+                    let mut write = false;
+                    for member in bindings {
+                        let member_slot = member.slot as usize;
+                        if self.formats[member_slot].and_then(Format::shared_slot) != Some(slot) {
+                            continue;
+                        }
+                        let logical = self.views[member_slot].unwrap().images;
+                        metadata[member_slot * 2] = [
+                            logical[0].width(),
+                            logical[0].height(),
+                            logical.len() as u32,
+                            0,
+                        ];
+                        metadata[member_slot * 2 + 1][0] = images.len() as u32;
+                        images.extend_from_slice(logical);
+                        write |= member.write;
+                    }
+                    let array = StorageTexture {
+                        images: &images,
+                        dimension: TextureDimension::D2Array,
+                    };
+                    let transfer = match ordered {
+                        Some(cache) => cache.layer(renderer, slot, array, format, write)?,
+                        None => Rc::new(Transfer::new(renderer, array, format, write, false)?),
+                    };
+                    let gpu = transfer.combined.create_view(&wgpu::TextureViewDescriptor {
+                        dimension: Some(wgpu::TextureViewDimension::D2Array),
+                        ..Default::default()
+                    });
+                    views.push((binding.slot, gpu));
+                    layers.push(transfer);
+                }
+                continue;
+            }
             let gpu = if !format.needs_shadow(view.dimension) {
                 renderer.images[&view.images[0].id()].gpu.view.clone()
             } else {
@@ -881,8 +1047,9 @@ impl OrderedTransfers {
                 inputs.formats[slot]
                     .zip(inputs.views[slot])
                     .is_some_and(|(format, view)| {
-                        matches!(format.1, StorageTextureFormat::OrderedAtomic(_))
-                            && format.needs_shadow(view.dimension)
+                        format.shared_slot() == Some(slot)
+                            || matches!(format.1, StorageTextureFormat::OrderedAtomic(_))
+                                && format.needs_shadow(view.dimension)
                     });
             if !used {
                 *cached = None;
@@ -1110,7 +1277,10 @@ pub(in crate::webgpu) fn extend_layout(
             entry
         }),
     );
-    if layout.dimensions != 0 || layout.atomic_groups.iter().any(Option::is_some) {
+    if layout.dimensions != 0
+        || layout.atomic_groups.iter().any(Option::is_some)
+        || uses_shared_textures(&layout.formats)
+    {
         entries.push(wgpu::BindGroupLayoutEntry {
             visibility,
             ..super::buffer_layout(
@@ -1127,22 +1297,31 @@ pub(in crate::webgpu) fn extend_layout(
         if binding.dimensions_only() || layout.atomic_groups[binding.slot as usize].is_some() {
             continue;
         }
-        let access = if matches!(format.1, StorageTextureFormat::OrderedAtomic(_)) {
-            Access::ReadWrite
-        } else {
-            match (binding.read, binding.write) {
-                (true, true) => Access::ReadWrite,
-                (true, false) => Access::ReadOnly,
-                _ => Access::WriteOnly,
-            }
-        };
+        let shared = format.shared_slot();
+        if shared.is_some_and(|owner| owner != binding.slot as usize) {
+            continue;
+        }
+        let access =
+            if shared.is_some() || matches!(format.1, StorageTextureFormat::OrderedAtomic(_)) {
+                Access::ReadWrite
+            } else {
+                match (binding.read, binding.write) {
+                    (true, true) => Access::ReadWrite,
+                    (true, false) => Access::ReadOnly,
+                    _ => Access::WriteOnly,
+                }
+            };
         entries.push(wgpu::BindGroupLayoutEntry {
             binding: base + binding.slot,
             visibility,
             ty: wgpu::BindingType::StorageTexture {
                 access,
                 format: format.storage_format(),
-                view_dimension: view_dimension(binding.dimension),
+                view_dimension: if shared.is_some() {
+                    wgpu::TextureViewDimension::D2Array
+                } else {
+                    view_dimension(binding.dimension)
+                },
             },
             count: None,
         });

@@ -1001,6 +1001,9 @@ pub(in crate::shaders::dxbc) fn emit_storage_textures(
 ) {
     let count = atomic_texture_buffer_count(atomic_groups);
     if count != 0
+        || formats
+            .iter()
+            .any(|format| matches!(format, Some(StorageTextureFormat::Shared { .. })))
         || bindings
             .iter()
             .any(|binding| binding.dimensions_only() && formats[binding.slot as usize].is_some())
@@ -1015,14 +1018,23 @@ pub(in crate::shaders::dxbc) fn emit_storage_textures(
     for &binding in bindings {
         let slot = binding.slot;
         let format = formats[slot as usize];
-        let ordered = matches!(format, Some(StorageTextureFormat::OrderedAtomic(_)));
+        let ordered = matches!(
+            format,
+            Some(
+                StorageTextureFormat::OrderedAtomic(_)
+                    | StorageTextureFormat::Shared { ordered: true, .. }
+            )
+        );
         if binding.dimensions {
             super::resource_info::emit_uav(
                 result,
                 binding,
                 format.is_some(),
                 binding.atomic() && !ordered
-                    || matches!(format, Some(StorageTextureFormat::Packed(_))),
+                    || matches!(
+                        format,
+                        Some(StorageTextureFormat::Packed(_) | StorageTextureFormat::Shared { .. })
+                    ),
             );
             if binding.dimensions_only() {
                 continue;
@@ -1041,10 +1053,15 @@ pub(in crate::shaders::dxbc) fn emit_storage_textures(
             );
             continue;
         }
-        let Some(
-            StorageTextureFormat::Native(format) | StorageTextureFormat::OrderedAtomic(format),
-        ) = format
-        else {
+        let Some((format, shared)) = format.and_then(|format| match format {
+            StorageTextureFormat::Native(format) | StorageTextureFormat::OrderedAtomic(format) => {
+                Some((format, None))
+            }
+            StorageTextureFormat::Shared { format, slot, .. } => {
+                Some((format, Some(u32::from(slot))))
+            }
+            StorageTextureFormat::Packed(_) => None,
+        }) else {
             if binding.read {
                 writeln!(
                     result,
@@ -1061,7 +1078,8 @@ pub(in crate::shaders::dxbc) fn emit_storage_textures(
             }
             continue;
         };
-        let image = format!("cs_image{slot}");
+        let physical_slot = shared.unwrap_or(slot);
+        let image = format!("cs_image{physical_slot}");
         let (dimension, coordinate, bound, layer) = match binding.dimension {
             TextureDimension::D1 => (
                 "2d",
@@ -1095,7 +1113,8 @@ pub(in crate::shaders::dxbc) fn emit_storage_textures(
             ),
             _ => unreachable!("validated typed UAV dimension"),
         };
-        let access = match (binding.read || ordered, binding.write || ordered) {
+        let read_write = ordered || shared.is_some();
+        let access = match (binding.read || read_write, binding.write || read_write) {
             (true, true) => "read_write",
             (true, false) => "read",
             (false, _) => "write",
@@ -1107,23 +1126,43 @@ pub(in crate::shaders::dxbc) fn emit_storage_textures(
             TextureComponent::Uint => "u32",
             TextureComponent::Sint => "i32",
         };
-        let index = base + slot;
-        writeln!(result,
-            "@group({group}) @binding({index}) var {image}: texture_storage_{dimension}<{format}, {access}>;"
-        ).unwrap();
-        let (coordinate, bound) = if let Some(layer) = layer {
+        if physical_slot == slot {
+            let index = base + slot;
+            let dimension = if shared.is_some() {
+                "2d_array"
+            } else {
+                dimension
+            };
+            writeln!(result,
+                "@group({group}) @binding({index}) var {image}: texture_storage_{dimension}<{format}, {access}>;"
+            ).unwrap();
+        }
+        let (setup, coordinate, bound) = if shared.is_some() {
+            let coords = buffer_image_coord(binding.dimension);
+            let shape = slot * 2;
+            let offset = shape + 1;
             (
-                format!("{coordinate}, i32({layer})"),
-                format!("{bound} || {layer} >= textureNumLayers({image})"),
+                format!("let p = {coords};\n    let size = cs_image_metadata[{shape}].xyz;"),
+                format!("vec2<i32>(p.xy), i32(p.z + cs_image_metadata[{offset}].x)"),
+                "any(p >= size)".into(),
             )
         } else {
-            (coordinate.to_owned(), bound.to_owned())
+            let setup = format!("let size = textureDimensions({image});");
+            if let Some(layer) = layer {
+                (
+                    setup,
+                    format!("{coordinate}, i32({layer})"),
+                    format!("{bound} || {layer} >= textureNumLayers({image})"),
+                )
+            } else {
+                (setup, coordinate.to_owned(), bound.to_owned())
+            }
         };
         if ordered {
             writeln!(
                 result,
                 "fn cs_image_contains{slot}(address: {BITS}) -> bool {{
-    let size = textureDimensions({image});
+    {setup}
     return !({bound});
 }}"
             )
@@ -1144,7 +1183,7 @@ pub(in crate::shaders::dxbc) fn emit_storage_textures(
             writeln!(
                 result,
                 "fn cs_read_image{slot}(address: {BITS}) -> {BITS} {{
-    let size = textureDimensions({image});
+    {setup}
     if {bound} {{ return {BITS}(0u, 0u, 0u, {alpha}); }}
     return {loaded};
 }}"
@@ -1155,7 +1194,7 @@ pub(in crate::shaders::dxbc) fn emit_storage_textures(
             writeln!(
                 result,
                 "fn cs_write_image{slot}(address: {BITS}, value: {BITS}) {{
-    let size = textureDimensions({image});
+    {setup}
     if {bound} {{ return; }}
     textureStore({image}, {coordinate}, bitcast<vec4<{scalar}>>(value));
 }}"

@@ -238,6 +238,11 @@ pub(crate) type AtomicTexturePages = [Option<[u8; 2]>; 8];
 pub(crate) enum StorageTextureFormat {
     Native(&'static str),
     OrderedAtomic(&'static str),
+    Shared {
+        format: &'static str,
+        slot: u8,
+        ordered: bool,
+    },
     Packed(PackedTextureStore),
 }
 

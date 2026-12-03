@@ -35,6 +35,7 @@ impl OffscreenFrame {
 #[derive(Default)]
 pub(super) struct FrameSnapshots {
     spare: Vec<Image>,
+    pub(super) scroll_scratch: Option<Image>,
     inflight: VecDeque<(OffscreenFrame, Option<BlitCompletion>)>,
     completed: Option<OffscreenFrame>,
 }
@@ -53,6 +54,47 @@ impl FrameSnapshots {
     pub(super) fn completed(&mut self) -> Option<OffscreenFrame> {
         self.retire();
         self.completed.clone()
+    }
+
+    pub(super) fn can_update_history(&self, image: &Image) -> bool {
+        image.storage_references() == 2 && self.spare.iter().any(|spare| spare.id() == image.id())
+    }
+
+    pub(super) async fn prepare_scroll_scratch(
+        &mut self,
+        device: &Device,
+        renderer: &mut impl Renderer,
+        region: crate::graphics::Rect,
+        format: PixelFormat,
+    ) -> Result<()> {
+        let mut extent = [region.right - region.left, region.bottom - region.top];
+        if let Some(scratch) = &self.scroll_scratch
+            && scratch.format() == format
+        {
+            if extent[0] <= scratch.width() && extent[1] <= scratch.height() {
+                return Ok(());
+            }
+            extent[0] = extent[0].max(scratch.width());
+            extent[1] = extent[1].max(scratch.height());
+        }
+        let scratch = Self::prepare(device, renderer, extent, format).await?;
+        self.scroll_scratch = Some(scratch);
+        Ok(())
+    }
+
+    async fn prepare(
+        device: &Device,
+        renderer: &mut impl Renderer,
+        extent: [u32; 2],
+        format: PixelFormat,
+    ) -> Result<Image> {
+        let image = Image::gpu_surface(extent[0], extent[1], format)?;
+        device
+            .loss()
+            .while_live(renderer.prepare_images(std::slice::from_ref(&image)))
+            .await?
+            .map_err(|error| device.render_error(error))?;
+        Ok(image)
     }
 
     pub(super) async fn allocate(
@@ -88,12 +130,13 @@ impl FrameSnapshots {
         self.spare
             .try_reserve(1)
             .map_err(|_| Error::OUT_OF_MEMORY)?;
-        let image = Image::gpu_surface(source.width(), source.height(), source.format())?;
-        device
-            .loss()
-            .while_live(renderer.prepare_images(std::slice::from_ref(&image)))
-            .await?
-            .map_err(|error| device.render_error(error))?;
+        let image = Self::prepare(
+            device,
+            renderer,
+            [source.width(), source.height()],
+            source.format(),
+        )
+        .await?;
         self.spare.push(image.clone());
         Ok(image)
     }

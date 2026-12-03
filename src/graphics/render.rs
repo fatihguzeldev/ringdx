@@ -522,6 +522,19 @@ pub struct FlipPresentation<'a> {
     pub surface_lease: Option<&'a std::rc::Rc<dyn std::any::Any>>,
 }
 
+/// The prior flip history is private to the swap chain and can be updated after retirement.
+pub struct FlipUpdate<'a> {
+    pub source: &'a Image,
+    pub dirty: &'a [Rect],
+    pub scroll: Option<FlipScrollCopy<'a>>,
+}
+
+pub struct FlipScrollCopy<'a> {
+    pub source: Rect,
+    pub destination: [u32; 2],
+    pub scratch: &'a Image,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct ImageCopy<'a> {
     pub source: &'a Image,
@@ -619,6 +632,20 @@ pub trait Renderer {
     ) -> Result<Option<BlitCompletion>, RenderError> {
         self.present_display_image(image, metadata.rotation, metadata.gamma)?;
         self.blit_completion()
+    }
+
+    fn supports_flip_history_update(&self) -> bool {
+        false
+    }
+
+    /// Reserve admission before mutating the retired history. An error leaves its pixels intact.
+    fn present_updated_flip_image(
+        &mut self,
+        _history: &Image,
+        _update: FlipUpdate<'_>,
+        _metadata: FlipPresentation<'_>,
+    ) -> Result<BlitCompletion, RenderError> {
+        Err(RenderError::Unsupported)
     }
 
     /// Encode ordered, non-aliasing texture updates as one submission where possible.

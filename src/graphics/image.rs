@@ -630,7 +630,11 @@ impl Image {
     }
 
     pub(crate) fn has_storage_aliases(&self) -> bool {
-        Rc::strong_count(&self.0) != 1
+        self.storage_references() != 1
+    }
+
+    pub(crate) fn storage_references(&self) -> usize {
+        Rc::strong_count(&self.0)
     }
 
     pub fn leased(&self) -> bool {

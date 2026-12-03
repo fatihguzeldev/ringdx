@@ -2,7 +2,9 @@ use super::{
     Error, OffscreenFrame, Output, Renderer, Result, SwapChain, SwapEffect,
     applied_display_rotation, frame::FrameSnapshots,
 };
-use crate::graphics::{BlitCompletion, FlipPresentation, Image, ImageCopy, Rect};
+use crate::graphics::{
+    BlitCompletion, FlipPresentation, FlipScrollCopy, FlipUpdate, Image, ImageCopy, Rect,
+};
 use std::{
     collections::VecDeque,
     future::{Future, poll_fn},
@@ -81,6 +83,7 @@ impl PresentState {
     pub(super) fn reset_buffer_generation(&mut self) {
         self.has_current = false;
         self.previous = None;
+        self.frames.scroll_scratch = None;
     }
 }
 
@@ -246,7 +249,9 @@ impl SwapChain {
         if !test && self.fullscreen_resize_required {
             return Err(Error::INVALID_CALL);
         }
-        let scroll = parameters.copy_scroll([self.desc.width, self.desc.height])?;
+        let scroll = parameters
+            .copy_scroll([self.desc.width, self.desc.height])?
+            .filter(|(source, destination)| [source.left, source.top] != *destination);
         let sequence = flags & PRESENT_DO_NOT_SEQUENCE == 0;
         if !test && !sequence && !self.presentation.has_current {
             return Ok(PresentStatus::Ignored);
@@ -304,6 +309,13 @@ impl SwapChain {
         if no_wait && refresh_window.is_some() {
             return Err(Error::WAS_STILL_DRAWING);
         }
+        let try_history_update = flip
+            && partial
+            && sequence
+            && !offscreen
+            && fullscreen.is_none()
+            && renderer.supports_flip_history_update();
+        let mut update_history = false;
         let mut resolved_partial = None;
         loop {
             if hidden.as_ref().is_some_and(BlitCompletion::is_complete) {
@@ -324,13 +336,29 @@ impl SwapChain {
                     retirement,
                     admission_change,
                 } => (Some(retirement), admission_change),
-                Admission::Ready if sealed.is_none() && must_seal => {
-                    sealed = Some(
-                        self.presentation
-                            .frames
-                            .allocate(&self.device, renderer, source, offscreen)
-                            .await?,
-                    );
+                Admission::Ready if sealed.is_none() && !update_history && must_seal => {
+                    let frames = &mut self.presentation.frames;
+                    if try_history_update
+                        && previous.is_some_and(|image| frames.can_update_history(image))
+                    {
+                        if let Some((scroll, _)) = scroll {
+                            frames
+                                .prepare_scroll_scratch(
+                                    &self.device,
+                                    renderer,
+                                    scroll,
+                                    source.format(),
+                                )
+                                .await?;
+                        }
+                        update_history = true;
+                    } else {
+                        sealed = Some(
+                            frames
+                                .allocate(&self.device, renderer, source, offscreen)
+                                .await?,
+                        );
+                    }
                     continue;
                 }
                 Admission::Ready
@@ -376,7 +404,9 @@ impl SwapChain {
             return Err(Error::INVALID_CALL);
         }
         let fullscreen = fullscreen.filter(|_| self.active_fullscreen().is_some());
-        let displayed = if let Some(image) = &sealed {
+        let displayed = if update_history {
+            previous.unwrap()
+        } else if let Some(image) = &sealed {
             let copy = if partial && let Some(previous) = previous {
                 let mut copies = Vec::new();
                 copies
@@ -437,23 +467,40 @@ impl SwapChain {
                     self.restriction.as_ref().map(|monitor| monitor.handle)
                 };
                 renderer.with_present_window(handle, 0, |renderer| {
-                    renderer.present_flip_image(
-                        displayed,
-                        FlipPresentation {
-                            interval: sync_interval as u8,
-                            restart: flags & PRESENT_RESTART != 0,
-                            rotation,
-                            gamma: gamma.as_ref(),
-                            restricted_output,
-                            layout: self.presentation_transform(),
-                            statistics: self.presentation_statistics(),
-                            window_lease: self.buffers.window_lease.as_ref(),
-                            surface_lease: self.surface_lease.as_ref(),
-                            background: self.background,
-                            alpha: self.details.alpha_mode,
-                            scaling: self.details.scaling_mode,
-                        },
-                    )
+                    let metadata = FlipPresentation {
+                        interval: sync_interval as u8,
+                        restart: flags & PRESENT_RESTART != 0,
+                        rotation,
+                        gamma: gamma.as_ref(),
+                        restricted_output,
+                        layout: self.presentation_transform(),
+                        statistics: self.presentation_statistics(),
+                        window_lease: self.buffers.window_lease.as_ref(),
+                        surface_lease: self.surface_lease.as_ref(),
+                        background: self.background,
+                        alpha: self.details.alpha_mode,
+                        scaling: self.details.scaling_mode,
+                    };
+                    if update_history {
+                        let scroll = scroll.map(|(source, destination)| FlipScrollCopy {
+                            source,
+                            destination,
+                            scratch: self.presentation.frames.scroll_scratch.as_ref().unwrap(),
+                        });
+                        renderer
+                            .present_updated_flip_image(
+                                displayed,
+                                FlipUpdate {
+                                    source,
+                                    dirty: parameters.dirty,
+                                    scroll,
+                                },
+                                metadata,
+                            )
+                            .map(Some)
+                    } else {
+                        renderer.present_flip_image(displayed, metadata)
+                    }
                 })
             } else {
                 renderer.with_present_window(handle, 0, |renderer| {

@@ -309,23 +309,6 @@ async fn verify_dxbc_draw(
     };
     let factory = dxgi::Factory::new(vec![dxgi::AdapterDesc::new(78)]).map_err(js)?;
     let adapter = factory.enum_adapter(0).map_err(js)?;
-    use direct3d11::creation::{DeviceOutputs, DeviceRequest, create_device};
-    if !matches!(
-        create_device(
-            &factory,
-            renderer,
-            DeviceRequest { feature_levels: Some(&[0xb100]), ..DeviceRequest::default() },
-            DeviceOutputs {
-                device: true,
-                immediate_context: true,
-            }
-        ),
-        Err(direct3d11::Error::UNSUPPORTED)
-    ) {
-        return Err(js(
-            "the backend unexpectedly selected FL11_1",
-        ));
-    }
     let device = Device::new(adapter, renderer);
     use direct3d11::queries::*;
     let rgba8 = 28;

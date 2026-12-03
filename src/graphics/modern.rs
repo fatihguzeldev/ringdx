@@ -345,7 +345,43 @@ pub struct TessellationPipeline {
     #[cfg(target_arch = "wasm32")]
     pub(crate) demand: Option<DemandExpansion>,
     #[cfg(target_arch = "wasm32")]
-    pub(crate) resident_vertex: Option<Rc<crate::shaders::dxbc::Shader>>,
+    pub(crate) resident: Option<ResidentTessellation>,
+}
+
+#[cfg(target_arch = "wasm32")]
+#[derive(Debug)]
+pub(crate) struct ResidentTessellation {
+    pub(crate) vertex: Rc<crate::shaders::dxbc::Shader>,
+    pub(crate) producer_samples: TessellationSamples,
+    pub(crate) raster_samples: TessellationSamples,
+}
+
+#[cfg(target_arch = "wasm32")]
+#[derive(Clone, Debug, Default)]
+pub(crate) struct TessellationSamples {
+    textures: Vec<crate::shaders::dxbc::TextureUse>,
+    samplers: Vec<crate::shaders::dxbc::SamplerUse>,
+    pairs: Vec<crate::shaders::dxbc::SamplePair>,
+    uses_texture_load: bool,
+}
+
+#[cfg(target_arch = "wasm32")]
+impl TessellationSamples {
+    pub(crate) fn extend(&mut self, resources: crate::shaders::dxbc::SampledResources<'_>) {
+        self.textures.extend_from_slice(resources.textures);
+        self.samplers.extend_from_slice(resources.samplers);
+        self.pairs.extend_from_slice(resources.pairs);
+        self.uses_texture_load |= resources.uses_texture_load;
+    }
+
+    pub(crate) fn resources(&self) -> crate::shaders::dxbc::SampledResources<'_> {
+        crate::shaders::dxbc::SampledResources {
+            textures: &self.textures,
+            samplers: &self.samplers,
+            pairs: &self.pairs,
+            uses_texture_load: self.uses_texture_load,
+        }
+    }
 }
 
 impl TessellationPipeline {

@@ -1,7 +1,4 @@
-use super::{
-    BITS, constant_binding_base, demand_stage_is_resource_free, demand_stage_uses_only_constants,
-    scoped_constant, software_fragment, tessellation,
-};
+use super::{BITS, constant_binding_base, scoped_constant, software_fragment, tessellation};
 use crate::shaders::dxbc::{
     ComputeConstantBuffer, Input, PixelBufferArena, RESIDENT_TESSELLATION_CONSTANTS_BINDING,
     Shader, Stage, SystemValue, TessellationDomain, TessellationOutput,
@@ -16,8 +13,9 @@ pub(in crate::shaders::dxbc) fn supports(
     domain: &Shader,
 ) -> bool {
     (1.0..=64.0).contains(&layout.maximum_tessellation_factor)
-        && demand_stage_is_resource_free(vertex)
-        && demand_stage_uses_only_constants(domain)
+        && vertex.program.constants.is_empty()
+        && supports_sampled_stage(vertex)
+        && supports_sampled_stage(domain)
         && domain.output.iter().all(|output| {
             matches!(
                 output.system_value,
@@ -26,10 +24,14 @@ pub(in crate::shaders::dxbc) fn supports(
         })
 }
 
+fn supports_sampled_stage(shader: &Shader) -> bool {
+    shader.program.storage.is_empty() && shader.program.storage_textures.is_empty()
+}
+
 pub(in crate::shaders::dxbc) fn supports_hull(phases: &[HullPhase]) -> bool {
     phases
         .iter()
-        .all(|phase| demand_stage_uses_only_constants(&phase.shader))
+        .all(|phase| supports_sampled_stage(&phase.shader))
 }
 
 pub(in crate::shaders::dxbc) fn uses_pool(layout: HullLayout) -> bool {

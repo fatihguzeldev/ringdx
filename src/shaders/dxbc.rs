@@ -618,6 +618,15 @@ pub enum ResourceStage {
 }
 
 impl ResourceStage {
+    pub(crate) const fn sampled_metadata_lane(self) -> usize {
+        match self {
+            Self::Pixel => 1,
+            Self::Hull => 2,
+            Self::Domain => 3,
+            _ => 0,
+        }
+    }
+
     pub fn graphics(self) -> Option<ShaderStage> {
         match self {
             Self::Vertex => Some(ShaderStage::Vertex),
@@ -670,11 +679,14 @@ impl TextureUse {
     }
 }
 
-// Two stage lanes each for default alpha, MS sample count, presence and centered samples.
-// Resource MinLOD follows as 128 f32 slots per lane, packed into vec4 rows.
-pub(crate) const TEXTURE_CENTER_OFFSET: usize = 6;
-pub(crate) const TEXTURE_CLAMP_OFFSET: usize = TEXTURE_CENTER_OFFSET + 2;
-pub(crate) const TEXTURE_RASTER_OFFSET: usize = TEXTURE_CLAMP_OFFSET + TextureUse::SLOTS / 2;
+// Separate metadata lanes keep the shader-stage register files independent.
+const TEXTURE_METADATA_LANES: usize = 4;
+pub(crate) const TEXTURE_SAMPLES_OFFSET: usize = TEXTURE_METADATA_LANES;
+pub(crate) const TEXTURE_PRESENT_OFFSET: usize = TEXTURE_SAMPLES_OFFSET + TEXTURE_METADATA_LANES;
+pub(crate) const TEXTURE_CENTER_OFFSET: usize = TEXTURE_PRESENT_OFFSET + TEXTURE_METADATA_LANES;
+pub(crate) const TEXTURE_CLAMP_OFFSET: usize = TEXTURE_CENTER_OFFSET + TEXTURE_METADATA_LANES;
+pub(crate) const TEXTURE_RASTER_OFFSET: usize =
+    TEXTURE_CLAMP_OFFSET + TextureUse::SLOTS * TEXTURE_METADATA_LANES / 4;
 pub(crate) const TEXTURE_METADATA_VECTORS: usize = TEXTURE_RASTER_OFFSET + 1;
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -715,14 +727,21 @@ impl SamplePair {
     }
 }
 
+const SAMPLED_STAGE_BINDINGS: u32 = (TextureUse::SLOTS + SamplerUse::SLOTS) as u32;
+pub(crate) const HULL_SAMPLED_BASE: u32 = STORAGE_TEXTURE_ATOMIC_METADATA + 1;
+const DOMAIN_SAMPLED_BASE: u32 = HULL_SAMPLED_BASE + SAMPLED_STAGE_BINDINGS;
+#[cfg(target_arch = "wasm32")]
+pub(crate) const SAMPLED_TEXTURE_BINDING_COUNT: usize =
+    3 * SAMPLED_STAGE_BINDINGS as usize + TextureUse::SLOTS;
+
 const fn resource_binding_base(stage: ResourceStage) -> u32 {
     match stage {
         ResourceStage::Pixel
         | ResourceStage::Compute
-        | ResourceStage::Geometry
-        | ResourceStage::Hull
-        | ResourceStage::Domain => 0,
-        ResourceStage::Vertex => (TextureUse::SLOTS + SamplerUse::SLOTS) as u32,
+        | ResourceStage::Geometry => 0,
+        ResourceStage::Hull => HULL_SAMPLED_BASE,
+        ResourceStage::Domain => DOMAIN_SAMPLED_BASE,
+        ResourceStage::Vertex => SAMPLED_STAGE_BINDINGS,
     }
 }
 

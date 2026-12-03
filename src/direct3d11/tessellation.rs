@@ -204,7 +204,7 @@ pub(super) fn link(
         #[cfg(target_arch = "wasm32")]
         demand: None,
         #[cfg(target_arch = "wasm32")]
-        resident_vertex: None,
+        resident: None,
     };
     let topology = match layout.output {
         TessellationOutput::Points => Assembly::Points,
@@ -260,7 +260,23 @@ pub(super) fn link(
     );
     #[cfg(target_arch = "wasm32")]
     if hull.supports_resident(vertex, domain) {
-        plan.resident_vertex = Some(vertex.clone());
+        let mut producer_samples = modern::TessellationSamples::default();
+        for stage in [
+            vertex.sampled_resources(),
+            hull.sampled_resources(),
+            domain.sampled_resources(),
+        ] {
+            producer_samples.extend(stage);
+        }
+        let mut raster_samples = producer_samples.clone();
+        if let Some(pixel) = pixel {
+            raster_samples.extend(pixel.sampled_resources());
+        }
+        plan.resident = Some(modern::ResidentTessellation {
+            vertex: vertex.clone(),
+            producer_samples,
+            raster_samples,
+        });
     }
     #[cfg(target_arch = "wasm32")]
     if plan.inputs.is_empty()

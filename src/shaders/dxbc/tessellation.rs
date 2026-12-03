@@ -607,7 +607,11 @@ impl HullShader {
             .collect();
         #[cfg(target_arch = "wasm32")]
         let demand = wgsl::tessellation_resident::supports_hull(&compiled).then(|| DemandHull {
-            factors: if constants.is_empty() {
+            factors: if constants.is_empty()
+                && textures.is_empty()
+                && samplers.is_empty()
+                && !uses_texture_load
+            {
                 wgsl::tessellation_demand::invariant_factors(&compiled, &patch)
             } else {
                 None

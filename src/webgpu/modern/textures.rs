@@ -16,8 +16,9 @@ use crate::{
     },
     shaders::dxbc::{
         ComputeShader, PIXEL_STORAGE_TEXTURE_BASE, ResourceStage, SamplePair, SampledResources,
-        SamplerUse, StorageTextureUse, StorageUse, TEXTURE_CENTER_OFFSET,
-        TEXTURE_CLAMP_OFFSET, TEXTURE_METADATA_VECTORS, TEXTURE_RASTER_OFFSET, TextureUse,
+        SamplerUse, StorageTextureUse, StorageUse, TEXTURE_CENTER_OFFSET, TEXTURE_CLAMP_OFFSET,
+        TEXTURE_METADATA_VECTORS, TEXTURE_PRESENT_OFFSET, TEXTURE_RASTER_OFFSET,
+        TEXTURE_SAMPLES_OFFSET, TextureUse,
     },
 };
 use std::{
@@ -75,14 +76,34 @@ fn visibility(stage: ResourceStage) -> wgpu::ShaderStages {
     }
 }
 
+fn draw_bindings<'a>(draw: &'a Draw<'_>, stage: ResourceStage) -> Option<TextureBindings<'a>> {
+    match stage {
+        ResourceStage::Hull => draw
+            .tessellation
+            .map(|tessellation| tessellation.hull_resources),
+        ResourceStage::Domain => draw
+            .tessellation
+            .map(|tessellation| tessellation.domain_resources),
+        _ => {
+            let lane = stage_index(stage);
+            Some(TextureBindings {
+                textures: draw.textures[lane],
+                samplers: draw.samplers[lane],
+            })
+        }
+    }
+}
+
 fn view<'a>(draw: &'a Draw<'_>, stage: ResourceStage, slot: u32) -> Option<&'a TextureView> {
-    draw.textures[stage_index(stage)]
+    draw_bindings(draw, stage)?
+        .textures
         .get(slot as usize)?
         .as_ref()
 }
 
 fn sampler(draw: &Draw<'_>, stage: ResourceStage, slot: u32) -> Option<SamplerBinding> {
-    draw.samplers[stage_index(stage)]
+    draw_bindings(draw, stage)?
+        .samplers
         .get(slot as usize)
         .copied()
         .flatten()
@@ -1421,11 +1442,11 @@ impl Renderer {
             let texture = if let Some(view) = view {
                 let format = view.levels[0].format();
                 let slot = binding.slot as usize;
-                let stage = stage_index(binding.stage);
+                let stage = binding.stage.sampled_metadata_lane();
                 let clamp_slot = slot + stage * TextureUse::SLOTS;
                 load_defaults[TEXTURE_CLAMP_OFFSET + clamp_slot / 4][clamp_slot % 4] =
                     view.resource_min_lod.to_bits();
-                load_defaults[stage + 4][slot / 32] |= 1 << (slot % 32);
+                load_defaults[stage + TEXTURE_PRESENT_OFFSET][slot / 32] |= 1 << (slot % 32);
                 if loads
                     && (view.aspect != TextureAspect::Color
                         || matches!(
@@ -1443,7 +1464,8 @@ impl Renderer {
                 }
                 if loads && binding.dimension.is_multisampled() {
                     if view.levels[0].sample_count() == 4 {
-                        load_defaults[stage + 2][slot / 32] |= 1 << (slot % 32);
+                        load_defaults[stage + TEXTURE_SAMPLES_OFFSET][slot / 32] |=
+                            1 << (slot % 32);
                     }
                     if view.sample_pattern == crate::graphics::modern::SamplePattern::Center {
                         load_defaults[TEXTURE_CENTER_OFFSET + stage][slot / 32] |= 1 << (slot % 32);

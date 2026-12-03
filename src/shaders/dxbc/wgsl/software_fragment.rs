@@ -51,12 +51,10 @@ pub(super) fn emit_software_fragment_with_stages(
             buffer_arena == PixelBufferArena::Paged,
         );
     }
-    let sampled = [shader, inline_vertex.map_or(shader, |(vertex, _)| vertex)];
-    let sampled = &sampled[..1 + usize::from(inline_vertex.is_some())];
     super::textures::emit_group(
         &mut source,
-        sampled,
-        sampled.iter().any(|shader| shader.uses_texture_load()),
+        numeric,
+        numeric.iter().any(|shader| shader.uses_texture_load()),
         1,
     );
     writeln!(

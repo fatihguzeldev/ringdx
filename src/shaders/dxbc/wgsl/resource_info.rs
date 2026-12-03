@@ -1,6 +1,7 @@
 use super::{BITS, Registers, lane, source_bits, textures::atlas};
 use crate::shaders::dxbc::{
-    ResourceStage, Shader, StorageTextureUse, TextureDimension, TextureUse,
+    Shader, StorageTextureUse, TEXTURE_PRESENT_OFFSET, TEXTURE_SAMPLES_OFFSET, TextureDimension,
+    TextureUse,
     tokens::{Register, Source},
 };
 use std::{collections::HashSet, fmt::Write};
@@ -64,12 +65,12 @@ pub(super) fn emit(result: &mut String, textures: impl Iterator<Item = TextureUs
         if !emitted.insert(binding) {
             continue;
         }
-        let stage = usize::from(texture.stage == ResourceStage::Pixel);
+        let stage = texture.stage.sampled_metadata_lane();
         let word = lane((texture.slot / u32::BITS) as u8);
         let bit = texture.slot % u32::BITS;
         let present = format!(
             "(dx_load_alpha[{}].{word} & {}u) != 0u",
-            stage + 4,
+            stage + TEXTURE_PRESENT_OFFSET,
             1u32 << bit
         );
         let dimension = texture.dimension;
@@ -93,7 +94,7 @@ pub(super) fn emit(result: &mut String, textures: impl Iterator<Item = TextureUs
             } else if dimension == TextureDimension::D2MsArray {
                 format!(
                     "textureNumLayers({tex}) / select(8u, 4u, (dx_load_alpha[{}].{word} & {}u) != 0u)",
-                    stage + 2,
+                    stage + TEXTURE_SAMPLES_OFFSET,
                     1u32 << bit
                 )
             } else {

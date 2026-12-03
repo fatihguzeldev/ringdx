@@ -1,6 +1,7 @@
 use super::{BITS, FLOAT, Registers, atlas, lane, source_bits};
 use crate::shaders::dxbc::{
-    Shader, Stage, TEXTURE_CENTER_OFFSET, TEXTURE_RASTER_OFFSET, TextureDimension,
+    Shader, TEXTURE_CENTER_OFFSET, TEXTURE_PRESENT_OFFSET, TEXTURE_RASTER_OFFSET,
+    TEXTURE_SAMPLES_OFFSET, TextureDimension,
     tokens::{Instruction, Op, Register},
 };
 use std::fmt::Write;
@@ -8,10 +9,13 @@ use std::fmt::Write;
 pub(super) fn emit(result: &mut String, texture: crate::shaders::dxbc::TextureUse) {
     let binding = texture.binding();
     let slot = texture.slot;
-    let lane_index = usize::from(texture.stage == crate::shaders::dxbc::ResourceStage::Pixel);
+    let lane_index = texture.stage.sampled_metadata_lane();
     let word = lane((slot / u32::BITS) as u8);
     let bit = 1u32 << (slot % u32::BITS);
-    let sample_four = format!("(dx_load_alpha[{}].{word} & {bit}u) != 0u", 2 + lane_index);
+    let sample_four = format!(
+        "(dx_load_alpha[{}].{word} & {bit}u) != 0u",
+        TEXTURE_SAMPLES_OFFSET + lane_index
+    );
     atlas::texture_variants(result, binding, |output, virtualized| {
         let samples = if virtualized {
             format!("dx_atlas_samples(dx_tex{binding})")
@@ -57,7 +61,7 @@ pub(in crate::shaders::dxbc::wgsl) fn evaluate(
 }
 
 fn texture_query(shader: &Shader, slot: u32) -> (String, String) {
-    let stage = usize::from(shader.stage == Stage::Pixel);
+    let stage = shader.stage.resources().sampled_metadata_lane();
     let word = lane((slot / u32::BITS) as u8);
     let bit = 1 << (slot % u32::BITS);
     let flags =
@@ -69,7 +73,10 @@ fn texture_query(shader: &Shader, slot: u32) -> (String, String) {
         .unwrap()];
     let binding = texture.binding();
     (
-        format!("select(0u, dx_sample_count{binding}(), {})", flags(4)),
+        format!(
+            "select(0u, dx_sample_count{binding}(), {})",
+            flags(TEXTURE_PRESENT_OFFSET)
+        ),
         flags(TEXTURE_CENTER_OFFSET),
     )
 }

@@ -19,7 +19,9 @@ use wgpu::util::DeviceExt;
 
 pub(in crate::webgpu) use crate::shaders::dxbc::SAMPLED_ATLAS_ROWS_BINDING as METADATA;
 
-const HEADER_ROWS: usize = (2 * TextureUse::SLOTS + 16) * 2;
+use crate::shaders::dxbc::{
+    HULL_SAMPLED_BASE, SAMPLED_TEXTURE_BINDING_COUNT, TEXTURE_LOAD_DEFAULTS_BINDING,
+};
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Uint;
 const BANK_FORMATS: [CompressedFormat; SAMPLED_ATLAS_COMPRESSED_COUNT] = {
     use CompressedFormat::*;
@@ -57,7 +59,16 @@ fn bank_binding(bank: usize) -> u32 {
 pub(in crate::webgpu) struct Mode {
     enabled: bool,
     banks: u16,
-    retained: [u64; (2 * TextureUse::SLOTS + 16).div_ceil(64)],
+    retained: [u64; SAMPLED_TEXTURE_BINDING_COUNT.div_ceil(64)],
+}
+
+// The extended stage bindings sit beyond the storage binding file.
+fn retained_slot(binding: u32) -> usize {
+    if binding >= HULL_SAMPLED_BASE {
+        (binding - HULL_SAMPLED_BASE + TEXTURE_LOAD_DEFAULTS_BINDING) as usize
+    } else {
+        binding as usize
+    }
 }
 
 impl Mode {
@@ -89,7 +100,15 @@ impl Mode {
                 .iter()
                 .filter(|sampler| sampler.native)
                 .count() as u32
-                > limits.max_samplers_per_shader_stage,
+                > limits.max_samplers_per_shader_stage
+                || resources
+                    .textures
+                    .iter()
+                    .any(|texture| texture.binding() >= limits.max_bindings_per_bind_group)
+                || resources
+                    .samplers
+                    .iter()
+                    .any(|sampler| sampler.binding() >= limits.max_bindings_per_bind_group),
         )
     }
 
@@ -179,7 +198,8 @@ impl Mode {
             }
             let filter = super::needs_filtering(pairs, *binding);
             if super::validate_view(*binding, view, filter, features).is_ok() {
-                mode.retained[*slot as usize / 64] |= 1 << (slot % 64);
+                let slot = retained_slot(*slot);
+                mode.retained[slot / 64] |= 1 << (slot % 64);
                 available[lane] -= 1;
             }
         }
@@ -219,7 +239,8 @@ impl Mode {
     }
 
     pub(super) fn retains(self, binding: u32) -> bool {
-        !self.enabled || self.retained[binding as usize / 64] & (1 << (binding % 64)) != 0
+        let slot = retained_slot(binding);
+        !self.enabled || self.retained[slot / 64] & (1 << (slot % 64)) != 0
     }
 
     pub(super) fn retains_samplers(self) -> bool {
@@ -478,12 +499,17 @@ struct Plan<'a> {
 
 impl<'a> Plan<'a> {
     fn new(
-        bindings: impl Iterator<Item = TextureUse>,
+        bindings: impl Iterator<Item = TextureUse> + Clone,
         view: impl Fn(TextureUse) -> Option<&'a TextureView>,
         limits: &wgpu::Limits,
         mode: Mode,
     ) -> Result<Self> {
-        let mut rows = vec![[0; 4]; HEADER_ROWS];
+        let header_rows = bindings
+            .clone()
+            .map(|texture| (texture.binding() as usize + 1) * 2)
+            .max()
+            .unwrap_or(0);
+        let mut rows = vec![[0; 4]; header_rows];
         let mut planes = Vec::new();
         let mut placements = HashMap::new();
         let mut aliases = Vec::new();
@@ -695,7 +721,7 @@ fn pack(
 impl Renderer {
     pub(super) fn realize_sampled_atlas<'a>(
         &mut self,
-        bindings: impl Iterator<Item = TextureUse>,
+        bindings: impl Iterator<Item = TextureUse> + Clone,
         view: impl Fn(TextureUse) -> Option<&'a TextureView>,
         mode: Mode,
     ) -> Result<Rc<Atlas>> {

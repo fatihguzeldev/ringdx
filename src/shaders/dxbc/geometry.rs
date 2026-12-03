@@ -145,10 +145,14 @@ impl GeometryShader {
                 "DXBC geometry system semantic",
             ));
         }
+        let mut program = Program::parse_geometry(program, &input, &streams)?;
+        program
+            .storage
+            .sort_by_key(|usage| usage.access == super::StorageAccess::ReadWrite);
         let shader = Shader {
             stage: Stage::Geometry,
             downlevel: None,
-            program: Program::parse_geometry(program, &input, &streams)?,
+            program,
             input,
             output: Vec::new(),
         };
@@ -246,8 +250,13 @@ impl GeometryShader {
         self.shader.program.version
     }
 
+    pub(crate) fn uav_shader(&self) -> Option<&Shader> {
+        self.shader.has_unordered_access().then_some(&self.shader)
+    }
+
     pub fn storage_buffers(&self) -> &[super::StorageUse] {
-        &self.shader.program.storage
+        let storage = &self.shader.program.storage;
+        &storage[..storage.partition_point(|usage| usage.access == super::StorageAccess::ReadOnly)]
     }
 
     pub fn sampled_resources(&self) -> super::SampledResources<'_> {

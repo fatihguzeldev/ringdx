@@ -236,10 +236,24 @@ impl ContextState {
             }
             _ => return Err(Error::INVALID_CALL),
         };
-        let raster = modern::Pipeline {
+        let mut raster = modern::Pipeline {
             instance_steps,
             ..raster
         };
+        if let Some(shader) = geometry_plan
+            .as_ref()
+            .and_then(|plan| plan.stage.shader())
+            .and_then(|shader| shader.uav_shader())
+        {
+            raster.pixel_uavs = dxbc::merge_graphics_uavs(
+                raster
+                    .pixel_uavs
+                    .iter()
+                    .copied()
+                    .chain(shader.buffer_uavs()),
+            )
+            .map_err(shader_error)?;
+        }
         #[cfg(target_arch = "wasm32")]
         let raster = {
             let captured = if let Some(plan) = &geometry_plan {
@@ -327,13 +341,20 @@ impl ContextState {
             return Ok(None);
         };
         let measuring = self.pipeline_statistics.borrow().is_some();
-        let vertex_writes = bindings
+        let preraster_writes = bindings
             .vertex_shader
             .as_ref()
-            .is_some_and(|vertex| vertex.program.has_unordered_access());
+            .is_some_and(|vertex| vertex.program.has_unordered_access())
+            || bindings
+                .geometry
+                .shader
+                .as_ref()
+                .and_then(|shader| shader.program.stage.shader())
+                .and_then(|shader| shader.uav_shader())
+                .is_some();
         let viewport = match bindings.viewports.first().copied() {
             Some(viewport) => viewport,
-            None if stream_output || measuring || vertex_writes => modern::Viewport {
+            None if stream_output || measuring || preraster_writes => modern::Viewport {
                 x: 0.,
                 y: 0.,
                 width: 0.,
@@ -354,7 +375,7 @@ impl ContextState {
             !self.occlusion.borrow().is_empty() || !self.counted_occlusion.borrow().is_empty();
         if !stream_output
             && !measuring
-            && !vertex_writes
+            && !preraster_writes
             && (no_viewport_area
                 || (bindings.targets.iter().all(Option::is_none)
                     && bindings.depth.is_none()

@@ -1287,6 +1287,14 @@ impl Shader {
             .find(|counter| counter.slot == slot)
     }
 
+    pub(crate) fn buffer_uavs(&self) -> impl Iterator<Item = StorageUse> + '_ {
+        self.program
+            .storage
+            .iter()
+            .copied()
+            .filter(|usage| usage.access == StorageAccess::ReadWrite)
+    }
+
     pub(crate) fn has_unordered_access(&self) -> bool {
         self.program
             .storage
@@ -1337,9 +1345,9 @@ impl Shader {
         &self,
         source: &str,
         packed: &PackedUavs,
-        vertex: Option<&Shader>,
+        producers: &[&Shader],
     ) -> String {
-        wgsl::specialize_software_uav_arena(self, source, packed, vertex)
+        wgsl::specialize_software_uav_arena(self, source, packed, producers)
     }
 
     #[cfg(target_arch = "wasm32")]
@@ -1524,6 +1532,23 @@ pub(crate) fn specialize_pixel_storage(
     source
 }
 
+pub(crate) fn merge_graphics_uavs(
+    uses: impl IntoIterator<Item = StorageUse>,
+) -> Result<Vec<StorageUse>, ShaderError> {
+    let mut slots = [None; UAV_SLOTS];
+    for resource in uses {
+        let slot = &mut slots[resource.slot as usize];
+        if slot.is_some_and(|existing: StorageUse| existing.kind != resource.kind) {
+            return Err(ShaderError::invalid(
+                0,
+                "conflicting graphics UAV declarations",
+            ));
+        }
+        *slot = Some(resource);
+    }
+    Ok(slots.into_iter().flatten().collect())
+}
+
 #[derive(Debug)]
 pub struct Pipeline {
     source: String,
@@ -1624,25 +1649,8 @@ impl Pipeline {
             .chain(&pixel.program.sample_pairs)
             .copied()
             .collect();
-        let mut graphics_uavs = Vec::<StorageUse>::new();
-        for resource in [vertex, pixel]
-            .into_iter()
-            .flat_map(|stage| &stage.program.storage)
-            .copied()
-            .filter(|usage| usage.access == StorageAccess::ReadWrite)
-        {
-            if let Some(existing) = graphics_uavs.iter().find(|use_| use_.slot == resource.slot) {
-                if existing.kind != resource.kind {
-                    return Err(ShaderError::invalid(
-                        0,
-                        "conflicting graphics UAV declarations",
-                    ));
-                }
-            } else {
-                graphics_uavs.push(resource);
-            }
-        }
-        graphics_uavs.sort_unstable_by_key(|usage| usage.slot);
+        let graphics_uavs =
+            merge_graphics_uavs([vertex, pixel].into_iter().flat_map(Shader::buffer_uavs))?;
         Ok(Self {
             source,
             constants,

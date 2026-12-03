@@ -183,6 +183,14 @@ impl Device {
     fn parse_geometry_shader(&self, bytecode: &[u8]) -> Result<dxbc::GeometryShader> {
         self.dxgi_device().check_live()?;
         let geometry = dxbc::GeometryShader::parse(bytecode).map_err(shader_error)?;
+        if geometry.uav_shader().is_some()
+            && self
+                .feature_level()
+                .is_some_and(|level| level < FeatureLevel::Level11_1)
+        {
+            return Err(Error::UNSUPPORTED);
+        }
+
         if self
             .feature_level()
             .is_some_and(|level| !level.accepts_standard_shader_model(geometry.version()))
@@ -494,4 +502,15 @@ fn compatible_output(producer: &[dxbc::Input], input: &dxbc::Input, needed: u8) 
             && output.location == input.location
             && needed & !output.mask == 0
     })
+}
+
+#[cfg(test)]
+#[test]
+fn geometry_atomic_shader_reflects_an_output_merger_uav() {
+    let shader = dxbc::GeometryShader::parse(&super::test_dxbc::atomic_geometry_shader()).unwrap();
+    assert!(shader.storage_buffers().is_empty());
+    let shader = shader.uav_shader().unwrap();
+    let bindings: Vec<_> = shader.buffer_uavs().collect();
+    assert_eq!(bindings.len(), 1);
+    assert_eq!(bindings[0].slot, 1);
 }

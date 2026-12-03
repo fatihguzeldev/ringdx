@@ -2112,6 +2112,22 @@ impl Probe {
         ctx.set_viewport(None).map_err(js)?;
         ctx.draw_instanced_indirect(renderer, &packet, 0)
             .map_err(js)?;
+        let vertex = device
+            .create_vertex_shader(&modern_shader_bytes::position_only_vertex_shader())
+            .map_err(js)?;
+        let gs = device
+            .create_geometry_shader(&modern_shader_bytes::atomic_geometry_shader())
+            .map_err(js)?;
+        let input = device
+            .create_input_layout(&[InputElement {
+                semantic: "POSITION", semantic_index: 0, format: VertexFormat::Float4,
+                slot: 0, offset: 0, per_instance: false,
+            }], &vertex)
+            .map_err(js)?;
+        ctx.set_vertex_shader(Some(&vertex)).map_err(js)?;
+        ctx.set_input_layout(Some(&input)).map_err(js)?;
+        ctx.set_geometry_shader(Some(&gs)).map_err(js)?;
+        ctx.draw_instanced_indirect(renderer, &packet, 0).map_err(js)?;
         ctx.copy_buffer_with_renderer(renderer, &staging, &counter)
             .map_err(js)?;
         if renderer.statistics().readbacks != reads {
@@ -2123,9 +2139,9 @@ impl Probe {
             .map_buffer_with_renderer(renderer, &staging, MapMode::Read)
             .await
             .map_err(js)?;
-        if observed.bytes() != Some(&6u32.to_le_bytes()) {
+        if observed.bytes() != Some(&7u32.to_le_bytes()) {
             return Err(js(format!(
-                "Vertex UAV atomic executed more or less than once per input: {:?}",
+                "Pre-raster UAV atomics executed an unexpected number of times: {:?}",
                 observed.bytes()
             )));
         }

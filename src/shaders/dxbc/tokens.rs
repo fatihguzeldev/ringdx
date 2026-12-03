@@ -2122,9 +2122,7 @@ impl Program {
                     );
                     program.shared_words += words;
                 }
-                156 if stage == Stage::Compute
-                    || matches!(stage, Stage::Vertex | Stage::Pixel) && version == (5, 0) =>
-                {
+                156 if stage == Stage::Compute || stage == Stage::Pixel && version == (5, 0) => {
                     let operand = operands.operand()?;
                     let Register::Uav(slot) = operand.register else {
                         return Err(ShaderError::invalid(at, "invalid DXBC typed UAV register"));
@@ -2210,7 +2208,11 @@ impl Program {
                 157..=158 | 161..=162
                     if stage == Stage::Compute
                         || version == (5, 0)
-                            && (code >= 161 || matches!(stage, Stage::Vertex | Stage::Pixel)) =>
+                            && (code >= 161
+                                || matches!(
+                                    stage,
+                                    Stage::Vertex | Stage::Geometry | Stage::Pixel
+                                )) =>
                 {
                     const ORDER_PRESERVING_COUNTER: u32 = 1 << 23;
                     let operand = operands.operand()?;
@@ -3129,7 +3131,8 @@ impl Program {
                 166 | 168
                     if controls == 0
                         && (stage == Stage::Compute
-                            || stage == Stage::Pixel && version == (5, 0)) =>
+                            || matches!(stage, Stage::Vertex | Stage::Geometry | Stage::Pixel)
+                                && version == (5, 0)) =>
                 {
                     declarations = false;
                     let destination = operands.operand()?;
@@ -3235,7 +3238,7 @@ impl Program {
                 169..=177 | 180..=189
                     if controls == 0
                         && (stage == Stage::Compute
-                            || matches!(stage, Stage::Vertex | Stage::Pixel)
+                            || matches!(stage, Stage::Vertex | Stage::Geometry | Stage::Pixel)
                                 && version == (5, 0)) =>
                 {
                     declarations = false;

@@ -88,6 +88,9 @@ pub(super) fn shader_storage_label(stage: Stage, storage: Storage) -> String {
         Stage::Vertex => "v",
         Stage::Hull(_) => "h",
         Stage::Domain => "d",
+        Stage::Geometry if matches!(storage, Storage::External(use_) if use_.access == StorageAccess::ReadWrite) => {
+            "g"
+        }
         _ => "",
     };
     format!("{prefix}{}", storage_label(storage))
@@ -377,7 +380,7 @@ pub(in crate::shaders::dxbc) fn specialize_software_uav_arena(
     shader: &Shader,
     source: &str,
     packed: &PackedUavs,
-    vertex: Option<&Shader>,
+    producers: &[&Shader],
 ) -> String {
     let (before, arena) = source
         .split_once(PIXEL_ARENA_BEGIN)
@@ -388,15 +391,10 @@ pub(in crate::shaders::dxbc) fn specialize_software_uav_arena(
     let mut result = String::with_capacity(source.len());
     result.push_str(before);
     emit_pixel_arena(&mut result, shader, 1, true, Some(packed));
-    if let Some(vertex) = vertex {
-        let atomics = atomic::uses(vertex);
-        for &storage in vertex
-            .program
-            .storage
-            .iter()
-            .filter(|storage| storage.access == StorageAccess::ReadWrite)
-        {
-            let label = shader_storage_label(vertex.stage, Storage::External(storage));
+    for producer in producers {
+        let atomics = atomic::uses(producer);
+        for storage in producer.buffer_uavs() {
+            let label = shader_storage_label(producer.stage, Storage::External(storage));
             let buffer = format!("ps_uav_bank{}", packed.banks[storage.slot as usize]);
             emit_access(
                 &mut result,

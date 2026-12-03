@@ -227,7 +227,7 @@ pub(in crate::shaders::dxbc) fn supports_resident_geometry(
 ) -> bool {
     accepts_patch_input(geometry, topology)
         && geometry.program.geometry.outputs[usize::from(stream)].is_some()
-        && demand_stage_uses_read_only_resources(geometry)
+        && geometry.program.storage_textures.is_empty()
 }
 
 pub(crate) fn emit_capture_buffer_srvs(
@@ -356,10 +356,12 @@ pub(super) fn emit_domain_geometry(
 }
 
 fn emit_geometry_srvs(producer: &mut String, geometry: &Shader, mode: PixelBufferArena) {
+    let storage = &geometry.program.storage;
+    let count = storage.partition_point(|usage| usage.access == super::StorageAccess::ReadOnly);
     super::compute::emit_resident_stage_srvs(
         producer,
         Stage::Geometry,
-        &geometry.program.storage,
+        &storage[..count],
         RESIDENT_STAGE_SRV_BASES[2],
         mode,
     );

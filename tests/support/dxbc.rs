@@ -6326,3 +6326,28 @@ pub fn atomic_vertex_shader() -> Vec<u8> {
         &words,
     )
 }
+
+#[allow(dead_code)]
+pub fn atomic_geometry_shader() -> Vec<u8> {
+    #[rustfmt::skip]
+    let mut words = vec![
+        0x0100_185d, // triangle input
+        0x0100_285c, // triangle strip output
+        0x0200_005e, 3, // max output vertices
+        0x0500_0061, 0x0020_10f2, 3, 0, 1, // position input array
+        0x0400_0067, 0x0010_20f2, 0, 1, // position output
+        0x0300_009d, 0x0011_e000, 1, // raw UAV at output merger slot 1
+        0x0200_0068, 1, // dcl_temps
+        0x0900_00b4, 0x0010_0012, 0, 0x0011_e000, 1, 0x4001, 0, 0x4001, 1, // increment once per GS invocation
+    ];
+    for row in 0..3 {
+        words.extend([0x0600_0036, 0x0010_20f2, 0, 0x0020_1e46, row, 0, 0x0100_0013]);
+    }
+    words.push(0x0100_003e);
+    shader(
+        0x0002_0050,
+        &[("SV_Position", 1, 0)],
+        &[("SV_Position", 1, 0)],
+        &words,
+    )
+}

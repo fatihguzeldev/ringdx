@@ -604,7 +604,7 @@ impl Renderer {
 
     fn has_draw_effects(draw: &Draw<'_>) -> bool {
         draw.raster_enabled
-            || super::software::writes_from_vertex_stage(draw)
+            || super::software::writes_before_raster(draw)
             || !draw.pipeline_statistics.is_empty()
             || draw
                 .geometry
@@ -621,7 +621,7 @@ impl Renderer {
         if !Self::has_draw_effects(draw) {
             return Some(Ok(()));
         }
-        if super::software::writes_from_vertex_stage(draw) {
+        if super::software::writes_before_raster(draw) {
             return Some(self.render_inline_software_indirect(draw, arguments, key, scopes));
         }
         let route = match self.indirect_route(draw, arguments, scopes) {
@@ -928,9 +928,9 @@ impl Renderer {
         scopes: &[BufferMemory],
     ) -> Result<()> {
         let layer_count = draw.render_layers.layer_count();
-        if super::software::writes_from_vertex_stage(draw)
-            && (draw.geometry.is_some()
-                || draw.tessellation.is_some()
+        if super::software::writes_before_raster(draw)
+            && (super::software::writes_from_vertex_stage(draw)
+                && (draw.geometry.is_some() || draw.tessellation.is_some())
                 || layer_count > 1 && super::software::routes_output_layers(draw))
         {
             return Err(RenderError::Unsupported);
@@ -1236,7 +1236,7 @@ impl Renderer {
         scopes: &[BufferMemory],
         indirect: Option<&IndirectRaster>,
     ) -> Result<()> {
-        if indirect.is_none() && super::software::writes_from_vertex_stage(draw) {
+        if indirect.is_none() && super::software::writes_before_raster(draw) {
             let indexed = draw.indices.is_some();
             let words = [
                 draw.range.end.saturating_sub(draw.range.start),
@@ -1437,7 +1437,7 @@ impl Renderer {
         let selects_viewport = draw.pipeline.selects_viewport();
         let measuring = !draw.pipeline_statistics.is_empty();
         let v = draw.viewport;
-        let ordered_vertices = super::software::writes_from_vertex_stage(draw);
+        let ordered_vertices = super::software::writes_before_raster(draw);
         let empty = Rect {
             left: 0,
             top: 0,

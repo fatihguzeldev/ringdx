@@ -250,6 +250,15 @@ pub(in crate::webgpu) fn writes_from_vertex_stage(draw: &Draw<'_>) -> bool {
     })
 }
 
+fn geometry_uav_shader<'a>(draw: &Draw<'a>) -> Option<&'a Shader> {
+    draw.geometry
+        .and_then(|geometry| geometry.pipeline.stage.shader()?.uav_shader())
+}
+
+pub(in crate::webgpu) fn writes_before_raster(draw: &Draw<'_>) -> bool {
+    writes_from_vertex_stage(draw) || geometry_uav_shader(draw).is_some()
+}
+
 pub(in crate::webgpu) fn routes_output_layers(draw: &Draw<'_>) -> bool {
     draw.pipeline.software.as_ref().is_some_and(|stages| {
         stages
@@ -384,7 +393,7 @@ fn fragment_binding_plan(
             uavs + srvs + counters,
             u32::from(uavs != 0) + u32::from(srvs != 0),
         );
-        let vertex_writes = writes_from_vertex_stage(draw);
+        let vertex_writes = writes_before_raster(draw);
         let (constants, pixel_buffers, packed_uavs) = match direct {
             Ok(constants) if !(force_pages || write_alignment || vertex_writes) => {
                 (constants, PixelBufferArena::Direct, None)
@@ -767,7 +776,11 @@ fn software_region(index: u32) -> SoftwareRegion {{ return draw_regions[index]; 
             fragment = shader.specialize_software_uav_arena(
                 &fragment,
                 packed,
-                inline_vertex.filter(|_| key.ordered_vertices),
+                &inline_vertex
+                    .filter(|shader| key.ordered_vertices && shader.has_unordered_access())
+                    .into_iter()
+                    .chain(geometry_uav_shader(draw))
+                    .collect::<Vec<_>>(),
             );
         }
         if key.separate_constants != 0 {
@@ -1037,10 +1050,19 @@ fn software_fragment(primitive:SoftwarePrimitive, row:u32, triangle:RasterTriang
             )
             .unwrap();
             if key.ordered_vertices {
-                concat!(
-                    include_str!("draw/ordered_vertex.wgsl"),
-                    include_str!("draw/ordered_raster.wgsl"),
-                )
+                if key.inline_vertex.is_some_and(|mode| {
+                    matches!(
+                        mode,
+                        inline::Mode::Geometry { .. } | inline::Mode::Tessellation { .. }
+                    )
+                }) {
+                    include_str!("draw/ordered_resident.wgsl")
+                } else {
+                    concat!(
+                        include_str!("draw/ordered_vertex.wgsl"),
+                        include_str!("draw/ordered_raster.wgsl"),
+                    )
+                }
             } else {
                 include_str!("draw_serial.wgsl")
             }
@@ -1118,6 +1140,11 @@ fn software_fragment(primitive:SoftwarePrimitive, row:u32, triangle:RasterTriang
                 include_str!("draw/primitive_batch.wgsl")
             },
             statistics_entry,
+            if key.ordered_vertices {
+                include_str!("draw/ordered_consumers.wgsl")
+            } else {
+                ""
+            },
             raster_entry,
             if key.shared_tessellation {
                 include_str!("draw/resident_bins.wgsl")
@@ -1868,15 +1895,14 @@ impl Renderer {
         let output_layer = inline_arguments.map_or([0; 2], |arguments| arguments.output_layer);
         let first_layer = output_layer[1] == 0;
         let inline_vertex = inline_mode.is_some();
-        let ordered_vertices = writes_from_vertex_stage(draw);
+        let ordered_vertices = writes_before_raster(draw);
         if ordered_vertices
-            && (!matches!(
-                inline_mode,
-                Some(inline::Mode::Direct { .. } | inline::Mode::Arena { .. })
-            ) || draw.tessellation.is_some()
-                || draw.geometry.is_some()
+            && (inline_mode.is_none()
                 || !draw.pipeline_statistics.is_empty()
-                || output_layer != [0; 2])
+                || output_layer != [0; 2]
+                || draw
+                    .geometry
+                    .is_some_and(|pass| pass.captures_stream_output()))
         {
             return Err(RenderError::Unsupported);
         }

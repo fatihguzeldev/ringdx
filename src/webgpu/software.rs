@@ -10,7 +10,7 @@ mod depth_view;
 mod draw;
 pub(super) use draw::{
     InlineArguments, InlinePacketKind, capture_fetch_source, capture_index_source,
-    prepare_input_arena, resident_stage_buffer_inputs, routes_output_layers,
+    prepare_input_arena, resident_stage_buffer_inputs, routes_output_layers, writes_before_raster,
     writes_from_vertex_stage,
 };
 mod mip;

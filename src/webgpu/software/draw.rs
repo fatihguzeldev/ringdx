@@ -16,7 +16,7 @@ use crate::{
         ShaderStage,
         dxbc::{
             ComputeShader, PixelBufferArena, ResourceStage, SOFTWARE_CONSTANT_ARENA_BINDING,
-            Shader, SystemValue,
+            SystemValue,
         },
     },
     webgpu::{
@@ -37,6 +37,7 @@ use std::{
 };
 
 mod distances;
+mod inline;
 mod pull_interpolation;
 
 const PAGE_PRIMITIVES: u32 = 128;
@@ -86,12 +87,6 @@ struct CaptureBuffers {
     output: wgpu::Buffer,
     input_memory: BufferMemory,
     output_memory: BufferMemory,
-}
-
-struct InlineDraw {
-    packet: wgpu::Buffer,
-    offset: u64,
-    stream: Option<(wgpu::Buffer, wgpu::Buffer)>,
 }
 
 struct Program {
@@ -457,7 +452,7 @@ fn software_fragment(primitive:SoftwarePrimitive, row:u32, triangle:RasterTriang
         };
         let input_source = if let Some(vertex) = inline_vertex {
             let mut source = include_str!("draw/inline_vertices.wgsl").to_owned();
-            emit_inline_inputs(&mut source, draw, vertex);
+            inline::emit_inputs(&mut source, draw, vertex);
             std::borrow::Cow::Owned(source)
         } else {
             std::borrow::Cow::Borrowed(include_str!("draw/captured_vertices.wgsl"))
@@ -501,48 +496,6 @@ fn software_fragment(primitive:SoftwarePrimitive, row:u32, triangle:RasterTriang
             fragment_resources,
         })
     }
-}
-
-fn emit_inline_inputs(source: &mut String, draw: &Draw<'_>, shader: &Shader) {
-    source.push_str("\nfn software_inline_inputs(vertex: u32, instance: u32) -> array<vec4u, 32> {\nvar values: array<vec4u, 32>;\n");
-    for input in shader.inputs() {
-        let slot = input.location;
-        match input.system_value {
-            SystemValue::Arbitrary => {
-                let attribute = draw
-                    .pipeline
-                    .inputs()
-                    .iter()
-                    .flat_map(|stream| &stream.attributes)
-                    .find(|attribute| attribute.location == slot)
-                    .expect("inline vertex input was qualified");
-                let components = attribute.format.components();
-                let default_w = match attribute.format {
-                    VertexFormat::Float1
-                    | VertexFormat::Float2
-                    | VertexFormat::Float3
-                    | VertexFormat::Float4 => 1.0f32.to_bits(),
-                    _ => 1,
-                };
-                writeln!(source, "values[{slot}] = inline_attribute(vertex + captured_arguments[2], {}u, {components}u, {default_w}u);", attribute.offset).unwrap();
-            }
-            SystemValue::VertexId | SystemValue::InstanceId => {
-                let value = if input.system_value == SystemValue::VertexId {
-                    "vertex"
-                } else {
-                    "instance"
-                };
-                writeln!(
-                    source,
-                    "values[{slot}][{}u] = {value};",
-                    input.mask.trailing_zeros()
-                )
-                .unwrap();
-            }
-            _ => unreachable!("invalid vertex input"),
-        }
-    }
-    source.push_str("return values;\n}\n");
 }
 
 enum AttachmentWords {
@@ -1245,54 +1198,8 @@ impl Renderer {
         }
         let mut encoder = self.device.create_command_encoder(&Default::default());
         let inline = inline_arguments
-            .map(|(source, offset)| -> Result<_> {
-                let (packet, offset) = if offset
-                    .is_multiple_of(u64::from(self.limits.min_storage_buffer_offset_alignment))
-                {
-                    (source.clone(), offset)
-                } else {
-                    let packet = self
-                        .software
-                        .draw
-                        .inline_packet
-                        .get_or_insert_with(|| {
-                            self.device.create_buffer(&wgpu::BufferDescriptor {
-                                label: Some("Direct3D aligned software indirect arguments"),
-                                size: 16,
-                                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
-                                mapped_at_creation: false,
-                            })
-                        })
-                        .clone();
-                    encoder.copy_buffer_to_buffer(source, offset, &packet, 0, 16);
-                    (packet, 0)
-                };
-                let stream = draw
-                    .pipeline
-                    .inputs()
-                    .first()
-                    .map(|layout| -> Result<_> {
-                        let stream = draw.streams[layout.slot as usize]
-                            .as_ref()
-                            .ok_or(RenderError::InvalidCall)?;
-                        let buffer = match &stream.data {
-                            BufferData::Host(bytes) => self.bind_program_buffer(bytes)?,
-                            BufferData::Device(memory) => self.realize_buffer_memory(memory)?,
-                        };
-                        let values = [stream.byte_offset, stream.stride, stream.data.size(), 0];
-                        let cache = &mut self.software.draw.inline_input;
-                        if cache.as_ref().is_none_or(|(current, _)| *current != values) {
-                            *cache = Some((values, uniform(&self.device, &values)));
-                        }
-                        let params = cache.as_ref().unwrap().1.clone();
-                        Ok((buffer, params))
-                    })
-                    .transpose()?;
-                Ok(InlineDraw {
-                    packet,
-                    offset,
-                    stream,
-                })
+            .map(|(source, offset)| {
+                inline::DrawBindings::new(self, &mut encoder, draw, source, offset)
             })
             .transpose()?;
         if let Some(spill) = constant_storage.packed {
@@ -1647,7 +1554,7 @@ fn bind(
     buffers: &[(u32, &wgpu::Buffer)],
     constants: &[(u32, u64, wgpu::Buffer)],
     regions: Option<&wgpu::Buffer>,
-    inline: Option<&InlineDraw>,
+    inline: Option<&inline::DrawBindings>,
 ) {
     let mut entries: Vec<_> = buffers
         .iter()
@@ -1663,24 +1570,7 @@ fn bind(
         });
     }
     if let Some(inline) = inline {
-        entries.push(wgpu::BindGroupEntry {
-            binding: 6,
-            resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                buffer: &inline.packet,
-                offset: inline.offset,
-                size: wgpu::BufferSize::new(16),
-            }),
-        });
-        if let Some((buffer, params)) = &inline.stream {
-            entries.push(wgpu::BindGroupEntry {
-                binding: 0,
-                resource: buffer.as_entire_binding(),
-            });
-            entries.push(wgpu::BindGroupEntry {
-                binding: 5,
-                resource: params.as_entire_binding(),
-            });
-        }
+        inline.append(&mut entries);
     }
     entries.extend(
         constants

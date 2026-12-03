@@ -696,7 +696,6 @@ async function run() {
   } finally {
     GPUQueue.prototype.submit = submit;
   }
-  await verify(candidate, "verify_d3d11_occlusion");
   let queryReads = 0;
   let mapRequests = 0;
   const mapAsync = GPUBuffer.prototype.mapAsync;
@@ -706,6 +705,7 @@ async function run() {
     return mapAsync.apply(this, args);
   };
   try {
+    await verify(candidate, "verify_d3d11_occlusion", () => mapRequests);
     await verify(candidate, "verify_d3d11_clip_distances", () => mapRequests);
     await verifyFactorTwo(candidate, () => mapRequests);
     await verify(candidate, "verify_opaque_tessellation_depth_only", () => mapRequests);

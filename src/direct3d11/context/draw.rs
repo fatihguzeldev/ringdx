@@ -343,11 +343,14 @@ impl ContextState {
                     .iter()
                     .skip(1)
                     .any(|v| v.width > 0.0 && v.height > 0.0));
+        let occlusion =
+            !self.occlusion.borrow().is_empty() || !self.counted_occlusion.borrow().is_empty();
         if !stream_output
             && !measuring
             && (no_viewport_area
                 || (bindings.targets.iter().all(Option::is_none)
                     && bindings.depth.is_none()
+                    && !occlusion
                     && !bindings
                         .pixel_shader
                         .as_ref()

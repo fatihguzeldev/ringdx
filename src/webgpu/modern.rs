@@ -717,7 +717,7 @@ impl Renderer {
                 Some(self.pin_inline_control_page(
                     &mut encoder,
                     &raster,
-                    Self::raster_clip(&raster).map(|(_, scissor)| scissor),
+                    Self::raster_clip(&raster, scopes).map(|(_, scissor)| scissor),
                     &arguments_gpu,
                     u64::from(key.offset),
                 )?)
@@ -931,7 +931,7 @@ impl Renderer {
             (indirect.buffer, indirect.offset) = self.pin_inline_control_page(
                 &mut encoder,
                 draw,
-                Self::raster_clip(draw).map(|(_, scissor)| scissor),
+                Self::raster_clip(draw, scopes).map(|(_, scissor)| scissor),
                 &indirect.buffer,
                 offset,
             )?;
@@ -1278,7 +1278,7 @@ impl Renderer {
         }
     }
 
-    fn raster_clip(draw: &Draw<'_>) -> Option<(Rect, Rect)> {
+    fn raster_clip(draw: &Draw<'_>, scopes: &[BufferMemory]) -> Option<(Rect, Rect)> {
         let selects_viewport = draw.pipeline.selects_viewport();
         let measuring = !draw.pipeline_statistics.is_empty();
         let v = draw.viewport;
@@ -1287,6 +1287,8 @@ impl Renderer {
         let bounds = draw.attachments().next().map(Image::bounds).or_else(|| {
             (!draw.pipeline.pixel_uavs.is_empty()
                 || !draw.pipeline.pixel_storage_textures.is_empty()
+                || !draw.occlusion_counts.is_empty()
+                || !scopes.is_empty()
                 || measuring)
                 .then(|| {
                     if selects_viewport {
@@ -1357,7 +1359,7 @@ impl Renderer {
         let selects_viewport = draw.pipeline.selects_viewport();
         let measuring = !draw.pipeline_statistics.is_empty();
         let v = draw.viewport;
-        let (bounds, scissor) = Self::raster_clip(draw)
+        let (bounds, scissor) = Self::raster_clip(draw, scopes)
             .map_or((None, None), |(bounds, scissor)| {
                 (Some(bounds), Some(scissor))
             });

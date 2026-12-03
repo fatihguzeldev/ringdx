@@ -1,9 +1,9 @@
 #[wasm_bindgen]
 impl Probe {
-    pub async fn verify_d3d11_occlusion(&mut self) -> Result<(), JsValue> {
+    pub async fn verify_d3d11_occlusion(&mut self, maps: &js_sys::Function) -> Result<(), JsValue> {
         use ringdx::{
             direct3d11::{
-                BufferBind, BufferDesc, BufferUsage, DepthStencilDesc, Device, Error, InputElement,
+                BufferBind, BufferDesc, BufferLayout, BufferUsage, DepthStencilDesc, Device, Error, InputElement,
                 RasterizerDesc, Texture2DDesc, TextureBind, TextureUsage,
             },
             dxgi::{AdapterDesc, Factory},
@@ -245,6 +245,37 @@ impl Probe {
         renderer.wait().await.map_err(js)?;
         if observe_query(renderer, || context.get_occlusion_predicate_data(&visible)).await? != Some(false) {
             return Err(js("reissued deferred predicate exposed its prior result"));
+        }
+
+        // The count and predicate are the draw's only outputs.
+        context.set_render_targets(None, None).map_err(js)?;
+        let count = device.create_occlusion_query().map_err(js)?;
+        let args = device.create_indirect_buffer(
+            BufferDesc { byte_width: 16, bind: BufferBind::UNORDERED_ACCESS, usage: BufferUsage::Default },
+            Some(BufferLayout::Structured { stride: 4 }),
+            Some(bytemuck::bytes_of(&[0u32, 1, 0, 0])),
+        ).map_err(js)?;
+        let output = device.create_buffer_unordered_access_view(&args, 0..1).map_err(js)?;
+        let produce = device.create_compute_shader(&modern_shader_bytes::compute_add_structured_word(3)).map_err(js)?;
+        context.set_compute_shader(Some(&produce)).map_err(js)?;
+        context.set_compute_unordered_access_view(0, Some(&output)).map_err(js)?;
+        context.dispatch(renderer, [1, 1, 1]).map_err(js)?;
+        context.set_compute_unordered_access_view(0, None).map_err(js)?;
+        let before = maps.call0(&JsValue::UNDEFINED)?;
+        let readbacks = renderer.statistics().readbacks;
+        context.begin_occlusion_query(&count).map_err(js)?;
+        context.begin_occlusion_predicate(&visible).map_err(js)?;
+        context.draw_instanced_indirect_with_readback(renderer, &args, 0).await.map_err(js)?;
+        context.end_occlusion_predicate(renderer, &visible).map_err(js)?;
+        context.end_occlusion_query(renderer, &count).map_err(js)?;
+        renderer.wait().await.map_err(js)?;
+        if renderer.statistics().readbacks != readbacks || maps.call0(&JsValue::UNDEFINED)? != before {
+            return Err(js("Targetless occlusion mapped indirect arguments or query progress"));
+        }
+        let samples = observe_query(renderer, || context.get_occlusion_query_data(&count)).await?;
+        let visible = observe_query(renderer, || context.get_occlusion_predicate_data(&visible)).await?;
+        if samples != Some(16) || visible != Some(true) {
+            return Err(js(format!("Targetless occlusion returned {samples:?} samples, predicate {visible:?}")));
         }
         Ok(())
     }

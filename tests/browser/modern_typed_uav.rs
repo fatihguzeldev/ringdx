@@ -613,8 +613,11 @@ impl Probe {
             width: 8192, height: 4097, mip_levels: 1, format: PixelFormat::Typed(TypedFormat::R32Uint),
             bind: TextureBind::UNORDERED_ACCESS, usage: TextureUsage::Default,
         };
-        let texture = device.create_texture_2d(desc_texture, None).map_err(js)?;
-        let image = device.create_texture_unordered_access_view(&texture, 0).map_err(js)?;
+        let texture = device.create_typeless_color_texture_2d(desc_texture, 39, 1, 1, None).map_err(js)?;
+        let image = device.create_texture_unordered_access_view_with_format(&texture, 0, 0..1,
+            Some(PixelFormat::Typed(TypedFormat::R32Uint))).map_err(js)?;
+        let float = device.create_texture_unordered_access_view_with_format(&texture, 0, 0..1,
+            Some(PixelFormat::Typed(TypedFormat::R32Float))).map_err(js)?;
         let result = device.create_buffer_unordered_access_view(&output, 0..4).map_err(js)?;
 
         let args = device.create_indirect_buffer(
@@ -669,6 +672,25 @@ impl Probe {
                 return Err(js(format!("Ordered texture atomics modified the wrong texels: {:?}", read.bytes())));
             }
             read.unmap().map_err(js)?;
+            if threads == 1 {
+                let before_maps = count_maps()?;
+                let readbacks = renderer.statistics().readbacks;
+                ctx.clear_texture_unordered_access_view_float(renderer, &float, [0.; 4]).map_err(js)?;
+                ctx.dispatch(renderer, [1, 1, 1]).map_err(js)?;
+                ctx.copy_texture_region(renderer, (&pixels, 0, [0, 0]), (&texture, 0, Some(Rect {
+                    left: 8191, top: row, right: 8192, bottom: row + 1,
+                }))).map_err(js)?;
+                renderer.wait().await.map_err(js)?;
+                if renderer.statistics().readbacks != readbacks || count_maps()? != before_maps {
+                    return Err(js("Typed UAV backing replacement used a CPU transfer"));
+                }
+                let read = ctx.map_texture_2d(renderer, &pixels, 0, 0, MapMode::Read).await.map_err(js)?;
+                let actual = u32::from_le_bytes(read.bytes().unwrap()[..4].try_into().unwrap());
+                if actual != 3 {
+                    return Err(js(format!("Ordered atomics updated retired typed backing: expected 3, got {actual}")));
+                }
+                read.unmap().map_err(js)?;
+            }
         }
         Ok(())
     }

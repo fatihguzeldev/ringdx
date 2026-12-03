@@ -3,7 +3,7 @@ use crate::{
     direct3d11::{
         Buffer, DepthStencilView, Error, ImmediateContext, Result, ShaderResourceView, Texture2D,
         Texture3D, TextureBox, TextureResource, VolumeData,
-        revision1::{ClearTarget, discard_allowed},
+        revision1::{ClearTarget, CopyIntent, DiscardKey, discard_allowed},
         texture::DeferredVolumeMapping,
     },
     graphics::{PixelFormat, Rect, Renderer, SignedRect},
@@ -39,7 +39,10 @@ impl DeferredContext {
         &mut self,
         mapping: DeferredVolumeMapping,
     ) -> Result<()> {
-        self.record_work(Work::Transfer(Transfer::DiscardVolume(mapping)))
+        let key = DiscardKey::volume(mapping.texture());
+        self.record_copy_intent(CopyIntent::Discard, key, |context| {
+            context.record_work(Work::Transfer(Transfer::DiscardVolume(mapping)))
+        })
     }
 
     pub fn copy_buffer(&mut self, destination: &Buffer, source: &Buffer) -> Result<()> {
@@ -215,7 +218,33 @@ impl DeferredContext {
         &mut self,
         resource: TextureResource,
     ) -> Result<()> {
-        self.record_work(Work::Transfer(Transfer::DiscardHint(resource)))
+        let key = DiscardKey::resource(&resource);
+        self.record_copy_intent(CopyIntent::Discard, key, |context| {
+            context.record_work(Work::Transfer(Transfer::DiscardHint(resource)))
+        })
+    }
+
+    pub(in crate::direct3d11) fn record_copy_intent(
+        &mut self,
+        intent: CopyIntent,
+        key: DiscardKey,
+        record: impl FnOnce(&mut Self) -> Result<()>,
+    ) -> Result<()> {
+        match intent {
+            CopyIntent::NoOverwrite if !self.discarded_transfers.contains(&key) => {
+                return Err(Error::INVALID_ARGUMENT);
+            }
+            CopyIntent::Discard => self
+                .discarded_transfers
+                .try_reserve(1)
+                .map_err(|_| Error::OUT_OF_MEMORY)?,
+            _ => {}
+        }
+        record(self)?;
+        if intent == CopyIntent::Discard {
+            self.discarded_transfers.insert(key);
+        }
+        Ok(())
     }
 
     pub fn update_buffer_region(

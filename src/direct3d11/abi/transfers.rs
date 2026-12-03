@@ -3,7 +3,10 @@ use super::{
     memory::{self, Arguments},
 };
 use crate::{
-    direct3d11::{Texture2D, TextureBox, TextureData, VolumeData},
+    direct3d11::{
+        Texture2D, TextureBox, TextureData, VolumeData,
+        revision1::{CopyIntent, DiscardKey},
+    },
     graphics::{PixelFormat, Rect, Renderer},
 };
 
@@ -48,6 +51,22 @@ impl Process {
                 }
             };
         }
+        macro_rules! submit_transfer {
+            ($intent:expr, $key:expr, $immediate:ident, $deferred:ident $(, $arg:expr)* $(,)?) => {
+                match context {
+                    Object::Immediate(ctx) => ctx.$immediate(renderer $(, $arg)*),
+                    Object::Deferred(ctx) => {
+                        let mut ctx = ctx.borrow_mut();
+                        if $intent == CopyIntent::Preserve {
+                            ctx.$deferred($($arg),*)
+                        } else {
+                            ctx.record_copy_intent($intent, $key, |ctx| ctx.$deferred($($arg),*))
+                        }
+                    }
+                    _ => unreachable!(),
+                }
+            };
+        }
         match method {
             ContextMethod::CopyResource => {
                 args.count(2)?;
@@ -67,7 +86,7 @@ impl Process {
                 }
             }
             ContextMethod::CopySubresourceRegion => {
-                transfer_arguments(args, 8, revision1)?;
+                let intent = transfer_arguments(args, 8, revision1)?;
                 let dest = self.get(host, args[0], Interface::Resource)?;
                 let src = self.get(host, args[5], Interface::Resource)?;
                 let region = region(host, args[7])?;
@@ -77,7 +96,12 @@ impl Process {
                             return Err(Error::INVALID_ARGUMENT);
                         }
                         let bytes = buffer_range(region, src.desc().byte_width)?;
-                        submit!(
+                        if bytes.is_empty() {
+                            return Ok(0);
+                        }
+                        submit_transfer!(
+                            intent,
+                            DiscardKey::buffer(&dst),
                             copy_buffer_region_impl,
                             copy_buffer_region_impl,
                             &dst,
@@ -96,7 +120,9 @@ impl Process {
                         let rect = region.map(rect_2d).transpose()?;
                         let dst = (&dst, dst_mip, dst_layer, [args.u32(2), args.u32(3)]);
                         let src = (&src, src_mip, src_layer, rect);
-                        submit!(
+                        submit_transfer!(
+                            intent,
+                            DiscardKey::texture(dst.0),
                             copy_texture_region_at_layer_impl,
                             copy_texture_region_at_layer_impl,
                             dst,
@@ -107,7 +133,9 @@ impl Process {
                     (Object::Texture3D(dst), Object::Texture3D(src)) => {
                         let dest = (&dst, args.u32(1), [args.u32(2), args.u32(3), args.u32(4)]);
                         let source = (&src, args.u32(6), region);
-                        submit!(
+                        submit_transfer!(
+                            intent,
+                            DiscardKey::volume(dest.0),
                             copy_texture_region_3d_impl,
                             copy_texture_region_3d_impl,
                             dest,
@@ -147,7 +175,7 @@ impl Process {
                 submit!(generate_mips, generate_mips, &view)?;
             }
             ContextMethod::UpdateSubresource => {
-                transfer_arguments(args, 6, revision1)?;
+                let intent = transfer_arguments(args, 6, revision1)?;
                 let dest = self.get(host, args[0], Interface::Resource)?;
                 let region = region(host, args[2])?;
                 let index = args.u32(1);
@@ -164,9 +192,18 @@ impl Process {
                         }
                         let data = memory::read_vec(host, args[3], range.len())?;
                         if region.is_none() {
-                            submit!(update_buffer_with_renderer, update_buffer, &buffer, &data)?;
+                            submit_transfer!(
+                                intent,
+                                DiscardKey::buffer(&buffer),
+                                update_buffer_with_renderer,
+                                update_buffer,
+                                &buffer,
+                                &data
+                            )?;
                         } else {
-                            submit!(
+                            submit_transfer!(
+                                intent,
+                                DiscardKey::buffer(&buffer),
                                 update_buffer_region_impl,
                                 update_buffer_region_impl,
                                 &buffer,
@@ -202,7 +239,9 @@ impl Process {
                             args[3],
                             transfer_span(texture.format(), [width, height, 1], row_pitch, 0)?,
                         )?;
-                        submit!(
+                        submit_transfer!(
+                            intent,
+                            DiscardKey::texture(&texture),
                             update_texture_2d_at_layer,
                             update_texture_2d_at_layer,
                             &texture,
@@ -252,7 +291,9 @@ impl Process {
                                 slice_pitch,
                             )?,
                         )?;
-                        submit!(
+                        submit_transfer!(
+                            intent,
+                            DiscardKey::volume(&texture),
                             update_texture_3d,
                             update_texture_3d,
                             &texture,
@@ -293,14 +334,14 @@ impl Process {
     }
 }
 
-fn transfer_arguments(args: Arguments<'_>, count: usize, revision1: bool) -> Result<()> {
+fn transfer_arguments(args: Arguments<'_>, count: usize, revision1: bool) -> Result<CopyIntent> {
     args.count(count + usize::from(revision1))?;
-    // Submission order protects earlier GPU users. A discard permits retaining the
-    // old bytes, so the region write leaves adjacent bytes and subresources alone.
-    if revision1 && !matches!(args.u32(count), 0..=2) {
-        return Err(Error::INVALID_ARGUMENT);
+    match if revision1 { args.u32(count) } else { 0 } {
+        0 => Ok(CopyIntent::Preserve),
+        1 => Ok(CopyIntent::NoOverwrite),
+        2 => Ok(CopyIntent::Discard),
+        _ => Err(Error::INVALID_ARGUMENT),
     }
-    Ok(())
 }
 
 fn subresource(texture: &Texture2D, index: u32) -> Result<[u32; 2]> {

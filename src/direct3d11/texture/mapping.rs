@@ -84,6 +84,10 @@ impl DeferredVolumeMapping {
         })
     }
 
+    pub(in crate::direct3d11) fn texture(&self) -> &Texture3D {
+        &self.texture
+    }
+
     pub(in crate::direct3d11) fn execute(
         &self,
         context: &ImmediateContext,

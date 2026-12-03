@@ -20,7 +20,7 @@ use crate::{
     },
     shaders::{ShaderStage, dxbc::ResourceStage},
 };
-use std::{ops::Range, rc::Rc};
+use std::{collections::HashSet, ops::Range, rc::Rc};
 
 mod transfers;
 use transfers::Transfer;
@@ -76,6 +76,7 @@ pub struct DeferredContext {
     context: ImmediateContext,
     snapshot: Option<Rc<Bindings>>,
     commands: Vec<Command>,
+    discarded_transfers: HashSet<super::revision1::DiscardKey>,
     open_predicates: Vec<OcclusionPredicate>,
     open_counted: Vec<OcclusionQuery>,
     open_stream_statistics: Vec<StreamOutputStatisticsQuery>,
@@ -112,6 +113,7 @@ impl Device {
             ),
             snapshot: None,
             commands: Vec::new(),
+            discarded_transfers: HashSet::new(),
             open_predicates: Vec::new(),
             open_counted: Vec::new(),
             open_stream_statistics: Vec::new(),
@@ -770,6 +772,7 @@ impl DeferredContext {
                 .drain(..)
                 .map(Command::EndTimestampDisjoint),
         );
+        self.discarded_transfers.clear();
         Ok(CommandList(Rc::new(Recording {
             device: self.context.device(),
             level: self.context.execution_feature_level(),

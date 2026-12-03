@@ -316,3 +316,118 @@ pub(super) fn discard_allowed(device: &Device, resource: &super::TextureResource
     }
     Ok(())
 }
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum CopyIntent {
+    Preserve,
+    NoOverwrite,
+    Discard,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) enum DiscardKey {
+    Buffer(u64),
+    Image(u64),
+    BackBuffer(usize, usize),
+}
+
+impl DiscardKey {
+    pub(super) fn buffer(buffer: &super::Buffer) -> Self {
+        Self::Buffer(buffer.1.memory.id())
+    }
+
+    pub(super) fn texture(texture: &super::Texture2D) -> Self {
+        if let super::TextureStorage::BackBuffer(buffer) = &texture.storage {
+            let (ordinal, owner) = buffer.native_owner();
+            Self::BackBuffer(owner.as_ptr().cast::<()>() as usize, ordinal)
+        } else {
+            Self::Image(texture.image().id())
+        }
+    }
+
+    pub(super) fn volume(texture: &super::Texture3D) -> Self {
+        Self::Image(texture.1.levels[0].id())
+    }
+
+    pub(super) fn resource(resource: &super::TextureResource) -> Self {
+        use super::TextureResource;
+        match resource {
+            TextureResource::Buffer(buffer) => Self::buffer(buffer),
+            TextureResource::Texture1D(texture) | TextureResource::Texture2D(texture) => {
+                Self::texture(texture)
+            }
+            TextureResource::Texture3D(texture) => Self::volume(texture),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        direct3d11::{BufferBind, BufferDesc, BufferUsage},
+        dxgi,
+        graphics::{Clear, Draw, RenderError},
+    };
+
+    struct Backend;
+
+    impl Renderer for Backend {
+        fn draw(&mut self, _: Draw<'_>) -> std::result::Result<(), RenderError> {
+            unreachable!()
+        }
+
+        fn clear(&mut self, _: Clear<'_>) -> std::result::Result<(), RenderError> {
+            unreachable!()
+        }
+    }
+
+    #[test]
+    fn deferred_no_overwrite_requires_discard_of_the_same_backing_in_this_list() {
+        let factory = dxgi::Factory::new(vec![dxgi::AdapterDesc::new(0)]).unwrap();
+        let device = Device::new(factory.enum_adapter(0).unwrap(), &Backend);
+        let mut deferred = device.create_deferred_context().unwrap();
+        let desc = BufferDesc {
+            byte_width: 16,
+            bind: BufferBind(0),
+            usage: BufferUsage::Default,
+        };
+        let buffer = device.create_buffer(desc, None).unwrap();
+        let other = device.create_buffer(desc, None).unwrap();
+        let key = DiscardKey::buffer(&buffer);
+        assert_eq!(
+            deferred.record_copy_intent(CopyIntent::NoOverwrite, key, |_| unreachable!()),
+            Err(Error::INVALID_ARGUMENT)
+        );
+        assert_eq!(
+            deferred.record_copy_intent(CopyIntent::Discard, key, |_| Err(Error::INVALID_CALL)),
+            Err(Error::INVALID_CALL)
+        );
+        assert_eq!(
+            deferred.record_copy_intent(CopyIntent::NoOverwrite, key, |_| unreachable!()),
+            Err(Error::INVALID_ARGUMENT)
+        );
+        deferred
+            .record_discard_hint(super::super::TextureResource::Buffer(other))
+            .unwrap();
+        assert_eq!(
+            deferred.record_copy_intent(CopyIntent::NoOverwrite, key, |_| unreachable!()),
+            Err(Error::INVALID_ARGUMENT)
+        );
+        deferred
+            .record_discard_hint(super::super::TextureResource::Buffer(buffer.clone()))
+            .unwrap();
+        deferred
+            .record_copy_intent(
+                CopyIntent::NoOverwrite,
+                DiscardKey::buffer(&buffer.clone()),
+                |context| context.update_buffer_region(&buffer, 4, &[1, 2, 3, 4]),
+            )
+            .unwrap();
+        deferred.finish_command_list_with_state(true).unwrap();
+        assert_eq!(
+            deferred.record_copy_intent(CopyIntent::NoOverwrite, key, |_| unreachable!()),
+            Err(Error::INVALID_ARGUMENT)
+        );
+    }
+}

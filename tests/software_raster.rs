@@ -157,6 +157,7 @@ fn software_fragment(primitive:SoftwarePrimitive, row:u32, tri:RasterTriangle, w
             "
 const SOFTWARE_INLINE_INDEXED = false;
 const SOFTWARE_INLINE_STRIP = true;
+fn inline_argument(slot: u32) -> u32 { return captured_arguments[slot]; }
 fn inline_index(row: u32) -> u32 { return row; }
 fn inline_cut() -> u32 { return 0u; }
 fn software_inline_inputs(vertex: vec2u, instance: u32) -> array<vec4u, 32> {

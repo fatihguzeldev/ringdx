@@ -804,6 +804,10 @@ impl Renderer {
                 let first_instance = words.nth(usize::from(draw.indices.is_some())).unwrap();
                 if first_vertex.checked_add(vertex_count).is_none()
                     || first_instance.checked_add(instances).is_none()
+                    || vertex_count != 0
+                        && instances != 0
+                        && renderer.uses_software_raster(draw, scopes, false)
+                        && !renderer.captured_fragment_fits(draw)
                 {
                     return renderer.render_inline_software_indirect(draw, arguments, key, scopes);
                 }
@@ -1629,8 +1633,7 @@ impl Renderer {
         }
         let (texture_limits, sampled_atlas) = self.raw_shader_textures(draw, raw_pull);
         textures::validate(draw, &texture_limits, self.features, sampled_atlas)?;
-        self.prepare_raster_buffer_srvs(draw, 0..2)?;
-        let storage_textures = self.prepare_pixel_textures(draw, textures::GROUP)?;
+        let storage_textures = self.pixel_texture_inputs(draw, textures::GROUP)?;
         let remap_ids = remap.and_then(|remap| remap.ids.as_ref());
         let storage_constants = uniforms::storage_bindings(
             draw.pipeline,
@@ -1643,6 +1646,8 @@ impl Renderer {
                 [inputs.atomic_buffer_count(), inputs.uniform_count()]
             }),
         )?;
+        self.prepare_raster_buffer_srvs(draw, 0..2)?;
+        self.realize_pixel_textures(storage_textures.as_ref())?;
         let counters = self.prepare_pixel_uavs(draw)?;
         let mut key = pipeline::Key::new(
             draw,

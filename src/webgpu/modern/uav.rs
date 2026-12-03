@@ -96,8 +96,8 @@ fn counter_views<'a>(
 }
 
 impl Renderer {
-    pub(in crate::webgpu) fn prepare_pixel_textures<'a>(
-        &mut self,
+    pub(in crate::webgpu) fn pixel_texture_inputs<'a>(
+        &self,
         draw: &Draw<'a>,
         group: u32,
     ) -> Result<Option<typed::Inputs<'a>>> {
@@ -106,11 +106,20 @@ impl Renderer {
         }
         let inputs = typed::Inputs::for_pixel(self, draw, group)?;
         inputs.validate_budget(self, 0, 0)?;
-        self.flush()?;
-        for plane in inputs.images() {
-            self.realize(plane, false)?;
-        }
         Ok(Some(inputs))
+    }
+
+    pub(in crate::webgpu) fn realize_pixel_textures(
+        &mut self,
+        inputs: Option<&typed::Inputs<'_>>,
+    ) -> Result<()> {
+        if let Some(inputs) = inputs {
+            self.flush()?;
+            for plane in inputs.images() {
+                self.realize(plane, false)?;
+            }
+        }
+        Ok(())
     }
 
     pub(in crate::webgpu) fn mark_pixel_textures(&mut self, draw: &Draw<'_>) {

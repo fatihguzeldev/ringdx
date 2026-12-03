@@ -1328,6 +1328,12 @@ impl Renderer {
         self.software_inline_mode(draw).is_some()
     }
 
+    pub(in crate::webgpu) fn captured_fragment_fits(&self, draw: &Draw<'_>) -> bool {
+        self.pixel_texture_inputs(draw, 1)
+            .and_then(|textures| fragment_binding_plan(&self.limits, draw, textures.as_ref(), None))
+            .is_ok()
+    }
+
     fn software_inline_mode(&self, draw: &Draw<'_>) -> Option<inline::Mode> {
         let Some(SoftwareStages { vertex, .. }) = &draw.pipeline.software else {
             return None;
@@ -1335,13 +1341,7 @@ impl Renderer {
         if draw.raster.fill == FillMode::Points {
             return None;
         }
-        let storage_textures = if draw.pipeline.pixel_storage_textures.is_empty() {
-            None
-        } else {
-            let inputs = typed::Inputs::for_pixel(self, draw, 1).ok()?;
-            inputs.validate_budget(self, 0, 0).ok()?;
-            Some(inputs)
-        };
+        let storage_textures = self.pixel_texture_inputs(draw, 1).ok()?;
         let vertex_constant_bytes = inline_vertex_constant_bytes(draw);
         if vertex_constant_bytes
             > self
@@ -1628,9 +1628,10 @@ impl Renderer {
             .software
             .as_ref()
             .ok_or(RenderError::Unsupported)?;
-        let storage_textures = self.prepare_pixel_textures(draw, 1)?;
+        let storage_textures = self.pixel_texture_inputs(draw, 1)?;
         let (constant_storage, buffer_arena) =
             fragment_binding_plan(&self.limits, draw, storage_textures.as_ref(), inline_mode)?;
+        self.realize_pixel_textures(storage_textures.as_ref())?;
         let arena = (buffer_arena[1] != PixelBufferArena::Direct)
             .then(|| self.software_buffer_arena(draw, buffer_arena[1] == PixelBufferArena::Paged))
             .transpose()?;

@@ -745,6 +745,35 @@ async function run() {
     GPUBuffer.prototype.mapAsync = dxgiMapAsync;
   }
   if (dxgiMaps !== 2) throw Error("DXGI output copy fixture expected just the explicit result map");
+  const flipCanvas = document.createElement("canvas");
+  flipCanvas.width = 4;
+  flipCanvas.height = 2;
+  const flipCapture = new OffscreenCanvas(4, 2).getContext("2d");
+  const flipFrames = [
+    [10, 20, 30, 40, 50, 60, 70, 80],
+    [10, 10, 217, 30, 193, 50, 60, 70],
+  ];
+  let observedFlips = 0;
+  GPUBuffer.prototype.mapAsync = function (...args) {
+    dxgiMaps++;
+    return dxgiMapAsync.apply(this, args);
+  };
+  try {
+    await verify(candidate, "verify_dxgi_flip_present1", flipCanvas, (frame) => {
+      flipCapture.drawImage(flipCanvas, 0, 0);
+      const pixels = flipCapture.getImageData(0, 0, 4, 2).data;
+      const reds = flipFrames[frame];
+      if (pixels.some((value, index) => value !== [reds[index >> 2], 0, 0, 255][index % 4])) {
+        throw Error(`DXGI flip frame ${frame} had incorrect scroll/dirty pixels ${pixels}`);
+      }
+      observedFlips++;
+    }, () => dxgiMaps);
+  } finally {
+    GPUBuffer.prototype.mapAsync = dxgiMapAsync;
+  }
+  if (observedFlips !== flipFrames.length || dxgiMaps !== 2) {
+    throw Error("DXGI flip fixture missed the frame or performed a readback");
+  }
   await verifyModernD3d11(candidate);
   const displayCanvas = document.createElement("canvas");
   displayCanvas.width = 2;

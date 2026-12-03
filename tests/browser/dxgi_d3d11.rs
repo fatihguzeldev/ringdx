@@ -1,5 +1,20 @@
 #[wasm_bindgen]
 impl Probe {
+    pub async fn verify_dxgi_flip_present1(
+        &mut self,
+        canvas: web_sys::HtmlCanvasElement,
+        capture: &js_sys::Function,
+        maps: &js_sys::Function,
+    ) -> Result<(), JsValue> {
+        let window = 1703;
+        self.renderer
+            .register_present_window(window, canvas)
+            .map_err(js)?;
+        let result = verify_flip_present1(&mut self.renderer, window, capture, maps).await;
+        let retired = self.renderer.unregister_present_window(window).map_err(js);
+        result.and(retired)
+    }
+
     pub async fn verify_dxgi_output_copy(&mut self, maps: &js_sys::Function) -> Result<(), JsValue> {
         use ringdx::graphics::{Clear, Image, Rect, Renderer as _};
 
@@ -724,4 +739,126 @@ async fn verify_swap_chain_shader_input(
         capture.call1(&JsValue::NULL, &JsValue::from_f64(frame))?;
     }
     Ok(())
+}
+
+async fn verify_flip_present1(
+    renderer: &mut Renderer,
+    window: u64,
+    capture: &js_sys::Function,
+    maps: &js_sys::Function,
+) -> Result<(), JsValue> {
+    use ringdx::{
+        direct3d11, dxgi,
+        graphics::{Rect, Renderer as _},
+    };
+    let factory = dxgi::Factory::new(vec![dxgi::AdapterDesc::new(7)]).map_err(js)?;
+    let device = direct3d11::Device::new(factory.enum_adapter(0).map_err(js)?, renderer);
+    let context = device.immediate_context();
+    let mut chain = factory
+        .create_swap_chain(
+            device.dxgi_device(),
+            renderer,
+            dxgi::SwapChainDesc {
+                width: 4,
+                height: 2,
+                format: PixelFormat::Abgr8888,
+                buffer_count: 3,
+                effect: dxgi::SwapEffect::FlipSequential,
+                output: dxgi::Output::Window {
+                    handle: window,
+                    extent: [4, 2],
+                },
+            },
+        )
+        .await
+        .map_err(js)?;
+    let buffer = chain.get_buffer(0).map_err(js)?;
+    let texture = device
+        .texture_from_back_buffer(buffer.clone())
+        .map_err(js)?;
+    let source = |colors: [u8; 8]| {
+        let pixels: [[u8; 4]; 8] = colors.map(|red| [red, 0, 0, 255]);
+        device
+            .create_texture_2d(
+                direct3d11::Texture2DDesc {
+                    width: 4,
+                    height: 2,
+                    mip_levels: 1,
+                    format: PixelFormat::Abgr8888,
+                    bind: direct3d11::TextureBind::SHADER_RESOURCE,
+                    usage: direct3d11::TextureUsage::Immutable,
+                },
+                Some(&[direct3d11::TextureData {
+                    bytes: pixels.as_flattened(),
+                    row_pitch: 16,
+                }]),
+            )
+            .map_err(js)
+    };
+    let initial = source([10, 20, 30, 40, 50, 60, 70, 80])?;
+    let update = source([0, 0, 217, 0, 193, 0, 0, 0])?;
+    let before = maps.call0(&JsValue::UNDEFINED)?;
+    let readbacks = renderer.statistics().readbacks;
+    let storage = buffer.storage_id();
+    context
+        .copy_texture_region(renderer, (&texture, 0, [0; 2]), (&initial, 0, None))
+        .map_err(js)?;
+    chain.present(renderer, 1, 0).await.map_err(js)?;
+    if storage == buffer.storage_id() {
+        return Err(js("DXGI flip did not rotate the stable buffer view"));
+    }
+    wait_for_flip_canvas(renderer, window).await?;
+    capture.call1(&JsValue::UNDEFINED, &JsValue::from_f64(0.))?;
+    context
+        .copy_texture_region(renderer, (&texture, 0, [0; 2]), (&update, 0, None))
+        .map_err(js)?;
+    let params = dxgi::PresentParameters {
+        dirty: &[
+            Rect {
+                left: 2,
+                top: 0,
+                right: 3,
+                bottom: 1,
+            },
+            Rect {
+                left: 0,
+                top: 1,
+                right: 1,
+                bottom: 2,
+            },
+        ],
+        scroll: Some(dxgi::PresentScroll {
+            destination: Rect {
+                left: 1,
+                top: 0,
+                right: 4,
+                bottom: 2,
+            },
+            offset: [1, 0],
+        }),
+    };
+    chain
+        .present1(renderer, 1, dxgi::PRESENT_TEST, params)
+        .await
+        .map_err(js)?;
+    if chain.present_count() != 1 {
+        return Err(js("DXGI_PRESENT_TEST accepted a frame"));
+    }
+    chain.present1(renderer, 1, 0, params).await.map_err(js)?;
+    wait_for_flip_canvas(renderer, window).await?;
+    capture.call1(&JsValue::UNDEFINED, &JsValue::from_f64(1.))?;
+    if renderer.statistics().readbacks != readbacks || maps.call0(&JsValue::UNDEFINED)? != before {
+        return Err(js("DXGI incremental flip performed a hidden readback"));
+    }
+    Ok(())
+}
+
+async fn wait_for_flip_canvas(renderer: &mut Renderer, window: u64) -> Result<(), JsValue> {
+    use ringdx::graphics::Renderer as _;
+    let tick = renderer
+        .with_present_window(window, 0, |renderer| renderer.next_display_refresh(2))
+        .map_err(js)?
+        .ok_or_else(|| js("DXGI flip fixture lost its virtual compositor clock"))?;
+    tick.wait().await;
+    renderer.wait().await.map_err(js)
 }

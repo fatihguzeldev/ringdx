@@ -10,6 +10,7 @@ fn ordered_consume_primitive(primitive: SoftwarePrimitive, row: u32, lane: u32) 
     let count = size.x * size.y;
     storageBarrier();
     software_publish_image_writes();
+    software_select_layer(row);
     var samples = 0u;
     for (var base = 0u; base < count; base += ORDERED_RASTER_LANES) {
         let index = base + lane;

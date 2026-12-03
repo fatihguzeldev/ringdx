@@ -1,9 +1,7 @@
-@group(0) @binding(3) var<storage, read_write> target_depth: array<u32>;
-
 fn software_read_depth(offset: u32, format: u32, words: u32) -> RasterDepthStencilSample {
-    let raw = target_depth[offset];
+    let raw = read_depth_word(offset);
     if words == 2u {
-        return RasterDepthStencilSample(raw, target_depth[offset + 1u] & 255u);
+        return RasterDepthStencilSample(raw, read_depth_word(offset + 1u) & 255u);
     }
     let packed_stencil = format == RASTER_DEPTH_D24;
     return RasterDepthStencilSample(
@@ -13,7 +11,6 @@ fn software_read_depth(offset: u32, format: u32, words: u32) -> RasterDepthStenc
 }
 
 fn software_write_depth(offset: u32, format: u32, words: u32, value: RasterDepthStencilSample) {
-    target_depth[offset] = value.depth
-        | select(0u, value.stencil << 24u, format == RASTER_DEPTH_D24);
-    if words == 2u { target_depth[offset + 1u] = value.stencil; }
+    write_depth_word(offset, value.depth | select(0u, value.stencil << 24u, format == RASTER_DEPTH_D24));
+    if words == 2u { write_depth_word(offset + 1u, value.stencil); }
 }

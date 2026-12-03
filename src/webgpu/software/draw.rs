@@ -1,7 +1,10 @@
-use super::region;
 use super::{
     COLOR, ColorLayout, Kind, OUTPUT, PackedSurface, RASTER, depth_kind, depth_words, encode,
     kernel, uniform,
+};
+use super::{
+    attachment_arena::{AttachmentArena, AttachmentSource},
+    native_depth, region,
 };
 use crate::{
     graphics::{
@@ -56,6 +59,7 @@ const PRIMITIVE_PAGE_HEADER_BYTES: u32 = 16;
 const STATISTIC_BYTES: u32 =
     (crate::graphics::PipelineStatistics::SIZE as u32).next_multiple_of(16);
 
+const ORDERED_ATTACHMENT_BINDING: u32 = 12;
 const INLINE_PACKET_BYTES: u32 = 20;
 const INLINE_CONTROL_PAGE_BYTES: u64 = (PRIMITIVE_PAGE_HEADER_BYTES
     + STATISTIC_BYTES
@@ -145,6 +149,7 @@ struct ProgramKey {
     forced_samples: u32,
     logic: bool,
     ordered_vertices: bool,
+    ordered_attachments: bool,
     inline_vertex: Option<inline::Mode>,
     shared_depth: bool,
     shared_tessellation: bool,
@@ -698,16 +703,33 @@ fn software_region(index: u32) -> SoftwareRegion {{ return draw_regions[index]; 
         {
             let register = output.location;
             let component = output.mask.trailing_zeros();
-            format!(
-                "fn software_accepts_layer(row: u32) -> bool {{
+            if key.ordered_attachments {
+                format!(
+                    "
+fn software_accepts_layer(row: u32) -> bool {{ return true; }}
+fn software_select_layer(row: u32) {{
+    let index = software_vertex(row, 0u, {register}u)[{component}u];
+    let count = draw_params.output_layer >> 16u;
+    ordered_layer_base = select(index, 0u, index >= count) * draw_params.ordered_attachment.x;
+}}"
+                )
+            } else {
+                format!(
+                    "
+fn software_accepts_layer(row: u32) -> bool {{
     let count = draw_params.output_layer >> 16u;
     if count == 0u || software_measure_clipping() {{ return true; }}
     let index = software_vertex(row, 0u, {register}u)[{component}u];
     return select(index, 0u, index >= count) == (draw_params.output_layer & 65535u);
-}}"
-            )
+}}
+fn software_select_layer(row: u32) {{}}"
+                )
+            }
         } else {
-            "fn software_accepts_layer(row: u32) -> bool { return true; }".to_owned()
+            "
+fn software_accepts_layer(row: u32) -> bool { return true; }
+fn software_select_layer(row: u32) {}"
+                .to_owned()
         };
         let mut resident_source = None;
         let empty_pixel = key.ordered_vertices.then(Shader::empty_pixel);
@@ -1062,7 +1084,7 @@ fn software_fragment(primitive:SoftwarePrimitive, row:u32, triangle:RasterTriang
                         )
                 })
             });
-            let barrier = if native_storage || ordered_atomics {
+            let barrier = if native_storage || ordered_atomics || key.ordered_attachments {
                 "textureBarrier();"
             } else {
                 ""
@@ -1148,30 +1170,37 @@ fn software_fragment(primitive:SoftwarePrimitive, row:u32, triangle:RasterTriang
              }
              fn software_write_color(attachment: SoftwareColorTarget, sample: u32, value: vec4<u32>) {}"
         };
-        let depth_source = include_str!("draw/depth_attachment.wgsl");
-        let depth_attachment = if key.shared_depth {
-            std::borrow::Cow::Owned(
-                depth_source
-                    .replace(
-                        "@group(0) @binding(3) var<storage, read_write> target_depth: array<u32>;",
-                        "",
-                    )
-                    .replace("target_depth[", "target_color["),
-            )
-        } else if key.depth_attachment {
-            std::borrow::Cow::Borrowed(depth_source)
+        let depth_attachment = if key.shared_depth || key.depth_attachment {
+            include_str!("draw/depth_attachment.wgsl")
         } else {
-            std::borrow::Cow::Borrowed(
-                "fn software_read_depth(offset: u32, format: u32, words: u32) -> RasterDepthStencilSample {
-                    return RasterDepthStencilSample(0u, 0u);
-                 }
-                 fn software_write_depth(offset: u32, format: u32, words: u32, value: RasterDepthStencilSample) {}",
-            )
+            "fn software_read_depth(offset: u32, format: u32, words: u32) -> RasterDepthStencilSample {
+                return RasterDepthStencilSample(0u, 0u);
+             }
+             fn software_write_depth(offset: u32, format: u32, words: u32, value: RasterDepthStencilSample) {}"
+        };
+        let attachment_words = if key.ordered_attachments {
+            include_str!("draw/ordered_attachments.wgsl").to_owned()
+        } else {
+            let mut source = String::new();
+            if key.color_attachment || key.shared_depth {
+                source.push_str(include_str!("draw/color_words.wgsl"));
+            }
+            if key.shared_depth {
+                source.push_str(
+                    "
+fn read_depth_word(word: u32) -> u32 { return read_color_word(word); }
+fn write_depth_word(word: u32, value: u32) { write_color_word(word, value); }",
+                );
+            } else if key.depth_attachment {
+                source.push_str(include_str!("draw/depth_words.wgsl"));
+            }
+            source
         };
         let source = [
             raster_core.as_ref(),
             color_attachment,
-            depth_attachment.as_ref(),
+            depth_attachment,
+            &attachment_words,
             OUTPUT,
             COLOR,
             &fragment,
@@ -1231,6 +1260,14 @@ fn software_fragment(primitive:SoftwarePrimitive, row:u32, triangle:RasterTriang
                     "if shared_read_vertices { return shared_vertex(min(corner, SOFTWARE_CORNERS - 1u), slot); }
                      return resident_vertices[min(corner, SOFTWARE_CORNERS - 1u)][slot];",
                 )
+        } else {
+            source
+        };
+        let source = if key.ordered_attachments {
+            source.replace(
+                "targets: array<SoftwareColorTarget, SOFTWARE_COLOR_SLOTS>,",
+                "targets: array<SoftwareColorTarget, SOFTWARE_COLOR_SLOTS>, ordered_attachment: vec4u,",
+            )
         } else {
             source
         };
@@ -1313,6 +1350,18 @@ struct ColorTarget<'a> {
     offset: u64,
     layout: ColorLayout,
     mask: u8,
+}
+
+struct OrderedLayer<'a> {
+    colors: ColorBindings<'a>,
+    depth: Option<native_depth::Depth<'a>>,
+    depth_words: Option<AttachmentWords>,
+}
+
+struct OrderedAttachments<'a> {
+    arena: AttachmentArena,
+    params: [u32; 4],
+    layers: Vec<OrderedLayer<'a>>,
 }
 
 struct ColorBindings<'a> {
@@ -1451,6 +1500,7 @@ impl Renderer {
         layouts: [Option<ColorLayout>; COLOR_TARGET_SLOTS],
         scissor: Rect,
         share_depth: bool,
+        stage_rows: bool,
     ) -> Result<ColorBindings<'a>> {
         let mut first = None;
         let mut rest = Vec::new();
@@ -1501,40 +1551,41 @@ impl Renderer {
         } else {
             0
         };
-        let combined = if !rest.is_empty() || share_depth {
-            let budget = self
-                .limits
-                .max_storage_buffer_binding_size
-                .min(self.limits.max_buffer_size);
-            row_count = u64::from(row_count).min(budget / (row_bytes + depth_bytes)) as u32;
-            if row_count == 0 {
-                return Err(RenderError::OutOfMemory);
-            }
-            let mut bytes = u64::from(row_count) * depth_bytes;
-            for (_, target) in first.iter_mut().chain(&mut rest) {
-                target.offset = bytes;
-                bytes += u64::from(row_count) * target.row_bytes;
-            }
-            let cache = &mut self.software.draw.combined_color;
-            if let Some(scratch) = cache.as_ref().filter(|scratch| scratch.size() >= bytes) {
-                Some(scratch.clone())
-            } else {
-                let scratch = self.device.create_buffer(&wgpu::BufferDescriptor {
-                    label: Some("Direct3D software color target staging"),
-                    size: bytes,
-                    usage: wgpu::BufferUsages::STORAGE
-                        | wgpu::BufferUsages::COPY_SRC
-                        | wgpu::BufferUsages::COPY_DST,
-                    mapped_at_creation: false,
-                });
-                if bytes <= 16 * 1024 * 1024 {
-                    *cache = Some(scratch.clone());
+        let combined =
+            if stage_rows && scissor.top < scissor.bottom && (!rest.is_empty() || share_depth) {
+                let budget = self
+                    .limits
+                    .max_storage_buffer_binding_size
+                    .min(self.limits.max_buffer_size);
+                row_count = u64::from(row_count).min(budget / (row_bytes + depth_bytes)) as u32;
+                if row_count == 0 {
+                    return Err(RenderError::OutOfMemory);
                 }
-                Some(scratch)
-            }
-        } else {
-            None
-        };
+                let mut bytes = u64::from(row_count) * depth_bytes;
+                for (_, target) in first.iter_mut().chain(&mut rest) {
+                    target.offset = bytes;
+                    bytes += u64::from(row_count) * target.row_bytes;
+                }
+                let cache = &mut self.software.draw.combined_color;
+                if let Some(scratch) = cache.as_ref().filter(|scratch| scratch.size() >= bytes) {
+                    Some(scratch.clone())
+                } else {
+                    let scratch = self.device.create_buffer(&wgpu::BufferDescriptor {
+                        label: Some("Direct3D software color target staging"),
+                        size: bytes,
+                        usage: wgpu::BufferUsages::STORAGE
+                            | wgpu::BufferUsages::COPY_SRC
+                            | wgpu::BufferUsages::COPY_DST,
+                        mapped_at_creation: false,
+                    });
+                    if bytes <= 16 * 1024 * 1024 {
+                        *cache = Some(scratch.clone());
+                    }
+                    Some(scratch)
+                }
+            } else {
+                None
+            };
         Ok(ColorBindings {
             first,
             rest,
@@ -1542,6 +1593,98 @@ impl Renderer {
             staged_depth: share_depth.then_some(depth_bytes),
             row_count,
         })
+    }
+
+    fn ordered_attachments<'a>(
+        &mut self,
+        draw: &Draw<'a>,
+        layouts: [Option<ColorLayout>; COLOR_TARGET_SLOTS],
+        scissor: Rect,
+        (colors, depth): (&mut ColorBindings<'a>, Option<&AttachmentWords>),
+        layer_count: u32,
+        write_depth: bool,
+    ) -> Result<OrderedAttachments<'a>> {
+        let mut layers = Vec::new();
+        for layer in 1..layer_count {
+            let view = draw.render_layers.select(layer);
+            let bindings = Draw {
+                targets: view.targets,
+                depth: view.depth,
+                range: draw.range.clone(),
+                instances: draw.instances.clone(),
+                raster: draw.raster.clone(),
+                ..*draw
+            };
+            let colors = self.software_color_bindings(&bindings, layouts, scissor, false, false)?;
+            let (depth, depth_words) = self.software_depth_binding(bindings.depth)?;
+            layers.push(OrderedLayer {
+                colors,
+                depth,
+                depth_words,
+            });
+        }
+        let rows = scissor.top..scissor.bottom;
+        let color_count = colors.targets().count();
+        let depth_count = usize::from(depth.is_some());
+        let mut sources = Vec::with_capacity((color_count + depth_count) * layer_count as usize);
+        for (color, depth) in std::iter::once((&*colors, depth)).chain(
+            layers
+                .iter()
+                .map(|layer| (&layer.colors, layer.depth_words.as_ref())),
+        ) {
+            sources.extend(color.targets().map(|(_, target)| AttachmentSource {
+                surface: target.words.0.as_ref(),
+                rows: rows.clone(),
+                writable: true,
+            }));
+            sources.extend(depth.map(|depth| AttachmentSource {
+                surface: depth.0.as_ref(),
+                rows: rows.clone(),
+                writable: write_depth,
+            }));
+        }
+        let arena = AttachmentArena::prepare(self, &sources)?;
+        let layer_stride = arena
+            .bases
+            .get(color_count + depth_count)
+            .copied()
+            .unwrap_or(0);
+        let depth_base = if depth_count != 0 {
+            arena.bases[color_count]
+        } else {
+            0
+        };
+        for ((_, color), base) in colors
+            .first
+            .iter_mut()
+            .chain(&mut colors.rest)
+            .zip(&arena.bases)
+        {
+            color.offset = u64::from(*base) * 4;
+        }
+        Ok(OrderedAttachments {
+            params: [layer_stride, depth_base, arena.shifts[0], arena.shifts[1]],
+            arena,
+            layers,
+        })
+    }
+
+    fn software_depth_binding<'a>(
+        &mut self,
+        depth: Option<&'a Image>,
+    ) -> Result<(Option<native_depth::Depth<'a>>, Option<AttachmentWords>)> {
+        let native = match depth {
+            Some(image) if !self.uses_packed_samples(image) => {
+                Some(self.software_native_depth(image)?)
+            }
+            _ => None,
+        };
+        let words = match (&native, depth) {
+            (Some(native), _) => Some(AttachmentWords(native.packed.clone())),
+            (None, Some(image)) => Some(AttachmentWords(self.packed_surface(image)?)),
+            _ => None,
+        };
+        Ok((native, words))
     }
 
     fn resident_mesh_group_limit(&self, workspace_bytes: u64) -> u32 {
@@ -2055,12 +2198,62 @@ impl Renderer {
             .software
             .as_ref()
             .ok_or(RenderError::Unsupported)?;
-        let storage_textures = match inline_plan {
+        let mut storage_textures = match inline_plan {
             Some((_, inputs)) => inputs,
             None => self.captured_fragment_inputs(draw)?,
         };
-        let (constant_storage, buffer_arena, packed_uavs) =
+        let mut binding_plan =
             fragment_binding_plan(&self.limits, draw, storage_textures.as_ref(), inline_mode)?;
+        let shared_depth = binding_plan.0.shared_depth;
+        let ordered_layers =
+            if ordered_vertices && draw.raster_enabled && routes_output_layers(draw) {
+                draw.render_layers.layer_count().max(1)
+            } else {
+                1
+            };
+        let mut colors = self.software_color_bindings(
+            draw,
+            color_layouts,
+            scissor,
+            shared_depth,
+            ordered_layers == 1,
+        )?;
+        let (native_depth, depth) = self.software_depth_binding(draw.depth)?;
+        let stencil_write = draw
+            .raster
+            .stencil
+            .into_iter()
+            .chain(draw.raster.ccw_stencil)
+            .any(StencilState::writes);
+        let nonempty_scissor = scissor.left < scissor.right && scissor.top < scissor.bottom;
+        let physical_windows = nonempty_scissor
+            && colors.tile(scissor, depth.as_ref(), scissor.top).bottom < scissor.bottom;
+        let needs_ordered_attachments = ordered_vertices
+            && draw.raster_enabled
+            && nonempty_scissor
+            && (has_color_attachment(draw) || draw.depth.is_some())
+            && (ordered_layers > 1 || physical_windows);
+        if needs_ordered_attachments {
+            if !AttachmentArena::supported(self) {
+                return Err(RenderError::Unsupported);
+            }
+            let limit = self.limits.max_storage_textures_per_shader_stage;
+            if storage_textures
+                .as_ref()
+                .map_or(0, typed::Inputs::storage_texture_count)
+                >= limit
+            {
+                let inputs = typed::Inputs::for_pixel_fallback(self, draw, 1, |inputs| {
+                    inputs.storage_texture_count() < limit
+                        && fragment_binding_plan(&self.limits, draw, Some(inputs), inline_mode)
+                            .is_ok()
+                })?;
+                binding_plan =
+                    fragment_binding_plan(&self.limits, draw, Some(&inputs), inline_mode)?;
+                storage_textures = Some(inputs);
+            }
+        }
+        let (constant_storage, buffer_arena, packed_uavs) = binding_plan;
         self.realize_pixel_textures(storage_textures.as_ref())?;
         let arena = (buffer_arena[1] != PixelBufferArena::Direct)
             .then(|| {
@@ -2109,12 +2302,28 @@ impl Renderer {
         let resident_stages = resident_raster_stages(draw, inline_mode);
         let tessellation = draw.tessellation.filter(|_| resident_stages.is_some());
         let geometry = draw.geometry.filter(|_| resident_stages.is_some());
-        let shared_depth = constant_storage.shared_depth;
+        let ordered_attachments = if needs_ordered_attachments {
+            Some(self.ordered_attachments(
+                draw,
+                color_layouts,
+                scissor,
+                (&mut colors, depth.as_ref()),
+                ordered_layers,
+                draw.raster.depth_write || stencil_write,
+            )?)
+        } else {
+            None
+        };
+        let shared_depth = shared_depth && !needs_ordered_attachments;
+        let output_layer = if needs_ordered_attachments {
+            [ordered_layers, 0]
+        } else {
+            output_layer
+        };
         let ordered_atomics = storage_layout.is_some_and(|layout| layout.uses_ordered_atomics());
         let serial =
             ordered_vertices || draw.pipeline.requires_serial_pixel_fences() || ordered_atomics;
-        let limit_serial_tile =
-            serial && (!ordered_vertices || ordered_raster_lanes(draw, ordered_atomics) == 1);
+        let limit_serial_tile = serial && !ordered_vertices;
         let shared = self.shared_tessellation_work(draw, inline_mode, scissor, serial);
         let key = ProgramKey {
             pipeline: Rc::as_ptr(draw.pipeline),
@@ -2123,6 +2332,7 @@ impl Renderer {
             forced_samples: draw.raster.forced_sample_count,
             logic: draw.raster.logic_op.is_some(),
             ordered_vertices,
+            ordered_attachments: needs_ordered_attachments,
             storage_layout,
             buffer_arena,
             packed_uavs: packed_uavs.as_ref().map(|plan| plan.layout),
@@ -2255,28 +2465,10 @@ impl Renderer {
                 )
             })
             .transpose()?;
-        let colors = self.software_color_bindings(draw, color_layouts, scissor, shared_depth)?;
         let regions = draw
             .pipeline
             .selects_viewport()
             .then(|| uniform(&self.device, region::words(draw, scissor).as_flattened()));
-        let native_depth = match draw.depth {
-            Some(image) if !self.uses_packed_samples(image) => {
-                Some(self.software_native_depth(image)?)
-            }
-            _ => None,
-        };
-        let depth = match (&native_depth, draw.depth) {
-            (Some(native), _) => Some(AttachmentWords(native.packed.clone())),
-            (None, Some(image)) => Some(AttachmentWords(self.packed_surface(image)?)),
-            _ => None,
-        };
-        let stencil_write = draw
-            .raster
-            .stencil
-            .into_iter()
-            .chain(draw.raster.ccw_stencil)
-            .any(StencilState::writes);
         let depth_copy_back = depth
             .as_ref()
             .filter(|_| draw.raster.depth_write || stencil_write);
@@ -2368,6 +2560,11 @@ impl Renderer {
         let height = scissor.bottom - scissor.top;
         let width = scissor.right.saturating_sub(scissor.left);
         let tile = |top| {
+            if needs_ordered_attachments
+                || ordered_vertices && (!draw.raster_enabled || !nonempty_scissor)
+            {
+                return scissor;
+            }
             let mut tile = colors.tile(scissor, depth.as_ref(), top);
             if limit_serial_tile {
                 let rows = (SERIAL_TILE_PIXELS / width.max(1)).max(1);
@@ -2633,7 +2830,17 @@ impl Renderer {
         if let Some(native) = &native_depth {
             native.read(&mut self.software.native_depth, &self.device, &mut encoder);
         }
-        if !paged {
+        if let Some(ordered) = &ordered_attachments {
+            for layer in &ordered.layers {
+                layer
+                    .colors
+                    .read(&mut self.software.native, &self.device, &mut encoder);
+                if let Some(depth) = &layer.depth {
+                    depth.read(&mut self.software.native_depth, &self.device, &mut encoder);
+                }
+            }
+            ordered.arena.transfer(&mut encoder, true);
+        } else if !paged {
             colors.stage_rows(&mut encoder, depth.as_ref(), scissor, true);
         }
         let mut first = 0;
@@ -2738,8 +2945,12 @@ impl Renderer {
             };
             let configuration = |tile: Rect| {
                 let rows = [
-                    colors.binding(tile.top).map_or(0, |(_, row)| row),
-                    if shared_depth {
+                    if needs_ordered_attachments {
+                        scissor.top
+                    } else {
+                        colors.binding(tile.top).map_or(0, |(_, row)| row)
+                    },
+                    if shared_depth || needs_ordered_attachments {
                         tile.top
                     } else {
                         depth.as_ref().map_or(0, |depth| depth.at(tile.top).1)
@@ -2778,7 +2989,12 @@ impl Renderer {
                             primitive_source,
                             units,
                         ],
-                        (&colors, rows, output_layer),
+                        (
+                            &colors,
+                            rows,
+                            output_layer,
+                            ordered_attachments.as_ref().map(|ordered| ordered.params),
+                        ),
                     ),
                 )
             };
@@ -2800,7 +3016,7 @@ impl Renderer {
                         .copied(),
                     inline_constants.iter().flatten(),
                     regions.as_ref(),
-                    inline.as_ref(),
+                    (inline.as_ref(), None),
                 );
                 if let Some(resources) = &statistics_resources {
                     pass.set_bind_group(1, &resources.group, &[]);
@@ -2853,7 +3069,7 @@ impl Renderer {
                             [(1, &primitive_page), (4, config)].into_iter(),
                             inline_constants.iter().flatten().filter(|_| phase == 0),
                             None,
-                            inline.as_ref().filter(|_| phase == 0),
+                            (inline.as_ref().filter(|_| phase == 0), None),
                         );
                         if phase == 0
                             && let Some(resources) = &shared_resources
@@ -2866,8 +3082,8 @@ impl Renderer {
                 let mut pass = encoder.begin_compute_pass(&Default::default());
                 let buffers = [
                     (1, Some(&primitive_page)),
-                    (2, color_words),
-                    (3, depth_words),
+                    (2, color_words.filter(|_| !needs_ordered_attachments)),
+                    (3, depth_words.filter(|_| !needs_ordered_attachments)),
                     (4, Some(config)),
                     (0, (!inline_vertex).then_some(output)),
                 ]
@@ -2880,7 +3096,12 @@ impl Renderer {
                     buffers,
                     pixel_constants.iter(),
                     regions.as_ref(),
-                    inline.as_ref(),
+                    (
+                        inline.as_ref(),
+                        ordered_attachments
+                            .as_ref()
+                            .map(|ordered| &ordered.arena.view),
+                    ),
                 );
                 if let Some(resources) = &fragment_resources {
                     pass.set_bind_group(1, &resources.group, &[]);
@@ -2901,7 +3122,23 @@ impl Renderer {
             }
             first += page_units;
         }
-        if !paged {
+        if let Some(ordered) = &ordered_attachments {
+            ordered.arena.transfer(&mut encoder, false);
+            for layer in &ordered.layers {
+                layer
+                    .colors
+                    .write(&mut self.software.native, &self.device, &mut encoder);
+                if let Some(depth) = &layer.depth {
+                    depth.write(
+                        &mut self.software.native_depth,
+                        &self.device,
+                        &mut encoder,
+                        draw.raster.depth_write,
+                        stencil_write,
+                    );
+                }
+            }
+        } else if !paged {
             colors.stage_rows(&mut encoder, depth_copy_back, scissor, false);
         }
         colors.write(&mut self.software.native, &self.device, &mut encoder);
@@ -3013,7 +3250,7 @@ fn bind<'a>(
     buffers: impl Iterator<Item = (u32, &'a wgpu::Buffer)>,
     constants: impl Iterator<Item = &'a (u32, u64, wgpu::Buffer)>,
     regions: Option<&wgpu::Buffer>,
-    inline: Option<&inline::DrawBindings>,
+    (inline, attachments): (Option<&inline::DrawBindings>, Option<&wgpu::TextureView>),
 ) {
     let mut entries = Vec::with_capacity(buffers.size_hint().1.unwrap_or(0));
     entries.extend(buffers.map(|(binding, buffer)| wgpu::BindGroupEntry {
@@ -3028,6 +3265,12 @@ fn bind<'a>(
     }
     if let Some(inline) = inline {
         inline.append(&mut entries);
+    }
+    if let Some(attachments) = attachments {
+        entries.push(wgpu::BindGroupEntry {
+            binding: ORDERED_ATTACHMENT_BINDING,
+            resource: wgpu::BindingResource::TextureView(attachments),
+        });
     }
     entries.extend(
         constants.map(|&(binding, size, ref buffer)| wgpu::BindGroupEntry {
@@ -3062,7 +3305,12 @@ fn params(
         primitive_source,
         primitives_per_instance,
     ]: [u32; 6],
-    (colors, rows, output_layer): (&ColorBindings<'_>, [u32; 4], [u32; 2]),
+    (colors, rows, output_layer, ordered_attachment): (
+        &ColorBindings<'_>,
+        [u32; 4],
+        [u32; 2],
+        Option<[u32; 4]>,
+    ),
 ) -> Vec<u32> {
     let samples = attachment.map_or(1, Image::sample_count);
     let uav_only = attachment.is_none()
@@ -3152,5 +3400,6 @@ fn params(
         (output_layer[0] << 16) | output_layer[1],
     ]);
     colors.append_params(&mut words, draw, program.color_slots, rows);
+    words.extend(ordered_attachment.into_iter().flatten());
     words
 }

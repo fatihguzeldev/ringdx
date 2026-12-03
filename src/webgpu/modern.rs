@@ -928,12 +928,6 @@ impl Renderer {
         scopes: &[BufferMemory],
     ) -> Result<()> {
         let layer_count = draw.render_layers.layer_count();
-        if super::software::writes_before_raster(draw)
-            && layer_count > 1
-            && super::software::routes_output_layers(draw)
-        {
-            return Err(RenderError::Unsupported);
-        }
         let mut indirect = IndirectRaster {
             buffer,
             offset,
@@ -946,7 +940,10 @@ impl Renderer {
             output_layer: [0; 2],
             demand_vertex: None,
         };
-        if layer_count <= 1 || !super::software::routes_output_layers(draw) {
+        if layer_count <= 1
+            || !super::software::routes_output_layers(draw)
+            || super::software::writes_before_raster(draw)
+        {
             return self.render_modern_draw(draw, scopes, Some(&indirect));
         }
 

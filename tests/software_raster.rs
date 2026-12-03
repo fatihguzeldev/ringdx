@@ -142,6 +142,8 @@ fn software_fragment(primitive:SoftwarePrimitive, row:u32, tri:RasterTriangle, w
 ",
         include_str!("../src/webgpu/software/line.wgsl"),
         include_str!("../src/webgpu/software/draw.wgsl"),
+        include_str!("../src/webgpu/software/draw/color_words.wgsl"),
+        include_str!("../src/webgpu/software/draw/depth_words.wgsl"),
         include_str!("../src/webgpu/software/draw/color_attachment.wgsl"),
         include_str!("../src/webgpu/software/draw/depth_attachment.wgsl"),
         include_str!("../src/webgpu/software/draw/primitive_batch.wgsl"),

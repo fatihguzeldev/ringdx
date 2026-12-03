@@ -1,12 +1,15 @@
 use crate::{
     graphics::{RenderError, modern::Draw},
     shaders::dxbc::{
-        BUFFER_SRV_SLOTS, PIXEL_BUFFER_PAGES_BINDING, PIXEL_UAV_BINDING_BASE,
+        BUFFER_SRV_SLOTS, PIXEL_BUFFER_PAGES_BINDING, PIXEL_UAV_ARENA_BASE, PIXEL_UAV_BINDING_BASE,
         PIXEL_UAV_BOUNDS_BINDING, ResourceStage, StorageAccess,
     },
     webgpu::{
         Renderer, Result,
-        compute::{COUNTER_BYTES, capture_buffers, storage_copy_range, storage_range_at_alignment},
+        compute::{
+            COUNTER_BYTES, capture_buffers, storage_copy_range, storage_range_at_alignment,
+            uav_arena,
+        },
     },
 };
 use wgpu::util::DeviceExt;
@@ -14,6 +17,7 @@ use wgpu::util::DeviceExt;
 pub(in crate::webgpu) struct Arena {
     pub(super) words: Option<wgpu::Buffer>,
     pages: Option<capture_buffers::Arena>,
+    packed: Option<uav_arena::Arena>,
     bounds: wgpu::Buffer,
     transfers: Vec<Transfer>,
 }
@@ -36,6 +40,20 @@ impl Arena {
             binding: PIXEL_UAV_BINDING_BASE,
             resource: words.as_entire_binding(),
         }))
+        .chain(
+            self.packed
+                .iter()
+                .flat_map(uav_arena::Arena::banks)
+                .enumerate()
+                .map(|(bank, (buffer, size))| wgpu::BindGroupEntry {
+                    binding: PIXEL_UAV_ARENA_BASE + bank as u32,
+                    resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                        buffer,
+                        offset: 0,
+                        size: wgpu::BufferSize::new(*size),
+                    }),
+                }),
+        )
         .chain(self.pages.iter().map(|pages| wgpu::BindGroupEntry {
             binding: PIXEL_BUFFER_PAGES_BINDING,
             resource: wgpu::BindingResource::TextureView(
@@ -47,6 +65,9 @@ impl Arena {
     pub(super) fn transfer(&self, encoder: &mut wgpu::CommandEncoder, gather: bool) {
         if gather && let Some(pages) = &self.pages {
             pages.gather(encoder);
+        }
+        if let Some(packed) = &self.packed {
+            packed.copy(encoder, gather);
         }
         let Some(words) = &self.words else { return };
         for range in &self.transfers {
@@ -91,9 +112,14 @@ pub(super) fn exceeds_arena_binding(draw: &Draw<'_>, limits: &wgpu::Limits, page
 }
 
 impl Renderer {
-    pub(super) fn software_buffer_arena(&mut self, draw: &Draw<'_>, paged: bool) -> Result<Arena> {
+    pub(super) fn software_buffer_arena(
+        &mut self,
+        draw: &Draw<'_>,
+        paged: bool,
+        packed: Option<&uav_arena::WritablePlan>,
+    ) -> Result<Arena> {
         let mut metadata = [[0u32; 4]; BUFFER_SRV_SLOTS + crate::shaders::dxbc::UAV_SLOTS];
-        let pages = if paged {
+        let pages = if paged && !draw.pipeline.buffer_srvs[1].is_empty() {
             if PIXEL_BUFFER_PAGES_BINDING >= self.limits.max_bindings_per_bind_group {
                 return Err(RenderError::Unsupported);
             }
@@ -119,6 +145,7 @@ impl Renderer {
             .iter()
             .filter(|_| !paged)
             .chain(&draw.pipeline.pixel_uavs)
+            .filter(|_| packed.is_none())
         {
             let writable = usage.access == StorageAccess::ReadWrite;
             let views = if writable {
@@ -151,20 +178,24 @@ impl Renderer {
         {
             return Err(RenderError::Unsupported);
         }
-        let words = (!paged || !draw.pipeline.pixel_uavs.is_empty()).then(|| {
-            let scratch = &mut self.software.buffer_arena;
-            if scratch.as_ref().is_none_or(|buffer| buffer.size() < end) {
-                *scratch = Some(self.device.create_buffer(&wgpu::BufferDescriptor {
-                    label: Some("Direct3D software pixel buffer arena"),
-                    size: end.next_power_of_two().min(limit & !3),
-                    usage: wgpu::BufferUsages::STORAGE
-                        | wgpu::BufferUsages::COPY_SRC
-                        | wgpu::BufferUsages::COPY_DST,
-                    mapped_at_creation: false,
-                }));
-            }
-            scratch.as_ref().unwrap().clone()
-        });
+        let words =
+            (packed.is_none() && (!paged || !draw.pipeline.pixel_uavs.is_empty())).then(|| {
+                let scratch = &mut self.software.buffer_arena;
+                if scratch.as_ref().is_none_or(|buffer| buffer.size() < end) {
+                    *scratch = Some(self.device.create_buffer(&wgpu::BufferDescriptor {
+                        label: Some("Direct3D software pixel buffer arena"),
+                        size: end.next_power_of_two().min(limit & !3),
+                        usage: wgpu::BufferUsages::STORAGE
+                            | wgpu::BufferUsages::COPY_SRC
+                            | wgpu::BufferUsages::COPY_DST,
+                        mapped_at_creation: false,
+                    }));
+                }
+                scratch.as_ref().unwrap().clone()
+            });
+        let packed = packed
+            .map(|plan| plan.bind(self, draw.pixel_uavs, &mut metadata))
+            .transpose()?;
         let bounds = self
             .device
             .create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -175,6 +206,7 @@ impl Renderer {
         Ok(Arena {
             words,
             pages,
+            packed,
             bounds,
             transfers,
         })

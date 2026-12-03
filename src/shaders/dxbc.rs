@@ -146,6 +146,8 @@ pub(crate) const PIXEL_STORAGE_TEXTURE_BASE: u32 = PIXEL_UAV_COUNTERS_BINDING + 
 pub(crate) const fn raster_srv_binding(stage: usize, slot: u32) -> u32 {
     PIXEL_STORAGE_TEXTURE_BASE + 16 + stage as u32 * (BUFFER_SRV_SLOTS as u32 + 1) + slot
 }
+// Pixel buffer SRVs use the sampled page path when writable buffers are banked.
+pub(crate) const PIXEL_UAV_ARENA_BASE: u32 = raster_srv_binding(1, 0);
 const PIXEL_STORAGE_FALLBACK: &str = "\n// Direct3D pixel storage bindings\n";
 
 pub const STORAGE_BOUNDS_BINDING: u32 = 150;
@@ -1319,6 +1321,15 @@ impl Shader {
             coalesced_constants,
             inline_vertex,
         ))
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn specialize_software_uav_arena(
+        &self,
+        source: &str,
+        packed: &PackedUavs,
+    ) -> String {
+        wgsl::specialize_software_uav_arena(self, source, packed)
     }
 
     #[cfg(target_arch = "wasm32")]

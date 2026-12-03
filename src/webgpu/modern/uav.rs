@@ -1,6 +1,6 @@
 use super::super::{
     Renderer, Result,
-    compute::{COUNTER_BYTES, CounterCopies, storage_range, typed},
+    compute::{COUNTER_BYTES, CounterCopies, storage_range, storage_range_at_alignment, typed},
 };
 use crate::{
     graphics::{
@@ -145,13 +145,14 @@ impl Renderer {
         &mut self,
         draw: &Draw<'_>,
     ) -> Result<Option<CounterCopies>> {
-        self.prepare_pixel_uavs_in(draw, None)
+        self.prepare_pixel_uavs_in(draw, None, false)
     }
 
     pub(in crate::webgpu) fn prepare_pixel_uavs_in(
         &mut self,
         draw: &Draw<'_>,
         arena_counters: Option<&wgpu::Buffer>,
+        packed: bool,
     ) -> Result<Option<CounterCopies>> {
         if draw.pipeline.pixel_uavs.is_empty() {
             return Ok(None);
@@ -177,7 +178,11 @@ impl Renderer {
                 BufferData::Device(buffer) => id == buffer.id(),
                 BufferData::Host(_) => false,
             };
-            storage_range(view, usage.access, &self.limits)?;
+            if packed {
+                storage_range_at_alignment(view, usage.access, 4)?;
+            } else {
+                storage_range(view, usage.access, &self.limits)?;
+            }
             if ids.contains(&Some(id))
                 || draw
                     .streams

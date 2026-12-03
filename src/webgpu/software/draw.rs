@@ -113,11 +113,17 @@ fn primitive_page_header(draw: &Draw<'_>) -> u32 {
     PRIMITIVE_PAGE_HEADER_BYTES + u32::from(!draw.pipeline_statistics.is_empty()) * STATISTIC_BYTES
 }
 
+use crate::{
+    shaders::dxbc::{PIXEL_UAV_ARENA_BASE, PackedUavs},
+    webgpu::compute::uav_arena::WritablePlan,
+};
+
 #[derive(PartialEq, Eq, Hash)]
 struct ProgramKey {
     pipeline: *const Pipeline,
     storage_layout: Option<typed::Layout>,
     buffer_arena: [PixelBufferArena; 5],
+    packed_uavs: Option<PackedUavs>,
     separate_constants: u32,
     packed_constants: u32,
     sampler_biases: [SamplerSettings; 5],
@@ -305,7 +311,7 @@ fn fragment_binding_plan(
     draw: &Draw<'_>,
     storage_textures: Option<&typed::Inputs<'_>>,
     inline: Option<inline::Mode>,
-) -> Result<(ConstantStorage, [PixelBufferArena; 5])> {
+) -> Result<(ConstantStorage, [PixelBufferArena; 5], Option<WritablePlan>)> {
     let uavs = draw.pipeline.pixel_uavs.len() as u32;
     let srvs = draw.pipeline.buffer_srvs[1].len() as u32;
     let counters = u32::from(draw.pipeline.pixel_uav_counter_mask() != 0);
@@ -342,6 +348,14 @@ fn fragment_binding_plan(
         draw.buffer_srvs[1],
         limits,
     );
+    let write_alignment = draw.pipeline.pixel_uavs.iter().any(|usage| {
+        draw.pixel_uavs
+            .get(usage.slot as usize)
+            .and_then(Option::as_ref)
+            .is_some_and(|view| {
+                super::super::compute::storage_range(view, usage.access, limits).is_err()
+            })
+    });
     let choose_pixel = |vertex_buffers,
                         vertex_storage,
                         stage_buffers: [PixelBufferArena; 3],
@@ -363,20 +377,44 @@ fn fragment_binding_plan(
             uavs + srvs + counters,
             u32::from(uavs != 0) + u32::from(srvs != 0),
         );
-        let (constants, pixel_buffers) = match direct {
-            Ok(constants) if !force_pages => (constants, PixelBufferArena::Direct),
+        let (constants, pixel_buffers, packed_uavs) = match direct {
+            Ok(constants) if !(force_pages || write_alignment) => {
+                (constants, PixelBufferArena::Direct, None)
+            }
             _ if uavs + srvs != 0 => {
                 let linear_fits =
                     !force_pages && !super::buffers::exceeds_arena_binding(draw, limits, false);
-                let paged = !linear_fits && srvs != 0;
-                let arena = if linear_fits {
-                    PixelBufferArena::Linear
-                } else if paged && !super::buffers::exceeds_arena_binding(draw, limits, true) {
-                    PixelBufferArena::Paged
+                if linear_fits {
+                    (choose_constants(1, 1)?, PixelBufferArena::Linear, None)
+                } else if srvs != 0 && !super::buffers::exceeds_arena_binding(draw, limits, true) {
+                    (
+                        choose_constants(u32::from(uavs != 0), 1)?,
+                        PixelBufferArena::Paged,
+                        None,
+                    )
+                } else if uavs != 0 {
+                    let available = limits
+                        .max_storage_buffers_per_shader_stage
+                        .saturating_sub(
+                            storage + vertex_storage + stage_storage + counters
+                                - u32::from(share_depth),
+                        )
+                        .min(
+                            limits
+                                .max_bindings_per_bind_group
+                                .saturating_sub(PIXEL_UAV_ARENA_BASE),
+                        );
+                    let plan = WritablePlan::prepare(
+                        draw.pipeline.pixel_uavs.iter().copied(),
+                        draw.pixel_uavs,
+                        limits,
+                        available,
+                    )?;
+                    let constants = choose_constants(u32::from(plan.layout.count) + counters, 1)?;
+                    (constants, PixelBufferArena::Paged, Some(plan))
                 } else {
                     return Err(RenderError::Unsupported);
-                };
-                (choose_constants(u32::from(!paged || uavs != 0), 1)?, arena)
+                }
             }
             Err(error) => return Err(error),
             Ok(_) => unreachable!("paging requires a buffer binding"),
@@ -386,7 +424,7 @@ fn fragment_binding_plan(
             .filter(|mode| *mode == PixelBufferArena::Paged)
             .count() as u32
             + u32::from(vertex_buffers == PixelBufferArena::Paged)
-            + u32::from(pixel_buffers == PixelBufferArena::Paged)
+            + u32::from(pixel_buffers == PixelBufferArena::Paged && srvs != 0)
             + u32::from(inline.is_some_and(inline::Mode::paged));
         let available = limits
             .max_sampled_textures_per_shader_stage
@@ -410,6 +448,7 @@ fn fragment_binding_plan(
                 stage_buffers[1],
                 stage_buffers[2],
             ],
+            packed_uavs,
         ))
     };
     if matches!(
@@ -706,6 +745,10 @@ fn software_region(index: u32) -> SoftwareRegion {{ return draw_regions[index]; 
                 source
             }
         };
+        if let Some(packed) = &key.packed_uavs {
+            let shader = stages.pixel.as_ref().ok_or(RenderError::InvalidCall)?;
+            fragment = shader.specialize_software_uav_arena(&fragment, packed);
+        }
         if key.separate_constants != 0 {
             fragment = uniforms::storage_source(&fragment, key.separate_constants);
         }
@@ -1886,16 +1929,22 @@ impl Renderer {
             Some((_, inputs)) => inputs,
             None => self.captured_fragment_inputs(draw)?,
         };
-        let (constant_storage, buffer_arena) =
+        let (constant_storage, buffer_arena, packed_uavs) =
             fragment_binding_plan(&self.limits, draw, storage_textures.as_ref(), inline_mode)?;
         self.realize_pixel_textures(storage_textures.as_ref())?;
         let arena = (buffer_arena[1] != PixelBufferArena::Direct)
-            .then(|| self.software_buffer_arena(draw, buffer_arena[1] == PixelBufferArena::Paged))
+            .then(|| {
+                self.software_buffer_arena(
+                    draw,
+                    buffer_arena[1] == PixelBufferArena::Paged,
+                    packed_uavs.as_ref(),
+                )
+            })
             .transpose()?;
         let inline_constant_bytes = inline_mode.map_or(0, |_| inline_vertex_constant_bytes(draw));
         let available = capture_buffers::sampled_limits(
             &self.limits,
-            buffer_arena[1] == PixelBufferArena::Paged,
+            buffer_arena[1] == PixelBufferArena::Paged && !draw.pipeline.buffer_srvs[1].is_empty(),
         );
         let available =
             capture_buffers::sampled_limits(&available, buffer_arena[0] == PixelBufferArena::Paged);
@@ -1916,8 +1965,11 @@ impl Renderer {
             &available,
             self.features,
         );
-        let counters = self
-            .prepare_pixel_uavs_in(draw, arena.as_ref().and_then(|arena| arena.words.as_ref()))?;
+        let counters = self.prepare_pixel_uavs_in(
+            draw,
+            arena.as_ref().and_then(|arena| arena.words.as_ref()),
+            arena.is_some(),
+        )?;
         if arena.is_none() {
             self.prepare_raster_buffer_srvs(draw, 1..2)?;
         }
@@ -1937,6 +1989,7 @@ impl Renderer {
             logic: draw.raster.logic_op.is_some(),
             storage_layout,
             buffer_arena,
+            packed_uavs: packed_uavs.as_ref().map(|plan| plan.layout),
             separate_constants: constant_storage.separate,
             packed_constants: constant_storage.packed.map_or(0, |spill| spill.bindings),
             sampler_biases: [

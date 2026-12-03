@@ -358,17 +358,58 @@ fn dx_arena_read_{name}(planes: texture_2d_array<u32>, word: u32) -> u32 {{
     }
 }
 
+const PIXEL_ARENA_BEGIN: &str = "\n// Direct3D pixel buffer arena begin\n";
+const PIXEL_ARENA_END: &str = "\n// Direct3D pixel buffer arena end\n";
+
 pub(super) fn emit_pixel_buffer_arena(
     result: &mut String,
     shader: &Shader,
     group: u32,
     paged: bool,
 ) {
+    result.push_str(PIXEL_ARENA_BEGIN);
+    emit_pixel_arena(result, shader, group, paged, None);
+    result.push_str(PIXEL_ARENA_END);
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(in crate::shaders::dxbc) fn specialize_software_uav_arena(
+    shader: &Shader,
+    source: &str,
+    packed: &PackedUavs,
+) -> String {
+    let (before, arena) = source
+        .split_once(PIXEL_ARENA_BEGIN)
+        .expect("packed pixel arena declaration");
+    let (_, after) = arena
+        .split_once(PIXEL_ARENA_END)
+        .expect("packed pixel arena declaration end");
+    let mut result = String::with_capacity(source.len());
+    result.push_str(before);
+    emit_pixel_arena(&mut result, shader, 1, true, Some(packed));
+    result.push_str(after);
+    result
+}
+
+fn emit_pixel_arena(
+    result: &mut String,
+    shader: &Shader,
+    group: u32,
+    paged: bool,
+    packed: Option<&PackedUavs>,
+) {
     use crate::shaders::dxbc::{
-        PIXEL_BUFFER_PAGES_BINDING, PIXEL_UAV_BINDING_BASE, PIXEL_UAV_BOUNDS_BINDING,
+        PIXEL_BUFFER_PAGES_BINDING, PIXEL_UAV_ARENA_BASE, PIXEL_UAV_BINDING_BASE,
+        PIXEL_UAV_BOUNDS_BINDING, PIXEL_UAV_COUNTERS_BINDING,
     };
 
-    if paged {
+    if paged
+        && shader
+            .program
+            .storage
+            .iter()
+            .any(|usage| usage.access == StorageAccess::ReadOnly)
+    {
         emit_read_only_arena(
             result,
             group,
@@ -377,7 +418,12 @@ pub(super) fn emit_pixel_buffer_arena(
             true,
         );
     }
-    if !paged
+    if let Some(packed) = packed {
+        for bank in 0..u32::from(packed.count) {
+            let binding = PIXEL_UAV_ARENA_BASE + bank;
+            writeln!(result, "@group({group}) @binding({binding}) var<storage, read_write> ps_uav_bank{bank}: array<atomic<u32>>;").unwrap();
+        }
+    } else if !paged
         || shader
             .program
             .storage
@@ -399,25 +445,39 @@ pub(super) fn emit_pixel_buffer_arena(
         let writable = storage.access == StorageAccess::ReadWrite;
         let read_pages = paged && !writable;
         let carrier = if read_pages {
-            "ps_srv_pages"
+            std::borrow::Cow::Borrowed("ps_srv_pages")
+        } else if let Some(packed) = packed {
+            std::borrow::Cow::Owned(format!(
+                "ps_uav_bank{}",
+                packed.banks[storage.slot as usize]
+            ))
         } else {
-            "cs_arena"
+            std::borrow::Cow::Borrowed("cs_arena")
         };
         emit_access(
             result,
             &label,
-            (carrier, read_pages),
+            (&carrier, read_pages),
             &format!("cs_bounds[{index}]"),
             storage.kind,
             writable,
             !read_pages,
         );
         if let Some(operations) = atomics.get(&Some(binding)) {
-            atomic::emit(result, &label, "cs_arena", operations.iter().copied());
+            atomic::emit(result, &label, &carrier, operations.iter().copied());
         }
     }
     if uses_counters(shader) {
-        emit_counter_access(result, "cs_arena", BUFFER_SRV_SLOTS as u32);
+        if packed.is_some() {
+            emit_counter_bindings(
+                result,
+                group,
+                PIXEL_UAV_COUNTERS_BINDING,
+                BUFFER_SRV_SLOTS as u32,
+            );
+        } else {
+            emit_counter_access(result, "cs_arena", BUFFER_SRV_SLOTS as u32);
+        }
     }
 }
 

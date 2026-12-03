@@ -33,6 +33,7 @@ async function run() {
   const mapAsync = GPUBuffer.prototype.mapAsync;
   const createBuffer = GPUDevice.prototype.createBuffer;
   const createTexture = GPUDevice.prototype.createTexture;
+  const createView = GPUTexture.prototype.createView;
   const copyTextureToTexture = GPUCommandEncoder.prototype.copyTextureToTexture;
   const scenarios = [];
   let maps = 0;
@@ -40,6 +41,7 @@ async function run() {
   let uploadedLayerBytes = 0;
   let publishedLayerBytes = 0;
   let shadowTextures = 0;
+  let shadowViews = 0;
   GPUBuffer.prototype.mapAsync = function (...args) {
     maps++;
     return mapAsync.apply(this, args);
@@ -53,6 +55,10 @@ async function run() {
   GPUDevice.prototype.createTexture = function (descriptor) {
     if (descriptor.label === "Direct3D layered typed UAV") shadowTextures++;
     return createTexture.call(this, descriptor);
+  };
+  GPUTexture.prototype.createView = function (descriptor) {
+    if (this.label === "Direct3D layered typed UAV") shadowViews++;
+    return createView.call(this, descriptor);
   };
   GPUCommandEncoder.prototype.copyTextureToTexture = function (source, destination, extent) {
     const bytes = extent.width * extent.height * (extent.depthOrArrayLayers ?? 1) * 4;
@@ -69,14 +75,15 @@ async function run() {
       uploadedLayerBytes = 0;
       publishedLayerBytes = 0;
       shadowTextures = 0;
+      shadowViews = 0;
       const start = performance.now();
       await probe.verify_d3d11_dependent_typed_uav_graphics(large, floatExchange, layerReuse, () => maps);
       if (large === (stagingBytes !== 0)) {
         throw Error(`Unexpected typed atomic staging for ${large ? "large" : "small"} textures: ${stagingBytes}`);
       }
       const layerBytes = 8192 * 5462 * 4;
-      if (layerReuse && (shadowTextures !== 3 || uploadedLayerBytes !== 7 * layerBytes || publishedLayerBytes !== 18 * layerBytes)) {
-        throw Error(`Expected three shadows, six cold layer uploads and one invalidated layer upload, got ${shadowTextures} shadows and ${uploadedLayerBytes}/${publishedLayerBytes} bytes`);
+      if (layerReuse && (shadowTextures !== 3 || shadowViews !== 6 || uploadedLayerBytes !== 7 * layerBytes || publishedLayerBytes !== 18 * layerBytes)) {
+        throw Error(`Expected three shadows for two binding sets, six cold layer uploads and one invalidated layer upload, got ${shadowTextures} shadows, ${shadowViews} views and ${uploadedLayerBytes}/${publishedLayerBytes} bytes`);
       }
       scenarios.push({
         name: layerReuse ? "layer-reuse-with-gpu-invalidation" : floatExchange
@@ -88,12 +95,14 @@ async function run() {
           uploadedLayerBytes,
           publishedLayerBytes,
           shadowTextures,
+          shadowViews,
           mapsIncludingExplicitObservations: maps,
           hiddenMaps: 0,
         },
       });
     }
   } finally {
+    GPUTexture.prototype.createView = createView;
     GPUDevice.prototype.createTexture = createTexture;
     GPUCommandEncoder.prototype.copyTextureToTexture = copyTextureToTexture;
     GPUDevice.prototype.createBuffer = createBuffer;

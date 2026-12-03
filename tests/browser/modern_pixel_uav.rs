@@ -1523,9 +1523,9 @@ impl Probe {
         let vertex = device.create_buffer(BufferDesc {
             byte_width: 48, bind: BufferBind::VERTEX, usage: BufferUsage::Immutable,
         }, Some(bytemuck::bytes_of(&vertices))).map_err(js)?;
-        let pixel_shader = device.create_pixel_shader(
-            &modern_shader_bytes::dependent_typed_atomics_pixel_shader(height - 1, float_exchange),
-        ).map_err(|error| js(format!("Dependent pixel atomic shader: {error:?}")))?;
+        let pixel_bytecode = modern_shader_bytes::dependent_typed_atomics_pixel_shader(height - 1, float_exchange);
+        let pixel_shader = device.create_pixel_shader(&pixel_bytecode)
+            .map_err(|error| js(format!("Dependent pixel atomic shader: {error:?}")))?;
         context.set_vertex_shader(Some(&vertex_shader)).map_err(js)?;
         context.set_input_layout(Some(&input)).map_err(js)?;
         context.set_vertex_buffer(0, Some(&vertex), 16, 0).map_err(js)?;
@@ -1565,6 +1565,8 @@ impl Probe {
             context.copy_texture_region_at_layer(renderer, (&images[0], 0, 1, [0, 0]),
                 (&replacement, 0, 0, None)).map_err(js)?;
             context.set_output_merger(Some((&[Some(&rtv)], None)), Some((1, &slots))).map_err(js)?;
+            let second_shader = device.create_pixel_shader(&pixel_bytecode).map_err(js)?;
+            context.set_pixel_shader(Some(&second_shader)).map_err(js)?;
             context.draw_instanced_indirect(renderer, &packet, 0).map_err(js)?;
         }
         context.end_occlusion_query(renderer, &query).map_err(js)?;

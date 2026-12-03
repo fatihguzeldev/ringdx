@@ -408,7 +408,15 @@ impl Device {
         if !matches!(forced_sample_count, 0 | 1 | 4 | 8 | 16) {
             return Err(Error::INVALID_ARGUMENT);
         }
-        if forced_sample_count != 0 && (!self.2.forced_sampling || self.is_downlevel()) {
+        let level = self.feature_level();
+        if forced_sample_count != 0
+            && (!self.2.forced_sampling
+                || self.is_downlevel()
+                || forced_sample_count > 1
+                    && level.is_some_and(|level| level < FeatureLevel::Level11_0)
+                || forced_sample_count == 16
+                    && level.is_some_and(|level| level < FeatureLevel::Level11_1))
+        {
             return Err(Error::UNSUPPORTED);
         }
         if options.fill == FillMode::Points

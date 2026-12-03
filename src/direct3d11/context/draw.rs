@@ -1,6 +1,6 @@
 use super::{
-    AttachmentState, Bindings, CONSTANT_SLOTS, ContextState, Error, FeatureLevel, ImmediateContext,
-    LayoutState, Result,
+    AttachmentState, Bindings, CONSTANT_SLOTS, ContextState, Device, Error, FeatureLevel,
+    ImmediateContext, LayoutState, Result,
     output::DrawOutput,
     sampling::{DRAW_RESOURCE_STAGES, SAMPLER_SLOTS, has_conditional_npot_wrap, resource_index},
     stage_index,
@@ -364,7 +364,7 @@ impl ContextState {
         Ok(program)
     }
 
-    fn prepared(&self, downlevel: bool) -> Result<Option<Rc<PreparedDraw>>> {
+    fn prepared(&self, device: &Device, downlevel: bool) -> Result<Option<Rc<PreparedDraw>>> {
         let mut bindings = self.bindings.borrow_mut();
         if let Some(prepared) = &bindings.prepared
             && prepared
@@ -456,6 +456,24 @@ impl ContextState {
             return Ok(None);
         }
         let forced = bindings.output.forced_sample_count();
+        if let Some(level) = device.feature_level() {
+            if forced > 1
+                && level < FeatureLevel::Level11_1
+                && bindings.targets.iter().any(Option::is_some)
+            {
+                return Err(Error::UNSUPPORTED);
+            }
+            if forced == 1
+                && !device.supports_multisample_forced_one_and_no_overwrite_srv()
+                && bindings
+                    .targets
+                    .iter()
+                    .flatten()
+                    .any(|target| target.image().sample_count() > 1)
+            {
+                return Err(Error::UNSUPPORTED);
+            }
+        }
         if forced != 0
             && (bindings.depth.is_some()
                 || bindings.output.depth_stencil_enabled()
@@ -900,7 +918,7 @@ impl ImmediateContext {
                 ],
             )
         };
-        let Some(prepared) = self.context_state().prepared(false)? else {
+        let Some(prepared) = self.context_state().prepared(&self.0, false)? else {
             return Ok(());
         };
         let active_counts = self.context_state().counted_occlusion.borrow().clone();
@@ -1008,7 +1026,7 @@ impl ImmediateContext {
         self.0.dxgi_device().check_renderer(renderer)?;
         arguments.check_indirect(&self.0, offset, if indexed { 20 } else { 16 })?;
         let state = self.context_state();
-        let Some(prepared) = state.prepared(false)? else {
+        let Some(prepared) = state.prepared(&self.0, false)? else {
             return Ok(None);
         };
         Ok(Some(IndirectDraw {
@@ -1036,7 +1054,7 @@ impl ImmediateContext {
         let downlevel = self
             .execution_feature_level()
             .is_some_and(|level| level <= FeatureLevel::Level9_3);
-        let Some(prepared) = self.context_state().prepared(downlevel)? else {
+        let Some(prepared) = self.context_state().prepared(&self.0, downlevel)? else {
             return Ok(());
         };
         let null_index;

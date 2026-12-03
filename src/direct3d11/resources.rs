@@ -504,9 +504,17 @@ impl ImmediateContext {
         }
         let desc = buffer.desc();
         let allowed = match desc.usage {
-            BufferUsage::Dynamic => {
-                matches!(mode, MapMode::WriteDiscard | MapMode::WriteNoOverwrite)
-            }
+            BufferUsage::Dynamic => match mode {
+                MapMode::WriteDiscard => true,
+                MapMode::WriteNoOverwrite => {
+                    !desc.bind.contains(BufferBind::SHADER_RESOURCE)
+                        || self.0.feature_level().is_none()
+                        || self
+                            .0
+                            .supports_multisample_forced_one_and_no_overwrite_srv()
+                }
+                _ => false,
+            },
             BufferUsage::Staging(access) => access.permits(mode),
             _ => false,
         };

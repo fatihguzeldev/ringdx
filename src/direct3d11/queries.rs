@@ -673,6 +673,14 @@ fn texture_roles(roles: TextureSupport) -> u32 {
 }
 
 impl Device {
+    pub(super) fn supports_multisample_forced_one_and_no_overwrite_srv(&self) -> bool {
+        self.feature_level()
+            .is_none_or(|level| level >= FeatureLevel::Level10_0)
+            && self.2.forced_sampling
+            && self.2.versioned_transfers
+            && self.2.formats.shader_buffer_views
+    }
+
     pub fn check_format_support(&self, format: u32) -> Result<u32> {
         check_format_enum(format)?;
         self.dxgi_device().check_live()?;
@@ -734,21 +742,27 @@ impl Device {
                 && self
                     .feature_level()
                     .is_none_or(|level| level >= FeatureLevel::Level10_0);
+            let uav_only_forced_sampling = self.2.forced_sampling
+                && self
+                    .feature_level()
+                    .is_some_and(|level| level >= FeatureLevel::Level11_0);
+            let forced_one_and_no_overwrite_srv =
+                self.supports_multisample_forced_one_and_no_overwrite_srv();
             let supported = [
-                logic,     // OutputMergerLogicOp
-                false,     // UAVOnlyRenderingForcedSampleCount
-                transfers, // DiscardAPIsSeenByDriver
-                transfers, // FlagsForUpdateAndCopySeenByDriver
-                transfers, // ClearView
-                transfers, // CopyWithOverlap
-                transfers, // ConstantBufferPartialUpdate
-                transfers, // ConstantBufferOffsetting
-                transfers, // MapNoOverwriteOnDynamicConstantBuffer
-                false,     // MapNoOverwriteOnDynamicBufferSRV
-                false,     // MultisampleRTVWithForcedSampleCountOne
-                false,     // SAD4ShaderInstructions
-                false,     // ExtendedDoublesShaderInstructions
-                false,     // ExtendedResourceSharing
+                logic,                           // OutputMergerLogicOp
+                uav_only_forced_sampling,        // UAVOnlyRenderingForcedSampleCount
+                transfers,                       // DiscardAPIsSeenByDriver
+                transfers,                       // FlagsForUpdateAndCopySeenByDriver
+                transfers,                       // ClearView
+                transfers,                       // CopyWithOverlap
+                transfers,                       // ConstantBufferPartialUpdate
+                transfers,                       // ConstantBufferOffsetting
+                transfers,                       // MapNoOverwriteOnDynamicConstantBuffer
+                forced_one_and_no_overwrite_srv, // MapNoOverwriteOnDynamicBufferSRV
+                forced_one_and_no_overwrite_srv, // MultisampleRTVWithForcedSampleCountOne
+                false,                           // SAD4ShaderInstructions
+                false,                           // ExtendedDoublesShaderInstructions
+                false,                           // ExtendedResourceSharing
             ];
             for (bytes, value) in data.chunks_exact_mut(4).zip(supported) {
                 bytes.copy_from_slice(&u32::from(value).to_le_bytes());

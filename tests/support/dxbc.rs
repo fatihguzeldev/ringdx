@@ -2209,6 +2209,18 @@ pub fn coverage_input_pixel_shader(expected: u32, per_sample: bool) -> Vec<u8> {
 }
 
 #[allow(dead_code)]
+pub fn coverage_uav_pixel_shader() -> Vec<u8> {
+    #[rustfmt::skip]
+    let instructions = [
+        0x0200_0062, 0x0002_3001, // dcl_input_ps vCoverage
+        0x0300_009d, 0x0011_e000, 0, // dcl_uav_raw u0
+        0x0600_00a6, 0x0011_e012, 0, 0x4001, 0, 0x0002_3001, // store_raw u0.x, 0, vCoverage
+        0x0100_003e,
+    ];
+    shader(0x50, &[("SV_Coverage", 66, u32::MAX)], &[], &instructions)
+}
+
+#[allow(dead_code)]
 pub fn coverage_output_pixel_shader(mask: u32) -> Vec<u8> {
     #[rustfmt::skip]
     let instructions = [

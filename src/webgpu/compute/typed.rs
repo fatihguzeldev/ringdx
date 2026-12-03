@@ -661,6 +661,7 @@ impl<'a> Inputs<'a> {
                                 &mut formats,
                                 &buffers.groups,
                                 &mut textures,
+                                false,
                             )
                         } else {
                             0
@@ -710,6 +711,7 @@ impl<'a> Inputs<'a> {
         formats: &mut Formats,
         buffers: &AtomicTexturePages,
         textures: &mut u32,
+        pad: bool,
     ) -> u64 {
         let limit = renderer.limits.max_storage_textures_per_shader_stage;
         let layer_limit = renderer.limits.max_texture_array_layers as usize;
@@ -717,7 +719,7 @@ impl<'a> Inputs<'a> {
         let candidate = |slot: usize, format: Format| {
             self.dimensions & (1 << slot) == 0
                 && buffers[slot].is_none()
-                && format.shared_slot().is_none()
+                && self.views[slot].unwrap().images.len() <= layer_limit
                 && format
                     .storage_format()
                     .guaranteed_format_features(features)
@@ -725,42 +727,78 @@ impl<'a> Inputs<'a> {
                     .contains(Flags::STORAGE_READ_WRITE)
         };
         let mut bytes = 0;
+        let mut classified = 0u8;
         for first in 0..formats.len() {
             if *textures <= limit {
                 break;
             }
+            if classified & (1 << first) != 0 {
+                continue;
+            }
             let Some(format) = formats[first].filter(|&format| candidate(first, format)) else {
                 continue;
             };
-            let head = self.views[first].unwrap().images;
-            let mut layers = head.len();
-            let extent = head[0].bounds();
-            let plane_bytes = u64::from(head[0].width())
-                * u64::from(head[0].height())
-                * u64::from(head[0].format().bytes_per_pixel());
-            for slot in first + 1..formats.len() {
+            let head = &self.views[first].unwrap().images[0];
+            let extent = head.bounds();
+            let mut members = vec![first];
+            classified |= 1 << first;
+            for (slot, next) in formats.iter().enumerate().skip(first + 1) {
+                if classified & (1 << slot) == 0
+                    && next.is_some_and(|next| {
+                        candidate(slot, next)
+                            && next.0 == format.0
+                            && next.storage_format() == format.storage_format()
+                    })
+                    && (pad || self.views[slot].unwrap().images[0].bounds() == extent)
+                {
+                    members.push(slot);
+                    classified |= 1 << slot;
+                }
+            }
+            if members.len() < 2 {
+                continue;
+            }
+            let layers: Vec<_> = members
+                .iter()
+                .map(|&slot| self.views[slot].unwrap().images.len())
+                .collect();
+            let groups = if layers.iter().sum::<usize>() <= layer_limit {
+                vec![0; members.len()]
+            } else {
+                let Some(groups) = atomic::pack_layers(&layers, layer_limit) else {
+                    continue;
+                };
+                groups
+            };
+            for group in 0..members.len() {
                 if *textures <= limit {
                     break;
                 }
-                let Some(next) = formats[slot].filter(|&next| {
-                    candidate(slot, next)
-                        && next.0 == format.0
-                        && next.storage_format() == format.storage_format()
-                }) else {
-                    continue;
-                };
-                let images = self.views[slot].unwrap().images;
-                if images[0].bounds() != extent || layers + images.len() > layer_limit {
-                    continue;
+                let mut slots = members
+                    .iter()
+                    .copied()
+                    .zip(&groups)
+                    .filter_map(|(slot, &assigned)| (assigned == group).then_some(slot));
+                let Some(owner) = slots.next() else { continue };
+                let owner_images = self.views[owner].unwrap().images;
+                let mut layers = owner_images.len();
+                let mut width = owner_images[0].width();
+                let mut height = owner_images[0].height();
+                for slot in slots.take((*textures - limit) as usize) {
+                    let images = self.views[slot].unwrap().images;
+                    width = width.max(images[0].width());
+                    height = height.max(images[0].height());
+                    layers += images.len();
+                    formats[slot] = Some(formats[slot].unwrap().share(owner));
+                    *textures -= 1;
                 }
-                if layers == head.len() {
-                    formats[first] = Some(format.share(first));
-                    bytes += head.len() as u64 * plane_bytes;
+                if layers != owner_images.len() {
+                    formats[owner] = Some(formats[owner].unwrap().share(owner));
+                    bytes += layers as u64
+                        * u64::from(width)
+                        * u64::from(height)
+                        * u64::from(head.format().bytes_per_pixel());
                 }
-                formats[slot] = Some(next.share(first));
-                bytes += images.len() as u64 * plane_bytes;
-                layers += images.len();
-                *textures -= 1;
             }
         }
         bytes

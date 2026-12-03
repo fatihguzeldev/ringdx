@@ -13,6 +13,22 @@ mod transfer;
 pub(in crate::webgpu::compute) use raw::Cache as RawCopyCache;
 pub(in crate::webgpu::compute) use transfer::TransferCache;
 
+pub(super) fn pack_layers(layers: &[usize], limit: usize) -> Option<Vec<usize>> {
+    let items: Vec<_> = layers
+        .iter()
+        .map(|&count| packing::Item {
+            bytes: count as u64,
+            alignment: 1,
+        })
+        .collect();
+    Some(
+        packing::exact(&items, &[], limit as u64)?
+            .into_iter()
+            .map(|(group, _)| group)
+            .collect(),
+    )
+}
+
 // Each shader slot gets its shape, pitch, word offset and page row count.
 pub(super) type Metadata = [[u32; 4]; 16];
 

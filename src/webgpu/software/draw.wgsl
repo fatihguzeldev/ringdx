@@ -304,9 +304,12 @@ fn software_pixel(at: vec2<u32>) -> u32 {
             output_count = software_raster_begin(row, instance);
         }
         if output_count == 0u { continue; }
-        let primitive = software_raster_primitive(item, row, instance, subprimitive);
-        if pixel_live {
-            software_shade_primitive(primitive, row, pixel, color_base, &colors, &depths, &passed);
+        let emitted_count = software_raster_batch(item, row, instance, subprimitive);
+        for (var emitted = 0u; emitted < emitted_count; emitted++) {
+            let primitive = software_raster_output(item, row, instance, subprimitive, emitted);
+            if pixel_live {
+                software_shade_primitive(primitive, row, pixel, color_base, &colors, &depths, &passed);
+            }
         }
         continuing {
             subprimitive++;

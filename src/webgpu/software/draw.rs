@@ -718,6 +718,7 @@ fn software_fragment(primitive:SoftwarePrimitive, row:u32, triangle:RasterTriang
             include_str!("line.wgsl"),
             raster.as_ref(),
             input_source.as_ref(),
+            include_str!("draw/primitive_batch.wgsl"),
             statistics_entry,
             raster_entry,
             statistics,

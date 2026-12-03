@@ -1135,6 +1135,7 @@ impl Bindings {
             .iter()
             .flatten()
             .flat_map(|view| view.revisions.iter().map(|&(id, _)| id))
+            .chain(self.typed.iter().flat_map(typed::Resources::images))
     }
 }
 

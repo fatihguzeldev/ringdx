@@ -234,6 +234,10 @@ impl Resources {
         self.images.iter().any(|images| images.contains(&id))
     }
 
+    pub(in crate::webgpu) fn images(&self) -> impl Iterator<Item = u64> + '_ {
+        self.images.iter().flatten().copied()
+    }
+
     pub(super) fn transfers(&self) -> bool {
         !self.layers.is_empty() || self.atomics.is_some()
     }

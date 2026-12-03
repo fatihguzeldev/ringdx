@@ -1,8 +1,12 @@
 use super::{Renderer, Result, bind, encode, kernel};
-use crate::graphics::{
-    RenderError,
-    modern::{BufferMemory, Draw, GeometryDraw},
-    programmable::IndexWidth,
+use crate::{
+    graphics::{
+        RenderError,
+        modern::{BufferMemory, Draw, GeometryDraw},
+        programmable::IndexWidth,
+    },
+    shaders::dxbc::{CAPTURE_SRV_ARENA_BINDING, ResourceStage},
+    webgpu::compute::{self, capture_buffers::Paging},
 };
 use std::rc::{Rc, Weak};
 use wgpu::util::DeviceExt;
@@ -94,7 +98,12 @@ impl DemandCapture {
         }
     }
 
-    fn pipeline(&mut self, device: &wgpu::Device, source: &Rc<str>) -> wgpu::ComputePipeline {
+    fn pipeline(
+        &mut self,
+        device: &wgpu::Device,
+        source: &Rc<str>,
+        has_constants: bool,
+    ) -> wgpu::ComputePipeline {
         if let Some((_, pipeline)) = self.programs.iter().find(|(entry, _)| {
             entry.strong_count() != 0 && std::ptr::addr_eq(entry.as_ptr(), Rc::as_ptr(source))
         }) {
@@ -104,12 +113,35 @@ impl DemandCapture {
         if self.programs.len() == 4 {
             self.programs.remove(0);
         }
+        let layout = has_constants.then(|| {
+            use wgpu::BufferBindingType::{Storage, Uniform};
+            let read = Storage { read_only: true };
+            let write = Storage { read_only: false };
+            let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("Direct3D stream output with stage constants"),
+                entries: &[
+                    compute::buffer_layout(0, write, 64),
+                    compute::buffer_layout(1, Uniform, size_of::<DemandDeclaration>() as u64),
+                    compute::buffer_layout(2, write, 4),
+                    compute::buffer_layout(3, write, 4),
+                    compute::buffer_layout(4, write, 4),
+                    compute::buffer_layout(5, write, 4),
+                    compute::buffer_layout(6, read, 4),
+                    compute::buffer_layout(7, read, 0),
+                ],
+            });
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("Direct3D indirect stream output constants layout"),
+                bind_group_layouts: &[Some(&layout)],
+                immediate_size: 0,
+            })
+        });
         let pipeline = kernel(
             device,
             "Direct3D indirect stream output",
             source,
             "capture_stream_output",
-            None,
+            layout.as_ref(),
         );
         self.programs
             .push((Rc::downgrade(source), pipeline.clone()));
@@ -127,6 +159,19 @@ impl Renderer {
         let geometry = draw.geometry?;
         let source = geometry.pipeline.capture_demand.as_ref()?;
         let layout = geometry.pipeline.stream_output()?;
+        let shader = geometry.pipeline.stage.shader()?;
+        let constants = [
+            (
+                geometry.pipeline.capture.constant_buffers(),
+                geometry.vertex_constants,
+            ),
+            (shader.constant_buffers(), geometry.geometry_constants),
+        ];
+        let constants_size = constants
+            .iter()
+            .flat_map(|(used, _)| used.iter())
+            .map(|constant| u64::from(constant.registers) * 16)
+            .sum::<u64>();
         let index_width = draw.indices.map_or(0, |index| match index.format {
             IndexWidth::U16 => 2,
             IndexWidth::U32 => 4,
@@ -134,6 +179,14 @@ impl Renderer {
         if draw.tessellation.is_some()
             || !draw.pipeline_statistics.is_empty()
             || layout.rasterized_stream.is_some()
+            || constants_size != 0
+                && (self.limits.max_storage_buffers_per_shader_stage < 7
+                    || self.limits.max_bindings_per_bind_group <= CAPTURE_SRV_ARENA_BINDING
+                    || constants_size
+                        > self
+                            .limits
+                            .max_storage_buffer_binding_size
+                            .min(self.limits.max_buffer_size))
             || self.limits.max_uniform_buffer_binding_size < size_of::<DemandDeclaration>() as u64
             || draw.indices.is_some_and(|index| {
                 !index.byte_offset.is_multiple_of(index_width)
@@ -212,6 +265,27 @@ impl Renderer {
             if targets.is_empty() {
                 return Ok(());
             }
+            let constants = if constants_size == 0 {
+                None
+            } else {
+                let mut copies = Vec::new();
+                // The shader record contains the VS fields followed by the GS fields.
+                for (used, bound) in constants {
+                    for constant in used {
+                        let memory = bound.get(constant.slot as usize).and_then(Option::as_ref);
+                        let bytes = u64::from(constant.registers) * 16;
+                        copies.push((self.compute_uniform(memory, bytes)?, bytes));
+                    }
+                }
+                Some(self.compute_buffer_arena(
+                    ResourceStage::Geometry,
+                    std::iter::empty(),
+                    &[],
+                    copies,
+                    &mut [],
+                    Paging::Disabled,
+                )?)
+            };
             let queries = geometry
                 .queries
                 .iter()
@@ -228,7 +302,7 @@ impl Renderer {
             let demand = state
                 .demand
                 .get_or_insert_with(|| DemandCapture::new(&self.device));
-            let pipeline = demand.pipeline(&self.device, source);
+            let pipeline = demand.pipeline(&self.device, source, constants.is_some());
             let declaration = self
                 .device
                 .create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -250,19 +324,41 @@ impl Renderer {
                 slots[*slot] = target;
                 encoder.copy_buffer_to_buffer(cursor, 0, &demand.state, (*slot * 4) as u64, 4);
             }
-            let group = bind(
-                &self.device,
-                &pipeline.get_bind_group_layout(0),
-                [
-                    &demand.state,
-                    &declaration,
-                    slots[0],
-                    slots[1],
-                    slots[2],
-                    slots[3],
-                    index_source.as_ref().unwrap_or(&state.empty),
-                ],
-            );
+            let group_layout = pipeline.get_bind_group_layout(0);
+            let [slot0, slot1, slot2, slot3] = slots;
+            let index = index_source.as_ref().unwrap_or(&state.empty);
+            let group = if let Some(constants) = constants {
+                constants.gather(&mut encoder);
+                let packed = constants.buffer().unwrap();
+                bind(
+                    &self.device,
+                    &group_layout,
+                    [
+                        &demand.state,
+                        &declaration,
+                        slot0,
+                        slot1,
+                        slot2,
+                        slot3,
+                        index,
+                        packed,
+                    ],
+                )
+            } else {
+                bind(
+                    &self.device,
+                    &group_layout,
+                    [
+                        &demand.state,
+                        &declaration,
+                        slot0,
+                        slot1,
+                        slot2,
+                        slot3,
+                        index,
+                    ],
+                )
+            };
             encode(&mut encoder, &pipeline, &group, [1, 1]);
             for (slot, _, _, cursor) in &targets {
                 encoder.copy_buffer_to_buffer(&demand.state, (*slot * 4) as u64, cursor, 0, 4);

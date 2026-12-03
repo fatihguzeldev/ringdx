@@ -1089,9 +1089,13 @@ fn emit_registers(result: &mut String, shader: &Shader) {
 
 #[cfg(target_arch = "wasm32")]
 fn demand_stage_is_resource_free(shader: &Shader) -> bool {
+    shader.program.constants.is_empty() && demand_stage_uses_only_constants(shader)
+}
+
+#[cfg(target_arch = "wasm32")]
+fn demand_stage_uses_only_constants(shader: &Shader) -> bool {
     let program = &shader.program;
-    program.constants.is_empty()
-        && program.storage.is_empty()
+    program.storage.is_empty()
         && program.storage_textures.is_empty()
         && program.textures.is_empty()
         && program.samplers.is_empty()
@@ -1665,13 +1669,7 @@ fn emit_constants(result: &mut String, shader: &Shader) {
             &shader.program.literal_buffers[bank.index()],
         );
     }
-    let start = match shader.stage {
-        Stage::Pixel => 14,
-        Stage::Geometry => super::GEOMETRY_CONSTANT_BINDING_BASE,
-        Stage::Domain => super::DOMAIN_CONSTANT_BINDING_BASE,
-        Stage::Hull(_) => super::tessellation::HULL_CONSTANT_BINDING_BASE,
-        _ => 0,
-    };
+    let start = constant_binding_base(shader.stage);
     for cb in &shader.program.constants {
         let binding = start + cb.slot;
         let name = scoped_constant(shader.stage, cb.slot);
@@ -1711,6 +1709,16 @@ fn emit_constants(result: &mut String, shader: &Shader) {
             .unwrap();
         }
         writeln!(result, "default: {{ return {BITS}(0u); }} }} }}").unwrap();
+    }
+}
+
+fn constant_binding_base(stage: Stage) -> u32 {
+    match stage {
+        Stage::Pixel => 14,
+        Stage::Geometry => super::GEOMETRY_CONSTANT_BINDING_BASE,
+        Stage::Domain => super::DOMAIN_CONSTANT_BINDING_BASE,
+        Stage::Hull(_) => super::tessellation::HULL_CONSTANT_BINDING_BASE,
+        _ => 0,
     }
 }
 

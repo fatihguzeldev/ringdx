@@ -394,6 +394,78 @@ impl Probe {
         Ok(())
     }
 
+    pub async fn verify_gpu_geometry_stream_constants(&mut self) -> Result<(), JsValue> {
+        use ringdx::{
+            direct3d11::{BufferBind, BufferDesc, BufferLayout, BufferUsage, CpuAccess, Device,
+                MapMode, StreamOutputElement, StreamOutputTarget},
+            graphics::programmable::Assembly,
+            shaders::ShaderStage,
+        };
+
+        let renderer = &mut self.renderer;
+        let factory = ringdx::dxgi::Factory::new(vec![ringdx::dxgi::AdapterDesc::new(167)]).map_err(js)?;
+        let device = Device::new(factory.enum_adapter(0).map_err(js)?, renderer);
+        let context = device.immediate_context();
+        let vertex = device.create_vertex_shader(&modern_shader_bytes::constant_vertex_to_geometry_shader()).map_err(js)?;
+        let geometry = device.create_geometry_shader_with_stream_output(
+            &modern_shader_bytes::constant_geometry_shader(),
+            &[StreamOutputElement { semantic: Some("COLOR"), semantic_index: 0,
+                first_component: 0, components: 4, output_slot: 0 }],
+            &[16], false,
+        ).map_err(js)?;
+        context.set_vertex_shader(Some(&vertex)).map_err(js)?;
+        context.set_geometry_shader(Some(&geometry)).map_err(js)?;
+        context.set_topology(Some(Assembly::Triangles)).map_err(js)?;
+        let constant = |data: [f32; 4]| {
+            device.create_buffer(BufferDesc {
+                byte_width: 16, bind: BufferBind::CONSTANT, usage: BufferUsage::Immutable,
+            }, Some(bytemuck::bytes_of(&data))).map_err(js)
+        };
+        let red = constant([1. / 32., 0., 0., 0.])?;
+        let blue = constant([0., 0., 1. / 16., 0.])?;
+        for slot in 0..14 {
+            context.set_constant_buffer(ShaderStage::Vertex, slot, Some(&red)).map_err(js)?;
+            if slot != 12 {
+                context.set_geometry_constant_buffer(slot, Some(&blue)).map_err(js)?;
+            }
+        }
+        let staging = device.create_buffer(BufferDesc {
+            byte_width: 48, bind: BufferBind(0), usage: BufferUsage::Staging(CpuAccess::Read),
+        }, None).map_err(js)?;
+        let feedback = device.create_buffer(BufferDesc {
+            byte_width: 48, bind: BufferBind::STREAM_OUTPUT, usage: BufferUsage::Default,
+        }, None).map_err(js)?;
+        let packet = device.create_indirect_buffer(
+            BufferDesc { byte_width: 16, bind: BufferBind::UNORDERED_ACCESS, usage: BufferUsage::Default },
+            Some(BufferLayout::Structured { stride: 4 }), Some(bytemuck::bytes_of(&[0u32, 1, 0, 0])),
+        ).map_err(js)?;
+        let count = device.create_buffer_unordered_access_view(&packet, 0..1).map_err(js)?;
+        let fill = device.create_compute_shader(&modern_shader_bytes::compute_add_structured_word(3)).map_err(js)?;
+        context.set_compute_shader(Some(&fill)).map_err(js)?;
+        context.set_compute_unordered_access_view(0, Some(&count)).map_err(js)?;
+        context.dispatch(renderer, [1, 1, 1]).map_err(js)?;
+        context.set_compute_unordered_access_view(0, None).map_err(js)?;
+        for (slot, set, expected) in [(12, Some(&blue), 14. / 16.), (2, None, 13. / 16.)] {
+            context.set_geometry_constant_buffer(slot, set).map_err(js)?;
+            context.set_stream_output_targets(&[Some(StreamOutputTarget { buffer: &feedback, offset: 0 })]).map_err(js)?;
+            let reads = renderer.statistics().readbacks;
+            context.draw_instanced_indirect(renderer, &packet, 0).map_err(js)?;
+            if renderer.statistics().readbacks != reads {
+                return Err(js("Stream output with 28 stage constants mapped the GPU packet"));
+            }
+            context.set_stream_output_targets(&[]).map_err(js)?;
+            context.copy_buffer_with_renderer(renderer, &staging, &feedback).map_err(js)?;
+            let map = context.map_buffer_with_renderer(renderer, &staging, MapMode::Read).await.map_err(js)?;
+            let expected: [[f32; 4]; 3] = [[14. / 32., 0., expected, 0.]; 3];
+            if map.bytes().unwrap() != bytemuck::bytes_of(&expected) {
+                return Err(js(format!("Stream output stage constants: {:?}, expected {expected:?}",
+                    bytemuck::cast_slice::<_, f32>(map.bytes().unwrap()))));
+            }
+            map.unmap().map_err(js)?;
+        }
+        Ok(())
+    }
+
     pub async fn verify_modern_geometry(
         &mut self,
         submissions: &js_sys::Function,

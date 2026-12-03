@@ -1,6 +1,7 @@
 use super::{
-    demand_stage_is_resource_free, demand_vertex_has_only_ids, emit_constants,
-    emit_demand_vertex_body, emit_indexed_input, emit_numeric_helpers, emit_program,
+    BITS, constant_binding_base, demand_stage_is_resource_free, demand_stage_uses_only_constants,
+    demand_vertex_has_only_ids, emit_constants, emit_demand_vertex_body, emit_indexed_input,
+    emit_numeric_helpers, emit_program, scoped_constant,
 };
 use crate::{
     graphics::{
@@ -23,6 +24,8 @@ pub(in crate::shaders::dxbc) fn link(
         return Ok(None);
     };
     if !eligible(vertex, geometry, input)
+        || !demand_stage_is_resource_free(vertex)
+        || !demand_stage_is_resource_free(geometry)
         || outputs.iter().any(|output| {
             !matches!(
                 output.system_value,
@@ -85,7 +88,10 @@ pub(in crate::shaders::dxbc) fn stream_output(
     input: InputTopology,
 ) -> Option<String> {
     let topology = geometry.program.geometry.outputs[0]?;
-    if !eligible(vertex, geometry, input) {
+    if !eligible(vertex, geometry, input)
+        || !demand_stage_uses_only_constants(vertex)
+        || !demand_stage_uses_only_constants(geometry)
+    {
         return None;
     }
     let mut result = String::new();
@@ -97,6 +103,7 @@ pub(in crate::shaders::dxbc) fn stream_output(
         input,
         topology_arity(topology),
     );
+    pack_stream_constants(&mut result, [vertex, geometry]);
     result.push_str(include_str!("../../../graphics/ia_index.wgsl"));
     result.push_str(include_str!("geometry_stream_demand.wgsl"));
     Some(result)
@@ -108,8 +115,33 @@ fn eligible(vertex: &Shader, geometry: &Shader, input: InputTopology) -> bool {
             .iter()
             .all(Option::is_none)
         && demand_vertex_has_only_ids(vertex)
-        && demand_stage_is_resource_free(vertex)
-        && demand_stage_is_resource_free(geometry)
+}
+
+fn pack_stream_constants(result: &mut String, stages: [&Shader; 2]) {
+    if stages
+        .iter()
+        .all(|shader| shader.program.constants.is_empty())
+    {
+        return;
+    }
+    let mut fields = String::new();
+    for shader in stages {
+        for constant in &shader.program.constants {
+            let field = scoped_constant(shader.stage, constant.slot);
+            let binding = constant_binding_base(shader.stage) + constant.slot;
+            let table = format!("array<{BITS}, {}>", constant.registers);
+            writeln!(fields, "    {field}: {table},").unwrap();
+            *result = result.replace(
+                &format!("@group(0) @binding({binding}) var<uniform> {field}: {table};\n"),
+                "",
+            );
+            *result = result.replace(
+                &format!("{field}["),
+                &format!("dx_capture_constants.{field}["),
+            );
+        }
+    }
+    writeln!(result, "struct CaptureConstants {{\n{fields}}}\n@group(0) @binding(7) var<storage, read> dx_capture_constants: CaptureConstants;").unwrap();
 }
 
 fn topology_arity(topology: GeometryOutput) -> u32 {

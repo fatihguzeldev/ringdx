@@ -110,15 +110,19 @@ struct Copy {
 
 impl Arena {
     pub(super) fn binding(&self) -> Option<BoundBuffer> {
-        let Backing::Buffer(buffer) = &self.backing else {
-            return None;
-        };
         Some(BoundBuffer {
             binding: CAPTURE_SRV_ARENA_BINDING,
-            buffer: buffer.clone(),
+            buffer: self.buffer()?.clone(),
             offset: 0,
             size: self.size,
         })
+    }
+
+    pub(in crate::webgpu) fn buffer(&self) -> Option<&wgpu::Buffer> {
+        match &self.backing {
+            Backing::Buffer(buffer) => Some(buffer),
+            Backing::Texture(_) => None,
+        }
     }
 
     pub(in crate::webgpu) fn texture(&self) -> Option<&wgpu::TextureView> {

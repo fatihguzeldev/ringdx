@@ -4440,6 +4440,22 @@ pub fn constant_geometry_shader() -> Vec<u8> {
 }
 
 #[allow(dead_code)]
+pub fn constant_vertex_to_geometry_shader() -> Vec<u8> {
+    let mut code: Vec<_> = extended_constants().collect();
+    code.extend([
+        0x0400_0067, 0x0010_20f2, 0, 1, // dcl_output_siv o0, position
+        0x0300_0065, 0x0010_20f2, 1, // dcl_output o1, color
+        0x0200_0068, 1, // dcl_temps 1
+        0x0800_0036, 0x0010_20f2, 0, 0x4002, 0, 0, 0, 1f32.to_bits(),
+        0x0800_0036, 0x0010_20f2, 1, 0x4002, 0, 0, 0, 1f32.to_bits(),
+    ]);
+    code.extend(sum_constant_lane(0));
+    code.extend(constant_to_color(0));
+    code.push(0x0100_003e);
+    shader(0x0001_0050, &[], &[("SV_Position", 1, 0), ("COLOR", 0, 1)], &code)
+}
+
+#[allow(dead_code)]
 pub fn buffer_geometry_shader() -> Vec<u8> {
     control_point_geometry_shader(3, 3, Some(ExtendedResource::Buffer))
 }

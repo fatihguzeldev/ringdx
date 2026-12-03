@@ -149,8 +149,7 @@ impl Process {
                         .ok_or(dxgi::Error::NOT_FOUND)?,
                 };
                 input.format = Some(format);
-                let modes = dxgi::matching_modes(catalog, format, 3)?;
-                let mode = dxgi::closest_mode(&modes, input, current)?;
+                let mode = dxgi::closest_mode(catalog, input, current)?;
                 memory::bytes(host, args[1], &encode_mode(mode)?)
             }
             10 => {

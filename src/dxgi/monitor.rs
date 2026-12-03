@@ -335,7 +335,7 @@ pub(crate) fn matching_modes(
 }
 
 pub(crate) fn closest_mode(
-    source: &[DisplayMode],
+    source: Vec<DisplayMode>,
     input: DisplayMode,
     current: DisplayMode,
 ) -> Result<DisplayMode> {
@@ -356,23 +356,69 @@ pub(crate) fn closest_mode(
     } else {
         input.refresh
     };
-    let ratio = |pair: [u32; 2]| f64::from(pair[0]) / f64::from(pair[1]);
     let score = |mode: &DisplayMode| {
         let delta = u64::from(mode.extent[0].abs_diff(extent[0]))
             + u64::from(mode.extent[1].abs_diff(extent[1]));
-        (delta, (ratio(mode.refresh) - ratio(refresh)).abs())
+        let [numerator, denominator] = mode.refresh.map(u128::from);
+        let [wanted_numerator, wanted_denominator] = refresh.map(u128::from);
+        let error = (numerator * wanted_denominator).abs_diff(wanted_numerator * denominator);
+        (delta, error, denominator)
     };
-    source
-        .iter()
-        .copied()
-        .filter(|mode| {
-            (input.scanline_ordering == 0 || mode.scanline_ordering == input.scanline_ordering)
-                && (input.scaling == 0 || mode.scaling == input.scaling)
-        })
+    let format = input.format.ok_or(Error::INVALID_CALL)?;
+    let compatible = source.into_iter().filter(|mode| {
+        (input.scanline_ordering == 0 || mode.scanline_ordering == input.scanline_ordering)
+            && (input.scaling == 0 || mode.scaling == input.scaling)
+    });
+    matching_modes(compatible, format, 3)?
+        .into_iter()
         .min_by(|a, b| {
             let a = score(a);
             let b = score(b);
-            a.0.cmp(&b.0).then_with(|| a.1.total_cmp(&b.1))
+            a.0.cmp(&b.0).then_with(|| (a.1 * b.2).cmp(&(b.1 * a.2)))
         })
         .ok_or(Error::NOT_FOUND)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exact_refresh_and_scanline_requirements_resolve_before_deduplication() {
+        let current = DisplayMode {
+            extent: [1920, 1080],
+            refresh: [60, 1],
+            format: Some(PixelFormat::Argb8888),
+            scanline_ordering: 1,
+            scaling: 1,
+        };
+        let max = u32::MAX;
+        let near = DisplayMode {
+            refresh: [max - 2, max - 1],
+            scanline_ordering: 2,
+            ..current
+        };
+        let far = DisplayMode {
+            refresh: [max - 3, max - 2],
+            scanline_ordering: 2,
+            ..current
+        };
+        let duplicate = DisplayMode {
+            scanline_ordering: 1,
+            ..near
+        };
+        let request = DisplayMode {
+            refresh: [max - 1, max],
+            scanline_ordering: 2,
+            ..current
+        };
+        assert_eq!(
+            closest_mode(vec![duplicate, far, near], request, current).unwrap(),
+            near
+        );
+        assert_eq!(
+            matching_modes([duplicate, far, near], PixelFormat::Argb8888, 0).unwrap(),
+            [duplicate]
+        );
+    }
 }

@@ -4,6 +4,8 @@ use std::{cell::Cell, rc::Rc};
 
 pub(super) mod present;
 use present::PresentState;
+mod frame;
+pub use frame::OffscreenFrame;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SwapEffect {

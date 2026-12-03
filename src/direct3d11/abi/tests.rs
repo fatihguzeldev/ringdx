@@ -52,6 +52,24 @@ impl Renderer for Backend {
         Ok(())
     }
 
+    fn copy_rect(
+        &mut self,
+        source: &crate::graphics::Image,
+        region: crate::graphics::Rect,
+        destination: &crate::graphics::Image,
+        x: u32,
+        y: u32,
+    ) -> std::result::Result<(), RenderError> {
+        if region != source.bounds() || region != destination.bounds() || x != 0 || y != 0 {
+            return Err(RenderError::Unsupported);
+        }
+        source
+            .try_read(|bytes| destination.replace_bytes(bytes))
+            .unwrap()
+            .unwrap();
+        Ok(())
+    }
+
     fn draw(&mut self, _: Draw<'_>) -> std::result::Result<(), RenderError> {
         unreachable!()
     }

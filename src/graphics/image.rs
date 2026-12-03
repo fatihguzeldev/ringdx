@@ -621,6 +621,10 @@ impl Image {
         WeakImage(Rc::downgrade(&self.0), self.1)
     }
 
+    pub(crate) fn has_storage_aliases(&self) -> bool {
+        Rc::strong_count(&self.0) != 1
+    }
+
     pub fn leased(&self) -> bool {
         !self.0.leases.borrow().is_empty()
     }

@@ -43,6 +43,24 @@ impl Renderer for Cpu {
         Ok(())
     }
 
+    fn copy_rect(
+        &mut self,
+        source: &Image,
+        region: crate::graphics::Rect,
+        destination: &Image,
+        x: u32,
+        y: u32,
+    ) -> std::result::Result<(), RenderError> {
+        assert_eq!(region, source.bounds());
+        assert_eq!(region, destination.bounds());
+        assert_eq!([x, y], [0, 0]);
+        source
+            .try_read(|bytes| destination.replace_bytes(bytes))
+            .unwrap()
+            .unwrap();
+        Ok(())
+    }
+
     fn blit_completion(&mut self) -> std::result::Result<Option<BlitCompletion>, RenderError> {
         Ok(self.receipt.clone())
     }
@@ -62,6 +80,35 @@ impl Renderer for Cpu {
         }
         f(self)
     }
+}
+
+#[test]
+fn offscreen_frames_publish_in_order_and_preserve_sealed_contents() {
+    let mut renderer = Cpu::default();
+    let mut chain = create(&mut renderer, SwapEffect::Discard, Output::Headless);
+    let source = chain.get_buffer(0).unwrap();
+    let first = BlitCompletion::default();
+    let second = BlitCompletion::default();
+    renderer.receipt = Some(first.clone());
+    source.image().write(|bytes| bytes.fill(42));
+    ready(chain.present(&mut renderer, 0, 0)).unwrap();
+    assert!(chain.offscreen_frame().unwrap().is_none());
+    renderer.receipt = Some(second.clone());
+    source.image().write(|bytes| bytes.fill(81));
+    ready(chain.present(&mut renderer, 0, 0)).unwrap();
+    source.image().write(|bytes| bytes.fill(123));
+    first.complete();
+    let frame0 = chain.offscreen_frame().unwrap().unwrap();
+    assert_eq!(frame0.serial(), 1);
+    assert_eq!(frame0.extent(), [2, 2]);
+    second.complete();
+    let frame1 = chain.offscreen_frame().unwrap().unwrap();
+    assert_eq!(frame1.serial(), 2);
+    let observed = Image::new(2, 2, frame0.format()).unwrap();
+    frame0.copy_to(&mut renderer, &observed).unwrap();
+    assert!(observed.try_read(|bytes| bytes == [42; 16]).unwrap());
+    frame1.copy_to(&mut renderer, &observed).unwrap();
+    assert!(observed.try_read(|bytes| bytes == [81; 16]).unwrap());
 }
 
 fn ready<T>(future: impl Future<Output = T>) -> T {

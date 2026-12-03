@@ -1,4 +1,4 @@
-use super::{Error, Output, Renderer, Result, SwapChain};
+use super::{Error, OffscreenFrame, Output, Renderer, Result, SwapChain, frame::FrameSnapshots};
 use crate::graphics::{BlitCompletion, Image};
 use std::{
     collections::VecDeque,
@@ -23,8 +23,9 @@ pub enum PresentStatus {
 #[derive(Default)]
 pub(super) struct PresentState {
     owner: Rc<()>,
-    accepted: u32,
+    accepted: u64,
     pub(super) has_current: bool,
+    frames: FrameSnapshots,
 }
 
 struct Pending {
@@ -91,7 +92,15 @@ impl PendingPresents {
 
 impl SwapChain {
     pub fn present_count(&self) -> u32 {
-        self.presentation.accepted
+        self.presentation.accepted as u32
+    }
+
+    pub fn offscreen_frame(&mut self) -> Result<Option<OffscreenFrame>> {
+        if let Err(error) = self.device.check_live() {
+            self.presentation.frames = FrameSnapshots::default();
+            return Err(error);
+        }
+        Ok(self.presentation.frames.completed())
     }
 
     pub async fn present(
@@ -114,7 +123,6 @@ impl SwapChain {
         if source.leased() {
             return Err(Error::INVALID_CALL);
         }
-
         let window = match self.output {
             Output::Headless => None,
             Output::Window { handle, extent } => {
@@ -136,6 +144,19 @@ impl SwapChain {
             }
             return Ok(PresentStatus::Tested);
         }
+
+        let fullscreen = self.active_fullscreen().map(|state| state.monitor.clone());
+        let offscreen = window.is_none();
+        let sealed = if offscreen || fullscreen.is_some() {
+            Some(
+                self.presentation
+                    .frames
+                    .allocate(&self.device, renderer, source, offscreen)
+                    .await?,
+            )
+        } else {
+            None
+        };
 
         let mut refresh_window = window.filter(|_| sync_interval != 0);
         loop {
@@ -181,9 +202,28 @@ impl SwapChain {
         if source.leased() {
             return Err(Error::INVALID_CALL);
         }
+        let fullscreen = fullscreen.filter(|_| self.active_fullscreen().is_some());
+        let displayed = if let Some(image) = &sealed {
+            let copy = if source.sample_count() == 1 {
+                renderer.copy_rect(source, source.bounds(), image, 0, 0)
+            } else {
+                renderer.resolve_color(source, image)
+            };
+            copy.map_err(|error| self.device.render_error(error))?;
+            image
+        } else {
+            source
+        };
         let result = if let Some(handle) = window {
+            let gamma = fullscreen
+                .as_ref()
+                .and_then(|monitor| monitor.gamma(&self.device));
             renderer.with_present_window(handle, 0, |renderer| {
-                renderer.present_image(source)?;
+                if let Some(gamma) = &gamma {
+                    renderer.present_gamma_image(displayed, gamma)?;
+                } else {
+                    renderer.present_image(displayed)?;
+                }
                 renderer.blit_completion()
             })
         } else {
@@ -193,12 +233,12 @@ impl SwapChain {
         };
         let receipt = result.map_err(|error| self.device.render_error(error))?;
         self.device.check_live()?;
-        if let Some(receipt) = receipt.filter(|receipt| !receipt.is_complete()) {
+        if let Some(pending) = receipt.as_ref().filter(|receipt| !receipt.is_complete()) {
             self.device.presents().frames.push_back(Pending {
                 owner: self.presentation.owner.clone(),
                 generation: self.generation,
-                receipt,
-                _source: source.clone(),
+                receipt: pending.clone(),
+                _source: displayed.clone(),
             });
         }
         if sequence {
@@ -206,6 +246,17 @@ impl SwapChain {
         }
         self.presentation.has_current = true;
         self.presentation.accepted = self.presentation.accepted.wrapping_add(1);
+        if let Some(monitor) = fullscreen {
+            monitor.publish_frame(&self.device, displayed);
+        }
+        if let Some(image) = sealed.filter(|_| offscreen) {
+            self.presentation.frames.publish(
+                &self.device,
+                self.presentation.accepted,
+                image,
+                receipt,
+            );
+        }
         Ok(PresentStatus::Presented)
     }
 }

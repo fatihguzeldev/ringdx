@@ -1,10 +1,10 @@
 use super::{
-    Device, Error, FRAME_LATENCY_WAITABLE_OBJECT, Result, SwapChain, SwapChainDesc,
-    SwapChainTarget, SwapEffect,
+    Device, Error, FRAME_LATENCY_WAITABLE_OBJECT, Factory, Result, SwapChain, SwapChainDesc,
+    SwapChainDetails, SwapChainTarget, SwapEffect,
 };
 use crate::{
     dxgi::FrameLatencyEvent,
-    graphics::{BlitCompletion, FlipStatistics, PresentationTransform},
+    graphics::{BlitCompletion, FlipStatistics, PresentationTransform, Renderer},
 };
 
 #[derive(Default)]
@@ -41,6 +41,26 @@ impl Drop for Version13 {
         if let Some(event) = &self.event {
             event.close();
         }
+    }
+}
+
+impl Factory {
+    pub async fn create_waitable_swap_chain(
+        &self,
+        device: &Device,
+        renderer: &mut impl Renderer,
+        desc: SwapChainDesc,
+    ) -> Result<SwapChain> {
+        self.create_swap_chain_with_details(
+            device,
+            renderer,
+            desc,
+            SwapChainDetails {
+                flags: FRAME_LATENCY_WAITABLE_OBJECT,
+                ..Default::default()
+            },
+        )
+        .await
     }
 }
 

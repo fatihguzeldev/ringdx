@@ -32,6 +32,46 @@ async function measureDrawUploads(probe) {
   }
 }
 
+async function verifyDxgiWaitable(probe) {
+  const canvas = document.createElement("canvas");
+  canvas.width = 4;
+  canvas.height = 2;
+  const done = GPUQueue.prototype.onSubmittedWorkDone;
+  const render = GPUCommandEncoder.prototype.beginRenderPass;
+  const copy = GPUCommandEncoder.prototype.copyTextureToTexture;
+  const gate = Promise.withResolvers();
+  let armed = false;
+  let handedOff = false;
+  let held = 0;
+  GPUCommandEncoder.prototype.beginRenderPass = function (...args) {
+    if (armed && this.label === "DirectX transformed present") handedOff = true;
+    return render.apply(this, args);
+  };
+  GPUCommandEncoder.prototype.copyTextureToTexture = function (...args) {
+    if (armed && this.label === "DirectX identity present") handedOff = true;
+    return copy.apply(this, args);
+  };
+  GPUQueue.prototype.onSubmittedWorkDone = function (...args) {
+    const completion = done.apply(this, args);
+    if (!handedOff || held) return completion;
+    held++;
+    return Promise.all([completion, gate.promise]).then(() => undefined);
+  };
+  try {
+    await verify(probe, "verify_dxgi_waitable", canvas, () => {
+      armed = true;
+    }, () => {
+      if (held !== 1) throw Error("DXGI waitable test did not intercept the compositor queue fence");
+      gate.resolve();
+    });
+  } finally {
+    gate.resolve();
+    GPUQueue.prototype.onSubmittedWorkDone = done;
+    GPUCommandEncoder.prototype.beginRenderPass = render;
+    GPUCommandEncoder.prototype.copyTextureToTexture = copy;
+  }
+}
+
 async function verifyDxgiMedia(probe) {
   const canvas = document.createElement("canvas");
   canvas.width = 4;
@@ -784,6 +824,7 @@ async function run() {
   }
   await verifyDxgiD3d11(candidate);
   await verifyDxgiMedia(candidate);
+  await verifyDxgiWaitable(candidate);
   const dxgiMapAsync = GPUBuffer.prototype.mapAsync;
   let dxgiMaps = 0;
   GPUBuffer.prototype.mapAsync = function (...args) {

@@ -1,5 +1,21 @@
 #[wasm_bindgen]
 impl Probe {
+    pub async fn verify_dxgi_waitable(
+        &mut self,
+        canvas: web_sys::HtmlCanvasElement,
+        hold: &js_sys::Function,
+        release: &js_sys::Function,
+    ) -> Result<(), JsValue> {
+        let window = 1714;
+        self.renderer
+            .register_present_window(window, canvas)
+            .map_err(js)?;
+        let result =
+            verify_dxgi_waitable_retirement(&mut self.renderer, window, hold, release).await;
+        let retired = self.renderer.unregister_present_window(window).map_err(js);
+        result.and(retired)
+    }
+
     pub async fn verify_dxgi_media(
         &mut self,
         canvas: web_sys::HtmlCanvasElement,
@@ -207,5 +223,109 @@ async fn verify_dxgi_crop_and_matrix(
         wait_for_flip_canvas(renderer, window).await?;
         capture.call1(&JsValue::UNDEFINED, &JsValue::from_f64((index + 3) as f64))?;
     }
+    Ok(())
+}
+
+async fn verify_dxgi_waitable_retirement(
+    renderer: &mut Renderer,
+    window: u64,
+    hold: &js_sys::Function,
+    release: &js_sys::Function,
+) -> Result<(), JsValue> {
+    use ringdx::dxgi;
+    use std::{
+        future::Future,
+        pin::pin,
+        task::{Context, Waker},
+    };
+
+    let factory = dxgi::Factory::new(vec![dxgi::AdapterDesc::new(7)]).map_err(js)?;
+    let device = dxgi::Device::new(factory.enum_adapter(0).map_err(js)?, renderer);
+    let mut chain = factory
+        .create_waitable_swap_chain(
+            &device,
+            renderer,
+            dxgi::SwapChainDesc {
+                width: 4,
+                height: 2,
+                format: PixelFormat::Abgr8888,
+                buffer_count: 3,
+                effect: dxgi::SwapEffect::FlipSequential,
+                output: dxgi::Output::Window {
+                    handle: window,
+                    extent: [4, 2],
+                },
+            },
+        )
+        .await
+        .map_err(js)?;
+    let guest_handle = chain
+        .frame_latency_event()
+        .ok_or_else(|| js("DXGI waitable chain did not export an event"))?
+        .clone();
+    let mut initial = pin!(guest_handle.wait());
+    if !matches!(
+        initial
+            .as_mut()
+            .poll(&mut Context::from_waker(Waker::noop())),
+        std::task::Poll::Ready(Ok(()))
+    ) {
+        return Err(js(
+            "DXGI waitable frame credit was missing before the first frame",
+        ));
+    }
+    let mut first = pin!(guest_handle.wait());
+    let mut second = pin!(guest_handle.wait());
+    if !first
+        .as_mut()
+        .poll(&mut Context::from_waker(Waker::noop()))
+        .is_pending()
+        || !second
+            .as_mut()
+            .poll(&mut Context::from_waker(Waker::noop()))
+            .is_pending()
+    {
+        return Err(js(
+            "DXGI initial frame credit signaled more than one waiter",
+        ));
+    }
+
+    hold.call0(&JsValue::UNDEFINED)?;
+    chain.present(renderer, 1, 0).await.map_err(js)?;
+    let composed = renderer
+        .with_present_window(window, 0, |renderer| renderer.next_display_refresh(2))
+        .map_err(js)?
+        .ok_or_else(|| js("DXGI waitable fixture lost its compositor clock"))?;
+    composed.wait().await;
+    if !first
+        .as_mut()
+        .poll(&mut Context::from_waker(Waker::noop()))
+        .is_pending()
+        || !second
+            .as_mut()
+            .poll(&mut Context::from_waker(Waker::noop()))
+            .is_pending()
+    {
+        return Err(js(
+            "DXGI waitable event signaled before its WebGPU queue receipt",
+        ));
+    }
+    if chain.present(renderer, 1, dxgi::PRESENT_DO_NOT_WAIT).await
+        != Err(dxgi::Error::WAS_STILL_DRAWING)
+    {
+        return Err(js("DXGI accepted another waitable frame before retirement"));
+    }
+    release.call0(&JsValue::UNDEFINED)?;
+
+    first.await.map_err(js)?;
+    if !second
+        .as_mut()
+        .poll(&mut Context::from_waker(Waker::noop()))
+        .is_pending()
+    {
+        return Err(js("DXGI retirement signaled more than one waiter"));
+    }
+    chain.present(renderer, 1, 0).await.map_err(js)?;
+    second.await.map_err(js)?;
     Ok(())
 }

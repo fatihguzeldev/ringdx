@@ -1,4 +1,4 @@
-use super::{Result, attachment, composite};
+use super::{attachment, composite};
 use crate::graphics::{TypedFormat, VideoPresentation};
 
 pub(super) struct VideoSource {

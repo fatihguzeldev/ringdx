@@ -17,7 +17,7 @@ use crate::{
         dxbc::{
             ComputeShader, PixelBufferArena, RESIDENT_TESSELLATION_CONSTANTS_BINDING,
             ResourceStage, SOFTWARE_CONSTANT_ARENA_BINDING, SOFTWARE_VERTEX_CONSTANTS_BINDING,
-            SampledResources, SystemValue,
+            SampledResources, Shader, SystemValue,
         },
     },
     webgpu::{

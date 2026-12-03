@@ -177,9 +177,9 @@ pub(super) fn vertex_buffer_inputs<'a>(
     (uses, draw.buffer_srvs[0])
 }
 
-pub(super) fn tessellation_buffer_inputs(
-    draw: TessellationDraw<'_>,
-) -> [(ResourceStage, &[StorageUse], &[Option<StorageView>]); 2] {
+type StageBufferInputs<'a> = (ResourceStage, &'a [StorageUse], &'a [Option<StorageView>]);
+
+pub(super) fn tessellation_buffer_inputs(draw: TessellationDraw<'_>) -> [StageBufferInputs<'_>; 2] {
     [
         (
             ResourceStage::Hull,

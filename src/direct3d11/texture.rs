@@ -536,7 +536,7 @@ impl Device {
         };
         match desc.format {
             PixelFormat::Video(video) => {
-                Self::validate_video_texture(desc, video, dimension, samples, pattern)?;
+                self.validate_video_texture(desc, video, dimension, samples, pattern)?;
             }
             format
                 if format.rgba8_target()

@@ -10,6 +10,7 @@ use std::ops::Range;
 
 impl Device {
     pub(super) fn validate_video_texture(
+        &self,
         desc: Texture2DDesc,
         format: VideoFormat,
         dimension: TextureDimension,
@@ -31,6 +32,32 @@ impl Device {
             || desc.bind.contains(TextureBind::DECODER) && desc.usage != TextureUsage::Default
         {
             return Err(Error::INVALID_ARGUMENT);
+        }
+        if let Some(level) = self.feature_level() {
+            use crate::direct3d11::queries::{
+                FORMAT_CPU_LOCKABLE, FORMAT_MIP, FORMAT_RENDER_TARGET, FORMAT_SHADER_LOAD,
+                FORMAT_TEXTURE2D, FORMAT_TYPED_UAV,
+            };
+
+            let mut required = FORMAT_TEXTURE2D;
+            if matches!(desc.usage, TextureUsage::Staging(_)) {
+                required |= FORMAT_CPU_LOCKABLE;
+            }
+            if desc.mip_levels > 1 {
+                required |= FORMAT_MIP;
+            }
+            for (bind, role) in [
+                (TextureBind::SHADER_RESOURCE, FORMAT_SHADER_LOAD),
+                (TextureBind::RENDER_TARGET, FORMAT_RENDER_TARGET),
+                (TextureBind::UNORDERED_ACCESS, FORMAT_TYPED_UAV),
+            ] {
+                if desc.bind.contains(bind) {
+                    required |= role;
+                }
+            }
+            if self.2.formats.supports(Some(level), format as u32) & required != required {
+                return Err(Error::UNSUPPORTED);
+            }
         }
         Ok(())
     }
@@ -193,9 +220,14 @@ impl Allocation {
 mod tests {
     use super::*;
     use crate::{
-        direct3d11::{CpuAccess, MapMode, SharedResourceAccess, SharedTextures},
+        direct3d11::{
+            CpuAccess, FeatureLevel, MapMode, SharedResourceAccess, SharedTextures,
+            creation::Profile, queries::FormatSupport,
+        },
         dxgi::{AdapterDesc, Factory},
-        graphics::{Clear, DeviceLoss, Draw, RenderError, Renderer, TypedFormat},
+        graphics::{
+            Clear, DeviceLoss, Draw, RenderError, Renderer, TypedFormat, modern::TextureSupport,
+        },
     };
     use std::{
         future::Future,
@@ -209,6 +241,18 @@ mod tests {
     impl Renderer for Backend {
         fn device_loss(&self) -> Option<DeviceLoss> {
             Some(self.0.clone())
+        }
+        fn modern_texture_support(&self, format: PixelFormat) -> TextureSupport {
+            if format != PixelFormat::Video(VideoFormat::Nv12) {
+                return TextureSupport::default();
+            }
+            TextureSupport {
+                texture_2d: true,
+                shader_load: true,
+                typed_uav_store: true,
+                cpu_lockable: true,
+                ..Default::default()
+            }
         }
         fn draw(&mut self, _: Draw<'_>) -> std::result::Result<(), RenderError> {
             unreachable!()
@@ -226,6 +270,67 @@ mod tests {
         match pin!(future).poll(&mut task) {
             Poll::Ready(value) => value,
             Poll::Pending => panic!("CPU-backed fixture unexpectedly blocked"),
+        }
+    }
+
+    #[test]
+    fn video_textures_require_the_requested_profile_roles() {
+        let backend = Backend::default();
+        let factory = Factory::new(vec![AdapterDesc::new(1)]).unwrap();
+        let adapter = factory.enum_adapter(0).unwrap();
+        let formats = FormatSupport::for_renderer(&backend);
+        let desc = Texture2DDesc {
+            width: 2,
+            height: 2,
+            mip_levels: 1,
+            format: PixelFormat::Video(VideoFormat::Nv12),
+            bind: TextureBind::UNORDERED_ACCESS,
+            usage: TextureUsage::Default,
+        };
+        for level in [FeatureLevel::Level10_1, FeatureLevel::Level11_0] {
+            let profile = Profile::for_renderer(&backend, formats, Some(level));
+            let device = Device::with_profile(adapter.clone(), &backend, profile);
+            assert_eq!(
+                device.create_texture_2d(desc, None).err(),
+                (level == FeatureLevel::Level10_1).then_some(Error::UNSUPPORTED),
+            );
+            for bind in [TextureBind::SHADER_RESOURCE, TextureBind::DECODER] {
+                device
+                    .create_texture_2d(Texture2DDesc { bind, ..desc }, None)
+                    .unwrap();
+            }
+            let staging = Texture2DDesc {
+                bind: TextureBind(0),
+                usage: TextureUsage::Staging(CpuAccess::Read),
+                ..desc
+            };
+            device.create_texture_2d(staging, None).unwrap();
+            let unsupported_staging = Texture2DDesc {
+                format: PixelFormat::Video(VideoFormat::P010),
+                ..staging
+            };
+            assert_eq!(
+                device.create_texture_2d(unsupported_staging, None).err(),
+                Some(Error::UNSUPPORTED),
+            );
+            assert_eq!(
+                device
+                    .create_texture_2d(Texture2DDesc { width: 1, ..desc }, None)
+                    .err(),
+                Some(Error::INVALID_ARGUMENT),
+            );
+            assert_eq!(
+                device
+                    .create_texture_2d(
+                        Texture2DDesc {
+                            bind: TextureBind::RENDER_TARGET,
+                            ..desc
+                        },
+                        None,
+                    )
+                    .err(),
+                Some(Error::UNSUPPORTED),
+            );
         }
     }
 

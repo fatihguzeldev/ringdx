@@ -519,7 +519,7 @@ async fn verify_stream_output_formats(
     let guard = [0xa234_5678u32; 10];
     let desc = BufferDesc {
         byte_width: size_of_val(&guard) as u32,
-        bind: BufferBind::STREAM_OUTPUT,
+        bind: BufferBind::STREAM_OUTPUT | BufferBind::VERTEX,
         usage: BufferUsage::Default,
     };
     let make_target = || device.create_buffer(desc, Some(bytemuck::bytes_of(&guard))).map_err(js);
@@ -535,7 +535,7 @@ async fn verify_stream_output_formats(
         let geometry = device.create_geometry_shader_with_stream_output(
             &bytecode, &elements, &[u32::from(components) * 4; 3], false,
         ).map_err(js)?;
-        let targets = [make_target()?, make_target()?, make_target()?];
+        let mut targets = [make_target()?, make_target()?, make_target()?];
         let bound = targets.each_ref().map(|buffer| Some(StreamOutputTarget { buffer, offset: 4 }));
         context.set_geometry_shader(Some(&geometry)).map_err(js)?;
         context.set_stream_output_targets(&bound).map_err(js)?;
@@ -555,8 +555,16 @@ async fn verify_stream_output_formats(
             context.set_compute_unordered_access_view(0, None).map_err(js)?;
             let reads = renderer.statistics().readbacks;
             context.draw_instanced_indirect(renderer, &packet, 4).map_err(js)?;
+            context.set_stream_output_targets(&[]).map_err(js)?;
+            context.set_vertex_buffer(0, Some(&targets[0]), 16, 4).map_err(js)?;
+            let next = [make_target()?, make_target()?, make_target()?];
+            let bound = next.each_ref().map(|buffer| Some(StreamOutputTarget { buffer, offset: 4 }));
+            context.set_stream_output_targets(&bound).map_err(js)?;
+            context.draw_auto(renderer).map_err(js)?;
+            context.set_vertex_buffer(0, None, 0, 0).map_err(js)?;
+            targets = next;
             if renderer.statistics().readbacks != reads {
-                return Err(js("Opaque null geometry stream output mapped its packet"));
+                return Err(js("Opaque null stream output or DrawAuto mapped GPU arguments"));
             }
         } else {
             context.draw(renderer, 2, 0).map_err(js)?;

@@ -160,6 +160,17 @@ impl Renderer {
         arguments: &BufferMemory,
         offset: u32,
     ) -> Option<Result<()>> {
+        self.render_geometry_stream_packet(draw, offset, |renderer| {
+            renderer.realize_buffer_memory(arguments)
+        })
+    }
+
+    pub(in crate::webgpu) fn render_geometry_stream_packet(
+        &mut self,
+        draw: &Draw<'_>,
+        offset: u32,
+        realize: impl FnOnce(&mut Self) -> Result<wgpu::Buffer>,
+    ) -> Option<Result<()>> {
         let geometry = draw.geometry?;
         let source = geometry.pipeline.capture_demand.as_ref()?;
         let layout = geometry.pipeline.stream_output()?;
@@ -218,7 +229,7 @@ impl Renderer {
         }
         Some((|| {
             self.flush()?;
-            let arguments = self.realize_buffer_memory(arguments)?;
+            let arguments = realize(self)?;
             let words = if draw.indices.is_some() { 5 } else { 4 };
             let (arguments, offset) = if let Some(predicate) = draw.predicate {
                 (

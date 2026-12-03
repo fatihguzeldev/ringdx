@@ -877,7 +877,9 @@ impl Renderer {
         let arguments = self.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Direct3D DrawAuto arguments"),
             size: 16,
-            usage: wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::STORAGE,
+            usage: wgpu::BufferUsages::INDIRECT
+                | wgpu::BufferUsages::STORAGE
+                | wgpu::BufferUsages::COPY_SRC,
             mapped_at_creation: false,
         });
         let params = self
@@ -931,6 +933,9 @@ impl Renderer {
         }
         self.queue.submit([encoder.finish()]);
         if let Some(result) = self.render_expanded_auto(draw, &arguments, scopes) {
+            return result;
+        }
+        if let Some(result) = self.render_geometry_stream_packet(draw, 0, |_| Ok(arguments.clone())) {
             return result;
         }
         if (draw.tessellation.is_some() || self.uses_software_raster(draw, scopes, false))

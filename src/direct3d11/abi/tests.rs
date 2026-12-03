@@ -15,6 +15,9 @@ mod revision1;
 #[path = "tests_dxgi.rs"]
 mod dxgi_surfaces;
 
+#[path = "tests_dxgi13.rs"]
+mod dxgi13;
+
 struct Backend;
 impl Renderer for Backend {
     fn supports_depth_shader_views(&self) -> bool {
@@ -98,7 +101,7 @@ struct Guest {
     interfaces: HashMap<u64, InterfaceRef>,
     mapped: bool,
     gdi: Option<Rc<std::cell::Cell<u32>>>,
-    desktop: Option<Rc<tests_dxgi::TestDesktop>>,
+    desktop: Option<Rc<dxgi_surfaces::TestDesktop>>,
     resizable_window: Option<[u32; 2]>,
     window_monitoring: Option<Option<(u64, u32)>>,
     dxgi_monitor: Option<(u64, dxgi::MonitorDesc)>,
@@ -107,6 +110,7 @@ struct Guest {
     shared_resources: Option<crate::direct3d::programmed::SharedResources>,
     keyed_deadline: Option<crate::graphics::BlitCompletion>,
     vblank: Option<crate::graphics::BlitCompletion>,
+    dxgi13: dxgi13::Broker,
 }
 
 impl Guest {
@@ -131,6 +135,7 @@ impl Guest {
             shared_resources: None,
             keyed_deadline: None,
             vblank: None,
+            dxgi13: dxgi13::Broker::default(),
         }
     }
 
@@ -159,6 +164,20 @@ impl Host for Guest {
             .as_ref()
             .map(|source| Box::new(source.clone()) as Box<dyn dxgi::CaptureSource>)
             .ok_or(dxgi::Error::UNSUPPORTED.into())
+    }
+
+    fn dxgi_debug_available(&self) -> bool {
+        self.dxgi13.debug
+    }
+
+    fn dxgi_attach_factory_debug_stream(&mut self, factory: &dxgi::Factory) {
+        self.dxgi13.debug_factory = Some(factory.clone());
+    }
+
+    fn dxgi_frame_latency_handle(&mut self, event: &dxgi::FrameLatencyEvent) -> Result<u64> {
+        let handle = self.base + 712;
+        self.dxgi13.event = Some(event.clone());
+        Ok(handle)
     }
 
     fn dxgi_wait_for_vblank(

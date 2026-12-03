@@ -148,6 +148,75 @@ fn offering_is_atomic_and_rejects_new_bindings_until_reclaimed() {
 }
 
 #[test]
+fn readonly_nt_video_alias_cannot_offer_the_producers_planes() {
+    use crate::{
+        direct3d11::{SharedResourceAccess, SharedTextures, TextureData},
+        graphics::VideoFormat,
+    };
+
+    let mut renderer = Backend::default();
+    let producer = device(&renderer);
+    let consumer = Device::new(producer.dxgi_device().adapter().clone(), &renderer);
+    let registry = SharedTextures::default();
+    let mut source = producer
+        .create_texture_2d(
+            Texture2DDesc {
+                width: 2,
+                height: 2,
+                mip_levels: 1,
+                format: PixelFormat::Video(VideoFormat::Nv12),
+                bind: TextureBind::SHADER_RESOURCE,
+                usage: TextureUsage::Default,
+            },
+            Some(&[TextureData {
+                bytes: &[17, 19, 23, 29, 47, 49],
+                row_pitch: 2,
+            }]),
+        )
+        .unwrap();
+    registry.enable_nt_sharing(&mut source).unwrap();
+    let handle = registry
+        .create_resource_handle(&source, SharedResourceAccess::READ, None)
+        .unwrap();
+    let alias = registry
+        .open_resource_handle(&consumer, handle.token())
+        .unwrap();
+    let mutex = alias.keyed_mutex().unwrap();
+    mutex.try_acquire(0).unwrap();
+    let unrelated = buffer(&consumer, BufferUsage::Default);
+    let offered = [
+        OfferResource::Buffer(unrelated.clone()),
+        OfferResource::Texture2D(alias),
+    ];
+
+    assert_eq!(
+        registry.offer_resources(&consumer, &mut renderer, &offered, OfferPriority::Low),
+        Err(Error(0x8007_0005)),
+    );
+    assert!(!unrelated.1.memory.is_offered());
+    assert!(
+        source
+            .storage
+            .levels()
+            .iter()
+            .all(|plane| !plane.is_offered())
+    );
+    assert_eq!(registry.discard_offered_resources(&mut renderer, 1), Ok(0));
+    mutex.release(&mut renderer, 0).unwrap();
+    source.keyed_mutex().unwrap().try_acquire(0).unwrap();
+    let [luma, chroma] = source.storage.levels() else {
+        panic!("NV12 must have two planes");
+    };
+    let pitch = luma.pitch() as usize;
+    assert_eq!(
+        luma.try_read(|bytes| [bytes[0], bytes[1], bytes[pitch], bytes[pitch + 1]])
+            .unwrap(),
+        [17, 19, 23, 29]
+    );
+    assert!(chroma.try_read(|bytes| &bytes[..2] == [47, 49]).unwrap());
+}
+
+#[test]
 fn pressure_waits_for_gpu_retirement_and_can_reenter_the_offer_registry() {
     let mut renderer = Backend::default();
     let device = device(&renderer);

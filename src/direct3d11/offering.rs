@@ -67,6 +67,9 @@ impl OfferResource {
                 let TextureStorage::Owned(allocation) = &texture.storage else {
                     return Err(Error::INVALID_ARGUMENT);
                 };
+                if !allocation.shared_access.writable() {
+                    return Err(Error(0x8007_0005));
+                }
                 if allocation.shared.is_some()
                     && !allocation
                         .keyed_state()

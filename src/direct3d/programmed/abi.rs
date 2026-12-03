@@ -177,6 +177,7 @@ pub(super) fn native_format(format: PixelFormat) -> u32 {
         | PixelFormat::Compressed(_)
         | PixelFormat::PackedRgb(_)
         | PixelFormat::Typed(_)
+        | PixelFormat::Video(_)
         | PixelFormat::Z32Float
         | PixelFormat::Z32FloatS8 => 0,
     }

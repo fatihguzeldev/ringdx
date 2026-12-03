@@ -2,7 +2,7 @@ use super::{Device, Error, FeatureLevel, ImmediateContext, Result, Texture2D, Te
 use crate::{
     dxgi,
     graphics::{
-        CompressedFormat, Image, ImageError, PixelFormat, Rect, Renderer, TypedFormat, VideoFormat,
+        CompressedFormat, Image, ImageError, PixelFormat, Rect, Renderer, TypedFormat,
         modern::{SamplePattern, TextureDimension},
     },
 };

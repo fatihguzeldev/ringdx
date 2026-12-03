@@ -193,13 +193,13 @@ async fn verify_dxgi_crop_and_matrix(
         bytes.as_flattened().to_vec(),
     )
     .map_err(js)?;
-    let presentation = |layout| FlipPresentation {
+    let presentation = |layout, alpha| FlipPresentation {
         interval: 1,
         restart: false,
         rotation: 0,
         gamma: None,
         layout,
-        alpha: 3,
+        alpha,
         background: [5.0 / 255.0, 0.0, 0.0, 1.0],
         scaling: 0,
         restricted_output: None,
@@ -218,12 +218,22 @@ async fn verify_dxgi_crop_and_matrix(
     for (index, layout) in layouts.into_iter().enumerate() {
         renderer
             .with_present_window(window, 0, |renderer| {
-                renderer.present_flip_image(&image, presentation(layout))
+                renderer.present_flip_image(&image, presentation(layout, 3))
             })
             .map_err(js)?;
         wait_for_flip_canvas(renderer, window).await?;
         capture.call1(&JsValue::UNDEFINED, &JsValue::from_f64((index + 3) as f64))?;
     }
+    let rgba = Image::from_bytes(4, 2, PixelFormat::Abgr8888, 16, [255, 0, 0, 128].repeat(8))
+        .map_err(js)?;
+    renderer
+        .with_present_window(window, 0, |renderer| {
+            renderer.validate_flip_target(2)?;
+            renderer.present_flip_image(&rgba, presentation(PresentationTransform::default(), 2))
+        })
+        .map_err(js)?;
+    wait_for_flip_canvas(renderer, window).await?;
+    capture.call1(&JsValue::UNDEFINED, &JsValue::from_f64(5.))?;
     Ok(())
 }
 

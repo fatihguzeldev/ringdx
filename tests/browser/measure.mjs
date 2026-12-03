@@ -354,6 +354,17 @@ async function verifyLimitedAtomicPaging(setup) {
     await verify(portable, "verify_d3d11_large_vertex_buffer_srv");
     await verify(portable, "verify_modern_instance_steps", true);
     await verify(portable, "verify_d3d11_large_extended_stage_buffers");
+    let maps = 0;
+    const mapAsync = GPUBuffer.prototype.mapAsync;
+    GPUBuffer.prototype.mapAsync = function (...args) {
+      maps++;
+      return mapAsync.apply(this, args);
+    };
+    try {
+      await verify(portable, "verify_finite_large_stream_output", 128 << 20, () => maps);
+    } finally {
+      GPUBuffer.prototype.mapAsync = mapAsync;
+    }
   } finally {
     GPUDevice.prototype.createBuffer = createBuffer;
     portable.free();

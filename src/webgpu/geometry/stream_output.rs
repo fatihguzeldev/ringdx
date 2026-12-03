@@ -223,6 +223,7 @@ pub(in crate::webgpu) fn supported(limits: &wgpu::Limits) -> bool {
 pub(super) struct State {
     prepare: wgpu::ComputePipeline,
     store: wgpu::ComputePipeline,
+    store_windowed: Option<wgpu::ComputePipeline>,
     query: Option<wgpu::ComputePipeline>,
     empty: wgpu::Buffer,
     plan: wgpu::Buffer,
@@ -235,6 +236,7 @@ impl State {
         Self {
             prepare: compile(include_str!("stream_output/prepare.wgsl"), "prepare"),
             store: compile(include_str!("stream_output/write.wgsl"), "store"),
+            store_windowed: None,
             query: None,
             empty: device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("Direct3D unused stream output cursor"),
@@ -249,6 +251,63 @@ impl State {
                 mapped_at_creation: false,
             }),
             demand: None,
+        }
+    }
+
+    fn encode_finite_windows(
+        &mut self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        [vertices, target, cursor, declaration]: [&wgpu::Buffer; 4],
+        window_size: u64,
+    ) {
+        let pipeline = self.store_windowed.get_or_insert_with(|| {
+            kernel(
+                device,
+                "Direct3D windowed stream output",
+                include_str!("stream_output/write.wgsl"),
+                "store_window",
+                None,
+            )
+        });
+        let layout = pipeline.get_bind_group_layout(0);
+        let mut start = 0;
+        while start < target.size() {
+            let size = window_size.min(target.size() - start);
+            let window = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("Direct3D stream output destination window"),
+                contents: bytemuck::bytes_of(&[(start / 4) as u32, (size / 4) as u32, 0, 0]),
+                usage: wgpu::BufferUsages::UNIFORM,
+            });
+            let entries = [
+                vertices.as_entire_binding(),
+                self.plan.as_entire_binding(),
+                wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                    buffer: target,
+                    offset: start,
+                    size: wgpu::BufferSize::new(size),
+                }),
+                cursor.as_entire_binding(),
+                declaration.as_entire_binding(),
+                window.as_entire_binding(),
+            ]
+            .into_iter()
+            .enumerate()
+            .map(|(binding, resource)| wgpu::BindGroupEntry {
+                binding: binding as u32,
+                resource,
+            })
+            .collect::<Vec<_>>();
+            let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("Direct3D stream output destination window"),
+                layout: &layout,
+                entries: &entries,
+            });
+            let mut pass = encoder.begin_compute_pass(&Default::default());
+            pass.set_pipeline(pipeline);
+            pass.set_bind_group(0, &group, &[]);
+            pass.dispatch_workgroups_indirect(&self.plan, 20);
+            start += size;
         }
     }
 }
@@ -846,14 +905,17 @@ impl Renderer {
         {
             return Ok(());
         }
+        let limit = self.limits.max_storage_buffer_binding_size;
+        let alignment = u64::from(self.limits.min_storage_buffer_offset_alignment).max(4);
+        let window_size = limit / alignment * alignment;
         let mut resources = Vec::new();
         for (index, (layout, bound)) in layout.slots.iter().zip(geometry.stream_outputs).enumerate()
         {
             if let (Some(layout), Some(bound)) = (layout, bound)
                 && layout.stream == stream
             {
-                if u64::from(bound.memory.size()).next_multiple_of(4)
-                    > self.limits.max_storage_buffer_binding_size
+                if u64::from(bound.memory.size()).next_multiple_of(4) > limit
+                    && window_size == 0
                 {
                     return Err(RenderError::Unsupported);
                 }
@@ -935,6 +997,15 @@ impl Renderer {
                     contents: bytemuck::cast_slice(&declaration),
                     usage: wgpu::BufferUsages::UNIFORM,
                 });
+            if target.size() > limit {
+                state.encode_finite_windows(
+                    &self.device,
+                    encoder,
+                    [vertices, target, cursor, &declaration],
+                    window_size,
+                );
+                continue;
+            }
             let group = bind(
                 &self.device,
                 &state.store.get_bind_group_layout(0),

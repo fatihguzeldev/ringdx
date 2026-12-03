@@ -1821,3 +1821,168 @@ impl Probe {
         Ok(())
     }
 }
+
+#[wasm_bindgen]
+impl Probe {
+    pub async fn verify_finite_large_stream_output(
+        &mut self,
+        window: u32,
+        maps: &js_sys::Function,
+    ) -> Result<(), JsValue> {
+        use ringdx::{
+            direct3d11::{
+                BufferBind, BufferDesc, BufferUsage, CpuAccess, Device, MapMode,
+                STREAM_OUTPUT_APPEND, StreamOutputElement, StreamOutputStatistics,
+                StreamOutputTarget,
+            },
+            graphics::programmable::Assembly,
+        };
+        let renderer = &mut self.renderer;
+        let factory =
+            ringdx::dxgi::Factory::new(vec![ringdx::dxgi::AdapterDesc::new(237)]).map_err(js)?;
+        let device = Device::new(factory.enum_adapter(0).map_err(js)?, renderer);
+        let context = device.immediate_context();
+        let values = [17u32, 31, 0, 0];
+        let source = modern_shader_bytes::stream_output_format_shader([values; 3]);
+        let vertex = device.create_vertex_shader(&source).map_err(js)?;
+        let gap = StreamOutputElement {
+            semantic: None,
+            semantic_index: 0,
+            first_component: 0,
+            components: 1,
+            output_slot: 0,
+        };
+        let geometry = device
+            .create_geometry_shader_with_stream_output(
+                &source,
+                &[
+                    gap,
+                    StreamOutputElement {
+                        semantic: Some("UINT"),
+                        components: 2,
+                        ..gap
+                    },
+                ],
+                &[16],
+                false,
+            )
+            .map_err(js)?;
+        context.set_vertex_shader(Some(&vertex)).map_err(js)?;
+        context.set_geometry_shader(Some(&geometry)).map_err(js)?;
+        context.set_topology(Some(Assembly::Points)).map_err(js)?;
+
+        let target = device
+            .create_buffer(
+                BufferDesc {
+                    byte_width: window + 128,
+                    bind: BufferBind::STREAM_OUTPUT,
+                    usage: BufferUsage::Default,
+                },
+                None,
+            )
+            .map_err(js)?;
+        let initial = [0x75757575u32; 16];
+        let guard = window - 16;
+        let staging = device
+            .create_buffer(
+                BufferDesc {
+                    byte_width: 64,
+                    bind: BufferBind(0),
+                    usage: BufferUsage::Staging(CpuAccess::Read),
+                },
+                None,
+            )
+            .map_err(js)?;
+        context
+            .update_buffer_region(renderer, &target, guard, bytemuck::bytes_of(&initial))
+            .map_err(js)?;
+        let packet = device
+            .create_indirect_buffer(
+                BufferDesc {
+                    byte_width: 16,
+                    bind: BufferBind(0),
+                    usage: BufferUsage::Default,
+                },
+                None,
+                Some(bytemuck::bytes_of(&[1u32, 1, 0, 0])),
+            )
+            .map_err(js)?;
+        let bind = |offset| {
+            context
+                .set_stream_output_targets(&[Some(StreamOutputTarget {
+                    buffer: &target,
+                    offset,
+                })])
+                .map_err(js)
+        };
+        bind(window - 8)?;
+        let statistics = device
+            .create_stream_output_statistics(Some(0))
+            .map_err(js)?;
+        let map_count = || {
+            maps.call0(&JsValue::UNDEFINED)
+                .map(|count| count.as_f64().unwrap())
+        };
+        let maps_before = map_count()?;
+        let reads = renderer.statistics().readbacks;
+        context
+            .begin_stream_output_statistics(&statistics)
+            .map_err(js)?;
+        context
+            .draw(renderer, 2, 0)
+            .map_err(|error| js(format!("Finite large stream output: {error:?}")))?;
+        context.set_stream_output_targets(&[]).map_err(js)?;
+        bind(STREAM_OUTPUT_APPEND)?;
+        context
+            .draw_instanced_indirect(renderer, &packet, 0)
+            .map_err(|error| js(format!("CPU-known indirect large stream output: {error:?}")))?;
+        context
+            .end_stream_output_statistics(renderer, &statistics)
+            .map_err(js)?;
+        renderer.wait().await.map_err(js)?;
+        if map_count()? != maps_before || renderer.statistics().readbacks != reads {
+            return Err(js("Large stream output read back cursor or arguments"));
+        }
+
+        let counted = observe_query(renderer, || {
+            context.get_stream_output_statistics_data(&statistics)
+        })
+        .await?;
+        if counted
+            != Some(StreamOutputStatistics {
+                primitives_written: 3,
+                primitives_storage_needed: 3,
+            })
+        {
+            return Err(js(format!(
+                "Large stream output query did not count each vertex once: {counted:?}"
+            )));
+        }
+        context
+            .copy_buffer_region_with_renderer(renderer, &staging, 0, &target, guard..guard + 64)
+            .map_err(js)?;
+        let map = context
+            .map_buffer_with_renderer(renderer, &staging, MapMode::Read)
+            .await
+            .map_err(js)?;
+        let mut expected = initial;
+        for vertex in [3, 7, 11] {
+            expected[vertex..vertex + 2].copy_from_slice(&values[..2]);
+        }
+        if map.bytes().unwrap() != bytemuck::bytes_of(&expected) {
+            return Err(js(format!(
+                "Finite stream output crossed the window incorrectly: {:?}",
+                map.bytes()
+            )));
+        }
+        map.unmap().map_err(js)?;
+        let explicit_maps = map_count()? - maps_before;
+        let explicit_buffers = renderer.statistics().readbacks - reads;
+        if explicit_maps != 2. || explicit_buffers != 1 {
+            return Err(js(format!(
+                "Expected two explicit maps and one buffer readback, got {explicit_maps} and {explicit_buffers}",
+            )));
+        }
+        Ok(())
+    }
+}

@@ -945,6 +945,11 @@ impl Shader {
 }
 
 impl Shader {
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn resident_buffer_srvs(&self) -> &[StorageUse] {
+        &self.program.storage
+    }
+
     pub(crate) fn sampled_resources(&self) -> SampledResources<'_> {
         SampledResources {
             textures: &self.program.textures,

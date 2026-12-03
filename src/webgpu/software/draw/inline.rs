@@ -165,6 +165,18 @@ enum StageBuffers {
     },
 }
 
+pub(super) fn vertex_buffer_inputs<'a>(
+    draw: &'a Draw<'_>,
+) -> (&'a [StorageUse], &'a [Option<StorageView>]) {
+    let uses = draw
+        .tessellation
+        .and_then(|tessellation| tessellation.pipeline.resident.as_ref())
+        .map_or(draw.pipeline.buffer_srvs[0].as_slice(), |resident| {
+            resident.vertex.resident_buffer_srvs()
+        });
+    (uses, draw.buffer_srvs[0])
+}
+
 pub(super) fn tessellation_buffer_inputs(
     draw: TessellationDraw<'_>,
 ) -> [(ResourceStage, &[StorageUse], &[Option<StorageView>]); 2] {
@@ -264,9 +276,8 @@ impl DrawBindings {
                 bindings.geometry_constants = Some(arena);
             }
         }
-        let declarations = &draw.pipeline.buffer_srvs[0];
-        if !declarations.is_empty() && !geometry && !matches!(mode, Mode::Tessellation { .. }) {
-            let views = draw.buffer_srvs[0];
+        let (declarations, views) = vertex_buffer_inputs(draw);
+        if !declarations.is_empty() && (!geometry || mode.composed_geometry()) {
             bindings.vertex_buffers = Some(if buffer_modes[0] == PixelBufferArena::Direct {
                 let slots = [
                     raster_srv_binding(0, 0),

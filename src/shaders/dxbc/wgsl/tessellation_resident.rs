@@ -14,8 +14,6 @@ pub(in crate::shaders::dxbc) fn supports(
     domain: &Shader,
 ) -> bool {
     (1.0..=64.0).contains(&layout.maximum_tessellation_factor)
-        && vertex.program.constants.is_empty()
-        && vertex.program.storage.is_empty()
         && supports_read_only_stage(vertex)
         && supports_read_only_stage(domain)
         && domain.output.iter().all(|output| {
@@ -70,7 +68,7 @@ pub(in crate::shaders::dxbc) fn link(
     }: Patch<'_>,
     (buffer_arena, stage_buffers, coalesced_constants): (
         PixelBufferArena,
-        [PixelBufferArena; 2],
+        [PixelBufferArena; 3],
         u32,
     ),
     geometry: Option<(&Shader, InputTopology)>,
@@ -84,7 +82,7 @@ pub(in crate::shaders::dxbc) fn link(
         pixel,
         buffer_arena,
         coalesced_constants,
-        Some((vertex, PixelBufferArena::Direct)),
+        Some((vertex, stage_buffers[0])),
         &numeric,
     );
     let mut source = String::new();
@@ -115,7 +113,7 @@ pub(in crate::shaders::dxbc) fn link(
     .zip(
         crate::shaders::dxbc::RESIDENT_TESSELLATION_SRV_BASES
             .into_iter()
-            .zip(stage_buffers),
+            .zip(stage_buffers.into_iter().skip(1)),
     ) {
         super::compute::emit_resident_stage_srvs(&mut source, stage, buffers, base, mode);
     }

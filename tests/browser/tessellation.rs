@@ -1120,6 +1120,44 @@ impl Probe {
             context.set_compute_unordered_access_view(0, None).map_err(js)?;
             packet
         };
+        let vertex_resources = if resource == StageResources::WideBuffers {
+            let shader = device.create_vertex_shader(
+                &modern_shader_bytes::tessellation_vertex_resources(),
+            ).map_err(js)?;
+            let input = device.create_input_layout(&[
+                InputElement { semantic: "POSITION", semantic_index: 0, slot: 0, offset: 0,
+                    format: VertexFormat::Float3, per_instance: false },
+            ], &shader).map_err(js)?;
+            let constants = device.create_buffer(
+                BufferDesc { byte_width: 16, bind: BufferBind::CONSTANT, usage: BufferUsage::Immutable },
+                Some(bytemuck::bytes_of(&[0.0f32, 0., 0.125, 0.])),
+            ).map_err(js)?;
+            context.set_constant_buffer(ringdx::shaders::ShaderStage::Vertex, 1, Some(&constants)).map_err(js)?;
+            let data = device.create_storage_buffer(
+                BufferDesc { byte_width: 4, bind: BufferBind::SHADER_RESOURCE, usage: BufferUsage::Immutable },
+                BufferLayout::Raw, Some(bytemuck::bytes_of(&0.25f32)),
+            ).map_err(js)?;
+            let view = device.create_buffer_shader_resource_view(&data, 0..1).map_err(js)?;
+            context.set_stage_buffer_resource(ResourceStage::Vertex, 0, Some(&view)).map_err(js)?;
+            let texture = device.create_texture_2d(Texture2DDesc {
+                width: 2, height: 2, mip_levels: 2, format: PixelFormat::Typed(TypedFormat::Rgba32Float),
+                bind: TextureBind::SHADER_RESOURCE, usage: TextureUsage::Immutable,
+            }, Some(&[
+                TextureData { bytes: &[0; 64], row_pitch: 32 },
+                TextureData { bytes: bytemuck::bytes_of(&[0.0f32, 0., 0.125, 1.]), row_pitch: 16 },
+            ])).map_err(js)?;
+            let view = device.create_shader_resource_view(&texture, 0, 2).map_err(js)?;
+            context.set_stage_shader_resource(ResourceStage::Vertex, 4, Some(&view)).map_err(js)?;
+            let sampler = device.create_sampler_state(SamplerDesc {
+                min: Filter::Point, mag: Filter::Point, mip: Filter::Point,
+                u: AddressMode::Clamp, v: AddressMode::Clamp, w: AddressMode::Clamp,
+                lod_min: 0., lod_max: f32::MAX,
+            }).map_err(js)?;
+            context.set_stage_sampler(ResourceStage::Vertex, 2, Some(&sampler)).map_err(js)?;
+            Some((shader, input))
+        } else {
+            None
+        };
         for (gs, bound, expected) in draws.into_iter().take(2 + usize::from(resource != StageResources::Textures)) {
             context.set_geometry_shader(gs).map_err(js)?;
             if !bound {
@@ -1131,6 +1169,13 @@ impl Probe {
             }
             let opaque_packet = gs.is_none().then_some(&opaque);
             for packet in std::iter::once(None).chain(opaque_packet.map(Some)) {
+                let vertex_resources = vertex_resources.as_ref().filter(|_| packet.is_some());
+                let mut expected = expected;
+                if let Some((shader, input)) = vertex_resources {
+                    context.set_vertex_shader(Some(shader)).map_err(js)?;
+                    context.set_input_layout(Some(input)).map_err(js)?;
+                    expected[2] = 128;
+                }
                 context.clear_render_target_view(renderer, &target, [0., 0., 0., 1.]).map_err(js)?;
                 let statistics = (packet.is_some() && resource == StageResources::Textures)
                     .then(|| device.create_pipeline_statistics_query()).transpose().map_err(js)?;
@@ -1158,6 +1203,10 @@ impl Probe {
                     return Err(js(format!("Extended-stage resource commands ({resource:?}, GS {}, DS bound {bound}): {:?}, expected {expected:?}", gs.is_some(), &map.bytes().unwrap()[offset..offset+4])));
                 }
                 map.unmap().map_err(js)?;
+                if vertex_resources.is_some() {
+                    context.set_vertex_shader(Some(&vertex)).map_err(js)?;
+                    context.set_input_layout(Some(&input_layout)).map_err(js)?;
+                }
                 if let Some(statistics) = statistics {
                     let statistics = observe_query(renderer, || context.get_pipeline_statistics(&statistics)).await?;
                     if statistics.is_none_or(|statistics| statistics.hs_invocations != 1

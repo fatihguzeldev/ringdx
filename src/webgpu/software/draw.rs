@@ -229,10 +229,10 @@ fn fragment_binding_plan(
         + u32::from(draw.pipeline.selects_viewport())
         + storage_textures.map_or(0, typed::Inputs::uniform_count)
         + u32::from(sampled.uses_texture_metadata());
+    let (vertex_declarations, vertex_views) = inline::vertex_buffer_inputs(draw);
     let vertex = inline.is_some()
-        && draw.tessellation.is_none()
-        && draw.geometry.is_none()
-        && !draw.pipeline.buffer_srvs[0].is_empty();
+        && (draw.geometry.is_none() || draw.tessellation.is_some())
+        && !vertex_declarations.is_empty();
     let force_pages = capture_buffers::requires_individual_paging(
         draw.pipeline.buffer_srvs[1].iter().copied(),
         draw.buffer_srvs[1],
@@ -305,60 +305,117 @@ fn fragment_binding_plan(
         .filter(|_| matches!(inline, Some(inline::Mode::Tessellation { .. })))
     {
         use crate::shaders::dxbc::{BUFFER_SRV_SLOTS, RESIDENT_TESSELLATION_SRV_BASES};
-        let stages = inline::tessellation_buffer_inputs(tessellation);
-        let uniforms = stages
-            .iter()
-            .filter(|(_, used, _)| !used.is_empty())
-            .count() as u32;
-        if uniforms != 0 && (BUFFER_SRV_SLOTS * 16) as u64 > limits.max_uniform_buffer_binding_size
+        use PixelBufferArena::{Direct, Linear, Paged};
+        let [
+            (_, hull_declarations, hull_views),
+            (_, domain_declarations, domain_views),
+        ] = inline::tessellation_buffer_inputs(tessellation);
+        let vertex_namespace =
+            crate::shaders::dxbc::CAPTURE_SRV_ARENA_BINDING < limits.max_bindings_per_bind_group;
+        let [hull_namespace, domain_namespace] = RESIDENT_TESSELLATION_SRV_BASES
+            .map(|base| base + (BUFFER_SRV_SLOTS as u32) < limits.max_bindings_per_bind_group);
+        let stages = [
+            (
+                vertex_declarations,
+                vertex_views,
+                inline::direct_vertex_buffers_fit(limits),
+                vertex_namespace,
+            ),
+            (
+                hull_declarations,
+                hull_views,
+                hull_namespace,
+                hull_namespace,
+            ),
+            (
+                domain_declarations,
+                domain_views,
+                domain_namespace,
+                domain_namespace,
+            ),
+        ];
+        let uniforms =
+            u32::from(!hull_declarations.is_empty()) + u32::from(!domain_declarations.is_empty());
+        if (vertex || uniforms != 0)
+            && (BUFFER_SRV_SLOTS * 16) as u64 > limits.max_uniform_buffer_binding_size
         {
             return Err(RenderError::Unsupported);
         }
-        let cost = |stage: usize, mode| {
-            let (_, used, views) = stages[stage];
-            if used.is_empty() {
-                return (mode == PixelBufferArena::Direct).then_some(0);
-            }
-            if RESIDENT_TESSELLATION_SRV_BASES[stage] + BUFFER_SRV_SLOTS as u32
-                >= limits.max_bindings_per_bind_group
-            {
-                return None;
-            }
-            match mode {
-                PixelBufferArena::Direct => (!capture_buffers::requires_individual_paging(
-                    used.iter().copied(),
-                    views,
-                    limits,
-                ))
-                .then_some(used.len() as u32),
-                PixelBufferArena::Linear => {
-                    (!capture_buffers::requires_paging(used.iter().copied(), views, limits))
-                        .then_some(1)
-                }
-                PixelBufferArena::Paged => (limits.max_texture_dimension_2d
-                    >= crate::shaders::dxbc::BUFFER_SRV_PAGE_EDGE)
-                    .then_some(0),
-            }
+        let direct_cost = |(used, views, direct, _): (
+            &[crate::shaders::dxbc::StorageUse],
+            &[Option<StorageView>],
+            bool,
+            bool,
+        )| {
+            (used.is_empty()
+                || direct
+                    && !capture_buffers::requires_individual_paging(
+                        used.iter().copied(),
+                        views,
+                        limits,
+                    ))
+            .then_some(used.len() as u32)
         };
-        use PixelBufferArena::{Direct, Linear, Paged};
-        for modes in [
-            [Direct, Direct],
-            [Direct, Linear],
-            [Linear, Direct],
-            [Linear, Linear],
-            [Direct, Paged],
-            [Paged, Direct],
-            [Linear, Paged],
-            [Paged, Linear],
-            [Paged, Paged],
-        ] {
-            if let (Some(hull), Some(domain)) = (cost(0, modes[0]), cost(1, modes[1]))
-                && let Ok(plan) = choose_pixel(Direct, 0, modes, hull + domain, uniforms)
+        if let [Some(vs), Some(hull), Some(domain)] = stages.map(direct_cost)
+            && let Ok(plan) = choose_pixel(Direct, vs, [Direct; 2], hull + domain, uniforms)
+        {
+            return Ok(plan);
+        }
+        let costs = stages.map(|(used, views, direct, packed_bindings)| {
+            if used.is_empty() {
+                return [Some(0), None, None];
+            }
+            [
+                direct_cost((used, views, direct, packed_bindings)),
+                (packed_bindings
+                    && !capture_buffers::requires_paging(used.iter().copied(), views, limits))
+                .then_some(1),
+                (packed_bindings
+                    && limits.max_texture_dimension_2d
+                        >= crate::shaders::dxbc::BUFFER_SRV_PAGE_EDGE)
+                    .then_some(0),
+            ]
+        });
+        let mut best = None;
+        for (vs, vs_cost) in costs[0]
+            .into_iter()
+            .enumerate()
+            .filter_map(|(mode, cost)| Some((mode, cost?)))
+        {
+            for (hull, hull_cost) in costs[1]
+                .into_iter()
+                .enumerate()
+                .filter_map(|(mode, cost)| Some((mode, cost?)))
             {
-                return Ok(plan);
+                for (domain, domain_cost) in costs[2]
+                    .into_iter()
+                    .enumerate()
+                    .filter_map(|(mode, cost)| Some((mode, cost?)))
+                {
+                    let choices = [Direct, Linear, Paged];
+                    let score = [vs, hull, domain]
+                        .into_iter()
+                        .map(|mode| [0, 1, 4][mode])
+                        .sum::<u32>();
+                    if best
+                        .as_ref()
+                        .is_some_and(|(previous, _)| *previous <= score)
+                    {
+                        continue;
+                    }
+                    if let Ok(plan) = choose_pixel(
+                        choices[vs],
+                        vs_cost,
+                        [choices[hull], choices[domain]],
+                        hull_cost + domain_cost,
+                        uniforms,
+                    ) {
+                        best = Some((score, plan));
+                    }
+                }
             }
         }
-        return Err(RenderError::Unsupported);
+        return best.map(|(_, plan)| plan).ok_or(RenderError::Unsupported);
     }
     let choose_pixel = |vertex_buffers, vertex_storage| {
         choose_pixel(
@@ -399,7 +456,16 @@ fn fragment_binding_plan(
 }
 
 fn inline_vertex_constant_bytes(draw: &Draw<'_>) -> u64 {
-    if draw.tessellation.is_some() || draw.geometry.is_some() {
+    if let Some(tessellation) = draw.tessellation {
+        return tessellation
+            .pipeline
+            .capture
+            .constant_buffers()
+            .iter()
+            .map(|buffer| u64::from(buffer.registers) * 16)
+            .sum();
+    }
+    if draw.geometry.is_some() {
         return 0;
     }
     draw.pipeline
@@ -539,7 +605,11 @@ fn software_region(index: u32) -> SoftwareRegion {{ return draw_regions[index]; 
                         pixel,
                         (
                             key.buffer_arena[1],
-                            [key.buffer_arena[2], key.buffer_arena[3]],
+                            [
+                                key.buffer_arena[0],
+                                key.buffer_arena[2],
+                                key.buffer_arena[3],
+                            ],
                         ),
                         key.packed_constants,
                         draw.geometry.map(|geometry| {
@@ -1727,7 +1797,7 @@ impl Renderer {
                 )
             })
             .transpose()?;
-        let mut inline_constants = if inline_constant_bytes != 0 {
+        let vertex_constants = if inline_constant_bytes != 0 {
             let stash = &mut self.software.draw.vertex_constant_arena;
             if stash
                 .as_ref()
@@ -1741,19 +1811,30 @@ impl Renderer {
                 }));
             }
             let arena = stash.as_ref().unwrap().clone();
-            let mut bindings: Vec<_> = draw
-                .pipeline
-                .constant_buffers()
-                .iter()
-                .filter(|constant| constant.stage == ShaderStage::Vertex)
-                .collect();
-            bindings.sort_unstable_by_key(|constant| constant.slot);
+            let mut bindings = [None; 14];
+            if let Some(tessellation) = draw.tessellation {
+                for constant in tessellation.pipeline.capture.constant_buffers() {
+                    let slot = constant.slot as usize;
+                    let memory = tessellation
+                        .vertex_constants
+                        .get(slot)
+                        .and_then(Option::as_ref);
+                    bindings[slot] = Some((memory, u64::from(constant.registers) * 16));
+                }
+            } else {
+                for constant in draw
+                    .pipeline
+                    .constant_buffers()
+                    .iter()
+                    .filter(|constant| constant.stage == ShaderStage::Vertex)
+                {
+                    let slot = constant.slot as usize;
+                    let memory = constants.get(slot).and_then(Option::as_ref);
+                    bindings[slot] = Some((memory, u64::from(constant.registers) * 16));
+                }
+            }
             let mut offset = 0;
-            for constant in bindings {
-                let memory = constants
-                    .get(constant.slot as usize)
-                    .and_then(Option::as_ref);
-                let size = u64::from(constant.registers) * 16;
+            for (memory, size) in bindings.into_iter().flatten() {
                 let source = self.compute_uniform(memory, size)?;
                 encoder.copy_buffer_to_buffer(&source, 0, &arena, offset, size);
                 offset += size;
@@ -1767,7 +1848,7 @@ impl Renderer {
         } else {
             None
         };
-        if let Some(tessellation) = draw
+        let stage_constants = if let Some(tessellation) = draw
             .tessellation
             .filter(|_| matches!(inline_mode, Some(inline::Mode::Tessellation { .. })))
         {
@@ -1789,10 +1870,14 @@ impl Renderer {
                     encoder.copy_buffer_to_buffer(&source, 0, &buffer, offset, size);
                     offset += size;
                 }
-                debug_assert!(inline_constants.is_none());
-                inline_constants = Some((RESIDENT_TESSELLATION_CONSTANTS_BINDING, bytes, buffer));
+                Some((RESIDENT_TESSELLATION_CONSTANTS_BINDING, bytes, buffer))
+            } else {
+                None
             }
-        }
+        } else {
+            None
+        };
+        let inline_constants = [vertex_constants, stage_constants];
         if let Some(spill) = constant_storage.packed {
             let arena = &mut self.software.draw.constant_arena;
             if arena
@@ -1818,7 +1903,7 @@ impl Renderer {
             debug_assert_eq!(offset, spill.bytes);
             pixel_constants.push((SOFTWARE_CONSTANT_ARENA_BINDING, spill.bytes, buffer.clone()));
         }
-        pixel_constants.extend(inline_constants.iter().cloned());
+        pixel_constants.extend(inline_constants.iter().flatten().cloned());
         if let Some(arena) = &arena {
             arena.transfer(&mut encoder, true);
         }
@@ -1990,7 +2075,7 @@ impl Renderer {
                     } else {
                         buffers.len()
                     }],
-                    inline_constants.as_slice(),
+                    inline_constants.iter().flatten(),
                     regions.as_ref(),
                     inline.as_ref(),
                 );
@@ -2027,7 +2112,7 @@ impl Renderer {
                     &mut pass,
                     &program.draw,
                     buffers,
-                    &pixel_constants,
+                    pixel_constants.iter(),
                     regions.as_ref(),
                     inline.as_ref(),
                 );
@@ -2153,12 +2238,12 @@ impl Renderer {
     }
 }
 
-fn bind(
+fn bind<'a>(
     device: &wgpu::Device,
     pass: &mut wgpu::ComputePass<'_>,
     pipeline: &wgpu::ComputePipeline,
     buffers: &[(u32, &wgpu::Buffer)],
-    constants: &[(u32, u64, wgpu::Buffer)],
+    constants: impl Iterator<Item = &'a (u32, u64, wgpu::Buffer)>,
     regions: Option<&wgpu::Buffer>,
     inline: Option<&inline::DrawBindings>,
 ) {
@@ -2179,16 +2264,14 @@ fn bind(
         inline.append(&mut entries);
     }
     entries.extend(
-        constants
-            .iter()
-            .map(|&(binding, size, ref buffer)| wgpu::BindGroupEntry {
-                binding,
-                resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                    buffer,
-                    offset: 0,
-                    size: wgpu::BufferSize::new(size),
-                }),
+        constants.map(|&(binding, size, ref buffer)| wgpu::BindGroupEntry {
+            binding,
+            resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                buffer,
+                offset: 0,
+                size: wgpu::BufferSize::new(size),
             }),
+        }),
     );
     let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("Direct3D software raster draw"),

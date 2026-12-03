@@ -1468,6 +1468,37 @@ pub fn textured_vertex_shader(sample: bool) -> Vec<u8> {
     )
 }
 
+#[allow(dead_code)]
+pub fn tessellation_vertex_resources() -> Vec<u8> {
+    #[rustfmt::skip]
+    let mut instructions = Vec::from([
+        0x0400_0059, 0x0020_8e46, 1, 1, // cb1[1]
+        0x0300_00a1, 0x0010_7000, 0, // ByteAddressBuffer t0
+        0x0300_005f, 0x0010_10f2, 0, // POSITION
+        0x0400_0067, 0x0010_20f2, 0, 1, // SV_Position
+        0x0300_0065, 0x0010_20f2, 1, // COLOR
+        0x0200_0068, 2, // r0, r1
+        0x0500_0036, 0x0010_20f2, 0, 0x0010_1e46, 0, // mov o0, POSITION
+    ]);
+    instructions.splice(0..0, TEXTURE_T4.into_iter().chain(SAMPLER_S2));
+    instructions.extend(sample_level(0x0010_00f2)); // sample_l r1, t4, s2
+    #[rustfmt::skip]
+    instructions.extend([
+        0x0700_00a5, 0x0010_0012, 0, 0x4001, 0, 0x0010_7006, 0, // ld_raw r0.x, l(0), t0
+        0x0700_0000, 0x0010_0042, 1, 0x0010_002a, 1, 0x0010_000a, 0, // add r1.z, r1.z, r0.x
+        0x0800_0000, 0x0010_0042, 1, 0x0010_002a, 1, 0x0020_802a, 1, 0, // add r1.z, r1.z, cb1[0].z
+        0x0500_0036, 0x0010_20f2, 1, 0x0010_0e46, 1, // mov COLOR, r1
+        0x0100_003e,
+    ]);
+    shader(
+        0x0001_0050,
+        &[("POSITION", 0, 0)],
+        &[("SV_Position", 1, 0), ("COLOR", 0, 1)],
+        &instructions,
+    )
+}
+
+
 fn vertex(use_constant: bool, position_name: &str, unused_output: bool) -> Vec<u8> {
     let mut instructions = Vec::new();
     if use_constant {

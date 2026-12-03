@@ -282,12 +282,18 @@ struct ResolvedGroup {
 
 const RANGED_GROUP_LIMIT: usize = 64;
 
+struct CachedRangeGroup {
+    bindings: Rc<Bindings>,
+    last_used: u64,
+}
+
 #[derive(Default)]
 pub(super) struct Cache {
     buffers: HashMap<(*const u8, u64), Upload>,
     groups: [Option<(wgpu::BindGroupLayout, Rc<Bindings>)>; 2],
     // A guest can recreate a view every draw while repeatedly binding the same GPU ranges.
-    ranged_groups: HashMap<ResolvedGroup, Rc<Bindings>>,
+    ranged_groups: HashMap<ResolvedGroup, CachedRangeGroup>,
+    range_clock: u64,
 }
 
 pub(super) struct Bindings {
@@ -368,7 +374,6 @@ impl Bindings {
 
 impl Cache {
     pub(super) fn prune_bindings(&mut self) {
-        self.ranged_groups.retain(|_, binding| binding.live());
         for entry in &mut self.groups {
             if entry.as_ref().is_some_and(|(_, binding)| !binding.live()) {
                 *entry = None;
@@ -484,12 +489,18 @@ impl Renderer {
         // Keep revision-specific padding in the existing cache.
         let cache_ranges = has_range && !needs_padding;
         let cached = if cache_ranges {
-            self.modern.uniforms.ranged_groups.get(&resolved)
+            let cache = &mut self.modern.uniforms;
+            cache.range_clock = cache.range_clock.wrapping_add(1);
+            cache.ranged_groups.get_mut(&resolved).map(|entry| {
+                entry.last_used = cache.range_clock;
+                entry.bindings.group.clone()
+            })
         } else {
             None
         };
-        let group = if let Some(cached) = cached {
-            cached.group.clone()
+        let cache_group = cache_ranges && cached.is_none();
+        let group = if let Some(group) = cached {
+            group
         } else {
             let entries: Vec<_> = resolved
                 .bindings
@@ -509,7 +520,6 @@ impl Renderer {
                 entries: &entries,
             })
         };
-        let cache_group = cache_ranges && cached.is_none();
         let bound = draw
             .pipeline
             .constants
@@ -518,11 +528,26 @@ impl Renderer {
             .collect();
         let bindings = Rc::new(Bindings { group, bound });
         if cache_group {
-            let groups = &mut self.modern.uniforms.ranged_groups;
+            let cache = &mut self.modern.uniforms;
+            let groups = &mut cache.ranged_groups;
             if groups.len() == RANGED_GROUP_LIMIT {
-                groups.clear();
+                groups.retain(|_, entry| entry.bindings.live());
+                if groups.len() == RANGED_GROUP_LIMIT {
+                    let oldest = groups
+                        .values()
+                        .max_by_key(|entry| cache.range_clock.wrapping_sub(entry.last_used))
+                        .unwrap()
+                        .last_used;
+                    groups.retain(|_, entry| entry.last_used != oldest);
+                }
             }
-            groups.insert(resolved, bindings.clone());
+            groups.insert(
+                resolved,
+                CachedRangeGroup {
+                    bindings: bindings.clone(),
+                    last_used: cache.range_clock,
+                },
+            );
         }
         self.modern.uniforms.groups.rotate_right(1);
         self.modern.uniforms.groups[0] = Some((layout.clone(), bindings.clone()));

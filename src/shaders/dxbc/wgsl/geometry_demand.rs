@@ -23,7 +23,8 @@ pub(in crate::shaders::dxbc) fn link(
     let Some(topology) = gs.geometry.outputs[0] else {
         return Ok(None);
     };
-    if !eligible(vertex, geometry, input)
+    if !eligible(geometry, input)
+        || !demand_vertex_has_only_ids(vertex)
         || !demand_stage_is_resource_free(vertex)
         || !demand_stage_is_resource_free(geometry)
         || outputs.iter().any(|output| {
@@ -53,7 +54,7 @@ pub(in crate::shaders::dxbc) fn link(
         &[&captured, pixel, vertex, geometry],
     )?;
     writeln!(result, "const dx_geom_candidates = {per_invocation}u;").unwrap();
-    let input_overlap = emit_stages(&mut result, vertex, geometry, input, arity);
+    let input_overlap = emit_stages(&mut result, vertex, geometry, input, arity, false);
     result.push_str(include_str!("geometry_demand.wgsl"));
     result.push_str(
         "@vertex fn vertex_demand(
@@ -88,7 +89,8 @@ pub(in crate::shaders::dxbc) fn stream_output(
     input: InputTopology,
 ) -> Option<String> {
     let topology = geometry.program.geometry.outputs[0]?;
-    if !eligible(vertex, geometry, input)
+    if !eligible(geometry, input)
+        || !demand_vertex_has_only_ids(vertex)
         || !demand_stage_uses_only_constants(vertex)
         || !demand_stage_uses_only_constants(geometry)
     {
@@ -102,6 +104,7 @@ pub(in crate::shaders::dxbc) fn stream_output(
         geometry,
         input,
         topology_arity(topology),
+        false,
     );
     pack_constants(&mut result, [vertex, geometry], 7);
     result.push_str(include_str!("../../../graphics/ia_index.wgsl"));
@@ -110,12 +113,11 @@ pub(in crate::shaders::dxbc) fn stream_output(
     Some(result)
 }
 
-fn eligible(vertex: &Shader, geometry: &Shader, input: InputTopology) -> bool {
+fn eligible(geometry: &Shader, input: InputTopology) -> bool {
     !matches!(input, InputTopology::Patch(_))
         && geometry.program.geometry.outputs[1..]
             .iter()
             .all(Option::is_none)
-        && demand_vertex_has_only_ids(vertex)
 }
 
 pub(in crate::shaders::dxbc) fn supports_resident_raster(
@@ -123,7 +125,7 @@ pub(in crate::shaders::dxbc) fn supports_resident_raster(
     geometry: &Shader,
     topology: InputTopology,
 ) -> bool {
-    eligible(vertex, geometry, topology)
+    eligible(geometry, topology)
         && geometry.program.geometry.outputs[0].is_some()
         && demand_stage_uses_only_constants(vertex)
         && demand_stage_uses_only_constants(geometry)
@@ -157,23 +159,13 @@ pub(in crate::shaders::dxbc) fn resident_raster(
     );
     let mut producer = String::new();
     emit_stages(&mut producer, vertex, geometry, topology,
-        topology_arity(geometry.program.geometry.outputs[0].unwrap()));
+        topology_arity(geometry.program.geometry.outputs[0].unwrap()), true);
     pack_constants(&mut producer, [vertex, geometry], 66);
-    if indexed {
-        producer.push_str(include_str!("../../../graphics/ia_index.wgsl"));
-        producer.push_str("@group(0) @binding(5) var<uniform> geom_index_bounds: vec4u;\n\
-            @group(0) @binding(64) var<storage, read> dx_ia_indices: array<u32>;\n\
-            fn resident_index(row: u32) -> u32 { return dx_ia_index(captured_arguments[2] + row, geom_index_bounds); }\n\
-            fn resident_cut() -> u32 { return select(65535u, 0xffffffffu, geom_index_bounds.y == 4u); }\n");
-    } else {
-        producer.push_str("fn resident_index(row: u32) -> u32 { return row; }\n\
-            fn resident_cut() -> u32 { return 0u; }\n");
-    }
     let extra_tail = indexed && topology == InputTopology::Adjacency(Adjacency::TriangleStrip);
     let vertices = resident_vertex_count(geometry, extra_tail);
     let words = resident_raster_words(geometry, extra_tail);
     let components = resident_components(geometry);
-    writeln!(producer, "const RESIDENT_INDEXED = {indexed};\nconst RESIDENT_WORDS = {words}u;\n\
+    writeln!(producer, "const RESIDENT_WORDS = {words}u;\n\
         const RESIDENT_COMPONENTS = {components}u;\nconst RESIDENT_PRIMITIVES = {}u;", vertices * components).unwrap();
     producer.push_str("fn resident_store_vertex(base: u32, values: DemandOutputs) {\n");
     let mut component = 0;
@@ -239,6 +231,7 @@ fn emit_stages(
     geometry: &Shader,
     input: InputTopology,
     arity: u32,
+    fetch: bool,
 ) -> u32 {
     emit_constants(result, vertex);
     emit_constants(result, geometry);
@@ -272,7 +265,7 @@ var<private> geom_input: array<vec4u, {input_array}>;"
     .unwrap();
     result.push_str(include_str!("../../../graphics/ia_primitive.wgsl"));
     emit_indexed_input(result, Stage::Geometry, input_corners, &gs.indexed_input);
-    emit_vertex(result, vertex, input_stride);
+    emit_vertex(result, vertex, input_stride, fetch);
     writeln!(
         result,
         "fn dx_demand_geometry(geom_primitive: u32, geom_instance: u32) {{
@@ -319,9 +312,16 @@ fn emit_bound(program: &crate::shaders::dxbc::tokens::Program, declared: u32) ->
     )
 }
 
-fn emit_vertex(result: &mut String, vertex: &Shader, input_stride: u32) {
+fn emit_vertex(result: &mut String, vertex: &Shader, input_stride: u32, fetch: bool) {
+    if fetch {
+        super::software_fragment::emit_vertex_function(result, vertex);
+    }
     result.push_str("fn dx_demand_vertex(vertex_id: u32, instance_id: u32, corner: u32) {\n");
-    emit_demand_vertex_body(result, vertex);
+    if fetch {
+        result.push_str("let outputs = software_inline_vertex(vertex_id, instance_id);\n");
+    } else {
+        emit_demand_vertex_body(result, vertex);
+    }
     for (register, mask) in vertex
         .program
         .declared_outputs
@@ -330,9 +330,10 @@ fn emit_vertex(result: &mut String, vertex: &Shader, input_stride: u32) {
         .take(input_stride as usize)
     {
         if *mask != 0 {
+            let value = if fetch { format!("outputs[{register}]") } else { format!("o{register}") };
             writeln!(
                 result,
-                "geom_input[corner * {input_stride}u + {register}u] = o{register};"
+                "geom_input[corner * {input_stride}u + {register}u] = {value};"
             )
             .unwrap();
         }

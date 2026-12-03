@@ -36,6 +36,7 @@ pub(super) enum Mode {
     Geometry {
         indexed: bool,
         workspace_bytes: u32,
+        arena: Option<InlineArenaMode>,
     },
 }
 
@@ -47,8 +48,8 @@ impl Mode {
     fn arena(self) -> Option<InlineArenaMode> {
         match self {
             Self::Arena { arena, .. } => Some(arena),
-            Self::Tessellation { arena, .. } => arena,
-            Self::Direct { .. } | Self::Geometry { .. } => None,
+            Self::Tessellation { arena, .. } | Self::Geometry { arena, .. } => arena,
+            Self::Direct { .. } => None,
         }
     }
 
@@ -70,21 +71,17 @@ impl Mode {
     }
 
     pub(super) fn storage(self, draw: &Draw<'_>) -> u32 {
-        if let Self::Geometry { indexed, .. } = self {
-            return 1 + u32::from(indexed) + u32::from(geometry_constant_bytes(draw) != 0);
-        }
         let ia = match self.arena() {
             Some(InlineArenaMode::Buffer) => 1,
             Some(InlineArenaMode::Paged) => 0,
             None => Self::direct_storage(draw),
         };
-        ia + u32::from(matches!(self, Self::Tessellation { pooled: true, .. }))
+        let workspace = u32::from(self.workspace_bytes() != 0);
+        let geometry_constants = u32::from(matches!(self, Self::Geometry { .. }) && geometry_constant_bytes(draw) != 0);
+        ia + workspace + geometry_constants
     }
 
     pub(super) fn uniforms(self, draw: &Draw<'_>) -> u32 {
-        if let Self::Geometry { indexed, .. } = self {
-            return u32::from(indexed);
-        }
         u32::from(self.arena().is_some() || Self::direct_storage(draw) != 0)
     }
 
@@ -111,10 +108,13 @@ pub(super) fn geometry_constant_bytes(draw: &Draw<'_>) -> u64 {
 }
 
 pub(super) fn input_layouts<'a>(draw: &'a Draw<'_>) -> &'a [VertexInput] {
-    draw.tessellation.map_or_else(
-        || draw.pipeline.inputs(),
-        |tessellation| tessellation.pipeline.inputs.as_slice(),
-    )
+    if let Some(tessellation) = draw.tessellation {
+        &tessellation.pipeline.inputs
+    } else if let Some(geometry) = draw.geometry {
+        &geometry.pipeline.inputs
+    } else {
+        draw.pipeline.inputs()
+    }
 }
 
 pub(super) struct DrawBindings {
@@ -258,7 +258,6 @@ impl DrawBindings {
         let mut values = Vec::new();
         let streams = input_layouts(draw)
             .iter()
-            .filter(|_| !geometry)
             .map(|layout| {
                 let Some(stream) = draw
                     .streams

@@ -501,22 +501,40 @@ impl Probe {
         Ok(())
     }
 
-    pub async fn verify_gpu_geometry_resident_raster(&mut self) -> Result<(), JsValue> {
+    pub async fn verify_gpu_geometry_resident_raster(&mut self, attributes: bool) -> Result<(), JsValue> {
         use ringdx::{
-            direct3d11::{BufferBind, BufferDesc, BufferLayout, BufferUsage, CpuAccess, Device, MapMode,
+            direct3d11::{BufferBind, BufferDesc, BufferLayout, BufferUsage, CpuAccess, Device, InputElement, MapMode,
                 Texture2DDesc, TextureBind, TextureUsage},
-            graphics::{Cull, modern::Viewport, programmable::{Assembly, IndexWidth}},
+            graphics::{Cull, modern::{VertexFormat, Viewport}, programmable::{Assembly, IndexWidth}},
         };
         let renderer = &mut self.renderer;
         let factory = ringdx::dxgi::Factory::new(vec![ringdx::dxgi::AdapterDesc::new(168)]).map_err(js)?;
         let device = Device::new(factory.enum_adapter(0).map_err(js)?, renderer);
         let context = device.immediate_context();
-        let vertex = device.create_vertex_shader(&modern_shader_bytes::terminal_vertex_id_patch_input(1)).map_err(js)?;
+        let vertex = device.create_vertex_shader(&if attributes { modern_shader_bytes::geometry_vertex_shader() }
+            else { modern_shader_bytes::terminal_vertex_id_patch_input(1) }).map_err(js)?;
         let geometry = device.create_geometry_shader(&modern_shader_bytes::constant_geometry_shader()).map_err(js)?;
         let pixel = device.create_pixel_shader(&modern_shader_bytes::flat_pixel_shader()).map_err(js)?;
         context.set_vertex_shader(Some(&vertex)).map_err(js)?;
         context.set_geometry_shader(Some(&geometry)).map_err(js)?;
         context.set_pixel_shader(Some(&pixel)).map_err(js)?;
+        if attributes {
+            let layout = device.create_input_layout_with_step_rates(&[
+                InputElement { semantic: "POSITION", semantic_index: 0, format: VertexFormat::Float3,
+                    slot: 0, offset: 0, per_instance: false },
+                InputElement { semantic: "COLOR", semantic_index: 0, format: VertexFormat::Float4,
+                    slot: 1, offset: 0, per_instance: true },
+            ], &[0, 2], &vertex).map_err(js)?;
+            context.set_input_layout(Some(&layout)).map_err(js)?;
+            let positions = [[4f32, 0., 0.5], [4., 0., 0.5], [4., 0., 0.5],
+                [-0.5, -0.5, 0.5], [0.5, -0.5, 0.5], [-0.5, 0.5, 0.5]];
+            let colors = [[1f32, 0., 0., 1.], [0., 1., 0., 1.]];
+            for (slot, stride, bytes) in [(0, 12, bytemuck::bytes_of(&positions)), (1, 16, bytemuck::bytes_of(&colors))] {
+                let stream = device.create_buffer(BufferDesc { byte_width: bytes.len() as u32,
+                    bind: BufferBind::VERTEX, usage: BufferUsage::Default }, Some(bytes)).map_err(js)?;
+                context.set_vertex_buffer(slot, Some(&stream), stride, 0).map_err(js)?;
+            }
+        }
         context.set_topology(Some(Assembly::Triangles)).map_err(js)?;
         context.set_cull_mode(Cull::None).map_err(js)?;
         context.set_viewport(Some(Viewport { x: 0., y: 0., width: 8., height: 8., near: 0., far: 1. })).map_err(js)?;
@@ -530,11 +548,17 @@ impl Probe {
         let staging = device.create_texture_2d(Texture2DDesc { bind: TextureBind(0),
             usage: TextureUsage::Staging(CpuAccess::Read), ..desc }, None).map_err(js)?;
         context.set_render_target(Some(&target)).map_err(js)?;
+        let mut index_data = [9u16, 0, 1, 2, u16::MAX, 3, 4, 5];
+        if attributes {
+            for raw in index_data.iter_mut().filter(|raw| **raw != u16::MAX) { *raw += 3; }
+        }
         let indices = device.create_buffer(BufferDesc { byte_width: 16, bind: BufferBind::INDEX,
-            usage: BufferUsage::Immutable }, Some(bytemuck::bytes_of(&[9u16, 0, 1, 2, u16::MAX, 3, 4, 5]))).map_err(js)?;
+            usage: BufferUsage::Immutable }, Some(bytemuck::bytes_of(&index_data))).map_err(js)?;
         for (indexed, count) in [(false, 6u32), (true, 7)] {
             context.set_index_buffer(indexed.then_some(&indices), IndexWidth::U16, 0).map_err(js)?;
-            let data = [0u32, 1, u32::from(indexed), 0, 17];
+            let mut data = [0u32, 1, u32::from(indexed), 0, 17];
+            if attributes && indexed { data[3] = (-3i32) as u32; }
+            if attributes { data[if indexed { 4 } else { 3 }] = 1; }
             let words = if indexed { &data[..] } else { &data[..4] };
             let arguments = device.create_indirect_buffer(BufferDesc {
                 byte_width: size_of_val(words) as u32, bind: BufferBind::UNORDERED_ACCESS,
@@ -566,7 +590,7 @@ impl Probe {
                 let actual = &map.bytes().unwrap()[offset..offset + 4];
                 let expected = if active { [0, 255, 128, 255] } else { [255, 0, 0, 255] };
                 if actual != expected {
-                    return Err(js(format!("Resident geometry raster indexed={indexed}, active={active}: {actual:?}, expected {expected:?}")));
+                    return Err(js(format!("Resident geometry raster indexed={indexed}, active={active}, attributes={attributes}: {actual:?}, expected {expected:?}")));
                 }
                 map.unmap().map_err(js)?;
                 let samples = observe_query(renderer, || context.get_occlusion_query_data(&query)).await?;

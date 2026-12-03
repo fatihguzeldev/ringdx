@@ -293,8 +293,7 @@ pub(super) fn link(
         None
     };
     #[cfg(target_arch = "wasm32")]
-    let resident_vertex = if inputs.is_empty()
-        && program.stream_output.is_none()
+    let resident_vertex = if program.stream_output.is_none()
         && stage.shader().is_some_and(|shader| shader.supports_resident_raster(vertex, topology))
     {
         Some(Rc::new(vertex.clone()))

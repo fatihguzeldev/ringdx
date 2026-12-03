@@ -10,7 +10,7 @@ use crate::{
             BufferData, BufferMemory, COLOR_TARGET_SLOTS, Dispatch, DispatchGroups, Draw, Pipeline,
             SoftwareStages, SoftwareVertex, StorageView, TessellationDraw,
         },
-        programmable::{Assembly, Blend, FillMode, IndexWidth},
+        programmable::{Assembly, Blend, FillMode},
     },
     shaders::{
         ShaderStage,
@@ -404,7 +404,7 @@ fn software_region(index: u32) -> SoftwareRegion {{ return draw_regions[index]; 
         };
         let mut resident_source = None;
         let mut fragment = match &stages.pixel {
-            pixel if matches!(key.inline_vertex, Some(inline::Mode::Geometry { .. })) => {
+            pixel if let Some(mode @ inline::Mode::Geometry { .. }) = key.inline_vertex => {
                 let pipeline = draw.geometry.ok_or(RenderError::InvalidCall)?.pipeline;
                 let vertex = pipeline.resident_vertex.as_deref().ok_or(RenderError::InvalidCall)?;
                 let shader = pipeline.stage.shader().ok_or(RenderError::InvalidCall)?;
@@ -412,7 +412,9 @@ fn software_region(index: u32) -> SoftwareRegion {{ return draw_regions[index]; 
                     vertex, pixel.as_deref(), (pipeline.topology, draw.indices.is_some()),
                     (key.buffer_arena[1], key.packed_constants),
                 );
-                resident_source = Some(producer);
+                let mut source = inline::fetch_source(draw, vertex, mode);
+                source.push_str(&producer);
+                resident_source = Some(source);
                 fragment
             }
             Some(pixel)
@@ -1024,36 +1026,29 @@ impl Renderer {
             fragment_binding_plan(&self.limits, draw, storage_textures.as_ref(), Some(mode)).is_ok()
         };
         let indexed = draw.indices.is_some();
-        if let Some(geometry) = draw.geometry {
+        let geometry = if let Some(geometry) = draw.geometry {
             let pipeline = geometry.pipeline;
-            pipeline.resident_vertex.as_ref()?;
+            let vertex = pipeline.resident_vertex.as_deref()?;
             let shader = pipeline.stage.shader()?;
             let adjacency_tail = pipeline.topology == crate::graphics::modern::InputTopology::Adjacency(
                 crate::graphics::modern::Adjacency::TriangleStrip,
             );
-            let mode = inline::Mode::Geometry {
-                indexed,
-                workspace_bytes: shader.resident_raster_words(indexed, adjacency_tail) * 4,
-            };
+            let workspace_bytes = shader.resident_raster_words(indexed, adjacency_tail) * 4;
             let constants = inline::geometry_constant_bytes(draw);
-            return (draw.tessellation.is_none()
+            let supported = draw.tessellation.is_none()
                 && draw.pipeline_statistics.is_empty()
                 && draw.raster.fill == FillMode::Solid
                 && !draw.pipeline.requires_serial_pixel_fences()
                 && draw.render_layers.layer_count() == 1
                 && draw.buffer_targets.iter().all(Option::is_none)
-                && draw.indices.as_ref().is_none_or(|index| {
-                    let width = match index.format { IndexWidth::U16 => 2, IndexWidth::U32 => 4 };
-                    index.byte_offset.is_multiple_of(width)
-                        && u64::from(index.data.size()).next_multiple_of(4) <= self.limits.max_storage_buffer_binding_size
-                })
                 && (constants == 0 || self.limits.max_bindings_per_bind_group
                     > crate::shaders::dxbc::CAPTURE_SRV_ARENA_BINDING
                     && constants <= self.limits.max_storage_buffer_binding_size.min(self.limits.max_buffer_size))
-                && self.resident_mesh_group_limit(mode.workspace_bytes()) != 0
-                && fits(mode))
-                .then_some(mode);
-        }
+                && self.resident_mesh_group_limit(u64::from(workspace_bytes)) != 0;
+            Some(supported.then_some((vertex, workspace_bytes))?)
+        } else {
+            None
+        };
         let tessellation = if let Some(tessellation) = draw.tessellation {
             let pooled = tessellation.pipeline.hull.resident_uses_pool();
             if draw.raster.fill != FillMode::Solid
@@ -1067,22 +1062,23 @@ impl Renderer {
         } else {
             None
         };
-        let vertex = match (tessellation, vertex) {
-            (Some((vertex, _)), _) => vertex,
-            (None, SoftwareVertex::Guest(vertex)) => vertex,
+        let vertex = match (geometry, tessellation, vertex) {
+            (Some((vertex, _)), _, _) | (_, Some((vertex, _)), _) => vertex,
+            (_, None, SoftwareVertex::Guest(vertex)) => vertex,
             _ => return None,
         };
         if !vertex.supports_software_inline_vertex() || !inline::eligible(draw, vertex) {
             return None;
         }
-        let mode = |arena| match (tessellation, arena) {
-            (Some((_, pooled)), _) => inline::Mode::Tessellation {
+        let mode = |arena| match (geometry, tessellation, arena) {
+            (Some((_, workspace_bytes)), _, _) => inline::Mode::Geometry { indexed, workspace_bytes, arena },
+            (_, Some((_, pooled)), _) => inline::Mode::Tessellation {
                 indexed,
                 pooled,
                 arena,
             },
-            (None, Some(arena)) => inline::Mode::Arena { indexed, arena },
-            (None, None) => inline::Mode::Direct { indexed },
+            (_, _, Some(arena)) => inline::Mode::Arena { indexed, arena },
+            (_, _, None) => inline::Mode::Direct { indexed },
         };
         let direct = mode(None);
         if fits(direct)

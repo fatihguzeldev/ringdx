@@ -45,7 +45,7 @@ fn resident_indexed_primitive(start: u32, local: u32, instance: u32, tail: bool)
     for (var corner = 0u; corner < dx_geom_corners; corner++) {
         let row = dx_ia_corner(start, local, corner, dx_geom_corners,
             dx_geom_corners, dx_geom_flags, tail);
-        dx_demand_vertex(resident_index(row), instance, corner);
+        dx_demand_vertex(inline_index(row), instance, corner);
     }
     resident_geometry(resident_next_id);
     resident_next_id++;
@@ -56,7 +56,7 @@ fn resident_indexed_row(row: u32, instance: u32) {
         resident_run = 0u;
         resident_next_id = 0u;
     }
-    if resident_index(row) == resident_cut() {
+    if inline_index(row) == inline_cut() {
         if GEOMETRY_ADJACENCY_TAIL && resident_run >= dx_geom_corners {
             resident_indexed_primitive(row - resident_run, (resident_run - dx_geom_corners) / 2u,
                 instance, true);
@@ -83,7 +83,7 @@ fn software_begin_workgroup(lane: u32) {
     resident_lane = lane;
     if lane == 0u {
         let count = captured_arguments[0];
-        resident_shape = vec2u(select(dx_geom_count(count), count, RESIDENT_INDEXED), captured_arguments[1]);
+        resident_shape = vec2u(select(dx_geom_count(count), count, SOFTWARE_INLINE_INDEXED), captured_arguments[1]);
     }
 }
 
@@ -105,7 +105,7 @@ fn software_raster_begin(row: u32, instance: u32) -> u32 {
     if resident_lane == 0u {
         resident_vertices = 0u;
         resident_primitives = 0u;
-        if RESIDENT_INDEXED {
+        if SOFTWARE_INLINE_INDEXED {
             resident_indexed_row(row, instance);
         } else {
             dx_geom_assemble(row, instance, primitive_count());

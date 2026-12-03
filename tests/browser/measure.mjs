@@ -576,7 +576,7 @@ async function verifyOrderedAtomicCompute(setup, adapter) {
     return mapAsync.apply(this, args);
   };
   GPUDevice.prototype.createShaderModule = function (desc) {
-    if (desc.code.includes("cs_group_counts") && desc.code.includes("texture_storage_2d<r32uint, read_write>")) ordered++;
+    if (desc.code.includes("cs_group_range") && desc.code.includes("texture_storage_2d<r32uint, read_write>")) ordered++;
     return createShaderModule.call(this, desc);
   };
   GPUDevice.prototype.createBuffer = function (desc) {
@@ -817,6 +817,22 @@ async function run() {
     return mapAsync.apply(this, args);
   };
   try {
+    const setBindGroup = GPUComputePassEncoder.prototype.setBindGroup;
+    const offsets = [];
+    GPUComputePassEncoder.prototype.setBindGroup = function (...args) {
+      if (args[0] === 0 && args[2] && args[4] === 1) offsets.push(args[2][0]);
+      return setBindGroup.apply(this, args);
+    };
+    try {
+      for (const indirect of [false, true]) {
+        offsets.length = 0;
+        await verify(candidate, "verify_d3d11_coherent_compute_ranges", indirect, () => mapRequests);
+        if (offsets.length < 2 || offsets[0] !== 0 || offsets.some((offset, i) => i && offset <= offsets[i - 1]))
+          throw Error(`Ordered dispatch did not advance its GPU range: ${offsets}`);
+      }
+    } finally {
+      GPUComputePassEncoder.prototype.setBindGroup = setBindGroup;
+    }
     await verify(candidate, "verify_d3d11_occlusion", () => mapRequests);
     await verify(candidate, "verify_d3d11_clip_distances", () => mapRequests);
     await verifyFactorTwo(candidate, () => mapRequests);

@@ -862,6 +862,35 @@ fn coherent_compute_program(
 }
 
 #[allow(dead_code)]
+pub fn coherent_compute_range_shader(width: u32, height: u32) -> Vec<u8> {
+    #[rustfmt::skip]
+    let code = [
+        0x0401_009e, 0x0011_e000, 0, 4, // globally coherent RWStructuredBuffer<uint> u0
+        0x0400_009f, 0x0011_f000, 0, 4, // one shared value per guest workgroup
+        0x0200_005f, 0x0002_1072, // vThreadGroupID.xyz
+        0x0200_005f, 0x0002_0012, // vThreadID.x
+        0x0200_005f, 0x0002_4000, // vThreadIDInGroupFlattened
+        0x0200_0068, 1,
+        0x0400_009b, 2, 1, 1,
+        0x0200_001f, 0x0002_400a, // if_z vThreadIDInGroupFlattened
+        0x0c00_00b4, 0x0010_0012, 0, 0x0011_e000, 0, 0x4002, 0, 0, 0, 0, 0x4001, 1,
+        0x0700_00a6, 0x0011_f012, 0, 0x4001, 0, 0x0010_000a, 0,
+        0x0100_0015, // endif
+        0x0100_58be, // all memory barrier with group sync
+        0x0700_00a5, 0x0010_0022, 0, 0x4001, 0, 0x0011_f006, 0,
+        0x0700_0029, 0x0010_0022, 0, 0x0010_001a, 0, 0x4001, 10,
+        0x0600_003c, 0x0010_0022, 0, 0x0010_001a, 0, 0x0002_000a, // old << 10 | global x
+        0x0700_0023, 0x0010_0012, 0, 0x0002_102a, 0x4001, height, 0x0002_101a,
+        0x0800_0023, 0x0010_0012, 0, 0x0010_000a, 0, 0x4001, width, 0x0002_100a,
+        0x0800_0023, 0x0010_0012, 0, 0x0010_000a, 0, 0x4001, 2, 0x0002_400a,
+        0x0700_001e, 0x0010_0012, 0, 0x0010_000a, 0, 0x4001, 1,
+        0x0900_00a8, 0x0011_e012, 0, 0x0010_000a, 0, 0x4001, 0, 0x0010_001a, 0,
+        0x0100_003e,
+    ];
+    shader(0x0005_0050, &[], &[], &code)
+}
+
+#[allow(dead_code)]
 pub fn read_only_compute_fence_shader(varying_address: bool) -> Vec<u8> {
     let index = if varying_address {
         0x0002_400a

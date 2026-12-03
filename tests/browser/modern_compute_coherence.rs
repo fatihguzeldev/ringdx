@@ -78,6 +78,77 @@ impl Probe {
         Ok(())
     }
 
+    pub async fn verify_d3d11_coherent_compute_ranges(
+        &mut self, indirect: bool, maps: &js_sys::Function,
+    ) -> Result<(), JsValue> {
+        use ringdx::{
+            direct3d11::{
+                BufferBind, BufferDesc, BufferLayout, BufferUsage, CpuAccess, Device, MapMode,
+                PipelineStatistics,
+            },
+            dxgi::{AdapterDesc, Factory},
+        };
+        let renderer = &mut self.renderer;
+        let factory = Factory::new(vec![AdapterDesc::new(286)]).map_err(js)?;
+        let device = Device::new(factory.enum_adapter(0).map_err(js)?, renderer);
+        let context = device.immediate_context();
+        let [width, height, depth] = [113, 19, 9];
+        let groups = width * height * depth;
+        let words = groups * 2 + 1;
+        let desc = BufferDesc {
+            byte_width: words * 4, bind: BufferBind::UNORDERED_ACCESS, usage: BufferUsage::Default,
+        };
+        let output = device.create_storage_buffer(desc, BufferLayout::Structured { stride: 4 }, None).map_err(js)?;
+        let view = device.create_buffer_unordered_access_view(&output, 0..words).map_err(js)?;
+        let staging = device.create_buffer(BufferDesc {
+            bind: BufferBind(0), usage: BufferUsage::Staging(CpuAccess::Read), ..desc
+        }, None).map_err(js)?;
+        let shader = device.create_compute_shader(&modern_shader_bytes::coherent_compute_range_shader(width, height)).map_err(js)?;
+        context.set_compute_shader(Some(&shader)).map_err(js)?;
+        context.set_compute_unordered_access_view(0, Some(&view)).map_err(js)?;
+
+        let arguments = indirect.then(|| device.create_indirect_buffer(
+            BufferDesc { byte_width: 16, bind: BufferBind(0), usage: BufferUsage::Default },
+            None, Some(bytemuck::bytes_of(&[u32::MAX, width, height, depth])),
+        )).transpose().map_err(js)?;
+        let count_maps = || maps.call0(&JsValue::UNDEFINED);
+        let before_maps = count_maps()?;
+        let readbacks = renderer.statistics().readbacks;
+        let scope = device.create_pipeline_statistics_query().map_err(js)?;
+        context.begin_pipeline_statistics(&scope).map_err(js)?;
+        if let Some(arguments) = arguments {
+            context.dispatch_indirect(renderer, &arguments, 4).map_err(js)?;
+        } else {
+            context.dispatch(renderer, [width, height, depth]).map_err(js)?;
+        }
+        renderer.wait().await.map_err(js)?;
+        if renderer.statistics().readbacks != readbacks || count_maps()? != before_maps {
+            return Err(js("Ordered dispatch performed hidden GPU readback"));
+        }
+        context.end_pipeline_statistics(renderer, &scope).map_err(js)?;
+
+        context.copy_buffer_with_renderer(renderer, &staging, &output).map_err(js)?;
+        let map = context.map_buffer_with_renderer(renderer, &staging, MapMode::Read).await.map_err(js)?;
+        let actual: &[u32] = bytemuck::cast_slice(map.bytes().unwrap());
+        if actual[0] != groups {
+            return Err(js(format!("Ordered dispatch executed {} of {groups} groups", actual[0])));
+        }
+        for (i, &value) in actual[1..].iter().enumerate() {
+            let i = i as u32;
+            let expected = ((i / 2) << 10) | (i % (width * 2));
+            if value != expected {
+                return Err(js(format!("Ordered direct invocation {i} returned {value}, expected {expected}")));
+            }
+        }
+        map.unmap().map_err(js)?;
+        let measured = observe_query(renderer, || context.get_pipeline_statistics(&scope)).await?;
+        let expected = PipelineStatistics { cs_invocations: u64::from(groups) * 2, ..Default::default() };
+        if measured != Some(expected) {
+            return Err(js(format!("Ordered direct dispatch invocations {measured:?}, wanted {expected:?}")));
+        }
+        Ok(())
+    }
+
     pub async fn verify_d3d11_coherent_compute(&mut self) -> Result<(), JsValue> {
         use ringdx::{
             direct3d11::{BufferBind, BufferDesc, BufferLayout, BufferUsage, CpuAccess, Device, MapMode, PipelineStatistics, Texture2DDesc, TextureBind, TextureUsage},

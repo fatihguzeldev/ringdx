@@ -29,6 +29,9 @@ pub(super) mod typed;
 const BOUNDS_COUNT: usize = COMPUTE_BOUNDS_COUNT;
 const BOUNDS_BYTES: u64 = BOUNDS_COUNT as u64 * 16;
 const COUNTER_SLOTS: usize = 8;
+const COHERENT_ARGS_BYTES: u64 = 48;
+const ORDERED_INVOCATIONS_PER_PASS: u64 = 16_384;
+const ORDERED_PASSES_PER_COMMAND: u64 = 1_024;
 pub(super) const COUNTER_BYTES: u64 = COUNTER_SLOTS as u64 * 4;
 
 type PipelineKey = (
@@ -95,21 +98,78 @@ enum Workgroups {
 struct CoherentGroups {
     arguments: wgpu::Buffer,
     source: Option<(wgpu::Buffer, u64)>,
+    passes: u32,
+    stride: u32,
 }
 
 impl CoherentGroups {
-    fn new(device: &wgpu::Device, groups: &Workgroups) -> Self {
+    fn new(
+        device: &wgpu::Device,
+        limits: &wgpu::Limits,
+        groups: &Workgroups,
+        workgroup_size: [u32; 3],
+    ) -> Self {
         let (dimensions, source) = match groups {
             Workgroups::Direct(dimensions) => (*dimensions, None),
             Workgroups::Indirect { buffer, offset } => ([0; 3], Some((buffer.clone(), *offset))),
         };
+        let [x, y, z] = dimensions.map(u64::from);
+        let groups = x.checked_mul(y).and_then(|xy| xy.checked_mul(z));
+        let stride = COHERENT_ARGS_BYTES
+            .next_multiple_of(u64::from(limits.min_uniform_buffer_offset_alignment));
+        let max_passes = ORDERED_PASSES_PER_COMMAND
+            .min((limits.max_buffer_size - COHERENT_ARGS_BYTES) / stride + 1)
+            .min(u64::from(u32::MAX) / stride + 1);
+        let lanes = workgroup_size.into_iter().map(u64::from).product::<u64>();
+        let upload = |contents| {
+            device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("Direct3D coherent dispatch ranges"),
+                contents,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            })
+        };
+        if let Some(groups) = groups {
+            // Bound CPU encoding work too. Increase the range of each pass for very large dispatches.
+            let groups_per_pass =
+                (ORDERED_INVOCATIONS_PER_PASS / lanes).max(groups.div_ceil(max_passes));
+            if groups > groups_per_pass {
+                let passes = groups.div_ceil(groups_per_pass);
+                let mut bytes = vec![0; ((passes - 1) * stride + COHERENT_ARGS_BYTES) as usize];
+                let coordinate = |index| {
+                    [
+                        (index % x) as u32,
+                        (index / x % y) as u32,
+                        (index / (x * y)) as u32,
+                    ]
+                };
+                let [x, y, z] = dimensions;
+                for pass in 0..passes {
+                    let start = pass * groups_per_pass;
+                    let [first_x, first_y, first_z] = coordinate(start);
+                    let [end_x, end_y, end_z] =
+                        coordinate(start.saturating_add(groups_per_pass).min(groups));
+                    let range = [
+                        x, y, z, 0, first_x, first_y, first_z, 0, end_x, end_y, end_z, 1,
+                    ];
+                    let offset = (pass * stride) as usize;
+                    bytes[offset..offset + COHERENT_ARGS_BYTES as usize]
+                        .copy_from_slice(bytemuck::bytes_of(&range));
+                }
+                return Self {
+                    arguments: upload(&bytes),
+                    source,
+                    passes: passes as u32,
+                    stride: stride as u32,
+                };
+            }
+        }
         let [x, y, z] = dimensions;
-        let arguments = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("Direct3D coherent dispatch dimensions"),
-            contents: bytemuck::bytes_of(&[x, y, z, 0]),
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-        });
-        Self { arguments, source }
+        Self {
+            arguments: upload(bytemuck::bytes_of(&[x, y, z, 0, 0, 0, 0, 0, 0, 0, 0, 0])),
+            source,
+            passes: 1,
+            stride: 0,
+        }
     }
 }
 
@@ -273,9 +333,11 @@ impl Renderer {
                 offset: 0,
             }
         } else {
-            self.compute_workgroups(dispatch)?
+            self.compute_workgroups(dispatch, coherent_groups)?
         };
-        let coherent_groups = coherent_groups.then(|| CoherentGroups::new(&self.device, &groups));
+        let coherent_groups = coherent_groups.then(|| {
+            CoherentGroups::new(&self.device, &self.limits, &groups, shader.workgroup_size())
+        });
         let mut buffers =
             Vec::with_capacity(shader.constant_buffers().len() + physical_storage_count as usize);
         let mut arena_constants = Vec::new();
@@ -302,7 +364,7 @@ impl Renderer {
                 binding: COHERENT_GROUPS_BINDING,
                 buffer: coherent.arguments.clone(),
                 offset: 0,
-                size: 16,
+                size: COHERENT_ARGS_BYTES,
             });
         }
         let mut bounds = [[0; 4]; BOUNDS_COUNT];
@@ -538,10 +600,20 @@ impl Renderer {
             .clone()
     }
 
-    fn compute_workgroups(&mut self, dispatch: &Dispatch<'_>) -> Result<Workgroups> {
+    fn compute_workgroups(
+        &mut self,
+        dispatch: &Dispatch<'_>,
+        coherent_groups: bool,
+    ) -> Result<Workgroups> {
         Ok(match dispatch.groups {
             DispatchGroups::Direct(groups) => Workgroups::Direct(groups),
             DispatchGroups::Indirect { buffer, offset } => {
+                if coherent_groups {
+                    let mut dimensions = [0; 3];
+                    if buffer.read_known_words(offset, &mut dimensions) {
+                        return Ok(Workgroups::Direct(dimensions));
+                    }
+                }
                 let aliased = dispatch.shader.storage_buffers().iter().any(|&storage| {
                     storage.access == StorageAccess::ReadWrite
                         && storage_view(dispatch, storage)
@@ -612,7 +684,7 @@ impl Renderer {
                     typed_group = None;
                 }
                 if group != Some(&command.group) {
-                    pass.set_bind_group(0, &command.group, &[]);
+                    command.bind_arguments(&mut pass, 0);
                     group = Some(&command.group);
                 }
                 if let Some(sampled) = &command.sampled
@@ -707,7 +779,7 @@ impl Command {
             || self
                 .coherent_groups
                 .as_ref()
-                .is_some_and(|groups| groups.source.is_some())
+                .is_some_and(|groups| groups.source.is_some() || groups.passes > 1)
             || self.statistics.is_some()
             || self.buffer_srvs.is_some()
             || self
@@ -734,10 +806,14 @@ impl Command {
         if let Some(counters) = &self.counters {
             counters.transfer(encoder, true);
         }
-        {
+        let passes = self
+            .coherent_groups
+            .as_ref()
+            .map_or(1, |groups| groups.passes);
+        for range in 0..passes {
             let mut pass = encoder.begin_compute_pass(&Default::default());
             pass.set_pipeline(&self.pipeline);
-            pass.set_bind_group(0, &self.group, &[]);
+            self.bind_arguments(&mut pass, range);
             if let Some(sampled) = &self.sampled {
                 pass.set_bind_group(
                     crate::graphics::modern::SAMPLED_RESOURCE_GROUP,
@@ -762,9 +838,17 @@ impl Command {
         }
     }
 
+    fn bind_arguments(&self, pass: &mut wgpu::ComputePass<'_>, range: u32) {
+        if let Some(groups) = &self.coherent_groups {
+            pass.set_bind_group(0, &self.group, &[range * groups.stride]);
+        } else {
+            pass.set_bind_group(0, &self.group, &[]);
+        }
+    }
+
     fn dispatch(&self, pass: &mut wgpu::ComputePass<'_>) {
         if self.coherent_groups.is_some() {
-            // Each guest group runs in the same physical group to make its UAV fences visible.
+            // A physical group orders UAV fences within the range. Passes order successive ranges.
             pass.dispatch_workgroups(1, 1, 1);
             return;
         }
@@ -956,11 +1040,16 @@ impl State {
             }
             let ordered_atomics = storage_layout.uses_ordered_atomics();
             if shader.needs_coherent_groups() || ordered_atomics {
-                entries.push(buffer_layout(
-                    COHERENT_GROUPS_BINDING,
-                    wgpu::BufferBindingType::Uniform,
-                    16,
-                ));
+                entries.push(wgpu::BindGroupLayoutEntry {
+                    binding: COHERENT_GROUPS_BINDING,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: true,
+                        min_binding_size: NonZeroU64::new(COHERENT_ARGS_BYTES),
+                    },
+                    count: None,
+                });
             }
             let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
                 label: Some("Direct3D compute resource layout"),

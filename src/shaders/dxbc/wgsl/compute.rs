@@ -949,15 +949,17 @@ pub(in crate::shaders::dxbc) fn emit_ordered_compute_entry(
     use crate::shaders::dxbc::COHERENT_GROUPS_BINDING;
     writeln!(
         result,
-        "@group(0) @binding({COHERENT_GROUPS_BINDING}) var<uniform> cs_group_counts: vec4<u32>;
+        "struct ComputeGroupRange {{ dims: vec4<u32>, first: vec4<u32>, end: vec4<u32> }}
+@group(0) @binding({COHERENT_GROUPS_BINDING}) var<uniform> cs_group_range: ComputeGroupRange;
 @compute @workgroup_size({x}, {y}, {z})
 fn compute_main(@builtin(local_invocation_id) local: vec3<u32>, @builtin(local_invocation_index) index: u32) {{
-    for (var z = 0u; z < cs_group_counts.z; z++) {{
-        for (var y = 0u; y < cs_group_counts.y; y++) {{
-            for (var x = 0u; x < cs_group_counts.x; x++) {{
-                let group = vec3<u32>(x, y, z);
-                cs_guest_group(group * vec3<u32>({x}u, {y}u, {z}u) + local, group, local, index);
-                storageBarrier();"
+    let dims = cs_group_range.dims.xyz;
+    if any(dims == vec3u(0u)) {{ return; }}
+    var group = cs_group_range.first.xyz;
+    let end = select(vec3u(0u, 0u, dims.z), cs_group_range.end.xyz, cs_group_range.end.w != 0u);
+    while any(group != end) {{
+        cs_guest_group(group * vec3<u32>({x}u, {y}u, {z}u) + local, group, local, index);
+        storageBarrier();"
     ).unwrap();
     if shared_memory {
         result.push_str("workgroupBarrier();\n");
@@ -965,7 +967,20 @@ fn compute_main(@builtin(local_invocation_id) local: vec3<u32>, @builtin(local_i
     if storage_textures {
         result.push_str("textureBarrier();\n");
     }
-    result.push_str("} } } }\n");
+    result.push_str(
+        "        group.x += 1u;
+        if group.x == dims.x {
+            group.x = 0u;
+            group.y += 1u;
+            if group.y == dims.y {
+                group.y = 0u;
+                group.z += 1u;
+            }
+        }
+    }
+}
+",
+    );
 }
 
 pub(super) fn load_image(sources: &[Source], registers: Registers) -> String {

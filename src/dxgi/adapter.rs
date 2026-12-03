@@ -658,6 +658,7 @@ struct DeviceState {
     presents: RefCell<PendingPresents>,
     gpu_thread_priority: Cell<i32>,
     frame_latency: Cell<u32>,
+    trim_pending: RefCell<Option<BlitCompletion>>,
 }
 
 #[derive(Clone)]
@@ -681,6 +682,7 @@ impl Device {
             presents: RefCell::default(),
             gpu_thread_priority: Cell::default(),
             frame_latency: Cell::new(3),
+            trim_pending: RefCell::default(),
         }))
     }
 
@@ -706,6 +708,31 @@ impl Device {
 
     pub fn maximum_frame_latency(&self) -> u32 {
         self.0.frame_latency.get()
+    }
+
+    pub fn trim(&self, renderer: &mut impl Renderer) -> Result<()> {
+        self.check_renderer(renderer)?;
+        renderer
+            .submit_pending()
+            .map_err(|error| self.render_error(error))?;
+        if self
+            .0
+            .trim_pending
+            .borrow()
+            .as_ref()
+            .is_some_and(|receipt| !receipt.is_complete())
+        {
+            return Ok(());
+        }
+        renderer
+            .trim_resources()
+            .map_err(|error| self.render_error(error))?;
+        let completion = renderer
+            .blit_completion()
+            .map_err(|error| self.render_error(error))?;
+        self.check_live()?;
+        self.0.trim_pending.replace(completion);
+        Ok(())
     }
 
     pub fn set_maximum_frame_latency(&self, latency: u32) -> Result<()> {

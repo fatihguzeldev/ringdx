@@ -1342,6 +1342,14 @@ impl Render for Renderer {
         self.static_vertices.prune();
         self.prune_images()
     }
+    fn trim_resources(&mut self) -> Result<()> {
+        self.live()?;
+        // Submitted commands retain their own GPU objects until queue retirement.
+        self.vertex_stream = Default::default();
+        self.index_stream = Default::default();
+        self.prepared_slots = Default::default();
+        self.compact()
+    }
     fn write_depth_plane(
         &mut self,
         target: &Image,

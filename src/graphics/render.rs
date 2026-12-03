@@ -671,6 +671,10 @@ pub trait Renderer {
     ) -> impl std::future::Future<Output = Result<(), RenderError>> {
         std::future::ready(Ok(()))
     }
+    /// Release reconstructible staging storage after pending work has been submitted.
+    fn trim_resources(&mut self) -> Result<(), RenderError> {
+        self.compact()
+    }
     /// Whether a queue marker can report when preceding work has retired.
     fn supports_queue_completion(&self) -> bool {
         false

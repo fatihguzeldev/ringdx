@@ -170,6 +170,9 @@ fn factor(f: BlendFactor, lane: usize, src: [f32; 4], dest: [f32; 4], constant: 
         SrcAlphaSat => src[3].min(1. - dest[3]),
         Constant => constant[lane],
         InvConstant => 1. - constant[lane],
+        Src1Color | InvSrc1Color | Src1Alpha | InvSrc1Alpha => {
+            unreachable!("the color oracle takes one source color")
+        }
     }
 }
 

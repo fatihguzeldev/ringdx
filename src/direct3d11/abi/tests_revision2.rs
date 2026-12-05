@@ -235,7 +235,7 @@ fn tile_mapping_coordinates_default_to_single_tiles_when_sizes_are_null() {
                 .id()
         };
         let input = [page(0), page(2)];
-        let offsets = host.store(240, &[2u32, 1].map(u32::to_le_bytes).as_flattened());
+        let offsets = host.store(240, [2u32, 1].map(u32::to_le_bytes).as_flattened());
         call!(
             context,
             134,

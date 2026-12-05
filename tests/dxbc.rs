@@ -33,6 +33,17 @@ fn shader_stencil_reference_uses_the_unsigned_output_register() {
 }
 
 #[test]
+fn shader_rasterizer_ordered_flags_admit_raw_and_typed_pixel_uavs() {
+    let shader = Shader::parse(
+        &fixtures::rasterizer_ordered_uav_shader(),
+        ShaderStage::Pixel,
+    )
+    .unwrap();
+    let source = shader.software_fragment_source().unwrap();
+    naga::front::wgsl::parse_str(&source).unwrap();
+}
+
+#[test]
 fn clip_cull_distances_are_float_and_allow_distinct_modes_in_one_register() {
     let vs = Shader::parse(&fixtures::distance_vertex_shader(), ShaderStage::Vertex).unwrap();
     for allowed in [2, 3] {

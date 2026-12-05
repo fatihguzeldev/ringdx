@@ -73,6 +73,39 @@ impl Probe {
         let producer = device.create_compute_shader(&modern_shader_bytes::compute_add_structured_word(3)).map_err(js)?;
         context.set_compute_shader(Some(&producer)).map_err(js)?;
         context.set_compute_unordered_access_view(0, Some(&count)).map_err(js)?;
+        context.dispatch(renderer, [3, 1, 1]).map_err(js)?;
+        context.set_compute_unordered_access_view(0, None).map_err(js)?;
+        let repeated = geometry.repeat(3);
+        let rov_vertices = device.create_buffer(BufferDesc {
+            byte_width: (repeated.len() * size_of::<[f32; 4]>()) as u32,
+            bind: BufferBind::VERTEX, usage: BufferUsage::Immutable,
+        }, Some(bytemuck::cast_slice(&repeated))).map_err(js)?;
+        let rov = device.create_pixel_shader(&modern_shader_bytes::rasterizer_ordered_uav_shader()).map_err(js)?;
+        context.set_vertex_buffer(0, Some(&rov_vertices), 16, 0).map_err(js)?;
+        context.set_pixel_shader(Some(&rov)).map_err(js)?;
+        context.set_viewport(Some(Viewport {x: 0., y: 0., width: 1., height: 1., near: 0., far: 1.})).map_err(js)?;
+        context.clear_texture_unordered_access_view_uint(renderer, &image, [0; 4]).map_err(js)?;
+        let reads = renderer.statistics().readbacks;
+        context.draw_instanced_indirect(renderer, &indirect, 0).map_err(js)?;
+        context.copy_buffer_with_renderer(renderer, &staging, &buffer).map_err(js)?;
+        context.copy_texture_2d(renderer, &stage_image, &texture).map_err(js)?;
+        if renderer.statistics().readbacks != reads {
+            return Err(js("ROV indirect draw or copy issued an internal readback"));
+        }
+        let raw_result = context.map_buffer_with_renderer(renderer, &staging, MapMode::Read).await.map_err(js)?;
+        let typed_result = context.map_texture_2d(renderer, &stage_image, 0, 0, MapMode::Read).await.map_err(js)?;
+        let expected = 7u32.to_le_bytes();
+        if raw_result.bytes().unwrap()[16..20] != expected || typed_result.bytes().unwrap()[..4] != expected {
+            return Err(js("Three overlapping ROV fragments did not observe their ordered predecessors"));
+        }
+        raw_result.unmap().map_err(js)?;
+        typed_result.unmap().map_err(js)?;
+        context.update_buffer(&buffer, bytemuck::bytes_of(&initial)).map_err(js)?;
+        context.update_buffer(&indirect, bytemuck::bytes_of(&[0u32, 1, 0, 0])).map_err(js)?;
+        context.set_vertex_buffer(0, Some(&vertex), 16, 0).map_err(js)?;
+        context.set_pixel_shader(Some(&shader)).map_err(js)?;
+        context.set_viewport(Some(Viewport {x: 0., y: 0., width: 4., height: height as f32, near: 0., far: 1.})).map_err(js)?;
+        context.set_compute_unordered_access_view(0, Some(&count)).map_err(js)?;
         context.dispatch(renderer, [1, 1, 1]).map_err(js)?;
         context.set_compute_unordered_access_view(0, None).map_err(js)?;
         for (opaque, stage) in [

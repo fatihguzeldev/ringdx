@@ -127,6 +127,11 @@ impl Device {
         if shader.writes_stencil_ref() && !self.raster_capabilities().ps_specified_stencil_ref {
             return Err(Error::UNSUPPORTED);
         }
+        if shader.rasterizer_ordered_uavs() != 0
+            && !self.raster_capabilities().rasterizer_ordered_views
+        {
+            return Err(Error::UNSUPPORTED);
+        }
         Ok(Rc::new(shader))
     }
 

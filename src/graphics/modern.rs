@@ -652,6 +652,14 @@ impl Pipeline {
     }
 
     #[cfg(target_arch = "wasm32")]
+    pub(crate) fn rasterizer_ordered_uavs(&self) -> u64 {
+        self.software
+            .as_ref()
+            .and_then(|stages| stages.pixel.as_ref())
+            .map_or(0, |pixel| pixel.rasterizer_ordered_uavs())
+    }
+
+    #[cfg(target_arch = "wasm32")]
     pub(crate) fn requires_quad_for_subroutines(&self) -> bool {
         self.software
             .as_ref()

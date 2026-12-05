@@ -1052,6 +1052,7 @@ impl Render for Renderer {
     fn d3d11_3_raster_capabilities(&self) -> crate::graphics::modern::RasterCapabilities {
         crate::graphics::modern::RasterCapabilities {
             ps_specified_stencil_ref: self.supports_counted_draws_without_uavs(),
+            rasterizer_ordered_views: self.supports_d3d11_1_unordered_access(),
             ..Default::default()
         }
     }

@@ -526,7 +526,8 @@ impl<'a> Inputs<'a> {
                 group,
                 binding_base: PIXEL_STORAGE_TEXTURE_BASE,
                 reserved_textures,
-                force_buffered: software::fenced_preraster_texture_slots(draw),
+                force_buffered: software::fenced_preraster_texture_slots(draw)
+                    | draw.pipeline.rasterizer_ordered_uavs(),
             },
             estimate,
         )
@@ -1294,7 +1295,8 @@ pub(in crate::webgpu) fn pixel_buffer_budget(
     let mut atomics = atomic::Plan::default();
     let mut dimensions = false;
     let mut textures = 0;
-    let force_buffered = software::fenced_preraster_texture_slots(draw);
+    let force_buffered =
+        software::fenced_preraster_texture_slots(draw) | draw.pipeline.rasterizer_ordered_uavs();
     for binding in &draw.pipeline.pixel_storage_textures {
         let slot = binding.slot as usize;
         let Some(view) = draw

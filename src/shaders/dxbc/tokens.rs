@@ -42,6 +42,7 @@ use flow::Flow;
 const MAX_STORAGE_BINDINGS: usize = super::BUFFER_SRV_SLOTS + super::UAV_SLOTS;
 const MAX_SHARED_WORDS: u32 = 8192;
 const GLOBALLY_COHERENT: u32 = 1 << 16;
+const RASTERIZER_ORDERED: u32 = 1 << 17;
 
 pub(super) fn register_count(masks: &[u8; MAX_SIGNATURE_REGISTERS]) -> u32 {
     masks
@@ -816,6 +817,7 @@ pub(super) struct Program {
     pub buffer_uav_data_mask: u64,
     pub storage_textures: Vec<StorageTextureUse>,
     pub globally_coherent_uavs: u64,
+    pub rasterizer_ordered_uavs: u64,
     pub global_uav_fence: bool,
     pub uniform_controls: Vec<usize>,
     pub split_fences: BTreeMap<usize, Vec<(usize, bool)>>,
@@ -828,6 +830,18 @@ pub(super) struct Program {
 }
 
 impl Program {
+    fn uav_access_flags(&mut self, stage: Stage, slot: u32, controls: u32) -> u32 {
+        if controls & GLOBALLY_COHERENT != 0 {
+            self.globally_coherent_uavs |= 1 << slot;
+        }
+        let mut flags = controls & !GLOBALLY_COHERENT;
+        if stage == Stage::Pixel && controls & RASTERIZER_ORDERED != 0 {
+            self.rasterizer_ordered_uavs |= 1 << slot;
+            flags &= !RASTERIZER_ORDERED;
+        }
+        flags
+    }
+
     pub(super) fn fence_scratch_words(&self) -> u32 {
         if self.schedule_fences && !self.fence_scratch_in_shared() {
             2
@@ -2135,10 +2149,13 @@ impl Program {
                     let Register::Uav(slot) = operand.register else {
                         return Err(ShaderError::invalid(at, "invalid DXBC typed UAV register"));
                     };
+                    if slot >= super::UAV_SLOTS as u32 {
+                        return Err(ShaderError::invalid(at, "invalid DXBC typed UAV register"));
+                    }
+                    let flags = program.uav_access_flags(stage, slot, controls);
                     let shape = (controls >> 11) & 31;
                     if shape == 1 {
-                        if controls & !GLOBALLY_COHERENT != 1 << 11
-                            || slot >= super::UAV_SLOTS as u32
+                        if flags != 1 << 11
                             || !matches!(operand.selection, Selection::Empty)
                             || !matches!(operand.modifier, Modifier::Identity)
                             || program.storage_at(operand.register).is_some()
@@ -2148,9 +2165,6 @@ impl Program {
                                 .any(|view| view.slot == slot)
                         {
                             return Err(ShaderError::invalid(at, "invalid DXBC typed buffer UAV"));
-                        }
-                        if controls & GLOBALLY_COHERENT != 0 {
-                            program.globally_coherent_uavs |= 1 << slot;
                         }
                         let component = texture_component(operands.take()?, at)?;
                         if operands.position != operands.words.len() {
@@ -2170,7 +2184,7 @@ impl Program {
                         continue;
                     }
                     let dimension = texture_dimension(shape, at)?;
-                    if controls & !(31 << 11 | GLOBALLY_COHERENT) != 0
+                    if flags & !(31 << 11) != 0
                         || !matches!(
                             dimension,
                             TextureDimension::D1
@@ -2185,8 +2199,7 @@ impl Program {
                             "DXBC typed UAV dimension or access flags",
                         ));
                     }
-                    if slot >= super::UAV_SLOTS as u32
-                        || !matches!(operand.selection, Selection::Empty)
+                    if !matches!(operand.selection, Selection::Empty)
                         || !matches!(operand.modifier, Modifier::Identity)
                         || program.storage_at(operand.register).is_some()
                         || program
@@ -2198,9 +2211,6 @@ impl Program {
                             at,
                             "invalid DXBC typed UAV declaration",
                         ));
-                    }
-                    if controls & GLOBALLY_COHERENT != 0 {
-                        program.globally_coherent_uavs |= 1 << slot;
                     }
                     let component = texture_component(operands.take()?, at)?;
                     program.storage_textures.push(StorageTextureUse {
@@ -2228,9 +2238,17 @@ impl Program {
                 {
                     const ORDER_PRESERVING_COUNTER: u32 = 1 << 23;
                     let operand = operands.operand()?;
-                    let coherent = code <= 158 && controls & GLOBALLY_COHERENT != 0;
-                    let flags = if coherent {
-                        controls & !GLOBALLY_COHERENT
+                    let (access, slot) = match (code, operand.register) {
+                        (157..=158, Register::Uav(slot)) if slot < super::UAV_SLOTS as u32 => {
+                            (StorageAccess::ReadWrite, slot)
+                        }
+                        (161..=162, Register::Resource(slot)) if slot < 128 => {
+                            (StorageAccess::ReadOnly, slot)
+                        }
+                        _ => return Err(ShaderError::invalid(at, "invalid DXBC storage register")),
+                    };
+                    let flags = if access == StorageAccess::ReadWrite {
+                        program.uav_access_flags(stage, slot, controls)
                     } else {
                         controls
                     };
@@ -2243,18 +2261,6 @@ impl Program {
                             at,
                             "DXBC storage declaration controls",
                         ));
-                    }
-                    let (access, slot) = match (code, operand.register) {
-                        (157..=158, Register::Uav(slot)) if slot < super::UAV_SLOTS as u32 => {
-                            (StorageAccess::ReadWrite, slot)
-                        }
-                        (161..=162, Register::Resource(slot)) if slot < 128 => {
-                            (StorageAccess::ReadOnly, slot)
-                        }
-                        _ => return Err(ShaderError::invalid(at, "invalid DXBC storage register")),
-                    };
-                    if coherent {
-                        program.globally_coherent_uavs |= 1 << slot;
                     }
                     let kind = if matches!(code, 158 | 162) {
                         let stride = operands.take()?;

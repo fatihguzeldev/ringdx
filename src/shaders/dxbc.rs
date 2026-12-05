@@ -1341,6 +1341,10 @@ impl Shader {
         self.program.output_stencil_ref
     }
 
+    pub(crate) fn rasterizer_ordered_uavs(&self) -> u64 {
+        self.program.rasterizer_ordered_uavs
+    }
+
     #[cfg(target_arch = "wasm32")]
     pub(crate) fn requires_serial_pixel_fences(&self) -> bool {
         self.stage == Stage::Pixel && self.program.global_uav_fence && self.has_unordered_access()

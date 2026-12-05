@@ -1,7 +1,7 @@
 use super::super::{Renderer, Result, image, software, typed};
 use crate::{
     graphics::{
-        Image, PixelFormat, RenderError, WeakImage,
+        Image, PixelFormat, RenderError, TypedFormat, WeakImage,
         modern::{Dispatch, Draw, StorageTexture, StorageTextureView},
     },
     shaders::dxbc::{

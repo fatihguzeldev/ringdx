@@ -54,6 +54,7 @@ mod browser {
     include!("modern_clip_distances.rs");
     include!("software_raster.rs");
     include!("software_msaa.rs");
+    include!("tiled_attachments.rs");
     include!("modern_depth_views.rs");
     include!("modern_color_ms_arrays.rs");
     include!("modern_native_msaa_slabs.rs");

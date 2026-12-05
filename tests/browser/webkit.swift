@@ -32,7 +32,7 @@ guard CommandLine.arguments.count == 2,
 }
 
 let app = NSApplication.shared
-guard app.setActivationPolicy(.prohibited) else {
+guard app.activationPolicy() == .prohibited || app.setActivationPolicy(.prohibited) else {
     FileHandle.standardError.write(Data("Could not disable application activation\n".utf8))
     exit(1)
 }

@@ -355,6 +355,29 @@ pub struct TileIndices {
     plane_stride: u32,
 }
 
+impl TileIndices {
+    fn position_of(&self, tile: u32) -> Option<usize> {
+        let offset = tile.checked_sub(self.first)?;
+        let index = if self.plane_stride == 0 {
+            offset
+        } else {
+            let plane = offset / self.plane_stride;
+            let row_offset = offset % self.plane_stride;
+            let row = row_offset / self.row_stride;
+            let column = row_offset % self.row_stride;
+            let plane_tiles = self.width * self.height;
+            if plane >= self.count / plane_tiles || row >= self.height || column >= self.width {
+                return None;
+            }
+            plane * plane_tiles + row * self.width + column
+        };
+        index
+            .checked_sub(self.next)
+            .filter(|_| index < self.count)
+            .map(|index| index as usize)
+    }
+}
+
 impl Iterator for TileIndices {
     type Item = u32;
 

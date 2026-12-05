@@ -563,16 +563,40 @@ impl TileMemory {
         if destination.len() != source_tiles.len() {
             return Err(RenderError::InvalidCall);
         }
-        let mut updates = HashMap::new();
-        updates
-            .try_reserve(destination.len())
-            .map_err(|_| RenderError::OutOfMemory)?;
-        let source_pool = {
+        let (updates, source_pool) = {
             let source = source.0.mappings.borrow();
-            for (to, from) in destination.zip(source_tiles) {
-                updates.insert(to, source.pages.get(&from).cloned());
+            let previous = self.0.mappings.borrow();
+            let mut updates = HashMap::new();
+            let mapped = source.pages.len().saturating_add(previous.pages.len());
+            updates
+                .try_reserve(destination.len().min(mapped))
+                .map_err(|_| RenderError::OutOfMemory)?;
+            let capacity = source
+                .pages
+                .capacity()
+                .saturating_add(previous.pages.capacity());
+            if destination.len() <= capacity {
+                for (to, from) in destination.zip(source_tiles) {
+                    let page = source.pages.get(&from).cloned();
+                    if page.is_some() || previous.pages.contains_key(&to) {
+                        updates.insert(to, page);
+                    }
+                }
+            } else {
+                // Clear changed destinations even when there is no source page at that ordinal.
+                for &to in previous.pages.keys() {
+                    if destination.position_of(to).is_some() {
+                        updates.insert(to, None);
+                    }
+                }
+                for (&from, page) in &source.pages {
+                    if let Some(index) = source_tiles.position_of(from) {
+                        let to = destination.clone().nth(index).unwrap();
+                        updates.insert(to, Some(page.clone()));
+                    }
+                }
             }
-            source.pool.clone()
+            (updates, source.pool.clone())
         };
         self.0
             .mappings
@@ -620,6 +644,9 @@ impl Mappings {
         }
         self.pool = PoolBinding::select(predicate, pool, self.pool.clone());
         if changed {
+            if self.pages.is_empty() {
+                self.pages = HashMap::new();
+            }
             self.revision = self.revision.wrapping_add(1);
         }
         Ok(())
@@ -646,6 +673,78 @@ mod tests {
                 true,
             )
             .unwrap()
+    }
+
+    #[test]
+    fn copying_sparse_boxes_moves_only_mapped_pages_and_clears_holes() {
+        use crate::graphics::{PixelFormat, modern::TextureDimension};
+
+        let resource = || {
+            TileMemory::new(
+                TileLayout::texture(
+                    [256, 128, 64],
+                    1,
+                    1,
+                    TextureDimension::D3,
+                    PixelFormat::Abgr8888,
+                    1,
+                )
+                .unwrap(),
+            )
+        };
+        let source = resource();
+        let destination = resource();
+        let pool = TilePool::new(2 * u64::from(TILE_BYTES)).unwrap();
+        let region = |resource: &TileMemory, [x, y, z], tiles, box_size| {
+            resource
+                .layout()
+                .region(
+                    TileCoordinate {
+                        x,
+                        y,
+                        z,
+                        subresource: 0,
+                    },
+                    TileRegion { tiles, box_size },
+                    true,
+                )
+                .unwrap()
+        };
+        for (resource, xyz, tile) in [
+            (&source, [2, 2, 1], 1),
+            (&source, [0, 2, 1], 0),
+            (&destination, [2, 0, 1], 0),
+            (&destination, [0, 1, 2], 0),
+        ] {
+            resource
+                .update(
+                    Some(&pool),
+                    vec![region(resource, xyz, 1, None)],
+                    &[TileRange {
+                        count: 1,
+                        kind: TileRangeKind::Reuse { tile },
+                    }],
+                    None,
+                )
+                .unwrap();
+        }
+        let shape = Some([4, 2, 3]);
+        destination
+            .copy_mappings(
+                region(&destination, [2, 0, 1], 24, shape),
+                &source,
+                region(&source, [1, 1, 0], 24, shape),
+                None,
+            )
+            .unwrap();
+        let page = |xyz| {
+            let index = region(&destination, xyz, 1, None).next().unwrap();
+            destination.page(index).map(|page| page.id())
+        };
+        assert_eq!(page([2, 0, 1]), None);
+        assert_eq!(page([3, 1, 2]), Some(pool.page(1).unwrap().bytes.id()));
+        assert_eq!(page([0, 1, 2]), Some(pool.page(0).unwrap().bytes.id()));
+        assert_eq!(destination.0.mappings.borrow().pages.len(), 2);
     }
 
     #[test]

@@ -93,6 +93,7 @@ mod browser {
     include!("modern_indirect_draw.rs");
     include!("geometry_d3d11.rs");
     include!("geometry_stream_output.rs");
+    include!("d3d10_draw_auto.rs");
     include!("present_workloads.rs");
     include!("cube_faces.rs");
     include!("texture_borders.rs");

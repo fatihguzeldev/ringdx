@@ -31,12 +31,13 @@ async function run() {
     return { browser, adapterStatus: "unavailable", checks, scenarios: [] };
   }
 
-  const { vendor, architecture, device: adapterDevice, description } = adapter.info;
   const requestDevice = GPUAdapter.prototype.requestDevice;
   const limits = {};
-  let features;
+  let features, selectedAdapter;
   GPUAdapter.prototype.requestDevice = async function (...args) {
     const device = await requestDevice.apply(this, args);
+    const { vendor, architecture, device: adapterDevice, description } = this.info;
+    selectedAdapter = { vendor, architecture, device: adapterDevice, description };
     features = Array.from(device.features);
     for (const key in device.limits) {
       if (typeof device.limits[key] === "number") limits[key] = device.limits[key];
@@ -102,7 +103,7 @@ async function run() {
     if (errors.length) throw Error("WebGPU or JavaScript reported errors");
     return {
       browser,
-      adapter: { vendor, architecture, device: adapterDevice, description },
+      adapter: selectedAdapter,
       features, limits, profiles, checks, scenarios: [],
     };
   } finally {

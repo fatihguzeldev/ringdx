@@ -14,6 +14,7 @@ pub mod video_format;
 pub use video_format::{VideoFormat, VideoView};
 pub mod modern;
 pub mod programmable;
+pub mod tiled;
 pub use memory::{VideoMemory, VideoReservation};
 
 pub(crate) use image::ImageMapping;

@@ -360,6 +360,22 @@ fn emit_sample(
             extra = extra.replace("DIM", &dims.to_string())
         )
         .unwrap();
+        let implicit = !quad
+            && matches!(
+                inst.operation,
+                Op::Sample | Op::SampleBias | Op::SampleCompare
+            );
+        let sample_clamp = inst.min_lod.is_some();
+        if implicit && sample_clamp {
+            writeln!(
+                result,
+                "{EXTENDED_SAMPLER_SOURCE_OPEN}
+                let clamp_dx = dpdx(uv);
+                let clamp_dy = dpdy(uv);
+                {EXTENDED_SAMPLER_SOURCE_CLOSE}"
+            )
+            .unwrap();
+        }
         let stage = texture.stage.sampled_metadata_lane() + TEXTURE_PRESENT_OFFSET;
         let word = lane((texture.slot / u32::BITS) as u8);
         let bit = texture.slot % u32::BITS;
@@ -427,11 +443,6 @@ fn emit_sample(
                     "dx_addressed_level_{dimension}({coords}, {detail} + {sample_bias}, {options})"
                 )
             } else {
-                let implicit = !quad
-                    && matches!(
-                        inst.operation,
-                        Op::Sample | Op::SampleBias | Op::SampleCompare
-                    );
                 let gradient = |value: &str| {
                     if texture.addressed_cube {
                         format!("dx_cube_gradient(projection, {value})")
@@ -439,8 +450,12 @@ fn emit_sample(
                         extend(value.to_owned())
                     }
                 };
-                let dx = gradient(if implicit { "dpdx(uv)" } else { "dx" });
-                let dy = gradient(if implicit { "dpdy(uv)" } else { "dy" });
+                let (dx, dy) = match (implicit, sample_clamp) {
+                    (true, true) => ("clamp_dx", "clamp_dy"),
+                    (true, false) => ("dpdx(uv)", "dpdy(uv)"),
+                    (false, _) => ("dx", "dy"),
+                };
+                let (dx, dy) = (gradient(dx), gradient(dy));
                 let bias = if comparison {
                     sample_bias.clone()
                 } else if quad {
@@ -452,7 +467,7 @@ fn emit_sample(
                 };
                 format!("dx_addressed_grad_{dimension}({coords}, {dx}, {dy}, {bias}, {options})")
             };
-            if comparison || texture.addressed_cube || virtualized {
+            if comparison || texture.addressed_cube || virtualized || sample_clamp {
                 let condition = if comparison {
                     format!("{border}_bound && {settings}.x != 0u")
                 } else {

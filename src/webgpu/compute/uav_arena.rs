@@ -31,6 +31,7 @@ struct Sparse {
     table: Vec<u32>,
     pages: Vec<BufferMemory>,
     page_indices: HashMap<u64, usize>,
+    placements: Vec<(usize, u64)>,
     candidates: Vec<Candidate>,
 }
 
@@ -56,7 +57,7 @@ impl Sparse {
         let first = (offset / page_bytes) as u32;
         let end = (offset + bytes).div_ceil(page_bytes) as u32;
         let entry = self.table.len();
-        let words = (end - first) as usize + 1;
+        let words = (end - first) as usize * 2 + 1;
         self.table
             .try_reserve(words)
             .map_err(|_| RenderError::OutOfMemory)?;
@@ -91,7 +92,7 @@ impl Sparse {
                     .try_reserve(1)
                     .map_err(|_| RenderError::OutOfMemory)?;
                 self.candidates.push(Candidate {
-                    entry: entry + 1 + (tile - first) as usize,
+                    entry: entry + 1 + (tile - first) as usize * 2,
                     page,
                     predicates: access.predicates,
                 });
@@ -116,12 +117,31 @@ impl Sparse {
         Ok(page)
     }
 
-    fn size(&self) -> u64 {
-        self.table.len() as u64 * 4 + self.pages.len() as u64 * u64::from(TILE_BYTES)
-    }
-
-    fn page_offset(&self, page: usize) -> u64 {
-        self.table.len() as u64 * 4 + page as u64 * u64::from(TILE_BYTES)
+    fn place(&mut self, limit: u64, available: usize) -> Result<Vec<u64>> {
+        let directory_bytes = self.table.len() as u64 * 4;
+        if directory_bytes > limit {
+            return Err(RenderError::Unsupported);
+        }
+        let mut sizes = vec![directory_bytes];
+        let bytes = u64::from(TILE_BYTES);
+        self.placements
+            .try_reserve_exact(self.pages.len())
+            .map_err(|_| RenderError::OutOfMemory)?;
+        for _ in &self.pages {
+            let end = sizes.last_mut().unwrap();
+            let placement = if *end + bytes <= limit {
+                *end += bytes;
+                sizes.len() - 1
+            } else {
+                if sizes.len() == available || bytes > limit {
+                    return Err(RenderError::Unsupported);
+                }
+                sizes.push(bytes);
+                sizes.len() - 1
+            };
+            self.placements.push((placement, sizes[placement] - bytes));
+        }
+        Ok(sizes)
     }
 
     fn bind(
@@ -137,17 +157,25 @@ impl Sparse {
         let mut edits = Vec::new();
         let mut guards = TileGuards::default();
         for candidate in &self.candidates {
-            let value = candidate
-                .page
-                .map_or(0, |page| (self.page_offset(page) / 4) as u32);
+            let location = candidate.page.map_or([0; 2], |page| {
+                let (bank, offset) = self.placements[page];
+                [bank as u32 + 1, (offset / 4) as u32]
+            });
             match guards.evaluate(renderer, candidate.predicates.iter())? {
                 TileGuard::Skip => {}
-                TileGuard::Always => table[candidate.entry] = value,
+                TileGuard::Always => {
+                    table[candidate.entry..candidate.entry + 2].copy_from_slice(&location)
+                }
                 TileGuard::Test(predicate) => {
-                    edits.try_reserve(1).map_err(|_| RenderError::OutOfMemory)?;
+                    edits.try_reserve(2).map_err(|_| RenderError::OutOfMemory)?;
                     edits.push(Edit {
                         word: candidate.entry as u32,
-                        value,
+                        value: location[0],
+                        predicate: predicate.clone(),
+                    });
+                    edits.push(Edit {
+                        word: candidate.entry as u32 + 1,
+                        value: location[1],
                         predicate,
                     });
                 }
@@ -156,12 +184,12 @@ impl Sparse {
         copies
             .try_reserve(self.pages.len())
             .map_err(|_| RenderError::OutOfMemory)?;
-        for (index, page) in self.pages.iter().enumerate() {
+        for (page, &(bank, start)) in self.pages.iter().zip(&self.placements) {
             copies.push((
                 renderer.realize_buffer_memory(page)?,
                 Region {
-                    bank: 0,
-                    start: self.page_offset(index),
+                    bank,
+                    start,
                     offset: 0,
                     bytes: u64::from(TILE_BYTES),
                     bounds: [0; 4],
@@ -187,6 +215,7 @@ impl WritablePlan {
                     banks: [0; UAV_SLOTS],
                     count: 0,
                     tiled: 0,
+                    tiled_banks: 0,
                 },
                 size: Vec::new(),
                 slots: [None; UAV_SLOTS],
@@ -207,6 +236,7 @@ impl WritablePlan {
                 banks: [0; UAV_SLOTS],
                 count: 1,
                 tiled: 0,
+                tiled_banks: 0,
             },
             size: vec![0],
             slots: [None; UAV_SLOTS],
@@ -222,10 +252,6 @@ impl WritablePlan {
             if view.buffer.tiled_resource().is_some() {
                 let sparse = result.sparse.get_or_insert_with(Sparse::default);
                 bounds[0] = sparse.add(view, offset, bytes)?;
-                if sparse.size() > limit {
-                    return Err(RenderError::Unsupported);
-                }
-                result.size[0] = sparse.size();
                 result.layout.tiled |= 1 << slot;
                 result.slots[slot] = Some(Region {
                     bank: 0,
@@ -242,6 +268,11 @@ impl WritablePlan {
                 spans.try_reserve(1).map_err(|_| RenderError::OutOfMemory)?;
                 spans.push((slot, offset, bytes, bounds, bounds_index));
             }
+        }
+        if let Some(sparse) = &mut result.sparse {
+            result.size = sparse.place(limit, available)?;
+            result.layout.tiled_banks =
+                u8::try_from(result.size.len()).map_err(|_| RenderError::Unsupported)?;
         }
         spans.sort_unstable_by_key(|&(slot, _, bytes, _, _)| (std::cmp::Reverse(bytes), slot));
         for (slot, offset, bytes, mut bounds, bounds_index) in spans {
@@ -272,7 +303,8 @@ impl WritablePlan {
                 bounds_index,
             });
         }
-        result.layout.count = result.size.len() as u8;
+        result.layout.count =
+            u8::try_from(result.size.len()).map_err(|_| RenderError::Unsupported)?;
         Ok(result)
     }
 

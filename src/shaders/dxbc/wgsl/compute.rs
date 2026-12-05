@@ -433,15 +433,9 @@ pub(in crate::shaders::dxbc) fn specialize_software_uav_arena(
                 &buffer,
                 &bounds,
                 storage.kind,
-                packed.tiled & (1 << storage.slot) != 0,
+                packed.tiled_banks_for(storage.slot),
             );
-            atomic::emit_resolved(
-                &mut result,
-                &label,
-                &buffer,
-                resolver.as_deref(),
-                operations,
-            );
+            atomic::emit_resolved(&mut result, &label, &buffer, resolver.as_ref(), operations);
         } else {
             emit_buffer_info(&mut result, &label, &bounds, storage.kind);
         }
@@ -527,7 +521,7 @@ fn emit_pixel_arena(
                 &carrier,
                 &bounds,
                 storage.kind,
-                packed.tiled & (1 << storage.slot) != 0,
+                packed.tiled_banks_for(storage.slot),
             )
         } else {
             emit_access(
@@ -546,7 +540,7 @@ fn emit_pixel_arena(
                 result,
                 &label,
                 &carrier,
-                resolver.as_deref(),
+                resolver.as_ref(),
                 operations.iter().copied(),
             );
         }
@@ -632,37 +626,82 @@ fn emit_access(
     );
 }
 
+struct TiledBanks {
+    resolve: String,
+    count: u8,
+}
+
+impl TiledBanks {
+    fn buffers(&self, first: &str) -> impl Iterator<Item = (u8, String)> {
+        let prefix = first
+            .strip_suffix('0')
+            .expect("the directory resides in bank zero");
+        (0..self.count).map(move |bank| (bank, format!("{prefix}{bank}")))
+    }
+
+    fn dispatch(&self, first: &str, operation: impl Fn(u8, &str) -> String) -> String {
+        if self.count == 1 {
+            return format!("if physical.x != 0u {{ {} }}", operation(0, first));
+        }
+        let mut result = String::from("switch physical.x {\n");
+        for (bank, name) in self.buffers(first) {
+            writeln!(
+                result,
+                "case {}u: {{ {} }}",
+                bank + 1,
+                operation(bank, &name)
+            )
+            .unwrap();
+        }
+        result.push_str("default: {}\n}");
+        result
+    }
+}
+
 fn emit_packed_access(
     result: &mut String,
     binding: &str,
     buffer: &str,
     bounds: &str,
     kind: StorageKind,
-    tiled: bool,
-) -> Option<String> {
-    let resolver = tiled.then(|| format!("cs_tile_word{binding}"));
-    if let Some(resolve) = &resolver {
+    tiled: u8,
+) -> Option<TiledBanks> {
+    let resolver = (tiled != 0).then(|| TiledBanks {
+        resolve: format!("cs_tile_word{binding}"),
+        count: tiled,
+    });
+    if let Some(banks) = &resolver {
+        let resolve = &banks.resolve;
         let page_words = crate::graphics::tiled::TILE_BYTES / 4;
+        let load = banks.dispatch(buffer, |_, name| {
+            format!("return atomicLoad(&{name}[physical.y]);")
+        });
+        let store = banks.dispatch(buffer, |_, name| {
+            format!("atomicStore(&{name}[physical.y], value);")
+        });
         writeln!(
             result,
-            "fn {resolve}(word: u32) -> u32 {{
+            "fn {resolve}(word: u32) -> vec2u {{
     let table = {bounds}.x;
     let logical = atomicLoad(&{buffer}[table]) + word;
-    let page = atomicLoad(&{buffer}[table + 1u + logical / {page_words}u]);
-    return select(0u, page + logical % {page_words}u, page != 0u);
+    let page = table + 1u + 2u * (logical / {page_words}u);
+    return vec2u(atomicLoad(&{buffer}[page]), atomicLoad(&{buffer}[page + 1u]) + logical % {page_words}u);
 }}
 fn cs_tile_load{binding}(word: u32) -> u32 {{
     let physical = {resolve}(word);
-    if physical == 0u {{ return 0u; }}
-    return atomicLoad(&{buffer}[physical]);
+    {load}
+    return 0u;
+}}
+fn cs_tile_store{binding}(word: u32, value: u32) {{
+    let physical = {resolve}(word);
+    {store}
 }}"
-        )
-        .unwrap();
+        ).unwrap();
     }
     emit_access_layout(
         result,
         binding,
-        (buffer, false, resolver.as_deref()),
+        (buffer, false, resolver.as_ref()),
         bounds,
         kind,
         true,
@@ -674,7 +713,7 @@ fn cs_tile_load{binding}(word: u32) -> u32 {{
 fn emit_access_layout(
     result: &mut String,
     binding: &str,
-    (buffer, paged, resolver): (&str, bool, Option<&str>),
+    (buffer, paged, resolver): (&str, bool, Option<&TiledBanks>),
     bounds: &str,
     kind: StorageKind,
     writable: bool,
@@ -802,10 +841,8 @@ fn emit_access_layout(
     {
         emit_typed_store(result, binding, buffer, bounds, component, resolver);
     } else if writable {
-        let write = if let Some(resolve) = resolver {
-            format!(
-                "let physical = {resolve}(span.x + lane); if physical != 0u {{ atomicStore(&{buffer}[physical], value[lane]); }}"
-            )
+        let write = if resolver.is_some() {
+            format!("cs_tile_store{binding}(span.x + lane, value[lane]);")
         } else if atomic {
             format!("atomicStore(&{item}, value[lane]);")
         } else {
@@ -830,44 +867,30 @@ fn emit_typed_store(
     buffer: &str,
     bounds: &str,
     component: TextureComponent,
-    resolver: Option<&str>,
+    resolver: Option<&TiledBanks>,
 ) {
     let convert = match component {
         TextureComponent::Float => "dx_buffer_store_float(value[lane], width, encoding)",
         TextureComponent::Sint => "dx_buffer_texel_encode_sint(value[lane], width)",
         TextureComponent::Uint => "min(value[lane], mask)",
     };
-    let (cell, full) = if let Some(resolve) = resolver {
-        (
-            format!(
-                "let physical = {resolve}(word); if physical == 0u {{ return; }} let cell = &{buffer}[physical];"
-            ),
-            format!("cs_write_word{binding}(word + lane, value[lane], 0xffffffffu);"),
-        )
+    let name = format!("cs_write_word{binding}");
+    let full = if let Some(tiled) = resolver {
+        for (bank, name_buffer) in tiled.buffers(buffer) {
+            emit_masked_store(result, &format!("{name}_bank{bank}"), &name_buffer);
+        }
+        let replace = tiled.dispatch(buffer, |bank, _| {
+            format!("{name}_bank{bank}(physical.y, bits, mask);")
+        });
+        writeln!(result, "fn {name}(word: u32, bits: u32, mask: u32) {{\n    let physical = {}(word);\n    {replace}\n}}", tiled.resolve).unwrap();
+        format!("cs_tile_store{binding}(word + lane, value[lane]);")
     } else {
-        (
-            format!("let cell = &{buffer}[word];"),
-            format!("atomicStore(&{buffer}[word + lane], value[lane]);"),
-        )
+        emit_masked_store(result, &name, buffer);
+        format!("atomicStore(&{buffer}[word + lane], value[lane]);")
     };
     write!(
         result,
         "
-fn cs_write_word{binding}(word: u32, bits: u32, mask: u32) {{
-    if mask == 0u {{ return; }}
-    {cell}
-    if mask == 0xffffffffu {{
-        atomicStore(cell, bits);
-        return;
-    }}
-    var previous = atomicLoad(cell);
-    loop {{
-        let update = atomicCompareExchangeWeak(cell, previous, (previous & ~mask) | bits);
-        if update.exchanged {{ break; }}
-        previous = update.old_value;
-    }}
-}}
-
 fn cs_store{binding}(address: u32, offset: u32, value: {BITS}, count: u32) {{
     let span = cs_range{binding}(address, offset);
     let lanes = min(count, span.y);
@@ -899,6 +922,30 @@ fn cs_store{binding}(address: u32, offset: u32, value: {BITS}, count: u32) {{
     }}
     cs_write_word{binding}(word, word_bits, word_mask);
 }}
+"
+    )
+    .unwrap();
+}
+
+fn emit_masked_store(result: &mut String, name: &str, buffer: &str) {
+    write!(
+        result,
+        "
+fn {name}(word: u32, bits: u32, mask: u32) {{
+    if mask == 0u {{ return; }}
+    let cell = &{buffer}[word];
+    if mask == 0xffffffffu {{
+        atomicStore(cell, bits);
+        return;
+    }}
+    var previous = atomicLoad(cell);
+    loop {{
+        let update = atomicCompareExchangeWeak(cell, previous, (previous & ~mask) | bits);
+        if update.exchanged {{ break; }}
+        previous = update.old_value;
+    }}
+}}
+
 "
     )
     .unwrap();
@@ -990,7 +1037,7 @@ fn emit_storage_bindings_with_atomics(
                     &data,
                     &format!("cs_bounds[{}]", storage.bounds_index()),
                     storage.kind,
-                    packed.tiled & (1 << storage.slot) != 0,
+                    packed.tiled_banks_for(storage.slot),
                 );
                 (data, resolver)
             } else {
@@ -1008,7 +1055,7 @@ fn emit_storage_bindings_with_atomics(
                     result,
                     &binding.to_string(),
                     &data,
-                    resolver.as_deref(),
+                    resolver.as_ref(),
                     operations.iter().copied(),
                 );
             }

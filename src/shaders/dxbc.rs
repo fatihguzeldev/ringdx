@@ -184,6 +184,17 @@ pub(crate) struct PackedUavs {
     pub banks: [u8; UAV_SLOTS],
     pub count: u8,
     pub tiled: u64,
+    pub tiled_banks: u8,
+}
+
+impl PackedUavs {
+    fn tiled_banks_for(self, slot: u32) -> u8 {
+        if self.tiled & (1 << slot) != 0 {
+            self.tiled_banks
+        } else {
+            0
+        }
+    }
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -1979,6 +1990,7 @@ mod extended_uav_tests {
                 banks: [0; UAV_SLOTS],
                 count: 0,
                 tiled: 0,
+                tiled_banks: 0,
             },
             &[&producer],
         );
@@ -2004,14 +2016,16 @@ mod extended_uav_tests {
             &source,
             &PackedUavs {
                 banks: [0; UAV_SLOTS],
-                count: 1,
+                count: 2,
                 tiled,
+                tiled_banks: 2,
             },
             &[],
         );
         assert!(tiled != 0);
         assert!(source.contains("let logical = atomicLoad"));
-        assert!(source.contains("physical == 0u"));
+        assert!(source.contains("switch physical.x"));
+        assert!(source.contains("cs_atomic_add"));
         let module = naga::front::wgsl::parse_str(&source)
             .unwrap_or_else(|error| panic!("{}", error.emit_to_string(&source)));
         naga::valid::Validator::new(
@@ -2037,6 +2051,7 @@ mod extended_uav_tests {
                 banks,
                 count: 2,
                 tiled: 0,
+                tiled_banks: 0,
             },
             &[],
         );

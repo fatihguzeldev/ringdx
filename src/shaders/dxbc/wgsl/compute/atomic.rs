@@ -1,4 +1,4 @@
-use super::{BITS, Registers, Shader};
+use super::{BITS, Registers, Shader, TiledBanks};
 use crate::shaders::dxbc::{
     StorageKind,
     tokens::{Atomic, AtomicOp, AtomicTarget, Step, Storage},
@@ -89,35 +89,15 @@ pub(super) fn emit(
     buffer: &str,
     operations: impl IntoIterator<Item = AtomicOp>,
 ) {
-    emit_resolved(result, target, buffer, None, operations);
-}
-
-pub(super) fn emit_resolved(
-    result: &mut String,
-    target: &str,
-    buffer: &str,
-    resolver: Option<&str>,
-    operations: impl IntoIterator<Item = AtomicOp>,
-) {
     for operation in operations {
         writeln!(
             result,
             "fn cs_atomic_{}{target}(span: vec2<u32>, value: u32, compare: u32) -> u32 {{
-    if span.y == 0u {{ return 0u; }}",
+    if span.y == 0u {{ return 0u; }}
+    let cell = &{buffer}[span.x];",
             name(operation)
         )
         .unwrap();
-        if let Some(resolve) = resolver {
-            writeln!(
-                result,
-                "    let word = {resolve}(span.x);
-    if word == 0u {{ return 0u; }}
-    let cell = &{buffer}[word];"
-            )
-            .unwrap();
-        } else {
-            writeln!(result, "    let cell = &{buffer}[span.x];").unwrap();
-        }
         let builtin = match operation {
             AtomicOp::Add => "atomicAdd",
             AtomicOp::And => "atomicAnd",
@@ -162,6 +142,38 @@ pub(super) fn emit_resolved(
             }
         };
         writeln!(result, "    return {builtin}(cell, value);\n}}").unwrap();
+    }
+}
+
+pub(super) fn emit_resolved(
+    result: &mut String,
+    target: &str,
+    buffer: &str,
+    resolver: Option<&TiledBanks>,
+    operations: impl IntoIterator<Item = AtomicOp>,
+) {
+    let Some(tiled) = resolver else {
+        return emit(result, target, buffer, operations);
+    };
+    for operation in operations {
+        for (bank, name) in tiled.buffers(buffer) {
+            emit(result, &format!("{target}_bank{bank}"), &name, [operation]);
+        }
+        let op = name(operation);
+        let run = tiled.dispatch(buffer, |bank, _| {
+            format!("return cs_atomic_{op}{target}_bank{bank}(vec2u(physical.y, span.y), value, compare);")
+        });
+        writeln!(
+            result,
+            "fn cs_atomic_{op}{target}(span: vec2u, value: u32, compare: u32) -> u32 {{
+    if span.y == 0u {{ return 0u; }}
+    let physical = {}(span.x);
+    {run}
+    return 0u;
+}}",
+            tiled.resolve
+        )
+        .unwrap();
     }
 }
 

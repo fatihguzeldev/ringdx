@@ -1,0 +1,108 @@
+import init, { setup } from "./generated/browser_fixture.js";
+import { verifyD3d10DrawAuto } from "./d3d10_draw_auto.mjs";
+
+const errors = [];
+const checks = [];
+
+addEventListener("error", ({ message }) => errors.push(message));
+addEventListener("unhandledrejection", ({ reason }) => errors.push(String(reason)));
+
+async function check(name, action) {
+  const start = performance.now();
+  await fetch("/progress", { method: "POST", body: `Running ${name}` });
+  try {
+    const value = await action();
+    checks.push({ name, status: "passed", elapsedMs: performance.now() - start });
+    return value;
+  } catch (error) {
+    checks.push({ name, status: "failed", error: String(error) });
+    throw error;
+  }
+}
+
+function report(path, data) {
+  return fetch(path, { method: "POST", body: JSON.stringify(data) });
+}
+
+async function run() {
+  const adapter = await navigator.gpu?.requestAdapter();
+  const browser = navigator.userAgent;
+  if (!adapter) {
+    return { browser, adapterStatus: "unavailable", checks, scenarios: [] };
+  }
+
+  const { vendor, architecture, device: adapterDevice, description } = adapter.info;
+  const requestDevice = GPUAdapter.prototype.requestDevice;
+  const limits = {};
+  let features;
+  GPUAdapter.prototype.requestDevice = async function (...args) {
+    const device = await requestDevice.apply(this, args);
+    features = Array.from(device.features);
+    for (const key in device.limits) {
+      if (typeof device.limits[key] === "number") limits[key] = device.limits[key];
+    }
+    device.addEventListener("uncapturederror", ({ error }) => errors.push(error.message));
+    return device;
+  };
+
+  let candidate;
+  try {
+    await init();
+    candidate = await check("RingDX WebGPU device", () => setup(document.querySelector("#ring")));
+  } finally {
+    GPUAdapter.prototype.requestDevice = requestDevice;
+  }
+
+  try {
+    const raw = await check("D3D profile admission and guest identity", () => candidate.verify_browser_profiles());
+    const profiles = {};
+    for (let i = 0; i < raw.length; i += 5) {
+      const [level, supported, tiledTier, typedUavLoads, defaultTextureMap] = raw.slice(i, i + 5);
+      profiles[level] = { supported: !!supported, tiledTier, typedUavLoads, defaultTextureMap };
+    }
+    await check("Programmable rendering", () => candidate.verify_programmable());
+    await check("Explicit Readback", () => candidate.verify_process_readback());
+    for (const [level, revision1] of [[0xa000, false], [0xa100, true]]) {
+      if (!profiles[level].supported) continue;
+      const canvas = document.createElement("canvas");
+      canvas.width = canvas.height = 4;
+      await check(`D3D10.${Number(revision1)} guest ABI`, () => candidate.verify_d3d10_guest_profile(canvas, revision1));
+    }
+    if (profiles[0xa000].supported || profiles[0xa100].supported) {
+      await check("D3D10 DrawAuto", () => verifyD3d10DrawAuto(candidate));
+    }
+    if (profiles[0xb000].supported) {
+      await check("D3D11.0 guest execution", () => candidate.verify_d3d11_level_11_creation());
+      await check("D3D11 typed UAV loads", () => candidate.verify_d3d11_typed_texture_uav());
+    }
+    if (profiles[0xb100].supported) {
+      await check("D3D11.1 guest execution", () => candidate.verify_d3d11_level_11_1_creation());
+      await check("D3D11 unprotected video", () => candidate.verify_d3d11_shared_video_planes());
+    }
+    const level = profiles[0xb100].supported ? 0xb100 : 0xb000;
+    if (profiles[level].defaultTextureMap) {
+      await check("D3D11.3 default texture Map", () => candidate.verify_d3d11_mapped_texture_at_level(level));
+    }
+    if (profiles[level].tiledTier >= 2) {
+      await check("Tiled attachments", () => candidate.verify_tiled_attachments());
+      await check("Tiled texture sampling", () => candidate.verify_tiled_texture_sampling());
+    }
+    if (profiles[level].tiledTier >= 3) {
+      await check("Tiled volume UAV aliases", () => candidate.verify_tiled_texture_uav_aliases());
+    }
+    if (errors.length) throw Error("WebGPU or JavaScript reported errors");
+    return {
+      browser,
+      adapter: { vendor, architecture, device: adapterDevice, description },
+      features, limits, profiles, checks, scenarios: [],
+    };
+  } finally {
+    candidate.free();
+  }
+}
+
+try {
+  await report("/result", { data: await run() });
+} catch (error) {
+  await report("/result", { error: String(error), stack: error.stack, checks, errors });
+}

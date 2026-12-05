@@ -48,6 +48,7 @@ const chrome =
     ? "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
     : "google-chrome");
 const profiles = {
+  "browser-profiles": ["browser_profiles.mjs", "browser-profiles.json", 0, 1],
   dense: ["dense-resident.mjs", "dense-samples.json", 0, 8],
   standard: ["measure.mjs", "samples.json", 120, 600],
   exact: ["exact-pipeline.mjs", "exact-samples.json", 120, 600],
@@ -72,7 +73,7 @@ if (!Object.hasOwn(profiles, profile))
 const [entry, filename, defaultWarm, defaultSamples] = profiles[profile];
 const files = [
   ["/", [join(here, "fixture.html"), "text/html"]],
-  ...["measure.mjs", "reference.mjs", "gpu-time.mjs", "paired.mjs"].map((n) => [
+  ...["measure.mjs", "reference.mjs", "gpu-time.mjs", "paired.mjs", "d3d10_draw_auto.mjs"].map((n) => [
     "/" + n,
     [join(here, n === "measure.mjs" ? entry : n), "text/javascript"],
   ]),
@@ -150,9 +151,14 @@ for (let i = 0; i < sessions; i++) {
   const server = createServer(async (req, res) => {
     try {
       const pathname = new URL(req.url, "http://localhost").pathname;
-      if (req.method === "POST" && pathname === "/result") {
+      if (req.method === "POST" && (pathname === "/result" || pathname === "/progress")) {
         const chunks = [];
         for await (const chunk of req) chunks.push(chunk);
+        if (pathname === "/progress") {
+          console.log(Buffer.concat(chunks).toString("utf8"));
+          res.writeHead(204).end();
+          return;
+        }
         const result = JSON.parse(Buffer.concat(chunks));
         res.writeHead(200).end();
         result.error
@@ -190,7 +196,10 @@ for (let i = 0; i < sessions; i++) {
     encodeURIComponent(profile) +
     (process.env.DENSE_STRESS === "1" ? "&stress=1" : "");
   const firefox = process.env.FIREFOX;
-  const args = firefox
+  const webkit = process.env.WEBKIT_RUNNER;
+  const args = webkit
+    ? [url]
+    : firefox
     ? ["-headless", "-no-remote", "-profile", userDataDir, url]
     : [
       "--headless",
@@ -201,7 +210,7 @@ for (let i = 0; i < sessions; i++) {
       "--user-data-dir=" + userDataDir,
       url,
     ];
-  const browser = spawn(firefox || chrome, args, {
+  const browser = spawn(webkit || firefox || chrome, args, {
     stdio: ["ignore", "ignore", "pipe"],
   });
   let log = "";
@@ -268,8 +277,11 @@ for (let i = 0; i < sessions; i++) {
         session: i + 1,
         browser: data.browser,
         adapter: data.adapter,
+        adapterStatus: data.adapterStatus,
         features: data.features,
         limits: data.limits,
+        profiles: data.profiles,
+        checks: data.checks,
         summary,
       }),
     );

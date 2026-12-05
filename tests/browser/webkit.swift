@@ -1,0 +1,51 @@
+import AppKit
+import WebKit
+
+final class Navigation: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: any Error) {
+        fail("Navigation failed: \(error)")
+    }
+
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: any Error) {
+        fail("Provisional navigation failed: \(error)")
+    }
+
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        fail("WebKit content process terminated")
+    }
+
+    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+        FileHandle.standardError.write(Data("\(message.body)\n".utf8))
+    }
+
+    private func fail(_ message: String) -> Never {
+        FileHandle.standardError.write(Data("\(message)\n".utf8))
+        exit(1)
+    }
+}
+
+guard CommandLine.arguments.count == 2,
+      let url = URL(string: CommandLine.arguments[1]),
+      url.scheme == "http", url.host == "127.0.0.1" else {
+    FileHandle.standardError.write(Data("Expected a loopback fixture URL\n".utf8))
+    exit(2)
+}
+
+let app = NSApplication.shared
+guard app.setActivationPolicy(.prohibited) else {
+    FileHandle.standardError.write(Data("Could not disable application activation\n".utf8))
+    exit(1)
+}
+let navigation = Navigation()
+let config = WKWebViewConfiguration()
+config.websiteDataStore = .nonPersistent()
+config.userContentController.add(navigation, name: "fixtureError")
+let diagnostics = """
+    addEventListener('error', event => webkit.messageHandlers.fixtureError.postMessage(event.error?.stack ?? event.message));
+    addEventListener('unhandledrejection', event => webkit.messageHandlers.fixtureError.postMessage(event.reason?.stack ?? String(event.reason)));
+    """
+config.userContentController.addUserScript(WKUserScript(source: diagnostics, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+let view = WKWebView(frame: NSRect(x: 0, y: 0, width: 800, height: 600), configuration: config)
+view.navigationDelegate = navigation
+view.load(URLRequest(url: url))
+app.run()

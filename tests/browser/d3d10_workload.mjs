@@ -10,8 +10,11 @@ async function measureTextures(probe, canvas, clock, warm, samples) {
     [GPUCommandEncoder.prototype, "beginRenderPass", "gpuRenderPasses", () => 1],
     [GPUCommandEncoder.prototype, "beginComputePass", "gpuComputePasses", () => 1],
     [GPUDevice.prototype, "createShaderModule", "shaderModulesCreated", () => 1],
+    [GPUDevice.prototype, "createRenderPipeline", "renderPipelinesCreated", () => 1],
+    [GPUDevice.prototype, "createComputePipeline", "computePipelinesCreated", () => 1],
     [GPUDevice.prototype, "createBuffer", "allocatedBufferBytes", ([desc]) => desc.size],
-    [GPUCommandEncoder.prototype, "copyBufferToBuffer", "bufferCopyBytes", args => args[4]],
+    [GPUCommandEncoder.prototype, "copyBufferToBuffer", "bufferCopyBytes",
+      ([source, offset, , , size]) => size ?? source.size - offset],
   ];
   const counterFields = counters.map(([, , name]) => name);
   let active;

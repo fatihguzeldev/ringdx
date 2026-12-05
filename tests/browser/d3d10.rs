@@ -271,7 +271,7 @@ async fn verify_d3d10_draw(
         revision1,
     );
     let pixel_bytes = if matches!(
-        workload.as_deref().map(|workload| workload.kind),
+        workload.as_ref().map(|workload| workload.kind),
         Some(D3d10WorkloadKind::Blend(_))
     ) {
         modern_shader_bytes::wide_render_targets_pixel_shader()

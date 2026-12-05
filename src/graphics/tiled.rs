@@ -110,6 +110,20 @@ impl TileLayout {
         format: PixelFormat,
         samples: u32,
     ) -> Option<Self> {
+        Self::texture_with_mip_alignment(
+            extent, mip_levels, layers, dimension, format, samples, false,
+        )
+    }
+
+    pub(crate) fn texture_with_mip_alignment(
+        extent: [u32; 3],
+        mip_levels: u32,
+        layers: u32,
+        dimension: TextureDimension,
+        format: PixelFormat,
+        samples: u32,
+        tile_aligned_mips: bool,
+    ) -> Option<Self> {
         let volume = dimension == TextureDimension::D3;
         if extent.contains(&0)
             || layers == 0
@@ -132,7 +146,11 @@ impl TileLayout {
         for mip in 0..mip_levels {
             let extent = extent.map(|component| (component >> mip).max(1));
             let size = std::array::from_fn(|i| extent[i].div_ceil(shape[i]));
-            let standard = mip == standard_mips && (0..3).all(|i| extent[i] >= shape[i]);
+            let standard = mip == standard_mips
+                && (0..3).all(|i| {
+                    extent[i] >= shape[i]
+                        && (!tile_aligned_mips || extent[i].is_multiple_of(shape[i]))
+                });
             let first_tile = tiles_per_layer;
             let packed_byte_offset = if standard {
                 tiles_per_layer = tiles_per_layer.checked_add(product(size)?)?;
@@ -441,6 +459,28 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn tier_one_can_pack_the_first_partial_mip() {
+        let layout = |strict| {
+            TileLayout::texture_with_mip_alignment(
+                [384, 256, 1],
+                3,
+                1,
+                TextureDimension::D2,
+                PixelFormat::Abgr8888,
+                1,
+                strict,
+            )
+            .unwrap()
+        };
+        let tier1 = layout(true);
+        let tier2 = layout(false);
+        assert_eq!(tier1.packed_mips().standard_mips, 1);
+        assert_eq!(tier1.subresource_tiling(1).unwrap().first_tile, u32::MAX);
+        assert_eq!(tier2.packed_mips().standard_mips, 2);
+        assert_eq!(tier2.subresource_tiling(1).unwrap().size, [2, 1, 1]);
     }
 
     #[test]

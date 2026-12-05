@@ -125,33 +125,31 @@ impl Device {
         let samples = texture.sample_count();
         let layers = texture.array_size();
         check_texture_desc(desc.usage, desc.bind)?;
-        let layout = TileLayout::texture(
+        self.require_tiled_resources(1)?;
+        let layout = TileLayout::texture_with_mip_alignment(
             [desc.width, desc.height, 1],
             desc.mip_levels,
             layers,
             dimension,
             desc.format,
             samples,
+            self.tiled_resources_tier() == 1,
         )
         .ok_or(Error::INVALID_ARGUMENT)?;
-        self.require_tiled_resources(1)?;
-        if self.tiled_resources_tier() == 1 && layers > 1 {
-            let shape = layout.tile_shape();
-            if shape[0] == 0
-                || (0..desc.mip_levels).any(|level| {
-                    let width = (desc.width >> level).max(1);
-                    let height = (desc.height >> level).max(1);
-                    !width.is_multiple_of(shape[0]) || !height.is_multiple_of(shape[1])
-                })
-            {
-                return Err(Error::INVALID_ARGUMENT);
-            }
+        if layers > 1 && layout.packed_mips().packed_mips != 0 {
+            return Err(Error::INVALID_ARGUMENT);
         }
         let TextureStorage::Owned(allocation) = &mut texture.storage else {
             return Err(Error::INVALID_ARGUMENT);
         };
         let allocation = Rc::get_mut(allocation).ok_or(Error::INVALID_ARGUMENT)?;
-        if allocation.shared.is_some() || allocation.gdi_compatible {
+        if allocation.shared.is_some()
+            || allocation.gdi_compatible
+            || !allocation
+                .levels
+                .iter()
+                .all(crate::graphics::Image::can_attach_tiles)
+        {
             return Err(Error::INVALID_ARGUMENT);
         }
         let memory = TileMemory::new(layout);
@@ -191,6 +189,13 @@ impl Device {
         .ok_or(Error::INVALID_ARGUMENT)?;
         self.require_tiled_resources(3)?;
         let allocation = Rc::get_mut(&mut texture.1).ok_or(Error::INVALID_ARGUMENT)?;
+        if !allocation
+            .levels
+            .iter()
+            .all(crate::graphics::Image::can_attach_tiles)
+        {
+            return Err(Error::INVALID_ARGUMENT);
+        }
         let memory = TileMemory::new(layout);
         let mut images = allocation.levels.iter_mut();
         for mip in 0..desc.mip_levels {

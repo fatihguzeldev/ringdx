@@ -480,6 +480,17 @@ impl Image {
         Ok(image)
     }
 
+    pub(crate) fn can_attach_tiles(&self) -> bool {
+        let storage = self.0.as_ref();
+        Rc::strong_count(&self.0) == 1
+            && storage.tiled.is_none()
+            && storage.gpu_preferred
+            && storage
+                .bytes
+                .try_borrow()
+                .is_ok_and(|bytes| bytes.is_empty())
+    }
+
     pub(crate) fn attach_tiles(
         &mut self,
         binding: super::tiled::TileImage,

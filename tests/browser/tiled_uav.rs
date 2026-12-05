@@ -25,7 +25,7 @@ impl Probe {
             .map_err(js)?;
         let device = Device::new(adapter, renderer);
         let context = device.immediate_context();
-        let tiled = |tiles| {
+        let tiled = |tiles: u32| {
             device
                 .create_tiled_buffer(
                     BufferDesc {

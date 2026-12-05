@@ -339,6 +339,9 @@ impl Probe {
             .set_compute_unordered_access_view(2, Some(&result_view))
             .map_err(js)?;
         let reads = renderer.statistics().readbacks;
+        context
+            .clear_texture_unordered_access_view_uint(renderer, &a, [41; 4])
+            .map_err(js)?;
         context.dispatch(renderer, [1, 1, 1]).map_err(js)?;
         context
             .copy_buffer_with_renderer(renderer, &staging, &result)
@@ -351,10 +354,10 @@ impl Probe {
             .await
             .map_err(js)?;
         let bytes = map.bytes().unwrap();
-        if bytes[..8] != *bytemuck::bytes_of(&[99u32, 0]) {
+        if bytes[..12] != *bytemuck::bytes_of(&[99u32, 0, 41]) {
             return Err(js(format!(
-                "volume UAV alias/null results: {:?}",
-                &bytes[..8]
+                "volume UAV alias/null/clear results: {:?}",
+                &bytes[..12]
             )));
         }
         map.unmap().map_err(js)?;

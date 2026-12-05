@@ -55,6 +55,13 @@ impl Probe {
     }
 
     pub async fn verify_d3d11_typed_texture_uav(&mut self) -> Result<(), JsValue> {
+        self.verify_d3d11_typed_texture_uav_profile(true).await
+    }
+
+    pub async fn verify_d3d11_typed_texture_uav_profile(
+        &mut self,
+        additional_formats: bool,
+    ) -> Result<(), JsValue> {
         use ringdx::{
             direct3d11::{
                 BufferBind, BufferDesc, BufferLayout, BufferUsage, CpuAccess, FeatureLevel, MapMode,
@@ -179,8 +186,13 @@ impl Probe {
         }
         let mut options2 = [0; 32];
         device.check_feature_support(FEATURE_D3D11_OPTIONS2, &mut options2).map_err(js)?;
-        if options2[..16] != [0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] {
+        let mut expected_options = [0; 16];
+        expected_options[4..8].copy_from_slice(&u32::from(additional_formats).to_le_bytes());
+        if options2[..16] != expected_options {
             return Err(js(format!("FL11_0 reported the wrong 11.3 capabilities: {options2:?}")));
+        }
+        if !additional_formats {
+            return Ok(());
         }
         use TypedFormat as F;
         let f = 0.75f32.to_bits();

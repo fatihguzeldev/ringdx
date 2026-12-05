@@ -1,15 +1,19 @@
 use crate::{
     graphics::{
-        CompressedFormat, Image, PixelFormat, RenderError,
+        CompressedFormat, Image, PixelFormat, Rect, RenderError,
         modern::{
             SamplerReduction, TextureAspect, TextureComponent, TextureDimension, TextureView,
         },
+        tiled::{TILE_BYTES, TileAccesses},
     },
     shaders::dxbc::{
         SAMPLED_ATLAS_COMPRESSED_COUNT, SAMPLED_ATLAS_COMPRESSED_FIRST,
         SAMPLED_ATLAS_PIXELS_BINDING as PIXELS, SAMPLED_ATLAS_ROWS_WIDTH as ROWS_WIDTH, TextureUse,
     },
-    webgpu::{Renderer, Result},
+    webgpu::{
+        Renderer, Result,
+        tiled::{TileGuard, TileGuards},
+    },
 };
 use std::{
     cell::RefCell,
@@ -57,9 +61,16 @@ fn bank_binding(bank: usize) -> u32 {
     SAMPLED_ATLAS_COMPRESSED_FIRST + bank as u32
 }
 
+fn is_tiled(view: &TextureView) -> bool {
+    view.levels
+        .first()
+        .is_some_and(|image| image.tiled_resource().is_some())
+}
+
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
 pub(in crate::webgpu) struct Mode {
     enabled: bool,
+    sparse: bool,
     banks: u16,
     retained: [u64; SAMPLED_TEXTURE_BINDING_COUNT.div_ceil(64)],
 }
@@ -117,7 +128,11 @@ impl Mode {
         combined: bool,
         force_virtual: bool,
     ) -> Self {
-        let enabled = force_virtual
+        let sparse = declarations
+            .iter()
+            .any(|&binding| view(binding).is_some_and(is_tiled));
+        let enabled = sparse
+            || force_virtual
             || if combined {
                 declarations.len() as u32 > limits.max_sampled_textures_per_shader_stage
             } else {
@@ -125,6 +140,7 @@ impl Mode {
             };
         let mut mode = Self {
             enabled,
+            sparse,
             ..Self::default()
         };
         if !enabled || force_virtual {
@@ -145,11 +161,14 @@ impl Mode {
             })
             .collect::<Vec<_>>();
         // For small resource files, virtualizing every slot avoids recompiles when a view is rebound.
-        if weight <= 4 * 1024 * 1024 {
+        if !sparse && weight <= 4 * 1024 * 1024 {
             return mode;
         }
         let mut sources = sources;
         let eligible = |view: &TextureView| {
+            if is_tiled(view) {
+                return None;
+            }
             compressed_bank(&view.levels[0]).filter(|&bank| {
                 features.contains(wgpu::Features::TEXTURE_COMPRESSION_BC)
                     && bank_binding(bank) < limits.max_bindings_per_bind_group
@@ -184,6 +203,9 @@ impl Mode {
             .max_sampled_textures_per_shader_stage
             .saturating_sub(2 + available_banks.count_ones()); 2];
         for (_, slot, binding, view) in &sources {
+            if is_tiled(view) {
+                continue;
+            }
             let lane = if combined {
                 0
             } else {
@@ -258,7 +280,16 @@ impl Mode {
         } else {
             crate::shaders::dxbc::enable_sampled_atlas_source(source)
         };
-        crate::shaders::dxbc::enable_compressed_atlas_banks(source, group, self.banks)
+        let source = crate::shaders::dxbc::enable_compressed_atlas_banks(source, group, self.banks);
+        if self.sparse {
+            return source
+                .replace(
+                    "/* DXBC tiled atlas lookup */",
+                    include_str!("sampled_tiled_lookup.wgsl"),
+                )
+                .into();
+        }
+        source
     }
 }
 
@@ -352,11 +383,12 @@ pub(super) fn layout(
 pub(in crate::webgpu) struct Atlas {
     pixels: wgpu::TextureView,
     metadata: wgpu::TextureView,
+    metadata_storage: wgpu::Texture,
     writable: wgpu::TextureView,
     banks: [Option<wgpu::TextureView>; SAMPLED_ATLAS_COMPRESSED_COUNT],
     rows: Vec<[u32; 4]>,
     sources: Vec<PlaneKey>,
-    revisions: RefCell<Vec<u64>>,
+    revisions: RefCell<Vec<PlaneRevision>>,
 }
 
 impl Atlas {
@@ -408,6 +440,7 @@ impl Atlas {
         Self {
             pixels: view(wgpu::TextureUsages::TEXTURE_BINDING),
             metadata: metadata.create_view(&Default::default()),
+            metadata_storage: metadata,
             writable: view(wgpu::TextureUsages::STORAGE_BINDING),
             banks: std::array::from_fn(|bank| {
                 let size = plan.extents[bank + 1]?;
@@ -483,6 +516,25 @@ struct Plane<'a> {
     sample: u32,
     bank: usize,
     row: usize,
+    sparse: Option<TilePlane>,
+}
+
+struct TilePlane {
+    index: u32,
+    rectangle: Rect,
+    accesses: TileAccesses,
+}
+
+#[derive(Eq, PartialEq)]
+enum PlaneRevision {
+    Dense(u64),
+    Sparse(Vec<PageRevision>),
+}
+
+#[derive(Eq, PartialEq)]
+struct PageRevision {
+    memory: Option<(u64, u64)>,
+    predicates: Vec<(u64, bool)>,
 }
 
 #[derive(Clone, Copy, Eq, Hash, PartialEq)]
@@ -493,10 +545,17 @@ struct PlaneKey {
     srgb: bool,
     component: TextureComponent,
     sample: u32,
+    tile: Option<u32>,
 }
 
 impl Plane<'_> {
     fn size(&self) -> (u32, u32) {
+        if let Some(tile) = &self.sparse {
+            return (
+                tile.rectangle.right - tile.rectangle.left,
+                tile.rectangle.bottom - tile.rectangle.top,
+            );
+        }
         let alignment = if self.bank == 0 { 1 } else { 4 };
         (
             self.image.width().next_multiple_of(alignment),
@@ -512,7 +571,30 @@ impl Plane<'_> {
             srgb: self.view.srgb,
             component: self.component,
             sample: self.sample,
+            tile: self.sparse.as_ref().map(|tile| tile.index),
         }
+    }
+
+    fn revision(&self) -> PlaneRevision {
+        if let Some(tile) = &self.sparse {
+            return PlaneRevision::Sparse(
+                tile.accesses
+                    .iter()
+                    .map(|access| PageRevision {
+                        memory: access.memory.map(|memory| (memory.id(), memory.revision())),
+                        predicates: access
+                            .predicates
+                            .iter()
+                            .map(|predicate| {
+                                let (scope, value) = predicate.gpu_scope();
+                                (scope.id(), value)
+                            })
+                            .collect(),
+                    })
+                    .collect(),
+            );
+        }
+        PlaneRevision::Dense(self.image.revision())
     }
 }
 
@@ -543,11 +625,28 @@ impl<'a> Plan<'a> {
             let first = view.levels.first().ok_or(RenderError::InvalidCall)?;
             let depth = view.depth_or_array_layers;
             let mips = mip_count(first, view, limits.max_texture_dimension_2d)?;
-            let first_row = rows.len() as u32;
+            let first_row = rows.len();
+            let plane_rows = view
+                .levels
+                .len()
+                .checked_mul(first.sample_count() as usize)
+                .ok_or(RenderError::OutOfMemory)?;
+            rows.try_reserve(plane_rows)
+                .map_err(|_| RenderError::OutOfMemory)?;
+            rows.resize(first_row + plane_rows, [0; 4]);
+            let mut row = first_row;
             let slot = 2 * binding.binding() as usize;
             let samples = first.sample_count();
-            rows[slot] = [first_row, first.width(), first.height(), depth];
-            rows[slot + 1] = [mips, samples, 0, 0];
+            rows[slot] = [first_row as u32, first.width(), first.height(), depth];
+            let alpha = if super::missing_alpha(first.format()) {
+                match binding.component {
+                    TextureComponent::Float => 1.0f32.to_bits(),
+                    TextureComponent::Uint | TextureComponent::Sint => 1,
+                }
+            } else {
+                0
+            };
+            rows[slot + 1] = [mips, samples, alpha, 0];
             for image in view.levels.iter() {
                 for sample in 0..samples {
                     let plane = Plane {
@@ -556,8 +655,56 @@ impl<'a> Plan<'a> {
                         component: binding.component,
                         sample,
                         bank: mode.bank(image),
-                        row: rows.len(),
+                        row,
+                        sparse: None,
                     };
+                    row += 1;
+                    if let Some(image) = image.tiled_resource() {
+                        if samples != 1 || plane.image.format().attachment_depth() {
+                            return Err(RenderError::Unsupported);
+                        }
+                        let region = image
+                            .memory
+                            .layout()
+                            .tile_plane(image.subresource, image.z)
+                            .ok_or(RenderError::InvalidCall)?;
+                        let config = rows.len() as u32;
+                        let first = config + 1;
+                        rows.push(region.addressing);
+                        let mut count = 0;
+                        for index in image.memory.mapped_indices(region.pages.clone()) {
+                            let accesses = image.memory.accesses(index);
+                            if accesses.iter().all(|access| access.memory.is_none()) {
+                                continue;
+                            }
+                            let rectangle = region
+                                .page_rectangle(index)
+                                .ok_or(RenderError::InvalidCall)?;
+                            let resident = accesses.iter().all(|access| access.memory.is_some());
+                            rows.push([
+                                index - region.pages.start,
+                                rectangle.left,
+                                rectangle.top,
+                                u32::from(resident),
+                            ]);
+                            let row = rows.len();
+                            rows.push([0; 4]);
+                            let page = Plane {
+                                row,
+                                bank: 0,
+                                sparse: Some(TilePlane {
+                                    index,
+                                    rectangle,
+                                    accesses,
+                                }),
+                                ..plane
+                            };
+                            planes.push(page);
+                            count += 1;
+                        }
+                        rows[plane.row] = [first, count, config, u32::MAX];
+                        continue;
+                    }
                     match placements.entry(plane.key()) {
                         Entry::Occupied(previous) => aliases.push((plane.row, *previous.get())),
                         Entry::Vacant(entry) => {
@@ -565,7 +712,6 @@ impl<'a> Plan<'a> {
                             planes.push(plane);
                         }
                     }
-                    rows.push([0; 4]);
                 }
             }
         }
@@ -743,6 +889,14 @@ fn pack(
     })
 }
 
+#[derive(Default)]
+struct SparseUpload {
+    textures: HashMap<(wgpu::TextureFormat, [u32; 2]), wgpu::TextureView>,
+    bytes: Option<wgpu::Buffer>,
+    residency: Option<wgpu::Buffer>,
+    guards: TileGuards,
+}
+
 impl Renderer {
     pub(super) fn realize_sampled_atlas<'a>(
         &mut self,
@@ -761,11 +915,7 @@ impl Renderer {
             .find(|previous| previous.matches(&plan));
         let new = cached.is_none();
         let atlas = cached.unwrap_or_else(|| Rc::new(Atlas::new(&self.device, &self.queue, &plan)));
-        let revisions: Vec<_> = plan
-            .planes
-            .iter()
-            .map(|plane| plane.image.revision())
-            .collect();
+        let revisions: Vec<_> = plan.planes.iter().map(Plane::revision).collect();
         if !new && *atlas.revisions.borrow() == revisions {
             return Ok(atlas);
         }
@@ -800,6 +950,7 @@ impl Renderer {
                 mapped_at_creation: false,
             })
         });
+        let mut sparse_upload = SparseUpload::default();
         for plane in dirty {
             if plane.bank != 0 {
                 let [x, y, layer, _] = plan.rows[plane.row];
@@ -813,12 +964,36 @@ impl Renderer {
                 )?;
                 continue;
             }
-            let source = self.sampled_atlas_plane(plane)?;
+            let (width, height) = plane.size();
+            let mut origin = plan.rows[plane.row];
+            let source = if let Some(tile) = &plane.sparse {
+                let entry_row = plane.row - 1;
+                self.encode_sparse_atlas_plane(
+                    &mut encoder,
+                    &mut sparse_upload,
+                    plane,
+                    tile,
+                    (
+                        &atlas.metadata_storage,
+                        entry_row as u32,
+                        plan.rows[entry_row],
+                    ),
+                )?
+            } else {
+                self.sampled_atlas_plane(plane)?
+            };
+            if plane.sparse.is_some() {
+                origin[3] = match plane.image.format() {
+                    PixelFormat::Xrgb8888 | PixelFormat::Xrgb8888Srgb => 1,
+                    PixelFormat::A8Unorm => 2,
+                    _ => 0,
+                };
+            }
             let parameters = self
                 .device
                 .create_buffer_init(&wgpu::util::BufferInitDescriptor {
                     label: Some("Direct3D atlas placement"),
-                    contents: bytemuck::bytes_of(&plan.rows[plane.row]),
+                    contents: bytemuck::bytes_of(&[origin, [width, height, 0, 0]]),
                     usage: wgpu::BufferUsages::UNIFORM,
                 });
             let pipeline = self
@@ -847,11 +1022,7 @@ impl Renderer {
             let mut pass = encoder.begin_compute_pass(&Default::default());
             pass.set_pipeline(pipeline);
             pass.set_bind_group(0, &group, &[]);
-            pass.dispatch_workgroups(
-                plane.image.width().div_ceil(8),
-                plane.image.height().div_ceil(8),
-                1,
-            );
+            pass.dispatch_workgroups(width.div_ceil(8), height.div_ceil(8), 1);
         }
         self.queue.submit([encoder.finish()]);
         *snapshots = revisions;
@@ -862,6 +1033,170 @@ impl Renderer {
             recent[0] = Rc::downgrade(&atlas);
         }
         Ok(atlas)
+    }
+
+    fn encode_sparse_atlas_plane(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        scratch: &mut SparseUpload,
+        plane: &Plane<'_>,
+        tile: &TilePlane,
+        (metadata, entry, residency): (&wgpu::Texture, u32, [u32; 4]),
+    ) -> Result<wgpu::TextureView> {
+        let image = plane.image;
+        let format = image.format();
+        let block = format.block_extent();
+        let (width, height) = plane.size();
+        let extent = [
+            width.next_multiple_of(block),
+            height.next_multiple_of(block),
+        ];
+        let sample = sparse_sample_format(self.device.features(), plane, extent)?;
+        let view = scratch
+            .textures
+            .entry((sample, extent))
+            .or_insert_with(|| {
+                let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+                    label: Some("Direct3D sparse sampled tile conversion"),
+                    size: crate::webgpu::image::extent(extent[0], extent[1]),
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: sample,
+                    usage: wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
+                    view_formats: &[],
+                });
+                texture.create_view(&Default::default())
+            })
+            .clone();
+        let dynamic = residency[3] == 0;
+        let status_bytes = if dynamic {
+            let mut mapped = residency;
+            mapped[3] = 1;
+            Some(
+                self.device
+                    .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                        label: Some("Direct3D sparse residency choices"),
+                        contents: bytemuck::bytes_of(&[residency, mapped]),
+                        usage: wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::STORAGE,
+                    }),
+            )
+        } else {
+            None
+        };
+        let status = status_bytes.as_ref().map(|choices| {
+            let result = scratch.residency.get_or_insert_with(|| {
+                transfer_buffer(&self.device, 16, "Direct3D sparse residency")
+            });
+            encoder.copy_buffer_to_buffer(choices, 0, result, 0, 16);
+            (choices, &*result)
+        });
+
+        let tiled = image.tiled_resource().unwrap();
+        let layout = tiled.memory.layout();
+        let Rect {
+            left,
+            top,
+            right,
+            bottom,
+        } = tile.rectangle;
+        let span = |x, y| {
+            layout
+                .row_span(tiled.subresource, [x, y, tiled.z])
+                .ok_or(RenderError::InvalidCall)
+        };
+        let mut prepared = Vec::new();
+        for path in tile.accesses.iter() {
+            let Some(memory) = path.memory else {
+                continue;
+            };
+            let guard = scratch.guards.evaluate(self, path.predicates.iter())?;
+            if matches!(guard, TileGuard::Skip) {
+                continue;
+            }
+            if let Some((choices, result)) = status {
+                self.encode_unaligned_buffer_copy(
+                    encoder,
+                    (choices, 16),
+                    (result, 0),
+                    16,
+                    guard.predicate(),
+                )?;
+            }
+            prepared.push((self.realize_buffer_memory(&memory)?, guard));
+        }
+        let source = match prepared.as_slice() {
+            [] => None,
+            [(buffer, TileGuard::Always)] => Some(buffer),
+            paths => {
+                let page = scratch.bytes.get_or_insert_with(|| {
+                    transfer_buffer(
+                        &self.device,
+                        u64::from(TILE_BYTES),
+                        "Direct3D predicated tile sampling",
+                    )
+                });
+                for (source, guard) in paths {
+                    self.encode_unaligned_buffer_copy(
+                        encoder,
+                        (source, 0),
+                        (page, 0),
+                        TILE_BYTES,
+                        guard.predicate(),
+                    )?;
+                }
+                // Unselected bytes are unobservable when the mapping is null.
+                Some(&*page)
+            }
+        };
+        if let Some(source) = source {
+            let (first, offset, columns) = span(left, top)?;
+            let (last, _, tail) = span(left, (bottom - 1) / block * block)?;
+            let pitch = if height > block {
+                span(left, top + block)?.1.checked_sub(offset)
+            } else {
+                None
+            };
+            if first == tile.index
+                && last == tile.index
+                && columns >= width
+                && tail >= width
+                && (height <= block
+                    || pitch.is_some_and(|pitch| {
+                        pitch != 0 && pitch.is_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)
+                    }))
+            {
+                encoder.copy_buffer_to_texture(
+                    copy_source(source, offset, pitch),
+                    copy_texture(view.texture(), 0, 0),
+                    crate::webgpu::image::extent(extent[0], extent[1]),
+                );
+            } else {
+                for y in (top..bottom).step_by(block as usize) {
+                    let mut x = left;
+                    while x < right {
+                        let (page, offset, available) = span(x, y)?;
+                        let width = available.min(right - x);
+                        if page == tile.index {
+                            encoder.copy_buffer_to_texture(
+                                copy_source(source, offset, None),
+                                copy_texture(view.texture(), x - left, y - top),
+                                crate::webgpu::image::extent(width.next_multiple_of(block), block),
+                            );
+                        }
+                        x += width;
+                    }
+                }
+            }
+        }
+        if let Some((_, result)) = status {
+            encoder.copy_buffer_to_texture(
+                copy_source(result, 0, None),
+                copy_texture(metadata, entry % ROWS_WIDTH, entry / ROWS_WIDTH),
+                crate::webgpu::image::extent(1, 1),
+            );
+        }
+        Ok(view)
     }
 
     fn sampled_atlas_plane(&mut self, plane: &Plane<'_>) -> Result<wgpu::TextureView> {
@@ -902,6 +1237,82 @@ impl Renderer {
             ..Default::default()
         }))
     }
+}
+
+fn sparse_sample_format(
+    features: wgpu::Features,
+    plane: &Plane<'_>,
+    [width, height]: [u32; 2],
+) -> Result<wgpu::TextureFormat> {
+    use wgpu::TextureFormat as W;
+
+    let format = plane.image.format();
+    let native = match format {
+        PixelFormat::Argb8888
+        | PixelFormat::Argb8888Srgb
+        | PixelFormat::Xrgb8888
+        | PixelFormat::Xrgb8888Srgb => W::Bgra8Unorm,
+        PixelFormat::Abgr8888 | PixelFormat::Abgr8888Srgb => W::Rgba8Unorm,
+        PixelFormat::R8Unorm | PixelFormat::A8Unorm => W::R8Unorm,
+        PixelFormat::Rg8Unorm => W::Rg8Unorm,
+        PixelFormat::Typed(format) => crate::webgpu::typed::Layout::select(format, features)
+            .map(|layout| layout.format())
+            .ok_or(RenderError::Unsupported)?,
+        PixelFormat::Compressed(format) => crate::webgpu::compressed::Layout::select(
+            format,
+            features,
+            wgpu::TextureDimension::D2,
+            width,
+            height,
+        )
+        .format(),
+        _ => return Err(RenderError::Unsupported),
+    };
+    if native.block_dimensions() != (format.block_extent(), format.block_extent())
+        || native.block_copy_size(None) != Some(format.block_bytes())
+    {
+        return Err(RenderError::Unsupported);
+    }
+    Ok(if plane.view.srgb || format.is_srgb() {
+        native.add_srgb_suffix()
+    } else {
+        native
+    })
+}
+
+fn copy_source(
+    buffer: &wgpu::Buffer,
+    offset: u32,
+    bytes_per_row: Option<u32>,
+) -> wgpu::TexelCopyBufferInfo<'_> {
+    wgpu::TexelCopyBufferInfo {
+        buffer,
+        layout: wgpu::TexelCopyBufferLayout {
+            offset: u64::from(offset),
+            bytes_per_row,
+            rows_per_image: None,
+        },
+    }
+}
+
+fn copy_texture(texture: &wgpu::Texture, x: u32, y: u32) -> wgpu::TexelCopyTextureInfo<'_> {
+    wgpu::TexelCopyTextureInfo {
+        texture,
+        mip_level: 0,
+        origin: wgpu::Origin3d { x, y, z: 0 },
+        aspect: wgpu::TextureAspect::All,
+    }
+}
+
+fn transfer_buffer(device: &wgpu::Device, size: u64, label: &str) -> wgpu::Buffer {
+    device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some(label),
+        size,
+        usage: wgpu::BufferUsages::STORAGE
+            | wgpu::BufferUsages::COPY_SRC
+            | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    })
 }
 
 impl Cache {
@@ -950,7 +1361,7 @@ impl Cache {
                         wgpu::BindingType::Buffer {
                             ty: wgpu::BufferBindingType::Uniform,
                             has_dynamic_offset: false,
-                            min_binding_size: NonZeroU64::new(16),
+                            min_binding_size: NonZeroU64::new(32),
                         },
                     ),
                 ],

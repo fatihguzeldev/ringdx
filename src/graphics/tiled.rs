@@ -1,6 +1,8 @@
 use super::{PixelFormat, modern::TextureDimension};
 
 mod mapping;
+#[cfg(any(test, target_arch = "wasm32"))]
+mod plane;
 #[cfg(target_arch = "wasm32")]
 pub(crate) use mapping::TileAccesses;
 pub(crate) use mapping::{TileMemory, TilePool};

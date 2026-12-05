@@ -1068,6 +1068,18 @@ pub(in crate::webgpu) struct Bindings {
     _atlas: Option<Rc<atlas::Atlas>>,
 }
 
+fn missing_alpha(format: PixelFormat) -> bool {
+    matches!(
+        format,
+        PixelFormat::R8Unorm
+            | PixelFormat::Rg8Unorm
+            | PixelFormat::Xrgb8888
+            | PixelFormat::Xrgb8888Srgb
+            | PixelFormat::PackedRgb(_)
+    ) || matches!(format, PixelFormat::Compressed(blocks) if blocks.lacks_alpha())
+        || matches!(format, PixelFormat::Typed(format) if format.lacks_alpha())
+}
+
 impl Bindings {
     pub(super) fn matches(&self, draw: &Draw<'_>, typed: Option<&typed::Inputs<'_>>) -> bool {
         (!draw.pipeline.uses_texture_metadata() || self.raster_samples == raster_samples(draw))
@@ -1121,7 +1133,10 @@ impl Bindings {
                 .all(|(old, binding)| match (old, view(*binding)) {
                     (None, None) => true,
                     (Some(old), Some(new)) => {
-                        std::ptr::addr_eq(old.source.as_ptr(), Rc::as_ptr(&new.levels))
+                        new.levels
+                            .first()
+                            .is_none_or(|image| image.tiled_resource().is_none())
+                            && std::ptr::addr_eq(old.source.as_ptr(), Rc::as_ptr(&new.levels))
                             && old.depth == new.depth_or_array_layers
                             && old.dimension == new.dimension
                             && old.srgb == new.srgb
@@ -1615,19 +1630,7 @@ impl Renderer {
                 load_defaults[TEXTURE_CLAMP_OFFSET + clamp_slot / 4][clamp_slot % 4] =
                     view.resource_min_lod.to_bits();
                 load_defaults[stage + TEXTURE_PRESENT_OFFSET][slot / 32] |= 1 << (slot % 32);
-                if loads
-                    && (view.aspect != TextureAspect::Color
-                        || matches!(
-                            format,
-                            PixelFormat::R8Unorm
-                                | PixelFormat::Rg8Unorm
-                                | PixelFormat::Xrgb8888
-                                | PixelFormat::Xrgb8888Srgb
-                                | PixelFormat::PackedRgb(_)
-                        )
-                        || matches!(format, PixelFormat::Compressed(blocks) if blocks.lacks_alpha())
-                        || matches!(format, PixelFormat::Typed(format) if format.lacks_alpha()))
-                {
+                if loads && (view.aspect != TextureAspect::Color || missing_alpha(format)) {
                     load_defaults[stage][slot / 32] |= 1 << (slot % 32);
                 }
                 if loads && binding.dimension.is_multisampled() {

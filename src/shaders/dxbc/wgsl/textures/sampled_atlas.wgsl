@@ -36,7 +36,9 @@ fn dx_atlas_texel(tex: DxAtlasTexture, position: vec2<i32>, layer: u32, mip: u32
     } else {
         row += mip * header.w * samples;
     }
-    let placement = dx_atlas_row(row + layer * samples + sample);
+    let plane = dx_atlas_row(row + layer * samples + sample);
+    /* DXBC tiled atlas lookup */
+    let placement = plane;
     let coordinate = position + vec2<i32>(placement.xy);
     /* DXBC compressed atlas loads */
     return textureLoad(dx_atlas_pixels, coordinate, i32(placement.z), 0);

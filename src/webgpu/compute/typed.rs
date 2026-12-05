@@ -27,6 +27,74 @@ pub(super) use atomic::TransferCache as AtomicTransferCache;
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 pub(in crate::webgpu) struct Format(W, StorageTextureFormat);
 
+const ADDITIONAL_LOAD_SET: [PixelFormat; 15] = {
+    use crate::graphics::TypedFormat as F;
+    use PixelFormat::{Abgr8888, R8Unorm, Typed};
+    [
+        Typed(F::Rgba32Float),
+        Typed(F::Rgba32Uint),
+        Typed(F::Rgba32Sint),
+        Typed(F::Rgba16Float),
+        Typed(F::Rgba16Uint),
+        Typed(F::Rgba16Sint),
+        Abgr8888,
+        Typed(F::Rgba8Uint),
+        Typed(F::Rgba8Sint),
+        Typed(F::R16Float),
+        Typed(F::R16Uint),
+        Typed(F::R16Sint),
+        R8Unorm,
+        Typed(F::R8Uint),
+        Typed(F::R8Sint),
+    ]
+};
+
+fn typed_load_format(value: PixelFormat) -> bool {
+    use crate::graphics::TypedFormat as F;
+    if matches!(
+        value,
+        PixelFormat::Typed(F::R32Float | F::R32Uint | F::R32Sint)
+    ) {
+        return true;
+    }
+    if ADDITIONAL_LOAD_SET.contains(&value) {
+        return true;
+    }
+    match value {
+        PixelFormat::Rg8Unorm | PixelFormat::A8Unorm => true,
+        PixelFormat::Typed(format) => matches!(
+            format,
+            F::Rgba8Unorm
+                | F::R8Unorm
+                | F::Rgba16Unorm
+                | F::Rgba16Snorm
+                | F::Rg32Float
+                | F::Rg32Uint
+                | F::Rg32Sint
+                | F::Rgb10A2Unorm
+                | F::Rgb10A2Uint
+                | F::Rg11B10Float
+                | F::Rgba8Snorm
+                | F::Rg16Float
+                | F::Rg16Unorm
+                | F::Rg16Snorm
+                | F::Rg16Uint
+                | F::Rg16Sint
+                | F::Rg8Unorm
+                | F::Rg8Snorm
+                | F::Rg8Uint
+                | F::Rg8Sint
+                | F::R16Unorm
+                | F::R16Snorm
+                | F::R8Snorm
+                | F::Bgr565Unorm
+                | F::Bgra5551Unorm
+                | F::Bgra4444Unorm
+        ),
+        _ => false,
+    }
+}
+
 impl Format {
     fn select(value: PixelFormat, features: wgpu::Features) -> Option<Self> {
         let format = match value {
@@ -82,10 +150,12 @@ impl Format {
         force_buffered: bool,
     ) -> Option<Self> {
         let format = Self::select(value, features)?;
+        if binding.read && !binding.atomic() && !typed_load_format(value) {
+            return None;
+        }
         if force_buffered
             || binding.read
                 && !binding.atomic()
-                && format.mandatory_load()
                 && (!read_write_textures || !format.supports(features, true))
         {
             Self::buffered(value, format.0)
@@ -120,12 +190,11 @@ impl Format {
 
     fn supports(self, features: wgpu::Features, read: bool) -> bool {
         if self.packed() {
-            return !read || self.mandatory_load();
+            return true;
         }
         let flags = self.0.guaranteed_format_features(features).flags;
         if read {
-            self.mandatory_load()
-                && flags.contains(Flags::STORAGE_READ_WRITE | Flags::STORAGE_READ_ONLY)
+            flags.contains(Flags::STORAGE_READ_WRITE | Flags::STORAGE_READ_ONLY)
         } else {
             flags.contains(Flags::STORAGE_WRITE_ONLY)
         }
@@ -223,10 +292,16 @@ impl Format {
 }
 
 pub(in crate::webgpu) fn support(value: PixelFormat, features: wgpu::Features, read: bool) -> bool {
-    Format::select(value, features).is_some_and(|format| {
-        format.supports(features, read)
-            || read && format.mandatory_load() && Format::buffered(value, format.0).is_some()
-    })
+    (!read || typed_load_format(value))
+        && Format::select(value, features).is_some_and(|format| {
+            format.supports(features, read) || read && Format::buffered(value, format.0).is_some()
+        })
+}
+
+pub(in crate::webgpu) fn supports_additional_loads(features: wgpu::Features) -> bool {
+    ADDITIONAL_LOAD_SET
+        .into_iter()
+        .all(|format| support(format, features, true))
 }
 
 use crate::shaders::dxbc::{UAV_SLOTS, storage_texture_binding, storage_texture_metadata_slots};

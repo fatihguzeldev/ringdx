@@ -1001,7 +1001,7 @@ impl Render for Renderer {
             texture_3d: self.limits.max_texture_dimension_3d > 0,
             texture_cube: self.limits.max_texture_array_layers >= 6,
             typed_uav_store: compute::typed::support(format, features, false),
-            typed_uav_load: false,
+            typed_uav_load: compute::typed::support(format, features, true),
             typed_uav_atomics: false,
             shader_load: true,
             shader_sample: true,
@@ -1053,6 +1053,8 @@ impl Render for Renderer {
         crate::graphics::modern::RasterCapabilities {
             ps_specified_stencil_ref: self.supports_counted_draws_without_uavs(),
             rasterizer_ordered_views: self.supports_d3d11_1_unordered_access(),
+            typed_uav_load_additional_formats: self.supports_d3d11_resource_limits()
+                && compute::typed::supports_additional_loads(self.device.features()),
             ..Default::default()
         }
     }

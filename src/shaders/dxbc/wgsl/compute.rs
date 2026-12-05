@@ -1322,7 +1322,9 @@ pub(in crate::shaders::dxbc) fn emit_storage_textures(
             .unwrap();
         }
         if binding.read || ordered {
-            let alpha = if binding.component == TextureComponent::Float {
+            let alpha = if format.starts_with("rgba") || format.starts_with("bgra") {
+                "0u"
+            } else if binding.component == TextureComponent::Float {
                 "0x3f800000u"
             } else {
                 "1u"

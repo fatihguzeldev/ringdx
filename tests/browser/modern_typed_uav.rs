@@ -167,6 +167,58 @@ impl Probe {
             }
             map.unmap().map_err(js)?;
         }
+        if !device.raster_capabilities().typed_uav_load_additional_formats {
+            return Err(js("Complete D3D11.3 typed UAV load set is unavailable"));
+        }
+        use TypedFormat as F;
+        let f = 0.75f32.to_bits();
+        let unorm = (191.0f32 / 255.0).to_bits();
+        for (format, dxgi, kind, expected, alpha) in [
+            (PixelFormat::Typed(F::Rgba32Float), 2, 0x5555, f, 0),
+            (PixelFormat::Typed(F::Rgba32Uint), 3, 0x4444, f, 0),
+            (PixelFormat::Typed(F::Rgba32Sint), 4, 0x3333, f, 0),
+            (PixelFormat::Typed(F::Rgba16Float), 10, 0x5555, f, 0),
+            (PixelFormat::Typed(F::Rgba16Uint), 12, 0x4444, 65535, 0),
+            (PixelFormat::Typed(F::Rgba16Sint), 14, 0x3333, 32767, 0),
+            (PixelFormat::Abgr8888, 28, 0x5555, unorm, 0),
+            (PixelFormat::Typed(F::Rgba8Uint), 30, 0x4444, 255, 0),
+            (PixelFormat::Typed(F::Rgba8Sint), 32, 0x3333, 127, 0),
+            (PixelFormat::Typed(F::R16Float), 54, 0x5555, f, 1f32.to_bits()),
+            (PixelFormat::Typed(F::R16Uint), 57, 0x4444, 65535, 1),
+            (PixelFormat::Typed(F::R16Sint), 59, 0x3333, 32767, 1),
+            (PixelFormat::R8Unorm, 61, 0x5555, unorm, 1f32.to_bits()),
+            (PixelFormat::Typed(F::R8Uint), 62, 0x4444, 255, 1),
+            (PixelFormat::Typed(F::R8Sint), 64, 0x3333, 127, 1),
+        ] {
+            let mut caps = [0; 8];
+            caps[..4].copy_from_slice(&u32::to_le_bytes(dxgi));
+            device.check_feature_support(3, &mut caps).map_err(js)?;
+            if u32::from_le_bytes(caps[4..].try_into().unwrap()) & 0xc0 != 0xc0 {
+                return Err(js(format!("No advertised D3D11.3 load/store on {format:?}")));
+            }
+            let texture = device.create_texture_2d(Texture2DDesc {
+                width: 2, height: 1, mip_levels: 1, format,
+                bind: TextureBind::UNORDERED_ACCESS, usage: TextureUsage::Default,
+            }, None).map_err(js)?;
+            let view = device.create_texture_unordered_access_view(&texture, 0).map_err(js)?;
+            let code = modern_shader_bytes::compute_typed_uav_shader(kind, 15, true);
+            let shader = device.create_compute_shader(&code).map_err(js)?;
+            ctx.set_compute_shader(Some(&shader)).map_err(js)?;
+            ctx.set_compute_texture_unordered_access_view(3, Some(&view)).map_err(js)?;
+            let reads = renderer.statistics().readbacks;
+            ctx.dispatch(renderer, [1, 1, 1]).map_err(js)?;
+            ctx.copy_buffer_with_renderer(renderer, &staging, &output).map_err(js)?;
+            if renderer.statistics().readbacks != reads {
+                return Err(js(format!("D3D11.3 typed UAV {format:?} issued an internal readback")));
+            }
+            let map = ctx.map_buffer_with_renderer(renderer, &staging, MapMode::Read).await.map_err(js)?;
+            let actual: [u32; 8] = bytemuck::pod_read_unaligned(map.bytes().unwrap());
+            let tolerance = u32::from(matches!(format, PixelFormat::Abgr8888 | PixelFormat::R8Unorm));
+            if actual[0].abs_diff(expected) > tolerance || actual[1..] != [0, 0, alpha, 0, 0, 0, alpha] {
+                return Err(js(format!("D3D11.3 typed UAV {format:?}: {actual:x?}, expected first {expected:x} and alpha {alpha:x}")));
+            }
+            map.unmap().map_err(js)?;
+        }
         Ok(())
     }
 }

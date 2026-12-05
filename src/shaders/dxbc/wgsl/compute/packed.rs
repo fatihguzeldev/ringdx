@@ -42,7 +42,7 @@ pub(super) fn emit(
             semantic[channel as usize] = ['x', 'y', 'z', 'w'][physical];
         }
         let semantic: String = semantic.into_iter().collect();
-        let (decode, alpha) = match binding.component {
+        let (decode, missing_alpha) = match binding.component {
             TextureComponent::Float => (
                 format!("bitcast<{BITS}>(raster_decode_float_color(channels, widths, {kind}u))"),
                 "0x3f800000u",
@@ -53,6 +53,7 @@ pub(super) fn emit(
                 "1u",
             ),
         };
+        let alpha = if a == 0 { missing_alpha } else { "0u" };
         writeln!(
             result,
             "fn cs_read_image{slot}(address: {BITS}) -> {BITS} {{

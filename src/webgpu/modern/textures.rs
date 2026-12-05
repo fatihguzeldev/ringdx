@@ -1067,6 +1067,7 @@ fn create_layout(
 struct View {
     source: Weak<[Image]>,
     revisions: Vec<(u64, u64)>,
+    tile_revision: Option<[u64; 2]>,
     depth: u32,
     dimension: TextureDimension,
     srgb: bool,
@@ -1154,7 +1155,11 @@ impl Bindings {
                     (Some(old), Some(new)) => {
                         new.levels
                             .first()
-                            .is_none_or(|image| image.tiled_resource().is_none())
+                            .and_then(Image::tiled_resource)
+                            .is_none_or(|tile| {
+                                old.tile_revision.is_some()
+                                    && old.tile_revision == tile.memory.binding_revision()
+                            })
                             && std::ptr::addr_eq(old.source.as_ptr(), Rc::as_ptr(&new.levels))
                             && old.depth == new.depth_or_array_layers
                             && old.dimension == new.dimension
@@ -1634,6 +1639,11 @@ impl Renderer {
                     srgb: view.srgb,
                     aspect: view.aspect,
                     min_lod: view.resource_min_lod,
+                    tile_revision: view
+                        .levels
+                        .first()
+                        .and_then(Image::tiled_resource)
+                        .and_then(|tile| tile.memory.binding_revision()),
                     revisions: view
                         .levels
                         .iter()

@@ -28,6 +28,7 @@ pub(crate) struct TilePool(Rc<Pool>);
 
 struct Pool {
     capacity: Cell<u32>,
+    revision: Rc<Cell<u64>>,
     pages: RefCell<HashMap<u32, PoolSlot>>,
 }
 
@@ -41,6 +42,7 @@ impl TilePool {
         let capacity = pages_for_bytes(bytes)?;
         Some(Self(Rc::new(Pool {
             capacity: Cell::new(capacity),
+            revision: Rc::default(),
             pages: RefCell::default(),
         })))
     }
@@ -89,7 +91,7 @@ impl TilePool {
             });
         }
         pages.try_reserve(1).map_err(|_| RenderError::OutOfMemory)?;
-        let bytes = BufferMemory::zeroed(TILE_BYTES);
+        let bytes = BufferMemory::physical_tile(TILE_BYTES, self.0.revision.clone());
         pages.insert(index, PoolSlot::Allocated(bytes.clone()));
         Ok(Page {
             pool: self.clone(),
@@ -218,6 +220,14 @@ impl Address {
         })))
     }
 
+    fn same_binding(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Page(a), Self::Page(b)) => a.bytes.id() == b.bytes.id(),
+            (Self::Conditional(a), Self::Conditional(b)) => Rc::ptr_eq(a, b),
+            _ => false,
+        }
+    }
+
     fn retain_pool(&self, pool: &TilePool) -> Option<Self> {
         match self {
             Self::Page(page) => pool.same(&page.pool).then(|| self.clone()),
@@ -298,6 +308,7 @@ struct Resource {
 
 #[derive(Default)]
 struct Mappings {
+    revision: u64,
     uniform_pool: Option<TilePool>,
     pages: HashMap<u32, Address>,
 }
@@ -312,6 +323,19 @@ impl TileMemory {
 
     pub(crate) fn layout(&self) -> &TileLayout {
         &self.0.layout
+    }
+
+    #[cfg(any(test, target_arch = "wasm32"))]
+    pub(crate) fn binding_revision(&self) -> Option<[u64; 2]> {
+        let mappings = self.0.mappings.borrow();
+        let pool = if let Some(pool) = &mappings.uniform_pool {
+            pool.0.revision.get()
+        } else if mappings.pages.is_empty() {
+            0
+        } else {
+            return None;
+        };
+        Some([mappings.revision, pool])
     }
 
     #[cfg(target_arch = "wasm32")]
@@ -519,13 +543,25 @@ impl Mappings {
         self.pages
             .try_reserve(updates.values().filter(|page| page.is_some()).count())
             .map_err(|_| RenderError::OutOfMemory)?;
+        let mut changed = false;
         for (tile, page) in updates {
-            let page = Address::select(predicate, page, self.pages.get(&tile).cloned());
-            if let Some(page) = page {
-                self.pages.insert(tile, page);
-            } else {
-                self.pages.remove(&tile);
+            let previous = self.pages.get(&tile);
+            let page = Address::select(predicate, page, previous.cloned());
+            match (previous, page) {
+                (None, None) => {}
+                (Some(previous), Some(page)) if previous.same_binding(&page) => {}
+                (_, Some(page)) => {
+                    self.pages.insert(tile, page);
+                    changed = true;
+                }
+                (Some(_), None) => {
+                    self.pages.remove(&tile);
+                    changed = true;
+                }
             }
+        }
+        if changed {
+            self.revision = self.revision.wrapping_add(1);
         }
         Ok(())
     }
@@ -699,5 +735,28 @@ mod tests {
         assert_eq!(source.page(0).unwrap().id(), original);
         assert!(dest.page(0).is_none());
         assert_eq!(dest.page(1).unwrap().id(), b.page(0).unwrap().bytes.id());
+    }
+    #[test]
+    fn shared_physical_writes_invalidate_every_uniform_mapping() {
+        let pool = TilePool::new(u64::from(TILE_BYTES)).unwrap();
+        let a = TileMemory::new(TileLayout::buffer(TILE_BYTES).unwrap());
+        let b = TileMemory::new(TileLayout::buffer(TILE_BYTES).unwrap());
+        let ranges = [TileRange {
+            count: 1,
+            kind: TileRangeKind::Reuse { tile: 0 },
+        }];
+        for memory in [&a, &b] {
+            memory
+                .update(Some(&pool), vec![linear(memory, 0, 1)], &ranges, None)
+                .unwrap();
+        }
+        let before = a.binding_revision().unwrap();
+        assert_eq!(b.binding_revision(), Some(before));
+        a.update(Some(&pool), vec![linear(&a, 0, 1)], &ranges, None)
+            .unwrap();
+        assert_eq!(a.binding_revision(), Some(before));
+        b.page(0).unwrap().mark_gpu_write();
+        assert_eq!(a.binding_revision(), Some([before[0], before[1] + 1]));
+        assert_eq!(a.binding_revision(), b.binding_revision());
     }
 }

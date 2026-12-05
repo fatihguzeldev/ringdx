@@ -27,6 +27,7 @@ struct Contents {
 enum TileBinding {
     Resource(TileMemory),
     Pool(TilePool),
+    Page(Rc<Cell<u64>>),
 }
 
 impl std::fmt::Debug for TileBinding {
@@ -39,6 +40,10 @@ impl std::fmt::Debug for TileBinding {
             Self::Pool(pool) => formatter
                 .debug_tuple("TilePool")
                 .field(&pool.size())
+                .finish(),
+            Self::Page(epoch) => formatter
+                .debug_tuple("PhysicalTile")
+                .field(&epoch.get())
                 .finish(),
         }
     }
@@ -92,6 +97,12 @@ impl BufferMemory {
         Self::allocate(size, None, true, false)
     }
 
+    pub(crate) fn physical_tile(size: u32, epoch: Rc<Cell<u64>>) -> Self {
+        let mut buffer = Self::zeroed(size);
+        Rc::get_mut(&mut buffer.0).unwrap().tiled = Some(Box::new(TileBinding::Page(epoch)));
+        buffer
+    }
+
     pub(crate) fn with_tiled_resource(size: u32, memory: TileMemory, indirect: bool) -> Self {
         let mut buffer = Self::allocate(size, None, false, indirect);
         Rc::get_mut(&mut buffer.0).unwrap().tiled = Some(Box::new(TileBinding::Resource(memory)));
@@ -107,14 +118,14 @@ impl BufferMemory {
     pub(crate) fn tiled_resource(&self) -> Option<&TileMemory> {
         match self.0.tiled.as_deref()? {
             TileBinding::Resource(memory) => Some(memory),
-            TileBinding::Pool(_) => None,
+            TileBinding::Pool(_) | TileBinding::Page(_) => None,
         }
     }
 
     pub(crate) fn tile_pool(&self) -> Option<&TilePool> {
         match self.0.tiled.as_deref()? {
             TileBinding::Pool(pool) => Some(pool),
-            TileBinding::Resource(_) => None,
+            TileBinding::Resource(_) | TileBinding::Page(_) => None,
         }
     }
 
@@ -217,6 +228,9 @@ impl BufferMemory {
     fn advance_revision(&self) -> u64 {
         let revision = self.revision().wrapping_add(1);
         self.0.revision.set(revision);
+        if let Some(TileBinding::Page(epoch)) = self.0.tiled.as_deref() {
+            epoch.set(epoch.get().wrapping_add(1));
+        }
         revision
     }
 

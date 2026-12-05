@@ -59,6 +59,7 @@ const profiles = {
   presentation: ["present_workloads.mjs", "present-samples.json", 10, 1000],
   "dxgi-history": ["dxgi_history_workload.mjs", "dxgi-history-samples.json", 8, 40],
   d3d10: ["d3d10_workload.mjs", "d3d10-samples.json", 3, 30],
+  "d3d11-3": ["d3d11_3_workload.mjs", "d3d11-3-samples.json", 3, 12],
   programmed: ["programmed_workloads.mjs", "programmed-samples.json", 3, 30],
   execute: ["execute_workload.mjs", "execute-samples.json", 3, 30],
   "constant-ranges": ["constant-ranges.mjs", "constant-range-samples.json", 0, 1],

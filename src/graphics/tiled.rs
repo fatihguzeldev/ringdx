@@ -70,7 +70,9 @@ pub struct TileLayout {
 #[derive(Clone)]
 pub(crate) struct TileImage {
     pub(crate) memory: TileMemory,
+    #[cfg_attr(not(target_arch = "wasm32"), expect(dead_code))]
     pub(crate) subresource: u32,
+    #[cfg_attr(not(target_arch = "wasm32"), expect(dead_code))]
     pub(crate) z: u32,
 }
 

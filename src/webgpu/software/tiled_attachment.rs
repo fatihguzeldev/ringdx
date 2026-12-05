@@ -240,7 +240,7 @@ fn component_order(format: PixelFormat) -> [u32; 2] {
 
 enum CopySurface<'a> {
     Color(super::native::Color<'a>),
-    Depth(super::native_depth::Depth<'a>),
+    Depth(super::native_depth::Depth<'a>, bool),
     Packed(Rc<PackedSurface>),
 }
 
@@ -248,7 +248,7 @@ impl CopySurface<'_> {
     fn packed(&self) -> &Rc<PackedSurface> {
         match self {
             Self::Color(color) => &color.packed,
-            Self::Depth(depth) => &depth.packed,
+            Self::Depth(depth, _) => &depth.packed,
             Self::Packed(surface) => surface,
         }
     }
@@ -258,7 +258,7 @@ impl CopySurface<'_> {
             Self::Color(color) => {
                 color.read(&mut renderer.software.native, &renderer.device, encoder)
             }
-            Self::Depth(depth) => depth.read(
+            Self::Depth(depth, _) => depth.read(
                 &mut renderer.software.native_depth,
                 &renderer.device,
                 encoder,
@@ -272,12 +272,12 @@ impl CopySurface<'_> {
             Self::Color(color) => {
                 color.write(&mut renderer.software.native, &renderer.device, encoder)
             }
-            Self::Depth(depth) => depth.write(
+            Self::Depth(depth, stencil) => depth.write(
                 &mut renderer.software.native_depth,
                 &renderer.device,
                 encoder,
                 true,
-                true,
+                *stencil,
             ),
             Self::Packed(_) => {}
         }
@@ -301,7 +301,10 @@ impl Renderer {
         } else if self.uses_packed_samples(image) {
             Ok(CopySurface::Packed(self.packed_surface(image)?))
         } else if image.format().attachment_depth() {
-            Ok(CopySurface::Depth(self.software_native_depth(image)?))
+            Ok(CopySurface::Depth(
+                self.software_native_depth(image)?,
+                image.format().has_stencil(),
+            ))
         } else {
             Ok(CopySurface::Color(self.software_native_color(image)?))
         }

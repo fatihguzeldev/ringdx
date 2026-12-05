@@ -83,7 +83,7 @@ impl Probe {
             .tile_shape();
         let rtv = device.create_render_target_view(&color).map_err(js)?;
         let dsv = device.create_depth_stencil_view(&depth, 0).map_err(js)?;
-        let reads = renderer.statistics().readbacks;
+        let mut reads = renderer.statistics().readbacks;
         context
             .clear_render_target_view(renderer, &rtv, [0., 0., 1., 1.])
             .map_err(js)?;
@@ -147,7 +147,21 @@ impl Probe {
         let count = device
             .create_typed_buffer_unordered_access_view(&args, TypedFormat::R32Uint, 0..1)
             .map_err(js)?;
+        let dense_depth = device
+            .create_multisampled_texture_2d(depth.desc(), 4)
+            .map_err(js)?;
+        let dense_dsv = device
+            .create_depth_stencil_view(&dense_depth, 0)
+            .map_err(js)?;
         for (z, c) in [(0.5, [0., 1., 0., 1.]), (0.75, [1., 0., 0., 1.])] {
+            if z > 0.5 {
+                context
+                    .copy_texture_2d(renderer, &dense_depth, &depth)
+                    .map_err(js)?;
+                context
+                    .set_render_targets(Some(&rtv), Some(&dense_dsv))
+                    .map_err(js)?;
+            }
             let vertices = [[-1., 1., z, 1.], [3., 1., z, 1.], [-1., -3., z, 1.]]
                 .map(|[x, y, z, w]| [x, y, z, w, c[0], c[1], c[2], c[3]]);
             let stream = device
@@ -170,8 +184,9 @@ impl Probe {
                 .draw_instanced_indirect(renderer, &args, 0)
                 .map_err(js)?;
         }
+        let dense_msaa = device.create_multisampled_texture_2d(desc, 4).map_err(js)?;
         context
-            .resolve_texture_2d(renderer, (&resolved, 0, 0), (&color, 0, 0))
+            .copy_texture_2d(renderer, &dense_msaa, &color)
             .map_err(js)?;
         let staging = device
             .create_texture_2d(
@@ -183,26 +198,32 @@ impl Probe {
                 None,
             )
             .map_err(js)?;
-        context
-            .copy_texture_2d(renderer, &staging, &resolved)
-            .map_err(js)?;
-        if renderer.statistics().readbacks != reads {
-            return Err(js("tiled draw, resolve or copy read GPU-derived data"));
+        for source in [&color, &dense_msaa] {
+            context
+                .resolve_texture_2d(renderer, (&resolved, 0, 0), (source, 0, 0))
+                .map_err(js)?;
+            context
+                .copy_texture_2d(renderer, &staging, &resolved)
+                .map_err(js)?;
+            if renderer.statistics().readbacks != reads {
+                return Err(js("tiled draw, resolve or copy read GPU-derived data"));
+            }
+            let map = context
+                .map_texture_2d(renderer, &staging, 0, 0, MapMode::Read)
+                .await
+                .map_err(js)?;
+            let bytes = map.bytes().unwrap();
+            let address = (9 * desc.width + tile_width - 1) as usize * 4;
+            // Only the first depth tile was mapped. Its .5 write survives the copy and rejects .75.
+            if bytes[address..address + 8] != [0, 255, 0, 255, 255, 0, 0, 255] {
+                return Err(js(format!(
+                    "sparse color/depth across tile boundary: {:?}",
+                    &bytes[address..address + 8]
+                )));
+            }
+            map.unmap().map_err(js)?;
+            reads = renderer.statistics().readbacks;
         }
-        let map = context
-            .map_texture_2d(renderer, &staging, 0, 0, MapMode::Read)
-            .await
-            .map_err(js)?;
-        let bytes = map.bytes().unwrap();
-        let address = (9 * desc.width + tile_width - 1) as usize * 4;
-        // Only the first depth tile is mapped. Its .5 write also rejects the later .75 fragment.
-        if bytes[address..address + 8] != [0, 255, 0, 255, 255, 0, 0, 255] {
-            return Err(js(format!(
-                "sparse color/depth across tile boundary: {:?}",
-                &bytes[address..address + 8]
-            )));
-        }
-        map.unmap().map_err(js)?;
         Ok(())
     }
 }

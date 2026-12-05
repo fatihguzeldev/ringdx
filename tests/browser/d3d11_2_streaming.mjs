@@ -12,7 +12,7 @@ async function measure(probe, sparse, warm, samples) {
   let frame = null;
   const counts = {
     passes: 0, waits: 0, hiddenMaps: 0, readbackBytes: 0, explicitMaps: 0,
-    textureAllocationBytes: 0, maxTextureAllocationBytes: 0, atlasAllocations: 0,
+    textureAllocationBytes: 0, maxTextureAllocationBytes: 0, atlasAllocations: 0, maxAtlasPixelBytes: 0,
     physicalPages: 0, physicalBytes: 0, bufferAllocationBytes: 0,
     frameBufferBytes: Array(warm + samples).fill(0), pageAllocations: Array(warm + samples).fill(0),
     bufferBytesByLabel: {},
@@ -26,6 +26,8 @@ async function measure(probe, sparse, warm, samples) {
       counts.maxTextureAllocationBytes = Math.max(counts.maxTextureAllocationBytes, bytes);
       if (sparse && width >= 16384 && height >= 16384) throw Error("full virtual texture backing allocated");
       if (label?.includes("atlas")) counts.atlasAllocations++;
+      if (label === "Direct3D sampled resource atlas")
+        counts.maxAtlasPixelBytes = Math.max(counts.maxAtlasPixelBytes, bytes);
     }],
     [GPUDevice.prototype, "createBuffer", ({ label = "unlabelled", size }) => {
       counts.bufferAllocationBytes += size;
@@ -74,7 +76,8 @@ async function measure(probe, sparse, warm, samples) {
     throw Error(`unexpected streaming trace: ${JSON.stringify(counts)}`);
   }
   if (sparse) {
-    if (counts.physicalPages !== 2 || counts.physicalBytes !== 2 * page || counts.atlasAllocations === 0 ||
+    if (counts.physicalPages !== 2 || counts.physicalBytes !== 2 * page ||
+        counts.maxAtlasPixelBytes === 0 || counts.maxAtlasPixelBytes > 32 * page ||
         counts.pageAllocations[0] !== 2 || counts.pageAllocations.slice(1).some(Boolean))
       throw Error(`physical tile pages were not reused: ${JSON.stringify(counts)}`);
   } else if (counts.physicalPages !== 0 || counts.atlasAllocations !== 0) {
@@ -109,7 +112,8 @@ async function measureGpu(probe, timed, sparse, frames) {
     filterMs.push(draw[0].end - draw[0].start);
     frameMs.push(draw[0].end - passes[0].start);
   }
-  return { filterMs, frameMs };
+  const p95 = values => [...values].sort((a, b) => a - b)[Math.ceil(values.length * 0.95) - 1];
+  return { filterMs, frameMs, frameP95Ms: p95(frameMs), filterP95Ms: p95(filterMs) };
 }
 
 async function run() {
@@ -162,8 +166,8 @@ async function run() {
       baseline: dense.rows,
       ringdx: tiled.rows,
       stats: {
-        dense: { ...dense.counts, frameGpuMs: dense.gpu?.frameMs ?? null },
-        tiled: { ...tiled.counts, frameGpuMs: tiled.gpu?.frameMs ?? null },
+        dense: { ...dense.counts, gpuTiming: dense.gpu },
+        tiled: { ...tiled.counts, gpuTiming: tiled.gpu },
       },
       gpu: [dense.gpu?.filterMs ?? [], tiled.gpu?.filterMs ?? []],
     });

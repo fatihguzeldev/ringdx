@@ -14,6 +14,7 @@ mod adapter;
 mod bindings;
 mod class_linkage;
 mod creation;
+mod d3d10;
 mod dxgi_12_present;
 mod dxgi_13;
 mod dxgi_13_decode;

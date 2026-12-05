@@ -23,6 +23,11 @@ const fn with_float(mut signature: Signature, position: u8) -> Signature {
 
 impl Interface {
     pub(super) fn signature(self, slot: u32) -> Option<Signature> {
+        if matches!(self, Self::D3d10Device | Self::D3d10Device1) && slot >= 3 {
+            return (slot < self.slots())
+                .then(|| super::d3d10::device_signature(slot))
+                .flatten();
+        }
         if let Some(base) = self.base() {
             if slot < base.slots() {
                 return base.signature(slot);
@@ -354,6 +359,32 @@ impl Interface {
                 }
             }
             Self::DxgiDisplayControl => const { &[u(1), v(2)] },
+            Self::D3d10Device | Self::D3d10Device1 => const { &[] },
+            Self::D3d10DeviceChild => const { &[v(2), h(4), h(4), h(3)] },
+            Self::D3d10Resource => const { &[v(2), v(2), u(1)] },
+            Self::D3d10Buffer => const { &[h(4), v(1), v(2)] },
+            Self::D3d10Texture1D | Self::D3d10Texture2D | Self::D3d10Texture3D => {
+                const { &[h(5), v(2), v(2)] }
+            }
+            Self::D3d10Asynchronous => const { &[v(1), v(1), h(4), u(1)] },
+            Self::D3d10DepthStencilState
+            | Self::D3d10BlendState
+            | Self::D3d10BlendState1
+            | Self::D3d10RasterizerState
+            | Self::D3d10View
+            | Self::D3d10ShaderResourceView
+            | Self::D3d10ShaderResourceView1
+            | Self::D3d10RenderTargetView
+            | Self::D3d10DepthStencilView
+            | Self::D3d10SamplerState
+            | Self::D3d10Query
+            | Self::D3d10Counter => const { &[v(2)] },
+            Self::D3d10VertexShader
+            | Self::D3d10GeometryShader
+            | Self::D3d10PixelShader
+            | Self::D3d10InputLayout
+            | Self::D3d10Predicate => const { &[] },
+            Self::D3d10Multithread => const { &[v(1), v(1), u(2), u(1)] },
             Self::DxgiSwapChain1 => {
                 const {
                     &[

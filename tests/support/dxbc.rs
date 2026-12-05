@@ -1847,6 +1847,20 @@ pub fn sample_pixel_shader(dimension: u32) -> Vec<u8> {
 }
 
 #[allow(dead_code)]
+pub fn cube_array_face_pixel_shader([x, y, z]: [f32; 3]) -> Vec<u8> {
+    #[rustfmt::skip]
+    let instructions = [
+        0x0300_005a, 0x0010_6000, 2, // dcl_sampler s2
+        0x0400_0058 | 10 << 11, 0x0010_7000, 4, 0x5555, // cube array t4
+        0x0300_0065, 0x0010_20f2, 0, // dcl_output o0.xyzw
+        0x0c00_0045, 0x0010_20f2, 0, 0x0000_4002, x.to_bits(), y.to_bits(), z.to_bits(), 0,
+        0x0010_7e46, 4, 0x0010_6000, 2, // sample o0, l(x,y,z,0), t4, s2
+        0x0100_003e,
+    ];
+    shader(0x41, &[], &[("SV_Target", 64, 0)], &instructions)
+}
+
+#[allow(dead_code)]
 pub fn sample_level_pixel_shader(level: f32) -> Vec<u8> {
     #[rustfmt::skip]
     let instructions = [

@@ -285,6 +285,101 @@ async fn verify_d3d10_draw(
         check_d3d10_pixels(&host, [64, 64, 96, 128])?;
         call!(staging, 11, [0]);
     }
+    if revision1 {
+        let rtv0 = host.pointer(88).map_err(js)?;
+        host.words(desc, &[4, 4, 1, 1, 28, 1, 0, 0, 0x20, 0, 0]);
+        call!(device, 73, [desc as u64, 0, 80]);
+        let target1 = host.pointer(80).map_err(js)?;
+        let targets = 640;
+        let rtv0_bytes = rtv0.to_le_bytes();
+        host.memory[targets..targets + pointer].copy_from_slice(&rtv0_bytes[..pointer]);
+        call!(device, 76, [target1, 0, (targets + pointer) as u64]);
+        call!(device, 24, [2, targets as u64, 0]);
+        let mut state = [0u32; 66];
+        state[1] = 1;
+        state[2..10].copy_from_slice(&[1, 2, 1, 1, 2, 1, 1, 0xf]);
+        state[10..18].copy_from_slice(&[1, 5, 1, 1, 2, 1, 1, 0xf]);
+        host.words(desc, &state);
+        call!(device, 99, [desc as u64, 80]);
+        let independent = host.pointer(80).map_err(js)?;
+        call!(independent, 8, [768]);
+        if host.memory[768..1032] != host.memory[desc..desc + 264] {
+            return Err(js("D3D10.1 did not retain all independent blend rows"));
+        }
+        call!(device, 25, [independent, 0, u64::from(u32::MAX)]);
+        call!(device, 15, [3, 1, 0, 0]);
+        for (attachment, expected) in [(target, [255, 128, 128, 255]), (target1, [32, 64, 96, 128])]
+        {
+            call!(device, 33, [staging, attachment]);
+            call!(staging, 10, [0, 1, 0, 512]);
+            check_d3d10_pixels(&host, expected)?;
+            call!(staging, 11, [0]);
+        }
+        call!(device, 24, [1, targets as u64, 0]);
+        call!(device, 25, [0, 0, u64::from(u32::MAX)]);
+
+        host.words(desc, &[2, 2, 1, 12, 28, 1, 0, 0, 8, 0, 4]);
+        call!(device, 73, [desc as u64, 0, 80]);
+        let cube = host.pointer(80).map_err(js)?;
+        let srv_before = host.pointer(80).map_err(js)?;
+        let view_bytes = [28, 10, 0, 1, 6, 1];
+        for (first, count) in [(5, 1), (6, u32::MAX), (12, 1)] {
+            host.words(desc, &[28, 10, 0, 1, first, count]);
+            if process
+                .invoke(&mut host, renderer, device, 98, &[cube, desc as u64, 80])
+                .await
+                != Err(ringdx::direct3d11::Error::INVALID_ARGUMENT)
+                || host.pointer(80).map_err(js)? != srv_before
+            {
+                return Err(js("D3D10.1 accepted an invalid cube face interval"));
+            }
+        }
+        host.words(desc, &view_bytes);
+        if process
+            .invoke(&mut host, renderer, device, 75, &[cube, desc as u64, 80])
+            .await
+            != Err(ringdx::direct3d11::Error::INVALID_ARGUMENT)
+        {
+            return Err(js(
+                "D3D10 accepted a 10.1 view selector through the base method",
+            ));
+        }
+        call!(device, 98, [cube, desc as u64, 80]);
+        let cube_view = host.pointer(80).map_err(js)?;
+        if host.reference(cube_view).map_err(js)?.interface() != Interface::D3d10ShaderResourceView1
+        {
+            return Err(js("D3D10.1 cube view identity"));
+        }
+        for slot in [8, 9] {
+            call!(cube_view, slot, [768]);
+            if host.memory[768..792] != host.memory[desc..desc + 24] {
+                return Err(js("D3D10.1 cube descriptor projection"));
+            }
+        }
+        call!(device, 4, [4, 1, 80]);
+        host.words(desc, &[0, 3, 3, 3, 0, 1, 8, 0, 0, 0, 0, 0, 1f32.to_bits()]);
+        call!(device, 86, [desc as u64, 80]);
+        call!(device, 6, [2, 1, 80]);
+        for (face, direction, expected) in [
+            (6, [1., 0., 0.], [17, 37, 117, 255]),
+            (11, [0., 0., -1.], [83, 153, 223, 255]),
+        ] {
+            for pixel in host.memory[704..720].chunks_exact_mut(4) {
+                pixel.copy_from_slice(&expected);
+            }
+            call!(device, 34, [cube, face, 0, 704, 8, 16]);
+            let shader = modern_shader_bytes::cube_array_face_pixel_shader(direction);
+            host.memory[vertex_start..vertex_start + shader.len()].copy_from_slice(&shader);
+            call!(device, 82, [vertex_start as u64, shader.len() as u64, 80]);
+            let pixel = host.pointer(80).map_err(js)?;
+            call!(device, 5, [pixel]);
+            call!(device, 15, [3, 1, 0, 0]);
+            call!(device, 33, [staging, target]);
+            call!(staging, 10, [0, 1, 0, 512]);
+            check_d3d10_pixels(&host, expected)?;
+            call!(staging, 11, [0]);
+        }
+    }
     call!(chain, SwapChainMethod::Present as u32, [0, 0]);
     process.retire(&mut host);
     Ok(())

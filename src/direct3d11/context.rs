@@ -28,8 +28,8 @@ pub(super) use om_uav::{OutputTargets, OutputUavRange};
 pub use om_uav::{OutputUav, OutputUavSlot};
 mod output;
 pub use output::{
-    BlendDesc, BlendState, BlendTargetsDesc, DepthStencilDesc, DepthStencilState, RasterizerDesc,
-    RasterizerOptions, RasterizerState,
+    BlendDesc, BlendState, BlendTargetsDesc, ConservativeRasterizationMode, DepthStencilDesc,
+    DepthStencilState, RasterizerDesc, RasterizerOptions, RasterizerState,
 };
 mod sampling;
 

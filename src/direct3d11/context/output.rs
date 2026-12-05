@@ -9,6 +9,8 @@ use crate::{
 };
 use std::rc::Rc;
 
+pub use crate::graphics::programmable::ConservativeRasterizationMode;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct DepthStencilDesc {
     pub depth_enable: bool,
@@ -84,6 +86,7 @@ pub(in crate::direct3d11) struct RasterizerConfig {
     pub(super) desc: RasterizerDesc,
     options: RasterizerOptions,
     forced_sample_count: u32,
+    conservative: ConservativeRasterizationMode,
 }
 
 #[derive(Clone)]
@@ -150,6 +153,10 @@ impl RasterizerState {
         self.1.forced_sample_count
     }
 
+    pub fn conservative_rasterization(&self) -> ConservativeRasterizationMode {
+        self.1.conservative
+    }
+
     pub fn device(&self) -> Device {
         self.0.clone()
     }
@@ -163,7 +170,7 @@ impl RasterizerState {
 pub(super) struct StateObjects {
     depth: StateCache<DepthStencilDesc, DepthStencilDesc>,
     blend: StateCache<BlendConfig, BlendConfig>,
-    rasterizer: StateCache<[u32; 11], RasterizerConfig>,
+    rasterizer: StateCache<[u32; 12], RasterizerConfig>,
 }
 
 #[derive(Clone, Default)]
@@ -215,6 +222,7 @@ impl OutputBindings {
             desc: rasterizer,
             options,
             forced_sample_count,
+            conservative,
         } = self.rasterizer.as_deref().copied().unwrap_or_default();
         let depth_state = self.depth.as_deref().copied().unwrap_or_default();
         let blend = self.blend.as_deref().copied().unwrap_or_default();
@@ -234,6 +242,7 @@ impl OutputBindings {
                     .unwrap_or(0),
             logic_op,
             forced_sample_count,
+            conservative,
             ..Default::default()
         };
         if depth.is_some() && depth_state.depth_enable {
@@ -404,6 +413,21 @@ impl Device {
         options: RasterizerOptions,
         forced_sample_count: u32,
     ) -> Result<RasterizerState> {
+        self.create_rasterizer_state2(
+            desc,
+            options,
+            forced_sample_count,
+            ConservativeRasterizationMode::Off,
+        )
+    }
+
+    pub fn create_rasterizer_state2(
+        &self,
+        desc: RasterizerDesc,
+        options: RasterizerOptions,
+        forced_sample_count: u32,
+        conservative: ConservativeRasterizationMode,
+    ) -> Result<RasterizerState> {
         self.dxgi_device().check_live()?;
         if !matches!(forced_sample_count, 0 | 1 | 4 | 8 | 16) {
             return Err(Error::INVALID_ARGUMENT);
@@ -428,6 +452,14 @@ impl Device {
         if self.is_downlevel() && options.depth_bias_clamp != 0.0 {
             return Err(Error::INVALID_ARGUMENT);
         }
+        if conservative == ConservativeRasterizationMode::On {
+            if options.fill != FillMode::Solid {
+                return Err(Error::INVALID_ARGUMENT);
+            }
+            if self.raster_capabilities().conservative_rasterization_tier == 0 {
+                return Err(Error::UNSUPPORTED);
+            }
+        }
         let depth_key = |value: f32| if value == 0.0 { 0 } else { value.to_bits() };
         let key = [
             desc.cull as u32,
@@ -441,6 +473,7 @@ impl Device {
             u32::from(options.antialiased_line_enable),
             options.fill as u32,
             forced_sample_count,
+            conservative as u32,
         ];
         let desc = self.context_state().output_states.rasterizer.intern(
             key,
@@ -448,9 +481,20 @@ impl Device {
                 desc,
                 options,
                 forced_sample_count,
+                conservative,
             },
         )?;
         Ok(RasterizerState(self.clone(), desc))
+    }
+
+    pub fn raster_capabilities(&self) -> crate::graphics::modern::RasterCapabilities {
+        if self
+            .feature_level()
+            .is_some_and(|level| level < FeatureLevel::Level11_1)
+        {
+            return Default::default();
+        }
+        self.2.raster_capabilities
     }
 
     fn is_downlevel(&self) -> bool {

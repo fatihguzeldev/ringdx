@@ -136,6 +136,7 @@ impl Device {
             },
             logic_op: None,
             forced_sample_count: 0,
+            conservative: p::ConservativeRasterizationMode::Off,
             write_mask: [168, 190, 191, 192].map(|key| (rs(key) & 15) as u8),
             srgb_write: rs(194) != 0,
             sample_mask: u32::MAX,

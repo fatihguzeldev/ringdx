@@ -841,6 +841,9 @@ pub trait Renderer {
     fn supports_forced_sampling(&self) -> bool {
         false
     }
+    fn d3d11_3_raster_capabilities(&self) -> super::modern::RasterCapabilities {
+        super::modern::RasterCapabilities::default()
+    }
     fn supports_output_logic(&self) -> bool {
         false
     }

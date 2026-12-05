@@ -52,8 +52,9 @@ pub use compute::{
     BufferShaderResourceView, BufferUnorderedAccessView, ComputeShader, TextureUnorderedAccessView,
 };
 pub use context::{
-    BlendDesc, BlendState, BlendTargetsDesc, ConstantStage, DepthStencilDesc, DepthStencilState,
-    OutputUav, OutputUavSlot, RasterizerDesc, RasterizerOptions, RasterizerState,
+    BlendDesc, BlendState, BlendTargetsDesc, ConservativeRasterizationMode, ConstantStage,
+    DepthStencilDesc, DepthStencilState, OutputUav, OutputUavSlot, RasterizerDesc,
+    RasterizerOptions, RasterizerState,
 };
 pub use features::{FeatureLevel, FeatureLimits, qualify_feature_level};
 pub use geometry::GeometryShader;

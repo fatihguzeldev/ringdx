@@ -921,6 +921,15 @@ pub struct TextureSupport {
     pub display: bool,
 }
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct RasterCapabilities {
+    pub conservative_rasterization_tier: u32,
+    pub rasterizer_ordered_views: bool,
+    pub ps_specified_stencil_ref: bool,
+    pub vp_and_rt_array_index_from_any_shader: bool,
+    pub typed_uav_load_additional_formats: bool,
+}
+
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
 pub enum TextureAspect {
     #[default]

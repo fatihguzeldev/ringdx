@@ -163,6 +163,7 @@ pub struct Raster {
     pub blend: Option<[Blend; 2]>,
     pub logic_op: Option<LogicOp>,
     pub forced_sample_count: u32,
+    pub conservative: ConservativeRasterizationMode,
     pub write_mask: [u8; 4],
     pub srgb_write: bool,
     pub sample_mask: u32,
@@ -181,11 +182,20 @@ impl Default for Raster {
             blend: None,
             logic_op: None,
             forced_sample_count: 0,
+            conservative: ConservativeRasterizationMode::Off,
             write_mask: [15; 4],
             srgb_write: false,
             sample_mask: u32::MAX,
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[repr(u32)]
+pub enum ConservativeRasterizationMode {
+    #[default]
+    Off = 0,
+    On = 1,
 }
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PointSize {

@@ -61,6 +61,7 @@ const profiles = {
   "dxgi-history": ["dxgi_history_workload.mjs", "dxgi-history-samples.json", 8, 40],
   d3d10: ["d3d10_workload.mjs", "d3d10-samples.json", 3, 30],
   "d3d11-2": ["d3d11_2_workload.mjs", "d3d11-2-samples.json", 3, 30],
+  "d3d11-2-streaming": ["d3d11_2_streaming.mjs", "d3d11-2-streaming-samples.json", 120, 600],
   "d3d11-3": ["d3d11_3_workload.mjs", "d3d11-3-samples.json", 3, 12],
   programmed: ["programmed_workloads.mjs", "programmed-samples.json", 3, 30],
   execute: ["execute_workload.mjs", "execute-samples.json", 3, 30],
@@ -194,6 +195,7 @@ for (let i = 0; i < sessions; i++) {
     samples +
     "&profile=" +
     encodeURIComponent(profile) +
+    "&session=" + i +
     (process.env.DENSE_STRESS === "1" ? "&stress=1" : "");
   const firefox = process.env.FIREFOX;
   const webkit = process.env.WEBKIT_RUNNER;

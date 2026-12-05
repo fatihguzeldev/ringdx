@@ -4,12 +4,13 @@ impl Probe {
         use ringdx::{
             direct3d11::{
                 BufferBind, BufferDesc, BufferUsage, CpuAccess, Device, InputElement, MapMode,
-                SamplerDesc, Texture2DDesc, TextureBind, TextureData, TextureResource,
-                TextureUsage, TileCommand, TileCoordinate, TileRange, TileRangeKind, TileRegion,
+                SamplerDesc, Texture2DDesc, Texture3DDesc, TextureBind, TextureBox, TextureData,
+                TextureResource, TextureUsage, TileCommand, TileCoordinate, TileRange,
+                TileRangeKind, TileRegion, VolumeData,
             },
             dxgi::{AdapterDesc, Factory},
             graphics::{
-                AddressMode, CompressedFormat, Cull, TypedFormat,
+                AddressMode, CompressedFormat, Cull, Rect, TypedFormat,
                 modern::{Filter, SamplerReduction, TextureAspect, VertexFormat, Viewport},
                 programmable::Assembly,
                 tiled::TILE_BYTES,
@@ -486,6 +487,147 @@ impl Probe {
             let at = 16 * y + 4 * x;
             // load_pixel_shader swaps red and blue before the BGRA target stores them.
             outputs.push(capture(renderer, pixels[at..at + 4].try_into().unwrap())?);
+        }
+        if device.tiled_resources_tier() >= 3 {
+            let mut volume = device
+                .create_texture_3d(
+                    Texture3DDesc {
+                        width: 32,
+                        height: 32,
+                        depth: 48,
+                        mip_levels: 3,
+                        format: output_desc.format,
+                        bind: TextureBind::SHADER_RESOURCE,
+                        usage: TextureUsage::Default,
+                    },
+                    None,
+                )
+                .map_err(sample_error!())?;
+            device
+                .make_tiled_texture_3d(&mut volume)
+                .map_err(sample_error!())?;
+            let volume_resource = TextureResource::Texture3D(volume.clone());
+            let tiling = device
+                .resource_tiling(&volume_resource)
+                .map_err(sample_error!())?
+                .ok_or_else(|| js("tiled volume has no layout"))?;
+            let packed = tiling.packed_mips();
+            if tiling.tile_shape() != [32, 32, 16]
+                || packed.standard_mips != 1
+                || packed.packed_mips != 2
+                || packed.tiles_per_slice != 1
+                || packed.first_tile != 3
+            {
+                return Err(js(format!(
+                    "tiled volume has unexpected mip tail: {packed:?}"
+                )));
+            }
+
+            let volume_pool = device
+                .create_tile_pool(BufferDesc {
+                    byte_width: 3 * TILE_BYTES,
+                    bind: BufferBind(0),
+                    usage: BufferUsage::Default,
+                })
+                .map_err(sample_error!())?;
+            context
+                .execute_tile_command(
+                    renderer,
+                    &TileCommand::UpdateMappings {
+                        resource: volume_resource.clone(),
+                        pool: Some(volume_pool),
+                        regions: vec![
+                            (
+                                start,
+                                TileRegion {
+                                    tiles: 2,
+                                    box_size: None,
+                                },
+                            ),
+                            (
+                                TileCoordinate {
+                                    subresource: 1,
+                                    ..start
+                                },
+                                one_tile,
+                            ),
+                        ],
+                        ranges: vec![TileRange {
+                            count: 3,
+                            kind: TileRangeKind::Sequential { first_tile: 0 },
+                        }],
+                        no_overwrite: false,
+                    },
+                )
+                .map_err(sample_error!())?;
+            let blue = [255, 0, 0, 255];
+            for (z, color) in [(0, red), (1, blue)] {
+                context
+                    .execute_tile_command(
+                        renderer,
+                        &TileCommand::UpdateTiles {
+                            resource: volume_resource.clone(),
+                            start: TileCoordinate { z, ..start },
+                            region: one_tile,
+                            data: Rc::from(color.repeat(TILE_BYTES as usize / 4)),
+                            no_overwrite: false,
+                        },
+                    )
+                    .map_err(sample_error!())?;
+            }
+            let white = [255; 4];
+            for (mip, z, color) in [(1, 23, green), (2, 11, white)] {
+                context
+                    .update_texture_3d(
+                        renderer,
+                        &volume,
+                        mip,
+                        Some(TextureBox {
+                            rect: Rect {
+                                left: 5,
+                                top: 4,
+                                right: 6,
+                                bottom: 5,
+                            },
+                            front: z,
+                            back: z + 1,
+                        }),
+                        VolumeData {
+                            bytes: &color,
+                            row_pitch: 4,
+                            slice_pitch: 4,
+                        },
+                    )
+                    .map_err(sample_error!())?;
+            }
+            let volume_view = device
+                .create_volume_shader_resource_view(&volume, 0, 3)
+                .map_err(sample_error!())?;
+            let sampler = device
+                .create_sampler_state(sampler_desc)
+                .map_err(sample_error!())?;
+            context
+                .set_sampler(ShaderStage::Pixel, 2, Some(&sampler))
+                .map_err(sample_error!())?;
+            context
+                .set_shader_resource(ShaderStage::Pixel, 4, Some(&volume_view))
+                .map_err(sample_error!())?;
+            for (xyz, lod, expected) in [
+                ([0.5, 0.5, 16. / 48.], 0., [128, 0, 128, 255]),
+                ([0.5, 0.5, 32. / 48.], 0., [128, 0, 0, 0]),
+                ([5.5 / 16., 4.5 / 16., 23.5 / 24.], 1., green),
+                ([5.5 / 8., 4.5 / 8., 11.5 / 12.], 2., white),
+            ] {
+                let pixel = device
+                    .create_pixel_shader(&modern_shader_bytes::sparse_feedback_pixel_shader_at(
+                        5, xyz, lod,
+                    ))
+                    .map_err(sample_error!())?;
+                context
+                    .set_pixel_shader(Some(&pixel))
+                    .map_err(sample_error!())?;
+                outputs.push(capture(renderer, expected)?);
+            }
         }
         if renderer.statistics().readbacks != readbacks {
             return Err(js("sparse texture sampling or predication used a readback"));

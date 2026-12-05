@@ -12,6 +12,7 @@ use crate::{
     },
     webgpu::{
         Renderer, Result,
+        predication::Arguments,
         software::{ColorLayout, Kind},
         tiled::{TileGuard, TileGuards},
     },
@@ -1237,31 +1238,31 @@ impl Renderer {
             }
             prepared.push((self.realize_buffer_memory(memory)?, guard));
         }
-        let source = match prepared.as_slice() {
-            [] => None,
-            [(buffer, TileGuard::Always)] => Some(buffer.clone()),
-            paths => {
-                let page = scratch.bytes.get_or_insert_with(|| {
-                    transfer_buffer(
-                        &self.device,
-                        u64::from(TILE_BYTES),
-                        "Direct3D predicated tile sampling",
-                    )
-                });
-                for (source, guard) in paths {
-                    self.encode_unaligned_buffer_copy(
-                        encoder,
-                        (source, 0),
-                        (page, 0),
-                        TILE_BYTES,
-                        guard.predicate(),
-                    )?;
-                }
-                // Unselected bytes are unobservable when the mapping is null.
-                Some(page.clone())
-            }
-        };
         let view = if let PixelFormat::Compressed(format) = format {
+            let source = match prepared.as_slice() {
+                [] => None,
+                [(buffer, TileGuard::Always)] => Some(buffer.clone()),
+                paths => {
+                    let page = scratch.bytes.get_or_insert_with(|| {
+                        transfer_buffer(
+                            &self.device,
+                            u64::from(TILE_BYTES),
+                            "Direct3D predicated tile sampling",
+                        )
+                    });
+                    for (source, guard) in paths {
+                        self.encode_unaligned_buffer_copy(
+                            encoder,
+                            (source, 0),
+                            (page, 0),
+                            TILE_BYTES,
+                            guard.predicate(),
+                        )?;
+                    }
+                    // Unselected bytes are unobservable when the mapping is null.
+                    Some(page.clone())
+                }
+            };
             Some(self.decode_sparse_blocks(
                 encoder,
                 scratch,
@@ -1271,10 +1272,10 @@ impl Renderer {
                 span,
             )?)
         } else {
-            if let Some(source) = source.as_ref() {
+            for (source, guard) in &prepared {
                 self.decode_sparse_samples(
                     encoder,
-                    (source, &atlas.writable),
+                    (source, &atlas.writable, guard.predicate()),
                     plane,
                     tile,
                     origin,
@@ -1348,7 +1349,11 @@ impl Renderer {
     fn decode_sparse_samples(
         &mut self,
         encoder: &mut wgpu::CommandEncoder,
-        (source, atlas): (&wgpu::Buffer, &wgpu::TextureView),
+        (source, atlas, predicate): (
+            &wgpu::Buffer,
+            &wgpu::TextureView,
+            Option<&crate::graphics::modern::Predicate>,
+        ),
         plane: &Plane<'_>,
         tile: &TilePlane,
         origin: [u32; 4],
@@ -1382,7 +1387,8 @@ impl Renderer {
                         compilation_options: Default::default(),
                         cache: None,
                     })
-            });
+            })
+            .clone();
         let Rect {
             left,
             top,
@@ -1392,9 +1398,9 @@ impl Renderer {
         let width = right - left;
         let height = bottom - top;
         let mut pass = encoder.begin_compute_pass(&Default::default());
-        pass.set_pipeline(pipeline);
+        pass.set_pipeline(&pipeline);
         let layout = pipeline.get_bind_group_layout(0);
-        let mut dispatch = |offset, pitch, x, y, width: u32, height: u32| {
+        let mut dispatch = |offset, pitch, x, y, width: u32, height: u32| -> Result<()> {
             let constants = self
                 .device
                 .create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -1430,11 +1436,20 @@ impl Renderer {
                     },
                 ],
             });
+            let groups = [width.div_ceil(8), height.div_ceil(8), 1];
+            let indirect = predicate
+                .map(|predicate| self.guard_arguments(predicate, Arguments::Direct(&groups)))
+                .transpose()?;
             pass.set_bind_group(0, &group, &[]);
-            pass.dispatch_workgroups(width.div_ceil(8), height.div_ceil(8), 1);
+            if let Some(indirect) = &indirect {
+                pass.dispatch_workgroups_indirect(indirect, 0);
+            } else {
+                pass.dispatch_workgroups(groups[0], groups[1], 1);
+            }
+            Ok(())
         };
         if let Some((offset, pitch)) = tile_data_span(tile, 1, &span)? {
-            dispatch(offset, pitch.unwrap_or(0), 0, 0, width, height);
+            dispatch(offset, pitch.unwrap_or(0), 0, 0, width, height)?;
         } else {
             for y in top..bottom {
                 let mut x = left;
@@ -1442,7 +1457,7 @@ impl Renderer {
                     let (page, offset, available) = span(x, y)?;
                     let width = available.min(right - x);
                     if page == tile.index {
-                        dispatch(offset, 0, x - left, y - top, width, 1);
+                        dispatch(offset, 0, x - left, y - top, width, 1)?;
                     }
                     x += width;
                 }

@@ -140,7 +140,7 @@ fn direct3d10_exports_reject_bad_sdk_or_level_before_writing_outputs() {
                     .collect::<Vec<_>>();
                 host.store(132, &data);
                 Frame::X86 {
-                    stack_pointer: host.base + 128,
+                    stack_pointer: u32::try_from(host.base + 128).unwrap(),
                 }
             } else {
                 let integer = words[..4].try_into().unwrap();

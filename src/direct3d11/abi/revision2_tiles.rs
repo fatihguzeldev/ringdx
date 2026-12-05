@@ -209,7 +209,7 @@ impl Process {
         let (region_count, range_count) = (args.u32(1), args.u32(5));
         if region_count == 0
             || range_count == 0
-            || region_count != 1 && (args[2] == 0 || args[3] == 0)
+            || region_count != 1 && args[2] == 0
             || range_count != 1 && args[8] == 0
         {
             return Err(Error::INVALID_ARGUMENT);
@@ -217,6 +217,14 @@ impl Process {
         let count_bytes = array_bytes(region_count, 16)?;
         let coords = optional_array(host, args[2], count_bytes)?;
         let shapes = optional_array(host, args[3], count_bytes)?;
+        let default_region = TileRegion {
+            tiles: if coords.is_some() {
+                1
+            } else {
+                layout.total_tiles()
+            },
+            box_size: None,
+        };
         let mut regions = Vec::new();
         regions
             .try_reserve_exact(region_count as usize)
@@ -227,13 +235,9 @@ impl Process {
                 || coordinate([0; 16]),
                 |bytes| coordinate(bytes[index * 16..index * 16 + 16].try_into().unwrap()),
             );
-            let region = shapes.as_ref().map_or(
-                TileRegion {
-                    tiles: layout.total_tiles(),
-                    box_size: None,
-                },
-                |bytes| tile_region(bytes[index * 16..index * 16 + 16].try_into().unwrap()),
-            );
+            let region = shapes.as_ref().map_or(default_region, |bytes| {
+                tile_region(bytes[index * 16..index * 16 + 16].try_into().unwrap())
+            });
             let count = layout
                 .region(start, region, true)
                 .ok_or(Error::INVALID_ARGUMENT)?

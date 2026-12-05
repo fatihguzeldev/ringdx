@@ -2,6 +2,104 @@ use super::*;
 use crate::direct3d11::{BufferBind, BufferDesc, BufferUsage};
 
 #[test]
+fn tile_mapping_coordinates_default_to_single_tiles_when_sizes_are_null() {
+    use crate::graphics::tiled::TILE_BYTES;
+
+    struct TileBackend;
+    impl Renderer for TileBackend {
+        fn tiled_resources_tier(&self) -> u32 {
+            2
+        }
+        fn draw(&mut self, _: Draw<'_>) -> std::result::Result<(), RenderError> {
+            unreachable!()
+        }
+        fn clear(&mut self, _: Clear<'_>) -> std::result::Result<(), RenderError> {
+            unreachable!()
+        }
+    }
+
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let factory = factory();
+        let device = Device::new(factory.enum_adapter(0).unwrap(), &TileBackend);
+        let mut process = Process::new(factory);
+        let mut renderer = TileBackend;
+        let mut host = Guest::new(width);
+        let device_out = host.base + 32;
+        let context_out = host.base + 48;
+        let tiled_out = host.base + 64;
+        let pool_out = host.base + 80;
+        process
+            .output(
+                &mut host,
+                device_out,
+                Object::Device(device),
+                Interface::Device2,
+            )
+            .unwrap();
+        let device = memory::pointer(&host, device_out).unwrap();
+        macro_rules! call {
+            ($object:expr, $slot:expr, $args:expr) => {
+                ready(process.invoke(&mut host, &mut renderer, $object, $slot, $args))
+            };
+        }
+        call!(device, 50, &[context_out]).unwrap();
+        let context = memory::pointer(&host, context_out).unwrap();
+        let tiled_desc = [3 * TILE_BYTES, 0, 0, 0, 0x40000, 0]
+            .map(u32::to_le_bytes)
+            .concat();
+        let tiled_desc = host.store(128, &tiled_desc);
+        let pool_desc = [3 * TILE_BYTES, 0, 0, 0, 0x20000, 0]
+            .map(u32::to_le_bytes)
+            .concat();
+        let pool_desc = host.store(160, &pool_desc);
+        call!(device, 3, &[tiled_desc, 0, tiled_out]).unwrap();
+        call!(device, 3, &[pool_desc, 0, pool_out]).unwrap();
+        let tiled = memory::pointer(&host, tiled_out).unwrap();
+        let pool = memory::pointer(&host, pool_out).unwrap();
+        let coordinates = [0u32, 0, 0, 0, 2, 0, 0, 0].map(u32::to_le_bytes).concat();
+        let coordinates = host.store(192, &coordinates);
+        let offsets = host.store(240, &1u32.to_le_bytes());
+        let arguments = [tiled, 2, coordinates, 0, pool, 1, 0, offsets, 0, 0];
+        call!(context, 134, &arguments).unwrap();
+        let Object::Buffer(buffer) = process.get(&host, tiled, Interface::Buffer).unwrap() else {
+            unreachable!()
+        };
+        let tiles = buffer.1.memory.tiled_resource().unwrap();
+        assert!(
+            tiles
+                .accesses(0)
+                .into_iter()
+                .next()
+                .unwrap()
+                .memory
+                .is_some()
+        );
+        assert!(
+            tiles
+                .accesses(1)
+                .into_iter()
+                .next()
+                .unwrap()
+                .memory
+                .is_none()
+        );
+        assert!(
+            tiles
+                .accesses(2)
+                .into_iter()
+                .next()
+                .unwrap()
+                .memory
+                .is_some()
+        );
+        assert_eq!(
+            call!(context, 134, &[tiled, 2, 0, 0, pool, 1, 0, offsets, 0, 0]),
+            Err(Error::INVALID_ARGUMENT)
+        );
+    }
+}
+
+#[test]
 fn annotations_skip_guest_memory_when_disabled_and_replay_in_order() {
     use crate::graphics::CommandAnnotation;
 

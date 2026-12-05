@@ -1,12 +1,13 @@
 pub(super) mod directory;
 
-use super::{Renderer, Resident, Result, predication::Arguments};
+use super::{Renderer, Resident, Result};
 use crate::graphics::{
     GpuPredicate, Image, Rect, RenderError, compressed,
     modern::{BufferMemory, Predicate},
     tiled::{TILE_BYTES, TileAccesses, TileBufferCopy, TileImage},
 };
 use std::{collections::HashMap, rc::Rc};
+use wgpu::util::DeviceExt;
 
 enum Endpoint {
     Tiled(TileImage),
@@ -100,29 +101,105 @@ impl TileGuards {
         if let Some(combined) = self.combined.get(&key) {
             return Ok(TileGuard::Test(combined.clone()));
         }
-        let mut pending = others.into_iter();
-        let (_, first) = pending.next().unwrap();
-        let mut guarded = renderer.guard_arguments(first, Arguments::Direct(&[1]))?;
-        for (_, test) in pending {
-            guarded = renderer.guard_arguments(
-                test,
-                Arguments::Indirect {
-                    buffer: &guarded,
-                    offset: 0,
-                    count: 1,
-                },
-            )?;
-        }
+        let rejected = renderer.reduce_tile_predicates(others.into_iter().map(|(_, test)| test))?;
         self.combined
             .try_reserve(1)
             .map_err(|_| RenderError::OutOfMemory)?;
         let predicate = Predicate {
-            scope: renderer.adopt_buffer_memory(guarded, 4)?,
-            value: false,
+            scope: renderer.adopt_buffer_memory(rejected, 4)?,
+            value: true,
             result: GpuPredicate::default(),
         };
         self.combined.insert(key, predicate.clone());
         Ok(TileGuard::Test(predicate))
+    }
+}
+
+impl Renderer {
+    fn reduce_tile_predicates<'a>(
+        &mut self,
+        tests: impl ExactSizeIterator<Item = &'a Predicate>,
+    ) -> Result<wgpu::Buffer> {
+        let count = u32::try_from(tests.len()).map_err(|_| RenderError::Unsupported)?;
+        let bytes = u64::from(count) * 4;
+        let groups = count.div_ceil(64);
+        if bytes > self.limits.max_storage_buffer_binding_size
+            || bytes > self.limits.max_buffer_size
+            || groups > self.limits.max_compute_workgroups_per_dimension
+        {
+            return Err(RenderError::Unsupported);
+        }
+        self.flush()?;
+        let values = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("Direct3D tile predicate values"),
+            size: bytes,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let rejection = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("Direct3D tile predicate rejection"),
+            size: 4,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        });
+        let mut expected = Vec::new();
+        expected
+            .try_reserve_exact(count as usize)
+            .map_err(|_| RenderError::OutOfMemory)?;
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        for (index, test) in tests.enumerate() {
+            let (scope, sense) = test.gpu_scope();
+            let scope = self.realize_buffer_memory(scope)?;
+            encoder.copy_buffer_to_buffer(&scope, 0, &values, index as u64 * 4, 4);
+            expected.push(u32::from(sense));
+        }
+        let expected = self
+            .device
+            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("Direct3D tile predicate senses"),
+                contents: bytemuck::cast_slice(&expected),
+                usage: wgpu::BufferUsages::STORAGE,
+            });
+        let pipeline = self.tile_predicate_reduce.get_or_insert_with(|| {
+            let module = self
+                .device
+                .create_shader_module(wgpu::include_wgsl!("tiled/predicate.wgsl"));
+            self.device
+                .create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                    label: Some("Direct3D combined tile predicate"),
+                    layout: None,
+                    module: &module,
+                    entry_point: Some("reject"),
+                    compilation_options: Default::default(),
+                    cache: None,
+                })
+        });
+        let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Direct3D combined tile predicate buffers"),
+            layout: &pipeline.get_bind_group_layout(0),
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: values.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: expected.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: rejection.as_entire_binding(),
+                },
+            ],
+        });
+        {
+            let mut pass = encoder.begin_compute_pass(&Default::default());
+            pass.set_pipeline(pipeline);
+            pass.set_bind_group(0, &group, &[]);
+            pass.dispatch_workgroups(groups, 1, 1);
+        }
+        self.queue.submit([encoder.finish()]);
+        Ok(rejection)
     }
 }
 

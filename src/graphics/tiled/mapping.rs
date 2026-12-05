@@ -695,7 +695,7 @@ mod tests {
         let source = resource();
         let destination = resource();
         let pool = TilePool::new(2 * u64::from(TILE_BYTES)).unwrap();
-        let region = |resource: &TileMemory, [x, y, z], tiles, box_size| {
+        let region = |resource: &TileMemory, [x, y, z]: [u32; 3], tiles, box_size| {
             resource
                 .layout()
                 .region(

@@ -7,9 +7,27 @@ async function run() {
   const params = new URLSearchParams(location.search);
   const warm = Number(params.get("warm"));
   const samples = Number(params.get("samples"));
-  const adapter = await navigator.gpu.requestAdapter();
-  if (!adapter) throw Error("no WebGPU adapter");
-  const probe = await setup(document.querySelector("#ring"));
+  const requestDevice = GPUAdapter.prototype.requestDevice;
+  const errors = [];
+  let adapter, features;
+  const limits = {};
+  GPUAdapter.prototype.requestDevice = async function (...args) {
+    const device = await requestDevice.apply(this, args);
+    const { vendor, architecture, description } = this.info;
+    adapter = { vendor, architecture, description };
+    features = [...device.features];
+    for (const name in device.limits) {
+      if (typeof device.limits[name] === "number") limits[name] = device.limits[name];
+    }
+    device.addEventListener("uncapturederror", ({ error }) => errors.push(error.message));
+    return device;
+  };
+  let probe;
+  try {
+    probe = await setup(document.querySelector("#ring"));
+  } finally {
+    GPUAdapter.prototype.requestDevice = requestDevice;
+  }
   const methods = [
     [GPUCommandEncoder.prototype, "insertDebugMarker"],
     [GPUQueue.prototype, "submit"],
@@ -56,8 +74,8 @@ async function run() {
       scenarios.push(await scenario(name,
         () => probe.measure_d3d11_2_guest(workload, clock),
         ([,,, guestLabelReads, readbacks], result) => {
-          if (workload < 3 && result.mapRequests !== 0)
-            throw Error(`${name}: unexpected explicit map`);
+          if (result.mapRequests !== Number(workload === 3))
+            throw Error(`${name}: unexpected map count ${result.mapRequests}`);
           if (workload === 0 && (guestLabelReads || result.markers || result.submissions))
             throw Error(`disabled annotations issued work: ${JSON.stringify(result)}`);
           if (workload === 1 && (result.markers !== 10000 || result.submissions !== 1 ||
@@ -78,7 +96,8 @@ async function run() {
           }));
       }
     }
-    return { browser: navigator.userAgent, adapter: adapter.info, timingFields, scenarios };
+    if (errors.length) throw Error(errors.join("\n"));
+    return { browser: navigator.userAgent, adapter, features, limits, timingFields, scenarios };
   } finally {
     for (const undo of restore) undo();
     probe.free();

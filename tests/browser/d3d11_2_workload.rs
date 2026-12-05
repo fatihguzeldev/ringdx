@@ -109,13 +109,19 @@ impl Probe {
         call!(immediate, 0, &[256, 64]);
         let context = host.inner.pointer(64).map_err(js)?;
         host.inner.memory[400..410].copy_from_slice(bytemuck::bytes_of(&[100u16, 114, 97, 119, 0]));
-        let mut buffers = [0, 0];
+        let mut default_uav = None;
         if workload == 3 {
-            for (index, (usage, access)) in [(0, 0x30000), (3, 0x20000)].into_iter().enumerate() {
-                host.inner.words(320, &[256, usage, 0, access, 0, 0]);
-                call!(device, DeviceMethod::CreateBuffer as u32, &[320, 0, 96]);
-                buffers[index] = host.inner.pointer(96).map_err(js)?;
-            }
+            host.inner.words(320, &[256, 0, 0x80, 0x30000, 0, 0]);
+            call!(device, DeviceMethod::CreateBuffer as u32, &[320, 0, 96]);
+            let buffer = host.inner.pointer(96).map_err(js)?;
+            host.inner.words(344, &[42, 1, 0, 32, 0]);
+            call!(
+                device,
+                DeviceMethod::CreateUnorderedAccessView as u32,
+                &[buffer, 344, 104]
+            );
+            default_uav = Some((buffer, host.inner.pointer(104).map_err(js)?));
+            host.inner.words(384, &[0x6c6c_6c6c; 4]);
         }
         let before = renderer.statistics().readbacks;
         let start = revision2_workload_time(clock)?;
@@ -135,24 +141,21 @@ impl Probe {
                 }
             }
             3 => {
-                let [buffer, staging] = buffers;
+                let (buffer, view) = default_uav.unwrap();
                 call!(context, ContextMethod::Map as u32, &[buffer, 0, 2, 0, 464]);
                 let mapped = host.inner.pointer(464).map_err(js)? as usize;
                 host.inner.memory[mapped..mapped + 256].fill(0xa7);
                 call!(context, ContextMethod::Unmap as u32, &[buffer, 0]);
                 call!(
                     context,
-                    ContextMethod::CopyResource as u32,
-                    &[staging, buffer]
-                );
-                call!(
-                    context,
-                    ContextMethod::CopyResource as u32,
-                    &[buffer, staging]
+                    ContextMethod::ClearUnorderedAccessViewUint as u32,
+                    &[view, 384]
                 );
                 call!(context, ContextMethod::Map as u32, &[buffer, 0, 1, 0, 464]);
                 let mapped = host.inner.pointer(464).map_err(js)? as usize;
-                if host.inner.memory[mapped..mapped + 256] != [0xa7; 256] {
+                if host.inner.memory[mapped..mapped + 128] != [0x6c; 128]
+                    || host.inner.memory[mapped + 128..mapped + 256] != [0xa7; 128]
+                {
                     return Err(js("Default-buffer Map lost the staged bytes"));
                 }
                 call!(context, ContextMethod::Unmap as u32, &[buffer, 0]);
@@ -165,7 +168,7 @@ impl Probe {
         renderer.wait().await.map_err(js)?;
         let completed = revision2_workload_time(clock)?;
         let reads = renderer.statistics().readbacks - before;
-        if (host.label_reads.get() != 0) != host.markers || reads > u64::from(workload == 3) {
+        if (host.label_reads.get() != 0) != host.markers || reads != u64::from(workload == 3) {
             return Err(js("11.2 workload issued unexpected guest or GPU reads"));
         }
         process.retire(&mut host);

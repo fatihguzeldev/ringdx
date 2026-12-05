@@ -1,12 +1,13 @@
 use super::{Copy, Renderer, Result};
 use crate::graphics::{
     RenderError,
-    modern::Predicate,
     tiled::{TILE_BYTES, TileMemory},
 };
-use crate::webgpu::tiled::{TileGuard, TileGuards};
+use crate::webgpu::tiled::{
+    TileGuard, TileGuards,
+    directory::{Directory, Edit},
+};
 use std::collections::HashMap;
-use wgpu::util::DeviceExt;
 
 pub(super) const ADDRESS_FLAG: u32 = 1 << 31;
 const TILE_WIDTH: u64 = TILE_BYTES as u64;
@@ -20,10 +21,9 @@ pub(super) struct View<'a> {
     pub(super) bounds: [u32; 4],
 }
 
-struct Mapping {
-    entry: u32,
-    word: u32,
-    predicates: Vec<Predicate>,
+pub(super) struct Table {
+    pub(super) directory: Directory,
+    pub(super) offset: u64,
 }
 
 pub(super) fn capture(
@@ -32,7 +32,7 @@ pub(super) fn capture(
     bytes: &mut u64,
     copies: &mut Vec<Copy>,
     bounds: &mut [[u32; 4]],
-) -> Result<()> {
+) -> Result<Table> {
     let mut table_words = 0usize;
     let mut tables = HashMap::new();
     let mut windows = Vec::new();
@@ -64,6 +64,7 @@ pub(super) fn capture(
     *bytes += table_words as u64 * 4;
     let mut physical = HashMap::new();
     let mut conditional = Vec::new();
+    let mut guards = TileGuards::default();
     for (tiles, window, table_base) in windows {
         for tile in tiles.mapped_indices(window.clone()) {
             let entry = table_base + (tile - window.start) as usize;
@@ -71,6 +72,10 @@ pub(super) fn capture(
                 let Some(memory) = access.memory else {
                     continue;
                 };
+                let guard = guards.evaluate(renderer, access.predicates.iter())?;
+                if matches!(guard, TileGuard::Skip) {
+                    continue;
+                }
                 let word = match physical.get(&memory.id()) {
                     Some(&word) => word,
                     None => {
@@ -92,89 +97,23 @@ pub(super) fn capture(
                         word
                     }
                 };
-                if access.predicates.is_empty() {
-                    table[entry] = word;
-                } else {
+                if let TileGuard::Test(predicate) = guard {
                     conditional
                         .try_reserve(1)
                         .map_err(|_| RenderError::OutOfMemory)?;
-                    conditional.push(Mapping {
-                        entry: u32::try_from(entry).map_err(|_| RenderError::Unsupported)?,
-                        word,
-                        predicates: access.predicates,
+                    conditional.push(Edit {
+                        word: u32::try_from(entry).map_err(|_| RenderError::Unsupported)?,
+                        value: word,
+                        predicate,
                     });
+                } else {
+                    table[entry] = word;
                 }
             }
         }
     }
-    let source = upload_table(renderer, &table, &conditional)?;
-    copies
-        .try_reserve(1)
-        .map_err(|_| RenderError::OutOfMemory)?;
-    copies.push(Copy {
-        source,
-        offset: 0,
-        destination: table_offset,
-        size: table_words as u64 * 4,
-    });
-    Ok(())
-}
-
-fn upload_table(
-    renderer: &mut Renderer,
-    table: &[u32],
-    mappings: &[Mapping],
-) -> Result<wgpu::Buffer> {
-    let table = renderer
-        .device
-        .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("Direct3D tiled buffer SRV address table"),
-            contents: bytemuck::cast_slice(table),
-            usage: wgpu::BufferUsages::STORAGE
-                | wgpu::BufferUsages::COPY_SRC
-                | wgpu::BufferUsages::COPY_DST,
-        });
-    if mappings.is_empty() {
-        return Ok(table);
-    }
-    let words: Vec<_> = mappings.iter().map(|mapping| mapping.word).collect();
-    let selected = renderer
-        .device
-        .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("Direct3D conditional tiled SRV addresses"),
-            contents: bytemuck::cast_slice(&words),
-            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
-        });
-    let mut guards = TileGuards::default();
-    let mut encoder = renderer.device.create_command_encoder(&Default::default());
-    for (index, mapping) in mappings.iter().enumerate() {
-        let guard = guards.evaluate(renderer, mapping.predicates.iter())?;
-        if matches!(guard, TileGuard::Skip) {
-            continue;
-        }
-        let input = u32::try_from(index * 4).map_err(|_| RenderError::Unsupported)?;
-        let output = mapping
-            .entry
-            .checked_mul(4)
-            .ok_or(RenderError::Unsupported)?;
-        if let Some(predicate) = guard.predicate() {
-            renderer.encode_unaligned_buffer_copy(
-                &mut encoder,
-                (&selected, input),
-                (&table, output),
-                4,
-                Some(predicate),
-            )?;
-        } else {
-            encoder.copy_buffer_to_buffer(
-                &selected,
-                u64::from(input),
-                &table,
-                u64::from(output),
-                4,
-            );
-        }
-    }
-    renderer.queue.submit([encoder.finish()]);
-    Ok(table)
+    Ok(Table {
+        directory: Directory::prepare(renderer, &table, conditional)?,
+        offset: table_offset,
+    })
 }

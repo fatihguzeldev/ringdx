@@ -17,6 +17,7 @@ pub(in crate::webgpu) struct Arena {
     backing: Backing,
     size: u64,
     copies: Vec<Copy>,
+    directory: Option<sparse::Table>,
 }
 
 enum Backing {
@@ -161,6 +162,17 @@ impl Arena {
     }
 
     pub(in crate::webgpu) fn gather(&self, encoder: &mut wgpu::CommandEncoder) {
+        if let (Some(table), Backing::Texture(paged)) = (&self.directory, &self.backing) {
+            let entries = table.directory.resolve(encoder);
+            copy_buffer_words_to_pages(
+                encoder,
+                entries,
+                0,
+                &paged.texture,
+                table.offset,
+                entries.size(),
+            );
+        }
         for copy in &self.copies {
             match &self.backing {
                 Backing::Buffer(buffer) => encoder.copy_buffer_to_buffer(
@@ -306,9 +318,9 @@ impl Renderer {
             bytes = next;
         }
         let sparse = !sparse_views.is_empty();
-        if sparse {
-            sparse::capture(self, &sparse_views, &mut bytes, &mut copies, bounds)?;
-        }
+        let directory = sparse
+            .then(|| sparse::capture(self, &sparse_views, &mut bytes, &mut copies, bounds))
+            .transpose()?;
         let bytes = bytes.max(4);
         if CAPTURE_SRV_ARENA_BINDING >= self.limits.max_bindings_per_bind_group {
             return Err(RenderError::Unsupported);
@@ -360,6 +372,7 @@ impl Renderer {
                 backing: Backing::Texture(scratch.as_ref().unwrap().clone()),
                 size: bytes,
                 copies,
+                directory,
             });
         }
         let scratch = &mut self.compute.buffer_srvs[lane];
@@ -375,6 +388,7 @@ impl Renderer {
             backing: Backing::Buffer(scratch.as_ref().unwrap().clone()),
             size: bytes,
             copies,
+            directory: None,
         })
     }
 }

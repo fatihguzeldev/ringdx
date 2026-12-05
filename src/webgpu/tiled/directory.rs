@@ -26,6 +26,11 @@ impl Directory {
     pub fn prepare(renderer: &mut Renderer, words: &[u32], edits: Vec<Edit>) -> Result<Self> {
         let contents = bytemuck::cast_slice(words);
         let size = contents.len() as u64;
+        if size > renderer.limits.max_buffer_size
+            || (!edits.is_empty() && size > renderer.limits.max_storage_buffer_binding_size)
+        {
+            return Err(RenderError::Unsupported);
+        }
         let buffer = renderer
             .device
             .create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -149,6 +154,11 @@ impl Directory {
     }
 
     pub fn gather(&self, encoder: &mut wgpu::CommandEncoder, target: &wgpu::Buffer, offset: u64) {
+        let source = self.resolve(encoder);
+        encoder.copy_buffer_to_buffer(source, 0, target, offset, self.size);
+    }
+
+    pub fn resolve(&self, encoder: &mut wgpu::CommandEncoder) -> &wgpu::Buffer {
         if let Some((pipeline, updates)) = &self.updates {
             let mut pass = encoder.begin_compute_pass(&Default::default());
             pass.set_pipeline(pipeline);
@@ -158,6 +168,6 @@ impl Directory {
                 pass.dispatch_workgroups(x, y, 1);
             }
         }
-        encoder.copy_buffer_to_buffer(&self.buffer, 0, target, offset, self.size);
+        &self.buffer
     }
 }

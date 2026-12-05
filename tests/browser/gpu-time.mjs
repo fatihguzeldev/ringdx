@@ -2,7 +2,7 @@
 // including passes issued by the Rust bindings. Ordinary CPU timings use the
 // original prototype methods. Optional compute durations are reported separately.
 // Queue writes, buffer copies and inter-pass gaps are excluded.
-export function gpuTimers() {
+export function gpuTimers(maxPasses = 4) {
   const devices = new WeakMap();
   const encoders = new WeakMap();
   const requestDevice = GPUAdapter.prototype.requestDevice;
@@ -17,13 +17,13 @@ export function gpuTimers() {
       requiredFeatures,
     });
     devices.set(device, {
-      query: device.createQuerySet({ type: "timestamp", count: 8 }),
+      query: device.createQuerySet({ type: "timestamp", count: maxPasses * 2 }),
       resolve: device.createBuffer({
-        size: 64,
+        size: maxPasses * 16,
         usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC,
       }),
       read: device.createBuffer({
-        size: 64,
+        size: maxPasses * 16,
         usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
       }),
     });
@@ -33,7 +33,7 @@ export function gpuTimers() {
   const pass = GPUCommandEncoder.prototype.beginRenderPass;
   const compute = GPUCommandEncoder.prototype.beginComputePass;
   return async function timed(render, passLabel, extra) {
-    const kinds = [];
+    const passes = [];
     let device,
       count = 0;
     GPUDevice.prototype.createCommandEncoder = function (...args) {
@@ -46,7 +46,10 @@ export function gpuTimers() {
         pool = devices.get(owner);
       if (!pool || (passLabel && descriptor.label !== passLabel))
         return method.call(this, descriptor);
-      if ((device && owner !== device) || count + 2 > 8)
+      const frame = extra?.traceFrame?.();
+      if (extra?.traceFrame && frame == null)
+        return method.call(this, descriptor);
+      if ((device && owner !== device) || count + 2 > maxPasses * 2)
         throw Error("unexpected timed pass");
       device = owner;
       const timestampWrites = {
@@ -55,7 +58,7 @@ export function gpuTimers() {
         endOfPassWriteIndex: count + 1,
       };
       count += 2;
-      kinds.push(kind);
+      passes.push({ kind, frame, label: descriptor.label });
       return method.call(this, { ...descriptor, timestampWrites });
     }
     GPUCommandEncoder.prototype.beginRenderPass = function (descriptor) {
@@ -84,10 +87,17 @@ export function gpuTimers() {
     let ns = 0n, computeNs = 0n;
     for (let i = 0; i < count; i += 2) {
       const elapsed = stamps[i + 1] - stamps[i];
-      if (kinds[i / 2] === "compute") computeNs += elapsed;
+      if (passes[i / 2].kind === "compute") computeNs += elapsed;
       else ns += elapsed;
     }
     if (extra) extra.computeMs = Number(computeNs) / 1e6;
+    if (extra?.traceFrame) {
+      extra.passes = passes.map((pass, i) => ({
+        ...pass,
+        start: Number(stamps[2 * i] - stamps[0]) / 1e6,
+        end: Number(stamps[2 * i + 1] - stamps[0]) / 1e6,
+      }));
+    }
     pool.read.unmap();
     return Number(ns) / 1e6;
   };

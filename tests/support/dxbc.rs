@@ -1953,6 +1953,21 @@ pub fn sample_level_pixel_shader(level: f32) -> Vec<u8> {
 }
 
 #[allow(dead_code)]
+pub fn streaming_filter_pixel_shader() -> Vec<u8> {
+    #[rustfmt::skip]
+    let code = [
+        0x0300_1062, 0x0010_1032, 1, // dcl_input_ps linear v1.xy
+        0x0300_005a, 0x0010_6000, 2, // dcl_sampler s2
+        0x0400_1858, 0x0010_7000, 4, 0x5555, // dcl_resource_texture2d t4
+        0x0300_0065, 0x0010_20f2, 0, // dcl_output o0.xyzw
+        0x0b00_0048, 0x0010_20f2, 0, 0x0010_1e46, 1, // sample_l o0, v1, t4, s2, l(0)
+        0x0010_7e46, 4, 0x0010_6000, 2, 0x0000_4001, 0,
+        0x0100_003e,
+    ];
+    shader(0x50, &[("COLOR", 0, 1)], &[("SV_Target", 64, 0)], &code)
+}
+
+#[allow(dead_code)]
 pub fn sparse_feedback_pixel_shader(u: f32, minimum_lod: f32) -> Vec<u8> {
     sparse_feedback_pixel_shader_at(3, [u, 0.5, 0.], minimum_lod)
 }

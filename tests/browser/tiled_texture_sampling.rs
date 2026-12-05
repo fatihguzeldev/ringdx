@@ -9,7 +9,7 @@ impl Probe {
             },
             dxgi::{AdapterDesc, Factory},
             graphics::{
-                AddressMode, Cull, TypedFormat,
+                AddressMode, CompressedFormat, Cull, TypedFormat,
                 modern::{Filter, SamplerReduction, TextureAspect, VertexFormat, Viewport},
                 programmable::Assembly,
                 tiled::TILE_BYTES,
@@ -25,10 +25,7 @@ impl Probe {
         }
         let renderer = &mut self.renderer;
         let factory = Factory::new(vec![AdapterDesc::new(312)]).map_err(sample_error!())?;
-        let device = Device::new(
-            factory.enum_adapter(0).map_err(sample_error!())?,
-            renderer,
-        );
+        let device = Device::new(factory.enum_adapter(0).map_err(sample_error!())?, renderer);
         let context = device.immediate_context();
         let output_desc = Texture2DDesc {
             width: 1,
@@ -404,6 +401,91 @@ impl Probe {
                 .set_shader_resource(ShaderStage::Pixel, 4, Some(view))
                 .map_err(sample_error!())?;
             outputs.push(capture(renderer, expected)?);
+        }
+
+        let compressed_desc = Texture2DDesc {
+            width: 256,
+            height: 256,
+            format: PixelFormat::Compressed(CompressedFormat::Bc7Unorm),
+            bind: TextureBind::SHADER_RESOURCE,
+            ..output_desc
+        };
+        let mut sparse_blocks = device
+            .create_texture_2d(compressed_desc, None)
+            .map_err(sample_error!())?;
+        let dense_blocks = device
+            .create_texture_2d(compressed_desc, None)
+            .map_err(sample_error!())?;
+        device
+            .make_tiled_texture_2d(&mut sparse_blocks)
+            .map_err(sample_error!())?;
+        let block_pool = device
+            .create_tile_pool(BufferDesc {
+                byte_width: TILE_BYTES,
+                bind: BufferBind(0),
+                usage: BufferUsage::Default,
+            })
+            .map_err(sample_error!())?;
+        context
+            .execute_tile_command(
+                renderer,
+                &TileCommand::UpdateMappings {
+                    resource: TextureResource::Texture2D(sparse_blocks.clone()),
+                    pool: Some(block_pool),
+                    regions: vec![(start, one_tile)],
+                    ranges: vec![TileRange {
+                        count: 1,
+                        kind: TileRangeKind::Reuse { tile: 0 },
+                    }],
+                    no_overwrite: false,
+                },
+            )
+            .map_err(sample_error!())?;
+        let mode_blocks: [[u8; 16]; 8] = std::array::from_fn(|mode| {
+            let mut block = std::array::from_fn(|i| (29 + 67 * mode + 111 * i) as u8);
+            let marker = 1u8 << mode;
+            block[0] = (block[0] & !(marker - 1)) | marker;
+            block
+        });
+        let compressed = bytemuck::bytes_of(&mode_blocks)
+            .repeat(TILE_BYTES as usize / size_of_val(&mode_blocks));
+        context
+            .update_texture_2d(
+                renderer,
+                &sparse_blocks,
+                0,
+                None,
+                TextureData {
+                    bytes: &compressed,
+                    row_pitch: 64 * 16,
+                },
+            )
+            .map_err(sample_error!())?;
+        context
+            .copy_texture_2d(renderer, &dense_blocks, &sparse_blocks)
+            .map_err(sample_error!())?;
+        let block_view = device
+            .create_shader_resource_view(&dense_blocks, 0, 1)
+            .map_err(sample_error!())?;
+        context
+            .set_shader_resource(ShaderStage::Pixel, 4, Some(&block_view))
+            .map_err(sample_error!())?;
+        for (mode, block) in mode_blocks.iter().enumerate() {
+            let [x, y] = [mode % 4, (mode + 1) % 4];
+            let pixel = device
+                .create_pixel_shader(&modern_shader_bytes::load_pixel_shader(
+                    3,
+                    [(4 * mode + x) as u32, y as u32, 0, 0],
+                ))
+                .map_err(sample_error!())?;
+            context
+                .set_pixel_shader(Some(&pixel))
+                .map_err(sample_error!())?;
+            let mut pixels = [0u8; 64];
+            bcdec_rs::bc7(block, &mut pixels, 16);
+            let at = 16 * y + 4 * x;
+            let [r, g, b, a] = pixels[at..at + 4].try_into().unwrap();
+            outputs.push(capture(renderer, [b, g, r, a])?);
         }
         if renderer.statistics().readbacks != readbacks {
             return Err(js("sparse texture sampling or predication used a readback"));

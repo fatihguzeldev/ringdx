@@ -45,7 +45,16 @@ impl<'a> AttachmentTransfers<'a> {
     ) -> Result<()> {
         for (image, surface, _) in &self.attachments {
             for slab in surface.slabs() {
-                encoder.clear_buffer(&slab.words, 0, None);
+                let top = self.region.top.max(slab.first_row);
+                let bottom = self.region.bottom.min(slab.first_row + slab.rows);
+                if top < bottom {
+                    let pitch = slab.words.size() / u64::from(slab.rows);
+                    encoder.clear_buffer(
+                        &slab.words,
+                        pitch * u64::from(top - slab.first_row),
+                        Some(pitch * u64::from(bottom - top)),
+                    );
+                }
             }
             renderer.transfer_tiled_attachment(
                 (image, surface, self.region),

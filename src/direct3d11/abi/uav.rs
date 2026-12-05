@@ -126,7 +126,7 @@ impl Process {
                 self.output(host, args[0], Object::Buffer(resource), Interface::Resource)?;
                 Ok(0)
             }
-            8 => {
+            8 | 9 => {
                 args.count(1)?;
                 let raw = format.is_none() && resource.layout() == Some(BufferLayout::Raw);
                 let format = format
@@ -148,11 +148,12 @@ impl Process {
                     flags,
                     0,
                 ];
-                let mut bytes = [0; 24];
+                let mut bytes = [0; 28];
                 for (slot, word) in bytes.chunks_exact_mut(4).zip(words) {
                     slot.copy_from_slice(&word.to_le_bytes());
                 }
-                memory::bytes(host, args[0], &bytes[..if uav { 20 } else { 24 }])
+                let size = if uav { 20 } else { 24 } + if slot == 9 { 4 } else { 0 };
+                memory::bytes(host, args[0], &bytes[..size])
             }
             _ => Err(NOT_IMPLEMENTED),
         }

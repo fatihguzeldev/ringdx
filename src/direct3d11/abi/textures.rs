@@ -1,18 +1,18 @@
 use super::{
     DeviceMethod, Error, Host, Interface, Object, Process, Result,
-    invoke::{decode_usage, encode_usage},
+    invoke::{decode_cpu_access, decode_usage, encode_cpu_access, encode_usage},
     memory::{self, Arguments},
 };
 use crate::{
     direct3d11::{
-        AttachmentState, BufferUsage, DepthTextureFormat, Device, Texture1DDesc, Texture2D,
-        Texture2DDesc, Texture3DDesc, TextureBind, TextureData, TextureResource, TextureStorage,
-        TextureUsage, VolumeData, queries,
+        AttachmentState, BufferUsage, CpuAccess, DepthTextureFormat, Device, Texture1DDesc,
+        Texture2D, Texture2DDesc, Texture3DDesc, TextureBind, TextureData, TextureResource,
+        TextureStorage, TextureUsage, VolumeData, queries,
         sharing::{RESTRICTED_CONTENT, SHARED_RESOURCE_RESTRICTIONS, ShareKind, ShareRestrictions},
-        texture::ColorFamily,
+        texture::{ColorFamily, TextureLayout},
     },
     graphics::{
-        PixelFormat,
+        PixelFormat, VideoView,
         modern::{DepthReadOnly, SamplePattern, TextureAspect, TextureDimension},
     },
 };
@@ -25,6 +25,7 @@ const SHARED_KEYED_MUTEX: u32 = 0x100;
 const GDI_COMPATIBLE: u32 = 0x200;
 const SHARED_NTHANDLE: u32 = 0x800;
 const NT_KEYED: u32 = SHARED_NTHANDLE | SHARED_KEYED_MUTEX;
+const HW_PROTECTED: u32 = 0x80000;
 
 impl Process {
     pub(super) fn create_texture(
@@ -34,13 +35,43 @@ impl Process {
         method: DeviceMethod,
         args: Arguments<'_>,
     ) -> Result<u64> {
+        self.create_versioned_texture(host, device, method, None, args)
+    }
+
+    pub(super) fn create_versioned_texture(
+        &mut self,
+        host: &mut impl Host,
+        device: &Device,
+        method: DeviceMethod,
+        interface: Option<Interface>,
+        args: Arguments<'_>,
+    ) -> Result<u64> {
         args.count(3)?;
+        let (layout, access) = versioned_texture_fields(host, device, interface, args[0])?;
         let descriptor = match method {
             DeviceMethod::CreateTexture1D => read_1d(host, args[0])?,
-            DeviceMethod::CreateTexture2D => Descriptor::Two(read_2d(host, args[0])?),
-            DeviceMethod::CreateTexture3D => read_3d(host, args[0])?,
+            DeviceMethod::CreateTexture2D => {
+                Descriptor::Two(read_2d(host, args[0], access.is_some())?)
+            }
+            DeviceMethod::CreateTexture3D => read_3d(host, args[0], access.is_some())?,
             _ => unreachable!(),
         };
+        if layout == TextureLayout::RowMajor {
+            let (misc, bind, usage, samples) = descriptor.options();
+            let one_subresource = match &descriptor {
+                Descriptor::Two(two) => two.desc.mip_levels == 1 && two.layers == 1,
+                Descriptor::Three(desc, ..) => desc.mip_levels == 1,
+                Descriptor::One(..) => false,
+            };
+            if !one_subresource
+                || usage != TextureUsage::Default
+                || bind.0 != 0
+                || samples != 1
+                || misc & 4 != 0
+            {
+                return Err(Error::INVALID_ARGUMENT);
+            }
+        }
         let depth_family = descriptor.depth_family();
         let staging_depth = depth_family.is_some() && descriptor.is_staging();
         if args[1] != 0 && depth_family.is_some() && !staging_depth {
@@ -89,13 +120,17 @@ impl Process {
                         pattern,
                     )?;
                     if let TextureStorage::Owned(allocation) = &mut texture.storage {
-                        Rc::get_mut(allocation).unwrap().guest_resource_clamp = resource_clamp;
+                        let allocation = Rc::get_mut(allocation).unwrap();
+                        allocation.guest_resource_clamp = resource_clamp;
+                        allocation.layout = layout;
+                        allocation.default_cpu_access = access;
                     }
                     return self.publish_created_texture(
                         host,
                         args[2],
                         Object::Texture2D(texture),
                         sharing,
+                        interface,
                     );
                 }
                 let rows = initial.as_ref().map(rows);
@@ -143,10 +178,12 @@ impl Process {
         let allocation = Rc::get_mut(allocation).unwrap();
         allocation.guest_generate_mips = Some(generate_mips);
         allocation.guest_resource_clamp = resource_clamp;
+        allocation.layout = layout;
+        allocation.default_cpu_access = access;
         allocation.gdi_compatible = gdi_compatible;
         allocation.set_color_family(family);
         allocation.typeless_depth = depth_family;
-        self.publish_created_texture(host, args[2], texture, sharing)
+        self.publish_created_texture(host, args[2], texture, sharing, interface)
     }
 
     fn publish_created_texture(
@@ -155,6 +192,7 @@ impl Process {
         address: u64,
         mut object: Object,
         sharing: u32,
+        interface: Option<Interface>,
     ) -> Result<u64> {
         if sharing != 0 {
             let Object::Texture2D(texture) = &mut object else {
@@ -172,19 +210,20 @@ impl Process {
                 address != 0,
             )?;
         }
-        self.publish_texture(host, address, object)
+        self.publish_texture_interface(host, address, object, interface)
     }
 
-    fn publish_texture(
+    fn publish_texture_interface(
         &mut self,
         host: &mut impl Host,
         address: u64,
         object: Object,
+        interface: Option<Interface>,
     ) -> Result<u64> {
         if address == 0 {
             return Ok(1);
         }
-        let interface = object.primary();
+        let interface = interface.unwrap_or_else(|| object.primary());
         self.output(host, address, object, interface)?;
         Ok(0)
     }
@@ -196,9 +235,23 @@ impl Process {
         method: DeviceMethod,
         args: Arguments<'_>,
     ) -> Result<u64> {
+        self.create_versioned_texture_view(host, device, method, None, args)
+    }
+
+    pub(super) fn create_versioned_texture_view(
+        &mut self,
+        host: &mut impl Host,
+        device: &Device,
+        method: DeviceMethod,
+        interface: Option<Interface>,
+        args: Arguments<'_>,
+    ) -> Result<u64> {
         args.count(3)?;
         let resource = self.get(host, args[0], Interface::Resource)?;
         let desc = args[1];
+        if interface.is_some() && desc != 0 {
+            validate_view_plane(host, desc, method, &resource)?;
+        }
         let object = match (method, resource) {
             (
                 DeviceMethod::CreateShaderResourceView | DeviceMethod::CreateUnorderedAccessView,
@@ -386,7 +439,7 @@ impl Process {
             }
             _ => return Err(Error::UNSUPPORTED),
         };
-        self.publish_texture(host, args[2], object)
+        self.publish_texture_interface(host, args[2], object, interface)
     }
 
     pub(super) fn texture_call(
@@ -410,7 +463,7 @@ impl Process {
                 self.output(host, args[0], object, Interface::Resource)?;
                 Ok(0)
             }
-            (Object::TextureUav(view), 8) => {
+            (Object::TextureUav(view), 8 | 9) => {
                 args.count(1)?;
                 let dimension = view.dimension();
                 let (base, count) =
@@ -425,8 +478,14 @@ impl Process {
                     view.mip_slice(),
                     base,
                     count,
+                    0,
                 ];
-                memory::bytes(host, args[0], &words.map(u32::to_le_bytes).concat())
+                let plane = if slot == 9 {
+                    view_plane(&view.resource(), words[0], VideoView::UnorderedAccess)?
+                } else {
+                    0
+                };
+                write_view_desc(host, args[0], words, 5, slot == 9, false, plane)
             }
             (Object::Texture2D(texture), 3) => self.child_device(host, args, texture.device()),
             (Object::Texture2D(texture), 7) => {
@@ -443,10 +502,19 @@ impl Process {
                     .to_le_bytes(),
                 )
             }
-            (Object::Texture2D(texture), 10) => {
+            (Object::Texture2D(texture), 10 | 11) => {
                 args.count(1)?;
                 let desc = texture.desc();
-                let (usage, access) = encode_usage(buffer_usage(desc.usage));
+                let (usage, mut access) = encode_usage(buffer_usage(desc.usage));
+                let layout = match &texture.storage {
+                    TextureStorage::Owned(allocation) => {
+                        if let Some(cpu) = allocation.default_cpu_access {
+                            access = encode_cpu_access(cpu);
+                        }
+                        allocation.layout
+                    }
+                    _ => TextureLayout::Undefined,
+                };
                 let format = match texture.typeless_depth_format() {
                     Some(format) => format as u32,
                     None => texture
@@ -478,7 +546,7 @@ impl Process {
                         }
                         _ => 0,
                     };
-                let fields = if matches!(
+                let mut fields = if matches!(
                     texture.dimension(),
                     TextureDimension::D1 | TextureDimension::D1Array
                 ) {
@@ -507,6 +575,9 @@ impl Process {
                         misc,
                     ]
                 };
+                if slot == 11 {
+                    fields.push(layout as u32);
+                }
                 memory::bytes(
                     host,
                     args[0],
@@ -521,10 +592,13 @@ impl Process {
                 args.count(1)?;
                 memory::bytes(host, args[0], &4u32.to_le_bytes())
             }
-            (Object::Texture3D(texture), 10) => {
+            (Object::Texture3D(texture), 10 | 11) => {
                 args.count(1)?;
                 let desc = texture.desc();
-                let (usage, access) = encode_usage(buffer_usage(desc.usage));
+                let (usage, mut access) = encode_usage(buffer_usage(desc.usage));
+                if let Some(cpu) = texture.1.default_cpu_access {
+                    access = encode_cpu_access(cpu);
+                }
                 let fields = [
                     desc.width,
                     desc.height,
@@ -540,8 +614,17 @@ impl Process {
                     access,
                     (u32::from(texture.1.guest_generate_mips == Some(true)) * GENERATE_MIPS)
                         | (u32::from(texture.1.guest_resource_clamp) * RESOURCE_CLAMP),
+                    texture.1.layout as u32,
                 ];
-                memory::bytes(host, args[0], &fields.map(u32::to_le_bytes).concat())
+                let fields = &fields[..if slot == 11 { 10 } else { 9 }];
+                memory::bytes(
+                    host,
+                    args[0],
+                    &fields
+                        .iter()
+                        .flat_map(|word| word.to_le_bytes())
+                        .collect::<Vec<_>>(),
+                )
             }
             (Object::RenderTarget(view), 3) => self.child_device(host, args, view.device()),
             (Object::DepthStencil(view), 3) => self.child_device(host, args, view.device()),
@@ -556,7 +639,7 @@ impl Process {
                 };
                 self.texture_resource(host, args, object)
             }
-            (Object::RenderTarget(view), 8) => {
+            (Object::RenderTarget(view), 8 | 9) => {
                 args.count(1)?;
                 if let Some(buffer) = view.1.buffer() {
                     let words = [
@@ -565,12 +648,19 @@ impl Process {
                         buffer.target.offset / buffer.format.bytes_per_pixel(),
                         buffer.image.width(),
                         0,
+                        0,
                     ];
-                    return memory::bytes(host, args[0], &words.map(u32::to_le_bytes).concat());
+                    return write_view_desc(host, args[0], words, 5, slot == 9, false, 0);
                 }
                 let (dimension, [a, b, c]) = attachment_words(&view.1, false);
-                let words = [raw_format(view.1.image().format())?, dimension, a, b, c];
-                memory::bytes(host, args[0], &words.map(u32::to_le_bytes).concat())
+                let format = raw_format(view.1.image().format())?;
+                let words = [format, dimension, a, b, c, 0];
+                let plane = if slot == 9 {
+                    view_plane(&view.resource(), format, VideoView::RenderTarget)?
+                } else {
+                    0
+                };
+                write_view_desc(host, args[0], words, 5, slot == 9, false, plane)
             }
             (Object::DepthStencil(view), 7) => {
                 self.texture_resource(host, args, Object::Texture2D(view.resource()))
@@ -588,7 +678,7 @@ impl Process {
                 ];
                 memory::bytes(host, args[0], &words.map(u32::to_le_bytes).concat())
             }
-            (Object::TextureSrv(view), 8) => {
+            (Object::TextureSrv(view), 8 | 9) => {
                 args.count(1)?;
                 let format = if let Some(format) = view.depth_view_format() {
                     format
@@ -611,8 +701,13 @@ impl Process {
                     TextureDimension::CubeArray => (10, [mip, levels, layer, layers / 6]),
                 };
                 let [a, b, c, d] = data;
-                let words = [format, dimension, a, b, c, d];
-                memory::bytes(host, args[0], &words.map(u32::to_le_bytes).concat())
+                let words = [format, dimension, a, b, c, d, 0];
+                let plane = if slot == 9 {
+                    view_plane(&view.resource(), format, VideoView::Sampled)?
+                } else {
+                    0
+                };
+                write_view_desc(host, args[0], words, 6, slot == 9, true, plane)
             }
             (Object::TextureSrv(view), 7) => {
                 let object = match view.resource() {
@@ -638,6 +733,90 @@ impl Process {
         self.output(host, args[0], object, Interface::Resource)?;
         Ok(0)
     }
+}
+
+fn plane_word(shader_resource: bool, dimension: u32) -> Option<usize> {
+    match (shader_resource, dimension) {
+        (true, 4) => Some(4),
+        (true, 5) => Some(6),
+        (false, 4) => Some(3),
+        (false, 5) => Some(5),
+        _ => None,
+    }
+}
+
+fn validate_view_plane(
+    host: &impl Host,
+    address: u64,
+    method: DeviceMethod,
+    object: &Object,
+) -> Result<()> {
+    let mut bytes = [0; 28];
+    let kind = match method {
+        DeviceMethod::CreateShaderResourceView => {
+            bytes = memory::read(host, address)?;
+            VideoView::Sampled
+        }
+        DeviceMethod::CreateUnorderedAccessView => {
+            bytes[..24].copy_from_slice(&memory::read::<24>(host, address)?);
+            VideoView::UnorderedAccess
+        }
+        DeviceMethod::CreateRenderTargetView => {
+            bytes[..24].copy_from_slice(&memory::read::<24>(host, address)?);
+            VideoView::RenderTarget
+        }
+        _ => unreachable!(),
+    };
+    let dimension = memory::at_u32(&bytes, 4);
+    if let Some(word) = plane_word(kind == VideoView::Sampled, dimension) {
+        let Object::Texture2D(texture) = object else {
+            return Err(Error::INVALID_ARGUMENT);
+        };
+        let plane = view_plane(
+            &TextureResource::Texture2D(texture.clone()),
+            memory::at_u32(&bytes, 0),
+            kind,
+        )?;
+        if memory::at_u32(&bytes, word * 4) != plane {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+    }
+    Ok(())
+}
+
+fn view_plane(resource: &TextureResource, raw: u32, kind: VideoView) -> Result<u32> {
+    let TextureResource::Texture2D(texture) = resource else {
+        return Ok(0);
+    };
+    if let PixelFormat::Video(video) = texture.format() {
+        return video
+            .plane_for_view(format(raw)?, kind)
+            .map(|(plane, _)| plane as u32)
+            .ok_or(Error::INVALID_ARGUMENT);
+    }
+    Ok(u32::from(texture.typeless_depth_format().is_some_and(
+        |family| family.view_format(TextureAspect::Stencil) == Some(raw),
+    )))
+}
+
+fn write_view_desc<const N: usize>(
+    host: &mut impl Host,
+    address: u64,
+    mut words: [u32; N],
+    base_words: usize,
+    versioned: bool,
+    shader_resource: bool,
+    plane: u32,
+) -> Result<u64> {
+    if versioned && let Some(word) = plane_word(shader_resource, words[1]) {
+        words[word] = plane;
+    }
+    let bytes = words.map(u32::to_le_bytes);
+    memory::bytes(
+        host,
+        address,
+        bytes[..if versioned { N } else { base_words }].as_flattened(),
+    )
 }
 
 #[derive(Clone, Copy)]
@@ -867,7 +1046,7 @@ fn read_1d(host: &impl Host, address: u64) -> Result<Descriptor> {
     ))
 }
 
-fn read_2d(host: &impl Host, address: u64) -> Result<Two> {
+fn read_2d(host: &impl Host, address: u64, mappable_default: bool) -> Result<Two> {
     let bytes = memory::read::<44>(host, address)?;
     let word = |offset| memory::at_u32(&bytes, offset);
     let misc = word(40);
@@ -899,7 +1078,10 @@ fn read_2d(host: &impl Host, address: u64) -> Result<Two> {
     let samples = word(20);
     let pattern = SamplePattern::from_quality(word(24)).ok_or(Error::INVALID_ARGUMENT)?;
     let bind = TextureBind(word(32));
-    let usage = texture_usage(decode_usage(word(28), word(36))?);
+    let usage = texture_usage(decode_usage(
+        word(28),
+        if mappable_default { 0 } else { word(36) },
+    )?);
     if misc & GDI_COMPATIBLE != 0
         && (misc & (4 | GENERATE_MIPS | RESOURCE_CLAMP) != 0
             || !matches!(word(16), 87 | 90 | 91)
@@ -940,7 +1122,7 @@ fn read_2d(host: &impl Host, address: u64) -> Result<Two> {
     })
 }
 
-fn read_3d(host: &impl Host, address: u64) -> Result<Descriptor> {
+fn read_3d(host: &impl Host, address: u64, mappable_default: bool) -> Result<Descriptor> {
     let bytes = memory::read::<36>(host, address)?;
     let word = |offset| memory::at_u32(&bytes, offset);
     if word(32) & !(GENERATE_MIPS | RESOURCE_CLAMP) != 0 {
@@ -957,12 +1139,56 @@ fn read_3d(host: &impl Host, address: u64) -> Result<Descriptor> {
             format: color
                 .map(ColorFamily::storage_format)
                 .map_or_else(|| format(word(16)), Ok)?,
-            usage: texture_usage(decode_usage(word(20), word(28))?),
+            usage: texture_usage(decode_usage(
+                word(20),
+                if mappable_default { 0 } else { word(28) },
+            )?),
             bind,
         },
         word(32),
         color,
     ))
+}
+
+fn versioned_texture_fields(
+    host: &impl Host,
+    device: &Device,
+    interface: Option<Interface>,
+    address: u64,
+) -> Result<(TextureLayout, Option<CpuAccess>)> {
+    let [usage, access, misc, layout] = match interface {
+        None => return Ok((TextureLayout::Undefined, None)),
+        Some(Interface::Texture2D1) => {
+            let bytes = memory::read::<48>(host, address)?;
+            [28, 36, 40, 44].map(|offset| memory::at_u32(&bytes, offset))
+        }
+        Some(Interface::Texture3D1) => {
+            let bytes = memory::read::<40>(host, address)?;
+            [20, 28, 32, 36].map(|offset| memory::at_u32(&bytes, offset))
+        }
+        _ => unreachable!(),
+    };
+    if misc & HW_PROTECTED != 0 {
+        return Err(Error::UNSUPPORTED);
+    }
+    let layout = match layout {
+        0 => TextureLayout::Undefined,
+        1 => TextureLayout::RowMajor,
+        2 => return Err(Error::UNSUPPORTED),
+        _ => return Err(Error::INVALID_ARGUMENT),
+    };
+    let access = if usage == 0 && access != 0 {
+        if misc != 0 {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        if !device.supports_default_resource_mapping() {
+            return Err(Error::UNSUPPORTED);
+        }
+        Some(decode_cpu_access(access)?)
+    } else {
+        None
+    };
+    Ok((layout, access))
 }
 
 fn depth_family(format: u32, usage: TextureUsage) -> Option<DepthTextureFormat> {

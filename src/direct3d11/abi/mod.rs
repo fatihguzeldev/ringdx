@@ -25,6 +25,7 @@ mod fullscreen;
 mod interfaces;
 mod invoke;
 mod keyed;
+mod mapped_transfer;
 mod mapping;
 mod memory;
 mod monitor;
@@ -398,6 +399,15 @@ impl Object {
         let primary = self.primary();
         if primary.derives(requested) {
             Some(primary)
+        } else if (primary == Interface::Texture2D && requested == Interface::Texture2D1)
+            || (primary == Interface::Texture3D && requested == Interface::Texture3D1)
+            || (primary == Interface::ShaderResourceView
+                && requested == Interface::ShaderResourceView1)
+            || (primary == Interface::RenderTargetView && requested == Interface::RenderTargetView1)
+            || (primary == Interface::UnorderedAccessView
+                && requested == Interface::UnorderedAccessView1)
+        {
+            Some(requested)
         } else if matches!(
             (self, requested),
             (
@@ -563,7 +573,9 @@ impl Process {
 
     pub fn retire(mut self, host: &mut impl Host) {
         for mapping in self.mappings.drain().map(|(_, mapping)| mapping) {
-            host.release_mapping(mapping.address);
+            if mapping.address != 0 {
+                host.release_mapping(mapping.address);
+            }
         }
         for (_, address) in self.capture_mappings.drain() {
             host.release_mapping(address);

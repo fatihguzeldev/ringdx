@@ -75,6 +75,7 @@ pub(super) struct SharedTexture {
     pub(super) sample_pattern: SamplePattern,
     pub(super) generate_mips: Option<bool>,
     pub(super) resource_clamp: bool,
+    pub(super) layout: super::texture::TextureLayout,
     pub(super) gdi_compatible: bool,
     pub(super) keyed: Option<Rc<KeyedState>>,
     adapter: dxgi::Adapter,
@@ -157,6 +158,7 @@ impl SharedTextures {
                 Some(DepthTextureFormat::R24G8Typeless | DepthTextureFormat::R32G8X24Typeless)
             )
             || allocation.guest_resource_clamp
+            || allocation.default_cpu_access.is_some()
             || allocation.shared.is_some()
             || keyed && allocation.gdi_compatible
         {
@@ -185,6 +187,7 @@ impl SharedTextures {
             sample_pattern: allocation.sample_pattern,
             generate_mips: allocation.guest_generate_mips,
             resource_clamp: allocation.guest_resource_clamp,
+            layout: allocation.layout,
             gdi_compatible: allocation.gdi_compatible,
             keyed: keyed.then(|| Rc::new(KeyedState::new(device.backend().cloned()))),
             adapter: device.adapter().clone(),

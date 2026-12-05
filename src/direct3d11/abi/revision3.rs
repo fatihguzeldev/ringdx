@@ -1,5 +1,5 @@
 use super::{
-    Device, Error, Host, Interface, NOT_IMPLEMENTED, Object, Process, Result,
+    Device, DeviceMethod, Error, Host, Interface, NOT_IMPLEMENTED, Object, Process, Result,
     memory::{self, Arguments},
 };
 use crate::graphics::Renderer;
@@ -13,10 +13,42 @@ impl Process {
         args: Arguments<'_>,
     ) -> Result<u64> {
         match slot {
+            54 => self.create_versioned_texture(
+                host,
+                &device,
+                DeviceMethod::CreateTexture2D,
+                Some(Interface::Texture2D1),
+                args,
+            ),
+            55 => self.create_versioned_texture(
+                host,
+                &device,
+                DeviceMethod::CreateTexture3D,
+                Some(Interface::Texture3D1),
+                args,
+            ),
             56 => self.create_rasterizer_state2(host, &device, args),
+            57 | 58 | 59 => {
+                let (method, interface) = match slot {
+                    57 => (
+                        DeviceMethod::CreateShaderResourceView,
+                        Interface::ShaderResourceView1,
+                    ),
+                    58 => (
+                        DeviceMethod::CreateUnorderedAccessView,
+                        Interface::UnorderedAccessView1,
+                    ),
+                    _ => (
+                        DeviceMethod::CreateRenderTargetView,
+                        Interface::RenderTargetView1,
+                    ),
+                };
+                self.create_versioned_texture_view(host, &device, method, Some(interface), args)
+            }
             61 | 62 => {
                 self.versioned_context(host, &device, Interface::DeviceContext3, slot == 62, args)
             }
+            63 | 64 => self.transfer_mapped_subresource(host, &device, slot == 63, args),
             _ => Err(NOT_IMPLEMENTED),
         }
     }

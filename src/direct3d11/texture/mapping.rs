@@ -234,6 +234,10 @@ impl ImmediateContext {
         let allowed = match texture.desc().usage {
             TextureUsage::Dynamic => mode == MapMode::WriteDiscard,
             TextureUsage::Staging(access) => access.permits(mode),
+            TextureUsage::Default => texture
+                .1
+                .default_cpu_access
+                .is_some_and(|access| access.permits(mode)),
             _ => false,
         };
         if !allowed || !self.0.same_object(&texture.0) {
@@ -303,6 +307,10 @@ impl ImmediateContext {
         let allowed = match texture.desc().usage {
             TextureUsage::Dynamic => mode == MapMode::WriteDiscard,
             TextureUsage::Staging(access) => access.permits(mode),
+            TextureUsage::Default => {
+                matches!(&texture.storage, super::TextureStorage::Owned(allocation)
+                if allocation.default_cpu_access.is_some_and(|access| access.permits(mode)))
+            }
             _ => false,
         };
         if !allowed || !self.0.same_object(&texture.device) {

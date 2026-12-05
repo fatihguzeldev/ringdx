@@ -15,15 +15,15 @@ use std::{cell::RefCell, rc::Rc};
 pub(super) struct Key {
     pub(super) context: u64,
     pub(super) resource: u64,
-    subresource: u32,
+    pub(super) subresource: u32,
 }
 
 pub(super) struct Mapping {
     pub(super) address: u64,
-    native: Native,
+    pub(super) native: Native,
 }
 
-enum Native {
+pub(super) enum Native {
     Buffer(BufferMapping, u32),
     Texture(TextureMapping, u32),
     Volume(VolumeMapping),
@@ -58,7 +58,7 @@ impl Native {
         }
     }
 
-    fn pitches(&self) -> [u32; 2] {
+    pub(super) fn pitches(&self) -> [u32; 2] {
         match self {
             Self::Buffer(_, pitch) => [*pitch; 2],
             Self::Texture(mapping, depth_pitch) => [mapping.row_pitch(), *depth_pitch],
@@ -70,19 +70,25 @@ impl Native {
     fn unmap(self, host: &impl Host, address: u64) -> Result<()> {
         match self {
             Self::Buffer(mut mapping, _) => {
-                if let Some(bytes) = mapping.bytes_mut() {
+                if address != 0
+                    && let Some(bytes) = mapping.bytes_mut()
+                {
                     host.read(address, bytes)?;
                 }
                 mapping.unmap()
             }
             Self::Texture(mut mapping, _) => {
-                if let Some(bytes) = mapping.bytes_mut() {
+                if address != 0
+                    && let Some(bytes) = mapping.bytes_mut()
+                {
                     host.read(address, bytes)?;
                 }
                 mapping.unmap()
             }
             Self::Volume(mut mapping) => {
-                if let Some(bytes) = mapping.bytes_mut() {
+                if address != 0
+                    && let Some(bytes) = mapping.bytes_mut()
+                {
                     host.read(address, bytes)?;
                 }
                 mapping.unmap()
@@ -198,7 +204,10 @@ impl Process {
             subresource: args.u32(1),
         };
         let pointer = memory::pointer_bytes(host);
-        memory::validate_output(host, args[4], pointer + 8)?;
+        let opaque = args[4] == 0;
+        if !opaque {
+            memory::validate_output(host, args[4], pointer + 8)?;
+        }
         if self.mappings.contains_key(&key)
             || !resource.interface.derives(super::Interface::Resource)
         {
@@ -223,7 +232,7 @@ impl Process {
             .map_err(|_| Error::OUT_OF_MEMORY)?;
         let mut native = match (context, self.object(resource)?) {
             (Object::Immediate(context), Object::Buffer(buffer)) => {
-                if key.subresource != 0 {
+                if key.subresource != 0 || opaque {
                     return Err(Error::INVALID_ARGUMENT);
                 }
                 let mapping = if nonblock {
@@ -238,6 +247,11 @@ impl Process {
             }
             (Object::Immediate(context), Object::Texture2D(texture)) => {
                 let desc = texture.desc();
+                if (desc.usage == crate::direct3d11::TextureUsage::Default) != opaque
+                    || opaque && resource.interface == super::Interface::Texture1D
+                {
+                    return Err(Error::INVALID_ARGUMENT);
+                }
                 let mip = key.subresource % desc.mip_levels;
                 let layer = key.subresource / desc.mip_levels;
                 let mut mapping = context
@@ -253,12 +267,26 @@ impl Process {
                     u32::try_from(len).map_err(|_| Error::OUT_OF_MEMORY)?,
                 )
             }
-            (Object::Immediate(context), Object::Texture3D(texture)) => Native::Volume(
-                context
-                    .map_texture_3d_with_flags(renderer, texture, key.subresource, mode, nonblock)
-                    .await?,
-            ),
+            (Object::Immediate(context), Object::Texture3D(texture)) => {
+                if (texture.desc().usage == crate::direct3d11::TextureUsage::Default) != opaque {
+                    return Err(Error::INVALID_ARGUMENT);
+                }
+                Native::Volume(
+                    context
+                        .map_texture_3d_with_flags(
+                            renderer,
+                            texture,
+                            key.subresource,
+                            mode,
+                            nonblock,
+                        )
+                        .await?,
+                )
+            }
             (Object::Deferred(context), Object::Texture3D(texture)) => {
+                if opaque {
+                    return Err(Error::INVALID_ARGUMENT);
+                }
                 let device = context.borrow().device();
                 device.dxgi_device().check_renderer(renderer)?;
                 let mapping = DeferredVolumeMapping::new(&device, texture, key.subresource, mode)?;
@@ -266,6 +294,10 @@ impl Process {
             }
             _ => return Err(super::NOT_IMPLEMENTED),
         };
+        if opaque {
+            self.mappings.insert(key, Mapping { address: 0, native });
+            return Ok(0);
+        }
         let bytes = native.bytes();
         let address = host.allocate_mapping(bytes, mode != MapMode::Read)?;
         let length = bytes.len();
@@ -309,7 +341,9 @@ impl Process {
     fn unmap_key(&mut self, host: &mut impl Host, key: Key) -> Result<u64> {
         let mapping = self.mappings.remove(&key).ok_or(Error::INVALID_CALL)?;
         let result = mapping.native.unmap(host, mapping.address);
-        host.release_mapping(mapping.address);
+        if mapping.address != 0 {
+            host.release_mapping(mapping.address);
+        }
         result.map(|_| 0)
     }
 
@@ -326,7 +360,9 @@ impl Process {
         self.mappings.retain(|key, mapping| {
             if !self.entries.contains_key(&key.resource) || !self.entries.contains_key(&key.context)
             {
-                host.release_mapping(mapping.address);
+                if mapping.address != 0 {
+                    host.release_mapping(mapping.address);
+                }
                 false
             } else {
                 true

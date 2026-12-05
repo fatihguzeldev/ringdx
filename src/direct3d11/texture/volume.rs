@@ -225,6 +225,8 @@ impl Device {
             sample_pattern: super::SamplePattern::Default,
             guest_generate_mips: None,
             guest_resource_clamp: false,
+            layout: super::TextureLayout::Undefined,
+            default_cpu_access: None,
             gdi_compatible: false,
             min_lod: Default::default(),
             shared: None,

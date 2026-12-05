@@ -51,11 +51,15 @@ impl Interface {
             Self::Texture1D => const { &[v(2)] },
             Self::Texture2D => const { &[v(2)] },
             Self::Texture3D => const { &[v(2)] },
+            Self::Texture2D1 | Self::Texture3D1 => const { &[v(2)] },
             Self::View => const { &[v(2)] },
             Self::ShaderResourceView => const { &[v(2)] },
             Self::RenderTargetView => const { &[v(2)] },
             Self::DepthStencilView => const { &[v(2)] },
             Self::UnorderedAccessView => const { &[v(2)] },
+            Self::ShaderResourceView1 | Self::RenderTargetView1 | Self::UnorderedAccessView1 => {
+                const { &[v(2)] }
+            }
             Self::VertexShader => const { &[] },
             Self::HullShader => const { &[] },
             Self::DomainShader => const { &[] },

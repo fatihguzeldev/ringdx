@@ -865,7 +865,7 @@ impl Device {
                     u32::from(raster.rasterizer_ordered_views),
                     raster.conservative_rasterization_tier,
                     0,
-                    0,
+                    u32::from(self.supports_default_resource_mapping()),
                     0,
                     0,
                 ],

@@ -89,6 +89,14 @@ impl Sampling {
     };
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+#[repr(u32)]
+pub(super) enum TextureLayout {
+    #[default]
+    Undefined = 0,
+    RowMajor = 1,
+}
+
 pub(super) struct Allocation {
     pub(super) desc: Texture2DDesc,
     pub(super) levels: Vec<Image>,
@@ -97,6 +105,8 @@ pub(super) struct Allocation {
     pub(super) sample_pattern: SamplePattern,
     pub(super) guest_generate_mips: Option<bool>,
     pub(super) guest_resource_clamp: bool,
+    pub(super) layout: TextureLayout,
+    pub(super) default_cpu_access: Option<super::CpuAccess>,
     pub(super) gdi_compatible: bool,
     pub(super) min_lod: std::cell::Cell<f32>,
     pub(super) shared: Option<Rc<super::sharing::SharedTexture>>,
@@ -257,6 +267,8 @@ impl Device {
                 sample_pattern: SamplePattern::Default,
                 guest_generate_mips: Some(false),
                 guest_resource_clamp: false,
+                layout: TextureLayout::Undefined,
+                default_cpu_access: None,
                 gdi_compatible: false,
                 min_lod: Default::default(),
                 shared: None,
@@ -290,6 +302,8 @@ impl Device {
                 sample_pattern: shared.sample_pattern,
                 guest_generate_mips: shared.generate_mips,
                 guest_resource_clamp: shared.resource_clamp,
+                layout: shared.layout,
+                default_cpu_access: None,
                 gdi_compatible: shared.gdi_compatible && access.writable() && access.readable(),
                 min_lod: Default::default(),
                 dimension: shared.dimension,
@@ -608,6 +622,8 @@ impl Device {
             sample_pattern: pattern,
             guest_generate_mips: None,
             guest_resource_clamp: false,
+            layout: TextureLayout::Undefined,
+            default_cpu_access: None,
             gdi_compatible: false,
             min_lod: Default::default(),
             shared: None,

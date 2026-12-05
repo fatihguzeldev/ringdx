@@ -48,9 +48,7 @@ impl<'a> AttachmentTransfers<'a> {
                 encoder.clear_buffer(&slab.words, 0, None);
             }
             renderer.transfer_tiled_attachment(
-                image,
-                surface,
-                self.region,
+                (image, surface, self.region),
                 encoder,
                 &mut self.guards,
                 None,
@@ -69,9 +67,7 @@ impl<'a> AttachmentTransfers<'a> {
         for (image, surface, writes) in &self.attachments {
             if *writes {
                 renderer.transfer_tiled_attachment(
-                    image,
-                    surface,
-                    self.region,
+                    (image, surface, self.region),
                     encoder,
                     &mut self.guards,
                     predicate,
@@ -92,9 +88,7 @@ impl<'a> AttachmentTransfers<'a> {
 impl Renderer {
     fn transfer_tiled_attachment(
         &mut self,
-        image: &Image,
-        surface: &PackedSurface,
-        region: Rect,
+        (image, surface, region): (&Image, &PackedSurface, Rect),
         encoder: &mut wgpu::CommandEncoder,
         guards: &mut TileGuards,
         predicate: Option<&Predicate>,

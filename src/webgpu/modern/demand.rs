@@ -59,7 +59,14 @@ impl Renderer {
         scopes: &[BufferMemory],
         prepare: impl FnOnce(&mut Self, Layout, Option<&wgpu::Buffer>) -> Result<IndirectRaster>,
     ) -> Option<Result<()>> {
-        if draw.indices.is_some() || draw.buffer_targets.iter().any(Option::is_some) {
+        if draw.indices.is_some()
+            || draw.buffer_targets.iter().any(Option::is_some)
+            || draw.pipeline.writes_stencil_ref()
+            || draw.pipeline.reads_inner_coverage()
+            || draw.pipeline.rasterizer_ordered_uavs() != 0
+            || draw.pipeline.selects_viewport()
+            || draw.pipeline.selects_target_layer()
+        {
             return None;
         }
         let demand = match (draw.geometry, draw.tessellation) {

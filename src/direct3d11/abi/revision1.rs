@@ -24,8 +24,8 @@ impl Process {
             43 | 44 => {
                 self.versioned_context(host, &device, Interface::DeviceContext1, slot == 44, args)
             }
-            45 | 46 => return self.create_output_state1(host, &device, slot, args),
-            47 => return self.create_device_context_state(host, renderer, &device, args),
+            45 | 46 => self.create_output_state1(host, &device, slot, args),
+            47 => self.create_device_context_state(host, renderer, &device, args),
             _ => Err(NOT_IMPLEMENTED),
         }
     }

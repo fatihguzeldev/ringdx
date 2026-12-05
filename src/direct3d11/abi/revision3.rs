@@ -28,7 +28,7 @@ impl Process {
                 args,
             ),
             56 => self.create_rasterizer_state2(host, &device, args),
-            57 | 58 | 59 => {
+            57..=59 => {
                 let (method, interface) = match slot {
                     57 => (
                         DeviceMethod::CreateShaderResourceView,

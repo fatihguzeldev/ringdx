@@ -7,6 +7,16 @@ struct DecodeTile {
 @group(0) @binding(1) var<storage, read_write> decoded: array<u32>;
 @group(0) @binding(2) var<uniform> tile: DecodeTile;
 
+fn block_bits(block: vec4<u32>, bit: u32, width: u32) -> u32 {
+    let word = bit / 32u;
+    let offset = bit % 32u;
+    var result = block[word] >> offset;
+    if offset + width > 32u {
+        result |= block[word + 1u] << (32u - offset);
+    }
+    return result & ((1u << width) - 1u);
+}
+
 fn rgb565(bits: u32) -> vec3<u32> {
     return vec3((bits >> 11u) & 31u, (bits >> 5u) & 63u, bits & 31u);
 }

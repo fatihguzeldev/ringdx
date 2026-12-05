@@ -32,7 +32,7 @@ pub(super) fn atlas_block_pitch(image: &Image) -> u32 {
 #[derive(Default)]
 pub(super) struct Cache {
     surfaces: HashMap<u64, (WeakImage, u64, Rc<Surface>)>,
-    decoders: [Option<wgpu::ComputePipeline>; 2],
+    decoders: [Option<wgpu::ComputePipeline>; 3],
 }
 
 struct Surface {

@@ -1557,12 +1557,6 @@ fn sparse_block_layout(
             decode: None,
         });
     }
-    if matches!(
-        format,
-        CompressedFormat::Bc7Unorm | CompressedFormat::Bc7UnormSrgb
-    ) {
-        return Err(RenderError::Unsupported);
-    }
     let transfer = if format.block_bytes() == 8 {
         wgpu::TextureFormat::Rg32Uint
     } else {

@@ -24,6 +24,7 @@ impl Renderer {
                 PixelFormat::Compressed(CompressedFormat::Bc5Snorm) => (7, 4),
                 PixelFormat::Compressed(CompressedFormat::Bc6hUf16) => (8, 8),
                 PixelFormat::Compressed(CompressedFormat::Bc6hSf16) => (9, 8),
+                PixelFormat::Compressed(CompressedFormat::Bc7Unorm) => (11, 4),
                 PixelFormat::PackedRgb(PackedRgbFormat::R8G8B8G8Unorm)
                     if raw.format() == wgpu::TextureFormat::Rgba8Uint =>
                 {
@@ -31,30 +32,37 @@ impl Renderer {
                 }
                 _ => return Err(RenderError::Unsupported),
             };
-            let bc6 = matches!(mode, 8 | 9);
-            let pipeline =
-                self.block_surfaces.decoders[usize::from(bc6)].get_or_insert_with(|| {
-                    let code = if bc6 {
-                        concat!(include_str!("decode.wgsl"), include_str!("bc6h.wgsl"))
-                    } else {
-                        include_str!("decode.wgsl")
-                    };
-                    let module = self
-                        .device
-                        .create_shader_module(wgpu::ShaderModuleDescriptor {
-                            label: Some("D3D11 block texture interpretation"),
-                            source: wgpu::ShaderSource::Wgsl(code.into()),
-                        });
-                    self.device
-                        .create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                            label: Some("D3D11 block texture interpretation"),
-                            layout: None,
-                            module: &module,
-                            entry_point: Some(if bc6 { "decode_bc6h" } else { "decode_blocks" }),
-                            compilation_options: Default::default(),
-                            cache: None,
-                        })
-                });
+            let (decoder, entry, code) = match mode {
+                8 | 9 => (
+                    1,
+                    "decode_bc6h",
+                    concat!(include_str!("decode.wgsl"), include_str!("bc6h.wgsl")),
+                ),
+                11 => (
+                    2,
+                    "decode_bc7",
+                    concat!(include_str!("decode.wgsl"), include_str!("bc7.wgsl")),
+                ),
+                _ => (0, "decode_blocks", include_str!("decode.wgsl")),
+            };
+            let block_dispatch = decoder != 0;
+            let pipeline = self.block_surfaces.decoders[decoder].get_or_insert_with(|| {
+                let module = self
+                    .device
+                    .create_shader_module(wgpu::ShaderModuleDescriptor {
+                        label: Some("D3D11 block texture interpretation"),
+                        source: wgpu::ShaderSource::Wgsl(code.into()),
+                    });
+                self.device
+                    .create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                        label: Some("D3D11 block texture interpretation"),
+                        layout: None,
+                        module: &module,
+                        entry_point: Some(entry),
+                        compilation_options: Default::default(),
+                        cache: None,
+                    })
+            });
             let layout = pipeline.get_bind_group_layout(0);
             let pitch = (width * bytes).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
             let max_size = self
@@ -63,7 +71,7 @@ impl Renderer {
                 .min(self.limits.max_storage_buffer_binding_size)
                 .min(16 << 20);
             let row_limit = (max_size / u64::from(pitch)) as u32;
-            let tile_rows = if bc6 && row_limit < height {
+            let tile_rows = if block_dispatch && row_limit < height {
                 row_limit / 4 * 4
             } else {
                 height.min(row_limit)
@@ -112,7 +120,7 @@ impl Renderer {
                     let mut pass = encoder.begin_compute_pass(&Default::default());
                     pass.set_pipeline(pipeline);
                     pass.set_bind_group(0, &group, &[]);
-                    let [groups_x, groups_y] = if bc6 {
+                    let [groups_x, groups_y] = if block_dispatch {
                         [width.div_ceil(32), count.div_ceil(32)]
                     } else {
                         [(width * bytes).div_ceil(32), count.div_ceil(8)]

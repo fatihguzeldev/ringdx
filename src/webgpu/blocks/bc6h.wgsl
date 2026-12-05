@@ -66,16 +66,6 @@ const bc6_anchors = array<u32, 32>(
     2u, 8u, 2u, 2u, 8u, 8u, 2u, 2u,
 );
 
-fn block_bits(block: vec4<u32>, bit: u32, width: u32) -> u32 {
-    let word = bit / 32u;
-    let offset = bit % 32u;
-    var result = block[word] >> offset;
-    if offset + width > 32u {
-        result |= block[word + 1u] << (32u - offset);
-    }
-    return result & ((1u << width) - 1u);
-}
-
 fn bc6_sign(value: vec3<i32>, width: vec3<u32>) -> vec3<i32> {
     let shift = vec3(32u) - width;
     return (value << shift) >> shift;

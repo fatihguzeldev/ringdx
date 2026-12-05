@@ -24,28 +24,8 @@ impl Process {
                 let support = device.check_format_support(args.u32(0))? & 0x1ff_ffff;
                 return memory::bytes(host, args[1], &support.to_le_bytes());
             }
-            DeviceMethod::CreateShaderResourceView if args[1] != 0 => {
-                args.count(3)?;
-                if memory::at_u32(&memory::read::<8>(host, args[1])?, 4) > 9 {
-                    return Err(Error::INVALID_ARGUMENT);
-                }
-            }
-            DeviceMethod::CreateTexture1D
-            | DeviceMethod::CreateTexture2D
-            | DeviceMethod::CreateTexture3D => {
-                args.count(3)?;
-                let (bind, misc) = match method {
-                    DeviceMethod::CreateTexture1D => (20, 28),
-                    DeviceMethod::CreateTexture2D => (32, 40),
-                    DeviceMethod::CreateTexture3D => (24, 32),
-                    _ => unreachable!(),
-                };
-                let desc = memory::read_vec(host, args[0], misc + 4)?;
-                if memory::at_u32(&desc, bind) & !0x7f != 0
-                    || memory::at_u32(&desc, misc) & !0x37 != 0
-                {
-                    return Err(Error::INVALID_ARGUMENT);
-                }
+            DeviceMethod::CreateShaderResourceView => {
+                return self.create_texture_view(host, &device, method, args, false);
             }
             _ => {}
         }

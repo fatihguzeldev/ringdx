@@ -496,7 +496,7 @@ impl Process {
             | DeviceMethod::CreateUnorderedAccessView
             | DeviceMethod::CreateRenderTargetView
             | DeviceMethod::CreateDepthStencilView => {
-                self.create_texture_view(host, &device, method, args)
+                self.create_texture_view(host, &device, method, args, true)
             }
             DeviceMethod::CreateVertexShader
             | DeviceMethod::CreatePixelShader

@@ -194,14 +194,7 @@ impl Process {
                     },
                     args,
                 ),
-                Special::OpenSharedResource => {
-                    args.count(3)?;
-                    let requested = memory::iid(host, args[1])?;
-                    if project(requested, false) != requested {
-                        return Err(super::NO_INTERFACE);
-                    }
-                    self.open_shared_resource(host, &device, args)
-                }
+                Special::OpenSharedResource => self.open_shared_resource(host, &device, args),
                 Special::SetTextFilterSize => {
                     args.count(2)?;
                     let dimensions = [args.u32(0), args.u32(1)];
@@ -239,6 +232,7 @@ impl Process {
                     &device,
                     DeviceMethod::CreateShaderResourceView,
                     args,
+                    true,
                 ),
             },
         }

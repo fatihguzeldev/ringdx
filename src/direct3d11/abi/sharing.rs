@@ -13,6 +13,9 @@ impl Process {
     ) -> Result<u64> {
         args.count(3)?;
         let iid = memory::iid(host, args[1])?;
+        if device.2.d3d10.is_some() && super::d3d10::project(iid, false) != iid {
+            return Err(super::NO_INTERFACE);
+        }
         memory::validate_output(host, args[2], memory::pointer_bytes(host))?;
         let token = SharedToken(args[0]);
         let texture =

@@ -27,6 +27,8 @@ const GDI_COMPATIBLE: u32 = 0x200;
 const SHARED_NTHANDLE: u32 = 0x800;
 const NT_KEYED: u32 = SHARED_NTHANDLE | SHARED_KEYED_MUTEX;
 const HW_PROTECTED: u32 = 0x80000;
+const D3D10_KEYED_MUTEX: u32 = 0x10;
+const D3D10_GDI_COMPATIBLE: u32 = 0x20;
 
 impl Process {
     pub(super) fn create_texture(
@@ -49,12 +51,13 @@ impl Process {
     ) -> Result<u64> {
         args.count(3)?;
         let (layout, access) = versioned_texture_fields(host, device, interface, args[0])?;
+        let legacy = device.2.d3d10.is_some();
         let descriptor = match method {
-            DeviceMethod::CreateTexture1D => read_1d(host, args[0])?,
+            DeviceMethod::CreateTexture1D => read_1d(host, args[0], legacy)?,
             DeviceMethod::CreateTexture2D => {
-                Descriptor::Two(read_2d(host, args[0], access.is_some())?)
+                Descriptor::Two(read_2d(host, args[0], legacy, access.is_some())?)
             }
-            DeviceMethod::CreateTexture3D => read_3d(host, args[0], access.is_some())?,
+            DeviceMethod::CreateTexture3D => read_3d(host, args[0], legacy, access.is_some())?,
             _ => unreachable!(),
         };
         let tiled = descriptor.options().0 & TILED != 0;
@@ -259,6 +262,7 @@ impl Process {
         device: &Device,
         method: DeviceMethod,
         args: Arguments<'_>,
+        allow_cube_array: bool,
     ) -> Result<u64> {
         self.create_versioned_texture_view(host, device, method, None, args)
     }
@@ -405,7 +409,7 @@ impl Process {
                         u32::MAX,
                     )?)
                 } else {
-                    let view = Srv::read(host, desc)?;
+                    let view = Srv::read(host, desc, allow_cube_array)?;
                     let srv = if let Some(typeless) = resource.typeless_depth_format() {
                         let aspect = [TextureAspect::Depth, TextureAspect::Stencil]
                             .into_iter()
@@ -450,7 +454,7 @@ impl Process {
                     )?;
                     (0, u32::MAX, format)
                 } else {
-                    let view = Srv::read(host, desc)?;
+                    let view = Srv::read(host, desc, allow_cube_array)?;
                     let format =
                         view.view_format(resource.desc().format, resource.1.typeless_color)?;
                     if view.dim != TextureDimension::D3 {
@@ -573,6 +577,13 @@ impl Process {
                         }
                         _ => 0,
                     };
+                let misc = if texture.device().2.d3d10.is_some() {
+                    (misc & (GENERATE_MIPS | SHARED | 4))
+                        | (u32::from(misc & SHARED_KEYED_MUTEX != 0) * D3D10_KEYED_MUTEX)
+                        | (u32::from(misc & GDI_COMPATIBLE != 0) * D3D10_GDI_COMPATIBLE)
+                } else {
+                    misc
+                };
                 let mut fields = if matches!(
                     texture.dimension(),
                     TextureDimension::D1 | TextureDimension::D1Array
@@ -1039,10 +1050,26 @@ fn rows(data: &Initial) -> Vec<TextureData<'_>> {
         .collect()
 }
 
-fn read_1d(host: &impl Host, address: u64) -> Result<Descriptor> {
+fn validate_d3d10_texture(misc: u32, bind: u32) -> Result<u32> {
+    if misc & !(GENERATE_MIPS | SHARED | 4 | D3D10_KEYED_MUTEX | D3D10_GDI_COMPATIBLE) != 0
+        || bind & !0x7f != 0
+    {
+        return Err(Error::INVALID_ARGUMENT);
+    }
+    Ok((misc & (GENERATE_MIPS | SHARED | 4))
+        | (u32::from(misc & D3D10_KEYED_MUTEX != 0) * SHARED_KEYED_MUTEX)
+        | (u32::from(misc & D3D10_GDI_COMPATIBLE != 0) * GDI_COMPATIBLE))
+}
+
+fn read_1d(host: &impl Host, address: u64, legacy: bool) -> Result<Descriptor> {
     let bytes = memory::read::<32>(host, address)?;
     let word = |offset| memory::at_u32(&bytes, offset);
-    if word(28) & !(GENERATE_MIPS | RESOURCE_CLAMP) != 0 {
+    let misc = if legacy {
+        validate_d3d10_texture(word(28), word(20))?
+    } else {
+        word(28)
+    };
+    if misc & !(GENERATE_MIPS | RESOURCE_CLAMP) != 0 {
         return Err(Error::UNSUPPORTED);
     }
     let bind = TextureBind(word(20));
@@ -1067,15 +1094,19 @@ fn read_1d(host: &impl Host, address: u64) -> Result<Descriptor> {
             bind,
         },
         typeless,
-        word(28),
+        misc,
         color,
     ))
 }
 
-fn read_2d(host: &impl Host, address: u64, mappable_default: bool) -> Result<Two> {
+fn read_2d(host: &impl Host, address: u64, legacy: bool, mappable_default: bool) -> Result<Two> {
     let bytes = memory::read::<44>(host, address)?;
     let word = |offset| memory::at_u32(&bytes, offset);
-    let misc = word(40);
+    let misc = if legacy {
+        validate_d3d10_texture(word(40), word(32))?
+    } else {
+        word(40)
+    };
     if misc & SHARED_KEYED_MUTEX != 0 && misc & (SHARED | GDI_COMPATIBLE) != 0 {
         return Err(Error::INVALID_ARGUMENT);
     }
@@ -1149,10 +1180,20 @@ fn read_2d(host: &impl Host, address: u64, mappable_default: bool) -> Result<Two
     })
 }
 
-fn read_3d(host: &impl Host, address: u64, mappable_default: bool) -> Result<Descriptor> {
+fn read_3d(
+    host: &impl Host,
+    address: u64,
+    legacy: bool,
+    mappable_default: bool,
+) -> Result<Descriptor> {
     let bytes = memory::read::<36>(host, address)?;
     let word = |offset| memory::at_u32(&bytes, offset);
-    if word(32) & !(GENERATE_MIPS | RESOURCE_CLAMP | TILED) != 0 {
+    let misc = if legacy {
+        validate_d3d10_texture(word(32), word(24))?
+    } else {
+        word(32)
+    };
+    if misc & !(GENERATE_MIPS | RESOURCE_CLAMP | TILED) != 0 {
         return Err(Error::UNSUPPORTED);
     }
     let bind = TextureBind(word(24));
@@ -1172,7 +1213,7 @@ fn read_3d(host: &impl Host, address: u64, mappable_default: bool) -> Result<Des
             )?),
             bind,
         },
-        word(32),
+        misc,
         color,
     ))
 }
@@ -1351,7 +1392,7 @@ struct Srv {
 }
 
 impl Srv {
-    fn read(host: &impl Host, address: u64) -> Result<Self> {
+    fn read(host: &impl Host, address: u64, allow_cube_array: bool) -> Result<Self> {
         let bytes = memory::read::<24>(host, address)?;
         let word = |offset| memory::at_u32(&bytes, offset);
         let (dim, mip, mips, layer, layers) = match word(4) {
@@ -1375,13 +1416,14 @@ impl Srv {
             7 => (TextureDimension::D2MsArray, 0, 1, word(8), word(12)),
             8 => (TextureDimension::D3, word(8), word(12), 0, 1),
             9 => (TextureDimension::Cube, word(8), word(12), 0, 6),
-            10 => (
+            10 if allow_cube_array => (
                 TextureDimension::CubeArray,
                 word(8),
                 word(12),
                 word(16),
                 word(20).checked_mul(6).ok_or(Error::INVALID_ARGUMENT)?,
             ),
+            10 => return Err(Error::INVALID_ARGUMENT),
             _ => return Err(Error::UNSUPPORTED),
         };
         Ok(Self {

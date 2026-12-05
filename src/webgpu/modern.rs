@@ -626,6 +626,9 @@ impl Renderer {
         offset: u32,
         scopes: &[BufferMemory],
     ) -> Result<()> {
+        if arguments.tiled_resource().is_some() {
+            return self.render_indirect(draw, arguments, offset, scopes);
+        }
         self.live()?;
         let range = indirect_argument_range(draw, arguments, offset)?;
         let key = IndirectPacketKey::new(arguments, &range);
@@ -940,6 +943,17 @@ impl Renderer {
     ) -> Result<()> {
         self.live()?;
         let range = indirect_argument_range(draw, arguments, offset)?;
+        if arguments.tiled_resource().is_some() {
+            if !Self::has_draw_effects(draw) {
+                return Ok(());
+            }
+            let packet =
+                self.gather_tiled_buffer(arguments, range.start, range.end - range.start)?;
+            let key = IndirectPacketKey::new(&packet, &(0..packet.size()));
+            return self
+                .try_render_indirect(draw, &packet, key, scopes)
+                .unwrap_or(Err(RenderError::Unsupported));
+        }
         let key = IndirectPacketKey::new(arguments, &range);
         self.try_render_indirect(draw, arguments, key, scopes)
             .unwrap_or(Err(RenderError::Unsupported))

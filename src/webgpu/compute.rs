@@ -151,6 +151,18 @@ impl Renderer {
             return Ok(());
         }
         validate(dispatch, &self.limits)?;
+        if let DispatchGroups::Indirect { buffer, offset } = dispatch.groups
+            && buffer.tiled_resource().is_some()
+        {
+            let arguments = self.gather_tiled_buffer(buffer, offset, 12)?;
+            return self.run_compute(&Dispatch {
+                groups: DispatchGroups::Indirect {
+                    buffer: &arguments,
+                    offset: 0,
+                },
+                ..*dispatch
+            });
+        }
         if self.compute.commands.is_empty()
             || self.compute.commands.len() >= 16_384
             || u64::from(self.compute.extra_ordered_passes) >= ORDERED_PASSES_PER_COMMAND

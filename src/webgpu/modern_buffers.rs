@@ -512,6 +512,44 @@ impl Renderer {
         self.copy_backing_page_buffers(&copies, predicate)
     }
 
+    pub(super) fn gather_tiled_buffer(
+        &mut self,
+        source: &BufferMemory,
+        offset: u32,
+        size: u32,
+    ) -> Result<BufferMemory> {
+        let tiled = source.tiled_resource().ok_or(RenderError::InvalidCall)?;
+        let end = offset
+            .checked_add(size)
+            .filter(|&end| end <= source.size() && size != 0)
+            .ok_or(RenderError::InvalidCall)?;
+        let snapshot = BufferMemory::zeroed(size);
+        let mut copies = Vec::new();
+        for tile in tiled.mapped_indices(offset / TILE_BYTES..end.div_ceil(TILE_BYTES)) {
+            let tile_start = tile * TILE_BYTES;
+            let start = tile_start.max(offset);
+            let end = end.min(tile_start.saturating_add(TILE_BYTES));
+            let accesses = tiled.accesses(tile);
+            copies
+                .try_reserve(accesses.len())
+                .map_err(|_| RenderError::OutOfMemory)?;
+            for access in accesses {
+                if let Some(page) = access.memory {
+                    copies.push(TileBufferCopy {
+                        source: page,
+                        destination: snapshot.clone(),
+                        source_offset: start - tile_start,
+                        destination_offset: start - offset,
+                        size: end - start,
+                        predicates: access.predicates,
+                    });
+                }
+            }
+        }
+        self.copy_backing_page_buffers(&copies, None)?;
+        Ok(snapshot)
+    }
+
     pub(super) fn copy_backing_page_buffers(
         &mut self,
         copies: &[TileBufferCopy],

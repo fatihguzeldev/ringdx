@@ -49,6 +49,7 @@ mod browser {
     include!("modern_casts.rs");
     include!("modern_texture_shapes.rs");
     include!("modern_resource_lod.rs");
+    include!("tiled_texture_sampling.rs");
     include!("modern_outputs.rs");
     include!("sampled_atlas.rs");
     include!("modern_clip_distances.rs");

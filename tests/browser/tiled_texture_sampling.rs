@@ -1,0 +1,269 @@
+#[wasm_bindgen]
+impl Probe {
+    pub async fn verify_tiled_texture_sampling(&mut self) -> Result<(), JsValue> {
+        use ringdx::{
+            direct3d11::{
+                BufferBind, BufferDesc, BufferUsage, CpuAccess, Device, InputElement, MapMode,
+                SamplerDesc, Texture2DDesc, TextureBind, TextureData, TextureResource,
+                TextureUsage, TileCommand, TileCoordinate, TileRange, TileRangeKind, TileRegion,
+            },
+            dxgi::{AdapterDesc, Factory},
+            graphics::{
+                AddressMode, Cull, TypedFormat,
+                modern::{Filter, SamplerReduction, VertexFormat, Viewport},
+                programmable::Assembly,
+                tiled::TILE_BYTES,
+            },
+            shaders::ShaderStage,
+        };
+        use std::rc::Rc;
+
+        let renderer = &mut self.renderer;
+        let factory = Factory::new(vec![AdapterDesc::new(312)]).map_err(js)?;
+        let device = Device::new(
+            factory.enum_adapter(0).map_err(js)?,
+            &CountedOcclusionProbe(renderer),
+        );
+        let context = device.immediate_context();
+        let output_desc = Texture2DDesc {
+            width: 1,
+            height: 1,
+            mip_levels: 1,
+            format: PixelFormat::Argb8888,
+            bind: TextureBind::RENDER_TARGET,
+            usage: TextureUsage::Default,
+        };
+        let mut source = device
+            .create_texture_2d(
+                Texture2DDesc {
+                    width: 256,
+                    height: 128,
+                    mip_levels: 2,
+                    bind: TextureBind::SHADER_RESOURCE,
+                    ..output_desc
+                },
+                None,
+            )
+            .map_err(js)?;
+        device.make_tiled_texture_2d(&mut source).map_err(js)?;
+        let resource = TextureResource::Texture2D(source.clone());
+        let pool = device
+            .create_tile_pool(BufferDesc {
+                byte_width: 2 * TILE_BYTES,
+                bind: BufferBind(0),
+                usage: BufferUsage::Default,
+            })
+            .map_err(js)?;
+        let one_tile = TileRegion {
+            tiles: 1,
+            box_size: None,
+        };
+        let start = TileCoordinate::default();
+        let map = |renderer: &mut Renderer, start: TileCoordinate, tile: u32| {
+            context
+                .execute_tile_command(
+                    renderer,
+                    &TileCommand::UpdateMappings {
+                        resource: resource.clone(),
+                        pool: Some(pool.clone()),
+                        regions: vec![(start, one_tile)],
+                        ranges: vec![TileRange {
+                            count: 1,
+                            kind: TileRangeKind::Reuse { tile },
+                        }],
+                        no_overwrite: false,
+                    },
+                )
+                .map_err(js)
+        };
+        map(renderer, start, 0)?;
+        map(
+            renderer,
+            TileCoordinate {
+                subresource: 1,
+                ..start
+            },
+            1,
+        )?;
+        let red = [0, 0, 255, 255];
+        let green = [0, 255, 0, 255];
+        context
+            .execute_tile_command(
+                renderer,
+                &TileCommand::UpdateTiles {
+                    resource: resource.clone(),
+                    start,
+                    region: one_tile,
+                    data: Rc::from(red.repeat(TILE_BYTES as usize / 4)),
+                    no_overwrite: false,
+                },
+            )
+            .map_err(js)?;
+        context
+            .update_texture_2d(
+                renderer,
+                &source,
+                1,
+                None,
+                TextureData {
+                    bytes: &green.repeat(128 * 64),
+                    row_pitch: 128 * 4,
+                },
+            )
+            .map_err(js)?;
+
+        let vertex = device
+            .create_vertex_shader(&modern_shader_bytes::vertex_shader())
+            .map_err(js)?;
+        let input = |semantic, offset| InputElement {
+            semantic,
+            semantic_index: 0,
+            slot: 0,
+            offset,
+            format: VertexFormat::Float4,
+            per_instance: false,
+        };
+        let layout = device
+            .create_input_layout(&[input("POSITION", 0), input("COLOR", 16)], &vertex)
+            .map_err(js)?;
+        let vertices = [
+            [-1f32, 1., 0.5, 1., 0., 0., 0., 1.],
+            [3., 1., 0.5, 1., 0., 0., 0., 1.],
+            [-1., -3., 0.5, 1., 0., 0., 0., 1.],
+        ];
+        let stream = device
+            .create_buffer(
+                BufferDesc {
+                    byte_width: size_of_val(&vertices) as u32,
+                    bind: BufferBind::VERTEX,
+                    usage: BufferUsage::Immutable,
+                },
+                Some(bytemuck::bytes_of(&vertices)),
+            )
+            .map_err(js)?;
+        let output = device.create_texture_2d(output_desc, None).map_err(js)?;
+        let view = device.create_render_target_view(&output).map_err(js)?;
+        let source_view = device
+            .create_shader_resource_view(&source, 0, 2)
+            .map_err(js)?;
+        context
+            .set_shader_resource(ShaderStage::Pixel, 4, Some(&source_view))
+            .map_err(js)?;
+        context.set_render_target(Some(&view)).map_err(js)?;
+        context.set_vertex_shader(Some(&vertex)).map_err(js)?;
+        context.set_input_layout(Some(&layout)).map_err(js)?;
+        context
+            .set_vertex_buffer(0, Some(&stream), 32, 0)
+            .map_err(js)?;
+        context
+            .set_topology(Some(Assembly::Triangles))
+            .map_err(js)?;
+        context.set_cull_mode(Cull::None).map_err(js)?;
+        context
+            .set_viewport(Some(Viewport {
+                x: 0.,
+                y: 0.,
+                width: 1.,
+                height: 1.,
+                near: 0.,
+                far: 1.,
+            }))
+            .map_err(js)?;
+        let args = device
+            .create_indirect_buffer(
+                BufferDesc {
+                    byte_width: 16,
+                    bind: BufferBind::UNORDERED_ACCESS,
+                    usage: BufferUsage::Default,
+                },
+                None,
+                Some(bytemuck::bytes_of(&[0u32, 1, 0, 0])),
+            )
+            .map_err(js)?;
+        let count = device
+            .create_typed_buffer_unordered_access_view(&args, TypedFormat::R32Uint, 0..1)
+            .map_err(js)?;
+        let sampler_desc = SamplerDesc {
+            min: Filter::Linear,
+            mag: Filter::Linear,
+            mip: Filter::Point,
+            u: AddressMode::Clamp,
+            v: AddressMode::Clamp,
+            w: AddressMode::Clamp,
+            lod_min: 0.,
+            lod_max: f32::MAX,
+        };
+
+        let readbacks = renderer.statistics().readbacks;
+        context
+            .clear_unordered_access_view_uint(renderer, &count, [3; 4])
+            .map_err(js)?;
+        let mut outputs = Vec::new();
+        for (index, (u, lod, reduction, expected)) in [
+            (0.5, 0., SamplerReduction::Weighted, [0, 0, 128, 0]),
+            (0.5, 0., SamplerReduction::Minimum, [0; 4]),
+            (0.5, 0., SamplerReduction::Maximum, [0, 0, 255, 0]),
+            (127.5 / 256., 0., SamplerReduction::Weighted, red),
+            (0.5, 1., SamplerReduction::Weighted, green),
+            (0.5, 0., SamplerReduction::Weighted, red),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            if index == 5 {
+                let query = device.create_occlusion_predicate().map_err(js)?;
+                context.begin_occlusion_predicate(&query).map_err(js)?;
+                context
+                    .end_occlusion_predicate(renderer, &query)
+                    .map_err(js)?;
+                context.set_predication(Some(&query), true).map_err(js)?;
+                map(renderer, TileCoordinate { x: 1, ..start }, 0)?;
+                context.set_predication(None, false).map_err(js)?;
+            }
+            let pixel = device
+                .create_pixel_shader(&modern_shader_bytes::sparse_feedback_pixel_shader(u, lod))
+                .map_err(js)?;
+            let sampler = device
+                .create_sampler_state_with_reduction(sampler_desc, Default::default(), reduction)
+                .map_err(js)?;
+            context.set_pixel_shader(Some(&pixel)).map_err(js)?;
+            context
+                .set_sampler(ShaderStage::Pixel, 2, Some(&sampler))
+                .map_err(js)?;
+            context
+                .draw_instanced_indirect(renderer, &args, 0)
+                .map_err(js)?;
+            let staging = device
+                .create_texture_2d(
+                    Texture2DDesc {
+                        bind: TextureBind(0),
+                        usage: TextureUsage::Staging(CpuAccess::Read),
+                        ..output_desc
+                    },
+                    None,
+                )
+                .map_err(js)?;
+            context
+                .copy_texture_2d(renderer, &staging, &output)
+                .map_err(js)?;
+            outputs.push((staging, expected));
+        }
+        if renderer.statistics().readbacks != readbacks {
+            return Err(js("sparse texture sampling or predication used a readback"));
+        }
+        for (index, (staging, expected)) in outputs.iter().enumerate() {
+            let read = context
+                .map_texture_2d(renderer, staging, 0, 0, MapMode::Read)
+                .await
+                .map_err(js)?;
+            let actual = &read.bytes().unwrap()[..4];
+            if actual != expected {
+                return Err(js(format!(
+                    "sparse sample {index}: {actual:?}, expected {expected:?}"
+                )));
+            }
+            read.unmap().map_err(js)?;
+        }
+        Ok(())
+    }
+}

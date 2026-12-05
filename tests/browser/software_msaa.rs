@@ -13,6 +13,10 @@ impl ringdx::graphics::Renderer for CountedOcclusionProbe<'_> {
         2
     }
 
+    fn supports_min_max_filtering(&self) -> bool {
+        true
+    }
+
     fn supports_occlusion_predicates(&self) -> bool {
         self.0.supports_occlusion_predicates()
     }

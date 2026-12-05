@@ -338,7 +338,7 @@ mod tests {
 
         let vertex = Shader::parse(&fixtures::vertex_shader(), ShaderStage::Vertex).unwrap();
         let pixel = Shader::parse(
-            &fixtures::sparse_feedback_pixel_shader(1.0),
+            &fixtures::sparse_feedback_pixel_shader(0.5, 1.0),
             ShaderStage::Pixel,
         )
         .unwrap();

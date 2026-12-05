@@ -102,7 +102,16 @@ fn depth_only_clear_view_uses_admitted_depth_and_clips_guest_rects() {
             assert_eq!(result, Ok(0));
             assert_eq!(
                 renderer.writes,
-                [(Some(0.5), None, vec![Rect::new(0, 1, 3, 3)])]
+                [(
+                    Some(0.5),
+                    None,
+                    vec![Rect {
+                        left: 0,
+                        top: 1,
+                        right: 3,
+                        bottom: 3
+                    }]
+                )]
             );
         } else {
             assert_eq!(result, Err(Error::UNSUPPORTED));

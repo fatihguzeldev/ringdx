@@ -580,6 +580,41 @@ pub fn compute_store_raw_word(value: u32) -> Vec<u8> {
 }
 
 #[allow(dead_code)]
+pub fn tiled_uav_alias_shader(pixel: bool) -> Vec<u8> {
+    let slot = u32::from(pixel);
+    let first = if pixel { 13 } else { 7 };
+    let second = if pixel { 89 } else { 99 };
+    #[rustfmt::skip]
+    let mut instructions = vec![
+        0x0300_009d, 0x0011_e000, slot,
+        0x0300_009d, 0x0011_e000, slot + 1,
+        0x0300_009d, 0x0011_e000, slot + 2,
+        0x0200_0068, 1, // dcl_temps 1
+    ];
+    if !pixel {
+        instructions.extend([0x0400_009b, 1, 1, 1]);
+    }
+    #[rustfmt::skip]
+    instructions.extend([
+        // Write while addressing the first virtual tile, and atomically add through its alias.
+        0x0700_00a6, 0x0011_e012, slot, 0x0000_4001, 0, 0x0000_4001, first,
+        0x0700_00ad, 0x0011_e000, slot + 1, 0x0000_4001, 0, 0x0000_4001, 5,
+        // The middle tile starts unmapped. The third aliases the first.
+        0x0700_00a6, 0x0011_e012, slot, 0x0000_4001, 65536, 0x0000_4001, second,
+        0x0700_00a5, 0x0010_0012, 0, 0x0000_4001, 65536, 0x0011_e006, slot,
+        0x0700_00a5, 0x0010_0022, 0, 0x0000_4001, 131072, 0x0011_e006, slot,
+        0x0700_00a6, 0x0011_e032, slot + 2, 0x0000_4001, 0, 0x0010_0e46, 0,
+        0x0100_003e,
+    ]);
+    shader(
+        if pixel { 0x50 } else { 0x0005_0050 },
+        &[],
+        &[],
+        &instructions,
+    )
+}
+
+#[allow(dead_code)]
 pub fn extended_uav_shader(pixel: bool, slots: &[u32], value_base: u32) -> Vec<u8> {
     let mut instructions = Vec::new();
     for &slot in slots {

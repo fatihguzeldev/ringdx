@@ -309,7 +309,7 @@ impl Process {
             Object::InputLayout(layout) if slot == 3 => {
                 self.child_device(host, args, layout.device())
             }
-            Object::Query(query) => match slot {
+            Object::Query(query, context_type) => match slot {
                 3 => self.child_device(host, args, query.device()),
                 7 => {
                     args.count(0)?;
@@ -318,6 +318,13 @@ impl Process {
                 8 => {
                     args.count(1)?;
                     memory::bytes(host, args[0], &query.desc())
+                }
+                9 => {
+                    args.count(1)?;
+                    let mut bytes = [0; 12];
+                    bytes[..8].copy_from_slice(&query.desc());
+                    bytes[8..].copy_from_slice(&context_type.to_le_bytes());
+                    memory::bytes(host, args[0], &bytes)
                 }
                 _ => Err(NOT_IMPLEMENTED),
             },

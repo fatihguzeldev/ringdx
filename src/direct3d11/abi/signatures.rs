@@ -74,7 +74,7 @@ impl Interface {
             Self::InputLayout => const { &[] },
             Self::SamplerState => const { &[v(2)] },
             Self::Asynchronous => const { &[u(1)] },
-            Self::Query => const { &[v(2)] },
+            Self::Query | Self::Query1 => const { &[v(2)] },
             Self::Predicate => const { &[] },
             Self::Counter => const { &[v(2)] },
             Self::ClassInstance => const { &[v(2), v(2), v(3), v(3)] },

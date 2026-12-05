@@ -87,6 +87,7 @@ interfaces! {
     SamplerState = ("ID3D11SamplerState", 0xda6f_ea51_564c_4487_9810_f0d0_f9b4_e3a5, 8, DeviceChild),
     Asynchronous = ("ID3D11Asynchronous", 0x4b35_d0cd_1e15_4258_9c98_1b13_33f6_dd3b, 8, DeviceChild),
     Query = ("ID3D11Query", 0xd6c0_0747_87b7_425e_b84d_44d1_0856_0afd, 9, Asynchronous),
+    Query1 = ("ID3D11Query1", 0x631b_4766_36dc_461d_8db6_c47e_13e6_0916, 10, Query),
     Predicate = ("ID3D11Predicate", 0x9eb5_76dd_9f77_4d86_81aa_8bab_5fe4_90e2, 9, Query),
     Counter = ("ID3D11Counter", 0x6e8c_49fb_a371_4770_b440_2908_6022_b741, 9, Asynchronous),
     ClassInstance = ("ID3D11ClassInstance", 0xa6cd_7faa_b0b7_4a2f_9436_8662_a657_97cb, 11, DeviceChild),

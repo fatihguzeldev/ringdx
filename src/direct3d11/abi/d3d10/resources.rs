@@ -282,7 +282,7 @@ impl Process {
             Object::InputLayout(layout) if slot == 3 => {
                 self.child_device(host, args, layout.device())
             }
-            Object::Query(query) => match slot {
+            Object::Query(query, _) => match slot {
                 3 => self.child_device(host, args, query.device()),
                 7..=9 => {
                     let context = Object::Immediate(query.device().immediate_context());

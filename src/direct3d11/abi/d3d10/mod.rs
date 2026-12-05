@@ -63,7 +63,7 @@ impl Object {
             Self::DepthStencil(value) => value.device(),
             Self::TextureSrv(value) => value.device(),
             Self::BufferSrv(value) => value.0.clone(),
-            Self::Query(value) => value.device(),
+            Self::Query(value, _) => value.device(),
             Self::Shader(value) => value.device(),
             Self::InputLayout(value) => value.device(),
             Self::Blend(value) => value.device(),

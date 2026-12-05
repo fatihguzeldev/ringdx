@@ -104,12 +104,40 @@ impl Process {
         method: DeviceMethod,
         args: Arguments<'_>,
     ) -> Result<u64> {
+        self.create_query_interface(host, device, method, args, false)
+    }
+
+    pub(super) fn create_query1(
+        &mut self,
+        host: &mut impl Host,
+        device: &Device,
+        args: Arguments<'_>,
+    ) -> Result<u64> {
+        self.create_query_interface(host, device, DeviceMethod::CreateQuery, args, true)
+    }
+
+    fn create_query_interface(
+        &mut self,
+        host: &mut impl Host,
+        device: &Device,
+        method: DeviceMethod,
+        args: Arguments<'_>,
+        versioned: bool,
+    ) -> Result<u64> {
         args.count(2)?;
-        let bytes = memory::read::<8>(host, args[0])?;
-        let kind = memory::at_u32(&bytes, 0);
-        let flags = memory::at_u32(&bytes, 4);
+        let (kind, flags, context_type) = if versioned {
+            let bytes = memory::read::<12>(host, args[0])?;
+            (
+                memory::at_u32(&bytes, 0),
+                memory::at_u32(&bytes, 4),
+                memory::at_u32(&bytes, 8),
+            )
+        } else {
+            let bytes = memory::read::<8>(host, args[0])?;
+            (memory::at_u32(&bytes, 0), memory::at_u32(&bytes, 4), 0)
+        };
         let d3d10 = device.2.d3d10.is_some();
-        if d3d10 && kind > 7 {
+        if context_type > 4 || (d3d10 && kind > 7) {
             return Err(Error::INVALID_ARGUMENT);
         }
         let query = match (method, kind, flags) {
@@ -132,18 +160,24 @@ impl Process {
                 DeviceMethod::CreatePredicate | DeviceMethod::CreateQuery,
                 7 | 9 | 11 | 13 | 15,
                 0,
-            ) => Query::Predicate(device.create_stream_output_overflow_predicate(stream(kind))?),
+            ) => Query::Predicate(
+                device
+                    .create_stream_output_overflow_predicate(stream(kind))?
+                    .with_context_type(context_type),
+            ),
             _ => return Err(Error::INVALID_ARGUMENT),
         };
         if args[1] == 0 {
             return Ok(1);
         }
-        let interface = if method == DeviceMethod::CreateQuery {
+        let interface = if versioned {
+            Interface::Query1
+        } else if method == DeviceMethod::CreateQuery {
             Interface::Query
         } else {
             query.interface()
         };
-        self.output(host, args[1], Object::Query(query), interface)?;
+        self.output(host, args[1], Object::Query(query, context_type), interface)?;
         Ok(0)
     }
 
@@ -175,7 +209,11 @@ impl Process {
                 memory::span(host, args[0], memory::pointer_bytes(host))?;
                 let reference = query
                     .map(|query| {
-                        self.export(Object::Query(Query::Predicate(query)), Interface::Predicate)
+                        let context_type = query.context_type();
+                        self.export(
+                            Object::Query(Query::Predicate(query), context_type),
+                            Interface::Predicate,
+                        )
                     })
                     .transpose()?;
                 writes.push(Write {
@@ -191,7 +229,7 @@ impl Process {
             let query = if args[0] == 0 {
                 None
             } else {
-                let Object::Query(Query::Predicate(query)) =
+                let Object::Query(Query::Predicate(query), _) =
                     self.get(host, args[0], Interface::Predicate)?
                 else {
                     return Err(Error::INVALID_ARGUMENT);
@@ -211,7 +249,7 @@ impl Process {
         } else {
             1
         })?;
-        let Object::Query(query) = self.get(host, args[0], Interface::Asynchronous)? else {
+        let Object::Query(query, _) = self.get(host, args[0], Interface::Asynchronous)? else {
             return Err(Error::INVALID_ARGUMENT);
         };
         self.query_operation(host, renderer, context, method, query, args)

@@ -309,7 +309,7 @@ enum Object {
     BufferUav(super::BufferUnorderedAccessView),
     TextureUav(super::TextureUnorderedAccessView),
     CommandList(CommandList),
-    Query(queries::Query),
+    Query(queries::Query, u32),
     Shader(shaders::Shader),
     ClassLinkage(ClassLinkage),
     ClassInstance(ClassInstance),
@@ -373,7 +373,7 @@ impl Object {
             Self::TextureSrv(_) | Self::BufferSrv(_) => Interface::ShaderResourceView,
             Self::BufferUav(_) | Self::TextureUav(_) => Interface::UnorderedAccessView,
             Self::CommandList(_) => Interface::CommandList,
-            Self::Query(query) => query.interface(),
+            Self::Query(query, _) => query.interface(),
             Self::Shader(shader) => shader.interface(),
             Self::ClassLinkage(_) => Interface::ClassLinkage,
             Self::ClassInstance(_) => Interface::ClassInstance,
@@ -433,6 +433,7 @@ impl Object {
                     Self::Device(_),
                     Interface::Device1 | Interface::Device2 | Interface::Device3
                 ) | (Self::Blend(_), Interface::BlendState1)
+                    | (Self::Query(..), Interface::Query1)
                     | (
                         Self::Rasterizer(_),
                         Interface::RasterizerState1 | Interface::RasterizerState2
@@ -526,7 +527,7 @@ impl Object {
             Self::BufferUav(value) => (0, value.weak_native()),
             Self::TextureUav(value) => (0, value.weak_native()),
             Self::CommandList(value) => (0, value.weak_native()),
-            Self::Query(value) => (0, value.weak_native()),
+            Self::Query(value, _) => (0, value.weak_native()),
             Self::Shader(value) => (0, value.weak_native()),
             Self::ClassLinkage(value) => (0, weak_native(&value.1)),
             Self::ClassInstance(value) => (0, weak_native(&value.1)),

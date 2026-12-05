@@ -12,7 +12,7 @@ use std::{
 };
 
 #[derive(Clone)]
-pub struct OcclusionPredicate(Device, Rc<RefCell<State>>, PredicateSource);
+pub struct OcclusionPredicate(Device, Rc<RefCell<State>>, PredicateSource, u32);
 
 #[derive(Clone, Copy)]
 enum PredicateSource {
@@ -39,6 +39,15 @@ enum State {
 }
 
 impl OcclusionPredicate {
+    pub(in crate::direct3d11) fn with_context_type(mut self, context_type: u32) -> Self {
+        self.3 = context_type;
+        self
+    }
+
+    pub(in crate::direct3d11) fn context_type(&self) -> u32 {
+        self.3
+    }
+
     pub(in crate::direct3d11) fn weak_native(&self) -> crate::direct3d11::WeakNative {
         crate::direct3d11::weak_native(&self.1)
     }
@@ -73,6 +82,7 @@ pub(in crate::direct3d11) struct Predication {
     query: Option<Rc<RefCell<State>>>,
     value: bool,
     source: PredicateSource,
+    context_type: u32,
 }
 
 impl Predication {
@@ -81,6 +91,7 @@ impl Predication {
             query: query.map(|query| query.1.clone()),
             value,
             source: query.map_or_else(PredicateSource::default, |query| query.2),
+            context_type: query.map_or(0, OcclusionPredicate::context_type),
         }
     }
 
@@ -149,6 +160,7 @@ impl Device {
             self.clone(),
             Rc::new(RefCell::new(State::Fresh)),
             PredicateSource::Occlusion { hint },
+            0,
         ))
     }
 
@@ -164,6 +176,7 @@ impl Device {
             self.clone(),
             Rc::new(RefCell::new(State::Fresh)),
             PredicateSource::StreamOutput { stream },
+            0,
         ))
     }
 }
@@ -184,10 +197,14 @@ impl ImmediateContext {
 
     pub fn predication(&self) -> (Option<OcclusionPredicate>, bool) {
         let binding = &self.context_state().bindings.borrow().predication;
-        let query = binding
-            .query
-            .as_ref()
-            .map(|query| OcclusionPredicate(self.0.clone(), query.clone(), binding.source));
+        let query = binding.query.as_ref().map(|query| {
+            OcclusionPredicate(
+                self.0.clone(),
+                query.clone(),
+                binding.source,
+                binding.context_type,
+            )
+        });
         (query, binding.value)
     }
 

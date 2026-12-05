@@ -52,6 +52,7 @@ impl Process {
                     true,
                 )
             }
+            60 => self.create_query1(host, &device, args),
             61 | 62 => {
                 self.versioned_context(host, &device, Interface::DeviceContext3, slot == 62, args)
             }

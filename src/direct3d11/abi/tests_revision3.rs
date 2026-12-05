@@ -1,6 +1,66 @@
 use super::*;
 
 #[test]
+fn query1_round_trips_queue_context_on_shared_com_identity() {
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let mut host = Guest::new(width);
+        let mut renderer = Backend;
+        let factory = factory();
+        let device = Device::new(factory.enum_adapter(0).unwrap(), &renderer);
+        let mut process = Process::new(factory);
+        let device_out = host.base + 64;
+        let query_out = host.base + 80;
+        let base_out = host.base + 96;
+        process
+            .output(
+                &mut host,
+                device_out,
+                Object::Device(device),
+                Interface::Device3,
+            )
+            .unwrap();
+        let device = memory::pointer(&host, device_out).unwrap();
+        let descriptor = [0u32, 0, 3].map(u32::to_le_bytes).concat();
+        let input = host.store(128, &descriptor);
+        let output = host.store(160, &[255; 16]);
+        macro_rules! call {
+            ($object:expr, $slot:expr, $args:expr) => {
+                ready(process.invoke(&mut host, &mut renderer, $object, $slot, $args))
+            };
+        }
+        assert_eq!(call!(device, 60, &[input, 0]).unwrap(), 1);
+        call!(device, 60, &[input, query_out]).unwrap();
+        let query = memory::pointer(&host, query_out).unwrap();
+        assert_eq!(
+            host.interface(query).unwrap().interface(),
+            Interface::Query1
+        );
+        let iid = host.store(192, &Interface::Query.iid());
+        call!(query, 0, &[iid, base_out]).unwrap();
+        let base = memory::pointer(&host, base_out).unwrap();
+        assert_eq!(
+            host.interface(base).unwrap().id,
+            host.interface(query).unwrap().id
+        );
+        assert_eq!(call!(base, 7, &[]).unwrap(), 4);
+        call!(base, 8, &[output]).unwrap();
+        assert_eq!(memory::read::<4>(&host, output + 8).unwrap(), [255; 4]);
+        call!(query, 9, &[output]).unwrap();
+        assert_eq!(
+            memory::read::<12>(&host, output).unwrap().as_slice(),
+            descriptor
+        );
+        assert_eq!(memory::read::<4>(&host, output + 12).unwrap(), [255; 4]);
+        host.store(136, &5u32.to_le_bytes());
+        assert_eq!(
+            call!(device, 60, &[input, query_out]),
+            Err(Error::INVALID_ARGUMENT)
+        );
+        assert_eq!(memory::pointer(&host, query_out).unwrap(), query);
+    }
+}
+
+#[test]
 fn mapped_default_texture_copies_boxes_and_preserves_pitch_padding() {
     for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
         let mut host = Guest::new(width);

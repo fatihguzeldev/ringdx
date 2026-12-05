@@ -18,9 +18,17 @@ impl Probe {
         };
         use std::rc::Rc;
 
+        macro_rules! sample_error {
+            () => {
+                |error| js(format!("{}:{}: {error:?}", file!(), line!()))
+            };
+        }
         let renderer = &mut self.renderer;
-        let factory = Factory::new(vec![AdapterDesc::new(312)]).map_err(js)?;
-        let device = Device::new(factory.enum_adapter(0).map_err(js)?, renderer);
+        let factory = Factory::new(vec![AdapterDesc::new(312)]).map_err(sample_error!())?;
+        let device = Device::new(
+            factory.enum_adapter(0).map_err(sample_error!())?,
+            renderer,
+        );
         let context = device.immediate_context();
         let output_desc = Texture2DDesc {
             width: 1,
@@ -41,8 +49,10 @@ impl Probe {
                 },
                 None,
             )
-            .map_err(js)?;
-        device.make_tiled_texture_2d(&mut source).map_err(js)?;
+            .map_err(sample_error!())?;
+        device
+            .make_tiled_texture_2d(&mut source)
+            .map_err(sample_error!())?;
         let resource = TextureResource::Texture2D(source.clone());
         let pool = device
             .create_tile_pool(BufferDesc {
@@ -50,7 +60,7 @@ impl Probe {
                 bind: BufferBind(0),
                 usage: BufferUsage::Default,
             })
-            .map_err(js)?;
+            .map_err(sample_error!())?;
         let one_tile = TileRegion {
             tiles: 1,
             box_size: None,
@@ -71,7 +81,7 @@ impl Probe {
                         no_overwrite: false,
                     },
                 )
-                .map_err(js)
+                .map_err(sample_error!())
         };
         map(renderer, start, 0)?;
         map(
@@ -95,7 +105,7 @@ impl Probe {
                     no_overwrite: false,
                 },
             )
-            .map_err(js)?;
+            .map_err(sample_error!())?;
         context
             .update_texture_2d(
                 renderer,
@@ -107,11 +117,11 @@ impl Probe {
                     row_pitch: 128 * 4,
                 },
             )
-            .map_err(js)?;
+            .map_err(sample_error!())?;
 
         let vertex = device
             .create_vertex_shader(&modern_shader_bytes::vertex_shader())
-            .map_err(js)?;
+            .map_err(sample_error!())?;
         let input = |semantic, offset| InputElement {
             semantic,
             semantic_index: 0,
@@ -122,7 +132,7 @@ impl Probe {
         };
         let layout = device
             .create_input_layout(&[input("POSITION", 0), input("COLOR", 16)], &vertex)
-            .map_err(js)?;
+            .map_err(sample_error!())?;
         let vertices = [
             [-1f32, 1., 0.5, 1., 0., 0., 0., 1.],
             [3., 1., 0.5, 1., 0., 0., 0., 1.],
@@ -137,25 +147,35 @@ impl Probe {
                 },
                 Some(bytemuck::bytes_of(&vertices)),
             )
-            .map_err(js)?;
-        let output = device.create_texture_2d(output_desc, None).map_err(js)?;
-        let view = device.create_render_target_view(&output).map_err(js)?;
+            .map_err(sample_error!())?;
+        let output = device
+            .create_texture_2d(output_desc, None)
+            .map_err(sample_error!())?;
+        let view = device
+            .create_render_target_view(&output)
+            .map_err(sample_error!())?;
         let source_view = device
             .create_shader_resource_view(&source, 0, 2)
-            .map_err(js)?;
+            .map_err(sample_error!())?;
         context
             .set_shader_resource(ShaderStage::Pixel, 4, Some(&source_view))
-            .map_err(js)?;
-        context.set_render_target(Some(&view)).map_err(js)?;
-        context.set_vertex_shader(Some(&vertex)).map_err(js)?;
-        context.set_input_layout(Some(&layout)).map_err(js)?;
+            .map_err(sample_error!())?;
+        context
+            .set_render_target(Some(&view))
+            .map_err(sample_error!())?;
+        context
+            .set_vertex_shader(Some(&vertex))
+            .map_err(sample_error!())?;
+        context
+            .set_input_layout(Some(&layout))
+            .map_err(sample_error!())?;
         context
             .set_vertex_buffer(0, Some(&stream), 32, 0)
-            .map_err(js)?;
+            .map_err(sample_error!())?;
         context
             .set_topology(Some(Assembly::Triangles))
-            .map_err(js)?;
-        context.set_cull_mode(Cull::None).map_err(js)?;
+            .map_err(sample_error!())?;
+        context.set_cull_mode(Cull::None).map_err(sample_error!())?;
         context
             .set_viewport(Some(Viewport {
                 x: 0.,
@@ -165,7 +185,7 @@ impl Probe {
                 near: 0.,
                 far: 1.,
             }))
-            .map_err(js)?;
+            .map_err(sample_error!())?;
         let args = device
             .create_indirect_buffer(
                 BufferDesc {
@@ -176,10 +196,10 @@ impl Probe {
                 None,
                 Some(bytemuck::bytes_of(&[0u32, 1, 0, 0])),
             )
-            .map_err(js)?;
+            .map_err(sample_error!())?;
         let count = device
             .create_typed_buffer_unordered_access_view(&args, TypedFormat::R32Uint, 0..1)
-            .map_err(js)?;
+            .map_err(sample_error!())?;
         let sampler_desc = SamplerDesc {
             min: Filter::Linear,
             mag: Filter::Linear,
@@ -194,11 +214,11 @@ impl Probe {
         let readbacks = renderer.statistics().readbacks;
         context
             .clear_unordered_access_view_uint(renderer, &count, [3; 4])
-            .map_err(js)?;
+            .map_err(sample_error!())?;
         let capture = |renderer: &mut Renderer, expected: [u8; 4]| {
             context
                 .draw_instanced_indirect(renderer, &args, 0)
-                .map_err(js)?;
+                .map_err(sample_error!())?;
             let staging = device
                 .create_texture_2d(
                     Texture2DDesc {
@@ -208,10 +228,10 @@ impl Probe {
                     },
                     None,
                 )
-                .map_err(js)?;
+                .map_err(sample_error!())?;
             context
                 .copy_texture_2d(renderer, &staging, &output)
-                .map_err(js)?;
+                .map_err(sample_error!())?;
             Ok::<_, JsValue>((staging, expected))
         };
         let mut outputs = Vec::new();
@@ -227,52 +247,74 @@ impl Probe {
         .enumerate()
         {
             if index == 5 {
-                let query = device.create_occlusion_predicate().map_err(js)?;
-                context.begin_occlusion_predicate(&query).map_err(js)?;
+                let query = device
+                    .create_occlusion_predicate()
+                    .map_err(sample_error!())?;
+                context
+                    .begin_occlusion_predicate(&query)
+                    .map_err(sample_error!())?;
                 context
                     .end_occlusion_predicate(renderer, &query)
-                    .map_err(js)?;
-                context.set_predication(Some(&query), true).map_err(js)?;
+                    .map_err(sample_error!())?;
+                context
+                    .set_predication(Some(&query), true)
+                    .map_err(sample_error!())?;
                 map(renderer, TileCoordinate { x: 1, ..start }, 0)?;
-                context.set_predication(None, false).map_err(js)?;
+                context
+                    .set_predication(None, false)
+                    .map_err(sample_error!())?;
             }
             let pixel = device
                 .create_pixel_shader(&modern_shader_bytes::sparse_feedback_pixel_shader(u, lod))
-                .map_err(js)?;
+                .map_err(sample_error!())?;
             let sampler = device
                 .create_sampler_state_with_reduction(sampler_desc, Default::default(), reduction)
-                .map_err(js)?;
-            context.set_pixel_shader(Some(&pixel)).map_err(js)?;
+                .map_err(sample_error!())?;
+            context
+                .set_pixel_shader(Some(&pixel))
+                .map_err(sample_error!())?;
             context
                 .set_sampler(ShaderStage::Pixel, 2, Some(&sampler))
-                .map_err(js)?;
+                .map_err(sample_error!())?;
             outputs.push(capture(renderer, expected)?);
         }
 
         let packed = device
             .create_pixel_shader(&modern_shader_bytes::sparse_feedback_pixel_shader(0.5, 1.0))
-            .map_err(js)?;
-        context.set_pixel_shader(Some(&packed)).map_err(js)?;
-        let query = device.create_occlusion_predicate().map_err(js)?;
-        context.begin_occlusion_predicate(&query).map_err(js)?;
+            .map_err(sample_error!())?;
+        context
+            .set_pixel_shader(Some(&packed))
+            .map_err(sample_error!())?;
+        let query = device
+            .create_occlusion_predicate()
+            .map_err(sample_error!())?;
+        context
+            .begin_occlusion_predicate(&query)
+            .map_err(sample_error!())?;
         context
             .end_occlusion_predicate(renderer, &query)
-            .map_err(js)?;
+            .map_err(sample_error!())?;
         for (execute, expected) in [(false, green), (true, red)] {
-            context.set_predication(Some(&query), execute).map_err(js)?;
-            context.generate_mips(renderer, &source_view).map_err(js)?;
-            context.set_predication(None, false).map_err(js)?;
+            context
+                .set_predication(Some(&query), execute)
+                .map_err(sample_error!())?;
+            context
+                .generate_mips(renderer, &source_view)
+                .map_err(sample_error!())?;
+            context
+                .set_predication(None, false)
+                .map_err(sample_error!())?;
             outputs.push(capture(renderer, expected)?);
         }
         let multisample_desc = Texture2DDesc {
             width: 128,
             height: 64,
-            bind: TextureBind::SHADER_RESOURCE,
+            bind: TextureBind::SHADER_RESOURCE | TextureBind::RENDER_TARGET,
             ..output_desc
         };
         let mut msaa_color = device
             .create_multisampled_texture_2d(multisample_desc, 4)
-            .map_err(js)?;
+            .map_err(sample_error!())?;
         let mut msaa_depth = device
             .create_typeless_depth_texture_2d(
                 Texture2DDesc {
@@ -282,14 +324,14 @@ impl Probe {
                 },
                 4,
             )
-            .map_err(js)?;
+            .map_err(sample_error!())?;
         let msaa_pool = device
             .create_tile_pool(BufferDesc {
                 byte_width: 2 * TILE_BYTES,
                 bind: BufferBind(0),
                 usage: BufferUsage::Default,
             })
-            .map_err(js)?;
+            .map_err(sample_error!())?;
         let color_words = [
             u32::from_le_bytes(red),
             u32::from_le_bytes(green),
@@ -301,7 +343,9 @@ impl Probe {
             (&mut msaa_color, 0, color_words),
             (&mut msaa_depth, 1, depth_words),
         ] {
-            device.make_tiled_texture_2d(texture).map_err(js)?;
+            device
+                .make_tiled_texture_2d(texture)
+                .map_err(sample_error!())?;
             let resource = TextureResource::Texture2D(texture.clone());
             context
                 .execute_tile_command(
@@ -317,7 +361,7 @@ impl Probe {
                         no_overwrite: false,
                     },
                 )
-                .map_err(js)?;
+                .map_err(sample_error!())?;
             context
                 .execute_tile_command(
                     renderer,
@@ -332,14 +376,14 @@ impl Probe {
                         no_overwrite: false,
                     },
                 )
-                .map_err(js)?;
+                .map_err(sample_error!())?;
         }
         let color_view = device
             .create_shader_resource_view(&msaa_color, 0, 1)
-            .map_err(js)?;
+            .map_err(sample_error!())?;
         let depth_view = device
             .create_depth_shader_resource_view(&msaa_depth, TextureAspect::Depth, 0, 1)
-            .map_err(js)?;
+            .map_err(sample_error!())?;
         for (view, x, expected) in [
             (&color_view, 0, [255, 0, 0, 255]),
             (&color_view, 64, [0; 4]),
@@ -352,11 +396,13 @@ impl Probe {
                     2,
                     [x, 0],
                 ))
-                .map_err(js)?;
-            context.set_pixel_shader(Some(&pixel)).map_err(js)?;
+                .map_err(sample_error!())?;
+            context
+                .set_pixel_shader(Some(&pixel))
+                .map_err(sample_error!())?;
             context
                 .set_shader_resource(ShaderStage::Pixel, 4, Some(view))
-                .map_err(js)?;
+                .map_err(sample_error!())?;
             outputs.push(capture(renderer, expected)?);
         }
         if renderer.statistics().readbacks != readbacks {
@@ -366,14 +412,14 @@ impl Probe {
             let read = context
                 .map_texture_2d(renderer, staging, 0, 0, MapMode::Read)
                 .await
-                .map_err(js)?;
+                .map_err(sample_error!())?;
             let actual = &read.bytes().unwrap()[..4];
             if actual != expected {
                 return Err(js(format!(
                     "sparse sample {index}: {actual:?}, expected {expected:?}"
                 )));
             }
-            read.unmap().map_err(js)?;
+            read.unmap().map_err(sample_error!())?;
         }
         Ok(())
     }

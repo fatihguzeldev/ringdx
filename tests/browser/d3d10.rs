@@ -66,7 +66,14 @@ impl Probe {
         let result = async {
             for &revision1 in revisions {
                 for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
-                    verify_d3d10_draw(&mut self.renderer, window, width, revision1, None).await?;
+                    verify_d3d10_draw(&mut self.renderer, window, width, revision1, None)
+                        .await
+                        .map_err(|error| {
+                            js(format!(
+                                "D3D10.{} {width:?}: {error:?}",
+                                u8::from(revision1)
+                            ))
+                        })?;
                 }
             }
             Ok(())
@@ -433,7 +440,7 @@ async fn verify_d3d10_draw(
         for (attachment, pixel) in attachments.into_iter().zip(pixels) {
             call!(device, 33, [staging, attachment]);
             call!(staging, 10, [0, 1, 0, 512]);
-            check_d3d10_pixels(&host, pixel)?;
+            check_d3d10_pixels(&host, "MRT workload", pixel)?;
             call!(staging, 11, [0]);
         }
         process.retire(&mut host);
@@ -473,7 +480,7 @@ async fn verify_d3d10_draw(
     let texture_map = [0, 1, 0x100000, 512];
     check_d3d10_busy_map(&mut process, &mut host, renderer, staging, &texture_map).await?;
     finish_d3d10_map(&mut process, &mut host, renderer, staging, &texture_map).await?;
-    check_d3d10_pixels(&host, [64, 128, 191, 255])?;
+    check_d3d10_pixels(&host, "staging map", [64, 128, 191, 255])?;
     call!(staging, 11, [0]);
 
     host.words(desc, &[5, 0]);
@@ -572,7 +579,7 @@ async fn verify_d3d10_draw(
             return Err(js("D3D10 dual-source blend caused a hidden readback"));
         }
         call!(staging, 10, [0, 1, 0, 512]);
-        check_d3d10_pixels(&host, [64, 64, 96, 128])?;
+        check_d3d10_pixels(&host, "dual-source blend", [64, 64, 96, 128])?;
         call!(staging, 11, [0]);
     }
     if revision1 {
@@ -602,7 +609,7 @@ async fn verify_d3d10_draw(
         {
             call!(device, 33, [staging, attachment]);
             call!(staging, 10, [0, 1, 0, 512]);
-            check_d3d10_pixels(&host, expected)?;
+            check_d3d10_pixels(&host, "independent blend", expected)?;
             call!(staging, 11, [0]);
         }
         call!(device, 24, [1, targets as u64, 0]);
@@ -666,7 +673,7 @@ async fn verify_d3d10_draw(
             call!(device, 15, [3, 1, 0, 0]);
             call!(device, 33, [staging, target]);
             call!(staging, 10, [0, 1, 0, 512]);
-            check_d3d10_pixels(&host, expected)?;
+            check_d3d10_pixels(&host, &format!("cube array face {face}"), expected)?;
             call!(staging, 11, [0]);
         }
         D3d10TextureChecks {
@@ -762,7 +769,12 @@ impl D3d10TextureChecks<'_> {
             ));
         }
         self.call(self.staging, 10, &[0, 1, 0, 512]).await?;
-        let checked = check_d3d10_pixels_with_tolerance(self.host, expected, u8::from(samples > 1));
+        let checked = check_d3d10_pixels_with_tolerance(
+            self.host,
+            "texture check",
+            expected,
+            u8::from(samples > 1),
+        );
         self.call(self.staging, 11, &[0]).await?;
         checked
     }
@@ -1030,12 +1042,17 @@ async fn finish_d3d10_map(
     Err(js("D3D10 DO_NOT_WAIT map never completed"))
 }
 
-fn check_d3d10_pixels(host: &FeatureLevelGuest, expected: [u8; 4]) -> Result<(), JsValue> {
-    check_d3d10_pixels_with_tolerance(host, expected, 0)
+fn check_d3d10_pixels(
+    host: &FeatureLevelGuest,
+    case: &str,
+    expected: [u8; 4],
+) -> Result<(), JsValue> {
+    check_d3d10_pixels_with_tolerance(host, case, expected, 0)
 }
 
 fn check_d3d10_pixels_with_tolerance(
     host: &FeatureLevelGuest,
+    case: &str,
     expected: [u8; 4],
     tolerance: u8,
 ) -> Result<(), JsValue> {
@@ -1055,7 +1072,7 @@ fn check_d3d10_pixels_with_tolerance(
                 .any(|(actual, expected)| actual.abs_diff(expected) > tolerance)
             {
                 return Err(js(format!(
-                    "D3D10 draw pixel {x},{y}: {:?}",
+                    "D3D10 {case} pixel {x},{y}: got {:?}, expected {expected:?} within {tolerance}",
                     &host.memory[start..start + 4]
                 )));
             }

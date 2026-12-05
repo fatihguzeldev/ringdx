@@ -483,14 +483,16 @@ impl Probe {
             y,
             ..Default::default()
         };
+        let windows_per_row = COLUMNS - 1;
+        // Start just before a row boundary so short cases exercise wraparound.
+        let window = |frame| COLUMNS - 3 + frame;
         let pages = |frame: u32| {
             if !sparse {
                 return [page(0, 0), page(1, 0)];
             }
-            // Start just before a row boundary so short cases exercise wraparound.
-            let position = COLUMNS - 3 + frame;
-            let x = position % (COLUMNS - 1);
-            let y = (position / (COLUMNS - 1) * 37 + 115) % COLUMNS;
+            let position = window(frame);
+            let x = position % windows_per_row;
+            let y = (position / windows_per_row * 37 + 115) % COLUMNS;
             [page(x, y), page(x + 1, y)]
         };
         let channels = |index: u32| [17, 29, 43].map(|step| (32 + (index * step % 107) * 2) as u8);
@@ -559,15 +561,15 @@ impl Probe {
         for frame in 0..frames {
             let start = clock(Some(frame))?;
             let next = pages(frame);
-            let continuing = previous.is_some_and(|previous| previous[1] == next[0]);
             let mut resident = next;
             if !sparse && frame % 2 != 0 {
                 resident.swap(0, 1);
             }
-            let writes = if (sparse && continuing) || (!sparse && frame != 0) {
-                1..2
-            } else {
+            // Both controls write the same number of tiles, including virtual row resets.
+            let writes = if frame == 0 || window(frame).is_multiple_of(windows_per_row) {
                 0..2
+            } else {
+                1..2
             };
             if let Some(pool) = &pool {
                 let mut changes: Vec<_> = previous

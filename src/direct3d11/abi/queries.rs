@@ -64,6 +64,17 @@ impl Query {
         }
     }
 
+    fn interval_active(&self) -> Option<bool> {
+        Some(match self {
+            Self::Occlusion(query) => query.is_active(),
+            Self::TimestampDisjoint(query) => query.is_active(),
+            Self::Predicate(query) => query.is_active(),
+            Self::StreamOutputStatistics(query) => query.is_active(),
+            Self::PipelineStatistics(query) => query.is_active(),
+            Self::Event(_) | Self::Timestamp(_) => return None,
+        })
+    }
+
     pub(super) fn d3d10_size(&self) -> u32 {
         if matches!(self, Self::PipelineStatistics(_)) {
             64
@@ -266,6 +277,12 @@ impl Process {
     ) -> Result<u64> {
         let data = method == ContextMethod::GetData;
         args.count(if data { 3 } else { 0 })?;
+        let interval = query.interval_active();
+        if method == ContextMethod::Begin && interval != Some(false)
+            || method == ContextMethod::End && interval == Some(false)
+        {
+            return Ok(0);
+        }
         let words = if data {
             [0, args[0], args[1], args[2]]
         } else {
@@ -366,15 +383,22 @@ impl Process {
                 ctx.borrow_mut().end_timestamp_disjoint(query)?
             }
             (Object::Immediate(ctx), ContextMethod::GetData, query) => {
-                let length = if args[1] == 0 {
+                let legacy = self.d3d10_projection;
+                let length = if args[1] == 0 || legacy && args.u32(2) == 0 {
                     0
-                } else if ctx.device().2.d3d10.is_some() {
+                } else if legacy {
                     query.d3d10_size()
                 } else {
                     query.size()
                 };
                 if length != args.u32(2) || args.u32(3) & !1 != 0 {
                     return Err(Error::INVALID_ARGUMENT);
+                }
+                if legacy
+                    && (query.interval_active() == Some(true)
+                        || matches!(&query, Query::Predicate(predicate) if predicate.descriptor() == (5, 1)))
+                {
+                    return Err(Error::INVALID_CALL);
                 }
                 if length == 0 {
                     let ready = match &query {

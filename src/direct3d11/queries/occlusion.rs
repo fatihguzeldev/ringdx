@@ -72,6 +72,10 @@ impl OcclusionPredicate {
         self.0.clone()
     }
 
+    pub(in crate::direct3d11) fn is_active(&self) -> bool {
+        matches!(*self.1.borrow(), State::Active { .. })
+    }
+
     pub fn same_object(&self, other: &Self) -> bool {
         Rc::ptr_eq(&self.1, &other.1)
     }

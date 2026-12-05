@@ -27,6 +27,7 @@ fn device10(process: &mut Process, host: &mut Guest, revision1: bool) -> u64 {
         }),
     );
     profile.occlusion_predicates = true;
+    profile.counted_occlusion = true;
     profile.d3d10 = Some(D3d10Profile {
         revision1,
         stream_output_offsets: Cell::default(),
@@ -349,5 +350,37 @@ fn d3d10_reserved_text_filter_slots_have_no_state_or_output_effect() {
     assert_eq!(
         memory::read::<8>(&host, width).unwrap(),
         [0xaa, 0xaa, 0xaa, 0xaa, 0xbb, 0xbb, 0xbb, 0xbb]
+    );
+}
+
+#[test]
+fn d3d10_query_readiness_probes_observe_native_interval_and_hint_rules() {
+    let mut host = Guest::new(PointerWidth::Bits64);
+    let mut process = Process::new(factory());
+    let device = device10(&mut process, &mut host, false);
+    let output = host.base + 64;
+    let data = host.store(96, &[0xaa; 8]);
+    let mut renderer = Backend;
+    let desc = store_words(&mut host, 128, &[1, 0]);
+    ready(process.invoke(&mut host, &mut renderer, device, 87, &[desc, output])).unwrap();
+    let query = memory::pointer(&host, output).unwrap();
+    for slot in [8, 7, 7] {
+        assert_eq!(
+            ready(process.invoke(&mut host, &mut renderer, query, slot, &[])),
+            Ok(0)
+        );
+    }
+    assert_eq!(
+        ready(process.invoke(&mut host, &mut renderer, query, 9, &[data, 0, 1])),
+        Err(Error::INVALID_CALL)
+    );
+    assert_eq!(memory::read::<8>(&host, data).unwrap(), [0xaa; 8]);
+
+    let hint = store_words(&mut host, 128, &[5, 1]);
+    ready(process.invoke(&mut host, &mut renderer, device, 88, &[hint, output])).unwrap();
+    let predicate = memory::pointer(&host, output).unwrap();
+    assert_eq!(
+        ready(process.invoke(&mut host, &mut renderer, predicate, 9, &[0, 0, 1])),
+        Err(Error::INVALID_CALL)
     );
 }

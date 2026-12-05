@@ -225,6 +225,11 @@ async fn verify_d3d10_draw(
     if !counted {
         return Err(js("D3D10 occlusion count differs"));
     }
+    let sentinel = [0xaa; 8];
+    host.memory[512..520].copy_from_slice(&sentinel);
+    if call!(query, 9, [512, 0, 1]) != 0 || host.memory[512..520] != sentinel {
+        return Err(js("D3D10 readiness-only query touched guest bytes"));
+    }
     call!(staging, 10, [0, 1, 0, 512]);
     check_d3d10_pixels(&host, [64, 128, 191, 255])?;
     call!(staging, 11, [0]);

@@ -312,14 +312,10 @@ pub(super) fn link(
             let raster = modern::Pipeline::from_dxbc(&linked, inputs.clone(), topology);
             Rc::new(modern::Pipeline {
                 instance_steps: _instance_steps,
-                software: Some(modern::SoftwareStages {
-                    vertex: modern::SoftwareVertex::Guest(vertex.clone()),
-                    pixel: pixel.cloned().map(Rc::new),
-                    clips_or_culls: vertex
-                        .outputs()
-                        .iter()
-                        .any(|output| output.system_value.is_clip_or_cull()),
-                }),
+                software: Some(modern::SoftwareStages::new(
+                    modern::SoftwareVertex::Guest(vertex.clone()),
+                    pixel.cloned().map(Rc::new),
+                )),
                 ..raster
             })
         })

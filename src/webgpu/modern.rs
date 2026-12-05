@@ -478,7 +478,7 @@ impl Renderer {
             || draw.tessellation.is_none()
                 && draw.geometry.is_none()
                 && !captured
-                && super::software::routes_output_layers(draw)
+                && draw.pipeline.selects_target_layer()
             || draw.pipeline.pulls_interpolation
             || draw.pipeline.reads_primitive_id
             || draw.pipeline.clips_or_culls()
@@ -643,7 +643,7 @@ impl Renderer {
 
     fn has_draw_effects(draw: &Draw<'_>) -> bool {
         draw.raster_enabled
-            || super::software::writes_before_raster(draw)
+            || super::software::requires_primitive_order(draw)
             || !draw.pipeline_statistics.is_empty()
             || draw
                 .geometry
@@ -660,7 +660,7 @@ impl Renderer {
         if !Self::has_draw_effects(draw) {
             return Some(Ok(()));
         }
-        if super::software::writes_before_raster(draw) {
+        if super::software::requires_primitive_order(draw) {
             return Some(self.render_inline_software_indirect(draw, arguments, key, scopes));
         }
         let route = match self.indirect_route(draw, arguments, scopes) {
@@ -980,8 +980,8 @@ impl Renderer {
             demand_vertex: None,
         };
         if layer_count <= 1
-            || !super::software::routes_output_layers(draw)
-            || super::software::writes_before_raster(draw)
+            || !draw.pipeline.selects_target_layer()
+            || super::software::requires_primitive_order(draw)
         {
             return self.render_modern_draw(draw, scopes, Some(&indirect));
         }
@@ -1204,7 +1204,7 @@ impl Renderer {
             pass.dispatch_workgroups(1, 1, 1);
         }
         self.queue.submit([encoder.finish()]);
-        if super::software::writes_before_raster(draw) {
+        if super::software::requires_primitive_order(draw) {
             return self.render_opaque_software(
                 draw,
                 (arguments, 0, InlinePacketKind::Arguments),
@@ -1279,10 +1279,11 @@ impl Renderer {
         indirect: Option<&IndirectRaster>,
     ) -> Result<()> {
         if indirect.is_none()
+            && draw.pipeline.selects_target_layer()
             && draw.render_layers.layer_count() > 1
             && draw.geometry.is_none()
             && draw.tessellation.is_none()
-            && !super::software::writes_before_raster(draw)
+            && !super::software::requires_primitive_order(draw)
         {
             return self.render_layered_raster(draw, scopes, None);
         }
@@ -1301,7 +1302,7 @@ impl Renderer {
         captured: Option<&IndirectRaster>,
     ) -> Result<()> {
         let layers = draw.render_layers.layer_count();
-        if layers <= 1 || !super::software::routes_output_layers(draw) {
+        if layers <= 1 || !draw.pipeline.selects_target_layer() {
             return self.render_modern_draw_layer(draw, scopes, captured, [0; 2]);
         }
         for layer in 0..layers {
@@ -1330,7 +1331,7 @@ impl Renderer {
         indirect: Option<&IndirectRaster>,
         output_layer: [u32; 2],
     ) -> Result<()> {
-        if indirect.is_none() && super::software::writes_before_raster(draw) {
+        if indirect.is_none() && super::software::requires_primitive_order(draw) {
             let indexed = draw.indices.is_some();
             let words = [
                 draw.range.end.saturating_sub(draw.range.start),
@@ -1531,7 +1532,7 @@ impl Renderer {
         let selects_viewport = draw.pipeline.selects_viewport();
         let measuring = !draw.pipeline_statistics.is_empty();
         let v = draw.viewport;
-        let ordered_vertices = super::software::writes_before_raster(draw);
+        let ordered_vertices = super::software::requires_primitive_order(draw);
         let empty = Rect {
             left: 0,
             top: 0,

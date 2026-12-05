@@ -563,6 +563,34 @@ pub(crate) struct SoftwareStages {
     pub vertex: SoftwareVertex,
     pub pixel: Option<Rc<crate::shaders::dxbc::Shader>>,
     pub clips_or_culls: bool,
+    selects_viewport: bool,
+    selects_target_layer: bool,
+}
+
+#[cfg(target_arch = "wasm32")]
+impl SoftwareStages {
+    pub(crate) fn new(
+        vertex: SoftwareVertex,
+        pixel: Option<Rc<crate::shaders::dxbc::Shader>>,
+    ) -> Self {
+        use crate::shaders::dxbc::SystemValue;
+
+        let mut selects_viewport = false;
+        let mut selects_target_layer = false;
+        let mut clips_or_culls = false;
+        for output in vertex.outputs() {
+            selects_viewport |= output.system_value == SystemValue::ViewportArrayIndex;
+            selects_target_layer |= output.system_value == SystemValue::RenderTargetArrayIndex;
+            clips_or_culls |= output.system_value.is_clip_or_cull();
+        }
+        Self {
+            vertex,
+            pixel,
+            clips_or_culls,
+            selects_viewport,
+            selects_target_layer,
+        }
+    }
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -630,11 +658,16 @@ impl Pipeline {
 
     #[cfg(target_arch = "wasm32")]
     pub(crate) fn selects_viewport(&self) -> bool {
-        self.software.as_ref().is_some_and(|stages| {
-            stages.vertex.outputs().iter().any(|output| {
-                output.system_value == crate::shaders::dxbc::SystemValue::ViewportArrayIndex
-            })
-        })
+        self.software
+            .as_ref()
+            .is_some_and(|stages| stages.selects_viewport)
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn selects_target_layer(&self) -> bool {
+        self.software
+            .as_ref()
+            .is_some_and(|stages| stages.selects_target_layer)
     }
 
     #[cfg(target_arch = "wasm32")]

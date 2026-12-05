@@ -361,8 +361,53 @@ impl Probe {
         ctx.set_hull_shader(None).map_err(js)?;
         ctx.set_domain_shader(None).map_err(js)?;
         ctx.set_topology(Some(Assembly::Triangles)).map_err(js)?;
+
+        let layer_vertex = device.create_vertex_shader(&modern_shader_bytes::routed_vertex_shader_with_color_layer()).map_err(js)?;
+        let layer_pixel = device.create_pixel_shader(&modern_shader_bytes::layered_rasterizer_ordered_uav_shader()).map_err(js)?;
+        let layer_layout = device.create_input_layout(&[element("POSITION", 0), element("COLOR", 16)], &layer_vertex).map_err(js)?;
+        let mut layer_input = vertices.repeat(2);
+        for vertex in &mut layer_input[..3] { vertex[4] = 1.; }
+        let layer_stream = device.create_buffer(
+            BufferDesc { byte_width: 192, bind: BufferBind::VERTEX, usage: BufferUsage::Immutable },
+            Some(bytemuck::cast_slice(&layer_input)),
+        ).map_err(js)?;
+        let layer_buffer = device.create_storage_buffer(
+            BufferDesc { byte_width: 16, bind: BufferBind::UNORDERED_ACCESS, usage: BufferUsage::Default },
+            BufferLayout::Raw,
+            Some(bytemuck::bytes_of(&[0u32; 4])),
+        ).map_err(js)?;
+        let layer_uav = device.create_buffer_unordered_access_view(&layer_buffer, 0..4).map_err(js)?;
+        let layer_readback = device.create_buffer(
+            BufferDesc { byte_width: 16, bind: BufferBind(0), usage: BufferUsage::Staging(CpuAccess::Read) },
+            None,
+        ).map_err(js)?;
+        ctx.set_input_layout(Some(&layer_layout)).map_err(js)?;
+        ctx.set_vertex_shader(Some(&layer_vertex)).map_err(js)?;
+        ctx.set_pixel_shader(Some(&layer_pixel)).map_err(js)?;
+        ctx.set_vertex_buffer(0, Some(&layer_stream), 32, 0).map_err(js)?;
+        ctx.set_viewport(Some(Viewport { x: 0., y: 0., width: 1., height: 1., near: 0., far: 1. })).map_err(js)?;
+        ctx.set_output_merger(Some((&[Some(&routed_target)], None)), Some((1, &[
+            OutputUavSlot { view: Some(OutputUav::Buffer(&layer_uav)), initial_count: u32::MAX },
+        ]))).map_err(js)?;
+        let reads = renderer.statistics().readbacks;
+        ctx.clear_unordered_access_view_uint(renderer, &vertex_count, [6; 4]).map_err(js)?;
+        ctx.draw_instanced_indirect(renderer, &stencil_arguments, 0).map_err(js)?;
+        ctx.copy_buffer_with_renderer(renderer, &layer_readback, &layer_buffer).map_err(js)?;
+        if renderer.statistics().readbacks != reads { return Err(js("layered ROV read GPU-derived arguments")); }
+        let map = ctx.map_buffer_with_renderer(renderer, &layer_readback, MapMode::Read).await.map_err(js)?;
+        let ordered = &map.bytes().unwrap()[..4];
+        if ordered != 2u32.to_le_bytes() {
+            return Err(js(format!("layered ROV submission order: {ordered:?}")));
+        }
+        map.unmap().map_err(js)?;
+        ctx.set_output_merger(Some((&[Some(&rtv)], Some(&dsv))), Some((1, &[
+            OutputUavSlot { view: None, initial_count: u32::MAX },
+        ]))).map_err(js)?;
+        ctx.set_input_layout(Some(&layout)).map_err(js)?;
+        ctx.set_vertex_shader(Some(&vertex)).map_err(js)?;
+        ctx.set_pixel_shader(Some(&pixel)).map_err(js)?;
+        ctx.set_vertex_buffer(0, Some(&buffer), 32, 0).map_err(js)?;
         ctx.set_viewport(Some(Viewport { x: 0., y: 0., width: 2., height: 2., near: 0., far: 1. })).map_err(js)?;
-        ctx.set_render_targets(Some(&rtv), Some(&dsv)).map_err(js)?;
 
         let mut indirect_vertices = [[2., 2., 0.5, 1., 1., 1., 1., 1.]; 3].to_vec();
         indirect_vertices.extend(vertices.repeat(129));

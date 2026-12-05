@@ -5,14 +5,15 @@ use std::{collections::HashMap, rc::Rc};
 use wgpu::util::DeviceExt;
 
 mod attachment_arena;
+pub(super) use attachment_arena::supports_ordered_attachments;
 pub(super) mod buffers;
 mod color_layout;
 mod depth_view;
 mod draw;
 pub(super) use draw::{
     InlineArguments, InlinePacketKind, capture_fetch_source, capture_index_source,
-    fenced_preraster_texture_slots, prepare_input_arena, resident_stage_buffer_inputs,
-    routes_output_layers, writes_before_raster,
+    fenced_preraster_texture_slots, prepare_input_arena, requires_primitive_order,
+    resident_stage_buffer_inputs,
 };
 mod mip;
 mod native;

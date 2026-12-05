@@ -45,20 +45,20 @@ struct Transfer {
     pipeline: [wgpu::ComputePipeline; 2],
 }
 
-impl AttachmentArena {
-    pub(super) fn supported(renderer: &Renderer) -> bool {
-        renderer.read_write_storage_textures
-            && WORD_FORMAT
-                .guaranteed_format_features(renderer.features)
-                .flags
-                .contains(wgpu::TextureFormatFeatureFlags::STORAGE_READ_WRITE)
-    }
+pub(in crate::webgpu) fn supports_ordered_attachments(renderer: &Renderer) -> bool {
+    renderer.read_write_storage_textures
+        && WORD_FORMAT
+            .guaranteed_format_features(renderer.features)
+            .flags
+            .contains(wgpu::TextureFormatFeatureFlags::STORAGE_READ_WRITE)
+}
 
+impl AttachmentArena {
     pub(super) fn prepare(
         renderer: &mut Renderer,
         sources: &[AttachmentSource<'_>],
     ) -> Result<Self> {
-        if !Self::supported(renderer) {
+        if !supports_ordered_attachments(renderer) {
             return Err(RenderError::Unsupported);
         }
         let mut bases = Vec::new();

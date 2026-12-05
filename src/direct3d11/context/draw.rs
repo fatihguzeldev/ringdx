@@ -342,16 +342,8 @@ impl ContextState {
                 },
                 None => modern::SoftwareVertex::Guest(vertex.clone()),
             };
-            let clips_or_culls = vertex
-                .outputs()
-                .iter()
-                .any(|output| output.system_value.is_clip_or_cull());
             modern::Pipeline {
-                software: Some(modern::SoftwareStages {
-                    vertex,
-                    pixel: pixel.cloned(),
-                    clips_or_culls,
-                }),
+                software: Some(modern::SoftwareStages::new(vertex, pixel.cloned())),
                 ..raster
             }
         };

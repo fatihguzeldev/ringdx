@@ -1059,7 +1059,8 @@ impl Render for Renderer {
                 0
             },
             ps_specified_stencil_ref: self.supports_counted_draws_without_uavs(),
-            rasterizer_ordered_views: self.supports_d3d11_1_unordered_access(),
+            rasterizer_ordered_views: self.supports_d3d11_1_unordered_access()
+                && software::supports_ordered_attachments(self),
             vp_and_rt_array_index_from_any_shader: self.supports_counted_draws_without_uavs(),
             typed_uav_load_additional_formats: self.supports_d3d11_resource_limits()
                 && compute::typed::supports_additional_loads(self.device.features()),

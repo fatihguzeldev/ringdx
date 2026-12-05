@@ -306,7 +306,7 @@ pub(in crate::webgpu) fn fenced_preraster_texture_slots(draw: &Draw<'_>) -> u64 
         .fold(0, |slots, binding| slots | 1 << binding.slot)
 }
 
-pub(in crate::webgpu) fn writes_before_raster(draw: &Draw<'_>) -> bool {
+fn writes_before_raster(draw: &Draw<'_>) -> bool {
     vertex_uav_shader(draw).is_some()
         || geometry_uav_shader(draw).is_some()
         || draw.tessellation.is_some_and(|pass| {
@@ -314,14 +314,13 @@ pub(in crate::webgpu) fn writes_before_raster(draw: &Draw<'_>) -> bool {
         })
 }
 
-pub(in crate::webgpu) fn routes_output_layers(draw: &Draw<'_>) -> bool {
-    draw.pipeline.software.as_ref().is_some_and(|stages| {
-        stages
-            .vertex
-            .outputs()
-            .iter()
-            .any(|output| output.system_value == SystemValue::RenderTargetArrayIndex)
-    })
+pub(in crate::webgpu) fn requires_primitive_order(draw: &Draw<'_>) -> bool {
+    writes_before_raster(draw)
+        // ROV visibility follows primitive submission order across attachment slices.
+        || draw.pipeline.selects_target_layer()
+            && draw.render_layers.layer_count() > 1
+            && draw.pipeline.rasterizer_ordered_uavs() != 0
+            && draw.raster_enabled
 }
 
 fn resident_raster_stages<'a>(
@@ -387,7 +386,7 @@ fn fragment_binding_plan(
     let metadata_only = uavs < draw.pipeline.pixel_uavs.len() as u32;
     let srvs = draw.pipeline.buffer_srvs[1].len() as u32;
     let counters = u32::from(draw.pipeline.pixel_uav_counter_mask() != 0);
-    let stream = if writes_before_raster(draw) {
+    let stream = if requires_primitive_order(draw) {
         ordered_stream::Layout::for_draw(limits, draw)?
     } else {
         None
@@ -1899,7 +1898,7 @@ impl Renderer {
                 0
             };
             if geometry.captures_stream_output()
-                && !writes_before_raster(draw)
+                && !requires_primitive_order(draw)
                 && !self.can_encode_geometry_stream(draw)
             {
                 return None;
@@ -1916,7 +1915,7 @@ impl Renderer {
                 let pipeline = geometry.pipeline;
                 let stream = pipeline.producer_stream()?;
                 if (geometry.captures_stream_output()
-                    && !writes_before_raster(draw)
+                    && !requires_primitive_order(draw)
                     && !self.can_encode_geometry_stream(draw))
                     || !shader.supports_composed_raster(pipeline.topology, stream)
                     || !geometry_constants_fit()
@@ -2145,7 +2144,7 @@ impl Renderer {
         });
         let workspace = if workspace_bytes == 0 {
             0
-        } else if writes_before_raster(draw) {
+        } else if requires_primitive_order(draw) {
             workspace_bytes
         } else {
             let groups = self.resident_mesh_group_limit(workspace_bytes);
@@ -2194,7 +2193,7 @@ impl Renderer {
         let inline_mode = inline_plan.as_ref().map(|(mode, _)| *mode);
         let first_layer = output_layer[1] == 0;
         let inline_vertex = inline_mode.is_some();
-        let ordered_vertices = writes_before_raster(draw);
+        let ordered_vertices = requires_primitive_order(draw);
         let ordered_stream = if ordered_vertices {
             ordered_stream::Layout::for_draw(&self.limits, draw)?
         } else {
@@ -2320,7 +2319,7 @@ impl Renderer {
             fragment_binding_plan(&self.limits, draw, storage_textures.as_ref(), inline_mode)?;
         let shared_depth = binding_plan.0.shared_depth;
         let ordered_layers =
-            if ordered_vertices && draw.raster_enabled && routes_output_layers(draw) {
+            if ordered_vertices && draw.raster_enabled && draw.pipeline.selects_target_layer() {
                 draw.render_layers.layer_count().max(1)
             } else {
                 1
@@ -2348,7 +2347,7 @@ impl Renderer {
             && (has_color_attachment(draw) || draw.depth.is_some())
             && (ordered_layers > 1 || physical_windows);
         if needs_ordered_attachments {
-            if !AttachmentArena::supported(self) {
+            if !super::supports_ordered_attachments(self) {
                 return Err(RenderError::Unsupported);
             }
             let limit = self.limits.max_storage_textures_per_shader_stage

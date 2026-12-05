@@ -2260,6 +2260,19 @@ pub fn coverage_output_pixel_shader(mask: u32) -> Vec<u8> {
 
 #[allow(dead_code)]
 pub fn routed_vertex_shader(layer: u32, viewport: u32) -> Vec<u8> {
+    vertex_raster_routes(Some(layer), viewport)
+}
+
+#[allow(dead_code)]
+pub fn routed_vertex_shader_with_color_layer() -> Vec<u8> {
+    vertex_raster_routes(None, 0)
+}
+
+fn vertex_raster_routes(layer: Option<u32>, viewport: u32) -> Vec<u8> {
+    let (layer_op, operand, operand_index) = layer.map_or(
+        (0x0500_001c, 0x0010_100a, 1), // ftou o2.x, v1.x
+        |layer| (0x0500_0036, 0x4001, layer),
+    );
     #[rustfmt::skip]
     let instructions = [
         0x0300_005f, 0x0010_10f2, 0,
@@ -2270,7 +2283,7 @@ pub fn routed_vertex_shader(layer: u32, viewport: u32) -> Vec<u8> {
         0x0400_0067, 0x0010_2012, 3, 5,
         0x0500_0036, 0x0010_20f2, 0, 0x0010_1e46, 0,
         0x0500_0036, 0x0010_20f2, 1, 0x0010_1e46, 1,
-        0x0500_0036, 0x0010_2012, 2, 0x4001, layer,
+        layer_op, 0x0010_2012, 2, operand, operand_index,
         0x0500_0036, 0x0010_2012, 3, 0x4001, viewport,
         0x0100_003e,
     ];
@@ -6236,6 +6249,29 @@ pub fn rasterizer_ordered_uav_shader() -> Vec<u8> {
         0x0100_003e,
     ];
     shader(0x50, &[], &[], &instructions)
+}
+
+#[allow(dead_code)]
+pub fn layered_rasterizer_ordered_uav_shader() -> Vec<u8> {
+    #[rustfmt::skip]
+    let code = [
+        0x0302_009d, 0x0011_e000, 1,
+        0x0400_0864, 0x0010_1012, 2, 4, // SV_RenderTargetArrayIndex
+        0x0300_0065, 0x0010_20f2, 0,
+        0x0200_0068, 1,
+        0x0700_00a5, 0x0010_0012, 0, 0x4001, 0, 0x0011_e006, 1,
+        0x0700_0029, 0x0010_0012, 0, 0x0010_000a, 0, 0x4001, 1,
+        0x0700_001e, 0x0010_0012, 0, 0x0010_000a, 0, 0x0010_100a, 2,
+        0x0700_00a6, 0x0011_e012, 1, 0x4001, 0, 0x0010_000a, 0,
+        0x0800_0036, 0x0010_20f2, 0, 0x4002, 0, 0x3f80_0000, 0, 0x3f80_0000,
+        0x0100_003e,
+    ];
+    shader(
+        0x50,
+        &[("SV_RenderTargetArrayIndex", 4, 2)],
+        &[("SV_Target", 64, 0)],
+        &code,
+    )
 }
 
 #[allow(dead_code)]

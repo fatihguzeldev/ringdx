@@ -330,7 +330,7 @@ impl Renderer {
         let format = source.format();
         let samples = source.sample_count();
         let full = region == source.bounds() && output == dest.bounds();
-        if (samples > 1 || format.attachment_depth()) && !full {
+        if (samples > 1 || format.attachment_depth() || dest.format().attachment_depth()) && !full {
             return Err(RenderError::InvalidCall);
         }
         let words =

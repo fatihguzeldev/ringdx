@@ -185,7 +185,11 @@ impl Renderer {
         {
             return Err(RenderError::InvalidCall);
         }
-        if samples != destination.sample_count() || format != destination.format() {
+        let depth = format.attachment_depth() || destination.format().attachment_depth();
+        if samples != destination.sample_count()
+            || format != destination.format()
+                && !format.depth_color_compatible(destination.format())
+        {
             return Err(RenderError::Unsupported);
         }
         let predicate = match predicate.and_then(Predicate::known_passes) {
@@ -205,14 +209,14 @@ impl Renderer {
                 | crate::graphics::PixelFormat::A8Unorm
         ) || matches!(format, crate::graphics::PixelFormat::Typed(typed)
             if typed.packed16_channels().is_some());
-        if !sparse_pair && (samples > 1 || format.attachment_depth() || native_projection) {
+        if !sparse_pair && (samples > 1 || depth || native_projection) {
             return self.copy_tiled_raster_surface(
                 (source, region),
                 (destination, origin),
                 predicate,
             );
         }
-        if (samples > 1 || format.attachment_depth())
+        if (samples > 1 || depth)
             && (region != source.bounds() || region != destination.bounds() || origin != [0, 0])
         {
             return Err(RenderError::InvalidCall);

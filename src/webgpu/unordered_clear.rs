@@ -23,6 +23,7 @@ impl Renderer {
             image.format() != first.format()
                 || image.bounds() != first.bounds()
                 || image.sample_count() != 1
+                || image.tiled_resource().is_some() != first.tiled_resource().is_some()
                 || image.leased()
         }) {
             return Err(RenderError::InvalidCall);

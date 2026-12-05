@@ -12,22 +12,24 @@
             let block = xy / tiling.w;
             tile = (tiling.y + block.y * tiling.x + block.x * tiling.z) >> 16u;
         }
+        let group_id = tile >> 5u;
+        let tile_bit = 1u << (tile & 31u);
         var begin = plane.x;
-        var end = begin + plane.y * 2u;
+        var end = begin + plane.y;
         while begin < end {
-            let probe = begin + ((end - begin) / 4u) * 2u;
-            let entry = dx_atlas_row(probe);
-            if entry.x == tile {
-                if entry.w == 0u {
-                    /* DXBC unmapped access */
-                    return null_texel;
-                }
-                let placement = dx_atlas_row(probe + 1u);
+            let probe = begin + (end - begin) / 2u;
+            let descriptor = dx_atlas_row(probe);
+            if descriptor.x == group_id {
+                if (descriptor.z & tile_bit) == 0u { break; }
+                let cell_row = descriptor.y + 2u * countOneBits(descriptor.z & (tile_bit - 1u));
+                let entry = dx_atlas_row(cell_row);
+                if entry.w == 0u { break; }
+                let placement = dx_atlas_row(cell_row + 1u);
                 let address = position - vec2i(entry.yz) + vec2i(placement.xy);
                 return textureLoad(dx_atlas_pixels, address, i32(placement.z), 0);
             }
-            if entry.x < tile {
-                begin = probe + 2u;
+            if descriptor.x < group_id {
+                begin = probe + 1u;
             } else {
                 end = probe;
             }

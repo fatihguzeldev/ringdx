@@ -728,55 +728,62 @@ impl<'a> Plan<'a> {
                             .layout()
                             .tile_plane(image.subresource, image.z)
                             .ok_or(RenderError::InvalidCall)?;
-                        let config = rows.len() as u32;
-                        let first = config + 1;
+                        let config = rows.len();
                         rows.push(region.addressing);
-                        let mut count = 0;
-                        for index in image.memory.mapped_indices(region.pages.clone()) {
-                            let accesses = image.memory.accesses(index);
-                            if accesses.iter().all(|access| access.memory.is_none()) {
-                                continue;
-                            }
-                            let rectangle = region
-                                .page_rectangle(index)
-                                .ok_or(RenderError::InvalidCall)?;
-                            let resident = accesses.iter().all(|access| access.memory.is_some());
-                            rows.push([
-                                index - region.pages.start,
-                                rectangle.left,
-                                rectangle.top,
-                                u32::from(resident),
-                            ]);
-                            let row = rows.len();
-                            rows.push([0; 4]);
-                            let page = Plane {
-                                row,
-                                bank: 0,
-                                sparse: Some(TilePlane {
-                                    index,
-                                    rectangle,
-                                    accesses,
-                                }),
-                                ..plane
-                            };
-                            let original =
-                                SparseAlias::from_plane(&page)?.and_then(
-                                    |key| match sparse_aliases.entry(key) {
+                        let first = rows.len();
+                        let indices = image.memory.mapped_indices(region.pages.clone());
+                        let group_index = |tile| (tile - region.pages.start) >> 5;
+                        let same_group = |a: &u32, b: &u32| group_index(*a) == group_index(*b);
+                        let count = indices.chunk_by(same_group).count();
+                        rows.try_reserve(count)
+                            .map_err(|_| RenderError::OutOfMemory)?;
+                        rows.resize(first + count, [0; 4]);
+                        for (group_row, indices) in indices.chunk_by(same_group).enumerate() {
+                            let cells = rows.len() as u32;
+                            let mut resident_mask = 0u32;
+                            for &index in indices {
+                                let accesses = image.memory.accesses(index);
+                                if accesses.iter().all(|access| access.memory.is_none()) {
+                                    continue;
+                                }
+                                let rectangle = region
+                                    .page_rectangle(index)
+                                    .ok_or(RenderError::InvalidCall)?;
+                                let resident =
+                                    accesses.iter().all(|access| access.memory.is_some());
+                                resident_mask |= 1 << ((index - region.pages.start) & 31);
+                                rows.push([0, rectangle.left, rectangle.top, u32::from(resident)]);
+                                let row = rows.len();
+                                rows.push([0; 4]);
+                                let page = Plane {
+                                    row,
+                                    bank: 0,
+                                    sparse: Some(TilePlane {
+                                        index,
+                                        rectangle,
+                                        accesses,
+                                    }),
+                                    ..plane
+                                };
+                                let original = SparseAlias::from_plane(&page)?.and_then(|key| {
+                                    match sparse_aliases.entry(key) {
                                         Entry::Occupied(entry) => Some(*entry.get()),
                                         Entry::Vacant(entry) => {
                                             entry.insert(row);
                                             None
                                         }
-                                    },
-                                );
-                            if let Some(original) = original {
-                                aliases.push((row, original));
-                            } else {
-                                planes.push(page);
+                                    }
+                                });
+                                if let Some(original) = original {
+                                    aliases.push((row, original));
+                                } else {
+                                    planes.push(page);
+                                }
                             }
-                            count += 1;
+                            rows[first + group_row] =
+                                [group_index(indices[0]), cells, resident_mask, 0];
                         }
-                        rows[plane.row] = [first, count, config, u32::MAX];
+                        rows[plane.row] = [first as u32, count as u32, config as u32, u32::MAX];
                         continue;
                     }
                     match placements.entry(plane.key()) {

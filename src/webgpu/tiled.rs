@@ -66,19 +66,15 @@ impl TileGuards {
             }
             let (scope, sense) = test.gpu_scope();
             let key = (scope.id(), sense);
-            if first.is_none() {
-                first = Some((key, test));
-                continue;
-            }
-            if let Some(((id, expected), _)) = first
-                .iter()
-                .chain(&others)
-                .find(|((id, _), _)| *id == key.0)
-            {
-                debug_assert_eq!(*id, key.0);
-                if *expected != sense {
-                    return Ok(TileGuard::Skip);
+            if let Some(((id, expected), _)) = first {
+                if id == key.0 {
+                    if expected != sense {
+                        return Ok(TileGuard::Skip);
+                    }
+                    continue;
                 }
+            } else {
+                first = Some((key, test));
                 continue;
             }
             others
@@ -97,6 +93,14 @@ impl TileGuards {
             .map_err(|_| RenderError::OutOfMemory)?;
         others.push(first);
         others.sort_unstable_by_key(|&(key, _)| key);
+        if others.windows(2).any(|pair| {
+            let (left, right) = (pair[0].0, pair[1].0);
+            left.0 == right.0 && left.1 != right.1
+        }) {
+            return Ok(TileGuard::Skip);
+        }
+        others.dedup_by_key(|(key, _)| key.0);
+
         let key: Vec<_> = others.iter().map(|&(key, _)| key).collect();
         if let Some(combined) = self.combined.get(&key) {
             return Ok(TileGuard::Test(combined.clone()));

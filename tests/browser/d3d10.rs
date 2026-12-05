@@ -1,0 +1,250 @@
+#[wasm_bindgen]
+impl Probe {
+    pub async fn verify_d3d10_guest(
+        &mut self,
+        canvas: web_sys::HtmlCanvasElement,
+    ) -> Result<(), JsValue> {
+        use ringdx::graphics::PointerWidth;
+        let window = 1710;
+        self.renderer
+            .register_present_window(window, canvas)
+            .map_err(js)?;
+        let result = async {
+            for revision1 in [false, true] {
+                for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+                    verify_d3d10_draw(&mut self.renderer, window, width, revision1).await?;
+                }
+            }
+            Ok(())
+        }
+        .await;
+        let retired = self.renderer.unregister_present_window(window).map_err(js);
+        result.and(retired)
+    }
+}
+
+fn shader_model_4(mut bytes: Vec<u8>, revision1: bool) -> Vec<u8> {
+    let word = |offset| u32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap());
+    let chunk = (0..word(28))
+        .map(|index| word(32 + 4 * index as usize) as usize)
+        .find(|&offset| matches!(&bytes[offset..offset + 4], b"SHDR" | b"SHEX"))
+        .unwrap();
+    let version = (word(chunk + 8) & !0xff) | 0x40 | u32::from(revision1);
+    bytes[chunk + 8..chunk + 12].copy_from_slice(&version.to_le_bytes());
+    bytes
+}
+
+async fn verify_d3d10_draw(
+    renderer: &mut Renderer,
+    window: u64,
+    width: ringdx::graphics::PointerWidth,
+    revision1: bool,
+) -> Result<(), JsValue> {
+    use ringdx::{
+        direct3d11::abi::{Export, Interface, Process, ReturnValue, SwapChainMethod},
+        dxgi::{AdapterDesc, Factory},
+        graphics::PointerWidth,
+    };
+    let mut host = FeatureLevelGuest {
+        width,
+        memory: [0; 2048],
+        interfaces: Vec::new(),
+        window: Some((window, [4, 4])),
+    };
+    let factory = Factory::new(vec![AdapterDesc::new(7)]).map_err(js)?;
+    let mut process = Process::new(factory);
+    let device_interface = if revision1 {
+        Interface::D3d10Device1
+    } else {
+        Interface::D3d10Device
+    };
+    let sdk = if revision1 { 32 } else { 29 };
+    let level = if revision1 { 0xa100 } else { 0xa000 };
+    let plain_export = if revision1 {
+        Export::D3D10CreateDevice1
+    } else {
+        Export::D3D10CreateDevice
+    };
+    let chain_export = if revision1 {
+        Export::D3D10CreateDeviceAndSwapChain1
+    } else {
+        Export::D3D10CreateDeviceAndSwapChain
+    };
+    let mut words = vec![0, 0, 0, 0];
+    if revision1 {
+        words.push(level);
+    }
+    words.extend([sdk, 24]);
+    let frame = host.export_frame(&words);
+    let result = process
+        .invoke_export(&mut host, renderer, plain_export, frame)
+        .await
+        .map_err(js)?;
+    if result.value != ReturnValue::HResult(0)
+        || width == PointerWidth::Bits32
+            && usize::from(result.x86_stack_argument_bytes) != words.len() * 4
+    {
+        return Err(js(format!(
+            "D3D10 standalone creation {width:?} {level:#x}: {result:?}"
+        )));
+    }
+    let standalone = host.pointer(24).map_err(js)?;
+    if host.reference(standalone).map_err(js)?.interface() != device_interface {
+        return Err(js("D3D10 standalone device interface"));
+    }
+    macro_rules! call {
+        ($object:expr, $slot:expr, [$($arg:expr),* $(,)?]) => {
+            process.invoke(&mut host, renderer, $object, $slot, &[$($arg),*]).await
+                .map_err(|error| js(format!("D3D10 slot {} failed: {error:?}", $slot)))?
+        };
+    }
+    call!(standalone, 2, []);
+
+    let desc = 256;
+    host.words(desc, &[4, 4, 60, 1, 28, 0, 0, 1, 0, 0x30, 1]);
+    let pointer = host.pointer_bytes();
+    let handle = desc + if pointer == 4 { 44 } else { 48 };
+    host.memory[handle..handle + pointer].copy_from_slice(&window.to_le_bytes()[..pointer]);
+    host.words(handle + pointer, &[1, 0, 0]);
+    words.pop();
+    words.extend([desc as u32, 24, 40]);
+    let frame = host.export_frame(&words);
+    let result = process
+        .invoke_export(&mut host, renderer, chain_export, frame)
+        .await
+        .map_err(js)?;
+    if result.value != ReturnValue::HResult(0) {
+        return Err(js(format!(
+            "D3D10 combined creation {width:?} {level:#x}: {result:?}"
+        )));
+    }
+    let chain = host.pointer(24).map_err(js)?;
+    let device = host.pointer(40).map_err(js)?;
+    host.memory[64..80].copy_from_slice(&Interface::D3d10Device.iid());
+    call!(chain, SwapChainMethod::GetDevice as u32, [64, 48]);
+    if host.pointer(48).map_err(js)? != device
+        || (revision1 && call!(device, 100, []) != u64::from(level))
+    {
+        return Err(js("D3D10 DXGI device identity or level"));
+    }
+    host.memory[64..80].copy_from_slice(&Interface::Device.iid());
+    if process
+        .invoke(&mut host, renderer, device, 0, &[64, 48])
+        .await
+        .is_ok()
+        || host.pointer(48).map_err(js)? != 0
+    {
+        return Err(js("D3D10 exposes a D3D11 device"));
+    }
+    host.memory[64..80].copy_from_slice(&Interface::D3d10Texture2D.iid());
+    call!(chain, SwapChainMethod::GetBuffer as u32, [0, 64, 80]);
+    let target = host.pointer(80).map_err(js)?;
+    call!(device, 75, [target, 0, 80]);
+    let srv = host.pointer(80).map_err(js)?;
+    call!(device, 4, [0, 1, 80]);
+    if call!(srv, 1, []) != 2 || call!(srv, 2, []) != 1 {
+        return Err(js("D3D10 SRV binding retained a guest reference"));
+    }
+    call!(device, 40, [0, 1, 48]);
+    if host.pointer(48).map_err(js)? != srv || call!(srv, 2, []) != 1 {
+        return Err(js("D3D10 SRV getter did not acquire its reference"));
+    }
+    call!(device, 76, [target, 0, 88]);
+    call!(device, 24, [1, 88, 0]);
+    call!(device, 40, [0, 1, 48]);
+    if host.pointer(48).map_err(js)? != 0 {
+        return Err(js("D3D10 output did not unbind alias view"));
+    }
+
+    let vertex = shader_model_4(
+        modern_shader_bytes::position_only_vertex_shader(),
+        revision1,
+    );
+    let pixel = shader_model_4(
+        modern_shader_bytes::color_target_pixel_shader([0.25, 0.5, 0.75, 1.]),
+        revision1,
+    );
+    let vertex_start = 960;
+    let pixel_start = vertex_start + vertex.len();
+    host.memory[vertex_start..pixel_start].copy_from_slice(&vertex);
+    host.memory[pixel_start..pixel_start + pixel.len()].copy_from_slice(&pixel);
+    call!(device, 79, [vertex_start as u64, vertex.len() as u64, 80]);
+    let vertex_shader = host.pointer(80).map_err(js)?;
+    call!(device, 82, [pixel_start as u64, pixel.len() as u64, 80]);
+    let pixel_shader = host.pointer(80).map_err(js)?;
+    call!(device, 7, [vertex_shader]);
+    call!(device, 5, [pixel_shader]);
+    host.memory[352..361].copy_from_slice(b"POSITION\0");
+    host.memory[368..368 + pointer].copy_from_slice(&352u64.to_le_bytes()[..pointer]);
+    host.words(368 + pointer, &[0, 2, 0, 0, 0, 0]);
+    call!(
+        device,
+        78,
+        [368, 1, vertex_start as u64, vertex.len() as u64, 80]
+    );
+    let layout = host.pointer(80).map_err(js)?;
+    call!(device, 11, [layout]);
+
+    host.words(desc, &[48, 0, 1, 0, 0]);
+    host.memory[432..432 + pointer].copy_from_slice(&448u64.to_le_bytes()[..pointer]);
+    let positions = [-1.0f32, -1., 0., 1., -1., 3., 0., 1., 3., -1., 0., 1.];
+    host.words(448, &positions.map(f32::to_bits));
+    call!(device, 71, [desc as u64, 432, 80]);
+    host.words(416, &[16, 0]);
+    call!(device, 12, [0, 1, 80, 416, 420]);
+    call!(device, 18, [4]);
+    host.words(desc, &[3, 1, 0, 0, 0, 0, 1, 0, 0, 0]);
+    call!(device, 85, [desc as u64, 80]);
+    let raster = host.pointer(80).map_err(js)?;
+    call!(device, 29, [raster]);
+    host.words(desc, &[0, 0, 4, 4, 0, 1f32.to_bits()]);
+    call!(device, 30, [1, desc as u64]);
+
+    host.words(desc, &[1, 0]);
+    call!(device, 87, [desc as u64, 80]);
+    let query = host.pointer(80).map_err(js)?;
+    let before = renderer.statistics().readbacks;
+    call!(query, 7, []);
+    call!(device, 15, [3, 1, 0, 0]);
+    call!(query, 8, []);
+    host.words(desc, &[4, 4, 1, 1, 28, 1, 0, 3, 0, 0x20000, 0]);
+    call!(device, 73, [desc as u64, 0, 80]);
+    let staging = host.pointer(80).map_err(js)?;
+    call!(device, 33, [staging, target]);
+    if renderer.statistics().readbacks != before {
+        return Err(js("D3D10 draw and copy caused a hidden readback"));
+    }
+    let mut counted = false;
+    for _ in 0..16 {
+        if call!(query, 9, [512, 8, 0]) == 0 {
+            counted = u64::from_le_bytes(host.memory[512..520].try_into().unwrap()) == 16;
+            break;
+        }
+        renderer.wait().await.map_err(js)?;
+    }
+    if !counted {
+        return Err(js("D3D10 occlusion count differs"));
+    }
+    call!(staging, 10, [0, 1, 0, 512]);
+    let pixels = host.pointer(512).map_err(js)? as usize;
+    let pitch = u32::from_le_bytes(
+        host.memory[512 + pointer..516 + pointer]
+            .try_into()
+            .unwrap(),
+    ) as usize;
+    for y in 0..4 {
+        for x in 0..4 {
+            let start = pixels + y * pitch + x * 4;
+            if host.memory[start..start + 4] != [64, 128, 191, 255] {
+                return Err(js(format!(
+                    "D3D10 draw pixel {x},{y}: {:?}",
+                    &host.memory[start..start + 4]
+                )));
+            }
+        }
+    }
+    call!(staging, 11, [0]);
+    call!(chain, SwapChainMethod::Present as u32, [0, 0]);
+    process.retire(&mut host);
+    Ok(())
+}

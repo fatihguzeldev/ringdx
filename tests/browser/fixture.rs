@@ -43,6 +43,7 @@ mod browser {
     include!("dxgi_media.rs");
     include!("modern_d3d11.rs");
     include!("d3d11_feature_level.rs");
+    include!("d3d10.rs");
     include!("modern_video_textures.rs");
     include!("mips_d3d11.rs");
     include!("modern_casts.rs");

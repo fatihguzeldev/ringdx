@@ -1075,6 +1075,9 @@ async function run() {
   await verify(candidate, "verify_d3d11_primitive_ids");
   await verify(candidate, "verify_d3d11_compute_textures");
   await verify(candidate, "verify_d3d11_compute_full_texture_file");
+  const d3d10Canvas = document.createElement("canvas");
+  d3d10Canvas.width = d3d10Canvas.height = 4;
+  await verify(candidate, "verify_d3d10_guest", d3d10Canvas);
   await verify(candidate, "verify_d3d11_level_11_creation");
   await verify(candidate, "verify_d3d11_level_11_1_creation");
   await verify(candidate, "verify_d3d11_shared_video_planes");

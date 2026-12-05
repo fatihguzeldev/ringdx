@@ -1,7 +1,52 @@
 use super::{Renderer, Result, depth, image};
-use crate::graphics::{Image, PixelFormat, RenderError};
+use crate::graphics::{DeviceLoss, Image, PixelFormat, RenderError};
 
 pub(super) type QueryReadback<T> = Box<dyn FnOnce(Result<T>) + Send>;
+
+pub(super) struct MapTransfer {
+    buffer: wgpu::Buffer,
+    ready: futures_channel::oneshot::Receiver<Result<()>>,
+}
+
+impl MapTransfer {
+    pub(super) fn new(buffer: wgpu::Buffer) -> Self {
+        let (done, ready) = futures_channel::oneshot::channel();
+        buffer
+            .slice(..)
+            .map_async(wgpu::MapMode::Read, move |status| {
+                let _ = done.send(status.map_err(|_| RenderError::DeviceLost));
+            });
+        Self { buffer, ready }
+    }
+
+    pub(super) fn poll(&mut self) -> Result<bool> {
+        self.ready
+            .try_recv()
+            .map_err(|_| RenderError::DeviceLost)?
+            .transpose()
+            .map(|status| status.is_some())
+    }
+
+    pub(super) async fn wait(&mut self, device_loss: &DeviceLoss) -> Result<()> {
+        device_loss
+            .while_live(&mut self.ready)
+            .await?
+            .map_err(|_| RenderError::DeviceLost)?
+    }
+
+    pub(super) fn read<T>(self, decode: impl FnOnce(&[u8]) -> Result<T>) -> Result<T> {
+        let result = {
+            let bytes = self
+                .buffer
+                .slice(..)
+                .get_mapped_range()
+                .map_err(|_| RenderError::DeviceLost)?;
+            decode(&bytes)
+        };
+        self.buffer.unmap();
+        result
+    }
+}
 
 impl Renderer {
     pub(super) fn query_snapshot<const N: usize, T: 'static>(

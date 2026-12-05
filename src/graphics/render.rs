@@ -1077,6 +1077,18 @@ pub trait Renderer {
         }
         Ok(())
     }
+    /// Start or poll a guest-requested buffer read without waiting for its completion.
+    fn try_synchronize_modern_buffer(
+        &mut self,
+        buffer: &super::modern::BufferMemory,
+    ) -> Result<(), RenderError> {
+        if buffer.cpu_contents().is_some() {
+            Ok(())
+        } else {
+            Err(RenderError::WouldBlock)
+        }
+    }
+
     fn synchronize_modern_buffer(
         &mut self,
         buffer: &super::modern::BufferMemory,

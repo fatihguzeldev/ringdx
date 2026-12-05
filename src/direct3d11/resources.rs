@@ -560,6 +560,24 @@ impl ImmediateContext {
         })
     }
 
+    pub(super) fn try_map_buffer_with_renderer(
+        &self,
+        renderer: &mut impl Renderer,
+        buffer: &Buffer,
+        mode: MapMode,
+    ) -> Result<BufferMapping> {
+        self.0.dxgi_device().check_renderer(renderer)?;
+        match self.map_buffer(buffer, mode) {
+            Err(Error::WAS_STILL_DRAWING) => {
+                renderer
+                    .try_synchronize_modern_buffer(&buffer.1.memory)
+                    .map_err(|error| self.0.render_error(error))?;
+                self.map_buffer(buffer, mode)
+            }
+            result => result,
+        }
+    }
+
     pub async fn map_buffer_with_renderer(
         &self,
         renderer: &mut impl Renderer,

@@ -1,6 +1,7 @@
 use super::{
     Renderer, Result,
     predication::Arguments,
+    readback::MapTransfer,
     tiled::{TileGuard, TileGuards},
 };
 use crate::graphics::{
@@ -24,6 +25,7 @@ struct Resident {
     owner: WeakBufferMemory,
     revision: u64,
     buffer: wgpu::Buffer,
+    readback: Option<MapTransfer>,
 }
 
 struct PageCopy<'a> {
@@ -54,6 +56,7 @@ impl Renderer {
                 owner: memory.downgrade(),
                 revision: memory.revision(),
                 buffer,
+                readback: None,
             },
         );
         Ok(memory)
@@ -120,6 +123,7 @@ impl Renderer {
                 owner: memory.downgrade(),
                 revision: memory.revision(),
                 buffer: buffer.clone(),
+                readback: None,
             },
         );
         Ok(buffer)
@@ -203,11 +207,9 @@ impl Renderer {
     }
 
     fn set_buffer_revision(&mut self, memory: &BufferMemory, revision: u64) {
-        self.modern_buffers
-            .entries
-            .get_mut(&memory.id())
-            .unwrap()
-            .revision = revision;
+        let resident = self.modern_buffers.entries.get_mut(&memory.id()).unwrap();
+        resident.revision = revision;
+        resident.readback = None;
     }
 
     pub(super) fn mark_buffer_words_written(
@@ -836,9 +838,48 @@ impl Renderer {
         if memory.cpu_contents().is_some() {
             return Ok(());
         }
-        let revision = memory.revision();
-        let data = self.read_buffer_region(memory, 0, memory.size()).await?;
-        if !memory.accept_readback(revision, data) {
+        let (revision, mut readback) = self.buffer_readback(memory)?;
+        readback.wait(&self.device_loss).await?;
+        self.finish_buffer_readback(memory, revision, readback)
+    }
+
+    pub(super) fn poll_buffer_readback(&mut self, memory: &BufferMemory) -> Result<()> {
+        self.live()?;
+        if memory.cpu_contents().is_some() {
+            return Ok(());
+        }
+        let (revision, mut readback) = self.buffer_readback(memory)?;
+        if !readback.poll()? {
+            self.modern_buffers
+                .entries
+                .get_mut(&memory.id())
+                .unwrap()
+                .readback = Some(readback);
+            return Err(RenderError::WouldBlock);
+        }
+        self.finish_buffer_readback(memory, revision, readback)
+    }
+
+    fn buffer_readback(&mut self, memory: &BufferMemory) -> Result<(u64, MapTransfer)> {
+        let previous = self
+            .modern_buffers
+            .entries
+            .get_mut(&memory.id())
+            .filter(|resident| resident.revision == memory.revision());
+        if let Some(readback) = previous.and_then(|resident| resident.readback.take()) {
+            return Ok((memory.revision(), readback));
+        }
+        self.queue_buffer_readback(memory, 0, memory.size())
+    }
+
+    fn finish_buffer_readback(
+        &mut self,
+        memory: &BufferMemory,
+        revision: u64,
+        transfer: MapTransfer,
+    ) -> Result<()> {
+        let bytes = self.decode_buffer_readback(memory, revision, memory.size(), transfer)?;
+        if !memory.accept_readback(revision, bytes) {
             return Err(RenderError::WouldBlock);
         }
         Ok(())
@@ -850,6 +891,17 @@ impl Renderer {
         offset: u32,
         size: u32,
     ) -> Result<std::rc::Rc<[u8]>> {
+        let (revision, mut transfer) = self.queue_buffer_readback(memory, offset, size)?;
+        transfer.wait(&self.device_loss).await?;
+        self.decode_buffer_readback(memory, revision, size, transfer)
+    }
+
+    fn queue_buffer_readback(
+        &mut self,
+        memory: &BufferMemory,
+        offset: u32,
+        size: u32,
+    ) -> Result<(u64, MapTransfer)> {
         if size == 0
             || !offset.is_multiple_of(4)
             || offset
@@ -872,29 +924,22 @@ impl Renderer {
         encoder.copy_buffer_to_buffer(&source, u64::from(offset), &staging, 0, copy_size);
         self.queue.submit([encoder.finish()]);
 
-        let (done, wait) = futures_channel::oneshot::channel();
-        staging
-            .slice(..)
-            .map_async(wgpu::MapMode::Read, move |result| {
-                let _ = done.send(result);
-            });
-        self.device_loss
-            .while_live(wait)
-            .await?
-            .map_err(|_| RenderError::DeviceLost)?
-            .map_err(|_| RenderError::DeviceLost)?;
+        Ok((revision, MapTransfer::new(staging)))
+    }
+
+    fn decode_buffer_readback(
+        &mut self,
+        memory: &BufferMemory,
+        revision: u64,
+        size: u32,
+        transfer: MapTransfer,
+    ) -> Result<std::rc::Rc<[u8]>> {
         self.live()?;
-        let bytes = staging
-            .slice(..)
-            .get_mapped_range()
-            .map_err(|_| RenderError::DeviceLost)?;
-        let data = std::rc::Rc::from(&bytes[..size as usize]);
-        drop(bytes);
-        staging.unmap();
-        self.stats.readbacks += 1;
         if memory.revision() != revision {
             return Err(RenderError::WouldBlock);
         }
+        let data = transfer.read(|bytes| Ok(std::rc::Rc::from(&bytes[..size as usize])))?;
+        self.stats.readbacks += 1;
         Ok(data)
     }
 }

@@ -1331,6 +1331,13 @@ impl Render for Renderer {
         self.copy_backing_page_buffers(copies, predicate)
     }
 
+    fn try_synchronize_modern_buffer(
+        &mut self,
+        memory: &crate::graphics::modern::BufferMemory,
+    ) -> Result<()> {
+        self.poll_buffer_readback(memory)
+    }
+
     async fn synchronize_modern_buffer(
         &mut self,
         memory: &crate::graphics::modern::BufferMemory,

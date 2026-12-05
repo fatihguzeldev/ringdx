@@ -315,8 +315,7 @@ impl Process {
                     return Err(Error::INVALID_ARGUMENT);
                 }
                 let mapping = if nonblock {
-                    context.device().dxgi_device().check_renderer(renderer)?;
-                    context.map_buffer(buffer, mode)?
+                    context.try_map_buffer_with_renderer(renderer, buffer, mode)?
                 } else {
                     context
                         .map_buffer_with_renderer(renderer, buffer, mode)

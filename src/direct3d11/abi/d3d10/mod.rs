@@ -16,6 +16,8 @@ mod resources;
 mod slots;
 mod states;
 
+pub(super) use slots::CLEAR_STATE_SLOT;
+
 pub(super) fn device_signature(slot: u32) -> Option<Signature> {
     slots::device_call(slot)?.signature()
 }

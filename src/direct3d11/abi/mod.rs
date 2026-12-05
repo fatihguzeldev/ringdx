@@ -744,13 +744,11 @@ impl Process {
 
     fn release(&mut self, reference: InterfaceRef) -> Result<u32> {
         let mut discarded = Vec::new();
-        let count = self.release_one(reference, &mut discarded)?;
-        if count == 0
-            && matches!(
-                reference.interface,
-                Interface::Device | Interface::DeviceContext | Interface::CommandList
-            )
-        {
+        let (count, owner) = self.release_one(reference, &mut discarded)?;
+        if matches!(
+            owner,
+            Some(Interface::Device | Interface::DeviceContext | Interface::CommandList)
+        ) {
             self.collect_retired(&mut discarded);
         }
         while let Some(reference) = discarded.pop() {
@@ -763,12 +761,12 @@ impl Process {
         &mut self,
         reference: InterfaceRef,
         discarded: &mut Vec<InterfaceRef>,
-    ) -> Result<u32> {
+    ) -> Result<(u32, Option<Interface>)> {
         self.object(reference)?;
         let entry = self.entries.get_mut(&reference.id).ok_or(POINTER)?;
         entry.refs -= 1;
         if entry.refs != 0 {
-            return Ok(entry.refs);
+            return Ok((entry.refs, None));
         }
         let identity = entry.identity;
         self.entries.remove(&reference.id);
@@ -782,7 +780,7 @@ impl Process {
         } else {
             self.retired += 1;
         }
-        Ok(0)
+        Ok((0, Some(identity.interface)))
     }
 
     fn publish(&mut self, host: &mut impl Host, writes: &[Write<'_>]) -> Result<()> {
@@ -951,8 +949,10 @@ impl Process {
                         return Err(Error::DRIVER_INTERNAL_ERROR);
                     }
                 }
-                if reference.interface == Interface::DeviceContext
-                    && slot == ContextMethod::ClearState as u32
+                if slot == ContextMethod::ClearState as u32
+                    && reference.interface.derives(Interface::DeviceContext)
+                    || slot == d3d10::CLEAR_STATE_SLOT
+                        && reference.interface.derives(Interface::D3d10Device)
                 {
                     self.prune_identities();
                     if !self.mappings.is_empty() {

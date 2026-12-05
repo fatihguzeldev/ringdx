@@ -43,6 +43,8 @@ impl Call {
 }
 
 // ID3D10Device and ID3D10Device1 in SDK vtable order.
+pub(in crate::direct3d11::abi) const CLEAR_STATE_SLOT: u32 = 69;
+
 pub(super) fn device_call(slot: u32) -> Option<Call> {
     use Call::{Context, Device};
     use ReturnKind::{HResult, Void};
@@ -115,7 +117,7 @@ pub(super) fn device_call(slot: u32) -> Option<Call> {
         66 => special(GetPrivateData, 4, HResult), // GetPrivateData
         67 => special(SetPrivateData, 4, HResult), // SetPrivateData
         68 => special(SetPrivateDataInterface, 3, HResult), // SetPrivateDataInterface
-        69 => Context(ContextMethod::ClearState),
+        CLEAR_STATE_SLOT => Context(ContextMethod::ClearState),
         70 => Context(ContextMethod::Flush),
         71 => special(CreateBuffer, 4, HResult), // CreateBuffer
         72 => Device(DeviceMethod::CreateTexture1D),

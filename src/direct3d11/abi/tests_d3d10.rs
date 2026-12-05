@@ -424,3 +424,40 @@ fn d3d10_stream_output_accepts_null_offsets_and_retains_getter_references() {
     .unwrap();
     assert_eq!(memory::pointer(&host, recovered).unwrap(), 0);
 }
+
+#[test]
+fn d3d10_clear_state_releases_private_com_references_on_retired_children() {
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let mut host = Guest::new(width);
+        let mut renderer = Backend;
+        let mut process = Process::new(factory());
+        let device = device10(&mut process, &mut host, false);
+        let out = host.base + 64;
+        let bound_out = host.base + 72;
+        let desc = store_words(&mut host, 120, &[16, 0, 4, 0, 0]);
+        let guid = host.store(152, &[7; 16]);
+        ready(process.invoke(&mut host, &mut renderer, device, 71, &[desc, 0, out])).unwrap();
+        ready(process.invoke(&mut host, &mut renderer, device, 71, &[desc, 0, bound_out])).unwrap();
+        let dependent = memory::pointer(&host, out).unwrap();
+        let bound = memory::pointer(&host, bound_out).unwrap();
+        ready(process.invoke(&mut host, &mut renderer, bound, 6, &[guid, dependent])).unwrap();
+        ready(process.invoke(&mut host, &mut renderer, device, 3, &[0, 1, bound_out])).unwrap();
+        assert_eq!(
+            ready(process.invoke(&mut host, &mut renderer, bound, 2, &[])),
+            Ok(0)
+        );
+        assert_eq!(
+            ready(process.invoke(&mut host, &mut renderer, dependent, 1, &[])),
+            Ok(3)
+        );
+        assert_eq!(
+            ready(process.invoke(&mut host, &mut renderer, dependent, 2, &[])),
+            Ok(2)
+        );
+        ready(process.invoke(&mut host, &mut renderer, device, 69, &[])).unwrap();
+        assert_eq!(
+            ready(process.invoke(&mut host, &mut renderer, dependent, 1, &[])),
+            Ok(2)
+        );
+    }
+}

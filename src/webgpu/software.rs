@@ -639,7 +639,10 @@ impl Renderer {
         let mut encoder = self.device.create_command_encoder(&Default::default());
         let mut tile_transfers = tiled_attachment::AttachmentTransfers::new(bounds);
         tile_transfers.add(image, &packed, true);
-        tile_transfers.gather(self, &mut encoder)?;
+        // Partial aspect clears and holes between rectangles preserve physical samples.
+        if rects.len() > 1 || words.iter().any(|&(_, mask)| mask != u32::MAX) {
+            tile_transfers.gather(self, &mut encoder)?;
+        }
         for slab in packed.slabs() {
             for region in clear_regions(image, slab, rects, words.len() as u32) {
                 let (groups, guarded) = self.clear_software_dispatch(region[4], predicate)?;

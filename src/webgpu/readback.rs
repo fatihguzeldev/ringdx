@@ -142,13 +142,23 @@ impl Renderer {
         if pending.map.poll()? {
             return self.finish_image_readback(image, pending);
         }
-        let reads = &mut self.image_readbacks;
-        if reads.len() == reads.capacity() {
-            reads.retain(|_, (owner, _)| owner.is_live());
-            reads.try_reserve(1).map_err(|_| RenderError::OutOfMemory)?;
+        if self.image_readbacks.len() == self.image_readbacks.capacity() {
+            self.prune_image_readbacks();
+            self.image_readbacks
+                .try_reserve(1)
+                .map_err(|_| RenderError::OutOfMemory)?;
         }
-        reads.insert(image.id(), (image.downgrade(), pending));
+        self.image_readbacks
+            .insert(image.id(), (image.downgrade(), pending));
         Err(RenderError::WouldBlock)
+    }
+
+    pub(super) fn prune_image_readbacks(&mut self) {
+        self.image_readbacks.retain(|_, (owner, pending)| {
+            owner
+                .upgrade()
+                .is_some_and(|image| image.revision() == pending.revision)
+        });
     }
 
     fn image_readback(&mut self, image: &Image) -> Result<Option<ImageReadback>> {

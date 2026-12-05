@@ -15,6 +15,7 @@ use wgpu::util::DeviceExt;
 #[derive(Default)]
 pub(super) struct Buffers {
     entries: HashMap<u64, Resident>,
+    readbacks: HashMap<u64, (WeakBufferMemory, u64, MapTransfer)>,
     copy: Option<wgpu::ComputePipeline>,
     clear: Option<wgpu::ComputePipeline>,
     clear_edges: Option<wgpu::ComputePipeline>,
@@ -25,7 +26,6 @@ struct Resident {
     owner: WeakBufferMemory,
     revision: u64,
     buffer: wgpu::Buffer,
-    readback: Option<MapTransfer>,
 }
 
 struct PageCopy<'a> {
@@ -56,7 +56,6 @@ impl Renderer {
                 owner: memory.downgrade(),
                 revision: memory.revision(),
                 buffer,
-                readback: None,
             },
         );
         Ok(memory)
@@ -123,7 +122,6 @@ impl Renderer {
                 owner: memory.downgrade(),
                 revision: memory.revision(),
                 buffer: buffer.clone(),
-                readback: None,
             },
         );
         Ok(buffer)
@@ -207,9 +205,11 @@ impl Renderer {
     }
 
     fn set_buffer_revision(&mut self, memory: &BufferMemory, revision: u64) {
-        let resident = self.modern_buffers.entries.get_mut(&memory.id()).unwrap();
-        resident.revision = revision;
-        resident.readback = None;
+        self.modern_buffers
+            .entries
+            .get_mut(&memory.id())
+            .unwrap()
+            .revision = revision;
     }
 
     pub(super) fn mark_buffer_words_written(
@@ -836,6 +836,7 @@ impl Renderer {
     pub(super) async fn read_buffer_memory(&mut self, memory: &BufferMemory) -> Result<()> {
         self.live()?;
         if memory.cpu_contents().is_some() {
+            self.modern_buffers.readbacks.remove(&memory.id());
             return Ok(());
         }
         let (revision, mut readback) = self.buffer_readback(memory)?;
@@ -846,28 +847,41 @@ impl Renderer {
     pub(super) fn poll_buffer_readback(&mut self, memory: &BufferMemory) -> Result<()> {
         self.live()?;
         if memory.cpu_contents().is_some() {
+            self.modern_buffers.readbacks.remove(&memory.id());
             return Ok(());
         }
         let (revision, mut readback) = self.buffer_readback(memory)?;
         if !readback.poll()? {
+            if self.modern_buffers.readbacks.len() == self.modern_buffers.readbacks.capacity() {
+                self.prune_buffer_readbacks();
+                self.modern_buffers
+                    .readbacks
+                    .try_reserve(1)
+                    .map_err(|_| RenderError::OutOfMemory)?;
+            }
             self.modern_buffers
-                .entries
-                .get_mut(&memory.id())
-                .unwrap()
-                .readback = Some(readback);
+                .readbacks
+                .insert(memory.id(), (memory.downgrade(), revision, readback));
             return Err(RenderError::WouldBlock);
         }
         self.finish_buffer_readback(memory, revision, readback)
     }
 
+    pub(super) fn prune_buffer_readbacks(&mut self) {
+        self.modern_buffers
+            .readbacks
+            .retain(|_, (owner, revision, _)| {
+                owner
+                    .upgrade()
+                    .is_some_and(|memory| memory.revision() == *revision)
+            });
+    }
+
     fn buffer_readback(&mut self, memory: &BufferMemory) -> Result<(u64, MapTransfer)> {
-        let previous = self
-            .modern_buffers
-            .entries
-            .get_mut(&memory.id())
-            .filter(|resident| resident.revision == memory.revision());
-        if let Some(readback) = previous.and_then(|resident| resident.readback.take()) {
-            return Ok((memory.revision(), readback));
+        if let Some((_, revision, readback)) = self.modern_buffers.readbacks.remove(&memory.id())
+            && revision == memory.revision()
+        {
+            return Ok((revision, readback));
         }
         self.queue_buffer_readback(memory, 0, memory.size())
     }

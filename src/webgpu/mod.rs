@@ -1532,7 +1532,8 @@ impl Render for Renderer {
         self.prepared_slots = Default::default();
         self.modern.trim_uniform_bindings();
         self.modern.trim_buffer_target_scratch();
-        self.image_readbacks.retain(|_, (owner, _)| owner.is_live());
+        self.prune_image_readbacks();
+        self.prune_buffer_readbacks();
         self.compact()
     }
     fn write_depth_plane(

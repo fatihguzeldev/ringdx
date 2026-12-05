@@ -145,15 +145,15 @@ async function measure(probe, sparse, warm, samples) {
   return { rows, counts };
 }
 
-async function measureGpu(probe, timed, sparse, frames) {
+async function measureGpu(probe, timed, sparse, warm, samples) {
   let frame = null;
   const elapsed = { traceFrame: () => frame };
-  await timed(() => probe.measure_d3d11_2_streaming(sparse, frames, index => {
-    frame = index;
+  await timed(() => probe.measure_d3d11_2_streaming(sparse, warm + samples, index => {
+    frame = index !== null && index >= warm ? index - warm : null;
     return performance.now();
   }), null, elapsed);
   if (!elapsed.passes) return null;
-  const groups = Array.from({ length: frames }, () => []);
+  const groups = Array.from({ length: samples }, () => []);
   for (const pass of elapsed.passes) groups[pass.frame].push(pass);
   const filterMs = [], frameMs = [];
   for (const passes of groups) {
@@ -173,7 +173,6 @@ async function run() {
   const warm = Number(params.get("warm"));
   const samples = Number(params.get("samples"));
   const reverse = Number(params.get("session")) % 2 !== 0;
-  const gpuSamples = Math.min(64, samples);
   const requestDevice = GPUAdapter.prototype.requestDevice;
   const errors = [];
   let adapter, features;
@@ -189,7 +188,7 @@ async function run() {
     device.addEventListener("uncapturederror", ({ error }) => errors.push(error.message));
     return device;
   };
-  const timed = gpuTimers(gpuSamples * 16);
+  const timed = gpuTimers(samples * 16);
   let probe;
   try {
     probe = await setup(document.querySelector("#ring"));
@@ -206,7 +205,7 @@ async function run() {
     const runs = new Map();
     for (const sparse of reverse ? [true, false] : [false, true]) {
       const workload = await measure(probe, sparse, warm, samples);
-      workload.gpu = await measureGpu(probe, timed, sparse, gpuSamples);
+      workload.gpu = await measureGpu(probe, timed, sparse, warm, samples);
       runs.set(sparse, workload);
     }
     if (errors.length) throw Error(errors.join("\n"));

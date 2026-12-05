@@ -3,6 +3,8 @@
 // original prototype methods. Optional compute durations are reported separately.
 // Queue writes, buffer copies and inter-pass gaps are excluded.
 export function gpuTimers(maxPasses = 4) {
+  const queriesPerSet = 4096;
+  const maxQueries = maxPasses * 2;
   const devices = new WeakMap();
   const encoders = new WeakMap();
   const requestDevice = GPUAdapter.prototype.requestDevice;
@@ -17,7 +19,12 @@ export function gpuTimers(maxPasses = 4) {
       requiredFeatures,
     });
     devices.set(device, {
-      query: device.createQuerySet({ type: "timestamp", count: maxPasses * 2 }),
+      queries: Array.from({ length: Math.ceil(maxQueries / queriesPerSet) }, (_, index) =>
+        device.createQuerySet({
+          type: "timestamp",
+          count: Math.min(queriesPerSet, maxQueries - index * queriesPerSet),
+        }),
+      ),
       resolve: device.createBuffer({
         size: maxPasses * 16,
         usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC,
@@ -49,13 +56,14 @@ export function gpuTimers(maxPasses = 4) {
       const frame = extra?.traceFrame?.();
       if (extra?.traceFrame && frame == null)
         return method.call(this, descriptor);
-      if ((device && owner !== device) || count + 2 > maxPasses * 2)
+      if ((device && owner !== device) || count + 2 > maxQueries)
         throw Error("unexpected timed pass");
       device = owner;
+      const index = count % queriesPerSet;
       const timestampWrites = {
-        querySet: pool.query,
-        beginningOfPassWriteIndex: count,
-        endOfPassWriteIndex: count + 1,
+        querySet: pool.queries[Math.floor(count / queriesPerSet)],
+        beginningOfPassWriteIndex: index,
+        endOfPassWriteIndex: index + 1,
       };
       count += 2;
       passes.push({ kind, frame, label: descriptor.label });
@@ -79,7 +87,13 @@ export function gpuTimers(maxPasses = 4) {
     if (!count) return null;
     const pool = devices.get(device),
       encoder = device.createCommandEncoder();
-    encoder.resolveQuerySet(pool.query, 0, count, pool.resolve, 0);
+    // Each complete block starts at a 256-byte-aligned destination offset.
+    for (let start = 0; start < count; start += queriesPerSet) {
+      encoder.resolveQuerySet(
+        pool.queries[start / queriesPerSet], 0,
+        Math.min(queriesPerSet, count - start), pool.resolve, start * 8,
+      );
+    }
     encoder.copyBufferToBuffer(pool.resolve, 0, pool.read, 0, count * 8);
     device.queue.submit([encoder.finish()]);
     await pool.read.mapAsync(GPUMapMode.READ);

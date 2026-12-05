@@ -97,7 +97,7 @@ impl Probe {
         let output = device
             .create_storage_buffer(
                 BufferDesc {
-                    byte_width: 8,
+                    byte_width: 12,
                     bind: BufferBind::UNORDERED_ACCESS,
                     usage: BufferUsage::Default,
                 },
@@ -106,12 +106,12 @@ impl Probe {
             )
             .map_err(js)?;
         let output_view = device
-            .create_buffer_unordered_access_view(&output, 0..2)
+            .create_buffer_unordered_access_view(&output, 0..3)
             .map_err(js)?;
         let staging = device
             .create_buffer(
                 BufferDesc {
-                    byte_width: 16,
+                    byte_width: 20,
                     bind: BufferBind(0),
                     usage: BufferUsage::Staging(CpuAccess::Read),
                 },
@@ -132,11 +132,11 @@ impl Probe {
         }
 
         for (phase, expected) in [
-            (0, [0u32, 12, 12, 0]),
-            (1, [99, 12, 12, 99]),
-            (2, [89, 18, 18, 89]),
+            (0, [0u32, 12, 0, 12, 0]),
+            (1, [99, 12, u32::MAX, 12, 99]),
+            (2, [89, 18, u32::MAX, 18, 89]),
         ] {
-            context.update_buffer(&output, &[0xff; 8]).map_err(js)?;
+            context.update_buffer(&output, &[0xff; 12]).map_err(js)?;
             let maps = map_requests.call0(&JsValue::UNDEFINED)?.as_f64().unwrap();
             let reads = renderer.statistics().readbacks;
             if phase == 1 {
@@ -244,13 +244,13 @@ impl Probe {
                 )
                 .map_err(js)?;
             context
-                .copy_buffer_region_with_renderer(renderer, &staging, 0, &output, 0..8)
+                .copy_buffer_region_with_renderer(renderer, &staging, 0, &output, 0..12)
                 .map_err(js)?;
             context
-                .copy_buffer_region_with_renderer(renderer, &staging, 8, &alias, 0..4)
+                .copy_buffer_region_with_renderer(renderer, &staging, 12, &alias, 0..4)
                 .map_err(js)?;
             context
-                .copy_buffer_region_with_renderer(renderer, &staging, 12, &storage, 65_536..65_540)
+                .copy_buffer_region_with_renderer(renderer, &staging, 16, &storage, 65_536..65_540)
                 .map_err(js)?;
             if renderer.statistics().readbacks != reads
                 || map_requests.call0(&JsValue::UNDEFINED)?.as_f64().unwrap() != maps

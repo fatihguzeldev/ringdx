@@ -690,6 +690,7 @@ fn emit_packed_access(
 fn cs_tile_load{binding}(word: u32) -> u32 {{
     let physical = {resolve}(word);
     {load}
+    /* DXBC unmapped access */
     return 0u;
 }}
 fn cs_tile_store{binding}(word: u32, value: u32) {{

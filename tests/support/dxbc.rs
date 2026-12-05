@@ -601,9 +601,11 @@ pub fn tiled_uav_alias_shader(pixel: bool) -> Vec<u8> {
         0x0700_00ad, 0x0011_e000, slot + 1, 0x0000_4001, 0, 0x0000_4001, 5,
         // The middle tile starts unmapped. The third aliases the first.
         0x0700_00a6, 0x0011_e012, slot, 0x0000_4001, 65536, 0x0000_4001, second,
-        0x0700_00a5, 0x0010_0012, 0, 0x0000_4001, 65536, 0x0011_e006, slot,
+        // ld_raw_s r0.x, r0.z, l(65536), u0; check_access_fully_mapped r0.z, r0.z
+        0x0900_00e2, 0x0010_0012, 0, 0x0010_0042, 0, 0x0000_4001, 65536, 0x0011_e006, slot,
+        0x0500_00ea, 0x0010_0042, 0, 0x0010_002a, 0,
         0x0700_00a5, 0x0010_0022, 0, 0x0000_4001, 131072, 0x0011_e006, slot,
-        0x0700_00a6, 0x0011_e032, slot + 2, 0x0000_4001, 0, 0x0010_0e46, 0,
+        0x0700_00a6, 0x0011_e072, slot + 2, 0x0000_4001, 0, 0x0010_0e46, 0,
         0x0100_003e,
     ]);
     shader(

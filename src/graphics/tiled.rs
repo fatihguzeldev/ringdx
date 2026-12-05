@@ -1,5 +1,9 @@
 use super::{PixelFormat, modern::TextureDimension};
 
+mod mapping;
+pub(crate) use mapping::{TileMemory, TilePool};
+pub use mapping::{TileRange, TileRangeKind};
+
 pub const TILE_BYTES: u32 = 64 * 1024;
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -38,7 +42,7 @@ struct Level {
     packed_byte_offset: Option<u32>,
 }
 
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct TileLayout {
     shape: [u32; 3],
     levels: Box<[Level]>,
@@ -48,6 +52,13 @@ pub struct TileLayout {
     block_extent: u32,
     element_bytes: u32,
     volume: bool,
+}
+
+#[derive(Clone)]
+pub(crate) struct TileImage {
+    pub(crate) memory: TileMemory,
+    pub(crate) subresource: u32,
+    pub(crate) z: u32,
 }
 
 impl TileLayout {

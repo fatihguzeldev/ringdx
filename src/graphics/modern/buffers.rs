@@ -1,3 +1,4 @@
+use crate::graphics::tiled::{TileMemory, TilePool};
 use std::{
     cell::{Cell, RefCell},
     rc::{Rc, Weak},
@@ -18,8 +19,29 @@ struct Contents {
     revision: Cell<u64>,
     cpu: RefCell<Option<Rc<[u8]>>>,
     constant_view: Option<(BufferMemory, u32)>,
+    tiled: Option<Box<TileBinding>>,
     #[cfg(any(test, target_arch = "wasm32"))]
     indirect: Option<RefCell<Option<Box<KnownWords>>>>,
+}
+
+enum TileBinding {
+    Resource(TileMemory),
+    Pool(TilePool),
+}
+
+impl std::fmt::Debug for TileBinding {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Resource(memory) => formatter
+                .debug_tuple("TiledResource")
+                .field(memory.layout())
+                .finish(),
+            Self::Pool(pool) => formatter
+                .debug_tuple("TilePool")
+                .field(&pool.size())
+                .finish(),
+        }
+    }
 }
 
 #[cfg(any(test, target_arch = "wasm32"))]
@@ -40,6 +62,10 @@ pub struct WeakBufferMemory(Weak<Contents>);
 impl WeakBufferMemory {
     pub fn is_live(&self) -> bool {
         self.0.strong_count() != 0
+    }
+
+    pub(crate) fn upgrade(&self) -> Option<BufferMemory> {
+        self.0.upgrade().map(BufferMemory)
     }
 
     #[cfg(target_arch = "wasm32")]
@@ -66,6 +92,32 @@ impl BufferMemory {
         Self::allocate(size, None, true, false)
     }
 
+    pub(crate) fn with_tiled_resource(size: u32, memory: TileMemory, indirect: bool) -> Self {
+        let mut buffer = Self::allocate(size, None, false, indirect);
+        Rc::get_mut(&mut buffer.0).unwrap().tiled = Some(Box::new(TileBinding::Resource(memory)));
+        buffer
+    }
+
+    pub(crate) fn with_tile_pool(pool: TilePool) -> Self {
+        let mut buffer = Self::allocate(0, None, false, false);
+        Rc::get_mut(&mut buffer.0).unwrap().tiled = Some(Box::new(TileBinding::Pool(pool)));
+        buffer
+    }
+
+    pub(crate) fn tiled_resource(&self) -> Option<&TileMemory> {
+        match self.0.tiled.as_deref()? {
+            TileBinding::Resource(memory) => Some(memory),
+            TileBinding::Pool(_) => None,
+        }
+    }
+
+    pub(crate) fn tile_pool(&self) -> Option<&TilePool> {
+        match self.0.tiled.as_deref()? {
+            TileBinding::Pool(pool) => Some(pool),
+            TileBinding::Resource(_) => None,
+        }
+    }
+
     pub fn is_initial_zero(&self) -> bool {
         self.0.zero_revision.get() == Some(self.revision())
     }
@@ -79,6 +131,7 @@ impl BufferMemory {
             revision: Cell::new(0),
             cpu: RefCell::new(cpu),
             constant_view: None,
+            tiled: None,
             #[cfg(any(test, target_arch = "wasm32"))]
             indirect: _indirect.then(|| RefCell::new(None)),
         }))
@@ -139,6 +192,7 @@ impl BufferMemory {
             revision: Cell::new(0),
             cpu: RefCell::default(),
             constant_view: Some((self.clone(), offset)),
+            tiled: None,
             #[cfg(any(test, target_arch = "wasm32"))]
             indirect: None,
         }))
@@ -154,6 +208,10 @@ impl BufferMemory {
 
     pub fn downgrade(&self) -> WeakBufferMemory {
         WeakBufferMemory(Rc::downgrade(&self.0))
+    }
+
+    pub(crate) fn is_uniquely_owned(&self) -> bool {
+        Rc::strong_count(&self.0) == 1
     }
 
     fn advance_revision(&self) -> u64 {

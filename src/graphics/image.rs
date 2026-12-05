@@ -306,6 +306,7 @@ struct Storage {
     zero_revision: Cell<u64>,
     leases: RefCell<Vec<super::Rect>>,
     bytes: RefCell<Vec<u8>>,
+    tiled: Option<Box<super::tiled::TileImage>>,
 }
 
 #[cfg(any(target_arch = "wasm32", test))]
@@ -478,6 +479,23 @@ impl Image {
         storage.samples = samples as u8;
         Ok(image)
     }
+
+    pub(crate) fn attach_tiles(
+        &mut self,
+        binding: super::tiled::TileImage,
+    ) -> Result<(), ImageError> {
+        let storage = Rc::get_mut(&mut self.0).ok_or(ImageError::Busy)?;
+        if storage.tiled.is_some() || !storage.gpu_preferred || !storage.bytes.get_mut().is_empty()
+        {
+            return Err(ImageError::InvalidLayout);
+        }
+        storage.tiled = Some(Box::new(binding));
+        Ok(())
+    }
+
+    pub(crate) fn tiled_resource(&self) -> Option<&super::tiled::TileImage> {
+        self.0.tiled.as_deref()
+    }
     /// Materialize native storage only for a CPU access or a format's retained unused bits.
     fn ensure_native_storage(&self) -> Result<(), ImageError> {
         if let Some(backing) = &self.0.caller {
@@ -579,6 +597,7 @@ impl Image {
                 zero_revision: Cell::new(0),
                 leases: RefCell::default(),
                 bytes: RefCell::new(bytes),
+                tiled: None,
             }),
             None,
         ))

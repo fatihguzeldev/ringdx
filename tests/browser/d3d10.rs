@@ -263,10 +263,17 @@ async fn verify_d3d10_draw(
             );
         }
         call!(device, 24, [u64::from(workload.targets), targets as u64, 0]);
-        let mut stable = 0;
-        let alternate;
-        if revision1 {
-            for masks in [[0xf; 8], [0x7, 0xe, 0xd, 0xb, 0xf, 0xf, 0xf, 0xf]] {
+        host.words(desc, &[0; 4]);
+        for slot in 0..workload.targets {
+            let view = host
+                .pointer(targets + slot as usize * pointer)
+                .map_err(js)?;
+            call!(device, 35, [view, desc as u64]);
+        }
+        let [stable, alternate] = if revision1 {
+            let mut states = [0; 2];
+            let masks = [[0xf; 8], [0x7, 0xe, 0xd, 0xb, 0xf, 0xf, 0xf, 0xf]];
+            for (handle, masks) in states.iter_mut().zip(masks) {
                 let mut state = [0; 66];
                 state[1] = 1;
                 for (row, mask) in state[2..].chunks_exact_mut(8).zip(masks) {
@@ -274,17 +281,15 @@ async fn verify_d3d10_draw(
                 }
                 host.words(desc, &state);
                 call!(device, 99, [desc as u64, 80]);
-                if masks[0] == 0xf {
-                    stable = host.pointer(80).map_err(js)?;
-                }
+                *handle = host.pointer(80).map_err(js)?;
             }
-            alternate = host.pointer(80).map_err(js)?;
+            states
         } else {
             host.words(desc, &[0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 1, 1, 2, 1, 1]);
             host.memory[desc + 60..desc + 68].fill(0x7);
             call!(device, 83, [desc as u64, 80]);
-            alternate = host.pointer(80).map_err(js)?;
-        }
+            [0, host.pointer(80).map_err(js)?]
+        };
         for blend in [alternate, stable] {
             call!(device, 25, [blend, 0, SAMPLE_MASK]);
             call!(device, 15, [3, 1, 0, 0]);

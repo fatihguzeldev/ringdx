@@ -1755,7 +1755,7 @@ impl Render for Renderer {
         if z.is_none() && stencil.is_none() {
             return Ok(());
         }
-        if self.uses_packed_samples(depth) {
+        if depth.tiled_resource().is_some() || self.uses_packed_samples(depth) {
             return self.clear_software_depth(depth, z, stencil, &[], None);
         }
         self.flush()?;
@@ -1826,7 +1826,9 @@ impl Render for Renderer {
         if clear.color.is_none() && clear.z.is_none() && clear.stencil.is_none() {
             return Ok(());
         }
-        if self.uses_packed_samples(clear.target) || software::emulates_color(clear.target.format())
+        if clear.target.tiled_resource().is_some()
+            || self.uses_packed_samples(clear.target)
+            || software::emulates_color(clear.target.format())
         {
             if clear.depth.is_some() {
                 return Err(RenderError::Unsupported);

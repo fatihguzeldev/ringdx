@@ -127,6 +127,7 @@ impl Renderer {
                 )
             })
             .clone();
+        let mut stripes = Vec::new();
         for slab in surface.slabs() {
             let bottom = region.bottom.min(slab.first_row + slab.rows);
             let mut top = region.top.max(slab.first_row);
@@ -194,14 +195,10 @@ impl Renderer {
                                 self.guard_arguments(predicate, Arguments::Direct(&groups))
                             })
                             .transpose()?;
-                        let mut pass = encoder.begin_compute_pass(&Default::default());
-                        pass.set_pipeline(&pipeline);
-                        pass.set_bind_group(0, &group, &[]);
-                        if let Some(indirect) = indirect {
-                            pass.dispatch_workgroups_indirect(&indirect, 0);
-                        } else {
-                            pass.dispatch_workgroups(groups[0], groups[1], 1);
-                        }
+                        stripes
+                            .try_reserve(1)
+                            .map_err(|_| RenderError::OutOfMemory)?;
+                        stripes.push((group, groups, indirect));
                         if let Some(written) = &mut destination {
                             written.insert(memory.id(), memory);
                         }
@@ -209,6 +206,18 @@ impl Renderer {
                     left += width;
                 }
                 top += rows;
+            }
+        }
+        if !stripes.is_empty() {
+            let mut pass = encoder.begin_compute_pass(&Default::default());
+            pass.set_pipeline(&pipeline);
+            for (group, groups, indirect) in &stripes {
+                pass.set_bind_group(0, group, &[]);
+                if let Some(indirect) = indirect {
+                    pass.dispatch_workgroups_indirect(indirect, 0);
+                } else {
+                    pass.dispatch_workgroups(groups[0], groups[1], 1);
+                }
             }
         }
         Ok(())

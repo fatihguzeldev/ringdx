@@ -466,13 +466,19 @@ impl Renderer {
             _ => color.map(f32::to_bits),
         };
         self.flush()?;
-        let native = if image.sample_count() == 1 && emulates_color(image.format()) {
+        let tiled = image.tiled_resource().is_some();
+        let bounds = clear_bounds(image, rects);
+        if bounds.left >= bounds.right || bounds.top >= bounds.bottom {
+            return Ok(());
+        }
+        let native = if !tiled && image.sample_count() == 1 && emulates_color(image.format()) {
             Some(self.software_native_color(image)?)
         } else {
             None
         };
         let packed = match &native {
             Some(native) => native.packed.clone(),
+            None if tiled => self.tiled_packed_surface(image, bounds)?,
             None => self.packed_surface(image)?,
         };
         let mut constants = [0u32; 20];
@@ -500,6 +506,12 @@ impl Renderer {
             })
             .clone();
         let mut encoder = self.device.create_command_encoder(&Default::default());
+        let mut tile_transfers = tiled_attachment::AttachmentTransfers::new(bounds);
+        tile_transfers.add(image, &packed, true);
+        if rects.len() > 1 {
+            // The enclosing transfer also preserves holes between clear rectangles.
+            tile_transfers.gather(self, &mut encoder)?;
+        }
         if let Some(native) = &native
             && (predicate.is_some() || !rects.is_empty())
         {
@@ -525,7 +537,9 @@ impl Renderer {
         if let Some(native) = &native {
             native.write(&mut self.software.native, &self.device, &mut encoder);
         }
+        tile_transfers.scatter(self, &mut encoder, predicate)?;
         self.queue.submit([encoder.finish()]);
+        tile_transfers.publish(self);
         if native.is_some() {
             self.mark(image);
         } else {
@@ -594,7 +608,15 @@ impl Renderer {
         predicate: Option<&Predicate>,
     ) -> Result<()> {
         self.flush()?;
-        let packed = self.packed_surface(image)?;
+        let bounds = clear_bounds(image, rects);
+        if bounds.left >= bounds.right || bounds.top >= bounds.bottom {
+            return Ok(());
+        }
+        let packed = if image.tiled_resource().is_some() {
+            self.tiled_packed_surface(image, bounds)?
+        } else {
+            self.packed_surface(image)?
+        };
         let mut constants = [0u32; 20];
         for (lane, &(value, mask)) in words.iter().enumerate() {
             constants[lane] = value;
@@ -614,6 +636,9 @@ impl Renderer {
             })
             .clone();
         let mut encoder = self.device.create_command_encoder(&Default::default());
+        let mut tile_transfers = tiled_attachment::AttachmentTransfers::new(bounds);
+        tile_transfers.add(image, &packed, true);
+        tile_transfers.gather(self, &mut encoder)?;
         for slab in packed.slabs() {
             for region in clear_regions(image, slab, rects, words.len() as u32) {
                 let (groups, guarded) = self.clear_software_dispatch(region[4], predicate)?;
@@ -630,7 +655,9 @@ impl Renderer {
                 );
             }
         }
+        tile_transfers.scatter(self, &mut encoder, predicate)?;
         self.queue.submit([encoder.finish()]);
+        tile_transfers.publish(self);
         image.mark_gpu_write();
         Ok(())
     }
@@ -935,6 +962,19 @@ impl Renderer {
     }
 }
 
+fn clear_bounds(image: &Image, rects: &[crate::graphics::Rect]) -> crate::graphics::Rect {
+    rects
+        .iter()
+        .copied()
+        .reduce(|bounds, rect| crate::graphics::Rect {
+            left: bounds.left.min(rect.left),
+            top: bounds.top.min(rect.top),
+            right: bounds.right.max(rect.right),
+            bottom: bounds.bottom.max(rect.bottom),
+        })
+        .unwrap_or_else(|| image.bounds())
+}
+
 fn clear_regions<'a>(
     image: &'a Image,
     slab: &'a SampleSlab,
@@ -949,7 +989,7 @@ fn clear_regions<'a>(
         .filter_map(move |rect| {
             let top = rect.top.max(slab.first_row);
             let bottom = rect.bottom.min(slab.first_row + slab.rows);
-            if top >= bottom {
+            if top >= bottom || rect.left >= rect.right {
                 return None;
             }
             let per_pixel = image.sample_count() * words;

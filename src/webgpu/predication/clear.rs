@@ -24,7 +24,8 @@ impl Renderer {
         rects: &[Rect],
         predicate: Option<&Predicate>,
     ) -> Result<()> {
-        if self.uses_packed_samples(target)
+        if target.tiled_resource().is_some()
+            || self.uses_packed_samples(target)
             || crate::webgpu::software::emulates_color(target.format())
         {
             return if let Some(color) = color {

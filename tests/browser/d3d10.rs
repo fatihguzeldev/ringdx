@@ -586,10 +586,151 @@ async fn verify_d3d10_draw(
             check_d3d10_pixels(&host, expected)?;
             call!(staging, 11, [0]);
         }
+        D3d10TextureChecks {
+            renderer,
+            process: &mut process,
+            host: &mut host,
+            device,
+            output: target,
+            output_view: rtv0,
+            staging,
+        }
+        .verify_shadows()
+        .await?;
     }
     call!(chain, SwapChainMethod::Present as u32, [0, 0]);
     process.retire(&mut host);
     Ok(())
+}
+
+struct D3d10TextureChecks<'a> {
+    renderer: &'a mut Renderer,
+    process: &'a mut ringdx::direct3d11::abi::Process,
+    host: &'a mut FeatureLevelGuest,
+    device: u64,
+    output: u64,
+    output_view: u64,
+    staging: u64,
+}
+
+impl D3d10TextureChecks<'_> {
+    const DESC: usize = 256;
+    const HANDLE: u64 = 80;
+    const VALUES: usize = 704;
+    const SHADER: usize = 960;
+
+    async fn call(&mut self, receiver: u64, slot: u32, args: &[u64]) -> Result<u64, JsValue> {
+        self.process
+            .invoke(self.host, self.renderer, receiver, slot, args)
+            .await
+            .map_err(|error| {
+                js(format!(
+                    "D3D10.1 texture check slot {slot}, {args:?}: {error:?}"
+                ))
+            })
+    }
+
+    async fn device(&mut self, slot: u32, args: &[u64]) -> Result<(), JsValue> {
+        self.call(self.device, slot, args).await.map(drop)
+    }
+
+    async fn create(&mut self, slot: u32, args: &[u64]) -> Result<u64, JsValue> {
+        self.device(slot, args).await?;
+        self.host.pointer(Self::HANDLE).map_err(js)
+    }
+
+    async fn bind(&mut self, slot: u32, index: u64, object: u64) -> Result<(), JsValue> {
+        let width = self.host.pointer_bytes();
+        let start = Self::HANDLE as usize;
+        self.host.memory[start..start + width].copy_from_slice(&object.to_le_bytes()[..width]);
+        self.device(slot, &[index, 1, Self::HANDLE]).await
+    }
+
+    async fn pixel(&mut self, code: Vec<u8>) -> Result<u64, JsValue> {
+        let code = shader_model_4(code, true);
+        self.host.memory[Self::SHADER..Self::SHADER + code.len()].copy_from_slice(&code);
+        self.create(82, &[Self::SHADER as u64, code.len() as u64, Self::HANDLE])
+            .await
+    }
+
+    async fn color_target(&mut self, view: u64) -> Result<(), JsValue> {
+        let width = self.host.pointer_bytes();
+        let start = Self::HANDLE as usize;
+        self.host.memory[start..start + width].copy_from_slice(&view.to_le_bytes()[..width]);
+        self.device(24, &[1, Self::HANDLE, 0]).await
+    }
+
+    async fn observe(&mut self, expected: [u8; 4], reads_before: u64) -> Result<(), JsValue> {
+        self.device(33, &[self.staging, self.output]).await?;
+        if self.renderer.statistics().readbacks != reads_before {
+            return Err(js("D3D10.1 shadow draw caused a hidden readback"));
+        }
+        self.call(self.staging, 10, &[0, 1, 0, 512]).await?;
+        let checked = check_d3d10_pixels(self.host, expected);
+        self.call(self.staging, 11, &[0]).await?;
+        checked
+    }
+
+    async fn verify_shadows(&mut self) -> Result<(), JsValue> {
+        const R16_UNORM: u32 = 56;
+        self.host
+            .words(Self::DESC, &[2, 2, 1, 18, R16_UNORM, 1, 0, 0, 8, 0, 4]);
+        let array = self
+            .create(73, &[Self::DESC as u64, 0, Self::HANDLE])
+            .await?;
+        for (face, depths) in [
+            (0, [0x4000_u16; 4]),
+            (6, [0xc000; 4]),
+            (8, [0x4000, 0xc000, 0xc000, 0x4000]),
+            (12, [0x4000; 4]),
+            (17, [0xc000; 4]),
+        ] {
+            self.host.memory[Self::VALUES..Self::VALUES + 8]
+                .copy_from_slice(bytemuck::bytes_of(&depths));
+            self.device(34, &[array, face, 0, Self::VALUES as u64, 4, 8])
+                .await?;
+        }
+        self.host.words(Self::DESC, &[R16_UNORM, 10, 0, 1, 6, 2]);
+        let view = self
+            .create(98, &[array, Self::DESC as u64, Self::HANDLE])
+            .await?;
+        self.bind(4, 4, view).await?;
+        self.color_target(self.output_view).await?;
+        self.device(25, &[0, 0, u64::from(u32::MAX)]).await?;
+
+        let mut samplers = [0; 2];
+        for (sampler, filter) in samplers.iter_mut().zip([0x80, 0x94]) {
+            self.host.words(
+                Self::DESC,
+                &[filter, 3, 3, 3, 0, 1, 4, 0, 0, 0, 0, 0, 1f32.to_bits()],
+            );
+            *sampler = self.create(86, &[Self::DESC as u64, Self::HANDLE]).await?;
+        }
+        for (coordinates, level_zero, sampler, expected) in [
+            ([1., 0., 0., 0.], true, samplers[0], 255),
+            ([1., 0., 0., 1.], true, samplers[0], 0),
+            ([0., 0., -1., 1.], true, samplers[0], 255),
+            ([0., 1., 0., 0.], false, samplers[1], 128),
+        ] {
+            self.bind(6, 2, sampler).await?;
+            let shader = self
+                .pixel(modern_shader_bytes::comparison_pixel_shader(
+                    10,
+                    coordinates,
+                    0.5,
+                    level_zero,
+                ))
+                .await?;
+            self.device(5, &[shader]).await?;
+            let reads = self.renderer.statistics().readbacks;
+            self.device(15, &[3, 1, 0, 0]).await?;
+            self.observe([expected; 4], reads)
+                .await
+                .map_err(|error| js(format!("D3D10.1 cube shadow {coordinates:?}: {error:?}")))?;
+        }
+        self.bind(4, 4, 0).await?;
+        self.bind(6, 2, 0).await
+    }
 }
 
 async fn check_d3d10_busy_map(

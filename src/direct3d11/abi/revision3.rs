@@ -95,7 +95,11 @@ impl Process {
             145 => {
                 args.count(1)?;
                 if args.u32(0) != 0 {
-                    return Err(Error::UNSUPPORTED);
+                    device
+                        .dxgi_device()
+                        .adapter()
+                        .parent()
+                        .diagnose("SetHardwareProtectionState", Error::UNSUPPORTED.0);
                 }
                 Ok(0)
             }

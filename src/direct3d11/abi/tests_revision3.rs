@@ -102,3 +102,37 @@ fn mapped_default_texture_copies_boxes_and_preserves_pitch_padding() {
         process.retire(&mut host);
     }
 }
+
+#[test]
+fn enabling_unsupported_hardware_protection_retires_as_void_and_diagnoses() {
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let mut host = Guest::new(width);
+        let mut renderer = Backend;
+        let factory = factory().at_current_snapshot_with_flags(1);
+        let device = Device::new(factory.enum_adapter(0).unwrap(), &renderer);
+        let mut process = Process::new(factory.clone());
+        let context_out = host.base + 64;
+        process
+            .output(
+                &mut host,
+                context_out,
+                Object::Immediate(device.immediate_context()),
+                Interface::DeviceContext3,
+            )
+            .unwrap();
+        let context = memory::pointer(&host, context_out).unwrap();
+        let set_frame = frame(&mut host, 512, &[context, 1], None);
+        let result = ready(process.invoke_frame(&mut host, &mut renderer, 145, set_frame)).unwrap();
+        assert_eq!(result.value, ReturnValue::Void);
+        assert_eq!(
+            factory.next_diagnostic(),
+            Some(dxgi::Diagnostic {
+                operation: "SetHardwareProtectionState",
+                status: Error::UNSUPPORTED.0,
+            })
+        );
+        let state = host.store(112, &[0xff; 4]);
+        ready(process.invoke(&mut host, &mut renderer, context, 146, &[state])).unwrap();
+        assert_eq!(memory::read::<4>(&host, state).unwrap(), [0; 4]);
+    }
+}

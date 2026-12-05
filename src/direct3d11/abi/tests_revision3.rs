@@ -92,7 +92,6 @@ fn mapped_default_texture_copies_boxes_and_preserves_pitch_padding() {
             &[output, 20, 0, texture, 0, 0],
         ))
         .unwrap();
-        ready(process.invoke(&mut host, &mut backend, context, 15, &[texture, 0])).unwrap();
         assert_eq!(
             memory::read::<36>(&host, output).unwrap(),
             [
@@ -100,5 +99,6 @@ fn mapped_default_texture_copies_boxes_and_preserves_pitch_padding() {
                 19, 19, 9, 10, 11, 12, 13, 14, 15, 16, 19, 19, 19, 19,
             ]
         );
+        process.retire(&mut host);
     }
 }

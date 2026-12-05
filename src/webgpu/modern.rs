@@ -481,6 +481,9 @@ impl Renderer {
             || draw.pipeline.requires_serial_pixel_fences()
             || draw.pipeline.rasterizer_ordered_uavs() != 0
             || draw.pipeline.writes_stencil_ref()
+            || draw.pipeline.reads_inner_coverage()
+            || draw.raster.conservative
+                == crate::graphics::programmable::ConservativeRasterizationMode::On
             || draw.pipeline.requires_quad_for_subroutines()
             || (wide_varyings && !capture_stage && !captured)
             || software_depth_clip

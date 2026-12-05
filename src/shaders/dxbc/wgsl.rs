@@ -310,7 +310,9 @@ fn register(reg: Register, registers: Registers) -> String {
         Register::RelativeOutput(_) => unreachable!(),
         Register::Output(n) => registers.local(format_args!("o{n}")),
         Register::OutputDepth(_) => registers.local("o_depth"),
-        Register::InputCoverage => format!("{BITS}({})", registers.local("input_coverage")),
+        Register::InputCoverage | Register::InputInnerCoverage => {
+            format!("{BITS}({})", registers.local("input_coverage"))
+        }
         Register::OutputCoverage => registers.local("o_coverage"),
         Register::OutputStencilRef => registers.local("o_stencil_ref"),
         Register::ConstantBuffer { slot, register } => {
@@ -1294,6 +1296,9 @@ fn emit_pixel(result: &mut String, shader: &Shader, varyings: &[Varying<'_>], pu
         builtin_params.push_str(", input_coverage: u32");
         builtin_inputs.push_str(", @builtin(sample_mask) raster_coverage: u32");
         builtin_args.push_str(", raster_coverage & dx_input_sample_mask");
+    } else if shader.reads_inner_coverage() {
+        builtin_params.push_str(", input_coverage: u32");
+        builtin_args.push_str(", 0u");
     }
     if shader.software_fragment_needs_quad() {
         result.push_str("@diagnostic(off, derivative_uniformity)\n");

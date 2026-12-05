@@ -512,6 +512,21 @@ impl ContextState {
         if forced != 0 && pipeline.writes_depth() {
             return Err(Error::INVALID_ARGUMENT);
         }
+        let conservative = bindings.output.conservative_rasterization();
+        if conservative
+            && !matches!(
+                pipeline.topology,
+                crate::graphics::programmable::Assembly::Triangles
+                    | crate::graphics::programmable::Assembly::TriangleStrip
+            )
+            || !conservative
+                && bindings
+                    .pixel_shader
+                    .as_ref()
+                    .is_some_and(|shader| shader.program.reads_inner_coverage())
+        {
+            return Err(Error::INVALID_ARGUMENT);
+        }
         let inputs = if let Some(plan) = &tessellation {
             &plan.inputs
         } else if let Some(plan) = &geometry {

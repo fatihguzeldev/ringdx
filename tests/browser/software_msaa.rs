@@ -54,8 +54,8 @@ impl Probe {
     pub async fn verify_software_msaa(&mut self) -> Result<(), JsValue> {
         use ringdx::{
             direct3d11::{
-                BufferBind, BufferDesc, BufferLayout, BufferUsage, CpuAccess, DepthStencilDesc,
-                Device, InputElement, MapMode, OutputUav, OutputUavSlot, RasterizerDesc,
+                BufferBind, BufferDesc, BufferLayout, BufferUsage, ConservativeRasterizationMode,
+                CpuAccess, DepthStencilDesc, Device, InputElement, MapMode, OutputUav, OutputUavSlot, RasterizerDesc,
                 RasterizerOptions, SamplerDesc, StreamOutputElement, StreamOutputTarget,
                 Texture2DDesc, TextureBind, TextureData, TextureUsage,
             },
@@ -247,6 +247,70 @@ impl Probe {
             map.unmap().map_err(js)?;
         }
         ctx.set_depth_stencil_state(None, 0).map_err(js)?;
+        ctx.set_render_targets(Some(&rtv), None).map_err(js)?;
+        let conservative_desc = RasterizerDesc { cull: Cull::None, ..Default::default() };
+        let conservative = device
+            .create_rasterizer_state2(
+                conservative_desc,
+                RasterizerOptions::default(),
+                0,
+                ConservativeRasterizationMode::On,
+            )
+            .map_err(js)?;
+        let inner = device
+            .create_pixel_shader(&modern_shader_bytes::inner_coverage_pixel_shader())
+            .map_err(js)?;
+        ctx.set_rasterizer_state(Some(&conservative)).map_err(js)?;
+        let tests: [([f32; 3], [f32; 3], bool, bool, [u8; 4]); 4] = [
+            // No standard 8x sample falls in this sliver.
+            ([-0.984375, -0.953125, -0.984375], [1., 1., -1.], false, false, [0, 0, 0, 255]),
+            ([-0.984375, -0.953125, -0.984375], [1., 1., -1.], true, true, [0, 255, 0, 255]),
+            // All three vertices snap to a line, so the shader uses vertex zero's color.
+            ([-0.45, -0.45, -0.45], [1., -1., 0.], true, false, [255, 0, 0, 255]),
+            // A partial pixel was green above. This pixel is wholly inside the larger viewport.
+            ([-1., -1., 3.], [-1., 3., -1.], true, true, [255, 255, 0, 255]),
+        ];
+        for (index, (x, y, enabled, reads_inner, expected)) in tests.into_iter().enumerate() {
+            let primitive: [[f32; 8]; 3] = std::array::from_fn(|i| {
+                [x[i], y[i], 0.5, 1., if i == 0 { 1. } else { 0. }, if i == 0 { 0. } else { 1. }, 0., 1.]
+            });
+            let stream = device
+                .create_buffer(
+                    BufferDesc {
+                        byte_width: size_of_val(&primitive) as u32,
+                        bind: BufferBind::VERTEX,
+                        usage: BufferUsage::Immutable,
+                    },
+                    Some(bytemuck::bytes_of(&primitive)),
+                )
+                .map_err(js)?;
+            let (origin, extent) = if index == 3 { (-1., 4.) } else { (0., 2.) };
+            ctx.set_viewport(Some(Viewport { x: origin, y: origin, width: extent, height: extent, near: 0., far: 1. })).map_err(js)?;
+            ctx.set_vertex_buffer(0, Some(&stream), 32, 0).map_err(js)?;
+            ctx.set_rasterizer_state(enabled.then_some(&conservative)).map_err(js)?;
+            if !enabled { ctx.set_cull_mode(Cull::None).map_err(js)?; }
+            ctx.set_pixel_shader(Some(if reads_inner { &inner } else { &pixel })).map_err(js)?;
+            ctx.clear_render_target_view(renderer, &rtv, [0., 0., 0., 1.]).map_err(js)?;
+            let readbacks = renderer.statistics().readbacks;
+            ctx.clear_unordered_access_view_uint(renderer, &vertex_count, [3; 4]).map_err(js)?;
+            ctx.draw_instanced_indirect(renderer, &stencil_arguments, 0).map_err(js)?;
+            ctx.resolve_texture_2d(renderer, (&resolved, 0, 0), (&multisample, 0, 0)).map_err(js)?;
+            ctx.copy_texture_2d(renderer, &staging, &resolved).map_err(js)?;
+            if renderer.statistics().readbacks != readbacks {
+                return Err(js("conservative raster read GPU-derived arguments"));
+            }
+            let map = ctx.map_texture_2d(renderer, &staging, 0, 0, MapMode::Read).await.map_err(js)?;
+            let color = &map.bytes().unwrap()[..4];
+            if color != expected {
+                return Err(js(format!("conservative raster case {index}: {color:?}, expected {expected:?}")));
+            }
+            map.unmap().map_err(js)?;
+        }
+        ctx.set_viewport(Some(Viewport { x: 0., y: 0., width: 2., height: 2., near: 0., far: 1. })).map_err(js)?;
+        ctx.set_vertex_buffer(0, Some(&buffer), 32, 0).map_err(js)?;
+        ctx.set_rasterizer_state(None).map_err(js)?;
+        ctx.set_cull_mode(Cull::None).map_err(js)?;
+        ctx.set_render_targets(Some(&rtv), Some(&dsv)).map_err(js)?;
         ctx.set_pixel_shader(Some(&pixel)).map_err(js)?;
 
         let mut indirect_vertices = [[2., 2., 0.5, 1., 1., 1., 1., 1.]; 3].to_vec();

@@ -148,6 +148,7 @@ struct ProgramKey {
     color_attachment: bool,
     depth_attachment: bool,
     forced_samples: u32,
+    conservative: bool,
     logic: bool,
     ordered_vertices: bool,
     ordered_attachments: bool,
@@ -885,9 +886,9 @@ struct SoftwareFragmentInputs {
 }
 
 fn software_fragment_inputs(row:u32, triangle:RasterTriangle, reciprocal:vec3<f32>, pixel:vec2<i32>, centroid:vec2<i32>, sample:vec2<i32>, front_facing:bool, sample_index:u32, primitive_id:u32) -> SoftwareFragmentInputs {
-    let center = raster_interpolate(triangle, pixel, reciprocal);
-    let at_centroid = raster_interpolate(triangle, centroid, reciprocal);
-    let at_sample = raster_interpolate(triangle, sample, reciprocal);
+    let center = software_interpolate(triangle, pixel, reciprocal);
+    let at_centroid = software_interpolate(triangle, centroid, reciprocal);
+    let at_sample = software_interpolate(triangle, sample, reciprocal);
     var values:array<vec4<u32>,32>;
 ");
         let sample_frequency = stages
@@ -1048,8 +1049,15 @@ fn software_fragment(primitive:SoftwarePrimitive, row:u32, triangle:RasterTriang
              const SOFTWARE_DEPTH_ATTACHMENT = {};
              const SOFTWARE_WRITES_STENCIL_REF = {writes_stencil_ref};
              const SOFTWARE_FORCED_SAMPLES = {}u;
+             const SOFTWARE_CONSERVATIVE_RASTER = {};
+             const SOFTWARE_INNER_COVERAGE = {};
              const SOFTWARE_OUTPUT_LOGIC = {};",
-            key.color_attachment, key.depth_attachment, key.forced_samples, key.logic,
+            key.color_attachment,
+            key.depth_attachment,
+            key.forced_samples,
+            key.conservative,
+            draw.pipeline.reads_inner_coverage(),
+            key.logic,
         )
         .unwrap();
         let raster = include_str!("draw.wgsl");
@@ -2432,6 +2440,8 @@ impl Renderer {
             color_attachment: has_color_attachment(draw),
             depth_attachment: draw.depth.is_some(),
             forced_samples: draw.raster.forced_sample_count,
+            conservative: draw.raster.conservative
+                == crate::graphics::programmable::ConservativeRasterizationMode::On,
             logic: draw.raster.logic_op.is_some(),
             ordered_vertices,
             ordered_attachments: needs_ordered_attachments,

@@ -91,6 +91,7 @@ pub(super) enum Register {
     Output(u32),
     OutputDepth(SystemValue),
     InputCoverage,
+    InputInnerCoverage,
     OutputCoverage,
     OutputStencilRef,
     ConstantBuffer {
@@ -790,6 +791,7 @@ pub(super) struct Program {
     pub declared_outputs: [u8; MAX_SIGNATURE_REGISTERS],
     pub depth_output: Option<SystemValue>,
     pub input_coverage: bool,
+    pub input_inner_coverage: bool,
     pub output_coverage: bool,
     pub output_stencil_ref: bool,
     pub force_early_depth_stencil: bool,
@@ -1230,6 +1232,7 @@ impl Cursor<'_> {
             (41, 0) if components == 1 => Register::OutputStencilRef,
             (15, 0) if components == 1 => Register::OutputCoverage,
             (35, 0) if components == 1 => Register::InputCoverage,
+            (42, 0) if components == 1 => Register::InputInnerCoverage,
             (30, 1) => Register::Uav(self.take()?),
             (31, 1) => Register::GroupShared(self.take()?),
             (32..=34 | 36, 0) => Register::ComputeInput(match file {
@@ -1508,6 +1511,7 @@ impl Program {
             .fold(0, |lanes, (_, lane)| lanes | (1 << lane));
         let available = match source.register {
             Register::InputCoverage if self.input_coverage => 1,
+            Register::InputInnerCoverage if self.input_inner_coverage => 1,
             Register::Input(index) => {
                 if let Some(read) = self.input_read.get_mut(index as usize) {
                     *read |= required;
@@ -2444,13 +2448,19 @@ impl Program {
                     let operand = operands.operand()?;
                     if matches!(
                         operand.register,
-                        Register::InputCoverage | Register::OutputCoverage
+                        Register::InputCoverage
+                            | Register::InputInnerCoverage
+                            | Register::OutputCoverage
                     ) {
-                        let input = operand.register == Register::InputCoverage;
-                        let declared = if input {
-                            &mut program.input_coverage
-                        } else {
-                            &mut program.output_coverage
+                        let input = operand.register != Register::OutputCoverage;
+                        let (declared, conflicting) = match operand.register {
+                            Register::InputCoverage => {
+                                (&mut program.input_coverage, program.input_inner_coverage)
+                            }
+                            Register::InputInnerCoverage => {
+                                (&mut program.input_inner_coverage, program.input_coverage)
+                            }
+                            _ => (&mut program.output_coverage, false),
                         };
                         let valid = if input {
                             matches!(code, 95 | 98)
@@ -2462,12 +2472,13 @@ impl Program {
                         if stage != Stage::Pixel
                             || !valid
                             || *declared
+                            || conflicting
                             || !matches!(operand.modifier, Modifier::Identity)
                             || operands.position != operands.words.len()
                         {
                             return Err(ShaderError::invalid(
                                 at,
-                                "invalid DXBC coverage declaration",
+                                "invalid or conflicting DXBC coverage declaration",
                             ));
                         }
                         *declared = true;

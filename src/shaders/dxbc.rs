@@ -97,6 +97,7 @@ pub enum SystemValue {
     FrontFace,
     SampleIndex,
     Coverage,
+    InnerCoverage,
     TessFactor,
     InsideTessFactor,
 }
@@ -1174,9 +1175,12 @@ impl Shader {
                         && param.semantic_index == 0
                         && param.component_type == ComponentType::Uint
                 }
-                (ShaderStage::Pixel, SystemValue::Coverage) => {
-                    program.input_coverage
-                        && param.mask == 1
+                (ShaderStage::Pixel, SystemValue::Coverage | SystemValue::InnerCoverage) => {
+                    (if param.system_value == SystemValue::Coverage {
+                        program.input_coverage
+                    } else {
+                        program.input_inner_coverage
+                    }) && param.mask == 1
                         && param.component_type == ComponentType::Uint
                 }
                 _ => false,
@@ -1337,6 +1341,10 @@ impl Shader {
         self.program.global_uav_fence
     }
 
+    pub(crate) fn reads_inner_coverage(&self) -> bool {
+        self.program.input_inner_coverage
+    }
+
     pub(crate) fn writes_stencil_ref(&self) -> bool {
         self.program.output_stencil_ref
     }
@@ -1434,6 +1442,7 @@ impl Shader {
     #[cfg(target_arch = "wasm32")]
     pub(crate) fn software_fragment_needs_coverage(&self) -> bool {
         self.program.input_coverage
+            || self.program.input_inner_coverage
             || self
                 .program
                 .instructions

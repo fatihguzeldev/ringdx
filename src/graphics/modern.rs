@@ -644,6 +644,14 @@ impl Pipeline {
     }
 
     #[cfg(target_arch = "wasm32")]
+    pub(crate) fn reads_inner_coverage(&self) -> bool {
+        self.software
+            .as_ref()
+            .and_then(|stages| stages.pixel.as_ref())
+            .is_some_and(|pixel| pixel.reads_inner_coverage())
+    }
+
+    #[cfg(target_arch = "wasm32")]
     pub(crate) fn writes_stencil_ref(&self) -> bool {
         self.software
             .as_ref()

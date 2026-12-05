@@ -11,7 +11,7 @@ struct SoftwareInterpolation {
 }
 
 fn software_evaluate_input(context: SoftwareInterpolation, slot: u32, at: vec2i, current: vec4u) -> vec4u {
-    let weights = raster_interpolate(context.triangle, at, context.reciprocal);
+    let weights = software_interpolate(context.triangle, at, context.reciprocal);
     var values = current;
     switch slot {
 ");

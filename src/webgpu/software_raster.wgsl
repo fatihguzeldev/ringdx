@@ -159,6 +159,31 @@ fn raster_edge_covers(a: vec2<i32>, b: vec2<i32>, p: vec2<i32>) -> bool {
     return bitcast<i32>(value.y) >= 0;
 }
 
+// A 1/256-pixel uncertainty region surrounds the 16.8 fixed-point primitive.
+const RASTER_CONSERVATIVE_GROWTH = 1;
+const RASTER_CONSERVATIVE_RADIUS = 128 + RASTER_CONSERVATIVE_GROWTH;
+
+fn raster_conservative_edge(a: vec2i, b: vec2i, center: vec2i, radius: i32) -> bool {
+    let edge = b - a;
+    let corner = center + vec2i(select(radius, -radius, edge.y >= 0),
+                               select(-radius, radius, edge.x >= 0));
+    return bitcast<i32>(raster_edge(a, b, corner).y) >= 0;
+}
+
+fn raster_conservative_covers(triangle: RasterTriangle, center: vec2i) -> bool {
+    let a = triangle.vertices[0].xy;
+    let b = triangle.vertices[1].xy;
+    let c = triangle.vertices[2].xy;
+    let radius = RASTER_CONSERVATIVE_RADIUS;
+    // The square axes and the three triangle edges separate disjoint shapes,
+    // including a triangle that snaps to a line or a point.
+    return all(max(max(a, b), c) >= center - radius)
+        && all(min(min(a, b), c) <= center + radius)
+        && raster_conservative_edge(a, b, center, radius)
+        && raster_conservative_edge(b, c, center, radius)
+        && raster_conservative_edge(c, a, center, radius);
+}
+
 const RASTER_OFFSETS_4 = array<vec2<i32>, 4>(
     vec2<i32>(-2, -6), vec2<i32>(6, -2), vec2<i32>(-6, 2), vec2<i32>(2, 6)
 );

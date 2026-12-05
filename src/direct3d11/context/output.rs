@@ -210,6 +210,12 @@ impl OutputBindings {
             .map_or(0, |state| state.forced_sample_count)
     }
 
+    pub(super) fn conservative_rasterization(&self) -> bool {
+        self.rasterizer
+            .as_ref()
+            .is_some_and(|state| state.conservative == ConservativeRasterizationMode::On)
+    }
+
     pub(super) fn depth_stencil_enabled(&self) -> bool {
         let state = self.depth.as_deref().copied().unwrap_or_default();
         state.depth_enable || state.stencil.is_some()

@@ -120,8 +120,9 @@ fn software_build_primitive(row: u32) -> SoftwarePrimitive {
         software_count_clipping(0u, u32(line.lengths.x != 0u));
         return line;
     }
+    let first_position = bitcast<vec4<f32>>(software_vertex(row, 0u, position_slot));
     let clipped = raster_clip_distances(array<vec4<f32>, 3>(
-        bitcast<vec4<f32>>(software_vertex(row, 0u, position_slot)),
+        first_position,
         bitcast<vec4<f32>>(software_vertex(row, 1u, position_slot)),
         bitcast<vec4<f32>>(software_vertex(row, 2u, position_slot))
     ), depth_clip, distances.clip);
@@ -164,7 +165,72 @@ fn software_build_primitive(row: u32) -> SoftwarePrimitive {
         for (var i = 0u; i < clipped.len; i++) { result.polygon[i].z += bias; }
     }
     result.bounds = vec4<i32>(minimum, maximum);
+    if SOFTWARE_CONSERVATIVE_RASTER && clipped.len != 0u {
+        result.bounds += vec4<i32>(-RASTER_CONSERVATIVE_GROWTH, -RASTER_CONSERVATIVE_GROWTH,
+            RASTER_CONSERVATIVE_GROWTH, RASTER_CONSERVATIVE_GROWTH);
+        for (var i = clipped.len; i < 3u; i++) {
+            result.polygon[i] = result.polygon[clipped.len - 1u];
+        }
+        result.lengths.x = max(clipped.len, 3u);
+        if all(software_polygon_face(result).area == vec2u(0u)) {
+            // A post-snap degenerate uses the original vertex zero attributes.
+            let front = first_position.z / first_position.w;
+            let flat_depth = front * (region.depth.y - region.depth.x) + region.depth.x;
+            let bias = result.polygon[0].z
+                - raster_project(clipped.vertices[0], region.viewport, region.depth.xy).z;
+            for (var i = 0u; i < result.lengths.x; i++) {
+                result.polygon[i].z = flat_depth + bias;
+                result.polygon[i].reciprocal_w = 1.0 / first_position.w;
+            }
+        }
+    }
     return result;
+}
+
+fn software_polygon_face(primitive: SoftwarePrimitive) -> RasterTriangle {
+    var face = raster_triangle(primitive.polygon[0], primitive.polygon[1], primitive.polygon[2]);
+    for (var i = 3u; i < primitive.lengths.x && all(face.area == vec2u(0u)); i++) {
+        face = raster_triangle(primitive.polygon[0], primitive.polygon[i - 1u], primitive.polygon[i]);
+    }
+    return face;
+}
+
+fn software_inner_coverage(primitive: SoftwarePrimitive, center: vec2i, face: RasterTriangle) -> u32 {
+    if !SOFTWARE_CONSERVATIVE_RASTER || all(face.area == vec2u(0u)) { return 0u; }
+    // Test only polygon edges, excluding the internal edges of the clipping fan.
+    var a = primitive.polygon[primitive.lengths.x - 1u].xy;
+    for (var i = 0u; i < primitive.lengths.x; i++) {
+        let b = primitive.polygon[i].xy;
+        if !raster_conservative_edge(select(b, a, face.clockwise),
+            select(a, b, face.clockwise), center, -RASTER_CONSERVATIVE_RADIUS) {
+            return 0u;
+        }
+        a = b;
+    }
+    return 1u;
+}
+
+fn software_interpolate(triangle: RasterTriangle, sample: vec2i, original_w: vec3f) -> RasterInterpolation {
+    if SOFTWARE_CONSERVATIVE_RASTER && all(triangle.area == vec2u(0u)) {
+        let first = triangle.vertices[0];
+        let v0 = vec3f(1.0, 0.0, 0.0);
+        return RasterInterpolation(v0, v0, vec4f(vec2f(sample) / 256.0, first.z, first.reciprocal_w));
+    }
+    return raster_interpolate(triangle, sample, original_w);
+}
+
+fn software_depth_at(triangle: RasterTriangle, sample: vec2i) -> f32 {
+    if SOFTWARE_CONSERVATIVE_RASTER {
+        let a = triangle.vertices[0];
+        let b = triangle.vertices[1];
+        let c = triangle.vertices[2];
+        if all(triangle.area == vec2u(0u)) { return a.z; }
+        let y = raster_signed_value(raster_edge(c.xy, a.xy, sample));
+        let z = raster_signed_value(raster_edge(a.xy, b.xy, sample));
+        let area = raster_signed_value(triangle.area);
+        return a.z + dot(vec2f(y, z) / area, vec2f(b.z - a.z, c.z - a.z));
+    }
+    return raster_depth_at(triangle, sample);
 }
 
 fn software_reject_point(planes: RasterClipDistances) -> bool {
@@ -215,6 +281,9 @@ fn software_sample_location(pixel: vec2<i32>, samples: u32, index: u32) -> vec2<
 }
 
 fn software_pattern_coverage(triangle: RasterTriangle, pixel: vec2<i32>, samples: u32) -> u32 {
+    if SOFTWARE_CONSERVATIVE_RASTER && SOFTWARE_CORNERS == 3u {
+        return select(0u, (1u << samples) - 1u, raster_conservative_covers(triangle, pixel * 256 + 128));
+    }
     let centered = software_center_sample_pattern();
     let mask = raster_coverage(triangle, pixel, select(samples, 1u, centered));
     return select(mask, (1u << samples) - 1u, centered && mask != 0u);
@@ -362,6 +431,20 @@ fn software_shade_primitive(
     var triangle_for_sample: array<u32, 8>;
     var representative: RasterTriangle;
     var coverage_alpha = 1.0;
+    if SOFTWARE_CONSERVATIVE_RASTER && SOFTWARE_CORNERS == 3u {
+        representative = software_polygon_face(primitive);
+        let degenerate = all(representative.area == vec2u(0u));
+        let front_ccw = draw_params.raster_state.y != 0u;
+        representative.clockwise = select(representative.clockwise, front_ccw, degenerate);
+        let cull = draw_params.draw_state.y;
+        if (cull == 1u && representative.clockwise) || (cull == 2u && !representative.clockwise) {
+            return;
+        }
+        if RASTER_EXTRA_CLIP_PLANES != 0u
+            && !(software_interpolate(representative, center, original_w).position.w > 0.0) {
+            return;
+        }
+    }
     let line_mode = software_line_mode();
     let center_sampled_line = (SOFTWARE_CORNERS == 2u || wireframe) && line_mode != LINE_QUADRILATERAL;
     let alpha_line = center_sampled_line && line_mode == LINE_ANTIALIASED;
@@ -380,12 +463,18 @@ fn software_shade_primitive(
         for (var i = 2u; i < primitive.lengths.x; i++) {
             let triangle = raster_triangle(primitive.polygon[0], primitive.polygon[i - 1u], primitive.polygon[i]);
             let cull = draw_params.draw_state.y;
-            if SOFTWARE_CORNERS == 3u && !wireframe
+            if SOFTWARE_CORNERS == 3u && !wireframe && !SOFTWARE_CONSERVATIVE_RASTER
                 && ((cull == 1u && triangle.clockwise) || (cull == 2u && !triangle.clockwise)) {
                 continue;
             }
             let covered = software_pattern_coverage(triangle, vec2<i32>(pixel), coverage_samples);
             if covered == 0u { continue; }
+            if SOFTWARE_CONSERVATIVE_RASTER {
+                // Any triangle in the clipped fan covers the full sample mask.
+                if !all(triangle.area == vec2u(0u)) { representative = triangle; }
+                whole_coverage = covered;
+                break;
+            }
             if whole_coverage == 0u { representative = triangle; }
             whole_coverage |= covered;
             var bits = select(covered, 0u, forced);
@@ -399,10 +488,14 @@ fn software_shade_primitive(
     if whole_coverage == 0u { return; }
     var covered = select(whole_coverage, full_mask, forced) & draw_params.draw_state.z;
     if covered == 0u { return; }
-    let input_coverage = select(covered, whole_coverage, forced);
+    let sample_coverage = select(covered, whole_coverage, forced);
+    var input_coverage = sample_coverage;
+    if SOFTWARE_INNER_COVERAGE {
+        input_coverage = software_inner_coverage(primitive, center, representative);
+    }
     let centroid = select(
-        software_sample_location(vec2<i32>(pixel), coverage_samples, firstTrailingBit(input_coverage)),
-        center, center_sampled_line || input_coverage == full_coverage
+        software_sample_location(vec2<i32>(pixel), coverage_samples, firstTrailingBit(sample_coverage)),
+        center, SOFTWARE_CONSERVATIVE_RASTER || center_sampled_line || sample_coverage == full_coverage
     );
     var facing = select(draw_params.raster_state.y == 0u, representative.clockwise, SOFTWARE_CORNERS == 3u);
     if wireframe { facing = primitive.lengths.y != 0u; }
@@ -418,12 +511,12 @@ fn software_shade_primitive(
             let index = firstTrailingBit(early_samples);
             early_samples &= early_samples - 1u;
             var triangle = representative;
-            if !center_sampled_line {
+            if !center_sampled_line && !SOFTWARE_CONSERVATIVE_RASTER {
                 let i = triangle_for_sample[index];
                 triangle = raster_triangle(primitive.polygon[0], primitive.polygon[i - 1u], primitive.polygon[i]);
             }
             let location = select(software_sample_location(vec2<i32>(pixel), samples, index), center, center_sampled_line);
-            incoming_depth[index] = software_depth_range(raster_depth_at(triangle, location), region.depth.xy);
+            incoming_depth[index] = software_depth_range(software_depth_at(triangle, location), region.depth.xy);
         }
         visible = raster_test_fragment(covered, incoming_depth, depth_state, &(*state).depths);
         software_record_samples(&(*state).passed, countOneBits(visible));
@@ -452,7 +545,7 @@ fn software_shade_primitive(
         let bit = 1u << index;
         remaining &= remaining - 1u;
         var triangle = representative;
-        if !center_sampled_line {
+        if !center_sampled_line && !SOFTWARE_CONSERVATIVE_RASTER {
             let i = triangle_for_sample[index];
             triangle = raster_triangle(primitive.polygon[0], primitive.polygon[i - 1u], primitive.polygon[i]);
         }
@@ -477,7 +570,7 @@ fn software_shade_primitive(
             incoming_depth[index] = pixel_result.depth;
         }
         if (draw_params.depth_state.w & 1u) == 0u {
-            incoming_depth[index] = raster_depth_at(triangle, location);
+            incoming_depth[index] = software_depth_at(triangle, location);
         }
         incoming_depth[index] = software_depth_range(incoming_depth[index], region.depth.xy);
         if SOFTWARE_WRITES_STENCIL_REF && sample_frequency && !force_early {

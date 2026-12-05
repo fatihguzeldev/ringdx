@@ -35,6 +35,7 @@ mod private_data;
 mod queries;
 mod revision1;
 mod revision2;
+mod revision2_tiles;
 mod revision3;
 mod shaders;
 mod sharing;
@@ -415,16 +416,31 @@ impl Object {
                 (primary, requested),
                 (Interface::Texture2D, Interface::Texture2D1)
                     | (Interface::Texture3D, Interface::Texture3D1)
-                    | (Interface::ShaderResourceView, Interface::ShaderResourceView1)
+                    | (
+                        Interface::ShaderResourceView,
+                        Interface::ShaderResourceView1
+                    )
                     | (Interface::RenderTargetView, Interface::RenderTargetView1)
-                    | (Interface::UnorderedAccessView, Interface::UnorderedAccessView1)
+                    | (
+                        Interface::UnorderedAccessView,
+                        Interface::UnorderedAccessView1
+                    )
             ) || matches!(
                 (self, requested),
-                (Self::Device(_), Interface::Device1 | Interface::Device2 | Interface::Device3)
-                    | (Self::Blend(_), Interface::BlendState1)
-                    | (Self::Rasterizer(_), Interface::RasterizerState1 | Interface::RasterizerState2)
-                    | (Self::Immediate(_) | Self::Deferred(_),
-                        Interface::DeviceContext1 | Interface::DeviceContext2 | Interface::DeviceContext3)
+                (
+                    Self::Device(_),
+                    Interface::Device1 | Interface::Device2 | Interface::Device3
+                ) | (Self::Blend(_), Interface::BlendState1)
+                    | (
+                        Self::Rasterizer(_),
+                        Interface::RasterizerState1 | Interface::RasterizerState2
+                    )
+                    | (
+                        Self::Immediate(_) | Self::Deferred(_),
+                        Interface::DeviceContext1
+                            | Interface::DeviceContext2
+                            | Interface::DeviceContext3
+                    )
             ))
         {
             Some(requested)

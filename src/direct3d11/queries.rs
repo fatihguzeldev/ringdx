@@ -849,8 +849,8 @@ impl Device {
             write_options(
                 data,
                 [
-                    0,
-                    0,
+                    self.tiled_resources_tier(),
+                    u32::from(self.supports_min_max_filtering()),
                     u32::from(depth_clear),
                     u32::from(self.supports_default_resource_mapping()),
                 ],
@@ -864,7 +864,7 @@ impl Device {
                     u32::from(raster.typed_uav_load_additional_formats),
                     u32::from(raster.rasterizer_ordered_views),
                     raster.conservative_rasterization_tier,
-                    0,
+                    self.tiled_resources_tier(),
                     u32::from(self.supports_default_resource_mapping()),
                     0,
                     0,

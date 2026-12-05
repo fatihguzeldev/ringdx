@@ -2,6 +2,7 @@ use super::{
     DeviceMethod, Error, Host, Interface, Object, Process, Result,
     invoke::{decode_cpu_access, decode_usage, encode_cpu_access, encode_usage},
     memory::{self, Arguments},
+    revision2_tiles::TILED,
 };
 use crate::{
     direct3d11::{
@@ -56,6 +57,15 @@ impl Process {
             DeviceMethod::CreateTexture3D => read_3d(host, args[0], access.is_some())?,
             _ => unreachable!(),
         };
+        let tiled = descriptor.options().0 & TILED != 0;
+        if tiled
+            && (args[1] != 0
+                || descriptor.options().0 & !(TILED | 4 | GENERATE_MIPS) != 0
+                || layout != TextureLayout::Undefined
+                || access.is_some())
+        {
+            return Err(Error::INVALID_ARGUMENT);
+        }
         if layout == TextureLayout::RowMajor {
             let (misc, bind, usage, samples) = descriptor.options();
             let one_subresource = match &descriptor {
@@ -107,7 +117,12 @@ impl Process {
             }) => {
                 if typeless_depth.is_some() && !staging_depth {
                     if misc
-                        & !(4 | SHARED | RESOURCE_CLAMP | NT_KEYED | SHARED_RESOURCE_RESTRICTIONS)
+                        & !(4
+                            | SHARED
+                            | RESOURCE_CLAMP
+                            | NT_KEYED
+                            | SHARED_RESOURCE_RESTRICTIONS
+                            | TILED)
                         != 0
                     {
                         return Err(Error::UNSUPPORTED);
@@ -124,6 +139,9 @@ impl Process {
                         allocation.guest_resource_clamp = resource_clamp;
                         allocation.layout = layout;
                         allocation.default_cpu_access = access;
+                    }
+                    if tiled {
+                        device.make_tiled_texture_2d(&mut texture)?;
                     }
                     return self.publish_created_texture(
                         host,
@@ -183,6 +201,13 @@ impl Process {
         allocation.gdi_compatible = gdi_compatible;
         allocation.set_color_family(family);
         allocation.typeless_depth = depth_family;
+        if tiled {
+            match &mut texture {
+                Object::Texture2D(texture) => device.make_tiled_texture_2d(texture)?,
+                Object::Texture3D(texture) => device.make_tiled_texture_3d(texture)?,
+                _ => unreachable!(),
+            }
+        }
         self.publish_created_texture(host, args[2], texture, sharing, interface)
     }
 
@@ -543,6 +568,8 @@ impl Process {
                             (u32::from(allocation.guest_generate_mips == Some(true))
                                 * GENERATE_MIPS)
                                 | (u32::from(allocation.guest_resource_clamp) * RESOURCE_CLAMP)
+                                | (u32::from(allocation.levels[0].tiled_resource().is_some())
+                                    * TILED)
                         }
                         _ => 0,
                     };
@@ -613,7 +640,8 @@ impl Process {
                     desc.bind.0,
                     access,
                     (u32::from(texture.1.guest_generate_mips == Some(true)) * GENERATE_MIPS)
-                        | (u32::from(texture.1.guest_resource_clamp) * RESOURCE_CLAMP),
+                        | (u32::from(texture.1.guest_resource_clamp) * RESOURCE_CLAMP)
+                        | (u32::from(texture.1.levels[0].tiled_resource().is_some()) * TILED),
                     texture.1.layout as u32,
                 ];
                 let fields = &fields[..if slot == 11 { 10 } else { 9 }];
@@ -1065,7 +1093,8 @@ fn read_2d(host: &impl Host, address: u64, mappable_default: bool) -> Result<Two
             | NT_KEYED
             | GDI_COMPATIBLE
             | RESTRICTED_CONTENT
-            | SHARED_RESOURCE_RESTRICTIONS)
+            | SHARED_RESOURCE_RESTRICTIONS
+            | TILED)
         != 0
     {
         return Err(Error::UNSUPPORTED);
@@ -1123,7 +1152,7 @@ fn read_2d(host: &impl Host, address: u64, mappable_default: bool) -> Result<Two
 fn read_3d(host: &impl Host, address: u64, mappable_default: bool) -> Result<Descriptor> {
     let bytes = memory::read::<36>(host, address)?;
     let word = |offset| memory::at_u32(&bytes, offset);
-    if word(32) & !(GENERATE_MIPS | RESOURCE_CLAMP) != 0 {
+    if word(32) & !(GENERATE_MIPS | RESOURCE_CLAMP | TILED) != 0 {
         return Err(Error::UNSUPPORTED);
     }
     let bind = TextureBind(word(24));

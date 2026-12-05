@@ -272,7 +272,12 @@ impl Process {
                         Some(BufferLayout::Structured { stride }) => (0x40, stride),
                         None => (0, 0),
                     };
-                    let misc = misc | (u32::from(buffer.1.indirect) * 0x10);
+                    let misc = misc
+                        | (u32::from(buffer.1.indirect) * 0x10)
+                        | (u32::from(buffer.1.memory.tiled_resource().is_some())
+                            * super::revision2_tiles::TILED)
+                        | (u32::from(buffer.1.memory.tile_pool().is_some())
+                            * super::revision2_tiles::TILE_POOL);
                     let bytes = [desc.byte_width, usage, desc.bind.0, access, misc, structure]
                         .map(u32::to_le_bytes)
                         .concat();
@@ -528,6 +533,11 @@ impl Process {
         let bytes = memory::read::<24>(host, args[0])?;
         let word = |index| memory::at_u32(&bytes, index);
         let misc = word(16);
+        let pool = misc & super::revision2_tiles::TILE_POOL != 0;
+        let tiled = misc & super::revision2_tiles::TILED != 0;
+        if pool && misc != super::revision2_tiles::TILE_POOL || (pool || tiled) && args[1] != 0 {
+            return Err(Error::INVALID_ARGUMENT);
+        }
         let default_access = if word(4) == 0 && word(12) != 0 {
             if misc != 0 {
                 return Err(Error::INVALID_ARGUMENT);
@@ -545,7 +555,9 @@ impl Process {
             },
             bind: BufferBind(word(8)),
         };
-        let layout = match misc & !0x10 {
+        let layout = match misc
+            & !(0x10 | super::revision2_tiles::TILED | super::revision2_tiles::TILE_POOL)
+        {
             0 => None,
             0x20 => Some(BufferLayout::Raw),
             0x40 => Some(BufferLayout::Structured { stride: word(20) }),
@@ -558,11 +570,19 @@ impl Process {
             Some(memory::read_vec(host, address, desc.byte_width as usize)?)
         };
         let initial = initial.as_deref();
-        let buffer = match (default_access, misc & 0x10 != 0, layout) {
-            (Some(access), _, _) => device.create_mappable_default_buffer(desc, access, initial)?,
-            (None, true, layout) => device.create_indirect_buffer(desc, layout, initial)?,
-            (None, false, Some(layout)) => device.create_storage_buffer(desc, layout, initial)?,
-            (None, false, None) => device.create_buffer(desc, initial)?,
+        let indirect = misc & 0x10 != 0;
+        let buffer = if pool {
+            device.create_tile_pool(desc)?
+        } else if tiled {
+            device.create_tiled_buffer(desc, layout, indirect)?
+        } else if let Some(access) = default_access {
+            device.create_mappable_default_buffer(desc, access, initial)?
+        } else if indirect {
+            device.create_indirect_buffer(desc, layout, initial)?
+        } else if let Some(layout) = layout {
+            device.create_storage_buffer(desc, layout, initial)?
+        } else {
+            device.create_buffer(desc, initial)?
         };
         if args[2] == 0 {
             return Ok(1);

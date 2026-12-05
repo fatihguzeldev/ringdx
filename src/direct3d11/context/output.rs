@@ -384,7 +384,7 @@ impl Device {
             1
         };
         let shared_equation = desc.targets[..count].iter().find_map(|target| target.blend);
-        for target in &desc.targets[..count] {
+        for (slot, target) in desc.targets[..count].iter().enumerate() {
             if target.write_mask & !0xf != 0 {
                 return Err(Error::INVALID_ARGUMENT);
             }
@@ -397,6 +397,14 @@ impl Device {
             }) {
                 return Err(Error::UNSUPPORTED);
             }
+            if target.uses_second_source() {
+                if slot != 0 {
+                    return Err(Error::INVALID_ARGUMENT);
+                }
+                if self.is_downlevel() {
+                    return Err(Error::UNSUPPORTED);
+                }
+            }
             if let Some([rgb, alpha]) = target.blend {
                 let is_color = |factor| {
                     matches!(
@@ -405,6 +413,8 @@ impl Device {
                             | BlendFactor::InvSrcColor
                             | BlendFactor::DstColor
                             | BlendFactor::InvDstColor
+                            | BlendFactor::Src1Color
+                            | BlendFactor::InvSrc1Color
                     )
                 };
                 if is_color(alpha.source)

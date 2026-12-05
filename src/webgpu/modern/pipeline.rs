@@ -29,6 +29,7 @@ pub(super) struct Key {
     pub(super) write_masks: [u8; COLOR_TARGET_SLOTS],
     blends: [Option<[Blend; 2]>; COLOR_TARGET_SLOTS],
     alpha_to_coverage: bool,
+    dual_source: bool,
     samples: u32,
     strip_index: Option<IndexWidth>,
     remap_vertex_id: bool,
@@ -104,6 +105,7 @@ impl Key {
                     .then_some(draw.color_outputs[slot].blend)
                     .flatten()
             }),
+            dual_source: draw.uses_dual_source_blend(),
             alpha_to_coverage: draw.alpha_to_coverage
                 && samples > 1
                 && !draw.pipeline.writes_coverage(),
@@ -259,7 +261,15 @@ impl State {
         {
             source = biases.specialize(source, stage);
         }
-        let source = key.sampled_atlas.source(source, textures::GROUP);
+        let mut source = key.sampled_atlas.source(source, textures::GROUP);
+        if key.dual_source {
+            // The DXBC outputs stay distinct in the body and share slot zero at the render entry.
+            let source = source.to_mut();
+            *source = source
+                .replace("@location(0) color0:", "@location(0) @blend_src(0) color0:")
+                .replace("@location(1) color1:", "@location(0) @blend_src(1) color1:");
+            source.insert_str(0, "enable dual_source_blending;\n");
+        }
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Direct3D modern shaders"),
             source: wgpu::ShaderSource::Wgsl(source),

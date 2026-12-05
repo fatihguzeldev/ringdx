@@ -771,6 +771,35 @@ impl ContextState {
                 })
             })
             .transpose()?;
+        let output = bindings.output.prepare(
+            bindings.cull,
+            bindings.depth.as_ref().map(|depth| depth.image().format()),
+            bindings
+                .targets
+                .iter()
+                .flatten()
+                .next()
+                .or(bindings.depth.as_ref())
+                .map_or(1, |view| view.image().sample_count()),
+            bindings
+                .depth
+                .as_ref()
+                .map(|view| view.read_only)
+                .unwrap_or_default(),
+        );
+        if output.color_outputs[0].uses_second_source()
+            && bindings.targets.iter().any(Option::is_some)
+        {
+            let [first, second, others @ ..] = pipeline.pixel_target_components();
+            use dxbc::ComponentType::Float;
+            if first != Some(Float)
+                || second != Some(Float)
+                || others.iter().any(Option::is_some)
+                || bindings.targets[1..].iter().any(Option::is_some)
+            {
+                return Err(Error::INVALID_CALL);
+            }
+        }
         let prepared = Rc::new(PreparedDraw {
             targets: bindings.targets.clone(),
             depth: bindings.depth.clone(),
@@ -807,22 +836,7 @@ impl ContextState {
             samplers,
             viewport,
             viewports: bindings.viewports.clone(),
-            output: bindings.output.prepare(
-                bindings.cull,
-                bindings.depth.as_ref().map(|depth| depth.image().format()),
-                bindings
-                    .targets
-                    .iter()
-                    .flatten()
-                    .next()
-                    .or(bindings.depth.as_ref())
-                    .map_or(1, |view| view.image().sample_count()),
-                bindings
-                    .depth
-                    .as_ref()
-                    .map(|view| view.read_only)
-                    .unwrap_or_default(),
-            ),
+            output,
         });
         prepared.check_keyed(self)?;
         bindings.prepared = Some(prepared.clone());

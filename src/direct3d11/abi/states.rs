@@ -635,7 +635,10 @@ pub(super) fn blend_factor(value: u32) -> Result<BlendFactor> {
         11 => Ok(SrcAlphaSat),
         14 => Ok(Constant),
         15 => Ok(InvConstant),
-        16..=19 => Err(Error::UNSUPPORTED),
+        16 => Ok(Src1Color),
+        17 => Ok(InvSrc1Color),
+        18 => Ok(Src1Alpha),
+        19 => Ok(InvSrc1Alpha),
         _ => Err(Error::INVALID_ARGUMENT),
     }
 }
@@ -644,6 +647,10 @@ pub(super) fn encode_blend_factor(value: BlendFactor) -> u32 {
     match value {
         BlendFactor::Constant => 14,
         BlendFactor::InvConstant => 15,
+        BlendFactor::Src1Color => 16,
+        BlendFactor::InvSrc1Color => 17,
+        BlendFactor::Src1Alpha => 18,
+        BlendFactor::InvSrc1Alpha => 19,
         value => value as u32 + 1,
     }
 }

@@ -149,6 +149,7 @@ struct ProgramKey {
     forced_samples: u32,
     conservative: bool,
     logic: bool,
+    dual_source: bool,
     ordered_vertices: bool,
     ordered_attachments: bool,
     ordered_stream: Option<ordered_stream::Layout>,
@@ -1033,7 +1034,8 @@ fn software_fragment(primitive:SoftwarePrimitive, row:u32, triangle:RasterTriang
             .pixel_target_write_masks()
             .iter()
             .rposition(|&mask| mask != 0)
-            .map_or(1, |slot| slot + 1);
+            .map_or(1, |slot| slot + 1)
+            .max(1 + usize::from(key.dual_source));
         let writes_stencil_ref = stages
             .pixel
             .as_ref()
@@ -1050,7 +1052,8 @@ fn software_fragment(primitive:SoftwarePrimitive, row:u32, triangle:RasterTriang
              const SOFTWARE_CONSERVATIVE_RASTER = {};
              const SOFTWARE_INNER_COVERAGE = {};
              const SOFTWARE_PIPELINE_STATISTICS = {};
-             const SOFTWARE_OUTPUT_LOGIC = {};",
+             const SOFTWARE_OUTPUT_LOGIC = {};
+             const SOFTWARE_DUAL_SOURCE = {};",
             key.color_attachment,
             key.depth_attachment,
             key.forced_samples,
@@ -1058,6 +1061,7 @@ fn software_fragment(primitive:SoftwarePrimitive, row:u32, triangle:RasterTriang
             draw.pipeline.reads_inner_coverage(),
             key.pipeline_statistics,
             key.logic,
+            key.dual_source,
         )
         .unwrap();
         let raster = include_str!("draw.wgsl");
@@ -2442,6 +2446,7 @@ impl Renderer {
             conservative: draw.raster.conservative
                 == crate::graphics::programmable::ConservativeRasterizationMode::On,
             logic: draw.raster.logic_op.is_some(),
+            dual_source: draw.uses_dual_source_blend(),
             ordered_vertices,
             ordered_attachments: needs_ordered_attachments,
             ordered_stream,

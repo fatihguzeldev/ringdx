@@ -607,7 +607,7 @@ fn software_shade_primitive(
             let index = firstTrailingBit(covered_samples);
             covered_samples &= covered_samples - 1u;
             let input = shader_colors[0][select(0u, index, sample_frequency)];
-            (*state).colors[index] = raster_color_sample((*state).colors[index], input, color_state, SOFTWARE_OUTPUT_LOGIC);
+            (*state).colors[index] = raster_color_sample((*state).colors[index], input, vec4<u32>(0u), color_state, SOFTWARE_OUTPUT_LOGIC);
         }
     } else if SOFTWARE_COLOR_ATTACHMENT && SOFTWARE_COLOR_SLOTS > 1u && visible != 0u {
         for (var slot = 0u; slot < SOFTWARE_COLOR_SLOTS; slot++) {
@@ -619,8 +619,13 @@ fn software_shade_primitive(
                 let index = firstTrailingBit(covered_samples);
                 covered_samples &= covered_samples - 1u;
                 let destination = software_read_color(attachment, color_base + index);
-                let input = shader_colors[slot][select(0u, index, sample_frequency)];
-                software_write_color(attachment, color_base + index, raster_color_sample(destination, input, state, SOFTWARE_OUTPUT_LOGIC));
+                let invocation = select(0u, index, sample_frequency);
+                let input = shader_colors[slot][invocation];
+                var second = vec4<u32>(0u);
+                if SOFTWARE_DUAL_SOURCE {
+                    second = shader_colors[1u % SOFTWARE_COLOR_SLOTS][invocation];
+                }
+                software_write_color(attachment, color_base + index, raster_color_sample(destination, input, second, state, SOFTWARE_OUTPUT_LOGIC));
             }
         }
     }

@@ -105,7 +105,7 @@ fn raster_color_input(color: vec4<f32>, kind: u32) -> vec4<f32> {
 }
 
 // IDs follow graphics::BlendFactor and programmable::BlendOp.
-fn raster_blend_factor(kind: u32, source: vec4<f32>, dest: vec4<f32>, factor: vec4<f32>) -> vec4<f32> {
+fn raster_blend_factor(kind: u32, source: vec4<f32>, second: vec4<f32>, dest: vec4<f32>, factor: vec4<f32>) -> vec4<f32> {
     switch kind {
         case 0u: { return vec4<f32>(0.0); }
         case 1u: { return vec4<f32>(1.0); }
@@ -119,7 +119,12 @@ fn raster_blend_factor(kind: u32, source: vec4<f32>, dest: vec4<f32>, factor: ve
         case 9u: { return 1.0 - dest; }
         case 10u: { return vec4<f32>(vec3<f32>(raster_extremum(source.a, 1.0 - dest.a, false)), 1.0); }
         case 11u: { return factor; }
-        default: { return 1.0 - factor; }
+        case 12u: { return 1.0 - factor; }
+        case 13u: { return second; }
+        case 14u: { return 1.0 - second; }
+        case 15u: { return vec4<f32>(second.a); }
+        case 16u: { return vec4<f32>(1.0 - second.a); }
+        default: { return vec4<f32>(0.0); }
     }
 }
 
@@ -171,12 +176,13 @@ fn raster_logic_op(source: u32, dest: u32, op: u32) -> u32 {
     }
 }
 
-fn raster_color_sample(before: vec4<u32>, shader: vec4<u32>, state: RasterColorState, logic: bool) -> vec4<u32> {
+fn raster_color_sample(before: vec4<u32>, shader: vec4<u32>, shader_second: vec4<u32>, state: RasterColorState, logic: bool) -> vec4<u32> {
     let kind = state.format.kind;
     let widths = state.format.widths;
     var source = shader;
     if state.blend && kind != RASTER_COLOR_UINT && kind != RASTER_COLOR_SINT {
         let input = raster_color_input(bitcast<vec4<f32>>(shader), kind);
+        let second = raster_color_input(bitcast<vec4<f32>>(shader_second), kind);
         let factor = raster_color_input(state.constant, kind);
         var dest = vec4<f32>(
             raster_decode_channel(before.x, widths.x, 0u, kind),
@@ -185,10 +191,10 @@ fn raster_color_sample(before: vec4<u32>, shader: vec4<u32>, state: RasterColorS
             raster_decode_channel(before.w, widths.w, 3u, kind)
         );
         if kind == RASTER_COLOR_OPAQUE_UNORM { dest.a = 1.0; }
-        let src_rgb = raster_blend_factor(state.rgb.source, input, dest, factor);
-        let dst_rgb = raster_blend_factor(state.rgb.destination, input, dest, factor);
-        let src_alpha = raster_blend_factor(state.alpha.source, input, dest, factor).a;
-        let dst_alpha = raster_blend_factor(state.alpha.destination, input, dest, factor).a;
+        let src_rgb = raster_blend_factor(state.rgb.source, input, second, dest, factor);
+        let dst_rgb = raster_blend_factor(state.rgb.destination, input, second, dest, factor);
+        let src_alpha = raster_blend_factor(state.alpha.source, input, second, dest, factor).a;
+        let dst_alpha = raster_blend_factor(state.alpha.destination, input, second, dest, factor).a;
         source = vec4<u32>(
             raster_blend_lane(input.r, dest.r, src_rgb.r, dst_rgb.r, state.rgb.operation),
             raster_blend_lane(input.g, dest.g, src_rgb.g, dst_rgb.g, state.rgb.operation),
@@ -219,7 +225,7 @@ fn raster_merge_fragment_color(visible: u32, shader: array<vec4<u32>, 8>, per_sa
         let index = firstTrailingBit(remaining);
         remaining &= remaining - 1u;
         let input = shader[select(0u, index, per_sample)];
-        (*samples)[index] = raster_color_sample((*samples)[index], input, state, state.logic != 0u);
+        (*samples)[index] = raster_color_sample((*samples)[index], input, vec4<u32>(0u), state, state.logic != 0u);
     }
 }
 

@@ -591,6 +591,12 @@ pub(super) fn factor(value: BlendFactor, alpha: bool) -> wgpu::BlendFactor {
         BlendFactor::InvDstAlpha => F::OneMinusDstAlpha,
         BlendFactor::SrcAlphaSat if alpha => F::One,
         BlendFactor::SrcAlphaSat => F::SrcAlphaSaturated,
+        BlendFactor::Src1Color if alpha => F::Src1Alpha,
+        BlendFactor::Src1Color => F::Src1,
+        BlendFactor::InvSrc1Color if alpha => F::OneMinusSrc1Alpha,
+        BlendFactor::InvSrc1Color => F::OneMinusSrc1,
+        BlendFactor::Src1Alpha => F::Src1Alpha,
+        BlendFactor::InvSrc1Alpha => F::OneMinusSrc1Alpha,
     }
 }
 
@@ -673,5 +679,8 @@ fn blend_number(f: BlendFactor) -> f64 {
         SrcAlphaSat => 11.,
         Constant => 14.,
         InvConstant => 15.,
+        Src1Color | InvSrc1Color | Src1Alpha | InvSrc1Alpha => {
+            unreachable!("fixed-function shaders have a single color source")
+        }
     }
 }

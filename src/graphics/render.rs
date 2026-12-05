@@ -215,6 +215,19 @@ pub enum BlendFactor {
     SrcAlphaSat,
     Constant,
     InvConstant,
+    Src1Color,
+    InvSrc1Color,
+    Src1Alpha,
+    InvSrc1Alpha,
+}
+
+impl BlendFactor {
+    pub(crate) fn uses_second_source(self) -> bool {
+        matches!(
+            self,
+            Self::Src1Color | Self::InvSrc1Color | Self::Src1Alpha | Self::InvSrc1Alpha
+        )
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

@@ -94,6 +94,12 @@ pub struct Blend {
     pub op: BlendOp,
 }
 
+impl Blend {
+    pub(crate) fn uses_second_source(self) -> bool {
+        self.source.uses_second_source() || self.destination.uses_second_source()
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum FillMode {
     Points,

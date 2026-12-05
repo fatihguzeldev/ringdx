@@ -268,7 +268,8 @@ impl Renderer {
                         | wgpu::Features::RG11B10UFLOAT_RENDERABLE
                         | wgpu::Features::DEPTH32FLOAT_STENCIL8
                         | wgpu::Features::INDIRECT_FIRST_INSTANCE
-                        | wgpu::Features::DEPTH_CLIP_CONTROL),
+                        | wgpu::Features::DEPTH_CLIP_CONTROL
+                        | wgpu::Features::DUAL_SOURCE_BLENDING),
                 required_limits: requested,
                 ..Default::default()
             })

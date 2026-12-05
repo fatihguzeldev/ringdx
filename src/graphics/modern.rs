@@ -1136,6 +1136,13 @@ pub struct ColorOutput {
     pub write_mask: u8,
 }
 
+impl ColorOutput {
+    pub(crate) fn uses_second_source(self) -> bool {
+        self.blend
+            .is_some_and(|factors| factors.into_iter().any(Blend::uses_second_source))
+    }
+}
+
 impl Default for ColorOutput {
     fn default() -> Self {
         Self {
@@ -1349,6 +1356,11 @@ pub struct Draw<'a> {
 }
 
 impl<'a> Draw<'a> {
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn uses_dual_source_blend(&self) -> bool {
+        self.targets[0].is_some() && self.color_outputs[0].uses_second_source()
+    }
+
     pub fn attachments(&self) -> impl Iterator<Item = &'a Image> {
         self.targets.into_iter().flatten().chain(self.depth)
     }

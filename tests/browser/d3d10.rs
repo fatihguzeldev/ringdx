@@ -4,22 +4,17 @@ impl Probe {
         &mut self,
         canvas: web_sys::HtmlCanvasElement,
     ) -> Result<(), JsValue> {
-        use ringdx::graphics::PointerWidth;
-        let window = 1710;
-        self.renderer
-            .register_present_window(window, canvas)
-            .map_err(js)?;
-        let result = async {
-            for revision1 in [false, true] {
-                for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
-                    verify_d3d10_draw(&mut self.renderer, window, width, revision1, None).await?;
-                }
-            }
-            Ok(())
-        }
-        .await;
-        let retired = self.renderer.unregister_present_window(window).map_err(js);
-        result.and(retired)
+        self.verify_d3d10_guest_revisions(canvas, &[false, true])
+            .await
+    }
+
+    pub async fn verify_d3d10_guest_profile(
+        &mut self,
+        canvas: web_sys::HtmlCanvasElement,
+        revision1: bool,
+    ) -> Result<(), JsValue> {
+        self.verify_d3d10_guest_revisions(canvas, &[revision1])
+            .await
     }
 
     pub async fn measure_d3d10_guest(
@@ -54,6 +49,31 @@ impl Probe {
         let retired = self.renderer.unregister_present_window(window).map_err(js);
         result.and(retired)?;
         Ok(workload.samples)
+    }
+}
+
+impl Probe {
+    async fn verify_d3d10_guest_revisions(
+        &mut self,
+        canvas: web_sys::HtmlCanvasElement,
+        revisions: &[bool],
+    ) -> Result<(), JsValue> {
+        use ringdx::graphics::PointerWidth;
+        let window = 1710;
+        self.renderer
+            .register_present_window(window, canvas)
+            .map_err(js)?;
+        let result = async {
+            for &revision1 in revisions {
+                for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+                    verify_d3d10_draw(&mut self.renderer, window, width, revision1, None).await?;
+                }
+            }
+            Ok(())
+        }
+        .await;
+        let retired = self.renderer.unregister_present_window(window).map_err(js);
+        result.and(retired)
     }
 }
 

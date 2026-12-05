@@ -83,6 +83,9 @@ impl Renderer {
         {
             return Err(RenderError::InvalidCall);
         }
+        if source.tiled_resource().is_some() || dest.tiled_resource().is_some() {
+            return self.generate_tiled_mip(source, adjacent, dest, predicate);
+        }
         if adjacent.is_none() && !matches!(pixel, PixelFormat::Typed(_)) {
             return if let Some(predicate) = predicate {
                 self.scale_surface_predicated(source, dest, predicate)

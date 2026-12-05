@@ -404,6 +404,49 @@ impl Renderer {
     }
 }
 
+pub(super) fn linear_tile_span(
+    rect: Rect,
+    page: u32,
+    block: u32,
+    span: impl Fn(u32, u32) -> Result<(u32, u32, u32)>,
+) -> Result<Option<(u32, Option<u32>)>> {
+    let Rect {
+        left,
+        top,
+        right,
+        bottom,
+    } = rect;
+    let (first, offset, columns) = span(left, top)?;
+    let (last, _, tail) = span(left, (bottom - 1) / block * block)?;
+    if first != page || last != page || columns.min(tail) < right - left {
+        return Ok(None);
+    }
+    let pitch = if bottom - top > block {
+        span(left, top + block)?.1.checked_sub(offset)
+    } else {
+        None
+    };
+    Ok(Some((offset, pitch)))
+}
+
+pub(super) fn swaps_color_channels(format: crate::graphics::PixelFormat) -> bool {
+    use crate::graphics::{PixelFormat, TypedFormat};
+    matches!(
+        format,
+        PixelFormat::Argb8888
+            | PixelFormat::Argb8888Srgb
+            | PixelFormat::Xrgb8888
+            | PixelFormat::Xrgb8888Srgb
+            | PixelFormat::Typed(
+                TypedFormat::Bgra8Unorm
+                    | TypedFormat::Bgrx8Unorm
+                    | TypedFormat::Bgr565Unorm
+                    | TypedFormat::Bgra5551Unorm
+                    | TypedFormat::Bgra4444Unorm
+            )
+    )
+}
+
 fn texture_info(texture: &wgpu::Texture, origin: wgpu::Origin3d) -> wgpu::TexelCopyTextureInfo<'_> {
     wgpu::TexelCopyTextureInfo {
         texture,

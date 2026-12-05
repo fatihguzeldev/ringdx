@@ -3,6 +3,7 @@ use crate::graphics::{Image, RenderError};
 use std::collections::HashMap;
 
 mod generate;
+mod tiled;
 pub(super) use generate::generation_format;
 
 const CACHE_BYTES: u64 = 64 * 1024 * 1024;
@@ -20,6 +21,7 @@ pub(super) struct Cache {
     views: HashMap<Key, Chain>,
     key_pipeline: Option<wgpu::RenderPipeline>,
     generation: HashMap<wgpu::TextureFormat, wgpu::RenderPipeline>,
+    tiled_generation: Option<wgpu::ComputePipeline>,
     tick: u64,
 }
 impl Cache {

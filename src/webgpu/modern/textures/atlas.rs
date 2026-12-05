@@ -1005,6 +1005,48 @@ impl SparseUpload {
 }
 
 impl Renderer {
+    pub(in crate::webgpu) fn tiled_mip_sources(
+        &mut self,
+        source: &Image,
+        adjacent: Option<&Image>,
+    ) -> Result<(wgpu::TextureView, wgpu::TextureView)> {
+        use crate::shaders::dxbc::ResourceStage;
+        const TEXTURE: TextureUse = TextureUse {
+            stage: ResourceStage::Compute,
+            slot: 0,
+            dimension: TextureDimension::D2Array,
+            component: TextureComponent::Float,
+            samples: 1,
+            dimensions: true,
+            array_samples: false,
+            addressed_cube: false,
+        };
+        let (levels, depth_or_array_layers): (Rc<[Image]>, u32) = if let Some(adjacent) = adjacent {
+            (Rc::from([source.clone(), adjacent.clone()]), 2)
+        } else {
+            (Rc::from([source.clone()]), 1)
+        };
+        let view = TextureView {
+            levels,
+            dimension: TextureDimension::D2Array,
+            aspect: TextureAspect::Color,
+            depth_or_array_layers,
+            srgb: source.format().is_srgb(),
+            resource_min_lod: 0.0,
+            sample_pattern: Default::default(),
+        };
+        let atlas = self.realize_sampled_atlas(
+            std::iter::once(TEXTURE),
+            |_| Some(&view),
+            Mode {
+                enabled: true,
+                sparse: true,
+                ..Default::default()
+            },
+        )?;
+        Ok((atlas.metadata.clone(), atlas.pixels.clone()))
+    }
+
     pub(super) fn realize_sampled_atlas<'a>(
         &mut self,
         bindings: impl Iterator<Item = TextureUse> + Clone,
@@ -1477,20 +1519,7 @@ fn sparse_projection(
             } else {
                 color.kind
             };
-            let swap_rb = matches!(
-                format,
-                PixelFormat::Argb8888
-                    | PixelFormat::Argb8888Srgb
-                    | PixelFormat::Xrgb8888
-                    | PixelFormat::Xrgb8888Srgb
-                    | Typed(
-                        TypedFormat::Bgra8Unorm
-                            | TypedFormat::Bgrx8Unorm
-                            | TypedFormat::Bgr565Unorm
-                            | TypedFormat::Bgra5551Unorm
-                            | TypedFormat::Bgra4444Unorm
-                    )
-            );
+            let swap_rb = crate::webgpu::tiled::swaps_color_channels(format);
             return Some(SparseProjection {
                 kind: kind as u32,
                 swap_rb,
@@ -1550,23 +1579,7 @@ fn tile_data_span(
     block: u32,
     span: impl Fn(u32, u32) -> Result<(u32, u32, u32)>,
 ) -> Result<Option<(u32, Option<u32>)>> {
-    let Rect {
-        left,
-        top,
-        right,
-        bottom,
-    } = tile.rectangle;
-    let (first, offset, columns) = span(left, top)?;
-    let (last, _, tail) = span(left, (bottom - 1) / block * block)?;
-    if first != tile.index || last != tile.index || columns.min(tail) < right - left {
-        return Ok(None);
-    }
-    let pitch = if bottom - top > block {
-        span(left, top + block)?.1.checked_sub(offset)
-    } else {
-        None
-    };
-    Ok(Some((offset, pitch)))
+    crate::webgpu::tiled::linear_tile_span(tile.rectangle, tile.index, block, span)
 }
 
 fn transfer_sparse_blocks(

@@ -5,8 +5,8 @@ impl Probe {
             direct3d11::{
                 BufferBind, BufferDesc, BufferUsage, CpuAccess, Device, InputElement, MapMode,
                 SamplerDesc, Texture2DDesc, Texture3DDesc, TextureBind, TextureBox, TextureData,
-                TextureResource, TextureUsage, TileCommand, TileCoordinate, TileRange,
-                TileRangeKind, TileRegion, VolumeData,
+                TextureResource, TextureUsage, TileCommand, TileCoordinate, TileCopyDirection,
+                TileRange, TileRangeKind, TileRegion, VolumeData,
             },
             dxgi::{AdapterDesc, Factory},
             graphics::{
@@ -92,14 +92,34 @@ impl Probe {
         )?;
         let red = [0, 0, 255, 255];
         let green = [0, 255, 0, 255];
+        let readbacks = renderer.statistics().readbacks;
+        let upload = device
+            .create_buffer(
+                BufferDesc {
+                    byte_width: TILE_BYTES,
+                    bind: BufferBind::VERTEX,
+                    usage: BufferUsage::Dynamic,
+                },
+                None,
+            )
+            .map_err(sample_error!())?;
+        let mut mapped = context
+            .map_buffer(&upload, MapMode::WriteDiscard)
+            .map_err(sample_error!())?;
+        for texel in mapped.bytes_mut().unwrap().chunks_exact_mut(4) {
+            texel.copy_from_slice(&red);
+        }
+        mapped.unmap().map_err(sample_error!())?;
         context
             .execute_tile_command(
                 renderer,
-                &TileCommand::UpdateTiles {
+                &TileCommand::CopyTiles {
                     resource: resource.clone(),
                     start,
                     region: one_tile,
-                    data: Rc::from(red.repeat(TILE_BYTES as usize / 4)),
+                    buffer: upload,
+                    buffer_offset: 0,
+                    direction: TileCopyDirection::BufferToTiles,
                     no_overwrite: false,
                 },
             )
@@ -209,7 +229,6 @@ impl Probe {
             lod_max: f32::MAX,
         };
 
-        let readbacks = renderer.statistics().readbacks;
         context
             .clear_unordered_access_view_uint(renderer, &count, [3; 4])
             .map_err(sample_error!())?;

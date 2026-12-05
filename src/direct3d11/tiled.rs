@@ -373,9 +373,11 @@ impl TileCommand {
                 if !device.same_object(&buffer.device())
                     || buffer.1.memory.tile_pool().is_some()
                     || buffer.1.memory.tiled_resource().is_some()
-                    || buffer.desc().usage == BufferUsage::Dynamic
                     || *direction == TileCopyDirection::TilesToBuffer
-                        && buffer.desc().usage == BufferUsage::Immutable
+                        && matches!(
+                            buffer.desc().usage,
+                            BufferUsage::Immutable | BufferUsage::Dynamic
+                        )
                     || !buffer_offset.is_multiple_of(u64::from(TILE_BYTES))
                     || buffer_offset
                         .checked_add(tile_bytes(count)?)

@@ -2,9 +2,24 @@ use super::*;
 
 #[test]
 fn query1_round_trips_queue_context_on_shared_com_identity() {
+    struct QueueBackend;
+    impl Renderer for QueueBackend {
+        fn supports_queue_completion(&self) -> bool {
+            true
+        }
+
+        fn draw(&mut self, _: Draw<'_>) -> std::result::Result<(), RenderError> {
+            unreachable!()
+        }
+
+        fn clear(&mut self, _: Clear<'_>) -> std::result::Result<(), RenderError> {
+            unreachable!()
+        }
+    }
+
     for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
         let mut host = Guest::new(width);
-        let mut renderer = Backend;
+        let mut renderer = QueueBackend;
         let factory = factory();
         let device = Device::new(factory.enum_adapter(0).unwrap(), &renderer);
         let mut process = Process::new(factory);

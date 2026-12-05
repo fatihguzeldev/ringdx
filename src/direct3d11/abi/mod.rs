@@ -382,7 +382,7 @@ impl Object {
         }
     }
 
-    fn vtable(&self, requested: Interface) -> Option<Interface> {
+    fn vtable(&self, requested: Interface, revision10: Option<bool>) -> Option<Interface> {
         if matches!(
             (self, requested),
             (
@@ -401,7 +401,6 @@ impl Object {
         ) {
             return Some(requested);
         }
-        let revision10 = self.d3d10_revision();
         let primary = self.primary();
         let public = revision10.map_or(primary, |revision1| d3d10::project(primary, revision1));
         if requested == Interface::D3d10Multithread
@@ -549,6 +548,7 @@ impl Object {
 
 struct Entry {
     object: Object,
+    revision10: Option<bool>,
     identity: Identity,
     refs: u32,
 }
@@ -611,7 +611,8 @@ impl Process {
         } else {
             interface
         };
-        let vtable = object.vtable(requested).ok_or(NO_INTERFACE)?;
+        let revision10 = object.d3d10_revision();
+        let vtable = object.vtable(requested, revision10).ok_or(NO_INTERFACE)?;
         let (identity, owner) = object.identity();
         let existing = self.identities.get(&identity).map(|record| record.id);
         let id = if let Some(id) = existing {
@@ -654,6 +655,7 @@ impl Process {
                 id,
                 Entry {
                     object,
+                    revision10,
                     identity,
                     refs: 1,
                 },
@@ -701,7 +703,7 @@ impl Process {
 
     fn object(&self, reference: InterfaceRef) -> Result<&Object> {
         let entry = self.entries.get(&reference.id).ok_or(POINTER)?;
-        if entry.object.vtable(reference.interface) == Some(reference.interface) {
+        if entry.object.vtable(reference.interface, entry.revision10) == Some(reference.interface) {
             Ok(&entry.object)
         } else {
             Err(NO_INTERFACE)
@@ -860,7 +862,8 @@ impl Process {
                 memory::validate_output(host, args[1], pointer)?;
                 let iid = Interface::from_iid(&memory::read(host, args[0])?);
                 let object = self.object(reference)?;
-                if let Some(iid) = iid.filter(|iid| object.vtable(*iid).is_some()) {
+                let revision10 = self.entries[&reference.id].revision10;
+                if let Some(iid) = iid.filter(|iid| object.vtable(*iid, revision10).is_some()) {
                     self.output(host, args[1], object.clone(), iid)?;
                     return Ok(0);
                 }

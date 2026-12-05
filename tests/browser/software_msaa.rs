@@ -261,7 +261,8 @@ impl Probe {
             .create_pixel_shader(&modern_shader_bytes::inner_coverage_pixel_shader())
             .map_err(js)?;
         ctx.set_rasterizer_state(Some(&conservative)).map_err(js)?;
-        let tests: [([f32; 3], [f32; 3], bool, bool, [u8; 4]); 4] = [
+        type CoverageCase = ([f32; 3], [f32; 3], bool, bool, [u8; 4]);
+        let tests: [CoverageCase; 4] = [
             // No standard 8x sample falls in this sliver.
             ([-0.984375, -0.953125, -0.984375], [1., 1., -1.], false, false, [0, 0, 0, 255]),
             ([-0.984375, -0.953125, -0.984375], [1., 1., -1.], true, true, [0, 255, 0, 255]),

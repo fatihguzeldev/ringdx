@@ -2323,8 +2323,7 @@ pub fn routed_domain_shaders(layer: u32, viewport: u32) -> (Vec<u8>, Vec<u8>) {
         false,
         false,
         None,
-        false,
-        Some([layer, viewport]),
+        DomainOutput::Routing { layer, viewport },
     )
 }
 
@@ -4067,22 +4066,46 @@ pub fn triangle_tessellation_shaders(factor: f32) -> (Vec<u8>, Vec<u8>) {
 
 #[allow(dead_code)]
 pub fn varying_triangle_tessellation_shaders() -> (Vec<u8>, Vec<u8>) {
-    triangle_tessellation_program(2., Some(2.), false, false, false, None, false, None)
+    triangle_tessellation_program(2., Some(2.), false, false, false, None, DomainOutput::Color)
 }
 
 #[allow(dead_code)]
 pub fn pooled_unit_triangle_tessellation_shaders() -> (Vec<u8>, Vec<u8>) {
-    triangle_tessellation_program(1., Some(64.), false, false, false, None, false, None)
+    triangle_tessellation_program(
+        1.,
+        Some(64.),
+        false,
+        false,
+        false,
+        None,
+        DomainOutput::Color,
+    )
 }
 
 #[allow(dead_code)]
 pub fn varying_large_triangle_tessellation_shaders() -> (Vec<u8>, Vec<u8>) {
-    triangle_tessellation_program(9., Some(64.), false, false, false, None, false, None)
+    triangle_tessellation_program(
+        9.,
+        Some(64.),
+        false,
+        false,
+        false,
+        None,
+        DomainOutput::Color,
+    )
 }
 
 #[allow(dead_code)]
 pub fn varying_maximum_triangle_tessellation_shaders() -> (Vec<u8>, Vec<u8>) {
-    triangle_tessellation_program(64., Some(64.), false, false, false, None, false, None)
+    triangle_tessellation_program(
+        64.,
+        Some(64.),
+        false,
+        false,
+        false,
+        None,
+        DomainOutput::Color,
+    )
 }
 
 #[allow(dead_code)]
@@ -4315,9 +4338,18 @@ fn triangle_tessellation_pair(
         wide,
         interpolate,
         resource,
-        distances,
-        None,
+        if distances {
+            DomainOutput::Distances
+        } else {
+            DomainOutput::Color
+        },
     )
+}
+
+enum DomainOutput {
+    Color,
+    Distances,
+    Routing { layer: u32, viewport: u32 },
 }
 
 fn triangle_tessellation_program(
@@ -4327,9 +4359,9 @@ fn triangle_tessellation_program(
     wide: bool,
     interpolate: bool,
     resource: Option<ExtendedResource>,
-    distances: bool,
-    routing: Option<[u32; 2]>,
+    output: DomainOutput,
 ) -> (Vec<u8>, Vec<u8>) {
+    let distances = matches!(output, DomainOutput::Distances);
     let signature = if distances {
         [
             ("SV_Position", 1, 0),
@@ -4604,7 +4636,7 @@ fn triangle_tessellation_program(
         Vec::new()
     };
     let mut outputs = signature.to_vec();
-    if let Some([layer, viewport]) = routing {
+    if let DomainOutput::Routing { layer, viewport } = output {
         outputs.extend([
             ("SV_RenderTargetArrayIndex", 4, 2),
             ("SV_ViewportArrayIndex", 5, 3),

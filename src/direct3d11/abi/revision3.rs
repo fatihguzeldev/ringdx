@@ -43,7 +43,14 @@ impl Process {
                         Interface::RenderTargetView1,
                     ),
                 };
-                self.create_versioned_texture_view(host, &device, method, Some(interface), args)
+                self.create_versioned_texture_view(
+                    host,
+                    &device,
+                    method,
+                    Some(interface),
+                    args,
+                    true,
+                )
             }
             61 | 62 => {
                 self.versioned_context(host, &device, Interface::DeviceContext3, slot == 62, args)

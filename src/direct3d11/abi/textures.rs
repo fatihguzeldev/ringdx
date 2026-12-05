@@ -264,7 +264,7 @@ impl Process {
         args: Arguments<'_>,
         allow_cube_array: bool,
     ) -> Result<u64> {
-        self.create_versioned_texture_view(host, device, method, None, args)
+        self.create_versioned_texture_view(host, device, method, None, args, allow_cube_array)
     }
 
     pub(super) fn create_versioned_texture_view(
@@ -274,6 +274,7 @@ impl Process {
         method: DeviceMethod,
         interface: Option<Interface>,
         args: Arguments<'_>,
+        allow_cube_array: bool,
     ) -> Result<u64> {
         args.count(3)?;
         let resource = self.get(host, args[0], Interface::Resource)?;

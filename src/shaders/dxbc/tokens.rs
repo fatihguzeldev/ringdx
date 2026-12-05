@@ -1181,7 +1181,7 @@ impl Cursor<'_> {
             {
                 Selection::Empty
             }
-            (1, 0) if matches!(file, 1 | 4 | 11 | 12 | 15 | 35..=39) || hull_instance => {
+            (1, 0) if matches!(file, 1 | 4 | 11 | 12 | 15 | 35..=39 | 41 | 42) || hull_instance => {
                 Selection::Swizzle([0; 4])
             }
             (2, 0) if word & 0xf00 == 0 => Selection::Mask(((word >> 4) & 15) as u8),

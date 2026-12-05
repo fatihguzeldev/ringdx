@@ -114,7 +114,7 @@ impl Process {
             return Ok(0);
         }
         let rows = transfer_rows(format, dimensions, area, mapping.native.pitches(), pitches)?;
-        let [mapped_length, guest_length] = [true, false].map(|mapped| {
+        let [mapped_length, guest_length] = [true, false].map(|mapped| -> Result<usize> {
             rows.iter().flatten().try_fold(0usize, |size, copy| {
                 Ok(size.max(copy.end(if mapped { copy.mapped } else { copy.guest })?))
             })

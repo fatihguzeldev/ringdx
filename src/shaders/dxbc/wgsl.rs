@@ -1325,9 +1325,6 @@ fn emit_pixel(result: &mut String, shader: &Shader, varyings: &[Varying<'_>], pu
         builtin_params.push_str(", input_coverage: u32");
         builtin_args.push_str(", 0u");
     }
-    if shader.software_fragment_needs_quad() {
-        result.push_str("@diagnostic(off, derivative_uniformity)\n");
-    }
     writeln!(
         result,
         "fn dx_pixel_body(input: LinkedVaryings{builtin_params}){return_type} {{"
@@ -1845,6 +1842,15 @@ pub(super) fn pack_compute_constants(
     source
 }
 
+fn raster_module_source(pixel: &Shader) -> String {
+    // Guest derivatives remain legal when dynamic control flow cannot be proven uniform.
+    if pixel.software_fragment_needs_quad() {
+        String::from("diagnostic(off, derivative_uniformity);\n")
+    } else {
+        String::new()
+    }
+}
+
 pub(super) fn link(
     vertex: &Shader,
     pixel: &Shader,
@@ -1883,7 +1889,7 @@ fn link_with_numeric_stages(
         ));
     }
     let varyings = link_varyings(vertex, pixel)?;
-    let mut result = String::new();
+    let mut result = raster_module_source(pixel);
     if draw_offsets {
         result.push_str("@group(1) @binding(0) var<uniform> dx_draw_offsets: vec4<u32>;\n");
     }

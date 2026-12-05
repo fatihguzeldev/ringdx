@@ -35,10 +35,11 @@ const COLOR: &str = concat!(
 );
 
 pub(super) fn with_color_encoding(source: &str) -> String {
+    // Keep the shader's WGSL directives ahead of all declarations.
     [
+        source,
         include_str!("../graphics/texel_encoding.wgsl"),
         COLOR,
-        source,
     ]
     .join("\n")
 }

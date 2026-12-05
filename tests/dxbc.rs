@@ -1710,6 +1710,8 @@ fn branches_sample_direct_inputs_with_derivatives_taken_outside_control_flow() {
     let sample = source[branch..].find("dx_sample_").unwrap();
     assert!(sample > 0);
     assert!(source[..branch].contains("textureSample("));
+    assert!(source.starts_with("diagnostic(off, derivative_uniformity);\n"));
+    assert!(!source.contains("@diagnostic("));
     let module = naga::front::wgsl::parse_str(source).unwrap();
     naga::valid::Validator::new(
         naga::valid::ValidationFlags::all(),

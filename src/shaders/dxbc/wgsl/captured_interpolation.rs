@@ -1,6 +1,6 @@
 use super::{
     BITS, FLOAT, emit_constants, emit_numeric_helpers, emit_pixel, lane, lanes, link_varyings,
-    textures, ty,
+    raster_module_source, textures, ty,
 };
 use crate::shaders::dxbc::{Shader, ShaderError, SystemValue};
 use std::fmt::Write;
@@ -31,7 +31,7 @@ pub(in crate::shaders::dxbc) fn emit_captured_interpolation(
             interpolation.push(varying.interpolation);
         }
     }
-    let mut result = String::new();
+    let mut result = raster_module_source(pixel);
     emit_constants(&mut result, pixel);
     textures::emit(&mut result, &[pixel], uses_texture_load);
     emit_numeric_helpers(&mut result, &[pixel]);

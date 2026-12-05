@@ -137,7 +137,7 @@ async fn verify_d3d10_draw(
     macro_rules! call {
         ($object:expr, $slot:expr, [$($arg:expr),* $(,)?]) => {
             process.invoke(&mut host, renderer, $object, $slot, &[$($arg),*]).await
-                .map_err(|error| js(format!("D3D10 slot {} failed: {error:?}", $slot)))?
+                .map_err(|error| js(format!("{}:{} D3D10 slot {} failed: {error:?}", file!(), line!(), $slot)))?
         };
     }
     call!(standalone, 2, []);
@@ -403,7 +403,7 @@ async fn verify_d3d10_draw(
     let staging_buffer = host.pointer(80).map_err(js)?;
     let buffer_map = [1, 0x100000, 512];
     for value in [0x1234_5678, 0x9abc_def0] {
-        host.words(desc, &[4, 0, 0, 0, 0]);
+        host.words(desc, &[4, 0, 1, 0, 0]);
         host.words(448, &[value]);
         call!(device, 71, [desc as u64, 432, 80]);
         let source = host.pointer(80).map_err(js)?;

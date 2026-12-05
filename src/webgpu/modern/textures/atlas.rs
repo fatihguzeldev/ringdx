@@ -612,6 +612,53 @@ impl Plane<'_> {
     }
 }
 
+#[derive(Eq, Hash, PartialEq)]
+struct SparseAlias {
+    page: u64,
+    format: PixelFormat,
+    aspect: TextureAspect,
+    srgb: bool,
+    component: TextureComponent,
+    sample: u32,
+    samples: u32,
+    size: (u32, u32),
+    offset: u32,
+    pitch: Option<u32>,
+}
+
+impl SparseAlias {
+    fn from_plane(plane: &Plane<'_>) -> Result<Option<Self>> {
+        let tile = plane.sparse.as_ref().unwrap();
+        let TileAccesses::Single(Some(memory)) = &tile.accesses else {
+            return Ok(None);
+        };
+        let layout = plane.image.tiled_resource().unwrap();
+        let format = plane.image.format();
+        let Some((offset, pitch)) = tile_data_span(tile, format.block_extent(), |x, y| {
+            layout
+                .memory
+                .layout()
+                .row_span(layout.subresource, [x, y, layout.z])
+                .ok_or(RenderError::InvalidCall)
+        })?
+        else {
+            return Ok(None);
+        };
+        Ok(Some(Self {
+            page: memory.id(),
+            format,
+            aspect: plane.view.aspect,
+            srgb: plane.view.srgb,
+            component: plane.component,
+            sample: plane.sample,
+            samples: plane.image.sample_count(),
+            size: plane.size(),
+            offset,
+            pitch,
+        }))
+    }
+}
+
 struct Plan<'a> {
     rows: Vec<[u32; 4]>,
     planes: Vec<Plane<'a>>,
@@ -633,6 +680,7 @@ impl<'a> Plan<'a> {
         let mut rows = vec![[0; 4]; header_rows];
         let mut planes = Vec::new();
         let mut placements = HashMap::new();
+        let mut sparse_aliases = HashMap::new();
         let mut aliases = Vec::new();
         for binding in bindings {
             let Some(view) = view(binding) else { continue };
@@ -711,7 +759,21 @@ impl<'a> Plan<'a> {
                                 }),
                                 ..plane
                             };
-                            planes.push(page);
+                            let original =
+                                SparseAlias::from_plane(&page)?.and_then(
+                                    |key| match sparse_aliases.entry(key) {
+                                        Entry::Occupied(entry) => Some(*entry.get()),
+                                        Entry::Vacant(entry) => {
+                                            entry.insert(row);
+                                            None
+                                        }
+                                    },
+                                );
+                            if let Some(original) = original {
+                                aliases.push((row, original));
+                            } else {
+                                planes.push(page);
+                            }
                             count += 1;
                         }
                         rows[plane.row] = [first, count, config, u32::MAX];

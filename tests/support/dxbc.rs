@@ -206,6 +206,47 @@ pub fn terminal_vertex_id_geometry_input(terminal: u32) -> Vec<u8> {
 }
 
 #[allow(dead_code)]
+pub fn draw_auto_stream_shaders(last: u32) -> [Vec<u8>; 2] {
+    #[rustfmt::skip]
+    let vertex = [
+        0x0400_0060, 0x0010_1012, 0, 6, // dcl_input_sgv v0.x, vertex_id
+        0x0400_0067, 0x0010_20f2, 0, 1, // dcl_output_siv o0, position
+        0x0300_0065, 0x0010_20f2, 1, // dcl_output o1, COLOR
+        0x0200_0068, 2, // dcl_temps 2
+        0x0800_0036, 0x0010_20f2, 0, 0x4002, 0, 0, 0x3f00_0000, 0x3f80_0000,
+        0x0800_0036, 0x0010_20f2, 1, 0x4002, 0, 0, 0, 0x3f80_0000,
+        0x0700_0020, 0x0010_0012, 0, 0x0010_100a, 0, 0x4001, 1, // first odd vertex
+        0x0900_0037, 0x0010_0012, 1, 0x0010_000a, 0, 0x4001, (-0.625f32).to_bits(), 0x4001, 4.0f32.to_bits(),
+        0x0700_0020, 0x0010_0012, 0, 0x0010_100a, 0, 0x4001, last, // last odd vertex
+        0x0900_0037, 0x0010_2012, 0, 0x0010_000a, 0, 0x4001, 0.625f32.to_bits(), 0x0010_000a, 1,
+        0x0700_0001, 0x0010_0012, 0, 0x0010_100a, 0, 0x4001, 1, // r0.x = vertex_id & 1
+        0x0900_0037, 0x0010_2012, 1, 0x0010_000a, 0, 0x4001, 1.0f32.to_bits(), 0x4001, 0,
+        0x0100_003e,
+    ];
+    #[rustfmt::skip]
+    let geometry = [
+        0x0100_085d, // dcl_input_primitive point
+        0x0100_085c, // dcl_output_topology pointlist
+        0x0200_005e, 1, // dcl_maxOutputVertexCount 1
+        0x0500_0061, 0x0020_10f2, 1, 0, 1, // dcl_input_siv v[1][0], position
+        0x0400_005f, 0x0020_10f2, 1, 1, // dcl_input v[1][1], COLOR
+        0x0400_0067, 0x0010_20f2, 0, 1, // dcl_output_siv o0, position
+        0x0300_0065, 0x0010_20f2, 1, // dcl_output o1, COLOR
+        0x0404_001f, 0x0020_100a, 0, 1, // if_nz v[0][1].x
+        0x0600_0036, 0x0010_20f2, 0, 0x0020_1e46, 0, 0,
+        0x0600_0036, 0x0010_20f2, 1, 0x0020_1e46, 0, 1,
+        0x0100_0013, // emit
+        0x0100_0015, // endif
+        0x0100_003e,
+    ];
+    let io = [("SV_Position", 1, 0), ("COLOR", 0, 1)];
+    let mut source = shader(0x0001_0040, &[("SV_VertexID", 6, 0)], &io, &vertex);
+    let input = u32::from_le_bytes(source[32..36].try_into().unwrap()) as usize;
+    source[input + 36..input + 40].copy_from_slice(&0x101u32.to_le_bytes());
+    [source, shader(0x0002_0040, &io, &io, &geometry)]
+}
+
+#[allow(dead_code)]
 pub fn terminal_vertex_id_patch_input(terminal: u32) -> Vec<u8> {
     #[rustfmt::skip]
     let mut instructions = vec![

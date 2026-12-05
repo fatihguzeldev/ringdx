@@ -918,11 +918,13 @@ impl D3d10TextureChecks<'_> {
             self.color_target(view).await?;
             let active = ((PIPELINE_MASK & SHADER_MASK) & (u32::MAX >> (32 - count))).count_ones();
             let average = |samples| ((samples * 255 + count / 2) / count) as u8;
+            // Covered samples are transparent green. Remaining samples retain opaque blue.
+            let uncovered = average(count - active);
             for (shader, mask, expected) in [
                 (
                     coverage,
                     PIPELINE_MASK,
-                    [0, average(active), average(count - active), 255],
+                    [0, average(active), uncovered, uncovered],
                 ),
                 (
                     sample_frequency,

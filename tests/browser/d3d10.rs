@@ -12,7 +12,7 @@ impl Probe {
         let result = async {
             for revision1 in [false, true] {
                 for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
-                    verify_d3d10_draw(&mut self.renderer, window, width, revision1).await?;
+                    verify_d3d10_draw(&mut self.renderer, window, width, revision1, None).await?;
                 }
             }
             Ok(())
@@ -21,6 +21,47 @@ impl Probe {
         let retired = self.renderer.unregister_present_window(window).map_err(js);
         result.and(retired)
     }
+
+    pub async fn measure_d3d10_guest(
+        &mut self,
+        canvas: web_sys::HtmlCanvasElement,
+        revision1: bool,
+        targets: u32,
+        batches: u32,
+        clock: &js_sys::Function,
+    ) -> Result<Vec<f64>, JsValue> {
+        if batches == 0 || !(targets == 1 || revision1 && targets == 4) {
+            return Err(js("invalid D3D10 draw workload"));
+        }
+        let mut workload = D3d10DrawWorkload {
+            targets,
+            batches,
+            clock,
+            samples: Vec::new(),
+        };
+        let window = 1710;
+        self.renderer
+            .register_present_window(window, canvas)
+            .map_err(js)?;
+        let result = verify_d3d10_draw(
+            &mut self.renderer,
+            window,
+            ringdx::graphics::PointerWidth::Bits64,
+            revision1,
+            Some(&mut workload),
+        )
+        .await;
+        let retired = self.renderer.unregister_present_window(window).map_err(js);
+        result.and(retired)?;
+        Ok(workload.samples)
+    }
+}
+
+struct D3d10DrawWorkload<'a> {
+    targets: u32,
+    batches: u32,
+    clock: &'a js_sys::Function,
+    samples: Vec<f64>,
 }
 
 fn shader_model_4(mut bytes: Vec<u8>, revision1: bool) -> Vec<u8> {
@@ -39,6 +80,7 @@ async fn verify_d3d10_draw(
     window: u64,
     width: ringdx::graphics::PointerWidth,
     revision1: bool,
+    workload: Option<&mut D3d10DrawWorkload<'_>>,
 ) -> Result<(), JsValue> {
     use ringdx::{
         direct3d11::abi::{Export, Interface, Process, ReturnValue, SwapChainMethod},
@@ -160,10 +202,12 @@ async fn verify_d3d10_draw(
         modern_shader_bytes::position_only_vertex_shader(),
         revision1,
     );
-    let pixel = shader_model_4(
-        modern_shader_bytes::color_target_pixel_shader([0.25, 0.5, 0.75, 1.]),
-        revision1,
-    );
+    let pixel_bytes = if workload.is_some() {
+        modern_shader_bytes::wide_render_targets_pixel_shader()
+    } else {
+        modern_shader_bytes::color_target_pixel_shader([0.25, 0.5, 0.75, 1.])
+    };
+    let pixel = shader_model_4(pixel_bytes, revision1);
     let vertex_start = 960;
     let pixel_start = vertex_start + vertex.len();
     host.memory[vertex_start..pixel_start].copy_from_slice(&vertex);
@@ -199,6 +243,114 @@ async fn verify_d3d10_draw(
     call!(device, 29, [raster]);
     host.words(desc, &[0, 0, 4, 4, 0, 1f32.to_bits()]);
     call!(device, 30, [1, desc as u64]);
+
+    if let Some(workload) = workload {
+        const DRAWS: u32 = 10_000;
+        const SAMPLE_MASK: u64 = u32::MAX as u64;
+        let targets = 640;
+        let target0 = host.pointer(88).map_err(js)?;
+        host.memory[targets..targets + pointer].copy_from_slice(&target0.to_le_bytes()[..pointer]);
+        let mut attachments = vec![target];
+        for slot in 1..workload.targets {
+            host.words(desc, &[4, 4, 1, 1, 28, 1, 0, 0, 0x20, 0, 0]);
+            call!(device, 73, [desc as u64, 0, 80]);
+            let texture = host.pointer(80).map_err(js)?;
+            attachments.push(texture);
+            call!(
+                device,
+                76,
+                [texture, 0, (targets + slot as usize * pointer) as u64]
+            );
+        }
+        call!(device, 24, [u64::from(workload.targets), targets as u64, 0]);
+        let mut stable = 0;
+        let alternate;
+        if revision1 {
+            for masks in [[0xf; 8], [0x7, 0xe, 0xd, 0xb, 0xf, 0xf, 0xf, 0xf]] {
+                let mut state = [0; 66];
+                state[1] = 1;
+                for (row, mask) in state[2..].chunks_exact_mut(8).zip(masks) {
+                    row.copy_from_slice(&[0, 2, 1, 1, 2, 1, 1, mask]);
+                }
+                host.words(desc, &state);
+                call!(device, 99, [desc as u64, 80]);
+                if masks[0] == 0xf {
+                    stable = host.pointer(80).map_err(js)?;
+                }
+            }
+            alternate = host.pointer(80).map_err(js)?;
+        } else {
+            host.words(desc, &[0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 1, 1, 2, 1, 1]);
+            host.memory[desc + 60..desc + 68].fill(0x7);
+            call!(device, 83, [desc as u64, 80]);
+            alternate = host.pointer(80).map_err(js)?;
+        }
+        for blend in [alternate, stable] {
+            call!(device, 25, [blend, 0, SAMPLE_MASK]);
+            call!(device, 15, [3, 1, 0, 0]);
+        }
+        renderer.wait().await.map_err(js)?;
+        let clock = workload.clock;
+        let now = |active| {
+            clock
+                .call1(&JsValue::UNDEFINED, &JsValue::from_bool(active))?
+                .as_f64()
+                .ok_or_else(|| js("invalid D3D10 workload clock"))
+        };
+        for batch in 0..workload.batches {
+            let even = batch % 2 == 0;
+            for changing in [!even, even] {
+                let before = renderer.statistics();
+                let started = now(true)?;
+                for draw in 0..DRAWS {
+                    if changing {
+                        let blend = if draw % 2 == 0 { alternate } else { stable };
+                        call!(device, 25, [blend, 0, SAMPLE_MASK]);
+                    }
+                    call!(device, 15, [3, 1, 0, 0]);
+                }
+                let recorded = now(true)?;
+                call!(device, 70, []);
+                let submitted = now(true)?;
+                renderer.wait().await.map_err(js)?;
+                let completed = now(false)?;
+                let after = renderer.statistics();
+                let draws = after.draws - before.draws;
+                if after.readbacks != before.readbacks || draws != u64::from(DRAWS) {
+                    return Err(js(format!(
+                        "D3D10 workload drew {draws} times or used a hidden readback"
+                    )));
+                }
+                workload.samples.extend([
+                    f64::from(u8::from(changing)),
+                    recorded - started,
+                    submitted - recorded,
+                    completed - submitted,
+                    (after.batches - before.batches) as f64,
+                    (after.render_passes - before.render_passes) as f64,
+                    after.cached_pipelines as f64 - before.cached_pipelines as f64,
+                    (after.geometry_bytes_uploaded - before.geometry_bytes_uploaded) as f64,
+                ]);
+            }
+        }
+        host.words(desc, &[4, 4, 1, 1, 28, 1, 0, 3, 0, 0x20000, 0]);
+        call!(device, 73, [desc as u64, 0, 80]);
+        let staging = host.pointer(80).map_err(js)?;
+        let pixels = [
+            [32, 128, 0, 255],
+            [64, 128, 0, 255],
+            [96, 128, 0, 0],
+            [128, 128, 0, 255],
+        ];
+        for (attachment, pixel) in attachments.into_iter().zip(pixels) {
+            call!(device, 33, [staging, attachment]);
+            call!(staging, 10, [0, 1, 0, 512]);
+            check_d3d10_pixels(&host, pixel)?;
+            call!(staging, 11, [0]);
+        }
+        process.retire(&mut host);
+        return Ok(());
+    }
 
     host.words(desc, &[1, 0]);
     call!(device, 87, [desc as u64, 80]);

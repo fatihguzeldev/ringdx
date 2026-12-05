@@ -1785,6 +1785,26 @@ pub fn color_target_pixel_shader(value: [f32; 4]) -> Vec<u8> {
     solid_target(value.map(f32::to_bits))
 }
 
+#[allow(dead_code)]
+pub fn dual_source_pixel_shader() -> Vec<u8> {
+    #[rustfmt::skip]
+    let instructions = [
+        0x0300_0065, 0x0010_20f2, 0, // dcl_output o0.xyzw
+        0x0300_0065, 0x0010_20f2, 1, // dcl_output o1.xyzw
+        0x0800_0036, 0x0010_20f2, 0, 0x0000_4002,
+        1f32.to_bits(), 0.5f32.to_bits(), 0.5f32.to_bits(), 1f32.to_bits(),
+        0x0800_0036, 0x0010_20f2, 1, 0x0000_4002,
+        0.25f32.to_bits(), 0.5f32.to_bits(), 0.75f32.to_bits(), 0.5f32.to_bits(),
+        0x0100_003e,
+    ];
+    shader(
+        0x40,
+        &[],
+        &[("SV_Target", 64, 0), ("SV_Target", 64, 1)],
+        &instructions,
+    )
+}
+
 fn solid_target(value: [u32; 4]) -> Vec<u8> {
     let [x, y, z, w] = value;
     let instructions = [

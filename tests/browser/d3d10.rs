@@ -226,6 +226,72 @@ async fn verify_d3d10_draw(
         return Err(js("D3D10 occlusion count differs"));
     }
     call!(staging, 10, [0, 1, 0, 512]);
+    check_d3d10_pixels(&host, [64, 128, 191, 255])?;
+    call!(staging, 11, [0]);
+
+    let dual_source = shader_model_4(modern_shader_bytes::dual_source_pixel_shader(), revision1);
+    host.memory[vertex_start..vertex_start + dual_source.len()].copy_from_slice(&dual_source);
+    call!(
+        device,
+        82,
+        [vertex_start as u64, dual_source.len() as u64, 80]
+    );
+    let pixel_shader = host.pointer(80).map_err(js)?;
+    call!(device, 5, [pixel_shader]);
+
+    if revision1 {
+        let mut state = [0u32; 66];
+        state[1] = 1;
+        state[2..10].copy_from_slice(&[1, 2, 1, 1, 2, 1, 1, 0xf]);
+        state[10..18].copy_from_slice(&[1, 16, 1, 1, 18, 1, 1, 0xf]);
+        host.words(desc, &state);
+        let before = host.pointer(80).map_err(js)?;
+        let invalid = process
+            .invoke(&mut host, renderer, device, 99, &[desc as u64, 80])
+            .await;
+        if invalid != Err(ringdx::direct3d11::Error::INVALID_ARGUMENT)
+            || host.pointer(80).map_err(js)? != before
+        {
+            return Err(js(
+                "D3D10.1 accepted dual-source blending at render target one",
+            ));
+        }
+        state.copy_within(10..18, 2);
+        state[10..18].fill(0);
+        host.words(desc, &state);
+        call!(device, 99, [desc as u64, 80]);
+    } else {
+        host.words(desc, &[0, 1, 0, 0, 0, 0, 0, 0, 0, 16, 1, 1, 18, 1, 1]);
+        host.memory[desc + 60..desc + 68].fill(0xf);
+        call!(device, 83, [desc as u64, 80]);
+    }
+    let blend = host.pointer(80).map_err(js)?;
+    call!(device, 25, [blend, 0, u64::from(u32::MAX)]);
+
+    for ordered in [false, true] {
+        let before = renderer.statistics().readbacks;
+        if ordered {
+            call!(query, 7, []);
+        }
+        call!(device, 15, [3, 1, 0, 0]);
+        if ordered {
+            call!(query, 8, []);
+        }
+        call!(device, 33, [staging, target]);
+        if renderer.statistics().readbacks != before {
+            return Err(js("D3D10 dual-source blend caused a hidden readback"));
+        }
+        call!(staging, 10, [0, 1, 0, 512]);
+        check_d3d10_pixels(&host, [64, 64, 96, 128])?;
+        call!(staging, 11, [0]);
+    }
+    call!(chain, SwapChainMethod::Present as u32, [0, 0]);
+    process.retire(&mut host);
+    Ok(())
+}
+
+fn check_d3d10_pixels(host: &FeatureLevelGuest, expected: [u8; 4]) -> Result<(), JsValue> {
+    let pointer = host.pointer_bytes();
     let pixels = host.pointer(512).map_err(js)? as usize;
     let pitch = u32::from_le_bytes(
         host.memory[512 + pointer..516 + pointer]
@@ -235,7 +301,7 @@ async fn verify_d3d10_draw(
     for y in 0..4 {
         for x in 0..4 {
             let start = pixels + y * pitch + x * 4;
-            if host.memory[start..start + 4] != [64, 128, 191, 255] {
+            if host.memory[start..start + 4] != expected {
                 return Err(js(format!(
                     "D3D10 draw pixel {x},{y}: {:?}",
                     &host.memory[start..start + 4]
@@ -243,8 +309,5 @@ async fn verify_d3d10_draw(
             }
         }
     }
-    call!(staging, 11, [0]);
-    call!(chain, SwapChainMethod::Present as u32, [0, 0]);
-    process.retire(&mut host);
     Ok(())
 }

@@ -7,16 +7,37 @@ const page = 64 << 10;
 const textureBytesPerTexel = {
   r8unorm: 1, rg8unorm: 2, rgba8unorm: 4, bgra8unorm: 4, rgba32uint: 16,
 };
+const atlasLabel = label => label?.includes("atlas");
+const tiledLabel = label => /\b(?:tiled?|sparse|atlas)\b/.test(label ?? "");
 
 async function measure(probe, sparse, warm, samples) {
   let frame = null;
+  const tiledViews = new WeakMap();
+  const tiledGroups = new WeakMap();
+  const frameAtlasTextures = new Set();
   const counts = {
     passes: 0, waits: 0, hiddenMaps: 0, readbackBytes: 0, explicitMaps: 0,
+    computePasses: 0, tiledEncoders: 0, tiledBufferAllocations: 0, tiledBindings: 0, tiledDrawBindings: 0,
     textureAllocationBytes: 0, maxTextureAllocationBytes: 0, atlasAllocations: 0, maxAtlasPixelBytes: 0,
     physicalPages: 0, physicalBytes: 0, bufferAllocationBytes: 0,
-    frameBufferBytes: Array(warm + samples).fill(0), pageAllocations: Array(warm + samples).fill(0),
+    freshFrameNonPageBufferBytes: Array(warm + samples).fill(0),
+    frameBoundAtlasTextureBytes: Array(warm + samples).fill(0),
+    pageAllocations: Array(warm + samples).fill(0),
     bufferBytesByLabel: {},
   };
+  function bind(group) {
+    const textures = tiledGroups.get(group);
+    if (frame === null || !textures) return false;
+    counts.tiledBindings++;
+    for (const texture of textures) {
+      if (!atlasLabel(texture.label) || frameAtlasTextures.has(texture)) continue;
+      frameAtlasTextures.add(texture);
+      counts.frameBoundAtlasTextureBytes[frame] +=
+        texture.width * texture.height * texture.depthOrArrayLayers * texture.sampleCount *
+        textureBytesPerTexel[texture.format];
+    }
+    return true;
+  }
   const hooks = [
     [GPUDevice.prototype, "createTexture", ({ format, size, sampleCount = 1, label }) => {
       const [width, height] = Array.isArray(size) ? size : [size.width, size.height];
@@ -25,46 +46,72 @@ async function measure(probe, sparse, warm, samples) {
       counts.textureAllocationBytes += bytes;
       counts.maxTextureAllocationBytes = Math.max(counts.maxTextureAllocationBytes, bytes);
       if (sparse && width >= 16384 && height >= 16384) throw Error("full virtual texture backing allocated");
-      if (label?.includes("atlas")) counts.atlasAllocations++;
+      if (atlasLabel(label)) counts.atlasAllocations++;
       if (label === "Direct3D sampled resource atlas")
         counts.maxAtlasPixelBytes = Math.max(counts.maxAtlasPixelBytes, bytes);
     }],
     [GPUDevice.prototype, "createBuffer", ({ label = "unlabelled", size }) => {
       counts.bufferAllocationBytes += size;
       counts.bufferBytesByLabel[label] = (counts.bufferBytesByLabel[label] ?? 0) + size;
+      if (tiledLabel(label)) counts.tiledBufferAllocations++;
       if (label === "Direct3D physical tile page") {
         counts.physicalPages++;
         counts.physicalBytes += size;
         if (frame !== null) counts.pageAllocations[frame]++;
       } else if (frame !== null) {
-        counts.frameBufferBytes[frame] += size;
+        counts.freshFrameNonPageBufferBytes[frame] += size;
       }
+    }],
+    [GPUTexture.prototype, "createView", function (view) {
+      if (tiledLabel(this.label)) tiledViews.set(view, this);
+    }, true],
+    [GPUDevice.prototype, "createBindGroup", (group, { label, entries }) => {
+      const textures = [];
+      let tiled = tiledLabel(label);
+      for (const { resource } of entries) {
+        const texture = tiledViews.get(resource);
+        if (texture) textures.push(texture);
+        tiled ||= tiledLabel(resource.buffer?.label);
+      }
+      if (tiled || textures.length) tiledGroups.set(group, textures);
+    }, true],
+    [GPUDevice.prototype, "createCommandEncoder", ({ label } = {}) => {
+      if (frame !== null && tiledLabel(label)) counts.tiledEncoders++;
+    }],
+    [GPUCommandEncoder.prototype, "beginComputePass", () => {
+      if (frame !== null) counts.computePasses++;
     }],
     [GPUCommandEncoder.prototype, "beginRenderPass", ({ label }) => {
       if (frame !== null && label === filterPass) counts.passes++;
     }],
+    [GPURenderPassEncoder.prototype, "setBindGroup", (_, group) => {
+      if (bind(group)) counts.tiledDrawBindings++;
+    }],
+    [GPUComputePassEncoder.prototype, "setBindGroup", (_, group) => { bind(group); }],
     [GPUQueue.prototype, "onSubmittedWorkDone", () => { if (frame !== null) counts.waits++; }],
-    [GPUBuffer.prototype, "mapAsync", (mode, start = 0, size, buffer) => {
+    [GPUBuffer.prototype, "mapAsync", function (mode, start = 0, size) {
       if ((mode & GPUMapMode.READ) === 0) return;
       if (frame !== null) counts.hiddenMaps++;
       else {
         counts.explicitMaps++;
-        counts.readbackBytes += size ?? buffer.size - start;
+        counts.readbackBytes += size ?? this.size - start;
       }
     }],
   ];
-  const restore = hooks.map(([prototype, method, record]) => {
+  const restore = hooks.map(([prototype, method, record, after]) => {
     const original = prototype[method];
     prototype[method] = function (...args) {
-      if (method === "mapAsync") record(args[0], args[1], args[2], this);
-      else record(...args);
-      return original.apply(this, args);
+      if (!after) record.apply(this, args);
+      const result = original.apply(this, args);
+      if (after) record.call(this, result, ...args);
+      return result;
     };
     return () => { prototype[method] = original; };
   });
   let trace;
   try {
     trace = await probe.measure_d3d11_2_streaming(sparse, warm + samples, index => {
+      if (frame !== index) frameAtlasTextures.clear();
       frame = index;
       return performance.now();
     });
@@ -78,10 +125,13 @@ async function measure(probe, sparse, warm, samples) {
   if (sparse) {
     if (counts.physicalPages !== 2 || counts.physicalBytes !== 2 * page ||
         counts.maxAtlasPixelBytes === 0 || counts.maxAtlasPixelBytes > 32 * page ||
+        counts.tiledDrawBindings !== counts.passes || counts.computePasses === 0 ||
+        counts.frameBoundAtlasTextureBytes.some(bytes => !Number.isFinite(bytes) || bytes <= 0) ||
         counts.pageAllocations[0] !== 2 || counts.pageAllocations.slice(1).some(Boolean))
-      throw Error(`physical tile pages were not reused: ${JSON.stringify(counts)}`);
-  } else if (counts.physicalPages !== 0 || counts.atlasAllocations !== 0) {
-    throw Error(`dense control allocated sparse resources: ${JSON.stringify(counts)}`);
+      throw Error(`unexpected sparse allocation, binding or pass: ${JSON.stringify(counts)}`);
+  } else if (counts.tiledBufferAllocations || counts.atlasAllocations || counts.tiledBindings ||
+      counts.tiledEncoders || counts.computePasses) {
+    throw Error(`dense control used sparse resources or passes: ${JSON.stringify(counts)}`);
   }
   const rows = Array.from({ length: samples }, (_, i) => {
     const at = (warm + i) * timingFields.length;
@@ -89,7 +139,8 @@ async function measure(probe, sparse, warm, samples) {
   });
   Object.assign(counts, {
     physicalBytesPerActivePage: sparse ? counts.physicalBytes / 2 : 0,
-    peakPerFrameBufferAllocationBytes: Math.max(...counts.frameBufferBytes),
+    maxFreshFrameNonPageBufferBytes: Math.max(...counts.freshFrameNonPageBufferBytes),
+    peakFrameBoundAtlasTextureBytes: Math.max(...counts.frameBoundAtlasTextureBytes),
   });
   return { rows, counts };
 }

@@ -107,7 +107,11 @@ impl Renderer {
                     })
             } else if memory.is_initial_zero() {
                 self.device.create_buffer(&wgpu::BufferDescriptor {
-                    label: Some("Direct3D zero-initialized buffer"),
+                    label: Some(if memory.is_physical_tile() {
+                        "Direct3D physical tile page"
+                    } else {
+                        "Direct3D zero-initialized buffer"
+                    }),
                     size,
                     usage,
                     mapped_at_creation: false,

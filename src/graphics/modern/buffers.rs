@@ -103,6 +103,11 @@ impl BufferMemory {
         buffer
     }
 
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn is_physical_tile(&self) -> bool {
+        matches!(self.0.tiled.as_deref(), Some(TileBinding::Page(_)))
+    }
+
     pub(crate) fn with_tiled_resource(size: u32, memory: TileMemory, indirect: bool) -> Self {
         let mut buffer = Self::allocate(size, None, false, indirect);
         Rc::get_mut(&mut buffer.0).unwrap().tiled = Some(Box::new(TileBinding::Resource(memory)));

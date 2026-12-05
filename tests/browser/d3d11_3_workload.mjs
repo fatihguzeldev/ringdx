@@ -1,4 +1,5 @@
 import init, { setup } from "./generated/browser_fixture.js";
+import { gpuTimers } from "./gpu-time.mjs";
 
 async function run() {
   await init();
@@ -14,11 +15,13 @@ async function run() {
   };
   const clock = () => performance.now();
   const requestDevice = GPUAdapter.prototype.requestDevice;
+  const timed = gpuTimers();
+  const timestampDevice = GPUAdapter.prototype.requestDevice;
   const errors = [];
   let adapter, features;
   const limits = {};
   GPUAdapter.prototype.requestDevice = async function (...args) {
-    const device = await requestDevice.apply(this, args);
+    const device = await timestampDevice.apply(this, args);
     const { vendor, architecture, description } = this.info;
     adapter = { vendor, architecture, description };
     features = [...device.features];
@@ -40,8 +43,11 @@ async function run() {
     for (const size of [64 << 10, 256 << 10, 1 << 20, 4 << 20, 16 << 20]) {
       for (const planar of [false, true]) {
         const measured = rows(await probe.measure_d3d11_3_transfer(size, planar, batches, clock), 6);
+        const path = planar ? "nv12-two-plane-cpu-current" : "rgba8-gpu-resident";
+        if (measured.some(row => row[5] !== (planar ? 0 : 1)))
+          throw Error(`Unexpected explicit readbacks for ${path}`);
         scenarios.push({
-          name: `versioned-transfer-${planar ? "nv12-two-plane" : "rgba8"}-${size / 1024}kib`,
+          name: `versioned-transfer-${path}-${size / 1024}kib`,
           timingFields: ["writeToSubresourceMs", "copySubmitMs", "mapAndReadMs", "totalMs"],
           ringdx: measured.map(row => row.slice(0, 4)),
           stats: {
@@ -65,13 +71,23 @@ async function run() {
       stats: { events: 1, hiddenReadbacks: 0 },
     });
     for (const narrow of [false, true]) {
-      const measured = rows(await probe.measure_d3d11_3_typed_loads(narrow, batches, clock), 3);
+      const measured = rows(await probe.measure_d3d11_3_typed_loads(narrow, batches, 32, clock), 2);
+      const gpu = [];
+      if (features.includes("timestamp-query")) {
+        for (let i = 0; i < samples; i++) {
+          const elapsed = {};
+          await timed(() => probe.measure_d3d11_3_typed_loads(narrow, 1, 1, clock), null, elapsed);
+          if (typeof elapsed.computeMs !== "number")
+            throw Error("Missing GPU timestamps for typed dispatch");
+          gpu.push(elapsed.computeMs);
+        }
+      }
       scenarios.push({
         name: `typed-store-and-dependent-load-${narrow ? "r8uint" : "r32uint"}`,
         timingFields: ["submitBatchMs", "completionMs"],
-        ringdx: measured.map(row => row.slice(0, 2)),
-        gpu: [[], measured.flatMap(row => row[2] < 0 ? [] : [row[2]])],
-        stats: { dispatches: 32, hiddenReadbacks: 0 },
+        ringdx: measured,
+        gpu: [[], gpu],
+        stats: { dispatchesPerCpuBatch: 32, dispatchesPerGpuSample: 1, hiddenReadbacks: 0 },
       });
     }
     if (errors.length) throw Error(errors.join("\n"));

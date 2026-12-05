@@ -11,7 +11,6 @@ use std::sync::{Arc, Mutex};
 const TRANSFER_ADDRESS: u64 = 2048;
 const FLUSH_EVENT: u64 = 128;
 const STATE_CREATES: u32 = 1024;
-const TYPED_DISPATCHES: u32 = 32;
 
 type FlushSignal = Arc<Mutex<Option<futures_channel::oneshot::Sender<()>>>>;
 
@@ -310,6 +309,7 @@ impl Probe {
         &mut self,
         narrow: bool,
         samples: u32,
+        dispatches: u32,
         clock: &js_sys::Function,
     ) -> Result<Vec<f64>, JsValue> {
         use ringdx::{
@@ -318,8 +318,11 @@ impl Probe {
                 Texture2DDesc, TextureBind, TextureUsage,
             },
             dxgi::{AdapterDesc, Factory},
-            graphics::{Renderer as _, TypedFormat},
+            graphics::TypedFormat,
         };
+        if samples == 0 || !matches!(dispatches, 1 | 32) {
+            return Err(js("Invalid typed UAV workload"));
+        }
         let renderer = &mut self.renderer;
         let factory = Factory::new(vec![AdapterDesc::new(320)]).map_err(js)?;
         let device = Device::new(factory.enum_adapter(0).map_err(js)?, renderer);
@@ -368,54 +371,21 @@ impl Probe {
         context
             .set_compute_texture_unordered_access_view(3, Some(&input))
             .map_err(js)?;
-        let timestamps = renderer
-            .timestamp_frequency()
-            .map(|frequency| -> Result<_, JsValue> {
-                Ok((
-                    frequency,
-                    device.create_timestamp_query().map_err(js)?,
-                    device.create_timestamp_query().map_err(js)?,
-                ))
-            })
-            .transpose()?;
-        let mut output = Vec::with_capacity(samples as usize * 3);
+        let mut output = Vec::with_capacity(samples as usize * 2);
         for _ in 0..samples {
             let reads = renderer.statistics().readbacks;
-            if let Some((_, first, _)) = &timestamps {
-                context.end_timestamp(renderer, first).map_err(js)?;
-            }
             let start = revision_clock(clock)?;
-            for _ in 0..TYPED_DISPATCHES {
+            for _ in 0..dispatches {
                 context.dispatch(renderer, [1, 1, 1]).map_err(js)?;
             }
+            renderer.flush().map_err(js)?;
             let submitted = revision_clock(clock)?;
-            if let Some((_, _, last)) = &timestamps {
-                context.end_timestamp(renderer, last).map_err(js)?;
-            }
             renderer.wait().await.map_err(js)?;
             let completed = revision_clock(clock)?;
             if renderer.statistics().readbacks != reads {
-                return Err(js(
-                    "Typed UAV workload read GPU data before timestamp observation",
-                ));
+                return Err(js("Typed UAV workload read GPU data before observation"));
             }
-            let mut gpu = -1.0;
-            if let Some((frequency, first, last)) = &timestamps {
-                for _ in 0..32 {
-                    if let (Some(first), Some(last)) = (
-                        context.get_timestamp_data(first).map_err(js)?,
-                        context.get_timestamp_data(last).map_err(js)?,
-                    ) {
-                        gpu = last.saturating_sub(first) as f64 * 1000.0 / *frequency as f64;
-                        break;
-                    }
-                    renderer.wait().await.map_err(js)?;
-                }
-                if gpu < 0.0 {
-                    return Err(js("Typed UAV timestamps did not retire"));
-                }
-            }
-            output.extend([submitted - start, completed - start, gpu]);
+            output.extend([submitted - start, completed - start]);
         }
         let staging = device
             .create_buffer(

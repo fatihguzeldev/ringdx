@@ -108,8 +108,7 @@ impl Probe {
         host.inner.memory[256..272].copy_from_slice(&Interface::DeviceContext2.iid());
         call!(immediate, 0, &[256, 64]);
         let context = host.inner.pointer(64).map_err(js)?;
-        host.inner.memory[400..412]
-            .copy_from_slice(bytemuck::bytes_of(&[100u16, 114, 97, 119, 32, 0]));
+        host.inner.memory[400..410].copy_from_slice(bytemuck::bytes_of(&[100u16, 114, 97, 119, 0]));
         let mut buffers = [0, 0];
         if workload == 3 {
             for (index, (usage, access)) in [(0, 0x30000), (3, 0x20000)].into_iter().enumerate() {
@@ -231,7 +230,15 @@ impl Probe {
             )
         };
         let pool = device.create_tile_pool(buffer_desc(2)).map_err(js)?;
-        let output = device.create_buffer(buffer_desc(1), None).map_err(js)?;
+        let output = device
+            .create_buffer(
+                BufferDesc {
+                    bind: BufferBind::SHADER_RESOURCE,
+                    ..buffer_desc(1)
+                },
+                None,
+            )
+            .map_err(js)?;
         let tile = TileCoordinate::default();
         let one = TileRegion {
             tiles: 1,

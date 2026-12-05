@@ -61,7 +61,7 @@ async function run() {
           if (workload === 0 && (guestLabelReads || result.markers || result.submissions))
             throw Error(`disabled annotations issued work: ${JSON.stringify(result)}`);
           if (workload === 1 && (result.markers !== 10000 || result.submissions !== 1 ||
-              result.firstLabel !== "D3D11 marker draw  (0)" || result.lastLabel !== "D3D11 marker draw  (9999)"))
+              result.firstLabel !== "D3D11 marker draw (0)" || result.lastLabel !== "D3D11 marker draw (9999)"))
             throw Error(`unexpected marker order or submission count: ${JSON.stringify(result)}`);
           Object.assign(result, { guestLabelReads, readbacks, calls: workload < 3 ? 10000 : 1 });
           return 0;

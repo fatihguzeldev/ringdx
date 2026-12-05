@@ -82,7 +82,7 @@ async fn verify_d3d10_draw(
         .map_err(js)?;
     if result.value != ReturnValue::HResult(0)
         || width == PointerWidth::Bits32
-            && usize::from(result.x86_stack_argument_bytes) != words.len() * 4
+            && result.x86_stack_argument_bytes != (words.len() * 4) as u32
     {
         return Err(js(format!(
             "D3D10 standalone creation {width:?} {level:#x}: {result:?}"

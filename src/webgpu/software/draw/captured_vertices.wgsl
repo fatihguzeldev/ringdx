@@ -22,7 +22,9 @@ fn software_raster_shape(pixel_live: bool) -> vec2u {
     return select(vec2u(0u), vec2u(software_raster_rows(), software_instances()), pixel_live);
 }
 fn software_begin_workgroup(lane: u32) {}
-fn software_measure_clipping() -> bool { return true; }
+fn software_measure_clipping() -> bool {
+    return SOFTWARE_PIPELINE_STATISTICS && (draw_params.output_layer & 65535u) == 0u;
+}
 fn software_raster_begin(row: u32, instance: u32) -> u32 { return 1u; }
 fn software_raster_primitive(item: u32, row: u32, instance: u32, subprimitive: u32) -> SoftwarePrimitive {
     return primitive_page.rows[item];
@@ -34,7 +36,7 @@ fn software_setup(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_wor
     let rows = primitive_count();
     if row == 0u {
         primitive_page.row_count = rows;
-        software_count_input(rows);
+        if software_measure_clipping() { software_count_input(rows); }
     }
     if row >= rows { return; }
     let primitive = software_build_primitive(row);

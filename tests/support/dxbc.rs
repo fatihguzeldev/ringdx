@@ -2239,6 +2239,49 @@ pub fn coverage_output_pixel_shader(mask: u32) -> Vec<u8> {
 }
 
 #[allow(dead_code)]
+pub fn routed_vertex_shader(layer: u32, viewport: u32) -> Vec<u8> {
+    #[rustfmt::skip]
+    let instructions = [
+        0x0300_005f, 0x0010_10f2, 0,
+        0x0300_005f, 0x0010_10f2, 1,
+        0x0400_0067, 0x0010_20f2, 0, 1,
+        0x0300_0065, 0x0010_20f2, 1,
+        0x0400_0067, 0x0010_2012, 2, 4,
+        0x0400_0067, 0x0010_2012, 3, 5,
+        0x0500_0036, 0x0010_20f2, 0, 0x0010_1e46, 0,
+        0x0500_0036, 0x0010_20f2, 1, 0x0010_1e46, 1,
+        0x0500_0036, 0x0010_2012, 2, 0x4001, layer,
+        0x0500_0036, 0x0010_2012, 3, 0x4001, viewport,
+        0x0100_003e,
+    ];
+    shader(
+        0x0001_0050,
+        &[("POSITION", 0, 0), ("COLOR", 0, 1)],
+        &[
+            ("SV_Position", 1, 0),
+            ("COLOR", 0, 1),
+            ("SV_RenderTargetArrayIndex", 4, 2),
+            ("SV_ViewportArrayIndex", 5, 3),
+        ],
+        &instructions,
+    )
+}
+
+#[allow(dead_code)]
+pub fn routed_domain_shaders(layer: u32, viewport: u32) -> (Vec<u8>, Vec<u8>) {
+    triangle_tessellation_program(
+        1.,
+        None,
+        false,
+        false,
+        false,
+        None,
+        false,
+        Some([layer, viewport]),
+    )
+}
+
+#[allow(dead_code)]
 pub fn inner_coverage_pixel_shader() -> Vec<u8> {
     #[rustfmt::skip]
     let instructions = [
@@ -3977,22 +4020,22 @@ pub fn triangle_tessellation_shaders(factor: f32) -> (Vec<u8>, Vec<u8>) {
 
 #[allow(dead_code)]
 pub fn varying_triangle_tessellation_shaders() -> (Vec<u8>, Vec<u8>) {
-    triangle_tessellation_program(2., Some(2.), false, false, false, None, false)
+    triangle_tessellation_program(2., Some(2.), false, false, false, None, false, None)
 }
 
 #[allow(dead_code)]
 pub fn pooled_unit_triangle_tessellation_shaders() -> (Vec<u8>, Vec<u8>) {
-    triangle_tessellation_program(1., Some(64.), false, false, false, None, false)
+    triangle_tessellation_program(1., Some(64.), false, false, false, None, false, None)
 }
 
 #[allow(dead_code)]
 pub fn varying_large_triangle_tessellation_shaders() -> (Vec<u8>, Vec<u8>) {
-    triangle_tessellation_program(9., Some(64.), false, false, false, None, false)
+    triangle_tessellation_program(9., Some(64.), false, false, false, None, false, None)
 }
 
 #[allow(dead_code)]
 pub fn varying_maximum_triangle_tessellation_shaders() -> (Vec<u8>, Vec<u8>) {
-    triangle_tessellation_program(64., Some(64.), false, false, false, None, false)
+    triangle_tessellation_program(64., Some(64.), false, false, false, None, false, None)
 }
 
 #[allow(dead_code)]
@@ -4226,6 +4269,7 @@ fn triangle_tessellation_pair(
         interpolate,
         resource,
         distances,
+        None,
     )
 }
 
@@ -4237,6 +4281,7 @@ fn triangle_tessellation_program(
     interpolate: bool,
     resource: Option<ExtendedResource>,
     distances: bool,
+    routing: Option<[u32; 2]>,
 ) -> (Vec<u8>, Vec<u8>) {
     let signature = if distances {
         [
@@ -4512,6 +4557,22 @@ fn triangle_tessellation_program(
         Vec::new()
     };
     let mut outputs = signature.to_vec();
+    if let Some([layer, viewport]) = routing {
+        outputs.extend([
+            ("SV_RenderTargetArrayIndex", 4, 2),
+            ("SV_ViewportArrayIndex", 5, 3),
+        ]);
+        let first_instruction = domain.iter().position(|&word| word == 0x0700_0038).unwrap();
+        #[rustfmt::skip]
+        domain.splice(first_instruction..first_instruction,
+            [0x0400_0067, 0x0010_2012, 2, 4, 0x0400_0067, 0x0010_2012, 3, 5]);
+        let ret = domain.len() - 1;
+        #[rustfmt::skip]
+        domain.splice(ret..ret, [
+            0x0500_0036, 0x0010_2012, 2, 0x4001, layer,
+            0x0500_0036, 0x0010_2012, 3, 0x4001, viewport,
+        ]);
+    }
     if wide {
         outputs.truncate(1);
         outputs.extend(

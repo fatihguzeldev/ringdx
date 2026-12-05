@@ -77,7 +77,7 @@ impl Renderer {
                     raster: draw.raster.clone(),
                     ..*draw
                 };
-                return self.render_modern_draw(
+                return self.render_layered_raster(
                     &packet,
                     scopes,
                     Some(&IndirectRaster::captured(
@@ -236,7 +236,7 @@ impl Renderer {
                             raster: draw.raster.clone(),
                             ..*draw
                         };
-                        self.render_modern_draw(
+                        self.render_layered_raster(
                             &packet,
                             scopes,
                             Some(&IndirectRaster::captured(

@@ -695,7 +695,7 @@ impl Renderer {
                 },
             )
         } else if rasterize {
-            self.render_modern_draw(
+            self.render_layered_raster(
                 &packet,
                 scopes,
                 Some(&IndirectRaster::captured(

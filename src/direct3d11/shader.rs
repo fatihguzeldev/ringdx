@@ -124,6 +124,17 @@ impl Device {
         {
             return Err(Error::UNSUPPORTED);
         }
+        if stage == ShaderStage::Vertex
+            && shader
+                .outputs()
+                .iter()
+                .any(|output| output.system_value.routes_rasterizer())
+            && !self
+                .raster_capabilities()
+                .vp_and_rt_array_index_from_any_shader
+        {
+            return Err(Error::UNSUPPORTED);
+        }
         if shader.reads_inner_coverage()
             && self.raster_capabilities().conservative_rasterization_tier < 3
         {

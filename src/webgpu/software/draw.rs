@@ -76,7 +76,6 @@ pub(in crate::webgpu) struct InlineArguments<'a> {
     pub buffer: &'a wgpu::Buffer,
     pub offset: u64,
     pub kind: InlinePacketKind,
-    pub output_layer: [u32; 2],
 }
 
 fn resident_tile_width(limits: &wgpu::Limits) -> u32 {
@@ -727,10 +726,9 @@ fn software_region(index: u32) -> SoftwareRegion {{ return draw_regions[index]; 
         } else {
             include_str!("viewport_default.wgsl").to_owned()
         };
-        let output_layer_source = if key.inline_vertex.is_some()
-            && let Some(output) = outputs
-                .iter()
-                .find(|output| output.system_value == SystemValue::RenderTargetArrayIndex)
+        let output_layer_source = if let Some(output) = outputs
+            .iter()
+            .find(|output| output.system_value == SystemValue::RenderTargetArrayIndex)
         {
             let register = output.location;
             let component = output.mask.trailing_zeros();
@@ -749,7 +747,7 @@ fn software_select_layer(row: u32) {{
                     "
 fn software_accepts_layer(row: u32) -> bool {{
     let count = draw_params.output_layer >> 16u;
-    if count == 0u || software_measure_clipping() {{ return true; }}
+    if count == 0u || (SOFTWARE_INLINE_VERTEX && software_measure_clipping()) {{ return true; }}
     let index = software_vertex(row, 0u, {register}u)[{component}u];
     return select(index, 0u, index >= count) == (draw_params.output_layer & 65535u);
 }}
@@ -1051,12 +1049,14 @@ fn software_fragment(primitive:SoftwarePrimitive, row:u32, triangle:RasterTriang
              const SOFTWARE_FORCED_SAMPLES = {}u;
              const SOFTWARE_CONSERVATIVE_RASTER = {};
              const SOFTWARE_INNER_COVERAGE = {};
+             const SOFTWARE_PIPELINE_STATISTICS = {};
              const SOFTWARE_OUTPUT_LOGIC = {};",
             key.color_attachment,
             key.depth_attachment,
             key.forced_samples,
             key.conservative,
             draw.pipeline.reads_inner_coverage(),
+            key.pipeline_statistics,
             key.logic,
         )
         .unwrap();
@@ -2179,7 +2179,7 @@ impl Renderer {
         scopes: &[BufferMemory],
         captured: Option<(&wgpu::Buffer, &wgpu::Buffer, CapturedPrimitiveIds)>,
         guest_bounds: Option<&wgpu::Buffer>,
-        inline_arguments: Option<InlineArguments<'_>>,
+        (inline_arguments, output_layer): (Option<InlineArguments<'_>>, [u32; 2]),
     ) -> Result<()> {
         let inline_plan = inline_arguments
             .map(|_| {
@@ -2188,7 +2188,6 @@ impl Renderer {
             })
             .transpose()?;
         let inline_mode = inline_plan.as_ref().map(|(mode, _)| *mode);
-        let output_layer = inline_arguments.map_or([0; 2], |arguments| arguments.output_layer);
         let first_layer = output_layer[1] == 0;
         let inline_vertex = inline_mode.is_some();
         let ordered_vertices = writes_before_raster(draw);
@@ -3126,7 +3125,11 @@ impl Renderer {
                 )
             };
             let config = configuration(scissor);
-            if let Some(setup) = program.setup.as_ref().filter(|_| first_layer) {
+            if let Some(setup) = program
+                .setup
+                .as_ref()
+                .filter(|_| !inline_vertex || first_layer)
+            {
                 let mut pass = encoder.begin_compute_pass(&Default::default());
                 let buffers = [
                     (1, &primitive_page),

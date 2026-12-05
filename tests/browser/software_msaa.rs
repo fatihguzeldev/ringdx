@@ -306,12 +306,63 @@ impl Probe {
             }
             map.unmap().map_err(js)?;
         }
-        ctx.set_viewport(Some(Viewport { x: 0., y: 0., width: 2., height: 2., near: 0., far: 1. })).map_err(js)?;
         ctx.set_vertex_buffer(0, Some(&buffer), 32, 0).map_err(js)?;
         ctx.set_rasterizer_state(None).map_err(js)?;
         ctx.set_cull_mode(Cull::None).map_err(js)?;
-        ctx.set_render_targets(Some(&rtv), Some(&dsv)).map_err(js)?;
         ctx.set_pixel_shader(Some(&pixel)).map_err(js)?;
+
+        let routed_layers = device.create_texture_2d_array(desc, 2, None).map_err(js)?;
+        let routed_target = device.create_render_target_view_at_layers(&routed_layers, 0, 0..2).map_err(js)?;
+        let routed_vertex = device.create_vertex_shader(&modern_shader_bytes::routed_vertex_shader(1, 1)).map_err(js)?;
+        let routed_layout = device.create_input_layout(&[element("POSITION", 0), element("COLOR", 16)], &routed_vertex).map_err(js)?;
+        let (hull, domain) = modern_shader_bytes::routed_domain_shaders(1, 1);
+        let hull = device.create_hull_shader(&hull).map_err(js)?;
+        let domain = device.create_domain_shader(&domain).map_err(js)?;
+        ctx.set_viewports(&[
+            Viewport { x: 0., y: 0., width: 0., height: 2., near: 0., far: 1. },
+            Viewport { x: 1., y: 0., width: 1., height: 2., near: 0., far: 1. },
+        ]).map_err(js)?;
+        ctx.set_render_targets(Some(&routed_target), None).map_err(js)?;
+        for tessellated in [false, true] {
+            if tessellated {
+                ctx.set_input_layout(Some(&layout)).map_err(js)?;
+                ctx.set_vertex_shader(Some(&vertex)).map_err(js)?;
+                ctx.set_hull_shader(Some(&hull)).map_err(js)?;
+                ctx.set_domain_shader(Some(&domain)).map_err(js)?;
+                ctx.set_patch_topology(Some(3)).map_err(js)?;
+            } else {
+                ctx.set_input_layout(Some(&routed_layout)).map_err(js)?;
+                ctx.set_vertex_shader(Some(&routed_vertex)).map_err(js)?;
+            }
+            for opaque in [false, true] {
+                ctx.clear_render_target_view(renderer, &routed_target, [0., 0., 1., 1.]).map_err(js)?;
+                let reads = renderer.statistics().readbacks;
+                if opaque {
+                    ctx.clear_unordered_access_view_uint(renderer, &vertex_count, [3; 4]).map_err(js)?;
+                    ctx.draw_instanced_indirect(renderer, &stencil_arguments, 0).map_err(js)?;
+                } else {
+                    ctx.draw(renderer, 3, 0).map_err(js)?;
+                }
+                if renderer.statistics().readbacks != reads {
+                    return Err(js("VS/DS viewport and layer routing read GPU-derived arguments"));
+                }
+                for layer in 0..2 {
+                    ctx.copy_texture_region_at_layer(renderer, (&staging, 0, 0, [0, 0]), (&routed_layers, 0, layer, None)).map_err(js)?;
+                    let map = ctx.map_texture_2d(renderer, &staging, 0, 0, MapMode::Read).await.map_err(js)?;
+                    let bytes = map.bytes().unwrap();
+                    let expected = if layer == 0 { [0, 0, 255, 255] } else { [0, 255, 0, 255] };
+                    if bytes[..4] != [0, 0, 255, 255] || bytes[4..8] != expected {
+                        return Err(js(format!("VS/DS routing tessellated={tessellated} opaque={opaque}, layer {layer}: {:?}", &bytes[..8])));
+                    }
+                    map.unmap().map_err(js)?;
+                }
+            }
+        }
+        ctx.set_hull_shader(None).map_err(js)?;
+        ctx.set_domain_shader(None).map_err(js)?;
+        ctx.set_topology(Some(Assembly::Triangles)).map_err(js)?;
+        ctx.set_viewport(Some(Viewport { x: 0., y: 0., width: 2., height: 2., near: 0., far: 1. })).map_err(js)?;
+        ctx.set_render_targets(Some(&rtv), Some(&dsv)).map_err(js)?;
 
         let mut indirect_vertices = [[2., 2., 0.5, 1., 1., 1., 1., 1.]; 3].to_vec();
         indirect_vertices.extend(vertices.repeat(129));

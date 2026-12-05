@@ -2702,7 +2702,13 @@ impl Program {
                             3 => (SystemValue::CullDistance, None),
                             system @ (4 | 5)
                                 if stage == Stage::Pixel
-                                    || stage == Stage::Geometry && code >= 102 =>
+                                    || code >= 102
+                                        && (stage == Stage::Geometry
+                                            || version >= (5, 0)
+                                                && matches!(
+                                                    stage,
+                                                    Stage::Vertex | Stage::Domain
+                                                )) =>
                             {
                                 let value = if system == 4 {
                                     SystemValue::RenderTargetArrayIndex

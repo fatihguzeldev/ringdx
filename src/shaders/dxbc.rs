@@ -103,6 +103,13 @@ pub enum SystemValue {
 }
 
 impl SystemValue {
+    pub(crate) fn routes_rasterizer(self) -> bool {
+        matches!(
+            self,
+            Self::RenderTargetArrayIndex | Self::ViewportArrayIndex
+        )
+    }
+
     pub(crate) fn is_clip_or_cull(self) -> bool {
         matches!(self, Self::ClipDistance | Self::CullDistance)
     }
@@ -116,6 +123,17 @@ pub struct Input {
     pub component_type: ComponentType,
     pub mask: u8,
     pub system_value: SystemValue,
+}
+
+fn valid_rasterizer_route(param: &Input, outputs: &[Input]) -> bool {
+    param.mask.count_ones() == 1
+        && param.semantic_index == 0
+        && param.component_type == ComponentType::Uint
+        && outputs
+            .iter()
+            .filter(|output| output.system_value == param.system_value)
+            .count()
+            == 1
 }
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -1216,6 +1234,9 @@ impl Shader {
                 }
                 (ShaderStage::Vertex, SystemValue::ClipDistance | SystemValue::CullDistance) => {
                     true
+                }
+                (ShaderStage::Vertex, system) if system.routes_rasterizer() => {
+                    program.version >= (5, 0) && valid_rasterizer_route(param, &output)
                 }
                 (ShaderStage::Pixel, SystemValue::Target) => {
                     (downlevel.is_none() || param.component_type == ComponentType::Float)

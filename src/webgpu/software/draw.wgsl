@@ -87,7 +87,8 @@ fn software_point(position: vec4<f32>, depth_clip: bool, region: SoftwareRegion)
 
 fn software_build_primitive(row: u32) -> SoftwarePrimitive {
     var empty: SoftwarePrimitive;
-    if !software_accepts_layer(row) { return empty; }
+    let accepts_layer = software_accepts_layer(row);
+    if !accepts_layer && !software_measure_clipping() { return empty; }
     let region_index = software_region_index(row);
     let region = software_region(region_index);
     if SOFTWARE_ROUTES_VIEWPORTS && any(region.clip.xy >= region.clip.zw) {
@@ -108,6 +109,7 @@ fn software_build_primitive(row: u32) -> SoftwarePrimitive {
         point.lengths.z = region_index;
         point.lengths.w = primitive_id;
         software_count_clipping(0u, u32(point.lengths.x != 0u));
+        if !accepts_layer { return empty; }
         return point;
     }
     if SOFTWARE_CORNERS == 2u {
@@ -118,6 +120,7 @@ fn software_build_primitive(row: u32) -> SoftwarePrimitive {
         line.lengths.z = region_index;
         line.lengths.w = primitive_id;
         software_count_clipping(0u, u32(line.lengths.x != 0u));
+        if !accepts_layer { return empty; }
         return line;
     }
     let first_position = bitcast<vec4<f32>>(software_vertex(row, 0u, position_slot));
@@ -127,6 +130,7 @@ fn software_build_primitive(row: u32) -> SoftwarePrimitive {
         bitcast<vec4<f32>>(software_vertex(row, 2u, position_slot))
     ), depth_clip, distances.clip);
     software_count_clipping(0u, clipped.len - min(clipped.len, 2u));
+    if !accepts_layer { return empty; }
     var result: SoftwarePrimitive;
     result.lengths.x = clipped.len;
     result.lengths.z = region_index;

@@ -13,6 +13,22 @@ use ringdx::shaders::{
 };
 
 #[test]
+fn vertex_and_domain_shaders_admit_unsigned_raster_routing_outputs() {
+    let vertex = Shader::parse(&fixtures::routed_vertex_shader(1, 2), ShaderStage::Vertex).unwrap();
+    let (_, domain) = fixtures::routed_domain_shaders(1, 2);
+    let domain = ringdx::shaders::dxbc::DomainShader::parse(&domain).unwrap();
+    for outputs in [vertex.outputs(), domain.outputs()] {
+        assert_eq!(outputs[2].system_value, SystemValue::RenderTargetArrayIndex);
+        assert_eq!(outputs[3].system_value, SystemValue::ViewportArrayIndex);
+        assert!(
+            outputs[2..]
+                .iter()
+                .all(|param| param.component_type == ComponentType::Uint && param.mask == 1)
+        );
+    }
+}
+
+#[test]
 fn shader_inner_coverage_uses_the_scalar_system_input() {
     let shader =
         Shader::parse(&fixtures::inner_coverage_pixel_shader(), ShaderStage::Pixel).unwrap();

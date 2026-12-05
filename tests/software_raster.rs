@@ -131,6 +131,7 @@ const SOFTWARE_WRITES_STENCIL_REF = false;
 const SOFTWARE_FORCED_SAMPLES = 0u;
 const SOFTWARE_CONSERVATIVE_RASTER = false;
 const SOFTWARE_INNER_COVERAGE = false;
+const SOFTWARE_PIPELINE_STATISTICS = true;
 const SOFTWARE_OUTPUT_LOGIC = false;
 fn software_primitive_id(row: u32) -> u32 { return 0u; }
 fn software_accepts_layer(row: u32) -> bool { return true; }

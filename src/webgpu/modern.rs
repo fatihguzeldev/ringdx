@@ -475,6 +475,10 @@ impl Renderer {
             && draw.targets[0].is_none();
         first_attachment.is_none()
             || draw.pipeline.selects_viewport()
+            || draw.tessellation.is_none()
+                && draw.geometry.is_none()
+                && !captured
+                && super::software::routes_output_layers(draw)
             || draw.pipeline.pulls_interpolation
             || draw.pipeline.reads_primitive_id
             || draw.pipeline.clips_or_culls()
@@ -1272,6 +1276,58 @@ impl Renderer {
         scopes: &[BufferMemory],
         indirect: Option<&IndirectRaster>,
     ) -> Result<()> {
+        if indirect.is_none()
+            && draw.render_layers.layer_count() > 1
+            && draw.geometry.is_none()
+            && draw.tessellation.is_none()
+            && !super::software::writes_before_raster(draw)
+        {
+            return self.render_layered_raster(draw, scopes, None);
+        }
+        self.render_modern_draw_layer(
+            draw,
+            scopes,
+            indirect,
+            indirect.map_or([0; 2], |args| args.output_layer),
+        )
+    }
+
+    pub(super) fn render_layered_raster(
+        &mut self,
+        draw: &Draw<'_>,
+        scopes: &[BufferMemory],
+        captured: Option<&IndirectRaster>,
+    ) -> Result<()> {
+        let layers = draw.render_layers.layer_count();
+        if layers <= 1 || !super::software::routes_output_layers(draw) {
+            return self.render_modern_draw_layer(draw, scopes, captured, [0; 2]);
+        }
+        for layer in 0..layers {
+            let attachments = draw.render_layers.select(layer);
+            self.render_modern_draw_layer(
+                &Draw {
+                    targets: attachments.targets,
+                    depth: attachments.depth,
+                    range: draw.range.clone(),
+                    instances: draw.instances.clone(),
+                    raster: draw.raster.clone(),
+                    ..*draw
+                },
+                scopes,
+                captured,
+                [layers, layer],
+            )?;
+        }
+        Ok(())
+    }
+
+    fn render_modern_draw_layer(
+        &mut self,
+        draw: &Draw<'_>,
+        scopes: &[BufferMemory],
+        indirect: Option<&IndirectRaster>,
+        output_layer: [u32; 2],
+    ) -> Result<()> {
         if indirect.is_none() && super::software::writes_before_raster(draw) {
             let indexed = draw.indices.is_some();
             let words = [
@@ -1339,7 +1395,7 @@ impl Renderer {
         if buffer_targets {
             self.copy_buffer_targets(draw, true)?;
         }
-        self.render_with_index_remap(draw, scopes, indirect, None, false)?;
+        self.render_with_index_remap(draw, scopes, indirect, None, (false, output_layer))?;
         if buffer_targets {
             self.copy_buffer_targets(draw, false)?;
         }
@@ -1442,7 +1498,7 @@ impl Renderer {
         scopes: &[BufferMemory],
         indirect: Option<&IndirectRaster>,
         remap: Option<&input::pack::Remapped>,
-        already_packed: bool,
+        (already_packed, output_layer): (bool, [u32; 2]),
     ) -> Result<()> {
         self.live()?;
         if draw.range.start > draw.range.end
@@ -1537,7 +1593,10 @@ impl Renderer {
         let samples = first_attachment.map_or(1, Image::sample_count);
         let captured = indirect.is_some_and(|args| args.captured.is_some());
         let inline_software = indirect.is_some_and(|args| args.inline_software.is_some());
-        if inline_software || self.uses_software_raster(draw, scopes, captured) {
+        if inline_software
+            || output_layer[0] > 1
+            || self.uses_software_raster(draw, scopes, captured)
+        {
             if indirect.is_some_and(|args| {
                 !args.bounds_geometry && args.captured.is_none() && args.inline_software.is_none()
             }) || remap.is_some()
@@ -1571,7 +1630,6 @@ impl Renderer {
                     buffer: &args.buffer,
                     offset: args.offset,
                     kind: args.inline_software?,
-                    output_layer: args.output_layer,
                 })
             });
             let guest_bounds = if captured.is_none() {
@@ -1600,7 +1658,7 @@ impl Renderer {
                     scopes,
                     captured,
                     guest_bounds,
-                    inline,
+                    (inline, output_layer),
                 );
             }
             return self.render_software(
@@ -1609,7 +1667,7 @@ impl Renderer {
                 scopes,
                 captured,
                 guest_bounds,
-                inline,
+                (inline, output_layer),
             );
         }
         if !matches!(samples, 1 | 4)
@@ -1744,7 +1802,7 @@ impl Renderer {
                 scopes,
                 indirect,
                 packed.remapped().or(remap),
-                true,
+                (true, output_layer),
             );
         }
         let (texture_limits, sampled_atlas) = self.raw_shader_textures(draw, raw_pull);

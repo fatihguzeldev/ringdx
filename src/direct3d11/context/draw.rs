@@ -447,12 +447,11 @@ impl ContextState {
             None => return Ok(None),
         };
         let no_viewport_area = (viewport.width == 0.0 || viewport.height == 0.0)
-            && (bindings.geometry.shader.is_none()
-                || !bindings
-                    .viewports
-                    .iter()
-                    .skip(1)
-                    .any(|v| v.width > 0.0 && v.height > 0.0));
+            && !bindings
+                .viewports
+                .iter()
+                .skip(1)
+                .any(|v| v.width > 0.0 && v.height > 0.0);
         let occlusion =
             !self.occlusion.borrow().is_empty() || !self.counted_occlusion.borrow().is_empty();
         if !stream_output

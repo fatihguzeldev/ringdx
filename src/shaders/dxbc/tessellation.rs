@@ -90,14 +90,25 @@ impl DomainShader {
             patch,
         } = Container::parse(bytes)?;
         if aon9.is_some()
-            || input.iter().chain(&output).any(|param| {
-                !matches!(
-                    param.system_value,
-                    SystemValue::Arbitrary
-                        | SystemValue::Position
-                        | SystemValue::ClipDistance
-                        | SystemValue::CullDistance
+            || input
+                .iter()
+                .chain(
+                    output
+                        .iter()
+                        .filter(|param| !param.system_value.routes_rasterizer()),
                 )
+                .any(|param| {
+                    !matches!(
+                        param.system_value,
+                        SystemValue::Arbitrary
+                            | SystemValue::Position
+                            | SystemValue::ClipDistance
+                            | SystemValue::CullDistance
+                    )
+                })
+            || output.iter().any(|param| {
+                param.system_value.routes_rasterizer()
+                    && !super::valid_rasterizer_route(param, &output)
             })
             || patch.iter().any(|param| {
                 !matches!(

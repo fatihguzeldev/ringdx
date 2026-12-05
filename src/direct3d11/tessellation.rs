@@ -14,7 +14,7 @@ pub struct HullShader(pub(super) Device, Rc<ShaderProgram<dxbc::HullShader>>);
 pub struct DomainShader(pub(super) Device, Rc<ShaderProgram<dxbc::DomainShader>>);
 
 macro_rules! shader_handles {
-    ($(($handle:ident, $create:ident, $create_linked:ident, $set:ident, $set_linked:ident, $get:ident, $field:ident)),+ $(,)?) => {
+    ($(($handle:ident, $create:ident, $create_linked:ident, $set:ident, $set_linked:ident, $get:ident, $field:ident, $routes:expr)),+ $(,)?) => {
         $(impl $handle {
             pub(in crate::direct3d11) fn weak_native(&self) -> crate::direct3d11::WeakNative {
                 crate::direct3d11::weak_native(&self.1)
@@ -39,6 +39,9 @@ macro_rules! shader_handles {
                 let program = ShaderProgram::create(self, bytecode, linkage, |device, bytes| {
                     let shader = dxbc::$handle::parse(bytes).map_err(shader_error)?;
                     if shader.requires_unordered_access() && device.feature_level().is_some_and(|level| level < FeatureLevel::Level11_1) {
+                        return Err(Error::UNSUPPORTED);
+                    }
+                    if ($routes)(&shader) && !device.raster_capabilities().vp_and_rt_array_index_from_any_shader {
                         return Err(Error::UNSUPPORTED);
                     }
                     Ok(Rc::new(shader))
@@ -69,8 +72,10 @@ macro_rules! shader_handles {
 }
 
 shader_handles! {
-    (HullShader, create_hull_shader, create_hull_shader_with_linkage, set_hull_shader, set_hull_shader_classes, hull_shader, hull),
-    (DomainShader, create_domain_shader, create_domain_shader_with_linkage, set_domain_shader, set_domain_shader_classes, domain_shader, domain),
+    (HullShader, create_hull_shader, create_hull_shader_with_linkage, set_hull_shader, set_hull_shader_classes, hull_shader, hull, |_: &dxbc::HullShader| false),
+    (DomainShader, create_domain_shader, create_domain_shader_with_linkage, set_domain_shader, set_domain_shader_classes, domain_shader, domain,
+        |shader: &dxbc::DomainShader| shader.outputs().iter().any(|output| output.system_value.routes_rasterizer())),
+
 }
 
 #[derive(Clone, Default)]

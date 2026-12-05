@@ -1,5 +1,13 @@
-use super::{Error, Host, POINTER, Process, Result, memory};
-use crate::graphics::{PointerWidth, Renderer};
+use super::{Error, Host, InterfaceRef, POINTER, Process, Result, memory};
+use crate::{
+    direct3d11::threading::{D3d10ThreadState, ThreadWaiter},
+    graphics::{PointerWidth, Renderer},
+};
+use std::{
+    future::poll_fn,
+    rc::{Rc, Weak},
+    task::Poll,
+};
 
 #[derive(Clone, Copy, Debug)]
 pub enum Frame {
@@ -28,6 +36,91 @@ pub enum ReturnValue {
 pub struct Completion {
     pub value: ReturnValue,
     pub x86_stack_argument_bytes: u32,
+}
+
+pub struct D3d10CallWait {
+    state: Weak<D3d10ThreadState>,
+    device: crate::dxgi::Device,
+    explicit: bool,
+    ready: D3d10ReadyCall,
+}
+
+pub struct D3d10ReadyCall {
+    process: u64,
+    thread: u64,
+    call: MethodFrame,
+}
+
+impl D3d10CallWait {
+    pub async fn wait(self) -> Result<D3d10ReadyCall> {
+        let waiter = Rc::new(ThreadWaiter::default());
+        let ready = self
+            .device
+            .loss()
+            .while_live(poll_fn(|context| -> Poll<Result<()>> {
+                let state = self.state.upgrade().ok_or(Error::DEVICE_REMOVED)?;
+                if !state.blocks(self.ready.thread, self.explicit) {
+                    return Poll::Ready(Ok(()));
+                }
+                state.register(&waiter, context.waker())?;
+                Poll::Pending
+            }))
+            .await
+            .map_err(|error| Error::from(self.device.render_error(error)))?;
+        ready?;
+        Ok(self.ready)
+    }
+}
+
+impl D3d10ReadyCall {
+    /// Resume on the original logical thread. A newly held lock requires another preflight.
+    pub async fn resume(
+        self,
+        process: &mut Process,
+        host: &mut impl Host,
+        renderer: &mut impl Renderer,
+    ) -> Result<Completion> {
+        if process.process_id != self.process
+            || host.guest_thread_id() != self.thread
+            || host.interface(self.call.address)? != self.call.reference
+        {
+            return Err(Error::INVALID_CALL);
+        }
+        process.invoke_method_frame(host, renderer, self.call).await
+    }
+}
+
+struct MethodFrame {
+    address: u64,
+    reference: InterfaceRef,
+    slot: u32,
+    frame: Frame,
+    signature: Signature,
+    words: [u64; 12],
+}
+
+impl MethodFrame {
+    fn read(
+        host: &impl Host,
+        address: u64,
+        reference: InterfaceRef,
+        slot: u32,
+        frame: Frame,
+    ) -> Result<Self> {
+        let signature = reference
+            .interface
+            .signature(slot)
+            .ok_or(super::NO_INTERFACE)?;
+        let words = frame.args(host, signature, Some(address))?;
+        Ok(Self {
+            address,
+            reference,
+            slot,
+            frame,
+            signature,
+            words,
+        })
+    }
 }
 
 pub struct KeyedAcquireFrame {
@@ -239,6 +332,42 @@ impl Frame {
 }
 
 impl Process {
+    /// Prepare a contended device call before the scheduler parks its logical thread.
+    /// Recheck the call after waking in case a different thread entered the critical section.
+    pub fn prepare_d3d10_call(
+        &self,
+        host: &impl Host,
+        slot: u32,
+        frame: Frame,
+    ) -> Result<Option<D3d10CallWait>> {
+        let address = frame.receiver(host)?;
+        memory::span(host, address, memory::pointer_bytes(host))?;
+        let reference = host.interface(address)?;
+        let entry = self.entry(reference)?;
+        let Some((state, thread, explicit)) =
+            entry.d3d10_thread_lock(host, reference.interface, slot)
+        else {
+            return Ok(None);
+        };
+        let call = MethodFrame::read(host, address, reference, slot, frame)?;
+        let ready = D3d10ReadyCall {
+            process: self.process_id,
+            thread,
+            call,
+        };
+        Ok(Some(D3d10CallWait {
+            state: Rc::downgrade(state),
+            device: entry
+                .object
+                .d3d10_device()
+                .ok_or(super::NO_INTERFACE)?
+                .dxgi_device()
+                .clone(),
+            explicit,
+            ready,
+        }))
+    }
+
     /// Decode AcquireNextFrame before the guest scheduler parks the calling thread.
     pub fn prepare_desktop_acquire(
         &self,
@@ -310,11 +439,24 @@ impl Process {
         memory::span(host, address, memory::pointer_bytes(host))?;
         let reference = host.interface(address)?;
         self.object(reference)?;
-        let signature = reference
-            .interface
-            .signature(slot)
-            .ok_or(super::NO_INTERFACE)?;
-        let words = frame.args(host, signature, Some(address))?;
+        let call = MethodFrame::read(host, address, reference, slot, frame)?;
+        self.invoke_method_frame(host, renderer, call).await
+    }
+
+    async fn invoke_method_frame(
+        &mut self,
+        host: &mut impl Host,
+        renderer: &mut impl Renderer,
+        call: MethodFrame,
+    ) -> Result<Completion> {
+        let MethodFrame {
+            address,
+            reference,
+            slot,
+            frame,
+            signature,
+            words,
+        } = call;
         let mut raised = None;
         let result = self
             .invoke_call(
@@ -326,6 +468,14 @@ impl Process {
                 &mut raised,
             )
             .await;
+        if result == Err(Error::WAS_STILL_DRAWING)
+            && self
+                .entry(reference)?
+                .d3d10_thread_lock(host, reference.interface, slot)
+                .is_some()
+        {
+            return Err(Error::WAS_STILL_DRAWING);
+        }
         if let Some(error) = raised {
             return Ok(Completion {
                 value: ReturnValue::NonContinuableException(error.0),

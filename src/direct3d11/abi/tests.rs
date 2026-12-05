@@ -109,6 +109,7 @@ impl Renderer for Backend {
 
 struct Guest {
     width: PointerWidth,
+    guest_thread: u64,
     base: u64,
     memory: Vec<u8>,
     interfaces: HashMap<u64, InterfaceRef>,
@@ -132,6 +133,7 @@ impl Guest {
     fn new(width: PointerWidth) -> Self {
         Self {
             width,
+            guest_thread: 0,
             base: if width == PointerWidth::Bits32 {
                 0x1000
             } else {
@@ -175,6 +177,10 @@ impl Guest {
 impl Host for Guest {
     fn d3d11_annotations_enabled(&self, context: InterfaceRef) -> bool {
         self.annotation_context == Some(context.id)
+    }
+
+    fn guest_thread_id(&self) -> u64 {
+        self.guest_thread
     }
 
     fn dxgi_stereo_display_modes(

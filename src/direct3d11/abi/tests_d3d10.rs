@@ -31,8 +31,7 @@ fn device10(process: &mut Process, host: &mut Guest, revision1: bool) -> u64 {
         revision1,
         text_filter: Cell::default(),
         stream_output_offsets: Cell::default(),
-        multithread: Cell::new(true),
-        thread_owner: Cell::default(),
+        thread_state: Rc::new(super::super::threading::D3d10ThreadState::new(true)),
     });
     let device = Device::with_profile(factory().enum_adapter(0).unwrap(), &Backend, profile);
     let address = host.base + 8;
@@ -196,5 +195,140 @@ fn d3d10_query_creation_publishes_predicate_identity_and_excludes_numbered_strea
             Err(Error::INVALID_ARGUMENT)
         );
         assert_eq!(memory::pointer(&host, output).unwrap(), predicate);
+    }
+}
+
+#[test]
+fn d3d10_critical_section_parks_foreign_calls_and_releases_only_at_the_outer_leave() {
+    use std::{
+        sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        },
+        task::Wake,
+    };
+
+    #[derive(Default)]
+    struct Wakes(AtomicUsize);
+    impl Wake for Wakes {
+        fn wake(self: Arc<Self>) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let mut host = Guest::new(width);
+        let mut process = Process::new(factory());
+        let device = device10(&mut process, &mut host, false);
+        let out = host.base + 64;
+        let iid = host.store(192, &Interface::D3d10Multithread.iid());
+        ready(process.invoke(&mut host, &mut Backend, device, 0, &[iid, out])).unwrap();
+        let multithread = memory::pointer(&host, out).unwrap();
+        let desc = store_words(&mut host, 128, &[16, 0, 4, 0, 0]);
+        ready(process.invoke(&mut host, &mut Backend, device, 71, &[desc, 0, out])).unwrap();
+        let child = memory::pointer(&host, out).unwrap();
+        let desc_out = host.store(256, &[0xaa; 20]);
+
+        host.guest_thread = 1;
+        for _ in 0..2 {
+            ready(process.invoke(&mut host, &mut Backend, multithread, 3, &[])).unwrap();
+        }
+        host.guest_thread = 2;
+        let blocked_device = frame(&mut host, 384, &[device], None);
+        let blocked_enter = frame(&mut host, 512, &[multithread], None);
+        let blocked_child = frame(&mut host, 640, &[child, desc_out], None);
+        let mut enter_wait = pin!(
+            process
+                .prepare_d3d10_call(&host, 3, blocked_enter)
+                .unwrap()
+                .unwrap()
+                .wait()
+        );
+        let mut child_wait = pin!(
+            process
+                .prepare_d3d10_call(&host, 12, blocked_child)
+                .unwrap()
+                .unwrap()
+                .wait()
+        );
+        let wakes = Arc::new(Wakes::default());
+        let waker = Waker::from(wakes.clone());
+        let mut context = Context::from_waker(&waker);
+        assert!(enter_wait.as_mut().poll(&mut context).is_pending());
+        assert!(child_wait.as_mut().poll(&mut context).is_pending());
+        assert!(
+            process
+                .prepare_d3d10_call(&host, 94, blocked_device)
+                .unwrap()
+                .is_some()
+        );
+        assert_eq!(
+            ready(process.invoke_frame(&mut host, &mut Backend, 12, blocked_child)),
+            Err(Error::WAS_STILL_DRAWING)
+        );
+        assert_eq!(memory::read::<20>(&host, desc_out).unwrap(), [0xaa; 20]);
+        assert_eq!(
+            ready(process.invoke(&mut host, &mut Backend, multithread, 4, &[])),
+            Err(Error::INVALID_CALL)
+        );
+
+        host.guest_thread = 1;
+        ready(process.invoke(&mut host, &mut Backend, multithread, 4, &[])).unwrap();
+        assert_eq!(wakes.0.load(Ordering::Relaxed), 0);
+        assert!(enter_wait.as_mut().poll(&mut context).is_pending());
+        assert_eq!(
+            ready(process.invoke(&mut host, &mut Backend, multithread, 5, &[0])),
+            Ok(1)
+        );
+
+        host.guest_thread = 2;
+        assert!(
+            process
+                .prepare_d3d10_call(&host, 94, blocked_device)
+                .unwrap()
+                .is_none()
+        );
+        assert!(enter_wait.as_mut().poll(&mut context).is_pending());
+        assert!(child_wait.as_mut().poll(&mut context).is_pending());
+        let before_leave = wakes.0.load(Ordering::Relaxed);
+        host.guest_thread = 1;
+        ready(process.invoke(&mut host, &mut Backend, multithread, 4, &[])).unwrap();
+        assert_eq!(wakes.0.load(Ordering::Relaxed), before_leave + 2);
+
+        host.guest_thread = 2;
+        let Poll::Ready(Ok(child_frame)) = child_wait.as_mut().poll(&mut context) else {
+            panic!("outer Leave did not release the device-child call");
+        };
+        // Rewriting another thread's x86 stack does not alter the parked arguments.
+        let untouched = host.store(288, &[0xbb; 20]);
+        frame(&mut host, 640, &[child, untouched], None);
+        ready(child_frame.resume(&mut process, &mut host, &mut Backend)).unwrap();
+        assert_eq!(
+            memory::read::<4>(&host, desc_out).unwrap(),
+            16u32.to_le_bytes()
+        );
+        assert_eq!(memory::read::<20>(&host, untouched).unwrap(), [0xbb; 20]);
+        let Poll::Ready(Ok(enter_frame)) = enter_wait.as_mut().poll(&mut context) else {
+            panic!("outer Leave did not release the competing Enter");
+        };
+        ready(enter_frame.resume(&mut process, &mut host, &mut Backend)).unwrap();
+
+        host.guest_thread = 1;
+        let teardown_frame = frame(&mut host, 512, &[multithread], None);
+        let mut retired = pin!(
+            process
+                .prepare_d3d10_call(&host, 3, teardown_frame)
+                .unwrap()
+                .unwrap()
+                .wait()
+        );
+        assert!(retired.as_mut().poll(&mut context).is_pending());
+        let before_retire = wakes.0.load(Ordering::Relaxed);
+        process.retire(&mut host);
+        assert_eq!(wakes.0.load(Ordering::Relaxed), before_retire + 1);
+        assert!(matches!(
+            retired.as_mut().poll(&mut context),
+            Poll::Ready(Err(Error::DEVICE_REMOVED))
+        ));
     }
 }

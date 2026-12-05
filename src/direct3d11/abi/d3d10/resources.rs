@@ -205,36 +205,23 @@ impl Process {
             return match slot {
                 3 => {
                     args.count(0)?;
-                    let depth = match profile.thread_owner.get() {
-                        None => 1,
-                        Some((owner, depth)) if owner == thread => {
-                            depth.checked_add(1).ok_or(Error::OUT_OF_MEMORY)?
-                        }
-                        _ => return Err(Error::INVALID_CALL),
-                    };
-                    profile.thread_owner.set(Some((thread, depth)));
+                    profile.thread_state.enter(thread)?;
                     Ok(0)
                 }
                 4 => {
                     args.count(0)?;
-                    let Some((owner, depth)) = profile.thread_owner.get() else {
-                        return Err(Error::INVALID_CALL);
-                    };
-                    if owner != thread {
-                        return Err(Error::INVALID_CALL);
-                    }
-                    profile
-                        .thread_owner
-                        .set((depth > 1).then_some((owner, depth - 1)));
+                    profile.thread_state.leave(thread)?;
                     Ok(0)
                 }
                 5 => {
                     args.count(1)?;
-                    Ok(u64::from(profile.multithread.replace(args.u32(0) != 0)))
+                    Ok(u64::from(
+                        profile.thread_state.set_protected(args.u32(0) != 0),
+                    ))
                 }
                 6 => {
                     args.count(0)?;
-                    Ok(u64::from(profile.multithread.get()))
+                    Ok(u64::from(profile.thread_state.protected()))
                 }
                 _ => Err(super::super::NO_INTERFACE),
             };

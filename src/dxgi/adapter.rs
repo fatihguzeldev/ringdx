@@ -879,7 +879,7 @@ impl Device {
         self.0.presents.borrow_mut()
     }
 
-    pub(super) fn loss(&self) -> &DeviceLoss {
+    pub(crate) fn loss(&self) -> &DeviceLoss {
         &self.0.loss
     }
 

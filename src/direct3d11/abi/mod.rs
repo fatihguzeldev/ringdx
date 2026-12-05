@@ -48,8 +48,8 @@ mod transfers;
 mod uav;
 
 pub use frame::{
-    Completion, DesktopAcquireFrame, DesktopAcquireReply, Export, Frame, KeyedAcquireFrame,
-    ReturnValue,
+    Completion, D3d10CallWait, D3d10ReadyCall, DesktopAcquireFrame, DesktopAcquireReply, Export,
+    Frame, KeyedAcquireFrame, ReturnValue,
 };
 pub use interfaces::{ContextMethod, DeviceMethod, Interface, SwapChainMethod};
 
@@ -552,9 +552,28 @@ impl Object {
 
 struct Entry {
     object: Object,
-    revision10: Option<bool>,
+    d3d10: Option<(bool, Rc<super::threading::D3d10ThreadState>)>,
     identity: Identity,
     refs: u32,
+}
+
+impl Entry {
+    fn d3d10_revision(&self) -> Option<bool> {
+        self.d3d10.as_ref().map(|(revision1, _)| *revision1)
+    }
+
+    fn d3d10_thread_lock(
+        &self,
+        host: &impl Host,
+        interface: Interface,
+        slot: u32,
+    ) -> Option<(&Rc<super::threading::D3d10ThreadState>, u64, bool)> {
+        let (_, state) = self.d3d10.as_ref()?;
+        let explicit = d3d10::explicit_lock(interface, slot)?;
+        let owner = state.owner(explicit)?;
+        let thread = host.guest_thread_id();
+        (owner != thread).then_some((state, thread, explicit))
+    }
 }
 
 pub struct Process {
@@ -615,7 +634,8 @@ impl Process {
         } else {
             interface
         };
-        let revision10 = object.d3d10_revision();
+        let d3d10 = object.d3d10_profile();
+        let revision10 = d3d10.as_ref().map(|(revision1, _)| *revision1);
         let vtable = object.vtable(requested, revision10).ok_or(NO_INTERFACE)?;
         let (identity, owner) = object.identity();
         let existing = self.identities.get(&identity).map(|record| record.id);
@@ -659,7 +679,7 @@ impl Process {
                 id,
                 Entry {
                     object,
-                    revision10,
+                    d3d10,
                     identity,
                     refs: 1,
                 },
@@ -706,9 +726,17 @@ impl Process {
     }
 
     fn object(&self, reference: InterfaceRef) -> Result<&Object> {
+        Ok(&self.entry(reference)?.object)
+    }
+
+    fn entry(&self, reference: InterfaceRef) -> Result<&Entry> {
         let entry = self.entries.get(&reference.id).ok_or(POINTER)?;
-        if entry.object.vtable(reference.interface, entry.revision10) == Some(reference.interface) {
-            Ok(&entry.object)
+        if entry
+            .object
+            .vtable(reference.interface, entry.d3d10_revision())
+            == Some(reference.interface)
+        {
+            Ok(entry)
         } else {
             Err(NO_INTERFACE)
         }
@@ -854,9 +882,15 @@ impl Process {
     ) -> Result<u64> {
         memory::span(host, address, memory::pointer_bytes(host))?;
         let reference = host.interface(address)?;
-        self.object(reference)?;
+        let entry = self.entry(reference)?;
         if slot >= reference.interface.slots() {
             return Err(NO_INTERFACE);
+        }
+        if entry
+            .d3d10_thread_lock(host, reference.interface, slot)
+            .is_some()
+        {
+            return Err(Error::WAS_STILL_DRAWING);
         }
         let args = memory::Arguments::new(arguments);
         match slot {
@@ -865,8 +899,8 @@ impl Process {
                 let pointer = memory::pointer_bytes(host);
                 memory::validate_output(host, args[1], pointer)?;
                 let iid = Interface::from_iid(&memory::read(host, args[0])?);
-                let object = self.object(reference)?;
-                let revision10 = self.entries[&reference.id].revision10;
+                let revision10 = entry.d3d10_revision();
+                let object = &entry.object;
                 if let Some(iid) = iid.filter(|iid| object.vtable(*iid, revision10).is_some()) {
                     self.output(host, args[1], object.clone(), iid)?;
                     return Ok(0);
@@ -890,7 +924,7 @@ impl Process {
                 if let Some(operation) = private_data::Operation::slot(reference.interface, slot) {
                     return self.private_data(host, reference, operation, args);
                 }
-                let object = self.object(reference)?.clone();
+                let object = entry.object.clone();
                 let result = self
                     .invoke_method(host, renderer, reference, object, slot, args)
                     .await;

@@ -34,6 +34,7 @@ pub use offering::{OfferPriority, OfferResource};
 pub mod queries;
 mod resources;
 mod revision1;
+mod threading;
 pub use revision1::{ContextInterface, DeviceContextState};
 mod sampler;
 mod shader;

@@ -2,9 +2,10 @@ use super::{
     Device, Error, FeatureLevel, ImmediateContext, Result,
     features::{counted_query_support, qualify_with_formats},
     queries::FormatSupport,
+    threading::D3d10ThreadState,
 };
 use crate::{dxgi, graphics::Renderer};
-use std::cell::Cell;
+use std::{cell::Cell, rc::Rc};
 
 pub const SDK_VERSION: u32 = 7;
 
@@ -144,8 +145,7 @@ pub(super) struct D3d10Profile {
     pub(super) revision1: bool,
     pub(super) text_filter: Cell<[u32; 2]>,
     pub(super) stream_output_offsets: Cell<[u32; 4]>,
-    pub(super) multithread: Cell<bool>,
-    pub(super) thread_owner: Cell<Option<(u64, u32)>>,
+    pub(super) thread_state: Rc<D3d10ThreadState>,
 }
 
 #[derive(Default)]
@@ -283,8 +283,9 @@ pub(super) async fn create_d3d10_device(
         revision1,
         text_filter: Cell::new([0; 2]),
         stream_output_offsets: Cell::default(),
-        multithread: Cell::new(flags & CREATE_DEVICE_SINGLETHREADED == 0),
-        thread_owner: Cell::new(None),
+        thread_state: Rc::new(D3d10ThreadState::new(
+            flags & CREATE_DEVICE_SINGLETHREADED == 0,
+        )),
     });
     prepared
         .finish_with_swap_chain(renderer, outputs, swap_chain)

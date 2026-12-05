@@ -67,7 +67,7 @@ impl AttachmentArena {
             .map_err(|_| RenderError::OutOfMemory)?;
         let mut total = 0u32;
         for source in sources {
-            let first = source.surface.slab_at(0);
+            let first = source.surface.slabs().next().unwrap();
             let last = source.surface.slabs().last().unwrap();
             if source.rows.start >= source.rows.end || source.rows.end > last.first_row + last.rows
             {

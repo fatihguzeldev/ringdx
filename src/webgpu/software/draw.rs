@@ -1430,6 +1430,7 @@ impl AttachmentWords {
 }
 
 struct ColorTarget<'a> {
+    image: &'a Image,
     native: Option<super::native::Color<'a>>,
     words: AttachmentWords,
     row_bytes: u64,
@@ -1596,14 +1597,18 @@ impl Renderer {
             let (Some(image), Some(layout), 1..=u8::MAX) = (image, layout, mask) else {
                 continue;
             };
-            let native = if self.uses_packed_samples(image) {
+            let tiled = image.tiled_resource().is_some();
+            let native = if tiled || self.uses_packed_samples(image) {
                 None
             } else {
                 Some(self.software_native_color(image)?)
             };
-            let words = match &native {
-                Some(native) => AttachmentWords(native.packed.clone()),
-                None => AttachmentWords(self.packed_surface(image)?),
+            let words = if let Some(native) = &native {
+                AttachmentWords(native.packed.clone())
+            } else if tiled {
+                AttachmentWords(self.tiled_packed_surface(image, scissor)?)
+            } else {
+                AttachmentWords(self.packed_surface(image)?)
             };
             let bytes = u64::from(image.width())
                 * u64::from(image.sample_count())
@@ -1613,6 +1618,7 @@ impl Renderer {
             let target = (
                 slot,
                 ColorTarget {
+                    image,
                     native,
                     words,
                     row_bytes: bytes,
@@ -1702,7 +1708,7 @@ impl Renderer {
                 ..*draw
             };
             let colors = self.software_color_bindings(&bindings, layouts, scissor, false, false)?;
-            let (depth, depth_words) = self.software_depth_binding(bindings.depth)?;
+            let (depth, depth_words) = self.software_depth_binding(bindings.depth, scissor)?;
             layers.push(OrderedLayer {
                 colors,
                 depth,
@@ -1758,7 +1764,14 @@ impl Renderer {
     fn software_depth_binding<'a>(
         &mut self,
         depth: Option<&'a Image>,
+        scissor: Rect,
     ) -> Result<(Option<native_depth::Depth<'a>>, Option<AttachmentWords>)> {
+        if let Some(image) = depth.filter(|image| image.tiled_resource().is_some()) {
+            return Ok((
+                None,
+                Some(AttachmentWords(self.tiled_packed_surface(image, scissor)?)),
+            ));
+        }
         let native = match depth {
             Some(image) if !self.uses_packed_samples(image) => {
                 Some(self.software_native_depth(image)?)
@@ -2253,7 +2266,10 @@ impl Renderer {
             {
                 return Err(RenderError::InvalidCall);
             }
-            if !self.uses_packed_samples(image) && !self.can_bridge_color(image) {
+            if image.tiled_resource().is_none()
+                && !self.uses_packed_samples(image)
+                && !self.can_bridge_color(image)
+            {
                 return Err(RenderError::Unsupported);
             }
             color_layouts[slot] = Some(layout);
@@ -2331,7 +2347,7 @@ impl Renderer {
             shared_depth,
             ordered_layers == 1,
         )?;
-        let (native_depth, depth) = self.software_depth_binding(draw.depth)?;
+        let (native_depth, depth) = self.software_depth_binding(draw.depth, scissor)?;
         let stencil_write = draw
             .raster
             .stencil
@@ -2956,6 +2972,26 @@ impl Renderer {
         if let Some(typed) = typed {
             typed.copy_in_ordered(&mut encoder, self);
         }
+        let mut tile_transfers = super::tiled_attachment::AttachmentTransfers::new(scissor);
+        let depth_writes = draw.raster.depth_write || stencil_write;
+        for (_, color) in colors.targets() {
+            tile_transfers.add(color.image, &color.words.0, true);
+        }
+        if let (Some(image), Some(depth)) = (draw.depth, &depth) {
+            tile_transfers.add(image, &depth.0, depth_writes);
+        }
+        if let Some(ordered) = &ordered_attachments {
+            for (index, layer) in ordered.layers.iter().enumerate() {
+                for (_, color) in layer.colors.targets() {
+                    tile_transfers.add(color.image, &color.words.0, true);
+                }
+                let depth_image = draw.render_layers.select(index as u32 + 1).depth;
+                if let (Some(image), Some(depth)) = (depth_image, &layer.depth_words) {
+                    tile_transfers.add(image, &depth.0, depth_writes);
+                }
+            }
+        }
+        tile_transfers.gather(self, &mut encoder)?;
         colors.read(&mut self.software.native, &self.device, &mut encoder);
         if let Some(native) = &native_depth {
             native.read(&mut self.software.native_depth, &self.device, &mut encoder);
@@ -3350,7 +3386,9 @@ impl Renderer {
         if let Some(typed) = typed {
             typed.copy_out(&mut encoder);
         }
+        tile_transfers.scatter(self, &mut encoder, draw.predicate)?;
         self.queue.submit([encoder.finish()]);
+        tile_transfers.publish(self);
         self.publish_inline_arena(pending_arena);
         for memory in stream_writes {
             self.mark_buffer_memory_written(&memory);
@@ -3371,7 +3409,7 @@ impl Renderer {
             self.release_compute_bindings(&capture.shader);
         }
         for image in draw.attachments() {
-            if self.uses_packed_samples(image) {
+            if image.tiled_resource().is_some() || self.uses_packed_samples(image) {
                 image.mark_gpu_write();
             } else {
                 self.mark(image);

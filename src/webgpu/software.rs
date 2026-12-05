@@ -21,6 +21,7 @@ mod native_depth;
 mod region;
 pub(super) use region::regions_bounds;
 mod sample_planes;
+mod tiled_attachment;
 
 const SAMPLES: u32 = 8;
 const RASTER: &str = concat!(
@@ -59,6 +60,14 @@ pub(super) struct State {
     native: native::State,
     native_depth: native_depth::State,
     depth_view: depth_view::State,
+    tiled_transfer: [Option<wgpu::ComputePipeline>; 2],
+    tiled_scratch: HashMap<u64, TiledScratch>,
+}
+
+struct TiledScratch {
+    owner: WeakImage,
+    packed: Rc<PackedSurface>,
+    rows: std::ops::Range<u32>,
 }
 
 pub(super) struct Surface {
@@ -84,7 +93,7 @@ impl PackedSurface {
     }
 
     pub(super) fn slab_at(&self, row: u32) -> &SampleSlab {
-        let index = row / self.first.rows;
+        let index = (row - self.first.first_row) / self.first.rows;
         let slab = if index == 0 {
             &self.first
         } else {
@@ -247,6 +256,8 @@ impl State {
         self.sampled.prune();
         self.surfaces
             .retain(|_, surface| surface.owner.upgrade().is_some());
+        self.tiled_scratch
+            .retain(|_, scratch| scratch.owner.upgrade().is_some());
     }
 }
 
@@ -330,20 +341,65 @@ impl Renderer {
         })
     }
 
+    fn tiled_packed_surface(
+        &mut self,
+        image: &Image,
+        rect: crate::graphics::Rect,
+    ) -> Result<Rc<PackedSurface>> {
+        if !format_supported(image.format()) || rect.bottom <= rect.top {
+            return Err(RenderError::Unsupported);
+        }
+        if image.leased() {
+            return Err(RenderError::WouldBlock);
+        }
+        let rows = rect.top..rect.bottom;
+        if let Some(scratch) = self.software.tiled_scratch.get(&image.id())
+            && scratch.rows.start <= rows.start
+            && scratch.rows.end >= rows.end
+        {
+            return Ok(scratch.packed.clone());
+        }
+        let packed = self.allocate_packed_rows(image, 0, rows.clone())?;
+        self.software.prune();
+        self.software
+            .tiled_scratch
+            .try_reserve(1)
+            .map_err(|_| RenderError::OutOfMemory)?;
+        self.software.tiled_scratch.insert(
+            image.id(),
+            TiledScratch {
+                owner: image.downgrade(),
+                packed: packed.clone(),
+                rows,
+            },
+        );
+        Ok(packed)
+    }
+
     fn allocate_packed_surface(
         &self,
         image: &Image,
         staging_pitch: u32,
     ) -> Result<Rc<PackedSurface>> {
+        self.allocate_packed_rows(image, staging_pitch, 0..image.height())
+    }
+
+    fn allocate_packed_rows(
+        &self,
+        image: &Image,
+        staging_pitch: u32,
+        rows: std::ops::Range<u32>,
+    ) -> Result<Rc<PackedSurface>> {
         let row_size = packed_row_size(image);
-        let rows_per_slab = u64::from(image.height())
+        let count = rows.end - rows.start;
+        let rows_per_slab = u64::from(count)
             .min(self.packed_storage_limit() / row_size.max(u64::from(staging_pitch)))
             as u32;
         if rows_per_slab == 0 {
             return Err(RenderError::OutOfMemory);
         }
         let allocate = |first_row: u32| {
-            let rows = (image.height() - first_row).min(rows_per_slab);
+            let rows = (rows.end - first_row).min(rows_per_slab);
             SampleSlab {
                 first_row,
                 rows,
@@ -351,11 +407,11 @@ impl Renderer {
             }
         };
         let mut rest = Vec::new();
-        rest.try_reserve_exact(image.height().div_ceil(rows_per_slab) as usize - 1)
+        rest.try_reserve_exact(count.div_ceil(rows_per_slab) as usize - 1)
             .map_err(|_| RenderError::OutOfMemory)?;
-        let first = allocate(0);
+        let first = allocate(rows.start);
         rest.extend(
-            (rows_per_slab..image.height())
+            (rows.start + rows_per_slab..rows.end)
                 .step_by(rows_per_slab as usize)
                 .map(allocate),
         );

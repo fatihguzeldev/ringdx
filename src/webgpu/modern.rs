@@ -474,6 +474,9 @@ impl Renderer {
             && !draw.pipeline.writes_coverage()
             && draw.targets[0].is_none();
         first_attachment.is_none()
+            || draw
+                .attachments()
+                .any(|image| image.tiled_resource().is_some())
             || draw.pipeline.selects_viewport()
             || draw.tessellation.is_none()
                 && draw.geometry.is_none()

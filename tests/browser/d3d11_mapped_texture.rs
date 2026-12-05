@@ -50,7 +50,7 @@ impl Probe {
             let check = DeviceMethod::CheckFeatureSupport as u32;
             call!(base, check, &[u64::from(FEATURE_D3D11_OPTIONS1), 256, 16]);
             call!(base, check, &[u64::from(FEATURE_D3D11_OPTIONS2), 272, 32]);
-            if host.memory[256..264] != bytemuck::bytes_of(&[3u32, 1])
+            if &host.memory[256..264] != bytemuck::bytes_of(&[3u32, 1])
                 || host.memory[288..292] != 3u32.to_le_bytes()
             {
                 return Err(js(format!(
@@ -75,7 +75,7 @@ impl Probe {
             let device = host.pointer(64).map_err(js)?;
             call!(device, 53, &[28, 4, 1, 368]);
             call!(device, 53, &[28, 8, 1, 372]);
-            if host.memory[368..376] != bytemuck::bytes_of(&[1u32, 0]) {
+            if &host.memory[368..376] != bytemuck::bytes_of(&[1u32, 0]) {
                 return Err(js(
                     "Guest tiled quality level query did not distinguish 4x and 8x",
                 ));
@@ -87,8 +87,8 @@ impl Probe {
             host.words(452, &[1]);
             call!(device, 52, &[volume, 456, 464, 480, 452, 0, 496]);
             if host.memory[456..460] != 4u32.to_le_bytes()
-                || host.memory[480..492] != bytemuck::bytes_of(&[32u32, 32, 16])
-                || host.memory[496..504] != bytemuck::bytes_of(&[2u32, 0x0002_0001])
+                || &host.memory[480..492] != bytemuck::bytes_of(&[32u32, 32, 16])
+                || &host.memory[496..504] != bytemuck::bytes_of(&[2u32, 0x0002_0001])
             {
                 return Err(js(format!(
                     "Guest volume tiling layout differs for {width:?}"

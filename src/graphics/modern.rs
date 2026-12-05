@@ -1194,6 +1194,7 @@ pub enum LineRasterization {
     Quadrilateral,
 }
 
+#[derive(Clone)]
 pub struct Predicate {
     pub(crate) scope: BufferMemory,
     pub(crate) value: bool,
@@ -1203,6 +1204,13 @@ pub struct Predicate {
 impl Predicate {
     pub fn gpu_scope(&self) -> (&BufferMemory, bool) {
         (&self.scope, self.value)
+    }
+
+    pub(crate) fn inverted(&self) -> Self {
+        Self {
+            value: !self.value,
+            ..self.clone()
+        }
     }
 
     pub(crate) fn when_known(

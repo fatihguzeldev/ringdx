@@ -1,8 +1,12 @@
-use super::{Renderer, Result, predication::Arguments};
+use super::{
+    Renderer, Result,
+    predication::Arguments,
+    tiled::{TileGuard, TileGuards},
+};
 use crate::graphics::{
     RenderError,
     modern::{BufferMemory, Predicate, WeakBufferMemory},
-    tiled::{TILE_BYTES, TileBufferCopy},
+    tiled::{TILE_BYTES, TileAccesses, TileBufferCopy},
 };
 use std::collections::{HashMap, HashSet};
 use wgpu::util::DeviceExt;
@@ -234,10 +238,19 @@ impl Renderer {
                 });
             let mut written = HashMap::new();
             let mut offset = range.start;
+            let mut guards = TileGuards::default();
             while offset < range.end {
                 let start = offset % TILE_BYTES;
                 let size = (TILE_BYTES - start).min(range.end - offset);
-                if let Some(page) = tiles.page(offset / TILE_BYTES) {
+                for access in tiles.accesses(offset / TILE_BYTES) {
+                    let Some(page) = access.memory else {
+                        continue;
+                    };
+                    let guard =
+                        guards.evaluate(self, predicate.into_iter().chain(&access.predicates))?;
+                    if matches!(guard, TileGuard::Skip) {
+                        continue;
+                    }
                     let buffer = self.realize_buffer_memory(&page)?;
                     let mut words = [0; 4];
                     words[..pattern.len()].copy_from_slice(pattern);
@@ -248,7 +261,7 @@ impl Renderer {
                         &buffer,
                         start..start + size,
                         &words[..pattern.len()],
-                        predicate,
+                        guard.predicate(),
                     )?;
                     written.insert(page.id(), page);
                 }
@@ -460,37 +473,39 @@ impl Renderer {
             let from = source_start + copied;
             let to = destination_start + copied;
             let mut bytes = size - copied;
-            let (destination, destination_offset) =
-                if let Some(tiles) = destination.tiled_resource() {
-                    let offset = to % TILE_BYTES;
-                    bytes = bytes.min(TILE_BYTES - offset);
-                    (tiles.page(to / TILE_BYTES), offset)
+            let accesses = |memory: &BufferMemory, offset: u32, bytes: &mut u32| {
+                if let Some(tiles) = memory.tiled_resource() {
+                    let in_tile = offset % TILE_BYTES;
+                    *bytes = (*bytes).min(TILE_BYTES - in_tile);
+                    (tiles.accesses(offset / TILE_BYTES), in_tile)
                 } else {
-                    (Some(destination.clone()), to)
-                };
-            let (source, source_offset) = if let Some(tiles) = source.tiled_resource() {
-                let offset = from % TILE_BYTES;
-                bytes = bytes.min(TILE_BYTES - offset);
-                (
-                    tiles
-                        .page(from / TILE_BYTES)
-                        .unwrap_or_else(|| zero.clone()),
-                    offset,
-                )
-            } else {
-                (source.clone(), from)
+                    (TileAccesses::Single(Some(memory.clone())), offset)
+                }
             };
-            if let Some(destination) = destination {
+            let (input, source_offset) = accesses(source, from, &mut bytes);
+            let (output, destination_offset) = accesses(destination, to, &mut bytes);
+            for destination in output {
+                let Some(memory) = destination.memory else {
+                    continue;
+                };
                 copies
-                    .try_reserve(1)
+                    .try_reserve(input.len())
                     .map_err(|_| RenderError::OutOfMemory)?;
-                copies.push(TileBufferCopy {
-                    source,
-                    destination,
-                    source_offset,
-                    destination_offset,
-                    size: bytes,
-                });
+                for source in input.iter() {
+                    copies.push(TileBufferCopy {
+                        source: source.memory.unwrap_or_else(|| zero.clone()),
+                        destination: memory.clone(),
+                        source_offset,
+                        destination_offset,
+                        size: bytes,
+                        predicates: source
+                            .predicates
+                            .iter()
+                            .chain(&destination.predicates)
+                            .cloned()
+                            .collect(),
+                    });
+                }
             }
             copied += bytes;
         }
@@ -511,6 +526,7 @@ impl Renderer {
             check?;
         }
         let mut prepared = Vec::new();
+        let mut guards = TileGuards::default();
         prepared
             .try_reserve_exact(copies.len())
             .map_err(|_| RenderError::OutOfMemory)?;
@@ -532,9 +548,13 @@ impl Renderer {
                 && (copy.source.id() != copy.destination.id()
                     || copy.source_offset != copy.destination_offset)
             {
+                let guard = guards.evaluate(self, predicate.into_iter().chain(&copy.predicates))?;
+                if matches!(guard, TileGuard::Skip) {
+                    continue;
+                }
                 let source = self.realize_buffer_memory(&copy.source)?;
                 let destination = self.realize_buffer_memory(&copy.destination)?;
-                prepared.push((copy, source, destination));
+                prepared.push((copy, source, destination, guard));
             }
         }
         if prepared.is_empty() {
@@ -546,7 +566,8 @@ impl Renderer {
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("Direct3D tiled buffer transfer"),
             });
-        for (copy, source, destination) in &prepared {
+        for (copy, source, destination, guard) in &prepared {
+            let predicate = guard.predicate();
             let mut input = (source, copy.source_offset);
             let scratch;
             if copy.source.id() == copy.destination.id() {
@@ -589,7 +610,7 @@ impl Renderer {
         }
         self.queue.submit([encoder.finish()]);
         let mut written = HashSet::new();
-        for (copy, _, _) in prepared {
+        for (copy, _, _, _) in prepared {
             if written.insert(copy.destination.id()) {
                 self.mark_buffer_memory_written(&copy.destination);
             }

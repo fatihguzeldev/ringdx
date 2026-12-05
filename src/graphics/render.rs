@@ -1057,25 +1057,20 @@ pub trait Renderer {
         copies: &[super::tiled::TileBufferCopy],
         predicate: Option<&super::modern::Predicate>,
     ) -> Result<(), RenderError> {
-        for copy in copies {
-            if let Some(predicate) = predicate {
-                self.copy_modern_buffer_predicated(
-                    &copy.source,
-                    copy.source_offset,
-                    &copy.destination,
-                    copy.destination_offset,
-                    copy.size,
-                    predicate,
-                )?;
-            } else {
-                self.copy_modern_buffer(
-                    &copy.source,
-                    copy.source_offset,
-                    &copy.destination,
-                    copy.destination_offset,
-                    copy.size,
-                )?;
+        'copy: for copy in copies {
+            for test in predicate.into_iter().chain(&copy.predicates) {
+                match test.known_passes().ok_or(RenderError::Unsupported)?? {
+                    true => {}
+                    false => continue 'copy,
+                }
             }
+            self.copy_modern_buffer(
+                &copy.source,
+                copy.source_offset,
+                &copy.destination,
+                copy.destination_offset,
+                copy.size,
+            )?;
         }
         Ok(())
     }

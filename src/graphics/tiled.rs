@@ -1,6 +1,8 @@
 use super::{PixelFormat, modern::TextureDimension};
 
 mod mapping;
+#[cfg(target_arch = "wasm32")]
+pub(crate) use mapping::TileAccesses;
 pub(crate) use mapping::{TileMemory, TilePool};
 pub use mapping::{TileRange, TileRangeKind};
 
@@ -26,6 +28,7 @@ pub struct TileBufferCopy {
     pub source_offset: u32,
     pub destination_offset: u32,
     pub size: u32,
+    pub predicates: Vec<super::modern::Predicate>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

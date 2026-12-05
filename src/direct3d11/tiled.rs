@@ -392,7 +392,20 @@ impl ImmediateContext {
     ) -> Result<()> {
         self.0.dxgi_device().check_renderer(renderer)?;
         command.validate_device(&self.0)?;
-        let predicate = self.active_predication()?;
+        let predicate = if matches!(
+            command,
+            TileCommand::ResizePool { .. } | TileCommand::Barrier { .. }
+        ) {
+            None
+        } else {
+            let active = self.active_predication()?;
+            match active.as_ref().and_then(Predicate::known_passes) {
+                Some(Ok(false)) => return Ok(()),
+                Some(Err(error)) => return Err(self.0.render_error(error)),
+                Some(Ok(true)) => None,
+                None => active,
+            }
+        };
         match command {
             TileCommand::UpdateMappings {
                 resource,
@@ -401,9 +414,6 @@ impl ImmediateContext {
                 ranges,
                 ..
             } => {
-                if !known_mapping_predicate(predicate.as_ref())? {
-                    return Ok(());
-                }
                 let memory = check_tiled_resource(&self.0, resource)?;
                 let mut prepared = Vec::new();
                 prepared
@@ -420,7 +430,7 @@ impl ImmediateContext {
                     .submit_pending()
                     .map_err(|e| self.0.render_error(e))?;
                 memory
-                    .update(pool.as_ref(), prepared, ranges)
+                    .update(pool.as_ref(), prepared, ranges, predicate.as_ref())
                     .map_err(|e| self.0.render_error(e))?;
             }
             TileCommand::CopyMappings {
@@ -431,9 +441,6 @@ impl ImmediateContext {
                 region,
                 ..
             } => {
-                if !known_mapping_predicate(predicate.as_ref())? {
-                    return Ok(());
-                }
                 let destination = check_tiled_resource(&self.0, destination)?;
                 let source = check_tiled_resource(&self.0, source)?;
                 let to = indices(&destination, *destination_start, *region, true)?;
@@ -442,7 +449,7 @@ impl ImmediateContext {
                     .submit_pending()
                     .map_err(|e| self.0.render_error(e))?;
                 destination
-                    .copy_mappings(to, &source, from)
+                    .copy_mappings(to, &source, from, predicate.as_ref())
                     .map_err(|e| self.0.render_error(e))?;
             }
             TileCommand::CopyTiles {
@@ -468,26 +475,33 @@ impl ImmediateContext {
                 for (index, tile) in tiles.enumerate() {
                     let offset = u32::try_from(*buffer_offset + tile_bytes(index)?)
                         .map_err(|_| Error::INVALID_ARGUMENT)?;
-                    let ((source, source_offset), (destination, destination_offset)) =
-                        match direction {
-                            TileCopyDirection::BufferToTiles => {
-                                let Some(page) = memory.page(tile) else {
-                                    continue;
-                                };
-                                ((linear.clone(), offset), (page, 0))
-                            }
-                            TileCopyDirection::TilesToBuffer => (
-                                (memory.page(tile).unwrap_or_else(|| zero.clone()), 0),
-                                (linear.clone(), offset),
-                            ),
-                        };
-                    copies.push(TileBufferCopy {
-                        source,
-                        source_offset,
-                        destination,
-                        destination_offset,
-                        size: TILE_BYTES,
-                    });
+                    let accesses = memory.accesses(tile);
+                    copies
+                        .try_reserve(accesses.len())
+                        .map_err(|_| Error::OUT_OF_MEMORY)?;
+                    for access in accesses {
+                        let ((source, source_offset), (destination, destination_offset)) =
+                            match direction {
+                                TileCopyDirection::BufferToTiles => {
+                                    let Some(page) = access.memory else {
+                                        continue;
+                                    };
+                                    ((linear.clone(), offset), (page, 0))
+                                }
+                                TileCopyDirection::TilesToBuffer => (
+                                    (access.memory.unwrap_or_else(|| zero.clone()), 0),
+                                    (linear.clone(), offset),
+                                ),
+                            };
+                        copies.push(TileBufferCopy {
+                            source,
+                            source_offset,
+                            destination,
+                            destination_offset,
+                            size: TILE_BYTES,
+                            predicates: access.predicates,
+                        });
+                    }
                 }
                 renderer
                     .copy_tile_buffers(&copies, predicate.as_ref())
@@ -517,14 +531,21 @@ impl ImmediateContext {
                         .take(chunk.len() / TILE_BYTES as usize)
                         .enumerate()
                     {
-                        if let Some(page) = memory.page(tile) {
-                            copies.push(TileBufferCopy {
-                                source: source.clone(),
-                                source_offset: index as u32 * TILE_BYTES,
-                                destination: page,
-                                destination_offset: 0,
-                                size: TILE_BYTES,
-                            });
+                        let accesses = memory.accesses(tile);
+                        copies
+                            .try_reserve(accesses.len())
+                            .map_err(|_| Error::OUT_OF_MEMORY)?;
+                        for access in accesses {
+                            if let Some(page) = access.memory {
+                                copies.push(TileBufferCopy {
+                                    source: source.clone(),
+                                    source_offset: index as u32 * TILE_BYTES,
+                                    destination: page,
+                                    destination_offset: 0,
+                                    size: TILE_BYTES,
+                                    predicates: access.predicates,
+                                });
+                            }
                         }
                     }
                     renderer
@@ -544,15 +565,5 @@ impl ImmediateContext {
                 .map_err(|e| self.0.render_error(e))?,
         }
         Ok(())
-    }
-}
-
-fn known_mapping_predicate(predicate: Option<&Predicate>) -> Result<bool> {
-    match predicate {
-        Some(predicate) => predicate
-            .known_passes()
-            .ok_or(Error::UNSUPPORTED)?
-            .map_err(|_| Error::DEVICE_REMOVED),
-        None => Ok(true),
     }
 }

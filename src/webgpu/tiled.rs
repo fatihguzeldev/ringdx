@@ -1,8 +1,8 @@
-use super::{Renderer, Resident, Result};
+use super::{Renderer, Resident, Result, predication::Arguments};
 use crate::graphics::{
-    Image, Rect, RenderError,
+    GpuPredicate, Image, Rect, RenderError,
     modern::{BufferMemory, Predicate},
-    tiled::{TILE_BYTES, TileBufferCopy, TileImage},
+    tiled::{TILE_BYTES, TileAccesses, TileBufferCopy, TileImage},
 };
 use std::{collections::HashMap, rc::Rc};
 
@@ -13,13 +13,111 @@ enum Endpoint {
 
 enum Row {
     Page {
-        memory: Option<BufferMemory>,
+        accesses: TileAccesses,
         offset: u32,
     },
     Texture {
         texture: wgpu::Texture,
         origin: wgpu::Origin3d,
     },
+}
+
+#[derive(Default)]
+pub(super) struct TileGuards {
+    combined: HashMap<Vec<(u64, bool)>, Predicate>,
+}
+
+pub(super) enum TileGuard {
+    Skip,
+    Always,
+    Test(Predicate),
+}
+
+impl TileGuard {
+    pub(super) fn predicate(&self) -> Option<&Predicate> {
+        match self {
+            Self::Test(predicate) => Some(predicate),
+            Self::Skip | Self::Always => None,
+        }
+    }
+}
+
+impl TileGuards {
+    pub(super) fn evaluate<'a>(
+        &mut self,
+        renderer: &mut Renderer,
+        tests: impl Iterator<Item = &'a Predicate>,
+    ) -> Result<TileGuard> {
+        let mut first = None;
+        let mut others = Vec::new();
+        for test in tests {
+            match test.known_passes() {
+                Some(Ok(false)) => return Ok(TileGuard::Skip),
+                Some(Err(error)) => return Err(error),
+                Some(Ok(true)) => continue,
+                None => {}
+            }
+            let (scope, sense) = test.gpu_scope();
+            let key = (scope.id(), sense);
+            if first.is_none() {
+                first = Some((key, test));
+                continue;
+            }
+            if let Some(((id, expected), _)) = first
+                .iter()
+                .chain(&others)
+                .find(|((id, _), _)| *id == key.0)
+            {
+                debug_assert_eq!(*id, key.0);
+                if *expected != sense {
+                    return Ok(TileGuard::Skip);
+                }
+                continue;
+            }
+            others
+                .try_reserve(1)
+                .map_err(|_| RenderError::OutOfMemory)?;
+            others.push((key, test));
+        }
+        let Some(first) = first else {
+            return Ok(TileGuard::Always);
+        };
+        if others.is_empty() {
+            return Ok(TileGuard::Test(first.1.clone()));
+        }
+        others
+            .try_reserve(1)
+            .map_err(|_| RenderError::OutOfMemory)?;
+        others.push(first);
+        others.sort_unstable_by_key(|&(key, _)| key);
+        let key: Vec<_> = others.iter().map(|&(key, _)| key).collect();
+        if let Some(combined) = self.combined.get(&key) {
+            return Ok(TileGuard::Test(combined.clone()));
+        }
+        let mut pending = others.into_iter();
+        let (_, first) = pending.next().unwrap();
+        let mut guarded = renderer.guard_arguments(first, Arguments::Direct(&[1]))?;
+        for (_, test) in pending {
+            guarded = renderer.guard_arguments(
+                test,
+                Arguments::Indirect {
+                    buffer: &guarded,
+                    offset: 0,
+                    count: 1,
+                },
+            )?;
+        }
+        self.combined
+            .try_reserve(1)
+            .map_err(|_| RenderError::OutOfMemory)?;
+        let predicate = Predicate {
+            scope: renderer.adopt_buffer_memory(guarded, 4)?,
+            value: false,
+            result: GpuPredicate::default(),
+        };
+        self.combined.insert(key, predicate.clone());
+        Ok(TileGuard::Test(predicate))
+    }
 }
 
 impl Endpoint {
@@ -33,7 +131,7 @@ impl Endpoint {
                     .ok_or(RenderError::InvalidCall)?;
                 Ok((
                     Row::Page {
-                        memory: image.memory.page(tile),
+                        accesses: image.memory.accesses(tile),
                         offset,
                     },
                     width.min(max_width),
@@ -116,6 +214,7 @@ impl Renderer {
         let mut written = HashMap::new();
         let mut tile_copies = Vec::new();
         let mut scratch = None;
+        let mut guards = TileGuards::default();
         for y in (0..height).step_by(block as usize) {
             let mut x = 0;
             while x < width {
@@ -129,85 +228,111 @@ impl Renderer {
                 };
                 let copy_bytes = row_width.div_ceil(block) * bytes;
                 match (from, to) {
-                    (_, Row::Page { memory: None, .. }) => {}
                     (
-                        Row::Page { memory, offset },
+                        Row::Page { accesses, offset },
                         Row::Page {
-                            memory: Some(destination),
+                            accesses: output,
                             offset: to,
                         },
                     ) => {
-                        tile_copies
-                            .try_reserve(1)
-                            .map_err(|_| RenderError::OutOfMemory)?;
-                        tile_copies.push(TileBufferCopy {
-                            source: memory.unwrap_or_else(|| zero.clone()),
-                            source_offset: offset,
-                            destination,
-                            destination_offset: to,
-                            size: copy_bytes,
-                        });
-                    }
-                    (Row::Page { memory, offset }, Row::Texture { texture, origin }) => {
-                        let source =
-                            self.realize_buffer_memory(&memory.unwrap_or_else(|| zero.clone()))?;
-                        if let Some(predicate) = predicate {
-                            let scratch = scratch.get_or_insert_with(|| self.tiled_copy_scratch());
-                            encoder.copy_texture_to_buffer(
-                                texture_info(&texture, origin),
-                                buffer_info(scratch, 0),
-                                texture_extent,
-                            );
-                            self.encode_unaligned_buffer_copy(
-                                &mut encoder,
-                                (&source, offset),
-                                (scratch, 0),
-                                copy_bytes,
-                                Some(predicate),
-                            )?;
-                            encoder.copy_buffer_to_texture(
-                                buffer_info(scratch, 0),
-                                texture_info(&texture, origin),
-                                texture_extent,
-                            );
-                        } else {
-                            encoder.copy_buffer_to_texture(
-                                buffer_info(&source, offset),
-                                texture_info(&texture, origin),
-                                texture_extent,
-                            );
+                        for destination in output {
+                            let Some(memory) = destination.memory else {
+                                continue;
+                            };
+                            tile_copies
+                                .try_reserve(accesses.len())
+                                .map_err(|_| RenderError::OutOfMemory)?;
+                            for source in accesses.iter() {
+                                tile_copies.push(TileBufferCopy {
+                                    source: source.memory.unwrap_or_else(|| zero.clone()),
+                                    source_offset: offset,
+                                    destination: memory.clone(),
+                                    destination_offset: to,
+                                    size: copy_bytes,
+                                    predicates: source
+                                        .predicates
+                                        .iter()
+                                        .chain(&destination.predicates)
+                                        .cloned()
+                                        .collect(),
+                                });
+                            }
                         }
                     }
-                    (
-                        Row::Texture { texture, origin },
-                        Row::Page {
-                            memory: Some(memory),
-                            offset,
-                        },
-                    ) => {
-                        let destination = self.realize_buffer_memory(&memory)?;
-                        if let Some(predicate) = predicate {
-                            let scratch = scratch.get_or_insert_with(|| self.tiled_copy_scratch());
-                            encoder.copy_texture_to_buffer(
-                                texture_info(&texture, origin),
-                                buffer_info(scratch, 0),
-                                texture_extent,
-                            );
-                            self.encode_unaligned_buffer_copy(
-                                &mut encoder,
-                                (scratch, 0),
-                                (&destination, offset),
-                                copy_bytes,
-                                Some(predicate),
+                    (Row::Page { accesses, offset }, Row::Texture { texture, origin }) => {
+                        for access in accesses {
+                            let guard = guards
+                                .evaluate(self, predicate.into_iter().chain(&access.predicates))?;
+                            if matches!(guard, TileGuard::Skip) {
+                                continue;
+                            }
+                            let source = self.realize_buffer_memory(
+                                &access.memory.unwrap_or_else(|| zero.clone()),
                             )?;
-                        } else {
-                            encoder.copy_texture_to_buffer(
-                                texture_info(&texture, origin),
-                                buffer_info(&destination, offset),
-                                texture_extent,
-                            );
+                            if let Some(predicate) = guard.predicate() {
+                                let scratch =
+                                    scratch.get_or_insert_with(|| self.tiled_copy_scratch());
+                                encoder.copy_texture_to_buffer(
+                                    texture_info(&texture, origin),
+                                    buffer_info(scratch, 0),
+                                    texture_extent,
+                                );
+                                self.encode_unaligned_buffer_copy(
+                                    &mut encoder,
+                                    (&source, offset),
+                                    (scratch, 0),
+                                    copy_bytes,
+                                    Some(predicate),
+                                )?;
+                                encoder.copy_buffer_to_texture(
+                                    buffer_info(scratch, 0),
+                                    texture_info(&texture, origin),
+                                    texture_extent,
+                                );
+                            } else {
+                                encoder.copy_buffer_to_texture(
+                                    buffer_info(&source, offset),
+                                    texture_info(&texture, origin),
+                                    texture_extent,
+                                );
+                            }
                         }
-                        written.insert(memory.id(), memory);
+                    }
+                    (Row::Texture { texture, origin }, Row::Page { accesses, offset }) => {
+                        for access in accesses {
+                            let Some(memory) = access.memory else {
+                                continue;
+                            };
+                            let guard = guards
+                                .evaluate(self, predicate.into_iter().chain(&access.predicates))?;
+                            if matches!(guard, TileGuard::Skip) {
+                                continue;
+                            }
+                            let destination = self.realize_buffer_memory(&memory)?;
+                            if let Some(predicate) = guard.predicate() {
+                                let scratch =
+                                    scratch.get_or_insert_with(|| self.tiled_copy_scratch());
+                                encoder.copy_texture_to_buffer(
+                                    texture_info(&texture, origin),
+                                    buffer_info(scratch, 0),
+                                    texture_extent,
+                                );
+                                self.encode_unaligned_buffer_copy(
+                                    &mut encoder,
+                                    (scratch, 0),
+                                    (&destination, offset),
+                                    copy_bytes,
+                                    Some(predicate),
+                                )?;
+                            } else {
+                                encoder.copy_texture_to_buffer(
+                                    texture_info(&texture, origin),
+                                    buffer_info(&destination, offset),
+                                    texture_extent,
+                                );
+                            }
+                            written.insert(memory.id(), memory);
+                        }
                     }
                     (Row::Texture { .. }, Row::Texture { .. }) => unreachable!(),
                 }
@@ -253,10 +378,7 @@ impl Renderer {
     }
 }
 
-fn texture_info(
-    texture: &wgpu::Texture,
-    origin: wgpu::Origin3d,
-) -> wgpu::TexelCopyTextureInfo<&wgpu::Texture> {
+fn texture_info(texture: &wgpu::Texture, origin: wgpu::Origin3d) -> wgpu::TexelCopyTextureInfo<'_> {
     wgpu::TexelCopyTextureInfo {
         texture,
         origin,
@@ -265,7 +387,7 @@ fn texture_info(
     }
 }
 
-fn buffer_info(buffer: &wgpu::Buffer, offset: u32) -> wgpu::TexelCopyBufferInfo<&wgpu::Buffer> {
+fn buffer_info(buffer: &wgpu::Buffer, offset: u32) -> wgpu::TexelCopyBufferInfo<'_> {
     wgpu::TexelCopyBufferInfo {
         buffer,
         layout: wgpu::TexelCopyBufferLayout {

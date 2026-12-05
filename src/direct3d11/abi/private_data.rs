@@ -28,12 +28,17 @@ impl Operation {
             (Interface::Device, 34) => Some(Self::Get),
             (Interface::Device, 35) => Some(Self::Set),
             (Interface::Device, 36) => Some(Self::SetInterface),
-            (interface, slot) if interface.derives(Interface::DeviceChild) => match slot {
-                4 => Some(Self::Get),
-                5 => Some(Self::Set),
-                6 => Some(Self::SetInterface),
-                _ => None,
-            },
+            (interface, slot)
+                if interface.derives(Interface::DeviceChild)
+                    || interface.derives(Interface::D3d10DeviceChild) =>
+            {
+                match slot {
+                    4 => Some(Self::Get),
+                    5 => Some(Self::Set),
+                    6 => Some(Self::SetInterface),
+                    _ => None,
+                }
+            }
             (interface, slot) if interface.derives(Interface::DxgiObject) => match slot {
                 3 => Some(Self::Set),
                 4 => Some(Self::SetInterface),

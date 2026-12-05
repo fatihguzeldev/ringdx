@@ -668,14 +668,12 @@ impl Process {
             (Object::DepthStencil(view), 8) => {
                 args.count(1)?;
                 let (dimension, [a, b, c]) = attachment_words(&view.1, true);
-                let words = [
-                    raw_format(view.1.image().format())?,
-                    dimension,
-                    view.read_only().bits(),
-                    a,
-                    b,
-                    c,
-                ];
+                let format = raw_format(view.1.image().format())?;
+                if view.device().2.d3d10.is_some() {
+                    let words = [format, dimension, a, b, c];
+                    return memory::bytes(host, args[0], &words.map(u32::to_le_bytes).concat());
+                }
+                let words = [format, dimension, view.read_only().bits(), a, b, c];
                 memory::bytes(host, args[0], &words.map(u32::to_le_bytes).concat())
             }
             (Object::TextureSrv(view), 8 | 9) => {
@@ -1261,7 +1259,7 @@ fn attachment(
             DepthReadOnly::default(),
         ));
     }
-    let (flags, offset, bytes) = if depth {
+    let (flags, offset, bytes) = if depth && resource.device().2.d3d10.is_none() {
         let bytes = memory::read::<24>(host, address)?;
         (memory::at_u32(&bytes, 8), 12, bytes)
     } else {

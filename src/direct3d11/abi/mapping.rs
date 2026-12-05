@@ -198,22 +198,101 @@ impl Process {
     ) -> Result<u64> {
         args.count(5)?;
         let resource = host.interface(args[0])?;
-        let key = Key {
-            resource: resource.id,
-            context: context_id,
-            subresource: args.u32(1),
-        };
-        let pointer = memory::pointer_bytes(host);
-        let opaque = args[4] == 0;
-        if !opaque {
-            memory::validate_output(host, args[4], pointer + 8)?;
-        }
-        if self.mappings.contains_key(&key)
-            || !resource.interface.derives(super::Interface::Resource)
-        {
+        if !resource.interface.derives(super::Interface::Resource) {
             return Err(Error::INVALID_CALL);
         }
-        let mode = match args.u32(2) {
+        self.map_native(
+            host,
+            renderer,
+            context,
+            Key {
+                resource: resource.id,
+                context: context_id,
+                subresource: args.u32(1),
+            },
+            resource,
+            (args.u32(2), args.u32(3), args[4], 2),
+        )
+        .await
+    }
+
+    pub(super) async fn d3d10_map(
+        &mut self,
+        host: &mut impl Host,
+        renderer: &mut impl Renderer,
+        reference: super::InterfaceRef,
+        object: Object,
+        args: Arguments<'_>,
+    ) -> Result<u64> {
+        let (device, pitch_count, texture) = match object {
+            Object::Buffer(buffer) => (buffer.device(), 0, false),
+            Object::Texture2D(texture) => (
+                texture.device(),
+                usize::from(!texture.is_one_dimensional()),
+                true,
+            ),
+            Object::Texture3D(texture) => (texture.device(), 2, true),
+            _ => return Err(Error::INVALID_CALL),
+        };
+        args.count(if texture { 4 } else { 3 })?;
+        let first = usize::from(texture);
+        self.map_native(
+            host,
+            renderer,
+            Object::Immediate(device.immediate_context()),
+            Key {
+                resource: reference.id,
+                context: reference.id,
+                subresource: if texture { args.u32(0) } else { 0 },
+            },
+            reference,
+            (
+                args.u32(first),
+                args.u32(first + 1),
+                args[first + 2],
+                pitch_count,
+            ),
+        )
+        .await
+    }
+
+    pub(super) fn d3d10_unmap(
+        &mut self,
+        host: &mut impl Host,
+        reference: super::InterfaceRef,
+        args: Arguments<'_>,
+    ) -> Result<u64> {
+        let texture = reference.interface != super::Interface::D3d10Buffer;
+        args.count(usize::from(texture))?;
+        self.unmap_key(
+            host,
+            Key {
+                resource: reference.id,
+                context: reference.id,
+                subresource: if texture { args.u32(0) } else { 0 },
+            },
+        )
+    }
+
+    async fn map_native(
+        &mut self,
+        host: &mut impl Host,
+        renderer: &mut impl Renderer,
+        context: Object,
+        key: Key,
+        resource: super::InterfaceRef,
+        (map_mode, flags, output, pitch_count): (u32, u32, u64, usize),
+    ) -> Result<u64> {
+        let pointer = memory::pointer_bytes(host);
+        let structure_size = pointer + pitch_count * 4;
+        let opaque = output == 0 && resource.interface.derives(super::Interface::Resource);
+        if !opaque {
+            memory::validate_output(host, output, structure_size)?;
+        }
+        if self.mappings.contains_key(&key) {
+            return Err(Error::INVALID_CALL);
+        }
+        let mode = match map_mode {
             1 => MapMode::Read,
             2 => MapMode::Write,
             3 => MapMode::ReadWrite,
@@ -221,8 +300,8 @@ impl Process {
             5 => MapMode::WriteNoOverwrite,
             _ => return Err(Error::INVALID_ARGUMENT),
         };
-        let nonblock = args.u32(3) & 0x100000 != 0;
-        if args.u32(3) & !0x100000 != 0
+        let nonblock = flags & 0x100000 != 0;
+        if flags & !0x100000 != 0
             || nonblock && matches!(mode, MapMode::WriteDiscard | MapMode::WriteNoOverwrite)
         {
             return Err(Error::INVALID_ARGUMENT);
@@ -311,7 +390,7 @@ impl Process {
             {
                 field.copy_from_slice(&pitch.to_le_bytes());
             }
-            memory::bytes(host, args[4], &mapped[..pointer + 8])
+            memory::bytes(host, output, &mapped[..structure_size])
         })();
         if let Err(error) = result {
             host.release_mapping(address);

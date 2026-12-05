@@ -64,6 +64,14 @@ impl Query {
         }
     }
 
+    pub(super) fn d3d10_size(&self) -> u32 {
+        if matches!(self, Self::PipelineStatistics(_)) {
+            64
+        } else {
+            self.size()
+        }
+    }
+
     pub(super) fn desc(&self) -> [u8; 8] {
         let (kind, flags): (u32, u32) = match self {
             Self::Event(_) => (0, 0),
@@ -202,6 +210,44 @@ impl Process {
         let Object::Query(query) = self.get(host, args[0], Interface::Asynchronous)? else {
             return Err(Error::INVALID_ARGUMENT);
         };
+        self.query_operation(host, renderer, context, method, query, args)
+    }
+
+    pub(super) fn d3d10_query_method(
+        &mut self,
+        host: &mut impl Host,
+        renderer: &mut impl Renderer,
+        context: &Object,
+        query: Query,
+        method: ContextMethod,
+        args: Arguments<'_>,
+    ) -> Result<u64> {
+        let data = method == ContextMethod::GetData;
+        args.count(if data { 3 } else { 0 })?;
+        let words = if data {
+            [0, args[0], args[1], args[2]]
+        } else {
+            [0; 4]
+        };
+        self.query_operation(
+            host,
+            renderer,
+            context,
+            method,
+            query,
+            Arguments::new(&words),
+        )
+    }
+
+    fn query_operation(
+        &mut self,
+        host: &mut impl Host,
+        renderer: &mut impl Renderer,
+        context: &Object,
+        method: ContextMethod,
+        query: Query,
+        args: Arguments<'_>,
+    ) -> Result<u64> {
         match (context, method, &query) {
             (Object::Immediate(ctx), ContextMethod::Begin, Query::Occlusion(query)) => {
                 ctx.begin_occlusion_query(query)?
@@ -278,7 +324,13 @@ impl Process {
                 ctx.borrow_mut().end_timestamp_disjoint(query)?
             }
             (Object::Immediate(ctx), ContextMethod::GetData, query) => {
-                let length = if args[1] == 0 { 0 } else { query.size() };
+                let length = if args[1] == 0 {
+                    0
+                } else if ctx.device().2.d3d10.is_some() {
+                    query.d3d10_size()
+                } else {
+                    query.size()
+                };
                 if length != args.u32(2) || args.u32(3) & !1 != 0 {
                     return Err(Error::INVALID_ARGUMENT);
                 }

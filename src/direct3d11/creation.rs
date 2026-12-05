@@ -4,6 +4,7 @@ use super::{
     queries::FormatSupport,
 };
 use crate::{dxgi, graphics::Renderer};
+use std::cell::Cell;
 
 pub const SDK_VERSION: u32 = 7;
 
@@ -139,6 +140,14 @@ impl CreatedSwapChain {
     }
 }
 
+pub(super) struct D3d10Profile {
+    pub(super) revision1: bool,
+    pub(super) text_filter: Cell<[u32; 2]>,
+    pub(super) stream_output_offsets: Cell<[u32; 4]>,
+    pub(super) multithread: Cell<bool>,
+    pub(super) thread_owner: Cell<Option<(u64, u32)>>,
+}
+
 #[derive(Default)]
 pub(super) struct Profile {
     pub(super) level: Option<FeatureLevel>,
@@ -159,6 +168,7 @@ pub(super) struct Profile {
     pub(super) occlusion_predicates: bool,
     pub(super) counted_occlusion: bool,
     pub(super) pipeline_statistics: bool,
+    pub(super) d3d10: Option<D3d10Profile>,
 }
 
 impl Profile {
@@ -256,11 +266,37 @@ pub(super) async fn create_device_and_swap_chain_with_details(
     .await
 }
 
+pub(super) async fn create_d3d10_device(
+    factory: &dxgi::Factory,
+    renderer: &mut impl Renderer,
+    request: DeviceRequest<'_>,
+    outputs: DeviceOutputs,
+    swap_chain: Option<(dxgi::SwapChainDesc, dxgi::SwapChainDetails)>,
+    revision1: bool,
+    flags: u32,
+) -> Result<(CreatedDevice, Option<CreatedSwapChain>)> {
+    let mut prepared = prepare(factory, renderer, request, |levels, formats| {
+        qualify_with_formats(renderer, levels, formats)
+    })?;
+    prepared.flags = flags;
+    prepared.d3d10 = Some(D3d10Profile {
+        revision1,
+        text_filter: Cell::new([0; 2]),
+        stream_output_offsets: Cell::default(),
+        multithread: Cell::new(flags & CREATE_DEVICE_SINGLETHREADED == 0),
+        thread_owner: Cell::new(None),
+    });
+    prepared
+        .finish_with_swap_chain(renderer, outputs, swap_chain)
+        .await
+}
+
 struct Prepared {
     adapter: dxgi::Adapter,
     level: FeatureLevel,
     flags: u32,
     formats: FormatSupport,
+    d3d10: Option<D3d10Profile>,
 }
 
 fn prepare(
@@ -299,13 +335,15 @@ fn prepare(
         level,
         flags: request.flags,
         formats,
+        d3d10: None,
     })
 }
 
 impl Prepared {
-    fn make_device(&self, renderer: &impl Renderer) -> Device {
+    fn make_device(&mut self, renderer: &impl Renderer) -> Device {
         let profile = Profile {
             flags: self.flags,
+            d3d10: self.d3d10.take(),
             ..Profile::for_renderer(renderer, self.formats, Some(self.level))
         };
         Device::with_profile(self.adapter.clone(), renderer, profile)
@@ -323,14 +361,14 @@ impl Prepared {
         }
     }
 
-    fn finish(self, renderer: &impl Renderer, outputs: DeviceOutputs) -> CreatedDevice {
+    fn finish(mut self, renderer: &impl Renderer, outputs: DeviceOutputs) -> CreatedDevice {
         let device =
             (outputs.device || outputs.immediate_context).then(|| self.make_device(renderer));
         self.output(device, outputs)
     }
 
     async fn finish_with_swap_chain(
-        self,
+        mut self,
         renderer: &mut impl Renderer,
         outputs: DeviceOutputs,
         swap_chain: Option<(dxgi::SwapChainDesc, dxgi::SwapChainDetails)>,

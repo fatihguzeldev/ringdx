@@ -373,6 +373,9 @@ impl Process {
             |ctx| ctx.set_stream_output_targets(&targets[..count]),
             |ctx| ctx.set_stream_output_targets(&targets[..count]),
         )?;
+        if let Some(profile) = &immediate_view(context).device().2.d3d10 {
+            profile.stream_output_offsets.set(offsets);
+        }
         Ok(0)
     }
 

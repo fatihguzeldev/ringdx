@@ -209,7 +209,12 @@ impl Process {
         self.output_array_with(host, shader.into_iter().chain(instances), count)
     }
 
-    fn output_shader(&mut self, host: &mut impl Host, output: u64, shader: Shader) -> Result<u64> {
+    pub(super) fn output_shader(
+        &mut self,
+        host: &mut impl Host,
+        output: u64,
+        shader: Shader,
+    ) -> Result<u64> {
         if output == 0 {
             return Ok(1);
         }

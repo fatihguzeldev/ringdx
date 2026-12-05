@@ -838,6 +838,61 @@ mod tests {
     }
 
     #[test]
+    fn null_only_mapping_switches_reset_previous_pool_only_when_executed() {
+        use crate::graphics::GpuPredicate;
+
+        for supplied in [None, Some(false), Some(true)] {
+            for execute in [false, true] {
+                let a = TilePool::new(2 * u64::from(TILE_BYTES)).unwrap();
+                let b = TilePool::new(u64::from(TILE_BYTES)).unwrap();
+                let resource = TileMemory::new(TileLayout::buffer(2 * TILE_BYTES).unwrap());
+                resource
+                    .update(
+                        Some(&a),
+                        vec![linear(&resource, 0, 2)],
+                        &[TileRange {
+                            count: 2,
+                            kind: TileRangeKind::Sequential { first_tile: 0 },
+                        }],
+                        None,
+                    )
+                    .unwrap();
+                let first = resource.page(0).unwrap().id();
+                let second = resource.page(1).unwrap().id();
+                let result = GpuPredicate::default();
+                let predicate = Predicate {
+                    scope: BufferMemory::zeroed(4),
+                    value: false,
+                    result: result.clone(),
+                };
+                resource
+                    .update(
+                        supplied.map(|switches| if switches { &b } else { &a }),
+                        vec![linear(&resource, 1, 1)],
+                        &[TileRange {
+                            count: 1,
+                            kind: TileRangeKind::Null,
+                        }],
+                        Some(&predicate),
+                    )
+                    .unwrap();
+                let switches = supplied == Some(true);
+                assert_eq!(resource.accesses(0).len(), if switches { 2 } else { 1 });
+                assert_eq!(resource.accesses(1).len(), 2);
+                result.finish(Ok(execute));
+                assert_eq!(
+                    resource.page(0).map(|page| page.id()),
+                    (!(switches && execute)).then_some(first),
+                );
+                assert_eq!(
+                    resource.page(1).map(|page| page.id()),
+                    (!execute).then_some(second)
+                );
+            }
+        }
+    }
+
+    #[test]
     fn conditional_source_pool_resets_only_foreign_destination_tiles() {
         for switched in [false, true] {
             let a = TilePool::new(u64::from(TILE_BYTES)).unwrap();

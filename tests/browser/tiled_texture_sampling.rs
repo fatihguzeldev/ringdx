@@ -629,6 +629,53 @@ impl Probe {
                 outputs.push(capture(renderer, expected)?);
             }
         }
+        let first_texel = device
+            .create_pixel_shader(&modern_shader_bytes::sparse_feedback_pixel_shader(
+                127.5 / 256.,
+                0.,
+            ))
+            .map_err(sample_error!())?;
+        context
+            .set_pixel_shader(Some(&first_texel))
+            .map_err(sample_error!())?;
+        context
+            .set_shader_resource(ShaderStage::Pixel, 4, Some(&source_view))
+            .map_err(sample_error!())?;
+        let replacement_pool = device
+            .create_tile_pool(BufferDesc {
+                byte_width: TILE_BYTES,
+                bind: BufferBind(0),
+                usage: BufferUsage::Default,
+            })
+            .map_err(sample_error!())?;
+        for (pool, condition, expected) in [
+            (&pool, None, red),
+            (&replacement_pool, Some(false), red),
+            (&replacement_pool, Some(true), [0; 4]),
+        ] {
+            context
+                .set_predication(condition.map(|_| &query), condition.unwrap_or(false))
+                .map_err(sample_error!())?;
+            context
+                .execute_tile_command(
+                    renderer,
+                    &TileCommand::UpdateMappings {
+                        resource: resource.clone(),
+                        pool: Some(pool.clone()),
+                        regions: vec![(TileCoordinate { x: 1, ..start }, one_tile)],
+                        ranges: vec![TileRange {
+                            count: 1,
+                            kind: TileRangeKind::Null,
+                        }],
+                        no_overwrite: false,
+                    },
+                )
+                .map_err(sample_error!())?;
+            context
+                .set_predication(None, false)
+                .map_err(sample_error!())?;
+            outputs.push(capture(renderer, expected)?);
+        }
         if renderer.statistics().readbacks != readbacks {
             return Err(js("sparse texture sampling or predication used a readback"));
         }

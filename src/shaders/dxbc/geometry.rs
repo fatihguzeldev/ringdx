@@ -246,6 +246,10 @@ impl GeometryShader {
         self.stream_outputs(0)
     }
 
+    pub fn uses_tiled_feedback(&self) -> bool {
+        self.shader.uses_tiled_feedback()
+    }
+
     pub fn version(&self) -> (u8, u8) {
         self.shader.program.version
     }

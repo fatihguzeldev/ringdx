@@ -121,11 +121,15 @@ fn offset_argument(dimension: TextureDimension, offset: Option<[i8; 3]>) -> Stri
     })
 }
 
-fn sample_name(texture: u32, sampler: u32, offset: Option<[i8; 3]>) -> String {
+fn sample_name(texture: u32, sampler: u32, offset: Option<[i8; 3]>, clamp: bool) -> String {
     let [x, y, z] = offset
         .unwrap_or([0; 3])
         .map(|value| u32::from((value + 8) as u8));
-    format!("dx_sample_{texture}_{sampler}_{}", x | (y << 4) | (z << 8))
+    let variant = if clamp { "_clamp" } else { "" };
+    format!(
+        "dx_sample_{texture}_{sampler}_{}{variant}",
+        x | (y << 4) | (z << 8)
+    )
 }
 
 fn addressed_dimension(texture: TextureUse) -> Option<&'static str> {
@@ -271,7 +275,12 @@ fn emit_sample(
         unreachable!()
     };
     let sampler = SamplerUse::binding_for(shader.stage.resources(), slot);
-    let name = sample_name(binding, sampler, inst.texture_offset);
+    let name = sample_name(
+        binding,
+        sampler,
+        inst.texture_offset,
+        inst.min_lod.is_some(),
+    );
     let comparison = inst.operation.comparison_sample();
     let kind = match (inst.operation, quad) {
         (Op::SampleCompare | Op::SampleCompareWithHoistedGradient, true) => "cmp_quad",
@@ -393,14 +402,24 @@ fn emit_sample(
             let options =
                 format!("minimum, vec3<i32>({x}, {y}, {z}), {setting}, {border}, {filter}");
             let minimum = resource_min_lod(texture);
+            let minimum = if inst.min_lod.is_some() {
+                format!("max({minimum}, dx_sample_min_lod)")
+            } else {
+                minimum
+            };
             let fallback_alpha = fallback_alpha(texture);
             let levels = if virtualized {
                 "dx_atlas_levels"
             } else {
                 "textureNumLevels"
             };
+            let empty_sampler = if inst.min_lod.is_some() {
+                format!(" || (dx_sample_min_lod > 0.0 && minimum > bitcast<f32>({settings}.w))")
+            } else {
+                String::new()
+            };
             let empty = format!(
-                "if minimum > f32({levels}(dx_tex{binding}) - 1u) {{ return dx_compare_sample(vec4<f32>(0.0, 0.0, 0.0, f32({fallback_alpha})), {filter}); }}"
+                "if minimum > f32({levels}(dx_tex{binding}) - 1u){empty_sampler} {{ return dx_compare_sample(vec4<f32>(0.0, 0.0, 0.0, f32({fallback_alpha})), {filter}); }}"
             );
             let sample = if matches!(inst.operation, Op::SampleLevel | Op::SampleCompareLevelZero) {
                 let detail = if comparison { "0.0" } else { "lod" };
@@ -585,7 +604,12 @@ pub(super) fn evaluate(
     };
     let sampler = SamplerUse::binding_for(shader.stage.resources(), slot);
     let layer = layer(&bits, texture);
-    let name = sample_name(binding, sampler, inst.texture_offset);
+    let name = sample_name(
+        binding,
+        sampler,
+        inst.texture_offset,
+        inst.min_lod.is_some(),
+    );
     let uv = coordinates(&bits, texture.dimension, "0.5");
     let compare = || {
         let reference = source_bits(source[3], registers);
@@ -674,11 +698,29 @@ pub(super) fn emit_group(
     uses_texture_load: bool,
     group: u32,
 ) {
+    let track_access = shaders
+        .iter()
+        .any(|shader| shader.program.uses_tiled_feedback);
+    if track_access {
+        result.push_str(super::super::TILED_FEEDBACK_DECLARATION);
+        result.push('\n');
+    }
+    if shaders.iter().any(|shader| {
+        shader
+            .program
+            .instructions
+            .iter()
+            .filter_map(Step::write)
+            .any(|instruction| instruction.min_lod.is_some())
+    }) {
+        result.push_str("var<private> dx_sample_min_lod: f32;\n");
+    }
     if shaders
         .iter()
         .any(|shader| !shader.program.samplers.is_empty())
     {
         writeln!(result, "{EXTENDED_SAMPLER_SOURCE_OPEN}").unwrap();
+        writeln!(result, "const dx_track_access: bool = {track_access};").unwrap();
         result.push_str(include_str!("sampler_addressing.wgsl"));
         result.push_str(include_str!("sampler_comparison.wgsl"));
         let native_cube = shaders.iter().any(|shader| {

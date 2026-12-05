@@ -337,6 +337,7 @@ pub(super) enum Op {
     Add,
     And,
     BufferInfo,
+    CheckAccessFullyMapped,
     BitExtract(bool),
     BitInsert,
     BitReverse,
@@ -408,10 +409,28 @@ pub(super) enum Evaluation {
     Centroid,
 }
 
+fn feedback_opcode(code: u32) -> Option<(u32, bool)> {
+    // The WDDM 1.3 instructions retain the base resource operands.
+    let (base, clamp) = match code {
+        219 => (109, false),
+        220..=222 => (code - 94, false),
+        223..=224 => (code - 178, false),
+        225..=227 => (163 + (code - 225) * 2, false),
+        228 => (72, false),
+        229 => (71, false),
+        230 => (69, true),
+        231 => (74, true),
+        232 => (73, true),
+        233 => (70, true),
+        _ => return None,
+    };
+    Some((base, clamp))
+}
+
 impl Op {
     pub(super) fn destination_count(code: u32) -> Option<usize> {
         match code {
-            38 | 77 | 78 | 81 | 132 | 133 => Some(2),
+            38 | 77 | 78 | 81 | 132 | 133 | 219..=233 => Some(2),
             121 | 178..=189 => Some(1),
             58 | 164 | 166 | 168..=177 | 190 => Some(0),
             _ => Self::new(code, 0).ok().map(|_| 1),
@@ -531,6 +550,7 @@ impl Op {
             203 => (Self::EvaluateInput(Evaluation::Snapped), 2),
             204 => (Self::EvaluateInput(Evaluation::Sample), 2),
             205 => (Self::EvaluateInput(Evaluation::Centroid), 1),
+            234 => (Self::CheckAccessFullyMapped, 1),
             _ => return Err(ShaderError::unsupported(at, "DXBC opcode")),
         })
     }
@@ -540,6 +560,7 @@ impl Op {
             self,
             Self::And
                 | Self::BufferInfo
+                | Self::CheckAccessFullyMapped
                 | Self::BitCount
                 | Self::BitExtract(_)
                 | Self::BitInsert
@@ -662,6 +683,7 @@ impl Op {
     fn read_mask(self, write_mask: u8) -> u8 {
         match self {
             Self::Dot(count) => (1 << count) - 1,
+            Self::CheckAccessFullyMapped => 1,
             _ => write_mask,
         }
     }
@@ -676,6 +698,8 @@ pub(super) struct Instruction {
     pub source_count: usize,
     pub saturate: bool,
     pub texture_offset: Option<[i8; 3]>,
+    pub feedback: Option<(Register, u8)>,
+    pub min_lod: Option<Source>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -805,6 +829,7 @@ pub(super) struct Program {
     pub samplers: Vec<SamplerUse>,
     pub sample_pairs: Vec<SamplePair>,
     pub uses_texture_load: bool,
+    pub uses_tiled_feedback: bool,
     pub pixel_needs_quad: bool,
     pub geometry: GeometryDeclarations,
     pub indexed_input: IndexedInputs,
@@ -3487,6 +3512,8 @@ impl Program {
                         source_count: 1,
                         saturate: false,
                         texture_offset: None,
+                        feedback: None,
+                        min_lod: None,
                     }));
                 }
                 190 if stage == Stage::Compute && controls != 0 && controls & !0x7800 == 0
@@ -3504,7 +3531,15 @@ impl Program {
                 }
                 _ => {
                     declarations = false;
-                    let (mut operation, source_count) = Op::new(code, at)?;
+                    let feedback_opcode = feedback_opcode(code);
+                    if feedback_opcode.is_some() || code == 234 {
+                        if version.0 < 5 || code == 234 && resource_extensions.offset.is_some() {
+                            return Err(ShaderError::invalid(at, "DXBC tiled feedback opcode"));
+                        }
+                        program.uses_tiled_feedback = true;
+                    }
+                    let (mut operation, source_count) =
+                        Op::new(feedback_opcode.map_or(code, |(base, _)| base), at)?;
                     let arithmetic_controls = if matches!(operation, Op::ResourceInfo(_)) {
                         let output_type = controls >> 11;
                         if output_type > 2 {
@@ -3548,7 +3583,10 @@ impl Program {
                         && operation.samples()
                         && !matches!(
                             operation,
-                            Op::SampleLevel | Op::SampleCompareLevelZero | Op::Gather { .. }
+                            Op::SampleLevel
+                                | Op::SampleGradient
+                                | Op::SampleCompareLevelZero
+                                | Op::Gather { .. }
                         )
                     {
                         return Err(ShaderError::unsupported(
@@ -3579,8 +3617,25 @@ impl Program {
                     {
                         return Err(ShaderError::unsupported(at, "DXBC arithmetic controls"));
                     }
-                    let destination = operands.operand()?;
-                    let mask = destination.write_mask(at)?;
+                    let (destination, mask) = if feedback_opcode.is_some() {
+                        operands
+                            .optional_destination(at)?
+                            .unwrap_or((Register::Null, 15))
+                    } else {
+                        let destination = operands.operand()?;
+                        (destination.register, destination.write_mask(at)?)
+                    };
+                    let feedback = if feedback_opcode.is_some() {
+                        let target = operands.optional_destination(at)?;
+                        if target.is_some_and(|(register, mask)| {
+                            !matches!(register, Register::Temp(_)) || mask.count_ones() != 1
+                        }) {
+                            return Err(ShaderError::invalid(at, "DXBC feedback destination"));
+                        }
+                        target
+                    } else {
+                        None
+                    };
                     let mut sources = [Source {
                         register: Register::Immediate([0; 4]),
                         swizzle: [0; 4],
@@ -3597,6 +3652,13 @@ impl Program {
                             ));
                         }
                     }
+                    let min_lod = if feedback_opcode.is_some_and(|(_, clamp)| clamp) {
+                        let clamp = operands.operand()?.source(at)?;
+                        program.read(&clamp, 1, &defined, &mut read_constants, at)?;
+                        Some(clamp)
+                    } else {
+                        None
+                    };
                     if matches!(operation, Op::Sample | Op::SampleCompare | Op::Lod)
                         && flow.active()
                         && matches!(
@@ -3922,6 +3984,13 @@ impl Program {
                                 );
                             }
                             read_samplers[sampler as usize] = true;
+                            if min_lod.is_some() {
+                                lod_samplers |= 1 << sampler;
+                                addressed_cubes[texture as usize] |= matches!(
+                                    dimension,
+                                    TextureDimension::Cube | TextureDimension::CubeArray
+                                );
+                            }
                             sample_pairs[texture as usize] |= 1 << sampler;
                             if let Op::Gather { offset, .. } = operation {
                                 let cube = matches!(
@@ -4024,20 +4093,27 @@ impl Program {
                     for source in values {
                         program.read(source, read, &defined, &mut read_constants, at)?;
                     }
-                    program.write_destination(
-                        &mut defined,
-                        (destination.register, mask),
-                        &output_masks,
-                        at,
-                    )?;
+                    if destination != Register::Null {
+                        program.write_destination(
+                            &mut defined,
+                            (destination, mask),
+                            &output_masks,
+                            at,
+                        )?;
+                    }
+                    if let Some(status) = feedback {
+                        program.write_destination(&mut defined, status, &output_masks, at)?;
+                    }
                     program.instructions.push(Step::Write(Instruction {
                         operation,
-                        destination: destination.register,
+                        destination,
                         mask,
                         sources,
                         source_count,
                         saturate,
                         texture_offset: resource_extensions.offset,
+                        feedback,
+                        min_lod,
                     }));
                 }
             }

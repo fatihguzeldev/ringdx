@@ -332,4 +332,36 @@ mod tests {
         let compute = ComputeShader::parse(&fixtures::compute_full_texture_file_shader()).unwrap();
         validate(compute.source(), true);
     }
+    #[test]
+    fn validates_sparse_feedback_mip_clamp_and_status() {
+        use crate::shaders::dxbc::enable_tiled_feedback;
+
+        let vertex = Shader::parse(&fixtures::vertex_shader(), ShaderStage::Vertex).unwrap();
+        let pixel = Shader::parse(
+            &fixtures::sparse_feedback_pixel_shader(1.0),
+            ShaderStage::Pixel,
+        )
+        .unwrap();
+        assert!(pixel.uses_tiled_feedback());
+        let pipeline = Pipeline::link(&vertex, &pixel).unwrap();
+        let native = enable_extended_sampler_source(pipeline.source().into());
+        let sampled_atlas = enable_sampled_atlas_source(native.clone()).replace(
+            "/* DXBC tiled atlas lookup */",
+            include_str!("../../../../webgpu/modern/textures/sampled_tiled_lookup.wgsl"),
+        );
+        let sparse = enable_tiled_feedback(sampled_atlas.into());
+        assert!(sparse.contains("dx_access_unmapped = 0u;"));
+        assert!(sparse.contains("dx_access_unmapped = 1u;"));
+        assert!(sparse.contains("dx_sample_min_lod = bitcast<f32>"));
+        for source in [native, sparse] {
+            let module = naga::front::wgsl::parse_str(&source)
+                .unwrap_or_else(|err| panic!("{}", err.emit_to_string(&source)));
+            naga::valid::Validator::new(
+                naga::valid::ValidationFlags::all(),
+                naga::valid::Capabilities::empty(),
+            )
+            .validate(&module)
+            .unwrap_or_else(|err| panic!("{}", err.emit_to_string(&source)));
+        }
+    }
 }

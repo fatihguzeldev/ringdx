@@ -81,6 +81,10 @@ pub struct DomainShader {
 }
 
 impl DomainShader {
+    pub fn uses_tiled_feedback(&self) -> bool {
+        self.shader.uses_tiled_feedback()
+    }
+
     pub fn parse(bytes: &[u8]) -> Result<Self, ShaderError> {
         let Container {
             program,
@@ -283,6 +287,7 @@ pub struct HullShader {
     samplers: Vec<super::SamplerUse>,
     sample_pairs: Vec<super::SamplePair>,
     uses_texture_load: bool,
+    uses_tiled_feedback: bool,
     storage: Vec<super::StorageUse>,
     uavs: Vec<super::StorageUse>,
     uav_counters: Vec<super::CounterUse>,
@@ -310,6 +315,10 @@ pub(super) struct HullPhase {
 const MAX_HULL_PHASES: usize = 64;
 
 impl HullShader {
+    pub fn uses_tiled_feedback(&self) -> bool {
+        self.uses_tiled_feedback
+    }
+
     pub fn parse(bytes: &[u8]) -> Result<Self, ShaderError> {
         use super::tokens::{LiteralBank, PhaseSignatures, instruction_length};
 
@@ -645,6 +654,9 @@ impl HullShader {
         let global_uav_fence = compiled
             .iter()
             .any(|phase| phase.shader.has_global_uav_fence());
+        let uses_tiled_feedback = compiled
+            .iter()
+            .any(|phase| phase.shader.uses_tiled_feedback());
         let source = wgsl::emit_hull(
             layout,
             &compiled,
@@ -693,6 +705,7 @@ impl HullShader {
             samplers: samplers.into_values().collect(),
             sample_pairs: pairs.into_values().collect(),
             uses_texture_load,
+            uses_tiled_feedback,
             storage,
             uavs,
             uav_counters,

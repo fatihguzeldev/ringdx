@@ -128,6 +128,12 @@ pub(super) fn lower_control(program: &mut Program) -> Result<(), ShaderError> {
                 }
             }
             Step::Write(inst) => {
+                if let Some(status) = inst.feedback {
+                    let feedback = dependence.node();
+                    dependence.link(control, feedback);
+                    dependence.link(DEFERRED, feedback);
+                    dependence.assign(Some(status), feedback, &[], false);
+                }
                 let sources = &inst.sources[..inst.source_count];
                 let resource = match inst.operation {
                     Op::Load | Op::LoadMs | Op::LoadTyped | Op::LoadTypedBuffer => {
@@ -147,7 +153,7 @@ pub(super) fn lower_control(program: &mut Program) -> Result<(), ShaderError> {
                 let same_operands = matches!(inst.operation, Op::Xor | Op::CompareInt(..))
                     && sources[0].register == sources[1].register
                     && sources[0].swizzle == sources[1].swizzle;
-                let value = if mutable || same_operands {
+                let value = if mutable || same_operands || inst.min_lod.is_some() {
                     let value = dependence.node();
                     dependence.link(control, value);
                     dependence.link(DEFERRED, value);

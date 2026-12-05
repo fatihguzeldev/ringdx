@@ -426,6 +426,9 @@ fn evaluate(instruction: &Instruction, shader: &Shader, i: usize, registers: Reg
             .unwrap_or_default()
     });
     match op {
+        Op::CheckAccessFullyMapped => {
+            return format!("vec4<u32>(select(0u, 0xffffffffu, {a}.x == 0u))");
+        }
         Op::Mov => return a,
         Op::Select => return format!("select({c}, {b}, {a} != {BITS}(0u))"),
         Op::CompareFloat(compare) => {
@@ -1046,16 +1049,38 @@ fn emit_action(result: &mut String, shader: &Shader, i: usize, step: &Step, regi
         | Step::Discard { .. } => unreachable!(),
     };
     let expr = evaluate(instruction, shader, i, registers);
-    let index = capture_destination(result, instruction.destination, i, "", registers);
-    emit_write(
-        result,
-        (instruction.destination, instruction.mask),
-        registers,
-        expr,
-        instruction.saturate,
-        format_args!("value{i}"),
-        index.as_deref(),
-    );
+    if let Some(minimum) = instruction.min_lod {
+        let minimum = source_bits(minimum, registers);
+        writeln!(result, "dx_sample_min_lod = bitcast<f32>({minimum}.x);").unwrap();
+    }
+    if instruction.feedback.is_some() {
+        result.push_str("dx_access_unmapped = 0u;\n");
+    }
+    if instruction.destination == Register::Null {
+        writeln!(result, "let value{i} = {expr};").unwrap();
+    } else {
+        let index = capture_destination(result, instruction.destination, i, "", registers);
+        emit_write(
+            result,
+            (instruction.destination, instruction.mask),
+            registers,
+            expr,
+            instruction.saturate,
+            format_args!("value{i}"),
+            index.as_deref(),
+        );
+    }
+    if let Some(status) = instruction.feedback {
+        emit_write(
+            result,
+            status,
+            registers,
+            "vec4<u32>(dx_access_unmapped)".to_string(),
+            false,
+            format_args!("status{i}"),
+            None,
+        );
+    }
 }
 
 fn emit_unpack(result: &mut String, param: &Input, value: &str, mask: u8, source_mask: u8) {

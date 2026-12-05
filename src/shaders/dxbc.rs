@@ -385,6 +385,7 @@ pub struct ComputeShader {
     samplers: Vec<SamplerUse>,
     pairs: Vec<SamplePair>,
     uses_texture_load: bool,
+    uses_tiled_feedback: bool,
     #[cfg(any(test, target_arch = "wasm32"))]
     indirect_write: Option<tokens::indirect_writes::IndirectWrite>,
 }
@@ -477,6 +478,7 @@ impl ComputeShader {
             .then(|| Box::new(shader.clone())),
             workgroup_size: shader.program.workgroup_size.unwrap(),
             uses_texture_load: shader.uses_texture_load(),
+            uses_tiled_feedback: shader.uses_tiled_feedback(),
             workgroup_storage_bytes: (shader.program.shared_words
                 + shader.program.fence_scratch_words())
                 * 4,
@@ -683,8 +685,26 @@ impl ComputeShader {
     pub fn sample_pairs(&self) -> &[SamplePair] {
         &self.pairs
     }
+    pub fn uses_tiled_feedback(&self) -> bool {
+        self.uses_tiled_feedback
+    }
+
     pub fn uses_texture_load(&self) -> bool {
         self.uses_texture_load
+    }
+}
+
+pub(super) const TILED_FEEDBACK_DECLARATION: &str = "var<private> dx_access_unmapped: u32;";
+
+#[cfg(any(test, target_arch = "wasm32"))]
+pub(crate) fn enable_tiled_feedback(
+    source: std::borrow::Cow<'_, str>,
+) -> std::borrow::Cow<'_, str> {
+    const NULL: &str = "/* DXBC unmapped access */";
+    if source.contains(NULL) && source.contains(TILED_FEEDBACK_DECLARATION) {
+        source.replace(NULL, "dx_access_unmapped = 1u;").into()
+    } else {
+        source
     }
 }
 
@@ -1095,6 +1115,7 @@ impl Shader {
                 samplers: self.program.samplers.clone(),
                 pairs: self.program.sample_pairs.clone(),
                 uses_texture_load: self.uses_texture_load(),
+                uses_tiled_feedback: self.uses_tiled_feedback(),
                 #[cfg(any(test, target_arch = "wasm32"))]
                 indirect_write: None,
                 #[cfg(target_arch = "wasm32")]
@@ -1128,6 +1149,10 @@ impl Shader {
             pairs: &self.program.sample_pairs,
             uses_texture_load: self.uses_texture_load(),
         }
+    }
+
+    pub fn uses_tiled_feedback(&self) -> bool {
+        self.program.uses_tiled_feedback
     }
 
     pub(crate) fn uses_texture_load(&self) -> bool {
@@ -1524,6 +1549,8 @@ impl Shader {
                 source_count: 1,
                 saturate: false,
                 texture_offset: None,
+                feedback: None,
+                min_lod: None,
             }));
         }
         Ok(Self {

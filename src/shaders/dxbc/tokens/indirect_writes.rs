@@ -51,6 +51,9 @@ impl IndirectWrite {
         for step in &program.instructions {
             match step {
                 Step::Write(write) => {
+                    if write.feedback.is_some() || write.min_lod.is_some() {
+                        return None;
+                    }
                     let Register::Temp(temp) = write.destination else {
                         return None;
                     };

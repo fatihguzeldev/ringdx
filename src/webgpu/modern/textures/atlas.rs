@@ -282,12 +282,11 @@ impl Mode {
         };
         let source = crate::shaders::dxbc::enable_compressed_atlas_banks(source, group, self.banks);
         if self.sparse {
-            return source
-                .replace(
-                    "/* DXBC tiled atlas lookup */",
-                    include_str!("sampled_tiled_lookup.wgsl"),
-                )
-                .into();
+            let source = source.replace(
+                "/* DXBC tiled atlas lookup */",
+                include_str!("sampled_tiled_lookup.wgsl"),
+            );
+            return crate::shaders::dxbc::enable_tiled_feedback(source.into());
         }
         source
     }

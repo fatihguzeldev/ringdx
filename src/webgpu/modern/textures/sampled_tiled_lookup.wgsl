@@ -18,7 +18,10 @@
             let probe = begin + ((end - begin) / 4u) * 2u;
             let entry = dx_atlas_row(probe);
             if entry.x == tile {
-                if entry.w == 0u { return null_texel; }
+                if entry.w == 0u {
+                    /* DXBC unmapped access */
+                    return null_texel;
+                }
                 let placement = dx_atlas_row(probe + 1u);
                 let address = position - vec2i(entry.yz) + vec2i(placement.xy);
                 return textureLoad(dx_atlas_pixels, address, i32(placement.z), 0);
@@ -29,5 +32,6 @@
                 end = probe;
             }
         }
+        /* DXBC unmapped access */
         return null_texel;
     }

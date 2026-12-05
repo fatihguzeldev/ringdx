@@ -1875,6 +1875,27 @@ pub fn sample_level_pixel_shader(level: f32) -> Vec<u8> {
 }
 
 #[allow(dead_code)]
+pub fn sparse_feedback_pixel_shader(minimum_lod: f32) -> Vec<u8> {
+    #[rustfmt::skip]
+    let instructions = [
+        0x0300_005a, 0x0010_6000, 2, // dcl_sampler s2
+        0x0400_1858, 0x0010_7000, 4, 0x5555, // dcl_resource_texture2d t4
+        0x0300_0065, 0x0010_20f2, 0, // dcl_output o0.xyzw
+        0x0200_0068, 2, // dcl_temps 2
+        // sample_cl_s r0, r1.x, l(0.5,0.5,0,0), t4, s2, minimum_lod
+        0x1000_00e6, 0x0010_00f2, 0, 0x0010_0012, 1,
+        0x0000_4002, 0x3f00_0000, 0x3f00_0000, 0, 0,
+        0x0010_7e46, 4, 0x0010_6000, 2, 0x0000_4001, minimum_lod.to_bits(),
+        // check_access_fully_mapped r0.w, r1.x
+        0x0500_00ea, 0x0010_0082, 0, 0x0010_000a, 1,
+        // mov o0, r0
+        0x0500_0036, 0x0010_20f2, 0, 0x0010_0e46, 0,
+        0x0100_003e,
+    ];
+    shader(0x50, &[], &[("SV_Target", 64, 0)], &instructions)
+}
+
+#[allow(dead_code)]
 pub fn addressed_sample_pixel_shader(u: f32, level: f32, offset: i8, gradient: bool) -> Vec<u8> {
     #[rustfmt::skip]
     let mut instructions = vec![

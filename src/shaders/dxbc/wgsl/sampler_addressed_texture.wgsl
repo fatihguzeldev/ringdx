@@ -22,7 +22,7 @@ fn dx_mip_NAME(tex: TYPE, uv: vec3<f32>, layer: i32, lod: i32, offset: vec3<i32>
         let corner = (vec3<u32>(i) >> vec3<u32>(0u, 1u, 2u)) & vec3<u32>(1u);
         let factor = mix(vec3<f32>(1.0) - weight, weight, vec3<f32>(corner));
         let contribution = WEIGHT;
-        if reduction != 0u && contribution == 0.0 { continue; }
+        if (reduction != 0u || dx_track_access) && contribution == 0.0 { continue; }
         let tap = dx_tap_NAME(tex, base + vec3<i32>(corner), size, modes, layer, lod, border, comparison, reduction);
         if reduction == 0u {
             result += tap * contribution;

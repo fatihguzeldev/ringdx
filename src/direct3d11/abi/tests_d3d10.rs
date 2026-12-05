@@ -26,6 +26,7 @@ fn device10(process: &mut Process, host: &mut Guest, revision1: bool) -> u64 {
             FeatureLevel::Level10_0
         }),
     );
+    profile.occlusion_predicates = true;
     profile.d3d10 = Some(D3d10Profile {
         revision1,
         text_filter: Cell::default(),
@@ -163,5 +164,37 @@ fn direct3d10_exports_reject_bad_sdk_or_level_before_writing_outputs() {
             );
             assert_eq!(&host.memory[480..496], &[0xaa; 16]);
         }
+    }
+}
+
+#[test]
+fn d3d10_query_creation_publishes_predicate_identity_and_excludes_numbered_streams() {
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let mut host = Guest::new(width);
+        let mut process = Process::new(factory());
+        let device = device10(&mut process, &mut host, false);
+        let output = host.base + 64;
+        let desc = store_words(&mut host, 128, &[5, 0]);
+
+        assert_eq!(
+            ready(process.invoke(&mut host, &mut Backend, device, 87, &[desc, 0])),
+            Ok(1)
+        );
+        ready(process.invoke(&mut host, &mut Backend, device, 87, &[desc, output])).unwrap();
+        let predicate = memory::pointer(&host, output).unwrap();
+        assert_eq!(
+            host.interface(predicate).unwrap().interface(),
+            Interface::D3d10Predicate
+        );
+        let iid = host.store(144, &Interface::D3d10Query.iid());
+        ready(process.invoke(&mut host, &mut Backend, predicate, 0, &[iid, output])).unwrap();
+        assert_eq!(memory::pointer(&host, output).unwrap(), predicate);
+
+        store_words(&mut host, 128, &[8, 0]);
+        assert_eq!(
+            ready(process.invoke(&mut host, &mut Backend, device, 87, &[desc, output])),
+            Err(Error::INVALID_ARGUMENT)
+        );
+        assert_eq!(memory::pointer(&host, output).unwrap(), predicate);
     }
 }

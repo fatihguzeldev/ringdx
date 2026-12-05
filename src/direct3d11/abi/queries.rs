@@ -108,6 +108,10 @@ impl Process {
         let bytes = memory::read::<8>(host, args[0])?;
         let kind = memory::at_u32(&bytes, 0);
         let flags = memory::at_u32(&bytes, 4);
+        let d3d10 = device.2.d3d10.is_some();
+        if d3d10 && kind > 7 {
+            return Err(Error::INVALID_ARGUMENT);
+        }
         let query = match (method, kind, flags) {
             (DeviceMethod::CreateQuery, 0, 0) => Query::Event(device.create_event_query()?),
             (DeviceMethod::CreateQuery, 1, 0) => Query::Occlusion(device.create_occlusion_query()?),
@@ -118,7 +122,7 @@ impl Process {
             (DeviceMethod::CreateQuery, 4, 0) => {
                 Query::PipelineStatistics(device.create_pipeline_statistics_query()?)
             }
-            (DeviceMethod::CreatePredicate, 5, 0 | 1) => {
+            (method, 5, 0 | 1) if method == DeviceMethod::CreatePredicate || d3d10 => {
                 Query::Predicate(device.create_occlusion_predicate_with_hint(flags != 0)?)
             }
             (DeviceMethod::CreateQuery, 6 | 8 | 10 | 12 | 14, 0) => {

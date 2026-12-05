@@ -535,13 +535,15 @@ impl Device {
     }
 
     pub fn raster_capabilities(&self) -> crate::graphics::modern::RasterCapabilities {
-        if self
-            .feature_level()
-            .is_some_and(|level| level < FeatureLevel::Level11_1)
-        {
-            return Default::default();
+        let capabilities = self.2.raster_capabilities;
+        match self.feature_level() {
+            Some(level) if level < FeatureLevel::Level11_0 => Default::default(),
+            Some(FeatureLevel::Level11_0) => crate::graphics::modern::RasterCapabilities {
+                typed_uav_load_additional_formats: capabilities.typed_uav_load_additional_formats,
+                ..Default::default()
+            },
+            _ => capabilities,
         }
-        self.2.raster_capabilities
     }
 
     fn is_downlevel(&self) -> bool {

@@ -57,8 +57,10 @@ impl Probe {
     pub async fn verify_d3d11_typed_texture_uav(&mut self) -> Result<(), JsValue> {
         use ringdx::{
             direct3d11::{
-                BufferBind, BufferDesc, BufferLayout, BufferUsage, CpuAccess, Device, MapMode,
+                BufferBind, BufferDesc, BufferLayout, BufferUsage, CpuAccess, FeatureLevel, MapMode,
                 Texture2DDesc, TextureBind, TextureData, TextureUsage,
+                creation::{DeviceOutputs, DeviceRequest, create_device},
+                queries::FEATURE_D3D11_OPTIONS2,
             },
             dxgi::{AdapterDesc, Factory},
             graphics::TypedFormat,
@@ -67,7 +69,15 @@ impl Probe {
 
         let renderer = &mut self.renderer;
         let factory = Factory::new(vec![AdapterDesc::new(98)]).map_err(js)?;
-        let device = Device::new(factory.enum_adapter(0).map_err(js)?, renderer);
+        let device = create_device(
+            &factory,
+            renderer,
+            DeviceRequest {
+                feature_levels: Some(&[FeatureLevel::Level11_0 as u32]),
+                ..Default::default()
+            },
+            DeviceOutputs { device: true, immediate_context: false },
+        ).map_err(js)?.device.unwrap();
         let ctx = device.immediate_context();
         let output_desc = BufferDesc {
             byte_width: 32,
@@ -167,8 +177,10 @@ impl Probe {
             }
             map.unmap().map_err(js)?;
         }
-        if !device.raster_capabilities().typed_uav_load_additional_formats {
-            return Err(js("Complete D3D11.3 typed UAV load set is unavailable"));
+        let mut options2 = [0; 32];
+        device.check_feature_support(FEATURE_D3D11_OPTIONS2, &mut options2).map_err(js)?;
+        if options2[..16] != [0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] {
+            return Err(js(format!("FL11_0 reported the wrong 11.3 capabilities: {options2:?}")));
         }
         use TypedFormat as F;
         let f = 0.75f32.to_bits();

@@ -29,7 +29,6 @@ fn device10(process: &mut Process, host: &mut Guest, revision1: bool) -> u64 {
     profile.occlusion_predicates = true;
     profile.d3d10 = Some(D3d10Profile {
         revision1,
-        text_filter: Cell::default(),
         stream_output_offsets: Cell::default(),
         thread_state: Rc::new(super::super::threading::D3d10ThreadState::new(true)),
     });
@@ -331,4 +330,24 @@ fn d3d10_critical_section_parks_foreign_calls_and_releases_only_at_the_outer_lea
             Poll::Ready(Err(Error::DEVICE_REMOVED))
         ));
     }
+}
+
+#[test]
+fn d3d10_reserved_text_filter_slots_have_no_state_or_output_effect() {
+    let mut host = Guest::new(PointerWidth::Bits32);
+    let mut process = Process::new(factory());
+    let device = device10(&mut process, &mut host, true);
+    let width = host.store(128, &[0xaa; 4]);
+    let height = host.store(132, &[0xbb; 4]);
+    let set = frame(&mut host, 512, &[device, 12, 4], None);
+    let get = frame(&mut host, 640, &[device, width, height], None);
+    for (slot, frame) in [(96, set), (97, get)] {
+        let done = ready(process.invoke_frame(&mut host, &mut Backend, slot, frame)).unwrap();
+        assert_eq!(done.value, ReturnValue::Void);
+        assert_eq!(done.x86_stack_argument_bytes, 12);
+    }
+    assert_eq!(
+        memory::read::<8>(&host, width).unwrap(),
+        [0xaa, 0xaa, 0xaa, 0xaa, 0xbb, 0xbb, 0xbb, 0xbb]
+    );
 }

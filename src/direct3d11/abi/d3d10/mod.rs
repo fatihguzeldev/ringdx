@@ -211,36 +211,8 @@ impl Process {
                     args,
                 ),
                 Special::OpenSharedResource => self.open_shared_resource(host, &device, args),
-                Special::SetTextFilterSize => {
+                Special::SetTextFilterSize | Special::GetTextFilterSize => {
                     args.count(2)?;
-                    let dimensions = [args.u32(0), args.u32(1)];
-                    if dimensions.iter().any(|&v| v > 8) {
-                        return Err(Error::INVALID_ARGUMENT);
-                    }
-                    device.2.d3d10.as_ref().unwrap().text_filter.set(dimensions);
-                    Ok(0)
-                }
-                Special::GetTextFilterSize => {
-                    args.count(2)?;
-                    let sizes = device
-                        .2
-                        .d3d10
-                        .as_ref()
-                        .unwrap()
-                        .text_filter
-                        .get()
-                        .map(u32::to_le_bytes);
-                    let [width, height] = sizes;
-                    host.publish(&[
-                        Write {
-                            address: args[0],
-                            value: Value::Bytes(&width),
-                        },
-                        Write {
-                            address: args[1],
-                            value: Value::Bytes(&height),
-                        },
-                    ])?;
                     Ok(0)
                 }
                 Special::CreateShaderResourceView1 => self.create_texture_view(

@@ -143,7 +143,6 @@ impl CreatedSwapChain {
 
 pub(super) struct D3d10Profile {
     pub(super) revision1: bool,
-    pub(super) text_filter: Cell<[u32; 2]>,
     pub(super) stream_output_offsets: Cell<[u32; 4]>,
     pub(super) thread_state: Rc<D3d10ThreadState>,
 }
@@ -281,7 +280,6 @@ pub(super) async fn create_d3d10_device(
     prepared.flags = flags;
     prepared.d3d10 = Some(D3d10Profile {
         revision1,
-        text_filter: Cell::new([0; 2]),
         stream_output_offsets: Cell::default(),
         thread_state: Rc::new(D3d10ThreadState::new(
             flags & CREATE_DEVICE_SINGLETHREADED == 0,

@@ -45,6 +45,7 @@ enum Command {
     Predication(Predication),
     UavCounter(BufferMemory, u32),
     ResourceMinLod(TextureResource, f32),
+    Tiles(super::TileCommand),
 }
 
 enum Work {
@@ -129,6 +130,11 @@ impl Device {
 }
 
 impl DeferredContext {
+    pub fn record_tile_command(&mut self, command: super::TileCommand) -> Result<()> {
+        command.validate_device(&self.device())?;
+        self.record(Command::Tiles(command))
+    }
+
     pub(super) fn state_context(&self) -> &ImmediateContext {
         &self.context
     }
@@ -1033,6 +1039,7 @@ impl<'a> Replay<'a> {
         let context = self.context;
         for command in self.commands.by_ref() {
             match command {
+                Command::Tiles(command) => context.execute_tile_command(renderer, command)?,
                 Command::StreamOutputs(targets) => stream_output::reset_offsets(targets),
                 Command::UavCounter(memory, value) => {
                     memory.replace_cpu_contents(Rc::from(value.to_le_bytes()))

@@ -841,6 +841,12 @@ pub trait Renderer {
     fn supports_default_resource_mapping(&self) -> bool {
         false
     }
+    fn tiled_resources_tier(&self) -> u32 {
+        0
+    }
+    fn supports_min_max_filtering(&self) -> bool {
+        false
+    }
     fn supports_forced_sampling(&self) -> bool {
         false
     }

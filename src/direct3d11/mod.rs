@@ -41,6 +41,7 @@ mod state_cache;
 mod stream_output;
 mod tessellation;
 mod texture;
+mod tiled;
 mod uav_slots;
 pub use crate::{
     graphics::{PipelineStatistics, StreamOutputStatistics, modern::Adjacency},
@@ -76,6 +77,9 @@ pub use texture::{
     DepthStencilView, DepthTextureFormat, ShaderResourceView, Texture1D, Texture1DDesc,
     Texture2DDesc, Texture3D, Texture3DDesc, TextureBind, TextureBox, TextureData, TextureMapping,
     TextureResource, TextureUsage, VolumeData, VolumeMapping,
+};
+pub use tiled::{
+    TileCommand, TileCoordinate, TileCopyDirection, TileRange, TileRangeKind, TileRegion,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

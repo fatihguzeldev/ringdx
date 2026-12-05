@@ -2,6 +2,7 @@ use super::{Device, Error, FeatureLevel, ImmediateContext, Result};
 use crate::graphics::{
     Renderer,
     modern::{BufferData, BufferMemory},
+    tiled::{TileLayout, TileMemory, TilePool},
 };
 use std::{
     cell::Cell,
@@ -206,8 +207,56 @@ impl Buffer {
 }
 
 impl Device {
+    pub fn create_tile_pool(&self, desc: BufferDesc) -> Result<Buffer> {
+        self.dxgi_device().check_live()?;
+        if desc.usage != BufferUsage::Default || desc.bind.0 != 0 || desc.byte_width == 0 {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        let pool = TilePool::new(u64::from(desc.byte_width)).ok_or(Error::INVALID_ARGUMENT)?;
+        self.require_tiled_resources(1)?;
+        Ok(Buffer(
+            self.clone(),
+            Rc::new(BufferStorage {
+                desc,
+                default_cpu_access: None,
+                layout: None,
+                indirect: false,
+                memory: BufferMemory::with_tile_pool(pool),
+                stream_cursor: None,
+                mapped: Cell::new(false),
+            }),
+        ))
+    }
+
+    pub fn create_tiled_buffer(
+        &self,
+        desc: BufferDesc,
+        layout: Option<BufferLayout>,
+        indirect: bool,
+    ) -> Result<Buffer> {
+        self.dxgi_device().check_live()?;
+        let supported =
+            BufferBind::SHADER_RESOURCE | BufferBind::RENDER_TARGET | BufferBind::UNORDERED_ACCESS;
+        if desc.usage != BufferUsage::Default
+            || !supported.contains(desc.bind)
+            || indirect && !desc.byte_width.is_multiple_of(4)
+        {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        let tiles = TileLayout::buffer(desc.byte_width).ok_or(Error::INVALID_ARGUMENT)?;
+        self.require_tiled_resources(1)?;
+        self.create_buffer_allocation(
+            desc,
+            layout,
+            indirect,
+            None,
+            None,
+            Some(TileMemory::new(tiles)),
+        )
+    }
+
     pub fn create_buffer(&self, desc: BufferDesc, initial: Option<&[u8]>) -> Result<Buffer> {
-        self.create_buffer_allocation(desc, None, false, None, initial)
+        self.create_buffer_allocation(desc, None, false, None, initial, None)
     }
 
     pub(super) fn create_mappable_default_buffer(
@@ -224,7 +273,7 @@ impl Device {
         if !self.supports_default_resource_mapping() {
             return Err(Error::UNSUPPORTED);
         }
-        self.create_buffer_allocation(desc, None, false, Some(access), initial)
+        self.create_buffer_allocation(desc, None, false, Some(access), initial, None)
     }
 
     pub fn create_storage_buffer(
@@ -233,7 +282,7 @@ impl Device {
         layout: BufferLayout,
         initial: Option<&[u8]>,
     ) -> Result<Buffer> {
-        self.create_buffer_allocation(desc, Some(layout), false, None, initial)
+        self.create_buffer_allocation(desc, Some(layout), false, None, initial, None)
     }
 
     pub fn create_indirect_buffer(
@@ -255,7 +304,7 @@ impl Device {
         {
             return Err(Error::INVALID_ARGUMENT);
         }
-        self.create_buffer_allocation(desc, layout, true, None, initial)
+        self.create_buffer_allocation(desc, layout, true, None, initial, None)
     }
 
     fn create_buffer_allocation(
@@ -265,12 +314,17 @@ impl Device {
         indirect: bool,
         default_access: Option<CpuAccess>,
         initial: Option<&[u8]>,
+        tiled: Option<TileMemory>,
     ) -> Result<Buffer> {
         self.dxgi_device().check_live()?;
         let staging = matches!(desc.usage, BufferUsage::Staging(_));
         if desc.byte_width == 0
             || (staging && desc.bind.0 != 0)
-            || (!staging && !indirect && desc.bind.0 == 0 && default_access.is_none())
+            || (!staging
+                && !indirect
+                && desc.bind.0 == 0
+                && default_access.is_none()
+                && tiled.is_none())
         {
             return Err(Error::INVALID_ARGUMENT);
         }
@@ -333,13 +387,16 @@ impl Device {
         {
             return Err(Error::UNSUPPORTED);
         }
-        if u64::from(desc.byte_width) > self.context_state().limits.buffer_bytes {
+        if tiled.is_none() && u64::from(desc.byte_width) > self.context_state().limits.buffer_bytes
+        {
             return Err(Error::UNSUPPORTED);
         }
         if desc.usage == BufferUsage::Immutable && initial.is_none() {
             return Err(Error::INVALID_ARGUMENT);
         }
-        let memory = if initial.is_none()
+        let memory = if let Some(tiled) = tiled {
+            BufferMemory::with_tiled_resource(desc.byte_width, tiled, indirect)
+        } else if initial.is_none()
             && desc.usage == BufferUsage::Default
             && desc.bind == BufferBind::UNORDERED_ACCESS
             && !indirect
@@ -710,6 +767,8 @@ impl ImmediateContext {
             || !self.0.same_object(&dst.0)
             || !allow_overlap && src.same_object(dst)
             || dst.desc().usage == BufferUsage::Immutable
+            || src.1.memory.tile_pool().is_some()
+            || dst.1.memory.tile_pool().is_some()
         {
             return Err(Error::INVALID_ARGUMENT);
         }

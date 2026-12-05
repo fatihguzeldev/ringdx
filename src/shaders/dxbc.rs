@@ -183,6 +183,7 @@ pub(crate) const COMPUTE_UAV_ARENA_BASE: u32 = 224;
 pub(crate) struct PackedUavs {
     pub banks: [u8; UAV_SLOTS],
     pub count: u8,
+    pub tiled: u64,
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -1976,6 +1977,7 @@ mod extended_uav_tests {
             &PackedUavs {
                 banks: [0; UAV_SLOTS],
                 count: 0,
+                tiled: 0,
             },
             &[&producer],
         );
@@ -1987,6 +1989,39 @@ mod extended_uav_tests {
     }
 
     #[test]
+    fn tiled_writable_banks_resolve_typed_atomic_words() {
+        let shader = Shader::parse(
+            &crate::direct3d11::test_dxbc::pixel_typed_buffer_atomic_shader(),
+            ShaderStage::Pixel,
+        )
+        .unwrap();
+        let source = shader
+            .software_fragment_source_with_arena(PixelBufferArena::Paged, 0)
+            .unwrap();
+        let tiled = shader.buffer_uav_data_mask();
+        let source = shader.specialize_software_uav_arena(
+            &source,
+            &PackedUavs {
+                banks: [0; UAV_SLOTS],
+                count: 1,
+                tiled,
+            },
+            &[],
+        );
+        assert!(tiled != 0);
+        assert!(source.contains("let logical = atomicLoad"));
+        assert!(source.contains("physical == 0u"));
+        let module = naga::front::wgsl::parse_str(&source)
+            .unwrap_or_else(|error| panic!("{}", error.emit_to_string(&source)));
+        naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::empty(),
+        )
+        .validate(&module)
+        .unwrap_or_else(|error| panic!("{}", error.emit_to_string(&source)));
+    }
+
+    #[test]
     fn software_pixel_shading_selects_the_correct_writable_bank_by_slot() {
         let shader =
             Shader::parse(&extended_uav_shader(true, &[0, 63], 10), ShaderStage::Pixel).unwrap();
@@ -1995,8 +2030,15 @@ mod extended_uav_tests {
             .unwrap();
         let mut banks = [0; UAV_SLOTS];
         banks[63] = 1;
-        let source =
-            shader.specialize_software_uav_arena(&source, &PackedUavs { banks, count: 2 }, &[]);
+        let source = shader.specialize_software_uav_arena(
+            &source,
+            &PackedUavs {
+                banks,
+                count: 2,
+                tiled: 0,
+            },
+            &[],
+        );
         let shader = naga::front::wgsl::parse_str(&source)
             .unwrap_or_else(|error| panic!("{}", error.emit_to_string(&source)));
         naga::valid::Validator::new(

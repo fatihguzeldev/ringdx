@@ -516,6 +516,11 @@ impl Renderer {
             || software_target
             || draw.uses_dual_source_blend()
                 && !self.features.contains(wgpu::Features::DUAL_SOURCE_BLENDING)
+            || draw
+                .pixel_uavs
+                .iter()
+                .flatten()
+                .any(|view| view.buffer.tiled_resource().is_some())
             || draw.raster.logic_op.is_some()
             || draw.raster.forced_sample_count != 0
             || self.exceeds_native_color_budget(draw)

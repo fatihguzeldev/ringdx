@@ -427,16 +427,21 @@ pub(in crate::shaders::dxbc) fn specialize_software_uav_arena(
         let bounds = format!("cs_bounds[{}]", storage.bounds_index());
         if data {
             let buffer = format!("ps_uav_bank{}", packed.banks[storage.slot as usize]);
-            emit_access(
+            let resolver = emit_packed_access(
                 &mut result,
                 &label,
-                (&buffer, false),
+                &buffer,
                 &bounds,
                 storage.kind,
-                true,
-                true,
+                packed.tiled & (1 << storage.slot) != 0,
             );
-            atomic::emit(&mut result, &label, &buffer, operations);
+            atomic::emit_resolved(
+                &mut result,
+                &label,
+                &buffer,
+                resolver.as_deref(),
+                operations,
+            );
         } else {
             emit_buffer_info(&mut result, &label, &bounds, storage.kind);
         }
@@ -515,17 +520,35 @@ fn emit_pixel_arena(
         } else {
             std::borrow::Cow::Borrowed("cs_arena")
         };
-        emit_access(
-            result,
-            &label,
-            (&carrier, read_pages),
-            &bounds,
-            storage.kind,
-            writable,
-            !read_pages,
-        );
+        let resolver = if writable && let Some(packed) = packed {
+            emit_packed_access(
+                result,
+                &label,
+                &carrier,
+                &bounds,
+                storage.kind,
+                packed.tiled & (1 << storage.slot) != 0,
+            )
+        } else {
+            emit_access(
+                result,
+                &label,
+                (&carrier, read_pages),
+                &bounds,
+                storage.kind,
+                writable,
+                !read_pages,
+            );
+            None
+        };
         if let Some(operations) = atomics.get(&Some(binding)) {
-            atomic::emit(result, &label, &carrier, operations.iter().copied());
+            atomic::emit_resolved(
+                result,
+                &label,
+                &carrier,
+                resolver.as_deref(),
+                operations.iter().copied(),
+            );
         }
     }
     if producer_counters || uses_counters(shader) {
@@ -598,9 +621,72 @@ fn emit_access(
     writable: bool,
     atomic: bool,
 ) {
+    emit_access_layout(
+        result,
+        binding,
+        (buffer, paged, None),
+        bounds,
+        kind,
+        writable,
+        atomic,
+    );
+}
+
+fn emit_packed_access(
+    result: &mut String,
+    binding: &str,
+    buffer: &str,
+    bounds: &str,
+    kind: StorageKind,
+    tiled: bool,
+) -> Option<String> {
+    let resolver = tiled.then(|| format!("cs_tile_word{binding}"));
+    if let Some(resolve) = &resolver {
+        let page_words = crate::graphics::tiled::TILE_BYTES / 4;
+        writeln!(
+            result,
+            "fn {resolve}(word: u32) -> u32 {{
+    let table = {bounds}.x;
+    let logical = atomicLoad(&{buffer}[table]) + word;
+    let page = atomicLoad(&{buffer}[table + 1u + logical / {page_words}u]);
+    return select(0u, page + logical % {page_words}u, page != 0u);
+}}
+fn cs_tile_load{binding}(word: u32) -> u32 {{
+    let physical = {resolve}(word);
+    if physical == 0u {{ return 0u; }}
+    return atomicLoad(&{buffer}[physical]);
+}}"
+        )
+        .unwrap();
+    }
+    emit_access_layout(
+        result,
+        binding,
+        (buffer, false, resolver.as_deref()),
+        bounds,
+        kind,
+        true,
+        true,
+    );
+    resolver
+}
+
+fn emit_access_layout(
+    result: &mut String,
+    binding: &str,
+    (buffer, paged, resolver): (&str, bool, Option<&str>),
+    bounds: &str,
+    kind: StorageKind,
+    writable: bool,
+    atomic: bool,
+) {
     emit_buffer_info(result, binding, bounds, kind);
     writeln!(result, "fn cs_range{binding}(address: u32, offset: u32) -> vec2<u32> {{\n    let bounds = {bounds};").unwrap();
-    let base = if paged { "" } else { "bounds.x + " };
+    let base = if paged || resolver.is_some() {
+        ""
+    } else {
+        "bounds.x + "
+    };
     let lanes = if paged { "bounds.z & 255u" } else { "bounds.z" };
     match kind {
         StorageKind::Raw => write!(
@@ -612,7 +698,11 @@ fn emit_access(
         )
         .unwrap(),
         StorageKind::Typed { .. } => {
-            let base = if paged { "" } else { "bounds.x * 4u + " };
+            let base = if paged || resolver.is_some() {
+                ""
+            } else {
+                "bounds.x * 4u + "
+            };
             writeln!(
                 result,
                 "    let stride = bounds.w & 31u;
@@ -653,6 +743,8 @@ fn emit_access(
     let item = format!("{buffer}[span.x + lane]");
     let read = if paged {
         format!("dx_arena_read_{buffer}({buffer}, {bounds}, span.x + lane)")
+    } else if resolver.is_some() {
+        format!("cs_tile_load{binding}(span.x + lane)")
     } else if atomic {
         format!("atomicLoad(&{item})")
     } else {
@@ -663,6 +755,8 @@ fn emit_access(
             let item = format!("{buffer}[byte_index >> 2u]");
             let word = if paged {
                 format!("dx_arena_read_{buffer}({buffer}, {bounds}, byte_index >> 2u)")
+            } else if resolver.is_some() {
+                format!("cs_tile_load{binding}(byte_index >> 2u)")
             } else if atomic {
                 format!("atomicLoad(&{item})")
             } else {
@@ -706,9 +800,13 @@ fn emit_access(
     if let StorageKind::Typed { component, .. } = kind
         && writable
     {
-        emit_typed_store(result, binding, buffer, bounds, component);
+        emit_typed_store(result, binding, buffer, bounds, component, resolver);
     } else if writable {
-        let write = if atomic {
+        let write = if let Some(resolve) = resolver {
+            format!(
+                "let physical = {resolve}(span.x + lane); if physical != 0u {{ atomicStore(&{buffer}[physical], value[lane]); }}"
+            )
+        } else if atomic {
             format!("atomicStore(&{item}, value[lane]);")
         } else {
             format!("{item} = value[lane];")
@@ -732,18 +830,32 @@ fn emit_typed_store(
     buffer: &str,
     bounds: &str,
     component: TextureComponent,
+    resolver: Option<&str>,
 ) {
     let convert = match component {
         TextureComponent::Float => "dx_buffer_store_float(value[lane], width, encoding)",
         TextureComponent::Sint => "dx_buffer_texel_encode_sint(value[lane], width)",
         TextureComponent::Uint => "min(value[lane], mask)",
     };
+    let (cell, full) = if let Some(resolve) = resolver {
+        (
+            format!(
+                "let physical = {resolve}(word); if physical == 0u {{ return; }} let cell = &{buffer}[physical];"
+            ),
+            format!("cs_write_word{binding}(word + lane, value[lane], 0xffffffffu);"),
+        )
+    } else {
+        (
+            format!("let cell = &{buffer}[word];"),
+            format!("atomicStore(&{buffer}[word + lane], value[lane]);"),
+        )
+    };
     write!(
         result,
         "
 fn cs_write_word{binding}(word: u32, bits: u32, mask: u32) {{
     if mask == 0u {{ return; }}
-    let cell = &{buffer}[word];
+    {cell}
     if mask == 0xffffffffu {{
         atomicStore(cell, bits);
         return;
@@ -763,7 +875,7 @@ fn cs_store{binding}(address: u32, offset: u32, value: {BITS}, count: u32) {{
     var word = span.x >> 2u;
     if lane_bytes == 4u {{
         for (var lane = 0u; lane < lanes; lane++) {{
-            atomicStore(&{buffer}[word + lane], value[lane]);
+            {full}
         }}
         return;
     }}
@@ -867,21 +979,20 @@ fn emit_storage_bindings_with_atomics(
             }
             let binding = storage.binding();
             let operations = atomics.get(&Some(binding));
-            let data = if let Some(packed) =
+            let (data, resolver) = if let Some(packed) =
                 packed_uavs.filter(|_| storage.access == StorageAccess::ReadWrite)
             {
                 let bank = packed.banks[storage.slot as usize];
                 let data = format!("cs_uav_arena{bank}");
-                emit_access(
+                let resolver = emit_packed_access(
                     result,
                     &binding.to_string(),
-                    (&data, false),
+                    &data,
                     &format!("cs_bounds[{}]", storage.bounds_index()),
                     storage.kind,
-                    true,
-                    true,
+                    packed.tiled & (1 << storage.slot) != 0,
                 );
-                data
+                (data, resolver)
             } else {
                 emit_storage_buffer(
                     result,
@@ -890,13 +1001,14 @@ fn emit_storage_bindings_with_atomics(
                     shader.stage,
                     pixel_group,
                 );
-                format!("cs_buffer{binding}")
+                (format!("cs_buffer{binding}"), None)
             };
             if let Some(operations) = operations {
-                atomic::emit(
+                atomic::emit_resolved(
                     result,
                     &binding.to_string(),
                     &data,
+                    resolver.as_deref(),
                     operations.iter().copied(),
                 );
             }

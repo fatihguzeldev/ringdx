@@ -249,6 +249,7 @@ impl Renderer {
                 .pixel_uavs
                 .get(usage.slot as usize)
                 .and_then(Option::as_ref)
+                .filter(|view| view.buffer.tiled_resource().is_none())
             {
                 self.mark_buffer_memory_written(&view.buffer);
             }

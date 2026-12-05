@@ -460,7 +460,13 @@ fn fragment_binding_plan(
             uavs + srvs + counters,
             u32::from(uavs != 0) + u32::from(srvs != 0),
         );
-        let requires_packed = metadata_only || writes_before_raster(draw) && uavs != 0;
+        let requires_packed = metadata_only
+            || writes_before_raster(draw) && uavs != 0
+            || draw
+                .pixel_uavs
+                .iter()
+                .flatten()
+                .any(|view| view.buffer.tiled_resource().is_some());
         let (constants, pixel_buffers, packed_uavs) = match direct {
             Ok(constants) if !(force_pages || write_alignment || requires_packed) => {
                 (constants, PixelBufferArena::Direct, None)
@@ -3394,6 +3400,9 @@ impl Renderer {
             self.mark_buffer_memory_written(&memory);
         }
         self.mark_pixel_uavs(draw);
+        if let Some(arena) = &arena {
+            arena.mark_sparse_written(self);
+        }
         self.mark_pixel_textures(draw);
         if let Some(typed) = typed {
             typed.publish_ordered_layers(self);

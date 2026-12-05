@@ -1,3 +1,5 @@
+pub(super) mod directory;
+
 use super::{Renderer, Resident, Result, predication::Arguments};
 use crate::graphics::{
     GpuPredicate, Image, Rect, RenderError,

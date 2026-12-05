@@ -176,11 +176,17 @@ impl Renderer {
             .try_reserve(1)
             .map_err(|_| RenderError::OutOfMemory)?;
         self.compute.extra_ordered_passes += command.passes() - 1;
+        if let Some(writable) = &command.writable {
+            writable.mark_sparse_written(self);
+        }
         self.compute.commands.push(command);
         for &storage in dispatch.shader.storage_buffers() {
             if storage.access == StorageAccess::ReadWrite
                 && let Some(view) = storage_view(dispatch, storage)
             {
+                if view.buffer.tiled_resource().is_some() {
+                    continue;
+                }
                 if view.buffer.tracks_indirect_words()
                     && view.typed_format.is_none()
                     && dispatch.predicate.is_none()
@@ -1005,8 +1011,10 @@ fn compute_binding_plan(
     let needs_packing = physical_storage_count + extra_storage > max_storage
         || uavs.clone().any(|view| {
             view.binding() >= limits.max_bindings_per_bind_group
-                || storage_view(dispatch, *view)
-                    .is_some_and(|storage| storage_range(storage, view.access, limits).is_err())
+                || storage_view(dispatch, *view).is_some_and(|storage| {
+                    storage.buffer.tiled_resource().is_some()
+                        || storage_range(storage, view.access, limits).is_err()
+                })
         });
     let (physical_storage_count, writable) = if needs_packing {
         let count = uavs.clone().count() as u32;

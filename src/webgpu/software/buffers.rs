@@ -71,6 +71,12 @@ impl Arena {
         }))
     }
 
+    pub(super) fn mark_sparse_written(&self, renderer: &mut Renderer) {
+        if let Some(packed) = &self.packed {
+            packed.mark_sparse_written(renderer);
+        }
+    }
+
     pub(super) fn transfer(&self, encoder: &mut wgpu::CommandEncoder, gather: bool) {
         if gather && let Some(pages) = &self.pages {
             pages.gather(encoder);

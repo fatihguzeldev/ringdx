@@ -89,15 +89,35 @@ pub(super) fn emit(
     buffer: &str,
     operations: impl IntoIterator<Item = AtomicOp>,
 ) {
+    emit_resolved(result, target, buffer, None, operations);
+}
+
+pub(super) fn emit_resolved(
+    result: &mut String,
+    target: &str,
+    buffer: &str,
+    resolver: Option<&str>,
+    operations: impl IntoIterator<Item = AtomicOp>,
+) {
     for operation in operations {
         writeln!(
             result,
             "fn cs_atomic_{}{target}(span: vec2<u32>, value: u32, compare: u32) -> u32 {{
-    if span.y == 0u {{ return 0u; }}
-    let cell = &{buffer}[span.x];",
+    if span.y == 0u {{ return 0u; }}",
             name(operation)
         )
         .unwrap();
+        if let Some(resolve) = resolver {
+            writeln!(
+                result,
+                "    let word = {resolve}(span.x);
+    if word == 0u {{ return 0u; }}
+    let cell = &{buffer}[word];"
+            )
+            .unwrap();
+        } else {
+            writeln!(result, "    let cell = &{buffer}[span.x];").unwrap();
+        }
         let builtin = match operation {
             AtomicOp::Add => "atomicAdd",
             AtomicOp::And => "atomicAnd",

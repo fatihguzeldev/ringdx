@@ -68,9 +68,13 @@ async function run() {
       canvas.width = canvas.height = 4;
       await check(`D3D10.${Number(revision1)} guest ABI`, () => candidate.verify_d3d10_guest_profile(canvas, revision1));
     }
-    if (profiles[0xa000].supported || profiles[0xa100].supported) {
-      await check("D3D10 DrawAuto", () => verifyD3d10DrawAuto(candidate));
-    }
+    const drawAutoProfiles = Number(profiles[0xa000].supported) + 2 * Number(profiles[0xa100].supported);
+    await check("D3D10 DrawAuto and unavailable guest profiles", async () => {
+      const actual = await verifyD3d10DrawAuto(candidate);
+      if (actual !== drawAutoProfiles) {
+        throw Error(`D3D10 DrawAuto profile mask ${actual}, expected ${drawAutoProfiles}`);
+      }
+    });
     if (profiles[0xb000].supported) {
       await check("D3D11.0 guest execution", () => candidate.verify_d3d11_level_11_creation());
       await check("D3D11 typed UAV loads", () => candidate.verify_d3d11_typed_texture_uav());

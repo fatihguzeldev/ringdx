@@ -10,7 +10,7 @@ impl Probe {
             dxgi::{AdapterDesc, Factory},
             graphics::{
                 AddressMode, Cull, TypedFormat,
-                modern::{Filter, SamplerReduction, VertexFormat, Viewport},
+                modern::{Filter, SamplerReduction, TextureAspect, VertexFormat, Viewport},
                 programmable::Assembly,
                 tiled::TILE_BYTES,
             },
@@ -198,6 +198,25 @@ impl Probe {
         context
             .clear_unordered_access_view_uint(renderer, &count, [3; 4])
             .map_err(js)?;
+        let capture = |renderer: &mut Renderer, expected: [u8; 4]| {
+            context
+                .draw_instanced_indirect(renderer, &args, 0)
+                .map_err(js)?;
+            let staging = device
+                .create_texture_2d(
+                    Texture2DDesc {
+                        bind: TextureBind(0),
+                        usage: TextureUsage::Staging(CpuAccess::Read),
+                        ..output_desc
+                    },
+                    None,
+                )
+                .map_err(js)?;
+            context
+                .copy_texture_2d(renderer, &staging, &output)
+                .map_err(js)?;
+            Ok::<_, JsValue>((staging, expected))
+        };
         let mut outputs = Vec::new();
         for (index, (u, lod, reduction, expected)) in [
             (0.5, 0., SamplerReduction::Weighted, [0, 0, 128, 0]),
@@ -230,23 +249,103 @@ impl Probe {
             context
                 .set_sampler(ShaderStage::Pixel, 2, Some(&sampler))
                 .map_err(js)?;
+            outputs.push(capture(renderer, expected)?);
+        }
+
+        let multisample_desc = Texture2DDesc {
+            width: 128,
+            height: 64,
+            bind: TextureBind::SHADER_RESOURCE,
+            ..output_desc
+        };
+        let mut msaa_color = device
+            .create_multisampled_texture_2d(multisample_desc, 4)
+            .map_err(js)?;
+        let mut msaa_depth = device
+            .create_typeless_depth_texture_2d(
+                Texture2DDesc {
+                    format: PixelFormat::Z24S8,
+                    bind: TextureBind::SHADER_RESOURCE | TextureBind::DEPTH_STENCIL,
+                    ..multisample_desc
+                },
+                4,
+            )
+            .map_err(js)?;
+        let msaa_pool = device
+            .create_tile_pool(BufferDesc {
+                byte_width: 2 * TILE_BYTES,
+                bind: BufferBind(0),
+                usage: BufferUsage::Default,
+            })
+            .map_err(js)?;
+        let color_words = [
+            u32::from_le_bytes(red),
+            u32::from_le_bytes(green),
+            u32::from_le_bytes([255, 0, 0, 255]),
+            u32::from_le_bytes([0, 255, 255, 255]),
+        ];
+        let depth_words = [0x1200_0000u32, 0x3440_0000, 0x56c0_0000, 0x78ff_ffff];
+        for (texture, page, words) in [
+            (&mut msaa_color, 0, color_words),
+            (&mut msaa_depth, 1, depth_words),
+        ] {
+            device.make_tiled_texture_2d(texture).map_err(js)?;
+            let resource = TextureResource::Texture2D(texture.clone());
             context
-                .draw_instanced_indirect(renderer, &args, 0)
-                .map_err(js)?;
-            let staging = device
-                .create_texture_2d(
-                    Texture2DDesc {
-                        bind: TextureBind(0),
-                        usage: TextureUsage::Staging(CpuAccess::Read),
-                        ..output_desc
+                .execute_tile_command(
+                    renderer,
+                    &TileCommand::UpdateMappings {
+                        resource: resource.clone(),
+                        pool: Some(msaa_pool.clone()),
+                        regions: vec![(start, one_tile)],
+                        ranges: vec![TileRange {
+                            count: 1,
+                            kind: TileRangeKind::Reuse { tile: page },
+                        }],
+                        no_overwrite: false,
                     },
-                    None,
                 )
                 .map_err(js)?;
             context
-                .copy_texture_2d(renderer, &staging, &output)
+                .execute_tile_command(
+                    renderer,
+                    &TileCommand::UpdateTiles {
+                        resource,
+                        start,
+                        region: one_tile,
+                        data: Rc::from(
+                            bytemuck::bytes_of(&words)
+                                .repeat(TILE_BYTES as usize / size_of_val(&words)),
+                        ),
+                        no_overwrite: false,
+                    },
+                )
                 .map_err(js)?;
-            outputs.push((staging, expected));
+        }
+        let color_view = device
+            .create_shader_resource_view(&msaa_color, 0, 1)
+            .map_err(js)?;
+        let depth_view = device
+            .create_depth_shader_resource_view(&msaa_depth, TextureAspect::Depth, 0, 1)
+            .map_err(js)?;
+        for (view, x, expected) in [
+            (&color_view, 0, [255, 0, 0, 255]),
+            (&color_view, 64, [0; 4]),
+            (&depth_view, 0, [0, 0, 191, 255]),
+            (&depth_view, 64, [0, 0, 0, 255]),
+        ] {
+            let pixel = device
+                .create_pixel_shader(&modern_shader_bytes::multisample_texture_load_at(
+                    4,
+                    2,
+                    [x, 0],
+                ))
+                .map_err(js)?;
+            context.set_pixel_shader(Some(&pixel)).map_err(js)?;
+            context
+                .set_shader_resource(ShaderStage::Pixel, 4, Some(view))
+                .map_err(js)?;
+            outputs.push(capture(renderer, expected)?);
         }
         if renderer.statistics().readbacks != readbacks {
             return Err(js("sparse texture sampling or predication used a readback"));

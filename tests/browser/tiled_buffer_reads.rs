@@ -125,6 +125,7 @@ impl Probe {
         };
         let first = device.create_buffer(staging_desc, None).map_err(at!())?;
         let second = device.create_buffer(staging_desc, None).map_err(at!())?;
+        let third = device.create_buffer(staging_desc, None).map_err(at!())?;
         let maps_before = maps.call0(&JsValue::UNDEFINED)?;
         context
             .dispatch_indirect(renderer, &arguments, 0)
@@ -143,7 +144,7 @@ impl Probe {
             .execute_tile_command(
                 renderer,
                 &TileCommand::UpdateMappings {
-                    resource,
+                    resource: resource.clone(),
                     pool: Some(pool),
                     regions: vec![(TileCoordinate { x: 1, ..coordinate }, one)],
                     ranges: vec![TileRange {
@@ -161,13 +162,45 @@ impl Probe {
         context
             .copy_buffer_with_renderer(renderer, &second, &output)
             .map_err(at!())?;
+        let rejected = device.create_occlusion_predicate().map_err(at!())?;
+        context
+            .begin_occlusion_predicate(&rejected)
+            .map_err(at!())?;
+        context
+            .end_occlusion_predicate(renderer, &rejected)
+            .map_err(at!())?;
+        context
+            .set_predication(Some(&rejected), false)
+            .map_err(at!())?;
+        context
+            .execute_tile_command(
+                renderer,
+                &TileCommand::UpdateMappings {
+                    resource,
+                    pool: None,
+                    regions: vec![(TileCoordinate { x: 1, ..coordinate }, one)],
+                    ranges: vec![TileRange {
+                        count: 1,
+                        kind: TileRangeKind::Null,
+                    }],
+                    no_overwrite: false,
+                },
+            )
+            .map_err(at!())?;
+        context.set_predication(None, false).map_err(at!())?;
+        context
+            .dispatch_indirect(renderer, &arguments, 0)
+            .map_err(at!())?;
+        context
+            .copy_buffer_with_renderer(renderer, &third, &output)
+            .map_err(at!())?;
         if maps.call0(&JsValue::UNDEFINED)? != maps_before {
             return Err(js(
                 "sparse SRV, indirect dispatch, or predication used a readback",
             ));
         }
 
-        for (buffer, expected) in [(&first, 23u32), (&second, 24)] {
+        for (buffer, expected) in [(&first, 23u32), (&second, 24), (&third, 24)] {
             let map = context
                 .map_buffer_with_renderer(renderer, buffer, MapMode::Read)
                 .await

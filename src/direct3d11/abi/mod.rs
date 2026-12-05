@@ -92,6 +92,9 @@ pub trait Host {
     fn guest_thread_id(&self) -> u64 {
         0
     }
+    fn d3d11_annotations_enabled(&self, _context: InterfaceRef) -> bool {
+        false
+    }
     fn validate_read(&self, address: u64, len: usize) -> Result<()>;
     fn validate_write(&self, address: u64, len: usize) -> Result<()>;
     fn read(&self, address: u64, bytes: &mut [u8]) -> Result<()>;

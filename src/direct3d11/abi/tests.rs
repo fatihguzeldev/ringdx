@@ -112,6 +112,7 @@ struct Guest {
     base: u64,
     memory: Vec<u8>,
     interfaces: HashMap<u64, InterfaceRef>,
+    annotation_context: Option<u64>,
     mapped: bool,
     gdi: Option<Rc<std::cell::Cell<u32>>>,
     desktop: Option<Rc<dxgi_surfaces::TestDesktop>>,
@@ -138,6 +139,7 @@ impl Guest {
             },
             memory: vec![0; 1024],
             interfaces: HashMap::new(),
+            annotation_context: None,
             mapped: false,
             gdi: None,
             desktop: None,
@@ -171,6 +173,10 @@ impl Guest {
 }
 
 impl Host for Guest {
+    fn d3d11_annotations_enabled(&self, context: InterfaceRef) -> bool {
+        self.annotation_context == Some(context.id)
+    }
+
     fn dxgi_stereo_display_modes(
         &self,
         target: dxgi::MonitorTarget,

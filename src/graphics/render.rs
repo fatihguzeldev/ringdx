@@ -575,7 +575,18 @@ pub struct ImageCopy<'a> {
     pub destination: [u32; 2],
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum CommandAnnotation {
+    Marker { label: std::rc::Rc<str>, value: i32 },
+    Begin { label: std::rc::Rc<str>, value: i32 },
+    End,
+}
+
 pub trait Renderer {
+    fn annotate_commands(&mut self, _annotation: &CommandAnnotation) -> Result<(), RenderError> {
+        Ok(())
+    }
+
     fn device_loss(&self) -> Option<DeviceLoss> {
         None
     }

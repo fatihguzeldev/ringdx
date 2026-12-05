@@ -14,7 +14,7 @@ use super::{
 };
 use crate::{
     graphics::{
-        Cull, Rect, Renderer, SignedRect,
+        CommandAnnotation, Cull, Rect, Renderer, SignedRect,
         modern::{BufferMemory, InputTopology, Viewport},
         programmable::{Assembly, IndexWidth},
     },
@@ -29,6 +29,7 @@ use super::compute::UavClear;
 
 enum Command {
     Execute(Rc<Bindings>, Work),
+    Annotation(CommandAnnotation),
     Event(EventQuery),
     Timestamp(TimestampQuery),
     BeginTimestampDisjoint(TimestampDisjointQuery),
@@ -130,6 +131,16 @@ impl Device {
 }
 
 impl DeferredContext {
+    pub(super) fn record_annotation(&mut self, annotation: CommandAnnotation) -> Result<()> {
+        self.context.0.dxgi_device().check_live()?;
+        let depth = self.context.context_state().annotation_depth.get();
+        if let Some(next) = super::annotations::annotation_depth(depth, &annotation) {
+            self.record(Command::Annotation(annotation))?;
+            self.context.context_state().annotation_depth.set(next);
+        }
+        Ok(())
+    }
+
     pub fn record_tile_command(&mut self, command: super::TileCommand) -> Result<()> {
         command.validate_device(&self.device())?;
         self.record(Command::Tiles(command))
@@ -744,13 +755,15 @@ impl DeferredContext {
 
     pub fn finish_command_list_with_state(&mut self, restore_state: bool) -> Result<CommandList> {
         self.context.0.dxgi_device().check_live()?;
+        let annotation_depth = self.context.context_state().annotation_depth.get();
         self.commands
             .try_reserve(
                 self.open_predicates.len()
                     + self.open_counted.len()
                     + self.open_stream_statistics.len()
                     + self.open_pipeline_statistics.len()
-                    + self.open_disjoint.len(),
+                    + self.open_disjoint.len()
+                    + annotation_depth,
             )
             .map_err(|_| Error::OUT_OF_MEMORY)?;
         if !restore_state {
@@ -778,6 +791,9 @@ impl DeferredContext {
                 .drain(..)
                 .map(Command::EndTimestampDisjoint),
         );
+        self.commands
+            .extend((0..annotation_depth).map(|_| Command::Annotation(CommandAnnotation::End)));
+        self.context.context_state().annotation_depth.set(0);
         self.discarded_transfers.clear();
         Ok(CommandList(Rc::new(Recording {
             device: self.context.device(),
@@ -1039,6 +1055,9 @@ impl<'a> Replay<'a> {
         let context = self.context;
         for command in self.commands.by_ref() {
             match command {
+                Command::Annotation(annotation) => renderer
+                    .annotate_commands(annotation)
+                    .map_err(|error| context.0.render_error(error))?,
                 Command::Tiles(command) => context.execute_tile_command(renderer, command)?,
                 Command::StreamOutputs(targets) => stream_output::reset_offsets(targets),
                 Command::UavCounter(memory, value) => {

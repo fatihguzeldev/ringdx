@@ -20,6 +20,7 @@ fn weak_native<T: 'static>(owner: &Rc<T>) -> WeakNative {
 }
 
 pub mod abi;
+mod annotations;
 mod buffer_target;
 mod class_linkage;
 mod command_list;

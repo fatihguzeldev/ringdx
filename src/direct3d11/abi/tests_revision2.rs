@@ -2,6 +2,112 @@ use super::*;
 use crate::direct3d11::{BufferBind, BufferDesc, BufferUsage};
 
 #[test]
+fn annotations_skip_guest_memory_when_disabled_and_replay_in_order() {
+    use crate::graphics::CommandAnnotation;
+
+    #[derive(Default)]
+    struct Trace(Vec<CommandAnnotation>);
+    impl Renderer for Trace {
+        fn annotate_commands(
+            &mut self,
+            annotation: &CommandAnnotation,
+        ) -> std::result::Result<(), RenderError> {
+            self.0.push(annotation.clone());
+            Ok(())
+        }
+
+        fn draw(&mut self, _: Draw<'_>) -> std::result::Result<(), RenderError> {
+            unreachable!()
+        }
+
+        fn clear(&mut self, _: Clear<'_>) -> std::result::Result<(), RenderError> {
+            unreachable!()
+        }
+    }
+
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let mut host = Guest::new(width);
+        let mut renderer = Trace::default();
+        let factory = factory();
+        let device = Device::new(factory.enum_adapter(0).unwrap(), &renderer);
+        let mut process = Process::new(factory);
+        let device_out = host.base + 64;
+        let immediate_out = host.base + 80;
+        let deferred_out = host.base + 96;
+        let commands_out = host.base + 112;
+        process
+            .output(
+                &mut host,
+                device_out,
+                Object::Device(device),
+                Interface::Device2,
+            )
+            .unwrap();
+        let device = memory::pointer(&host, device_out).unwrap();
+        macro_rules! call {
+            ($object:expr, $slot:expr, $args:expr) => {
+                ready(process.invoke(&mut host, &mut renderer, $object, $slot, $args)).unwrap()
+            };
+        }
+        call!(device, 50, &[immediate_out]);
+        call!(device, 51, &[0, deferred_out]);
+        let immediate = memory::pointer(&host, immediate_out).unwrap();
+        let deferred = memory::pointer(&host, deferred_out).unwrap();
+        assert_eq!(call!(deferred, 140, &[]), 0);
+        call!(deferred, 141, &[1, 7]);
+        assert!(renderer.0.is_empty());
+
+        let label = "draw #d"
+            .encode_utf16()
+            .chain([0])
+            .flat_map(u16::to_le_bytes)
+            .collect::<Vec<_>>();
+        let label = host.store(160, &label);
+        host.annotation_context = Some(host.interface(deferred).unwrap().id);
+        assert_eq!(call!(immediate, 140, &[]), 0);
+        assert_eq!(call!(deferred, 140, &[]), 1);
+        call!(deferred, 143, &[]);
+        call!(deferred, 142, &[label, 0xffff_fffe]);
+        call!(deferred, 142, &[0, 17]);
+        call!(deferred, 141, &[label, 18]);
+        call!(deferred, 143, &[]);
+        call!(
+            deferred,
+            ContextMethod::FinishCommandList as u32,
+            &[0, commands_out]
+        );
+        assert!(renderer.0.is_empty());
+
+        host.store(160, &[0; 16]);
+        let commands = memory::pointer(&host, commands_out).unwrap();
+        for _ in 0..2 {
+            call!(
+                immediate,
+                ContextMethod::ExecuteCommandList as u32,
+                &[commands, 0]
+            );
+        }
+        let expected = [
+            CommandAnnotation::Begin {
+                label: "draw #d".into(),
+                value: -2,
+            },
+            CommandAnnotation::Begin {
+                label: "".into(),
+                value: 17,
+            },
+            CommandAnnotation::Marker {
+                label: "draw #d".into(),
+                value: 18,
+            },
+            CommandAnnotation::End,
+            CommandAnnotation::End,
+        ];
+        assert_eq!(renderer.0, expected.repeat(2));
+    }
+}
+
+#[test]
 fn device2_preserves_context_identity_and_initializes_dense_tiling_outputs() {
     for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
         let mut host = Guest::new(width);

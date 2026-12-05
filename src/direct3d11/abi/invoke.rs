@@ -141,7 +141,7 @@ impl Process {
                         return self.context3_call(host, renderer, object, slot, args);
                     }
                     if slot >= Interface::DeviceContext1.slots() {
-                        return self.context2_call(host, renderer, object, slot, args);
+                        return self.context2_call(host, renderer, object, reference, slot, args);
                     }
                     return self.context1_call(host, renderer, object, slot, args);
                 };

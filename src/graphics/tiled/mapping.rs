@@ -613,13 +613,21 @@ impl Mappings {
         predicate: Option<&Predicate>,
     ) -> Result<(), RenderError> {
         if !PoolBinding::same_selection(self.pool.as_ref(), pool.as_ref()) {
+            let distinct_fixed_pools = matches!(
+                (&self.pool, &pool),
+                (Some(PoolBinding::Value(_)), Some(PoolBinding::Value(_)))
+            );
             updates
                 .try_reserve(self.pages.len())
                 .map_err(|_| RenderError::OutOfMemory)?;
             for (&index, old) in &self.pages {
-                updates
-                    .entry(index)
-                    .or_insert_with(|| old.retain_pool(pool.as_ref()));
+                updates.entry(index).or_insert_with(|| {
+                    if distinct_fixed_pools {
+                        None
+                    } else {
+                        old.retain_pool(pool.as_ref())
+                    }
+                });
             }
         }
         self.pages

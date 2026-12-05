@@ -1,5 +1,104 @@
 #[wasm_bindgen]
 impl Probe {
+    pub fn tiled_resources_tier(&self) -> u32 {
+        ringdx::graphics::Renderer::tiled_resources_tier(&self.renderer)
+    }
+
+    pub async fn verify_d3d11_tiled_guest(&mut self) -> Result<(), JsValue> {
+        use ringdx::{
+            direct3d11::{
+                abi::{DeviceMethod, Export, Interface, Process, ReturnValue},
+                creation::{DRIVER_HARDWARE, SDK_VERSION},
+                queries::{
+                    FEATURE_D3D11_OPTIONS1, FEATURE_D3D11_OPTIONS2, FEATURE_FORMAT_SUPPORT2,
+                },
+            },
+            dxgi::{AdapterDesc, Factory},
+            graphics::PointerWidth,
+        };
+        let renderer = &mut self.renderer;
+        let factory = Factory::new(vec![AdapterDesc::new(313)]).map_err(js)?;
+        for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+            let mut host = FeatureLevelGuest {
+                width,
+                memory: [0; 2048],
+                interfaces: Vec::new(),
+                window: None,
+            };
+            let mut process = Process::new(factory.clone());
+            host.words(8, &[0xb100]);
+            let frame =
+                host.export_frame(&[0, DRIVER_HARDWARE, 0, 0, 8, 1, SDK_VERSION, 24, 40, 48]);
+            let created = process
+                .invoke_export(&mut host, renderer, Export::D3D11CreateDevice, frame)
+                .await
+                .map_err(js)?;
+            if created.value != ReturnValue::HResult(0) {
+                return Err(js(format!(
+                    "Creating the tiled 11.3 guest device: {created:?}"
+                )));
+            }
+            let base = host.pointer(24).map_err(js)?;
+            macro_rules! call {
+                ($object:expr, $slot:expr, $args:expr) => {
+                    process
+                        .invoke(&mut host, renderer, $object, $slot, $args)
+                        .await
+                        .map_err(js)?
+                };
+            }
+            let check = DeviceMethod::CheckFeatureSupport as u32;
+            call!(base, check, &[u64::from(FEATURE_D3D11_OPTIONS1), 256, 16]);
+            call!(base, check, &[u64::from(FEATURE_D3D11_OPTIONS2), 272, 32]);
+            if host.memory[256..264] != bytemuck::bytes_of(&[3u32, 1])
+                || host.memory[288..292] != 3u32.to_le_bytes()
+            {
+                return Err(js(format!(
+                    "Guest reported inconsistent tiled tiers: {:?}",
+                    &host.memory[256..304]
+                )));
+            }
+            host.words(320, &[28, 0]);
+            call!(base, check, &[u64::from(FEATURE_FORMAT_SUPPORT2), 320, 8]);
+            let format_support = u32::from_le_bytes(host.memory[324..328].try_into().unwrap());
+            if format_support & 0x200 == 0 {
+                return Err(js("Guest RGBA8 format is missing tiled support"));
+            }
+            host.words(320, &[103, 0]);
+            call!(base, check, &[u64::from(FEATURE_FORMAT_SUPPORT2), 320, 8]);
+            let format_support = u32::from_le_bytes(host.memory[324..328].try_into().unwrap());
+            if format_support & 0x200 != 0 {
+                return Err(js("Guest NV12 format published tiled support"));
+            }
+            host.memory[336..352].copy_from_slice(&Interface::Device3.iid());
+            call!(base, 0, &[336, 64]);
+            let device = host.pointer(64).map_err(js)?;
+            call!(device, 53, &[28, 4, 1, 368]);
+            call!(device, 53, &[28, 8, 1, 372]);
+            if host.memory[368..376] != bytemuck::bytes_of(&[1u32, 0]) {
+                return Err(js(
+                    "Guest tiled quality level query did not distinguish 4x and 8x",
+                ));
+            }
+
+            host.words(400, &[64, 32, 32, 1, 41, 0, 8, 0, 0x40000, 0]);
+            call!(device, 55, &[400, 0, 96]);
+            let volume = host.pointer(96).map_err(js)?;
+            host.words(452, &[1]);
+            call!(device, 52, &[volume, 456, 464, 480, 452, 0, 496]);
+            if host.memory[456..460] != 4u32.to_le_bytes()
+                || host.memory[480..492] != bytemuck::bytes_of(&[32u32, 32, 16])
+                || host.memory[496..504] != bytemuck::bytes_of(&[2u32, 0x0002_0001])
+            {
+                return Err(js(format!(
+                    "Guest volume tiling layout differs for {width:?}"
+                )));
+            }
+            process.retire(&mut host);
+        }
+        Ok(())
+    }
+
     pub async fn verify_d3d11_mapped_texture(&mut self) -> Result<(), JsValue> {
         use ringdx::{
             direct3d11::{

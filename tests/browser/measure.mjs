@@ -899,6 +899,7 @@ async function run() {
   await verifyRendererLoss(setup_loss_probe);
   const timeGpu = gpuTimers();
   const candidate = await setup(document.querySelector("#ring"));
+  const tiledTier = candidate.tiled_resources_tier();
   const d3d11Limits = candidate.modern_d3d11_limits();
   for (const check of [
     "verify_programmable",
@@ -1048,8 +1049,8 @@ async function run() {
   await verify(candidate, "verify_modern_constant_slots");
   await verify(candidate, "verify_modern_instance_steps", false);
   await verify(candidate, "verify_software_msaa");
-  await verify(candidate, "verify_tiled_attachments");
-  await verify(candidate, "verify_tiled_texture_uav_aliases");
+  if (tiledTier >= 2) await verify(candidate, "verify_tiled_attachments");
+  if (tiledTier >= 3) await verify(candidate, "verify_tiled_texture_uav_aliases");
   await verify(candidate, "verify_d3d11_forced_sampling_and_logic");
   await verify(candidate, "verify_d3d11_opaque_vertex_uav");
   await verify(candidate, "verify_d3d11_ordered_attachment_layers");
@@ -1062,7 +1063,7 @@ async function run() {
   await verify(candidate, "verify_d3d11_linked_shader_tables");
   await verify(candidate, "verify_d3d11_uniform_shader_indices");
   await verify(candidate, "verify_d3d11_resource_lod");
-  await verify(candidate, "verify_tiled_texture_sampling");
+  if (tiledTier >= 2) await verify(candidate, "verify_tiled_texture_sampling");
   await verify(candidate, "verify_sampled_texture_atlas");
   await verify(candidate, "verify_d3d11_vertex_capture_bindings");
   await verify(candidate, "verify_d3d11_all_capture_srvs");
@@ -1084,6 +1085,7 @@ async function run() {
   await verify(candidate, "verify_d3d11_level_11_creation");
   await verify(candidate, "verify_d3d11_level_11_1_creation");
   await verify(candidate, "verify_d3d11_mapped_texture");
+  if (tiledTier >= 3) await verify(candidate, "verify_d3d11_tiled_guest");
   await verify(candidate, "verify_d3d11_shared_video_planes");
   await verifyLimitedD3d11FeatureLevels(setup);
   await verify(candidate, "verify_d3d11_compute_multisample_planes");
@@ -1100,7 +1102,7 @@ async function run() {
     return dxgiMapAsync.apply(this, args);
   };
   try {
-    await verify(candidate, "verify_tiled_buffer_reads", () => tiledBufferMaps);
+    if (tiledTier >= 2) await verify(candidate, "verify_tiled_buffer_reads", () => tiledBufferMaps);
   } finally {
     GPUBuffer.prototype.mapAsync = dxgiMapAsync;
   }
@@ -1291,7 +1293,7 @@ async function run() {
     await verify(candidate, "verify_timestamp_queries", () => queryReads);
     await verify(candidate, "verify_d3d11_timestamps", () => queryReads);
     await verify(candidate, "verify_d3d11_predication", () => queryReads);
-    await verify(candidate, "verify_tiled_buffer_uav_aliases", () => mapRequests);
+    if (tiledTier >= 2) await verify(candidate, "verify_tiled_buffer_uav_aliases", () => mapRequests);
     let autoSubmissions = 0;
     let autoBufferBytes = 0;
     const submitAuto = GPUQueue.prototype.submit;

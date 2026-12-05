@@ -50,6 +50,7 @@ pub(super) struct State {
     clear_color: Option<wgpu::ComputePipeline>,
     mip: Option<wgpu::ComputePipeline>,
     resolve: Option<wgpu::ComputePipeline>,
+    resolve_packed: Option<wgpu::ComputePipeline>,
     sampled: sample_planes::State,
     draw: draw::State,
     attachment_arena: attachment_arena::State,
@@ -276,7 +277,7 @@ impl Renderer {
     }
 
     pub(super) fn uses_software_resolve(&self, image: &Image) -> bool {
-        if self.uses_packed_samples(image) {
+        if self.uses_packed_samples(image) || image.tiled_resource().is_some() {
             return true;
         }
         use wgpu::TextureFormatFeatureFlags as Flags;
@@ -845,7 +846,7 @@ impl Renderer {
         predicate: Option<&Predicate>,
     ) -> Result<()> {
         let layout = ColorLayout::select(source.format()).ok_or(RenderError::InvalidCall)?;
-        if !self.uses_software_resolve(source)
+        if source.sample_count() == 1
             || dest.sample_count() != 1
             || source.format() != dest.format()
             || source.bounds() != dest.bounds()
@@ -854,15 +855,27 @@ impl Renderer {
             return Err(RenderError::InvalidCall);
         }
         self.flush()?;
-        let imported = if self.uses_packed_samples(source) {
+        let tiled_source = source.tiled_resource().is_some();
+        let imported = if tiled_source || self.uses_packed_samples(source) {
             None
         } else {
             Some(self.software_native_color(source)?)
         };
         let packed = match &imported {
             Some(native) => native.packed.clone(),
+            None if tiled_source => self.tiled_packed_surface(source, source.bounds())?,
             None => self.packed_surface(source)?,
         };
+        if dest.tiled_resource().is_some() {
+            return self.resolve_to_sparse(
+                source,
+                dest,
+                &packed,
+                imported.as_ref(),
+                layout,
+                predicate,
+            );
+        }
         let rows = packed.slab_at(0).rows;
         let to = self.realize(dest, predicate.is_none())?;
         let format = to.gpu.texture.format();
@@ -920,6 +933,9 @@ impl Renderer {
             })
             .clone();
         let mut encoder = self.device.create_command_encoder(&Default::default());
+        let mut transfers = tiled_attachment::AttachmentTransfers::new(source.bounds());
+        transfers.add(source, &packed, false);
+        transfers.gather(self, &mut encoder)?;
         if let Some(native) = &imported {
             native.read(&mut self.software.native, &self.device, &mut encoder);
         }
@@ -958,6 +974,85 @@ impl Renderer {
         }
         self.queue.submit([encoder.finish()]);
         self.mark(dest);
+        Ok(())
+    }
+
+    fn resolve_to_sparse(
+        &mut self,
+        source: &Image,
+        dest: &Image,
+        packed: &Rc<PackedSurface>,
+        imported: Option<&native::Color<'_>>,
+        layout: ColorLayout,
+        predicate: Option<&Predicate>,
+    ) -> Result<()> {
+        let output = self.tiled_packed_surface(dest, dest.bounds())?;
+        let pipeline = self
+            .software
+            .resolve_packed
+            .get_or_insert_with(|| {
+                let shader = [RASTER, OUTPUT, COLOR, include_str!("software/resolve.wgsl")].join(
+                    "
+",
+                );
+                kernel(
+                    &self.device,
+                    "Direct3D sparse sample resolve",
+                    &shader,
+                    "resolve_packed",
+                )
+            })
+            .clone();
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        let mut transfers = tiled_attachment::AttachmentTransfers::new(source.bounds());
+        transfers.add(source, packed, false);
+        transfers.gather(self, &mut encoder)?;
+        if let Some(native) = imported {
+            native.read(&mut self.software.native, &self.device, &mut encoder);
+        }
+        let [r, g, b, a] = layout.widths;
+        let mut top = 0;
+        let words = layout.words();
+        let width = source.width();
+        while top < source.height() {
+            let from = packed.slab_at(top);
+            let to = output.slab_at(top);
+            let bottom = (from.first_row + from.rows).min(to.first_row + to.rows);
+            let rows = bottom - top;
+            let config = uniform(
+                &self.device,
+                &[
+                    width,
+                    rows,
+                    width * words,
+                    layout.kind as u32,
+                    r,
+                    g,
+                    b,
+                    a,
+                    words,
+                    top - from.first_row,
+                    top - to.first_row,
+                    source.sample_count(),
+                ],
+            );
+            let groups = [width.div_ceil(8), rows.div_ceil(8)];
+            let guarded = self.guard_software_dispatch(predicate, groups)?;
+            encode(
+                &mut encoder,
+                &self.device,
+                &pipeline,
+                &[&from.words, &to.words, &config],
+                groups,
+                guarded.as_ref(),
+            );
+            top = bottom;
+        }
+        transfers.add(dest, &output, true);
+        transfers.scatter(self, &mut encoder, predicate)?;
+        self.queue.submit([encoder.finish()]);
+        transfers.publish(self);
+        dest.mark_gpu_write();
         Ok(())
     }
 }

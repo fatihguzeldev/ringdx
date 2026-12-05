@@ -271,7 +271,7 @@ impl Renderer {
     }
 
     pub(super) fn resolve_color(&mut self, source: &Image, dest: &Image) -> Result<()> {
-        if self.uses_software_resolve(source) {
+        if self.uses_software_resolve(source) || dest.tiled_resource().is_some() {
             return self.resolve_software_surface(source, dest, None);
         }
         if source.sample_count() == 1

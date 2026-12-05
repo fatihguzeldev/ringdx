@@ -38,7 +38,7 @@ impl Renderer {
         dest: &Image,
         predicate: &Predicate,
     ) -> Result<()> {
-        if self.uses_software_resolve(source) {
+        if self.uses_software_resolve(source) || dest.tiled_resource().is_some() {
             return self.resolve_software_surface(source, dest, Some(predicate));
         }
         self.gated_texture_bytes((source, source.bounds()), (dest, [0, 0]), predicate, true)

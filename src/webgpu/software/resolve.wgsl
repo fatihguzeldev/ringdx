@@ -8,7 +8,7 @@ struct ColorResolve {
 @group(0) @binding(1) var<storage, read_write> output: array<u32>;
 @group(0) @binding(2) var<uniform> params: ColorResolve;
 
-fn resolve_color(pixel: vec2<u32>) -> vec4<u32> {
+fn resolve_bits(pixel: vec2u) -> vec4u {
     let count = params.shape.w;
     let base = (pixel.x + pixel.y * params.extent.x) * count;
     let kind = params.extent.w;
@@ -22,7 +22,12 @@ fn resolve_color(pixel: vec2<u32>) -> vec4<u32> {
         let bits = raster_unpack_color(packed, params.widths);
         color += raster_decode_float_color(bits, params.widths, kind) / f32(count);
     }
-    let bits = raster_encode_color(bitcast<vec4<u32>>(color), params.widths, kind);
+    return raster_encode_color(bitcast<vec4<u32>>(color), params.widths, kind);
+}
+
+fn resolve_color(pixel: vec2u) -> vec4u {
+    let bits = resolve_bits(pixel);
+    let kind = params.extent.w;
     if params.shape.z == 2u {
         return bitcast<vec4<u32>>(raster_decode_float_color(bits, params.widths, kind));
     }
@@ -55,5 +60,16 @@ fn resolve_samples(@builtin(global_invocation_id) id: vec3<u32>) {
         for (var word = 0u; word < words; word++) {
             output[row + x * words + word] = packed[word];
         }
+    }
+}
+
+@compute @workgroup_size(8, 8)
+fn resolve_packed(@builtin(global_invocation_id) id: vec3u) {
+    if any(id.xy >= params.extent.xy) { return; }
+    let words = params.shape.x;
+    let value = raster_pack_color(resolve_bits(id.xy + vec2u(0u, params.shape.y)), params.widths);
+    let address = (id.y + params.shape.z) * params.extent.z + id.x * words;
+    for (var word = 0u; word < words; word++) {
+        output[address + word] = value[word];
     }
 }

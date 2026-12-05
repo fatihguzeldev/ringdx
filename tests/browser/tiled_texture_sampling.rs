@@ -36,7 +36,7 @@ impl Probe {
                     width: 256,
                     height: 128,
                     mip_levels: 2,
-                    bind: TextureBind::SHADER_RESOURCE,
+                    bind: TextureBind::SHADER_RESOURCE | TextureBind::RENDER_TARGET,
                     ..output_desc
                 },
                 None,
@@ -249,6 +249,21 @@ impl Probe {
             outputs.push(capture(renderer, expected)?);
         }
 
+        let packed = device
+            .create_pixel_shader(&modern_shader_bytes::sparse_feedback_pixel_shader(0.5, 1.0))
+            .map_err(js)?;
+        context.set_pixel_shader(Some(&packed)).map_err(js)?;
+        let query = device.create_occlusion_predicate().map_err(js)?;
+        context.begin_occlusion_predicate(&query).map_err(js)?;
+        context
+            .end_occlusion_predicate(renderer, &query)
+            .map_err(js)?;
+        for (execute, expected) in [(false, green), (true, red)] {
+            context.set_predication(Some(&query), execute).map_err(js)?;
+            context.generate_mips(renderer, &source_view).map_err(js)?;
+            context.set_predication(None, false).map_err(js)?;
+            outputs.push(capture(renderer, expected)?);
+        }
         let multisample_desc = Texture2DDesc {
             width: 128,
             height: 64,

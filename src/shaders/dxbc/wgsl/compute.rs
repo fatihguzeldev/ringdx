@@ -346,9 +346,18 @@ pub(super) fn emit_read_only_arena(
         writeln!(
             result,
             "@group({group}) @binding({binding}) var {name}: texture_2d_array<u32>;
-fn dx_arena_read_{name}(planes: texture_2d_array<u32>, word: u32) -> u32 {{
+fn dx_arena_word_{name}(planes: texture_2d_array<u32>, word: u32) -> u32 {{
     let origin = vec2<i32>(i32(word % {edge}u), i32((word / {edge}u) % {edge}u));
     return textureLoad(planes, origin, i32(word / {words}u), 0).x;
+}}
+fn dx_arena_read_{name}(planes: texture_2d_array<u32>, bounds: vec4<u32>, word: u32) -> u32 {{
+    if (bounds.x & 0x80000000u) == 0u {{
+        return dx_arena_word_{name}(planes, bounds.x + word);
+    }}
+    let logical = (bounds.z >> 8u) + word;
+    let tile = dx_arena_word_{name}(planes, (bounds.x & 0x7fffffffu) + logical / 16384u);
+    if tile == 0u {{ /* DXBC unmapped access */ return 0u; }}
+    return dx_arena_word_{name}(planes, tile + logical % 16384u);
 }}"
         )
         .unwrap();
@@ -591,12 +600,14 @@ fn emit_access(
 ) {
     emit_buffer_info(result, binding, bounds, kind);
     writeln!(result, "fn cs_range{binding}(address: u32, offset: u32) -> vec2<u32> {{\n    let bounds = {bounds};").unwrap();
+    let base = if paged { "" } else { "bounds.x + " };
+    let lanes = if paged { "bounds.z & 255u" } else { "bounds.z" };
     match kind {
         StorageKind::Raw => write!(
             result,
             "    let word = address >> 2u;
     if word >= bounds.y {{ return vec2<u32>(0u); }}
-    return vec2<u32>(bounds.x + word, bounds.y - word);
+    return vec2<u32>({base}word, bounds.y - word);
 }}\n"
         )
         .unwrap(),
@@ -606,7 +617,7 @@ fn emit_access(
                 result,
                 "    let stride = bounds.w & 31u;
     if stride == 0u || address >= bounds.y / stride {{ return vec2<u32>(0u); }}
-    return vec2<u32>({base}((bounds.w >> 5u) & 3u) + address * stride, bounds.z);
+    return vec2<u32>({base}((bounds.w >> 5u) & 3u) + address * stride, {lanes});
 }}"
             )
             .unwrap();
@@ -617,7 +628,7 @@ fn emit_access(
                 result,
                 "    let word = offset >> 2u;
     if address >= bounds.y / {stride}u || word >= {stride}u {{ return vec2<u32>(0u); }}
-    return vec2<u32>(bounds.x + address * {stride}u + word, {stride}u - word);
+    return vec2<u32>({base}address * {stride}u + word, {stride}u - word);
 }}"
             )
             .unwrap();
@@ -630,13 +641,18 @@ fn emit_access(
             } else {
                 "1u"
             };
-            format!("{BITS}(0u, 0u, 0u, select(0u, {alpha}, {bounds}.z > 0u && {bounds}.z < 4u))")
+            let channels = if paged {
+                format!("({bounds}.z & 255u)")
+            } else {
+                format!("{bounds}.z")
+            };
+            format!("{BITS}(0u, 0u, 0u, select(0u, {alpha}, {channels} > 0u && {channels} < 4u))")
         }
         _ => format!("{BITS}(0u)"),
     };
     let item = format!("{buffer}[span.x + lane]");
     let read = if paged {
-        format!("dx_arena_read_{buffer}({buffer}, span.x + lane)")
+        format!("dx_arena_read_{buffer}({buffer}, {bounds}, span.x + lane)")
     } else if atomic {
         format!("atomicLoad(&{item})")
     } else {
@@ -646,7 +662,7 @@ fn emit_access(
         StorageKind::Typed { component, .. } => {
             let item = format!("{buffer}[byte_index >> 2u]");
             let word = if paged {
-                format!("dx_arena_read_{buffer}({buffer}, {bounds}.x + (byte_index >> 2u))")
+                format!("dx_arena_read_{buffer}({buffer}, {bounds}, byte_index >> 2u)")
             } else if atomic {
                 format!("atomicLoad(&{item})")
             } else {

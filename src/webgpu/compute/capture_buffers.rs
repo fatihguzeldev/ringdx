@@ -11,6 +11,8 @@ use crate::{
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
+mod sparse;
+
 pub(in crate::webgpu) struct Arena {
     backing: Backing,
     size: u64,
@@ -68,7 +70,9 @@ pub(in crate::webgpu) fn requires_individual_paging(
     declarations
         .filter_map(|entry| views.get(entry.slot as usize)?.as_ref())
         .any(|view| {
-            aligned_storage_copy_range(view, alignment).1 > limits.max_storage_buffer_binding_size
+            view.buffer.tiled_resource().is_some()
+                || aligned_storage_copy_range(view, alignment).1
+                    > limits.max_storage_buffer_binding_size
         })
 }
 
@@ -232,6 +236,7 @@ impl Renderer {
     ) -> Result<Arena> {
         let mut copies = Vec::with_capacity(constants.len());
         let mut packed = HashMap::new();
+        let mut sparse_views = Vec::new();
         let limit = self
             .limits
             .max_storage_buffer_binding_size
@@ -253,6 +258,23 @@ impl Renderer {
             };
             let (offset, size, mut range) =
                 storage_range_at_alignment(view, declaration.access, 4)?;
+            if let Some(tiles) = view.buffer.tiled_resource() {
+                if paging == Paging::Disabled {
+                    return Err(RenderError::Unsupported);
+                }
+                sparse_views
+                    .try_reserve(1)
+                    .map_err(|_| RenderError::OutOfMemory)?;
+                sparse_views.push(sparse::View {
+                    tiles,
+                    buffer: view.buffer.id(),
+                    offset,
+                    size,
+                    slot,
+                    bounds: range,
+                });
+                continue;
+            }
             let key = (view.buffer.id(), offset, size);
             if let Some(&existing) = packed.get(&key) {
                 range[0] = existing;
@@ -260,7 +282,7 @@ impl Renderer {
                 continue;
             }
             let next = bytes + size;
-            if next > (u64::from(u32::MAX) + 1) * 4 {
+            if next > u64::from(sparse::ADDRESS_FLAG) * 4 {
                 return Err(RenderError::Unsupported);
             }
             range[0] = (bytes / 4) as u32;
@@ -274,6 +296,10 @@ impl Renderer {
             });
             bytes = next;
         }
+        let sparse = !sparse_views.is_empty();
+        if sparse {
+            sparse::capture(self, &sparse_views, &mut bytes, &mut copies, bounds)?;
+        }
         let bytes = bytes.max(4);
         if CAPTURE_SRV_ARENA_BINDING >= self.limits.max_bindings_per_bind_group {
             return Err(RenderError::Unsupported);
@@ -286,8 +312,11 @@ impl Renderer {
             ResourceStage::Pixel => 4,
             ResourceStage::Vertex => 5,
         };
-        if bytes > limit || paging == Paging::Required {
+        if sparse || bytes > limit || paging == Paging::Required {
             let layers = (bytes / 4).div_ceil(PAGE_WORDS) as u32;
+            let height = (bytes / 4)
+                .div_ceil(u64::from(PAGE_EDGE))
+                .min(u64::from(PAGE_EDGE)) as u32;
             if paging == Paging::Disabled
                 || self.limits.max_texture_dimension_2d < PAGE_EDGE
                 || layers > self.limits.max_texture_array_layers
@@ -295,15 +324,14 @@ impl Renderer {
                 return Err(RenderError::Unsupported);
             }
             let scratch = &mut self.compute.paged_buffer_srvs[lane];
-            if scratch
-                .as_ref()
-                .is_none_or(|paged| paged.texture.depth_or_array_layers() < layers)
-            {
+            if scratch.as_ref().is_none_or(|paged| {
+                paged.texture.depth_or_array_layers() < layers || paged.texture.height() < height
+            }) {
                 let texture = self.device.create_texture(&wgpu::TextureDescriptor {
                     label: Some("Direct3D paged buffer SRVs"),
                     size: wgpu::Extent3d {
                         width: PAGE_EDGE,
-                        height: PAGE_EDGE,
+                        height,
                         depth_or_array_layers: layers,
                     },
                     mip_level_count: 1,

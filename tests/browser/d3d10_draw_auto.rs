@@ -108,6 +108,13 @@ async fn verify_d3d10_draw_auto_guest(
         }
         Ok(values)
     };
+    let assert_gpu_only = |renderer: &Renderer, before: [f64; 4], before_reads, phase| {
+        let after = sample()?;
+        if after[..2] != before[..2] || renderer.statistics().readbacks != before_reads {
+            return Err(js(format!("D3D10 DrawAuto {phase} performed an internal GPU readback or completion wait")));
+        }
+        Ok(after)
+    };
     let build = async {
         macro_rules! call {
             ($object:expr, $slot:expr, [$($arg:expr),* $(,)?]) => {
@@ -178,11 +185,15 @@ async fn verify_d3d10_draw_auto_guest(
         store_pointer(&mut host, VERTEX_BINDING, feedback);
         host.words(WORDS, &[0]);
         call!(device, 27, [1, VERTEX_BINDING as u64, WORDS as u64]);
-        let [before_maps, before_waits, _, _] = sample()?;
-        let before_reads = renderer.statistics().readbacks;
+        let before_producer = sample()?;
+        let before_producer_reads = renderer.statistics().readbacks;
         call!(stream_stats, 7, []);
         call!(device, 9, [u64::from(PRODUCED), 0]);
+        assert_gpu_only(renderer, before_producer, before_producer_reads, "producer")?;
+        // Query End explicitly requests a queue observation outside the draw interval.
         call!(stream_stats, 8, []);
+        let before_consumer = sample()?;
+        let before_consumer_reads = renderer.statistics().readbacks;
         call!(device, 27, [0, 0, 0]);
 
         call!(device, 7, [consumer]);
@@ -199,7 +210,6 @@ async fn verify_d3d10_draw_auto_guest(
         host.words(WORDS, &[0, 0, 1f32.to_bits(), 1f32.to_bits()]);
         call!(device, 35, [target_view, WORDS as u64]);
         call!(pipeline_stats, 7, []); // Pipeline statistics exercise the resident scratch path.
-        let [_, _, before_packets, _] = sample()?;
         let frame = match width {
             PointerWidth::Bits32 => {
                 host.words(132, &[device as u32]);
@@ -211,23 +221,21 @@ async fn verify_d3d10_draw_auto_guest(
         if drew.value != ReturnValue::Void || drew.x86_stack_argument_bytes != (if pointer == 4 { 4 } else { 0 }) {
             return Err(js(format!("D3D10 DrawAuto guest frame completion: {drew:?}")));
         }
-        call!(pipeline_stats, 8, []);
         call!(device, 33, [pixels, render_target]);
         for (index, source) in [0, CAPTURED / 2, CAPTURED - 1].into_iter().enumerate() {
             host.words(DESC, &[source * STRIDE, 0, 0, (source + 1) * STRIDE, 1, 1]);
             call!(device, 32, [captured, 0, index as u64 * u64::from(STRIDE), 0, 0, feedback, 0, DESC as u64]);
         }
         call!(device, 70, []); // Flush queues work without waiting for GPU completion.
-        let [maps, waits, packets, scratch_bytes] = sample()?;
-        if maps != before_maps || waits != before_waits || renderer.statistics().readbacks != before_reads {
-            return Err(js("D3D10 DrawAuto performed an internal GPU readback or completion wait"));
-        }
+        let [_, _, packets, scratch_bytes] =
+            assert_gpu_only(renderer, before_consumer, before_consumer_reads, "consumer")?;
         // Each declared GS slot holds eight output components and one metadata word.
         let one_workspace_per_primitive = f64::from(CAPTURED * RASTER_OUTPUT_CAPACITY * 9 * 4);
-        if packets <= before_packets || !(0.0..one_workspace_per_primitive).contains(&scratch_bytes) || scratch_bytes == 0. {
+        if packets <= before_consumer[2] || !(0.0..one_workspace_per_primitive).contains(&scratch_bytes) || scratch_bytes == 0. {
             return Err(js(format!("D3D10 DrawAuto did not use bounded resident geometry scratch: {packets} packets, {scratch_bytes} bytes")));
         }
 
+        call!(pipeline_stats, 8, []);
         // Only now may the guest explicitly observe GPU results.
         for (query, bytes, expected) in [
             (stream_stats, 16, [u64::from(CAPTURED), u64::from(CAPTURED)].as_slice()),

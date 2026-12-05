@@ -14,9 +14,14 @@ impl Probe {
         };
         use std::rc::Rc;
 
+        macro_rules! at {
+            () => {
+                |error| js(format!("{}:{}: {error:?}", file!(), line!()))
+            };
+        }
         let renderer = &mut self.renderer;
-        let factory = Factory::new(vec![AdapterDesc::new(123)]).map_err(js)?;
-        let device = Device::new(factory.enum_adapter(0).map_err(js)?, renderer);
+        let factory = Factory::new(vec![AdapterDesc::new(123)]).map_err(at!())?;
+        let device = Device::new(factory.enum_adapter(0).map_err(at!())?, renderer);
         if device.tiled_resources_tier() < 2 {
             return Ok(false);
         }
@@ -27,7 +32,7 @@ impl Probe {
                 bind: BufferBind(0),
                 usage: BufferUsage::Default,
             })
-            .map_err(js)?;
+            .map_err(at!())?;
         let make_tiled = |tiles| {
             device
                 .create_tiled_buffer(
@@ -39,7 +44,7 @@ impl Probe {
                     Some(BufferLayout::Raw),
                     true,
                 )
-                .map_err(js)
+                .map_err(at!())
         };
         let source = make_tiled(2)?;
         let arguments = make_tiled(1)?;
@@ -65,7 +70,7 @@ impl Probe {
                         no_overwrite: false,
                     },
                 )
-                .map_err(js)?;
+                .map_err(at!())?;
         }
         let mut data = vec![0; TILE_BYTES as usize];
         data[..12].copy_from_slice(bytemuck::bytes_of(&[1u32, 1, 1]));
@@ -81,11 +86,11 @@ impl Probe {
                     no_overwrite: false,
                 },
             )
-            .map_err(js)?;
+            .map_err(at!())?;
 
         let shader = device
             .create_compute_shader(&modern_shader_bytes::compute_buffer_srv_file(2))
-            .map_err(js)?;
+            .map_err(at!())?;
         let output = device
             .create_storage_buffer(
                 BufferDesc {
@@ -96,43 +101,43 @@ impl Probe {
                 BufferLayout::Structured { stride: 4 },
                 None,
             )
-            .map_err(js)?;
+            .map_err(at!())?;
         let target = device
             .create_buffer_unordered_access_view(&output, 0..1)
-            .map_err(js)?;
-        context.set_compute_shader(Some(&shader)).map_err(js)?;
+            .map_err(at!())?;
+        context.set_compute_shader(Some(&shader)).map_err(at!())?;
         context
             .set_compute_unordered_access_view(0, Some(&target))
-            .map_err(js)?;
+            .map_err(at!())?;
         for (slot, first) in [TILE_BYTES / 4 - 1, TILE_BYTES / 4].into_iter().enumerate() {
             let srv = device
                 .create_buffer_shader_resource_view(&source, first..first + 1)
-                .map_err(js)?;
+                .map_err(at!())?;
             context
                 .set_compute_shader_resource(slot as u32, Some(&srv))
-                .map_err(js)?;
+                .map_err(at!())?;
         }
         let staging_desc = BufferDesc {
             byte_width: 4,
             bind: BufferBind(0),
             usage: BufferUsage::Staging(CpuAccess::Read),
         };
-        let first = device.create_buffer(staging_desc, None).map_err(js)?;
-        let second = device.create_buffer(staging_desc, None).map_err(js)?;
+        let first = device.create_buffer(staging_desc, None).map_err(at!())?;
+        let second = device.create_buffer(staging_desc, None).map_err(at!())?;
         let maps_before = maps.call0(&JsValue::UNDEFINED)?;
         context
             .dispatch_indirect(renderer, &arguments, 0)
-            .map_err(js)?;
+            .map_err(at!())?;
         context
             .copy_buffer_with_renderer(renderer, &first, &output)
-            .map_err(js)?;
+            .map_err(at!())?;
 
-        let query = device.create_occlusion_predicate().map_err(js)?;
-        context.begin_occlusion_predicate(&query).map_err(js)?;
+        let query = device.create_occlusion_predicate().map_err(at!())?;
+        context.begin_occlusion_predicate(&query).map_err(at!())?;
         context
             .end_occlusion_predicate(renderer, &query)
-            .map_err(js)?;
-        context.set_predication(Some(&query), true).map_err(js)?;
+            .map_err(at!())?;
+        context.set_predication(Some(&query), true).map_err(at!())?;
         context
             .execute_tile_command(
                 renderer,
@@ -147,14 +152,14 @@ impl Probe {
                     no_overwrite: false,
                 },
             )
-            .map_err(js)?;
-        context.set_predication(None, false).map_err(js)?;
+            .map_err(at!())?;
+        context.set_predication(None, false).map_err(at!())?;
         context
             .dispatch_indirect(renderer, &arguments, 0)
-            .map_err(js)?;
+            .map_err(at!())?;
         context
             .copy_buffer_with_renderer(renderer, &second, &output)
-            .map_err(js)?;
+            .map_err(at!())?;
         if maps.call0(&JsValue::UNDEFINED)? != maps_before {
             return Err(js(
                 "sparse SRV, indirect dispatch, or predication used a readback",
@@ -165,14 +170,14 @@ impl Probe {
             let map = context
                 .map_buffer_with_renderer(renderer, buffer, MapMode::Read)
                 .await
-                .map_err(js)?;
+                .map_err(at!())?;
             if map.bytes().unwrap() != expected.to_le_bytes() {
                 return Err(js(format!(
                     "sparse SRV output {:?}, expected {expected}",
                     map.bytes()
                 )));
             }
-            map.unmap().map_err(js)?;
+            map.unmap().map_err(at!())?;
         }
         Ok(true)
     }

@@ -486,6 +486,12 @@ impl Renderer {
             || draw.pipeline.reads_primitive_id
             || draw.pipeline.clips_or_culls()
             || draw.pipeline.requires_serial_pixel_fences()
+            || draw.pixel_storage_textures.iter().flatten().any(|view| {
+                view.as_storage_texture()
+                    .images
+                    .first()
+                    .is_some_and(|image| image.tiled_resource().is_some())
+            })
             || draw.pipeline.rasterizer_ordered_uavs() != 0
             || draw.pipeline.writes_stencil_ref()
             || draw.pipeline.reads_inner_coverage()

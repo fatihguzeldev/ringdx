@@ -306,6 +306,7 @@ pub(crate) enum StorageTextureFormat {
         ordered: bool,
     },
     Packed(PackedTextureStore),
+    Sparse(PackedTextureStore),
 }
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]

@@ -184,6 +184,19 @@ impl Format {
         ))
     }
 
+    fn sparse(value: PixelFormat, resident: W) -> Option<Self> {
+        let StorageTextureFormat::Packed(mut packed) = Self::buffered(value, resident)?.1 else {
+            unreachable!("buffered texture format");
+        };
+        packed.channels = match value {
+            PixelFormat::Argb8888
+            | PixelFormat::Typed(TypedFormat::Bgra8Unorm | TypedFormat::Bgrx8Unorm) => [2, 1, 0, 3],
+            PixelFormat::Typed(format) if format.packed16_channels().is_some() => [2, 1, 0, 3],
+            _ => [0, 1, 2, 3],
+        };
+        Some(Self(resident, StorageTextureFormat::Sparse(packed)))
+    }
+
     fn mandatory_load(self) -> bool {
         matches!(self.0, W::R32Float | W::R32Uint | W::R32Sint)
     }
@@ -201,7 +214,7 @@ impl Format {
     }
 
     fn component(self, features: wgpu::Features) -> TextureComponent {
-        if let StorageTextureFormat::Packed(store) = self.1 {
+        if let StorageTextureFormat::Packed(store) | StorageTextureFormat::Sparse(store) = self.1 {
             return match store.kind {
                 kind if kind == software::Kind::Uint as u32 => TextureComponent::Uint,
                 kind if kind == software::Kind::Sint as u32 => TextureComponent::Sint,
@@ -217,7 +230,10 @@ impl Format {
     }
 
     fn packed(self) -> bool {
-        matches!(self.1, StorageTextureFormat::Packed(_))
+        matches!(
+            self.1,
+            StorageTextureFormat::Packed(_) | StorageTextureFormat::Sparse(_)
+        )
     }
 
     fn ordered_atomic(self, features: wgpu::Features) -> Option<Self> {
@@ -281,6 +297,7 @@ impl Format {
         }
         match self.1 {
             StorageTextureFormat::Packed(store) => Some(store.bytes),
+            StorageTextureFormat::Sparse(_) => None,
             StorageTextureFormat::Native(_) if binding.atomic() => Some(4),
             _ => None,
         }
@@ -329,7 +346,7 @@ impl Layout {
     pub(in crate::webgpu) fn uses_packed_color_codec(&self) -> bool {
         self.formats.iter().zip(self.atomic_groups).any(|(&format, group)| {
             group.is_some()
-                && matches!(format, Some(Format(_, StorageTextureFormat::Packed(store))) if !store.single_component_word())
+                && matches!(format, Some(Format(_, StorageTextureFormat::Packed(store) | StorageTextureFormat::Sparse(store))) if !store.single_component_word())
         })
     }
 
@@ -450,7 +467,14 @@ impl Resources {
         })
     }
 
-    pub(in crate::webgpu) fn publish_ordered_layers(&self, renderer: &Renderer) {
+    pub(super) fn publish_sparse_pages(&self, renderer: &mut Renderer) {
+        if let Some(atomic) = &self.atomics {
+            atomic.publish(renderer);
+        }
+    }
+
+    pub(in crate::webgpu) fn publish_ordered_layers(&self, renderer: &mut Renderer) {
+        self.publish_sparse_pages(renderer);
         for transfer in &self.layers {
             for (layer, plane) in transfer.versions.iter().zip(&transfer.planes) {
                 layer
@@ -483,6 +507,7 @@ pub(in crate::webgpu) struct Inputs<'a> {
     views: [Option<StorageTexture<'a>>; UAV_SLOTS],
     textures: u32,
     atomics: atomic::Plan,
+    sparse: atomic::SparsePlan,
     dimensions: u64,
     atlas_origins: Option<Box<atlas::Origins>>,
 }
@@ -653,12 +678,14 @@ impl<'a> Inputs<'a> {
             views: [None; UAV_SLOTS],
             textures: 0,
             atomics: atomic::Plan::default(),
+            sparse: atomic::SparsePlan::default(),
             dimensions: 0,
             atlas_origins: None,
         };
         let features = renderer.device.features();
         let mut alternatives = [None; UAV_SLOTS];
         let mut ids = std::collections::HashSet::new();
+        let mut sparse_slots = 0u64;
         for &binding in bindings {
             let slot = binding.slot as usize;
             let Some(view) = view_at(slot) else {
@@ -674,7 +701,7 @@ impl<'a> Inputs<'a> {
             }
             let value = head.format();
             let force_buffered = slots.force_buffered & (1 << slot) != 0;
-            let format = Format::for_binding(
+            let mut format = Format::for_binding(
                 value,
                 features,
                 renderer.read_write_storage_textures,
@@ -703,6 +730,12 @@ impl<'a> Inputs<'a> {
             }
             if binding.dimensions_only() {
                 inputs.dimensions |= 1 << slot;
+            } else if head.tiled_resource().is_some() {
+                if binding.atomic() && !format.mandatory_load() {
+                    return Err(RenderError::Unsupported);
+                }
+                format = Format::sparse(value, format.0).ok_or(RenderError::Unsupported)?;
+                sparse_slots |= 1 << slot;
             } else if let Some(bytes) = format.buffer_texel_bytes(binding) {
                 if binding.atomic() && !format.mandatory_load()
                     || !binding.atomic() && !format.supports(features, binding.read)
@@ -736,6 +769,7 @@ impl<'a> Inputs<'a> {
                 if image.sample_count() != 1
                     || image.format() != head.format()
                     || image.bounds() != head.bounds()
+                    || image.tiled_resource().is_some() != head.tiled_resource().is_some()
                     || !ids.insert(image.id())
                 {
                     return Err(RenderError::InvalidCall);
@@ -747,12 +781,33 @@ impl<'a> Inputs<'a> {
             inputs.formats[slot] = Some(format);
             inputs.views[slot] = Some(view);
         }
+        inputs.sparse = atomic::SparsePlan::new(
+            &inputs.views,
+            bindings,
+            sparse_slots,
+            renderer.atomic_storage_binding_size,
+        )?;
         if let Some(estimate) = estimate {
             let texture_limit = renderer
                 .limits
                 .max_storage_textures_per_shader_stage
                 .saturating_sub(slots.reserved_textures);
             inputs.select_formats(renderer, bindings, alternatives, texture_limit, estimate)?;
+        } else if sparse_slots != 0 {
+            inputs.atomics = atomic::Plan::with_sparse(&inputs.sparse);
+            for binding in bindings {
+                let slot = binding.slot as usize;
+                if let Some(bytes) =
+                    inputs.formats[slot].and_then(|format| format.buffer_texel_bytes(*binding))
+                {
+                    inputs.atomics.add(
+                        slot,
+                        inputs.views[slot].unwrap(),
+                        bytes,
+                        renderer.atomic_storage_binding_size,
+                    )?;
+                }
+            }
         }
         if inputs.uniform_count() != 0
             && STORAGE_TEXTURE_METADATA >= renderer.limits.max_bindings_per_bind_group
@@ -790,7 +845,10 @@ impl<'a> Inputs<'a> {
                     .iter()
                     .filter_map(|binding| {
                         let slot = binding.slot as usize;
-                        let format = formats[slot].filter(|_| !binding.dimensions_only())?;
+                        let format = formats[slot].filter(|format| {
+                            !binding.dimensions_only()
+                                && !matches!(format.1, StorageTextureFormat::Sparse(_))
+                        })?;
                         if let Some(bytes) = format.buffer_texel_bytes(*binding) {
                             Some((slot, self.views[slot].unwrap(), bytes))
                         } else {
@@ -804,9 +862,9 @@ impl<'a> Inputs<'a> {
                 }
                 let limit = renderer.atomic_storage_binding_size;
                 let buffers = if exact {
-                    atomic::Plan::exact(requests.into_iter(), limit)?
+                    atomic::Plan::exact(requests.into_iter(), limit, &self.sparse)?
                 } else {
-                    let mut buffers = atomic::Plan::default();
+                    let mut buffers = atomic::Plan::with_sparse(&self.sparse);
                     for (slot, view, bytes) in requests {
                         buffers.add(slot, view, bytes, limit)?;
                     }
@@ -1151,6 +1209,7 @@ impl<'a> Inputs<'a> {
                     .flatten()
             })
             .flat_map(|view| view.images.iter())
+            .filter(|image| image.tiled_resource().is_none())
     }
 
     pub(super) fn matches(&self, binding: &Bindings) -> bool {
@@ -1158,7 +1217,8 @@ impl<'a> Inputs<'a> {
     }
 
     pub(in crate::webgpu) fn matches_resources(&self, resources: &Resources) -> bool {
-        self.atlas_origins == resources.atlas_origins
+        self.sparse.sizes.is_empty()
+            && self.atlas_origins == resources.atlas_origins
             && self
                 .views
                 .iter()
@@ -1173,7 +1233,7 @@ impl<'a> Inputs<'a> {
 
     pub(super) fn bind(
         &self,
-        renderer: &Renderer,
+        renderer: &mut Renderer,
         layout: &wgpu::BindGroupLayout,
         shader: &crate::shaders::dxbc::ComputeShader,
     ) -> Result<Bindings> {
@@ -1191,15 +1251,15 @@ impl<'a> Inputs<'a> {
 
     pub(in crate::webgpu) fn resources(
         &self,
-        renderer: &Renderer,
+        renderer: &mut Renderer,
         bindings: &[StorageTextureUse],
     ) -> Result<Resources> {
-        self.prepare_resources(renderer, bindings, None)
+        self.prepare_resources(renderer, bindings, false)
     }
 
     pub(in crate::webgpu) fn draw_resources(
         &self,
-        renderer: &Renderer,
+        renderer: &mut Renderer,
         bindings: &[StorageTextureUse],
     ) -> Result<Resources> {
         let ordered = self.uses_ordered_atomics() || uses_shared_textures(&self.formats);
@@ -1207,26 +1267,29 @@ impl<'a> Inputs<'a> {
         if ordered {
             cache.retain_for(self);
         }
-        self.prepare_resources(renderer, bindings, ordered.then_some(cache))
+        self.prepare_resources(renderer, bindings, ordered)
     }
 
     fn prepare_resources(
         &self,
-        renderer: &Renderer,
+        renderer: &mut Renderer,
         bindings: &[StorageTextureUse],
-        ordered: Option<&OrderedTransfers>,
+        ordered: bool,
     ) -> Result<Resources> {
         let mut layers = Vec::new();
         let mut metadata: atomic::Metadata = [[0; 4]; UAV_SLOTS * 2];
-        let atomics = (self.atomic_buffer_count() != 0).then(|| {
-            atomic::Arena::new(
-                renderer,
-                &self.atomics,
-                &self.views,
-                bindings,
-                &mut metadata,
-            )
-        });
+        let atomics = (self.atomic_buffer_count() != 0)
+            .then(|| {
+                atomic::Arena::new(
+                    renderer,
+                    (&self.atomics, &self.sparse),
+                    &self.views,
+                    bindings,
+                    &mut metadata,
+                )
+            })
+            .transpose()?;
+        let ordered = ordered.then_some(&renderer.software.ordered_transfers);
         let mut views = Vec::new();
         for binding in bindings {
             let slot = binding.slot as usize;
@@ -1366,6 +1429,15 @@ pub(in crate::webgpu) fn pixel_buffer_budget(
 ) -> Result<[u32; 2]> {
     if draw.pipeline.pixel_storage_textures.is_empty() {
         return Ok([0; 2]);
+    }
+    if draw.pixel_storage_textures.iter().flatten().any(|view| {
+        view.as_storage_texture()
+            .images
+            .first()
+            .is_some_and(|image| image.tiled_resource().is_some())
+    }) {
+        let inputs = Inputs::for_pixel(renderer, draw, 1)?;
+        return Ok([inputs.atomic_buffer_count(), inputs.uniform_count()]);
     }
     let mut atomics = atomic::Plan::default();
     let mut dimensions = false;

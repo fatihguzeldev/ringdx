@@ -164,6 +164,11 @@ impl Renderer {
             });
         }
         if self.compute.commands.is_empty()
+            || dispatch.storage_textures.iter().flatten().any(|view| {
+                view.images
+                    .first()
+                    .is_some_and(|image| image.tiled_resource().is_some())
+            })
             || self.compute.commands.len() >= 16_384
             || u64::from(self.compute.extra_ordered_passes) >= ORDERED_PASSES_PER_COMMAND
         {
@@ -178,6 +183,9 @@ impl Renderer {
         self.compute.extra_ordered_passes += command.passes() - 1;
         if let Some(writable) = &command.writable {
             writable.mark_sparse_written(self);
+        }
+        if let Some(typed) = &command.typed {
+            typed.resources.publish_sparse_pages(self);
         }
         self.compute.commands.push(command);
         for &storage in dispatch.shader.storage_buffers() {
@@ -213,7 +221,11 @@ impl Renderer {
                     .flatten()
             {
                 for image in view.images {
-                    self.mark(image);
+                    if image.tiled_resource().is_some() {
+                        image.mark_gpu_write();
+                    } else {
+                        self.mark(image);
+                    }
                 }
             }
         }

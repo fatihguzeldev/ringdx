@@ -139,7 +139,11 @@ impl Renderer {
                     .and_then(Option::as_ref)
             {
                 for image in view.images.iter() {
-                    self.mark(image);
+                    if image.tiled_resource().is_some() {
+                        image.mark_gpu_write();
+                    } else {
+                        self.mark(image);
+                    }
                 }
             }
         }

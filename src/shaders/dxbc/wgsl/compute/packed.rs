@@ -1,4 +1,4 @@
-use super::{BITS, buffer_image_coord, emit_atomic_page_access};
+use super::{BITS, buffer_image_coord, emit_atomic_page_access, emit_sparse_image_range};
 use crate::shaders::dxbc::{PackedTextureStore, StorageTextureUse, TextureComponent};
 use std::fmt::Write;
 
@@ -7,6 +7,7 @@ pub(super) fn emit(
     binding: StorageTextureUse,
     store: PackedTextureStore,
     [first, pages]: [u8; 2],
+    sparse: bool,
 ) {
     let slot = binding.slot;
     let shape_index = slot * 2;
@@ -15,14 +16,22 @@ pub(super) fn emit(
     let bytes = store.bytes;
     let kind = store.kind;
     let [r, g, b, a] = store.widths;
-    let address = if pages == 1 {
-        "return vec2<u32>(location.x + row * shape.w + address_byte / 4u, 1u);"
+    if sparse {
+        emit_sparse_image_range(
+            result,
+            binding,
+            bytes,
+            &format!("cs_packed_image_range{slot}"),
+        );
     } else {
-        "return vec2<u32>(location.x + (row % location.y) * shape.w + address_byte / 4u, row / location.y + 1u);"
-    };
-    writeln!(
-        result,
-        "fn cs_packed_image_range{slot}(address: {BITS}) -> vec2<u32> {{
+        let address = if pages == 1 {
+            "return vec2<u32>(location.x + row * shape.w + address_byte / 4u, 1u);"
+        } else {
+            "return vec2<u32>(location.x + (row % location.y) * shape.w + address_byte / 4u, row / location.y + 1u);"
+        };
+        writeln!(
+            result,
+            "fn cs_packed_image_range{slot}(address: {BITS}) -> vec2<u32> {{
     let p = {coord};
     let shape = cs_image_metadata[{shape_index}];
     if any(p >= shape.xyz) {{ return vec2<u32>(0u); }}
@@ -31,8 +40,14 @@ pub(super) fn emit(
     let address_byte = p.x * {bytes}u;
     {address}
 }}"
-    )
-    .unwrap();
+        )
+        .unwrap();
+    }
+    let shift = if sparse {
+        "span.z".to_owned()
+    } else {
+        format!("((address.x * {bytes}u) & 3u) * 8u")
+    };
     let data: Vec<_> = (first..first + pages)
         .map(|group| format!("cs_atomic_image_data{group}"))
         .collect();
@@ -69,11 +84,7 @@ pub(super) fn emit(
                 .join(" ")
         });
         if bytes < 4 {
-            writeln!(
-                result,
-                "    words.x >>= ((address.x * {bytes}u) & 3u) * 8u;"
-            )
-            .unwrap();
+            writeln!(result, "    words.x >>= {shift};").unwrap();
         }
         writeln!(
             result,
@@ -103,7 +114,7 @@ pub(super) fn emit(
     if bytes < 4 {
         writeln!(
             result,
-            "    let shift = ((address.x * {bytes}u) & 3u) * 8u;
+            "    let shift = {shift};
     let mask = {}u << shift;
     let replacement = (packed.x << shift) & mask;",
             (1u32 << (bytes * 8)) - 1

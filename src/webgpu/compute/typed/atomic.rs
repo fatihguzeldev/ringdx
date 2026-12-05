@@ -9,8 +9,10 @@ use crate::{
 
 mod packing;
 mod raw;
+mod sparse;
 mod transfer;
 pub(in crate::webgpu::compute) use raw::Cache as RawCopyCache;
+pub(super) use sparse::Plan as SparsePlan;
 pub(in crate::webgpu::compute) use transfer::TransferCache;
 
 pub(super) fn pack_layers(layers: &[usize], limit: usize) -> Option<Vec<usize>> {
@@ -55,6 +57,19 @@ impl Default for Plan {
 }
 
 impl Plan {
+    pub(super) fn with_sparse(sparse: &SparsePlan) -> Self {
+        let mut plan = Self {
+            sizes: sparse.sizes.clone(),
+            ..Self::default()
+        };
+        for (slot, offset) in sparse.offset.iter().enumerate() {
+            if offset.is_some() {
+                plan.groups[slot] = Some([0, sparse.sizes.len() as u8]);
+            }
+        }
+        plan
+    }
+
     pub(super) fn add(
         &mut self,
         slot: usize,
@@ -78,9 +93,10 @@ impl Plan {
     pub(super) fn exact<'a>(
         requests: impl Iterator<Item = (usize, StorageTexture<'a>, u32)>,
         limit: u64,
+        sparse: &SparsePlan,
     ) -> Result<Self> {
         let limit = limit.min(u64::from(u32::MAX) * 4);
-        let mut plan = Self::default();
+        let mut plan = Self::with_sparse(sparse);
         let mut movable = Vec::new();
         for (slot, view, texel_bytes) in requests {
             let footprint = BufferFootprint::new(view, texel_bytes, limit)?;
@@ -224,6 +240,7 @@ pub(super) struct Arena {
     planes: Vec<CopyRegion>,
     compact: Vec<transfer::Copy>,
     raw: Option<raw::Copies>,
+    sparse: Option<sparse::Access>,
 }
 
 struct CopyRegion {
@@ -238,12 +255,12 @@ struct CopyRegion {
 
 impl Arena {
     pub(super) fn new(
-        renderer: &Renderer,
-        plan: &Plan,
+        renderer: &mut Renderer,
+        (plan, sparse): (&Plan, &SparsePlan),
         views: &[Option<StorageTexture<'_>>; UAV_SLOTS],
         bindings: &[StorageTextureUse],
         metadata: &mut Metadata,
-    ) -> Self {
+    ) -> Result<Self> {
         let data: Vec<_> = plan
             .sizes
             .iter()
@@ -264,8 +281,12 @@ impl Arena {
         let writable = bindings.iter().fold(0u64, |mask, binding| {
             mask | (u64::from(binding.write) << binding.slot)
         });
+        sparse.set_metadata(views, metadata);
         for (slot, group) in plan.groups.into_iter().enumerate() {
             let Some([first, _]) = group else { continue };
+            if sparse.offset[slot].is_some() {
+                continue;
+            }
             let view = views[slot].unwrap();
             let write = writable & (1 << slot) != 0;
             let (extent, _, aligned, packing) = footprint(view, plan.texel_bytes[slot]).unwrap();
@@ -339,17 +360,18 @@ impl Arena {
                 }
             }
         }
-        Self {
+        Ok(Self {
             raw: raw::Copies::new(
                 &renderer.device,
                 &renderer.compute.raw_atomic_transfers,
                 &data,
                 raw,
             ),
+            sparse: sparse::Access::new(renderer, sparse)?,
             data,
             planes,
             compact,
-        }
+        })
     }
 
     pub(super) fn entries(&self) -> impl Iterator<Item = wgpu::BindGroupEntry<'_>> {
@@ -368,7 +390,16 @@ impl Arena {
             + self.raw.as_ref().map_or(0, raw::Copies::bytes)
     }
 
+    pub(super) fn publish(&self, renderer: &mut Renderer) {
+        if let Some(sparse) = &self.sparse {
+            sparse.publish(renderer);
+        }
+    }
+
     pub(super) fn copy(&self, encoder: &mut wgpu::CommandEncoder, copy_in: bool) {
+        if let Some(sparse) = &self.sparse {
+            sparse.copy(&self.data, encoder, copy_in);
+        }
         for planes in self.planes.iter().filter(|region| copy_in || region.write) {
             let buffer = wgpu::TexelCopyBufferInfo {
                 buffer: &self.data[planes.group],

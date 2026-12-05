@@ -1312,7 +1312,11 @@ pub(in crate::shaders::dxbc) fn emit_storage_textures(
                 binding.atomic() && !ordered
                     || matches!(
                         format,
-                        Some(StorageTextureFormat::Packed(_) | StorageTextureFormat::Shared { .. })
+                        Some(
+                            StorageTextureFormat::Packed(_)
+                                | StorageTextureFormat::Sparse(_)
+                                | StorageTextureFormat::Shared { .. }
+                        )
                     ),
             );
             if binding.dimensions_only() {
@@ -1320,15 +1324,23 @@ pub(in crate::shaders::dxbc) fn emit_storage_textures(
             }
         }
         if binding.atomic() && !ordered {
-            emit_atomic_image(result, binding, atomic_groups[slot as usize]);
+            emit_atomic_image(
+                result,
+                binding,
+                atomic_groups[slot as usize],
+                matches!(format, Some(StorageTextureFormat::Sparse(_))),
+            );
             continue;
         }
-        if let Some(StorageTextureFormat::Packed(store)) = format {
+        if let Some(StorageTextureFormat::Packed(store) | StorageTextureFormat::Sparse(store)) =
+            format
+        {
             let arena = atomic_groups[slot as usize].unwrap();
+            let sparse = matches!(format, Some(StorageTextureFormat::Sparse(_)));
             if store.single_component_word() {
-                emit_atomic_image(result, binding, Some(arena));
+                emit_atomic_image(result, binding, Some(arena), sparse);
             } else {
-                packed::emit(result, binding, store, arena);
+                packed::emit(result, binding, store, arena, sparse);
             }
             continue;
         }
@@ -1339,7 +1351,7 @@ pub(in crate::shaders::dxbc) fn emit_storage_textures(
             StorageTextureFormat::Shared { format, slot, .. } => {
                 Some((format, Some(u32::from(slot))))
             }
-            StorageTextureFormat::Packed(_) => None,
+            StorageTextureFormat::Packed(_) | StorageTextureFormat::Sparse(_) => None,
         }) else {
             if binding.read {
                 writeln!(
@@ -1496,24 +1508,32 @@ fn texture_atomic_ops(binding: StorageTextureUse) -> impl Iterator<Item = Atomic
         .filter(move |operation| binding.atomic_ops & operation.bit() != 0)
 }
 
-fn emit_atomic_image(result: &mut String, binding: StorageTextureUse, arena: Option<[u8; 2]>) {
+fn emit_atomic_image(
+    result: &mut String,
+    binding: StorageTextureUse,
+    arena: Option<[u8; 2]>,
+    sparse: bool,
+) {
     let slot = binding.slot;
     let functions = texture_atomic_ops(binding);
     if let Some([first, pages]) = arena {
         let data: Vec<_> = (first..first + pages)
             .map(|group| format!("cs_atomic_image_data{group}"))
             .collect();
-        let shape_index = slot * 2;
-        let offset_index = shape_index + 1;
-        let coord = buffer_image_coord(binding.dimension);
-        let address = if pages == 1 {
-            "return vec2<u32>(location.x + row * shape.w + p.x, 1u);"
+        if sparse {
+            emit_sparse_image_range(result, binding, 4, &format!("cs_image_range{slot}"));
         } else {
-            "return vec2<u32>(location.x + (row % location.y) * shape.w + p.x, row / location.y + 1u);"
-        };
-        writeln!(
-            result,
-            "fn cs_image_range{slot}(address: {BITS}) -> vec2<u32> {{
+            let shape_index = slot * 2;
+            let offset_index = shape_index + 1;
+            let coord = buffer_image_coord(binding.dimension);
+            let address = if pages == 1 {
+                "return vec2<u32>(location.x + row * shape.w + p.x, 1u);"
+            } else {
+                "return vec2<u32>(location.x + (row % location.y) * shape.w + p.x, row / location.y + 1u);"
+            };
+            writeln!(
+                result,
+                "fn cs_image_range{slot}(address: {BITS}) -> vec2<u32> {{
     let p = {coord};
     let shape = cs_image_metadata[{shape_index}];
     if any(p >= shape.xyz) {{ return vec2<u32>(0u); }}
@@ -1521,8 +1541,9 @@ fn emit_atomic_image(result: &mut String, binding: StorageTextureUse, arena: Opt
     let row = p.z * shape.y + p.y;
     {address}
 }}"
-        )
-        .unwrap();
+            )
+            .unwrap();
+        }
         atomic::emit_buffer_image(result, slot, &data, functions);
         if binding.read {
             let alpha = if binding.component == TextureComponent::Float {
@@ -1560,6 +1581,41 @@ fn emit_atomic_image(result: &mut String, binding: StorageTextureUse, arena: Opt
             .unwrap();
         }
     }
+}
+
+fn emit_sparse_image_range(
+    result: &mut String,
+    binding: StorageTextureUse,
+    bytes: u32,
+    name: &str,
+) {
+    let coord = buffer_image_coord(binding.dimension);
+    let shape_index = binding.slot * 2;
+    let location_index = shape_index + 1;
+    writeln!(result, "
+fn {name}(address: {BITS}) -> vec3u {{
+    let p = {coord};
+    let shape = cs_image_metadata[{shape_index}].xyz;
+    if any(p >= shape) {{ return vec3u(0u); }}
+    let config = cs_image_metadata[{location_index}];
+    let layer = config.x + p.z * 5u;
+    let table = atomicLoad(&cs_atomic_image_data0[layer]);
+    let base = atomicLoad(&cs_atomic_image_data0[layer + 1u]);
+    let width = atomicLoad(&cs_atomic_image_data0[layer + 2u]);
+    var offset = base + (p.x + p.y * shape.x) * {bytes}u;
+    var cell = table + offset / 65536u;
+    offset %= 65536u;
+    if width != 0u {{
+        let height = atomicLoad(&cs_atomic_image_data0[layer + 3u]);
+        let pitch = atomicLoad(&cs_atomic_image_data0[layer + 4u]);
+        offset = base + ((p.x % width) + (p.y % height) * width) * {bytes}u;
+        cell = table + p.x / width + (p.y / height) * pitch;
+    }}
+    let physical = atomicLoad(&cs_atomic_image_data0[cell]);
+    if physical == 0u {{ /* DXBC unmapped access */ return vec3u(0u); }}
+    let page = physical - 1u;
+    return vec3u((page % config.y) * 16384u + offset / 4u, page / config.y + 1u, (offset % 4u) * 8u);
+}}").unwrap();
 }
 
 fn buffer_image_coord(dimension: TextureDimension) -> &'static str {

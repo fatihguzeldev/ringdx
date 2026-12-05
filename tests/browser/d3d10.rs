@@ -595,7 +595,7 @@ async fn verify_d3d10_draw(
             output_view: rtv0,
             staging,
         }
-        .verify_shadows()
+        .verify()
         .await?;
     }
     call!(chain, SwapChainMethod::Present as u32, [0, 0]);
@@ -618,6 +618,7 @@ impl D3d10TextureChecks<'_> {
     const HANDLE: u64 = 80;
     const VALUES: usize = 704;
     const SHADER: usize = 960;
+    const RGBA8: u32 = 28;
 
     async fn call(&mut self, receiver: u64, slot: u32, args: &[u64]) -> Result<u64, JsValue> {
         self.process
@@ -660,15 +661,33 @@ impl D3d10TextureChecks<'_> {
         self.device(24, &[1, Self::HANDLE, 0]).await
     }
 
-    async fn observe(&mut self, expected: [u8; 4], reads_before: u64) -> Result<(), JsValue> {
+    async fn observe(
+        &mut self,
+        source: u64,
+        samples: u32,
+        expected: [u8; 4],
+        reads_before: u64,
+    ) -> Result<(), JsValue> {
+        if samples > 1 {
+            self.device(38, &[self.output, 0, source, 0, u64::from(Self::RGBA8)])
+                .await?;
+        }
         self.device(33, &[self.staging, self.output]).await?;
         if self.renderer.statistics().readbacks != reads_before {
-            return Err(js("D3D10.1 shadow draw caused a hidden readback"));
+            return Err(js(
+                "D3D10.1 texture draw or resolve caused a hidden readback",
+            ));
         }
         self.call(self.staging, 10, &[0, 1, 0, 512]).await?;
-        let checked = check_d3d10_pixels(self.host, expected);
+        let checked = check_d3d10_pixels_with_tolerance(self.host, expected, u8::from(samples > 1));
         self.call(self.staging, 11, &[0]).await?;
         checked
+    }
+
+    async fn verify(&mut self) -> Result<(), JsValue> {
+        self.verify_shadows().await?;
+        self.verify_multisampling().await?;
+        self.color_target(self.output_view).await
     }
 
     async fn verify_shadows(&mut self) -> Result<(), JsValue> {
@@ -724,12 +743,93 @@ impl D3d10TextureChecks<'_> {
             self.device(5, &[shader]).await?;
             let reads = self.renderer.statistics().readbacks;
             self.device(15, &[3, 1, 0, 0]).await?;
-            self.observe([expected; 4], reads)
+            self.observe(self.output, 1, [expected; 4], reads)
                 .await
                 .map_err(|error| js(format!("D3D10.1 cube shadow {coordinates:?}: {error:?}")))?;
         }
         self.bind(4, 4, 0).await?;
         self.bind(6, 2, 0).await
+    }
+
+    async fn verify_multisampling(&mut self) -> Result<(), JsValue> {
+        let mut reported = Vec::new();
+        for count in 1..=32 {
+            let start = Self::HANDLE as usize;
+            self.host.memory[start..start + 4].fill(0xa5);
+            self.device(91, &[u64::from(Self::RGBA8), count, Self::HANDLE])
+                .await?;
+            let quality =
+                u32::from_le_bytes(self.host.memory[start..start + 4].try_into().unwrap());
+            if quality > 1 || (matches!(count, 1 | 4) && quality == 0) {
+                return Err(js(format!(
+                    "D3D10.1 RGBA8 sample count {count} reports {quality} quality levels"
+                )));
+            }
+            if quality != 0 {
+                reported.push(count as u32);
+            }
+        }
+
+        const PIPELINE_MASK: u32 = 0x67;
+        const SHADER_MASK: u32 = 0xa5;
+        let coverage = self
+            .pixel(modern_shader_bytes::coverage_output_pixel_shader(
+                SHADER_MASK,
+            ))
+            .await?;
+        let sample_frequency = self
+            .pixel(modern_shader_bytes::system_value_pixel_shader(
+                "SV_SampleIndex",
+                10,
+                0,
+            ))
+            .await?;
+        for count in reported {
+            let (source, view) = if count == 1 {
+                (self.output, self.output_view)
+            } else {
+                self.host.words(
+                    Self::DESC,
+                    &[4, 4, 1, 1, Self::RGBA8, count, 0, 0, 0x20, 0, 0],
+                );
+                let source = self
+                    .create(73, &[Self::DESC as u64, 0, Self::HANDLE])
+                    .await?;
+                let view = self.create(76, &[source, 0, Self::HANDLE]).await?;
+                (source, view)
+            };
+            self.color_target(view).await?;
+            let active = ((PIPELINE_MASK & SHADER_MASK) & (u32::MAX >> (32 - count))).count_ones();
+            let average = |samples| ((samples * 255 + count / 2) / count) as u8;
+            for (shader, mask, expected) in [
+                (
+                    coverage,
+                    PIPELINE_MASK,
+                    [0, average(active), average(count - active), 255],
+                ),
+                (
+                    sample_frequency,
+                    u32::MAX,
+                    [average(count - 1), average(1), 0, 255],
+                ),
+            ] {
+                self.host
+                    .words(Self::VALUES, &[0, 0, 1f32.to_bits(), 1f32.to_bits()]);
+                self.device(35, &[view, Self::VALUES as u64]).await?;
+                self.device(25, &[0, 0, u64::from(mask)]).await?;
+                self.device(5, &[shader]).await?;
+                let reads = self.renderer.statistics().readbacks;
+                self.device(15, &[3, 1, 0, 0]).await?;
+                self.observe(source, count, expected, reads)
+                    .await
+                    .map_err(|error| {
+                        js(format!(
+                            "D3D10.1 {count}x sample test, mask {mask:#x}: {error:?}"
+                        ))
+                    })?;
+            }
+        }
+        Ok(())
     }
 }
 
@@ -777,6 +877,14 @@ async fn finish_d3d10_map(
 }
 
 fn check_d3d10_pixels(host: &FeatureLevelGuest, expected: [u8; 4]) -> Result<(), JsValue> {
+    check_d3d10_pixels_with_tolerance(host, expected, 0)
+}
+
+fn check_d3d10_pixels_with_tolerance(
+    host: &FeatureLevelGuest,
+    expected: [u8; 4],
+    tolerance: u8,
+) -> Result<(), JsValue> {
     let pointer = host.pointer_bytes();
     let pixels = host.pointer(512).map_err(js)? as usize;
     let pitch = u32::from_le_bytes(
@@ -787,7 +895,11 @@ fn check_d3d10_pixels(host: &FeatureLevelGuest, expected: [u8; 4]) -> Result<(),
     for y in 0..4 {
         for x in 0..4 {
             let start = pixels + y * pitch + x * 4;
-            if host.memory[start..start + 4] != expected {
+            if host.memory[start..start + 4]
+                .iter()
+                .zip(expected)
+                .any(|(actual, expected)| actual.abs_diff(expected) > tolerance)
+            {
                 return Err(js(format!(
                     "D3D10 draw pixel {x},{y}: {:?}",
                     &host.memory[start..start + 4]

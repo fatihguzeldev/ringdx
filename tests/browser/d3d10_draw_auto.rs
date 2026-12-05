@@ -211,10 +211,20 @@ async fn verify_d3d10_draw_auto_guest(
             call!(device, 32, [captured, 0, index as u64 * u64::from(STRIDE), 0, 0, feedback, 0, DESC as u64]);
         }
         call!(device, 70, []); // Flush queues work without waiting for GPU completion.
-        let after = sample()?;
-        if after[..2] != before[..2] || renderer.statistics().readbacks != before_reads {
+        let after_flush = sample()?;
+        if after_flush[..2] != before[..2] || renderer.statistics().readbacks != before_reads {
             return Err(js(format!(
                 "D3D10 DrawAuto performed an internal GPU readback or completion wait ({width:?}, 10.1={revision1})"
+            )));
+        }
+        // The harness requests one completion notification after guest submission.
+        renderer.wait().await.map_err(js)?;
+        let after = sample()?;
+        if after[..2] != [before[0], before[1] + 1.]
+            || renderer.statistics().readbacks != before_reads
+        {
+            return Err(js(format!(
+                "D3D10 DrawAuto performed GPU observation beyond the harness completion check ({width:?}, 10.1={revision1})"
             )));
         }
         let [_, _, packets, scratch_bytes] = after;

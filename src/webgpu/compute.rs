@@ -164,9 +164,12 @@ impl Renderer {
             });
         }
         if self.compute.commands.is_empty()
-            || dispatch.storage_textures.iter().flatten().any(|view| {
-                view.images
-                    .first()
+            || dispatch.shader.storage_textures().iter().any(|binding| {
+                dispatch
+                    .storage_textures
+                    .get(binding.slot as usize)
+                    .and_then(Option::as_ref)
+                    .and_then(|view| view.images.first())
                     .is_some_and(|image| image.tiled_resource().is_some())
             })
             || self.compute.commands.len() >= 16_384

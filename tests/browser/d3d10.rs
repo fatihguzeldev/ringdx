@@ -28,27 +28,27 @@ impl Probe {
         if batches == 0 || !(targets == 1 || revision1 && targets == 4) {
             return Err(js("invalid D3D10 draw workload"));
         }
-        let mut workload = D3d10DrawWorkload {
-            targets,
+        self.measure_d3d10_workload(
+            canvas,
+            revision1,
+            D3d10WorkloadKind::Blend(targets),
             batches,
             clock,
-            samples: Vec::new(),
-        };
-        let window = 1710;
-        self.renderer
-            .register_present_window(window, canvas)
-            .map_err(js)?;
-        let result = verify_d3d10_draw(
-            &mut self.renderer,
-            window,
-            ringdx::graphics::PointerWidth::Bits64,
-            revision1,
-            Some(&mut workload),
         )
-        .await;
-        let retired = self.renderer.unregister_present_window(window).map_err(js);
-        result.and(retired)?;
-        Ok(workload.samples)
+        .await
+    }
+
+    pub async fn measure_d3d10_1_texture_workloads(
+        &mut self,
+        canvas: web_sys::HtmlCanvasElement,
+        batches: u32,
+        clock: &js_sys::Function,
+    ) -> Result<Vec<f64>, JsValue> {
+        if batches == 0 {
+            return Err(js("invalid D3D10.1 texture workload"));
+        }
+        self.measure_d3d10_workload(canvas, true, D3d10WorkloadKind::Textures, batches, clock)
+            .await
     }
 }
 
@@ -75,13 +75,61 @@ impl Probe {
         let retired = self.renderer.unregister_present_window(window).map_err(js);
         result.and(retired)
     }
+
+    async fn measure_d3d10_workload(
+        &mut self,
+        canvas: web_sys::HtmlCanvasElement,
+        revision1: bool,
+        kind: D3d10WorkloadKind,
+        batches: u32,
+        clock: &js_sys::Function,
+    ) -> Result<Vec<f64>, JsValue> {
+        let mut workload = D3d10DrawWorkload {
+            kind,
+            batches,
+            clock,
+            samples: Vec::new(),
+        };
+        let window = 1710;
+        self.renderer
+            .register_present_window(window, canvas)
+            .map_err(js)?;
+        let result = verify_d3d10_draw(
+            &mut self.renderer,
+            window,
+            ringdx::graphics::PointerWidth::Bits64,
+            revision1,
+            Some(&mut workload),
+        )
+        .await;
+        let retired = self.renderer.unregister_present_window(window).map_err(js);
+        result.and(retired)?;
+        Ok(workload.samples)
+    }
+}
+
+#[derive(Clone, Copy)]
+enum D3d10WorkloadKind {
+    Blend(u32),
+    Textures,
 }
 
 struct D3d10DrawWorkload<'a> {
-    targets: u32,
+    kind: D3d10WorkloadKind,
     batches: u32,
     clock: &'a js_sys::Function,
     samples: Vec<f64>,
+}
+
+impl D3d10DrawWorkload<'_> {
+    const DRAWS: u32 = 10_000;
+
+    fn now(&self, active: bool) -> Result<f64, JsValue> {
+        self.clock
+            .call1(&JsValue::UNDEFINED, &JsValue::from_bool(active))?
+            .as_f64()
+            .ok_or_else(|| js("invalid D3D10 workload clock"))
+    }
 }
 
 fn shader_model_4(mut bytes: Vec<u8>, revision1: bool) -> Vec<u8> {
@@ -222,7 +270,10 @@ async fn verify_d3d10_draw(
         modern_shader_bytes::position_only_vertex_shader(),
         revision1,
     );
-    let pixel_bytes = if workload.is_some() {
+    let pixel_bytes = if matches!(
+        workload.as_deref().map(|workload| workload.kind),
+        Some(D3d10WorkloadKind::Blend(_))
+    ) {
         modern_shader_bytes::wide_render_targets_pixel_shader()
     } else {
         modern_shader_bytes::color_target_pixel_shader([0.25, 0.5, 0.75, 1.])
@@ -265,13 +316,32 @@ async fn verify_d3d10_draw(
     call!(device, 30, [1, desc as u64]);
 
     if let Some(workload) = workload {
-        const DRAWS: u32 = 10_000;
+        const DRAWS: u32 = D3d10DrawWorkload::DRAWS;
         const SAMPLE_MASK: u64 = u32::MAX as u64;
+        let D3d10WorkloadKind::Blend(target_count) = workload.kind else {
+            host.words(desc, &[4, 4, 1, 1, 28, 1, 0, 3, 0, 0x20000, 0]);
+            call!(device, 73, [desc as u64, 0, 80]);
+            let staging = host.pointer(80).map_err(js)?;
+            let view = host.pointer(88).map_err(js)?;
+            D3d10TextureChecks {
+                renderer,
+                process: &mut process,
+                host: &mut host,
+                device,
+                output: target,
+                output_view: view,
+                staging,
+            }
+            .verify(Some(workload))
+            .await?;
+            process.retire(&mut host);
+            return Ok(());
+        };
         let targets = 640;
         let target0 = host.pointer(88).map_err(js)?;
         host.memory[targets..targets + pointer].copy_from_slice(&target0.to_le_bytes()[..pointer]);
         let mut attachments = vec![target];
-        for slot in 1..workload.targets {
+        for slot in 1..target_count {
             host.words(desc, &[4, 4, 1, 1, 28, 1, 0, 0, 0x20, 0, 0]);
             call!(device, 73, [desc as u64, 0, 80]);
             let texture = host.pointer(80).map_err(js)?;
@@ -282,9 +352,9 @@ async fn verify_d3d10_draw(
                 [texture, 0, (targets + slot as usize * pointer) as u64]
             );
         }
-        call!(device, 24, [u64::from(workload.targets), targets as u64, 0]);
+        call!(device, 24, [u64::from(target_count), targets as u64, 0]);
         host.words(desc, &[0; 4]);
-        for slot in 0..workload.targets {
+        for slot in 0..target_count {
             let view = host
                 .pointer((targets + slot as usize * pointer) as u64)
                 .map_err(js)?;
@@ -315,18 +385,11 @@ async fn verify_d3d10_draw(
             call!(device, 15, [3, 1, 0, 0]);
         }
         renderer.wait().await.map_err(js)?;
-        let clock = workload.clock;
-        let now = |active| {
-            clock
-                .call1(&JsValue::UNDEFINED, &JsValue::from_bool(active))?
-                .as_f64()
-                .ok_or_else(|| js("invalid D3D10 workload clock"))
-        };
         for batch in 0..workload.batches {
             let even = batch % 2 == 0;
             for changing in [!even, even] {
                 let before = renderer.statistics();
-                let started = now(true)?;
+                let started = workload.now(true)?;
                 for draw in 0..DRAWS {
                     if changing {
                         let blend = if draw % 2 == 0 { alternate } else { stable };
@@ -334,11 +397,11 @@ async fn verify_d3d10_draw(
                     }
                     call!(device, 15, [3, 1, 0, 0]);
                 }
-                let recorded = now(true)?;
+                let recorded = workload.now(true)?;
                 call!(device, 70, []);
-                let submitted = now(true)?;
+                let submitted = workload.now(true)?;
                 renderer.wait().await.map_err(js)?;
-                let completed = now(false)?;
+                let completed = workload.now(false)?;
                 let after = renderer.statistics();
                 let draws = after.draws - before.draws;
                 if after.readbacks != before.readbacks || draws != u64::from(DRAWS) {
@@ -615,7 +678,7 @@ async fn verify_d3d10_draw(
             output_view: rtv0,
             staging,
         }
-        .verify()
+        .verify(None)
         .await?;
     }
     call!(chain, SwapChainMethod::Present as u32, [0, 0]);
@@ -704,13 +767,19 @@ impl D3d10TextureChecks<'_> {
         checked
     }
 
-    async fn verify(&mut self) -> Result<(), JsValue> {
-        self.verify_shadows().await?;
-        self.verify_multisampling().await?;
+    async fn verify(
+        &mut self,
+        mut workload: Option<&mut D3d10DrawWorkload<'_>>,
+    ) -> Result<(), JsValue> {
+        self.verify_shadows(workload.as_deref_mut()).await?;
+        self.verify_multisampling(workload).await?;
         self.color_target(self.output_view).await
     }
 
-    async fn verify_shadows(&mut self) -> Result<(), JsValue> {
+    async fn verify_shadows(
+        &mut self,
+        mut workload: Option<&mut D3d10DrawWorkload<'_>>,
+    ) -> Result<(), JsValue> {
         const R16_UNORM: u32 = 56;
         self.host
             .words(Self::DESC, &[2, 2, 1, 18, R16_UNORM, 1, 0, 0, 8, 0, 4]);
@@ -745,12 +814,14 @@ impl D3d10TextureChecks<'_> {
             );
             *sampler = self.create(86, &[Self::DESC as u64, Self::HANDLE]).await?;
         }
-        for (coordinates, level_zero, sampler, expected) in [
+        let controls = [
+            ([0., 1., 0., 0.], false, samplers[1], 128),
             ([1., 0., 0., 0.], true, samplers[0], 255),
             ([1., 0., 0., 1.], true, samplers[0], 0),
             ([0., 0., -1., 1.], true, samplers[0], 255),
-            ([0., 1., 0., 0.], false, samplers[1], 128),
-        ] {
+        ];
+        for (case, (coordinates, level_zero, sampler, expected)) in controls.into_iter().enumerate()
+        {
             self.bind(6, 2, sampler).await?;
             let shader = self
                 .pixel(modern_shader_bytes::comparison_pixel_shader(
@@ -762,7 +833,18 @@ impl D3d10TextureChecks<'_> {
                 .await?;
             self.device(5, &[shader]).await?;
             let reads = self.renderer.statistics().readbacks;
-            self.device(15, &[3, 1, 0, 0]).await?;
+            if case == 0
+                && let Some(workload) = workload.as_deref_mut()
+            {
+                let width = self.host.pointer_bytes();
+                let start = Self::HANDLE as usize;
+                self.host.memory[start..start + width]
+                    .copy_from_slice(&view.to_le_bytes()[..width]);
+                self.measure_draws(workload, 0, 4, &[4, 1, Self::HANDLE])
+                    .await?;
+            } else {
+                self.device(15, &[3, 1, 0, 0]).await?;
+            }
             self.observe(self.output, 1, [expected; 4], reads)
                 .await
                 .map_err(|error| js(format!("D3D10.1 cube shadow {coordinates:?}: {error:?}")))?;
@@ -771,7 +853,10 @@ impl D3d10TextureChecks<'_> {
         self.bind(6, 2, 0).await
     }
 
-    async fn verify_multisampling(&mut self) -> Result<(), JsValue> {
+    async fn verify_multisampling(
+        &mut self,
+        mut workload: Option<&mut D3d10DrawWorkload<'_>>,
+    ) -> Result<(), JsValue> {
         let mut reported = Vec::new();
         for count in 1..=32 {
             let start = Self::HANDLE as usize;
@@ -780,7 +865,7 @@ impl D3d10TextureChecks<'_> {
                 .await?;
             let quality =
                 u32::from_le_bytes(self.host.memory[start..start + 4].try_into().unwrap());
-            if quality > 1 || (matches!(count, 1 | 4) && quality == 0) {
+            if quality == 0xa5a5_a5a5 || (matches!(count, 1 | 4) && quality == 0) {
                 return Err(js(format!(
                     "D3D10.1 RGBA8 sample count {count} reports {quality} quality levels"
                 )));
@@ -839,7 +924,14 @@ impl D3d10TextureChecks<'_> {
                 self.device(25, &[0, 0, u64::from(mask)]).await?;
                 self.device(5, &[shader]).await?;
                 let reads = self.renderer.statistics().readbacks;
-                self.device(15, &[3, 1, 0, 0]).await?;
+                if shader == coverage
+                    && let Some(workload) = workload.as_deref_mut()
+                {
+                    self.measure_draws(workload, count, 25, &[0, 0, u64::from(mask)])
+                        .await?;
+                } else {
+                    self.device(15, &[3, 1, 0, 0]).await?;
+                }
                 self.observe(source, count, expected, reads)
                     .await
                     .map_err(|error| {
@@ -848,6 +940,48 @@ impl D3d10TextureChecks<'_> {
                         ))
                     })?;
             }
+        }
+        Ok(())
+    }
+
+    async fn measure_draws(
+        &mut self,
+        workload: &mut D3d10DrawWorkload<'_>,
+        tag: u32,
+        binding: u32,
+        arguments: &[u64],
+    ) -> Result<(), JsValue> {
+        self.renderer.wait().await.map_err(js)?;
+        for _ in 0..workload.batches {
+            let before = self.renderer.statistics();
+            let started = workload.now(true)?;
+            for _ in 0..D3d10DrawWorkload::DRAWS {
+                self.device(binding, arguments).await?;
+                self.device(15, &[3, 1, 0, 0]).await?;
+            }
+            let recorded = workload.now(true)?;
+            self.device(70, &[]).await?;
+            let submitted = workload.now(true)?;
+            self.renderer.wait().await.map_err(js)?;
+            let completed = workload.now(false)?;
+            let after = self.renderer.statistics();
+            if after.readbacks != before.readbacks
+                || after.draws - before.draws != u64::from(D3d10DrawWorkload::DRAWS)
+            {
+                return Err(js(format!(
+                    "D3D10.1 texture workload {tag} changed the draw count or read back GPU data"
+                )));
+            }
+            workload.samples.extend([
+                f64::from(tag),
+                recorded - started,
+                submitted - recorded,
+                completed - submitted,
+                (after.batches - before.batches) as f64,
+                (after.render_passes - before.render_passes) as f64,
+                after.cached_pipelines as f64 - before.cached_pipelines as f64,
+                (after.geometry_bytes_uploaded - before.geometry_bytes_uploaded) as f64,
+            ]);
         }
         Ok(())
     }

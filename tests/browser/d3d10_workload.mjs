@@ -4,6 +4,79 @@ const timingFields = ["recordMs", "flushMs", "queueCompletionMs"];
 const countFields = ["submissions", "renderPasses", "pipelineCacheEntriesAdded", "geometryBytesUploaded"];
 const fields = 1 + timingFields.length + countFields.length;
 
+async function measureTextures(probe, canvas, clock, warm, samples) {
+  const counters = [
+    [GPUQueue.prototype, "submit", "queueSubmissions", () => 1],
+    [GPUCommandEncoder.prototype, "beginRenderPass", "gpuRenderPasses", () => 1],
+    [GPUCommandEncoder.prototype, "beginComputePass", "gpuComputePasses", () => 1],
+    [GPUDevice.prototype, "createShaderModule", "shaderModulesCreated", () => 1],
+    [GPUDevice.prototype, "createBuffer", "allocatedBufferBytes", ([desc]) => desc.size],
+    [GPUCommandEncoder.prototype, "copyBufferToBuffer", "bufferCopyBytes", args => args[4]],
+  ];
+  const counterFields = counters.map(([, , name]) => name);
+  let active;
+  const measurements = [];
+  const restore = counters.map(([prototype, method, name, value]) => {
+    const original = prototype[method];
+    prototype[method] = function (...args) {
+      if (active) active[name] += value(args);
+      return original.apply(this, args);
+    };
+    return () => { prototype[method] = original; };
+  });
+  const time = measuring => {
+    if (measuring && !active) active = Object.fromEntries(counterFields.map(name => [name, 0]));
+    const now = clock(measuring);
+    if (!measuring) {
+      measurements.push(active);
+      active = undefined;
+    }
+    return now;
+  };
+  const batches = 1 + warm + samples;
+  try {
+    const raw = await probe.measure_d3d10_1_texture_workloads(canvas, batches, time);
+    if (raw.length !== fields * measurements.length || active)
+      throw Error("D3D10.1 texture workload did not finish recording its batches");
+    const byKind = new Map();
+    for (const [index, counters] of measurements.entries()) {
+      const [kind, ...values] = raw.slice(index * fields, (index + 1) * fields);
+      const row = {
+        times: values.slice(0, timingFields.length),
+        counts: {
+          ...Object.fromEntries(countFields.map((name, i) => [name, values[timingFields.length + i]])),
+          ...counters,
+        },
+      };
+      if (!byKind.has(kind)) byKind.set(kind, []);
+      byKind.get(kind).push(row);
+    }
+    if ([0, 1, 4].some(kind => !byKind.has(kind)))
+      throw Error("D3D10.1 workload omitted cube shadows or a required RGBA8 sample count");
+    return [...byKind].map(([kind, rows]) => {
+      if (!Number.isInteger(kind) || kind < 0 || kind > 32 || rows.length !== batches)
+        throw Error("invalid D3D10.1 texture workload sample set");
+      const [cold, ...steady] = rows;
+      const measured = steady.slice(warm);
+      return {
+        name: kind === 0 ? "d3d10.1-cube-array-shadow" : `d3d10.1-rgba8-${kind}x-coverage`,
+        ringdx: measured.map(({ times }) => times),
+        stats: {
+          ...Object.fromEntries([...countFields, ...counterFields].map(
+            name => [name, measured.map(({ counts }) => counts[name])],
+          )),
+          cold: {
+            ...Object.fromEntries(timingFields.map((name, i) => [name, cold.times[i]])),
+            ...cold.counts,
+          },
+        },
+      };
+    });
+  } finally {
+    for (const undo of restore.reverse()) undo();
+  }
+}
+
 async function run() {
   await init();
   const params = new URLSearchParams(location.search);
@@ -68,6 +141,9 @@ async function run() {
         }
       }
     }
+    scenarios.push(...await measureTextures(probe, canvas, clock, warm, samples));
+    if (maps || errors.length)
+      throw Error(JSON.stringify({ maps, errors }));
     return {
       browser: navigator.userAgent, adapter, features, limits, timingFields,
       drawsPerBatch: 10_000, guestBits: 64, maps, scenarios,

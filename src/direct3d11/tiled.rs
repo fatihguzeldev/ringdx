@@ -89,21 +89,29 @@ impl Device {
 
     pub fn check_tiled_multisample_quality_levels(&self, format: u32, samples: u32) -> Result<u32> {
         let dense = self.check_multisample_quality_levels(format, samples)?;
-        let tiled = super::queries::TEXTURE_FORMATS
+        let allowed = self.tiled_format_from_dxgi(format).is_some_and(|pixel| {
+            self.supports_tiled_format(pixel) && tiled_samples(pixel, samples)
+        });
+        Ok(if allowed { dense } else { 0 })
+    }
+
+    pub(super) fn tiled_format_from_dxgi(
+        &self,
+        format: u32,
+    ) -> Option<crate::graphics::PixelFormat> {
+        super::queries::TEXTURE_FORMATS
             .iter()
             .find_map(|&(dxgi, pixel)| (dxgi == format).then_some(pixel))
             .or_else(|| {
                 super::DepthTextureFormat::from_shader_or_resource_dxgi(format)
                     .map(super::DepthTextureFormat::pixel_format)
             })
-            .and_then(|pixel| {
-                TileLayout::texture([256, 256, 1], 1, 1, TextureDimension::D2, pixel, samples)
-            });
-        Ok(if self.tiled_resources_tier() != 0 && tiled.is_some() {
-            dense
-        } else {
-            0
-        })
+    }
+
+    pub(super) fn supports_tiled_format(&self, pixel: crate::graphics::PixelFormat) -> bool {
+        self.tiled_resources_tier() != 0
+            && self.2.formats.supports_tiled(pixel)
+            && TileLayout::texture([256, 256, 1], 1, 1, TextureDimension::D2, pixel, 1).is_some()
     }
 
     pub fn resource_tiling(&self, resource: &TextureResource) -> Result<Option<TileLayout>> {
@@ -126,6 +134,9 @@ impl Device {
         let layers = texture.array_size();
         check_texture_desc(desc.usage, desc.bind)?;
         self.require_tiled_resources(1)?;
+        if !self.supports_tiled_format(desc.format) || !tiled_samples(desc.format, samples) {
+            return Err(Error::UNSUPPORTED);
+        }
         let layout = TileLayout::texture_with_mip_alignment(
             [desc.width, desc.height, 1],
             desc.mip_levels,
@@ -188,6 +199,9 @@ impl Device {
         )
         .ok_or(Error::INVALID_ARGUMENT)?;
         self.require_tiled_resources(3)?;
+        if !self.supports_tiled_format(desc.format) {
+            return Err(Error::UNSUPPORTED);
+        }
         let allocation = Rc::get_mut(&mut texture.1).ok_or(Error::INVALID_ARGUMENT)?;
         if !allocation
             .levels
@@ -224,6 +238,10 @@ fn check_texture_desc(usage: TextureUsage, bind: TextureBind) -> Result<()> {
         return Err(Error::INVALID_ARGUMENT);
     }
     Ok(())
+}
+
+fn tiled_samples(format: crate::graphics::PixelFormat, samples: u32) -> bool {
+    samples == 1 || samples == 4 && format.block_extent() == 1 && format.block_bytes() < 16
 }
 
 fn resource_owner_and_tiles(resource: &TextureResource) -> (Device, Option<&TileMemory>) {

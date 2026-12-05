@@ -868,6 +868,9 @@ pub trait Renderer {
     fn tiled_resources_tier(&self) -> u32 {
         0
     }
+    fn supports_tiled_format(&self, _format: PixelFormat) -> bool {
+        self.tiled_resources_tier() != 0
+    }
     fn supports_min_max_filtering(&self) -> bool {
         false
     }

@@ -341,6 +341,7 @@ pub(super) struct FormatSupport {
 struct TextureCapabilities {
     roles: u32,
     eight_samples: bool,
+    tiled: bool,
     support2: u32,
 }
 
@@ -398,6 +399,7 @@ impl FormatSupport {
                 TextureCapabilities {
                     roles,
                     eight_samples: support.sample_count_eight,
+                    tiled: renderer.supports_tiled_format(format),
                     support2: atomics | logic_op
                         | (if support.typed_uav_load {
                             FORMAT2_UAV_TYPED_LOAD
@@ -461,6 +463,13 @@ impl FormatSupport {
             .iter()
             .zip(self.textures)
             .any(|(&(_, known), caps)| known == format && caps.eight_samples)
+    }
+
+    pub(super) fn supports_tiled(&self, format: PixelFormat) -> bool {
+        TEXTURE_FORMATS
+            .iter()
+            .zip(self.textures)
+            .any(|(&(_, known), caps)| known == format && caps.tiled)
     }
 
     pub(super) fn supports_eight_dxgi(&self, format: u32) -> bool {
@@ -833,7 +842,12 @@ impl Device {
             let value = if feature == FEATURE_FORMAT_SUPPORT {
                 support
             } else {
+                const D3D11_FORMAT_SUPPORT2_TILED: u32 = 0x200;
+                let tiled = self
+                    .tiled_format_from_dxgi(format)
+                    .is_some_and(|pixel| self.supports_tiled_format(pixel));
                 self.2.formats.supports2(self.feature_level(), format)
+                    | (u32::from(tiled) * D3D11_FORMAT_SUPPORT2_TILED)
             };
             data[4..].copy_from_slice(&value.to_le_bytes());
         } else if feature == FEATURE_D3D11_OPTIONS {

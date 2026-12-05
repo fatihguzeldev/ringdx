@@ -151,13 +151,19 @@ impl Probe {
     pub async fn measure_d3d11_3_transfer(
         &mut self,
         bytes: u32,
-        planar: bool,
+        mode: u8,
         samples: u32,
         clock: &js_sys::Function,
     ) -> Result<Vec<f64>, JsValue> {
         if !((64 << 10)..=(16 << 20)).contains(&bytes) || samples == 0 {
             return Err(js("Invalid versioned texture transfer workload"));
         }
+        let (planar, gpu_luma) = match mode {
+            0 => (false, false),
+            1 => (true, false),
+            2 => (true, true),
+            _ => return Err(js("Invalid versioned texture transfer path")),
+        };
         let renderer = &mut self.renderer;
         let width = if bytes > 1 << 20 { 2048 } else { 256 };
         let row_pitch = if planar { width } else { width * 4 };
@@ -188,6 +194,29 @@ impl Probe {
         call!(device, 54, &[288, 0, 104]);
         let source = host.guest.pointer(96).map_err(js)?;
         let dest = host.guest.pointer(104).map_err(js)?;
+        let luma_value = 85u8;
+        let luma_bytes = (row_pitch * rows) as usize;
+        let gpu_luma = if gpu_luma {
+            host.guest
+                .words(352, &[width, rows, 1, 1, format, 1, 0, 0, 0x20, 0, 0, 0]);
+            call!(device, 54, &[352, 0, 112]);
+            let surface = host.guest.pointer(112).map_err(js)?;
+            host.guest.words(400, &[61, 4, 0, 0, 0, 0]);
+            call!(device, 59, &[surface, 400, 120]);
+            let view = host.guest.pointer(120).map_err(js)?;
+            host.guest.words(
+                432,
+                &[
+                    (f32::from(luma_value) / 255.).to_bits(),
+                    0,
+                    0,
+                    1f32.to_bits(),
+                ],
+            );
+            Some((surface, view))
+        } else {
+            None
+        };
         let mut output = Vec::with_capacity(samples as usize * 6);
         for sample in 0..samples {
             host.transfer[0] = sample as u8;
@@ -201,7 +230,26 @@ impl Probe {
             );
             call!(context, ContextSlot::Unmap as u32, &[source, 0]);
             let written = revision_clock(clock)?;
-            call!(context, ContextSlot::CopyResource as u32, &[dest, source]);
+            let copy_source = if let Some((surface, view)) = gpu_luma {
+                call!(
+                    context,
+                    ContextSlot::CopyResource as u32,
+                    &[surface, source]
+                );
+                call!(
+                    context,
+                    ContextSlot::ClearRenderTargetView as u32,
+                    &[view, 432]
+                );
+                surface
+            } else {
+                source
+            };
+            call!(
+                context,
+                ContextSlot::CopyResource as u32,
+                &[dest, copy_source]
+            );
             let submitted = revision_clock(clock)?;
             if renderer.statistics().readbacks != reads {
                 return Err(js(
@@ -217,12 +265,23 @@ impl Probe {
             call!(context, ContextSlot::Unmap as u32, &[dest, 0]);
             let finished = revision_clock(clock)?;
             let (expected, actual) = host.transfer.split_at(len);
-            if actual[0] != expected[0]
-                || actual[len - 1] != expected[len - 1]
-                || sample + 1 == samples && actual != expected
-            {
+            let final_sample = sample + 1 == samples;
+            let valid = if gpu_luma.is_some() {
+                let (luma, chroma) = actual.split_at(luma_bytes);
+                luma[0] == luma_value
+                    && luma[luma_bytes - 1] == luma_value
+                    && actual[len - 1] == expected[len - 1]
+                    && (!final_sample
+                        || luma.iter().all(|&byte| byte == luma_value)
+                            && chroma == &expected[luma_bytes..])
+            } else {
+                actual[0] == expected[0]
+                    && actual[len - 1] == expected[len - 1]
+                    && (!final_sample || actual == expected)
+            };
+            if !valid {
                 return Err(js(format!(
-                    "Versioned transfer changed {format} payload bytes"
+                    "Versioned transfer mode {mode} changed {format} payload bytes"
                 )));
             }
             output.extend([

@@ -41,14 +41,17 @@ async function run() {
   try {
     const scenarios = [];
     for (const size of [64 << 10, 256 << 10, 1 << 20, 4 << 20, 16 << 20]) {
-      for (const planar of [false, true]) {
-        const measured = rows(await probe.measure_d3d11_3_transfer(size, planar, batches, clock), 6);
-        const path = planar ? "nv12-two-plane-cpu-current" : "rgba8-gpu-resident";
-        if (measured.some(row => row[5] !== (planar ? 0 : 1)))
+      for (const [mode, path, observedMaps, transferField] of [
+        [0, "rgba8-gpu-resident", 1, "copySubmitMs"],
+        [1, "nv12-two-plane-cpu-current", 0, "copySubmitMs"],
+        [2, "nv12-gpu-luma-cpu-chroma", 1, "lumaClearAndCopiesMs"],
+      ]) {
+        const measured = rows(await probe.measure_d3d11_3_transfer(size, mode, batches, clock), 6);
+        if (measured.some(row => row[5] !== observedMaps))
           throw Error(`Unexpected explicit readbacks for ${path}`);
         scenarios.push({
           name: `versioned-transfer-${path}-${size / 1024}kib`,
-          timingFields: ["writeToSubresourceMs", "copySubmitMs", "mapAndReadMs", "totalMs"],
+          timingFields: ["writeToSubresourceMs", transferField, "mapAndReadMs", "totalMs"],
           ringdx: measured.map(row => row.slice(0, 4)),
           stats: {
             payloadBytes: measured[0][4],

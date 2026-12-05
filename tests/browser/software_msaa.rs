@@ -306,6 +306,33 @@ impl Probe {
             }
             map.unmap().map_err(js)?;
         }
+        let distance_vertex = device.create_vertex_shader(&modern_shader_bytes::distance_vertex_shader()).map_err(js)?;
+        let distance_layout = device.create_input_layout(
+            &[element("POSITION", 0), element("DISTANCE", 16)], &distance_vertex,
+        ).map_err(js)?;
+        let planes = vertices.map(|[x, y, z, w, ..]| [x, y, z, w, x, 1., 1., 1.]);
+        let plane_stream = device.create_buffer(
+            BufferDesc { byte_width: size_of_val(&planes) as u32, bind: BufferBind::VERTEX, usage: BufferUsage::Immutable },
+            Some(bytemuck::bytes_of(&planes)),
+        ).map_err(js)?;
+        ctx.set_input_layout(Some(&distance_layout)).map_err(js)?;
+        ctx.set_vertex_shader(Some(&distance_vertex)).map_err(js)?;
+        ctx.set_vertex_buffer(0, Some(&plane_stream), 32, 0).map_err(js)?;
+        ctx.set_pixel_shader(Some(&inner)).map_err(js)?;
+        ctx.set_viewport(Some(Viewport { x: 0., y: 0., width: 1., height: 1., near: 0., far: 1. })).map_err(js)?;
+        ctx.clear_render_target_view(renderer, &rtv, [0., 0., 0., 1.]).map_err(js)?;
+        let reads = renderer.statistics().readbacks;
+        ctx.draw_instanced_indirect(renderer, &stencil_arguments, 0).map_err(js)?;
+        ctx.resolve_texture_2d(renderer, (&resolved, 0, 0), (&multisample, 0, 0)).map_err(js)?;
+        ctx.copy_texture_2d(renderer, &staging, &resolved).map_err(js)?;
+        if renderer.statistics().readbacks != reads { return Err(js("conservative user clipping read GPU arguments")); }
+        let map = ctx.map_texture_2d(renderer, &staging, 0, 0, MapMode::Read).await.map_err(js)?;
+        let clipped = &map.bytes().unwrap()[..4];
+        if clipped[0] != 0 || clipped[1].abs_diff(128) > 1 || clipped[2..] != [0, 255] {
+            return Err(js(format!("conservative user clipping should leave four of eight samples: {clipped:?}")));
+        }
+        map.unmap().map_err(js)?;
+
         ctx.set_vertex_buffer(0, Some(&buffer), 32, 0).map_err(js)?;
         ctx.set_rasterizer_state(None).map_err(js)?;
         ctx.set_cull_mode(Cull::None).map_err(js)?;

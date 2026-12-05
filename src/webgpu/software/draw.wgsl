@@ -293,6 +293,32 @@ fn software_pattern_coverage(triangle: RasterTriangle, pixel: vec2<i32>, samples
     return select(mask, (1u << samples) - 1u, centered && mask != 0u);
 }
 
+fn software_conservative_clip_mask(row: u32, triangle: RasterTriangle, original_w: vec3f,
+    pixel: vec2i, samples: u32, covered: u32) -> u32 {
+    if !SOFTWARE_CONSERVATIVE_RASTER || RASTER_EXTRA_CLIP_PLANES == 0u || covered == 0u {
+        return covered;
+    }
+    let distances = software_primitive_distances(row).clip;
+    var remaining = covered;
+    var result = 0u;
+    while remaining != 0u {
+        let index = firstTrailingBit(remaining);
+        let bit = 1u << index;
+        remaining &= ~bit;
+        let location = software_sample_location(pixel, samples, index);
+        let interpolation = software_interpolate(triangle, location, original_w);
+        // User clip distances see all rasterizer-supplied samples, including
+        // conservative samples outside the unexpanded triangle.
+        if !(interpolation.position.w > 0.0) { continue; }
+        var inside = true;
+        for (var plane = 0u; plane < RASTER_EXTRA_CLIP_PLANES; plane++) {
+            inside = inside && dot(interpolation.perspective, distances[plane]) >= 0.0;
+        }
+        result |= select(0u, bit, inside);
+    }
+    return result;
+}
+
 struct SoftwarePixelState {
     pixel: vec2u,
     live: bool,
@@ -444,10 +470,6 @@ fn software_shade_primitive(
         if (cull == 1u && representative.clockwise) || (cull == 2u && !representative.clockwise) {
             return;
         }
-        if RASTER_EXTRA_CLIP_PLANES != 0u
-            && !(software_interpolate(representative, center, original_w).position.w > 0.0) {
-            return;
-        }
     }
     let line_mode = software_line_mode();
     let center_sampled_line = (SOFTWARE_CORNERS == 2u || wireframe) && line_mode != LINE_QUADRILATERAL;
@@ -489,6 +511,8 @@ fn software_shade_primitive(
             }
         }
     }
+    whole_coverage = software_conservative_clip_mask(row, representative, original_w,
+        vec2i(pixel), coverage_samples, whole_coverage);
     if whole_coverage == 0u { return; }
     var covered = select(whole_coverage, full_mask, forced) & draw_params.draw_state.z;
     if covered == 0u { return; }

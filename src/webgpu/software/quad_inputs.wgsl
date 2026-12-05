@@ -19,7 +19,7 @@
         let center = neighbor * 256 + 128;
         var centroid_at = center;
         if SOFTWARE_QUAD_COVERAGE {
-            coverage[lane] = software_neighbor_coverage(primitive, neighbor, samples);
+            coverage[lane] = software_neighbor_coverage(primitive, row, reciprocal, neighbor, samples);
             // Uncovered helper lanes still interpolate centroid attributes using the sample mask.
             let centroid_mask = select(sample_mask, coverage[lane], coverage[lane] != 0u);
             if !SOFTWARE_CONSERVATIVE_RASTER && centroid_mask != 0u && centroid_mask != full_mask {
@@ -34,7 +34,8 @@
     return dx_software_fragment(inputs, current.depth, coverage, lane_id /* INTERPOLATION_ARGUMENT */);
 }
 
-fn software_neighbor_coverage(primitive: SoftwarePrimitive, pixel: vec2<i32>, samples: u32) -> u32 {
+fn software_neighbor_coverage(primitive: SoftwarePrimitive, row: u32, original_w: vec3f,
+    pixel: vec2i, samples: u32) -> u32 {
     let clip = software_region(primitive.lengths.z).clip;
     let start = vec2<i32>(clip.xy);
     let end = vec2<i32>(clip.zw);
@@ -60,6 +61,10 @@ fn software_neighbor_coverage(primitive: SoftwarePrimitive, pixel: vec2<i32>, sa
             let triangle = raster_triangle(primitive.polygon[0], primitive.polygon[i - 1u], primitive.polygon[i]);
             mask |= software_pattern_coverage(triangle, pixel, samples);
         }
+    }
+    if SOFTWARE_CONSERVATIVE_RASTER && RASTER_EXTRA_CLIP_PLANES != 0u {
+        mask = software_conservative_clip_mask(row, software_polygon_face(primitive),
+            original_w, pixel, samples, mask);
     }
     return select(mask & draw_params.draw_state.z, mask, software_forced_samples() != 0u);
 }

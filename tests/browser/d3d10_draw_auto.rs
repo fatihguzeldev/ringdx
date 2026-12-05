@@ -8,26 +8,14 @@ impl Probe {
 
         let mut verified = 0;
         for (index, revision1) in [false, true].into_iter().enumerate() {
-            if verify_d3d10_draw_auto_guest(
-                &mut self.renderer,
-                activity,
-                PointerWidth::Bits32,
-                revision1,
-            )
-            .await?
-            {
-                if !verify_d3d10_draw_auto_guest(
-                    &mut self.renderer,
-                    activity,
-                    PointerWidth::Bits64,
-                    revision1,
-                )
-                .await?
-                {
-                    return Err(js(
-                        "D3D10 DrawAuto device eligibility changed with guest pointer width",
-                    ));
+            let mut supported = None;
+            for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+                let actual = verify_d3d10_draw_auto_guest(&mut self.renderer, activity, width, revision1).await?;
+                if supported.replace(actual).is_some_and(|previous| previous != actual) {
+                    return Err(js(format!("D3D10 DrawAuto device eligibility changed with guest pointer width (10.1={revision1})")));
                 }
+            }
+            if supported == Some(true) {
                 verified |= 1 << index;
             }
         }

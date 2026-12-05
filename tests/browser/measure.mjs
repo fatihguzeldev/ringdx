@@ -1,3 +1,4 @@
+import { verifyD3d10DrawAuto } from "./d3d10_draw_auto.mjs";
 import { verifySoftwareRaster } from "./software-raster.mjs";
 import { pairedFrames, pairedGpu } from "./paired.mjs";
 import { gpuTimers } from "./gpu-time.mjs";
@@ -1314,6 +1315,12 @@ async function run() {
     } finally {
       GPUQueue.prototype.submit = submitAuto;
       GPUDevice.prototype.createBuffer = createAutoBuffer;
+    }
+    const drawAuto = await setup(document.createElement("canvas"));
+    try {
+      if (await verifyD3d10DrawAuto(drawAuto) !== 3) throw Error("D3D10 DrawAuto requires both admitted D3D10 profiles");
+    } finally {
+      drawAuto.free();
     }
     await verify(candidate, "verify_null_geometry_stream_output", () => mapRequests);
     await verify(candidate, "verify_opaque_null_patch_stream_output", () => mapRequests);

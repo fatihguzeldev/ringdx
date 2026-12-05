@@ -113,16 +113,35 @@ struct Page {
     bytes: BufferMemory,
 }
 
-#[derive(Clone)]
-enum Address {
-    Page(Page),
-    Conditional(Rc<Choice>),
+trait BindingValue: Clone {
+    fn same_value(&self, other: &Self) -> bool;
 }
 
-struct Choice {
+impl BindingValue for Page {
+    fn same_value(&self, other: &Self) -> bool {
+        self.bytes.id() == other.bytes.id()
+    }
+}
+
+impl BindingValue for TilePool {
+    fn same_value(&self, other: &Self) -> bool {
+        self.same(other)
+    }
+}
+
+type Address = Binding<Page>;
+type PoolBinding = Binding<TilePool>;
+
+#[derive(Clone)]
+enum Binding<T> {
+    Value(T),
+    Conditional(Rc<Choice<T>>),
+}
+
+struct Choice<T> {
     predicate: Predicate,
-    when_true: Option<Address>,
-    when_false: Option<Address>,
+    when_true: Option<Binding<T>>,
+    when_false: Option<Binding<T>>,
 }
 
 #[derive(Clone)]
@@ -180,7 +199,7 @@ impl IntoIterator for TileAccesses {
     }
 }
 
-impl Address {
+impl<T: BindingValue> Binding<T> {
     fn select(
         predicate: Option<&Predicate>,
         when_true: Option<Self>,
@@ -208,9 +227,7 @@ impl Address {
         };
         let when_true = collapse(when_true, true);
         let when_false = collapse(when_false, false);
-        if let (Some(Self::Page(a)), Some(Self::Page(b))) = (&when_true, &when_false)
-            && a.bytes.id() == b.bytes.id()
-        {
+        if Self::same_selection(when_true.as_ref(), when_false.as_ref()) {
             return when_true;
         }
         Some(Self::Conditional(Rc::new(Choice {
@@ -222,25 +239,49 @@ impl Address {
 
     fn same_binding(&self, other: &Self) -> bool {
         match (self, other) {
-            (Self::Page(a), Self::Page(b)) => a.bytes.id() == b.bytes.id(),
+            (Self::Value(a), Self::Value(b)) => a.same_value(b),
             (Self::Conditional(a), Self::Conditional(b)) => Rc::ptr_eq(a, b),
             _ => false,
         }
     }
 
-    fn retain_pool(&self, pool: &TilePool) -> Option<Self> {
+    fn same_selection(a: Option<&Self>, b: Option<&Self>) -> bool {
+        match (a, b) {
+            (Some(a), Some(b)) => a.same_binding(b),
+            (None, None) => true,
+            _ => false,
+        }
+    }
+}
+
+impl Address {
+    fn retain_pool(&self, pool: Option<&PoolBinding>) -> Option<Self> {
+        let pool = match pool? {
+            PoolBinding::Value(pool) => pool,
+            PoolBinding::Conditional(choice) => {
+                return Self::select(
+                    Some(&choice.predicate),
+                    self.retain_pool(choice.when_true.as_ref()),
+                    self.retain_pool(choice.when_false.as_ref()),
+                );
+            }
+        };
+        self.retain_page(pool)
+    }
+
+    fn retain_page(&self, pool: &TilePool) -> Option<Self> {
         match self {
-            Self::Page(page) => pool.same(&page.pool).then(|| self.clone()),
+            Self::Value(page) => pool.same(&page.pool).then(|| self.clone()),
             Self::Conditional(choice) => Self::select(
                 Some(&choice.predicate),
                 choice
                     .when_true
                     .as_ref()
-                    .and_then(|entry| entry.retain_pool(pool)),
+                    .and_then(|entry| entry.retain_page(pool)),
                 choice
                     .when_false
                     .as_ref()
-                    .and_then(|entry| entry.retain_pool(pool)),
+                    .and_then(|entry| entry.retain_page(pool)),
             ),
         }
     }
@@ -252,7 +293,7 @@ impl Address {
                 let (entry, tests) = pending.pop()?;
                 match entry {
                     None => return Some((None, tests)),
-                    Some(Self::Page(page)) => return Some((Some(page), tests)),
+                    Some(Self::Value(page)) => return Some((Some(page), tests)),
                     Some(Self::Conditional(choice)) => {
                         let (scope, value) = choice.predicate.gpu_scope();
                         if let Some(prior) = tests
@@ -307,7 +348,7 @@ struct Resource {
 #[derive(Default)]
 struct Mappings {
     revision: u64,
-    uniform_pool: Option<TilePool>,
+    pool: Option<PoolBinding>,
     pages: HashMap<u32, Address>,
 }
 
@@ -326,7 +367,7 @@ impl TileMemory {
     #[cfg(any(test, target_arch = "wasm32"))]
     pub(crate) fn binding_revision(&self) -> Option<[u64; 2]> {
         let mappings = self.0.mappings.borrow();
-        let pool = if let Some(pool) = &mappings.uniform_pool {
+        let pool = if let Some(PoolBinding::Value(pool)) = &mappings.pool {
             pool.0.revision.get()
         } else if mappings.pages.is_empty() {
             0
@@ -358,7 +399,7 @@ impl TileMemory {
         let mappings = self.0.mappings.borrow();
         match mappings.pages.get(&tile) {
             None => TileAccesses::Single(None),
-            Some(Address::Page(page)) => TileAccesses::Single(Some(page.bytes.clone())),
+            Some(Address::Value(page)) => TileAccesses::Single(Some(page.bytes.clone())),
             Some(entry) => TileAccesses::Conditional(
                 Address::candidates(Some(entry))
                     .map(|(page, predicates)| TilePageAccess {
@@ -420,32 +461,15 @@ impl TileMemory {
                     TileRangeKind::Null => None,
                     TileRangeKind::Skip => continue,
                 };
-                updates.insert(tile, page.map(Address::Page));
+                updates.insert(tile, page.map(Address::Value));
             }
         }
         let mut mappings = self.0.mappings.borrow_mut();
-        let mut uniform_pool = mappings.uniform_pool.clone();
-        if let Some(pool) = pool {
-            let same_pool = uniform_pool.as_ref().is_some_and(|prior| prior.same(pool));
-            if !same_pool {
-                updates
-                    .try_reserve(mappings.pages.len())
-                    .map_err(|_| RenderError::OutOfMemory)?;
-                for (&tile, prior) in &mappings.pages {
-                    if matches!(prior, Address::Page(page) if pool.same(&page.pool)) {
-                        continue;
-                    }
-                    updates
-                        .entry(tile)
-                        .or_insert_with(|| prior.retain_pool(pool));
-                }
-            }
-            uniform_pool = (predicate.is_none() || same_pool || mappings.pages.is_empty())
-                .then(|| pool.clone());
-        }
-        mappings.apply(updates, predicate)?;
-        mappings.uniform_pool = uniform_pool;
-        Ok(())
+        let pool = pool.map_or_else(
+            || mappings.pool.clone(),
+            |pool| Some(PoolBinding::Value(pool.clone())),
+        );
+        mappings.apply(updates, pool, predicate)
     }
 
     /// The source mapping is captured before any overlapping destination entries change.
@@ -468,76 +492,32 @@ impl TileMemory {
             for (to, from) in destination.zip(source_tiles) {
                 updates.insert(to, source.pages.get(&from).cloned());
             }
-            source.uniform_pool.clone()
+            source.pool.clone()
         };
-        let mut mappings = self.0.mappings.borrow_mut();
-        if !updates.values().any(Option::is_some) {
-            return mappings.apply(updates, predicate);
-        }
-        let preserves_prior = mappings
-            .pages
-            .keys()
-            .any(|index| !updates.contains_key(index));
-        if preserves_prior && let (Some(old), Some(new)) = (&mappings.uniform_pool, &source_pool) {
-            if !old.same(new) {
-                return Err(RenderError::InvalidCall);
-            }
-            return mappings.apply(updates, predicate);
-        }
-        for incoming in updates.values().flatten().filter(|_| preserves_prior) {
-            for (copied, conditions) in Address::candidates(Some(incoming)) {
-                let Some(copied) = copied else {
-                    continue;
-                };
-                if let Some(active) = predicate
-                    && conditions.iter().any(|condition| {
-                        let (a, sense_a) = active.gpu_scope();
-                        let (b, sense_b) = condition.gpu_scope();
-                        a.id() == b.id() && sense_a != sense_b
-                    })
-                {
-                    continue;
-                }
-                for (&index, prior) in &mappings.pages {
-                    if updates.contains_key(&index) {
-                        continue;
-                    }
-                    for (remaining, other) in Address::candidates(Some(prior)) {
-                        if let Some(remaining) = remaining
-                            && !copied.pool.same(&remaining.pool)
-                            && (predicate.into_iter().chain(&conditions)).all(|a| {
-                                other.iter().all(|b| {
-                                    a.gpu_scope().0.id() != b.gpu_scope().0.id()
-                                        || a.gpu_scope().1 == b.gpu_scope().1
-                                })
-                            })
-                        {
-                            return Err(RenderError::InvalidCall);
-                        }
-                    }
-                }
-            }
-        }
-        let uniform_pool = if preserves_prior || predicate.is_some() && !mappings.pages.is_empty() {
-            match (&mappings.uniform_pool, source_pool) {
-                (Some(old), Some(new)) if old.same(&new) => Some(new),
-                _ => None,
-            }
-        } else {
-            source_pool
-        };
-        mappings.apply(updates, predicate)?;
-        mappings.uniform_pool = uniform_pool;
-        Ok(())
+        self.0
+            .mappings
+            .borrow_mut()
+            .apply(updates, source_pool, predicate)
     }
 }
 
 impl Mappings {
     fn apply(
         &mut self,
-        updates: HashMap<u32, Option<Address>>,
+        mut updates: HashMap<u32, Option<Address>>,
+        pool: Option<PoolBinding>,
         predicate: Option<&Predicate>,
     ) -> Result<(), RenderError> {
+        if !PoolBinding::same_selection(self.pool.as_ref(), pool.as_ref()) {
+            updates
+                .try_reserve(self.pages.len())
+                .map_err(|_| RenderError::OutOfMemory)?;
+            for (&index, old) in &self.pages {
+                updates
+                    .entry(index)
+                    .or_insert_with(|| old.retain_pool(pool.as_ref()));
+            }
+        }
         self.pages
             .try_reserve(updates.values().filter(|page| page.is_some()).count())
             .map_err(|_| RenderError::OutOfMemory)?;
@@ -558,6 +538,7 @@ impl Mappings {
                 }
             }
         }
+        self.pool = PoolBinding::select(predicate, pool, self.pool.clone());
         if changed {
             self.revision = self.revision.wrapping_add(1);
         }
@@ -653,7 +634,7 @@ mod tests {
     }
 
     #[test]
-    fn cannot_copy_mappings_from_two_pools_into_one_resource() {
+    fn copying_from_another_pool_replaces_the_destination_pool() {
         let a = TilePool::new(u64::from(TILE_BYTES)).unwrap();
         let b = TilePool::new(u64::from(TILE_BYTES)).unwrap();
         let source = TileMemory::new(TileLayout::buffer(2 * TILE_BYTES).unwrap());
@@ -667,13 +648,7 @@ mod tests {
             .unwrap();
         dest.update(Some(&b), vec![linear(&dest, 1, 1)], &range, None)
             .unwrap();
-        assert_eq!(
-            dest.copy_mappings(linear(&dest, 0, 1), &source, linear(&source, 0, 1), None),
-            Err(RenderError::InvalidCall)
-        );
-        assert!(dest.page(0).is_none());
-        assert!(dest.page(1).is_some());
-        dest.copy_mappings(linear(&dest, 0, 2), &source, linear(&source, 0, 2), None)
+        dest.copy_mappings(linear(&dest, 0, 1), &source, linear(&source, 0, 1), None)
             .unwrap();
         assert_eq!(dest.page(0).unwrap().id(), source.page(0).unwrap().id());
         assert!(dest.page(1).is_none());
@@ -682,6 +657,60 @@ mod tests {
         assert!(dest.page(0).is_none());
         assert!(dest.page(1).is_some());
     }
+
+    #[test]
+    fn conditional_source_pool_resets_only_foreign_destination_tiles() {
+        for switched in [false, true] {
+            let a = TilePool::new(u64::from(TILE_BYTES)).unwrap();
+            let b = TilePool::new(u64::from(TILE_BYTES)).unwrap();
+            let source = TileMemory::new(TileLayout::buffer(2 * TILE_BYTES).unwrap());
+            let destination = TileMemory::new(TileLayout::buffer(2 * TILE_BYTES).unwrap());
+            let range = [TileRange {
+                count: 1,
+                kind: TileRangeKind::Reuse { tile: 0 },
+            }];
+            source
+                .update(Some(&a), vec![linear(&source, 0, 1)], &range, None)
+                .unwrap();
+            destination
+                .update(Some(&a), vec![linear(&destination, 1, 1)], &range, None)
+                .unwrap();
+            let previous = destination.page(1).unwrap().id();
+            let result = crate::graphics::GpuPredicate::default();
+            let predicate = Predicate {
+                scope: BufferMemory::zeroed(4),
+                value: false,
+                result: result.clone(),
+            };
+            source
+                .update(
+                    Some(&b),
+                    vec![linear(&source, 0, 1)],
+                    &range,
+                    Some(&predicate),
+                )
+                .unwrap();
+            destination
+                .copy_mappings(
+                    linear(&destination, 0, 1),
+                    &source,
+                    linear(&source, 0, 1),
+                    None,
+                )
+                .unwrap();
+            assert_eq!(destination.accesses(1).len(), 2);
+            result.finish(Ok(switched));
+            assert_eq!(
+                destination.page(0).unwrap().id(),
+                source.page(0).unwrap().id()
+            );
+            assert_eq!(
+                destination.page(1).map(|page| page.id()),
+                (!switched).then_some(previous)
+            );
+        }
+    }
+
     #[test]
     fn opaque_pool_changes_keep_previous_pages_and_snapshot_copied_choices() {
         use crate::graphics::GpuPredicate;

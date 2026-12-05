@@ -484,8 +484,8 @@ impl Probe {
             let mut pixels = [0u8; 64];
             bcdec_rs::bc7(block, &mut pixels, 16);
             let at = 16 * y + 4 * x;
-            let [r, g, b, a] = pixels[at..at + 4].try_into().unwrap();
-            outputs.push(capture(renderer, [b, g, r, a])?);
+            // load_pixel_shader swaps red and blue before the BGRA target stores them.
+            outputs.push(capture(renderer, pixels[at..at + 4].try_into().unwrap())?);
         }
         if renderer.statistics().readbacks != readbacks {
             return Err(js("sparse texture sampling or predication used a readback"));

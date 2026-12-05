@@ -124,10 +124,15 @@ fn depth_only_clear_view_uses_admitted_depth_and_clips_guest_rects() {
 fn tile_mapping_coordinates_default_to_single_tiles_when_sizes_are_null() {
     use crate::graphics::tiled::TILE_BYTES;
 
-    struct TileBackend;
+    #[derive(Default)]
+    struct TileBackend(u32);
     impl Renderer for TileBackend {
         fn tiled_resources_tier(&self) -> u32 {
             2
+        }
+        fn submit_pending(&mut self) -> std::result::Result<(), RenderError> {
+            self.0 += 1;
+            Ok(())
         }
         fn draw(&mut self, _: Draw<'_>) -> std::result::Result<(), RenderError> {
             unreachable!()
@@ -139,9 +144,9 @@ fn tile_mapping_coordinates_default_to_single_tiles_when_sizes_are_null() {
 
     for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
         let factory = factory();
-        let device = Device::new(factory.enum_adapter(0).unwrap(), &TileBackend);
+        let mut renderer = TileBackend::default();
+        let device = Device::new(factory.enum_adapter(0).unwrap(), &renderer);
         let mut process = Process::new(factory);
-        let mut renderer = TileBackend;
         let mut host = Guest::new(width);
         let device_out = host.base + 32;
         let context_out = host.base + 48;
@@ -178,8 +183,12 @@ fn tile_mapping_coordinates_default_to_single_tiles_when_sizes_are_null() {
         let coordinates = [0u32, 0, 0, 0, 2, 0, 0, 0].map(u32::to_le_bytes).concat();
         let coordinates = host.store(192, &coordinates);
         let offsets = host.store(240, &1u32.to_le_bytes());
-        let arguments = [tiled, 2, coordinates, 0, pool, 1, 0, offsets, 0, 0];
+        let mut arguments = [tiled, 2, coordinates, 0, pool, 1, 0, offsets, 0, 0];
         call!(context, 134, &arguments).unwrap();
+        assert_eq!(renderer.0, 1);
+        arguments[9] = 1;
+        call!(context, 134, &arguments).unwrap();
+        assert_eq!(renderer.0, 1);
         let Object::Buffer(buffer) = process.get(&host, tiled, Interface::Buffer).unwrap() else {
             unreachable!()
         };

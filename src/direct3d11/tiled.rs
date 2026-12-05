@@ -446,7 +446,7 @@ impl ImmediateContext {
                 pool,
                 regions,
                 ranges,
-                ..
+                no_overwrite,
             } => {
                 let memory = check_tiled_resource(&self.0, resource)?;
                 let mut prepared = Vec::new();
@@ -460,9 +460,11 @@ impl ImmediateContext {
                     .as_ref()
                     .map(|pool| check_pool(&self.0, pool))
                     .transpose()?;
-                renderer
-                    .submit_pending()
-                    .map_err(|e| self.0.render_error(e))?;
+                if !no_overwrite {
+                    renderer
+                        .submit_pending()
+                        .map_err(|e| self.0.render_error(e))?;
+                }
                 memory
                     .update(pool.as_ref(), prepared, ranges, predicate.as_ref())
                     .map_err(|e| self.0.render_error(e))?;
@@ -473,15 +475,17 @@ impl ImmediateContext {
                 source,
                 source_start,
                 region,
-                ..
+                no_overwrite,
             } => {
                 let destination = check_tiled_resource(&self.0, destination)?;
                 let source = check_tiled_resource(&self.0, source)?;
                 let to = indices(&destination, *destination_start, *region, true)?;
                 let from = indices(&source, *source_start, *region, true)?;
-                renderer
-                    .submit_pending()
-                    .map_err(|e| self.0.render_error(e))?;
+                if !no_overwrite {
+                    renderer
+                        .submit_pending()
+                        .map_err(|e| self.0.render_error(e))?;
+                }
                 destination
                     .copy_mappings(to, &source, from, predicate.as_ref())
                     .map_err(|e| self.0.render_error(e))?;

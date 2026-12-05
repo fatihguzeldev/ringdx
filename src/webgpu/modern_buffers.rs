@@ -532,7 +532,7 @@ impl Renderer {
                     .map_err(|_| RenderError::OutOfMemory)?;
                 for source in input.iter() {
                     copies.push(TileBufferCopy {
-                        source: source.memory.unwrap_or_else(|| zero.clone()),
+                        source: source.memory.cloned().unwrap_or_else(|| zero.clone()),
                         destination: memory.clone(),
                         source_offset,
                         destination_offset,

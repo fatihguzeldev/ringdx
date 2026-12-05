@@ -150,6 +150,12 @@ pub(crate) struct TilePageAccess {
     pub(crate) predicates: Vec<Predicate>,
 }
 
+#[cfg(target_arch = "wasm32")]
+pub(crate) struct TilePageRef<'a> {
+    pub(crate) memory: Option<&'a BufferMemory>,
+    pub(crate) predicates: &'a [Predicate],
+}
+
 pub(crate) enum TileAccesses {
     Single(Option<BufferMemory>),
     Conditional(Vec<TilePageAccess>),
@@ -164,18 +170,21 @@ impl TileAccesses {
     }
 
     #[cfg(target_arch = "wasm32")]
-    pub(crate) fn iter(&self) -> impl Iterator<Item = TilePageAccess> + '_ {
+    pub(crate) fn iter(&self) -> impl Iterator<Item = TilePageRef<'_>> {
         let (single, conditional) = match self {
-            Self::Single(memory) => (Some(memory.clone()), &[][..]),
+            Self::Single(memory) => (Some(memory.as_ref()), &[][..]),
             Self::Conditional(accesses) => (None, accesses.as_slice()),
         };
         single
             .into_iter()
-            .map(|memory| TilePageAccess {
+            .map(|memory| TilePageRef {
                 memory,
-                predicates: Vec::new(),
+                predicates: &[],
             })
-            .chain(conditional.iter().cloned())
+            .chain(conditional.iter().map(|access| TilePageRef {
+                memory: access.memory.as_ref(),
+                predicates: &access.predicates,
+            }))
     }
 }
 
@@ -208,6 +217,9 @@ impl<T: BindingValue> Binding<T> {
         let Some(predicate) = predicate else {
             return when_true;
         };
+        if let Some(Ok(selected)) = predicate.known_passes() {
+            return if selected { when_true } else { when_false };
+        }
         if when_true.is_none() && when_false.is_none() {
             return None;
         }
@@ -448,22 +460,47 @@ impl TileMemory {
         }
         let mut updates = HashMap::new();
         let mut tiles = regions.into_iter().flatten();
+        let mapped = self.0.mappings.borrow();
         for range in ranges {
-            updates
-                .try_reserve(range.count as usize)
-                .map_err(|_| RenderError::OutOfMemory)?;
+            if range.count == 0 {
+                continue;
+            }
+            if range.kind == TileRangeKind::Skip
+                || range.kind == TileRangeKind::Null
+                    && mapped.pages.is_empty()
+                    && updates.is_empty()
+            {
+                tiles.nth(range.count as usize - 1);
+                continue;
+            }
+            if range.kind != TileRangeKind::Null {
+                updates
+                    .try_reserve(range.count as usize)
+                    .map_err(|_| RenderError::OutOfMemory)?;
+            }
             for (offset, tile) in (0..range.count).zip(tiles.by_ref()) {
                 let page = match range.kind {
                     TileRangeKind::Sequential { first_tile } => {
                         Some(pool.unwrap().page(first_tile + offset)?)
                     }
                     TileRangeKind::Reuse { tile } => Some(pool.unwrap().page(tile)?),
-                    TileRangeKind::Null => None,
-                    TileRangeKind::Skip => continue,
+                    TileRangeKind::Null => {
+                        if !updates.contains_key(&tile) {
+                            if !mapped.pages.contains_key(&tile) {
+                                continue;
+                            }
+                            updates
+                                .try_reserve(1)
+                                .map_err(|_| RenderError::OutOfMemory)?;
+                        }
+                        None
+                    }
+                    TileRangeKind::Skip => unreachable!(),
                 };
                 updates.insert(tile, page.map(Address::Value));
             }
         }
+        drop(mapped);
         let mut mappings = self.0.mappings.borrow_mut();
         let pool = pool.map_or_else(
             || mappings.pool.clone(),
@@ -785,5 +822,41 @@ mod tests {
         b.page(0).unwrap().mark_gpu_write();
         assert_eq!(a.binding_revision(), Some([before[0], before[1] + 1]));
         assert_eq!(a.binding_revision(), b.binding_revision());
+    }
+    #[test]
+    fn null_ranges_override_only_present_and_pending_mapping_entries() {
+        let pool = TilePool::new(u64::from(TILE_BYTES)).unwrap();
+        let resource = TileMemory::new(TileLayout::buffer(3 * TILE_BYTES).unwrap());
+        resource
+            .update(
+                Some(&pool),
+                vec![linear(&resource, 0, 1)],
+                &[TileRange {
+                    count: 1,
+                    kind: TileRangeKind::Reuse { tile: 0 },
+                }],
+                None,
+            )
+            .unwrap();
+        resource
+            .update(
+                Some(&pool),
+                vec![linear(&resource, 1, 1), linear(&resource, 1, 2)],
+                &[
+                    TileRange {
+                        count: 1,
+                        kind: TileRangeKind::Reuse { tile: 0 },
+                    },
+                    TileRange {
+                        count: 2,
+                        kind: TileRangeKind::Null,
+                    },
+                ],
+                None,
+            )
+            .unwrap();
+        assert!(resource.page(0).is_some());
+        assert!(resource.page(1).is_none());
+        assert!(resource.page(2).is_none());
     }
 }

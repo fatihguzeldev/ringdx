@@ -359,9 +359,15 @@ impl Iterator for TileIndices {
     type Item = u32;
 
     fn next(&mut self) -> Option<u32> {
-        if self.next == self.count {
+        self.nth(0)
+    }
+
+    fn nth(&mut self, n: usize) -> Option<u32> {
+        if n >= (self.count - self.next) as usize {
+            self.next = self.count;
             return None;
         }
+        self.next += n as u32;
         let x = self.next % self.width;
         let row = self.next / self.width;
         let y = row % self.height;

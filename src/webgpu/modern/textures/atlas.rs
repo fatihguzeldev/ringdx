@@ -1235,7 +1235,7 @@ impl Renderer {
                     guard.predicate(),
                 )?;
             }
-            prepared.push((self.realize_buffer_memory(&memory)?, guard));
+            prepared.push((self.realize_buffer_memory(memory)?, guard));
         }
         let source = match prepared.as_slice() {
             [] => None,

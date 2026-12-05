@@ -384,7 +384,7 @@ impl Renderer {
                                 .map_err(|_| RenderError::OutOfMemory)?;
                             for source in accesses.iter() {
                                 tile_copies.push(TileBufferCopy {
-                                    source: source.memory.unwrap_or_else(|| zero.clone()),
+                                    source: source.memory.cloned().unwrap_or_else(|| zero.clone()),
                                     source_offset: offset,
                                     destination: memory.clone(),
                                     destination_offset: to,

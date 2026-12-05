@@ -43,6 +43,7 @@ async fn verify_d3d10_draw_auto_guest(
     const STRIDE: u32 = 32;
     const RASTER_OUTPUT_CAPACITY: u32 = 128;
     const DESC: usize = 256;
+    const DEVICE_OUT: u32 = 24;
     const OUT: u64 = 64;
     const SOURCE: usize = 1024;
     const POSITION_NAME: usize = 384;
@@ -61,10 +62,10 @@ async fn verify_d3d10_draw_auto_guest(
     let (export, args) = if revision1 {
         (
             Export::D3D10CreateDevice1,
-            &[0, 0, 0, 0, 0xa100, 32, 24][..],
+            &[0, 0, 0, 0, 0xa100, 32, DEVICE_OUT][..],
         )
     } else {
-        (Export::D3D10CreateDevice, &[0, 0, 0, 0, 29, 24][..])
+        (Export::D3D10CreateDevice, &[0, 0, 0, 0, 29, DEVICE_OUT][..])
     };
     let frame = host.export_frame(args);
     let status = process
@@ -72,7 +73,14 @@ async fn verify_d3d10_draw_auto_guest(
         .await
         .map_err(js)?;
     if status.value == ReturnValue::HResult(Error::UNSUPPORTED.0) {
+        let published = host.pointer(u64::from(DEVICE_OUT)).map_err(js)? != 0
+            || !host.interfaces.is_empty();
         process.retire(&mut host);
+        if published {
+            return Err(js(format!(
+                "unsupported D3D10 DrawAuto device published a guest handle ({width:?}, 10.1={revision1})"
+            )));
+        }
         return Ok(false);
     }
     if status.value != ReturnValue::HResult(0) {
@@ -80,7 +88,7 @@ async fn verify_d3d10_draw_auto_guest(
             "D3D10 DrawAuto device creation ({width:?}, 10.1={revision1}): {status:?}"
         )));
     }
-    let device = host.pointer(24).map_err(js)?;
+    let device = host.pointer(u64::from(DEVICE_OUT)).map_err(js)?;
     let pointer = host.pointer_bytes();
     let store_pointer = |host: &mut FeatureLevelGuest, offset: usize, value: u64| {
         host.memory[offset..offset + pointer].copy_from_slice(&value.to_le_bytes()[..pointer]);
@@ -95,13 +103,6 @@ async fn verify_d3d10_draw_auto_guest(
                 .ok_or_else(|| js("DrawAuto instrumentation returned a nonnumeric counter"))?;
         }
         Ok(values)
-    };
-    let assert_gpu_only = |renderer: &Renderer, before: [f64; 4], before_reads, phase| {
-        let after = sample()?;
-        if after[..2] != before[..2] || renderer.statistics().readbacks != before_reads {
-            return Err(js(format!("D3D10 DrawAuto {phase} performed an internal GPU readback or completion wait")));
-        }
-        Ok(after)
     };
     let build = async {
         macro_rules! call {
@@ -173,15 +174,10 @@ async fn verify_d3d10_draw_auto_guest(
         store_pointer(&mut host, VERTEX_BINDING, feedback);
         host.words(WORDS, &[0]);
         call!(device, 27, [1, VERTEX_BINDING as u64, WORDS as u64]);
-        let before_producer = sample()?;
-        let before_producer_reads = renderer.statistics().readbacks;
+        let before = sample()?;
+        let before_reads = renderer.statistics().readbacks;
         call!(stream_stats, 7, []);
         call!(device, 9, [u64::from(PRODUCED), 0]);
-        assert_gpu_only(renderer, before_producer, before_producer_reads, "producer")?;
-        // Query End explicitly requests a queue observation outside the draw interval.
-        call!(stream_stats, 8, []);
-        let before_consumer = sample()?;
-        let before_consumer_reads = renderer.statistics().readbacks;
         call!(device, 27, [0, 0, 0]);
 
         call!(device, 7, [consumer]);
@@ -215,16 +211,22 @@ async fn verify_d3d10_draw_auto_guest(
             call!(device, 32, [captured, 0, index as u64 * u64::from(STRIDE), 0, 0, feedback, 0, DESC as u64]);
         }
         call!(device, 70, []); // Flush queues work without waiting for GPU completion.
-        let [_, _, packets, scratch_bytes] =
-            assert_gpu_only(renderer, before_consumer, before_consumer_reads, "consumer")?;
+        let after = sample()?;
+        if after[..2] != before[..2] || renderer.statistics().readbacks != before_reads {
+            return Err(js(format!(
+                "D3D10 DrawAuto performed an internal GPU readback or completion wait ({width:?}, 10.1={revision1})"
+            )));
+        }
+        let [_, _, packets, scratch_bytes] = after;
         // Each declared GS slot holds eight output components and one metadata word.
         let one_workspace_per_primitive = f64::from(CAPTURED * RASTER_OUTPUT_CAPACITY * 9 * 4);
-        if packets <= before_consumer[2] || !(0.0..one_workspace_per_primitive).contains(&scratch_bytes) || scratch_bytes == 0. {
+        if packets <= before[2] || !(0.0..one_workspace_per_primitive).contains(&scratch_bytes) || scratch_bytes == 0. {
             return Err(js(format!("D3D10 DrawAuto did not use bounded resident geometry scratch: {packets} packets, {scratch_bytes} bytes")));
         }
 
+        // The consumer only rasterizes. End both queries after checking the GPU-only interval.
+        call!(stream_stats, 8, []);
         call!(pipeline_stats, 8, []);
-        // Only now may the guest explicitly observe GPU results.
         for (query, bytes, expected) in [
             (stream_stats, 16, [u64::from(CAPTURED), u64::from(CAPTURED)].as_slice()),
             (pipeline_stats, 64, [u64::from(CAPTURED), u64::from(CAPTURED), u64::from(CAPTURED), u64::from(CAPTURED), u64::from(CAPTURED) * 2].as_slice()),

@@ -5,7 +5,8 @@ impl Probe {
             direct3d11::{
                 BufferBind, BufferDesc, BufferUsage, CpuAccess, DepthStencilDesc, Device,
                 InputElement, MapMode, Texture2DDesc, TextureBind, TextureResource, TextureUsage,
-                TileCommand, TileCoordinate, TileRange, TileRangeKind, TileRegion,
+                TileCommand, TileCoordinate, TileCopyDirection, TileRange, TileRangeKind,
+                TileRegion,
             },
             dxgi::{AdapterDesc, Factory},
             graphics::{
@@ -87,6 +88,54 @@ impl Probe {
         context
             .clear_depth_stencil_view(renderer, &dsv, Some(1.), Some(93))
             .map_err(js)?;
+        let tile_readback = device
+            .create_buffer(
+                BufferDesc {
+                    byte_width: TILE_BYTES,
+                    bind: BufferBind(0),
+                    usage: BufferUsage::Staging(CpuAccess::Read),
+                },
+                None,
+            )
+            .map_err(js)?;
+        let tile_address = ((9 * tile_width + tile_width - 1) * 4 * 4) as usize;
+        let observe_tile =
+            async |renderer: &mut Renderer, texture: &ringdx::direct3d11::Texture2D| {
+                context
+                    .execute_tile_command(
+                        renderer,
+                        &TileCommand::CopyTiles {
+                            resource: TextureResource::Texture2D(texture.clone()),
+                            start: TileCoordinate::default(),
+                            region: TileRegion {
+                                tiles: 1,
+                                box_size: None,
+                            },
+                            buffer: tile_readback.clone(),
+                            buffer_offset: 0,
+                            direction: TileCopyDirection::TilesToBuffer,
+                            no_overwrite: false,
+                        },
+                    )
+                    .map_err(js)?;
+                let map = context
+                    .map_buffer_with_renderer(renderer, &tile_readback, MapMode::Read)
+                    .await
+                    .map_err(js)?;
+                let sample: [u8; 4] = map.bytes().unwrap()[tile_address..tile_address + 4]
+                    .try_into()
+                    .unwrap();
+                map.unmap().map_err(js)?;
+                Ok::<_, JsValue>(sample)
+            };
+        if renderer.statistics().readbacks != reads {
+            return Err(js("sparse attachment clear read GPU data"));
+        }
+        let cleared_depth = observe_tile(renderer, &depth).await?;
+        if cleared_depth != [255, 255, 255, 93] {
+            return Err(js(format!("sparse mapped depth clear: {cleared_depth:?}")));
+        }
+        reads = renderer.statistics().readbacks;
         context
             .set_render_targets(Some(&rtv), Some(&dsv))
             .map_err(js)?;
@@ -180,6 +229,19 @@ impl Probe {
             context
                 .draw_instanced_indirect(renderer, &args, 0)
                 .map_err(js)?;
+            if z == 0.5 {
+                if renderer.statistics().readbacks != reads {
+                    return Err(js("sparse attachment draw read GPU arguments"));
+                }
+                let rendered_color = observe_tile(renderer, &color).await?;
+                let rendered_depth = observe_tile(renderer, &depth).await?;
+                if rendered_color != [0, 255, 0, 255] || rendered_depth != [0, 0, 128, 93] {
+                    return Err(js(format!(
+                        "sparse physical samples after draw: color {rendered_color:?}, depth {rendered_depth:?}"
+                    )));
+                }
+                reads = renderer.statistics().readbacks;
+            }
         }
         let dense_msaa = device.create_multisampled_texture_2d(desc, 4).map_err(js)?;
         context

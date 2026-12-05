@@ -384,3 +384,43 @@ fn d3d10_query_readiness_probes_observe_native_interval_and_hint_rules() {
         Err(Error::INVALID_CALL)
     );
 }
+
+#[test]
+fn d3d10_stream_output_accepts_null_offsets_and_retains_getter_references() {
+    let mut host = Guest::new(PointerWidth::Bits32);
+    let mut process = Process::new(factory());
+    let device = device10(&mut process, &mut host, false);
+    let output = host.base + 64;
+    let recovered = host.base + 72;
+    let offset = host.store(96, &[0xff; 4]);
+    let desc = store_words(&mut host, 128, &[16, 0, 0x10, 0, 0]);
+    let mut renderer = Backend;
+
+    ready(process.invoke(&mut host, &mut renderer, device, 71, &[desc, 0, output])).unwrap();
+    let buffer = memory::pointer(&host, output).unwrap();
+    ready(process.invoke(&mut host, &mut renderer, device, 27, &[1, output, 0])).unwrap();
+    ready(process.invoke(
+        &mut host,
+        &mut renderer,
+        device,
+        59,
+        &[1, recovered, offset],
+    ))
+    .unwrap();
+    assert_eq!(memory::pointer(&host, recovered).unwrap(), buffer);
+    assert_eq!(memory::read::<4>(&host, offset).unwrap(), [0; 4]);
+    assert_eq!(
+        ready(process.invoke(&mut host, &mut renderer, buffer, 2, &[])),
+        Ok(1)
+    );
+    ready(process.invoke(&mut host, &mut renderer, device, 27, &[1, 0, 0])).unwrap();
+    ready(process.invoke(
+        &mut host,
+        &mut renderer,
+        device,
+        59,
+        &[1, recovered, offset],
+    ))
+    .unwrap();
+    assert_eq!(memory::pointer(&host, recovered).unwrap(), 0);
+}

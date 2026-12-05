@@ -578,7 +578,7 @@ impl Process {
                         }
                         _ => 0,
                     };
-                let misc = if texture.device().2.d3d10.is_some() {
+                let misc = if self.d3d10_projection {
                     (misc & (GENERATE_MIPS | SHARED | 4))
                         | (u32::from(misc & SHARED_KEYED_MUTEX != 0) * D3D10_KEYED_MUTEX)
                         | (u32::from(misc & GDI_COMPATIBLE != 0) * D3D10_GDI_COMPATIBLE)
@@ -709,7 +709,7 @@ impl Process {
                 args.count(1)?;
                 let (dimension, [a, b, c]) = attachment_words(&view.1, true);
                 let format = raw_format(view.1.image().format())?;
-                if view.device().2.d3d10.is_some() {
+                if self.d3d10_projection {
                     let words = [format, dimension, a, b, c];
                     return memory::bytes(host, args[0], &words.map(u32::to_le_bytes).concat());
                 }

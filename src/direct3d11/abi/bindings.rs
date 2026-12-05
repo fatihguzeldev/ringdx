@@ -350,14 +350,18 @@ impl Process {
         let mut buffers: [Option<Buffer>; 4] = Default::default();
         let mut offsets = [0u32; 4];
         let pointer = memory::pointer_bytes(host);
-        for index in 0..count {
+        let legacy = self.d3d10_projection;
+        let input_count = if legacy && args[1] == 0 { 0 } else { count };
+        for index in 0..input_count {
             let offset = (index * pointer) as u64;
             let address = memory::pointer(host, args[1].checked_add(offset).ok_or(POINTER)?)?;
             buffers[index] = self.buffer(host, address)?;
-            offsets[index] = u32::from_le_bytes(memory::read(
-                host,
-                args[2].checked_add((index * 4) as u64).ok_or(POINTER)?,
-            )?);
+            if args[2] != 0 || !legacy {
+                offsets[index] = u32::from_le_bytes(memory::read(
+                    host,
+                    args[2].checked_add((index * 4) as u64).ok_or(POINTER)?,
+                )?);
+            }
         }
         let targets: [Option<crate::direct3d11::StreamOutputTarget<'_>>; 4] =
             std::array::from_fn(|slot| {
@@ -373,8 +377,15 @@ impl Process {
             |ctx| ctx.set_stream_output_targets(&targets[..count]),
             |ctx| ctx.set_stream_output_targets(&targets[..count]),
         )?;
-        if let Some(profile) = &immediate_view(context).device().2.d3d10 {
-            profile.stream_output_offsets.set(offsets);
+        if legacy {
+            let device = immediate_view(context).device();
+            device
+                .2
+                .d3d10
+                .as_ref()
+                .unwrap()
+                .stream_output_offsets
+                .set(offsets);
         }
         Ok(0)
     }

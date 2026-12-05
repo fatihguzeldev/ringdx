@@ -35,8 +35,8 @@ pub(super) struct Cache {
     decoders: [Option<wgpu::ComputePipeline>; 3],
 }
 
-struct Surface {
-    raw: wgpu::Texture,
+pub(super) struct Surface {
+    pub(super) raw: wgpu::Texture,
     decoded: Vec<(PixelFormat, wgpu::Texture)>,
 }
 
@@ -212,6 +212,35 @@ impl Renderer {
             _ => unreachable!(),
         }
         Ok(Rc::new(Surface { raw, decoded }))
+    }
+
+    pub(super) fn tiled_block_surface(
+        &mut self,
+        image: &Image,
+        overwrite: Option<bool>,
+    ) -> Result<Rc<Surface>> {
+        let contents = match overwrite {
+            Some(true) => CopyContents::Replaced,
+            Some(false) => CopyContents::Preserved,
+            None => CopyContents::Packed,
+        };
+        self.block_surface(image, contents)
+    }
+
+    pub(super) fn decode_tiled_block_destination(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        surface: &Surface,
+        area: Rect,
+    ) -> Result<()> {
+        self.decode_integer_blocks(encoder, &surface.raw, &surface.decoded, area)
+    }
+
+    pub(super) fn publish_tiled_block_destination(&mut self, image: &Image, surface: Rc<Surface>) {
+        let revision = image.mark_gpu_write();
+        self.block_surfaces
+            .surfaces
+            .insert(image.id(), (image.downgrade(), revision, surface));
     }
 
     pub(super) fn copy_block_rect(

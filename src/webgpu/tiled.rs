@@ -2,7 +2,7 @@ pub(super) mod directory;
 
 use super::{Renderer, Resident, Result, predication::Arguments};
 use crate::graphics::{
-    GpuPredicate, Image, Rect, RenderError,
+    GpuPredicate, Image, Rect, RenderError, compressed,
     modern::{BufferMemory, Predicate},
     tiled::{TILE_BYTES, TileAccesses, TileBufferCopy, TileImage},
 };
@@ -11,6 +11,10 @@ use std::{collections::HashMap, rc::Rc};
 enum Endpoint {
     Tiled(TileImage),
     Dense(Rc<Resident>),
+    Blocks {
+        surface: Rc<super::blocks::Surface>,
+        block: u32,
+    },
 }
 
 enum Row {
@@ -146,6 +150,17 @@ impl Endpoint {
                 },
                 max_width,
             )),
+            Self::Blocks { surface, block } => Ok((
+                Row::Texture {
+                    texture: surface.raw.clone(),
+                    origin: wgpu::Origin3d {
+                        x: x / block,
+                        y: y / block,
+                        z: 0,
+                    },
+                },
+                max_width,
+            )),
         }
     }
 }
@@ -166,29 +181,51 @@ impl Renderer {
             .checked_sub(region.top)
             .ok_or(RenderError::InvalidCall)?;
         let format = source.format();
+        let destination_format = destination.format();
         let block = format.block_extent();
+        let destination_block = destination_format.block_extent();
         let samples = source.sample_count();
         let bytes = format.block_bytes() * samples;
         if width == 0
             || height == 0
             || region.right > source.width()
             || region.bottom > source.height()
-            || origin[0]
-                .checked_add(width)
-                .is_none_or(|end| end > destination.width())
-            || origin[1]
-                .checked_add(height)
-                .is_none_or(|end| end > destination.height())
-            || ![region.left, region.top, origin[0], origin[1]]
-                .into_iter()
-                .all(|v| v.is_multiple_of(block))
         {
             return Err(RenderError::InvalidCall);
         }
-        let depth = format.attachment_depth() || destination.format().attachment_depth();
+        let cast = compressed::integer_copy_pair(format, destination_format);
+        let target = if cast {
+            compressed::integer_copy_dest(source, region, destination, origin)
+                .map_err(|_| RenderError::InvalidCall)?
+        } else {
+            let [left, top] = origin;
+            Rect {
+                left,
+                top,
+                right: left
+                    .checked_add(width)
+                    .filter(|&x| x <= destination.width())
+                    .ok_or(RenderError::InvalidCall)?,
+                bottom: top
+                    .checked_add(height)
+                    .filter(|&y| y <= destination.height())
+                    .ok_or(RenderError::InvalidCall)?,
+            }
+        };
+        if ![region.left, region.top]
+            .into_iter()
+            .all(|v| v.is_multiple_of(block))
+            || !origin
+                .into_iter()
+                .all(|v| v.is_multiple_of(destination_block))
+        {
+            return Err(RenderError::InvalidCall);
+        }
+        let depth = format.attachment_depth() || destination_format.attachment_depth();
         if samples != destination.sample_count()
-            || format != destination.format()
-                && !format.depth_color_compatible(destination.format())
+            || !cast
+                && format != destination_format
+                && !format.depth_color_compatible(destination_format)
         {
             return Err(RenderError::Unsupported);
         }
@@ -221,13 +258,10 @@ impl Renderer {
         {
             return Err(RenderError::InvalidCall);
         }
-        let input = self.tiled_endpoint(source, false, bytes)?;
+        let input = self.tiled_endpoint(source, None, bytes)?;
         let output = self.tiled_endpoint(
             destination,
-            predicate.is_none()
-                && origin == [0, 0]
-                && width == destination.width()
-                && height == destination.height(),
+            Some(predicate.is_none() && target == destination.bounds()),
             bytes,
         )?;
         self.flush()?;
@@ -241,18 +275,21 @@ impl Renderer {
         let mut tile_copies = Vec::new();
         let mut scratch = None;
         let mut guards = TileGuards::default();
-        for y in (0..height).step_by(block as usize) {
-            let mut x = 0;
-            while x < width {
-                let (from, from_width) = input.row([region.left + x, region.top + y], width - x)?;
-                let (to, to_width) = output.row([origin[0] + x, origin[1] + y], width - x)?;
-                let row_width = from_width.min(to_width);
-                let texture_extent = wgpu::Extent3d {
-                    width: row_width.next_multiple_of(block),
-                    height: block,
-                    depth_or_array_layers: 1,
-                };
-                let copy_bytes = row_width.div_ceil(block) * bytes;
+        let columns = width.div_ceil(block);
+        let rows = height.div_ceil(block);
+        for row in 0..rows {
+            let from_y = region.top + row * block;
+            let to_y = target.top + row * destination_block;
+            let mut column = 0;
+            while column < columns {
+                let from_x = region.left + column * block;
+                let to_x = target.left + column * destination_block;
+                let (from, from_width) = input.row([from_x, from_y], region.right - from_x)?;
+                let (to, to_width) = output.row([to_x, to_y], target.right - to_x)?;
+                let elements = from_width
+                    .div_ceil(block)
+                    .min(to_width.div_ceil(destination_block));
+                let copy_bytes = elements * bytes;
                 match (from, to) {
                     (
                         Row::Page { accesses, offset },
@@ -286,6 +323,7 @@ impl Renderer {
                         }
                     }
                     (Row::Page { accesses, offset }, Row::Texture { texture, origin }) => {
+                        let texture_extent = physical_row_extent(&texture, elements);
                         for access in accesses {
                             let guard = guards
                                 .evaluate(self, predicate.into_iter().chain(&access.predicates))?;
@@ -325,6 +363,7 @@ impl Renderer {
                         }
                     }
                     (Row::Texture { texture, origin }, Row::Page { accesses, offset }) => {
+                        let texture_extent = physical_row_extent(&texture, elements);
                         for access in accesses {
                             let Some(memory) = access.memory else {
                                 continue;
@@ -362,26 +401,44 @@ impl Renderer {
                     }
                     (Row::Texture { .. }, Row::Texture { .. }) => unreachable!(),
                 }
-                x += row_width;
+                column += elements;
             }
         }
-        if !written.is_empty() || matches!(output, Endpoint::Dense(_)) {
+        if let Endpoint::Blocks { surface, .. } = &output {
+            self.decode_tiled_block_destination(&mut encoder, surface, target)?;
+        }
+        if !written.is_empty() || !matches!(output, Endpoint::Tiled(_)) {
             self.queue.submit([encoder.finish()]);
             for memory in written.values() {
                 self.mark_buffer_memory_written(memory);
             }
-            if matches!(output, Endpoint::Dense(_)) {
-                self.mark(destination);
+            match output {
+                Endpoint::Dense(_) => self.mark(destination),
+                Endpoint::Blocks { surface, .. } => {
+                    self.publish_tiled_block_destination(destination, surface)
+                }
+                Endpoint::Tiled(_) => {}
             }
         }
         self.copy_backing_page_buffers(&tile_copies, predicate)
     }
 
-    fn tiled_endpoint(&mut self, image: &Image, overwrite: bool, bytes: u32) -> Result<Endpoint> {
+    fn tiled_endpoint(
+        &mut self,
+        image: &Image,
+        overwrite: Option<bool>,
+        bytes: u32,
+    ) -> Result<Endpoint> {
         if let Some(tile) = image.tiled_resource() {
             return Ok(Endpoint::Tiled(tile.clone()));
         }
-        let resident = self.realize(image, overwrite)?;
+        if super::blocks::supported(image.format()) {
+            return Ok(Endpoint::Blocks {
+                surface: self.tiled_block_surface(image, overwrite)?,
+                block: image.format().block_extent(),
+            });
+        }
+        let resident = self.realize(image, overwrite.unwrap_or(false))?;
         let format = resident.gpu.texture.format();
         if format.block_copy_size(None) != Some(bytes)
             || format.block_dimensions()
@@ -445,6 +502,11 @@ pub(super) fn swaps_color_channels(format: crate::graphics::PixelFormat) -> bool
                     | TypedFormat::Bgra4444Unorm
             )
     )
+}
+
+fn physical_row_extent(texture: &wgpu::Texture, elements: u32) -> wgpu::Extent3d {
+    let (width, height) = texture.format().block_dimensions();
+    super::image::extent(width * elements, height)
 }
 
 fn texture_info(texture: &wgpu::Texture, origin: wgpu::Origin3d) -> wgpu::TexelCopyTextureInfo<'_> {

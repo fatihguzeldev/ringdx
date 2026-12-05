@@ -237,3 +237,157 @@ fn component_order(format: PixelFormat) -> [u32; 2] {
         _ => [0, 0],
     }
 }
+
+enum CopySurface<'a> {
+    Color(super::native::Color<'a>),
+    Depth(super::native_depth::Depth<'a>),
+    Packed(Rc<PackedSurface>),
+}
+
+impl CopySurface<'_> {
+    fn packed(&self) -> &Rc<PackedSurface> {
+        match self {
+            Self::Color(color) => &color.packed,
+            Self::Depth(depth) => &depth.packed,
+            Self::Packed(surface) => surface,
+        }
+    }
+
+    fn import(&self, renderer: &mut Renderer, encoder: &mut wgpu::CommandEncoder) {
+        match self {
+            Self::Color(color) => {
+                color.read(&mut renderer.software.native, &renderer.device, encoder)
+            }
+            Self::Depth(depth) => depth.read(
+                &mut renderer.software.native_depth,
+                &renderer.device,
+                encoder,
+            ),
+            Self::Packed(_) => {}
+        }
+    }
+
+    fn export(&self, renderer: &mut Renderer, encoder: &mut wgpu::CommandEncoder) {
+        match self {
+            Self::Color(color) => {
+                color.write(&mut renderer.software.native, &renderer.device, encoder)
+            }
+            Self::Depth(depth) => depth.write(
+                &mut renderer.software.native_depth,
+                &renderer.device,
+                encoder,
+                true,
+                true,
+            ),
+            Self::Packed(_) => {}
+        }
+    }
+
+    fn native(&self) -> bool {
+        !matches!(self, Self::Packed(_))
+    }
+}
+
+impl Renderer {
+    fn raster_copy_surface<'a>(
+        &mut self,
+        image: &'a Image,
+        region: Rect,
+    ) -> Result<CopySurface<'a>> {
+        if image.tiled_resource().is_some() {
+            Ok(CopySurface::Packed(
+                self.tiled_packed_surface(image, region)?,
+            ))
+        } else if self.uses_packed_samples(image) {
+            Ok(CopySurface::Packed(self.packed_surface(image)?))
+        } else if image.format().attachment_depth() {
+            Ok(CopySurface::Depth(self.software_native_depth(image)?))
+        } else {
+            Ok(CopySurface::Color(self.software_native_color(image)?))
+        }
+    }
+
+    pub(in crate::webgpu) fn copy_tiled_raster_surface(
+        &mut self,
+        (source, region): (&Image, Rect),
+        (dest, origin): (&Image, [u32; 2]),
+        predicate: Option<&Predicate>,
+    ) -> Result<()> {
+        let width = region.right - region.left;
+        let height = region.bottom - region.top;
+        let output = Rect {
+            left: origin[0],
+            top: origin[1],
+            right: origin[0] + width,
+            bottom: origin[1] + height,
+        };
+        let format = source.format();
+        let samples = source.sample_count();
+        let full = region == source.bounds() && output == dest.bounds();
+        if (samples > 1 || format.attachment_depth()) && !full {
+            return Err(RenderError::InvalidCall);
+        }
+        let words =
+            ColorLayout::select(format).map_or_else(|| depth_words(format), ColorLayout::words);
+        let stride = words * samples * 4;
+        self.flush()?;
+        let input = self.raster_copy_surface(source, region)?;
+        let target = self.raster_copy_surface(dest, output)?;
+        let mut gather = AttachmentTransfers::new(region);
+        gather.add(source, input.packed(), false);
+        let mut scatter = AttachmentTransfers::new(output);
+        scatter.add(dest, target.packed(), true);
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        input.import(self, &mut encoder);
+        if !full || predicate.is_some() {
+            target.import(self, &mut encoder);
+        }
+        gather.gather(self, &mut encoder)?;
+        let full_rows = width == source.width() && width == dest.width();
+        let mut row = 0;
+        while row < height {
+            let from_y = region.top + row;
+            let to_y = output.top + row;
+            let from = input.packed().slab_at(from_y);
+            let to = target.packed().slab_at(to_y);
+            let rows = if full_rows {
+                (from.first_row + from.rows - from_y)
+                    .min(to.first_row + to.rows - to_y)
+                    .min(height - row)
+            } else {
+                1
+            };
+            let from_byte = ((from_y - from.first_row) * source.width() + region.left) * stride;
+            let to_byte = ((to_y - to.first_row) * dest.width() + output.left) * stride;
+            let size = rows * width * stride;
+            if let Some(predicate) = predicate.filter(|_| dest.tiled_resource().is_none()) {
+                self.encode_unaligned_buffer_copy(
+                    &mut encoder,
+                    (&from.words, from_byte),
+                    (&to.words, to_byte),
+                    size,
+                    Some(predicate),
+                )?;
+            } else {
+                encoder.copy_buffer_to_buffer(
+                    &from.words,
+                    u64::from(from_byte),
+                    &to.words,
+                    u64::from(to_byte),
+                    u64::from(size),
+                );
+            }
+            row += rows;
+        }
+        target.export(self, &mut encoder);
+        scatter.scatter(self, &mut encoder, predicate)?;
+        self.queue.submit([encoder.finish()]);
+        scatter.publish(self);
+        if target.native() {
+            self.mark(dest);
+        } else {
+            dest.mark_gpu_write();
+        }
+        Ok(())
+    }
+}

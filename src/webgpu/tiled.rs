@@ -165,7 +165,8 @@ impl Renderer {
             .ok_or(RenderError::InvalidCall)?;
         let format = source.format();
         let block = format.block_extent();
-        let bytes = format.block_bytes();
+        let samples = source.sample_count();
+        let bytes = format.block_bytes() * samples;
         if width == 0
             || height == 0
             || region.right > source.width()
@@ -182,11 +183,7 @@ impl Renderer {
         {
             return Err(RenderError::InvalidCall);
         }
-        if source.sample_count() != 1
-            || destination.sample_count() != 1
-            || format != destination.format()
-            || format.attachment_depth()
-        {
+        if samples != destination.sample_count() || format != destination.format() {
             return Err(RenderError::Unsupported);
         }
         let predicate = match predicate.and_then(Predicate::known_passes) {
@@ -195,6 +192,29 @@ impl Renderer {
             Some(Ok(true)) => None,
             None => predicate,
         };
+        let sparse_pair =
+            source.tiled_resource().is_some() && destination.tiled_resource().is_some();
+        let native_projection = matches!(
+            format,
+            crate::graphics::PixelFormat::Abgr8888
+                | crate::graphics::PixelFormat::Abgr8888Srgb
+                | crate::graphics::PixelFormat::R8Unorm
+                | crate::graphics::PixelFormat::Rg8Unorm
+                | crate::graphics::PixelFormat::A8Unorm
+        ) || matches!(format, crate::graphics::PixelFormat::Typed(typed)
+            if typed.packed16_channels().is_some());
+        if !sparse_pair && (samples > 1 || format.attachment_depth() || native_projection) {
+            return self.copy_tiled_raster_surface(
+                (source, region),
+                (destination, origin),
+                predicate,
+            );
+        }
+        if (samples > 1 || format.attachment_depth())
+            && (region != source.bounds() || region != destination.bounds() || origin != [0, 0])
+        {
+            return Err(RenderError::InvalidCall);
+        }
         let input = self.tiled_endpoint(source, false, bytes)?;
         let output = self.tiled_endpoint(
             destination,

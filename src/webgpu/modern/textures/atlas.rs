@@ -1,6 +1,6 @@
 use crate::{
     graphics::{
-        CompressedFormat, Image, PixelFormat, Rect, RenderError,
+        CompressedFormat, Image, PixelFormat, Rect, RenderError, TypedFormat,
         modern::{
             SamplerReduction, TextureAspect, TextureComponent, TextureDimension, TextureView,
         },
@@ -12,6 +12,7 @@ use crate::{
     },
     webgpu::{
         Renderer, Result,
+        software::{ColorLayout, Kind},
         tiled::{TileGuard, TileGuards},
     },
 };
@@ -517,6 +518,7 @@ impl Atlas {
 
 #[derive(Default)]
 pub(super) struct Cache {
+    sparse_upload: Option<wgpu::ComputePipeline>,
     uploads: [Option<wgpu::ComputePipeline>; 3],
     recent: [Weak<Atlas>; 2],
 }
@@ -650,14 +652,15 @@ impl<'a> Plan<'a> {
             let slot = 2 * binding.binding() as usize;
             let samples = first.sample_count();
             rows[slot] = [first_row as u32, first.width(), first.height(), depth];
-            let alpha = if super::missing_alpha(first.format()) {
-                match binding.component {
-                    TextureComponent::Float => 1.0f32.to_bits(),
-                    TextureComponent::Uint | TextureComponent::Sint => 1,
-                }
-            } else {
-                0
-            };
+            let alpha =
+                if view.aspect != TextureAspect::Color || super::missing_alpha(first.format()) {
+                    match binding.component {
+                        TextureComponent::Float => 1.0f32.to_bits(),
+                        TextureComponent::Uint | TextureComponent::Sint => 1,
+                    }
+                } else {
+                    0
+                };
             rows[slot + 1] = [mips, samples, alpha, 0];
             for image in view.levels.iter() {
                 for sample in 0..samples {
@@ -672,9 +675,6 @@ impl<'a> Plan<'a> {
                     };
                     row += 1;
                     if let Some(image) = image.tiled_resource() {
-                        if samples != 1 || plane.image.format().attachment_depth() {
-                            return Err(RenderError::Unsupported);
-                        }
                         let region = image
                             .memory
                             .layout()
@@ -977,30 +977,23 @@ impl Renderer {
                 continue;
             }
             let (width, height) = plane.size();
-            let mut origin = plan.rows[plane.row];
+            let origin = plan.rows[plane.row];
             let source = if let Some(tile) = &plane.sparse {
-                let entry_row = plane.row - 1;
-                self.encode_sparse_atlas_plane(
+                let entry = plane.row - 1;
+                let Some(source) = self.encode_sparse_atlas_plane(
                     &mut encoder,
                     &mut sparse_upload,
                     plane,
                     tile,
-                    (
-                        &atlas.metadata_storage,
-                        entry_row as u32,
-                        plan.rows[entry_row],
-                    ),
+                    (&atlas, origin, entry as u32, plan.rows[entry]),
                 )?
+                else {
+                    continue;
+                };
+                source
             } else {
                 self.sampled_atlas_plane(plane)?
             };
-            if plane.sparse.is_some() {
-                origin[3] = match plane.image.format() {
-                    PixelFormat::Xrgb8888 | PixelFormat::Xrgb8888Srgb => 1,
-                    PixelFormat::A8Unorm => 2,
-                    _ => 0,
-                };
-            }
             let parameters = self
                 .device
                 .create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -1053,34 +1046,12 @@ impl Renderer {
         scratch: &mut SparseUpload,
         plane: &Plane<'_>,
         tile: &TilePlane,
-        (metadata, entry, residency): (&wgpu::Texture, u32, [u32; 4]),
-    ) -> Result<wgpu::TextureView> {
+        (atlas, origin, entry, residency): (&Atlas, [u32; 4], u32, [u32; 4]),
+    ) -> Result<Option<wgpu::TextureView>> {
         let image = plane.image;
         let format = image.format();
         let block = format.block_extent();
         let (width, height) = plane.size();
-        let extent = [
-            width.next_multiple_of(block),
-            height.next_multiple_of(block),
-        ];
-        let sample = sparse_sample_format(self.device.features(), plane, extent)?;
-        let view = scratch
-            .textures
-            .entry((sample, extent))
-            .or_insert_with(|| {
-                let texture = self.device.create_texture(&wgpu::TextureDescriptor {
-                    label: Some("Direct3D sparse sampled tile conversion"),
-                    size: crate::webgpu::image::extent(extent[0], extent[1]),
-                    mip_level_count: 1,
-                    sample_count: 1,
-                    dimension: wgpu::TextureDimension::D2,
-                    format: sample,
-                    usage: wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
-                    view_formats: &[],
-                });
-                texture.create_view(&Default::default())
-            })
-            .clone();
         let dynamic = residency[3] == 0;
         let status_bytes = if dynamic {
             let mut mapped = residency;
@@ -1161,54 +1132,164 @@ impl Renderer {
                 Some(&*page)
             }
         };
-        if let Some(source) = source {
-            let (first, offset, columns) = span(left, top)?;
-            let (last, _, tail) = span(left, (bottom - 1) / block * block)?;
-            let pitch = if height > block {
-                span(left, top + block)?.1.checked_sub(offset)
-            } else {
-                None
-            };
-            if first == tile.index
-                && last == tile.index
-                && columns >= width
-                && tail >= width
-                && (height <= block
-                    || pitch.is_some_and(|pitch| {
-                        pitch != 0 && pitch.is_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)
-                    }))
-            {
-                encoder.copy_buffer_to_texture(
-                    copy_source(source, offset, pitch),
-                    copy_texture(view.texture(), 0, 0),
-                    crate::webgpu::image::extent(extent[0], extent[1]),
-                );
-            } else {
-                for y in (top..bottom).step_by(block as usize) {
-                    let mut x = left;
-                    while x < right {
-                        let (page, offset, available) = span(x, y)?;
-                        let width = available.min(right - x);
-                        if page == tile.index {
-                            encoder.copy_buffer_to_texture(
-                                copy_source(source, offset, None),
-                                copy_texture(view.texture(), x - left, y - top),
-                                crate::webgpu::image::extent(width.next_multiple_of(block), block),
-                            );
-                        }
-                        x += width;
-                    }
-                }
+        let view = if let PixelFormat::Compressed(format) = format {
+            let extent = [
+                width.next_multiple_of(block),
+                height.next_multiple_of(block),
+            ];
+            let sample = sparse_block_format(self.device.features(), format, extent)?;
+            let view = scratch
+                .textures
+                .entry((sample, extent))
+                .or_insert_with(|| {
+                    let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+                        label: Some("Direct3D sparse sampled BC tile"),
+                        size: crate::webgpu::image::extent(extent[0], extent[1]),
+                        mip_level_count: 1,
+                        sample_count: 1,
+                        dimension: wgpu::TextureDimension::D2,
+                        format: sample,
+                        usage: wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
+                        view_formats: &[],
+                    });
+                    texture.create_view(&Default::default())
+                })
+                .clone();
+            if let Some(source) = source {
+                transfer_sparse_blocks(encoder, (source, view.texture()), tile, span)?;
             }
-        }
+            Some(view)
+        } else {
+            if let Some(source) = source {
+                self.decode_sparse_samples(
+                    encoder,
+                    (source, &atlas.writable),
+                    plane,
+                    tile,
+                    origin,
+                    span,
+                )?;
+            }
+            None
+        };
         if let Some((_, result)) = status {
             encoder.copy_buffer_to_texture(
                 copy_source(result, 0, None),
-                copy_texture(metadata, entry % ROWS_WIDTH, entry / ROWS_WIDTH),
+                copy_texture(
+                    &atlas.metadata_storage,
+                    entry % ROWS_WIDTH,
+                    entry / ROWS_WIDTH,
+                ),
                 crate::webgpu::image::extent(1, 1),
             );
         }
         Ok(view)
+    }
+
+    fn decode_sparse_samples(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        (source, atlas): (&wgpu::Buffer, &wgpu::TextureView),
+        plane: &Plane<'_>,
+        tile: &TilePlane,
+        origin: [u32; 4],
+        span: impl Fn(u32, u32) -> Result<(u32, u32, u32)>,
+    ) -> Result<()> {
+        let format = plane.image.format();
+        let projection = sparse_projection(format, plane.view.aspect, plane.view.srgb)
+            .ok_or(RenderError::Unsupported)?;
+        let [bytes, samples] = [format.bytes_per_pixel(), plane.image.sample_count()];
+        let pipeline = self
+            .modern
+            .texture_cache
+            .atlas
+            .sparse_upload
+            .get_or_insert_with(|| {
+                let code = crate::webgpu::software::with_color_encoding(include_str!(
+                    "sparse_atlas_upload.wgsl"
+                ));
+                let module = self
+                    .device
+                    .create_shader_module(wgpu::ShaderModuleDescriptor {
+                        label: Some("Direct3D sparse atlas pixel decoding"),
+                        source: wgpu::ShaderSource::Wgsl(code.into()),
+                    });
+                self.device
+                    .create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                        label: Some("Direct3D sparse atlas pixel decoding"),
+                        layout: None,
+                        module: &module,
+                        entry_point: Some("upload"),
+                        compilation_options: Default::default(),
+                        cache: None,
+                    })
+            });
+        let Rect {
+            left,
+            top,
+            right,
+            bottom,
+        } = tile.rectangle;
+        let width = right - left;
+        let height = bottom - top;
+        let mut pass = encoder.begin_compute_pass(&Default::default());
+        pass.set_pipeline(pipeline);
+        let layout = pipeline.get_bind_group_layout(0);
+        let mut dispatch = |offset, pitch, x, y, width: u32, height: u32| {
+            let constants = self
+                .device
+                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("Direct3D sparse sample placement"),
+                    contents: bytemuck::bytes_of(&[
+                        [offset, pitch, bytes, samples],
+                        [width, height, plane.sample, projection.kind],
+                        [
+                            origin[0] + x,
+                            origin[1] + y,
+                            origin[2],
+                            u32::from(projection.swap_rb),
+                        ],
+                        projection.widths,
+                    ]),
+                    usage: wgpu::BufferUsages::UNIFORM,
+                });
+            let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("Direct3D sparse sample resources"),
+                layout: &layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: source.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::TextureView(atlas),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: constants.as_entire_binding(),
+                    },
+                ],
+            });
+            pass.set_bind_group(0, &group, &[]);
+            pass.dispatch_workgroups(width.div_ceil(8), height.div_ceil(8), 1);
+        };
+        if let Some((offset, pitch)) = tile_data_span(tile, 1, &span)? {
+            dispatch(offset, pitch.unwrap_or(0), 0, 0, width, height);
+        } else {
+            for y in top..bottom {
+                let mut x = left;
+                while x < right {
+                    let (page, offset, available) = span(x, y)?;
+                    let width = available.min(right - x);
+                    if page == tile.index {
+                        dispatch(offset, 0, x - left, y - top, width, 1);
+                    }
+                    x += width;
+                }
+            }
+        }
+        Ok(())
     }
 
     fn sampled_atlas_plane(&mut self, plane: &Plane<'_>) -> Result<wgpu::TextureView> {
@@ -1251,45 +1332,161 @@ impl Renderer {
     }
 }
 
-fn sparse_sample_format(
+#[derive(Default)]
+struct SparseProjection {
+    kind: u32,
+    widths: [u32; 4],
+    swap_rb: bool,
+}
+
+fn sparse_projection(
+    format: PixelFormat,
+    aspect: TextureAspect,
+    srgb: bool,
+) -> Option<SparseProjection> {
+    use PixelFormat::{Typed, Z16, Z24S8, Z32Float, Z32FloatS8};
+    let kind = match (format, aspect) {
+        (Z16, TextureAspect::Depth) => 9,
+        (Z24S8, TextureAspect::Depth) => 10,
+        (Z32Float | Z32FloatS8, TextureAspect::Depth) => 11,
+        (Z24S8, TextureAspect::Stencil) => 12,
+        (Z32FloatS8, TextureAspect::Stencil) => 13,
+        (Typed(TypedFormat::Rgb9E5Float), TextureAspect::Color) => 14,
+        (Typed(TypedFormat::Rgb10A2XrBias), TextureAspect::Color) => 15,
+        (_, TextureAspect::Color) => {
+            let color = ColorLayout::select(format)?;
+            let kind = if srgb && color.kind == Kind::Unorm {
+                Kind::Srgb
+            } else {
+                color.kind
+            };
+            let swap_rb = matches!(
+                format,
+                PixelFormat::Argb8888
+                    | PixelFormat::Argb8888Srgb
+                    | PixelFormat::Xrgb8888
+                    | PixelFormat::Xrgb8888Srgb
+                    | Typed(
+                        TypedFormat::Bgra8Unorm
+                            | TypedFormat::Bgrx8Unorm
+                            | TypedFormat::Bgr565Unorm
+                            | TypedFormat::Bgra5551Unorm
+                            | TypedFormat::Bgra4444Unorm
+                    )
+            );
+            return Some(SparseProjection {
+                kind: kind as u32,
+                swap_rb,
+                widths: color.widths,
+            });
+        }
+        _ => return None,
+    };
+    Some(SparseProjection {
+        kind,
+        ..Default::default()
+    })
+}
+
+fn sparse_block_format(
     features: wgpu::Features,
-    plane: &Plane<'_>,
+    format: CompressedFormat,
     [width, height]: [u32; 2],
 ) -> Result<wgpu::TextureFormat> {
-    use wgpu::TextureFormat as W;
-
-    let format = plane.image.format();
-    let native = match format {
-        PixelFormat::Argb8888
-        | PixelFormat::Argb8888Srgb
-        | PixelFormat::Xrgb8888
-        | PixelFormat::Xrgb8888Srgb => W::Bgra8Unorm,
-        PixelFormat::Abgr8888 | PixelFormat::Abgr8888Srgb => W::Rgba8Unorm,
-        PixelFormat::R8Unorm | PixelFormat::A8Unorm => W::R8Unorm,
-        PixelFormat::Rg8Unorm => W::Rg8Unorm,
-        PixelFormat::Typed(format) => crate::webgpu::typed::Layout::select(format, features)
-            .map(|layout| layout.format())
-            .ok_or(RenderError::Unsupported)?,
-        PixelFormat::Compressed(format) => crate::webgpu::compressed::Layout::select(
-            format,
-            features,
-            wgpu::TextureDimension::D2,
-            width,
-            height,
-        )
-        .format(),
-        _ => return Err(RenderError::Unsupported),
-    };
-    if native.block_dimensions() != (format.block_extent(), format.block_extent())
-        || native.block_copy_size(None) != Some(format.block_bytes())
-    {
+    let native = crate::webgpu::compressed::Layout::select(
+        format,
+        features,
+        wgpu::TextureDimension::D2,
+        width,
+        height,
+    )
+    .format();
+    if native.block_dimensions() != (4, 4) {
         return Err(RenderError::Unsupported);
     }
-    Ok(if plane.view.srgb || format.is_srgb() {
-        native.add_srgb_suffix()
+    Ok(native)
+}
+
+fn tile_data_span(
+    tile: &TilePlane,
+    block: u32,
+    span: impl Fn(u32, u32) -> Result<(u32, u32, u32)>,
+) -> Result<Option<(u32, Option<u32>)>> {
+    let Rect {
+        left,
+        top,
+        right,
+        bottom,
+    } = tile.rectangle;
+    let (first, offset, columns) = span(left, top)?;
+    let (last, _, tail) = span(left, (bottom - 1) / block * block)?;
+    if first != tile.index || last != tile.index || columns.min(tail) < right - left {
+        return Ok(None);
+    }
+    let pitch = if bottom - top > block {
+        span(left, top + block)?.1.checked_sub(offset)
     } else {
-        native
-    })
+        None
+    };
+    Ok(Some((offset, pitch)))
+}
+
+fn transfer_sparse_blocks(
+    encoder: &mut wgpu::CommandEncoder,
+    (source, destination): (&wgpu::Buffer, &wgpu::Texture),
+    tile: &TilePlane,
+    span: impl Fn(u32, u32) -> Result<(u32, u32, u32)>,
+) -> Result<()> {
+    let Rect {
+        left,
+        top,
+        right,
+        bottom,
+    } = tile.rectangle;
+    if let Some((offset, pitch)) = tile_data_span(tile, 4, &span)?
+        && (bottom - top <= 4
+            || pitch.is_some_and(|pitch| pitch.is_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)))
+    {
+        encoder.copy_buffer_to_texture(
+            copy_source(source, offset, pitch),
+            copy_texture(destination, 0, 0),
+            crate::webgpu::image::extent(
+                (right - left).next_multiple_of(4),
+                (bottom - top).next_multiple_of(4),
+            ),
+        );
+        return Ok(());
+    }
+    for y in (top..bottom).step_by(4) {
+        let mut x = left;
+        while x < right {
+            let (page, offset, available) = span(x, y)?;
+            let width = available.min(right - x);
+            if page == tile.index {
+                encoder.copy_buffer_to_texture(
+                    copy_source(source, offset, None),
+                    copy_texture(destination, x - left, y - top),
+                    crate::webgpu::image::extent(width.next_multiple_of(4), 4),
+                );
+            }
+            x += width;
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn tiled_format_supported(features: wgpu::Features, format: PixelFormat) -> bool {
+    match format {
+        PixelFormat::Compressed(format) => sparse_block_format(features, format, [4, 4]).is_ok(),
+        format => {
+            let aspect = if format.attachment_depth() {
+                TextureAspect::Depth
+            } else {
+                TextureAspect::Color
+            };
+            sparse_projection(format, aspect, false).is_some()
+        }
+    }
 }
 
 fn copy_source(

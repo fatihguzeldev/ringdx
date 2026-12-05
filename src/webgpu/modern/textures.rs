@@ -514,6 +514,13 @@ fn needs_filtering(pairs: &[SamplePair], texture: TextureUse) -> bool {
         })
 }
 
+pub(in crate::webgpu) fn tiled_sample_format_supported(
+    features: wgpu::Features,
+    format: PixelFormat,
+) -> bool {
+    atlas::tiled_format_supported(features, format)
+}
+
 pub(in crate::webgpu) fn draw_atlas(
     draw: &Draw<'_>,
     declarations: &[TextureUse],

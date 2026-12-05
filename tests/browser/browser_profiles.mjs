@@ -77,7 +77,12 @@ async function run() {
     });
     if (profiles[0xb000].supported) {
       await check("D3D11.0 guest execution", () => candidate.verify_d3d11_level_11_creation());
-      await check("D3D11 typed UAV loads", () => candidate.verify_d3d11_typed_texture_uav());
+      const additionalFormats = !!profiles[0xb000].typedUavLoads;
+      await check(
+        additionalFormats ? "D3D11 core and additional typed UAV loads" : "D3D11 core typed UAV loads",
+        () => candidate.verify_d3d11_typed_texture_uav_profile(additionalFormats),
+      );
+      if (!additionalFormats) checks.push({ name: "D3D11 additional typed UAV loads", status: "unavailable" });
     }
     if (profiles[0xb100].supported) {
       await check("D3D11.1 guest execution", () => candidate.verify_d3d11_level_11_1_creation());

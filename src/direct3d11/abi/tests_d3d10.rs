@@ -31,7 +31,7 @@ fn device10(process: &mut Process, host: &mut Guest, revision1: bool) -> u64 {
     profile.d3d10 = Some(D3d10Profile {
         revision1,
         stream_output_offsets: Cell::default(),
-        thread_state: Rc::new(super::super::threading::D3d10ThreadState::new(true)),
+        thread_state: Rc::new(crate::direct3d11::threading::D3d10ThreadState::new(true)),
     });
     let device = Device::with_profile(factory().enum_adapter(0).unwrap(), &Backend, profile);
     let address = host.base + 8;

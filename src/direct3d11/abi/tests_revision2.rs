@@ -201,7 +201,8 @@ fn annotations_skip_guest_memory_when_disabled_and_replay_in_order() {
             CommandAnnotation::End,
             CommandAnnotation::End,
         ];
-        assert_eq!(renderer.0, expected.repeat(2));
+        assert_eq!(&renderer.0[..expected.len()], &expected);
+        assert_eq!(&renderer.0[expected.len()..], &expected);
     }
 }
 

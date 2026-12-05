@@ -188,9 +188,9 @@ fn emit_addressed_dimension(result: &mut String, tex: TextureUse, name: &str, vi
     };
     let tap = if tex.addressed_cube {
         if virtualized {
-            "return dx_atlas_cube_tap(tex, raw.xy, size.xy, layer, lod, comparison);"
+            "return dx_atlas_cube_tap(tex, raw.xy, size.xy, layer, lod, comparison, reduction);"
         } else {
-            "return dx_cube_tap(tex, raw.xy, size.xy, layer, lod, comparison);"
+            "return dx_cube_tap(tex, raw.xy, size.xy, layer, lod, comparison, reduction);"
         }
     } else {
         include_str!("sampler_texel_tap.wgsl")

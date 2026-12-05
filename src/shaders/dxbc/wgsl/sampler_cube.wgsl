@@ -66,7 +66,7 @@ fn dx_cube_edge_tap(tex: texture_2d_array<f32>, tap: vec2<i32>, size: vec2<i32>,
     return dx_compare_sample(textureLoad(tex, address.texel, address.layer, lod), comparison);
 }
 
-fn dx_cube_tap(tex: texture_2d_array<f32>, tap: vec2<i32>, size: vec2<i32>, layer: i32, lod: i32, comparison: DxSamplerComparison) -> vec4<f32> {
+fn dx_cube_tap(tex: texture_2d_array<f32>, tap: vec2<i32>, size: vec2<i32>, layer: i32, lod: i32, comparison: DxSamplerComparison, reduction: u32) -> vec4<f32> {
     let in_range = clamp(tap, vec2<i32>(0), size - vec2<i32>(1));
     let outside = tap != in_range;
     if !any(outside) {
@@ -76,6 +76,7 @@ fn dx_cube_tap(tex: texture_2d_array<f32>, tap: vec2<i32>, size: vec2<i32>, laye
         // Direct3D permits distributing the absent corner tap's weight to the two neighbouring faces.
         let x = dx_cube_edge_tap(tex, vec2<i32>(tap.x, in_range.y), size, layer, lod, comparison);
         let y = dx_cube_edge_tap(tex, vec2<i32>(in_range.x, tap.y), size, layer, lod, comparison);
+        if reduction != 0u { return dx_reduce_pair(x, y, reduction); }
         return (x + y) * 0.5;
     }
     return dx_cube_edge_tap(tex, tap, size, layer, lod, comparison);

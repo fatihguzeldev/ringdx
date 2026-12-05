@@ -54,3 +54,11 @@ fn dx_sample_footprint(dx: vec3<f32>, dy: vec3<f32>, maximum: u32) -> DxSampleFo
     let direction = normalize(eigen);
     return DxSampleFootprint(lod, taps, dx * direction.x + dy * direction.y);
 }
+fn dx_reduction_mode(state: u32) -> u32 {
+    return (state >> 17u) & 3u;
+}
+
+fn dx_reduce_pair(a: vec4<f32>, b: vec4<f32>, mode: u32) -> vec4<f32> {
+    if mode == 1u { return min(a, b); }
+    return max(a, b);
+}

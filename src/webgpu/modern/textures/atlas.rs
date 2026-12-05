@@ -1,7 +1,9 @@
 use crate::{
     graphics::{
         CompressedFormat, Image, PixelFormat, RenderError,
-        modern::{TextureAspect, TextureComponent, TextureDimension, TextureView},
+        modern::{
+            SamplerReduction, TextureAspect, TextureComponent, TextureDimension, TextureView,
+        },
     },
     shaders::dxbc::{
         SAMPLED_ATLAS_COMPRESSED_COUNT, SAMPLED_ATLAS_COMPRESSED_FIRST,
@@ -86,6 +88,7 @@ impl Mode {
         resources: crate::shaders::dxbc::SampledResources<'_>,
         limits: &wgpu::Limits,
         features: wgpu::Features,
+        reduced_cubes: bool,
         view: impl Fn(TextureUse) -> Option<&'a TextureView>,
     ) -> Self {
         Self::select_group(
@@ -95,12 +98,13 @@ impl Mode {
             features,
             view,
             true,
-            resources
-                .samplers
-                .iter()
-                .filter(|sampler| sampler.native)
-                .count() as u32
-                > limits.max_samplers_per_shader_stage,
+            reduced_cubes
+                || resources
+                    .samplers
+                    .iter()
+                    .filter(|sampler| sampler.native)
+                    .count() as u32
+                    > limits.max_samplers_per_shader_stage,
         )
     }
 
@@ -265,12 +269,41 @@ pub(in crate::webgpu) fn stage_mode(
     limits: &wgpu::Limits,
     features: wgpu::Features,
 ) -> Mode {
-    Mode::select(declarations, pairs, limits, features, |binding| {
-        bindings
-            .textures
-            .get(binding.slot as usize)
-            .and_then(Option::as_ref)
-    })
+    let reduced_cubes = bindings
+        .samplers
+        .iter()
+        .flatten()
+        .any(|state| state.reduction() != SamplerReduction::Weighted)
+        && declarations.iter().any(|binding| {
+            !binding.addressed_cube
+                && matches!(
+                    binding.dimension,
+                    TextureDimension::Cube | TextureDimension::CubeArray
+                )
+                && pairs.iter().any(|pair| {
+                    pair.texture_slot == binding.slot
+                        && pair.filters
+                        && bindings
+                            .samplers
+                            .get(pair.sampler_slot as usize)
+                            .and_then(|state| *state)
+                            .is_some_and(|state| state.reduction() != SamplerReduction::Weighted)
+                })
+        });
+    Mode::select_group(
+        declarations,
+        pairs,
+        limits,
+        features,
+        |binding| {
+            bindings
+                .textures
+                .get(binding.slot as usize)
+                .and_then(Option::as_ref)
+        },
+        false,
+        reduced_cubes,
+    )
 }
 
 pub(super) fn layout(

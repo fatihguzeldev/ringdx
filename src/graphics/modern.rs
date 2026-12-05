@@ -979,6 +979,15 @@ pub enum Filter {
     Linear,
 }
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[repr(u32)]
+pub enum SamplerReduction {
+    #[default]
+    Weighted,
+    Minimum,
+    Maximum,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SamplerDesc {
     pub min: Filter,
@@ -999,6 +1008,7 @@ pub struct SamplerBinding {
     mirror_once: [bool; 3],
     border_color: [f32; 4],
     comparison: Option<Compare>,
+    reduction: SamplerReduction,
 }
 
 impl SamplerBinding {
@@ -1011,6 +1021,7 @@ impl SamplerBinding {
                 mirror_once: [false; 3],
                 border_color: [0.; 4],
                 comparison: None,
+                reduction: Default::default(),
             })
     }
 
@@ -1057,12 +1068,22 @@ impl SamplerBinding {
         self.comparison
     }
 
+    pub fn with_reduction(mut self, reduction: SamplerReduction) -> Self {
+        self.reduction = reduction;
+        self
+    }
+
+    pub fn reduction(self) -> SamplerReduction {
+        self.reduction
+    }
+
     #[cfg(target_arch = "wasm32")]
     pub(crate) fn native_sampler(mut self) -> Self {
         self.lod_bias = 0.;
         self.desc = self.desc();
         self.mirror_once = [false; 3];
         self.border_color = [0.; 4];
+        self.reduction = SamplerReduction::Weighted;
         for address in [&mut self.desc.u, &mut self.desc.v, &mut self.desc.w] {
             if *address == AddressMode::Border {
                 *address = AddressMode::Clamp;
@@ -1102,6 +1123,7 @@ impl From<SamplerDesc> for SamplerBinding {
             mirror_once: [false; 3],
             border_color: [0.; 4],
             comparison: None,
+            reduction: Default::default(),
         }
     }
 }

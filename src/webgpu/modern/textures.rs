@@ -10,8 +10,8 @@ use crate::{
         AddressMode, Image, PixelFormat, RenderError,
         modern::{
             Draw, Filter, Pipeline, SAMPLED_RESOURCE_GROUP, SamplerBinding, SamplerDesc,
-            StorageView, TEXTURE_LOAD_DEFAULTS_BINDING, TextureAspect, TextureBindings,
-            TextureComponent, TextureDimension, TextureView,
+            SamplerReduction, StorageView, TEXTURE_LOAD_DEFAULTS_BINDING, TextureAspect,
+            TextureBindings, TextureComponent, TextureDimension, TextureView,
         },
     },
     shaders::dxbc::{
@@ -177,7 +177,8 @@ impl SamplerSettings {
                 let addresses = [desc.u, desc.v, desc.w];
                 let border = addresses.contains(&AddressMode::Border);
                 let mirror = state.mirror_once();
-                let custom_addressing = border || mirror.contains(&true);
+                let reduced = state.reduction() != SamplerReduction::Weighted;
+                let custom_addressing = border || mirror.contains(&true) || reduced;
                 let emulated = sampler.comparison || manual || custom_addressing;
                 let bias = state.lod_bias().to_bits();
                 if !emulated && bias == 0 {
@@ -202,6 +203,7 @@ impl SamplerSettings {
                         program.modes |= u32::from(mode == Filter::Linear) << (filter + 9);
                     }
                     program.modes |= u32::from(state.max_anisotropy().unwrap_or(1)) << 12;
+                    program.modes |= (state.reduction() as u32) << 17;
                     program.min = desc.lod_min.to_bits();
                     program.max = desc.lod_max.to_bits();
                     program.comparison = state.comparison().map_or(0, |op| op as u32 + 1);
@@ -209,6 +211,9 @@ impl SamplerSettings {
                 if border {
                     texture_slots |= 1 << sampler.slot;
                     border_slots |= 1 << sampler.slot;
+                }
+                if reduced {
+                    texture_slots |= 1 << sampler.slot;
                 }
             }
         }
@@ -630,7 +635,21 @@ pub(in crate::webgpu) fn software_draw_atlas(
     limits: &wgpu::Limits,
     features: wgpu::Features,
 ) -> atlas::Mode {
-    atlas::Mode::select_software(resources, limits, features, |binding| {
+    let reduced_cubes = resources.textures.iter().any(|binding| {
+        !binding.addressed_cube
+            && matches!(
+                binding.dimension,
+                TextureDimension::Cube | TextureDimension::CubeArray
+            )
+            && resources.pairs.iter().any(|pair| {
+                pair.stage == binding.stage
+                    && pair.texture_slot == binding.slot
+                    && pair.filters
+                    && sampler(draw, pair.stage, pair.sampler_slot)
+                        .is_some_and(|state| state.reduction() != SamplerReduction::Weighted)
+            })
+    });
+    atlas::Mode::select_software(resources, limits, features, reduced_cubes, |binding| {
         view(draw, binding.stage, binding.slot)
     })
 }
@@ -1243,14 +1262,19 @@ impl Renderer {
             {
                 arrays[stage] |= 1u128 << binding.slot;
             }
-            if view.resource_min_lod > 0.0
-                && !binding.addressed_cube
+            if !binding.addressed_cube
                 && matches!(
                     binding.dimension,
                     TextureDimension::Cube | TextureDimension::CubeArray
                 )
                 && draw.pipeline.sample_pairs().iter().any(|pair| {
-                    pair.stage == binding.stage && pair.texture_slot == binding.slot && pair.filters
+                    pair.stage == binding.stage
+                        && pair.texture_slot == binding.slot
+                        && pair.filters
+                        && (view.resource_min_lod > 0.0
+                            || sampler(draw, pair.stage, pair.sampler_slot).is_some_and(|state| {
+                                state.reduction() != SamplerReduction::Weighted
+                            }))
                 })
             {
                 cubes[stage] |= 1u128 << binding.slot;

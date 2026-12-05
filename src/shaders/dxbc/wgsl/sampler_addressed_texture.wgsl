@@ -1,4 +1,4 @@
-fn dx_tap_NAME(tex: TYPE, raw: vec3<i32>, size: vec3<i32>, modes: vec3<u32>, layer: i32, lod: i32, border: vec4<f32>, comparison: DxSamplerComparison) -> vec4<f32> {
+fn dx_tap_NAME(tex: TYPE, raw: vec3<i32>, size: vec3<i32>, modes: vec3<u32>, layer: i32, lod: i32, border: vec4<f32>, comparison: DxSamplerComparison, reduction: u32) -> vec4<f32> {
 TAP_BODY
 }
 
@@ -13,13 +13,23 @@ fn dx_mip_NAME(tex: TYPE, uv: vec3<f32>, layer: i32, lod: i32, offset: vec3<i32>
     let texel = reduced * vec3<f32>(size) + vec3<f32>(offset);
     let position = round((texel - select(0.0, 0.5, linear)) * 256.0) / 256.0;
     let base = vec3<i32>(floor(position));
-    if !linear { return dx_tap_NAME(tex, POINT_TAP, size, modes, layer, lod, border, comparison); }
+    let reduction = dx_reduction_mode(state);
+    if !linear { return dx_tap_NAME(tex, POINT_TAP, size, modes, layer, lod, border, comparison, reduction); }
     let weight = fract(position);
     var result = vec4<f32>(0.0);
+    var have_reduced = false;
     for (var i = 0u; i < TAPS; i += 1u) {
         let corner = (vec3<u32>(i) >> vec3<u32>(0u, 1u, 2u)) & vec3<u32>(1u);
         let factor = mix(vec3<f32>(1.0) - weight, weight, vec3<f32>(corner));
-        result += dx_tap_NAME(tex, base + vec3<i32>(corner), size, modes, layer, lod, border, comparison) * WEIGHT;
+        let contribution = WEIGHT;
+        if reduction != 0u && contribution == 0.0 { continue; }
+        let tap = dx_tap_NAME(tex, base + vec3<i32>(corner), size, modes, layer, lod, border, comparison, reduction);
+        if reduction == 0u {
+            result += tap * contribution;
+        } else {
+            result = select(tap, dx_reduce_pair(result, tap, reduction), have_reduced);
+            have_reduced = true;
+        }
     }
     return result;
 }
@@ -37,7 +47,10 @@ fn dx_addressed_level_NAME(tex: TYPE, uv: vec3<f32>, layer: i32, lod: f32, minim
     let hi = min(lo + 1, last);
     let color = dx_mip_NAME(tex, uv, layer, lo, offset, state_bits, linear, border, comparison);
     if lo == hi || mip == f32(lo) { return color; }
-    return mix(color, dx_mip_NAME(tex, uv, layer, hi, offset, state_bits, linear, border, comparison), fract(mip));
+    let next_color = dx_mip_NAME(tex, uv, layer, hi, offset, state_bits, linear, border, comparison);
+    let reduction = dx_reduction_mode(state_bits);
+    if reduction != 0u { return dx_reduce_pair(color, next_color, reduction); }
+    return mix(color, next_color, fract(mip));
 }
 
 fn dx_addressed_grad_NAME(tex: TYPE, uv: vec3<f32>, layer: i32, dx: vec3<f32>, dy: vec3<f32>, bias: f32, minimum: f32, offset: vec3<i32>, state: vec4<u32>, border: vec4<f32>, comparison: DxSamplerComparison) -> vec4<f32> {
@@ -51,9 +64,16 @@ fn dx_addressed_grad_NAME(tex: TYPE, uv: vec3<f32>, layer: i32, dx: vec3<f32>, d
 
     let axis = footprint.axis / dimensions;
     var color = vec4<f32>(0.0);
+    let reduction = dx_reduction_mode(state.y);
     for (var i = 0u; i < footprint.taps; i += 1u) {
         let relative = (f32(i) + 0.5) / f32(footprint.taps) - 0.5;
-        color += dx_addressed_level_NAME(tex, uv + relative * axis, layer, sample_lod, minimum, offset, state, border, comparison);
+        let tap = dx_addressed_level_NAME(tex, uv + relative * axis, layer, sample_lod, minimum, offset, state, border, comparison);
+        if reduction == 0u {
+            color += tap;
+        } else {
+            color = select(tap, dx_reduce_pair(color, tap, reduction), i != 0u);
+        }
     }
+    if reduction != 0u { return color; }
     return color / f32(footprint.taps);
 }

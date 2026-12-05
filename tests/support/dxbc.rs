@@ -6937,3 +6937,22 @@ pub fn shared_graphics_texture_uav_pixel_shader() -> Vec<u8> {
         ],
     )
 }
+
+#[allow(dead_code)]
+pub fn compute_sparse_volume_alias(null_x: u32, z: u32) -> Vec<u8> {
+    #[rustfmt::skip]
+    let code = [
+        0x0400_289c, 0x0011_e000, 0, 0x4444,
+        0x0400_289c, 0x0011_e000, 1, 0x4444,
+        0x0300_009d, 0x0011_e000, 2,
+        0x0400_009b, 1, 1, 1,
+        0x0200_0068, 1,
+        0x0a00_00a4, 0x0011_e0f2, 0, 0x4002, 1, 1, z, 0, 0x4001, 99,
+        0x0a00_00a3, 0x0010_0012, 0, 0x4002, 1, 1, z, 0, 0x0011_e006, 1,
+        0x0a00_00a4, 0x0011_e0f2, 0, 0x4002, null_x, 1, z, 0, 0x4001, 7,
+        0x0a00_00a3, 0x0010_0022, 0, 0x4002, null_x, 1, z, 0, 0x0011_e006, 0,
+        0x0700_00a6, 0x0011_e032, 2, 0x4001, 0, 0x0010_0e46, 0,
+        0x0100_003e,
+    ];
+    shader(0x0005_0050, &[], &[], &code)
+}

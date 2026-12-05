@@ -227,3 +227,143 @@ impl Probe {
         Ok(())
     }
 }
+
+#[wasm_bindgen]
+impl Probe {
+    pub async fn verify_tiled_texture_uav_aliases(&mut self) -> Result<(), JsValue> {
+        use ringdx::{
+            direct3d11::{
+                BufferBind, BufferDesc, BufferLayout, BufferUsage, CpuAccess, Device, MapMode,
+                Texture3DDesc, TextureBind, TextureResource, TextureUsage, TileCommand,
+                TileCoordinate, TileRange, TileRangeKind, TileRegion,
+            },
+            dxgi::{AdapterDesc, Factory},
+            graphics::{TypedFormat, tiled::TILE_BYTES},
+        };
+        let renderer = &mut self.renderer;
+        let factory = Factory::new(vec![AdapterDesc::new(301)]).map_err(js)?;
+        let device = Device::new(
+            factory.enum_adapter(0).map_err(js)?,
+            &CountedOcclusionProbe(renderer),
+        );
+        let context = device.immediate_context();
+        let desc = Texture3DDesc {
+            width: 64,
+            height: 64,
+            depth: 64,
+            mip_levels: 1,
+            format: PixelFormat::Typed(TypedFormat::R32Uint),
+            bind: TextureBind::UNORDERED_ACCESS,
+            usage: TextureUsage::Default,
+        };
+        let mut first = device.create_texture_3d(desc, None).map_err(js)?;
+        let mut second = device.create_texture_3d(desc, None).map_err(js)?;
+        device.make_tiled_texture_3d(&mut first).map_err(js)?;
+        device.make_tiled_texture_3d(&mut second).map_err(js)?;
+        let pool = device
+            .create_tile_pool(BufferDesc {
+                byte_width: TILE_BYTES,
+                bind: BufferBind(0),
+                usage: BufferUsage::Default,
+            })
+            .map_err(js)?;
+        let [tile_width, _, tile_depth] = device
+            .resource_tiling(&TextureResource::Texture3D(first.clone()))
+            .map_err(js)?
+            .ok_or_else(|| js("sparse typed volume has no layout"))?
+            .tile_shape();
+        for image in [&first, &second] {
+            context
+                .execute_tile_command(
+                    renderer,
+                    &TileCommand::UpdateMappings {
+                        resource: TextureResource::Texture3D(image.clone()),
+                        pool: Some(pool.clone()),
+                        regions: vec![(
+                            TileCoordinate {
+                                z: 1,
+                                ..Default::default()
+                            },
+                            TileRegion {
+                                tiles: 1,
+                                box_size: None,
+                            },
+                        )],
+                        ranges: vec![TileRange {
+                            count: 1,
+                            kind: TileRangeKind::Sequential { first_tile: 0 },
+                        }],
+                        no_overwrite: false,
+                    },
+                )
+                .map_err(js)?;
+        }
+        let a = device
+            .create_volume_unordered_access_view(&first, 0, 0, desc.depth)
+            .map_err(js)?;
+        let b = device
+            .create_volume_unordered_access_view(&second, 0, 0, desc.depth)
+            .map_err(js)?;
+        let result = device
+            .create_storage_buffer(
+                BufferDesc {
+                    byte_width: 16,
+                    bind: BufferBind::UNORDERED_ACCESS,
+                    usage: BufferUsage::Default,
+                },
+                BufferLayout::Raw,
+                None,
+            )
+            .map_err(js)?;
+        let result_view = device
+            .create_buffer_unordered_access_view(&result, 0..4)
+            .map_err(js)?;
+        let staging = device
+            .create_buffer(
+                BufferDesc {
+                    byte_width: 16,
+                    bind: BufferBind(0),
+                    usage: BufferUsage::Staging(CpuAccess::Read),
+                },
+                None,
+            )
+            .map_err(js)?;
+        let shader = device
+            .create_compute_shader(&modern_shader_bytes::compute_sparse_volume_alias(
+                tile_width,
+                tile_depth + 1,
+            ))
+            .map_err(js)?;
+        context.set_compute_shader(Some(&shader)).map_err(js)?;
+        context
+            .set_compute_texture_unordered_access_view(0, Some(&a))
+            .map_err(js)?;
+        context
+            .set_compute_texture_unordered_access_view(1, Some(&b))
+            .map_err(js)?;
+        context
+            .set_compute_unordered_access_view(2, Some(&result_view))
+            .map_err(js)?;
+        let reads = renderer.statistics().readbacks;
+        context.dispatch(renderer, [1, 1, 1]).map_err(js)?;
+        context
+            .copy_buffer_with_renderer(renderer, &staging, &result)
+            .map_err(js)?;
+        if renderer.statistics().readbacks != reads {
+            return Err(js("typed volume UAV aliases performed a hidden readback"));
+        }
+        let map = context
+            .map_buffer_with_renderer(renderer, &staging, MapMode::Read)
+            .await
+            .map_err(js)?;
+        let bytes = map.bytes().unwrap();
+        if bytes[..8] != *bytemuck::bytes_of(&[99u32, 0]) {
+            return Err(js(format!(
+                "volume UAV alias/null results: {:?}",
+                &bytes[..8]
+            )));
+        }
+        map.unmap().map_err(js)?;
+        Ok(())
+    }
+}

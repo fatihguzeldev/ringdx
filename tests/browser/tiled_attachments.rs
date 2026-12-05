@@ -326,7 +326,7 @@ impl Probe {
                 process
                     .invoke(&mut host, renderer, $object, $slot, $args)
                     .await
-                    .map_err(js)?
+                    .map_err(|error| js(format!("Sparse overlap slot {}: {error:?}", $slot)))?
             };
         }
         host.memory[256..272].copy_from_slice(&Interface::DeviceContext2.iid());
@@ -338,7 +338,8 @@ impl Probe {
         host.words(320, &[2 * TILE_BYTES, 0, 0, 0, 0x20000, 0]);
         call!(device, DeviceMethod::CreateBuffer as u32, &[320, 0, 80]);
         let pool = host.pointer(80).map_err(js)?;
-        call!(context, 134, &[texture, 1, 0, 0, pool, 1, 0, 0, 0, 0]);
+        host.words(344, &[0]);
+        call!(context, 134, &[texture, 1, 0, 0, pool, 1, 0, 344, 0, 0]);
 
         let reads = renderer.statistics().readbacks;
         host.words(352, &[126, 0, 0, 130, 3, 1]);

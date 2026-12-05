@@ -360,10 +360,7 @@ pub struct TileIndices {
 impl TileIndices {
     fn position_of(&self, tile: u32) -> Option<usize> {
         let offset = tile.checked_sub(self.first)?;
-        let index = if self.plane_stride == 0 {
-            offset
-        } else {
-            let plane = offset / self.plane_stride;
+        let index = if let Some(plane) = offset.checked_div(self.plane_stride) {
             let row_offset = offset % self.plane_stride;
             let row = row_offset / self.row_stride;
             let column = row_offset % self.row_stride;
@@ -372,6 +369,8 @@ impl TileIndices {
                 return None;
             }
             plane * plane_tiles + row * self.width + column
+        } else {
+            offset
         };
         index
             .checked_sub(self.next)

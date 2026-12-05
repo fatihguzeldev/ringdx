@@ -510,12 +510,15 @@ impl Probe {
             };
             let u = |x| x as f32 / width as f32;
             let v = |y| (y * TILE + TILE / 2) as f32 / height as f32;
-            let coords = [
+            let mut coords = [
                 [u(left.x * TILE + TILE / 2), v(left.y)],
                 [u(right.x * TILE), v(left.y)],
                 [u(right.x * TILE + TILE / 2), v(right.y)],
                 [u(old.x * TILE + TILE / 2), v(old.y)],
             ];
+            if !sparse && frame % 2 != 0 {
+                coords.swap(0, 2);
+            }
             for (column, [u, v]) in coords.into_iter().enumerate() {
                 let x0 = column as f32 * 0.5 - 1.;
                 let x1 = x0 + 0.5;
@@ -530,11 +533,8 @@ impl Probe {
                     vertices.push([x, y, 0.5, 1., u, v, 0., 1.]);
                 }
             }
-            let mut first = rgba(frame);
-            let mut second = rgba(frame + 1);
-            if !sparse && frame % 2 != 0 {
-                std::mem::swap(&mut first, &mut second);
-            }
+            let first = rgba(frame);
+            let second = rgba(frame + 1);
             let blended =
                 std::array::from_fn(|i| ((u16::from(first[i]) + u16::from(second[i])) / 2) as u8);
             rows.push([first, blended, second, [0; 4]]);
@@ -676,11 +676,8 @@ impl Probe {
         let bytes = map.bytes().unwrap();
         for (i, expected) in rows.iter().enumerate() {
             let actual = &bytes[i * pitch..i * pitch + 16];
-            let expected: Vec<_> = expected
-                .iter()
-                .flat_map(|&[r, g, b, a]| [b, g, r, a])
-                .collect();
-            if actual != expected {
+            let expected = expected.map(|[r, g, b, a]| [b, g, r, a]);
+            if actual != bytemuck::bytes_of(&expected) {
                 return Err(js(format!(
                     "streaming sparse={sparse} row={i} pixels={actual:?} expected={expected:?}"
                 )));

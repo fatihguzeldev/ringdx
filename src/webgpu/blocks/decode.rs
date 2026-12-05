@@ -3,7 +3,7 @@ use crate::graphics::{CompressedFormat, PackedRgbFormat, PixelFormat, Rect, Rend
 use wgpu::util::DeviceExt;
 
 impl Renderer {
-    pub(super) fn decode_integer_blocks(
+    pub(in crate::webgpu) fn decode_integer_blocks(
         &mut self,
         encoder: &mut wgpu::CommandEncoder,
         raw: &wgpu::Texture,

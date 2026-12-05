@@ -72,7 +72,7 @@ impl Cache {
 }
 
 // Linear and sRGB forms decode to the same encoded texel bytes.
-fn decoded_storage(format: CompressedFormat) -> CompressedFormat {
+pub(super) fn decoded_storage(format: CompressedFormat) -> CompressedFormat {
     use CompressedFormat::*;
     match format {
         Bc1UnormSrgb => Bc1Unorm,

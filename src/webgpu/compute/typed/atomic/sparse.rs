@@ -90,11 +90,17 @@ impl Plan {
                     if packed { [0; 3] } else { layout.tile_shape() };
                 let table = plan.words.len();
                 let pages_in_slice = if packed {
-                    (offset + image.width() * image.height() * image.format().block_bytes())
-                        .div_ceil(TILE_BYTES)
+                    let bytes = u64::from(image.width())
+                        * u64::from(image.height())
+                        * u64::from(image.format().block_bytes());
+                    u32::try_from((u64::from(offset) + bytes).div_ceil(u64::from(TILE_BYTES)))
+                        .map_err(|_| RenderError::Unsupported)?
                 } else {
                     info.size[0] * info.size[1]
                 };
+                if (table as u64 + u64::from(pages_in_slice)) * 4 > limit {
+                    return Err(RenderError::Unsupported);
+                }
                 plan.words
                     .try_reserve(pages_in_slice as usize)
                     .map_err(|_| RenderError::OutOfMemory)?;
@@ -116,6 +122,10 @@ impl Plan {
                             index
                         } else {
                             let index = plan.pages.len();
+                            pages.try_reserve(1).map_err(|_| RenderError::OutOfMemory)?;
+                            plan.pages
+                                .try_reserve(1)
+                                .map_err(|_| RenderError::OutOfMemory)?;
                             pages.insert(memory.id(), index);
                             plan.pages.push(Page {
                                 memory,
@@ -172,7 +182,15 @@ impl Plan {
 
 pub(super) struct Access {
     table: Directory,
-    pages: Vec<(wgpu::Buffer, BufferMemory, usize, u64, bool)>,
+    pages: Vec<BoundPage>,
+}
+
+struct BoundPage {
+    buffer: wgpu::Buffer,
+    memory: BufferMemory,
+    bank: usize,
+    offset: u64,
+    writes: bool,
 }
 
 impl Access {
@@ -192,13 +210,13 @@ impl Access {
             .enumerate()
             .map(|(index, page)| {
                 let position = plan.table_pages + index as u32;
-                Ok((
-                    renderer.realize_buffer_memory(&page.memory)?,
-                    page.memory.clone(),
-                    (position / plan.pages_per_bank) as usize,
-                    u64::from(position % plan.pages_per_bank) * u64::from(TILE_BYTES),
-                    page.writes,
-                ))
+                Ok(BoundPage {
+                    buffer: renderer.realize_buffer_memory(&page.memory)?,
+                    memory: page.memory.clone(),
+                    bank: (position / plan.pages_per_bank) as usize,
+                    offset: u64::from(position % plan.pages_per_bank) * u64::from(TILE_BYTES),
+                    writes: page.writes,
+                })
             })
             .collect::<Result<_>>()?;
         let mut guards = TileGuards::default();
@@ -238,31 +256,21 @@ impl Access {
         if gather {
             self.table.gather(encoder, &banks[0], 0);
         }
-        for (page, _, bank, offset, writes) in &self.pages {
+        for page in &self.pages {
+            let size = u64::from(TILE_BYTES);
+            let bank = &banks[page.bank];
             if gather {
-                encoder.copy_buffer_to_buffer(
-                    page,
-                    0,
-                    &banks[*bank],
-                    *offset,
-                    u64::from(TILE_BYTES),
-                );
-            } else if *writes {
-                encoder.copy_buffer_to_buffer(
-                    &banks[*bank],
-                    *offset,
-                    page,
-                    0,
-                    u64::from(TILE_BYTES),
-                );
+                encoder.copy_buffer_to_buffer(&page.buffer, 0, bank, page.offset, size);
+            } else if page.writes {
+                encoder.copy_buffer_to_buffer(bank, page.offset, &page.buffer, 0, size);
             }
         }
     }
 
     pub(super) fn publish(&self, renderer: &mut Renderer) {
-        for (_, memory, _, _, writes) in &self.pages {
-            if *writes {
-                renderer.mark_buffer_memory_written(memory);
+        for page in &self.pages {
+            if page.writes {
+                renderer.mark_buffer_memory_written(&page.memory);
             }
         }
     }

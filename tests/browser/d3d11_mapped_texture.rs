@@ -100,6 +100,13 @@ impl Probe {
     }
 
     pub async fn verify_d3d11_mapped_texture(&mut self) -> Result<(), JsValue> {
+        self.verify_d3d11_mapped_texture_at_level(0xb100).await
+    }
+
+    pub async fn verify_d3d11_mapped_texture_at_level(
+        &mut self,
+        level: u32,
+    ) -> Result<(), JsValue> {
         use ringdx::{
             direct3d11::{
                 abi::{ContextMethod, Export, Interface, Process, ReturnValue},
@@ -119,7 +126,7 @@ impl Probe {
                 window: None,
             };
             let mut process = Process::new(factory.clone());
-            host.words(8, &[0xb100]);
+            host.words(8, &[level]);
             let frame =
                 host.export_frame(&[0, DRIVER_HARDWARE, 0, 0, 8, 1, SDK_VERSION, 24, 40, 48]);
             let created = process

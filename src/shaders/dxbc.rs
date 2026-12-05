@@ -89,6 +89,7 @@ pub enum SystemValue {
     Depth,
     DepthGreaterEqual,
     DepthLessEqual,
+    StencilRef,
     VertexId,
     InstanceId,
     PrimitiveId,
@@ -1232,6 +1233,12 @@ impl Shader {
                         && param.mask == 1
                         && param.component_type == ComponentType::Uint
                 }
+                (ShaderStage::Pixel, SystemValue::StencilRef) => {
+                    program.output_stencil_ref
+                        && param.mask == 1
+                        && param.semantic_index == 0
+                        && param.component_type == ComponentType::Uint
+                }
                 _ => false,
             };
             if !allowed {
@@ -1328,6 +1335,10 @@ impl Shader {
 
     pub(crate) fn has_global_uav_fence(&self) -> bool {
         self.program.global_uav_fence
+    }
+
+    pub(crate) fn writes_stencil_ref(&self) -> bool {
+        self.program.output_stencil_ref
     }
 
     #[cfg(target_arch = "wasm32")]

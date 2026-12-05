@@ -91,6 +91,7 @@ pub(super) enum Register {
     OutputDepth(SystemValue),
     InputCoverage,
     OutputCoverage,
+    OutputStencilRef,
     ConstantBuffer {
         slot: u32,
         register: u32,
@@ -789,6 +790,7 @@ pub(super) struct Program {
     pub depth_output: Option<SystemValue>,
     pub input_coverage: bool,
     pub output_coverage: bool,
+    pub output_stencil_ref: bool,
     pub force_early_depth_stencil: bool,
     pub temporaries: usize,
     pub temp_arrays: Vec<TempArray>,
@@ -1211,6 +1213,7 @@ impl Cursor<'_> {
             (12, 0) if components == 1 => Register::OutputDepth(SystemValue::Depth),
             (38, 0) if components == 1 => Register::OutputDepth(SystemValue::DepthGreaterEqual),
             (39, 0) if components == 1 => Register::OutputDepth(SystemValue::DepthLessEqual),
+            (41, 0) if components == 1 => Register::OutputStencilRef,
             (15, 0) if components == 1 => Register::OutputCoverage,
             (35, 0) if components == 1 => Register::InputCoverage,
             (30, 1) => Register::Uav(self.take()?),
@@ -1315,7 +1318,7 @@ impl Operand {
     fn write_mask(&self, at: usize) -> Result<u8, ShaderError> {
         if matches!(
             self.register,
-            Register::OutputDepth(_) | Register::OutputCoverage
+            Register::OutputDepth(_) | Register::OutputCoverage | Register::OutputStencilRef
         ) && matches!(self.modifier, Modifier::Identity)
         {
             return Ok(1);
@@ -1462,6 +1465,9 @@ impl Program {
             return Ok(());
         }
         if target == (Register::OutputCoverage, 1) && self.output_coverage {
+            return Ok(());
+        }
+        if target == (Register::OutputStencilRef, 1) && self.output_stencil_ref {
             return Ok(());
         }
         if let (Register::OutputDepth(mode), 1) = target
@@ -2575,6 +2581,26 @@ impl Program {
                                 "invalid DXBC geometry system input",
                             ));
                         }
+                        continue;
+                    }
+                    if operand.register == Register::OutputStencilRef {
+                        if code != 101
+                            || stage != Stage::Pixel
+                            || controls != 0
+                            || version != (5, 0)
+                            || program.output_stencil_ref
+                            || !output
+                                .iter()
+                                .any(|param| param.system_value == SystemValue::StencilRef)
+                            || operands.position != operands.words.len()
+                        {
+                            return Err(ShaderError::invalid(
+                                at,
+                                "invalid DXBC stencil reference declaration",
+                            ));
+                        }
+                        operand.write_mask(at)?;
+                        program.output_stencil_ref = true;
                         continue;
                     }
                     if let Register::OutputDepth(mode) = operand.register {

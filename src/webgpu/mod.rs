@@ -1049,6 +1049,13 @@ impl Render for Renderer {
         self.supports_counted_draws_without_uavs()
     }
 
+    fn d3d11_3_raster_capabilities(&self) -> crate::graphics::modern::RasterCapabilities {
+        crate::graphics::modern::RasterCapabilities {
+            ps_specified_stencil_ref: self.supports_counted_draws_without_uavs(),
+            ..Default::default()
+        }
+    }
+
     fn supports_output_logic(&self) -> bool {
         self.supports_counted_draws_without_uavs()
     }

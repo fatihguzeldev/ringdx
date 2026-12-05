@@ -312,6 +312,7 @@ fn register(reg: Register, registers: Registers) -> String {
         Register::OutputDepth(_) => registers.local("o_depth"),
         Register::InputCoverage => format!("{BITS}({})", registers.local("input_coverage")),
         Register::OutputCoverage => registers.local("o_coverage"),
+        Register::OutputStencilRef => registers.local("o_stencil_ref"),
         Register::ConstantBuffer { slot, register } => {
             format!("{}[{register}]", scoped_constant(stage, slot))
         }
@@ -1095,6 +1096,9 @@ fn emit_registers(result: &mut String, shader: &Shader) {
     }
     if shader.program.output_coverage {
         writeln!(result, "var o_coverage = {BITS}(0xffffffffu);").unwrap();
+    }
+    if shader.program.output_stencil_ref {
+        writeln!(result, "var o_stencil_ref: {BITS};").unwrap();
     }
 }
 

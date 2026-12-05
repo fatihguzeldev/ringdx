@@ -2239,6 +2239,38 @@ pub fn coverage_output_pixel_shader(mask: u32) -> Vec<u8> {
 }
 
 #[allow(dead_code)]
+pub fn stencil_reference_pixel_shader(per_sample: bool, early: bool) -> Vec<u8> {
+    let stencil = 0x0002_9001;
+    let mut inputs = Vec::new();
+    let mut instructions = Vec::new();
+    if early {
+        instructions.push(0x0100_206a);
+    }
+    if per_sample {
+        inputs.push(("SV_SampleIndex", 10, 0));
+        instructions.extend([0x0400_0863, 0x0010_1012, 0, 10]);
+    }
+    #[rustfmt::skip]
+    instructions.extend([
+        0x0300_0065, 0x0010_20f2, 0,
+        0x0200_0065, stencil,
+        0x0800_0036, 0x0010_20f2, 0, 0x4002, 0x3f80_0000, 0, 0, 0x3f80_0000,
+    ]);
+    let (operand, value) = if per_sample {
+        (0x0010_100a, 0)
+    } else {
+        (0x4001, 0x103)
+    };
+    instructions.extend([0x0400_0036, stencil, operand, value, 0x0100_003e]);
+    shader(
+        0x50,
+        &inputs,
+        &[("SV_Target", 64, 0), ("SV_StencilRef", 69, u32::MAX)],
+        &instructions,
+    )
+}
+
+#[allow(dead_code)]
 pub fn array_texture_load_shader(dimension: u32) -> Vec<u8> {
     #[rustfmt::skip]
     let instructions = [
@@ -3737,7 +3769,7 @@ fn signature(elements: &[(&str, u32, u32)], is_input: bool) -> Vec<u8> {
         let (semantic_index, component, mask) = match (*system_value, *register) {
             (2, _) => (0, 3, 3),
             (3, _) => (0, 3, 12),
-            (4..=10 | 66, _) => (0, 1, 1),
+            (4..=10 | 66 | 69, _) => (0, 1, 1),
             (14 | 65 | 67 | 68, _) => (0, 3, 1),
             (13, index) => (index, 3, 1),
             (64, 2) => (2, 3, 3),

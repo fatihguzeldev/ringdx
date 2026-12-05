@@ -124,6 +124,9 @@ impl Device {
         {
             return Err(Error::UNSUPPORTED);
         }
+        if shader.writes_stencil_ref() && !self.raster_capabilities().ps_specified_stencil_ref {
+            return Err(Error::UNSUPPORTED);
+        }
         Ok(Rc::new(shader))
     }
 

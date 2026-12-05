@@ -50,6 +50,9 @@ pub(super) fn emit(result: &mut String, shader: &Shader) {
     if shader.program.output_coverage {
         writeln!(result, "var o_coverage = array({BITS}(0xffffffffu), {BITS}(0xffffffffu), {BITS}(0xffffffffu), {BITS}(0xffffffffu));").unwrap();
     }
+    if shader.program.output_stencil_ref {
+        writeln!(result, "var o_stencil_ref: array<{BITS}, 4>;").unwrap();
+    }
     for temp in 0..shader.program.temporaries {
         writeln!(result, "var r{temp}: array<{BITS}, 4>;").unwrap();
     }

@@ -479,6 +479,7 @@ impl Renderer {
             || draw.pipeline.reads_primitive_id
             || draw.pipeline.clips_or_culls()
             || draw.pipeline.requires_serial_pixel_fences()
+            || draw.pipeline.writes_stencil_ref()
             || draw.pipeline.requires_quad_for_subroutines()
             || (wide_varyings && !capture_stage && !captured)
             || software_depth_clip

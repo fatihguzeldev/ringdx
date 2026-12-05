@@ -843,7 +843,7 @@ fn software_select_layer(row: u32) {}"
                 let mut source = inline_vertex.map_or_else(String::new, |vertex| {
                     vertex.software_vertex_source(key.buffer_arena[0])
                 });
-                source.push_str("\nstruct DxSoftwareFragment { survives:bool, colors:array<vec4<u32>,8>, depth:f32, coverage:u32 }
+                source.push_str("\nstruct DxSoftwareFragment { survives:bool, colors:array<vec4<u32>,8>, depth:f32, coverage:u32, stencil_ref:u32 }
                     fn dx_software_fragment(values:array<vec4<u32>,32>, depth:f32, input_coverage:u32)->DxSoftwareFragment {
                         var result: DxSoftwareFragment; result.survives=true; result.depth=depth; result.coverage=0xffffffffu; return result;
                     }");
@@ -1035,6 +1035,10 @@ fn software_fragment(primitive:SoftwarePrimitive, row:u32, triangle:RasterTriang
             .iter()
             .rposition(|&mask| mask != 0)
             .map_or(1, |slot| slot + 1);
+        let writes_stencil_ref = stages
+            .pixel
+            .as_ref()
+            .is_some_and(|pixel| pixel.writes_stencil_ref());
         writeln!(
             fragment,
             "const SOFTWARE_SAMPLE_FREQUENCY = {sample_frequency};
@@ -1042,6 +1046,7 @@ fn software_fragment(primitive:SoftwarePrimitive, row:u32, triangle:RasterTriang
              const SOFTWARE_COLOR_SLOTS = {color_slots}u;
              const SOFTWARE_COLOR_ATTACHMENT = {};
              const SOFTWARE_DEPTH_ATTACHMENT = {};
+             const SOFTWARE_WRITES_STENCIL_REF = {writes_stencil_ref};
              const SOFTWARE_FORCED_SAMPLES = {}u;
              const SOFTWARE_OUTPUT_LOGIC = {};",
             key.color_attachment, key.depth_attachment, key.forced_samples, key.logic,

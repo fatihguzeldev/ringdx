@@ -13,6 +13,26 @@ use ringdx::shaders::{
 };
 
 #[test]
+fn shader_stencil_reference_uses_the_unsigned_output_register() {
+    for (per_sample, early) in [(false, false), (true, false), (false, true)] {
+        let shader = Shader::parse(
+            &fixtures::stencil_reference_pixel_shader(per_sample, early),
+            ShaderStage::Pixel,
+        )
+        .unwrap();
+        assert!(shader.outputs().iter().any(|output| {
+            output.system_value == SystemValue::StencilRef
+                && output.component_type == ComponentType::Uint
+                && output.mask == 1
+        }));
+        let source = shader.software_fragment_source().unwrap();
+        naga::front::wgsl::parse_str(&source).unwrap();
+        assert!(source.contains("out.stencil_ref = o_stencil_ref"));
+        assert!(source.contains(".x & 255u"));
+    }
+}
+
+#[test]
 fn clip_cull_distances_are_float_and_allow_distinct_modes_in_one_register() {
     let vs = Shader::parse(&fixtures::distance_vertex_shader(), ShaderStage::Vertex).unwrap();
     for allowed in [2, 3] {

@@ -457,6 +457,7 @@ fn software_shade_primitive(
             triangle = raster_triangle(primitive.polygon[0], primitive.polygon[i - 1u], primitive.polygon[i]);
         }
         let location = select(software_sample_location(vec2<i32>(pixel), samples, index), center, center_sampled_line);
+        var sample_stencil_ref = 0u;
         if sample_frequency {
             let result = software_fragment(primitive, row, triangle, original_w, center, centroid, location, front_facing, index, input_coverage);
             var color = result.colors[0];
@@ -471,6 +472,7 @@ fn software_shade_primitive(
                 shader_colors[slot][index] = result.colors[slot];
             }
             incoming_depth[index] = result.depth;
+            if SOFTWARE_WRITES_STENCIL_REF { sample_stencil_ref = result.stencil_ref; }
         } else {
             incoming_depth[index] = pixel_result.depth;
         }
@@ -478,6 +480,13 @@ fn software_shade_primitive(
             incoming_depth[index] = raster_depth_at(triangle, location);
         }
         incoming_depth[index] = software_depth_range(incoming_depth[index], region.depth.xy);
+        if SOFTWARE_WRITES_STENCIL_REF && sample_frequency && !force_early {
+            var selected_state = depth_state;
+            selected_state.stencil.reference = sample_stencil_ref;
+            let result = raster_test_sample((*state).depths[index], incoming_depth[index], selected_state);
+            (*state).depths[index] = result.updated;
+            visible |= u32(result.passes) << index;
+        }
     }
     if forced {
         visible = covered;
@@ -485,7 +494,13 @@ fn software_shade_primitive(
     } else if force_early {
         visible &= covered;
     } else {
-        visible = raster_test_fragment(covered, incoming_depth, depth_state, &(*state).depths);
+        if SOFTWARE_WRITES_STENCIL_REF && !sample_frequency {
+            var selected_state = depth_state;
+            selected_state.stencil.reference = pixel_result.stencil_ref;
+            visible = raster_test_fragment(covered, incoming_depth, selected_state, &(*state).depths);
+        } else if !SOFTWARE_WRITES_STENCIL_REF {
+            visible = raster_test_fragment(covered, incoming_depth, depth_state, &(*state).depths);
+        }
         software_record_samples(&(*state).passed, countOneBits(visible));
     }
     if single_color {

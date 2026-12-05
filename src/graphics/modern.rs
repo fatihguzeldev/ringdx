@@ -644,6 +644,14 @@ impl Pipeline {
     }
 
     #[cfg(target_arch = "wasm32")]
+    pub(crate) fn writes_stencil_ref(&self) -> bool {
+        self.software
+            .as_ref()
+            .and_then(|stages| stages.pixel.as_ref())
+            .is_some_and(|pixel| pixel.writes_stencil_ref())
+    }
+
+    #[cfg(target_arch = "wasm32")]
     pub(crate) fn requires_quad_for_subroutines(&self) -> bool {
         self.software
             .as_ref()

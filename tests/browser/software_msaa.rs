@@ -21,6 +21,10 @@ impl ringdx::graphics::Renderer for CountedOcclusionProbe<'_> {
         self.0.supports_modern_draw()
     }
 
+    fn d3d11_3_raster_capabilities(&self) -> ringdx::graphics::modern::RasterCapabilities {
+        self.0.d3d11_3_raster_capabilities()
+    }
+
     fn device_limits(&self) -> ringdx::graphics::DeviceLimits {
         self.0.device_limits()
     }
@@ -168,6 +172,82 @@ impl Probe {
             far: 1.,
         }))
         .map_err(js)?;
+
+        let shader_stencil = device
+            .create_depth_stencil_state(DepthStencilDesc {
+                depth_enable: false,
+                stencil: Some(
+                    [StencilState {
+                        test: Compare::Equal,
+                        fail: StencilOp::Keep,
+                        depth_fail: StencilOp::Keep,
+                        pass: StencilOp::Keep,
+                        read_mask: 255,
+                        write_mask: 255,
+                    }; 2],
+                ),
+                ..Default::default()
+            })
+            .map_err(js)?;
+        let stencil_arguments = device
+            .create_indirect_buffer(
+                BufferDesc {
+                    byte_width: 16,
+                    bind: BufferBind::UNORDERED_ACCESS,
+                    usage: BufferUsage::Default,
+                },
+                None,
+                Some(bytemuck::bytes_of(&[0u32, 1, 0, 0])),
+            )
+            .map_err(js)?;
+        let vertex_count = device
+            .create_typed_buffer_unordered_access_view(
+                &stencil_arguments,
+                TypedFormat::R32Uint,
+                0..1,
+            )
+            .map_err(js)?;
+        ctx.set_render_targets(Some(&rtv), Some(&dsv)).map_err(js)?;
+        ctx.set_depth_stencil_state(Some(&shader_stencil), 1)
+            .map_err(js)?;
+        for (per_sample, early, red) in [(false, false, 255u8), (true, false, 32), (false, true, 0)]
+        {
+            let shader = device
+                .create_pixel_shader(&modern_shader_bytes::stencil_reference_pixel_shader(
+                    per_sample, early,
+                ))
+                .map_err(js)?;
+            ctx.set_pixel_shader(Some(&shader)).map_err(js)?;
+            ctx.clear_render_target_view(renderer, &rtv, [0., 0., 0., 1.])
+                .map_err(js)?;
+            ctx.clear_depth_stencil_view(renderer, &dsv, None, Some(3))
+                .map_err(js)?;
+            let readbacks = renderer.statistics().readbacks;
+            ctx.clear_unordered_access_view_uint(renderer, &vertex_count, [3; 4])
+                .map_err(js)?;
+            ctx.draw_instanced_indirect(renderer, &stencil_arguments, 0)
+                .map_err(js)?;
+            ctx.resolve_texture_2d(renderer, (&resolved, 0, 0), (&multisample, 0, 0))
+                .map_err(js)?;
+            ctx.copy_texture_2d(renderer, &staging, &resolved)
+                .map_err(js)?;
+            if renderer.statistics().readbacks != readbacks {
+                return Err(js("shader stencil reference read GPU-derived arguments"));
+            }
+            let map = ctx
+                .map_texture_2d(renderer, &staging, 0, 0, MapMode::Read)
+                .await
+                .map_err(js)?;
+            let color = &map.bytes().unwrap()[..4];
+            if color[0].abs_diff(red) > 1 || color[1..] != [0, 0, 255] {
+                return Err(js(format!(
+                    "shader stencil reference {per_sample}/{early}: {color:?}, expected red {red}"
+                )));
+            }
+            map.unmap().map_err(js)?;
+        }
+        ctx.set_depth_stencil_state(None, 0).map_err(js)?;
+        ctx.set_pixel_shader(Some(&pixel)).map_err(js)?;
 
         let mut indirect_vertices = [[2., 2., 0.5, 1., 1., 1., 1., 1.]; 3].to_vec();
         indirect_vertices.extend(vertices.repeat(129));

@@ -119,7 +119,7 @@ fn integrated_software_draw_accepts_core_wgsl() {
         include_str!("../src/graphics/normalized_color.wgsl"),
         include_str!("../src/webgpu/software_color.wgsl"),
         "
-struct DxSoftwareFragment { survives: bool, colors: array<vec4<u32>,8>, depth: f32, coverage:u32 }
+struct DxSoftwareFragment { survives: bool, colors: array<vec4<u32>,8>, depth: f32, coverage:u32, stencil_ref:u32 }
 const SOFTWARE_SAMPLE_FREQUENCY = false;
 const SOFTWARE_HAS_PIXEL_SHADER = true;
 const SOFTWARE_HAS_VERTEX_SHADER = true;
@@ -127,6 +127,7 @@ const SOFTWARE_CORNERS = 3u;
 const SOFTWARE_COLOR_SLOTS = 2u;
 const SOFTWARE_COLOR_ATTACHMENT = true;
 const SOFTWARE_DEPTH_ATTACHMENT = true;
+const SOFTWARE_WRITES_STENCIL_REF = false;
 const SOFTWARE_FORCED_SAMPLES = 0u;
 const SOFTWARE_OUTPUT_LOGIC = false;
 fn software_primitive_id(row: u32) -> u32 { return 0u; }

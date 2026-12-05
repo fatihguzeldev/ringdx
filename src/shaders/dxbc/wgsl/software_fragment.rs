@@ -65,6 +65,7 @@ pub(super) fn emit_software_fragment_with_stages(
     colors: array<{BITS}, 8>,
     depth: f32,
     coverage: u32,
+    stencil_ref: u32,
 }}"
     )
     .unwrap();
@@ -115,6 +116,9 @@ pub(super) fn emit_software_fragment_with_stages(
         writeln!(source, "out.coverage = o_coverage{lane}.x;").unwrap();
     } else {
         source.push_str("out.coverage = 0xffffffffu;\n");
+    }
+    if shader.program.output_stencil_ref {
+        writeln!(source, "out.stencil_ref = o_stencil_ref{lane}.x & 255u;").unwrap();
     }
     source.push_str("return out;\n}\n");
     crate::shaders::dxbc::emit_pixel_storage_fallback(&mut source, shader);

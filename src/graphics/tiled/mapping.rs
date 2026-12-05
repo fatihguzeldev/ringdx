@@ -144,6 +144,16 @@ struct Choice<T> {
     when_false: Option<Binding<T>>,
 }
 
+impl<T> Choice<T> {
+    fn alternative(&self, passes: bool) -> Option<&Binding<T>> {
+        if passes {
+            self.when_true.as_ref()
+        } else {
+            self.when_false.as_ref()
+        }
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct TilePageAccess {
     pub(crate) memory: Option<BufferMemory>,
@@ -271,6 +281,32 @@ impl Address {
         let pool = match pool? {
             PoolBinding::Value(pool) => pool,
             PoolBinding::Conditional(choice) => {
+                if let Some(Ok(passes)) = choice.predicate.known_passes() {
+                    return self.retain_pool(choice.alternative(passes));
+                }
+                if let Self::Conditional(address) = self {
+                    let (pool_scope, pool_value) = choice.predicate.gpu_scope();
+                    let (page_scope, page_value) = address.predicate.gpu_scope();
+                    if pool_scope.id() == page_scope.id() {
+                        let aligned = pool_value == page_value;
+                        let retain = |passes| {
+                            address.alternative(passes).and_then(|entry| {
+                                entry.retain_pool(choice.alternative(passes == aligned))
+                            })
+                        };
+                        let when_true = retain(true);
+                        let when_false = retain(false);
+                        if Self::same_selection(address.when_true.as_ref(), when_true.as_ref())
+                            && Self::same_selection(
+                                address.when_false.as_ref(),
+                                when_false.as_ref(),
+                            )
+                        {
+                            return Some(self.clone());
+                        }
+                        return Self::select(Some(&address.predicate), when_true, when_false);
+                    }
+                }
                 return Self::select(
                     Some(&choice.predicate),
                     self.retain_pool(choice.when_true.as_ref()),
@@ -284,17 +320,24 @@ impl Address {
     fn retain_page(&self, pool: &TilePool) -> Option<Self> {
         match self {
             Self::Value(page) => pool.same(&page.pool).then(|| self.clone()),
-            Self::Conditional(choice) => Self::select(
-                Some(&choice.predicate),
-                choice
-                    .when_true
-                    .as_ref()
-                    .and_then(|entry| entry.retain_page(pool)),
-                choice
-                    .when_false
-                    .as_ref()
-                    .and_then(|entry| entry.retain_page(pool)),
-            ),
+            Self::Conditional(choice) => {
+                let retain = |passes| {
+                    choice
+                        .alternative(passes)
+                        .and_then(|entry| entry.retain_page(pool))
+                };
+                if let Some(Ok(passes)) = choice.predicate.known_passes() {
+                    return retain(passes);
+                }
+                let when_true = retain(true);
+                let when_false = retain(false);
+                if Self::same_selection(choice.when_true.as_ref(), when_true.as_ref())
+                    && Self::same_selection(choice.when_false.as_ref(), when_false.as_ref())
+                {
+                    return Some(self.clone());
+                }
+                Self::select(Some(&choice.predicate), when_true, when_false)
+            }
         }
     }
 
@@ -858,5 +901,27 @@ mod tests {
         assert!(resource.page(0).is_some());
         assert!(resource.page(1).is_none());
         assert!(resource.page(2).is_none());
+    }
+    #[test]
+    fn equivalent_opaque_pool_choices_preserve_shared_address_graphs() {
+        let a = TilePool::new(u64::from(TILE_BYTES)).unwrap();
+        let b = TilePool::new(u64::from(TILE_BYTES)).unwrap();
+        let predicate = Predicate {
+            scope: BufferMemory::zeroed(4),
+            value: false,
+            result: crate::graphics::GpuPredicate::default(),
+        };
+        let address = Address::select(
+            Some(&predicate),
+            Some(Address::Value(a.page(0).unwrap())),
+            Some(Address::Value(b.page(0).unwrap())),
+        )
+        .unwrap();
+        let pool = PoolBinding::select(
+            Some(&predicate.inverted()),
+            Some(PoolBinding::Value(b)),
+            Some(PoolBinding::Value(a)),
+        );
+        assert!(address.same_binding(&address.retain_pool(pool.as_ref()).unwrap()));
     }
 }

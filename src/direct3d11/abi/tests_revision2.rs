@@ -224,6 +224,26 @@ fn tile_mapping_coordinates_default_to_single_tiles_when_sizes_are_null() {
             call!(context, 134, &[tiled, 2, 0, 0, pool, 1, 0, offsets, 0, 0]),
             Err(Error::INVALID_ARGUMENT)
         );
+        let page = |index| {
+            tiles
+                .accesses(index)
+                .into_iter()
+                .next()
+                .unwrap()
+                .memory
+                .unwrap()
+                .id()
+        };
+        let input = [page(0), page(2)];
+        let offsets = host.store(240, &[2u32, 1].map(u32::to_le_bytes).as_flattened());
+        call!(
+            context,
+            134,
+            &[tiled, 2, coordinates, 0, pool, 2, 0, offsets, 0, 0]
+        )
+        .unwrap();
+        assert_eq!([page(0), page(2)], [input[1], input[0]]);
+        assert_eq!(renderer.0, 2);
     }
 }
 

@@ -207,11 +207,7 @@ impl Process {
             .ok_or(Error::INVALID_ARGUMENT)?;
         let pool = self.buffer(host, args[4])?;
         let (region_count, range_count) = (args.u32(1), args.u32(5));
-        if region_count == 0
-            || range_count == 0
-            || region_count != 1 && args[2] == 0
-            || range_count != 1 && args[8] == 0
-        {
+        if region_count == 0 || range_count == 0 || region_count != 1 && args[2] == 0 {
             return Err(Error::INVALID_ARGUMENT);
         }
         let count_bytes = array_bytes(region_count, 16)?;
@@ -250,6 +246,7 @@ impl Process {
         let count_bytes = array_bytes(range_count, 4)?;
         let flags = optional_array(host, args[6], count_bytes)?;
         let lengths = optional_array(host, args[8], count_bytes)?;
+        let default_length = if range_count == 1 { tiles } else { 1 };
         let mut ranges = Vec::new();
         ranges
             .try_reserve_exact(range_count as usize)
@@ -275,7 +272,7 @@ impl Process {
             };
             let count = lengths
                 .as_ref()
-                .map_or(tiles, |bytes| memory::at_u32(bytes, index * 4));
+                .map_or(default_length, |bytes| memory::at_u32(bytes, index * 4));
             ranges.push(TileRange { kind, count });
         }
         Ok(TileCommand::UpdateMappings {

@@ -228,13 +228,15 @@ impl Renderer {
             return Err(RenderError::InvalidCall);
         }
         self.flush()?;
-        for usage in draw.pipeline.buffer_uavs_with_data() {
-            if let Some(view) = draw
-                .pixel_uavs
-                .get(usage.slot as usize)
-                .and_then(Option::as_ref)
-            {
-                self.realize_buffer_memory(&view.buffer)?;
+        if !packed {
+            for usage in draw.pipeline.buffer_uavs_with_data() {
+                if let Some(view) = draw
+                    .pixel_uavs
+                    .get(usage.slot as usize)
+                    .and_then(Option::as_ref)
+                {
+                    self.realize_buffer_memory(&view.buffer)?;
+                }
             }
         }
         if draw.pipeline.pixel_uav_counter_mask() == 0 {

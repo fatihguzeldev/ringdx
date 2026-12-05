@@ -1293,7 +1293,10 @@ async function run() {
     await verify(candidate, "verify_timestamp_queries", () => queryReads);
     await verify(candidate, "verify_d3d11_timestamps", () => queryReads);
     await verify(candidate, "verify_d3d11_predication", () => queryReads);
-    if (tiledTier >= 2) await verify(candidate, "verify_tiled_buffer_uav_aliases", () => mapRequests);
+    if (tiledTier >= 2) {
+      await verify(candidate, "verify_tiled_buffer_render_targets", () => mapRequests);
+      await verify(candidate, "verify_tiled_buffer_uav_aliases", () => mapRequests);
+    }
     let autoSubmissions = 0;
     let autoBufferBytes = 0;
     const submitAuto = GPUQueue.prototype.submit;

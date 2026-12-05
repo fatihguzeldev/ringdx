@@ -80,6 +80,7 @@ mod browser {
     include!("modern_pipeline_statistics.rs");
     include!("modern_primitive_id.rs");
     include!("modern_compute_textures.rs");
+    include!("tiled_buffer_target.rs");
     include!("tiled_uav.rs");
     include!("modern_typed_uav.rs");
     include!("modern_pixel_uav.rs");

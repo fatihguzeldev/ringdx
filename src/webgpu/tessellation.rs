@@ -248,6 +248,13 @@ impl Renderer {
                 &compute::capture_buffers::sampled_limits(&self.limits, buffer_budgets[i].paged),
                 self.features,
             )
+            .with_tiled_buffers(
+                buffer_budgets[i].paged
+                    && compute::capture_buffers::has_tiled_reads(
+                        storage_declarations[i].iter().copied(),
+                        storage_views[i],
+                    ),
+            )
         });
         let [_, control_regs, patch_regs] = plan.hull.register_counts();
         let domain_regs = plan.domain.output_register_count();

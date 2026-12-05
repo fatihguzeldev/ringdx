@@ -76,6 +76,15 @@ pub(in crate::webgpu) fn requires_individual_paging(
         })
 }
 
+pub(in crate::webgpu) fn has_tiled_reads(
+    declarations: impl Iterator<Item = StorageUse>,
+    views: &[Option<StorageView>],
+) -> bool {
+    declarations
+        .filter_map(|entry| views.get(entry.slot as usize)?.as_ref())
+        .any(|view| view.buffer.tiled_resource().is_some())
+}
+
 pub(in crate::webgpu) fn requires_paging(
     declarations: impl Iterator<Item = StorageUse>,
     views: &[Option<StorageView>],

@@ -649,9 +649,21 @@ pub(in crate::webgpu) fn software_draw_atlas(
                         .is_some_and(|state| state.reduction() != SamplerReduction::Weighted)
             })
     });
+    let tiled_buffers = draw
+        .buffer_srvs
+        .into_iter()
+        .chain(draw.geometry.map(|stage| stage.shader_resources))
+        .chain(
+            draw.tessellation
+                .into_iter()
+                .flat_map(|stages| [stages.hull_buffers, stages.domain_buffers]),
+        )
+        .flat_map(|slots| slots.iter().flatten())
+        .any(|view| view.buffer.tiled_resource().is_some());
     atlas::Mode::select_software(resources, limits, features, reduced_cubes, |binding| {
         view(draw, binding.stage, binding.slot)
     })
+    .with_tiled_buffers(tiled_buffers)
 }
 
 pub(super) fn validate(

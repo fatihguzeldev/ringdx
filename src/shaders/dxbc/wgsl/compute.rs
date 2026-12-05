@@ -351,7 +351,7 @@ fn dx_arena_word_{name}(planes: texture_2d_array<u32>, word: u32) -> u32 {{
     return textureLoad(planes, origin, i32(word / {words}u), 0).x;
 }}
 fn dx_arena_read_{name}(planes: texture_2d_array<u32>, bounds: vec4<u32>, word: u32) -> u32 {{
-    if (bounds.x & 0x80000000u) == 0u {{
+    if !/* DXBC tiled buffer reads */ false || (bounds.x & 0x80000000u) == 0u {{
         return dx_arena_word_{name}(planes, bounds.x + word);
     }}
     let logical = (bounds.z >> 8u) + word;

@@ -441,6 +441,13 @@ impl Renderer {
             bindings,
             &left,
             self.features,
+        )
+        .with_tiled_buffers(
+            paged
+                && capture_buffers::has_tiled_reads(
+                    shader.buffer_srvs(),
+                    dispatch.shader_resources,
+                ),
         );
         let sampler_biases = sampled::SamplerSettings::compute_atlas(
             shader,

@@ -221,6 +221,13 @@ impl Renderer {
             geometry.resources,
             &compute::capture_buffers::sampled_limits(&self.limits, buffer_budget.paged),
             self.features,
+        )
+        .with_tiled_buffers(
+            buffer_budget.paged
+                && compute::capture_buffers::has_tiled_reads(
+                    declarations.iter().copied(),
+                    geometry.shader_resources,
+                ),
         );
         let program = {
             let bias = textures::SamplerSettings::stage_atlas(

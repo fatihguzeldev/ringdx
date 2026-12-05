@@ -71,6 +71,7 @@ fn is_tiled(view: &TextureView) -> bool {
 pub(in crate::webgpu) struct Mode {
     enabled: bool,
     sparse: bool,
+    tiled_buffers: bool,
     banks: u16,
     retained: [u64; SAMPLED_TEXTURE_BINDING_COUNT.div_ceil(64)],
 }
@@ -85,6 +86,11 @@ fn retained_slot(binding: u32) -> usize {
 }
 
 impl Mode {
+    pub(in crate::webgpu) fn with_tiled_buffers(mut self, used: bool) -> Self {
+        self.tiled_buffers = used;
+        self
+    }
+
     pub(in crate::webgpu) fn select<'a>(
         declarations: &[TextureUse],
         pairs: &[crate::shaders::dxbc::SamplePair],
@@ -270,6 +276,13 @@ impl Mode {
         source: std::borrow::Cow<'a, str>,
         group: u32,
     ) -> std::borrow::Cow<'a, str> {
+        let source = if self.tiled_buffers {
+            source
+                .replace("/* DXBC tiled buffer reads */ false", "true")
+                .into()
+        } else {
+            source
+        };
         if !self.enabled {
             return crate::shaders::dxbc::enable_tiled_feedback(source);
         }

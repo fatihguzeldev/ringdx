@@ -1,5 +1,12 @@
-use super::{Renderer, Result};
-use crate::graphics::{Image, PixelFormat, Rect, RenderError, modern::Predicate};
+use super::{
+    Renderer, Result,
+    tiled::{TileGuard, TileGuards},
+};
+use crate::graphics::{
+    Image, PixelFormat, Rect, RenderError,
+    modern::{BufferMemory, Predicate},
+};
+use std::{collections::HashMap, ops::Range};
 
 impl Renderer {
     pub(super) fn clear_texture_words(
@@ -36,6 +43,9 @@ impl Renderer {
             Some(true) => None,
             None => predicate,
         };
+        if first.tiled_resource().is_some() {
+            return self.clear_sparse_texture_words(images, pattern, predicate, rects);
+        }
         let mut native = [0; 4];
         let words = match (first.format(), pattern) {
             (PixelFormat::Abgr8888, [color]) => {
@@ -148,4 +158,103 @@ impl Renderer {
         }
         Ok(())
     }
+
+    fn clear_sparse_texture_words(
+        &mut self,
+        images: &[Image],
+        pattern: &[u32],
+        predicate: Option<&Predicate>,
+        rects: &[Rect],
+    ) -> Result<()> {
+        if !(1..=4).contains(&pattern.len()) {
+            return Err(RenderError::InvalidCall);
+        }
+        self.flush()?;
+        let mut guards = TileGuards::default();
+        let mut pages = HashMap::<_, ClearPage>::new();
+        for image in images {
+            let tile = image.tiled_resource().ok_or(RenderError::InvalidCall)?;
+            let bytes_per_texel = image.format().bytes_per_pixel();
+            for rect in rects {
+                for y in rect.top..rect.bottom {
+                    let mut x = rect.left;
+                    while x < rect.right {
+                        let (index, offset, width) = tile
+                            .memory
+                            .layout()
+                            .row_span(tile.subresource, [x, y, tile.z])
+                            .ok_or(RenderError::InvalidCall)?;
+                        let width = width.min(rect.right - x);
+                        for access in tile.memory.accesses(index) {
+                            let Some(memory) = access.memory else {
+                                continue;
+                            };
+                            let guard = guards
+                                .evaluate(self, predicate.into_iter().chain(&access.predicates))?;
+                            if matches!(guard, TileGuard::Skip) {
+                                continue;
+                            }
+                            let predicate = guard.predicate();
+                            let condition = predicate.map(|guard| {
+                                let (scope, expected) = guard.gpu_scope();
+                                (scope.id(), expected)
+                            });
+                            pages.try_reserve(1).map_err(|_| RenderError::OutOfMemory)?;
+                            let page = pages.entry((memory.id(), condition)).or_insert_with(|| {
+                                ClearPage {
+                                    memory,
+                                    predicate: predicate.cloned(),
+                                    ranges: Vec::new(),
+                                }
+                            });
+                            page.ranges
+                                .try_reserve(1)
+                                .map_err(|_| RenderError::OutOfMemory)?;
+                            page.ranges.push(offset..offset + width * bytes_per_texel);
+                        }
+                        x += width;
+                    }
+                }
+            }
+        }
+        if pages.is_empty() {
+            return Ok(());
+        }
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("Direct3D clear mapped unordered texture tiles"),
+            });
+        for page in pages.values_mut() {
+            let buffer = self.realize_buffer_memory(&page.memory)?;
+            page.ranges.sort_unstable_by_key(|range| range.start);
+            let mut ranges = page.ranges.drain(..).peekable();
+            while let Some(mut range) = ranges.next() {
+                while let Some(next) = ranges.next_if(|next| next.start <= range.end) {
+                    range.end = range.end.max(next.end);
+                }
+                self.encode_buffer_clear(
+                    &mut encoder,
+                    &buffer,
+                    range,
+                    pattern,
+                    page.predicate.as_ref(),
+                )?;
+            }
+        }
+        self.queue.submit([encoder.finish()]);
+        for page in pages.values() {
+            self.mark_buffer_memory_written(&page.memory);
+        }
+        for image in images {
+            image.mark_gpu_write();
+        }
+        Ok(())
+    }
+}
+
+struct ClearPage {
+    memory: BufferMemory,
+    predicate: Option<Predicate>,
+    ranges: Vec<Range<u32>>,
 }

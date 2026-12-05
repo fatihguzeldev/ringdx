@@ -3417,7 +3417,8 @@ impl Renderer {
         if let Some(capture) = &program.capture {
             self.release_compute_bindings(&capture.shader);
         }
-        for image in draw.attachments() {
+        let written_colors = colors.targets().map(|(_, target)| target.image);
+        for image in written_colors.chain(draw.depth) {
             if image.tiled_resource().is_some() || self.uses_packed_samples(image) {
                 image.mark_gpu_write();
             } else {

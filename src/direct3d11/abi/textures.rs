@@ -73,8 +73,7 @@ impl Process {
             let (misc, bind, usage, samples) = descriptor.options();
             let one_subresource = match &descriptor {
                 Descriptor::Two(two) => two.desc.mip_levels == 1 && two.layers == 1,
-                Descriptor::Three(desc, ..) => desc.mip_levels == 1,
-                Descriptor::One(..) => false,
+                Descriptor::One(..) | Descriptor::Three(..) => false,
             };
             if !one_subresource
                 || usage != TextureUsage::Default

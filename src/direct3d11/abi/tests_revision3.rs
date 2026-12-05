@@ -136,6 +136,23 @@ fn mapped_default_texture_copies_boxes_and_preserves_pitch_padding() {
             memory::read::<48>(&host, desc).unwrap(),
             memory::read::<48>(&host, projected).unwrap()
         );
+        let volume = host.store(
+            448,
+            &[2u32, 2, 2, 1, 28, 0, 0, 0x30000, 0, 1]
+                .map(u32::to_le_bytes)
+                .concat(),
+        );
+        assert_eq!(
+            ready(process.invoke(
+                &mut host,
+                &mut backend,
+                device,
+                55,
+                &[volume, 0, texture_out]
+            )),
+            Err(Error::INVALID_ARGUMENT)
+        );
+        assert_eq!(memory::pointer(&host, texture_out).unwrap(), texture);
         assert_eq!(
             ready(process.invoke(
                 &mut host,

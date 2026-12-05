@@ -1145,8 +1145,6 @@ impl Renderer {
     ) -> Result<Option<wgpu::TextureView>> {
         let image = plane.image;
         let format = image.format();
-        let block = format.block_extent();
-        let (width, height) = plane.size();
         let dynamic = residency[3] == 0;
         let status_bytes = if dynamic {
             let mut mapped = residency;
@@ -1172,12 +1170,6 @@ impl Renderer {
 
         let tiled = image.tiled_resource().unwrap();
         let layout = tiled.memory.layout();
-        let Rect {
-            left,
-            top,
-            right,
-            bottom,
-        } = tile.rectangle;
         let span = |x, y| {
             layout
                 .row_span(tiled.subresource, [x, y, tiled.z])

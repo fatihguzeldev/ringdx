@@ -266,7 +266,7 @@ async fn verify_d3d10_draw(
         host.words(desc, &[0; 4]);
         for slot in 0..workload.targets {
             let view = host
-                .pointer(targets + slot as usize * pointer)
+                .pointer((targets + slot as usize * pointer) as u64)
                 .map_err(js)?;
             call!(device, 35, [view, desc as u64]);
         }

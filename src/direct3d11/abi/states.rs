@@ -10,7 +10,7 @@ use crate::{
     },
     graphics::{
         AddressMode, BlendFactor, Compare, Cull, StencilOp, StencilState,
-        modern::Filter,
+        modern::{Filter, SamplerReduction},
         programmable::{Blend, BlendOp, FillMode, LogicOp},
     },
 };
@@ -36,8 +36,10 @@ impl Process {
                 Object::Rasterizer(device.create_rasterizer_state_with_options(desc, options)?)
             }
             DeviceMethod::CreateSamplerState => {
-                let (desc, options) = sampler_desc(host, args[0])?;
-                Object::Sampler(device.create_sampler_state_with_options(desc, options)?)
+                let (desc, options, reduction) = sampler_desc(host, args[0])?;
+                Object::Sampler(
+                    device.create_sampler_state_with_reduction(desc, options, reduction)?,
+                )
             }
             _ => unreachable!(),
         };
@@ -486,12 +488,18 @@ pub(super) fn encode_blend(
 
 const ANISOTROPIC_FILTER: u32 = 0x55;
 const COMPARISON_FILTER: u32 = 0x80;
+const MINIMUM_FILTER: u32 = 0x100;
+const MAXIMUM_FILTER: u32 = 0x180;
 
-fn sampler_desc(host: &impl Host, address: u64) -> Result<(SamplerDesc, SamplerOptions)> {
+fn sampler_desc(
+    host: &impl Host,
+    address: u64,
+) -> Result<(SamplerDesc, SamplerOptions, SamplerReduction)> {
     let raw = memory::read::<52>(host, address)?;
     let word = |offset| memory::at_u32(&raw, offset);
     let raw = word(0);
-    let bits = raw & !COMPARISON_FILTER;
+    let reduction = raw & MAXIMUM_FILTER;
+    let bits = raw & !MAXIMUM_FILTER;
     let anisotropic = bits == ANISOTROPIC_FILTER;
     if !anisotropic && bits & !0x15 != 0 {
         return Err(Error::UNSUPPORTED);
@@ -519,9 +527,14 @@ fn sampler_desc(host: &impl Host, address: u64) -> Result<(SamplerDesc, SamplerO
             lod_bias: f32::from_bits(word(16)),
             mirror_once: [word(4), word(8), word(12)].map(|mode| mode == 5),
             border_color: [word(28), word(32), word(36), word(40)].map(f32::from_bits),
-            comparison: (raw & COMPARISON_FILTER != 0)
+            comparison: (reduction == COMPARISON_FILTER)
                 .then(|| compare(word(24)))
                 .transpose()?,
+        },
+        match reduction {
+            MINIMUM_FILTER => SamplerReduction::Minimum,
+            MAXIMUM_FILTER => SamplerReduction::Maximum,
+            _ => SamplerReduction::Weighted,
         },
     ))
 }
@@ -541,7 +554,11 @@ fn encode_sampler(state: &SamplerState) -> Vec<u8> {
         | if comparison.is_some() {
             COMPARISON_FILTER
         } else {
-            0
+            match state.reduction() {
+                SamplerReduction::Weighted => 0,
+                SamplerReduction::Minimum => MINIMUM_FILTER,
+                SamplerReduction::Maximum => MAXIMUM_FILTER,
+            }
         };
     let [u, v, w] = std::array::from_fn(|axis| {
         if state.mirror_once()[axis] {

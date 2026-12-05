@@ -1,10 +1,13 @@
 use super::{Device, Error, FeatureLevel, Result, state_cache::StateCache};
-use crate::graphics::{Compare, modern::SamplerBinding};
+use crate::graphics::{
+    Compare,
+    modern::{SamplerBinding, SamplerReduction},
+};
 use std::rc::Rc;
 
 pub use crate::graphics::modern::SamplerDesc;
 
-type Key = [u32; 16];
+type Key = [u32; 17];
 pub(super) type SamplerCache = StateCache<Key, SamplerBinding>;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -42,6 +45,10 @@ impl SamplerState {
 
     pub fn comparison(&self) -> Option<Compare> {
         self.1.comparison()
+    }
+
+    pub fn reduction(&self) -> SamplerReduction {
+        self.1.reduction()
     }
 
     pub fn device(&self) -> Device {
@@ -91,7 +98,24 @@ impl Device {
         desc: SamplerDesc,
         options: SamplerOptions,
     ) -> Result<SamplerState> {
+        self.create_sampler_state_with_reduction(desc, options, SamplerReduction::Weighted)
+    }
+
+    pub fn create_sampler_state_with_reduction(
+        &self,
+        desc: SamplerDesc,
+        options: SamplerOptions,
+        reduction: SamplerReduction,
+    ) -> Result<SamplerState> {
         self.dxgi_device().check_live()?;
+        if reduction != SamplerReduction::Weighted {
+            if options.comparison.is_some() {
+                return Err(Error::INVALID_ARGUMENT);
+            }
+            if !self.supports_min_max_filtering() {
+                return Err(Error::UNSUPPORTED);
+            }
+        }
         let binding = match options.max_anisotropy {
             Some(max) => SamplerBinding::anisotropic(desc, max).ok_or(Error::INVALID_ARGUMENT)?,
             None => desc.into(),
@@ -101,7 +125,8 @@ impl Device {
         .with_mirror_once(options.mirror_once)
         .with_border_color(options.border_color)
         .ok_or(Error::INVALID_ARGUMENT)?
-        .with_comparison(options.comparison);
+        .with_comparison(options.comparison)
+        .with_reduction(reduction);
         let desc = binding.desc();
         if !desc.lod_min.is_finite()
             || !desc.lod_max.is_finite()
@@ -152,6 +177,7 @@ impl Device {
             border_color[2].to_bits(),
             border_color[3].to_bits(),
             options.comparison.map_or(0, |value| value as u32 + 1),
+            reduction as u32,
         ];
         let binding = self.context_state().samplers.intern(key, binding)?;
         Ok(SamplerState(self.clone(), binding))

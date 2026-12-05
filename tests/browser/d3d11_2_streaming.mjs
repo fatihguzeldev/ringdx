@@ -88,7 +88,7 @@ async function measure(probe, sparse, warm, samples) {
       if (bind(group)) counts.tiledDrawBindings++;
     }],
     [GPUComputePassEncoder.prototype, "setBindGroup", (_, group) => { bind(group); }],
-    [GPUQueue.prototype, "onSubmittedWorkDone", () => { if (frame !== null) counts.waits++; }],
+    [GPUQueue.prototype, "onSubmittedWorkDone", () => { counts.waits++; }],
     [GPUBuffer.prototype, "mapAsync", function (mode, start = 0, size) {
       if ((mode & GPUMapMode.READ) === 0) return;
       if (frame !== null) counts.hiddenMaps++;

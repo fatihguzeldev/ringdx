@@ -17,7 +17,7 @@ pub(in crate::webgpu) struct Arena {
     backing: Backing,
     size: u64,
     copies: Vec<Copy>,
-    directory: Option<sparse::Table>,
+    directory: Option<Box<sparse::Table>>,
 }
 
 enum Backing {
@@ -320,7 +320,8 @@ impl Renderer {
         let sparse = !sparse_views.is_empty();
         let directory = sparse
             .then(|| sparse::capture(self, &sparse_views, &mut bytes, &mut copies, bounds))
-            .transpose()?;
+            .transpose()?
+            .map(Box::new);
         let bytes = bytes.max(4);
         if CAPTURE_SRV_ARENA_BINDING >= self.limits.max_bindings_per_bind_group {
             return Err(RenderError::Unsupported);

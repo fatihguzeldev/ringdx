@@ -74,7 +74,8 @@ impl Probe {
         }
         let mut data = vec![0; TILE_BYTES as usize];
         data[..12].copy_from_slice(bytemuck::bytes_of(&[1u32, 1, 1]));
-        data[TILE_BYTES as usize - 4..].copy_from_slice(&23u32.to_le_bytes());
+        data[TILE_BYTES as usize - 16..TILE_BYTES as usize - 12]
+            .copy_from_slice(&23u32.to_le_bytes());
         context
             .execute_tile_command(
                 renderer,
@@ -109,7 +110,7 @@ impl Probe {
         context
             .set_compute_unordered_access_view(0, Some(&target))
             .map_err(at!())?;
-        for (slot, first) in [TILE_BYTES / 4 - 1, TILE_BYTES / 4].into_iter().enumerate() {
+        for (slot, first) in [TILE_BYTES / 4 - 4, TILE_BYTES / 4].into_iter().enumerate() {
             let srv = device
                 .create_buffer_shader_resource_view(&source, first..first + 1)
                 .map_err(at!())?;

@@ -82,6 +82,80 @@ impl Process {
         Ok(status)
     }
 
+    pub(super) async fn d3d10_create(
+        &mut self,
+        host: &mut impl Host,
+        renderer: &mut impl Renderer,
+        args: &[u64],
+        revision1: bool,
+        with_swap: bool,
+    ) -> Result<u64> {
+        const BASE_FLAGS: u32 = 0x1 | 0x2 | 0x4 | 0x8 | 0x10 | 0x20 | 0x80 | 0x200 | 0x400;
+        let sdk = 4 + usize::from(revision1);
+        let flags = args[3] as u32;
+        let driver = args[1] as u32;
+        let software = args[2];
+        let level = if revision1 { args[4] as u32 } else { 0xa000 };
+        let outputs = Outputs {
+            swap: if with_swap { args[sdk + 2] } else { 0 },
+            device: args[sdk + if with_swap { 3 } else { 1 }],
+            level: 0,
+            context: 0,
+        };
+        self.check_outputs(host, outputs)?;
+        let adapter = self.adapter(host, args[0])?;
+        if args[sdk] as u32 != if revision1 { 32 } else { 29 }
+            || flags & !BASE_FLAGS != 0
+            || !matches!(driver, 0..=3 | 5)
+            || adapter.is_some() && driver != 0
+            || (software != 0) != (revision1 && driver == 3)
+            || !matches!(level, 0x9100 | 0x9200 | 0x9300 | 0xa000 | 0xa100)
+        {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        if flags & (0x2 | 0x400) != 0 {
+            return Err(Error::SDK_COMPONENT_MISSING);
+        }
+        if driver != 0 || flags & 0x4 != 0 {
+            return Err(Error::UNSUPPORTED);
+        }
+        let desc = match (outputs.swap, with_swap.then(|| args[sdk + 1])) {
+            (0, _) => None,
+            (_, Some(0)) => return Err(Error::INVALID_ARGUMENT),
+            (_, Some(desc)) => Some(swap_chain_desc(host, desc)?),
+            (_, None) => unreachable!(),
+        };
+        let levels = [level];
+        let request = DeviceRequest {
+            adapter: adapter.as_ref(),
+            driver_type: if adapter.is_some() {
+                d3d11::DRIVER_UNKNOWN
+            } else {
+                d3d11::DRIVER_HARDWARE
+            },
+            flags: flags & (0x1 | 0x8 | 0x20 | 0x80),
+            feature_levels: Some(&levels),
+            ..DeviceRequest::default()
+        };
+        let (created, mut swap) = d3d11::create_d3d10_device(
+            self.current_device_factory(),
+            renderer,
+            request,
+            outputs.device_outputs(),
+            desc.map(|desc| (desc.native, desc.details)),
+            revision1,
+            flags,
+        )
+        .await?;
+        let status = if let Some((swap, desc)) = swap.as_mut().zip(desc) {
+            desc.initialize(host, swap.dxgi_mut(), self.process_id)?
+        } else {
+            u64::from(outputs.device == 0)
+        };
+        self.publish_created(host, outputs, created, swap)?;
+        Ok(status)
+    }
+
     fn current_device_factory(&mut self) -> &dxgi::Factory {
         if !self.factory.is_current() {
             self.factory = self.factory.at_current_snapshot();

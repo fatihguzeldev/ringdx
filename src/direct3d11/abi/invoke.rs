@@ -29,6 +29,11 @@ impl Process {
                 .dxgi_13_call(host, renderer, reference.interface, object, slot, args)
                 .await;
         }
+        if super::d3d10::handles(reference.interface) {
+            return self
+                .d3d10_method(host, renderer, reference, object, slot, args)
+                .await;
+        }
         match object {
             _ if reference.interface == Interface::DxgiResource1 && slot >= 12 => {
                 self.dxgi_resource1_call(host, object, slot, args)
@@ -382,7 +387,7 @@ impl Process {
         Ok(0)
     }
 
-    fn device_call(
+    pub(super) fn device_call(
         &mut self,
         host: &mut impl Host,
         device: Device,
@@ -566,7 +571,7 @@ impl Process {
         Ok(0)
     }
 
-    fn context_call(
+    pub(super) fn context_call(
         &mut self,
         host: &mut impl Host,
         renderer: &mut impl Renderer,

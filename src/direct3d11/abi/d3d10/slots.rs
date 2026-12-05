@@ -16,6 +16,7 @@ pub(super) enum Special {
     ShaderGet,
     SetViewports,
     GetViewports,
+    GetStreamOutput,
     GetPrivateData,
     SetPrivateData,
     SetPrivateDataInterface,
@@ -43,7 +44,7 @@ impl Call {
 
 // ID3D10Device and ID3D10Device1 in SDK vtable order.
 pub(super) fn device_call(slot: u32) -> Option<Call> {
-    use Call::*;
+    use Call::{Context, Device};
     use ReturnKind::{HResult, Void};
     use Special::*;
     let special = |method, count, kind| Call::Special(method, Signature::new(count, kind));
@@ -104,7 +105,7 @@ pub(super) fn device_call(slot: u32) -> Option<Call> {
         56 => Context(ContextMethod::OMGetRenderTargets),
         57 => Context(ContextMethod::OMGetBlendState),
         58 => Context(ContextMethod::OMGetDepthStencilState),
-        59 => Context(ContextMethod::SOGetTargets),
+        59 => special(GetStreamOutput, 4, Void), // SOGetTargets
         60 => Context(ContextMethod::RSGetState),
         61 => special(GetViewports, 3, Void), // RSGetViewports
         62 => Context(ContextMethod::RSGetScissorRects),

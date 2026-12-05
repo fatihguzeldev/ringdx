@@ -88,6 +88,9 @@ pub trait DxgiDc {
 
 pub trait Host {
     fn pointer_width(&self) -> PointerWidth;
+    fn guest_thread_id(&self) -> u64 {
+        0
+    }
     fn validate_read(&self, address: u64, len: usize) -> Result<()>;
     fn validate_write(&self, address: u64, len: usize) -> Result<()>;
     fn read(&self, address: u64, bytes: &mut [u8]) -> Result<()>;
@@ -397,35 +400,33 @@ impl Object {
         ) {
             return Some(requested);
         }
+        let revision10 = self.d3d10_revision();
         let primary = self.primary();
-        if primary.derives(requested) {
-            Some(primary)
-        } else if (primary == Interface::Texture2D && requested == Interface::Texture2D1)
-            || (primary == Interface::Texture3D && requested == Interface::Texture3D1)
-            || (primary == Interface::ShaderResourceView
-                && requested == Interface::ShaderResourceView1)
-            || (primary == Interface::RenderTargetView && requested == Interface::RenderTargetView1)
-            || (primary == Interface::UnorderedAccessView
-                && requested == Interface::UnorderedAccessView1)
+        let public = revision10.map_or(primary, |revision1| d3d10::project(primary, revision1));
+        if requested == Interface::D3d10Multithread
+            && matches!(self, Self::Device(_))
+            && revision10.is_some()
         {
             Some(requested)
-        } else if matches!(
-            (self, requested),
-            (
-                Self::Device(_),
-                Interface::Device1 | Interface::Device2 | Interface::Device3
-            ) | (Self::Blend(_), Interface::BlendState1)
-                | (
-                    Self::Rasterizer(_),
-                    Interface::RasterizerState1 | Interface::RasterizerState2
-                )
-                | (
-                    Self::Immediate(_) | Self::Deferred(_),
-                    Interface::DeviceContext1
-                        | Interface::DeviceContext2
-                        | Interface::DeviceContext3
-                )
-        ) {
+        } else if public.derives(requested) {
+            Some(public)
+        } else if revision10.is_none()
+            && (matches!(
+                (primary, requested),
+                (Interface::Texture2D, Interface::Texture2D1)
+                    | (Interface::Texture3D, Interface::Texture3D1)
+                    | (Interface::ShaderResourceView, Interface::ShaderResourceView1)
+                    | (Interface::RenderTargetView, Interface::RenderTargetView1)
+                    | (Interface::UnorderedAccessView, Interface::UnorderedAccessView1)
+            ) || matches!(
+                (self, requested),
+                (Self::Device(_), Interface::Device1 | Interface::Device2 | Interface::Device3)
+                    | (Self::Blend(_), Interface::BlendState1)
+                    | (Self::Rasterizer(_), Interface::RasterizerState1 | Interface::RasterizerState2)
+                    | (Self::Immediate(_) | Self::Deferred(_),
+                        Interface::DeviceContext1 | Interface::DeviceContext2 | Interface::DeviceContext3)
+            ))
+        {
             Some(requested)
         } else if matches!(self, Self::Device(_)) && Interface::DxgiDevice1.derives(requested) {
             Some(Interface::DxgiDevice1)
@@ -548,6 +549,7 @@ pub struct Process {
         HashMap<crate::direct3d::programmed::SharedToken, super::SharedResourceHandle>,
     process_id: u64,
     capture_mappings: HashMap<u64, u64>,
+    d3d10_projection: bool,
 }
 
 impl Process {
@@ -569,6 +571,7 @@ impl Process {
             dxgi_shared_handles: HashMap::new(),
             process_id: LAST_PROCESS.fetch_add(1, Ordering::Relaxed),
             capture_mappings: HashMap::new(),
+            d3d10_projection: false,
         }
     }
 
@@ -587,7 +590,12 @@ impl Process {
         use std::sync::atomic::{AtomicU64, Ordering};
 
         static LAST_ID: AtomicU64 = AtomicU64::new(0);
-        let vtable = object.vtable(interface).ok_or(NO_INTERFACE)?;
+        let requested = if self.d3d10_projection {
+            d3d10::project(interface, false)
+        } else {
+            interface
+        };
+        let vtable = object.vtable(requested).ok_or(NO_INTERFACE)?;
         let (identity, owner) = object.identity();
         let existing = self.identities.get(&identity).map(|record| record.id);
         let id = if let Some(id) = existing {
@@ -781,7 +789,12 @@ impl Process {
     fn get(&self, host: &impl Host, address: u64, interface: Interface) -> Result<Object> {
         memory::span(host, address, memory::pointer_bytes(host))?;
         let reference = host.interface(address)?;
-        if !reference.interface.derives(interface) {
+        let expected = if self.d3d10_projection {
+            d3d10::project(interface, false)
+        } else {
+            interface
+        };
+        if !reference.interface.derives(expected) {
             return Err(NO_INTERFACE);
         }
         Ok(self.object(reference)?.clone())

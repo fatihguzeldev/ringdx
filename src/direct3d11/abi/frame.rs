@@ -81,6 +81,10 @@ impl DesktopAcquireReply {
 
 #[derive(Clone, Copy, Debug)]
 pub enum Export {
+    D3D10CreateDevice,
+    D3D10CreateDeviceAndSwapChain,
+    D3D10CreateDevice1,
+    D3D10CreateDeviceAndSwapChain1,
     D3D11CreateDevice,
     D3D11CreateDeviceAndSwapChain,
     CreateDxgiFactory,
@@ -339,6 +343,10 @@ impl Process {
         frame: Frame,
     ) -> Result<Completion> {
         let count = match export {
+            Export::D3D10CreateDevice => 6,
+            Export::D3D10CreateDeviceAndSwapChain => 8,
+            Export::D3D10CreateDevice1 => 7,
+            Export::D3D10CreateDeviceAndSwapChain1 => 9,
             Export::D3D11CreateDevice => 10,
             Export::D3D11CreateDeviceAndSwapChain => 12,
             Export::CreateDxgiFactory | Export::CreateDxgiFactory1 => 2,
@@ -347,6 +355,26 @@ impl Process {
         let signature = Signature::new(count, ReturnKind::HResult);
         let words = frame.args(host, signature, None)?;
         let result = match export {
+            Export::D3D10CreateDevice
+            | Export::D3D10CreateDeviceAndSwapChain
+            | Export::D3D10CreateDevice1
+            | Export::D3D10CreateDeviceAndSwapChain1 => {
+                self.d3d10_create(
+                    host,
+                    renderer,
+                    &words[..usize::from(count)],
+                    matches!(
+                        export,
+                        Export::D3D10CreateDevice1 | Export::D3D10CreateDeviceAndSwapChain1
+                    ),
+                    matches!(
+                        export,
+                        Export::D3D10CreateDeviceAndSwapChain
+                            | Export::D3D10CreateDeviceAndSwapChain1
+                    ),
+                )
+                .await
+            }
             Export::D3D11CreateDevice => self
                 .d3d11_create_device(host, renderer, words[..10].try_into().unwrap())
                 .map(|()| u64::from(words[7] == 0 && words[9] == 0)),

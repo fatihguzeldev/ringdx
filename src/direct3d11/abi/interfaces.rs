@@ -91,6 +91,8 @@ interfaces! {
     DeviceContextState = ("ID3DDeviceContextState", 0x5c1e_0d8a_7c23_48f9_8c59_a929_58ce_ff11, 7, DeviceChild),
     Device1 = ("ID3D11Device1", 0xa04b_fb29_08ef_43d6_a49c_a9bd_bdcb_e686, 50, Device),
     DeviceContext1 = ("ID3D11DeviceContext1", 0xbb2c_6faa_b5fb_4082_8e6b_388b_8cfa_90e1, 134, DeviceContext),
+    Device2 = ("ID3D11Device2", 0x9d06_dffa_d1e5_4d07_83a8_1bb1_23f2_f841, 54, Device1),
+    DeviceContext2 = ("ID3D11DeviceContext2", 0x420d_5b32_b90c_4da4_bef0_359f_6a24_a83a, 144, DeviceContext1),
     DxgiObject = ("IDXGIObject", 0xaec2_2fb8_76f3_4639_9be0_28eb_43a6_7a2e, 7, Unknown),
     DxgiDeviceSubObject = ("IDXGIDeviceSubObject", 0x3d3e_0379_f9de_4d58_bb6c_18d6_2992_f1a6, 8, DxgiObject),
     DxgiKeyedMutex = ("IDXGIKeyedMutex", 0x9d8e_1289_d7b3_465f_8126_250e_349a_f85d, 10, DxgiDeviceSubObject),

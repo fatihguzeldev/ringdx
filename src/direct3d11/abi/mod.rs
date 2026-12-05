@@ -32,6 +32,7 @@ mod output_merger;
 mod private_data;
 mod queries;
 mod revision1;
+mod revision2;
 mod shaders;
 mod sharing;
 mod signatures;
@@ -398,12 +399,12 @@ impl Object {
             Some(primary)
         } else if matches!(
             (self, requested),
-            (Self::Device(_), Interface::Device1)
+            (Self::Device(_), Interface::Device1 | Interface::Device2)
                 | (Self::Blend(_), Interface::BlendState1)
                 | (Self::Rasterizer(_), Interface::RasterizerState1)
                 | (
                     Self::Immediate(_) | Self::Deferred(_),
-                    Interface::DeviceContext1
+                    Interface::DeviceContext1 | Interface::DeviceContext2
                 )
         ) {
             Some(requested)

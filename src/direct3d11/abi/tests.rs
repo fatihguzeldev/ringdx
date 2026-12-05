@@ -12,6 +12,9 @@ use std::{
 #[path = "tests_revision1.rs"]
 mod revision1;
 
+#[path = "tests_revision2.rs"]
+mod revision2;
+
 #[path = "tests_dxgi.rs"]
 mod dxgi_surfaces;
 

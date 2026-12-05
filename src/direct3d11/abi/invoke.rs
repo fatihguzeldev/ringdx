@@ -59,13 +59,15 @@ impl Process {
                 self.resource_priority(reference, slot, args)
             }
             Object::Device(device)
-                if reference.interface == Interface::Device1 && matches!(slot, 48 | 49) =>
+                if reference.interface.derives(Interface::Device1) && matches!(slot, 48 | 49) =>
             {
                 self.open_shared_resource1(host, &device, args, slot == 49)
             }
             Object::Device(device) if reference.interface.derives(Interface::Device) => {
                 if let Some(method) = DeviceMethod::from_slot(slot) {
                     self.device_call(host, device, method, args)
+                } else if slot >= Interface::Device1.slots() {
+                    self.device2_call(host, device, slot, args)
                 } else {
                     self.device1_call(host, renderer, device, slot, args)
                 }
@@ -128,6 +130,9 @@ impl Process {
             }
             Object::Immediate(_) | Object::Deferred(_) => {
                 let Some(method) = ContextMethod::from_slot(slot) else {
+                    if slot >= Interface::DeviceContext1.slots() {
+                        return self.context2_call(host, renderer, object, slot, args);
+                    }
                     return self.context1_call(host, renderer, object, slot, args);
                 };
                 match method {

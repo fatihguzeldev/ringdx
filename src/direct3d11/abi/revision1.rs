@@ -21,35 +21,38 @@ impl Process {
         args: Arguments<'_>,
     ) -> Result<u64> {
         match slot {
-            43 => {
-                args.count(1)?;
-                self.output(
-                    host,
-                    args[0],
-                    Object::Immediate(device.immediate_context()),
-                    Interface::DeviceContext1,
-                )?;
-            }
-            44 => {
-                args.count(2)?;
-                if args.u32(0) != 0 {
-                    return Err(Error::INVALID_ARGUMENT);
-                }
-                let context = device.create_deferred_context()?;
-                if args[1] == 0 {
-                    return Ok(1);
-                }
-                self.output(
-                    host,
-                    args[1],
-                    Object::Deferred(Rc::new(RefCell::new(context))),
-                    Interface::DeviceContext1,
-                )?;
+            43 | 44 => {
+                self.versioned_context(host, &device, Interface::DeviceContext1, slot == 44, args)
             }
             45 | 46 => return self.create_output_state1(host, &device, slot, args),
             47 => return self.create_device_context_state(host, renderer, &device, args),
-            _ => return Err(NOT_IMPLEMENTED),
+            _ => Err(NOT_IMPLEMENTED),
         }
+    }
+
+    pub(super) fn versioned_context(
+        &mut self,
+        host: &mut impl Host,
+        device: &Device,
+        interface: Interface,
+        deferred: bool,
+        args: Arguments<'_>,
+    ) -> Result<u64> {
+        let (output, context) = if deferred {
+            args.count(2)?;
+            if args.u32(0) != 0 {
+                return Err(Error::INVALID_ARGUMENT);
+            }
+            let context = device.create_deferred_context()?;
+            if args[1] == 0 {
+                return Ok(1);
+            }
+            (args[1], Object::Deferred(Rc::new(RefCell::new(context))))
+        } else {
+            args.count(1)?;
+            (args[0], Object::Immediate(device.immediate_context()))
+        };
+        self.output(host, output, context, interface)?;
         Ok(0)
     }
 

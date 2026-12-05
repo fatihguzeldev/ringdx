@@ -208,7 +208,7 @@ impl Probe {
                     .set_render_targets(Some(&rtv), Some(&dense_dsv))
                     .map_err(js)?;
             }
-            let vertices = [[-1., 1., z, 1.], [3., 1., z, 1.], [-1., -3., z, 1.]]
+            let vertices: [[f32; 8]; 3] = [[-1., 1., z, 1.], [3., 1., z, 1.], [-1., -3., z, 1.]]
                 .map(|[x, y, z, w]| [x, y, z, w, c[0], c[1], c[2], c[3]]);
             let stream = device
                 .create_buffer(
@@ -257,7 +257,7 @@ impl Probe {
                 None,
             )
             .map_err(js)?;
-        for source in [&color, &dense_msaa] {
+        for (label, source) in [("sparse", &color), ("dense", &dense_msaa)] {
             context
                 .resolve_texture_2d(renderer, (&resolved, 0, 0), (source, 0, 0))
                 .map_err(js)?;
@@ -273,10 +273,11 @@ impl Probe {
                 .map_err(js)?;
             let bytes = map.bytes().unwrap();
             let address = (9 * desc.width + tile_width - 1) as usize * 4;
-            // Only the first depth tile was mapped. Its .5 write survives the copy and rejects .75.
+            // The mapped left pixel retains .5. The NULL right pixel copies zero.
+            // Less rejects .75 at both pixels, keeping the left green and the right blue.
             if bytes[address..address + 8] != [0, 255, 0, 255, 255, 0, 0, 255] {
                 return Err(js(format!(
-                    "sparse color/depth across tile boundary: {:?}",
+                    "{label} resolve across the sparse color/depth boundary: {:?}",
                     &bytes[address..address + 8]
                 )));
             }

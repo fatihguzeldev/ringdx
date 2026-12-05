@@ -403,7 +403,10 @@ fn encode_raster(desc: RasterizerDesc, options: RasterizerOptions) -> Vec<u8> {
     .concat()
 }
 
-fn parse_blend(bytes: &[u8], revision1: bool) -> Result<(BlendTargetsDesc, Option<LogicOp>)> {
+pub(super) fn parse_blend(
+    bytes: &[u8],
+    revision1: bool,
+) -> Result<(BlendTargetsDesc, Option<LogicOp>)> {
     let stride = if revision1 { 40 } else { 32 };
     let mut desc = BlendTargetsDesc {
         alpha_to_coverage: memory::at_u32(bytes, 0) != 0,
@@ -445,7 +448,11 @@ fn parse_blend(bytes: &[u8], revision1: bool) -> Result<(BlendTargetsDesc, Optio
     Ok((desc, logic))
 }
 
-fn encode_blend(desc: BlendTargetsDesc, revision1: bool, operation: Option<LogicOp>) -> Vec<u8> {
+pub(super) fn encode_blend(
+    desc: BlendTargetsDesc,
+    revision1: bool,
+    operation: Option<LogicOp>,
+) -> Vec<u8> {
     let mut words = Vec::with_capacity(if revision1 { 82 } else { 66 });
     words.extend([
         u32::from(desc.alpha_to_coverage),
@@ -595,7 +602,7 @@ fn stencil(value: u32) -> Result<StencilOp> {
     .ok_or(Error::INVALID_ARGUMENT)
 }
 
-fn blend_factor(value: u32) -> Result<BlendFactor> {
+pub(super) fn blend_factor(value: u32) -> Result<BlendFactor> {
     use BlendFactor::*;
     match value {
         1 => Ok(Zero),
@@ -616,7 +623,7 @@ fn blend_factor(value: u32) -> Result<BlendFactor> {
     }
 }
 
-fn encode_blend_factor(value: BlendFactor) -> u32 {
+pub(super) fn encode_blend_factor(value: BlendFactor) -> u32 {
     match value {
         BlendFactor::Constant => 14,
         BlendFactor::InvConstant => 15,
@@ -624,7 +631,7 @@ fn encode_blend_factor(value: BlendFactor) -> u32 {
     }
 }
 
-fn blend_operation(value: u32) -> Result<BlendOp> {
+pub(super) fn blend_operation(value: u32) -> Result<BlendOp> {
     [
         BlendOp::Add,
         BlendOp::Subtract,

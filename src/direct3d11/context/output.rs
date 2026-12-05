@@ -109,10 +109,11 @@ impl DepthStencilState {
 #[derive(Clone)]
 pub struct BlendState(Device, pub(in crate::direct3d11) Rc<BlendConfig>);
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub(in crate::direct3d11) struct BlendConfig {
     desc: BlendTargetsDesc,
     logic_op: Option<LogicOp>,
+    d3d10_desc: Option<Rc<[u8]>>,
 }
 
 impl BlendState {
@@ -126,6 +127,9 @@ impl BlendState {
 
     pub fn logic_op(&self) -> Option<LogicOp> {
         self.1.logic_op
+    }
+    pub(in crate::direct3d11) fn d3d10_desc(&self) -> Option<&[u8]> {
+        self.1.d3d10_desc.as_deref()
     }
 
     pub fn device(&self) -> Device {
@@ -225,9 +229,12 @@ impl OutputBindings {
             conservative,
         } = self.rasterizer.as_deref().copied().unwrap_or_default();
         let depth_state = self.depth.as_deref().copied().unwrap_or_default();
-        let blend = self.blend.as_deref().copied().unwrap_or_default();
-        let logic_op = blend.logic_op;
-        let blend = blend.desc;
+        let logic_op = self.blend.as_deref().and_then(|blend| blend.logic_op);
+        let blend = self
+            .blend
+            .as_deref()
+            .map(|blend| blend.desc)
+            .unwrap_or_default();
         let mut raster = Raster {
             cull: cull_override.unwrap_or(rasterizer.cull),
             fill: options.fill,
@@ -335,6 +342,23 @@ impl Device {
         desc: BlendTargetsDesc,
         logic_op: Option<LogicOp>,
     ) -> Result<BlendState> {
+        self.create_blend_object(desc, logic_op, None)
+    }
+
+    pub(in crate::direct3d11) fn create_d3d10_blend_state(
+        &self,
+        desc: BlendTargetsDesc,
+        native_desc: &[u8],
+    ) -> Result<BlendState> {
+        self.create_blend_object(desc, None, Some(Rc::from(native_desc)))
+    }
+
+    fn create_blend_object(
+        &self,
+        desc: BlendTargetsDesc,
+        logic_op: Option<LogicOp>,
+        d3d10_desc: Option<Rc<[u8]>>,
+    ) -> Result<BlendState> {
         self.dxgi_device().check_live()?;
         if logic_op.is_some() {
             if desc.independent || desc.targets[0].blend.is_some() {
@@ -353,12 +377,15 @@ impl Device {
         } else {
             1
         };
+        let shared_equation = desc.targets[..count].iter().find_map(|target| target.blend);
         for target in &desc.targets[..count] {
             if target.write_mask & !0xf != 0 {
                 return Err(Error::INVALID_ARGUMENT);
             }
             if level.is_some_and(|level| {
-                (level < FeatureLevel::Level10_1 && target.blend != desc.targets[0].blend)
+                (level < FeatureLevel::Level10_1
+                    && target.blend.is_some()
+                    && target.blend != shared_equation)
                     || (level < FeatureLevel::Level9_3
                         && target.write_mask != desc.targets[0].write_mask)
             }) {
@@ -386,12 +413,16 @@ impl Device {
                 }
             }
         }
-        let config = BlendConfig { desc, logic_op };
+        let config = BlendConfig {
+            desc,
+            logic_op,
+            d3d10_desc,
+        };
         let state = self
             .context_state()
             .output_states
             .blend
-            .intern(config, config)?;
+            .intern(config.clone(), config)?;
         Ok(BlendState(self.clone(), state))
     }
 

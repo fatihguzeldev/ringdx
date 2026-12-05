@@ -26,6 +26,8 @@ pub(in crate::shaders::dxbc) fn supports(
                     | SystemValue::Position
                     | SystemValue::ClipDistance
                     | SystemValue::CullDistance
+                    | SystemValue::RenderTargetArrayIndex
+                    | SystemValue::ViewportArrayIndex
             )
         })
 }

@@ -372,9 +372,11 @@ impl Probe {
                 let reads = renderer.statistics().readbacks;
                 if opaque {
                     ctx.clear_unordered_access_view_uint(renderer, &vertex_count, [3; 4]).map_err(raster_error!())?;
-                    ctx.draw_instanced_indirect(renderer, &stencil_arguments, 0).map_err(raster_error!())?;
+                    ctx.draw_instanced_indirect(renderer, &stencil_arguments, 0)
+                        .map_err(|error| js(format!("VS/DS viewport indirect, tessellated={tessellated}: {error:?}")))?;
                 } else {
-                    ctx.draw(renderer, 3, 0).map_err(raster_error!())?;
+                    ctx.draw(renderer, 3, 0)
+                        .map_err(|error| js(format!("VS/DS viewport direct, tessellated={tessellated}: {error:?}")))?;
                 }
                 if renderer.statistics().readbacks != reads {
                     return Err(js("VS/DS viewport and layer routing read GPU-derived arguments"));

@@ -202,6 +202,9 @@ pub const FEATURE_FORMAT_SUPPORT: u32 = 2;
 pub const FEATURE_FORMAT_SUPPORT2: u32 = 3;
 pub const FEATURE_D3D10_X_HARDWARE_OPTIONS: u32 = 4;
 pub const FEATURE_D3D11_OPTIONS: u32 = 5;
+pub const FEATURE_D3D11_OPTIONS1: u32 = 10;
+pub const FEATURE_D3D11_OPTIONS2: u32 = 14;
+pub const FEATURE_D3D11_OPTIONS3: u32 = 15;
 pub const FEATURE_SHADER_MIN_PRECISION_SUPPORT: u32 = 8;
 
 fn check_format_enum(format: u32) -> Result<()> {
@@ -759,6 +762,13 @@ impl super::creation::Profile {
 }
 
 impl Device {
+    pub(super) fn supports_default_resource_mapping(&self) -> bool {
+        self.2.default_resource_mapping
+            && self
+                .feature_level()
+                .is_none_or(|level| level >= FeatureLevel::Level11_0)
+    }
+
     pub(super) fn supports_multisample_forced_one_and_no_overwrite_srv(&self) -> bool {
         self.2
             .supports_multisample_forced_one_and_no_overwrite_srv(self.feature_level())
@@ -808,6 +818,9 @@ impl Device {
             | FEATURE_FORMAT_SUPPORT2
             | FEATURE_SHADER_MIN_PRECISION_SUPPORT => 8,
             FEATURE_D3D11_OPTIONS => 56,
+            FEATURE_D3D11_OPTIONS1 => 16,
+            FEATURE_D3D11_OPTIONS2 => 32,
+            FEATURE_D3D11_OPTIONS3 => 4,
             _ => return Err(Error::INVALID_ARGUMENT),
         };
         if data.len() != size {
@@ -828,10 +841,53 @@ impl Device {
             for (bytes, value) in data.chunks_exact_mut(4).zip(supported) {
                 bytes.copy_from_slice(&u32::from(value).to_le_bytes());
             }
+        } else if feature == FEATURE_D3D11_OPTIONS1 {
+            let depth_clear = self.2.versioned_transfers
+                && [PixelFormat::Z16, PixelFormat::Z32Float]
+                    .into_iter()
+                    .all(|format| self.2.formats.texture_roles(format) & FORMAT_DEPTH_STENCIL != 0);
+            write_options(
+                data,
+                [
+                    0,
+                    0,
+                    u32::from(depth_clear),
+                    u32::from(self.supports_default_resource_mapping()),
+                ],
+            );
+        } else if feature == FEATURE_D3D11_OPTIONS2 {
+            let raster = self.raster_capabilities();
+            write_options(
+                data,
+                [
+                    u32::from(raster.ps_specified_stencil_ref),
+                    u32::from(raster.typed_uav_load_additional_formats),
+                    u32::from(raster.rasterizer_ordered_views),
+                    raster.conservative_rasterization_tier,
+                    0,
+                    0,
+                    0,
+                    0,
+                ],
+            );
+        } else if feature == FEATURE_D3D11_OPTIONS3 {
+            write_options(
+                data,
+                [u32::from(
+                    self.raster_capabilities()
+                        .vp_and_rt_array_index_from_any_shader,
+                )],
+            );
         } else {
             data.fill(0);
         }
         Ok(())
+    }
+}
+
+fn write_options<const N: usize>(data: &mut [u8], words: [u32; N]) {
+    for (bytes, word) in data.chunks_exact_mut(4).zip(words) {
+        bytes.copy_from_slice(&word.to_le_bytes());
     }
 }
 

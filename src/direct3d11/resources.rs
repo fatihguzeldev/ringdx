@@ -93,6 +93,7 @@ impl BufferLayout {
 
 pub(super) struct BufferStorage {
     pub(super) desc: BufferDesc,
+    pub(super) default_cpu_access: Option<CpuAccess>,
     pub(super) layout: Option<BufferLayout>,
     pub(super) indirect: bool,
     pub(super) memory: BufferMemory,
@@ -206,7 +207,24 @@ impl Buffer {
 
 impl Device {
     pub fn create_buffer(&self, desc: BufferDesc, initial: Option<&[u8]>) -> Result<Buffer> {
-        self.create_buffer_allocation(desc, None, false, initial)
+        self.create_buffer_allocation(desc, None, false, None, initial)
+    }
+
+    pub(super) fn create_mappable_default_buffer(
+        &self,
+        desc: BufferDesc,
+        access: CpuAccess,
+        initial: Option<&[u8]>,
+    ) -> Result<Buffer> {
+        if desc.usage != BufferUsage::Default
+            || !(BufferBind::SHADER_RESOURCE | BufferBind::UNORDERED_ACCESS).contains(desc.bind)
+        {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        if !self.supports_default_resource_mapping() {
+            return Err(Error::UNSUPPORTED);
+        }
+        self.create_buffer_allocation(desc, None, false, Some(access), initial)
     }
 
     pub fn create_storage_buffer(
@@ -215,7 +233,7 @@ impl Device {
         layout: BufferLayout,
         initial: Option<&[u8]>,
     ) -> Result<Buffer> {
-        self.create_buffer_allocation(desc, Some(layout), false, initial)
+        self.create_buffer_allocation(desc, Some(layout), false, None, initial)
     }
 
     pub fn create_indirect_buffer(
@@ -237,7 +255,7 @@ impl Device {
         {
             return Err(Error::INVALID_ARGUMENT);
         }
-        self.create_buffer_allocation(desc, layout, true, initial)
+        self.create_buffer_allocation(desc, layout, true, None, initial)
     }
 
     fn create_buffer_allocation(
@@ -245,13 +263,14 @@ impl Device {
         desc: BufferDesc,
         layout: Option<BufferLayout>,
         indirect: bool,
+        default_access: Option<CpuAccess>,
         initial: Option<&[u8]>,
     ) -> Result<Buffer> {
         self.dxgi_device().check_live()?;
         let staging = matches!(desc.usage, BufferUsage::Staging(_));
         if desc.byte_width == 0
             || (staging && desc.bind.0 != 0)
-            || (!staging && !indirect && desc.bind.0 == 0)
+            || (!staging && !indirect && desc.bind.0 == 0 && default_access.is_none())
         {
             return Err(Error::INVALID_ARGUMENT);
         }
@@ -338,6 +357,7 @@ impl Device {
             self.clone(),
             Rc::new(BufferStorage {
                 desc,
+                default_cpu_access: default_access,
                 layout,
                 indirect,
                 memory,
@@ -516,6 +536,10 @@ impl ImmediateContext {
                 _ => false,
             },
             BufferUsage::Staging(access) => access.permits(mode),
+            BufferUsage::Default => buffer
+                .1
+                .default_cpu_access
+                .is_some_and(|access| access.permits(mode)),
             _ => false,
         };
         if !allowed {

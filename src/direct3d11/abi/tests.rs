@@ -23,6 +23,10 @@ mod dxgi13;
 
 struct Backend;
 impl Renderer for Backend {
+    fn supports_default_resource_mapping(&self) -> bool {
+        true
+    }
+
     fn supports_depth_shader_views(&self) -> bool {
         true
     }

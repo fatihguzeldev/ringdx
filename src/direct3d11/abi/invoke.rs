@@ -258,7 +258,10 @@ impl Process {
                 10 => {
                     args.count(1)?;
                     let desc = buffer.desc();
-                    let (usage, access) = encode_usage(desc.usage);
+                    let (usage, mut access) = encode_usage(desc.usage);
+                    if let Some(default_access) = buffer.1.default_cpu_access {
+                        access = encode_cpu_access(default_access);
+                    }
                     let (misc, structure) = match buffer.layout() {
                         Some(BufferLayout::Raw) => (0x20, 0),
                         Some(BufferLayout::Structured { stride }) => (0x40, stride),
@@ -519,12 +522,24 @@ impl Process {
         args.count(3)?;
         let bytes = memory::read::<24>(host, args[0])?;
         let word = |index| memory::at_u32(&bytes, index);
+        let misc = word(16);
+        let default_access = if word(4) == 0 && word(12) != 0 {
+            if misc != 0 {
+                return Err(Error::INVALID_ARGUMENT);
+            }
+            Some(decode_cpu_access(word(12))?)
+        } else {
+            None
+        };
         let desc = BufferDesc {
             byte_width: word(0),
-            usage: decode_usage(word(4), word(12))?,
+            usage: if default_access.is_some() {
+                BufferUsage::Default
+            } else {
+                decode_usage(word(4), word(12))?
+            },
             bind: BufferBind(word(8)),
         };
-        let misc = word(16);
         let layout = match misc & !0x10 {
             0 => None,
             0x20 => Some(BufferLayout::Raw),
@@ -538,10 +553,11 @@ impl Process {
             Some(memory::read_vec(host, address, desc.byte_width as usize)?)
         };
         let initial = initial.as_deref();
-        let buffer = match (misc & 0x10 != 0, layout) {
-            (true, layout) => device.create_indirect_buffer(desc, layout, initial)?,
-            (false, Some(layout)) => device.create_storage_buffer(desc, layout, initial)?,
-            (false, None) => device.create_buffer(desc, initial)?,
+        let buffer = match (default_access, misc & 0x10 != 0, layout) {
+            (Some(access), _, _) => device.create_mappable_default_buffer(desc, access, initial)?,
+            (None, true, layout) => device.create_indirect_buffer(desc, layout, initial)?,
+            (None, false, Some(layout)) => device.create_storage_buffer(desc, layout, initial)?,
+            (None, false, None) => device.create_buffer(desc, initial)?,
         };
         if args[2] == 0 {
             return Ok(1);
@@ -951,11 +967,26 @@ pub(super) fn decode_usage(usage: u32, access: u32) -> Result<BufferUsage> {
         (0, 0) => BufferUsage::Default,
         (1, 0) => BufferUsage::Immutable,
         (2, 0x10000) => BufferUsage::Dynamic,
-        (3, 0x10000) => BufferUsage::Staging(CpuAccess::Write),
-        (3, 0x20000) => BufferUsage::Staging(CpuAccess::Read),
-        (3, 0x30000) => BufferUsage::Staging(CpuAccess::ReadWrite),
+        (3, access) => BufferUsage::Staging(decode_cpu_access(access)?),
         _ => return Err(Error::INVALID_ARGUMENT),
     })
+}
+
+pub(super) fn decode_cpu_access(access: u32) -> Result<CpuAccess> {
+    match access {
+        0x10000 => Ok(CpuAccess::Write),
+        0x20000 => Ok(CpuAccess::Read),
+        0x30000 => Ok(CpuAccess::ReadWrite),
+        _ => Err(Error::INVALID_ARGUMENT),
+    }
+}
+
+pub(super) fn encode_cpu_access(access: CpuAccess) -> u32 {
+    match access {
+        CpuAccess::Write => 0x10000,
+        CpuAccess::Read => 0x20000,
+        CpuAccess::ReadWrite => 0x30000,
+    }
 }
 
 pub(super) fn encode_usage(usage: BufferUsage) -> (u32, u32) {
@@ -963,8 +994,6 @@ pub(super) fn encode_usage(usage: BufferUsage) -> (u32, u32) {
         BufferUsage::Default => (0, 0),
         BufferUsage::Immutable => (1, 0),
         BufferUsage::Dynamic => (2, 0x10000),
-        BufferUsage::Staging(CpuAccess::Write) => (3, 0x10000),
-        BufferUsage::Staging(CpuAccess::Read) => (3, 0x20000),
-        BufferUsage::Staging(CpuAccess::ReadWrite) => (3, 0x30000),
+        BufferUsage::Staging(access) => (3, encode_cpu_access(access)),
     }
 }

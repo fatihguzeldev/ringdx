@@ -838,6 +838,9 @@ pub trait Renderer {
     fn supports_versioned_transfers(&self) -> bool {
         false
     }
+    fn supports_default_resource_mapping(&self) -> bool {
+        false
+    }
     fn supports_forced_sampling(&self) -> bool {
         false
     }

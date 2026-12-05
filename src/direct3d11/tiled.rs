@@ -106,6 +106,10 @@ impl Device {
                 super::DepthTextureFormat::from_shader_or_resource_dxgi(format)
                     .map(super::DepthTextureFormat::pixel_format)
             })
+            .or_else(|| {
+                super::texture::ColorFamily::from_dxgi(format)
+                    .map(super::texture::ColorFamily::storage_format)
+            })
     }
 
     pub(super) fn supports_tiled_format(&self, pixel: crate::graphics::PixelFormat) -> bool {

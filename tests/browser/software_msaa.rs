@@ -9,14 +9,6 @@ impl ringdx::graphics::Renderer for CountedOcclusionProbe<'_> {
         true
     }
 
-    fn tiled_resources_tier(&self) -> u32 {
-        3
-    }
-
-    fn supports_min_max_filtering(&self) -> bool {
-        true
-    }
-
     fn supports_occlusion_predicates(&self) -> bool {
         self.0.supports_occlusion_predicates()
     }

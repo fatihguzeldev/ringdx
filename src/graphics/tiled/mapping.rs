@@ -245,9 +245,7 @@ impl Address {
         }
     }
 
-    fn candidates(
-        entry: Option<&Self>,
-    ) -> impl Iterator<Item = (Option<&Page>, Vec<Predicate>)> {
+    fn candidates(entry: Option<&Self>) -> impl Iterator<Item = (Option<&Page>, Vec<Predicate>)> {
         let mut pending = vec![(entry, Vec::new())];
         std::iter::from_fn(move || {
             loop {

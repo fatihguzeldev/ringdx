@@ -20,10 +20,7 @@ impl Probe {
 
         let renderer = &mut self.renderer;
         let factory = Factory::new(vec![AdapterDesc::new(312)]).map_err(js)?;
-        let device = Device::new(
-            factory.enum_adapter(0).map_err(js)?,
-            &CountedOcclusionProbe(renderer),
-        );
+        let device = Device::new(factory.enum_adapter(0).map_err(js)?, renderer);
         let context = device.immediate_context();
         let output_desc = Texture2DDesc {
             width: 1,

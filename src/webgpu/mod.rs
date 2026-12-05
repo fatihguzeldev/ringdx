@@ -1049,6 +1049,31 @@ impl Render for Renderer {
         self.supports_versioned_transfers()
     }
 
+    fn tiled_resources_tier(&self) -> u32 {
+        let common = self.supports_d3d11_1_unordered_access()
+            && self.supports_counted_occlusion()
+            && self.limits.max_texture_dimension_2d >= crate::shaders::dxbc::BUFFER_SRV_PAGE_EDGE
+            && self
+                .features
+                .contains(wgpu::Features::TEXTURE_COMPRESSION_BC);
+        if !common {
+            return 0;
+        }
+        if self.limits.max_texture_dimension_3d >= 2048 {
+            3
+        } else {
+            2
+        }
+    }
+
+    fn supports_tiled_format(&self, format: PixelFormat) -> bool {
+        modern::textures::tiled_sample_format_supported(self.features, format)
+    }
+
+    fn supports_min_max_filtering(&self) -> bool {
+        self.tiled_resources_tier() >= 2
+    }
+
     fn supports_forced_sampling(&self) -> bool {
         self.supports_counted_draws_without_uavs()
     }

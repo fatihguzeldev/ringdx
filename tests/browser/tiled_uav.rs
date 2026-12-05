@@ -12,35 +12,18 @@ impl Probe {
             },
             dxgi::{AdapterDesc, Factory},
             graphics::{
-                Cull, DeviceLoss,
+                Cull,
                 modern::{VertexFormat, Viewport},
                 programmable::Assembly,
             },
         };
 
-        struct TiledFixture(Option<DeviceLoss>);
-        impl ringdx::graphics::Renderer for TiledFixture {
-            fn device_loss(&self) -> Option<DeviceLoss> {
-                self.0.clone()
-            }
-
-            fn tiled_resources_tier(&self) -> u32 {
-                2
-            }
-
-            fn supports_occlusion_predicates(&self) -> bool {
-                true
-            }
-        }
-
-        // Force the resource front end independently of browser-wide tier admission.
         let renderer = &mut self.renderer;
-        let fixture = TiledFixture(renderer.device_loss());
         let adapter = Factory::new(vec![AdapterDesc::new(304)])
             .map_err(js)?
             .enum_adapter(0)
             .map_err(js)?;
-        let device = Device::new(adapter, &fixture);
+        let device = Device::new(adapter, renderer);
         let context = device.immediate_context();
         let tiled = |tiles| {
             device

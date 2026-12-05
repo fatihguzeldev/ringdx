@@ -18,10 +18,7 @@ impl Probe {
 
         let renderer = &mut self.renderer;
         let factory = Factory::new(vec![AdapterDesc::new(301)]).map_err(js)?;
-        let device = Device::new(
-            factory.enum_adapter(0).map_err(js)?,
-            &CountedOcclusionProbe(renderer),
-        );
+        let device = Device::new(factory.enum_adapter(0).map_err(js)?, renderer);
         let context = device.immediate_context();
         let desc = Texture2DDesc {
             width: 256,
@@ -242,10 +239,7 @@ impl Probe {
         };
         let renderer = &mut self.renderer;
         let factory = Factory::new(vec![AdapterDesc::new(301)]).map_err(js)?;
-        let device = Device::new(
-            factory.enum_adapter(0).map_err(js)?,
-            &CountedOcclusionProbe(renderer),
-        );
+        let device = Device::new(factory.enum_adapter(0).map_err(js)?, renderer);
         let context = device.immediate_context();
         let desc = Texture3DDesc {
             width: 64,

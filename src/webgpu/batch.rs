@@ -131,6 +131,12 @@ impl Renderer {
     }
 
     pub fn flush(&mut self) -> Result<()> {
+        self.flush_pending_draws()?;
+        self.queue.submit_annotations();
+        Ok(())
+    }
+
+    pub(super) fn flush_pending_draws(&mut self) -> Result<()> {
         self.live()?;
         self.flush_compute();
         self.flush_modern();

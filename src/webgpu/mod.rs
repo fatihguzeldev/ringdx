@@ -1492,22 +1492,19 @@ impl Render for Renderer {
     fn annotate_commands(&mut self, annotation: &crate::graphics::CommandAnnotation) -> Result<()> {
         use crate::graphics::CommandAnnotation;
 
-        self.flush()?;
-        let mut encoder = self.device.create_command_encoder(&Default::default());
+        self.flush_pending_draws()?;
         // Guest ranges can outlive a WebGPU encoder. Encode their endpoints as
         // timeline markers so every encoder finishes with a balanced group stack.
         let (kind, label, value) = match annotation {
             CommandAnnotation::Begin { label, value } => ("begin", label, value),
             CommandAnnotation::Marker { label, value } => ("marker", label, value),
             CommandAnnotation::End => {
-                encoder.insert_debug_marker("D3D11 end");
-                self.queue.submit([encoder.finish()]);
+                self.queue.record_annotation(&self.device, "D3D11 end");
                 return Ok(());
             }
         };
         let label = label.replace("#d", &value.to_string());
-        encoder.insert_debug_marker(&format!("D3D11 {kind} {label} ({value})"));
-        self.queue.submit([encoder.finish()]);
+        self.queue.record_annotation(&self.device, &format!("D3D11 {kind} {label} ({value})"));
         Ok(())
     }
     fn compact(&mut self) -> Result<()> {

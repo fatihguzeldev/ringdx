@@ -1,5 +1,8 @@
 use crate::graphics::BlitCompletion;
-use std::{cell::Cell, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
 
 /// The render and compositor paths share one checkpoint for each submitted queue prefix.
 #[derive(Clone)]
@@ -8,6 +11,7 @@ pub(super) struct Queue(Rc<State>);
 struct State {
     raw: wgpu::Queue,
     checkpoint: Cell<Option<BlitCompletion>>,
+    annotations: RefCell<Option<wgpu::CommandEncoder>>,
 }
 
 impl Queue {
@@ -15,6 +19,7 @@ impl Queue {
         Self(Rc::new(State {
             raw,
             checkpoint: Cell::default(),
+            annotations: RefCell::default(),
         }))
     }
 
@@ -30,13 +35,33 @@ impl Queue {
         receipt
     }
 
+    pub(super) fn record_annotation(&self, device: &wgpu::Device, label: &str) {
+        let mut annotations = self.0.annotations.borrow_mut();
+        let encoder = annotations.get_or_insert_with(|| {
+            let _ = self.0.checkpoint.take();
+            device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("Direct3D command annotations"),
+            })
+        });
+        encoder.insert_debug_marker(label);
+    }
+
+    pub(super) fn submit_annotations(&self) {
+        let annotations = self.0.annotations.take();
+        if let Some(encoder) = annotations {
+            self.0.raw.submit([encoder.finish()]);
+        }
+    }
+
     pub(super) fn submit(&self, buffers: impl IntoIterator<Item = wgpu::CommandBuffer>) {
         let _ = self.0.checkpoint.take();
-        self.0.raw.submit(buffers);
+        let annotations = self.0.annotations.take().map(wgpu::CommandEncoder::finish);
+        self.0.raw.submit(annotations.into_iter().chain(buffers));
     }
 
     pub(super) fn write_buffer(&self, buffer: &wgpu::Buffer, offset: u64, data: &[u8]) {
         let _ = self.0.checkpoint.take();
+        self.submit_annotations();
         self.0.raw.write_buffer(buffer, offset, data);
     }
 
@@ -48,11 +73,13 @@ impl Queue {
         extent: wgpu::Extent3d,
     ) {
         let _ = self.0.checkpoint.take();
+        self.submit_annotations();
         self.0.raw.write_texture(texture, data, layout, extent);
     }
 
     pub(super) fn present(&self, frame: wgpu::SurfaceTexture) {
         let _ = self.0.checkpoint.take();
+        self.submit_annotations();
         self.0.raw.present(frame);
     }
 
@@ -61,6 +88,7 @@ impl Queue {
     }
 
     pub(super) fn on_submitted_work_done(&self, callback: impl FnOnce() + Send + 'static) {
+        self.submit_annotations();
         self.0.raw.on_submitted_work_done(callback);
     }
 }

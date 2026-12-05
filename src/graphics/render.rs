@@ -627,6 +627,15 @@ pub trait Renderer {
         false
     }
 
+    /// Start or poll a guest-requested image read without waiting for its completion.
+    fn try_synchronize_image(&mut self, image: &Image) -> Result<(), RenderError> {
+        if image.cpu_is_current() {
+            Ok(())
+        } else {
+            Err(RenderError::WouldBlock)
+        }
+    }
+
     /// Make the last GPU producer visible at an explicitly requested CPU read boundary.
     fn synchronize_image(
         &mut self,

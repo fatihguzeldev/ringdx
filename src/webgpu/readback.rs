@@ -1,5 +1,5 @@
 use super::{Renderer, Result, depth, image};
-use crate::graphics::{DeviceLoss, Image, PixelFormat, RenderError};
+use crate::graphics::{DeviceLoss, Image, PixelFormat, RenderError, TypedFormat};
 
 pub(super) type QueryReadback<T> = Box<dyn FnOnce(Result<T>) + Send>;
 
@@ -48,6 +48,45 @@ impl MapTransfer {
     }
 }
 
+pub(super) struct ImageReadback {
+    map: MapTransfer,
+    revision: u64,
+    layout: PixelLayout,
+}
+
+enum PixelLayout {
+    Blocks {
+        row: u32,
+        pitch: u32,
+        rows: u32,
+    },
+    Linear {
+        row: u32,
+        pitch: u32,
+        depth_size: u64,
+        stencil_pitch: u32,
+        packed16: Option<TypedFormat>,
+        rgb32: bool,
+        separate_stencil: bool,
+    },
+}
+
+impl ImageReadback {
+    pub(super) fn blocks(
+        buffer: wgpu::Buffer,
+        revision: u64,
+        row: u32,
+        pitch: u32,
+        rows: u32,
+    ) -> Self {
+        Self {
+            map: MapTransfer::new(buffer),
+            revision,
+            layout: PixelLayout::Blocks { row, pitch, rows },
+        }
+    }
+}
+
 impl Renderer {
     pub(super) fn query_snapshot<const N: usize, T: 'static>(
         &self,
@@ -89,6 +128,30 @@ impl Renderer {
     }
 
     pub async fn readback(&mut self, image: &Image) -> Result<()> {
+        if let Some(mut pending) = self.image_readback(image)? {
+            pending.map.wait(&self.device_loss).await?;
+            self.finish_image_readback(image, pending)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn poll_image_readback(&mut self, image: &Image) -> Result<()> {
+        let Some(mut pending) = self.image_readback(image)? else {
+            return Ok(());
+        };
+        if pending.map.poll()? {
+            return self.finish_image_readback(image, pending);
+        }
+        let reads = &mut self.image_readbacks;
+        if reads.len() == reads.capacity() {
+            reads.retain(|_, (owner, _)| owner.is_live());
+            reads.try_reserve(1).map_err(|_| RenderError::OutOfMemory)?;
+        }
+        reads.insert(image.id(), (image.downgrade(), pending));
+        Err(RenderError::WouldBlock)
+    }
+
+    fn image_readback(&mut self, image: &Image) -> Result<Option<ImageReadback>> {
         self.live()?;
         if image.format().is_depth() && image.sample_count() != 1 {
             return Err(RenderError::Unsupported);
@@ -96,12 +159,24 @@ impl Renderer {
         if image.leased() {
             return Err(RenderError::WouldBlock);
         }
+        let pending = self.image_readbacks.remove(&image.id());
         if image.cpu_is_current() {
-            return Ok(());
+            return Ok(None);
+        }
+        if let Some((owner, pending)) = pending
+            && owner.same_interpretation(image)
+            && pending.revision == image.revision()
+        {
+            return Ok(Some(pending));
         }
         if super::blocks::supported(image.format()) {
-            return self.read_block_surface(image).await;
+            self.queue_block_readback(image).map(Some)
+        } else {
+            self.queue_image_readback(image).map(Some)
         }
+    }
+
+    fn queue_image_readback(&mut self, image: &Image) -> Result<ImageReadback> {
         let gpu = self.gpu(image)?;
         self.flush()?;
         let revision = image.revision();
@@ -178,19 +253,65 @@ impl Renderer {
             );
         }
         self.queue.submit([encoder.finish()]);
-        let (done, wait) = futures_channel::oneshot::channel();
-        buffer
-            .slice(..)
-            .map_async(wgpu::MapMode::Read, move |result| {
-                let _ = done.send(result);
-            });
-        wait.await
-            .map_err(|_| RenderError::DeviceLost)?
-            .map_err(|_| RenderError::DeviceLost)?;
-        let bytes = buffer
-            .slice(..)
-            .get_mapped_range()
-            .map_err(|_| RenderError::DeviceLost)?;
+        Ok(ImageReadback {
+            map: MapTransfer::new(buffer),
+            revision,
+            layout: PixelLayout::Linear {
+                row,
+                pitch,
+                depth_size,
+                stencil_pitch,
+                packed16,
+                rgb32,
+                separate_stencil,
+            },
+        })
+    }
+
+    fn finish_image_readback(&mut self, image: &Image, pending: ImageReadback) -> Result<()> {
+        self.live()?;
+        if image.leased() || image.revision() != pending.revision {
+            return Err(RenderError::WouldBlock);
+        }
+        let bytes = pending
+            .map
+            .read(|bytes| pending.layout.decode(image, bytes))?;
+        if !image.accept_readback(pending.revision, bytes) {
+            return Err(RenderError::WouldBlock);
+        }
+        self.stats.readbacks += 1;
+        Ok(())
+    }
+}
+
+impl PixelLayout {
+    fn decode(self, image: &Image, bytes: &[u8]) -> Result<Vec<u8>> {
+        let Self::Linear {
+            row,
+            pitch,
+            depth_size,
+            stencil_pitch,
+            packed16,
+            rgb32,
+            separate_stencil,
+        } = self
+        else {
+            let Self::Blocks { row, pitch, rows } = self else {
+                unreachable!()
+            };
+            let length = image.pitch() as usize * rows as usize;
+            let mut raw = Vec::new();
+            raw.try_reserve_exact(length)
+                .map_err(|_| RenderError::OutOfMemory)?;
+            raw.resize(length, 0);
+            for (source, dest) in bytes
+                .chunks_exact(pitch as usize)
+                .zip(raw.chunks_exact_mut(image.pitch() as usize))
+            {
+                dest[..row as usize].copy_from_slice(&source[..row as usize]);
+            }
+            return Ok(raw);
+        };
         let length = image.pitch() as usize * image.height() as usize;
         let mut native = Vec::new();
         native
@@ -279,13 +400,6 @@ impl Renderer {
                 dst[..row as usize].copy_from_slice(&src[..row as usize]);
             }
         }
-        drop(bytes);
-        buffer.unmap();
-        self.live()?;
-        if !image.accept_readback(revision, native) {
-            return Err(RenderError::WouldBlock);
-        }
-        self.stats.readbacks += 1;
-        Ok(())
+        Ok(native)
     }
 }

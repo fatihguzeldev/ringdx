@@ -146,6 +146,7 @@ pub struct Renderer {
     colors: HashMap<[u32; 4], wgpu::BindGroup>,
     bump_colors: HashMap<([u32; 4], [u32; 8]), wgpu::BindGroup>,
     images: HashMap<u64, Rc<Resident>>,
+    image_readbacks: HashMap<u64, (crate::graphics::WeakImage, readback::ImageReadback)>,
     block_surfaces: blocks::Cache,
     pipelines: pipeline::PipelineCache,
     indexed: indexed::Cache,
@@ -332,6 +333,7 @@ impl Renderer {
             colors: Default::default(),
             bump_colors: Default::default(),
             images: HashMap::new(),
+            image_readbacks: HashMap::new(),
             block_surfaces: Default::default(),
             pipelines: Default::default(),
             batch: None,
@@ -1490,6 +1492,9 @@ impl Render for Renderer {
             Err(RenderError::Unsupported)
         }
     }
+    fn try_synchronize_image(&mut self, image: &Image) -> Result<()> {
+        self.poll_image_readback(image)
+    }
     async fn synchronize_image(&mut self, image: &Image) -> Result<()> {
         self.readback(image).await
     }
@@ -1527,6 +1532,7 @@ impl Render for Renderer {
         self.prepared_slots = Default::default();
         self.modern.trim_uniform_bindings();
         self.modern.trim_buffer_target_scratch();
+        self.image_readbacks.retain(|_, (owner, _)| owner.is_live());
         self.compact()
     }
     fn write_depth_plane(

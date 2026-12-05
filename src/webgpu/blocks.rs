@@ -438,7 +438,10 @@ impl Renderer {
         Ok(())
     }
 
-    pub(super) async fn read_block_surface(&mut self, image: &Image) -> Result<()> {
+    pub(super) fn queue_block_readback(
+        &mut self,
+        image: &Image,
+    ) -> Result<super::readback::ImageReadback> {
         let surface = self
             .block_surfaces
             .current(image)
@@ -473,38 +476,13 @@ impl Renderer {
             extent,
         );
         self.queue.submit([encoder.finish()]);
-        let (done, wait) = futures_channel::oneshot::channel();
-        buffer
-            .slice(..)
-            .map_async(wgpu::MapMode::Read, move |result| {
-                let _ = done.send(result);
-            });
-        wait.await
-            .map_err(|_| RenderError::DeviceLost)?
-            .map_err(|_| RenderError::DeviceLost)?;
-        let bytes = buffer
-            .slice(..)
-            .get_mapped_range()
-            .map_err(|_| RenderError::DeviceLost)?;
-        let length = image.pitch() as usize * extent.height as usize;
-        let mut raw = Vec::new();
-        raw.try_reserve_exact(length)
-            .map_err(|_| RenderError::OutOfMemory)?;
-        raw.resize(length, 0);
-        for (source, dest) in bytes
-            .chunks_exact(pitch as usize)
-            .zip(raw.chunks_exact_mut(image.pitch() as usize))
-        {
-            dest[..row_bytes as usize].copy_from_slice(&source[..row_bytes as usize]);
-        }
-        drop(bytes);
-        buffer.unmap();
-        self.live()?;
-        if !image.accept_readback(revision, raw) {
-            return Err(RenderError::WouldBlock);
-        }
-        self.stats.readbacks += 1;
-        Ok(())
+        Ok(super::readback::ImageReadback::blocks(
+            buffer,
+            revision,
+            row_bytes,
+            pitch,
+            extent.height,
+        ))
     }
 }
 

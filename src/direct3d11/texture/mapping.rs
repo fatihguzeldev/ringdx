@@ -4,7 +4,7 @@ use super::{
 };
 use crate::{
     direct3d11::MapMode,
-    graphics::{Image, ImageMapping, PixelFormat, Renderer, VideoFormat},
+    graphics::{Image, ImageMapping, PixelFormat, RenderError, Renderer, VideoFormat},
 };
 
 pub struct TextureMapping {
@@ -211,6 +211,34 @@ impl TextureMapping {
 }
 
 impl ImmediateContext {
+    async fn synchronize_map_images<'a>(
+        &self,
+        renderer: &mut impl Renderer,
+        images: impl Iterator<Item = &'a Image>,
+        do_not_wait: bool,
+    ) -> Result<()> {
+        let mut pending = false;
+        for image in images.filter(|image| !image.cpu_is_current()) {
+            if do_not_wait {
+                match renderer.try_synchronize_image(image) {
+                    Err(RenderError::WouldBlock) => pending = true,
+                    result => result.map_err(|error| self.0.render_error(error))?,
+                }
+            } else {
+                renderer
+                    .synchronize_image(image)
+                    .await
+                    .map_err(|error| self.0.render_error(error))?;
+                self.0.dxgi_device().check_live()?;
+            }
+        }
+        if pending {
+            Err(Error::WAS_STILL_DRAWING)
+        } else {
+            Ok(())
+        }
+    }
+
     pub async fn map_texture_3d(
         &self,
         renderer: &mut impl Renderer,
@@ -251,16 +279,8 @@ impl ImmediateContext {
         if discard {
             self.flush(renderer)?;
         } else {
-            for image in images.iter().filter(|image| !image.cpu_is_current()) {
-                if do_not_wait {
-                    return Err(Error::WAS_STILL_DRAWING);
-                }
-                renderer
-                    .synchronize_image(image)
-                    .await
-                    .map_err(|error| self.0.render_error(error))?;
-                self.0.dxgi_device().check_live()?;
-            }
+            self.synchronize_map_images(renderer, images.iter(), do_not_wait)
+                .await?;
         }
         let ([row_pitch, slice_pitch], length) = volume_layout(images)?;
         let mut bytes = Vec::new();
@@ -331,15 +351,9 @@ impl ImmediateContext {
         let discard = mode == MapMode::WriteDiscard;
         if discard {
             self.flush(renderer)?;
-        } else if !image.cpu_is_current() {
-            if do_not_wait {
-                return Err(Error::WAS_STILL_DRAWING);
-            }
-            renderer
-                .synchronize_image(image)
-                .await
-                .map_err(|error| self.0.render_error(error))?;
-            self.0.dxgi_device().check_live()?;
+        } else {
+            self.synchronize_map_images(renderer, std::iter::once(image), do_not_wait)
+                .await?;
         }
         let mut native = image
             .lock_region(image.bounds(), discard)
@@ -384,16 +398,8 @@ impl ImmediateContext {
         if discard {
             self.flush(renderer)?;
         } else {
-            for plane in indices().map(image).filter(|image| !image.cpu_is_current()) {
-                if do_not_wait {
-                    return Err(Error::WAS_STILL_DRAWING);
-                }
-                renderer
-                    .synchronize_image(plane)
-                    .await
-                    .map_err(|err| self.0.render_error(err))?;
-                self.0.dxgi_device().check_live()?;
-            }
+            self.synchronize_map_images(renderer, indices().map(image), do_not_wait)
+                .await?;
         }
         let width = (owned.desc.width >> mip).max(1);
         let height = (owned.desc.height >> mip).max(1);

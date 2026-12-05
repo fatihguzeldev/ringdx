@@ -821,7 +821,7 @@ impl ImmediateContext {
         }
         // Resident GPU uploads and earlier shader reads must retire in command order.
         self.flush(renderer)?;
-        if !image.cpu_is_current() {
+        if image.tiled_resource().is_some() || !image.cpu_is_current() {
             let width = region.right - region.left;
             let height = region.bottom - region.top;
             let source = rows.image(width, height, image.format())?;

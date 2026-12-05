@@ -30,6 +30,7 @@ mod software;
 mod static_vertices;
 mod stream;
 mod tessellation;
+mod tiled;
 mod typed;
 mod unordered_clear;
 mod video;
@@ -1286,6 +1287,14 @@ impl Render for Renderer {
         )
     }
 
+    fn copy_tile_buffers(
+        &mut self,
+        copies: &[crate::graphics::tiled::TileBufferCopy],
+        predicate: Option<&crate::graphics::modern::Predicate>,
+    ) -> Result<()> {
+        self.copy_backing_page_buffers(copies, predicate)
+    }
+
     async fn synchronize_modern_buffer(
         &mut self,
         memory: &crate::graphics::modern::BufferMemory,
@@ -1685,7 +1694,13 @@ impl Render for Renderer {
                 region,
                 dest,
                 origin,
-            } => self.copy_texture_predicated((source, region), (dest, origin), predicate),
+            } => {
+                if source.tiled_resource().is_some() || dest.tiled_resource().is_some() {
+                    self.copy_tiled_image((source, region), (dest, origin), Some(predicate))
+                } else {
+                    self.copy_texture_predicated((source, region), (dest, origin), predicate)
+                }
+            }
             TextureMutation::GenerateMip {
                 source,
                 adjacent,

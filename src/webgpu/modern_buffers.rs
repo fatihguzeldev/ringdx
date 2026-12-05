@@ -2,8 +2,9 @@ use super::{Renderer, Result, predication::Arguments};
 use crate::graphics::{
     RenderError,
     modern::{BufferMemory, Predicate, WeakBufferMemory},
+    tiled::{TILE_BYTES, TileBufferCopy},
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use wgpu::util::DeviceExt;
 
 #[derive(Default)]
@@ -224,6 +225,43 @@ impl Renderer {
         {
             return Ok(());
         }
+        if let Some(tiles) = memory.tiled_resource() {
+            self.flush()?;
+            let mut encoder = self
+                .device
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                    label: Some("Direct3D clear tiled buffer"),
+                });
+            let mut written = HashMap::new();
+            let mut offset = range.start;
+            while offset < range.end {
+                let start = offset % TILE_BYTES;
+                let size = (TILE_BYTES - start).min(range.end - offset);
+                if let Some(page) = tiles.page(offset / TILE_BYTES) {
+                    let buffer = self.realize_buffer_memory(&page)?;
+                    let mut words = [0; 4];
+                    words[..pattern.len()].copy_from_slice(pattern);
+                    let phase = ((offset & !3) - (range.start & !3)) as usize / 4 % pattern.len();
+                    words[..pattern.len()].rotate_left(phase);
+                    self.encode_buffer_clear(
+                        &mut encoder,
+                        &buffer,
+                        start..start + size,
+                        &words[..pattern.len()],
+                        predicate,
+                    )?;
+                    written.insert(page.id(), page);
+                }
+                offset += size;
+            }
+            if !written.is_empty() {
+                self.queue.submit([encoder.finish()]);
+                for page in written.values() {
+                    self.mark_buffer_memory_written(page);
+                }
+            }
+            return Ok(());
+        }
         let target = self.realize_buffer_memory(memory)?;
         self.flush()?;
         let mut encoder = self.device.create_command_encoder(&Default::default());
@@ -366,6 +404,14 @@ impl Renderer {
         if size == 0 {
             return Ok(());
         }
+        if source.tiled_resource().is_some() || dest.tiled_resource().is_some() {
+            return self.copy_tiled_buffer_range(
+                (source, source_offset),
+                (dest, dest_offset),
+                size,
+                predicate,
+            );
+        }
         let source_buffer = self.realize_buffer_memory(source)?;
         let dest_buffer = self.realize_buffer_memory(dest)?;
         self.flush()?;
@@ -396,6 +442,157 @@ impl Renderer {
             self.set_buffer_revision(dest, revision);
         } else {
             self.mark_buffer_memory_written(dest);
+        }
+        Ok(())
+    }
+
+    fn copy_tiled_buffer_range(
+        &mut self,
+        (source, source_start): (&BufferMemory, u32),
+        (destination, destination_start): (&BufferMemory, u32),
+        size: u32,
+        predicate: Option<&Predicate>,
+    ) -> Result<()> {
+        let mut copies = Vec::new();
+        let zero = BufferMemory::zeroed(TILE_BYTES);
+        let mut copied = 0;
+        while copied < size {
+            let from = source_start + copied;
+            let to = destination_start + copied;
+            let mut bytes = size - copied;
+            let (destination, destination_offset) =
+                if let Some(tiles) = destination.tiled_resource() {
+                    let offset = to % TILE_BYTES;
+                    bytes = bytes.min(TILE_BYTES - offset);
+                    (tiles.page(to / TILE_BYTES), offset)
+                } else {
+                    (Some(destination.clone()), to)
+                };
+            let (source, source_offset) = if let Some(tiles) = source.tiled_resource() {
+                let offset = from % TILE_BYTES;
+                bytes = bytes.min(TILE_BYTES - offset);
+                (
+                    tiles
+                        .page(from / TILE_BYTES)
+                        .unwrap_or_else(|| zero.clone()),
+                    offset,
+                )
+            } else {
+                (source.clone(), from)
+            };
+            if let Some(destination) = destination {
+                copies
+                    .try_reserve(1)
+                    .map_err(|_| RenderError::OutOfMemory)?;
+                copies.push(TileBufferCopy {
+                    source,
+                    destination,
+                    source_offset,
+                    destination_offset,
+                    size: bytes,
+                });
+            }
+            copied += bytes;
+        }
+        self.copy_backing_page_buffers(&copies, predicate)
+    }
+
+    pub(super) fn copy_backing_page_buffers(
+        &mut self,
+        copies: &[TileBufferCopy],
+        predicate: Option<&Predicate>,
+    ) -> Result<()> {
+        if copies.is_empty()
+            || matches!(predicate.and_then(Predicate::known_passes), Some(Ok(false)))
+        {
+            return Ok(());
+        }
+        if let Some(check) = predicate.and_then(Predicate::known_passes) {
+            check?;
+        }
+        let mut prepared = Vec::new();
+        prepared
+            .try_reserve_exact(copies.len())
+            .map_err(|_| RenderError::OutOfMemory)?;
+        for copy in copies {
+            if copy
+                .source_offset
+                .checked_add(copy.size)
+                .is_none_or(|end| end > copy.source.size())
+                || copy
+                    .destination_offset
+                    .checked_add(copy.size)
+                    .is_none_or(|end| end > copy.destination.size())
+                || copy.source.tiled_resource().is_some()
+                || copy.destination.tiled_resource().is_some()
+            {
+                return Err(RenderError::InvalidCall);
+            }
+            if copy.size != 0
+                && (copy.source.id() != copy.destination.id()
+                    || copy.source_offset != copy.destination_offset)
+            {
+                let source = self.realize_buffer_memory(&copy.source)?;
+                let destination = self.realize_buffer_memory(&copy.destination)?;
+                prepared.push((copy, source, destination));
+            }
+        }
+        if prepared.is_empty() {
+            return Ok(());
+        }
+        self.flush()?;
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("Direct3D tiled buffer transfer"),
+            });
+        for (copy, source, destination) in &prepared {
+            let mut input = (source, copy.source_offset);
+            let scratch;
+            if copy.source.id() == copy.destination.id() {
+                scratch = self.device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("Direct3D overlapping physical tile copy"),
+                    size: u64::from(copy.size).next_multiple_of(4),
+                    usage: wgpu::BufferUsages::STORAGE
+                        | wgpu::BufferUsages::COPY_SRC
+                        | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                });
+                self.encode_unaligned_buffer_copy(
+                    &mut encoder,
+                    input,
+                    (&scratch, 0),
+                    copy.size,
+                    None,
+                )?;
+                input = (&scratch, 0);
+            }
+            if predicate.is_none()
+                && (input.1 | copy.destination_offset | copy.size).is_multiple_of(4)
+            {
+                encoder.copy_buffer_to_buffer(
+                    input.0,
+                    u64::from(input.1),
+                    destination,
+                    u64::from(copy.destination_offset),
+                    u64::from(copy.size),
+                );
+            } else {
+                self.encode_unaligned_buffer_copy(
+                    &mut encoder,
+                    input,
+                    (destination, copy.destination_offset),
+                    copy.size,
+                    predicate,
+                )?;
+            }
+        }
+        self.queue.submit([encoder.finish()]);
+        let mut written = HashSet::new();
+        for (copy, _, _) in prepared {
+            if written.insert(copy.destination.id()) {
+                self.mark_buffer_memory_written(&copy.destination);
+            }
         }
         Ok(())
     }

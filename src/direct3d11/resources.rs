@@ -509,6 +509,9 @@ impl ImmediateContext {
         if buffer.1.is_mapped() {
             return Err(Error::INVALID_CALL);
         }
+        if buffer.1.memory.tiled_resource().is_some() {
+            return self.apply_update_region(renderer, buffer, 0, replacement);
+        }
         let Some(predicate) = self.active_predication()? else {
             return self.apply_update(buffer, replacement);
         };
@@ -530,6 +533,9 @@ impl ImmediateContext {
     pub(super) fn apply_update(&self, buffer: &Buffer, replacement: Rc<[u8]>) -> Result<()> {
         if buffer.1.is_mapped() {
             return Err(Error::INVALID_CALL);
+        }
+        if buffer.1.memory.tiled_resource().is_some() || buffer.1.memory.tile_pool().is_some() {
+            return Err(Error::INVALID_ARGUMENT);
         }
         self.replace_buffer_bytes(buffer, replacement);
         Ok(())
@@ -683,6 +689,7 @@ impl ImmediateContext {
             }
         }
         if predicate.is_none()
+            && dst.1.memory.tiled_resource().is_none()
             && let Some(source) = src.1.memory.cpu_contents()
         {
             if dst_offset == 0 && size == dst.desc().byte_width && size == src.desc().byte_width {

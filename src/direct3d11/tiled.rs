@@ -5,7 +5,7 @@ use super::{
 use crate::graphics::{
     Renderer,
     modern::{BufferMemory, Predicate, TextureDimension},
-    tiled::{TILE_BYTES, TileImage, TileIndices, TileLayout, TileMemory, TilePool},
+    tiled::{TILE_BYTES, TileBufferCopy, TileImage, TileIndices, TileLayout, TileMemory, TilePool},
 };
 use std::rc::Rc;
 
@@ -461,24 +461,37 @@ impl ImmediateContext {
                 let tiles = indices(&memory, *start, *region, false)?;
                 let linear = &buffer.1.memory;
                 let zero = BufferMemory::zeroed(TILE_BYTES);
+                let mut copies = Vec::new();
+                copies
+                    .try_reserve_exact(tiles.len())
+                    .map_err(|_| Error::OUT_OF_MEMORY)?;
                 for (index, tile) in tiles.enumerate() {
                     let offset = u32::try_from(*buffer_offset + tile_bytes(index)?)
                         .map_err(|_| Error::INVALID_ARGUMENT)?;
-                    let (source, destination) = match direction {
-                        TileCopyDirection::BufferToTiles => {
-                            let Some(page) = memory.page(tile) else {
-                                continue;
-                            };
-                            ((linear.clone(), offset), (page, 0))
-                        }
-                        TileCopyDirection::TilesToBuffer => (
-                            (memory.page(tile).unwrap_or_else(|| zero.clone()), 0),
-                            (linear.clone(), offset),
-                        ),
-                    };
-                    copy_tile(renderer, source, destination, predicate.as_ref())
-                        .map_err(|e| self.0.render_error(e))?;
+                    let ((source, source_offset), (destination, destination_offset)) =
+                        match direction {
+                            TileCopyDirection::BufferToTiles => {
+                                let Some(page) = memory.page(tile) else {
+                                    continue;
+                                };
+                                ((linear.clone(), offset), (page, 0))
+                            }
+                            TileCopyDirection::TilesToBuffer => (
+                                (memory.page(tile).unwrap_or_else(|| zero.clone()), 0),
+                                (linear.clone(), offset),
+                            ),
+                        };
+                    copies.push(TileBufferCopy {
+                        source,
+                        source_offset,
+                        destination,
+                        destination_offset,
+                        size: TILE_BYTES,
+                    });
                 }
+                renderer
+                    .copy_tile_buffers(&copies, predicate.as_ref())
+                    .map_err(|e| self.0.render_error(e))?;
                 if *direction == TileCopyDirection::TilesToBuffer {
                     self.context_state().buffer_updated(&buffer.1);
                 }
@@ -492,7 +505,12 @@ impl ImmediateContext {
             } => {
                 let memory = check_tiled_resource(&self.0, resource)?;
                 let mut tiles = indices(&memory, *start, *region, false)?;
+                let mut copies = Vec::new();
+                copies
+                    .try_reserve_exact(16)
+                    .map_err(|_| Error::OUT_OF_MEMORY)?;
                 for chunk in data.chunks((16 * TILE_BYTES) as usize) {
+                    copies.clear();
                     let source = BufferMemory::new(Rc::from(chunk));
                     for (index, tile) in tiles
                         .by_ref()
@@ -500,15 +518,18 @@ impl ImmediateContext {
                         .enumerate()
                     {
                         if let Some(page) = memory.page(tile) {
-                            copy_tile(
-                                renderer,
-                                (source.clone(), index as u32 * TILE_BYTES),
-                                (page, 0),
-                                predicate.as_ref(),
-                            )
-                            .map_err(|e| self.0.render_error(e))?;
+                            copies.push(TileBufferCopy {
+                                source: source.clone(),
+                                source_offset: index as u32 * TILE_BYTES,
+                                destination: page,
+                                destination_offset: 0,
+                                size: TILE_BYTES,
+                            });
                         }
                     }
+                    renderer
+                        .copy_tile_buffers(&copies, predicate.as_ref())
+                        .map_err(|e| self.0.render_error(e))?;
                 }
             }
             TileCommand::ResizePool { pool, bytes } => {
@@ -533,31 +554,5 @@ fn known_mapping_predicate(predicate: Option<&Predicate>) -> Result<bool> {
             .ok_or(Error::UNSUPPORTED)?
             .map_err(|_| Error::DEVICE_REMOVED),
         None => Ok(true),
-    }
-}
-
-fn copy_tile(
-    renderer: &mut impl Renderer,
-    (source, source_offset): (BufferMemory, u32),
-    (destination, destination_offset): (BufferMemory, u32),
-    predicate: Option<&Predicate>,
-) -> std::result::Result<(), crate::graphics::RenderError> {
-    if let Some(predicate) = predicate {
-        renderer.copy_modern_buffer_predicated(
-            &source,
-            source_offset,
-            &destination,
-            destination_offset,
-            TILE_BYTES,
-            predicate,
-        )
-    } else {
-        renderer.copy_modern_buffer(
-            &source,
-            source_offset,
-            &destination,
-            destination_offset,
-            TILE_BYTES,
-        )
     }
 }

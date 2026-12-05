@@ -1,0 +1,277 @@
+use super::{Renderer, Resident, Result};
+use crate::graphics::{
+    Image, Rect, RenderError,
+    modern::{BufferMemory, Predicate},
+    tiled::{TILE_BYTES, TileBufferCopy, TileImage},
+};
+use std::{collections::HashMap, rc::Rc};
+
+enum Endpoint {
+    Tiled(TileImage),
+    Dense(Rc<Resident>),
+}
+
+enum Row {
+    Page {
+        memory: Option<BufferMemory>,
+        offset: u32,
+    },
+    Texture {
+        texture: wgpu::Texture,
+        origin: wgpu::Origin3d,
+    },
+}
+
+impl Endpoint {
+    fn row(&self, [x, y]: [u32; 2], max_width: u32) -> Result<(Row, u32)> {
+        match self {
+            Self::Tiled(image) => {
+                let (tile, offset, width) = image
+                    .memory
+                    .layout()
+                    .row_span(image.subresource, [x, y, image.z])
+                    .ok_or(RenderError::InvalidCall)?;
+                Ok((
+                    Row::Page {
+                        memory: image.memory.page(tile),
+                        offset,
+                    },
+                    width.min(max_width),
+                ))
+            }
+            Self::Dense(image) => Ok((
+                Row::Texture {
+                    texture: image.gpu.texture.clone(),
+                    origin: wgpu::Origin3d { x, y, z: 0 },
+                },
+                max_width,
+            )),
+        }
+    }
+}
+
+impl Renderer {
+    pub(super) fn copy_tiled_image(
+        &mut self,
+        (source, region): (&Image, Rect),
+        (destination, origin): (&Image, [u32; 2]),
+        predicate: Option<&Predicate>,
+    ) -> Result<()> {
+        let width = region
+            .right
+            .checked_sub(region.left)
+            .ok_or(RenderError::InvalidCall)?;
+        let height = region
+            .bottom
+            .checked_sub(region.top)
+            .ok_or(RenderError::InvalidCall)?;
+        let format = source.format();
+        let block = format.block_extent();
+        let bytes = format.block_bytes();
+        if width == 0
+            || height == 0
+            || region.right > source.width()
+            || region.bottom > source.height()
+            || origin[0]
+                .checked_add(width)
+                .is_none_or(|end| end > destination.width())
+            || origin[1]
+                .checked_add(height)
+                .is_none_or(|end| end > destination.height())
+            || ![region.left, region.top, origin[0], origin[1]]
+                .into_iter()
+                .all(|v| v.is_multiple_of(block))
+        {
+            return Err(RenderError::InvalidCall);
+        }
+        if source.sample_count() != 1
+            || destination.sample_count() != 1
+            || format != destination.format()
+            || format.attachment_depth()
+        {
+            return Err(RenderError::Unsupported);
+        }
+        let predicate = match predicate.and_then(Predicate::known_passes) {
+            Some(Ok(false)) => return Ok(()),
+            Some(Err(error)) => return Err(error),
+            Some(Ok(true)) => None,
+            None => predicate,
+        };
+        let input = self.tiled_endpoint(source, false, bytes)?;
+        let output = self.tiled_endpoint(
+            destination,
+            predicate.is_none()
+                && origin == [0, 0]
+                && width == destination.width()
+                && height == destination.height(),
+            bytes,
+        )?;
+        self.flush()?;
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("Direct3D tiled texture transfer"),
+            });
+        let zero = BufferMemory::zeroed(TILE_BYTES);
+        let mut written = HashMap::new();
+        let mut tile_copies = Vec::new();
+        let mut scratch = None;
+        for y in (0..height).step_by(block as usize) {
+            let mut x = 0;
+            while x < width {
+                let (from, from_width) = input.row([region.left + x, region.top + y], width - x)?;
+                let (to, to_width) = output.row([origin[0] + x, origin[1] + y], width - x)?;
+                let row_width = from_width.min(to_width);
+                let texture_extent = wgpu::Extent3d {
+                    width: row_width.next_multiple_of(block),
+                    height: block,
+                    depth_or_array_layers: 1,
+                };
+                let copy_bytes = row_width.div_ceil(block) * bytes;
+                match (from, to) {
+                    (_, Row::Page { memory: None, .. }) => {}
+                    (
+                        Row::Page { memory, offset },
+                        Row::Page {
+                            memory: Some(destination),
+                            offset: to,
+                        },
+                    ) => {
+                        tile_copies
+                            .try_reserve(1)
+                            .map_err(|_| RenderError::OutOfMemory)?;
+                        tile_copies.push(TileBufferCopy {
+                            source: memory.unwrap_or_else(|| zero.clone()),
+                            source_offset: offset,
+                            destination,
+                            destination_offset: to,
+                            size: copy_bytes,
+                        });
+                    }
+                    (Row::Page { memory, offset }, Row::Texture { texture, origin }) => {
+                        let source =
+                            self.realize_buffer_memory(&memory.unwrap_or_else(|| zero.clone()))?;
+                        if let Some(predicate) = predicate {
+                            let scratch = scratch.get_or_insert_with(|| self.tiled_copy_scratch());
+                            encoder.copy_texture_to_buffer(
+                                texture_info(&texture, origin),
+                                buffer_info(scratch, 0),
+                                texture_extent,
+                            );
+                            self.encode_unaligned_buffer_copy(
+                                &mut encoder,
+                                (&source, offset),
+                                (scratch, 0),
+                                copy_bytes,
+                                Some(predicate),
+                            )?;
+                            encoder.copy_buffer_to_texture(
+                                buffer_info(scratch, 0),
+                                texture_info(&texture, origin),
+                                texture_extent,
+                            );
+                        } else {
+                            encoder.copy_buffer_to_texture(
+                                buffer_info(&source, offset),
+                                texture_info(&texture, origin),
+                                texture_extent,
+                            );
+                        }
+                    }
+                    (
+                        Row::Texture { texture, origin },
+                        Row::Page {
+                            memory: Some(memory),
+                            offset,
+                        },
+                    ) => {
+                        let destination = self.realize_buffer_memory(&memory)?;
+                        if let Some(predicate) = predicate {
+                            let scratch = scratch.get_or_insert_with(|| self.tiled_copy_scratch());
+                            encoder.copy_texture_to_buffer(
+                                texture_info(&texture, origin),
+                                buffer_info(scratch, 0),
+                                texture_extent,
+                            );
+                            self.encode_unaligned_buffer_copy(
+                                &mut encoder,
+                                (scratch, 0),
+                                (&destination, offset),
+                                copy_bytes,
+                                Some(predicate),
+                            )?;
+                        } else {
+                            encoder.copy_texture_to_buffer(
+                                texture_info(&texture, origin),
+                                buffer_info(&destination, offset),
+                                texture_extent,
+                            );
+                        }
+                        written.insert(memory.id(), memory);
+                    }
+                    (Row::Texture { .. }, Row::Texture { .. }) => unreachable!(),
+                }
+                x += row_width;
+            }
+        }
+        if !written.is_empty() || matches!(output, Endpoint::Dense(_)) {
+            self.queue.submit([encoder.finish()]);
+            for memory in written.values() {
+                self.mark_buffer_memory_written(memory);
+            }
+            if matches!(output, Endpoint::Dense(_)) {
+                self.mark(destination);
+            }
+        }
+        self.copy_backing_page_buffers(&tile_copies, predicate)
+    }
+
+    fn tiled_endpoint(&mut self, image: &Image, overwrite: bool, bytes: u32) -> Result<Endpoint> {
+        if let Some(tile) = image.tiled_resource() {
+            return Ok(Endpoint::Tiled(tile.clone()));
+        }
+        let resident = self.realize(image, overwrite)?;
+        let format = resident.gpu.texture.format();
+        if format.block_copy_size(None) != Some(bytes)
+            || format.block_dimensions()
+                != (image.format().block_extent(), image.format().block_extent())
+        {
+            return Err(RenderError::Unsupported);
+        }
+        Ok(Endpoint::Dense(resident))
+    }
+
+    fn tiled_copy_scratch(&self) -> wgpu::Buffer {
+        self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("Direct3D predicated tile transfer scratch"),
+            size: u64::from(TILE_BYTES),
+            usage: wgpu::BufferUsages::COPY_DST
+                | wgpu::BufferUsages::COPY_SRC
+                | wgpu::BufferUsages::STORAGE,
+            mapped_at_creation: false,
+        })
+    }
+}
+
+fn texture_info(
+    texture: &wgpu::Texture,
+    origin: wgpu::Origin3d,
+) -> wgpu::TexelCopyTextureInfo<&wgpu::Texture> {
+    wgpu::TexelCopyTextureInfo {
+        texture,
+        origin,
+        mip_level: 0,
+        aspect: wgpu::TextureAspect::All,
+    }
+}
+
+fn buffer_info(buffer: &wgpu::Buffer, offset: u32) -> wgpu::TexelCopyBufferInfo<&wgpu::Buffer> {
+    wgpu::TexelCopyBufferInfo {
+        buffer,
+        layout: wgpu::TexelCopyBufferLayout {
+            offset: u64::from(offset),
+            bytes_per_row: None,
+            rows_per_image: None,
+        },
+    }
+}

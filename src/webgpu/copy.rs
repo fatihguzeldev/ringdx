@@ -59,6 +59,9 @@ impl Renderer {
         x: u32,
         y: u32,
     ) -> Result<()> {
+        if source.tiled_resource().is_some() || dest.tiled_resource().is_some() {
+            return self.copy_tiled_image((source, region), (dest, [x, y]), None);
+        }
         let multisampled = source.sample_count() != 1;
         let full_subresource = source.id() != dest.id()
             && region == super::full(source)

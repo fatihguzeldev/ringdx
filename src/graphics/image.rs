@@ -490,6 +490,7 @@ impl Image {
             return Err(ImageError::InvalidLayout);
         }
         storage.tiled = Some(Box::new(binding));
+        storage.cpu_current.set(false);
         Ok(())
     }
 

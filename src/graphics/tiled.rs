@@ -20,6 +20,14 @@ pub struct TileRegion {
     pub box_size: Option<[u32; 3]>,
 }
 
+pub struct TileBufferCopy {
+    pub source: super::modern::BufferMemory,
+    pub destination: super::modern::BufferMemory,
+    pub source_offset: u32,
+    pub destination_offset: u32,
+    pub size: u32,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct SubresourceTiling {
     pub size: [u32; 3],
@@ -292,6 +300,18 @@ impl TileLayout {
             base + index(tile, level.size),
             index(within, shape) * self.element_bytes,
         ))
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn row_span(&self, subresource: u32, xyz: [u32; 3]) -> Option<(u32, u32, u32)> {
+        let (_, level) = self.level(subresource)?;
+        let (tile, offset) = self.address(subresource, xyz)?;
+        let texels = if level.packed_byte_offset.is_some() {
+            (TILE_BYTES - offset) / self.element_bytes * self.block_extent
+        } else {
+            self.shape[0] - xyz[0] % self.shape[0]
+        };
+        Some((tile, offset, texels.min(level.extent[0] - xyz[0])))
     }
 
     fn level(&self, subresource: u32) -> Option<(u32, Level)> {

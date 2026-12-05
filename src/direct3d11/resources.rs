@@ -589,7 +589,10 @@ impl ImmediateContext {
         if buffer.1.is_mapped() {
             return Err(Error::INVALID_CALL);
         }
-        if mode != MapMode::WriteDiscard && buffer.1.memory.cpu_contents().is_none() {
+        if mode != MapMode::WriteDiscard
+            && buffer.1.memory.cpu_contents().is_none()
+            && !buffer.1.memory.is_initial_zero()
+        {
             renderer
                 .synchronize_modern_buffer(&buffer.1.memory)
                 .await

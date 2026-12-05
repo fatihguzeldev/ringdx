@@ -169,7 +169,10 @@ impl Probe {
         let completed = revision2_workload_time(clock)?;
         let reads = renderer.statistics().readbacks - before;
         if (host.label_reads.get() != 0) != host.markers || reads != u64::from(workload == 3) {
-            return Err(js("11.2 workload issued unexpected guest or GPU reads"));
+            return Err(js(format!(
+                "11.2 workload {workload} issued {} guest label reads and {reads} GPU readbacks",
+                host.label_reads.get()
+            )));
         }
         process.retire(&mut host);
         Ok(vec![

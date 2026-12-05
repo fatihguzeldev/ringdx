@@ -45,6 +45,7 @@ impl Interface {
             Self::BlendState1 => const { &[v(2)] },
             Self::RasterizerState => const { &[v(2)] },
             Self::RasterizerState1 => const { &[v(2)] },
+            Self::RasterizerState2 => const { &[v(2)] },
             Self::Resource => const { &[v(2), v(2), u(1)] },
             Self::Buffer => const { &[v(2)] },
             Self::Texture1D => const { &[v(2)] },
@@ -233,6 +234,24 @@ impl Interface {
             Self::DeviceContextState => const { &[] },
             Self::Device1 => const { &[v(2), h(3), h(3), h(3), h(8), h(4), h(5)] },
             Self::Device2 => const { &[v(2), h(3), v(8), h(5)] },
+            Self::Device3 => {
+                const {
+                    &[
+                        h(4),
+                        h(4),
+                        h(3),
+                        h(4),
+                        h(4),
+                        h(4),
+                        h(3),
+                        v(2),
+                        h(3),
+                        v(7),
+                        v(7),
+                    ]
+                }
+            }
+            Self::DeviceContext3 => const { &[v(3), v(2), v(2)] },
             Self::DeviceContext2 => {
                 const {
                     &[

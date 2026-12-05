@@ -5,8 +5,8 @@ use super::{
 };
 use crate::{
     direct3d11::{
-        BlendDesc, BlendTargetsDesc, DepthStencilDesc, Device, RasterizerDesc, RasterizerOptions,
-        SamplerDesc, SamplerOptions, SamplerState,
+        BlendDesc, BlendTargetsDesc, ConservativeRasterizationMode, DepthStencilDesc, Device,
+        RasterizerDesc, RasterizerOptions, SamplerDesc, SamplerOptions, SamplerState,
     },
     graphics::{
         AddressMode, BlendFactor, Compare, Cull, StencilOp, StencilState,
@@ -99,7 +99,7 @@ impl Process {
             };
             return self.child_device(host, args, device);
         }
-        if slot == 8 {
+        if matches!(slot, 8 | 9) {
             args.count(1)?;
             return match object {
                 Object::Blend(value) => memory::bytes(
@@ -110,6 +110,9 @@ impl Process {
                 Object::Rasterizer(value) => {
                     let mut desc = encode_raster(value.desc(), value.options());
                     desc.extend(value.forced_sample_count().to_le_bytes());
+                    if slot == 9 {
+                        desc.extend((value.conservative_rasterization() as u32).to_le_bytes());
+                    }
                     memory::bytes(host, args[0], &desc)
                 }
                 _ => Err(super::NOT_IMPLEMENTED),
@@ -132,6 +135,34 @@ impl Process {
             Object::Sampler(value) => memory::bytes(host, args[0], &encode_sampler(&value)),
             _ => unreachable!(),
         }
+    }
+
+    pub(super) fn create_rasterizer_state2(
+        &mut self,
+        host: &mut impl Host,
+        device: &Device,
+        args: Arguments<'_>,
+    ) -> Result<u64> {
+        args.count(2)?;
+        let data = memory::read::<48>(host, args[0])?;
+        let (desc, options) = raster_desc(&data)?;
+        let forced = memory::at_u32(&data, 40);
+        let conservative = match memory::at_u32(&data, 44) {
+            0 => ConservativeRasterizationMode::Off,
+            1 => ConservativeRasterizationMode::On,
+            _ => return Err(Error::INVALID_ARGUMENT),
+        };
+        let state = device.create_rasterizer_state2(desc, options, forced, conservative)?;
+        if args[1] == 0 {
+            return Ok(1);
+        }
+        self.output(
+            host,
+            args[1],
+            Object::Rasterizer(state),
+            Interface::RasterizerState2,
+        )?;
+        Ok(0)
     }
 
     pub(super) fn bind_output_state(

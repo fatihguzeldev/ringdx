@@ -66,6 +66,8 @@ impl Process {
             Object::Device(device) if reference.interface.derives(Interface::Device) => {
                 if let Some(method) = DeviceMethod::from_slot(slot) {
                     self.device_call(host, device, method, args)
+                } else if slot >= Interface::Device2.slots() {
+                    self.device3_call(host, device, slot, args)
                 } else if slot >= Interface::Device1.slots() {
                     self.device2_call(host, device, slot, args)
                 } else {
@@ -130,6 +132,9 @@ impl Process {
             }
             Object::Immediate(_) | Object::Deferred(_) => {
                 let Some(method) = ContextMethod::from_slot(slot) else {
+                    if slot >= Interface::DeviceContext2.slots() {
+                        return self.context3_call(host, renderer, object, slot, args);
+                    }
                     if slot >= Interface::DeviceContext1.slots() {
                         return self.context2_call(host, renderer, object, slot, args);
                     }

@@ -156,14 +156,14 @@ impl Probe {
         samples: u32,
         clock: &js_sys::Function,
     ) -> Result<Vec<f64>, JsValue> {
-        if !(64 << 10..=16 << 20).contains(&bytes) || samples == 0 {
+        if !((64 << 10)..=(16 << 20)).contains(&bytes) || samples == 0 {
             return Err(js("Invalid versioned texture transfer workload"));
         }
         let renderer = &mut self.renderer;
         let width = if bytes > 1 << 20 { 2048 } else { 256 };
         let row_pitch = if planar { width } else { width * 4 };
         let rows = if planar {
-            bytes / (width + width / 2) & !1
+            (bytes / (width + width / 2)) & !1
         } else {
             bytes / row_pitch
         };

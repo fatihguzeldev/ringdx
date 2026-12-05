@@ -51,6 +51,7 @@ pub(super) struct State {
     indirect_packets: [Option<CachedIndirect<Rc<[u8]>>>; 4],
     indirect_gpu: [Option<CachedIndirect<IndirectGpuPacket>>; 4],
     draw_auto: Option<wgpu::ComputePipeline>,
+    tiled_buffer_target_scratch: Option<BufferMemory>,
     index_remap_layout: Option<wgpu::BindGroupLayout>,
     texture_cache: textures::Cache,
     occlusion: occlusion::State,
@@ -318,6 +319,10 @@ impl State {
 
     pub(super) fn prune_ranged_uniform_bindings(&mut self) {
         self.uniforms.prune_ranged_bindings();
+    }
+
+    pub(super) fn trim_buffer_target_scratch(&mut self) {
+        self.tiled_buffer_target_scratch = None;
     }
 
     pub(super) fn trim_uniform_bindings(&mut self) {

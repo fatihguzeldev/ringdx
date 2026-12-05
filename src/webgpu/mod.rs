@@ -1520,6 +1520,7 @@ impl Render for Renderer {
         self.index_stream = Default::default();
         self.prepared_slots = Default::default();
         self.modern.trim_uniform_bindings();
+        self.modern.trim_buffer_target_scratch();
         self.compact()
     }
     fn write_depth_plane(

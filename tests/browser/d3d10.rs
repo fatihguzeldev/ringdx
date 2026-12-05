@@ -387,9 +387,54 @@ async fn verify_d3d10_draw(
     if call!(query, 9, [512, 0, 1]) != 0 || host.memory[512..520] != sentinel {
         return Err(js("D3D10 readiness-only query touched guest bytes"));
     }
-    call!(staging, 10, [0, 1, 0, 512]);
+    let texture_map = [0, 1, 0x100000, 512];
+    check_d3d10_busy_map(&mut process, &mut host, renderer, staging, &texture_map).await?;
+    finish_d3d10_map(&mut process, &mut host, renderer, staging, &texture_map).await?;
     check_d3d10_pixels(&host, [64, 128, 191, 255])?;
     call!(staging, 11, [0]);
+
+    host.words(desc, &[5, 0]);
+    call!(device, 88, [desc as u64, 80]);
+    let predicate = host.pointer(80).map_err(js)?;
+    call!(predicate, 7, []);
+    call!(predicate, 8, []);
+    host.words(desc, &[4, 3, 0, 0x20000, 0]);
+    call!(device, 71, [desc as u64, 0, 80]);
+    let staging_buffer = host.pointer(80).map_err(js)?;
+    let buffer_map = [1, 0x100000, 512];
+    for value in [0x1234_5678, 0x9abc_def0] {
+        host.words(desc, &[4, 0, 0, 0, 0]);
+        host.words(448, &[value]);
+        call!(device, 71, [desc as u64, 432, 80]);
+        let source = host.pointer(80).map_err(js)?;
+        // The predicate keeps the copy on the GPU even though its source was CPU-initialized.
+        call!(device, 21, [predicate, 1]);
+        call!(device, 33, [staging_buffer, source]);
+        call!(device, 21, [0, 0]);
+        check_d3d10_busy_map(
+            &mut process,
+            &mut host,
+            renderer,
+            staging_buffer,
+            &buffer_map,
+        )
+        .await?;
+    }
+    finish_d3d10_map(
+        &mut process,
+        &mut host,
+        renderer,
+        staging_buffer,
+        &buffer_map,
+    )
+    .await?;
+    let bytes = host.pointer(512).map_err(js)? as usize;
+    if host.memory[bytes..bytes + 4] != 0x9abc_def0u32.to_le_bytes() {
+        return Err(js(
+            "D3D10 DO_NOT_WAIT map published a superseded buffer revision",
+        ));
+    }
+    call!(staging_buffer, 11, []);
 
     let dual_source = shader_model_4(modern_shader_bytes::dual_source_pixel_shader(), revision1);
     host.memory[vertex_start..vertex_start + dual_source.len()].copy_from_slice(&dual_source);
@@ -545,6 +590,49 @@ async fn verify_d3d10_draw(
     call!(chain, SwapChainMethod::Present as u32, [0, 0]);
     process.retire(&mut host);
     Ok(())
+}
+
+async fn check_d3d10_busy_map(
+    process: &mut ringdx::direct3d11::abi::Process,
+    host: &mut FeatureLevelGuest,
+    renderer: &mut Renderer,
+    resource: u64,
+    arguments: &[u64],
+) -> Result<(), JsValue> {
+    let output = *arguments.last().unwrap() as usize;
+    host.memory[output..output + 16].fill(0xab);
+    let busy = process
+        .invoke(host, renderer, resource, 10, arguments)
+        .await;
+    if busy != Err(ringdx::direct3d11::Error::WAS_STILL_DRAWING)
+        || host.memory[output..output + 16] != [0xab; 16]
+    {
+        return Err(js(format!(
+            "D3D10 busy map touched its output or returned {busy:?}"
+        )));
+    }
+    Ok(())
+}
+
+async fn finish_d3d10_map(
+    process: &mut ringdx::direct3d11::abi::Process,
+    host: &mut FeatureLevelGuest,
+    renderer: &mut Renderer,
+    resource: u64,
+    arguments: &[u64],
+) -> Result<(), JsValue> {
+    for _ in 0..16 {
+        renderer.wait().await.map_err(js)?;
+        match process
+            .invoke(host, renderer, resource, 10, arguments)
+            .await
+        {
+            Ok(0) => return Ok(()),
+            Err(ringdx::direct3d11::Error::WAS_STILL_DRAWING) => {}
+            result => return Err(js(format!("D3D10 DO_NOT_WAIT map failed: {result:?}"))),
+        }
+    }
+    Err(js("D3D10 DO_NOT_WAIT map never completed"))
 }
 
 fn check_d3d10_pixels(host: &FeatureLevelGuest, expected: [u8; 4]) -> Result<(), JsValue> {

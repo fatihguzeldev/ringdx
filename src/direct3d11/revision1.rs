@@ -258,6 +258,9 @@ impl ClearTarget {
         let owner = match self {
             Self::Color(view) if view.1.dimension != TextureDimension::D3 => view.device(),
             Self::Depth(view) if !view.1.image().format().has_stencil() => {
+                if !device.supports_depth_only_clear_view() {
+                    return Err(Error::UNSUPPORTED);
+                }
                 view.validate_clear(device, Some(0.), None)?;
                 view.device()
             }

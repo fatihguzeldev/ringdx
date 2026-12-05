@@ -787,6 +787,13 @@ impl Device {
         self.2.extended_resource_sharing
     }
 
+    pub(super) fn supports_depth_only_clear_view(&self) -> bool {
+        self.2.versioned_transfers
+            && [PixelFormat::Z16, PixelFormat::Z32Float]
+                .into_iter()
+                .all(|format| self.2.formats.texture_roles(format) & FORMAT_DEPTH_STENCIL != 0)
+    }
+
     pub fn check_format_support(&self, format: u32) -> Result<u32> {
         check_format_enum(format)?;
         self.dxgi_device().check_live()?;
@@ -856,16 +863,12 @@ impl Device {
                 bytes.copy_from_slice(&u32::from(value).to_le_bytes());
             }
         } else if feature == FEATURE_D3D11_OPTIONS1 {
-            let depth_clear = self.2.versioned_transfers
-                && [PixelFormat::Z16, PixelFormat::Z32Float]
-                    .into_iter()
-                    .all(|format| self.2.formats.texture_roles(format) & FORMAT_DEPTH_STENCIL != 0);
             write_options(
                 data,
                 [
                     self.tiled_resources_tier(),
                     u32::from(self.supports_min_max_filtering()),
-                    u32::from(depth_clear),
+                    u32::from(self.supports_depth_only_clear_view()),
                     u32::from(self.supports_default_resource_mapping()),
                 ],
             );

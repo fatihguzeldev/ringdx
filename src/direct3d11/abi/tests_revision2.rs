@@ -2,6 +2,116 @@ use super::*;
 use crate::direct3d11::{BufferBind, BufferDesc, BufferUsage};
 
 #[test]
+fn depth_only_clear_view_uses_admitted_depth_and_clips_guest_rects() {
+    use crate::{
+        direct3d11::{Texture2DDesc, TextureBind, TextureUsage, queries::FEATURE_D3D11_OPTIONS1},
+        graphics::{Image, PixelFormat, Rect, modern::TextureSupport},
+    };
+
+    struct DepthBackend {
+        enabled: bool,
+        writes: Vec<(Option<f32>, Option<u8>, Vec<Rect>)>,
+    }
+    impl Renderer for DepthBackend {
+        fn modern_texture_support(&self, format: PixelFormat) -> TextureSupport {
+            Backend.modern_texture_support(format)
+        }
+
+        fn supports_versioned_transfers(&self) -> bool {
+            self.enabled
+        }
+
+        fn clear_depth_stencil_rects(
+            &mut self,
+            _: &Image,
+            depth: Option<f32>,
+            stencil: Option<u8>,
+            rects: &[Rect],
+        ) -> std::result::Result<(), RenderError> {
+            self.writes.push((depth, stencil, rects.to_vec()));
+            Ok(())
+        }
+
+        fn draw(&mut self, _: Draw<'_>) -> std::result::Result<(), RenderError> {
+            unreachable!()
+        }
+
+        fn clear(&mut self, _: Clear<'_>) -> std::result::Result<(), RenderError> {
+            unreachable!()
+        }
+    }
+
+    for enabled in [false, true] {
+        let mut host = Guest::new(PointerWidth::Bits64);
+        let mut renderer = DepthBackend {
+            enabled,
+            writes: Vec::new(),
+        };
+        let factory = factory();
+        let device = Device::new(factory.enum_adapter(0).unwrap(), &renderer);
+        let mut options = [0; 16];
+        device
+            .check_feature_support(FEATURE_D3D11_OPTIONS1, &mut options)
+            .unwrap();
+        assert_eq!(memory::at_u32(&options, 8), u32::from(enabled));
+        let texture = device
+            .create_texture_2d(
+                Texture2DDesc {
+                    width: 4,
+                    height: 3,
+                    mip_levels: 1,
+                    format: PixelFormat::Z16,
+                    usage: TextureUsage::Default,
+                    bind: TextureBind::DEPTH_STENCIL,
+                },
+                None,
+            )
+            .unwrap();
+        let view = device.create_depth_stencil_view(&texture, 0).unwrap();
+        let mut process = Process::new(factory);
+        let context_out = host.base + 32;
+        let view_out = host.base + 48;
+        process
+            .output(
+                &mut host,
+                context_out,
+                Object::Immediate(device.immediate_context()),
+                Interface::DeviceContext2,
+            )
+            .unwrap();
+        process
+            .output(
+                &mut host,
+                view_out,
+                Object::DepthStencil(view),
+                Interface::DepthStencilView,
+            )
+            .unwrap();
+        let context = memory::pointer(&host, context_out).unwrap();
+        let view = memory::pointer(&host, view_out).unwrap();
+        let color = host.store(64, &[0.5f32, 37., 1., 0.].map(f32::to_le_bytes).concat());
+        let rectangle = host.store(80, &[-1i32, 1, 3, 6].map(i32::to_le_bytes).concat());
+        let result = ready(process.invoke(
+            &mut host,
+            &mut renderer,
+            context,
+            132,
+            &[view, color, rectangle, 1],
+        ));
+        if enabled {
+            assert_eq!(result, Ok(0));
+            assert_eq!(
+                renderer.writes,
+                [(Some(0.5), None, vec![Rect::new(0, 1, 3, 3)])]
+            );
+        } else {
+            assert_eq!(result, Err(Error::UNSUPPORTED));
+            assert!(renderer.writes.is_empty());
+        }
+    }
+}
+
+#[test]
 fn tile_mapping_coordinates_default_to_single_tiles_when_sizes_are_null() {
     use crate::graphics::tiled::TILE_BYTES;
 

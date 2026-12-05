@@ -177,6 +177,11 @@ impl Probe {
         }))
         .map_err(js)?;
 
+        macro_rules! raster_error {
+            () => {
+                |error| js(format!("{}:{}: {error:?}", file!(), line!()))
+            };
+        }
         let shader_stencil = device
             .create_depth_stencil_state(DepthStencilDesc {
                 depth_enable: false,
@@ -192,7 +197,7 @@ impl Probe {
                 ),
                 ..Default::default()
             })
-            .map_err(js)?;
+            .map_err(raster_error!())?;
         let stencil_arguments = device
             .create_indirect_buffer(
                 BufferDesc {
@@ -203,55 +208,55 @@ impl Probe {
                 None,
                 Some(bytemuck::bytes_of(&[0u32, 1, 0, 0])),
             )
-            .map_err(js)?;
+            .map_err(raster_error!())?;
         let vertex_count = device
             .create_typed_buffer_unordered_access_view(
                 &stencil_arguments,
                 TypedFormat::R32Uint,
                 0..1,
             )
-            .map_err(js)?;
-        ctx.set_render_targets(Some(&rtv), Some(&dsv)).map_err(js)?;
+            .map_err(raster_error!())?;
+        ctx.set_render_targets(Some(&rtv), Some(&dsv)).map_err(raster_error!())?;
         ctx.set_depth_stencil_state(Some(&shader_stencil), 1)
-            .map_err(js)?;
+            .map_err(raster_error!())?;
         for (per_sample, early, red) in [(false, false, 255u8), (true, false, 32), (false, true, 0)]
         {
             let shader = device
                 .create_pixel_shader(&modern_shader_bytes::stencil_reference_pixel_shader(
                     per_sample, early,
                 ))
-                .map_err(js)?;
-            ctx.set_pixel_shader(Some(&shader)).map_err(js)?;
+                .map_err(raster_error!())?;
+            ctx.set_pixel_shader(Some(&shader)).map_err(raster_error!())?;
             ctx.clear_render_target_view(renderer, &rtv, [0., 0., 0., 1.])
-                .map_err(js)?;
+                .map_err(raster_error!())?;
             ctx.clear_depth_stencil_view(renderer, &dsv, None, Some(3))
-                .map_err(js)?;
+                .map_err(raster_error!())?;
             let readbacks = renderer.statistics().readbacks;
             ctx.clear_unordered_access_view_uint(renderer, &vertex_count, [3; 4])
-                .map_err(js)?;
+                .map_err(raster_error!())?;
             ctx.draw_instanced_indirect(renderer, &stencil_arguments, 0)
-                .map_err(js)?;
+                .map_err(raster_error!())?;
             ctx.resolve_texture_2d(renderer, (&resolved, 0, 0), (&multisample, 0, 0))
-                .map_err(js)?;
+                .map_err(raster_error!())?;
             ctx.copy_texture_2d(renderer, &staging, &resolved)
-                .map_err(js)?;
+                .map_err(raster_error!())?;
             if renderer.statistics().readbacks != readbacks {
                 return Err(js("shader stencil reference read GPU-derived arguments"));
             }
             let map = ctx
                 .map_texture_2d(renderer, &staging, 0, 0, MapMode::Read)
                 .await
-                .map_err(js)?;
+                .map_err(raster_error!())?;
             let color = &map.bytes().unwrap()[..4];
             if color[0].abs_diff(red) > 1 || color[1..] != [0, 0, 255] {
                 return Err(js(format!(
                     "shader stencil reference {per_sample}/{early}: {color:?}, expected red {red}"
                 )));
             }
-            map.unmap().map_err(js)?;
+            map.unmap().map_err(raster_error!())?;
         }
-        ctx.set_depth_stencil_state(None, 0).map_err(js)?;
-        ctx.set_render_targets(Some(&rtv), None).map_err(js)?;
+        ctx.set_depth_stencil_state(None, 0).map_err(raster_error!())?;
+        ctx.set_render_targets(Some(&rtv), None).map_err(raster_error!())?;
         let conservative_desc = RasterizerDesc { cull: Cull::None, ..Default::default() };
         let conservative = device
             .create_rasterizer_state2(
@@ -260,11 +265,11 @@ impl Probe {
                 0,
                 ConservativeRasterizationMode::On,
             )
-            .map_err(js)?;
+            .map_err(raster_error!())?;
         let inner = device
             .create_pixel_shader(&modern_shader_bytes::inner_coverage_pixel_shader())
-            .map_err(js)?;
-        ctx.set_rasterizer_state(Some(&conservative)).map_err(js)?;
+            .map_err(raster_error!())?;
+        ctx.set_rasterizer_state(Some(&conservative)).map_err(raster_error!())?;
         type CoverageCase = ([f32; 3], [f32; 3], bool, bool, [u8; 4]);
         let tests: [CoverageCase; 4] = [
             // No standard 8x sample falls in this sliver.
@@ -288,158 +293,158 @@ impl Probe {
                     },
                     Some(bytemuck::bytes_of(&primitive)),
                 )
-                .map_err(js)?;
+                .map_err(raster_error!())?;
             let (origin, extent) = if index == 3 { (-1., 4.) } else { (0., 2.) };
-            ctx.set_viewport(Some(Viewport { x: origin, y: origin, width: extent, height: extent, near: 0., far: 1. })).map_err(js)?;
-            ctx.set_vertex_buffer(0, Some(&stream), 32, 0).map_err(js)?;
-            ctx.set_rasterizer_state(enabled.then_some(&conservative)).map_err(js)?;
-            if !enabled { ctx.set_cull_mode(Cull::None).map_err(js)?; }
-            ctx.set_pixel_shader(Some(if reads_inner { &inner } else { &pixel })).map_err(js)?;
-            ctx.clear_render_target_view(renderer, &rtv, [0., 0., 0., 1.]).map_err(js)?;
+            ctx.set_viewport(Some(Viewport { x: origin, y: origin, width: extent, height: extent, near: 0., far: 1. })).map_err(raster_error!())?;
+            ctx.set_vertex_buffer(0, Some(&stream), 32, 0).map_err(raster_error!())?;
+            ctx.set_rasterizer_state(enabled.then_some(&conservative)).map_err(raster_error!())?;
+            if !enabled { ctx.set_cull_mode(Cull::None).map_err(raster_error!())?; }
+            ctx.set_pixel_shader(Some(if reads_inner { &inner } else { &pixel })).map_err(raster_error!())?;
+            ctx.clear_render_target_view(renderer, &rtv, [0., 0., 0., 1.]).map_err(raster_error!())?;
             let readbacks = renderer.statistics().readbacks;
-            ctx.clear_unordered_access_view_uint(renderer, &vertex_count, [3; 4]).map_err(js)?;
-            ctx.draw_instanced_indirect(renderer, &stencil_arguments, 0).map_err(js)?;
-            ctx.resolve_texture_2d(renderer, (&resolved, 0, 0), (&multisample, 0, 0)).map_err(js)?;
-            ctx.copy_texture_2d(renderer, &staging, &resolved).map_err(js)?;
+            ctx.clear_unordered_access_view_uint(renderer, &vertex_count, [3; 4]).map_err(raster_error!())?;
+            ctx.draw_instanced_indirect(renderer, &stencil_arguments, 0).map_err(raster_error!())?;
+            ctx.resolve_texture_2d(renderer, (&resolved, 0, 0), (&multisample, 0, 0)).map_err(raster_error!())?;
+            ctx.copy_texture_2d(renderer, &staging, &resolved).map_err(raster_error!())?;
             if renderer.statistics().readbacks != readbacks {
                 return Err(js("conservative raster read GPU-derived arguments"));
             }
-            let map = ctx.map_texture_2d(renderer, &staging, 0, 0, MapMode::Read).await.map_err(js)?;
+            let map = ctx.map_texture_2d(renderer, &staging, 0, 0, MapMode::Read).await.map_err(raster_error!())?;
             let color = &map.bytes().unwrap()[..4];
             if color != expected {
                 return Err(js(format!("conservative raster case {index}: {color:?}, expected {expected:?}")));
             }
-            map.unmap().map_err(js)?;
+            map.unmap().map_err(raster_error!())?;
         }
-        let distance_vertex = device.create_vertex_shader(&modern_shader_bytes::distance_vertex_shader()).map_err(js)?;
+        let distance_vertex = device.create_vertex_shader(&modern_shader_bytes::distance_vertex_shader()).map_err(raster_error!())?;
         let distance_layout = device.create_input_layout(
             &[element("POSITION", 0), element("DISTANCE", 16)], &distance_vertex,
-        ).map_err(js)?;
+        ).map_err(raster_error!())?;
         let planes = vertices.map(|[x, y, z, w, ..]| [x, y, z, w, x, 1., 1., 1.]);
         let plane_stream = device.create_buffer(
             BufferDesc { byte_width: size_of_val(&planes) as u32, bind: BufferBind::VERTEX, usage: BufferUsage::Immutable },
             Some(bytemuck::bytes_of(&planes)),
-        ).map_err(js)?;
-        ctx.set_input_layout(Some(&distance_layout)).map_err(js)?;
-        ctx.set_vertex_shader(Some(&distance_vertex)).map_err(js)?;
-        ctx.set_vertex_buffer(0, Some(&plane_stream), 32, 0).map_err(js)?;
-        ctx.set_pixel_shader(Some(&inner)).map_err(js)?;
-        ctx.set_viewport(Some(Viewport { x: 0., y: 0., width: 1., height: 1., near: 0., far: 1. })).map_err(js)?;
-        ctx.clear_render_target_view(renderer, &rtv, [0., 0., 0., 1.]).map_err(js)?;
+        ).map_err(raster_error!())?;
+        ctx.set_input_layout(Some(&distance_layout)).map_err(raster_error!())?;
+        ctx.set_vertex_shader(Some(&distance_vertex)).map_err(raster_error!())?;
+        ctx.set_vertex_buffer(0, Some(&plane_stream), 32, 0).map_err(raster_error!())?;
+        ctx.set_pixel_shader(Some(&inner)).map_err(raster_error!())?;
+        ctx.set_viewport(Some(Viewport { x: 0., y: 0., width: 1., height: 1., near: 0., far: 1. })).map_err(raster_error!())?;
+        ctx.clear_render_target_view(renderer, &rtv, [0., 0., 0., 1.]).map_err(raster_error!())?;
         let reads = renderer.statistics().readbacks;
-        ctx.draw_instanced_indirect(renderer, &stencil_arguments, 0).map_err(js)?;
-        ctx.resolve_texture_2d(renderer, (&resolved, 0, 0), (&multisample, 0, 0)).map_err(js)?;
-        ctx.copy_texture_2d(renderer, &staging, &resolved).map_err(js)?;
+        ctx.draw_instanced_indirect(renderer, &stencil_arguments, 0).map_err(raster_error!())?;
+        ctx.resolve_texture_2d(renderer, (&resolved, 0, 0), (&multisample, 0, 0)).map_err(raster_error!())?;
+        ctx.copy_texture_2d(renderer, &staging, &resolved).map_err(raster_error!())?;
         if renderer.statistics().readbacks != reads { return Err(js("conservative user clipping read GPU arguments")); }
-        let map = ctx.map_texture_2d(renderer, &staging, 0, 0, MapMode::Read).await.map_err(js)?;
+        let map = ctx.map_texture_2d(renderer, &staging, 0, 0, MapMode::Read).await.map_err(raster_error!())?;
         let clipped = &map.bytes().unwrap()[..4];
         if clipped[0] != 0 || clipped[1].abs_diff(128) > 1 || clipped[2..] != [0, 255] {
             return Err(js(format!("conservative user clipping should leave four of eight samples: {clipped:?}")));
         }
-        map.unmap().map_err(js)?;
+        map.unmap().map_err(raster_error!())?;
 
-        ctx.set_vertex_buffer(0, Some(&buffer), 32, 0).map_err(js)?;
-        ctx.set_rasterizer_state(None).map_err(js)?;
-        ctx.set_cull_mode(Cull::None).map_err(js)?;
-        ctx.set_pixel_shader(Some(&pixel)).map_err(js)?;
+        ctx.set_vertex_buffer(0, Some(&buffer), 32, 0).map_err(raster_error!())?;
+        ctx.set_rasterizer_state(None).map_err(raster_error!())?;
+        ctx.set_cull_mode(Cull::None).map_err(raster_error!())?;
+        ctx.set_pixel_shader(Some(&pixel)).map_err(raster_error!())?;
 
-        let routed_layers = device.create_texture_2d_array(desc, 2, None).map_err(js)?;
-        let routed_target = device.create_render_target_view_at_layers(&routed_layers, 0, 0..2).map_err(js)?;
-        let routed_vertex = device.create_vertex_shader(&modern_shader_bytes::routed_vertex_shader(1, 1)).map_err(js)?;
-        let routed_layout = device.create_input_layout(&[element("POSITION", 0), element("COLOR", 16)], &routed_vertex).map_err(js)?;
+        let routed_layers = device.create_texture_2d_array(desc, 2, None).map_err(raster_error!())?;
+        let routed_target = device.create_render_target_view_at_layers(&routed_layers, 0, 0..2).map_err(raster_error!())?;
+        let routed_vertex = device.create_vertex_shader(&modern_shader_bytes::routed_vertex_shader(1, 1)).map_err(raster_error!())?;
+        let routed_layout = device.create_input_layout(&[element("POSITION", 0), element("COLOR", 16)], &routed_vertex).map_err(raster_error!())?;
         let (hull, domain) = modern_shader_bytes::routed_domain_shaders(1, 1);
-        let hull = device.create_hull_shader(&hull).map_err(js)?;
-        let domain = device.create_domain_shader(&domain).map_err(js)?;
+        let hull = device.create_hull_shader(&hull).map_err(raster_error!())?;
+        let domain = device.create_domain_shader(&domain).map_err(raster_error!())?;
         ctx.set_viewports(&[
             Viewport { x: 0., y: 0., width: 0., height: 2., near: 0., far: 1. },
             Viewport { x: 1., y: 0., width: 1., height: 2., near: 0., far: 1. },
-        ]).map_err(js)?;
-        ctx.set_render_targets(Some(&routed_target), None).map_err(js)?;
+        ]).map_err(raster_error!())?;
+        ctx.set_render_targets(Some(&routed_target), None).map_err(raster_error!())?;
         for tessellated in [false, true] {
             if tessellated {
-                ctx.set_input_layout(Some(&layout)).map_err(js)?;
-                ctx.set_vertex_shader(Some(&vertex)).map_err(js)?;
-                ctx.set_hull_shader(Some(&hull)).map_err(js)?;
-                ctx.set_domain_shader(Some(&domain)).map_err(js)?;
-                ctx.set_patch_topology(Some(3)).map_err(js)?;
+                ctx.set_input_layout(Some(&layout)).map_err(raster_error!())?;
+                ctx.set_vertex_shader(Some(&vertex)).map_err(raster_error!())?;
+                ctx.set_hull_shader(Some(&hull)).map_err(raster_error!())?;
+                ctx.set_domain_shader(Some(&domain)).map_err(raster_error!())?;
+                ctx.set_patch_topology(Some(3)).map_err(raster_error!())?;
             } else {
-                ctx.set_input_layout(Some(&routed_layout)).map_err(js)?;
-                ctx.set_vertex_shader(Some(&routed_vertex)).map_err(js)?;
+                ctx.set_input_layout(Some(&routed_layout)).map_err(raster_error!())?;
+                ctx.set_vertex_shader(Some(&routed_vertex)).map_err(raster_error!())?;
             }
             for opaque in [false, true] {
-                ctx.clear_render_target_view(renderer, &routed_target, [0., 0., 1., 1.]).map_err(js)?;
+                ctx.clear_render_target_view(renderer, &routed_target, [0., 0., 1., 1.]).map_err(raster_error!())?;
                 let reads = renderer.statistics().readbacks;
                 if opaque {
-                    ctx.clear_unordered_access_view_uint(renderer, &vertex_count, [3; 4]).map_err(js)?;
-                    ctx.draw_instanced_indirect(renderer, &stencil_arguments, 0).map_err(js)?;
+                    ctx.clear_unordered_access_view_uint(renderer, &vertex_count, [3; 4]).map_err(raster_error!())?;
+                    ctx.draw_instanced_indirect(renderer, &stencil_arguments, 0).map_err(raster_error!())?;
                 } else {
-                    ctx.draw(renderer, 3, 0).map_err(js)?;
+                    ctx.draw(renderer, 3, 0).map_err(raster_error!())?;
                 }
                 if renderer.statistics().readbacks != reads {
                     return Err(js("VS/DS viewport and layer routing read GPU-derived arguments"));
                 }
                 for layer in 0..2 {
-                    ctx.copy_texture_region_at_layer(renderer, (&staging, 0, 0, [0, 0]), (&routed_layers, 0, layer, None)).map_err(js)?;
-                    let map = ctx.map_texture_2d(renderer, &staging, 0, 0, MapMode::Read).await.map_err(js)?;
+                    ctx.copy_texture_region_at_layer(renderer, (&staging, 0, 0, [0, 0]), (&routed_layers, 0, layer, None)).map_err(raster_error!())?;
+                    let map = ctx.map_texture_2d(renderer, &staging, 0, 0, MapMode::Read).await.map_err(raster_error!())?;
                     let bytes = map.bytes().unwrap();
                     let expected = if layer == 0 { [0, 0, 255, 255] } else { [0, 255, 0, 255] };
                     if bytes[..4] != [0, 0, 255, 255] || bytes[4..8] != expected {
                         return Err(js(format!("VS/DS routing tessellated={tessellated} opaque={opaque}, layer {layer}: {:?}", &bytes[..8])));
                     }
-                    map.unmap().map_err(js)?;
+                    map.unmap().map_err(raster_error!())?;
                 }
             }
         }
-        ctx.set_hull_shader(None).map_err(js)?;
-        ctx.set_domain_shader(None).map_err(js)?;
-        ctx.set_topology(Some(Assembly::Triangles)).map_err(js)?;
+        ctx.set_hull_shader(None).map_err(raster_error!())?;
+        ctx.set_domain_shader(None).map_err(raster_error!())?;
+        ctx.set_topology(Some(Assembly::Triangles)).map_err(raster_error!())?;
 
-        let layer_vertex = device.create_vertex_shader(&modern_shader_bytes::routed_vertex_shader_with_color_layer()).map_err(js)?;
-        let layer_pixel = device.create_pixel_shader(&modern_shader_bytes::layered_rasterizer_ordered_uav_shader()).map_err(js)?;
-        let layer_layout = device.create_input_layout(&[element("POSITION", 0), element("COLOR", 16)], &layer_vertex).map_err(js)?;
+        let layer_vertex = device.create_vertex_shader(&modern_shader_bytes::routed_vertex_shader_with_color_layer()).map_err(raster_error!())?;
+        let layer_pixel = device.create_pixel_shader(&modern_shader_bytes::layered_rasterizer_ordered_uav_shader()).map_err(raster_error!())?;
+        let layer_layout = device.create_input_layout(&[element("POSITION", 0), element("COLOR", 16)], &layer_vertex).map_err(raster_error!())?;
         let mut layer_input = vertices.repeat(2);
         for vertex in &mut layer_input[..3] { vertex[4] = 1.; }
         let layer_stream = device.create_buffer(
             BufferDesc { byte_width: 192, bind: BufferBind::VERTEX, usage: BufferUsage::Immutable },
             Some(bytemuck::cast_slice(&layer_input)),
-        ).map_err(js)?;
+        ).map_err(raster_error!())?;
         let layer_buffer = device.create_storage_buffer(
             BufferDesc { byte_width: 16, bind: BufferBind::UNORDERED_ACCESS, usage: BufferUsage::Default },
             BufferLayout::Raw,
             Some(bytemuck::bytes_of(&[0u32; 4])),
-        ).map_err(js)?;
-        let layer_uav = device.create_buffer_unordered_access_view(&layer_buffer, 0..4).map_err(js)?;
+        ).map_err(raster_error!())?;
+        let layer_uav = device.create_buffer_unordered_access_view(&layer_buffer, 0..4).map_err(raster_error!())?;
         let layer_readback = device.create_buffer(
             BufferDesc { byte_width: 16, bind: BufferBind(0), usage: BufferUsage::Staging(CpuAccess::Read) },
             None,
-        ).map_err(js)?;
-        ctx.set_input_layout(Some(&layer_layout)).map_err(js)?;
-        ctx.set_vertex_shader(Some(&layer_vertex)).map_err(js)?;
-        ctx.set_pixel_shader(Some(&layer_pixel)).map_err(js)?;
-        ctx.set_vertex_buffer(0, Some(&layer_stream), 32, 0).map_err(js)?;
-        ctx.set_viewport(Some(Viewport { x: 0., y: 0., width: 1., height: 1., near: 0., far: 1. })).map_err(js)?;
+        ).map_err(raster_error!())?;
+        ctx.set_input_layout(Some(&layer_layout)).map_err(raster_error!())?;
+        ctx.set_vertex_shader(Some(&layer_vertex)).map_err(raster_error!())?;
+        ctx.set_pixel_shader(Some(&layer_pixel)).map_err(raster_error!())?;
+        ctx.set_vertex_buffer(0, Some(&layer_stream), 32, 0).map_err(raster_error!())?;
+        ctx.set_viewport(Some(Viewport { x: 0., y: 0., width: 1., height: 1., near: 0., far: 1. })).map_err(raster_error!())?;
         ctx.set_output_merger(Some((&[Some(&routed_target)], None)), Some((1, &[
             OutputUavSlot { view: Some(OutputUav::Buffer(&layer_uav)), initial_count: u32::MAX },
-        ]))).map_err(js)?;
+        ]))).map_err(raster_error!())?;
         let reads = renderer.statistics().readbacks;
-        ctx.clear_unordered_access_view_uint(renderer, &vertex_count, [6; 4]).map_err(js)?;
-        ctx.draw_instanced_indirect(renderer, &stencil_arguments, 0).map_err(js)?;
-        ctx.copy_buffer_with_renderer(renderer, &layer_readback, &layer_buffer).map_err(js)?;
+        ctx.clear_unordered_access_view_uint(renderer, &vertex_count, [6; 4]).map_err(raster_error!())?;
+        ctx.draw_instanced_indirect(renderer, &stencil_arguments, 0).map_err(raster_error!())?;
+        ctx.copy_buffer_with_renderer(renderer, &layer_readback, &layer_buffer).map_err(raster_error!())?;
         if renderer.statistics().readbacks != reads { return Err(js("layered ROV read GPU-derived arguments")); }
-        let map = ctx.map_buffer_with_renderer(renderer, &layer_readback, MapMode::Read).await.map_err(js)?;
+        let map = ctx.map_buffer_with_renderer(renderer, &layer_readback, MapMode::Read).await.map_err(raster_error!())?;
         let ordered = &map.bytes().unwrap()[..4];
         if ordered != 2u32.to_le_bytes() {
             return Err(js(format!("layered ROV submission order: {ordered:?}")));
         }
-        map.unmap().map_err(js)?;
+        map.unmap().map_err(raster_error!())?;
         ctx.set_output_merger(Some((&[Some(&rtv)], Some(&dsv))), Some((1, &[
             OutputUavSlot { view: None, initial_count: u32::MAX },
-        ]))).map_err(js)?;
-        ctx.set_input_layout(Some(&layout)).map_err(js)?;
-        ctx.set_vertex_shader(Some(&vertex)).map_err(js)?;
-        ctx.set_pixel_shader(Some(&pixel)).map_err(js)?;
-        ctx.set_vertex_buffer(0, Some(&buffer), 32, 0).map_err(js)?;
-        ctx.set_viewport(Some(Viewport { x: 0., y: 0., width: 2., height: 2., near: 0., far: 1. })).map_err(js)?;
+        ]))).map_err(raster_error!())?;
+        ctx.set_input_layout(Some(&layout)).map_err(raster_error!())?;
+        ctx.set_vertex_shader(Some(&vertex)).map_err(raster_error!())?;
+        ctx.set_pixel_shader(Some(&pixel)).map_err(raster_error!())?;
+        ctx.set_vertex_buffer(0, Some(&buffer), 32, 0).map_err(raster_error!())?;
+        ctx.set_viewport(Some(Viewport { x: 0., y: 0., width: 2., height: 2., near: 0., far: 1. })).map_err(raster_error!())?;
 
         let mut indirect_vertices = [[2., 2., 0.5, 1., 1., 1., 1., 1.]; 3].to_vec();
         indirect_vertices.extend(vertices.repeat(129));

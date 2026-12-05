@@ -1091,6 +1091,16 @@ async function run() {
   await verify(candidate, "verify_d3d11_coherent_compute");
   await verify(candidate, "verify_d3d11_ordinary_subroutines");
   await verify(candidate, "verify_d3d11_compute_buffer_srvs");
+  let tiledBufferMaps = 0;
+  GPUBuffer.prototype.mapAsync = function (...args) {
+    tiledBufferMaps++;
+    return dxgiMapAsync.apply(this, args);
+  };
+  try {
+    await verify(candidate, "verify_tiled_buffer_reads", () => tiledBufferMaps);
+  } finally {
+    GPUBuffer.prototype.mapAsync = dxgiMapAsync;
+  }
   const computeBindingLimits = {
     maxStorageBuffersPerShaderStage: 10,
     maxUniformBuffersPerShaderStage: 12,

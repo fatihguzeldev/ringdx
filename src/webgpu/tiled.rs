@@ -420,6 +420,17 @@ impl Renderer {
                 Endpoint::Tiled(_) => {}
             }
         }
+        // Match a logical memmove when both endpoints are the same subresource.
+        // Each physical stripe is already copied through scratch if its page aliases.
+        if source.id() == destination.id()
+            && (target.top, target.left) > (region.top, region.left)
+            && target.top < region.bottom
+            && region.top < target.bottom
+            && target.left < region.right
+            && region.left < target.right
+        {
+            tile_copies.reverse();
+        }
         self.copy_backing_page_buffers(&tile_copies, predicate)
     }
 

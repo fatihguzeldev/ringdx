@@ -675,6 +675,7 @@ impl Renderer {
         written
             .try_reserve(prepared.len())
             .map_err(|_| RenderError::OutOfMemory)?;
+        let mut scratch = None;
         for PageCopy {
             copy,
             source,
@@ -684,18 +685,41 @@ impl Renderer {
         {
             let predicate = guard.predicate();
             let mut input = (source, copy.source_offset);
-            let scratch;
             if copy.source.id() == copy.destination.id() {
-                scratch = self.device.create_buffer(&wgpu::BufferDescriptor {
-                    label: Some("Direct3D overlapping physical tile copy"),
-                    size: u64::from(copy.size).next_multiple_of(4),
-                    usage: wgpu::BufferUsages::STORAGE
-                        | wgpu::BufferUsages::COPY_SRC
-                        | wgpu::BufferUsages::COPY_DST,
-                    mapped_at_creation: false,
+                let scratch = scratch.get_or_insert_with(|| {
+                    let size = prepared
+                        .iter()
+                        .filter(|entry| entry.copy.source.id() == entry.copy.destination.id())
+                        .map(|entry| entry.copy.size)
+                        .max()
+                        .unwrap();
+                    self.device.create_buffer(&wgpu::BufferDescriptor {
+                        label: Some("Direct3D overlapping physical tile copy"),
+                        size: u64::from(size).next_multiple_of(4),
+                        usage: wgpu::BufferUsages::STORAGE
+                            | wgpu::BufferUsages::COPY_SRC
+                            | wgpu::BufferUsages::COPY_DST,
+                        mapped_at_creation: false,
+                    })
                 });
-                self.encode_unaligned_buffer_copy(encoder, input, (&scratch, 0), copy.size, None)?;
-                input = (&scratch, 0);
+                if (copy.source_offset | copy.size).is_multiple_of(4) {
+                    encoder.copy_buffer_to_buffer(
+                        source,
+                        u64::from(copy.source_offset),
+                        scratch,
+                        0,
+                        u64::from(copy.size),
+                    );
+                } else {
+                    self.encode_unaligned_buffer_copy(
+                        encoder,
+                        input,
+                        (scratch, 0),
+                        copy.size,
+                        None,
+                    )?;
+                }
+                input = (scratch, 0);
             }
             if predicate.is_none()
                 && (input.1 | copy.destination_offset | copy.size).is_multiple_of(4)

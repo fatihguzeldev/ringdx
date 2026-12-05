@@ -284,6 +284,103 @@ impl Probe {
             map.unmap().map_err(js)?;
             reads = renderer.statistics().readbacks;
         }
+        self.verify_tiled_overlap().await
+    }
+}
+
+impl Probe {
+    async fn verify_tiled_overlap(&mut self) -> Result<(), JsValue> {
+        use ringdx::{
+            direct3d11::{
+                abi::{ContextMethod, DeviceMethod, Export, Interface, Process, ReturnValue},
+                creation::{DRIVER_HARDWARE, SDK_VERSION},
+            },
+            dxgi::{AdapterDesc, Factory},
+            graphics::{PointerWidth, tiled::TILE_BYTES},
+        };
+
+        let renderer = &mut self.renderer;
+        let factory = Factory::new(vec![AdapterDesc::new(315)]).map_err(js)?;
+        let mut host = FeatureLevelGuest {
+            width: PointerWidth::Bits64,
+            memory: [0; 2048],
+            interfaces: Vec::new(),
+            window: None,
+        };
+        let mut process = Process::new(factory);
+        host.words(8, &[0xb100]);
+        let frame = host.export_frame(&[0, DRIVER_HARDWARE, 0, 0, 8, 1, SDK_VERSION, 24, 40, 48]);
+        let created = process
+            .invoke_export(&mut host, renderer, Export::D3D11CreateDevice, frame)
+            .await
+            .map_err(js)?;
+        if created.value != ReturnValue::HResult(0) {
+            return Err(js(format!(
+                "Creating the sparse overlap device: {created:?}"
+            )));
+        }
+        let device = host.pointer(24).map_err(js)?;
+        let context = host.pointer(48).map_err(js)?;
+        macro_rules! call {
+            ($object:expr, $slot:expr, $args:expr) => {
+                process
+                    .invoke(&mut host, renderer, $object, $slot, $args)
+                    .await
+                    .map_err(js)?
+            };
+        }
+        host.memory[256..272].copy_from_slice(&Interface::DeviceContext2.iid());
+        call!(context, 0, &[256, 64]);
+        let context = host.pointer(64).map_err(js)?;
+        host.words(272, &[256, 128, 1, 1, 28, 1, 0, 0, 8, 0, 0x40000]);
+        call!(device, DeviceMethod::CreateTexture2D as u32, &[272, 0, 72]);
+        let texture = host.pointer(72).map_err(js)?;
+        host.words(320, &[2 * TILE_BYTES, 0, 0, 0, 0x20000, 0]);
+        call!(device, DeviceMethod::CreateBuffer as u32, &[320, 0, 80]);
+        let pool = host.pointer(80).map_err(js)?;
+        call!(context, 134, &[texture, 1, 0, 0, pool, 1, 0, 0, 0, 0]);
+
+        let reads = renderer.statistics().readbacks;
+        host.words(352, &[126, 0, 0, 130, 3, 1]);
+        host.words(384, &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
+        call!(
+            context,
+            ContextMethod::UpdateSubresource as u32,
+            &[texture, 0, 352, 384, 16, 48]
+        );
+        host.words(432, &[126, 0, 0, 129, 2, 1]);
+        call!(context, 115, &[texture, 0, 127, 1, 0, texture, 0, 432, 0]);
+        host.words(432, &[126, 0, 0, 129, 1, 1]);
+        call!(context, 115, &[texture, 0, 127, 0, 0, texture, 0, 432, 0]);
+
+        host.words(464, &[4, 3, 1, 1, 28, 1, 0, 3, 0, 0x20000, 0]);
+        call!(device, DeviceMethod::CreateTexture2D as u32, &[464, 0, 88]);
+        let staging = host.pointer(88).map_err(js)?;
+        call!(
+            context,
+            ContextMethod::CopySubresourceRegion as u32,
+            &[staging, 0, 0, 0, 0, texture, 0, 352]
+        );
+        if renderer.statistics().readbacks != reads {
+            return Err(js("Overlapping sparse copies read back GPU data"));
+        }
+        call!(context, ContextMethod::Map as u32, &[staging, 0, 1, 0, 512]);
+        let bytes = host.pointer(512).map_err(js)? as usize;
+        let pitch = u32::from_le_bytes(host.memory[520..524].try_into().unwrap()) as usize;
+        for (row, expected) in [[1u32, 1, 2, 3], [5, 1, 2, 3], [9, 5, 6, 7]]
+            .into_iter()
+            .enumerate()
+        {
+            let start = bytes + row * pitch;
+            if &host.memory[start..start + 16] != bytemuck::bytes_of(&expected) {
+                return Err(js(format!(
+                    "Overlapping sparse copy row {row}: {:?}",
+                    &host.memory[start..start + 16]
+                )));
+            }
+        }
+        call!(context, ContextMethod::Unmap as u32, &[staging, 0]);
+        process.retire(&mut host);
         Ok(())
     }
 }

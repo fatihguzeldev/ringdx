@@ -271,7 +271,7 @@ impl Mode {
         group: u32,
     ) -> std::borrow::Cow<'a, str> {
         if !self.enabled {
-            return source;
+            return crate::shaders::dxbc::enable_tiled_feedback(source);
         }
         let source = if self.retains_samplers() {
             crate::shaders::dxbc::enable_sampled_atlas_source_for(source, |binding| {
@@ -288,7 +288,7 @@ impl Mode {
             );
             return crate::shaders::dxbc::enable_tiled_feedback(source.into());
         }
-        source
+        crate::shaders::dxbc::enable_tiled_feedback(source)
     }
 }
 

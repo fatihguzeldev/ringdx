@@ -107,6 +107,7 @@ impl Device {
     fn create_shader(&self, bytecode: &[u8], stage: ShaderStage) -> Result<Rc<dxbc::Shader>> {
         self.dxgi_device().check_live()?;
         let shader = dxbc::Shader::parse(bytecode, stage).map_err(shader_error)?;
+        self.check_tiled_feedback(shader.uses_tiled_feedback())?;
         if self
             .feature_level()
             .is_some_and(|level| !match shader.downlevel_profile() {

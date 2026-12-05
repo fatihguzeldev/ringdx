@@ -417,6 +417,7 @@ impl Device {
         self.check_compute()?;
         let shader = ShaderProgram::create(self, bytecode, linkage, |device, bytes| {
             let shader = dxbc::ComputeShader::parse(bytes).map_err(shader_error)?;
+            device.check_tiled_feedback(shader.uses_tiled_feedback())?;
             if device
                 .feature_level()
                 .is_some_and(|level| level < FeatureLevel::Level11_1)

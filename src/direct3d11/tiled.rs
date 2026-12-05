@@ -80,6 +80,13 @@ impl Device {
         self.2.min_max_filtering && self.tiled_resources_tier() >= 2
     }
 
+    pub(super) fn check_tiled_feedback(&self, used: bool) -> Result<()> {
+        if used {
+            self.require_tiled_resources(2)?;
+        }
+        Ok(())
+    }
+
     pub fn check_tiled_multisample_quality_levels(&self, format: u32, samples: u32) -> Result<u32> {
         let dense = self.check_multisample_quality_levels(format, samples)?;
         let tiled = super::queries::TEXTURE_FORMATS

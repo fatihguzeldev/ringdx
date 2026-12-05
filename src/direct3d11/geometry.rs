@@ -183,6 +183,7 @@ impl Device {
     fn parse_geometry_shader(&self, bytecode: &[u8]) -> Result<dxbc::GeometryShader> {
         self.dxgi_device().check_live()?;
         let geometry = dxbc::GeometryShader::parse(bytecode).map_err(shader_error)?;
+        self.check_tiled_feedback(geometry.uses_tiled_feedback())?;
         if geometry.requires_unordered_access()
             && self
                 .feature_level()

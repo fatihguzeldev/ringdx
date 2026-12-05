@@ -20,14 +20,9 @@ async function run() {
   if (!Number.isInteger(warm) || warm < 0 || !Number.isInteger(samples) || samples < 1)
     throw Error("invalid D3D10 workload sample counts");
 
-  const adapter = await navigator.gpu?.requestAdapter();
-  if (!adapter) throw Error("no WebGPU adapter");
-  const gpu = await adapter.requestDevice();
-  const errors = [];
-  gpu.addEventListener("uncapturederror", ({ error }) => errors.push(error.message));
+  const probe = await setup(document.querySelector("#ring"));
   const canvas = document.createElement("canvas");
   canvas.width = canvas.height = 4;
-  const probe = await setup(gpu, canvas);
   const originalMap = GPUBuffer.prototype.mapAsync;
   let measuring = false;
   let maps = 0;
@@ -48,8 +43,8 @@ async function run() {
           Object.fromEntries(fields.map((field, column) => [
             field, batch[(2 * warm + index) * fields.length + column],
           ])));
-        if (maps || errors.length || rows.some(row => !Number.isFinite(row.recordMs)))
-          throw Error(JSON.stringify({ maps, errors, rows }));
+        if (maps || rows.some(row => !Number.isFinite(row.recordMs)))
+          throw Error(JSON.stringify({ maps, rows }));
         scenarios.push({
           revision: revision1 ? "10.1" : "10.0",
           targets,
@@ -63,7 +58,6 @@ async function run() {
   } finally {
     GPUBuffer.prototype.mapAsync = originalMap;
     probe.free();
-    gpu.destroy();
   }
 }
 

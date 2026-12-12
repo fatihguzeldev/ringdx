@@ -26,7 +26,17 @@ export async function verifySharedQueues(probe) {
         await probe.measure_d3d11_4(fanout, () => performance.now(), completions);
       samples.push({ fanout, setupMs, enqueueUsP95, stallMsP95, callbacks });
     }
-    return samples;
+    const raw = await probe.verify_overlays(() => performance.now(), counters);
+    const overlaySamples = [];
+    let i = 0;
+    for (const workload of ["10000 quads", "1000 glyphs", "500 paths", "4k layer"]) {
+      for (const warm of [false, true]) {
+        const [cpuMs, draws, passes, geometryBytes, textureBytes, pipelines] = raw.slice(i, i + 6);
+        i += 6;
+        overlaySamples.push({ workload, warm, cpuMs, draws, passes, geometryBytes, textureBytes, pipelines });
+      }
+    }
+    return { fenceSamples: samples, overlaySamples };
   } finally {
     for (const undo of restore) undo();
   }

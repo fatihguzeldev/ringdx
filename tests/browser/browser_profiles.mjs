@@ -66,7 +66,7 @@ async function run() {
     await check("Explicit Readback", () => candidate.verify_process_readback());
     await check("D3D12 indirect execution", () => candidate.verify_d3d12());
     await check("DXGI queue presentation and DXCore budget", () => candidate.verify_queue_present());
-    const fenceSamples = await check("D3D11.4 and D3D12 shared queues", () => verifySharedQueues(candidate));
+    const { fenceSamples, overlaySamples } = await check("Shared queues, D3D11On12 and Direct2D overlays", () => verifySharedQueues(candidate));
     const d3d9on12Samples = await check("D3D9On12 surface handoff", async () => {
       const raw = await candidate.verify_d3d9on12(() => performance.now());
       const samples = [];
@@ -123,7 +123,7 @@ async function run() {
     return {
       browser,
       adapter: selectedAdapter,
-      features, limits, profiles, checks, fenceSamples, on12Samples, d3d9on12Samples, scenarios: [],
+      features, limits, profiles, checks, fenceSamples, overlaySamples, on12Samples, d3d9on12Samples, scenarios: [],
     };
   } finally {
     candidate.free();

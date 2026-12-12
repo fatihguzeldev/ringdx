@@ -49,6 +49,7 @@ mod browser {
     include!("d3d11_4.rs");
     include!("d3d11on12.rs");
     include!("d3d9on12.rs");
+    include!("overlay.rs");
     mod d3d12 {
         include!("d3d12.rs");
     }

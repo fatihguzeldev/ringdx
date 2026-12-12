@@ -410,6 +410,7 @@ impl RenderTarget {
             last.instances.end = end;
         } else {
             self.frame.spans.push(Span {
+                filter: None,
                 target: target.clone(),
                 source,
                 instances: index..end,

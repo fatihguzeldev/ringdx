@@ -2,6 +2,8 @@
 //! brushes before appending each instance. Spans may only join adjacent draws.
 use super::Image;
 use std::ops::Range;
+mod filter;
+pub use filter::{Curve, Filter, FilterPass};
 
 #[repr(C)]
 #[cfg_attr(target_arch = "wasm32", derive(bytemuck::Pod, bytemuck::Zeroable))]
@@ -32,6 +34,7 @@ pub enum Composite {
 
 #[derive(Clone, Debug)]
 pub struct Span {
+    pub filter: Option<Box<FilterPass>>,
     pub target: Image,
     pub source: Option<Image>,
     pub instances: Range<u32>,
@@ -63,4 +66,45 @@ fn shader_matches_the_packed_instance_layout() {
         panic!()
     };
     assert_eq!(span as usize, std::mem::size_of::<Quad>());
+}
+
+#[cfg(test)]
+#[path = "../webgpu/overlay/packing.rs"]
+mod packing;
+
+#[test]
+fn image_filter_records_preserve_stage_boundaries() {
+    let module =
+        naga::front::wgsl::parse_str(include_str!("../webgpu/overlay/filters.wgsl")).unwrap();
+    naga::valid::Validator::new(
+        naga::valid::ValidationFlags::all(),
+        naga::valid::Capabilities::empty(),
+    )
+    .validate(&module)
+    .unwrap();
+    let pass = FilterPass {
+        origin: [-3., 2.],
+        inputs: [[0.; 4]; 2],
+        opaque: [false, true],
+        second: None,
+        stages: vec![
+            Filter::Transfer {
+                channels: Box::new([
+                    Curve::Identity,
+                    Curve::Table {
+                        values: std::rc::Rc::from([0., 0.5, 1.]),
+                        discrete: false,
+                    },
+                    Curve::Identity,
+                    Curve::Identity,
+                ]),
+                clamp: true,
+            },
+            Filter::Opacity(0.3),
+        ],
+    };
+    let data = packing::pack(&pass).unwrap();
+    assert_eq!(&data[..4], &[-3., 2., 0., 1.]);
+    assert_eq!(&data[12..14], &[6., 23.]);
+    assert_eq!(&data[23..], &[1., 26., 0.3]);
 }

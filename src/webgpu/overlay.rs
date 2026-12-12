@@ -1,3 +1,5 @@
+mod filters;
+mod packing;
 use super::stream::{Stream, UploadContext};
 use super::{Renderer, Result, image};
 use crate::graphics::{
@@ -9,13 +11,14 @@ use std::collections::HashMap;
 #[derive(Default)]
 pub(super) struct Cache {
     instances: Stream,
+    filters: HashMap<wgpu::TextureFormat, wgpu::RenderPipeline>,
     pipelines: HashMap<(Composite, bool), wgpu::RenderPipeline>,
     fixed: Option<(wgpu::TextureView, wgpu::Sampler)>,
 }
 
 impl Cache {
     pub(super) fn len(&self) -> usize {
-        self.pipelines.len()
+        self.pipelines.len() + self.filters.len()
     }
 }
 
@@ -89,15 +92,38 @@ impl Renderer {
             return Err(RenderError::Unsupported);
         }
         let rgba = |f| matches!(f, PixelFormat::Argb8888 | PixelFormat::Abgr8888);
+        let float = PixelFormat::Typed(TypedFormat::Rgba16Float);
+        let mut params = Vec::new();
         for span in &frame.spans {
+            if let Some(filter) = &span.filter {
+                if span.source.is_none()
+                    || filter.stages.is_empty()
+                    || filter.second.as_ref().is_some_and(|s| {
+                        s.id() == span.target.id()
+                            || s.sample_count() != 1
+                            || !(rgba(s.format()) || s.format() == float)
+                    })
+                {
+                    return Err(RenderError::InvalidCall);
+                }
+                let data = packing::pack(filter)?;
+                if std::mem::size_of_val(data.as_slice()) as u64
+                    > self.limits.max_storage_buffer_binding_size
+                {
+                    return Err(RenderError::Unsupported);
+                }
+                params.push(data);
+            }
             if span.instances.end as usize > frame.quads.len()
-                || span.instances.is_empty()
-                || !rgba(span.target.format())
+                || span.instances.is_empty() != span.filter.is_some()
+                || !(rgba(span.target.format())
+                    || span.filter.is_some() && span.target.format() == float)
                 || span.target.sample_count() != 1
                 || span.source.as_ref().is_some_and(|s| {
                     s.id() == span.target.id()
                         || s.sample_count() != 1
                         || !(rgba(s.format())
+                            || s.format() == float
                             || s.format() == PixelFormat::Typed(TypedFormat::R8Unorm))
                 })
             {
@@ -109,6 +135,9 @@ impl Renderer {
         // On an error no scatter update can be lost with an abandoned encoder.
         for span in &frame.spans {
             self.realize(&span.target, false)?;
+            if let Some(other) = span.filter.as_ref().and_then(|p| p.second.as_ref()) {
+                self.realize(other, false)?;
+            }
             if let Some(source) = &span.source {
                 self.realize(source, false)?;
             }
@@ -157,6 +186,7 @@ impl Renderer {
             })
             .clone();
         let mut passes = 0;
+        let mut params = params.into_iter();
         let mut bindings = Vec::new();
         for spans in frame.spans.chunk_by(|a, b| a.target.id() == b.target.id()) {
             let target = &self.images[&spans[0].target.id()];
@@ -166,6 +196,27 @@ impl Renderer {
                     .source
                     .as_ref()
                     .map_or(&empty, |s| &self.images[&s.id()].gpu.view);
+                if let Some(filter) = &span.filter {
+                    let format = target.gpu.texture.format();
+                    let pipeline = self
+                        .overlay
+                        .filters
+                        .entry(format)
+                        .or_insert_with(|| filters::pipeline(&self.device, format));
+                    let other = filter
+                        .second
+                        .as_ref()
+                        .map_or(&empty, |s| &self.images[&s.id()].gpu.view);
+                    let group = filters::bind(
+                        &self.device,
+                        pipeline,
+                        [view, other],
+                        &sampler,
+                        &params.next().unwrap(),
+                    );
+                    bindings.push((pipeline.clone(), group));
+                    continue;
+                }
                 let pipeline = self
                     .overlay
                     .pipelines
@@ -203,7 +254,11 @@ impl Renderer {
             for (span, (pipeline, group)) in spans.iter().zip(&bindings) {
                 pass.set_pipeline(pipeline);
                 pass.set_bind_group(0, group, &[]);
-                pass.draw(0..6, span.instances.clone());
+                if span.filter.is_some() {
+                    pass.draw(0..3, 0..1)
+                } else {
+                    pass.draw(0..6, span.instances.clone());
+                }
             }
             passes += 1;
         }

@@ -54,6 +54,11 @@ impl CountedDispatch {
 
 impl Device {
     pub fn create_compute_pipeline(&self, code: &[u8]) -> Result<ComputePipeline> {
+        let (code, _) = super::root::shader(code)?;
+        self.compile_compute(&code)
+    }
+
+    pub(super) fn compile_compute(&self, code: &[u8]) -> Result<ComputePipeline> {
         self.check_live()?;
         let shader = ComputeShader::parse(code)?;
         if !shader.counters().is_empty() {

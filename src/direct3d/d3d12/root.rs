@@ -119,7 +119,7 @@ pub(crate) struct Pipeline {
 impl Pipeline {
     pub(crate) fn new(device: &Device, root: Rc<Signature>, code: &[u8]) -> Result<Rc<Self>> {
         let (code, registers) = shader(code)?;
-        let compute = device.create_compute_pipeline(&code)?;
+        let compute = device.compile_compute(&code)?;
         let shader = &compute.shader;
         let mut inputs = Vec::new();
         let link = Link {

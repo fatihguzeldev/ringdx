@@ -1,14 +1,32 @@
 //! D3D11On12 adds interfaces to one D3D11 device. The D3D12 device and
 //! queues remain the sole owners of execution and physical resource state.
+use super::{
+    Buffer, BufferBind, BufferDesc, BufferLayout, BufferUsage, Texture2D, Texture2DDesc,
+    TextureBind, TextureResource, TextureStorage, TextureUsage,
+};
 use super::{Device, Error, FeatureLevel, Result};
 use crate::{
     direct3d::d3d12::{self, CommandQueue, QueueType},
     graphics::Renderer,
 };
-use std::{collections::HashSet, rc::Rc};
+use d3d12::{ResourceState, interop::Resource};
+use std::{
+    cell::{Cell, RefCell},
+    collections::{HashMap, HashSet},
+    rc::{Rc, Weak},
+};
+
+#[derive(Clone, Copy, Eq, Hash, PartialEq)]
+enum Key {
+    Image(u64),
+    Buffer(u64),
+}
+type Leases = RefCell<HashMap<Key, Weak<Wrapped>>>;
 
 pub(super) struct Bridge {
     queues: Vec<CommandQueue>,
+    leases: Rc<Leases>,
+    releases: RefCell<Vec<Rc<Wrapped>>>,
 }
 
 impl Bridge {
@@ -42,7 +60,11 @@ impl Bridge {
                 lanes.push(queue.clone());
             }
         }
-        Ok(Self { queues: lanes })
+        Ok(Self {
+            queues: lanes,
+            leases: Default::default(),
+            releases: Default::default(),
+        })
     }
 
     pub(super) fn prepare(&self, renderer: &mut impl Renderer) -> Result<()> {
@@ -106,3 +128,361 @@ impl Device {
 
 #[cfg(test)]
 mod tests;
+
+/// Native D3D11_RESOURCE_FLAGS, independent of the D3D12 state masks.
+#[derive(Clone, Copy, Default)]
+pub struct ResourceFlags {
+    pub bind: u32,
+    pub misc: u32,
+    pub cpu_access: u32,
+    pub stride: u32,
+}
+
+/// Aliases retain one guard. The device keeps weak links for null-array release
+/// and strong links only for transitions waiting for Flush.
+pub(super) struct Wrapped {
+    leases: Weak<Leases>,
+    key: Key,
+    domain: u64,
+    resource: Resource,
+    queue: CommandQueue,
+    input: ResourceState,
+    output: ResourceState,
+    active: Cell<bool>,
+    queued: Cell<bool>,
+    explicit: bool,
+}
+
+impl Drop for Wrapped {
+    fn drop(&mut self) {
+        if self.resource.is_acquired_by(self.domain) {
+            self.resource.cancel_checkout();
+            self.resource.release(self.domain, self.output);
+        }
+        if let Some(leases) = self.leases.upgrade() {
+            leases.borrow_mut().remove(&self.key);
+        }
+    }
+}
+
+impl Wrapped {
+    pub(super) fn accessible(&self) -> bool {
+        self.active.get() && !self.resource.checked_out() && !self.queue.has_pending_work()
+    }
+
+    fn validate(&self) -> Result<()> {
+        self.resource
+            .validate_acquire(self.domain, self.input, self.output)?;
+        Ok(())
+    }
+
+    fn acquire(&self) {
+        if !self.active.replace(true) {
+            self.resource.acquire(self.domain, self.input);
+        }
+    }
+}
+
+impl Bridge {
+    fn lease(
+        &self,
+        resource: Resource,
+        input: ResourceState,
+        output: ResourceState,
+        explicit: bool,
+    ) -> Result<Rc<Wrapped>> {
+        let primary = &self.queues[0];
+        if !primary
+            .device()
+            .dxgi_device()
+            .same_device(resource.device())
+        {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        let (key, queue) = match &resource {
+            Resource::Buffer(buffer) => (Key::Buffer(buffer.interop_memory()?.id()), primary),
+            Resource::Texture(texture) => {
+                let queue = texture.direct_queue().unwrap_or(primary);
+                if !self.queues.iter().any(|q| q.same_object(queue)) {
+                    return Err(Error::INVALID_ARGUMENT);
+                }
+                (Key::Image(texture.interop_image().id()), queue)
+            }
+        };
+        let previous = self.leases.borrow().get(&key).and_then(Weak::upgrade);
+        if let Some(lease) = previous {
+            if !lease.explicit || lease.input != input || lease.output != output {
+                return Err(Error::INVALID_ARGUMENT);
+            }
+            lease.validate()?;
+            return Ok(lease);
+        }
+        let domain = crate::graphics::next_object_id().ok_or(Error::OUT_OF_MEMORY)?;
+        resource.validate_acquire(domain, input, output)?;
+        let mut leases = self.leases.borrow_mut();
+        leases.try_reserve(1).map_err(|_| Error::OUT_OF_MEMORY)?;
+        let lease = Rc::new(Wrapped {
+            leases: Rc::downgrade(&self.leases),
+            key,
+            domain,
+            queue: queue.clone(),
+            resource,
+            input,
+            output,
+            active: Cell::new(false),
+            queued: Cell::new(false),
+            explicit,
+        });
+        leases.insert(key, Rc::downgrade(&lease));
+        Ok(lease)
+    }
+
+    pub(super) fn flush(&self, marker: Option<crate::graphics::BlitCompletion>) {
+        if let Some(marker) = marker {
+            for queue in &self.queues {
+                queue.track_present(&marker);
+            }
+        }
+        for lease in self.releases.borrow_mut().drain(..) {
+            lease.queued.set(false);
+            if !lease.active.get() {
+                lease.resource.release(lease.domain, lease.output);
+            }
+        }
+    }
+}
+
+impl Device {
+    pub fn create_wrapped_texture(
+        &self,
+        texture: &d3d12::Texture,
+        flags: ResourceFlags,
+        input: ResourceState,
+        output: ResourceState,
+    ) -> Result<Texture2D> {
+        let bridge = self.bridge()?;
+        if flags.cpu_access != 0
+            || flags.misc != 0
+            || flags.stride != 0
+            || flags.bind & !(TextureBind::RENDER_TARGET | TextureBind::SHADER_RESOURCE).0 != 0
+        {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        let lease = bridge.lease(Resource::Texture(texture.clone()), input, output, true)?;
+        let [width, height] = texture.extent();
+        let desc = Texture2DDesc {
+            width,
+            height,
+            mip_levels: 1,
+            format: texture.format(),
+            bind: if flags.bind == 0 {
+                TextureBind::RENDER_TARGET | TextureBind::SHADER_RESOURCE
+            } else {
+                TextureBind(flags.bind)
+            },
+            usage: TextureUsage::Default,
+        };
+        let wrapper = self.wrap_texture_2d(desc, texture.interop_image().clone(), lease.clone())?;
+        lease.acquire();
+        Ok(wrapper)
+    }
+
+    pub fn create_wrapped_buffer(
+        &self,
+        buffer: &d3d12::Buffer,
+        flags: ResourceFlags,
+        input: ResourceState,
+        output: ResourceState,
+    ) -> Result<Buffer> {
+        const INDIRECT: u32 = 0x10;
+        const RAW: u32 = 0x20;
+        const STRUCTURED: u32 = 0x40;
+        let bridge = self.bridge()?;
+        let indirect = flags.misc & INDIRECT != 0;
+        if flags.cpu_access != 0
+            || flags.misc & !(INDIRECT | RAW | STRUCTURED) != 0
+            || flags.bind & (BufferBind::RENDER_TARGET | BufferBind::STREAM_OUTPUT).0 != 0
+            || indirect
+                && (!buffer.size().is_multiple_of(4) || flags.bind & BufferBind::CONSTANT.0 != 0)
+        {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        let layout = match (flags.misc & (RAW | STRUCTURED), flags.stride) {
+            (0, 0) => None,
+            (RAW, 0) => Some(BufferLayout::Raw),
+            (STRUCTURED, stride) => Some(BufferLayout::Structured { stride }),
+            _ => return Err(Error::INVALID_ARGUMENT),
+        };
+        let lease = bridge.lease(Resource::Buffer(buffer.clone()), input, output, true)?;
+        let desc = BufferDesc {
+            byte_width: buffer.size(),
+            bind: BufferBind(flags.bind),
+            usage: BufferUsage::Default,
+        };
+        let wrapper = self.wrap_buffer(
+            desc,
+            layout,
+            indirect,
+            buffer.interop_memory()?.clone(),
+            lease.clone(),
+        )?;
+        lease.acquire();
+        Ok(wrapper)
+    }
+}
+
+impl Device {
+    fn wrapper<'a>(&self, resource: &'a TextureResource) -> Result<&'a Rc<Wrapped>> {
+        let lease = match resource {
+            TextureResource::Buffer(buffer) if buffer.0.same_object(self) => buffer.1.on12.as_ref(),
+            TextureResource::Texture2D(texture) if texture.device.same_object(self) => {
+                match &texture.storage {
+                    TextureStorage::Owned(allocation) => allocation.on12.get(),
+                    _ => None,
+                }
+            }
+            _ => None,
+        };
+        lease
+            .filter(|lease| lease.explicit)
+            .ok_or(Error::INVALID_ARGUMENT)
+    }
+
+    fn transfer_wrappers(
+        &self,
+        resources: Option<&[TextureResource]>,
+        acquire: bool,
+    ) -> Result<()> {
+        let bridge = self.bridge()?;
+        let mut leases = Vec::new();
+        let capacity = resources.map_or_else(|| bridge.leases.borrow().len(), <[_]>::len);
+        leases
+            .try_reserve_exact(capacity)
+            .map_err(|_| Error::OUT_OF_MEMORY)?;
+        if let Some(resources) = resources {
+            let mut seen = HashSet::new();
+            if resources.len() > 1 {
+                seen.try_reserve(resources.len())
+                    .map_err(|_| Error::OUT_OF_MEMORY)?;
+            }
+            for resource in resources {
+                let lease = self.wrapper(resource)?;
+                if resources.len() > 1 && !seen.insert(lease.key) {
+                    return Err(Error::INVALID_ARGUMENT);
+                }
+                leases.push(lease.clone());
+            }
+        } else {
+            leases.extend(
+                bridge
+                    .leases
+                    .borrow()
+                    .values()
+                    .filter_map(Weak::upgrade)
+                    .filter(|lease| lease.explicit && lease.active.get()),
+            );
+        }
+        for lease in &leases {
+            lease.validate()?;
+            if !acquire && !lease.active.get() {
+                return Err(Error::INVALID_CALL);
+            }
+        }
+        if acquire {
+            for lease in leases {
+                lease.acquire();
+            }
+        } else {
+            let mut releases = bridge.releases.borrow_mut();
+            releases
+                .try_reserve(leases.len())
+                .map_err(|_| Error::OUT_OF_MEMORY)?;
+            for lease in leases {
+                lease.active.set(false);
+                if !lease.queued.replace(true) {
+                    releases.push(lease);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub fn acquire_wrapped_resources(&self, resources: &[TextureResource]) -> Result<()> {
+        self.transfer_wrappers(Some(resources), true)
+    }
+
+    pub fn release_wrapped_resources(&self, resources: Option<&[TextureResource]>) -> Result<()> {
+        self.transfer_wrappers(resources, false)
+    }
+
+    pub fn unwrap_underlying_resource(
+        &self,
+        texture: &Texture2D,
+        queue: &CommandQueue,
+    ) -> Result<d3d12::Texture> {
+        let bridge = self.bridge()?;
+        let device = bridge.queues[0].device();
+        if !texture.device.same_object(self)
+            || !queue.device().same_object(device)
+            || queue.kind() != QueueType::Direct
+        {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        let TextureStorage::Owned(allocation) = &texture.storage else {
+            return Err(Error::INVALID_ARGUMENT);
+        };
+        if allocation.gdi_compatible
+            || allocation.shared.is_some()
+            || allocation.levels.len() != 1
+            || allocation.desc.usage != TextureUsage::Default
+            || allocation.default_cpu_access.is_some()
+            || texture.dimension() != crate::graphics::modern::TextureDimension::D2
+            || texture.image().tiled_resource().is_some()
+            || texture.image().is_offered()
+        {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        self.1.queue.ready()?;
+        if bridge.queues.iter().any(CommandQueue::has_pending_work) {
+            return Err(Error::WAS_STILL_DRAWING);
+        }
+        let lease = if let Some(lease) = allocation.on12.get() {
+            lease
+        } else {
+            let native = device.import_interop_texture(texture.image().clone())?;
+            let lease = bridge.lease(
+                Resource::Texture(native),
+                ResourceState::COMMON,
+                ResourceState::COMMON,
+                false,
+            )?;
+            lease.acquire();
+            allocation.on12.get_or_init(|| lease)
+        };
+        if !lease.active.get() {
+            return Err(Error::INVALID_CALL);
+        }
+        let Resource::Texture(native) = &lease.resource else {
+            unreachable!()
+        };
+        lease.resource.checkout(queue)?;
+        Ok(native.clone())
+    }
+
+    pub fn return_underlying_resource(
+        &self,
+        texture: &Texture2D,
+        waits: &[(&d3d12::Fence, u64)],
+    ) -> Result<()> {
+        self.bridge()?;
+        if !texture.device.same_object(self) {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        let TextureStorage::Owned(allocation) = &texture.storage else {
+            return Err(Error::INVALID_ARGUMENT);
+        };
+        let lease = allocation.on12.get().ok_or(Error::INVALID_ARGUMENT)?;
+        lease.resource.return_underlying(&lease.queue, waits)?;
+        Ok(())
+    }
+}

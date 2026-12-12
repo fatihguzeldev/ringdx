@@ -518,7 +518,10 @@ impl AttachmentState {
 
     fn is_offered(&self) -> bool {
         self.buffer().map_or_else(
-            || self.images().iter().any(Image::is_offered),
+            || {
+                matches!(self.texture(), Some(TextureStorage::Owned(owner)) if owner.inaccessible())
+                    || self.images().iter().any(Image::is_offered)
+            },
             |buffer| buffer.owner.is_offered(),
         )
     }
@@ -720,6 +723,13 @@ impl ImmediateContext {
         self.check_submission(renderer)?;
         renderer
             .submit_pending()
-            .map_err(|error| self.0.render_error(error))
+            .map_err(|error| self.0.render_error(error))?;
+        if let Some(bridge) = &self.0.2.on12 {
+            let marker = renderer
+                .blit_completion()
+                .map_err(|error| self.0.render_error(error))?;
+            bridge.flush(marker);
+        }
+        Ok(())
     }
 }

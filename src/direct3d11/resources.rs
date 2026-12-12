@@ -93,6 +93,7 @@ impl BufferLayout {
 }
 
 pub(super) struct BufferStorage {
+    pub(super) on12: Option<Rc<super::on12::Wrapped>>,
     pub(super) desc: BufferDesc,
     pub(super) default_cpu_access: Option<CpuAccess>,
     pub(super) layout: Option<BufferLayout>,
@@ -108,7 +109,7 @@ impl BufferStorage {
     }
 
     pub(super) fn is_offered(&self) -> bool {
-        self.memory.is_offered()
+        self.memory.is_offered() || self.on12.as_ref().is_some_and(|lease| !lease.accessible())
     }
 
     pub(super) fn snapshot(&self) -> Result<Rc<[u8]>> {
@@ -217,6 +218,7 @@ impl Device {
         Ok(Buffer(
             self.clone(),
             Rc::new(BufferStorage {
+                on12: None,
                 desc,
                 default_cpu_access: None,
                 layout: None,
@@ -307,24 +309,20 @@ impl Device {
         self.create_buffer_allocation(desc, layout, true, None, initial, None)
     }
 
-    fn create_buffer_allocation(
+    fn validate_buffer(
         &self,
         desc: BufferDesc,
         layout: Option<BufferLayout>,
         indirect: bool,
         default_access: Option<CpuAccess>,
         initial: Option<&[u8]>,
-        tiled: Option<TileMemory>,
-    ) -> Result<Buffer> {
+        tiled: bool,
+    ) -> Result<()> {
         self.dxgi_device().check_live()?;
         let staging = matches!(desc.usage, BufferUsage::Staging(_));
         if desc.byte_width == 0
             || (staging && desc.bind.0 != 0)
-            || (!staging
-                && !indirect
-                && desc.bind.0 == 0
-                && default_access.is_none()
-                && tiled.is_none())
+            || (!staging && !indirect && desc.bind.0 == 0 && default_access.is_none() && !tiled)
         {
             return Err(Error::INVALID_ARGUMENT);
         }
@@ -387,13 +385,57 @@ impl Device {
         {
             return Err(Error::UNSUPPORTED);
         }
-        if tiled.is_none() && u64::from(desc.byte_width) > self.context_state().limits.buffer_bytes
-        {
+        if !tiled && u64::from(desc.byte_width) > self.context_state().limits.buffer_bytes {
             return Err(Error::UNSUPPORTED);
         }
         if desc.usage == BufferUsage::Immutable && initial.is_none() {
             return Err(Error::INVALID_ARGUMENT);
         }
+        Ok(())
+    }
+
+    pub(super) fn wrap_buffer(
+        &self,
+        desc: BufferDesc,
+        layout: Option<BufferLayout>,
+        indirect: bool,
+        memory: BufferMemory,
+        lease: Rc<super::on12::Wrapped>,
+    ) -> Result<Buffer> {
+        self.validate_buffer(desc, layout, indirect, None, None, false)?;
+        Ok(Buffer(
+            self.clone(),
+            Rc::new(BufferStorage {
+                on12: Some(lease),
+                desc,
+                layout,
+                indirect,
+                memory,
+                default_cpu_access: None,
+                stream_cursor: None,
+                mapped: Cell::new(false),
+            }),
+        ))
+    }
+
+    fn create_buffer_allocation(
+        &self,
+        desc: BufferDesc,
+        layout: Option<BufferLayout>,
+        indirect: bool,
+        default_access: Option<CpuAccess>,
+        initial: Option<&[u8]>,
+        tiled: Option<TileMemory>,
+    ) -> Result<Buffer> {
+        self.validate_buffer(
+            desc,
+            layout,
+            indirect,
+            default_access,
+            initial,
+            tiled.is_some(),
+        )?;
+        let stream_output = desc.bind.contains(BufferBind::STREAM_OUTPUT);
         let memory = if let Some(tiled) = tiled {
             BufferMemory::with_tiled_resource(desc.byte_width, tiled, indirect)
         } else if initial.is_none()
@@ -420,6 +462,7 @@ impl Device {
         Ok(Buffer(
             self.clone(),
             Rc::new(BufferStorage {
+                on12: None,
                 desc,
                 default_cpu_access: default_access,
                 layout,

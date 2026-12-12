@@ -96,3 +96,143 @@ fn queues_retain_identity_and_are_checked_before_binding() {
         Err(Error::INVALID_ARGUMENT)
     ));
 }
+
+use crate::graphics::PixelFormat;
+use ResourceState as S;
+
+#[test]
+fn aliases_have_one_guard_and_release_only_publishes_at_flush() {
+    let mut backend = Backend::default();
+    let native = explicit(&backend);
+    let wrapper = Device::bind_on12(&native, &backend, &[], 0).unwrap();
+    let target = native
+        .create_render_target(8, 8, PixelFormat::Abgr8888, S::COMMON)
+        .unwrap();
+    let wrap = || {
+        wrapper.create_wrapped_texture(
+            &target,
+            ResourceFlags::default(),
+            S::RENDER_TARGET,
+            S::COPY_SOURCE,
+        )
+    };
+    let first = wrap().unwrap();
+    let second = wrap().unwrap();
+    assert!(!first.same_object(&second));
+    assert_eq!(first.image().id(), target.interop_image().id());
+    let rtv = wrapper.create_render_target_view(&first).unwrap();
+    let aliases = [
+        TextureResource::Texture2D(first),
+        TextureResource::Texture2D(second),
+    ];
+    let context = wrapper.immediate_context();
+    let clear = |backend: &mut Backend| context.clear_render_target_view(backend, &rtv, [1.; 4]);
+    wrapper.acquire_wrapped_resources(&aliases[0..1]).unwrap();
+    assert_eq!(
+        wrapper.release_wrapped_resources(Some(&aliases)),
+        Err(Error::INVALID_ARGUMENT)
+    );
+    clear(&mut backend).unwrap();
+    assert_eq!(&backend.clears, &[target.interop_image().id()]);
+    wrapper.release_wrapped_resources(None).unwrap();
+    assert_eq!(target.state(), S::RENDER_TARGET);
+    assert_eq!(clear(&mut backend), Err(Error::INVALID_CALL));
+    assert_eq!(backend.submissions, 0);
+    context.flush(&mut backend).unwrap();
+    assert_eq!(target.state(), S::COPY_SOURCE);
+    wrapper.acquire_wrapped_resources(&aliases[1..]).unwrap();
+    assert_eq!(target.state(), S::RENDER_TARGET);
+    clear(&mut backend).unwrap();
+    drop(aliases);
+    assert_eq!(target.state(), S::RENDER_TARGET);
+    drop(rtv);
+    assert_eq!(target.state(), S::COPY_SOURCE);
+}
+
+#[test]
+fn checkout_and_return_keep_identity_and_admit_dependencies_atomically() {
+    let mut backend = Backend::default();
+    let native = explicit(&backend);
+    let wrapper = Device::bind_on12(&native, &backend, &[], 0).unwrap();
+    let queue = &wrapper.direct_queues().unwrap()[0];
+    let texture = wrapper
+        .create_texture_2d(
+            Texture2DDesc {
+                width: 4,
+                height: 4,
+                mip_levels: 1,
+                format: PixelFormat::Abgr8888,
+                bind: TextureBind::RENDER_TARGET,
+                usage: TextureUsage::Default,
+            },
+            None,
+        )
+        .unwrap();
+    let rtv = wrapper.create_render_target_view(&texture).unwrap();
+    let context = wrapper.immediate_context();
+    let clear = |backend: &mut Backend| context.clear_render_target_view(backend, &rtv, [1.; 4]);
+    let unwrap = || wrapper.unwrap_underlying_resource(&texture, queue);
+    let first = unwrap().unwrap();
+    assert_eq!(backend.submissions, 0);
+    assert!(unwrap().is_err());
+    assert_eq!(clear(&mut backend), Err(Error::INVALID_CALL));
+    let fence = native.create_fence(0, 0).unwrap();
+    let other = native.create_fence(0, 0).unwrap();
+    let foreign = explicit(&backend).create_fence(0, 0).unwrap();
+    let ret = |waits: &[(&d3d12::Fence, u64)]| wrapper.return_underlying_resource(&texture, waits);
+    assert!(ret(&[(&fence, 5), (&foreign, 1)]).is_err());
+    assert!(!queue.has_pending_work());
+    assert_eq!(clear(&mut backend), Err(Error::INVALID_CALL));
+    ret(&[(&fence, 5), (&other, 7)]).unwrap();
+    assert_eq!(backend.submissions, 0);
+    assert!(ret(&[]).is_err());
+    assert_eq!(clear(&mut backend), Err(Error::WAS_STILL_DRAWING));
+    fence.signal(5).unwrap();
+    assert_eq!(clear(&mut backend), Err(Error::WAS_STILL_DRAWING));
+    other.signal(7).unwrap();
+    clear(&mut backend).unwrap();
+    assert_eq!(&backend.clears, &[first.interop_image().id()]);
+    assert!(first.same_object(&unwrap().unwrap()));
+    ret(&[(&other, 8)]).unwrap();
+    backend.loss.report();
+    assert_eq!(clear(&mut backend), Err(Error::DEVICE_REMOVED));
+    assert!(matches!(wrapper.d3d12_device(), Err(Error::DEVICE_REMOVED)));
+}
+
+#[test]
+fn default_buffers_share_the_exact_allocation_and_reject_incompatible_flags() {
+    let mut backend = Backend::default();
+    let native = explicit(&backend);
+    let wrapper = Device::bind_on12(&native, &backend, &[], 0).unwrap();
+    let original = native
+        .create_buffer(d3d12::HeapType::Default, 16, S::COMMON)
+        .unwrap();
+    let flags = ResourceFlags {
+        misc: 0x10,
+        ..Default::default()
+    };
+    let wrap =
+        |flags| wrapper.create_wrapped_buffer(&original, flags, S::INDIRECT_ARGUMENT, S::COMMON);
+    assert!(wrap(ResourceFlags { stride: 4, ..flags }).is_err());
+    assert!(
+        wrap(ResourceFlags {
+            cpu_access: 1,
+            ..flags
+        })
+        .is_err()
+    );
+    assert_eq!(original.state(), S::COMMON);
+    let indirect = wrap(flags).unwrap();
+    assert_eq!(
+        original.interop_memory().unwrap().id(),
+        indirect.1.memory.id()
+    );
+    indirect.check_indirect(&wrapper, 4, 12).unwrap();
+    wrapper.release_wrapped_resources(None).unwrap();
+    assert_eq!(
+        indirect.check_indirect(&wrapper, 4, 12),
+        Err(Error::INVALID_CALL)
+    );
+    wrapper.immediate_context().flush(&mut backend).unwrap();
+    assert_eq!(original.state(), S::COMMON);
+}

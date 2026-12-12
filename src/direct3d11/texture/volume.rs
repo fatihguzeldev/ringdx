@@ -211,6 +211,7 @@ impl Device {
             return Err(Error::UNSUPPORTED);
         }
         let mut allocation = Allocation {
+            on12: Default::default(),
             desc: Texture2DDesc {
                 width: desc.width,
                 height: desc.height,

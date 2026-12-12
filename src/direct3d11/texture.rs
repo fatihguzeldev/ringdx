@@ -98,6 +98,7 @@ pub(super) enum TextureLayout {
 }
 
 pub(super) struct Allocation {
+    pub(super) on12: std::cell::OnceCell<Rc<super::on12::Wrapped>>,
     pub(super) desc: Texture2DDesc,
     pub(super) levels: Vec<Image>,
     pub(super) typeless_depth: Option<DepthTextureFormat>,
@@ -126,8 +127,17 @@ pub(super) fn clone_images(images: &[Image]) -> Result<Vec<Image>> {
 }
 
 impl Allocation {
+    pub(super) fn inaccessible(&self) -> bool {
+        self.on12.get().is_some_and(|lease| !lease.accessible())
+    }
+
     pub(super) fn same_backing(&self, other: &Self) -> bool {
         std::ptr::eq(self, other)
+            || self
+                .on12
+                .get()
+                .zip(other.on12.get())
+                .is_some_and(|(a, b)| Rc::ptr_eq(a, b))
             || self
                 .shared
                 .as_ref()
@@ -260,6 +270,7 @@ impl Device {
         Texture2D {
             device: self.clone(),
             storage: TextureStorage::Owned(Rc::new(Allocation {
+                on12: Default::default(),
                 desc,
                 levels: vec![image],
                 typeless_depth: None,
@@ -295,6 +306,7 @@ impl Device {
         Ok(Texture2D {
             device: self.clone(),
             storage: TextureStorage::Owned(Rc::new(Allocation {
+                on12: Default::default(),
                 desc,
                 levels: clone_images(&shared.images)?,
                 typeless_depth: shared.depth,
@@ -457,7 +469,7 @@ impl Device {
         )
     }
 
-    fn create_color_or_depth_2d(
+    fn prepare_texture_2d(
         &self,
         mut desc: Texture2DDesc,
         dimension: TextureDimension,
@@ -465,7 +477,7 @@ impl Device {
         sampling: Sampling,
         initial: Option<&[TextureData<'_>]>,
         typeless_depth: Option<DepthTextureFormat>,
-    ) -> Result<Texture2D> {
+    ) -> Result<Allocation> {
         self.dxgi_device().check_live()?;
         let Sampling {
             count: samples,
@@ -614,7 +626,8 @@ impl Device {
             _ => return Err(Error::UNSUPPORTED),
         }
 
-        let mut allocation = Allocation {
+        Ok(Allocation {
+            on12: Default::default(),
             desc,
             levels: Vec::new(),
             typeless_depth,
@@ -631,7 +644,39 @@ impl Device {
             shared_access: super::sharing::SharedResourceAccess::READ_WRITE,
             dimension,
             layers,
-        };
+        })
+    }
+
+    pub(super) fn wrap_texture_2d(
+        &self,
+        desc: Texture2DDesc,
+        image: Image,
+        lease: Rc<super::on12::Wrapped>,
+    ) -> Result<Texture2D> {
+        let mut allocation =
+            self.prepare_texture_2d(desc, TextureDimension::D2, 1, Sampling::SINGLE, None, None)?;
+        allocation.levels.push(image);
+        allocation.on12 = lease.into();
+        Ok(Texture2D {
+            device: self.clone(),
+            storage: TextureStorage::Owned(Rc::new(allocation)),
+        })
+    }
+
+    fn create_color_or_depth_2d(
+        &self,
+        desc: Texture2DDesc,
+        dimension: TextureDimension,
+        layers: u32,
+        sampling: Sampling,
+        initial: Option<&[TextureData<'_>]>,
+        typeless_depth: Option<DepthTextureFormat>,
+    ) -> Result<Texture2D> {
+        let mut allocation =
+            self.prepare_texture_2d(desc, dimension, layers, sampling, initial, typeless_depth)?;
+        let desc = allocation.desc;
+        let samples = sampling.count;
+        let one_dimensional = matches!(dimension, TextureDimension::D1 | TextureDimension::D1Array);
         let planes = match desc.format {
             PixelFormat::Video(format) => format.plane_count(),
             _ => 1,

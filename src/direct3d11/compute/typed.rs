@@ -22,7 +22,7 @@ pub(in crate::direct3d11) struct TypedView {
 
 impl TypedView {
     pub(super) fn is_offered(&self) -> bool {
-        self.images.iter().any(Image::is_offered)
+        self.allocation.inaccessible() || self.images.iter().any(Image::is_offered)
     }
 
     pub(in crate::direct3d11) fn keyed_state(&self) -> Option<&Rc<crate::dxgi::KeyedState>> {

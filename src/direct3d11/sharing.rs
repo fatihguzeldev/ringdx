@@ -342,6 +342,9 @@ impl super::texture::Allocation {
     }
 
     pub(super) fn check_keyed_access(&self, context: &ContextState, writing: bool) -> Result<()> {
+        if self.inaccessible() {
+            return Err(Error::INVALID_CALL);
+        }
         if writing && !self.shared_access.writable() || !writing && !self.shared_access.readable() {
             return Err(Error(0x8007_0005));
         }

@@ -243,6 +243,7 @@ impl Interface {
             Self::DeviceContextState => const { &[] },
             Self::Device1 => const { &[v(2), h(3), h(3), h(3), h(8), h(4), h(5)] },
             Self::Device2 => const { &[v(2), h(3), v(8), h(5)] },
+            Self::Device4 => const { &[h(3), v(2)] },
             Self::Device3 => {
                 const {
                     &[

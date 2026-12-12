@@ -87,6 +87,8 @@ impl Process {
             Object::Device(device) if reference.interface.derives(Interface::Device) => {
                 if let Some(method) = DeviceMethod::from_slot(slot) {
                     self.device_call(host, device, method, args)
+                } else if slot >= Interface::Device3.slots() {
+                    self.device4_call(host, device, slot, args)
                 } else if slot >= Interface::Device2.slots() {
                     self.device3_call(host, device, slot, args)
                 } else if slot >= Interface::Device1.slots() {

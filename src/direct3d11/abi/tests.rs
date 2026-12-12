@@ -127,6 +127,7 @@ struct Guest {
     exclusive: Option<Rc<ExclusiveOutput>>,
     exclusive_error: Option<Error>,
     shared_resources: Option<crate::direct3d::programmed::SharedResources>,
+    event: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
     keyed_deadline: Option<crate::graphics::BlitCompletion>,
     vblank: Option<crate::graphics::BlitCompletion>,
     dxgi13: dxgi13::Broker,
@@ -155,6 +156,7 @@ impl Guest {
             exclusive: None,
             exclusive_error: None,
             shared_resources: None,
+            event: None,
             keyed_deadline: None,
             vblank: None,
             dxgi13: dxgi13::Broker::default(),
@@ -208,6 +210,16 @@ impl Host for Guest {
             .as_ref()
             .map(|source| Box::new(source.clone()) as Box<dyn dxgi::CaptureSource>)
             .ok_or(dxgi::Error::UNSUPPORTED.into())
+    }
+
+    fn dxgi_retain_queue_event(
+        &self,
+        handle: u64,
+    ) -> Result<std::sync::Arc<dyn Fn() + Send + Sync>> {
+        self.event
+            .clone()
+            .filter(|_| handle == 75)
+            .ok_or(Error::INVALID_ARGUMENT)
     }
 
     fn dxgi_debug_available(&self) -> bool {

@@ -205,6 +205,7 @@ pub const FEATURE_D3D11_OPTIONS: u32 = 5;
 pub const FEATURE_D3D11_OPTIONS1: u32 = 10;
 pub const FEATURE_D3D11_OPTIONS2: u32 = 14;
 pub const FEATURE_D3D11_OPTIONS3: u32 = 15;
+pub const FEATURE_D3D11_OPTIONS4: u32 = 17;
 pub const FEATURE_SHADER_MIN_PRECISION_SUPPORT: u32 = 8;
 
 fn check_format_enum(format: u32) -> Result<()> {
@@ -836,7 +837,8 @@ impl Device {
             FEATURE_D3D11_OPTIONS => 56,
             FEATURE_D3D11_OPTIONS1 => 16,
             FEATURE_D3D11_OPTIONS2 => 32,
-            FEATURE_D3D11_OPTIONS3 => 4,
+            // OPTIONS4 is one BOOL. NV12 plane sharing is not admitted by the broker.
+            FEATURE_D3D11_OPTIONS3 | FEATURE_D3D11_OPTIONS4 => 4,
             _ => return Err(Error::INVALID_ARGUMENT),
         };
         if data.len() != size {

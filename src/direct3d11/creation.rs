@@ -149,6 +149,7 @@ pub(super) struct D3d10Profile {
 #[derive(Default)]
 pub(super) struct Profile {
     pub(super) thread_state: Rc<ThreadState>,
+    pub(super) removal: super::removal::RemovalEvents,
     pub(super) level: Option<FeatureLevel>,
     pub(super) resource_level: std::cell::Cell<Option<FeatureLevel>>,
     flags: u32,

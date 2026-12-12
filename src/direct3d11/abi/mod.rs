@@ -37,6 +37,7 @@ mod revision1;
 mod revision2;
 mod revision2_tiles;
 mod revision3;
+mod revision4;
 mod shaders;
 mod sharing;
 mod signatures;
@@ -432,7 +433,10 @@ impl Object {
                 (self, requested),
                 (
                     Self::Device(_),
-                    Interface::Device1 | Interface::Device2 | Interface::Device3
+                    Interface::Device1
+                        | Interface::Device2
+                        | Interface::Device3
+                        | Interface::Device4
                 ) | (Self::Blend(_), Interface::BlendState1)
                     | (Self::Query(..), Interface::Query1)
                     | (

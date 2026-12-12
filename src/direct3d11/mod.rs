@@ -32,6 +32,7 @@ mod geometry;
 mod offering;
 pub use offering::{OfferPriority, OfferResource};
 pub mod queries;
+mod removal;
 mod resources;
 mod revision1;
 mod threading;

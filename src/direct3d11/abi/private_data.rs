@@ -19,7 +19,7 @@ pub(super) enum Operation {
 
 impl Operation {
     pub(super) fn slot(interface: Interface, slot: u32) -> Option<Self> {
-        let interface = if interface == Interface::Device1 {
+        let interface = if interface.derives(Interface::Device) {
             Interface::Device
         } else {
             interface

@@ -102,6 +102,7 @@ interfaces! {
     DeviceContext2 = ("ID3D11DeviceContext2", 0x420d_5b32_b90c_4da4_bef0_359f_6a24_a83a, 144, DeviceContext1),
     Device3 = ("ID3D11Device3", 0xa05c_8c37_d2c6_4732_b3a0_9ce0_b0dc_9ae6, 65, Device2),
     DeviceContext3 = ("ID3D11DeviceContext3", 0xb4e3_c01d_e79e_4637_91b2_510e_9f4c_9b8f, 147, DeviceContext2),
+    Device4 = ("ID3D11Device4", 0x8992_ab71_02e6_4b8d_ba48_b056_dcda_42c4, 67, Device3),
     D3d10DeviceChild = ("ID3D10DeviceChild", 0x9b7e_4c00_342c_4106_a19f_4f27_04f6_89f0, 7, Unknown),
     D3d10DepthStencilState = ("ID3D10DepthStencilState", 0x2b4b_1cc8_a4ad_41f8_8322_ca86_fc3e_c675, 8, D3d10DeviceChild),
     D3d10BlendState = ("ID3D10BlendState", 0xedad_8d19_8a35_4d6d_8566_2ea2_76cd_e161, 8, D3d10DeviceChild),

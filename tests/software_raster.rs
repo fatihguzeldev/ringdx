@@ -160,7 +160,7 @@ fn software_fragment(primitive:SoftwarePrimitive, row:u32, tri:RasterTriangle, w
         "/* SOFTWARE_STATISTIC_FIELDS */",
         "padding: u32, statistics: array<atomic<u32>, 22>,",
     );
-    for (mode, provider) in [
+    for (inline, provider) in [
         (
             false,
             include_str!("../src/webgpu/software/draw/captured_vertices.wgsl"),
@@ -192,28 +192,42 @@ fn dx_software_vertex(inputs: array<vec4u, 32>) -> array<vec4u, 32> { return inp
             ),
         ),
     ] {
-        for count in [0, 8] {
-            let variant = format!("{source}\n{provider}").replace(
-                "const RASTER_EXTRA_CLIP_PLANES = 0u;",
-                &format!("const RASTER_EXTRA_CLIP_PLANES = {count}u;"),
-            );
-            let variant = if mode {
-                variant
-                    .replace(
-                        "rows: array<SoftwarePrimitive>,",
-                        "@align(16) arguments: array<u32, 5>,",
-                    )
-                    .replace("captured_arguments", "primitive_page.arguments")
+        for counted in [false, true].into_iter().take(if inline { 2 } else { 1 }) {
+            let entry = if counted {
+                include_str!("../src/webgpu/software/draw/count_stream.wgsl")
             } else {
-                variant
+                include_str!("../src/webgpu/software/draw/single_record.wgsl")
             };
-            let module = naga::front::wgsl::parse_str(&variant).unwrap();
-            naga::valid::Validator::new(
-                naga::valid::ValidationFlags::all(),
-                naga::valid::Capabilities::SHADER_FLOAT16_IN_FLOAT32,
-            )
-            .validate(&module)
-            .unwrap();
+            for count in [0, 8] {
+                let variant = format!("{source}\n{provider}\n{entry}").replace(
+                    "const RASTER_EXTRA_CLIP_PLANES = 0u;",
+                    &format!("const RASTER_EXTRA_CLIP_PLANES = {count}u;"),
+                );
+                let variant = if inline {
+                    variant
+                        .replace(
+                            "rows: array<SoftwarePrimitive>,",
+                            "@align(16) arguments: array<u32, 5>,",
+                        )
+                        .replace(
+                            "captured_arguments",
+                            if counted {
+                                "stream_arguments"
+                            } else {
+                                "primitive_page.arguments"
+                            },
+                        )
+                } else {
+                    variant
+                };
+                let module = naga::front::wgsl::parse_str(&variant).unwrap();
+                naga::valid::Validator::new(
+                    naga::valid::ValidationFlags::all(),
+                    naga::valid::Capabilities::SHADER_FLOAT16_IN_FLOAT32,
+                )
+                .validate(&module)
+                .unwrap();
+            }
         }
     }
 }

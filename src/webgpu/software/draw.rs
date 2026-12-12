@@ -1079,7 +1079,7 @@ fn software_fragment(primitive:SoftwarePrimitive, row:u32, triangle:RasterTriang
         fragment.push_str(if key.counted {
             include_str!("draw/count_stream.wgsl")
         } else {
-            "fn software_pixel(at: vec2u) -> u32 { return software_record(at); }"
+            include_str!("draw/single_record.wgsl")
         });
         let raster = include_str!("draw.wgsl");
         let (raster, statistics) = if key.pipeline_statistics {

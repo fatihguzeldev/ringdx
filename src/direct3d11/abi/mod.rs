@@ -92,7 +92,17 @@ pub trait DxgiDc {
     fn close(self: Box<Self>, pixels: &mut [u8]) -> Result<Option<crate::graphics::Rect>>;
 }
 
+/// The lease keeps this process address valid until its last retained map is dropped.
+pub struct BufferMapping12 {
+    pub address: u64,
+    pub lease: Rc<dyn crate::direct3d::d3d12::BufferLease>,
+}
+
 pub trait Host {
+    fn d3d12_buffer_mapping(&mut self, _size: u32, _writable: bool) -> Result<BufferMapping12> {
+        Err(Error::UNSUPPORTED)
+    }
+
     fn pointer_width(&self) -> PointerWidth;
     fn guest_thread_id(&self) -> u64 {
         0
@@ -822,6 +832,9 @@ impl Process {
         }
         let identity = entry.identity;
         self.entries.remove(&reference.id);
+        if identity.interface == Interface::Resource12 {
+            self.explicit.release_resource(reference.id);
+        }
         if self.identities[&identity]
             .owner
             .as_ref()

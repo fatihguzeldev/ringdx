@@ -1,0 +1,226 @@
+use super::*;
+use crate::{direct3d11::abi::BufferMapping12, graphics::PixelFormat};
+use api::{HeapType, ResourceState};
+use std::ops::Range;
+
+pub(super) struct ActiveMap {
+    grant: BufferMapping12,
+    maps: Vec<api::MappedBuffer>,
+}
+
+impl Bindings {
+    pub(in crate::direct3d11::abi) fn release_resource(&mut self, id: u64) {
+        self.maps.remove(&id);
+    }
+}
+
+fn range(host: &impl Host, address: u64, size: u32) -> Result<Option<Range<u32>>> {
+    if address == 0 {
+        return Ok(None);
+    }
+    let width = memory::pointer_bytes(host);
+    memory::span(host, address, 2 * width)?;
+    let start = memory::pointer(host, address)?;
+    let end = memory::pointer(host, address + width as u64)?;
+    if end <= start {
+        return Ok(Some(0..0));
+    }
+    if end > u64::from(size) {
+        return Err(Error::INVALID_ARGUMENT);
+    }
+    Ok(Some(start as u32..end as u32))
+}
+
+fn heap_type(kind: HeapType) -> u32 {
+    match kind {
+        HeapType::Default => 1,
+        HeapType::Upload => 2,
+        HeapType::Readback => 3,
+    }
+}
+
+fn description(obj: &Object) -> Result<[u8; 56]> {
+    let mut desc = [0; 56];
+    let (dimension, width, height, format, layout, flags): (u32, u32, u32, u32, u32, u32) =
+        match obj {
+            Object::Buffer(b) => (1, b.size(), 1, 0, 1, 0),
+            Object::Texture(t) => {
+                let [w, h] = t.extent();
+                let fmt = match t.format() {
+                    PixelFormat::Abgr8888 => 28,
+                    PixelFormat::Argb8888 => 87,
+                    _ => return Err(Error::UNSUPPORTED),
+                };
+                (3, w, h, fmt, 0, 1)
+            }
+            _ => return Err(NO_INTERFACE),
+        };
+    for (offset, value) in [
+        (0, dimension),
+        (16, width),
+        (24, height),
+        (28, 0x10001),
+        (32, format),
+        (36, 1),
+        (44, layout),
+        (48, flags),
+    ] {
+        desc[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+    }
+    Ok(desc)
+}
+
+impl Process {
+    pub(super) fn committed_resource(
+        &mut self,
+        host: &mut impl Host,
+        device: &api::Device,
+        a: Arguments<'_>,
+    ) -> Result<u64> {
+        let heap = memory::read::<20>(host, a[0])?;
+        let desc = memory::read::<56>(host, a[2])?;
+        let at = |offset| memory::at_u32(&desc, offset);
+        let props = |offset| memory::at_u32(&heap, offset);
+        if props(12) > 1 || props(16) > 1 || props(4) != 0 || props(8) != 0 {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        if a[1] != 0 || a[4] != 0 || !matches!(at(8), 0 | 65536) || at(12) != 0 {
+            return Err(Error::UNSUPPORTED);
+        }
+        if at(20) != 0 || at(16) == 0 || at(24) == 0 {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        if at(28) != 0x10001 || at(36) != 1 || at(40) != 0 {
+            return Err(Error::UNSUPPORTED);
+        }
+        let kind = match props(0) {
+            1 => HeapType::Default,
+            2 => HeapType::Upload,
+            3 => HeapType::Readback,
+            4 | 5 => return Err(Error::UNSUPPORTED),
+            _ => return Err(Error::INVALID_ARGUMENT),
+        };
+        let initial = ResourceState(a.u32(3));
+        if a[6] != 0 {
+            memory::validate_output(host, a[6], memory::pointer_bytes(host))?;
+        }
+        if !Interface::Resource12.derives(memory::iid(host, a[5])?) {
+            return Err(NO_INTERFACE);
+        }
+        let obj = match at(0) {
+            1 if at(24) == 1 && at(32) == 0 && at(44) == 1 && at(48) == 0 => {
+                Object::Buffer(device.create_buffer(kind, at(16), initial)?)
+            }
+            3 if kind == HeapType::Default && at(44) == 0 && at(48) == 1 => {
+                let fmt = match at(32) {
+                    28 => PixelFormat::Abgr8888,
+                    87 => PixelFormat::Argb8888,
+                    _ => return Err(Error::UNSUPPORTED),
+                };
+                Object::Texture(device.create_render_target(at(16), at(24), fmt, initial)?)
+            }
+            _ => return Err(Error::UNSUPPORTED),
+        };
+        self.publish12(host, a[5], a[6], obj)
+    }
+
+    pub(super) async fn resource12(
+        &mut self,
+        host: &mut impl Host,
+        renderer: &mut impl Renderer,
+        id: u64,
+        obj: Object,
+        slot: u32,
+        a: Arguments<'_>,
+    ) -> Result<u64> {
+        match slot {
+            8 | 9 => {
+                let Object::Buffer(buffer) = obj else {
+                    return Err(Error::INVALID_ARGUMENT);
+                };
+                if a.u32(0) != 0 || buffer.heap_type() == HeapType::Default {
+                    return Err(Error::INVALID_ARGUMENT);
+                }
+                let range = range(host, a[1], buffer.size())?;
+                let maps = &mut self.explicit.maps;
+                if slot == 9 {
+                    let active = maps.get_mut(&id).ok_or(Error::INVALID_CALL)?;
+                    active
+                        .maps
+                        .last()
+                        .ok_or(Error::INVALID_CALL)?
+                        .unmap(range)?;
+                    active.maps.pop();
+                    if active.maps.is_empty() {
+                        maps.remove(&id);
+                    }
+                    return Ok(0);
+                }
+                let n = memory::pointer_bytes(host);
+                if a[2] != 0 {
+                    memory::validate_output(host, a[2], n)?;
+                }
+                maps.try_reserve(1).map_err(|_| Error::OUT_OF_MEMORY)?;
+                let upload = buffer.heap_type() == HeapType::Upload;
+                let mut fresh = None;
+                let (active, range) = if let Some(active) = maps.get_mut(&id) {
+                    (active, if upload { Some(0..0) } else { range })
+                } else {
+                    let grant = host.d3d12_buffer_mapping(buffer.size(), upload)?;
+                    memory::span(host, grant.address, buffer.size() as usize)?;
+                    fresh = Some(ActiveMap {
+                        grant,
+                        maps: Vec::new(),
+                    });
+                    (fresh.as_mut().unwrap(), range)
+                };
+                active
+                    .maps
+                    .try_reserve(1)
+                    .map_err(|_| Error::OUT_OF_MEMORY)?;
+                let map = buffer
+                    .map(renderer, range, active.grant.lease.clone())
+                    .await?;
+                if a[2] != 0 {
+                    memory::bytes(host, a[2], &active.grant.address.to_le_bytes()[..n])?;
+                }
+                active.maps.push(map);
+                if let Some(new) = fresh {
+                    maps.insert(id, new);
+                }
+                Ok(0)
+            }
+            10 => {
+                memory::bytes(host, a[0], &description(&obj)?)?;
+                Ok(a[0])
+            }
+            11 => Ok(match obj {
+                Object::Buffer(b) => b.gpu_virtual_address(),
+                _ => 0,
+            }),
+            14 => {
+                let kind = match obj {
+                    Object::Buffer(b) => b.heap_type(),
+                    _ => HeapType::Default,
+                };
+                let mut props = [0u8; 20];
+                props[..4].copy_from_slice(&heap_type(kind).to_le_bytes());
+                props[12] = 1;
+                props[16] = 1;
+                let flags = [0u8; 4];
+                let writes = [(a[0], props.as_slice()), (a[1], flags.as_slice())];
+                let valid = writes
+                    .iter()
+                    .filter(|(addr, _)| *addr != 0)
+                    .map(|(address, data)| super::super::Write {
+                        address: *address,
+                        value: super::super::Value::Bytes(data),
+                    })
+                    .collect::<Vec<_>>();
+                host.publish(&valid)?;
+                Ok(0)
+            }
+            _ => Err(Error::UNSUPPORTED),
+        }
+    }
+}

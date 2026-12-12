@@ -51,7 +51,10 @@ impl Process {
                 .await;
         }
         match object {
-            Object::D3d12(value) => self.explicit_call(host, renderer, value, slot, args).await,
+            Object::D3d12(value) => {
+                self.explicit_call(host, renderer, reference.id, value, slot, args)
+                    .await
+            }
             _ if reference.interface == Interface::DxgiResource1 && slot >= 12 => {
                 self.dxgi_resource1_call(host, object, slot, args)
             }

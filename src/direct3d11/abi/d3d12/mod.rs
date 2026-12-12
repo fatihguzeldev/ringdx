@@ -10,9 +10,12 @@ use crate::{
 };
 use std::rc::Rc;
 
+mod resource;
+
 #[derive(Default)]
 pub(super) struct Bindings {
     devices: api::Devices,
+    maps: std::collections::HashMap<u64, resource::ActiveMap>,
 }
 
 impl From<api::Error> for Error {
@@ -179,6 +182,7 @@ impl Process {
         &mut self,
         host: &mut impl Host,
         renderer: &mut impl Renderer,
+        id: u64,
         object: Object,
         slot: u32,
         args: Arguments<'_>,
@@ -193,6 +197,10 @@ impl Process {
             return self.publish12(host, args[0], args[1], Object::Device(parent));
         }
         match object {
+            Object::Buffer(_) | Object::Texture(_) => {
+                self.resource12(host, renderer, id, object, slot, args)
+                    .await
+            }
             Object::Device(device) => self.device12(host, device, slot, args),
             Object::Queue(queue) => self.queue12(host, renderer, queue, slot, args),
             Object::Fence(fence) => match slot {
@@ -215,7 +223,6 @@ impl Process {
                 11 => Ok(fence.flags().into()),
                 _ => Err(Error::UNSUPPORTED),
             },
-            _ => Err(Error::UNSUPPORTED),
         }
     }
 
@@ -240,6 +247,7 @@ impl Process {
                 )?;
                 self.publish12(host, args[1], args[2], Object::Queue(q))
             }
+            27 => self.committed_resource(host, &d, args),
             31 => {
                 if args[1] != 0 || args[3] != 0 {
                     return Err(Error::UNSUPPORTED);

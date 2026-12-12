@@ -26,6 +26,17 @@ pub(in crate::direct3d11::abi) struct Descriptors {
     views: RefCell<HashMap<u32, InterfaceRef>>,
 }
 
+impl Bindings {
+    pub(in crate::direct3d11::abi) fn release_heap(&mut self, heap: &Heap) {
+        self.handles.heaps.remove(&heap.value.start);
+    }
+
+    #[cfg(test)]
+    pub(in crate::direct3d11::abi) fn descriptor_heap_count(&self) -> usize {
+        self.handles.heaps.len()
+    }
+}
+
 impl Handles {
     fn resolve(&self, address: u64) -> Result<(Rc<Heap>, u32)> {
         let (&base, weak) = self
@@ -80,7 +91,6 @@ impl Process {
                 if result == 0 {
                     let handles = &mut self.explicit.handles;
                     handles.next = end;
-                    handles.heaps.retain(|_, weak| weak.strong_count() != 0);
                     handles.heaps.insert(start, Rc::downgrade(&heap));
                 }
                 Ok(result)

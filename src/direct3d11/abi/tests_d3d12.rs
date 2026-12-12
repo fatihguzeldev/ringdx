@@ -323,7 +323,12 @@ fn cpu_descriptor_stride_and_release_do_not_pin_guest_resources() {
         assert_eq!(process.render_target12(addr).unwrap().extent(), [4, 4]);
         assert_eq!(call!(t, 2, &[]).unwrap(), 0);
         assert!(process.render_target12(addr).is_err());
+        assert_eq!(process.explicit.descriptor_heap_count(), 1);
+        assert_eq!(call!(rtvs, 1, &[]).unwrap(), 2);
+        assert_eq!(call!(rtvs, 2, &[]).unwrap(), 1);
+        assert_eq!(process.explicit.descriptor_heap_count(), 1);
         assert_eq!(call!(rtvs, 2, &[]).unwrap(), 0);
+        assert_eq!(process.explicit.descriptor_heap_count(), 0);
         assert!(process.render_target12(addr).is_err());
     }
 }

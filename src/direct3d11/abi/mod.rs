@@ -839,6 +839,9 @@ impl Process {
             return Ok((entry.refs, None));
         }
         let identity = entry.identity;
+        if let Object::D3d12(d3d12::Object::Descriptors(heap)) = &entry.object {
+            self.explicit.release_heap(heap);
+        }
         self.entries.remove(&reference.id);
         if identity.interface == Interface::Resource12 {
             self.explicit.release_resource(reference.id);

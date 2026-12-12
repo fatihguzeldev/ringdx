@@ -1,6 +1,8 @@
+mod budget;
 use super::swap_chain::present::PendingPresents;
 use super::{Error, Monitor, MonitorDesc, Result, monitor::OutputState};
 use crate::graphics::{BlitCompletion, DeviceLoss, DeviceLossReason, Renderer};
+use budget::LiveAdapter;
 use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
@@ -147,6 +149,8 @@ impl AdapterSnapshot {
 struct Snapshot {
     generation: u64,
     adapters: Vec<AdapterSnapshot>,
+    by_luid: HashMap<u64, usize>,
+    live: Vec<Rc<LiveAdapter>>,
     live_outputs: HashMap<(u64, u64), Rc<RefCell<OutputState>>>,
 }
 
@@ -182,7 +186,17 @@ impl Snapshot {
         if let Some(index) = primary {
             adapters[..=index].rotate_right(1);
         }
+        let mut by_luid = HashMap::new();
+        by_luid
+            .try_reserve(adapters.len())
+            .map_err(|_| Error::OUT_OF_MEMORY)?;
+        by_luid.extend(adapters.iter().enumerate().map(|(i, a)| (a.desc.luid, i)));
+        let mut live = Vec::new();
+        live.try_reserve_exact(adapters.len())
+            .map_err(|_| Error::OUT_OF_MEMORY)?;
         Ok(Self {
+            by_luid,
+            live,
             generation,
             adapters,
             live_outputs: HashMap::new(),
@@ -191,6 +205,13 @@ impl Snapshot {
 
     fn prepare_output_states(&mut self, previous: Option<&Self>) -> Result<()> {
         for adapter in &self.adapters {
+            let existing = previous.and_then(|old| {
+                let &index = old.by_luid.get(&adapter.desc.luid)?;
+                let prev = &old.adapters[index];
+                (prev.desc == adapter.desc && prev.metadata == adapter.metadata)
+                    .then(|| old.live[index].clone())
+            });
+            self.live.push(existing.unwrap_or_default());
             let outputs = adapter.outputs.as_deref().unwrap_or_default();
             self.live_outputs
                 .try_reserve(outputs.len())
@@ -297,6 +318,15 @@ impl AdapterRegistry {
         }
         next.prepare_output_states(Some(&current))?;
         let wakes = current.retire_outputs_except(&next)?;
+        for (&luid, &i) in &current.by_luid {
+            if !next
+                .by_luid
+                .get(&luid)
+                .is_some_and(|&j| Rc::ptr_eq(&current.live[i], &next.live[j]))
+            {
+                current.live[i].removed.set(true);
+            }
+        }
         self.0
             .last_luid
             .set(self.0.last_luid.get().max(next.last_luid()));
@@ -370,7 +400,8 @@ impl Factory {
                 primary: false,
             })
             .collect();
-        let snapshot = Snapshot::checked(adapters, 0)?;
+        let mut snapshot = Snapshot::checked(adapters, 0)?;
+        snapshot.prepare_output_states(None)?;
         Ok(Self::from_snapshot(Rc::new(snapshot), None))
     }
 
@@ -564,13 +595,13 @@ impl Factory {
         })
     }
 
-    pub(crate) fn adapter_with_luid(&self, luid: u64) -> Result<Adapter> {
+    pub fn adapter_with_luid(&self, luid: u64) -> Result<Adapter> {
         let index = self
             .0
             .snapshot
-            .adapters
-            .iter()
-            .position(|adapter| adapter.desc.luid == luid)
+            .by_luid
+            .get(&luid)
+            .copied()
             .ok_or(Error::NOT_FOUND)?;
         Ok(Adapter {
             factory: self.clone(),
@@ -738,6 +769,7 @@ impl Adapter {
 
 struct DeviceState {
     adapter: Adapter,
+    process: Cell<u64>,
     has_backend: bool,
     loss: DeviceLoss,
     presents: RefCell<PendingPresents>,
@@ -762,6 +794,7 @@ impl Device {
         let backend = renderer.device_loss();
         Self(Rc::new(DeviceState {
             adapter,
+            process: Cell::default(),
             has_backend: backend.is_some(),
             loss: backend.unwrap_or_default(),
             presents: RefCell::default(),
@@ -769,6 +802,14 @@ impl Device {
             frame_latency: Cell::new(3),
             trim_pending: RefCell::default(),
         }))
+    }
+
+    pub(crate) fn set_process(&self, process: u64) {
+        self.0.process.set(process);
+    }
+
+    pub(crate) fn process(&self) -> u64 {
+        self.0.process.get()
     }
 
     pub fn adapter(&self) -> &Adapter {

@@ -1,6 +1,7 @@
 use crate::graphics::{ImageError, RenderError};
 
 mod adapter;
+pub use crate::graphics::{AllocationCharge, VideoMemoryInfo};
 pub use adapter::{
     Adapter, AdapterClass, AdapterDesc, AdapterMetadata, AdapterRegistry, AdapterSnapshot, Device,
     Diagnostic, DriverInterface, Factory, NotificationTarget,

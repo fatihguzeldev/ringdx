@@ -15,7 +15,8 @@ pub use video_format::{VideoFormat, VideoView};
 pub mod modern;
 pub mod programmable;
 pub mod tiled;
-pub use memory::{VideoMemory, VideoReservation};
+pub(crate) use memory::AdapterBudget;
+pub use memory::{AllocationCharge, VideoMemory, VideoMemoryInfo, VideoReservation};
 
 pub(crate) use image::ImageMapping;
 pub use image::{CallerImageMemory, Image, ImageError, PackedRgbFormat, PixelFormat, WeakImage};

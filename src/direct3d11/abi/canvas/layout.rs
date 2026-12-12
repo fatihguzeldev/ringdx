@@ -518,23 +518,14 @@ impl Process {
                     (hit, point.map(f32::to_bits))
                 };
                 let bytes = hit_bytes(&hit, [0.; 2]);
-                memory::validate_output_pair(host, (a[2], 4), (a[3], 4))?;
-                memory::validate_output(host, a[4], 36)?;
-                host.publish(&[
-                    Write {
-                        address: a[2],
-                        value: Value::Bytes(&values[0].to_le_bytes()),
-                    },
-                    Write {
-                        address: a[3],
-                        value: Value::Bytes(&values[1].to_le_bytes()),
-                    },
-                    Write {
-                        address: a[4],
-                        value: Value::Bytes(bytes.as_flattened()),
-                    },
-                ])?;
-                Ok(0)
+                analysis::publish(
+                    host,
+                    [
+                        (a[2], &values[0].to_le_bytes()),
+                        (a[3], &values[1].to_le_bytes()),
+                        (a[4], bytes.as_flattened()),
+                    ],
+                )
             }
             66 => {
                 let start = a.u32(0);

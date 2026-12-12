@@ -203,6 +203,14 @@ fn guest_layout_passes_utf16_runs_checks_ranges_and_publishes_complete_metrics()
             memory::read::<12>(&h, out).unwrap(),
             [1u32, 1, 2].map(u32::to_le_bytes).as_flattened()
         );
+        let previous = memory::read::<48>(&h, out).unwrap();
+        for slot in [64, 65] {
+            assert_eq!(
+                call!(layout, slot, &[0, 0, out, out + 4, out + 6]),
+                Err(Error::INVALID_ARGUMENT)
+            );
+            assert_eq!(memory::read::<48>(&h, out).unwrap(), previous);
+        }
         call!(layout, 65, &[1, 0, out, out + 4, out + 8]).unwrap();
         assert_eq!(
             memory::at_u32(&memory::read::<36>(&h, out + 8).unwrap(), 4),

@@ -1157,3 +1157,64 @@ fn dxgi_flip_created_fullscreen_presents_before_any_explicit_transition() {
         Err(Error::INVALID_CALL)
     );
 }
+
+#[test]
+fn adapter_preference_and_luid_share_guest_budget_and_identity() {
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let (mut host, mut renderer) = (Guest::new(width), Backend);
+        let luid = 0xfdec_1234_1234_9876;
+        let registry = dxgi::AdapterRegistry::new(vec![
+            dxgi::AdapterSnapshot::new(dxgi::AdapterDesc::new(1), vec![]),
+            dxgi::AdapterSnapshot::new(dxgi::AdapterDesc::new(luid), vec![])
+                .with_preferences(true, false),
+        ])
+        .unwrap();
+        let adapter = registry.adapter_with_luid(luid).unwrap();
+        let mut process = Process::new(registry.create_factory());
+        let iid = host.store(64, &Interface::DxgiFactory7.iid());
+        let out = host.base + 16;
+        process.create_dxgi_factory(&mut host, iid, out).unwrap();
+        let factory = address(&host, 16);
+        let iid = host.store(64, &Interface::DxgiAdapter5.iid());
+        ready(process.invoke(&mut host, &mut renderer, factory, 26, &[luid, iid, out])).unwrap();
+        let first = address(&host, 16);
+        ready(process.invoke(&mut host, &mut renderer, factory, 29, &[0, 1, iid, out])).unwrap();
+        assert_eq!(address(&host, 16), first);
+        let bytes = host.base + 128;
+        ready(process.invoke(&mut host, &mut renderer, first, 15, &[0, 0, 123])).unwrap();
+        ready(process.invoke(&mut host, &mut renderer, first, 14, &[0, 0, bytes])).unwrap();
+        assert_eq!(
+            u64::from_le_bytes(host.memory[152..160].try_into().unwrap()),
+            123
+        );
+        assert_eq!(
+            adapter
+                .query_video_memory_info(process.process_id, 0, 0)
+                .unwrap()
+                .current_reservation,
+            123
+        );
+        assert_eq!(
+            ready(process.invoke(&mut host, &mut renderer, first, 21, &[1])),
+            Err(Error::UNSUPPORTED)
+        );
+        assert_eq!(
+            ready(process.invoke(&mut host, &mut renderer, first, 21, &[3])),
+            Err(Error::INVALID_ARGUMENT)
+        );
+        ready(process.invoke(&mut host, &mut renderer, first, 19, &[bytes])).unwrap();
+        let offset = 128 + 272 + 3 * memory::pointer_bytes(&host);
+        assert_eq!(&host.memory[offset..offset + 8], &luid.to_le_bytes());
+        assert_eq!(
+            ready(process.invoke(&mut host, &mut renderer, factory, 27, &[iid, out])),
+            Err(dxgi::Error::NOT_FOUND.into())
+        );
+        assert_eq!(address(&host, 16), 0);
+        ready(process.invoke(&mut host, &mut renderer, factory, 28, &[0, bytes, 4])).unwrap();
+        assert_eq!(&host.memory[128..132], &[0; 4]);
+        assert_eq!(
+            ready(process.invoke(&mut host, &mut renderer, factory, 28, &[0, bytes, 1])),
+            Err(Error::INVALID_ARGUMENT)
+        );
+    }
+}

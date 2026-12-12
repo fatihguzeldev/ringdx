@@ -82,6 +82,49 @@ impl Process {
                 args.count(0)?;
                 Ok(u64::from(factory.is_current()))
             }
+            26 | 27 | 29 => {
+                let (adapter, iid, output) = match slot {
+                    26 => {
+                        args.count(3)?;
+                        (factory.adapter_with_luid(args[0]), args[1], args[2])
+                    }
+                    27 => {
+                        args.count(2)?;
+                        (Err(Error::NOT_FOUND), args[0], args[1])
+                    }
+                    _ => {
+                        args.count(4)?;
+                        (
+                            factory.enum_adapter_by_gpu_preference(args.u32(0), args.u32(1)),
+                            args[2],
+                            args[3],
+                        )
+                    }
+                };
+                memory::validate_output(host, output, memory::pointer_bytes(host))?;
+                let result = memory::iid(host, iid).and_then(|iid| {
+                    let adapter = adapter?;
+                    self.output(host, output, Object::Adapter(adapter), iid)
+                });
+                if let Err(error) = result {
+                    self.output_optional(host, output, None, Interface::Unknown)?;
+                    return Err(error);
+                }
+                Ok(0)
+            }
+            28 => {
+                args.count(3)?;
+                if args.u32(0) != 0 || args.u32(2) != 4 {
+                    return Err(Error::INVALID_ARGUMENT.into());
+                }
+                memory::bytes(host, args[1], &0u32.to_le_bytes())
+            }
+            30 => register_change(host, args, factory, None),
+            31 => {
+                args.count(1)?;
+                factory.unregister_adapters_changed(args.u32(0))?;
+                Ok(0)
+            }
             _ => Err(NOT_IMPLEMENTED),
         }
     }
@@ -105,7 +148,7 @@ impl Process {
                 )?;
                 Ok(0)
             }
-            8 | 10 | 11 => {
+            8 | 10 | 11 | 18 | 19 => {
                 args.count(1)?;
                 adapter_description(host, adapter, args[0], slot)
             }
@@ -123,6 +166,54 @@ impl Process {
                     return Ok(0);
                 }
                 memory::bytes(host, args[1], &version.to_le_bytes())
+            }
+            12 => {
+                args.count(2)?;
+                memory::validate_output(host, args[1], 4)?;
+                Err(Error::UNSUPPORTED.into())
+            }
+            13 => {
+                args.count(1)?;
+                Ok(0)
+            }
+            14 => {
+                args.count(3)?;
+                let info =
+                    adapter.query_video_memory_info(self.process_id, args.u32(0), args.u32(1))?;
+                let bytes = [
+                    info.budget,
+                    info.current_usage,
+                    info.available_for_reservation,
+                    info.current_reservation,
+                ]
+                .map(u64::to_le_bytes);
+                memory::bytes(host, args[2], bytes.as_flattened())
+            }
+            15 => {
+                args.count(3)?;
+                adapter.set_video_memory_reservation(
+                    self.process_id,
+                    args.u32(0),
+                    args.u32(1),
+                    args[2],
+                )?;
+                Ok(0)
+            }
+            16 => register_change(host, args, adapter.parent(), Some(adapter)),
+            17 => {
+                args.count(1)?;
+                let _ = adapter.unregister_budget_change(args.u32(0));
+                Ok(0)
+            }
+            20 => {
+                args.count(1)?;
+                adapter.check_live()?;
+                memory::bytes(host, args[0], &0u32.to_le_bytes())
+            }
+            21 => {
+                args.count(1)?;
+                adapter.set_single_adapter_hybrid_mode(args.u32(0))?;
+                Ok(0)
             }
             _ => Err(NOT_IMPLEMENTED),
         }
@@ -184,6 +275,29 @@ const ID3D10_DEVICE1_IID: [u8; 16] = [
     0x8f, 0x4c, 0x7e, 0x9b, 0x2c, 0x34, 0x06, 0x41, 0xa1, 0x9f, 0x4f, 0x27, 0x04, 0xf6, 0x89, 0xf0,
 ];
 
+fn register_change(
+    host: &mut impl Host,
+    args: Arguments<'_>,
+    factory: &Factory,
+    adapter: Option<&Adapter>,
+) -> Result<u64> {
+    args.count(2)?;
+    memory::validate_output(host, args[1], 4)?;
+    let event = host.dxgi_retain_queue_event(args[0])?;
+    let cookie = match adapter {
+        Some(adapter) => adapter.register_budget_change(move || event())?,
+        None => factory.register_adapters_changed(move || event())?,
+    };
+    if let Err(error) = memory::bytes(host, args[1], &cookie.to_le_bytes()) {
+        let _ = match adapter {
+            Some(adapter) => adapter.unregister_budget_change(cookie),
+            None => factory.unregister_adapters_changed(cookie),
+        };
+        return Err(error);
+    }
+    Ok(0)
+}
+
 fn adapter_description(
     host: &mut impl Host,
     adapter: &Adapter,
@@ -221,7 +335,7 @@ fn adapter_description(
     bytes[luid..size].copy_from_slice(&adapter.desc().luid.to_le_bytes());
     if slot >= 10 {
         bytes[size..size + 4].copy_from_slice(&metadata.flags().to_le_bytes());
-        let preemption_fields = if slot == 11 { 8 } else { 0 };
+        let preemption_fields = if slot >= 11 { 8 } else { 0 };
         size = (size + 4 + preemption_fields).next_multiple_of(pointer);
     }
     memory::bytes(host, address, &bytes[..size])

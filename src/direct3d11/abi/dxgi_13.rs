@@ -13,7 +13,15 @@ pub(super) fn supports(object: &Object, requested: Interface) -> bool {
         (object, requested),
         (
             Object::Factory(_),
-            Interface::DxgiFactory3 | Interface::DxgiFactoryMedia
+            Interface::DxgiFactory3
+                | Interface::DxgiFactory4
+                | Interface::DxgiFactory5
+                | Interface::DxgiFactory6
+                | Interface::DxgiFactory7
+                | Interface::DxgiFactoryMedia
+        ) | (
+            Object::Adapter(_),
+            Interface::DxgiAdapter3 | Interface::DxgiAdapter4 | Interface::DxgiAdapter5
         ) | (
             Object::Device(_),
             Interface::DxgiDevice3 | Interface::DxgiDevice4
@@ -30,7 +38,11 @@ pub(super) fn supports(object: &Object, requested: Interface) -> bool {
 
 pub(super) fn handles(interface: Interface, slot: u32) -> bool {
     match interface {
-        Interface::DxgiFactory3 => slot == 25,
+        Interface::DxgiFactory3
+        | Interface::DxgiFactory4
+        | Interface::DxgiFactory5
+        | Interface::DxgiFactory6
+        | Interface::DxgiFactory7 => slot == 25,
         Interface::DxgiDevice3 | Interface::DxgiDevice4 => slot >= 17,
         Interface::DxgiSwapChain2 => slot >= 29,
         Interface::DxgiOutput2 | Interface::DxgiOutput3 => slot >= 23,
@@ -54,7 +66,7 @@ impl Process {
             return Err(Error::INVALID_ARGUMENT);
         }
         let requested = memory::iid(host, iid)?;
-        if !Interface::DxgiFactory3.derives(requested) && requested != Interface::DxgiFactoryMedia {
+        if !Interface::DxgiFactory7.derives(requested) && requested != Interface::DxgiFactoryMedia {
             return Err(NO_INTERFACE);
         }
         if flags != 0 && !host.dxgi_debug_available() {
@@ -98,7 +110,7 @@ impl Process {
         args: Arguments<'_>,
     ) -> Result<u64> {
         match object {
-            Object::Factory(factory) if interface == Interface::DxgiFactory3 => {
+            Object::Factory(factory) if slot == 25 => {
                 args.count(0)?;
                 Ok(u64::from(factory.creation_flags()))
             }

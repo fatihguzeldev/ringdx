@@ -173,3 +173,36 @@ fn reentrant_publication_cannot_hide_a_transient_matching_arrival() {
     assert!(list.is_stale());
     assert!(list.adapter(0).unwrap().is_valid());
 }
+
+#[test]
+fn budget_dispatch_serializes_reentry_and_checks_validity_before_replay() {
+    let registry = AdapterRegistry::new(vec![entry(1, true, false)]).unwrap();
+    let adapter = Factory::new(&registry.create_factory())
+        .adapter_by_luid(1)
+        .unwrap();
+    let calls = Rc::new(Cell::new(0));
+    let notification = Notification::budget(
+        &adapter,
+        Rc::new({
+            let calls = calls.clone();
+            let adapter = adapter.clone();
+            move || {
+                calls.set(calls.get() + 1);
+                match calls.get() {
+                    1 => {
+                        adapter.dxgi_adapter().set_memory_budget(10).unwrap();
+                        assert_eq!(calls.get(), 1);
+                    }
+                    2 => {
+                        adapter.dxgi_adapter().set_memory_budget(20).unwrap();
+                        registry.publish(vec![entry(2, true, false)]).unwrap();
+                    }
+                    _ => panic!("delivered a queued event after withdrawal"),
+                }
+            }
+        }),
+    )
+    .unwrap();
+    notification.activate();
+    assert_eq!(calls.get(), 2);
+}

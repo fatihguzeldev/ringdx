@@ -11,7 +11,7 @@ pub(crate) struct Notification {
 struct Dispatch {
     active: Cell<bool>,
     busy: Cell<bool>,
-    pending: Cell<bool>,
+    pending: Cell<usize>,
 }
 
 impl Dispatch {
@@ -23,13 +23,14 @@ impl Dispatch {
             self.active.set(false);
             callback();
         } else if self.busy.replace(true) {
-            self.pending.set(true);
+            self.pending.set(self.pending.get().saturating_add(1));
         } else {
             loop {
                 callback();
-                if !self.active.get() || !self.pending.replace(false) {
+                if !self.active.get() || self.pending.get() == 0 {
                     break;
                 }
+                self.pending.set(self.pending.get() - 1);
             }
             self.busy.set(false);
         }
@@ -62,9 +63,15 @@ impl Notification {
     pub(crate) fn budget(adapter: &Adapter, callback: Rc<dyn Fn()>) -> Result<Self> {
         let dispatch = Rc::<Dispatch>::default();
         let send = dispatch.clone();
-        let listener = adapter
-            .dxgi_adapter()
-            .observe_budget(move || send.send(false, &*callback))?;
+        let observed = adapter.clone();
+        let listener = adapter.dxgi_adapter().observe_budget(move || {
+            send.send(false, &|| {
+                // A callback can invalidate the adapter after another change queued.
+                if observed.is_valid() {
+                    callback();
+                }
+            })
+        })?;
         Ok(Self { dispatch, listener })
     }
 

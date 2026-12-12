@@ -1,4 +1,5 @@
 use super::{Device, Error, Result};
+use crate::graphics::{LossListener, RenderError};
 use std::{
     cell::{Cell, OnceCell},
     collections::HashMap,
@@ -10,7 +11,19 @@ type Event = Arc<dyn Fn() + Send + Sync>;
 #[derive(Default)]
 pub(super) struct RemovalEvents {
     next: Cell<u32>,
-    registrations: OnceCell<Arc<Mutex<HashMap<u32, Event>>>>,
+    registrations: OnceCell<Arc<Registrations>>,
+}
+
+#[derive(Default)]
+struct Registrations(Mutex<HashMap<u32, Event>>);
+
+impl LossListener for Registrations {
+    fn lost(&self) {
+        let pending = std::mem::take(&mut *self.0.lock().unwrap());
+        for event in pending.into_values() {
+            event();
+        }
+    }
 }
 
 impl Device {
@@ -25,19 +38,15 @@ impl Device {
     ) -> Result<u32> {
         let events = &self.2.removal;
         let loss = self.dxgi_device().loss();
-        let registrations = events.registrations.get_or_init(|| {
-            let registrations = Arc::new(Mutex::new(HashMap::<u32, Event>::new()));
-            let owner = Arc::downgrade(&registrations);
-            loss.on_loss(move || {
-                if let Some(owner) = owner.upgrade() {
-                    let pending = std::mem::take(&mut *owner.lock().unwrap());
-                    for event in pending.into_values() {
-                        event();
-                    }
-                }
-            });
-            registrations
-        });
+        if events.registrations.get().is_none() {
+            let registrations = Arc::new(Registrations::default());
+            match loss.listen(Arc::downgrade(&registrations) as _) {
+                Ok(()) | Err(RenderError::DeviceLost) => {}
+                Err(error) => return Err(self.render_error(error)),
+            }
+            let _ = events.registrations.set(registrations);
+        }
+        let registrations = &events.registrations.get().unwrap().0;
         let cookie = events
             .next
             .get()
@@ -64,7 +73,7 @@ impl Device {
 
     pub fn unregister_device_removed(&self, cookie: u32) {
         if let Some(events) = self.2.removal.registrations.get() {
-            let removed = events.lock().unwrap().remove(&cookie);
+            let removed = events.0.lock().unwrap().remove(&cookie);
             drop(removed);
         }
     }

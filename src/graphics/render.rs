@@ -559,6 +559,7 @@ impl DeviceLoss {
         self.0.backend.as_ref()
     }
 
+    #[cfg(test)]
     pub(crate) fn on_loss(&self, callback: impl FnOnce() + Send + 'static) {
         self.0.completion.on_complete(callback);
     }

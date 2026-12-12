@@ -17,6 +17,7 @@ pub(super) fn check(h: &mut impl Host, device: &api::Device, args: Arguments<'_>
         8 | 37 | 42 => 24,
         16 | 21 | 30 => 20,
         48 => 40,
+        51 => 32,
         _ => return Err(Error::INVALID_ARGUMENT),
     };
     if size != expected {
@@ -135,6 +136,24 @@ pub(super) fn check(h: &mut impl Host, device: &api::Device, args: Arguments<'_>
             let priority = memory::at_u32(data, 4);
             let ok = matches!(input, 0 | 2 | 3) && matches!(priority, 0 | 100);
             write(data, 2, ok.into());
+        }
+        51 => {
+            let dimension = memory::at_u32(data, 4);
+            if !(1..=4).contains(&dimension) || !api::features::valid_format(input) {
+                return Err(Error::INVALID_ARGUMENT);
+            }
+            let supported = match heap::properties(&data[8..28]) {
+                Ok(_) if dimension == 1 => input == 0 && device.buffer_limit() >= 65536,
+                Ok(api::HeapType::Default) => {
+                    // The aspect-only depth/stencil formats can describe views,
+                    // but cannot themselves be placed as resources.
+                    let [roles, _] = device.format_support(input)?;
+                    !matches!(input, 21 | 22 | 46 | 47) && roles & (0x10 << (dimension - 2)) != 0
+                }
+                Ok(_) | Err(Error::UNSUPPORTED) => false,
+                Err(e) => return Err(e),
+            };
+            write(data, 7, supported.into());
         }
         // Fully output-only option structs. Zero is the documented absence
         // value for DXR, VRS, mesh shaders, sampler feedback and work graphs.

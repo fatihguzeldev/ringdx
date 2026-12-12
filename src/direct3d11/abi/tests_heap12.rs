@@ -104,6 +104,25 @@ fn dedicated_texture_heaps_validate_category_clear_hints_and_live_overlap() {
                 ready(process.invoke(&mut h, &mut Backend, $o, $s, $a))
             };
         }
+        for (format, dimension, kind, expected) in [
+            (0u32, 1u32, 2u32, 1u32),
+            (28, 3, 1, 1),
+            (28, 3, 2, 0),
+            (28, 2, 1, 0),
+            (44, 3, 1, 1),
+            (46, 3, 1, 0),
+        ] {
+            h.store(176, &format.to_le_bytes());
+            h.store(180, &dimension.to_le_bytes());
+            h.store(184, &kind.to_le_bytes());
+            let input = memory::read::<28>(&h, info).unwrap();
+            call!(dev, 13, &[51, info, 32]).unwrap();
+            assert_eq!(memory::read::<28>(&h, info).unwrap(), input);
+            assert_eq!(
+                memory::read::<4>(&h, info + 28).unwrap(),
+                expected.to_le_bytes()
+            );
+        }
         assert_eq!(call!(dev, 28, &[heap, heap_iid, 0]), Ok(1));
         call!(dev, 28, &[heap, heap_iid, out]).unwrap();
         let owner = memory::pointer(&h, out).unwrap();

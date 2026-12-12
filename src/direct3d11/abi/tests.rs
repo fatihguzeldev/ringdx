@@ -363,7 +363,7 @@ impl Host for Guest {
         Ok(())
     }
     fn allocate_mapping(&mut self, bytes: &[u8], _: bool) -> Result<u64> {
-        if self.mapped || bytes.len() > 64 {
+        if self.mapped || bytes.len() > self.memory.len().saturating_sub(896) {
             return Err(Error::OUT_OF_MEMORY);
         }
         self.mapped = true;

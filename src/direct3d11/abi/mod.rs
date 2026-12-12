@@ -868,6 +868,12 @@ impl Process {
         if let Object::D3d12(d3d12::Object::Descriptors(heap)) = &entry.object {
             self.explicit.release_heap(heap);
         }
+        if let Object::Canvas(value) = &entry.object
+            && let canvas::Canvas::Layers(layers) = value.as_ref()
+            && let Some(face) = layers.face.get()
+        {
+            discarded.push(face);
+        }
         self.entries.remove(&reference.id);
         if identity.interface == Interface::Resource12 {
             self.explicit.release_resource(reference.id);

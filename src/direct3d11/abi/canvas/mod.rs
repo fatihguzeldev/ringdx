@@ -8,6 +8,7 @@ use super::{
 use crate::{direct2d as d2, directwrite as dw, graphics::Renderer};
 use std::{cell::RefCell, rc::Rc};
 mod analysis;
+mod color;
 mod drawing;
 mod effects;
 mod fonts;
@@ -33,6 +34,7 @@ pub(super) struct Bindings {
 
 pub(super) enum Canvas {
     Drawing(d2::Factory),
+    Layers(color::Layers),
     Analyzer(dw::TextAnalyzer),
     Analysis(dw::GlyphRunAnalysis, dw::TextureType),
     Geometry {
@@ -114,7 +116,8 @@ impl Canvas {
             Self::Geometry { shape, .. } => shape.interface(),
             Self::Sink(_) => I::D2dGeometrySink,
             Self::Drawing(_) => I::D2dFactory1,
-            Self::Writing(_) => I::WriteFactory,
+            Self::Layers(_) => I::WriteColorGlyphRunEnumerator,
+            Self::Writing(_) => I::WriteFactory2,
             Self::Collection(_) => I::WriteFontCollection,
             Self::Family { .. } => I::WriteFontFamily,
             Self::List { .. } => I::WriteFontList,
@@ -194,7 +197,7 @@ impl Process {
         memory::validate_output(host, out, memory::pointer_bytes(host))?;
         let requested = I::from_iid(&memory::read(host, iid)?);
         let primary = if writing {
-            I::WriteFactory
+            I::WriteFactory2
         } else {
             I::D2dFactory1
         };
@@ -208,7 +211,7 @@ impl Process {
                 1 => dw::FactoryType::Isolated,
                 _ => return Err(Error::INVALID_ARGUMENT),
             };
-            let factory = self.canvas.fonts.create_factory(kind, &requested.iid())?;
+            let factory = self.canvas.fonts.create_factory(kind, &dw::FACTORY_IID)?;
             if kind == dw::FactoryType::Shared {
                 self.canvas
                     .shared
@@ -239,6 +242,7 @@ impl Process {
         &mut self,
         host: &mut impl Host,
         renderer: &mut impl Renderer,
+        id: u64,
         value: Rc<Canvas>,
         slot: u32,
         args: Arguments<'_>,
@@ -289,11 +293,13 @@ impl Process {
                         Canvas::Collection(factory.system_collection()),
                     )
                 }
+                28 => self.translate_color(host, args),
                 21 => self.canvas_output(host, args[0], Canvas::Analyzer(factory.text_analyzer())),
                 23 => self.run_analysis(host, args),
                 15 | 16 | 18 | 19 => self.create_text(host, factory, slot, args),
                 _ => Err(NOT_IMPLEMENTED),
             },
+            Canvas::Layers(layers) => self.layer_call(host, id, layers, slot, args[0]),
             Canvas::Analyzer(analyzer) => self.shape_call(host, analyzer, slot, args),
             Canvas::Analysis(analysis, texture) => {
                 analysis::alpha_texture(host, analysis, *texture, slot, args)

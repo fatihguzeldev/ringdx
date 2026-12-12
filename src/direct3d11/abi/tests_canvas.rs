@@ -602,3 +602,67 @@ fn analyzer_placements_and_glyph_masks_share_one_validated_guest_run() {
         );
     }
 }
+
+#[test]
+fn color_enumerator_holds_face_and_borrows_each_run_only_until_move_or_release() {
+    use crate::directwrite::FontFace;
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let (mut h, mut p, factory) = writing(width);
+        let n = memory::pointer_bytes(&h);
+        let out = h.base + 32;
+        let face = FontFace::from_bytes(font_test_data::COLRV0V1, 0).unwrap();
+        let layers = face.color_layers(168).unwrap();
+        assert!(layers.len() >= 2);
+        let first = layers[0];
+        let expected = face.palette_entries(0, 0, 1).unwrap()[0];
+        p.output(
+            &mut h,
+            out,
+            Object::Canvas(Rc::new(super::super::canvas::Canvas::Face(face))),
+            Interface::WriteFontFace2,
+        )
+        .unwrap();
+        let face = memory::pointer(&h, out).unwrap();
+        macro_rules! call {
+            ($o:expr,$s:expr,$a:expr) => {
+                ready(p.invoke(&mut h, &mut Backend, $o, $s, $a))
+            };
+        }
+        call!(face, 33, &[0, 0, 1, out]).unwrap();
+        assert_eq!(
+            memory::read::<16>(&h, out).unwrap(),
+            expected.map(f32::to_le_bytes).as_flattened()
+        );
+        let ids = h.store(128, &168u16.to_le_bytes());
+        let mut run = face.to_le_bytes()[..n].to_vec();
+        run.extend(18f32.to_le_bytes());
+        run.extend(1u32.to_le_bytes());
+        run.extend(&ids.to_le_bytes()[..n]);
+        run.resize(4 * n + 16, 0);
+        let run = h.store(192, &run);
+        call!(factory, 28, &[0, 0, run, 0, 0, 0, 0, out]).unwrap();
+        let enumerator = memory::pointer(&h, out).unwrap();
+        assert_eq!(call!(face, 2, &[]), Ok(1));
+        assert!(call!(enumerator, 4, &[out]).is_err());
+        call!(enumerator, 3, &[out]).unwrap();
+        assert_eq!(memory::read::<4>(&h, out).unwrap(), 1u32.to_le_bytes());
+        call!(enumerator, 4, &[out]).unwrap();
+        let current = memory::pointer(&h, out).unwrap();
+        assert_eq!(memory::pointer(&h, current).unwrap(), face);
+        let gid = memory::pointer(&h, current + n as u64 + 8).unwrap();
+        assert_eq!(
+            memory::read::<2>(&h, gid).unwrap(),
+            first.glyph.to_le_bytes()
+        );
+        call!(enumerator, 4, &[out]).unwrap();
+        assert_eq!(memory::pointer(&h, out).unwrap(), current);
+        assert!(h.mapped);
+        call!(enumerator, 3, &[out]).unwrap();
+        assert!(!h.mapped);
+        call!(enumerator, 4, &[out]).unwrap();
+        assert!(h.mapped);
+        assert_eq!(call!(enumerator, 2, &[]), Ok(0));
+        assert!(!h.mapped);
+        assert!(call!(face, 30, &[]).is_err());
+    }
+}

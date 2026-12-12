@@ -98,6 +98,7 @@ impl Bindings {
     }
 }
 
+#[derive(Clone)]
 enum Layout {
     Compute(Rc<ComputeShader>),
     Graphics(Rc<Pipeline>, ShaderStage),
@@ -148,6 +149,7 @@ struct Slots {
     device: Owner,
     shader: Layout,
     views: RefCell<Rc<Bindings>>,
+    links: RefCell<Vec<super::root::heap::Link>>,
 }
 
 /// Volatile descriptors for a single reflected shader stage. Buffer ranges are bytes.
@@ -175,6 +177,7 @@ impl ShaderTable {
             device,
             shader: Layout::Compute(shader),
             views: RefCell::default(),
+            links: RefCell::default(),
         }))
     }
 
@@ -183,11 +186,58 @@ impl ShaderTable {
             device,
             shader: Layout::Graphics(pipeline, stage),
             views: RefCell::default(),
+            links: RefCell::default(),
         }))
     }
 
     pub(super) fn snapshot(&self) -> Result<Rc<Bindings>> {
-        Ok(self.0.views.borrow().clone())
+        let links = self.0.links.borrow();
+        let views = self.0.views.borrow().clone();
+        if links.is_empty() {
+            return Ok(views);
+        }
+        // Resolve volatile heap entries at ExecuteCommandLists. A submission
+        // retains a COW copy, never a mutable slot or a device scheduler.
+        let target = Self(Rc::new(Slots {
+            device: self.0.device.clone(),
+            shader: self.0.shader.clone(),
+            views: RefCell::new(views),
+            links: RefCell::default(),
+        }));
+        for link in links.iter() {
+            link.bind(&target)?;
+        }
+        Ok(target.0.views.borrow().clone())
+    }
+
+    pub(super) fn link(&self, link: super::root::heap::Link) {
+        self.0.links.borrow_mut().push(link);
+    }
+
+    pub(super) fn bind_buffer_descriptor(
+        &self,
+        slot: u32,
+        write: bool,
+        stride: u32,
+        format: Option<TypedFormat>,
+        view: Option<(&Buffer, Range<u32>)>,
+    ) -> Result<()> {
+        let reflected = self.buffer(
+            slot,
+            if write {
+                StorageAccess::ReadWrite
+            } else {
+                StorageAccess::ReadOnly
+            },
+        )?;
+        let expected = match reflected.kind {
+            StorageKind::Structured { stride } => stride,
+            _ => 0,
+        };
+        if stride != expected {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        self.write_storage(reflected, format, view)
     }
 
     fn update(

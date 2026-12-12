@@ -108,6 +108,14 @@ impl Drop for View {
 #[derive(Clone)]
 pub struct Buffer(Rc<View>);
 
+pub(super) struct WeakBuffer(Weak<View>);
+
+impl WeakBuffer {
+    pub(super) fn upgrade(&self) -> Result<Buffer> {
+        self.0.upgrade().map(Buffer).ok_or(Error::INVALID_ARGUMENT)
+    }
+}
+
 impl Device {
     pub(crate) fn buffer_address(&self, address: u64) -> Result<(Buffer, u32)> {
         self.check_live()?;
@@ -249,6 +257,10 @@ impl Buffer {
         Rc::ptr_eq(&self.0.heap.0, &other.0.heap.0)
             && self.0.offset < other.0.offset + other.size()
             && other.0.offset < self.0.offset + self.size()
+    }
+
+    pub(super) fn weak_view(&self) -> WeakBuffer {
+        WeakBuffer(Rc::downgrade(&self.0))
     }
 
     pub(crate) fn weak_native(&self) -> Weak<dyn std::any::Any> {

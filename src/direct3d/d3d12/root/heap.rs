@@ -1,0 +1,320 @@
+//! D3D12 descriptors do not own the referenced resource. A recorded table
+//! identifies a heap generation. Submission retains only its consumed views.
+use super::super::{
+    Buffer, Error, HeapType, Result, ShaderTable, Texture, resources::WeakBuffer, texture::Color,
+};
+use super::{File, Region};
+use crate::graphics::{TypedFormat, modern::SamplerBinding};
+use std::{
+    cell::RefCell,
+    ops::Range,
+    rc::{Rc, Weak},
+};
+
+pub(crate) struct Heap {
+    sampler: bool,
+    entries: RefCell<Box<[Option<Rc<Descriptor>>]>>,
+    locks: RefCell<Vec<Weak<Bound>>>,
+}
+
+pub(crate) struct Descriptor(View);
+
+enum View {
+    Constant(Option<(WeakBuffer, Range<u32>)>),
+    Buffer {
+        write: bool,
+        resource: Option<WeakBuffer>,
+        range: Range<u32>,
+        stride: u32,
+        format: Option<TypedFormat>,
+    },
+    Texture {
+        write: bool,
+        resource: Option<Weak<Color>>,
+    },
+    Sampler(SamplerBinding),
+}
+
+impl Descriptor {
+    pub(crate) fn constant(resource: Option<(&Buffer, u32, u32)>) -> Result<Self> {
+        let view = if let Some((buffer, start, size)) = resource {
+            if buffer.heap_type() == HeapType::Readback
+                || !start.is_multiple_of(256)
+                || !size.is_multiple_of(256)
+                || !(256..=65536).contains(&size)
+            {
+                return Err(Error::INVALID_ARGUMENT);
+            }
+            buffer.offset(start, size)?;
+            Some((buffer.weak_view(), start..start + size))
+        } else {
+            None
+        };
+        Ok(Self(View::Constant(view)))
+    }
+
+    pub(crate) fn buffer(
+        resource: Option<&Buffer>,
+        write: bool,
+        first: u64,
+        count: u32,
+        stride: u32,
+        format: u32,
+        raw: bool,
+    ) -> Result<Self> {
+        let (bytes, typed) = match (format, stride, raw) {
+            (0, 4..=2048, false) if stride.is_multiple_of(4) => (stride, None),
+            (39, 0, true) => (4, None),
+            (n, 0, false) if n != 0 => {
+                let typed = TypedFormat::BUFFER_VIEWS
+                    .iter()
+                    .map(|&(t, ..)| t)
+                    .find(|t| *t as u32 == n)
+                    .ok_or(Error::UNSUPPORTED)?;
+                if write && !typed.buffer_view().is_some_and(|layout| layout.writable()) {
+                    return Err(Error::UNSUPPORTED);
+                }
+                (typed.bytes_per_pixel(), Some(typed))
+            }
+            _ => return Err(Error::INVALID_ARGUMENT),
+        };
+        let offset = u32::try_from(first)
+            .ok()
+            .and_then(|v| v.checked_mul(bytes))
+            .ok_or(Error::INVALID_ARGUMENT)?;
+        let size = count.checked_mul(bytes).ok_or(Error::INVALID_ARGUMENT)?;
+        let end = offset.checked_add(size).ok_or(Error::INVALID_ARGUMENT)?;
+        if let Some(buffer) = resource {
+            if size == 0
+                || buffer.heap_type() == HeapType::Readback
+                || write && !buffer.allows_uav()
+            {
+                return Err(Error::INVALID_ARGUMENT);
+            }
+            buffer.offset(offset, size)?;
+        }
+        Ok(Self(View::Buffer {
+            write,
+            resource: resource.map(Buffer::weak_view),
+            range: offset..end,
+            stride,
+            format: typed,
+        }))
+    }
+
+    pub(crate) fn texture(resource: Option<&Texture>, write: bool) -> Result<Self> {
+        if resource.is_some_and(|t| {
+            if write {
+                t.flags() & 4 == 0
+            } else {
+                t.flags() & 8 != 0
+            }
+        }) {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        Ok(Self(View::Texture {
+            write,
+            resource: resource.map(|t| Rc::downgrade(&t.color)),
+        }))
+    }
+
+    pub(crate) fn sampler(state: SamplerBinding) -> Self {
+        Self(View::Sampler(state))
+    }
+
+    fn file(&self) -> File {
+        match self.0 {
+            View::Constant(_) => File::Cbv,
+            View::Sampler(_) => File::Sampler,
+            View::Texture { write: true, .. } | View::Buffer { write: true, .. } => File::Uav,
+            _ => File::Srv,
+        }
+    }
+
+    fn bind(&self, table: &ShaderTable, slot: u32) -> Result<()> {
+        match &self.0 {
+            View::Constant(view) => {
+                let buffer = view.as_ref().map(|(b, _)| b.upgrade()).transpose()?;
+                table.write_cbv(
+                    slot,
+                    buffer.as_ref().zip(view.as_ref().map(|(_, r)| r.clone())),
+                )
+            }
+            View::Sampler(s) => table.write_sampler(slot, Some(*s)),
+            View::Texture { write, resource } => {
+                let texture = resource
+                    .as_ref()
+                    .map(|ref_| {
+                        ref_.upgrade()
+                            .map(|color| Texture { color, lease: None })
+                            .ok_or(Error::INVALID_ARGUMENT)
+                    })
+                    .transpose()?;
+                if *write {
+                    table.write_texture_uav(slot, texture.as_ref())
+                } else {
+                    table.write_texture_srv(slot, texture.as_ref())
+                }
+            }
+            View::Buffer {
+                write,
+                resource,
+                range,
+                stride,
+                format,
+            } => {
+                let buffer = resource.as_ref().map(WeakBuffer::upgrade).transpose()?;
+                table.bind_buffer_descriptor(
+                    slot,
+                    *write,
+                    *stride,
+                    *format,
+                    buffer.as_ref().map(|b| (b, range.clone())),
+                )
+            }
+        }
+    }
+}
+
+impl Heap {
+    pub(crate) fn new(sampler: bool, count: u32) -> Result<Rc<Self>> {
+        let mut entries = Vec::new();
+        entries
+            .try_reserve_exact(count as usize)
+            .map_err(|_| Error::OUT_OF_MEMORY)?;
+        entries.resize_with(count as usize, || None);
+        Ok(Rc::new(Self {
+            sampler,
+            entries: RefCell::new(entries.into_boxed_slice()),
+            locks: RefCell::default(),
+        }))
+    }
+
+    pub(crate) fn read(&self, index: u32) -> Result<Rc<Descriptor>> {
+        self.entries
+            .borrow()
+            .get(index as usize)
+            .and_then(Clone::clone)
+            .ok_or(Error::INVALID_ARGUMENT)
+    }
+
+    pub(crate) fn writable(&self, range: Range<u32>) -> Result<()> {
+        if range.end as usize > self.entries.borrow().len()
+            || self
+                .locks
+                .borrow()
+                .iter()
+                .filter_map(Weak::upgrade)
+                .any(|b| {
+                    b.fixed
+                        .iter()
+                        .any(|span| span.start < range.end && range.start < span.end)
+                })
+        {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn write(&self, index: u32, descriptor: Rc<Descriptor>) -> Result<()> {
+        if self.sampler != (descriptor.file() == File::Sampler) {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        self.writable(index..index.checked_add(1).ok_or(Error::INVALID_ARGUMENT)?)?;
+        self.entries.borrow_mut()[index as usize] = Some(descriptor);
+        Ok(())
+    }
+}
+
+pub(super) struct Bound {
+    heap: Rc<Heap>,
+    base: u32,
+    fixed: Vec<Range<u32>>,
+}
+
+impl Bound {
+    pub(super) fn new<'a>(
+        heap: Rc<Heap>,
+        base: u32,
+        ranges: impl Iterator<Item = &'a Region>,
+    ) -> Result<Rc<Self>> {
+        let count = heap.entries.borrow().len() as u32;
+        let mut fixed = Vec::new();
+        for region in ranges {
+            let start = base
+                .checked_add(region.offset)
+                .filter(|&n| n < count)
+                .ok_or(Error::INVALID_ARGUMENT)?;
+            let end = if region.count == u32::MAX {
+                count
+            } else {
+                start
+                    .checked_add(region.count)
+                    .filter(|&n| n <= count)
+                    .ok_or(Error::INVALID_ARGUMENT)?
+            };
+            if region.flags & 1 == 0 {
+                fixed.push(start..end);
+            }
+        }
+        let binding = Rc::new(Self { heap, base, fixed });
+        if !binding.fixed.is_empty() {
+            let mut locks = binding.heap.locks.borrow_mut();
+            locks.retain(|l| l.strong_count() != 0);
+            locks.push(Rc::downgrade(&binding));
+        }
+        Ok(binding)
+    }
+}
+
+pub(in crate::direct3d::d3d12) struct Link {
+    pub(super) table: Rc<Bound>,
+    pub(super) offset: u32,
+    pub(super) file: File,
+    pub(super) slot: u32,
+}
+
+impl Link {
+    pub(in crate::direct3d::d3d12) fn bind(&self, table: &ShaderTable) -> Result<()> {
+        let index = self
+            .table
+            .base
+            .checked_add(self.offset)
+            .ok_or(Error::INVALID_ARGUMENT)?;
+        let view = self.table.heap.read(index)?;
+        if view.file() != self.file {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        view.bind(table, self.slot)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn static_descriptor_ranges_exclude_writes_only_while_recorded() {
+        let heap = Heap::new(false, 8).unwrap();
+        let mut region = Region {
+            file: File::Cbv,
+            visibility: 0,
+            index: 0,
+            space: 0,
+            first: 0,
+            count: 3,
+            offset: 1,
+            flags: 0,
+        };
+        let view = Rc::new(Descriptor::constant(None).unwrap());
+        let pin = Bound::new(heap.clone(), 2, std::iter::once(&region)).unwrap();
+        assert!(heap.write(2, view.clone()).is_ok());
+        assert!(heap.write(3, view.clone()).is_err());
+        assert!(heap.writable(5..7).is_err());
+        assert!(heap.writable(6..8).is_ok());
+        drop(pin);
+        region.flags = 1;
+        let _pin = Bound::new(heap.clone(), 2, std::iter::once(&region)).unwrap();
+        assert!(heap.write(3, view).is_ok());
+        assert!(Bound::new(heap, 5, std::iter::once(&region)).is_err());
+    }
+}

@@ -13,7 +13,9 @@ use crate::{
 };
 use std::{borrow::Cow, rc::Rc};
 
+pub(super) mod heap;
 mod signature;
+pub(crate) use heap::{Descriptor, Heap};
 pub(crate) use signature::sampler;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -279,6 +281,7 @@ enum Value {
     #[default]
     Empty,
     View(Buffer, u32),
+    Table(Rc<heap::Bound>),
     Constants(Vec<u8>),
 }
 
@@ -363,6 +366,14 @@ impl Arguments {
             return table.write_sampler(slot, Some(root.samplers[index - root.parameters.len()]));
         }
         match (root.parameters[index].kind, &self.values[index]) {
+            (Kind::Table(_), Value::Table(binding)) => {
+                table.link(heap::Link {
+                    table: binding.clone(),
+                    file: region.file,
+                    slot,
+                    offset: input.offset,
+                });
+            }
             (Kind::Constants(_), Value::Constants(bytes)) => {
                 table.write_constants(slot, &bytes[..size as usize])?
             }
@@ -389,12 +400,60 @@ impl Arguments {
 #[derive(Default)]
 pub(crate) struct State {
     pipeline: Option<Rc<Pipeline>>,
+    heaps: [Option<Rc<Heap>>; 2],
     pub(crate) compute: Arguments,
     pub(crate) graphics: Arguments,
     pub(crate) topology: Option<Assembly>,
 }
 
 impl State {
+    pub(crate) fn set_heaps(&mut self, heaps: [Option<Rc<Heap>>; 2]) {
+        if self.heaps.iter().zip(&heaps).all(|(a, b)| match (a, b) {
+            (Some(a), Some(b)) => Rc::ptr_eq(a, b),
+            (None, None) => true,
+            _ => false,
+        }) {
+            return;
+        }
+        self.heaps = heaps;
+        for args in [&mut self.compute, &mut self.graphics] {
+            for value in &mut args.values {
+                if matches!(value, Value::Table(_)) {
+                    *value = Value::Empty;
+                    args.bound = false;
+                }
+            }
+        }
+    }
+
+    pub(crate) fn table(
+        &mut self,
+        graphics: bool,
+        index: u32,
+        heap: Rc<Heap>,
+        sampler: bool,
+        base: u32,
+    ) -> Result<()> {
+        let args = if graphics {
+            &mut self.graphics
+        } else {
+            &mut self.compute
+        };
+        if args.kind(index)? != Kind::Table(sampler)
+            || !self.heaps[sampler as usize]
+                .as_ref()
+                .is_some_and(|current| Rc::ptr_eq(current, &heap))
+        {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        let root = args.root.as_ref().ok_or(Error::INVALID_ARGUMENT)?;
+        let ranges = root.regions.iter().filter(|r| r.index == index as usize);
+        let binding = heap::Bound::new(heap, base, ranges)?;
+        args.values[index as usize] = Value::Table(binding);
+        args.bound = false;
+        Ok(())
+    }
+
     pub(crate) fn inherit_bundle(&mut self, child: &State) {
         self.pipeline = child.pipeline.clone();
         self.topology = child.topology;

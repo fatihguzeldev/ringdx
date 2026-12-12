@@ -44,6 +44,7 @@ mod browser {
     include!("modern_d3d11.rs");
     include!("d3d11_feature_level.rs");
     include!("browser_profiles.rs");
+    include!("shared_fences.rs");
     include!("d3d10.rs");
     include!("modern_video_textures.rs");
     include!("mips_d3d11.rs");

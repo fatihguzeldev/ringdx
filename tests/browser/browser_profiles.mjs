@@ -1,3 +1,4 @@
+import { verifySharedQueues } from "./fences.mjs";
 import init, { setup } from "./generated/browser_fixture.js";
 import { verifyD3d10DrawAuto } from "./d3d10_draw_auto.mjs";
 
@@ -63,6 +64,7 @@ async function run() {
     }
     await check("Programmable rendering", () => candidate.verify_programmable());
     await check("Explicit Readback", () => candidate.verify_process_readback());
+    await check("D3D11.4 and D3D12 shared queues", () => verifySharedQueues(candidate));
     for (const [level, revision1] of [[0xa000, false], [0xa100, true]]) {
       if (!profiles[level].supported) continue;
       const canvas = document.createElement("canvas");

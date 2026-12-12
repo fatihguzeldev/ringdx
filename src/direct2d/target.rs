@@ -1,0 +1,405 @@
+use super::{
+    brush::{Ink, premultiply},
+    resources::Writer,
+    *,
+};
+use crate::graphics::{
+    Image, Renderer,
+    overlay::{Overlay, Quad, Span},
+};
+
+pub use crate::graphics::overlay::Composite as PrimitiveBlend;
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub enum Antialias {
+    #[default]
+    PerPrimitive,
+    Aliased,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Interpolation {
+    Nearest,
+    Linear,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DrawError {
+    pub error: Error,
+    pub tags: [u64; 2],
+}
+pub type DrawResult = std::result::Result<(), DrawError>;
+
+#[derive(Clone, Copy, Debug)]
+pub struct DrawingState {
+    pub transform: Matrix,
+    pub tags: [u64; 2],
+    pub antialias: Antialias,
+    pub blend: PrimitiveBlend,
+}
+impl Default for DrawingState {
+    fn default() -> Self {
+        Self {
+            transform: Matrix::IDENTITY,
+            tags: [0; 2],
+            antialias: Antialias::PerPrimitive,
+            blend: PrimitiveBlend::SourceOver,
+        }
+    }
+}
+pub struct StateBlock {
+    factory: Factory,
+    state: Cell<DrawingState>,
+}
+impl Factory {
+    pub fn create_drawing_state_block(&self, initial: DrawingState) -> StateBlock {
+        StateBlock {
+            factory: self.clone(),
+            state: Cell::new(initial),
+        }
+    }
+}
+pub(super) fn intersection(a: Rect, b: Rect) -> Rect {
+    [
+        a[0].max(b[0]),
+        a[1].max(b[1]),
+        a[2].min(b[2]),
+        a[3].min(b[3]),
+    ]
+}
+pub(super) fn empty(r: Rect) -> bool {
+    r[0] >= r[2] || r[1] >= r[3]
+}
+
+pub struct RenderTarget {
+    bitmap: Bitmap,
+    dpi: Point,
+    pub(super) state: DrawingState,
+    pub(super) clip: Rect,
+    clips: Vec<Rect>,
+    writer: Option<Writer>,
+    failure: Option<DrawError>,
+    recording: bool,
+    frame: Overlay,
+}
+
+impl Device {
+    pub fn create_render_target(&self, bitmap: &Bitmap) -> Result<RenderTarget> {
+        self.validate(bitmap.device())?;
+        Ok(RenderTarget {
+            bitmap: bitmap.clone(),
+            dpi: bitmap.dpi(),
+            state: Default::default(),
+            clip: [0.; 4],
+            clips: Vec::new(),
+            writer: None,
+            failure: None,
+            recording: false,
+            frame: Default::default(),
+        })
+    }
+    pub fn create_surface_render_target(
+        &self,
+        surface: crate::dxgi::BackBuffer,
+        alpha: AlphaMode,
+        dpi: Point,
+    ) -> Result<RenderTarget> {
+        self.create_render_target(&self.from_surface(surface, alpha, dpi)?)
+    }
+}
+
+impl RenderTarget {
+    pub fn device(&self) -> &Device {
+        self.bitmap.device()
+    }
+    pub fn bitmap(&self) -> Bitmap {
+        self.bitmap.clone()
+    }
+    pub fn dpi(&self) -> Point {
+        self.dpi
+    }
+    pub fn set_dpi(&mut self, dpi: Point) {
+        if dpi == [0.; 2] {
+            self.dpi = self.device().factory().desktop_dpi();
+        } else if valid_dpi(dpi) {
+            self.dpi = dpi;
+        }
+    }
+    pub fn pixel_size(&self) -> [u32; 2] {
+        self.bitmap.pixel_size()
+    }
+    pub fn size(&self) -> Point {
+        let size = self.pixel_size();
+        std::array::from_fn(|i| size[i] as f32 * 96. / self.dpi[i])
+    }
+    pub fn state(&self) -> DrawingState {
+        self.state
+    }
+    pub fn set_tags(&mut self, tags: [u64; 2]) {
+        self.state.tags = tags;
+    }
+    pub fn set_transform(&mut self, m: Matrix) {
+        self.state.transform = m;
+    }
+    pub fn set_antialias_mode(&mut self, mode: Antialias) {
+        self.state.antialias = mode;
+    }
+    pub fn set_primitive_blend(&mut self, mode: PrimitiveBlend) {
+        self.state.blend = mode;
+    }
+    pub fn save_drawing_state(&mut self, block: &StateBlock) {
+        if !self.device().factory().same_object(&block.factory) {
+            return self.fail(Error::WRONG_FACTORY);
+        }
+        block.state.set(self.state);
+    }
+    pub fn restore_drawing_state(&mut self, block: &StateBlock) {
+        if !self.device().factory().same_object(&block.factory) {
+            return self.fail(Error::WRONG_FACTORY);
+        }
+        self.state = block.state.get();
+    }
+    pub fn create_compatible_render_target(
+        &self,
+        logical: Option<Point>,
+        pixels: Option<[u32; 2]>,
+        alpha: Option<AlphaMode>,
+    ) -> Result<Self> {
+        if logical.is_some_and(|v| !valid_dpi(v)) {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        let size = pixels.unwrap_or_else(|| {
+            logical.map_or_else(
+                || self.pixel_size(),
+                |dims| std::array::from_fn(|i| (dims[i] * self.dpi[i] / 96.).ceil() as u32),
+            )
+        });
+        let dpi = logical.map_or(self.dpi, |dims| {
+            std::array::from_fn(|i| size[i] as f32 * 96. / dims[i])
+        });
+        let bitmap = self.device().create_bitmap(
+            size,
+            self.bitmap.pixel_format(),
+            alpha.unwrap_or(AlphaMode::Premultiplied),
+            dpi,
+            None,
+        )?;
+        self.device().create_render_target(&bitmap)
+    }
+    pub(super) fn transform(&self) -> Matrix {
+        self.state
+            .transform
+            .then(Matrix::scale(self.dpi.map(|x| x / 96.)))
+    }
+    pub(super) fn fail(&mut self, error: Error) {
+        self.failure.get_or_insert(DrawError {
+            error,
+            tags: self.state.tags,
+        });
+    }
+    pub(super) fn active(&mut self) -> bool {
+        if !self.recording {
+            self.fail(Error::WRONG_STATE);
+        }
+        self.failure.is_none()
+    }
+    pub fn begin_draw(&mut self) {
+        if self.recording {
+            return self.fail(Error::WRONG_STATE);
+        }
+        self.recording = true;
+        let [w, h] = self.pixel_size();
+        self.clip = [0., 0., w as f32, h as f32];
+        match self.bitmap.acquire() {
+            Ok(writer) => self.writer = Some(writer),
+            Err(e) => self.fail(e),
+        }
+    }
+    fn submit(&mut self, renderer: &mut impl Renderer) -> DrawResult {
+        if !self.recording {
+            self.fail(Error::WRONG_STATE);
+        }
+        if self.writer.is_some() {
+            let result = self.device().check(renderer).and_then(|()| {
+                if !self.frame.spans.is_empty() {
+                    renderer.overlay(&self.frame)?;
+                }
+                renderer.submit_pending()?;
+                Ok(())
+            });
+            if let Err(e) = result {
+                self.fail(e);
+            }
+        }
+        self.frame.quads.clear();
+        self.frame.spans.clear();
+        self.failure.take().map_or(Ok(()), Err)
+    }
+    pub fn flush(&mut self, renderer: &mut impl Renderer) -> DrawResult {
+        self.submit(renderer)
+    }
+    pub fn end_draw(&mut self, renderer: &mut impl Renderer) -> DrawResult {
+        if !self.clips.is_empty() {
+            self.fail(Error::PUSH_POP_UNBALANCED);
+        }
+        let result = self.submit(renderer);
+        self.clips.clear();
+        self.writer = None;
+        self.recording = false;
+        result
+    }
+    pub fn push_axis_aligned_clip(&mut self, rect: Rect, mode: Antialias) {
+        if !self.active() {
+            return;
+        }
+        let mut bounds = self.transform().bounds(rect);
+        if mode == Antialias::Aliased {
+            bounds = bounds.map(f32::round);
+        }
+        self.clips.push(self.clip);
+        self.clip = intersection(self.clip, bounds);
+    }
+    pub fn pop_axis_aligned_clip(&mut self) {
+        if !self.active() {
+            return;
+        }
+        match self.clips.pop() {
+            Some(clip) => self.clip = clip,
+            None => self.fail(Error::PUSH_POP_UNBALANCED),
+        }
+    }
+    pub(super) fn emit(
+        &mut self,
+        rect: Rect,
+        radii: Point,
+        m: Matrix,
+        ink: Ink,
+        blend: PrimitiveBlend,
+    ) {
+        if empty(rect) || empty(self.clip) || !rect.into_iter().all(f32::is_finite) {
+            return;
+        }
+        let Some(inv) = m.inverse() else {
+            return;
+        };
+        let bounds = intersection(m.bounds(rect), self.clip);
+        if empty(bounds) {
+            return;
+        }
+        let [w, h] = self.pixel_size();
+        let [a, b, c, d, e, f] = inv.0;
+        let [rx, ry] = std::array::from_fn(|i| radii[i].abs().min((rect[i + 2] - rect[i]) * 0.5));
+        let quad = Quad {
+            bounds,
+            rect,
+            clip: self.clip,
+            inverse: [a, b, c, d],
+            offset_radii: [e, f, rx, ry],
+            color: ink.color,
+            source: ink.coords,
+            params: [
+                w as f32,
+                h as f32,
+                ink.mode as f32,
+                if self.state.antialias == Antialias::Aliased {
+                    0.
+                } else {
+                    1.
+                },
+            ],
+        };
+        let index = self.frame.quads.len() as u32;
+        self.frame.quads.push(quad);
+        let target = self.bitmap.image();
+        let opaque = self.bitmap.alpha_mode() == AlphaMode::Ignore;
+        if let Some(last) = self.frame.spans.last_mut()
+            && last.composite == blend
+            && last.target.id() == target.id()
+            && last.source.as_ref().map(Image::id) == ink.source.as_ref().map(Image::id)
+        {
+            last.instances.end += 1;
+        } else {
+            self.frame.spans.push(Span {
+                target: target.clone(),
+                source: ink.source,
+                instances: index..index + 1,
+                composite: blend,
+                opaque,
+            });
+        }
+    }
+    pub fn clear(&mut self, color: Color) {
+        if !self.active() {
+            return;
+        }
+        let mut c = color;
+        if self.bitmap.alpha_mode() == AlphaMode::Ignore {
+            c[3] = 1.;
+        }
+        self.emit(
+            self.clip,
+            [0.; 2],
+            Matrix::IDENTITY,
+            Ink::solid(premultiply(c, 1.)),
+            PrimitiveBlend::Copy,
+        );
+    }
+    pub fn fill_rectangle(&mut self, rect: Rect, brush: &Brush) {
+        self.fill_rounded_rectangle(rect, [0.; 2], brush);
+    }
+    pub fn fill_rounded_rectangle(&mut self, rect: Rect, radii: Point, brush: &Brush) {
+        if !self.active() {
+            return;
+        }
+        match brush.ink(self.device()) {
+            Ok(ink) => self.emit(rect, radii, self.transform(), ink, self.state.blend),
+            Err(e) => self.fail(e),
+        }
+    }
+    pub fn fill_ellipse(&mut self, [x, y]: Point, [rx, ry]: Point, brush: &Brush) {
+        self.fill_rounded_rectangle([x - rx, y - ry, x + rx, y + ry], [rx, ry], brush);
+    }
+    pub fn draw_bitmap(
+        &mut self,
+        bitmap: &Bitmap,
+        destination: Rect,
+        source: Option<Rect>,
+        opacity: f32,
+        mode: Interpolation,
+    ) {
+        if !self.active() {
+            return;
+        }
+        if let Err(e) = self
+            .device()
+            .validate(bitmap.device())
+            .and_then(|()| bitmap.readable())
+        {
+            return self.fail(e);
+        }
+        let [w, h] = bitmap.size();
+        let bounds = [0., 0., w, h];
+        let raw = source.unwrap_or(bounds);
+        let src = intersection(raw, bounds);
+        if empty(src) || empty(destination) {
+            return;
+        }
+        let dst = std::array::from_fn(|i| {
+            let j = i % 2;
+            destination[j]
+                + (src[i] - raw[j]) / (raw[j + 2] - raw[j]) * (destination[j + 2] - destination[j])
+        });
+        let coords = std::array::from_fn(|i| src[i] * bitmap.dpi()[i % 2] / 96.);
+        let mode = match (mode, bitmap.alpha_mode()) {
+            (Interpolation::Nearest, AlphaMode::Premultiplied) => 1,
+            (Interpolation::Linear, AlphaMode::Premultiplied) => 2,
+            (Interpolation::Nearest, AlphaMode::Ignore) => 5,
+            (Interpolation::Linear, AlphaMode::Ignore) => 6,
+        };
+        let ink = Ink {
+            source: Some(bitmap.image().clone()),
+            mode,
+            coords,
+            color: [opacity.clamp(0., 1.); 4],
+        };
+        self.emit(dst, [0.; 2], self.transform(), ink, self.state.blend);
+    }
+}

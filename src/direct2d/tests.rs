@@ -1,0 +1,180 @@
+use super::*;
+use crate::{
+    dxgi,
+    graphics::{Clear, Draw, PixelFormat, RenderError, Renderer, overlay::Overlay},
+};
+#[derive(Default)]
+struct Capture {
+    frames: Vec<Overlay>,
+    error: Option<RenderError>,
+}
+impl Renderer for Capture {
+    fn clear(&mut self, _: Clear<'_>) -> std::result::Result<(), RenderError> {
+        unreachable!()
+    }
+    fn draw(&mut self, _: Draw<'_>) -> std::result::Result<(), RenderError> {
+        unreachable!()
+    }
+    fn overlay(&mut self, frame: &Overlay) -> std::result::Result<(), RenderError> {
+        if let Some(e) = self.error.take() {
+            return Err(e);
+        }
+        self.frames.push(frame.clone());
+        Ok(())
+    }
+}
+fn setup() -> (Capture, Device, RenderTarget) {
+    let gpu = Capture::default();
+    let adapter = dxgi::Factory::new(vec![dxgi::AdapterDesc::new(1)])
+        .unwrap()
+        .enum_adapter(0)
+        .unwrap();
+    let dxgi = dxgi::Device::new(adapter, &gpu);
+    let factory = Factory::new(FactoryType::SingleThreaded, [96.; 2]).unwrap();
+    let device = factory.create_device(&dxgi, &gpu).unwrap();
+    let bitmap = device
+        .create_bitmap(
+            [32, 32],
+            PixelFormat::Argb8888,
+            AlphaMode::Premultiplied,
+            [96.; 2],
+            None,
+        )
+        .unwrap();
+    let target = device.create_render_target(&bitmap).unwrap();
+    (gpu, device, target)
+}
+#[test]
+fn snapshots_batch_by_target_without_reordering_or_replaying_brush_changes() {
+    let (mut gpu, d, mut t) = setup();
+    let red = [1., 0., 0., 1.];
+    let brush = d.create_solid_color_brush(red);
+    t.begin_draw();
+    t.set_transform(Matrix::translation([2., 3.]));
+    t.push_axis_aligned_clip([0., 0., 5., 6.], Antialias::PerPrimitive);
+    t.set_transform(Matrix::IDENTITY);
+    let state = d.factory().create_drawing_state_block(Default::default());
+    t.save_drawing_state(&state);
+    t.fill_rectangle([0., 0., 20., 20.], &brush);
+    brush.set_color([0., 0., 1., 0.5]).unwrap();
+    brush.set_opacity(0.5);
+    t.set_transform(Matrix::translation([1., 1.]));
+    t.pop_axis_aligned_clip();
+    t.restore_drawing_state(&state);
+    for _ in 0..9999 {
+        t.fill_rectangle([0., 0., 20., 20.], &brush);
+    }
+    t.end_draw(&mut gpu).unwrap();
+    let frame = &gpu.frames[0];
+    assert_eq!(frame.spans.len(), 1);
+    assert_eq!(frame.spans[0].instances, 0..10_000);
+    assert_eq!(frame.quads[0].bounds, [2., 3., 7., 9.]);
+    assert_eq!(frame.quads[0].color, red);
+    assert_eq!(frame.quads[1].color, [0., 0., 0.25, 0.25]);
+    assert_eq!(frame.quads[1].bounds, [0., 0., 20., 20.]);
+}
+
+#[test]
+fn first_error_keeps_tags_flush_recovers_and_end_consumes_once() {
+    let (mut gpu, _, mut t) = setup();
+    let (_, foreign, _) = setup();
+    let brush = foreign.create_solid_color_brush([1.; 4]);
+    t.begin_draw();
+    t.clear([1.; 4]);
+    t.set_tags([12, 34]);
+    t.fill_rectangle([0.; 4], &brush);
+    t.set_tags([5, 7]);
+    t.begin_draw();
+    assert_eq!(
+        t.flush(&mut gpu),
+        Err(DrawError {
+            error: Error::WRONG_RESOURCE_DOMAIN,
+            tags: [12, 34]
+        })
+    );
+    assert_eq!(gpu.frames.len(), 1);
+    t.clear([0.; 4]);
+    t.end_draw(&mut gpu).unwrap();
+    assert_eq!(gpu.frames.len(), 2);
+    assert_eq!(t.end_draw(&mut gpu).unwrap_err().error, Error::WRONG_STATE);
+    t.begin_draw();
+    t.begin_draw();
+    assert_eq!(t.end_draw(&mut gpu).unwrap_err().error, Error::WRONG_STATE);
+    t.begin_draw();
+    t.push_axis_aligned_clip([0., 0., 1., 1.], Antialias::Aliased);
+    assert_eq!(
+        t.end_draw(&mut gpu).unwrap_err().error,
+        Error::PUSH_POP_UNBALANCED
+    );
+    t.begin_draw();
+    t.clear([0.; 4]);
+    gpu.error = Some(RenderError::DeviceLost);
+    assert_eq!(
+        t.end_draw(&mut gpu).unwrap_err().error,
+        Error::RECREATE_TARGET
+    );
+}
+
+#[test]
+fn bitmap_writer_ownership_and_memory_pitch_are_atomic() {
+    let (mut gpu, d, mut t) = setup();
+    let bitmap = t.bitmap();
+    let mut other = d.create_render_target(&bitmap).unwrap();
+    t.begin_draw();
+    other.begin_draw();
+    assert_eq!(
+        other.end_draw(&mut gpu).unwrap_err().error,
+        Error::BITMAP_BOUND_AS_TARGET
+    );
+    t.draw_bitmap(&bitmap, [0., 0., 4., 4.], None, 1., Interpolation::Nearest);
+    assert_eq!(
+        t.end_draw(&mut gpu).unwrap_err().error,
+        Error::BITMAP_BOUND_AS_TARGET
+    );
+    other.begin_draw();
+    drop(other);
+    let b = d
+        .create_bitmap(
+            [2, 2],
+            PixelFormat::Argb8888,
+            AlphaMode::Ignore,
+            [96.; 2],
+            Some((&[2; 20], 12)),
+        )
+        .unwrap();
+    assert_eq!(
+        b.copy_from_memory([1, 0, 2, 2], &[8; 7], 4),
+        Err(Error::INVALID_ARGUMENT)
+    );
+    b.image().try_read(|v| assert_eq!(v, [2; 16])).unwrap();
+    b.copy_from_memory([1, 0, 2, 2], &[4; 8], 4).unwrap();
+    b.image()
+        .try_read(|v| assert_eq!(v, [2, 2, 2, 2, 4, 4, 4, 4, 2, 2, 2, 2, 4, 4, 4, 4]))
+        .unwrap();
+    t.begin_draw();
+    t.end_draw(&mut gpu).unwrap();
+}
+
+#[test]
+fn compatible_target_preserves_requested_size_and_gradient_ties() {
+    let (_, d, t) = setup();
+    let compatible = t
+        .create_compatible_render_target(Some([3., 4.]), Some([6, 7]), None)
+        .unwrap();
+    assert_eq!(compatible.dpi(), [192., 168.]);
+    assert_eq!(compatible.size(), [3., 4.]);
+    let stops = d
+        .create_gradient_stops(&[
+            GradientStop {
+                position: 0.5,
+                color: [0.; 4],
+            },
+            GradientStop {
+                position: 0.5,
+                color: [1.; 4],
+            },
+        ])
+        .unwrap();
+    assert_eq!(stops.sample(0.49), [0.; 4]);
+    assert_eq!(stops.sample(0.5), [1.; 4]);
+}

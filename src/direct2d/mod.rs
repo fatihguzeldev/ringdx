@@ -72,3 +72,11 @@ mod resources;
 pub use resources::{AlphaMode, Bitmap, Device};
 mod brush;
 pub use brush::{Brush, Color, GradientStop, GradientStops};
+mod target;
+pub use target::{
+    Antialias, DrawError, DrawResult, DrawingState, Interpolation, PrimitiveBlend, RenderTarget,
+    StateBlock,
+};
+
+#[cfg(test)]
+mod tests;

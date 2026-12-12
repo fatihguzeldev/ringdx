@@ -1,0 +1,334 @@
+use super::{CommandList, Device, Error, Fence, QueueType, Result, execution::Group};
+use crate::graphics::{
+    BlitCompletion, Renderer,
+    fence::{FenceWait, Timeline},
+};
+use std::{
+    cell::{Cell, RefCell},
+    cmp::Reverse,
+    collections::VecDeque,
+    rc::Rc,
+};
+
+#[derive(Clone)]
+pub struct CommandQueue {
+    device: Device,
+    lane: Rc<Lane>,
+}
+
+struct Lane {
+    kind: QueueType,
+    priority: i32,
+    records: RefCell<VecDeque<(u64, Record)>>,
+    marker: RefCell<Option<BlitCompletion>>,
+    dirty: Cell<bool>,
+}
+
+// Queued records retain the underlying allocation or timeline, never the scheduler.
+enum Record {
+    Commands(Group),
+    Signal(Timeline, u64),
+    Wait(Timeline, u64),
+    Blocked(FenceWait),
+}
+
+impl Device {
+    pub fn create_command_queue(
+        &self,
+        kind: QueueType,
+        priority: i32,
+        node_mask: u32,
+    ) -> Result<CommandQueue> {
+        self.check_live()?;
+        if kind == QueueType::Bundle || node_mask > 1 || !matches!(priority, 0 | 100 | 10000) {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        if priority == 10000 {
+            return Err(Error::UNSUPPORTED);
+        }
+        Ok(CommandQueue {
+            device: self.clone(),
+            lane: Rc::new(Lane {
+                kind,
+                priority,
+                records: RefCell::default(),
+                marker: RefCell::default(),
+                dirty: Cell::new(false),
+            }),
+        })
+    }
+}
+
+impl CommandQueue {
+    pub fn device(&self) -> &Device {
+        &self.device
+    }
+    pub fn kind(&self) -> QueueType {
+        self.lane.kind
+    }
+    pub fn same_object(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.lane, &other.lane)
+    }
+
+    fn enqueue(&self, record: Record) -> Result<()> {
+        let queues = self.device.queues();
+        let mut records = self.lane.records.borrow_mut();
+        let ticket = queues
+            .ticket
+            .get()
+            .checked_add(1)
+            .ok_or(Error::OUT_OF_MEMORY)?;
+        records.try_reserve(1).map_err(|_| Error::OUT_OF_MEMORY)?;
+        if records.is_empty() {
+            let mut active = queues.active.borrow_mut();
+            active.try_reserve(1).map_err(|_| Error::OUT_OF_MEMORY)?;
+            active.push(self.lane.clone());
+        }
+        queues.ticket.set(ticket);
+        records.push_back((ticket, record));
+        drop(records);
+        if let Some(wake) = queues.changed.take() {
+            wake.complete();
+        }
+        Ok(())
+    }
+
+    pub fn execute_command_lists(&self, lists: &[&CommandList]) -> Result<()> {
+        let group = Group::accept(&self.device, self.kind(), lists)?;
+        if lists.is_empty() {
+            return Ok(());
+        }
+        self.enqueue(Record::Commands(group))
+    }
+
+    fn validate(&self, fence: &Fence) -> Result<()> {
+        self.device.check_live()?;
+        if !self.device.same_object(fence.device()) {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        Ok(())
+    }
+
+    pub fn signal(&self, fence: &Fence, value: u64) -> Result<()> {
+        self.validate(fence)?;
+        self.enqueue(Record::Signal(fence.timeline.clone(), value))
+    }
+
+    pub fn wait(&self, fence: &Fence, value: u64) -> Result<()> {
+        self.validate(fence)?;
+        if self.lane.records.borrow().is_empty() {
+            let wait = fence.wait(value)?;
+            if let Some(result) = wait.result() {
+                return result.map_err(Into::into);
+            }
+            return self.enqueue(Record::Blocked(wait));
+        }
+        self.enqueue(Record::Wait(fence.timeline.clone(), value))
+    }
+
+    pub fn prepare_present(&self, renderer: &mut impl Renderer) -> Result<()> {
+        if self.kind() != QueueType::Direct {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        self.device.submit(renderer)?;
+        if !self.lane.records.borrow().is_empty() {
+            return Err(Error::WAS_STILL_DRAWING);
+        }
+        Ok(())
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Scheduler {
+    active: RefCell<Vec<Rc<Lane>>>,
+    ticket: Cell<u64>,
+    submitting: Cell<bool>,
+    changed: RefCell<Option<BlitCompletion>>,
+    #[cfg(not(target_arch = "wasm32"))]
+    in_flight: RefCell<VecDeque<(BlitCompletion, Vec<Group>)>>,
+}
+
+impl Scheduler {
+    fn next(&self) -> Result<Option<(Rc<Lane>, Record)>> {
+        let mut active = self.active.borrow_mut();
+        let mut choice = None;
+        for (index, lane) in active.iter().enumerate() {
+            let mut records = lane.records.borrow_mut();
+            let (ticket, head) = records.front_mut().unwrap();
+            // A wait behind an earlier wait must observe the value at its own head.
+            if let Record::Wait(timeline, value) = head {
+                *head = Record::Blocked(timeline.wait(*value)?);
+            }
+            if let Record::Blocked(wait) = head {
+                let Some(result) = wait.result() else {
+                    continue;
+                };
+                result?;
+            }
+            let rank = (Reverse(lane.priority), *ticket, index);
+            if choice.is_none_or(|previous| rank < previous) {
+                choice = Some(rank);
+            }
+        }
+        let Some((_, _, index)) = choice else {
+            return Ok(None);
+        };
+        let lane = active[index].clone();
+        let (_, record) = lane.records.borrow_mut().pop_front().unwrap();
+        if lane.records.borrow().is_empty() {
+            active.swap_remove(index);
+        }
+        Ok(Some((lane, record)))
+    }
+
+    pub(super) fn cancel(&self) {
+        let cancelled = self.active.take();
+        for lane in cancelled {
+            drop(lane.records.take());
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        drop(self.in_flight.take());
+        if let Some(wake) = self.changed.take() {
+            wake.complete();
+        }
+    }
+}
+
+#[derive(Default)]
+struct Batch {
+    lanes: Vec<Rc<Lane>>,
+    groups: Vec<Group>,
+}
+
+impl Batch {
+    fn encode(&mut self, lane: Rc<Lane>, group: Group, renderer: &mut impl Renderer) -> Result<()> {
+        self.groups
+            .try_reserve(1)
+            .map_err(|_| Error::OUT_OF_MEMORY)?;
+        if !lane.dirty.get() {
+            self.lanes
+                .try_reserve(1)
+                .map_err(|_| Error::OUT_OF_MEMORY)?;
+        }
+        group.execute(renderer)?;
+        self.groups.push(group);
+        if !lane.dirty.replace(true) {
+            self.lanes.push(lane);
+        }
+        Ok(())
+    }
+
+    fn finish(&mut self, device: &Device, renderer: &mut impl Renderer) -> Result<()> {
+        if self.groups.is_empty() {
+            return Ok(());
+        }
+        let marker = renderer
+            .blit_completion()
+            .map_err(|err| device.dxgi_device().render_error(err))?;
+        for lane in self.lanes.drain(..) {
+            lane.dirty.set(false);
+            lane.marker.replace(marker.clone());
+        }
+        let groups = std::mem::take(&mut self.groups);
+        if let Some(marker) = marker.filter(|m| !m.is_complete()) {
+            #[cfg(target_arch = "wasm32")]
+            {
+                let loss = device.dxgi_device().loss().clone();
+                wasm_bindgen_futures::spawn_local(async move {
+                    let _ = loss.while_live(marker.wait()).await;
+                    drop(groups);
+                });
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            device
+                .queues()
+                .in_flight
+                .borrow_mut()
+                .push_back((marker, groups));
+        }
+        Ok(())
+    }
+}
+
+impl Device {
+    /// Drain eligible heads only. The host can await queue_progress without borrowing the renderer.
+    pub fn submit(&self, renderer: &mut impl Renderer) -> Result<()> {
+        self.check_live()?;
+        self.dxgi_device().check_renderer(renderer)?;
+        let scheduler = self.queues();
+        if scheduler.submitting.replace(true) {
+            return Err(Error::WAS_STILL_DRAWING);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let mut held = scheduler.in_flight.borrow_mut();
+            while held.front().is_some_and(|(m, _)| m.is_complete()) {
+                held.pop_front();
+            }
+        }
+        let mut batch = Batch::default();
+        let result = (|| {
+            while let Some((lane, record)) = scheduler.next()? {
+                self.check_live()?;
+                match record {
+                    Record::Commands(group) => batch.encode(lane, group, renderer)?,
+                    Record::Signal(timeline, value) => {
+                        if lane.dirty.get() {
+                            batch.finish(self, renderer)?;
+                        }
+                        let marker = lane.marker.borrow().clone();
+                        timeline.signal_after(value, marker)?;
+                    }
+                    Record::Blocked(_) => (),
+                    Record::Wait(..) => unreachable!(),
+                }
+            }
+            Ok(())
+        })();
+        let completed = batch.finish(self, renderer);
+        scheduler.submitting.set(false);
+        result.and(completed)?;
+        self.check_live()
+    }
+
+    pub fn has_pending_work(&self) -> bool {
+        !self.queues().active.borrow().is_empty()
+    }
+
+    pub async fn queue_progress(&self) -> Result<()> {
+        self.check_live()?;
+        let queues = self.queues();
+        let change = {
+            let active = queues.active.borrow();
+            if active.is_empty() {
+                return Ok(());
+            }
+            let mut observer = queues.changed.borrow_mut();
+            if let Some(existing) = observer.as_ref() {
+                existing.clone()
+            } else {
+                let change = BlitCompletion::default();
+                for lane in active.iter() {
+                    let records = lane.records.borrow();
+                    let Some((_, Record::Blocked(wait))) = records.front() else {
+                        return Ok(());
+                    };
+                    let ready = change.clone();
+                    wait.on_ready(move || ready.complete());
+                }
+                *observer = Some(change.clone());
+                change
+            }
+        };
+        self.dxgi_device().loss().while_live(change.wait()).await?;
+        if queues
+            .changed
+            .borrow()
+            .as_ref()
+            .is_some_and(BlitCompletion::is_complete)
+        {
+            queues.changed.take();
+        }
+        self.check_live()
+    }
+}

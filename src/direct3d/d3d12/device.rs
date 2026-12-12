@@ -1,4 +1,4 @@
-use super::{Error, Result};
+use super::{Error, Result, queue::Scheduler};
 use crate::{dxgi, graphics::Renderer};
 use std::{
     cell::{Cell, RefCell},
@@ -15,6 +15,7 @@ pub struct Devices(Rc<Registry>);
 
 struct State {
     registry: Weak<Registry>,
+    queues: Scheduler,
     next_address: Cell<u64>,
     device: dxgi::Device,
     limits: crate::graphics::DeviceLimits,
@@ -56,6 +57,7 @@ impl Devices {
         entries.try_reserve(1).map_err(|_| Error::OUT_OF_MEMORY)?;
         let state = Rc::new(State {
             registry: Rc::downgrade(&self.0),
+            queues: Scheduler::default(),
             next_address: Cell::new(65536),
             device,
             limits,
@@ -76,7 +78,14 @@ impl Device {
         &self.0.device
     }
     pub fn check_live(&self) -> Result<()> {
-        self.0.device.check_live().map_err(Into::into)
+        if let Err(e) = self.0.device.check_live() {
+            self.0.queues.cancel();
+            return Err(e.into());
+        }
+        Ok(())
+    }
+    pub(super) fn queues(&self) -> &Scheduler {
+        &self.0.queues
     }
     pub fn removal_reason(&self) -> Result<()> {
         self.0.device.removal_reason().map_err(Into::into)

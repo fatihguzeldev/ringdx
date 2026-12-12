@@ -51,3 +51,177 @@ fn explicit_queue_and_fence_keep_parent_identity_and_full_width() {
         assert_eq!(call!(fence, 8, &[]), Ok(high));
     }
 }
+
+use crate::{
+    direct3d::d3d12 as api,
+    graphics::{BlitCompletion, modern::BufferMemory},
+};
+#[derive(Default)]
+struct Pinned(RefCell<[u8; 8]>);
+impl api::BufferLease for Pinned {
+    fn read(&self, offset: u32, dst: &mut [u8]) -> api::Result<()> {
+        dst.copy_from_slice(&self.0.borrow()[offset as usize..][..dst.len()]);
+        Ok(())
+    }
+    fn write(&self, offset: u32, src: &[u8]) -> api::Result<()> {
+        self.0.borrow_mut()[offset as usize..][..src.len()].copy_from_slice(src);
+        Ok(())
+    }
+}
+struct MappedGuest {
+    guest: Guest,
+    upload: Rc<Pinned>,
+    result: Rc<Pinned>,
+    grants: u32,
+}
+impl Host for MappedGuest {
+    fn pointer_width(&self) -> PointerWidth {
+        self.guest.width
+    }
+    fn validate_read(&self, p: u64, n: usize) -> Result<()> {
+        self.guest.validate_read(p, n)
+    }
+    fn validate_write(&self, p: u64, n: usize) -> Result<()> {
+        self.guest.validate_write(p, n)
+    }
+    fn read(&self, p: u64, dst: &mut [u8]) -> Result<()> {
+        self.guest.read(p, dst)
+    }
+    fn interface(&self, p: u64) -> Result<InterfaceRef> {
+        self.guest.interface(p)
+    }
+    fn publish(&mut self, writes: &[Write<'_>]) -> Result<()> {
+        self.guest.publish(writes)
+    }
+    fn d3d12_buffer_mapping(&mut self, size: u32, writable: bool) -> Result<BufferMapping12> {
+        assert_eq!(size, 8);
+        self.grants += 1;
+        Ok(BufferMapping12 {
+            address: self.guest.base + if writable { 600 } else { 620 },
+            lease: if writable {
+                self.upload.clone()
+            } else {
+                self.result.clone()
+            },
+        })
+    }
+}
+#[derive(Default)]
+struct Copies(std::collections::VecDeque<Box<dyn FnOnce()>>);
+impl Renderer for Copies {
+    fn clear(&mut self, _: Clear<'_>) -> std::result::Result<(), RenderError> {
+        unreachable!()
+    }
+    fn draw(&mut self, _: Draw<'_>) -> std::result::Result<(), RenderError> {
+        unreachable!()
+    }
+    fn copy_modern_buffer(
+        &mut self,
+        src: &BufferMemory,
+        from: u32,
+        dst: &BufferMemory,
+        to: u32,
+        len: u32,
+    ) -> std::result::Result<(), RenderError> {
+        dst.write_upload(
+            to as usize,
+            &src.cpu_contents().unwrap()[from as usize..][..len as usize],
+        )
+    }
+    fn publish_buffer_range(
+        &mut self,
+        b: &BufferMemory,
+        r: std::ops::Range<u32>,
+        after: Option<BlitCompletion>,
+        deliver: impl FnOnce(std::result::Result<&[u8], RenderError>) + 'static,
+    ) -> std::result::Result<BlitCompletion, RenderError> {
+        let bytes = b.cpu_contents().unwrap();
+        let done = BlitCompletion::default();
+        let receipt = done.clone();
+        self.0.push_back(Box::new(move || {
+            assert!(after.is_none_or(|x| x.is_complete()));
+            deliver(Ok(&bytes[r.start as usize..r.end as usize]));
+            done.complete()
+        }));
+        Ok(receipt)
+    }
+}
+
+#[test]
+fn guest_lists_reuse_the_same_pointer_across_two_fenced_publications() {
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let mut guest = Guest::new(width);
+        let out = guest.base + 64;
+        let qiid = guest.store(96, &Interface::CommandQueue12.iid());
+        let aiid = guest.store(112, &Interface::CommandAllocator12.iid());
+        let liid = guest.store(128, &Interface::GraphicsCommandList12.iid());
+        let riid = guest.store(144, &Interface::Resource12.iid());
+        let fiid = guest.store(160, &Interface::Fence12.iid());
+        let empty = guest.store(176, &[0; 16]);
+        let upload = guest.store(192, &2u32.to_le_bytes());
+        let readback = guest.store(216, &3u32.to_le_bytes());
+        let desc = guest.base + 240;
+        for (off, v) in [(0, 1u32), (16, 8), (24, 1), (28, 0x10001), (36, 1), (44, 1)] {
+            guest.store(240 + off, &v.to_le_bytes());
+        }
+        let mut host = MappedGuest {
+            guest,
+            upload: Default::default(),
+            result: Default::default(),
+            grants: 0,
+        };
+        let mut process = Process::new(factory());
+        let mut gpu = Copies::default();
+        process.bind_d3d12_device(&mut host, &gpu, 0, out).unwrap();
+        let device = memory::pointer(&host, out).unwrap();
+        macro_rules! call {
+            ($o:expr,$s:expr,$a:expr) => {
+                ready(process.invoke(&mut host, &mut gpu, $o, $s, $a)).unwrap()
+            };
+        }
+        macro_rules! create {
+            ($s:expr,$a:expr) => {{
+                call!(device, $s, $a);
+                memory::pointer(&host, out).unwrap()
+            }};
+        }
+        let queue = create!(8, &[empty, qiid, out]);
+        let alloc = create!(9, &[0, aiid, out]);
+        let list = create!(12, &[0, 0, alloc, 0, liid, out]);
+        let fence = create!(36, &[0, 0, fiid, out]);
+        let src = create!(27, &[upload, 0, desc, 0xac3, 0, riid, out]);
+        let dst = create!(27, &[readback, 0, desc, 0x400, 0, riid, out]);
+        for _ in 0..2 {
+            call!(src, 8, &[0, empty, out]);
+            assert_eq!(memory::pointer(&host, out).unwrap(), host.guest.base + 600);
+        }
+        call!(src, 9, &[0, empty]);
+        call!(dst, 8, &[0, 0, out]);
+        assert_eq!(memory::pointer(&host, out).unwrap(), host.guest.base + 620);
+        assert_eq!(host.grants, 2);
+        let args = if width == PointerWidth::Bits32 {
+            vec![list, dst, 0, 0, src, 0, 0, 8, 0]
+        } else {
+            vec![list, dst, 0, src, 0, 8]
+        };
+        let f = frame(&mut host.guest, 800, &args, None);
+        ready(process.invoke_frame(&mut host, &mut gpu, 15, f)).unwrap();
+        call!(list, 9, &[]);
+        let lists = host.guest.store(320, &list.to_le_bytes());
+        for value in 1..=2 {
+            host.upload.0.borrow_mut().fill(value as u8);
+            call!(queue, 10, &[1, lists]);
+            call!(queue, 14, &[fence, value]);
+        }
+        assert_eq!(call!(fence, 8, &[]), 0);
+        assert_eq!(*host.result.0.borrow(), [0; 8]);
+        for value in 1..=2 {
+            gpu.0.pop_front().unwrap()();
+            assert_eq!(call!(fence, 8, &[]), value);
+            assert_eq!(*host.result.0.borrow(), [value as u8; 8]);
+        }
+        call!(src, 9, &[0, empty]);
+        call!(dst, 9, &[0, empty]);
+        assert_eq!(Rc::strong_count(&host.result), 1);
+    }
+}

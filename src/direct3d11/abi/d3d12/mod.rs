@@ -10,18 +10,14 @@ use crate::{
 };
 use std::rc::Rc;
 
+mod commands;
 mod resource;
+use commands::Child;
 
 #[derive(Default)]
 pub(super) struct Bindings {
-    devices: api::Devices,
+    pub(super) devices: api::Devices,
     maps: std::collections::HashMap<u64, resource::ActiveMap>,
-}
-
-impl From<api::Error> for Error {
-    fn from(error: api::Error) -> Self {
-        Self(error.0)
-    }
 }
 
 #[derive(Clone)]
@@ -29,6 +25,9 @@ pub(super) enum Object {
     Device(api::Device),
     Queue(api::CommandQueue),
     Fence(Rc<api::Fence>),
+    Allocator(Rc<Child<api::CommandAllocator>>),
+    List(Rc<Child<std::cell::RefCell<api::CommandList>>>),
+    Signature(Rc<Child<api::CommandSignature>>),
     Buffer(api::Buffer),
     Texture(api::Texture),
 }
@@ -36,6 +35,9 @@ pub(super) enum Object {
 impl Object {
     pub(super) fn primary(&self) -> Interface {
         match self {
+            Self::Allocator(_) => Interface::CommandAllocator12,
+            Self::List(_) => Interface::GraphicsCommandList12,
+            Self::Signature(_) => Interface::CommandSignature12,
             Self::Device(_) => Interface::Device12_1,
             Self::Queue(_) => Interface::CommandQueue12,
             Self::Fence(_) => Interface::Fence12_1,
@@ -48,6 +50,9 @@ impl Object {
             Self::Device(d) => (0, d.weak_native()),
             Self::Queue(q) => (0, q.weak_native()),
             Self::Fence(f) => (0, super::weak_native(f)),
+            Self::Allocator(a) => (0, super::weak_native(a)),
+            Self::List(l) => (0, super::weak_native(l)),
+            Self::Signature(s) => (0, super::weak_native(s)),
             Self::Buffer(b) => (0, b.weak_native()),
             Self::Texture(t) => t.native_owner(),
         }
@@ -55,6 +60,9 @@ impl Object {
 
     fn parent(&self, devices: &api::Devices) -> Result<api::Device> {
         Ok(match self {
+            Self::Allocator(a) => a.device.clone(),
+            Self::List(l) => l.device.clone(),
+            Self::Signature(s) => s.device.clone(),
             Self::Device(d) => d.clone(),
             Self::Queue(q) => q.device().clone(),
             Self::Fence(f) => f.device().clone(),
@@ -201,6 +209,9 @@ impl Process {
                 self.resource12(host, renderer, id, object, slot, args)
                     .await
             }
+            Object::Allocator(a) if slot == 8 => a.value.reset().map(|()| 0).map_err(Into::into),
+            Object::Allocator(_) | Object::Signature(_) => Err(Error::UNSUPPORTED),
+            Object::List(list) => self.command_list12(host, &list, slot, args),
             Object::Device(device) => self.device12(host, device, slot, args),
             Object::Queue(queue) => self.queue12(host, renderer, queue, slot, args),
             Object::Fence(fence) => match slot {
@@ -218,6 +229,9 @@ impl Process {
                 }
                 10 => {
                     fence.signal(args[0])?;
+                    if fence.device().has_pending_work() {
+                        fence.device().submit(renderer)?;
+                    }
                     Ok(0)
                 }
                 11 => Ok(fence.flags().into()),
@@ -247,6 +261,7 @@ impl Process {
                 )?;
                 self.publish12(host, args[1], args[2], Object::Queue(q))
             }
+            9 | 12 | 41 => self.create_commands(host, d, slot, args),
             27 => self.committed_resource(host, &d, args),
             31 => {
                 if args[1] != 0 || args[3] != 0 {
@@ -301,6 +316,7 @@ impl Process {
         args: Arguments<'_>,
     ) -> Result<u64> {
         match slot {
+            10 => self.execute_lists(host, renderer, &q, args),
             14 | 15 => {
                 let Object::Fence(f) = self.explicit_object(host, args[0], Interface::Fence12)?
                 else {

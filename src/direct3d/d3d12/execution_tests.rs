@@ -177,3 +177,39 @@ fn volatile_descriptors_are_captured_on_acceptance_and_isolated_across_replay() 
         [(second.memory().id(), 4, 16), (first.memory().id(), 0, 16)]
     );
 }
+
+#[test]
+fn indirect_extents_fail_before_the_group_or_backend_observe_any_records() {
+    use super::super::IndirectOperation::Dispatch;
+    let (_, device, allocator) = setup();
+    assert!(device.create_command_signature(Dispatch, 8, 1).is_err());
+    assert!(device.create_command_signature(Dispatch, 14, 1).is_err());
+    let signature = device.create_command_signature(Dispatch, 16, 1).unwrap();
+    let args = device
+        .create_buffer(HeapType::Default, 36, S::COMMON)
+        .unwrap();
+    for (max, offset, count, valid) in [
+        (2, 4, Some(32), true),
+        (2, 8, None, false),
+        (1, 2, None, false),
+        (1, 0, Some(36), false),
+        (1, 0, Some(1), false),
+        (u32::MAX, 0, None, false),
+    ] {
+        let mut list = device.create_command_list(0, &allocator).unwrap();
+        list.execute_indirect(&signature, max, &args, offset, count.map(|n| (&args, n)));
+        assert_eq!(list.close().is_ok(), valid);
+    }
+}
+
+#[test]
+fn counted_indirect_kernel_validates_on_the_portable_profile() {
+    let shader = include_str!("../../webgpu/indirect.wgsl");
+    let module = naga::front::wgsl::parse_str(shader).unwrap();
+    naga::valid::Validator::new(
+        naga::valid::ValidationFlags::all(),
+        naga::valid::Capabilities::empty(),
+    )
+    .validate(&module)
+    .unwrap();
+}

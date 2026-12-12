@@ -101,6 +101,7 @@ impl Resource {
 }
 
 pub(super) enum Command {
+    Indirect(super::indirect::Indirect),
     Compute(ComputeTable),
     Dispatch([u32; 3]),
     UavBarrier(Option<Buffer>),

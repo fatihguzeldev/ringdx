@@ -3,6 +3,8 @@ mod commands;
 mod compute;
 mod device;
 mod execution;
+mod indirect;
+pub use indirect::{CommandSignature, IndirectOperation};
 mod fence;
 mod queue;
 pub use compute::{ComputePipeline, ComputeTable};

@@ -1,5 +1,5 @@
 use super::{
-    CommandList, Device, Error, QueueType, ResourceState as S, Result,
+    CommandList, Device, Error, IndirectOperation, QueueType, ResourceState as S, Result,
     commands::{Command, Stream},
     compute::ComputeBindings,
     state::GroupStates,
@@ -91,6 +91,12 @@ impl Command {
     ) -> Result<()> {
         match self {
             Self::Compute(_) => unreachable!(),
+            Self::Indirect(cmd) => {
+                cmd.validate(states)?;
+                match cmd.operation {
+                    IndirectOperation::Dispatch => bindings.compute()?.validate(states),
+                }
+            }
             Self::Dispatch(_) => bindings.compute()?.validate(states),
             Self::UavBarrier(Some(buffer)) => states.access(buffer.tracking(), S::UNORDERED_ACCESS),
             Self::UavBarrier(None) => Ok(()),
@@ -114,6 +120,13 @@ impl Command {
             Self::Compute(_) => unreachable!(),
             // Each WebGPU dispatch is a separate storage usage scope.
             Self::Barrier(..) | Self::UavBarrier(_) => {}
+            Self::Indirect(cmd) => {
+                cmd.encode(renderer, |renderer, buffer, offset| match cmd.operation {
+                    IndirectOperation::Dispatch => bindings
+                        .compute()?
+                        .dispatch(renderer, DispatchGroups::Indirect { buffer, offset }),
+                })?
+            }
             Self::Dispatch(groups) => bindings
                 .compute()?
                 .dispatch(renderer, DispatchGroups::Direct(*groups))?,

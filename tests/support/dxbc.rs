@@ -3344,6 +3344,24 @@ pub fn wide_render_targets_pixel_shader() -> Vec<u8> {
     shader(0x50, &[], &outputs, &instructions)
 }
 
+/// Two lanes select distinct descriptors in both arrays through the nonuniform operand extension.
+#[allow(dead_code)]
+pub fn compute_nonuniform_uavs() -> Vec<u8> {
+    #[rustfmt::skip]
+    let code = [
+        0x0700_0059, 0x0030_8e46, 1, 21, 22, 1, 8, // b21..22, space8
+        0x0700_009e, 0x0031_e000, 2, 13, 14, 4, 9, // u13..14, space9
+        0x0200_005f, 0x0002_0012, // vThreadID.x
+        0x0200_0068, 2,
+        0x0400_009b, 2, 1, 1,
+        0x0400_0036, 0x0010_0012, 0, 0x0002_000a,
+        0x0a00_0036, 0x0010_0012, 1, 0x8630_8e46, 0x20001, 1, 21, 0x0010_000a, 0, 0,
+        0x0d00_00a8, 0x8621_e012, 0x20001, 2, 13, 0x0010_000a, 0, 0x4001, 0, 0x4001, 0, 0x0010_000a, 1,
+        0x0100_003e,
+    ];
+    shader(0x0005_0051, &[], &[], &code)
+}
+
 fn shader(
     version: u32,
     inputs: &[(&str, u32, u32)],
@@ -3366,7 +3384,7 @@ fn shader_with_patch(
         (b"ISGN", signature(inputs, true)),
         (b"OSGN", signature(outputs, false)),
         (
-            if version & 0xff == 0x50 {
+            if matches!(version & 0xff, 0x50 | 0x51) {
                 b"SHEX"
             } else {
                 b"SHDR"

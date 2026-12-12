@@ -354,6 +354,17 @@ fn lower(words: &[u32], offset: usize) -> Result<(Vec<u32>, Registers), ShaderEr
 mod tests {
     use super::*;
     #[test]
+    fn nonuniform_thread_ids_select_cbv_and_structured_writes() {
+        let bytes = crate::test_dxbc::compute_nonuniform_uavs();
+        let (normalized, slots) = registers(&bytes).unwrap();
+        let shader = crate::shaders::dxbc::ComputeShader::parse(&normalized).unwrap();
+        assert_eq!(slots.location(File::Cbv, 1), (22, 8));
+        assert_eq!(slots.location(File::Uav, 0), (13, 9));
+        assert_eq!(shader.constant_buffers().len(), 2);
+        naga::front::wgsl::parse_str(shader.source()).unwrap();
+    }
+
+    #[test]
     fn mixed_static_and_per_lane_arrays_preserve_spaces_and_reach_wgsl() {
         use crate::shaders::dxbc::ComputeShader;
         // Read b22 first, then dynamically choose b21..22. The sampler and

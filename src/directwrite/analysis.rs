@@ -162,6 +162,17 @@ impl Typography {
     pub fn add(&mut self, tag: [u8; 4], parameter: u32) {
         self.0.push((tag, parameter));
     }
+    pub fn set_pair_kerning(&mut self, enabled: bool) {
+        self.0.retain(|(tag, _)| tag != b"kern");
+        self.add(*b"kern", u32::from(enabled));
+    }
+    pub fn pair_kerning(&self) -> bool {
+        self.0
+            .iter()
+            .rev()
+            .find(|(tag, _)| tag == b"kern")
+            .is_none_or(|(_, value)| *value != 0)
+    }
     pub fn features(&self) -> &[([u8; 4], u32)] {
         &self.0
     }

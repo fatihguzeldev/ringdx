@@ -2,6 +2,8 @@
 //! Editing an interval rebuilds its paragraphs and repositions subsequent lines.
 use super::*;
 use std::{ops::Range, rc::Rc};
+mod spacing;
+pub use spacing::CharacterSpacing;
 mod hit;
 mod prepare;
 pub use hit::Hit;
@@ -40,6 +42,7 @@ pub struct TextStyle {
     pub em_size: f32,
     pub locale: Rc<str>,
     pub typography: Typography,
+    pub spacing: CharacterSpacing,
     pub underline: bool,
     pub strikethrough: bool,
     pub effect: Option<u64>,
@@ -50,6 +53,7 @@ impl TextStyle {
         if !self.em_size.is_finite()
             || self.em_size <= 0.
             || self.locale.is_empty()
+            || !self.spacing.valid()
             || self.inline_object.is_some_and(|x| !x.valid())
         {
             return Err(Error::INVALID_ARGUMENT);
@@ -77,6 +81,7 @@ impl TextFormat {
             em_size,
             locale: locale.into(),
             typography: Default::default(),
+            spacing: Default::default(),
             underline: false,
             strikethrough: false,
             effect: None,
@@ -245,10 +250,18 @@ impl TextLayout {
         Ok((&interval.style, interval.range.clone()))
     }
     pub fn set_style(&mut self, range: Range<usize>, style: TextStyle) -> Result<()> {
+        style.validate()?;
+        let style = Rc::new(style);
+        self.edit_style(range, |_| style.clone())
+    }
+    fn edit_style(
+        &mut self,
+        range: Range<usize>,
+        mut edit: impl FnMut(&TextStyle) -> Rc<TextStyle>,
+    ) -> Result<()> {
         if range.start > range.end || range.end > self.text.len() {
             return Err(Error::INVALID_ARGUMENT);
         }
-        style.validate()?;
         if range.is_empty() {
             return Ok(());
         }
@@ -264,10 +277,21 @@ impl TextLayout {
                 style: old_first.style.clone(),
             });
         }
-        replacement.push(Interval {
-            range: range.clone(),
-            style: Rc::new(style),
-        });
+        for previous in &self.styles[first..end] {
+            let style = edit(&previous.style);
+            style.validate()?;
+            let stop = previous.range.end.min(range.end);
+            if let Some(last) = replacement.last_mut()
+                && Rc::ptr_eq(&last.style, &style)
+            {
+                last.range.end = stop;
+            } else {
+                replacement.push(Interval {
+                    range: previous.range.start.max(range.start)..stop,
+                    style,
+                });
+            }
+        }
         if old_last.range.end > range.end {
             replacement.push(Interval {
                 range: range.end..old_last.range.end,

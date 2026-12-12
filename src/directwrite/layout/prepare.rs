@@ -97,7 +97,7 @@ impl TextLayout {
             let shaped = if g.separate() {
                 None
             } else {
-                Some(self.analyzer.shape(
+                let mut shaped = self.analyzer.shape(
                     &g.face,
                     &text[start..finish],
                     RunOptions {
@@ -108,7 +108,9 @@ impl TextLayout {
                         bidi_level: level,
                         measuring_mode: self.format.measuring_mode,
                     },
-                )?)
+                )?;
+                style.spacing.apply(&mut shaped)?;
+                Some(shaped)
             };
             let source = Rc::new(Source {
                 style: style.clone(),

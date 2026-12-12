@@ -17,7 +17,8 @@ mod draw;
 pub use draw::{Decoration, InlineObject, RunDescription, TextRenderer};
 mod layout;
 pub use layout::{
-    Alignment, Hit, LineMetrics, TextFormat, TextLayout, TextMetrics, TextStyle, Trimming, Wrapping,
+    Alignment, CharacterSpacing, Hit, LineMetrics, TextFormat, TextLayout, TextMetrics, TextStyle,
+    Trimming, Wrapping,
 };
 mod face;
 mod raster;

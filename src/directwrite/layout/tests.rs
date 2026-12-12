@@ -177,3 +177,38 @@ fn tabs_whitespace_and_wrapping_follow_cluster_boundaries() {
         [0..2, 2..4]
     );
 }
+
+#[test]
+fn spacing_adjusts_ligatures_once_and_kerning_preserves_other_style_intervals() {
+    let (factory, format) = setup();
+    let mut layout = factory
+        .text_layout(&utf16("Hfi"), &format, 200., 100.)
+        .unwrap();
+    let spacing = CharacterSpacing {
+        leading: 2.,
+        trailing: 1.,
+        minimum_advance: 50.,
+    };
+    layout.set_character_spacing(1..3, spacing).unwrap();
+    let h = layout.hit_test_position(1, false).unwrap().1;
+    assert_eq!(h.range, 1..3);
+    assert_eq!(h.width, 50.);
+    layout.set_pair_kerning(0..3, false).unwrap();
+    assert!(!layout.pair_kerning(0).unwrap().0);
+    assert_eq!(layout.character_spacing(2).unwrap(), (spacing, 1..3));
+    assert_eq!(
+        layout.character_spacing(0).unwrap().0,
+        CharacterSpacing::default()
+    );
+    assert_eq!(
+        layout.set_character_spacing(
+            1..3,
+            CharacterSpacing {
+                leading: f32::NAN,
+                ..spacing
+            }
+        ),
+        Err(Error::INVALID_ARGUMENT)
+    );
+    assert_eq!(layout.character_spacing(1).unwrap().0, spacing);
+}

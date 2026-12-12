@@ -88,3 +88,5 @@ pub use layout::TextEffects;
 mod realization;
 pub use realization::GeometryRealization;
 pub mod sprites;
+
+pub use target::{Command, CommandList, CommandSink, StreamError};

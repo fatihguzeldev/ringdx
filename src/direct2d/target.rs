@@ -1,3 +1,5 @@
+mod commands;
+pub use commands::{Command, CommandList, CommandSink, StreamError};
 mod layer;
 use super::{
     brush::{Ink, premultiply},

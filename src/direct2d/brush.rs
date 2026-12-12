@@ -43,10 +43,12 @@ fn sample(stops: &[GradientStop], t: f32) -> Color {
     std::array::from_fn(|i| left.color[i] + factor * (right.color[i] - left.color[i]))
 }
 
+#[derive(Clone)]
 enum Paint {
     Solid(Cell<Color>),
     Linear(GradientStops, Point, Point),
 }
+#[derive(Clone)]
 struct Properties {
     device: Device,
     paint: Paint,
@@ -73,6 +75,9 @@ impl Ink {
 }
 
 impl Brush {
+    pub(super) fn snapshot(&self) -> Self {
+        Self(Rc::new((*self.0).clone()))
+    }
     pub fn device(&self) -> &Device {
         &self.0.device
     }

@@ -149,6 +149,10 @@ impl BackBuffer {
         [self.image().width(), self.image().height()]
     }
 
+    pub(crate) fn direct_queue(&self) -> Option<&CommandQueue> {
+        Some(&self.lease.indexed.as_ref()?[self.index].queue)
+    }
+
     pub(crate) fn d3d12_state(&self) -> Option<&crate::direct3d::d3d12::BackBufferState> {
         Some(&self.lease.indexed.as_ref()?[self.index].state)
     }

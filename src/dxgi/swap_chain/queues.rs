@@ -68,13 +68,28 @@ impl Factory {
         renderer: &mut impl Renderer,
         desc: SwapChainDesc,
     ) -> Result<SwapChain> {
+        self.create_for_queue_with_details(
+            queue,
+            renderer,
+            desc,
+            SwapChainDetails {
+                versioned: true,
+                ..Default::default()
+            },
+        )
+        .await
+    }
+
+    pub(crate) async fn create_for_queue_with_details(
+        &self,
+        queue: &CommandQueue,
+        renderer: &mut impl Renderer,
+        desc: SwapChainDesc,
+        details: SwapChainDetails,
+    ) -> Result<SwapChain> {
         if !desc.effect.is_flip() || queue.kind() != QueueType::Direct {
             return Err(Error::INVALID_CALL);
         }
-        let details = SwapChainDetails {
-            versioned: true,
-            ..Default::default()
-        };
         self.create_chain(
             queue.device().dxgi_device(),
             renderer,
@@ -101,10 +116,22 @@ impl SwapChain {
         masks: Option<&[u32]>,
         queues: Option<&[CommandQueue]>,
     ) -> Result<()> {
+        self.resize_buffers1_with_flags(renderer, request, self.details.flags, masks, queues)
+            .await
+    }
+
+    pub(crate) async fn resize_buffers1_with_flags(
+        &mut self,
+        renderer: &mut impl Renderer,
+        request: ResizeBuffers,
+        flags: u32,
+        masks: Option<&[u32]>,
+        queues: Option<&[CommandQueue]>,
+    ) -> Result<()> {
         if self.creation_queue.is_none() {
             return Err(Error::INVALID_CALL);
         }
-        self.replace_buffers(renderer, request, self.details.flags, masks, queues)
+        self.replace_buffers(renderer, request, flags, masks, queues)
             .await
     }
 

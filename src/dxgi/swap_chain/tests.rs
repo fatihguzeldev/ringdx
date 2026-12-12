@@ -838,6 +838,9 @@ fn indexed_chain_preserves_each_queue_and_state_across_failed_presents_and_resiz
     );
     let views = [0, 1, 2].map(|i| chain.get_buffer(i).unwrap());
     assert!(views.iter().all(BackBuffer::is_writable));
+    for (view, queue) in views.iter().zip(&slots) {
+        assert!(view.direct_queue().unwrap().same_object(queue));
+    }
     let ids = views.each_ref().map(BackBuffer::storage_id);
     assert_eq!(
         ready(chain.present(&mut renderer, 0, PRESENT_TEST)),

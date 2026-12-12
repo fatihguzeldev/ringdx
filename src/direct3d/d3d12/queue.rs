@@ -18,6 +18,7 @@ pub struct CommandQueue {
 }
 
 struct Lane {
+    id: u64,
     kind: QueueType,
     priority: i32,
     records: RefCell<VecDeque<(u64, Record)>>,
@@ -91,6 +92,7 @@ impl Device {
         Ok(CommandQueue {
             device: self.clone(),
             lane: Rc::new(Lane {
+                id: self.queues().next_ticket()?,
                 kind,
                 priority,
                 records: RefCell::default(),
@@ -115,18 +117,13 @@ impl CommandQueue {
     fn enqueue(&self, record: Record) -> Result<()> {
         let queues = self.device.queues();
         let mut records = self.lane.records.borrow_mut();
-        let ticket = queues
-            .ticket
-            .get()
-            .checked_add(1)
-            .ok_or(Error::OUT_OF_MEMORY)?;
+        let ticket = queues.next_ticket()?;
         records.try_reserve(1).map_err(|_| Error::OUT_OF_MEMORY)?;
         if records.is_empty() {
             let mut active = queues.active.borrow_mut();
             active.try_reserve(1).map_err(|_| Error::OUT_OF_MEMORY)?;
             active.push(self.lane.clone());
         }
-        queues.ticket.set(ticket);
         records.push_back((ticket, record));
         drop(records);
         queues.changed.notify();
@@ -134,7 +131,7 @@ impl CommandQueue {
     }
 
     pub fn execute_command_lists(&self, lists: &[&CommandList]) -> Result<()> {
-        let group = Group::accept(&self.device, self.kind(), lists)?;
+        let group = Group::accept(&self.device, self.kind(), self.lane.id, lists)?;
         if lists.is_empty() {
             return Ok(());
         }
@@ -208,6 +205,17 @@ impl Changes {
 }
 
 impl Scheduler {
+    // Lane identities cannot be recycled while a pending split barrier names one.
+    fn next_ticket(&self) -> Result<u64> {
+        let ticket = self
+            .ticket
+            .get()
+            .checked_add(1)
+            .ok_or(Error::OUT_OF_MEMORY)?;
+        self.ticket.set(ticket);
+        Ok(ticket)
+    }
+
     fn next(&self) -> Result<Option<(Rc<Lane>, Record)>> {
         let mut active = self.active.borrow_mut();
         let mut choice = None;

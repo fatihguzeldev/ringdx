@@ -94,7 +94,7 @@ fn allocator_exclusivity_and_in_flight_generation_survive_reset() {
     let mut list = device.create_command_list(1, &allocator).unwrap();
     assert_eq!(allocator.reset(), Err(Error::FAIL));
     assert!(device.create_command_list(0, &allocator).is_err());
-    assert!(Group::accept(&device, QueueType::Direct, &[&list]).is_err());
+    assert!(Group::accept(&device, QueueType::Direct, 1, &[&list]).is_err());
     let src = device
         .create_buffer(HeapType::Upload, 32, S::GENERIC_READ)
         .unwrap();
@@ -103,10 +103,10 @@ fn allocator_exclusivity_and_in_flight_generation_survive_reset() {
         .unwrap();
     list.copy_buffer_region(&dst, 2, &src, 11, 5);
     list.close().unwrap();
-    let old = Group::accept(&device, QueueType::Direct, &[&list]).unwrap();
-    assert!(Group::accept(&device, QueueType::Copy, &[&list]).is_err());
+    let old = Group::accept(&device, QueueType::Direct, 1, &[&list]).unwrap();
+    assert!(Group::accept(&device, QueueType::Copy, 1, &[&list]).is_err());
     allocator.reset().unwrap();
-    assert!(Group::accept(&device, QueueType::Direct, &[&list]).is_err());
+    assert!(Group::accept(&device, QueueType::Direct, 1, &[&list]).is_err());
     list.reset(&allocator).unwrap();
     drop(list);
     drop(allocator);
@@ -158,7 +158,8 @@ fn one_group_validates_all_lists_before_any_backend_effect_or_state_publication(
     let mut second = device.create_command_list(0, &allocator).unwrap();
     second.copy_buffer_region(&readback, 0, &buffer, 0, 8);
     second.close().unwrap();
-    let accept = |lists: &[&CommandList]| Group::accept(&device, QueueType::Direct, lists).unwrap();
+    let accept =
+        |lists: &[&CommandList]| Group::accept(&device, QueueType::Direct, 1, lists).unwrap();
     assert_eq!(
         accept(&[&first, &second]).execute(&mut gpu),
         Err(Error::INVALID_ARGUMENT)
@@ -195,7 +196,7 @@ fn volatile_descriptors_are_captured_on_acceptance_and_isolated_across_replay() 
     list.close().unwrap();
     write(&second, 4..20).unwrap();
     assert_eq!(write(&first, 1..17), Err(Error::INVALID_ARGUMENT));
-    let accept = || Group::accept(&device, QueueType::Direct, &[&list]).unwrap();
+    let accept = || Group::accept(&device, QueueType::Direct, 1, &[&list]).unwrap();
     let first_group = accept();
     write(&first, 0..16).unwrap();
     let second_group = accept();
@@ -287,7 +288,7 @@ fn opaque_dispatch_count_uses_one_physical_packet_even_with_65537_records() {
     list.set_compute_table(&table);
     list.execute_indirect(&signature, RECORDS, &args, 4, Some((&args, 0)));
     list.close().unwrap();
-    Group::accept(&device, QueueType::Direct, &[&list])
+    Group::accept(&device, QueueType::Direct, 1, &[&list])
         .unwrap()
         .execute(&mut gpu)
         .unwrap();
@@ -362,7 +363,7 @@ fn indexed_draws_keep_signed_vertex_offsets_and_indirect_byte_strides() {
     list.draw_indexed_instanced(1..4, 7..9, -3);
     list.execute_indirect(&signature, 2, &arguments, 4, None);
     list.close().unwrap();
-    Group::accept(&device, QueueType::Direct, &[&list])
+    Group::accept(&device, QueueType::Direct, 1, &[&list])
         .unwrap()
         .execute(&mut gpu)
         .unwrap();
@@ -392,9 +393,38 @@ fn bundle_state_flows_in_both_directions_and_retains_accepted_generations() {
     list.execute_bundle(&bundle);
     list.draw_instanced(0..3, 4..5);
     list.close().unwrap();
-    let group = Group::accept(&device, QueueType::Direct, &[&list]).unwrap();
+    let group = Group::accept(&device, QueueType::Direct, 1, &[&list]).unwrap();
     allocator.reset().unwrap();
-    assert!(Group::accept(&device, QueueType::Direct, &[&list]).is_err());
+    assert!(Group::accept(&device, QueueType::Direct, 1, &[&list]).is_err());
     group.execute(&mut gpu).unwrap();
     assert_eq!(gpu.draws, [(false, 0, 0, 0), (false, 0, 0, 4)]);
+}
+
+#[test]
+fn split_barrier_cannot_be_ended_by_another_direct_queue() {
+    let (mut gpu, device, allocator) = setup();
+    let first = device
+        .create_command_queue(QueueType::Direct, 0, 0)
+        .unwrap();
+    let peer = device
+        .create_command_queue(QueueType::Direct, 0, 0)
+        .unwrap();
+    let target = device
+        .create_render_target(4, 4, PixelFormat::Abgr8888, S::PRESENT)
+        .unwrap();
+    let record = |transition| {
+        let mut list = device.create_command_list(0, &allocator).unwrap();
+        list.transition_texture(&target, S::PRESENT, S::RENDER_TARGET, transition);
+        list.close().unwrap();
+        list
+    };
+    let begin = record(Transition::Begin);
+    let end = record(Transition::End);
+    first.execute_command_lists(&[&begin]).unwrap();
+    peer.execute_command_lists(&[&end]).unwrap();
+    assert_eq!(device.submit(&mut gpu), Err(Error::INVALID_ARGUMENT));
+    assert_eq!(target.state(), S::PRESENT);
+    first.execute_command_lists(&[&end]).unwrap();
+    device.submit(&mut gpu).unwrap();
+    assert_eq!(target.state(), S::RENDER_TARGET);
 }

@@ -15,11 +15,17 @@ pub(super) struct Group {
     streams: Vec<Rc<Stream>>,
     tables: Vec<Rc<ComputeBindings>>,
     kind: QueueType,
+    lane: u64,
     loss: DeviceLoss,
 }
 
 impl Group {
-    pub(super) fn accept(device: &Device, kind: QueueType, lists: &[&CommandList]) -> Result<Self> {
+    pub(super) fn accept(
+        device: &Device,
+        kind: QueueType,
+        lane: u64,
+        lists: &[&CommandList],
+    ) -> Result<Self> {
         device.check_live()?;
         if kind == QueueType::Bundle {
             return Err(Error::INVALID_ARGUMENT);
@@ -49,13 +55,14 @@ impl Group {
             streams,
             tables,
             kind,
+            lane,
             loss: device.dxgi_device().loss().clone(),
         })
     }
 
     pub(super) fn execute(&self, renderer: &mut impl Renderer) -> Result<()> {
         let mut states = GroupStates::default();
-        self.visit(|command, bindings| command.validate(&mut states, self.kind, bindings))?;
+        self.visit(|command, bindings| command.validate(&mut states, self.lane, bindings))?;
         if let Err(error) = self.visit(|command, bindings| command.encode(renderer, bindings)) {
             // The renderer can have already submitted a prefix. Never replay or expose that
             // prefix under the previous group's state.
@@ -136,7 +143,7 @@ impl Command {
     fn validate<'a>(
         &'a self,
         states: &mut GroupStates<'a>,
-        kind: QueueType,
+        lane: u64,
         bindings: &Bindings<'a>,
     ) -> Result<()> {
         match self {
@@ -161,7 +168,7 @@ impl Command {
             Self::UavBarrier(Some(buffer)) => states.access(buffer.tracking(), S::UNORDERED_ACCESS),
             Self::UavBarrier(None) => Ok(()),
             Self::Barrier(resource, before, after, transition) => {
-                states.transition(resource.tracking(), *before, *after, *transition, kind)
+                states.transition(resource.tracking(), *before, *after, *transition, lane)
             }
             Self::Clear(target, _) => states.access(&target.tracking, S::RENDER_TARGET),
             Self::Copy {

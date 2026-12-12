@@ -90,7 +90,7 @@ impl Class {
 #[derive(Clone, Copy, Default)]
 struct Usage {
     state: ResourceState,
-    target: Option<(ResourceState, QueueType)>,
+    target: Option<(ResourceState, u64)>,
     promoted: bool,
 }
 
@@ -183,7 +183,7 @@ impl<'a> GroupStates<'a> {
         before: ResourceState,
         after: ResourceState,
         transition: Transition,
-        queue: QueueType,
+        lane: u64,
     ) -> Result<()> {
         let usage = self.usage(resource);
         if usage.state != before {
@@ -195,7 +195,7 @@ impl<'a> GroupStates<'a> {
             }
             usage.state = before;
         }
-        let target = (after, queue);
+        let target = (after, lane);
         match (transition, usage.target) {
             (Transition::Begin, None) => usage.target = Some(target),
             (Transition::End, Some(open)) if open == target => usage.target = None,
@@ -238,13 +238,7 @@ mod tests {
         let second = Tracking::back_buffer(&image);
         let mut group = GroupStates::default();
         group
-            .transition(
-                &first,
-                S::PRESENT,
-                S::RENDER_TARGET,
-                Transition::Begin,
-                QueueType::Direct,
-            )
+            .transition(&first, S::PRESENT, S::RENDER_TARGET, Transition::Begin, 1)
             .unwrap();
         group.publish(QueueType::Direct);
         assert!(!image.is_presentable());
@@ -252,24 +246,12 @@ mod tests {
         assert!(group.access(&second, S::COPY_SOURCE).is_err());
         assert!(
             group
-                .transition(
-                    &second,
-                    S::PRESENT,
-                    S::COPY_SOURCE,
-                    Transition::End,
-                    QueueType::Direct
-                )
+                .transition(&second, S::PRESENT, S::COPY_SOURCE, Transition::End, 1)
                 .is_err()
         );
         let mut group = GroupStates::default();
         group
-            .transition(
-                &second,
-                S::PRESENT,
-                S::RENDER_TARGET,
-                Transition::End,
-                QueueType::Direct,
-            )
+            .transition(&second, S::PRESENT, S::RENDER_TARGET, Transition::End, 1)
             .unwrap();
         group.access(&first, S::RENDER_TARGET).unwrap();
         group.publish(QueueType::Direct);

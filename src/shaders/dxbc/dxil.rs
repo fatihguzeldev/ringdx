@@ -1,6 +1,16 @@
 //! DXIL containers carry LLVM bitcode, including their own program header.
 use super::{ShaderError, container::Chunk};
 mod bitcode;
+mod declarations;
+mod lower;
+mod metadata;
+mod values;
+use values::Value;
+
+pub(super) fn translate(parts: &super::container::Parts<'_>, chunk: Chunk<'_>) -> Result<Vec<u32>> {
+    let (stage, records) = decode(chunk)?;
+    lower::program(parts, stage, &records, chunk.offset)
+}
 
 type Result<T> = std::result::Result<T, ShaderError>;
 
@@ -84,5 +94,47 @@ mod tests {
                 .is_err()
             );
         }
+    }
+
+    #[test]
+    fn real_shader_programs_reach_the_wgsl_backend() {
+        use crate::shaders::dxbc::Pipeline;
+        use crate::shaders::{
+            ShaderStage,
+            dxbc::{ComputeShader, Shader, registers},
+        };
+        let parse = |bytes: &[u8], stage| {
+            assert!(Shader::parse(bytes, stage).is_err());
+            let (tokens, _) = registers(bytes).unwrap();
+            Shader::parse(&tokens, stage).unwrap()
+        };
+        let vertex = parse(fixture!("passthrough.vs"), ShaderStage::Vertex);
+        for bytes in [fixture!("constant.ps"), fixture!("tint.ps")] {
+            let pixel = parse(bytes, ShaderStage::Pixel);
+            validate(Pipeline::link(&vertex, &pixel).unwrap().source());
+        }
+        let texture = parse(fixture!("inputs.ps"), ShaderStage::Pixel);
+        let uv = parse(fixture!("uv.vs"), ShaderStage::Vertex);
+        validate(Pipeline::link(&uv, &texture).unwrap().source());
+        let (_, locations) = registers(fixture!("space.cs")).unwrap();
+        assert_eq!(
+            locations.location(crate::shaders::dxbc::BindingFile::Uav, 0),
+            (7, 3)
+        );
+        let (tokens, _) = registers(fixture!("upload.cs")).unwrap();
+        let shader = ComputeShader::parse(&tokens).unwrap();
+        assert_eq!(shader.workgroup_size(), [4, 1, 1]);
+        validate(shader.source());
+    }
+
+    fn validate(source: &str) {
+        let module = naga::front::wgsl::parse_str(source)
+            .unwrap_or_else(|e| panic!("{}", e.emit_to_string(source)));
+        naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::all(),
+        )
+        .validate(&module)
+        .unwrap();
     }
 }

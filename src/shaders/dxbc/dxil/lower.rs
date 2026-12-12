@@ -1,0 +1,324 @@
+//! Lower scalar SSA into the same SM5.1 register representation as tokenized
+//! shaders. Descriptor locations stay in their original register spaces until
+//! the common pipeline linker packs them into per-stage backend slots.
+use super::{
+    Result, ShaderError, Value,
+    bitcode::Record,
+    declarations::{self, Signatures},
+    metadata::Metadata,
+    values::Values,
+};
+use crate::shaders::dxbc::{ComponentType, Input, container::Parts};
+
+struct Body {
+    code: Vec<u32>,
+    sig: Signatures,
+    temps: u32,
+    thread_mask: [u32; 4],
+    at: usize,
+}
+
+fn invalid(at: usize) -> ShaderError {
+    ShaderError::invalid(at, "invalid DXIL instruction")
+}
+
+fn location(sig: &[Input], id: Value, col: Value, at: usize) -> Result<(u32, u32, bool)> {
+    let row = sig
+        .get(id.number(at)? as usize)
+        .ok_or_else(|| invalid(at))?;
+    let col = col.number(at)?;
+    if col >= row.mask.count_ones() {
+        return Err(invalid(at));
+    }
+    Ok((
+        row.location,
+        row.mask.trailing_zeros() + col,
+        row.component_type == ComponentType::Float,
+    ))
+}
+
+impl Body {
+    fn temp(&mut self) -> Result<u32> {
+        if self.temps >= 4096 {
+            return Err(ShaderError::unsupported(self.at, "DXIL temporary count"));
+        }
+        self.temps += 1;
+        Ok(self.temps - 1)
+    }
+    fn instruction(&mut self, op: u32, operands: &[u32], args: &[Value]) -> Result<()> {
+        let pos = self.code.len();
+        self.code.push(op);
+        self.code.extend_from_slice(operands);
+        for arg in args {
+            arg.source(&mut self.code, self.at)?
+        }
+        let count = (self.code.len() - pos) as u32;
+        self.code[pos] |= count << 24;
+        Ok(())
+    }
+    fn scalar(&mut self, op: u32, args: &[Value], float: bool) -> Result<Value> {
+        let index = self.temp()?;
+        self.instruction(op, &[0x0010_0012, index], args)?;
+        Ok(Value::Scalar {
+            file: 0,
+            index,
+            lane: 0,
+            float,
+        })
+    }
+
+    fn call(&mut self, name: &str, args: &[Value]) -> Result<Option<Value>> {
+        use Value::*;
+        let at = self.at;
+        let bad = || invalid(at);
+        let (&op, args) = args.split_first().ok_or_else(bad)?;
+        let op = op.number(at)?;
+        let name = name.strip_prefix("dx.op.").ok_or_else(bad)?;
+        let result = match (op, name, args) {
+            (4, "loadInput.f32" | "loadInput.i32", &[id, row, col, Undef])
+                if row.number(at)? == 0 =>
+            {
+                let (index, lane, float) = location(&self.sig.input, id, col, at)?;
+                if name.ends_with("f32") != float {
+                    return Err(bad());
+                }
+                Scalar {
+                    file: 1,
+                    index,
+                    lane,
+                    float,
+                }
+            }
+            (5, "storeOutput.f32" | "storeOutput.i32", &[id, row, col, value])
+                if row.number(at)? == 0 =>
+            {
+                let (index, lane, float) = location(&self.sig.output, id, col, at)?;
+                if value.float(at)? != float || name.ends_with("f32") != float {
+                    return Err(bad());
+                }
+                self.instruction(54, &[0x0010_2002 | (16 << lane), index], &[value])?;
+                return Ok(None);
+            }
+            (57, "createHandle", &[class, id, index, Constant(0, false)]) => Handle {
+                class: class.number(at)?,
+                id: id.number(at)?,
+                index: index.number(at)?,
+            },
+            (
+                59,
+                "cbufferLoadLegacy.f32" | "cbufferLoadLegacy.i32",
+                &[
+                    Handle {
+                        class: 2,
+                        id,
+                        index,
+                    },
+                    row,
+                ],
+            ) => {
+                let dst = self.temp()?;
+                self.instruction(
+                    54,
+                    &[0x0010_00f2, dst, 0x0030_8e46, id, index, row.number(at)?],
+                    &[],
+                )?;
+                Vector {
+                    index: dst,
+                    float: name.ends_with("f32"),
+                }
+            }
+            (
+                60,
+                "sample.f32",
+                &[
+                    Handle {
+                        class: 0,
+                        id,
+                        index,
+                    },
+                    Handle {
+                        class: 3,
+                        id: sid,
+                        index: s,
+                    },
+                    u,
+                    v,
+                    Undef,
+                    Undef,
+                    Constant(0, false),
+                    Constant(0, false),
+                    Undef,
+                    Undef,
+                ],
+            ) => {
+                let uv = self.temp()?;
+                self.instruction(54, &[0x0010_0012, uv], &[u])?;
+                self.instruction(54, &[0x0010_0022, uv], &[v])?;
+                let dst = self.temp()?;
+                self.instruction(
+                    69,
+                    &[
+                        0x0010_00f2,
+                        dst,
+                        0x0010_0046,
+                        uv,
+                        0x0020_7e46,
+                        id,
+                        index,
+                        0x0020_6000,
+                        sid,
+                        s,
+                    ],
+                    &[],
+                )?;
+                Vector {
+                    index: dst,
+                    float: true,
+                }
+            }
+            (
+                69,
+                "bufferStore.i32",
+                &[
+                    Handle {
+                        class: 1,
+                        id,
+                        index,
+                    },
+                    address,
+                    Undef,
+                    value,
+                    Undef,
+                    Undef,
+                    Undef,
+                    Constant(1, false),
+                ],
+            ) => {
+                self.instruction(166, &[0x0021_e012, id, index], &[address, value])?;
+                return Ok(None);
+            }
+            (93, "threadId.i32", &[column])
+            | (94, "groupId.i32", &[column])
+            | (95, "threadIdInGroup.i32", &[column]) => {
+                let lane = column.number(at)?;
+                if lane > 2 {
+                    return Err(bad());
+                }
+                self.thread_mask[(op - 93) as usize] |= 16 << lane;
+                Scalar {
+                    file: 32 + op - 93,
+                    index: 0,
+                    lane,
+                    float: false,
+                }
+            }
+            _ => return Err(ShaderError::unsupported(at, "DXIL intrinsic or overload")),
+        };
+        Ok(Some(result))
+    }
+
+    fn eval(&mut self, r: &Record, values: &Values) -> Result<Option<Value>> {
+        let at = r.offset;
+        self.at = at;
+        let get = |i| values.relative(i, at);
+        match (r.code, r.args.as_slice()) {
+            (2, &[lhs, rhs, op, ..]) => {
+                let args = [get(lhs)?, get(rhs)?];
+                let float = args[0].float(at)?;
+                if float != args[1].float(at)? {
+                    return Err(invalid(at));
+                }
+                let op = match (float, op) {
+                    (true, 0) => 0,
+                    (true, 2) => 56,
+                    (true, 4) => 14,
+                    (false, 0) => 30,
+                    (false, 7) => 41,
+                    (false, 8) => 85,
+                    (false, 9) => 42,
+                    (false, 10) => 1,
+                    (false, 11) => 60,
+                    (false, 12) => 87,
+                    _ => return Err(ShaderError::unsupported(at, "DXIL binary operator")),
+                };
+                self.scalar(op, &args, float).map(Some)
+            }
+            (26, &[src, lane]) if lane < 4 => {
+                let Value::Vector { index, float } = get(src)? else {
+                    return Err(invalid(at));
+                };
+                Ok(Some(Value::Scalar {
+                    file: 0,
+                    index,
+                    lane: lane as u32,
+                    float,
+                }))
+            }
+            (34, [_, 32768, ty, callee, args @ ..]) if args.len() <= 16 => {
+                let Value::Function {
+                    id,
+                    ty: declared,
+                    external: true,
+                } = get(*callee)?
+                else {
+                    return Err(invalid(at));
+                };
+                if *ty != declared {
+                    return Err(invalid(at));
+                }
+                let name = values.names.get(&id).ok_or_else(|| invalid(at))?;
+                let mut parameters = [Value::Undef; 16];
+                for (p, &v) in parameters.iter_mut().zip(args) {
+                    *p = get(v)?
+                }
+                self.call(name, &parameters[..args.len()])
+            }
+            _ => Err(ShaderError::unsupported(
+                at,
+                "DXIL instruction or control flow",
+            )),
+        }
+    }
+}
+
+pub(super) fn program(
+    parts: &Parts<'_>,
+    stage: u32,
+    records: &[Record],
+    at: usize,
+) -> Result<Vec<u32>> {
+    let mut values = Values::parse(records, at)?;
+    let md = Metadata::new(records, &values.values, at)?;
+    let mut words = vec![stage << 16 | 0x51, 0];
+    let sig = declarations::declarations(&mut words, parts, &md, stage, at)?;
+    let mut body = Body {
+        code: vec![],
+        sig,
+        temps: 0,
+        thread_mask: [0; 4],
+        at,
+    };
+    let mut ops = records.iter().filter(|r| r.block == 12);
+    if !matches!(ops.next(),Some(r) if r.code==1 && r.args==[1])
+        || !matches!(ops.next_back(),Some(r) if r.code==10 && r.args.is_empty())
+    {
+        return Err(ShaderError::unsupported(at, "DXIL entry control flow"));
+    }
+    for r in ops {
+        if let Some(value) = body.eval(r, &values)? {
+            values.values.push(value)
+        }
+    }
+    for (i, mask) in body.thread_mask.into_iter().enumerate() {
+        if mask != 0 {
+            words.extend([0x0200_005f, ((32 + i as u32) << 12) | mask | 2]);
+        }
+    }
+    if body.temps > 0 {
+        words.extend([0x0200_0068, body.temps]);
+    }
+    words.extend(body.code);
+    words.push(0x0100_003e);
+    words[1] = words.len() as u32;
+    Ok(words)
+}

@@ -129,6 +129,7 @@ impl<'a> Container<'a> {
         let parts = Parts::parse(bytes)?;
         let (program, _) = parts
             .program
+            .filter(|(_, tag)| *tag != b"DXIL")
             .ok_or_else(|| ShaderError::unsupported(0, "no tokenized DXBC program"))?;
         Ok(Self {
             program,
@@ -196,7 +197,7 @@ impl<'a> Parts<'a> {
             };
             let tag = &bytes[offset..offset + 4];
             let entry = match tag {
-                b"SHDR" | b"SHEX" => &mut parsed.program,
+                b"SHDR" | b"SHEX" | b"DXIL" => &mut parsed.program,
                 b"Aon9" => &mut parsed.aon9,
                 b"ISGN" | b"ISG1" => &mut parsed.input,
                 b"OSGN" | b"OSG5" | b"OSG1" => &mut parsed.output,
@@ -241,8 +242,8 @@ impl<'a> Parts<'a> {
             output.resize(offset, 0);
             output[slot..slot + 4].copy_from_slice(&(offset as u32).to_le_bytes());
             slot += 4;
-            output.extend_from_slice(tag);
-            if matches!(tag, b"SHEX" | b"SHDR") {
+            output.extend_from_slice(if tag == b"DXIL" { b"SHEX" } else { tag });
+            if matches!(tag, b"SHEX" | b"SHDR" | b"DXIL") {
                 output.extend_from_slice(&((program.len() * 4) as u32).to_le_bytes());
                 output.extend(program.iter().flat_map(|word| word.to_le_bytes()));
             } else {

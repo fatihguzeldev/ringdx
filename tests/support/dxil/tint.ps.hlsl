@@ -1,1 +1,1 @@
-float4 main(float4 color : COLOR) : SV_Target { return color * float4(0.5, 0.25, 1, 1); }
+float4 main(float4 pos : SV_Position, float4 color : COLOR) : SV_Target { return color * float4(0.5, 0.25, 1, 1); }

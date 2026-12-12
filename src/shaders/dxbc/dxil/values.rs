@@ -1,0 +1,154 @@
+use super::{Result, ShaderError, bitcode::Record, metadata::string};
+use std::collections::BTreeMap;
+
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Value {
+    Function {
+        id: usize,
+        ty: u64,
+        external: bool,
+    },
+    Constant(u32, bool),
+    Undef,
+    Other,
+    Scalar {
+        file: u32,
+        index: u32,
+        lane: u32,
+        float: bool,
+    },
+    Vector {
+        index: u32,
+        float: bool,
+    },
+    Handle {
+        class: u32,
+        id: u32,
+        index: u32,
+    },
+}
+
+fn invalid(at: usize) -> ShaderError {
+    ShaderError::invalid(at, "invalid DXIL value")
+}
+
+impl Value {
+    pub fn number(self, at: usize) -> Result<u32> {
+        match self {
+            Self::Constant(n, false) => Ok(n),
+            _ => Err(invalid(at)),
+        }
+    }
+
+    pub fn float(self, at: usize) -> Result<bool> {
+        match self {
+            Self::Constant(_, f) | Self::Scalar { float: f, .. } => Ok(f),
+            _ => Err(invalid(at)),
+        }
+    }
+
+    pub fn source(self, words: &mut Vec<u32>, at: usize) -> Result<()> {
+        match self {
+            Self::Constant(bits, _) => words.extend([0x4001, bits]),
+            Self::Scalar {
+                file, index, lane, ..
+            } => {
+                let operand = file << 12 | lane << 4 | 10;
+                if (32..=35).contains(&file) {
+                    words.push(operand);
+                } else {
+                    words.extend([operand | 1 << 20, index]);
+                }
+            }
+            _ => return Err(invalid(at)),
+        }
+        Ok(())
+    }
+}
+
+pub(super) struct Values {
+    pub names: BTreeMap<usize, String>,
+    pub values: Vec<Value>,
+}
+
+impl Values {
+    pub fn parse(records: &[Record], at: usize) -> Result<Self> {
+        let mut names = BTreeMap::new();
+        let mut values = vec![];
+        let mut types = vec![];
+        let mut ty = 0;
+        let mut version = false;
+        let mut entry = false;
+        for r in records {
+            let bad = || invalid(r.offset);
+            match (r.block, r.code, r.args.as_slice()) {
+                (8, 1, [1]) if !version => version = true,
+                (8, 8, [ty, _, external @ (0 | 1), ..]) => {
+                    if *external == 0 && std::mem::replace(&mut entry, true) {
+                        return Err(ShaderError::unsupported(r.offset, "DXIL helper functions"));
+                    }
+                    values.push(Value::Function {
+                        id: values.len(),
+                        ty: *ty,
+                        external: *external == 1,
+                    });
+                }
+                (8, 1 | 7..=9, _) => {
+                    return Err(ShaderError::unsupported(
+                        r.offset,
+                        "DXIL module declaration",
+                    ));
+                }
+                (17, 1 | 19, _) => {}
+                (17, _, _) => types.push(r.code),
+                (11, 1, [t]) => {
+                    ty = *types
+                        .get(usize::try_from(*t).map_err(|_| bad())?)
+                        .ok_or_else(bad)?
+                }
+                (11, 2, []) => values.push(Value::Constant(0, ty == 3)),
+                (11, 3, []) => values.push(Value::Undef),
+                (11, 4, [n]) if ty == 7 => {
+                    // LLVM's sign-rotated integers reserve 1 for INT64_MIN.
+                    let magnitude = n >> 1;
+                    let v = if n & 1 == 0 {
+                        magnitude
+                    } else if *n == 1 {
+                        1 << 63
+                    } else {
+                        magnitude.wrapping_neg()
+                    };
+                    values.push(if v <= u32::MAX as u64 || v >= i32::MIN as u64 {
+                        Value::Constant(v as u32, false)
+                    } else {
+                        Value::Other
+                    });
+                }
+                (11, 6, [bits]) if ty == 3 => values.push(Value::Constant(
+                    u32::try_from(*bits).map_err(|_| bad())?,
+                    true,
+                )),
+                (11, _, _) => values.push(Value::Other),
+                (14, 1, [id, name @ ..]) => {
+                    let key = usize::try_from(*id).map_err(|_| bad())?;
+                    if names.insert(key, string(name, r.offset)?).is_some() {
+                        return Err(bad());
+                    }
+                }
+                _ => {}
+            }
+        }
+        if !entry || !version {
+            return Err(invalid(at));
+        }
+        Ok(Self { names, values })
+    }
+    pub fn relative(&self, delta: u64, at: usize) -> Result<Value> {
+        usize::try_from(delta)
+            .ok()
+            .and_then(|d| self.values.len().checked_sub(d))
+            .and_then(|i| self.values.get(i))
+            .copied()
+            .ok_or_else(|| invalid(at))
+    }
+}

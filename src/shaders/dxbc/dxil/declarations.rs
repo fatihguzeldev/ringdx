@@ -1,0 +1,157 @@
+use super::{Result, ShaderError, Value, metadata::Metadata};
+use crate::shaders::dxbc::{Input, SystemValue, container::Parts};
+
+pub(super) struct Signatures {
+    pub input: Vec<Input>,
+    pub output: Vec<Input>,
+}
+
+pub(super) fn declarations(
+    words: &mut Vec<u32>,
+    parts: &Parts<'_>,
+    md: &Metadata<'_>,
+    stage: u32,
+    at: usize,
+) -> Result<Signatures> {
+    let invalid = || ShaderError::invalid(at, "DXIL declaration disagrees with container");
+    let [kind, major, minor] = *md.named("dx.shaderModel")? else {
+        return Err(invalid());
+    };
+    let [dx_major, dx_minor] = *md.named("dx.version")? else {
+        return Err(invalid());
+    };
+    if md.text(kind)?
+        != match stage {
+            0 => "ps",
+            1 => "vs",
+            _ => "cs",
+        }
+        || [md.number(major)?, md.number(minor)?] != [6, 0]
+        || [md.number(dx_major)?, md.number(dx_minor)?] != [1, 0]
+    {
+        return Err(invalid());
+    }
+    let [entry, _, signature, resources, properties] = *md.named("dx.entryPoints")? else {
+        return Err(invalid());
+    };
+    if !matches!(
+        md.value(entry)?,
+        Value::Function {
+            external: false,
+            ..
+        }
+    ) {
+        return Err(invalid());
+    }
+    let input = parts.input_signature()?;
+    let output = parts.output_signature()?;
+    if stage == 5 {
+        if !input.is_empty() || !output.is_empty() || signature != 0 {
+            return Err(invalid());
+        }
+        words.push(0x0400_009b);
+        words.extend(md.threads(properties)?);
+    } else {
+        let [ins, outs, 0] = *md.node(signature)? else {
+            return Err(invalid());
+        };
+        for (rows, id, file) in [(&input, ins, 1u32), (&output, outs, 2)] {
+            let elements = md.node(id)?;
+            if elements.len() != rows.len() {
+                return Err(ShaderError::unsupported(at, "DXIL multi-row signature"));
+            }
+            for (i, (&node, slot)) in elements.iter().zip(rows).enumerate() {
+                let [id, name, _, _, _, mode, rows, cols, row, col, ..] = *md.node(node)? else {
+                    return Err(invalid());
+                };
+                let count = md.number(cols)?;
+                let start = md.number(col)?;
+                if md.number(id)? as usize != i
+                    || md.number(rows)? != 1
+                    || md.number(row)? != slot.location
+                    || !(1..=4).contains(&count)
+                    || start > 4 - count
+                    || ((1u32 << count) - 1) << start != slot.mask as u32
+                    || !md.text(name)?.eq_ignore_ascii_case(&slot.semantic)
+                {
+                    return Err(invalid());
+                }
+                let code = match (stage, file) {
+                    (0, 1) => {
+                        let interpolation = md.number(mode)?;
+                        if interpolation > 7 {
+                            return Err(invalid());
+                        }
+                        98 | interpolation << 11
+                    }
+                    (_, 1) => 95,
+                    _ => 101,
+                };
+                let system = match slot.system_value {
+                    SystemValue::Arbitrary | SystemValue::Target => 0,
+                    SystemValue::Position => 1,
+                    SystemValue::VertexId => 6,
+                    SystemValue::InstanceId => 8,
+                    SystemValue::FrontFace => 9,
+                    SystemValue::SampleIndex => 10,
+                    _ => return Err(ShaderError::unsupported(at, "DXIL system semantic")),
+                };
+                let reg = 0x0010_0002 | file << 12 | (slot.mask as u32) << 4;
+                if system == 0 {
+                    words.extend([code | 3 << 24, reg, slot.location]);
+                } else {
+                    words.extend([(code + 2) | 4 << 24, reg, slot.location, system]);
+                }
+            }
+        }
+    }
+    if resources != 0 {
+        let classes = md.node(resources)?;
+        if classes.len() != 4 {
+            return Err(invalid());
+        }
+        for (class, &list) in classes.iter().enumerate() {
+            let ranges = md.node(list)?;
+            if ranges.len() > 256 {
+                return Err(ShaderError::unsupported(at, "DXIL resource range count"));
+            }
+            for &item in ranges {
+                let [id, _, _, space, first, count, kind, ref extra @ ..] = *md.node(item)? else {
+                    return Err(invalid());
+                };
+                let (kind, first, count) = (md.number(kind)?, md.number(first)?, md.number(count)?);
+                let last = first
+                    .checked_add(count.checked_sub(1).ok_or_else(invalid)?)
+                    .ok_or_else(invalid)?;
+                let (opcode, reg, param) = match (class, kind, extra) {
+                    (0, 2, [_, component]) if matches!(md.node(*component)?,[_,t] if md.number(*t)?==9) => {
+                        (88 | 3 << 11, 0x7000, Some(0x5555))
+                    }
+                    (1, 11, [coherent, counter, rov, _])
+                        if [
+                            md.number(*coherent)?,
+                            md.number(*counter)?,
+                            md.number(*rov)?,
+                        ] == [0; 3] =>
+                    {
+                        (157, 0x1e000, None)
+                    }
+                    (2, 1..=65536, _) => (89, 0x8e46, Some(kind.div_ceil(16))),
+                    (3, 0, _) => (90, 0x6000, None),
+                    _ => return Err(ShaderError::unsupported(at, "DXIL resource kind")),
+                };
+                let length = 6 + u32::from(param.is_some());
+                words.extend([
+                    opcode | length << 24,
+                    reg | 3 << 20,
+                    md.number(id)?,
+                    first,
+                    last,
+                ]);
+                words.extend(param);
+                words.push(md.number(space)?);
+            }
+        }
+    }
+    Ok(Signatures { input, output })
+}

@@ -99,9 +99,17 @@ impl Range<'_> {
 
 pub(crate) fn registers(bytes: &[u8]) -> Result<(Cow<'_, [u8]>, Registers), ShaderError> {
     let parts = Parts::parse(bytes)?;
-    let Some((chunk, _)) = parts.program else {
+    let Some((chunk, tag)) = parts.program else {
         return Err(ShaderError::unsupported(0, "no tokenized DXBC program"));
     };
+    if tag == b"DXIL" {
+        let words = super::super::dxil::translate(&parts, chunk)?;
+        let (lowered, registers) = lower(&words, chunk.offset)?;
+        return Ok((
+            Cow::Owned(parts.with_specialized_program(bytes, &lowered)?),
+            registers,
+        ));
+    }
     let version = chunk.word(0)?;
     if version & 0xffff != 0x51 {
         return Ok((Cow::Borrowed(bytes), Registers::default()));

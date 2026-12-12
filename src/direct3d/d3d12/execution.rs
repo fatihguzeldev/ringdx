@@ -145,6 +145,7 @@ impl Group {
 struct Bindings<'a> {
     compute: Option<&'a ComputeBindings>,
     graphics: Graphics<'a>,
+    queries: super::queries::Active,
 }
 
 impl<'a> Bindings<'a> {
@@ -242,14 +243,17 @@ impl Command {
             Self::Indirect(cmd) => {
                 if let Some(span) = cmd.counted().filter(|s| s.records > 1) {
                     match cmd.operation {
-                        IndirectOperation::Dispatch => {
-                            bindings.compute()?.dispatch_stream(renderer, span)?
-                        }
+                        IndirectOperation::Dispatch => bindings.compute()?.dispatch_stream(
+                            renderer,
+                            span,
+                            &bindings.queries,
+                        )?,
                         IndirectOperation::Draw | IndirectOperation::DrawIndexed => {
                             bindings.graphics.indirect(
                                 renderer,
                                 cmd.operation == IndirectOperation::DrawIndexed,
                                 IndirectDraw::Stream(span),
+                                &bindings.queries,
                             )?
                         }
                     }
@@ -260,18 +264,27 @@ impl Command {
                                 renderer,
                                 cmd.operation == IndirectOperation::DrawIndexed,
                                 IndirectDraw::Packet(buffer, offset),
+                                &bindings.queries,
                             )
                         }
-                        IndirectOperation::Dispatch => bindings
-                            .compute()?
-                            .dispatch(renderer, DispatchGroups::Indirect { buffer, offset }),
+                        IndirectOperation::Dispatch => bindings.compute()?.dispatch(
+                            renderer,
+                            DispatchGroups::Indirect { buffer, offset },
+                            &bindings.queries,
+                        ),
                     })?
                 }
             }
-            Self::Draw(args) => bindings.graphics.encode(renderer, args, None)?,
-            Self::Dispatch(groups) => bindings
-                .compute()?
-                .dispatch(renderer, DispatchGroups::Direct(*groups))?,
+            Self::Draw(args) => {
+                bindings
+                    .graphics
+                    .encode(renderer, args, None, &bindings.queries)?
+            }
+            Self::Dispatch(groups) => bindings.compute()?.dispatch(
+                renderer,
+                DispatchGroups::Direct(*groups),
+                &bindings.queries,
+            )?,
             Self::ClearDepth(target, depth, stencil, rects) => {
                 renderer.clear_depth_stencil_rects(&target.image, *depth, *stencil, rects)?
             }

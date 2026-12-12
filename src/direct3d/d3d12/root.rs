@@ -150,7 +150,13 @@ impl Pipeline {
         registers: [Registers; 5],
     ) -> Result<Rc<Self>> {
         let shader = &graphics.pipeline;
-        if !graphics.inputs().is_empty() && root.flags & 1 == 0 {
+        if !graphics.inputs().is_empty() && root.flags & 1 == 0
+            || graphics
+                .geometry
+                .as_ref()
+                .is_some_and(|g| g.stream_output().is_some())
+                && root.flags & 0x40 == 0
+        {
             return Err(Error::INVALID_ARGUMENT);
         }
         let mut inputs = Vec::new();

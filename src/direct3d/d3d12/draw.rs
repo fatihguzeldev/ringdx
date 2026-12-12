@@ -388,6 +388,7 @@ impl<'a> Graphics<'a> {
         renderer: &mut impl Renderer,
         args: &Draw,
         indirect: Option<IndirectDraw<'_>>,
+        queries: &super::queries::Active,
     ) -> Result<()> {
         if indirect.is_none() && (args.range.is_empty() || args.instances.is_empty()) {
             return Ok(());
@@ -445,7 +446,7 @@ impl<'a> Graphics<'a> {
         let stages = [vertex, stages[1]];
         let empty_outputs = [const { None }; 4];
         let packet = modern::Draw {
-            predicate: None,
+            predicate: queries.predicate.as_ref(),
             targets,
             buffer_targets: [None; modern::COLOR_TARGET_SLOTS],
             depth: self.depth.map(|v| &v.image),
@@ -460,10 +461,10 @@ impl<'a> Graphics<'a> {
                 resources: resources(gs),
                 shader_resources: gs.map_or(&[][..], |v| v.reads.as_slice()),
                 stream_outputs: &empty_outputs,
-                queries: &[],
+                queries: &queries.streams,
             }),
-            occlusion_counts: &[],
-            pipeline_statistics: &[],
+            occlusion_counts: &queries.counts,
+            pipeline_statistics: &queries.pipeline,
             raster_enabled: geometry
                 .as_ref()
                 .and_then(|g| g.stream_output())
@@ -513,9 +514,12 @@ impl<'a> Graphics<'a> {
         };
         match indirect {
             Some(IndirectDraw::Packet(buffer, offset)) => {
-                renderer.draw_modern_indirect(&packet, buffer, offset, &[])?
+                renderer.draw_modern_indirect(&packet, buffer, offset, &queries.binary)?
             }
             Some(IndirectDraw::Stream(span)) => renderer.draw_modern_counted(&packet, span)?,
+            None if !queries.binary.is_empty() => {
+                renderer.draw_modern_with_occlusion(&packet, &queries.binary)?
+            }
             None => renderer.draw_modern(&packet)?,
         }
         Ok(())
@@ -526,6 +530,7 @@ impl<'a> Graphics<'a> {
         renderer: &mut impl Renderer,
         indexed: bool,
         source: IndirectDraw<'_>,
+        queries: &super::queries::Active,
     ) -> Result<()> {
         self.encode(
             renderer,
@@ -536,6 +541,7 @@ impl<'a> Graphics<'a> {
                 base_vertex: 0,
             },
             Some(source),
+            queries,
         )
     }
 }

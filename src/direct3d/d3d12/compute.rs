@@ -171,6 +171,7 @@ impl ComputeBindings {
         &self,
         renderer: &mut impl Renderer,
         span: CountedIndirect<'_>,
+        queries: &super::queries::Active,
     ) -> Result<()> {
         let shader = self.pipeline.counted.shader(span.stride)?;
         let [.., args, count] = shader.storage_buffers() else {
@@ -202,7 +203,7 @@ impl ComputeBindings {
         renderer.dispatch_modern(&Dispatch {
             shader: &shader,
             shader_resources: &reads,
-            ..self.packet(DispatchGroups::Direct([1; 3]), &storage)
+            ..self.packet(DispatchGroups::Direct([1; 3]), queries, &storage)
         })?;
         Ok(())
     }
@@ -211,24 +212,26 @@ impl ComputeBindings {
         &self,
         renderer: &mut impl Renderer,
         groups: DispatchGroups<'_>,
+        queries: &super::queries::Active,
     ) -> Result<()> {
         let storage = self
             .views
             .storage_textures(self.pipeline.shader.storage_textures())?;
-        renderer.dispatch_modern(&self.packet(groups, &storage))?;
+        renderer.dispatch_modern(&self.packet(groups, queries, &storage))?;
         Ok(())
     }
 
     fn packet<'a>(
         &'a self,
         groups: DispatchGroups<'a>,
+        queries: &'a super::queries::Active,
         storage: &'a [Option<StorageTexture<'a>>],
     ) -> Dispatch<'a> {
         Dispatch {
             shader: &self.pipeline.shader,
-            predicate: None,
+            predicate: queries.predicate.as_ref(),
             groups,
-            pipeline_statistics: &[],
+            pipeline_statistics: &queries.pipeline,
             constants: &self.views.constants,
             shader_resources: &self.views.reads,
             unordered_access: &self.views.writes,

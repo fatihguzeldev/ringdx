@@ -9,6 +9,7 @@ pub(crate) mod features;
 mod fence;
 mod indirect;
 pub(crate) mod interop;
+mod queries;
 mod queue;
 mod resources;
 pub(crate) mod root;

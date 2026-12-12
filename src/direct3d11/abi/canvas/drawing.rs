@@ -64,6 +64,25 @@ fn structure<const N: usize>(host: &mut impl Host, out: u64, fields: [u32; N]) -
     memory::bytes(host, out, fields.map(u32::to_le_bytes).as_flattened())?;
     Ok(out)
 }
+const TARGET: u32 = 1;
+const CANNOT_DRAW: u32 = 2;
+fn bitmap_options(host: &impl Host, properties: u64) -> Result<u32> {
+    let options = u32::from_le_bytes(memory::read(
+        host,
+        properties.checked_add(16).ok_or(POINTER)?,
+    )?);
+    let color_context = properties
+        .checked_add(if memory::pointer_bytes(host) == 8 {
+            24
+        } else {
+            20
+        })
+        .ok_or(POINTER)?;
+    if options & !(TARGET | CANNOT_DRAW) != 0 || memory::pointer(host, color_context)? != 0 {
+        return Err(d2::Error::UNSUPPORTED.into());
+    }
+    Ok(options)
+}
 fn read_pixels(host: &impl Host, addr: u64, pitch: u32, [w, h]: [u32; 2]) -> Result<Vec<u8>> {
     let row = w.checked_mul(4).ok_or(Error::INVALID_ARGUMENT)?;
     if row == 0 || h == 0 || pitch < row {
@@ -91,6 +110,15 @@ impl Canvas {
             _ => Err(Error::INVALID_ARGUMENT),
         }
     }
+    pub(super) fn drawable_bitmap(&self) -> d2::Result<&Bitmap> {
+        match self {
+            Self::Bitmap { options, .. } if options & CANNOT_DRAW != 0 => {
+                Err(d2::Error::BITMAP_CANNOT_DRAW)
+            }
+            Self::Bitmap { bitmap, .. } => Ok(bitmap),
+            _ => Err(d2::Error::INVALID_ARGUMENT),
+        }
+    }
     pub(super) fn bitmap(&self) -> Result<&Bitmap> {
         match self {
             Self::Bitmap { bitmap, .. } => Ok(bitmap),
@@ -105,6 +133,7 @@ impl Process {
         surface: u64,
         device: &Rc<Canvas>,
         properties: [u32; 4],
+        options: Option<u32>,
     ) -> Result<Rc<Canvas>> {
         let Object::Texture2D(texture) = self.get(host, surface, I::DxgiSurface)? else {
             return Err(Error::INVALID_ARGUMENT);
@@ -116,13 +145,24 @@ impl Process {
         let TextureStorage::BackBuffer(buffer) = texture.storage else {
             return Err(Error::UNSUPPORTED);
         };
+        let options = options.unwrap_or(
+            TARGET
+                | if buffer.shader_input() {
+                    0
+                } else {
+                    CANNOT_DRAW
+                },
+        );
+        if options & CANNOT_DRAW == 0 && !buffer.shader_input() {
+            return Err(Error::INVALID_ARGUMENT);
+        }
         let bitmap = device
             .device()?
             .from_surface(buffer, alpha(mode)?, dpi([x, y], [96.; 2]))?;
         Ok(Rc::new(Canvas::Bitmap {
             factory: device.factory()?.clone(),
             bitmap,
-            options: 1,
+            options,
         }))
     }
     fn create_context(
@@ -210,7 +250,7 @@ impl Process {
             device: f.create_device(d3d.dxgi_device(), renderer)?,
         });
         if let Some(properties) = surface {
-            let view = self.surface_bitmap(host, source, &device, properties)?;
+            let view = self.surface_bitmap(host, source, &device, properties, None)?;
             self.create_context(host, device, Some(view), out)
         } else {
             self.canvas_reference(host, out, &device)
@@ -370,13 +410,10 @@ impl Process {
                     words(host, a[3])?
                 };
                 let options = if slot == 57 && a[3] != 0 {
-                    u32::from_le_bytes(memory::read(host, a[3].checked_add(16).ok_or(POINTER)?)?)
+                    bitmap_options(host, a[3])?
                 } else {
                     0
                 };
-                if options & !1 != 0 {
-                    return Err(d2::Error::UNSUPPORTED.into());
-                }
                 let data = if a[1] == 0 {
                     None
                 } else {
@@ -466,7 +503,13 @@ impl Process {
                     return Err(NOT_IMPLEMENTED);
                 }
                 let value = self.canvas_value(host, a[0], I::D2dBitmap)?;
-                let bitmap = value.bitmap()?;
+                let bitmap = match value.drawable_bitmap() {
+                    Ok(bitmap) => bitmap,
+                    Err(error) => {
+                        ctx.fail(error);
+                        return Ok(0);
+                    }
+                };
                 let [w, h] = bitmap.size();
                 let dst = if a[1] == 0 {
                     [0., 0., w, h]
@@ -592,7 +635,10 @@ impl Process {
                 } else {
                     words(host, a[1])?
                 };
-                let view = self.surface_bitmap(host, a[0], &target.device, properties)?;
+                let options = (a[1] != 0)
+                    .then(|| bitmap_options(host, a[1]))
+                    .transpose()?;
+                let view = self.surface_bitmap(host, a[0], &target.device, properties, options)?;
                 return self.canvas_reference(host, a[2], &view);
             }
             68 => return Ok(format(a.u32(0)).is_ok().into()),
@@ -605,14 +651,18 @@ impl Process {
                     Some(self.canvas_value(host, a[0], I::D2dBitmap)?)
                 };
                 if let Some(value) = &view
-                    && !matches!(value.as_ref(),Canvas::Bitmap{options,..} if options&1!=0)
+                    && !matches!(value.as_ref(),Canvas::Bitmap{options,..} if options & TARGET != 0)
                 {
                     ctx.fail(d2::Error::INVALID_TARGET);
                     return Ok(0);
                 }
                 let bitmap = view.as_deref().map(Canvas::bitmap).transpose()?;
                 ctx.set_target(bitmap);
-                if ctx.target().as_ref().map(Bitmap::storage_id) == bitmap.map(Bitmap::storage_id) {
+                if match (ctx.target(), bitmap) {
+                    (Some(actual), Some(requested)) => actual.same_object(requested),
+                    (None, None) => true,
+                    _ => false,
+                } {
                     target.view = view
                 }
             }

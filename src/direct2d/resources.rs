@@ -203,6 +203,9 @@ struct Storage {
 #[derive(Clone)]
 pub struct Bitmap(Rc<Storage>);
 impl Bitmap {
+    pub(crate) fn same_object(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.0, &other.0)
+    }
     pub fn device(&self) -> &Device {
         &self.0.device
     }

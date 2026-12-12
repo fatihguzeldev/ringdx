@@ -19,6 +19,7 @@ impl Error {
     pub const WRONG_RESOURCE_DOMAIN: Self = Self(0x88990015);
     pub const PUSH_POP_UNBALANCED: Self = Self(0x88990016);
     pub const UNSUPPORTED_PIXEL_FORMAT: Self = Self(0x88982f80);
+    pub const BITMAP_CANNOT_DRAW: Self = Self(0x88990021);
     pub const BITMAP_BOUND_AS_TARGET: Self = Self(0x88990025);
     pub const DEVICE_LOST: Self = Self(0x88760868);
     pub const INVALID_TARGET: Self = Self(0x88990024);

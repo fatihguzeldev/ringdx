@@ -284,11 +284,16 @@ fn register_change(
     args.count(2)?;
     memory::validate_output(host, args[1], 4)?;
     let event = host.dxgi_retain_queue_event(args[0])?;
-    let published = std::rc::Rc::new(std::cell::Cell::new(false));
+    // A registry publication may reenter while the host writes the cookie.
+    // Replay a pending change only after a successful guest publication.
+    let pending = std::rc::Rc::new(std::cell::Cell::new(Some(false)));
     let signal = {
-        let published = published.clone();
+        let pending = pending.clone();
+        let event = event.clone();
         move || {
-            if published.get() {
+            if pending.get().is_some() {
+                pending.set(Some(true));
+            } else {
                 event();
             }
         }
@@ -304,7 +309,9 @@ fn register_change(
         };
         return Err(error);
     }
-    published.set(true);
+    if pending.take() == Some(true) {
+        event();
+    }
     Ok(0)
 }
 

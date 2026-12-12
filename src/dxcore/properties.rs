@@ -11,7 +11,7 @@ impl Adapter {
             12 if metadata.integrated.is_some() => Ok(1),
             14 if metadata.hardware_ids[0] != 0 => Ok(20),
             15 if self.attributes() != 0 => Ok(4),
-            0..=17 => Err(Error::UNSUPPORTED),
+            1 | 3..=17 => Err(Error::UNSUPPORTED),
             _ => Err(Error::INVALID_CALL),
         }
     }
@@ -108,7 +108,7 @@ impl Adapter {
                     u32::from_le_bytes(input.try_into().map_err(|_| Error::INVALID_ARGUMENT)?);
                 self.0.set_single_adapter_hybrid_mode(mode)
             }
-            0..=10 => Err(Error::UNSUPPORTED),
+            0 | 2..=10 => Err(Error::UNSUPPORTED),
             _ => Err(Error::INVALID_CALL),
         }
     }

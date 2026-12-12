@@ -1,7 +1,11 @@
 //! The RTS0 payload contains little-endian byte offsets relative to the part,
 //! independently of the guest pointer width. Normalize it once at creation.
-use super::{Buffer, CommandList, ComputePipeline, Device, Error, HeapType, Result};
+use super::{
+    Buffer, CommandList, ComputePipeline, Device, Error, GraphicsPipeline, HeapType, QueueType,
+    Result, ShaderTable,
+};
 use crate::shaders::dxbc::{self, StorageAccess, StorageKind};
+use crate::{graphics::programmable::Assembly, shaders::ShaderStage};
 use std::rc::Rc;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -16,6 +20,7 @@ pub(crate) enum Kind {
 struct Parameter {
     kind: Kind,
     register: u32,
+    visibility: u32,
     flags: u32,
 }
 
@@ -63,8 +68,8 @@ impl Signature {
         for item in table.chunks_exact(12) {
             let ty = word(item, 0);
             let start = word(item, 8);
-            if word(item, 4) != 0 || ty == 0 {
-                // Only all-stage parameters can be addressed by compute.
+            let visibility = word(item, 4);
+            if !matches!(visibility, 0 | 1 | 5) || ty == 0 {
                 return Err(Error::UNSUPPORTED);
             }
             let payload = block(part, start, if ty == 1 || version == 2 { 12 } else { 8 })?;
@@ -105,9 +110,11 @@ impl Signature {
             if !matches!(flags, 0 | 2 | 4 | 8)
                 || units == 0
                 || units > 64 - cost
-                || parameters
-                    .iter()
-                    .any(|p| p.register == register && namespace(p.kind) == namespace(kind))
+                || parameters.iter().any(|p| {
+                    p.register == register
+                        && namespace(p.kind) == namespace(kind)
+                        && (p.visibility == 0 || visibility == 0 || p.visibility == visibility)
+                })
             {
                 return Err(Error::INVALID_ARGUMENT);
             }
@@ -115,6 +122,7 @@ impl Signature {
             parameters.push(Parameter {
                 kind,
                 register,
+                visibility,
                 flags,
             });
         }
@@ -122,12 +130,39 @@ impl Signature {
     }
 }
 
-/// Shader reflection is matched against the signature once, at PSO creation.
-/// The recorder then only walks registers actually consumed by this shader.
+#[derive(Clone, Copy)]
+enum Stage {
+    Compute,
+    Vertex,
+    Pixel,
+}
+
+impl Stage {
+    fn sees(self, param: &Parameter) -> bool {
+        matches!(
+            (self, param.visibility),
+            (_, 0) | (Self::Vertex, 1) | (Self::Pixel, 5)
+        )
+    }
+}
+
+struct Input {
+    stage: Stage,
+    index: usize,
+    size: u32,
+}
+
+enum Program {
+    Compute(ComputePipeline),
+    Graphics(GraphicsPipeline),
+}
+
+/// Match shader reflection once at PSO creation. A root signature may contain
+/// more parameters than the shader consumes.
 pub(crate) struct Pipeline {
-    compute: ComputePipeline,
+    program: Program,
     root: Rc<Signature>,
-    inputs: Vec<(usize, u32)>,
+    inputs: Vec<Input>,
 }
 
 impl Pipeline {
@@ -142,46 +177,103 @@ impl Pipeline {
         }
         let mut inputs = Vec::new();
         for c in shader.constant_buffers() {
-            let index = root
-                .parameters
-                .iter()
-                .position(|p| {
-                    p.register == c.slot
-                        && match p.kind {
-                            Kind::Cbv => true,
-                            Kind::Constants(n) => n.div_ceil(4) >= c.registers,
-                            _ => false,
-                        }
-                })
-                .ok_or(Error::INVALID_ARGUMENT)?;
-            inputs.push((index, c.registers * 16));
+            inputs.push(root.constant(Stage::Compute, c.slot, c.registers)?);
         }
         for b in shader.storage_buffers() {
-            let kind = match b.access {
-                StorageAccess::ReadOnly => Kind::Srv,
-                StorageAccess::ReadWrite => Kind::Uav,
-            };
-            let stride = match b.kind {
-                StorageKind::Raw => 4,
-                StorageKind::Structured { stride } if stride != 0 => stride,
-                _ => return Err(Error::UNSUPPORTED),
-            };
-            let index = root
-                .parameters
-                .iter()
-                .position(|p| p.register == b.slot && p.kind == kind)
-                .ok_or(Error::INVALID_ARGUMENT)?;
-            inputs.push((index, stride));
+            inputs.push(root.buffer(Stage::Compute, b)?);
         }
         Ok(Rc::new(Self {
-            compute,
+            program: Program::Compute(compute),
             root,
             inputs,
         }))
     }
+
+    pub(crate) fn graphics(root: Rc<Signature>, graphics: GraphicsPipeline) -> Result<Rc<Self>> {
+        let shader = &graphics.pipeline;
+        if !shader.textures().is_empty() || !shader.samplers().is_empty() {
+            return Err(Error::UNSUPPORTED);
+        }
+        if !shader.inputs().is_empty() && root.flags & 1 == 0 {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        let mut inputs = Vec::new();
+        for c in &shader.constants {
+            let stage = if c.stage == ShaderStage::Vertex {
+                Stage::Vertex
+            } else {
+                Stage::Pixel
+            };
+            inputs.push(root.constant(stage, c.slot, c.registers)?);
+        }
+        for (stage, buffers) in [Stage::Vertex, Stage::Pixel]
+            .into_iter()
+            .zip(&shader.buffer_srvs)
+        {
+            for b in buffers {
+                inputs.push(root.buffer(stage, b)?);
+            }
+        }
+        if inputs.iter().any(|input| match input.stage {
+            Stage::Vertex => root.flags & 2 != 0,
+            Stage::Pixel => root.flags & 32 != 0,
+            _ => false,
+        }) {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        Ok(Rc::new(Self {
+            program: Program::Graphics(graphics),
+            root,
+            inputs,
+        }))
+    }
+
+    pub(crate) fn graphics_stage(&self) -> bool {
+        matches!(self.program, Program::Graphics(_))
+    }
 }
 
-#[derive(Default)]
+impl Signature {
+    fn constant(&self, stage: Stage, slot: u32, registers: u32) -> Result<Input> {
+        let index = self
+            .parameters
+            .iter()
+            .position(|p| {
+                stage.sees(p)
+                    && p.register == slot
+                    && match p.kind {
+                        Kind::Cbv => true,
+                        Kind::Constants(n) => n.div_ceil(4) >= registers,
+                        _ => false,
+                    }
+            })
+            .ok_or(Error::INVALID_ARGUMENT)?;
+        Ok(Input {
+            stage,
+            index,
+            size: registers.checked_mul(16).ok_or(Error::INVALID_ARGUMENT)?,
+        })
+    }
+    fn buffer(&self, stage: Stage, b: &dxbc::StorageUse) -> Result<Input> {
+        let kind = match b.access {
+            StorageAccess::ReadOnly => Kind::Srv,
+            StorageAccess::ReadWrite => Kind::Uav,
+        };
+        let size = match b.kind {
+            StorageKind::Raw => 4,
+            StorageKind::Structured { stride } if stride != 0 => stride,
+            _ => return Err(Error::UNSUPPORTED),
+        };
+        let index = self
+            .parameters
+            .iter()
+            .position(|p| stage.sees(p) && p.register == b.slot && p.kind == kind)
+            .ok_or(Error::INVALID_ARGUMENT)?;
+        Ok(Input { stage, index, size })
+    }
+}
+
+#[derive(Clone, Default)]
 enum Value {
     #[default]
     Empty,
@@ -189,22 +281,16 @@ enum Value {
     Constants(Vec<u8>),
 }
 
-/// Arguments are list state until dispatch. Each changed set is frozen into
+/// Arguments are list state until a draw or dispatch. Each changed set is frozen into
 /// its own table before recording a command which consumes it.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct Arguments {
     root: Option<Rc<Signature>>,
-    pipeline: Option<Rc<Pipeline>>,
     values: Vec<Value>,
     bound: bool,
 }
 
 impl Arguments {
-    pub(crate) fn pipeline(&mut self, pipeline: Rc<Pipeline>) {
-        self.pipeline = Some(pipeline);
-        self.bound = false;
-    }
-
     pub(crate) fn signature(&mut self, root: Option<Rc<Signature>>) {
         if let (Some(old), Some(new)) = (&self.root, &root)
             && Rc::ptr_eq(old, new)
@@ -268,41 +354,110 @@ impl Arguments {
         Ok(())
     }
 
-    pub(crate) fn bind(&mut self, list: &mut CommandList) -> Result<()> {
-        if self.bound {
+    fn apply(&self, input: &Input, parameter: &Parameter, table: &ShaderTable) -> Result<()> {
+        let Input { index, size, .. } = *input;
+        let slot = parameter.register;
+        match (parameter.kind, &self.values[index]) {
+            (Kind::Constants(_), Value::Constants(bytes)) => {
+                table.write_constants(slot, &bytes[..size as usize])?
+            }
+            (Kind::Cbv, Value::View(buffer, offset)) => {
+                let end = offset.checked_add(size).ok_or(Error::INVALID_ARGUMENT)?;
+                table.bind_constant_buffer(slot, Some((buffer, *offset..end)))?;
+            }
+            (kind @ (Kind::Srv | Kind::Uav), Value::View(buffer, offset)) => {
+                let end = buffer.size() - (buffer.size() - *offset) % size;
+                let view = Some((buffer, *offset..end));
+                if kind == Kind::Srv {
+                    table.write_srv(slot, view)?;
+                } else {
+                    table.write_uav(slot, view)?;
+                }
+            }
+            _ => return Err(Error::INVALID_ARGUMENT),
+        }
+        Ok(())
+    }
+}
+
+/// Compute and graphics root values persist independently across PSO changes.
+#[derive(Default)]
+pub(crate) struct State {
+    pipeline: Option<Rc<Pipeline>>,
+    pub(crate) compute: Arguments,
+    pub(crate) graphics: Arguments,
+    pub(crate) topology: Option<Assembly>,
+}
+
+impl State {
+    pub(crate) fn inherit_bundle(&mut self, child: &State) {
+        self.pipeline = child.pipeline.clone();
+        self.topology = child.topology;
+        self.graphics = child.graphics.clone();
+        self.compute.bound = false;
+    }
+
+    pub(crate) fn pipeline(&mut self, kind: QueueType, pipeline: Rc<Pipeline>) -> Result<()> {
+        if !matches!(
+            (kind, pipeline.graphics_stage()),
+            (QueueType::Direct, _) | (QueueType::Compute, false) | (QueueType::Bundle, true)
+        ) {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        self.pipeline = Some(pipeline);
+        self.compute.bound = false;
+        self.graphics.bound = false;
+        Ok(())
+    }
+
+    pub(crate) fn bind(&mut self, list: &mut CommandList, graphics: bool) -> Result<()> {
+        let pipeline = self.pipeline.as_ref().ok_or(Error::INVALID_ARGUMENT)?;
+        if pipeline.graphics_stage() != graphics {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        if let Program::Graphics(pso) = &pipeline.program
+            && self.topology != Some(pso.pipeline.topology())
+        {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        let args = if graphics {
+            &mut self.graphics
+        } else {
+            &mut self.compute
+        };
+        if args.bound {
             return Ok(());
         }
-        let pipeline = self.pipeline.as_ref().ok_or(Error::INVALID_ARGUMENT)?;
-        let root = self.root.as_ref().ok_or(Error::INVALID_ARGUMENT)?;
+        let root = args.root.as_ref().ok_or(Error::INVALID_ARGUMENT)?;
         if !Rc::ptr_eq(root, &pipeline.root) && root != &pipeline.root {
             return Err(Error::INVALID_ARGUMENT);
         }
-        let table = pipeline.compute.create_table()?;
-        for &(index, size) in &pipeline.inputs {
-            let parameter = &root.parameters[index];
-            let slot = parameter.register;
-            match (parameter.kind, &self.values[index]) {
-                (Kind::Constants(_), Value::Constants(bytes)) => {
-                    table.write_constants(slot, &bytes[..size as usize])?
+        match &pipeline.program {
+            Program::Compute(pso) => {
+                let table = pso.create_table()?;
+                for input in &pipeline.inputs {
+                    args.apply(input, &root.parameters[input.index], &table)?;
                 }
-                (Kind::Cbv, Value::View(buffer, offset)) => {
-                    let end = offset.checked_add(size).ok_or(Error::INVALID_ARGUMENT)?;
-                    table.bind_constant_buffer(slot, Some((buffer, *offset..end)))?;
-                }
-                (kind @ (Kind::Srv | Kind::Uav), Value::View(buffer, offset)) => {
-                    let end = buffer.size() - (buffer.size() - *offset) % size;
-                    let view = Some((buffer, *offset..end));
-                    if kind == Kind::Srv {
-                        table.write_srv(slot, view)?;
-                    } else {
-                        table.write_uav(slot, view)?;
+                list.set_compute_table(&table);
+            }
+            Program::Graphics(pso) => {
+                if pipeline.inputs.is_empty() {
+                    list.set_graphics_pipeline(pso);
+                } else {
+                    let table = pso.create_table()?;
+                    for input in &pipeline.inputs {
+                        let stage = if matches!(input.stage, Stage::Vertex) {
+                            table.vertex()
+                        } else {
+                            table.pixel()
+                        };
+                        args.apply(input, &root.parameters[input.index], stage)?;
                     }
+                    list.set_graphics_table(&table);
                 }
-                _ => return Err(Error::INVALID_ARGUMENT),
             }
         }
-        list.set_compute_table(&table);
-        self.bound = true;
+        args.bound = true;
         Ok(())
     }
 }
@@ -330,7 +485,7 @@ mod tests {
             assert_eq!(decode(&words), Err(Error::INVALID_ARGUMENT));
             words[slot] = old;
         }
-        words[7] = 1;
+        words[7] = 2;
         assert_eq!(decode(&words), Err(Error::UNSUPPORTED));
     }
 }

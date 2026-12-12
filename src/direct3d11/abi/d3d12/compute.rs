@@ -2,7 +2,7 @@
 use super::*;
 use api::root::{self, Kind, Pipeline, Signature};
 
-fn bytecode(h: &impl Host, p: u64, len: u64) -> Result<Vec<u8>> {
+pub(super) fn bytecode(h: &impl Host, p: u64, len: u64) -> Result<Vec<u8>> {
     if len > crate::shaders::dxbc::MAX_CONTAINER_BYTES as u64 {
         return Err(Error::UNSUPPORTED);
     }
@@ -10,7 +10,7 @@ fn bytecode(h: &impl Host, p: u64, len: u64) -> Result<Vec<u8>> {
 }
 
 impl Process {
-    fn root12(&self, h: &impl Host, d: &api::Device, ptr: u64) -> Result<Rc<Signature>> {
+    pub(super) fn root12(&self, h: &impl Host, d: &api::Device, ptr: u64) -> Result<Rc<Signature>> {
         let Object::Root(root) = self.explicit_object(h, ptr, Interface::RootSignature12)? else {
             return Err(Error::INVALID_ARGUMENT);
         };
@@ -20,12 +20,7 @@ impl Process {
         Ok(root.value.clone())
     }
 
-    pub(super) fn pipeline12(
-        &self,
-        h: &impl Host,
-        d: &api::Device,
-        ptr: u64,
-    ) -> Result<Rc<Pipeline>> {
+    fn pipeline12(&self, h: &impl Host, d: &api::Device, ptr: u64) -> Result<Rc<Pipeline>> {
         let Object::Pipeline(pipeline) =
             self.explicit_object(h, ptr, Interface::PipelineState12)?
         else {
@@ -71,34 +66,46 @@ impl Process {
         self.publish12(h, a[1], a[2], Object::Pipeline(Child::new(d, pipeline)))
     }
 
-    pub(super) fn initial_compute12(
+    pub(super) fn initial_pipeline12(
         &self,
         h: &impl Host,
         d: &api::Device,
         kind: api::QueueType,
         ptr: u64,
-    ) -> Result<root::Arguments> {
-        let mut state = root::Arguments::default();
+    ) -> Result<root::State> {
+        let mut state = root::State::default();
         if ptr != 0 {
-            if !matches!(kind, api::QueueType::Direct | api::QueueType::Compute) {
-                return Err(Error::INVALID_ARGUMENT);
-            }
-            state.pipeline(self.pipeline12(h, d, ptr)?);
+            state.pipeline(kind, self.pipeline12(h, d, ptr)?)?;
         }
         Ok(state)
     }
 
-    pub(super) fn bind_compute12(
+    pub(super) fn bind_root12(
         &self,
         h: &impl Host,
         device: &api::Device,
-        state: &mut root::Arguments,
+        state: &mut root::State,
+        kind: api::QueueType,
         slot: u32,
         a: Arguments<'_>,
     ) -> Result<()> {
         let index = a.u32(0);
-        match slot {
-            25 => state.pipeline(self.pipeline12(h, device, a[0])?),
+        if slot == 25 {
+            return Ok(state.pipeline(kind, self.pipeline12(h, device, a[0])?)?);
+        }
+        let graphics = slot.is_multiple_of(2);
+        let state = if graphics {
+            if !matches!(kind, api::QueueType::Direct | api::QueueType::Bundle) {
+                return Err(Error::INVALID_ARGUMENT);
+            }
+            &mut state.graphics
+        } else {
+            if !matches!(kind, api::QueueType::Direct | api::QueueType::Compute) {
+                return Err(Error::INVALID_ARGUMENT);
+            }
+            &mut state.compute
+        };
+        match slot - u32::from(graphics) {
             29 => state.signature(
                 (a[0] != 0)
                     .then(|| self.root12(h, device, a[0]))

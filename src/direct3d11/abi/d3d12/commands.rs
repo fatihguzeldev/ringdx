@@ -14,7 +14,7 @@ impl<T> Child<T> {
 
 pub(in crate::direct3d11::abi) struct Recording {
     list: api::CommandList,
-    compute: api::root::Arguments,
+    state: api::root::State,
 }
 
 fn narrow(n: u64) -> Result<u32> {
@@ -59,10 +59,10 @@ impl Process {
                 if kind(a.u32(1))? != allocator.value.kind() {
                     return Err(Error::INVALID_ARGUMENT);
                 }
-                let compute = self.initial_compute12(h, &d, allocator.value.kind(), a[3])?;
+                let state = self.initial_pipeline12(h, &d, allocator.value.kind(), a[3])?;
                 let list = d.create_command_list(a.u32(0), &allocator.value)?;
                 (
-                    Object::List(Child::new(d, RefCell::new(Recording { list, compute }))),
+                    Object::List(Child::new(d, RefCell::new(Recording { list, state }))),
                     4,
                 )
             }
@@ -137,18 +137,25 @@ impl Process {
             .value
             .try_borrow_mut()
             .map_err(|_| Error::INVALID_CALL)?;
-        let Recording { list, compute } = &mut *recording;
+        let Recording { list, state } = &mut *recording;
+        if matches!(slot, 12..=14)
+            && let Err(error) = state.bind(list, slot != 14)
+        {
+            list.defer_error(error);
+        }
         match slot {
             8 => return Ok(kind_id(list.kind()).into()),
             9 => {
                 let result = list.close();
-                *compute = Default::default();
+                if list.kind() != api::QueueType::Bundle || result.is_err() {
+                    *state = Default::default();
+                }
                 result?;
             }
             10 => {
-                let state = self.initial_compute12(h, &child.device, list.kind(), a[1])?;
+                let initial = self.initial_pipeline12(h, &child.device, list.kind(), a[1])?;
                 list.reset(&self.allocator12(h, a[0])?.value)?;
-                *compute = state;
+                *state = initial;
             }
             12 => list.draw_instanced(interval(a.u32(2), a.u32(0))?, interval(a.u32(3), a.u32(1))?),
             13 => list.draw_indexed_instanced(
@@ -156,12 +163,7 @@ impl Process {
                 interval(a.u32(4), a.u32(1))?,
                 a.u32(3) as i32,
             ),
-            14 => {
-                if let Err(error) = compute.bind(list) {
-                    list.defer_error(error);
-                }
-                list.dispatch([a.u32(0), a.u32(1), a.u32(2)]);
-            }
+            14 => list.dispatch([a.u32(0), a.u32(1), a.u32(2)]),
             15 => list.copy_buffer_region(
                 &self.buffer12(h, a[0])?,
                 narrow(a[1])?,
@@ -177,13 +179,9 @@ impl Process {
                 }
                 list.copy_buffer_region(&dst, 0, &src, 0, src.size());
             }
-            25 | 29 | 33 | 35 | 37 | 39 | 41 => {
-                if !matches!(
-                    list.kind(),
-                    api::QueueType::Direct | api::QueueType::Compute
-                ) {
-                    list.defer_error(api::Error::INVALID_ARGUMENT);
-                } else if let Err(error) = self.bind_compute12(h, &child.device, compute, slot, a) {
+            25 | 29 | 30 | 33..=42 => {
+                if let Err(error) = self.bind_root12(h, &child.device, state, list.kind(), slot, a)
+                {
                     if error == super::super::POINTER {
                         return Err(error);
                     }
@@ -199,7 +197,7 @@ impl Process {
                 };
                 let bundle = bundle.value.try_borrow().map_err(|_| Error::INVALID_CALL)?;
                 list.execute_bundle(&bundle.list);
-                *compute = Default::default();
+                state.inherit_bundle(&bundle.state);
             }
             46 => {
                 if a.u32(0) != 1 || a[3] != 0 {
@@ -230,8 +228,8 @@ impl Process {
                 } else {
                     Some((self.buffer12(h, a[4])?, narrow(a[5])?))
                 };
-                if sig.value.operation() == IndirectOperation::Dispatch
-                    && let Err(error) = compute.bind(list)
+                if let Err(error) =
+                    state.bind(list, sig.value.operation() != IndirectOperation::Dispatch)
                 {
                     list.defer_error(error);
                 }

@@ -2,7 +2,7 @@ use super::*;
 use crate::{
     direct3d::d3d12::{Devices, Transition},
     dxgi,
-    graphics::{Draw, Image, PixelFormat, RenderError, modern::TextureSupport},
+    graphics::{Draw, Image, PixelFormat, Rect, RenderError, modern::TextureSupport},
 };
 
 #[derive(Default)]
@@ -134,6 +134,21 @@ impl Renderer for Gpu {
         Ok(())
     }
 
+    fn copy_rect(
+        &mut self,
+        source: &Image,
+        region: Rect,
+        dest: &Image,
+        x: u32,
+        y: u32,
+    ) -> RenderResult {
+        assert_eq!((region, x, y), (dest.bounds(), 0, 0));
+        assert_eq!(source.sample_count(), dest.sample_count());
+        assert_eq!(source.format(), dest.format());
+        self.events.push("copy");
+        Ok(())
+    }
+
     fn resolve_color(&mut self, source: &Image, dest: &Image) -> RenderResult {
         assert_eq!((source.sample_count(), dest.sample_count()), (4, 1));
         self.events.push("resolve");
@@ -151,6 +166,40 @@ fn setup() -> (Gpu, Device, CommandList) {
     let allocator = device.create_command_allocator(QueueType::Direct).unwrap();
     let list = device.create_command_list(0, &allocator).unwrap();
     (gpu, device, list)
+}
+
+#[test]
+fn depth_and_multisampled_copies_require_whole_matching_surfaces() {
+    for (format, flags, samples) in [
+        (PixelFormat::Abgr8888, 1, 4),
+        (PixelFormat::Z24S8, 2, 1),
+        (PixelFormat::Z24S8, 2, 4),
+    ] {
+        let (mut gpu, d, mut list) = setup();
+        let create = |samples, state| {
+            d.create_texture_2d([4, 4], format, samples, flags, state)
+                .unwrap()
+        };
+        let source = create(samples, S::COPY_SOURCE);
+        let dest = create(samples, S::COPY_DEST);
+        let region = source.color.image.bounds();
+        list.copy_texture_region(&dest, [0, 0], &source, region);
+        list.close().unwrap();
+        let group = Group::accept(&d, QueueType::Direct, 1, &[&list]).unwrap();
+        group.execute(&mut gpu).unwrap();
+        assert_eq!(gpu.events, ["copy"]);
+
+        let allocator = d.create_command_allocator(QueueType::Direct).unwrap();
+        let mut partial = d.create_command_list(0, &allocator).unwrap();
+        partial.copy_texture_region(&dest, [0, 0], &source, Rect { right: 3, ..region });
+        assert_eq!(partial.close(), Err(Error::INVALID_ARGUMENT));
+        if samples == 4 {
+            let allocator = d.create_command_allocator(QueueType::Direct).unwrap();
+            let mut mismatch = d.create_command_list(0, &allocator).unwrap();
+            mismatch.copy_texture_region(&create(1, S::COPY_DEST), [0, 0], &source, region);
+            assert_eq!(mismatch.close(), Err(Error::INVALID_ARGUMENT));
+        }
+    }
 }
 
 #[test]

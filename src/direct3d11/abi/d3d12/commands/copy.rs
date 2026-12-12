@@ -151,6 +151,9 @@ impl Process {
         let to_image = matches!(dst, Location::Texture(..));
         match (dst, src) {
             (Location::Texture(dst, di), Location::Texture(src, si)) => {
+                if (src.format().is_depth() || src.sample_count() != 1) && a[5] != 0 {
+                    return Err(Error::INVALID_ARGUMENT);
+                }
                 for i in 0..depth {
                     list.copy_texture_region(
                         &dst.slice(di, z + i)?,

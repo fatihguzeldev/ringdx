@@ -41,6 +41,11 @@ impl CommandList {
                 || !self.device().same_device(dst.dxgi_device())
                 || src.color.image.id() == dst.color.image.id()
                 || src.format() != dst.format()
+                || src.sample_count() != dst.sample_count()
+                || (src.sample_count() != 1 || src.format().is_depth())
+                    && (origin != [0, 0]
+                        || region != src.color.image.bounds()
+                        || src.extent() != dst.extent())
                 || region.left >= region.right
                 || region.top >= region.bottom
                 || region.right > src.extent()[0]
@@ -52,11 +57,7 @@ impl CommandList {
             {
                 return Err(Error::INVALID_ARGUMENT);
             }
-            if src.sample_count() != 1
-                || dst.sample_count() != 1
-                || src.format().is_depth()
-                || src.format().block_bytes() == 0
-            {
+            if src.format().block_bytes() == 0 {
                 return Err(Error::UNSUPPORTED);
             }
             let to = Rect {

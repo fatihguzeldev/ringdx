@@ -416,7 +416,7 @@ async fn queries(
     use ringdx::graphics::{
         PixelFormat,
         modern::{VertexAttribute, VertexFormat},
-        programmable::Assembly,
+        programmable::{Assembly, IndexWidth},
     };
     let target = device.create_render_target(8, 8, PixelFormat::Abgr8888, S::RENDER_TARGET)?;
     let triangle = device.create_buffer(HeapType::Upload, 48, S::GENERIC_READ)?;
@@ -427,13 +427,16 @@ async fn queries(
     let pipeline = device.create_graphics_pipeline(
         &modern_shader_bytes::position_only_vertex_shader(),
         &modern_shader_bytes::color_target_pixel_shader([0., 1., 0., 1.]),
-        Assembly::Triangles,
+        Assembly::TriangleStrip,
         &[VertexAttribute {
             location: 0,
             offset: 0,
             format: VertexFormat::Float4,
         }],
     )?;
+    // With primitive restart disabled, 0xffff must fetch the third vertex.
+    let indices = device.create_buffer(HeapType::Upload, 8, S::GENERIC_READ)?;
+    indices.write(0, bytemuck::cast_slice(&[65533u16, 65534, 65535, 0]))?;
     let source = device.create_buffer(HeapType::Upload, 24, S::GENERIC_READ)?;
     source.write(0, bytemuck::cast_slice(&[9u64, 1 << 45, 0]))?;
     let result = device.create_buffer(HeapType::Default, 16, S::COPY_DEST)?;
@@ -444,6 +447,7 @@ async fn queries(
     list.set_render_target(&target);
     list.set_vertex_buffer(&triangle, 0, 16);
     list.set_graphics_pipeline(&pipeline);
+    list.set_index_buffer(&indices, 0, IndexWidth::U16);
     let second = if counted {
         QueryType::Occlusion
     } else {
@@ -451,7 +455,7 @@ async fn queries(
     };
     for (i, kind) in [(0, QueryType::BinaryOcclusion), (1, second)] {
         list.begin_query(&heap, kind, i);
-        list.draw_instanced(0..3, 0..1);
+        list.draw_indexed_instanced(0..3, 0..1, -65533);
         list.end_query(&heap, kind, i);
         list.resolve_query_data(&heap, kind, i..i + 1, &result, 8 * i);
     }

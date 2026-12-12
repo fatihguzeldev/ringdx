@@ -82,7 +82,9 @@ impl Device {
         let support = self.texture_support(format);
         let base_color = matches!(format, PixelFormat::Abgr8888 | PixelFormat::Argb8888);
         if flags & !15 != 0
-            || format.bytes_per_pixel() == 0
+            || format.block_bytes() == 0
+            || matches!(format, PixelFormat::Video(_))
+            || format.block_extent() > 1 && (samples != 1 || flags & 7 != 0)
             || !base_color && !support.texture_2d
             || flags & 1 != 0 && !base_color && !support.render_target
             || flags & 2 != 0 && !support.depth_stencil
@@ -103,11 +105,8 @@ impl Device {
             },
             initial,
         )?;
-        let bytes = u64::from(width)
-            .checked_mul(
-                u64::from(height) * u64::from(format.bytes_per_pixel()) * u64::from(samples),
-            )
-            .ok_or(Error::OUT_OF_MEMORY)?;
+        let row = format.row_bytes(width).ok_or(Error::OUT_OF_MEMORY)?;
+        let bytes = u64::from(row) * u64::from(format.rows(height)) * u64::from(samples);
         let charge = self.dxgi_device().adapter().charge(self.process(), bytes)?;
         let image = Image::gpu_surface_with_samples(width, height, format, samples)
             .map_err(dxgi::Error::from)?;

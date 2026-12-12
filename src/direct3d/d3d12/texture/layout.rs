@@ -90,18 +90,26 @@ impl Layout {
             return None;
         }
         let format = shape.format;
-        let block = if shape.dimension == 1 {
-            1
+        let (block, block_height) = if shape.dimension == 1 {
+            (1, 1)
         } else {
-            pixel_format(format)?.block_extent()
+            let pixel = pixel_format(format)?;
+            (
+                pixel.block_extent(),
+                if matches!(pixel, crate::graphics::PixelFormat::Compressed(_)) {
+                    4
+                } else {
+                    1
+                },
+            )
         };
         let mut total = 0u64;
         let mut layouts = Vec::with_capacity(count as usize);
         for index in first..end {
             let [w, h, d] = shape.extent(index);
             let width = w.next_multiple_of(block);
-            let height = h.next_multiple_of(block);
-            let rows = height / block;
+            let height = h.next_multiple_of(block_height);
+            let rows = height / block_height;
             let row_size = if shape.dimension == 1 {
                 width
             } else {

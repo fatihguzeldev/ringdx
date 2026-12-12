@@ -51,16 +51,15 @@ impl Process {
             (Object::Buffer(buffer), 1) if value(4) == 0 && value(20) == 1 => {
                 let (format, offset, pitch) = (value(8), value(0), value(24));
                 let [w, height] = [value(12), value(16)];
-                let texel = crate::graphics::modern::pixel_format(format)
-                    .ok_or(Error::UNSUPPORTED)?
-                    .bytes_per_pixel();
-                let bytes = w.checked_mul(texel).ok_or(Error::INVALID_ARGUMENT)?;
+                let pixel =
+                    crate::graphics::modern::pixel_format(format).ok_or(Error::UNSUPPORTED)?;
+                let bytes = pixel.row_bytes(w).ok_or(Error::INVALID_ARGUMENT)?;
                 if bytes == 0
                     || height == 0
                     || pitch < bytes
                     || !offset.is_multiple_of(512)
                     || !pitch.is_multiple_of(256)
-                    || u64::from(height - 1) * u64::from(pitch)
+                    || u64::from(pixel.rows(height) - 1) * u64::from(pitch)
                         + u64::from(offset)
                         + u64::from(bytes)
                         > u64::from(buffer.size())
@@ -169,7 +168,15 @@ impl Process {
                 } else {
                     [x, y]
                 };
-                let offset = offset + by * pitch + bx * texture.format().bytes_per_pixel();
+                let pixel = texture.format();
+                let size = pixel.block_extent();
+                if !bx.is_multiple_of(size)
+                    || matches!(pixel, crate::graphics::PixelFormat::Compressed(_))
+                        && !by.is_multiple_of(4)
+                {
+                    return Err(Error::INVALID_ARGUMENT);
+                }
+                let offset = offset + pixel.rows(by) * pitch + bx / size * pixel.block_bytes();
                 let region = if to_image {
                     Rect {
                         left: x,

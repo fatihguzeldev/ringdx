@@ -26,7 +26,9 @@ impl Device {
         if matches!(format, 42 | 57) {
             roles |= 5;
         }
-        let Some(pixel) = pixel_format(format).filter(|p| p.bytes_per_pixel() != 0) else {
+        let Some(pixel) = pixel_format(format)
+            .filter(|p| p.block_bytes() != 0 && !matches!(p, PixelFormat::Video(_)))
+        else {
             return Ok([roles, 0]);
         };
         let t = self.texture_support(pixel);
@@ -74,7 +76,9 @@ impl Device {
         if !valid_format(format) || samples == 0 || samples > 32 || flags > 1 {
             return Err(Error::INVALID_ARGUMENT);
         }
-        let Some(pixel) = pixel_format(format).filter(|p| p.bytes_per_pixel() != 0) else {
+        let Some(pixel) = pixel_format(format)
+            .filter(|p| p.block_bytes() != 0 && !matches!(p, PixelFormat::Video(_)))
+        else {
             return Ok(0);
         };
         let support = self.texture_support(pixel);

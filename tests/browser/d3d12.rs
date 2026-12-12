@@ -18,12 +18,25 @@ pub async fn run(renderer: &mut Renderer) -> Result<(), JsValue> {
         .map_err(js)?;
     let before = renderer.statistics().readbacks;
     let width = device.texture_limit().min(16_384);
-    let sampled = sample_edge(renderer, &device, width).await.map_err(js)?;
+    let sampled = sample_edge(renderer, &device, width, false)
+        .await
+        .map_err(js)?;
     if sampled != [32, 32, 192, 255] || renderer.statistics().readbacks != before + 1 {
         return Err(js(format!(
             "D3D12 DXIL sample from {width}x1 produced {sampled:?} with {} reads",
             renderer.statistics().readbacks - before
         )));
+    }
+    let bc =
+        ringdx::graphics::PixelFormat::Compressed(ringdx::graphics::CompressedFormat::Bc1Unorm);
+    if device.texture_support(bc).texture_2d {
+        let before = renderer.statistics().readbacks;
+        let sampled = sample_edge(renderer, &device, 8, true).await.map_err(js)?;
+        if sampled != [128, 0, 0, 255] || renderer.statistics().readbacks != before + 1 {
+            return Err(js(format!(
+                "D3D12 partial BC1 upload and sample produced {sampled:?}"
+            )));
+        }
     }
     let before = renderer.statistics().readbacks;
     let bytes = pitched_copy(renderer, &device).await.map_err(js)?;
@@ -436,6 +449,7 @@ async fn sample_edge(
     renderer: &mut Renderer,
     device: &d3d12::Device,
     width: u32,
+    compressed: bool,
 ) -> d3d12::Result<Vec<u8>> {
     use ringdx::graphics::{
         AddressMode, BufferImageCopy, PixelFormat, Rect,
@@ -443,10 +457,20 @@ async fn sample_edge(
         programmable::Assembly,
     };
     let format = PixelFormat::Abgr8888;
-    let image = device.create_texture_2d([width, 1], format, 1, 0, S::COPY_DEST)?;
+    let (source, edge, offset, bytes) = if compressed {
+        (
+            PixelFormat::Compressed(ringdx::graphics::CompressedFormat::Bc1Unorm),
+            4,
+            8,
+            &[0, 248, 0, 0, 0, 0, 0, 0][..],
+        )
+    } else {
+        (format, 1, 4, &[64, 128, 192, 255][..])
+    };
+    let image = device.create_texture_2d([width, edge], source, 1, 0, S::COPY_DEST)?;
     let target = device.create_render_target(1, 1, format, S::RENDER_TARGET)?;
     let pixels = device.create_buffer(HeapType::Upload, 512, S::GENERIC_READ)?;
-    pixels.write(4, &[64, 128, 192, 255])?;
+    pixels.write(offset, bytes)?;
     let constants = device.create_buffer(HeapType::Upload, 256, S::GENERIC_READ)?;
     constants.write(0, bytemuck::cast_slice(&[0.5f32, 0.25, 1.0, 1.0]))?;
     let vertices = device.create_buffer(HeapType::Upload, 72, S::GENERIC_READ)?;
@@ -496,14 +520,14 @@ async fn sample_edge(
         &pixels,
         &image,
         BufferImageCopy {
-            offset: 4,
+            offset,
             pitch: 256,
             to_image: true,
             region: Rect {
-                left: width - 1,
+                left: width - edge,
                 top: 0,
                 right: width,
-                bottom: 1,
+                bottom: edge,
             },
         },
     );

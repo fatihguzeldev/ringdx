@@ -55,9 +55,20 @@ impl CommandList {
             if src.sample_count() != 1
                 || dst.sample_count() != 1
                 || src.format().is_depth()
-                || src.format().bytes_per_pixel() == 0
+                || src.format().block_bytes() == 0
             {
                 return Err(Error::UNSUPPORTED);
+            }
+            let to = Rect {
+                left: x,
+                top: y,
+                right: x + (region.right - region.left),
+                bottom: y + (region.bottom - region.top),
+            };
+            if src.color.image.region_layout(region).is_err()
+                || dst.color.image.region_layout(to).is_err()
+            {
+                return Err(Error::INVALID_ARGUMENT);
             }
             Ok(Command::TextureCopy(Copy::Region {
                 src: src.color.clone(),

@@ -1,7 +1,7 @@
 //! The RTS0 payload contains little-endian byte offsets relative to the part,
 //! independently of the guest pointer width. Normalize it once at creation.
-use super::{Error, Result};
-use crate::shaders::dxbc;
+use super::{Buffer, CommandList, ComputePipeline, Device, Error, HeapType, Result};
+use crate::shaders::dxbc::{self, StorageAccess, StorageKind};
 use std::rc::Rc;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -119,6 +119,191 @@ impl Signature {
             });
         }
         Ok(Self { flags, parameters })
+    }
+}
+
+/// Shader reflection is matched against the signature once, at PSO creation.
+/// The recorder then only walks registers actually consumed by this shader.
+pub(crate) struct Pipeline {
+    compute: ComputePipeline,
+    root: Rc<Signature>,
+    inputs: Vec<(usize, u32)>,
+}
+
+impl Pipeline {
+    pub(crate) fn new(device: &Device, root: Rc<Signature>, code: &[u8]) -> Result<Rc<Self>> {
+        let compute = device.create_compute_pipeline(code)?;
+        let shader = &compute.shader;
+        if !shader.textures().is_empty()
+            || !shader.storage_textures().is_empty()
+            || !shader.samplers().is_empty()
+        {
+            return Err(Error::UNSUPPORTED);
+        }
+        let mut inputs = Vec::new();
+        for c in shader.constant_buffers() {
+            let index = root
+                .parameters
+                .iter()
+                .position(|p| {
+                    p.register == c.slot
+                        && match p.kind {
+                            Kind::Cbv => true,
+                            Kind::Constants(n) => n.div_ceil(4) >= c.registers,
+                            _ => false,
+                        }
+                })
+                .ok_or(Error::INVALID_ARGUMENT)?;
+            inputs.push((index, c.registers * 16));
+        }
+        for b in shader.storage_buffers() {
+            let kind = match b.access {
+                StorageAccess::ReadOnly => Kind::Srv,
+                StorageAccess::ReadWrite => Kind::Uav,
+            };
+            let stride = match b.kind {
+                StorageKind::Raw => 4,
+                StorageKind::Structured { stride } if stride != 0 => stride,
+                _ => return Err(Error::UNSUPPORTED),
+            };
+            let index = root
+                .parameters
+                .iter()
+                .position(|p| p.register == b.slot && p.kind == kind)
+                .ok_or(Error::INVALID_ARGUMENT)?;
+            inputs.push((index, stride));
+        }
+        Ok(Rc::new(Self {
+            compute,
+            root,
+            inputs,
+        }))
+    }
+}
+
+#[derive(Default)]
+enum Value {
+    #[default]
+    Empty,
+    View(Buffer, u32),
+    Constants(Vec<u8>),
+}
+
+/// Arguments are list state until dispatch. Each changed set is frozen into
+/// its own table before recording a command which consumes it.
+#[derive(Default)]
+pub(crate) struct Arguments {
+    root: Option<Rc<Signature>>,
+    pipeline: Option<Rc<Pipeline>>,
+    values: Vec<Value>,
+    bound: bool,
+}
+
+impl Arguments {
+    pub(crate) fn pipeline(&mut self, pipeline: Rc<Pipeline>) {
+        self.pipeline = Some(pipeline);
+        self.bound = false;
+    }
+
+    pub(crate) fn signature(&mut self, root: Option<Rc<Signature>>) {
+        if let (Some(old), Some(new)) = (&self.root, &root)
+            && Rc::ptr_eq(old, new)
+        {
+            return;
+        }
+        self.bound = false;
+        self.values.clear();
+        self.values.resize_with(
+            root.as_ref().map_or(0, |r| r.parameters.len()),
+            Value::default,
+        );
+        self.root = root;
+    }
+
+    fn kind(&self, index: u32) -> Result<Kind> {
+        self.root
+            .as_ref()
+            .and_then(|r| r.parameters.get(index as usize))
+            .map(|p| p.kind)
+            .ok_or(Error::INVALID_ARGUMENT)
+    }
+
+    pub(crate) fn descriptor(
+        &mut self,
+        device: &Device,
+        index: u32,
+        kind: Kind,
+        address: u64,
+    ) -> Result<()> {
+        if self.kind(index)? != kind
+            || !address.is_multiple_of(if kind == Kind::Cbv { 256 } else { 4 })
+        {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        let (buffer, offset) = device.buffer_address(address)?;
+        if buffer.heap_type() == HeapType::Readback || kind == Kind::Uav && !buffer.allows_uav() {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        self.values[index as usize] = Value::View(buffer, offset);
+        self.bound = false;
+        Ok(())
+    }
+
+    pub(crate) fn constants(&mut self, index: u32, first: u32, words: &[u8]) -> Result<()> {
+        let Kind::Constants(n) = self.kind(index)? else {
+            return Err(Error::INVALID_ARGUMENT);
+        };
+        if first > n || words.len() > ((n - first) * 4) as usize || !words.len().is_multiple_of(4) {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        let value = &mut self.values[index as usize];
+        if matches!(value, Value::Empty) {
+            *value = Value::Constants(vec![0; n.div_ceil(4) as usize * 16]);
+        }
+        let Value::Constants(bytes) = value else {
+            return Err(Error::INVALID_ARGUMENT);
+        };
+        bytes[first as usize * 4..][..words.len()].copy_from_slice(words);
+        self.bound = false;
+        Ok(())
+    }
+
+    pub(crate) fn bind(&mut self, list: &mut CommandList) -> Result<()> {
+        if self.bound {
+            return Ok(());
+        }
+        let pipeline = self.pipeline.as_ref().ok_or(Error::INVALID_ARGUMENT)?;
+        let root = self.root.as_ref().ok_or(Error::INVALID_ARGUMENT)?;
+        if !Rc::ptr_eq(root, &pipeline.root) && root != &pipeline.root {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        let table = pipeline.compute.create_table()?;
+        for &(index, size) in &pipeline.inputs {
+            let parameter = &root.parameters[index];
+            let slot = parameter.register;
+            match (parameter.kind, &self.values[index]) {
+                (Kind::Constants(_), Value::Constants(bytes)) => {
+                    table.write_constants(slot, &bytes[..size as usize])?
+                }
+                (Kind::Cbv, Value::View(buffer, offset)) => {
+                    let end = offset.checked_add(size).ok_or(Error::INVALID_ARGUMENT)?;
+                    table.bind_constant_buffer(slot, Some((buffer, *offset..end)))?;
+                }
+                (kind @ (Kind::Srv | Kind::Uav), Value::View(buffer, offset)) => {
+                    let end = buffer.size() - (buffer.size() - *offset) % size;
+                    let view = Some((buffer, *offset..end));
+                    if kind == Kind::Srv {
+                        table.write_srv(slot, view)?;
+                    } else {
+                        table.write_uav(slot, view)?;
+                    }
+                }
+                _ => return Err(Error::INVALID_ARGUMENT),
+            }
+        }
+        list.set_compute_table(&table);
+        self.bound = true;
+        Ok(())
     }
 }
 

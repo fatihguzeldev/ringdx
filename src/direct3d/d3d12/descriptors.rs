@@ -319,6 +319,30 @@ impl ShaderTable {
     }
 
     pub fn write_cbv(&self, slot: u32, view: Option<(&Buffer, Range<u32>)>) -> Result<()> {
+        if view
+            .as_ref()
+            .is_some_and(|(_, range)| !range.end.is_multiple_of(256))
+        {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        self.bind_constant_buffer(slot, view)
+    }
+
+    pub(super) fn write_constants(&self, slot: u32, bytes: &[u8]) -> Result<()> {
+        self.update(Register::Constant, slot, None, |views| {
+            set(
+                &mut views.constants,
+                slot,
+                Some(BufferMemory::new(bytes.into())),
+            )
+        })
+    }
+
+    pub(super) fn bind_constant_buffer(
+        &self,
+        slot: u32,
+        view: Option<(&Buffer, Range<u32>)>,
+    ) -> Result<()> {
         self.0.device.check_live()?;
         if !self.0.shader.constant(slot) {
             return Err(Error::INVALID_ARGUMENT);
@@ -327,7 +351,7 @@ impl ShaderTable {
             if !self.0.device.same_device(buffer.device())
                 || range.is_empty()
                 || !range.start.is_multiple_of(256)
-                || !range.end.is_multiple_of(256)
+                || !range.end.is_multiple_of(16)
                 || range.end - range.start > 65536
                 || buffer.heap_type() == HeapType::Readback
             {

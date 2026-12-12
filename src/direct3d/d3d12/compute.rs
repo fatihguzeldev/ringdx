@@ -25,7 +25,7 @@ impl From<ShaderError> for Error {
 #[derive(Clone)]
 pub struct ComputePipeline {
     device: super::device::Owner,
-    shader: Rc<ComputeShader>,
+    pub(super) shader: Rc<ComputeShader>,
     counted: Rc<CountedDispatch>,
 }
 

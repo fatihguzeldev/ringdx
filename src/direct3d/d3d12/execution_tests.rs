@@ -809,3 +809,28 @@ fn bundles_capture_graphics_stage_views_at_submission_for_every_inherited_draw()
     assert_eq!(accept().execute(&mut gpu), Err(Error::INVALID_ARGUMENT));
     assert_eq!(gpu.draw_inputs, [[1, 1, 1]; 2]);
 }
+
+#[test]
+fn committed_buffers_need_explicit_unordered_access_permission() {
+    let (_, device, allocator) = setup();
+    assert!(
+        device
+            .create_committed_buffer(HeapType::Default, 16, S::UNORDERED_ACCESS, false)
+            .is_err()
+    );
+    let buffer = device
+        .create_committed_buffer(HeapType::Default, 16, S::COMMON, false)
+        .unwrap();
+    let table = device
+        .create_compute_pipeline(&dxbc::compute_fill_shader())
+        .unwrap()
+        .create_table()
+        .unwrap();
+    assert_eq!(
+        table.write_uav(0, Some((&buffer, 0..16))),
+        Err(Error::INVALID_ARGUMENT)
+    );
+    let mut list = device.create_command_list(0, &allocator).unwrap();
+    list.transition_buffer(&buffer, S::COMMON, S::UNORDERED_ACCESS, Transition::Full);
+    assert_eq!(list.close(), Err(Error::INVALID_ARGUMENT));
+}

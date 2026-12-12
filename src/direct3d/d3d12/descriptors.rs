@@ -281,7 +281,7 @@ impl ShaderTable {
                 || !range.start.is_multiple_of(stride)
                 || !range.end.is_multiple_of(stride)
                 || buffer.heap_type() == HeapType::Readback
-                || writable && buffer.heap_type() != HeapType::Default
+                || writable && !buffer.allows_uav()
             {
                 return Err(Error::INVALID_ARGUMENT);
             }

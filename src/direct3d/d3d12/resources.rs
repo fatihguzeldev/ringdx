@@ -38,6 +38,7 @@ impl HeapType {
 struct Allocation {
     device: super::device::Owner,
     kind: HeapType,
+    allow_uav: bool,
     memory: BufferMemory,
     address: u64,
     active: Option<Box<RefCell<Active>>>,
@@ -84,7 +85,13 @@ struct View {
 pub struct Buffer(Rc<View>);
 
 impl Device {
-    fn allocate_buffer(&self, kind: HeapType, size: u32, placed: bool) -> Result<BufferHeap> {
+    fn allocate_buffer(
+        &self,
+        kind: HeapType,
+        size: u32,
+        placed: bool,
+        allow_uav: bool,
+    ) -> Result<BufferHeap> {
         self.check_live()?;
         if size == 0 {
             return Err(Error::INVALID_ARGUMENT);
@@ -101,6 +108,7 @@ impl Device {
         Ok(BufferHeap(Rc::new(Allocation {
             device,
             kind,
+            allow_uav,
             memory,
             address: self.reserve_gpu_address(u64::from(size))?,
             active: placed.then(Box::default),
@@ -118,6 +126,7 @@ impl Device {
         BufferHeap(Rc::new(Allocation {
             device: self.owner(),
             kind: HeapType::Default,
+            allow_uav: true,
             memory,
             address: self.reserve_gpu_address(u64::from(size))?,
             active: None,
@@ -130,7 +139,7 @@ impl Device {
         if !size.is_multiple_of(PLACEMENT_ALIGNMENT) {
             return Err(Error::INVALID_ARGUMENT);
         }
-        self.allocate_buffer(kind, size, true)
+        self.allocate_buffer(kind, size, true, kind == HeapType::Default)
     }
 
     pub fn create_buffer(
@@ -139,10 +148,23 @@ impl Device {
         size: u32,
         initial: ResourceState,
     ) -> Result<Buffer> {
-        if !kind.class().allows(initial) {
+        self.create_committed_buffer(kind, size, initial, kind == HeapType::Default)
+    }
+
+    pub(crate) fn create_committed_buffer(
+        &self,
+        kind: HeapType,
+        size: u32,
+        initial: ResourceState,
+        allow_uav: bool,
+    ) -> Result<Buffer> {
+        if !kind.class().allows(initial)
+            || allow_uav && kind != HeapType::Default
+            || !allow_uav && initial == ResourceState::UNORDERED_ACCESS
+        {
             return Err(Error::INVALID_ARGUMENT);
         }
-        self.allocate_buffer(kind, size, false)?
+        self.allocate_buffer(kind, size, false, allow_uav)?
             .place(0, size, initial)
     }
 
@@ -194,6 +216,10 @@ impl Buffer {
 
     pub(crate) fn device(&self) -> &dxgi::Device {
         &self.0.heap.0.device
+    }
+
+    pub(crate) fn allows_uav(&self) -> bool {
+        self.0.heap.0.allow_uav
     }
 
     pub(super) fn is_placed(&self) -> bool {

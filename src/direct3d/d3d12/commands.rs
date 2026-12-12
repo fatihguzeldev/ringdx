@@ -280,6 +280,9 @@ impl CommandList {
         after: ResourceState,
         transition: Transition,
     ) {
+        if !buffer.allows_uav() && [before, after].contains(&ResourceState::UNORDERED_ACCESS) {
+            return self.record(Err(Error::INVALID_ARGUMENT));
+        }
         self.barrier(Resource::Buffer(buffer.clone()), before, after, transition);
     }
 

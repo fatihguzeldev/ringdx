@@ -19,6 +19,7 @@ fn narrow(n: u64) -> Result<u32> {
 enum Barrier {
     Transition(Object, ResourceState, ResourceState, Transition),
     Alias(api::Buffer, api::Buffer),
+    Uav(Option<api::Buffer>),
 }
 
 impl Process {
@@ -258,6 +259,11 @@ impl Process {
                 1 if transition == Transition::Full => {
                     Barrier::Alias(self.buffer12(h, ptr(8))?, self.buffer12(h, ptr(8 + width))?)
                 }
+                2 if transition == Transition::Full => Barrier::Uav(
+                    (ptr(8) != 0)
+                        .then(|| self.buffer12(h, ptr(8)))
+                        .transpose()?,
+                ),
                 _ => return Err(Error::UNSUPPORTED),
             });
         }
@@ -269,6 +275,7 @@ impl Process {
                 Barrier::Transition(Object::Texture(t), from, to, flag) => {
                     list.transition_texture(&t, from, to, flag)
                 }
+                Barrier::Uav(buffer) => list.uav_barrier(buffer.as_ref()),
                 Barrier::Alias(before, after) => list.aliasing_barrier(&before, &after),
                 _ => return Err(Error::INVALID_ARGUMENT),
             }

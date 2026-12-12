@@ -1,5 +1,5 @@
 use super::{
-    Buffer, CommandList, Device, Error, HeapType, QueueType, ResourceState as S, Result,
+    Buffer, CommandList, Device, Error, QueueType, ResourceState as S, Result,
     commands::Command,
     descriptors::{Bindings, ShaderTable},
     state::GroupStates,
@@ -136,9 +136,7 @@ impl CommandList {
     pub fn uav_barrier(&mut self, buffer: Option<&Buffer>) {
         self.record(
             if matches!(self.kind(), QueueType::Direct | QueueType::Compute)
-                && buffer.is_none_or(|b| {
-                    self.device().same_device(b.device()) && b.heap_type() == HeapType::Default
-                })
+                && buffer.is_none_or(|b| self.device().same_device(b.device()) && b.allows_uav())
             {
                 Ok(Command::UavBarrier(buffer.cloned()))
             } else {

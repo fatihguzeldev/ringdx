@@ -43,7 +43,7 @@ fn description(obj: &Object) -> Result<[u8; 56]> {
     let mut desc = [0; 56];
     let (dimension, width, height, format, layout, flags): (u32, u32, u32, u32, u32, u32) =
         match obj {
-            Object::Buffer(b) => (1, b.size(), 1, 0, 1, 0),
+            Object::Buffer(b) => (1, b.size(), 1, 0, 1, if b.allows_uav() { 4 } else { 0 }),
             Object::Texture(t) => {
                 let [w, h] = t.extent();
                 let fmt = match t.format() {
@@ -108,8 +108,13 @@ impl Process {
             return Err(NO_INTERFACE);
         }
         let obj = match at(0) {
-            1 if at(24) == 1 && at(32) == 0 && at(44) == 1 && at(48) == 0 => {
-                Object::Buffer(device.create_buffer(kind, at(16), initial)?)
+            1 if at(24) == 1 && at(32) == 0 && at(44) == 1 && matches!(at(48), 0 | 4) => {
+                Object::Buffer(device.create_committed_buffer(
+                    kind,
+                    at(16),
+                    initial,
+                    at(48) == 4,
+                )?)
             }
             3 if kind == HeapType::Default && at(44) == 0 && at(48) == 1 => {
                 let fmt = match at(32) {

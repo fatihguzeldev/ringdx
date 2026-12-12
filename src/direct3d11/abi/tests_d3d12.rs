@@ -759,3 +759,6 @@ fn guest_graphics_pipeline_routes_native_layout_rtv_constants_and_indexed_draws(
         assert_eq!(gpu.0, [(false, Some(12)), (true, Some(42)), (true, None)]);
     }
 }
+
+#[path = "tests_descriptors12.rs"]
+mod descriptors;

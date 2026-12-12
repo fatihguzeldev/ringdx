@@ -1,0 +1,367 @@
+//! Layout keeps text and style intervals separately from prepared paragraphs.
+//! Editing an interval rebuilds its paragraphs and repositions subsequent lines.
+use super::*;
+use std::{ops::Range, rc::Rc};
+mod hit;
+mod prepare;
+pub use hit::Hit;
+use prepare::{Line, Paragraph};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Alignment {
+    #[default]
+    Leading,
+    Trailing,
+    Center,
+}
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Wrapping {
+    #[default]
+    Wrap,
+    NoWrap,
+    WholeWord,
+    Character,
+}
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Trimming {
+    Character(InlineObject),
+    Word(InlineObject),
+}
+impl Trimming {
+    fn sign(self) -> InlineObject {
+        match self {
+            Self::Character(s) | Self::Word(s) => s,
+        }
+    }
+}
+#[derive(Clone, Debug)]
+pub struct TextStyle {
+    pub face: FontFace,
+    pub em_size: f32,
+    pub locale: Rc<str>,
+    pub typography: Typography,
+    pub underline: bool,
+    pub strikethrough: bool,
+    pub effect: Option<u64>,
+    pub inline_object: Option<InlineObject>,
+}
+impl TextStyle {
+    fn validate(&self) -> Result<()> {
+        if !self.em_size.is_finite()
+            || self.em_size <= 0.
+            || self.locale.is_empty()
+            || self.inline_object.is_some_and(|x| !x.valid())
+        {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        Ok(())
+    }
+}
+#[derive(Clone, Debug)]
+pub struct TextFormat {
+    pub style: TextStyle,
+    pub collection: FontCollection,
+    pub rtl: bool,
+    pub alignment: Alignment,
+    pub paragraph_alignment: Alignment,
+    pub wrapping: Wrapping,
+    pub tab_stop: f32,
+    pub trimming: Option<Trimming>,
+    pub measuring_mode: MeasuringMode,
+    pub number_substitution: NumberSubstitution,
+}
+impl TextFormat {
+    pub fn new(face: FontFace, em_size: f32, locale: &str) -> Result<Self> {
+        let style = TextStyle {
+            face,
+            em_size,
+            locale: locale.into(),
+            typography: Default::default(),
+            underline: false,
+            strikethrough: false,
+            effect: None,
+            inline_object: None,
+        };
+        style.validate()?;
+        Ok(Self {
+            style,
+            collection: Default::default(),
+            rtl: false,
+            alignment: Default::default(),
+            paragraph_alignment: Default::default(),
+            wrapping: Default::default(),
+            tab_stop: 4. * em_size,
+            trimming: None,
+            measuring_mode: Default::default(),
+            number_substitution: Default::default(),
+        })
+    }
+}
+impl Factory {
+    pub fn text_format(
+        &self,
+        family: &str,
+        attributes: FontAttributes,
+        em_size: f32,
+        locale: &str,
+    ) -> Result<TextFormat> {
+        let collection = self.system_collection();
+        let face = collection.face(family, attributes).or_else(|_| {
+            collection
+                .fallback(locale)
+                .next()
+                .cloned()
+                .ok_or(Error::NO_FONT)
+        })?;
+        Ok(TextFormat {
+            collection,
+            ..TextFormat::new(face, em_size, locale)?
+        })
+    }
+    pub fn text_layout(
+        &self,
+        text: &[u16],
+        format: &TextFormat,
+        width: f32,
+        height: f32,
+    ) -> Result<TextLayout> {
+        TextLayout::new(self.text_analyzer(), text, format, width, height)
+    }
+}
+#[derive(Clone, Debug)]
+pub struct LineMetrics {
+    pub range: Range<usize>,
+    pub trailing_whitespace_length: usize,
+    pub newline_length: usize,
+    pub left: f32,
+    pub top: f32,
+    pub width: f32,
+    pub width_including_trailing_whitespace: f32,
+    pub baseline: f32,
+    pub height: f32,
+    pub trimmed: bool,
+}
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct TextMetrics {
+    pub width: f32,
+    pub width_including_trailing_whitespace: f32,
+    pub height: f32,
+    pub line_count: usize,
+}
+#[derive(Clone)]
+struct Interval {
+    range: Range<usize>,
+    style: Rc<TextStyle>,
+}
+#[derive(Clone)]
+struct Placed {
+    metrics: LineMetrics,
+    line: Rc<Line>,
+}
+#[derive(Clone)]
+pub struct TextLayout {
+    analyzer: TextAnalyzer,
+    text: Rc<[u16]>,
+    format: TextFormat,
+    width: f32,
+    height: f32,
+    styles: Vec<Interval>,
+    paragraphs: Vec<Rc<Paragraph>>,
+    lines: Vec<Placed>,
+    metrics: TextMetrics,
+}
+
+impl TextLayout {
+    fn new(
+        analyzer: TextAnalyzer,
+        text: &[u16],
+        format: &TextFormat,
+        width: f32,
+        height: f32,
+    ) -> Result<Self> {
+        format.style.validate()?;
+        if ![width, height]
+            .into_iter()
+            .all(|d| d.is_finite() && d >= 0.)
+            || !format.tab_stop.is_finite()
+            || format.tab_stop <= 0.
+            || format.trimming.is_some_and(|s| !s.sign().valid())
+        {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        let mut layout = Self {
+            analyzer,
+            text: text.into(),
+            format: format.clone(),
+            width,
+            height,
+            styles: vec![Interval {
+                range: 0..text.len(),
+                style: Rc::new(format.style.clone()),
+            }],
+            paragraphs: Vec::new(),
+            lines: Vec::new(),
+            metrics: TextMetrics::default(),
+        };
+        let mut start = 0;
+        let mut i = 0;
+        while i < text.len() {
+            let unit = text[i];
+            i += 1;
+            if matches!(unit, 10..=13 | 0x85 | 0x2028 | 0x2029) {
+                if unit == 13 && text.get(i) == Some(&10) {
+                    i += 1;
+                }
+                layout.paragraphs.push(Rc::new(layout.prepare(start..i)?));
+                start = i;
+            }
+        }
+        layout
+            .paragraphs
+            .push(Rc::new(layout.prepare(start..text.len())?));
+        layout.position();
+        Ok(layout)
+    }
+    pub fn text(&self) -> &[u16] {
+        &self.text
+    }
+    pub fn metrics(&self) -> TextMetrics {
+        self.metrics
+    }
+    pub fn lines(&self) -> impl ExactSizeIterator<Item = &LineMetrics> {
+        self.lines.iter().map(|l| &l.metrics)
+    }
+    fn interval(&self, position: usize) -> &Interval {
+        &self.styles[self
+            .styles
+            .partition_point(|i| i.range.end <= position)
+            .min(self.styles.len() - 1)]
+    }
+    pub fn style_at(&self, position: usize) -> Result<(&TextStyle, Range<usize>)> {
+        if position > self.text.len() {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        let interval = self.interval(position);
+        Ok((&interval.style, interval.range.clone()))
+    }
+    pub fn set_style(&mut self, range: Range<usize>, style: TextStyle) -> Result<()> {
+        if range.start > range.end || range.end > self.text.len() {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        style.validate()?;
+        if range.is_empty() {
+            return Ok(());
+        }
+        let mut next = self.clone();
+        let first = self.styles.partition_point(|s| s.range.end <= range.start);
+        let end = self.styles.partition_point(|s| s.range.start < range.end);
+        let old_first = &self.styles[first];
+        let old_last = &self.styles[end - 1];
+        let mut replacement = Vec::with_capacity(3);
+        if old_first.range.start < range.start {
+            replacement.push(Interval {
+                range: old_first.range.start..range.start,
+                style: old_first.style.clone(),
+            });
+        }
+        replacement.push(Interval {
+            range: range.clone(),
+            style: Rc::new(style),
+        });
+        if old_last.range.end > range.end {
+            replacement.push(Interval {
+                range: range.end..old_last.range.end,
+                style: old_last.style.clone(),
+            });
+        }
+        next.styles.splice(first..end, replacement);
+        let begin = next
+            .paragraphs
+            .partition_point(|p| p.range.end <= range.start);
+        for i in begin..next.paragraphs.len() {
+            let p = next.paragraphs[i].range.clone();
+            if p.start >= range.end {
+                break;
+            }
+            next.paragraphs[i] = Rc::new(next.prepare(p)?);
+        }
+        next.position();
+        *self = next;
+        Ok(())
+    }
+    pub fn draw(&self, origin: [f32; 2], renderer: &mut impl TextRenderer) -> Result<()> {
+        if !origin.into_iter().all(f32::is_finite) {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        let dpi = renderer.pixels_per_dip()?;
+        if dpi.is_some_and(|v| !v.is_finite() || v <= 0.) {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        for placed in &self.lines {
+            let metrics = &placed.metrics;
+            let top = origin[1] + metrics.top;
+            let baseline = top + metrics.baseline;
+            let y = dpi.map_or(baseline, |d| (baseline * d).round() / d);
+            for span in &placed.line.spans {
+                let x = origin[0] + metrics.left + span.left;
+                let style = &span.style;
+                if let Some(object) = span.inline {
+                    renderer.draw_inline_object([x, y - object.baseline], &object, style.effect)?;
+                } else if let Some(run) = &span.run {
+                    renderer.draw_glyph_run(
+                        [
+                            if run.bidi_level & 1 == 0 {
+                                x
+                            } else {
+                                x + span.width
+                            },
+                            y,
+                        ],
+                        run,
+                        &RunDescription {
+                            text: &self.text[span.range.clone()],
+                            text_position: span.range.start,
+                            cluster_map: &span.map,
+                            locale: &style.locale,
+                            effect: style.effect,
+                            measuring_mode: self.format.measuring_mode,
+                        },
+                    )?;
+                    let design = run.face.metrics();
+                    let scale = run.em_size / f32::from(design.units_per_em);
+                    for (strike, enabled, decoration) in [
+                        (false, style.underline, design.underline),
+                        (true, style.strikethrough, design.strikeout),
+                    ] {
+                        if enabled {
+                            let offset = decoration.map_or(
+                                if strike {
+                                    -run.em_size * 0.3
+                                } else {
+                                    run.em_size * 0.1
+                                },
+                                |d| -d.offset * scale,
+                            );
+                            let thickness =
+                                decoration.map_or(run.em_size / 16., |d| d.thickness * scale);
+                            renderer.draw_decoration(
+                                [x, y],
+                                &Decoration {
+                                    width: span.width,
+                                    offset,
+                                    thickness,
+                                    strikethrough: strike,
+                                    effect: style.effect,
+                                },
+                            )?;
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests;

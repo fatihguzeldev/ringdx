@@ -13,6 +13,12 @@ pub use analysis::{
     GlyphProperties, MeasuringMode, NumberSubstitution, RunOptions, Script, ShapedRun,
     TextAnalyzer, TextCluster, Typography, analyze_text,
 };
+mod draw;
+pub use draw::{Decoration, InlineObject, RunDescription, TextRenderer};
+mod layout;
+pub use layout::{
+    Alignment, Hit, LineMetrics, TextFormat, TextLayout, TextMetrics, TextStyle, Trimming, Wrapping,
+};
 mod face;
 mod raster;
 pub use face::{FontFace, FontFile, FontFragment};

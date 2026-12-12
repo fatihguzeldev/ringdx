@@ -1,0 +1,435 @@
+use super::*;
+use unicode_bidi::{Level, utf16::BidiInfo};
+
+pub(super) struct Paragraph {
+    pub range: Range<usize>,
+    lines: Vec<Rc<Line>>,
+    pieces: Vec<Piece>,
+}
+struct Source {
+    style: Rc<TextStyle>,
+    shaped: Option<ShapedRun>,
+}
+#[derive(Clone)]
+struct Piece {
+    source: Rc<Source>,
+    range: Range<usize>,
+    glyphs: Range<usize>,
+    width: f32,
+    level: u8,
+    whitespace: bool,
+    break_after: bool,
+    tab: bool,
+    newline: bool,
+    inline: Option<InlineObject>,
+    trimmed: bool,
+}
+pub(super) struct Span {
+    pub style: Rc<TextStyle>,
+    pub range: Range<usize>,
+    pub left: f32,
+    pub width: f32,
+    pub run: Option<GlyphRun>,
+    pub map: Vec<u32>,
+    pub inline: Option<InlineObject>,
+}
+pub(super) struct Line {
+    pieces: Range<usize>,
+    metrics: LineMetrics,
+    pub spans: Vec<Span>,
+    pub hits: Vec<Hit>,
+    pub logical: Vec<usize>,
+}
+
+struct Group<'a> {
+    info: &'a TextCluster,
+    style: Rc<TextStyle>,
+    face: FontFace,
+}
+impl Group<'_> {
+    fn separate(&self) -> bool {
+        self.info.hard_break || self.info.tab || self.style.inline_object.is_some()
+    }
+    fn joins(&self, next: &Self) -> bool {
+        !self.separate()
+            && !next.separate()
+            && self.info.script == next.info.script
+            && self.info.bidi_level == next.info.bidi_level
+            && Rc::ptr_eq(&self.style, &next.style)
+            && self.face.same_object(&next.face)
+    }
+}
+
+impl TextLayout {
+    fn itemize(&self, range: Range<usize>) -> Result<Vec<Piece>> {
+        let offset = range.start;
+        let mut text = self.text[range].to_vec();
+        self.format.number_substitution.apply(
+            &mut text,
+            &self.format.style.locale,
+            self.format.rtl,
+        )?;
+        let clusters = analyze_text(&text, self.format.rtl);
+        let groups = clusters
+            .iter()
+            .map(|info| {
+                let style = self.interval(offset + info.range.start).style.clone();
+                let face = self.format.collection.resolve(
+                    &style.face,
+                    &style.locale,
+                    &text[info.range.clone()],
+                );
+                Group { info, style, face }
+            })
+            .collect::<Vec<_>>();
+        let mut pieces = Vec::with_capacity(groups.len());
+        let mut i = 0;
+        while i < groups.len() {
+            let g = &groups[i];
+            let mut end = i + 1;
+            while end < groups.len() && g.joins(&groups[end]) {
+                end += 1;
+            }
+            let start = g.info.range.start;
+            let finish = groups[end - 1].info.range.end;
+            let level = g.info.bidi_level;
+            let style = g.style.clone();
+            let shaped = if g.separate() {
+                None
+            } else {
+                Some(self.analyzer.shape(
+                    &g.face,
+                    &text[start..finish],
+                    RunOptions {
+                        em_size: style.em_size,
+                        locale: &style.locale,
+                        typography: &style.typography,
+                        script: g.info.script,
+                        bidi_level: level,
+                        measuring_mode: self.format.measuring_mode,
+                    },
+                )?)
+            };
+            let source = Rc::new(Source {
+                style: style.clone(),
+                shaped,
+            });
+            while i < end {
+                let current = &clusters[i];
+                let mut j = i + 1;
+                let mut glyphs = 0..0;
+                let mut width = style.inline_object.map_or(0., |o| o.width);
+                if let Some(shaped) = &source.shaped {
+                    let base = shaped.cluster_map[current.range.start - start];
+                    while j < end && shaped.cluster_map[clusters[j].range.start - start] == base {
+                        j += 1;
+                    }
+                    let stop = if j == end {
+                        shaped.run.glyphs.len()
+                    } else {
+                        shaped.cluster_map[clusters[j].range.start - start] as usize
+                    };
+                    glyphs = base as usize..stop;
+                    width = shaped.run.glyphs[glyphs.clone()]
+                        .iter()
+                        .map(|g| g.advance)
+                        .sum();
+                }
+                let tail = &clusters[j - 1];
+                pieces.push(Piece {
+                    source: source.clone(),
+                    range: offset + current.range.start..offset + tail.range.end,
+                    glyphs,
+                    width,
+                    level,
+                    whitespace: current.whitespace,
+                    break_after: tail.break_after,
+                    tab: current.tab,
+                    newline: current.hard_break,
+                    inline: style.inline_object,
+                    trimmed: false,
+                });
+                i = j;
+            }
+        }
+        Ok(pieces)
+    }
+
+    pub(super) fn prepare(&self, range: Range<usize>) -> Result<Paragraph> {
+        let mut pieces = self.itemize(range.clone())?;
+        let mut lines = Vec::new();
+        let mode = self.format.wrapping;
+        let mut start = 0;
+        loop {
+            let mut width = 0.;
+            let mut end = start;
+            let mut legal = start;
+            while end < pieces.len() {
+                let piece = &mut pieces[end];
+                if piece.tab {
+                    piece.width = self.format.tab_stop - width % self.format.tab_stop;
+                }
+                let next = width + piece.width;
+                if mode != Wrapping::NoWrap && next > self.width && end > start && !piece.whitespace
+                {
+                    if legal > start {
+                        end = legal;
+                        break;
+                    }
+                    if mode != Wrapping::WholeWord {
+                        break;
+                    }
+                }
+                width = next;
+                end += 1;
+                if piece.break_after || mode == Wrapping::Character {
+                    legal = end;
+                }
+            }
+            let slice = &pieces[start..end];
+            lines.push(Rc::new(self.line(slice, start..end, range.start, None)));
+            if end == pieces.len() {
+                break;
+            }
+            start = end;
+        }
+        Ok(Paragraph {
+            range,
+            lines,
+            pieces,
+        })
+    }
+
+    fn line(
+        &self,
+        raw: &[Piece],
+        indices: Range<usize>,
+        empty: usize,
+        hidden: Option<usize>,
+    ) -> Line {
+        let mut pieces = raw.to_vec();
+        let mut total = pieces.iter().map(|p| p.width).sum::<f32>();
+        let mut trimmed = false;
+        if let Some(trim) = self.format.trimming
+            && (hidden.is_some() || total > self.width)
+            && let Some(last) = raw.last()
+        {
+            let sign = trim.sign();
+            while let Some(end) = pieces.last() {
+                if !end.newline
+                    && total + sign.width <= self.width
+                    && (!matches!(trim, Trimming::Word(_)) || end.break_after)
+                {
+                    break;
+                }
+                total -= end.width;
+                pieces.pop();
+            }
+            let start = pieces.last().map_or(raw[0].range.start, |p| p.range.end);
+            let mut mark = last.clone();
+            mark.range = start..hidden.unwrap_or(last.range.end);
+            mark.inline = Some(sign);
+            mark.width = sign.width;
+            mark.newline = false;
+            mark.whitespace = false;
+            mark.trimmed = true;
+            mark.level = u8::from(self.format.rtl);
+            total += sign.width;
+            pieces.push(mark);
+            trimmed = true;
+        }
+        let range = pieces.first().map_or(empty..empty, |p| {
+            p.range.start..pieces.last().unwrap().range.end
+        });
+        let newline_length = pieces
+            .last()
+            .filter(|p| p.newline)
+            .map_or(0, |p| p.range.len());
+        let mut trailing_whitespace_length = 0;
+        let mut width = total;
+        for piece in pieces.iter_mut().rev().take_while(|p| p.whitespace) {
+            trailing_whitespace_length += piece.range.len();
+            width -= piece.width;
+            piece.level = u8::from(self.format.rtl);
+        }
+        let mut baseline = 0f32;
+        let mut descender = 0f32;
+        let include = |face: &FontFace, em: f32| {
+            let m = face.metrics();
+            let scale = em / f32::from(m.units_per_em);
+            (m.ascent * scale, (-m.descent + m.leading).max(0.) * scale)
+        };
+        if pieces.is_empty() {
+            let style = &self.format.style;
+            (baseline, descender) = include(&style.face, style.em_size);
+        }
+        for piece in &pieces {
+            let source = &piece.source;
+            let (a, d) = if let Some(o) = piece.inline {
+                (o.baseline, o.height - o.baseline)
+            } else {
+                let face = source
+                    .shaped
+                    .as_ref()
+                    .map_or(&source.style.face, |s| &s.run.face);
+                include(face, source.style.em_size)
+            };
+            baseline = baseline.max(a);
+            descender = descender.max(d);
+        }
+        let height = baseline + descender;
+        let remaining = self.width - width;
+        let left = match (self.format.alignment, self.format.rtl) {
+            (Alignment::Center, _) => remaining * 0.5,
+            (Alignment::Leading, true) | (Alignment::Trailing, false) => remaining,
+            _ => 0.,
+        } - if self.format.rtl { total - width } else { 0. };
+        let metrics = LineMetrics {
+            range,
+            newline_length,
+            trailing_whitespace_length,
+            width: width.max(0.),
+            width_including_trailing_whitespace: total,
+            baseline,
+            height,
+            left,
+            top: 0.,
+            trimmed,
+        };
+        let levels = pieces
+            .iter()
+            .map(|p| Level::new(p.level).unwrap())
+            .collect::<Vec<_>>();
+        let visual = BidiInfo::reorder_visual(&levels);
+        let mut hits = Vec::with_capacity(pieces.len());
+        let mut logical = vec![0; pieces.len()];
+        let mut spans = Vec::new();
+        let mut x = 0.;
+        for (i, &index) in visual.iter().enumerate() {
+            let piece = &pieces[index];
+            hits.push(Hit {
+                range: piece.range.clone(),
+                left: x,
+                top: 0.,
+                width: piece.width,
+                height,
+                bidi_level: piece.level,
+                inline: piece.inline.is_some(),
+                trimmed: piece.trimmed,
+            });
+            logical[index] = i;
+            x += piece.width;
+        }
+        let mut i = 0;
+        while i < visual.len() {
+            let first = &pieces[visual[i]];
+            let mut end = i + 1;
+            while end < visual.len()
+                && first.inline.is_none()
+                && pieces[visual[end]].inline.is_none()
+                && Rc::ptr_eq(&first.source, &pieces[visual[end]].source)
+                && pieces[visual[end]].level == first.level
+            {
+                end += 1;
+            }
+            let last = visual[end - 1];
+            let group = &pieces[visual[i].min(last)..=visual[i].max(last)];
+            let left = hits[i].left;
+            let width = hits[end - 1].left + hits[end - 1].width - left;
+            let range = group[0].range.start..group.last().unwrap().range.end;
+            let mut map = Vec::new();
+            let run = first
+                .source
+                .shaped
+                .as_ref()
+                .filter(|_| first.inline.is_none())
+                .map(|shaped| {
+                    let glyphs = group[0].glyphs.start..group.last().unwrap().glyphs.end;
+                    map.reserve(range.len());
+                    for piece in group {
+                        map.extend(std::iter::repeat_n(
+                            (piece.glyphs.start - glyphs.start) as u32,
+                            piece.range.len(),
+                        ));
+                    }
+                    GlyphRun {
+                        face: shaped.run.face.clone(),
+                        glyphs: shaped.run.glyphs[glyphs].to_vec(),
+                        em_size: shaped.run.em_size,
+                        bidi_level: first.level,
+                        sideways: false,
+                    }
+                });
+            spans.push(Span {
+                run,
+                inline: first.inline,
+                map,
+                left,
+                width,
+                range,
+                style: first.source.style.clone(),
+            });
+            i = end;
+        }
+        Line {
+            metrics,
+            pieces: indices,
+            spans,
+            hits,
+            logical,
+        }
+    }
+
+    pub(super) fn position(&mut self) {
+        let mut lines: Vec<Placed> = Vec::new();
+        let mut total = 0.;
+        let mut iter = self
+            .paragraphs
+            .iter()
+            .flat_map(|p| p.lines.iter().map(move |l| (p, l)))
+            .peekable();
+        while let Some((paragraph, line)) = iter.next() {
+            let next = total + line.metrics.height;
+            let hide = self.format.trimming.is_some()
+                && iter
+                    .peek()
+                    .is_some_and(|(_, l)| next + l.metrics.height > self.height);
+            let line = if hide {
+                Rc::new(self.line(
+                    &paragraph.pieces[line.pieces.clone()],
+                    line.pieces.clone(),
+                    paragraph.range.start,
+                    Some(self.text.len()),
+                ))
+            } else {
+                line.clone()
+            };
+            let mut metrics = line.metrics.clone();
+            metrics.top = total;
+            total += metrics.height;
+            lines.push(Placed { metrics, line });
+            if hide {
+                break;
+            }
+        }
+        let shift = match self.format.paragraph_alignment {
+            Alignment::Leading => 0.,
+            Alignment::Trailing => self.height - total,
+            Alignment::Center => (self.height - total) * 0.5,
+        };
+        let mut metrics = TextMetrics {
+            height: total,
+            line_count: lines.len(),
+            ..Default::default()
+        };
+        for placed in &mut lines {
+            placed.metrics.top += shift;
+            metrics.width = metrics.width.max(placed.metrics.width);
+            metrics.width_including_trailing_whitespace = metrics
+                .width_including_trailing_whitespace
+                .max(placed.metrics.width_including_trailing_whitespace);
+        }
+        self.metrics = metrics;
+        self.lines = lines;
+    }
+}

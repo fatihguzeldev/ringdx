@@ -1,0 +1,179 @@
+use super::*;
+use font_test_data::{NOTOSERIF_AUTOHINT_SHAPING, TOFU, VAZIRMATN_VAR};
+fn setup() -> (Factory, TextFormat) {
+    let system = Factories::default();
+    let mut fallback = Font::new("Fallback", FontFace::from_bytes(TOFU, 0).unwrap()).unwrap();
+    fallback.fallback.push(("en-US".into(), 0));
+    let primary = Font::new(
+        "Primary",
+        FontFace::from_bytes(NOTOSERIF_AUTOHINT_SHAPING, 0).unwrap(),
+    )
+    .unwrap();
+    system.refresh(FontCollection::new(vec![primary, fallback]).unwrap());
+    let factory = system
+        .create_factory(FactoryType::Shared, &FACTORY_IID)
+        .unwrap();
+    let format = factory
+        .text_format("Primary", Default::default(), 16., "en-US")
+        .unwrap();
+    (factory, format)
+}
+fn utf16(s: &str) -> Vec<u16> {
+    s.encode_utf16().collect()
+}
+#[test]
+fn logical_hits_respect_ligatures_surrogates_and_visual_order() {
+    let (factory, format) = setup();
+    let text = utf16("Hfi🙂אב\r\n");
+    let layout = factory.text_layout(&text, &format, 1000., 1000.).unwrap();
+    assert_eq!(layout.lines().len(), 2);
+    assert_eq!(layout.lines().next().unwrap().newline_length, 2);
+    assert_eq!(layout.lines().last().unwrap().range, text.len()..text.len());
+    let (a, h) = layout.hit_test_position(1, false).unwrap();
+    let (b, other) = layout.hit_test_position(2, true).unwrap();
+    assert_eq!(h.range, 1..3);
+    assert_eq!(h, other);
+    assert!(b[0] > a[0]);
+    assert_eq!(layout.hit_test_position(4, false).unwrap().1.range, 3..5);
+    let (lead, rtl) = layout.hit_test_position(5, false).unwrap();
+    let (tail, _) = layout.hit_test_position(5, true).unwrap();
+    assert!(lead[0] > tail[0]);
+    assert_eq!(
+        layout
+            .hit_test_point([tail[0] + rtl.width * 0.1, rtl.top + 1.])
+            .unwrap(),
+        (rtl, true, true)
+    );
+    let mut required = 0;
+    assert_eq!(
+        layout.write_hits(0..7, &mut [], &mut required),
+        Err(Error::INSUFFICIENT_BUFFER)
+    );
+    assert_eq!(required, 2);
+    assert_eq!(
+        layout.hit_test_position(text.len(), false).unwrap().1.range,
+        text.len()..text.len()
+    );
+}
+#[derive(Default)]
+struct Sink {
+    calls: Vec<&'static str>,
+    fail: bool,
+}
+impl TextRenderer for Sink {
+    fn pixels_per_dip(&mut self) -> Result<Option<f32>> {
+        self.calls.push("snap");
+        Ok(Some(2.))
+    }
+    fn draw_glyph_run(
+        &mut self,
+        baseline: [f32; 2],
+        run: &GlyphRun,
+        desc: &RunDescription<'_>,
+    ) -> Result<()> {
+        assert_eq!((baseline[1] * 2.).fract(), 0.);
+        assert_eq!(desc.text.len(), desc.cluster_map.len());
+        assert!(!run.glyphs.is_empty());
+        self.calls.push("glyphs");
+        if self.fail {
+            return Err(Error::FILE_NOT_FOUND);
+        }
+        Ok(())
+    }
+    fn draw_decoration(&mut self, _: [f32; 2], d: &Decoration) -> Result<()> {
+        self.calls.push(if d.strikethrough {
+            "strike"
+        } else {
+            "underline"
+        });
+        Ok(())
+    }
+    fn draw_inline_object(
+        &mut self,
+        _: [f32; 2],
+        object: &InlineObject,
+        _: Option<u64>,
+    ) -> Result<()> {
+        assert_eq!(object.id, 5);
+        self.calls.push("inline");
+        Ok(())
+    }
+}
+const SIGN: InlineObject = InlineObject {
+    id: 5,
+    width: 6.,
+    height: 8.,
+    baseline: 6.,
+};
+#[test]
+fn range_edits_preserve_unaffected_paragraphs_and_snapshot_drawing() {
+    let (factory, mut format) = setup();
+    format.style.underline = true;
+    format.style.strikethrough = true;
+    let text = utf16("Hfi\nH");
+    let mut layout = factory.text_layout(&text, &format, 200., 100.).unwrap();
+    let old = layout.clone();
+    let mut style = format.style.clone();
+    style.inline_object = Some(SIGN);
+    assert!(layout.set_style(4..20, style.clone()).is_err());
+    layout.set_style(4..5, style).unwrap();
+    assert!(Rc::ptr_eq(&layout.paragraphs[0], &old.paragraphs[0]));
+    assert!(!Rc::ptr_eq(&layout.paragraphs[1], &old.paragraphs[1]));
+    let mut sink = Sink::default();
+    layout.draw([0., 0.], &mut sink).unwrap();
+    assert_eq!(
+        sink.calls,
+        ["snap", "glyphs", "underline", "strike", "inline"]
+    );
+    sink.calls.clear();
+    sink.fail = true;
+    assert_eq!(old.draw([0., 0.], &mut sink), Err(Error::FILE_NOT_FOUND));
+    assert_eq!(sink.calls, ["snap", "glyphs"]);
+}
+#[test]
+fn trim_sign_remembers_the_omitted_range_and_restores_after_font_refresh() {
+    let system = Factories::default();
+    let factory = system
+        .create_factory(FactoryType::Shared, &FACTORY_IID)
+        .unwrap();
+    let primary = Font::new("A", FontFace::from_bytes(VAZIRMATN_VAR, 0).unwrap()).unwrap();
+    system.refresh(FontCollection::new(vec![primary]).unwrap());
+    let mut format = factory
+        .text_format("missing", Default::default(), 20., "tr-TR")
+        .unwrap();
+    format.wrapping = Wrapping::NoWrap;
+    format.trimming = Some(Trimming::Character(SIGN));
+    let text = utf16("AAAAAAAAAAAAA");
+    let layout = factory.text_layout(&text, &format, 55., 100.).unwrap();
+    let sign = layout.hit_test_position(text.len() - 1, false).unwrap().1;
+    assert!(sign.trimmed && sign.inline && sign.range.end == text.len());
+    assert!(layout.metrics().width <= 55.);
+    system.refresh(FontCollection::default());
+    let mut sink = Sink::default();
+    layout.draw([0., 0.], &mut sink).unwrap();
+    assert_eq!(sink.calls, ["snap", "glyphs", "inline"]);
+    assert_eq!(
+        factory
+            .text_format("A", Default::default(), 16., "en")
+            .unwrap_err(),
+        Error::NO_FONT
+    );
+}
+#[test]
+fn tabs_whitespace_and_wrapping_follow_cluster_boundaries() {
+    let (factory, mut format) = setup();
+    format.tab_stop = 50.;
+    let text = utf16("H\tH  ");
+    let layout = factory.text_layout(&text, &format, 1000., 1000.).unwrap();
+    let line = layout.lines().next().unwrap();
+    assert_eq!(layout.hit_test_position(2, false).unwrap().0[0], 50.);
+    assert_eq!(line.trailing_whitespace_length, 2);
+    assert!(line.width < line.width_including_trailing_whitespace);
+    let wrapped = factory
+        .text_layout(&utf16("fifi"), &format, 0., 100.)
+        .unwrap();
+    assert_eq!(
+        wrapped.lines().map(|l| l.range.clone()).collect::<Vec<_>>(),
+        [0..2, 2..4]
+    );
+}

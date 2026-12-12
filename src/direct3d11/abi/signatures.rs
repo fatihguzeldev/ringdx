@@ -640,7 +640,7 @@ impl Interface {
                     ]
                 }
             }
-            Self::CommandSignature12 => &[],
+            Self::CommandSignature12 | Self::QueryHeap12 => &[],
             Self::DescriptorHeap12 => {
                 const {
                     &[

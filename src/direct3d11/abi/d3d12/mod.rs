@@ -28,6 +28,7 @@ pub(super) struct Bindings {
 #[derive(Clone)]
 pub(super) enum Object {
     Descriptors(Rc<Child<descriptors::Descriptors>>),
+    QueryHeap(Rc<Child<api::QueryHeap>>),
     Device(api::Device),
     Queue(api::CommandQueue),
     Fence(Rc<api::Fence>),
@@ -49,6 +50,7 @@ impl Object {
             Self::List(_) => Interface::GraphicsCommandList12,
             Self::Signature(_) => Interface::CommandSignature12,
             Self::Descriptors(_) => Interface::DescriptorHeap12,
+            Self::QueryHeap(_) => Interface::QueryHeap12,
             Self::Device(_) => Interface::Device12_1,
             Self::Queue(_) => Interface::CommandQueue12,
             Self::Fence(_) => Interface::Fence12_1,
@@ -59,6 +61,7 @@ impl Object {
     pub(super) fn native_owner(&self) -> (usize, WeakNative) {
         match self {
             Self::Descriptors(h) => (0, super::weak_native(h)),
+            Self::QueryHeap(h) => (0, super::weak_native(h)),
             Self::Device(d) => (0, d.weak_native()),
             Self::Queue(q) => (0, q.weak_native()),
             Self::Fence(f) => (0, super::weak_native(f)),
@@ -80,6 +83,7 @@ impl Object {
             Self::List(l) => l.device.clone(),
             Self::Signature(s) => s.device.clone(),
             Self::Descriptors(h) => h.device.clone(),
+            Self::QueryHeap(h) => h.device.clone(),
             Self::Device(d) => d.clone(),
             Self::Queue(q) => q.device().clone(),
             Self::Fence(f) => f.device().clone(),
@@ -228,9 +232,11 @@ impl Process {
             }
             Object::Descriptors(h) => h.value.get(host, slot, args[0]),
             Object::Allocator(a) if slot == 8 => a.value.reset().map(|()| 0).map_err(Into::into),
-            Object::Allocator(_) | Object::Signature(_) | Object::Root(_) | Object::Pipeline(_) => {
-                Err(Error::UNSUPPORTED)
-            }
+            Object::Allocator(_)
+            | Object::Signature(_)
+            | Object::Root(_)
+            | Object::Pipeline(_)
+            | Object::QueryHeap(_) => Err(Error::UNSUPPORTED),
             Object::List(list) => self.command_list12(host, &list, slot, args),
             Object::Device(device) if slot == 45 => {
                 if let Some(wait) = self.multiple_fences(host, &device, args)? {
@@ -329,7 +335,7 @@ impl Process {
             }
             10 => self.create_graphics12(host, d, args),
             11 | 16 => self.create_compute12(host, d, slot, args),
-            9 | 12 | 41 => self.create_commands(host, d, slot, args),
+            9 | 12 | 39 | 41 => self.create_commands(host, d, slot, args),
             13 => features::check(host, &d, args),
             14 | 15 | 17..=24 => self.descriptors12(host, d, slot, args),
             27 => self.committed_resource(host, &d, args),
@@ -399,6 +405,11 @@ impl Process {
                     q.wait(&f, args[1])?;
                 }
                 q.device().submit(renderer)?;
+                Ok(0)
+            }
+            16 if q.kind() != api::QueueType::Copy => {
+                let ticks = renderer.timestamp_frequency().ok_or(Error::UNSUPPORTED)?;
+                memory::bytes(host, args[0], &ticks.to_le_bytes())?;
                 Ok(0)
             }
             18 => {

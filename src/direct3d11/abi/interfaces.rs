@@ -104,6 +104,7 @@ interfaces! {
     CommandAllocator12 = ("ID3D12CommandAllocator", 0x6102dee4_af59_4b09_b999_b44d73f09b24, 9, Pageable12),
     CommandList12 = ("ID3D12CommandList", 0x7116d91c_e7e4_47ce_b8c6_ec8168f437e5, 9, DeviceChild12),
     GraphicsCommandList12 = ("ID3D12GraphicsCommandList", 0x5b160d0f_ac1b_4185_8ba8_b3ae42a5a455, 60, CommandList12),
+    QueryHeap12 = ("ID3D12QueryHeap", 0x0d9658ae_ed45_469e_a61d_970ec583cab4, 8, Pageable12),
     CommandSignature12 = ("ID3D12CommandSignature", 0xc36a797c_ec80_4f0a_8985_a7b2475082d1, 8, Pageable12),
     DescriptorHeap12 = ("ID3D12DescriptorHeap", 0x8efb471d_616c_4f49_90f7_127bb763fa51, 11, Pageable12),
     Heap12 = ("ID3D12Heap", 0x6b3b2502_6e51_45b3_90ee_9884265e8df3, 9, Pageable12),

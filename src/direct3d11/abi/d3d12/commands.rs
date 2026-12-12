@@ -67,6 +67,20 @@ impl Process {
                     4,
                 )
             }
+            39 => {
+                let desc = memory::read::<12>(h, a[0])?;
+                let kind = match memory::at_u32(&desc, 0) {
+                    0 => api::QueryHeapType::Occlusion,
+                    1 => api::QueryHeapType::Timestamp,
+                    2 => api::QueryHeapType::PipelineStatistics,
+                    3 => api::QueryHeapType::StreamOutput,
+                    4 | 5 | 7 | 8 => return Err(Error::UNSUPPORTED),
+                    _ => return Err(Error::INVALID_ARGUMENT),
+                };
+                let heap =
+                    d.create_query_heap(kind, memory::at_u32(&desc, 4), memory::at_u32(&desc, 8))?;
+                (Object::QueryHeap(Child::new(d, heap)), 1)
+            }
             41 => {
                 if a[1] != 0 {
                     return Err(Error::UNSUPPORTED);
@@ -214,6 +228,14 @@ impl Process {
                 state.inherit_bundle(&bundle.state);
             }
             46..=48 => self.output_merger12(h, list, slot, a)?,
+            52..=55 => {
+                if let Err(error) = self.query12(h, list, slot, a) {
+                    if error == super::super::POINTER {
+                        return Err(error);
+                    }
+                    list.defer_error(api::Error(error.0));
+                }
+            }
             59 => {
                 let Object::Signature(sig) =
                     self.explicit_object(h, a[0], Interface::CommandSignature12)?
@@ -242,6 +264,47 @@ impl Process {
             _ => return Err(Error::UNSUPPORTED),
         }
         Ok(0)
+    }
+
+    fn query12(
+        &self,
+        h: &impl Host,
+        list: &mut api::CommandList,
+        slot: u32,
+        a: Arguments<'_>,
+    ) -> Result<()> {
+        if slot == 55 {
+            let source = (a[0] != 0).then(|| self.buffer12(h, a[0])).transpose()?;
+            if a.u32(2) > 1 {
+                return Err(Error::INVALID_ARGUMENT);
+            }
+            list.set_predication(source.as_ref(), narrow(a[1])?, a.u32(2) == 1);
+            return Ok(());
+        }
+        let Object::QueryHeap(heap) = self.explicit_object(h, a[0], Interface::QueryHeap12)? else {
+            return Err(Error::INVALID_ARGUMENT);
+        };
+        let ty = match a.u32(1) {
+            0 => api::QueryType::Occlusion,
+            1 => api::QueryType::BinaryOcclusion,
+            2 => api::QueryType::Timestamp,
+            3 => api::QueryType::PipelineStatistics,
+            n @ 4..=7 => api::QueryType::StreamOutput((n - 4) as u8),
+            _ => return Err(Error::INVALID_ARGUMENT),
+        };
+        match slot {
+            52 => list.begin_query(&heap.value, ty, a.u32(2)),
+            53 => list.end_query(&heap.value, ty, a.u32(2)),
+            54 => list.resolve_query_data(
+                &heap.value,
+                ty,
+                interval(a.u32(2), a.u32(3))?,
+                &self.buffer12(h, a[4])?,
+                narrow(a[5])?,
+            ),
+            _ => unreachable!(),
+        }
+        Ok(())
     }
 
     fn record_barriers(

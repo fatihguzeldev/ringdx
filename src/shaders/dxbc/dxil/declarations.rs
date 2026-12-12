@@ -6,6 +6,21 @@ pub(super) struct Signatures {
     pub output: Vec<Input>,
 }
 
+fn structure_stride(md: &Metadata<'_>, layout: u64, at: usize) -> Result<u32> {
+    if let [tag, stride] = *md.node(layout)?
+        && md.number(tag)? == 1
+    {
+        let stride = md.number(stride)?;
+        if (4..=2048).contains(&stride) && stride.is_multiple_of(4) {
+            return Ok(stride);
+        }
+    }
+    Err(ShaderError::invalid(
+        at,
+        "invalid DXIL structured buffer stride",
+    ))
+}
+
 pub(super) fn declarations(
     words: &mut Vec<u32>,
     parts: &Parts<'_>,
@@ -140,6 +155,21 @@ pub(super) fn declarations(
                     {
                         (157, 0x1e000, None)
                     }
+                    (0, 12, [samples, layout]) if md.number(*samples)? == 0 => {
+                        (162, 0x7000, Some(structure_stride(md, *layout, at)?))
+                    }
+                    (1, 12, [coherent, counter, rov, layout])
+                        if md.number(*coherent)? == 0
+                            && md.number(*rov)? == 0
+                            && md.number(*counter)? <= 1 =>
+                    {
+                        (
+                            158 | (md.number(*counter)? << 23),
+                            0x1e000,
+                            Some(structure_stride(md, *layout, at)?),
+                        )
+                    }
+                    (0, 11, [samples, 0]) if md.number(*samples)? == 0 => (161, 0x7000, None),
                     (2, 1..=65536, _) => (89, 0x8e46, Some(kind.div_ceil(16))),
                     (3, 0, _) => (90, 0x6000, None),
                     _ => return Err(ShaderError::unsupported(at, "DXIL resource kind")),

@@ -124,6 +124,7 @@ impl Body {
                 )?;
                 Vector {
                     index: dst,
+                    lanes: 4,
                     float: name.ends_with("f32"),
                 }
             }
@@ -173,12 +174,77 @@ impl Body {
                 )?;
                 Vector {
                     index: dst,
+                    lanes: 4,
                     float: true,
                 }
             }
             (
+                70,
+                "bufferUpdateCounter",
+                &[
+                    Handle {
+                        class: 1,
+                        id,
+                        index,
+                    },
+                    Constant(inc, false),
+                ],
+            ) if matches!(inc, 1 | 255) => {
+                let dst = self.temp()?;
+                self.instruction(
+                    if inc == 1 { 178 } else { 179 },
+                    &[0x0010_0012, dst, 0x0021_e000, id, index],
+                    &[],
+                )?;
+                Scalar {
+                    file: 0,
+                    index: dst,
+                    lane: 0,
+                    float: false,
+                }
+            }
+            (
+                68,
+                "bufferLoad.i32" | "bufferLoad.f32",
+                &[
+                    Handle {
+                        class: class @ (0 | 1),
+                        id,
+                        index,
+                    },
+                    address,
+                    byte,
+                ],
+            ) => {
+                if address.float(at)? {
+                    return Err(bad());
+                }
+                let dst = self.temp()?;
+                let mut operands = vec![0x0010_0012, dst];
+                address.source(&mut operands, at)?;
+                let op = match byte {
+                    Undef => 165,
+                    _ if !byte.float(at)? => {
+                        byte.source(&mut operands, at)?;
+                        167
+                    }
+                    _ => return Err(bad()),
+                };
+                operands.extend([
+                    if class == 0 { 0x0020_7006 } else { 0x0021_e006 },
+                    id,
+                    index,
+                ]);
+                self.instruction(op, &operands, &[])?;
+                Vector {
+                    index: dst,
+                    lanes: 1,
+                    float: name.ends_with("f32"),
+                }
+            }
+            (
                 69,
-                "bufferStore.i32",
+                "bufferStore.i32" | "bufferStore.f32",
                 &[
                     Handle {
                         class: 1,
@@ -186,7 +252,7 @@ impl Body {
                         index,
                     },
                     address,
-                    Undef,
+                    byte,
                     value,
                     Undef,
                     Undef,
@@ -194,7 +260,17 @@ impl Body {
                     Constant(1, false),
                 ],
             ) => {
-                self.instruction(166, &[0x0021_e012, id, index], &[address, value])?;
+                if value.float(at)? != name.ends_with("f32") || address.float(at)? {
+                    return Err(bad());
+                }
+                let resource = [0x0021_e012, id, index];
+                match byte {
+                    Undef => self.instruction(166, &resource, &[address, value])?,
+                    _ if !byte.float(at)? => {
+                        self.instruction(168, &resource, &[address, byte, value])?
+                    }
+                    _ => return Err(bad()),
+                }
                 return Ok(None);
             }
             (93, "threadId.i32", &[column])
@@ -233,6 +309,15 @@ impl Body {
                     (true, 2) => 56,
                     (true, 4) => 14,
                     (false, 0) => 30,
+                    (false, 1) => {
+                        let rhs = self.scalar(40, &args[1..], false)?;
+                        return self.scalar(30, &[args[0], rhs], false).map(Some);
+                    }
+                    (false, 2) => {
+                        return self
+                            .scalar(35, &[args[0], args[1], Value::Constant(0, false)], false)
+                            .map(Some);
+                    }
                     (false, 7) => 41,
                     (false, 8) => 85,
                     (false, 9) => 42,
@@ -244,9 +329,17 @@ impl Body {
                 self.scalar(op, &args, float).map(Some)
             }
             (26, &[src, lane]) if lane < 4 => {
-                let Value::Vector { index, float } = get(src)? else {
+                let Value::Vector {
+                    index,
+                    float,
+                    lanes,
+                } = get(src)?
+                else {
                     return Err(invalid(at));
                 };
+                if lane >= u64::from(lanes) {
+                    return Err(ShaderError::unsupported(at, "DXIL buffer load component"));
+                }
                 Ok(Some(Value::Scalar {
                     file: 0,
                     index,

@@ -19,6 +19,7 @@ pub(super) enum Value {
     },
     Vector {
         index: u32,
+        lanes: u32,
         float: bool,
     },
     Handle {
@@ -76,7 +77,7 @@ impl Values {
         let mut names = BTreeMap::new();
         let mut values = vec![];
         let mut types = vec![];
-        let mut ty = 0;
+        let mut ty = (0, 0);
         let mut version = false;
         let mut entry = false;
         for r in records {
@@ -100,15 +101,17 @@ impl Values {
                     ));
                 }
                 (17, 1 | 19, _) => {}
-                (17, _, _) => types.push(r.code),
+                (17, 7, &[width @ 1..=64]) => types.push((7, width)),
+                (17, 7, _) => return Err(bad()),
+                (17, _, _) => types.push((r.code, 0)),
                 (11, 1, [t]) => {
                     ty = *types
                         .get(usize::try_from(*t).map_err(|_| bad())?)
                         .ok_or_else(bad)?
                 }
-                (11, 2, []) => values.push(Value::Constant(0, ty == 3)),
+                (11, 2, []) => values.push(Value::Constant(0, ty.0 == 3)),
                 (11, 3, []) => values.push(Value::Undef),
-                (11, 4, [n]) if ty == 7 => {
+                (11, 4, [n]) if ty.0 == 7 => {
                     // LLVM's sign-rotated integers reserve 1 for INT64_MIN.
                     let magnitude = n >> 1;
                     let v = if n & 1 == 0 {
@@ -118,13 +121,16 @@ impl Values {
                     } else {
                         magnitude.wrapping_neg()
                     };
+                    // Constants carry the bit pattern of the declared LLVM integer.
+                    // In particular i1 true is encoded as sign-rotated -1.
+                    let v = v & (u64::MAX >> (64 - ty.1));
                     values.push(if v <= u32::MAX as u64 || v >= i32::MIN as u64 {
                         Value::Constant(v as u32, false)
                     } else {
                         Value::Other
                     });
                 }
-                (11, 6, [bits]) if ty == 3 => values.push(Value::Constant(
+                (11, 6, [bits]) if ty.0 == 3 => values.push(Value::Constant(
                     u32::try_from(*bits).map_err(|_| bad())?,
                     true,
                 )),

@@ -121,6 +121,11 @@ mod tests {
             locations.location(crate::shaders::dxbc::BindingFile::Uav, 0),
             (7, 3)
         );
+        for bytes in [fixture!("append.cs"), fixture!("transform.cs")] {
+            let (tokens, _) = registers(bytes).unwrap();
+            let shader = ComputeShader::parse(&tokens).unwrap();
+            validate(shader.source());
+        }
         let (tokens, _) = registers(fixture!("upload.cs")).unwrap();
         let shader = ComputeShader::parse(&tokens).unwrap();
         assert_eq!(shader.workgroup_size(), [4, 1, 1]);

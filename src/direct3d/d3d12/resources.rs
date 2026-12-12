@@ -7,11 +7,12 @@ use crate::{
     graphics::{Renderer, modern::BufferMemory},
 };
 use std::{
-    cell::{OnceCell, RefCell},
+    cell::{Cell, OnceCell, RefCell},
     collections::BTreeMap,
     rc::{Rc, Weak},
 };
 
+mod allocation;
 mod mapping;
 pub(super) use mapping::Uploads;
 pub use mapping::{BufferLease, MappedBuffer};
@@ -38,7 +39,8 @@ impl HeapType {
 struct Allocation {
     device: super::device::Owner,
     kind: HeapType,
-    allow_uav: bool,
+    flags: u32,
+    largest_view: Cell<u32>,
     memory: BufferMemory,
     address: u64,
     active: Option<Box<RefCell<Active>>>,
@@ -57,8 +59,16 @@ impl BufferHeap {
         self.0.kind
     }
 
-    fn place(&self, offset: u32, size: u32, initial: ResourceState) -> Result<Buffer> {
+    fn place(
+        &self,
+        offset: u32,
+        size: u32,
+        initial: ResourceState,
+        allow_uav: bool,
+    ) -> Result<Buffer> {
         if size == 0
+            || allow_uav && self.kind() != HeapType::Default
+            || !allow_uav && initial == ResourceState::UNORDERED_ACCESS
             || !offset.is_multiple_of(PLACEMENT_ALIGNMENT)
             || offset.checked_add(size).is_none_or(|end| end > self.size())
         {
@@ -66,29 +76,33 @@ impl BufferHeap {
         }
         let view = Rc::new(View {
             heap: self.clone(),
+            allow_uav,
             offset,
             size,
             tracking: Tracking::new(self.kind().class(), initial)?,
         });
-        if self.0.active.is_none() {
-            self.0
-                .device
-                .addresses()
-                .0
-                .borrow_mut()
-                .insert(self.0.address, Rc::downgrade(&view));
-        }
+        self.0.largest_view.set(size.max(self.0.largest_view.get()));
+        let key = (
+            self.0.address + u64::from(offset),
+            Rc::as_ptr(&view) as usize,
+        );
+        self.0
+            .device
+            .addresses()
+            .0
+            .borrow_mut()
+            .insert(key, Rc::downgrade(&view));
         Ok(Buffer(view))
     }
 }
 
-/// A guest root descriptor supplies only a GPU virtual address. Non-aliased
-/// allocations have one unambiguous live view. Placed views can overlap and
-/// require an explicit alias generation, so they do not participate here.
+/// Equal GPU addresses can have multiple live placed views. A VA-only
+/// operation must never silently pick an arbitrary alias generation.
 #[derive(Default)]
-pub(super) struct AddressSpace(RefCell<BTreeMap<u64, Weak<View>>>);
+pub(super) struct AddressSpace(RefCell<BTreeMap<(u64, usize), Weak<View>>>);
 
 struct View {
+    allow_uav: bool,
     heap: BufferHeap,
     offset: u32,
     size: u32,
@@ -98,9 +112,11 @@ struct View {
 impl Drop for View {
     fn drop(&mut self) {
         let heap = &self.heap.0;
-        if heap.active.is_none() {
-            heap.device.addresses().0.borrow_mut().remove(&heap.address);
-        }
+        let key = (
+            heap.address + u64::from(self.offset),
+            self as *const Self as usize,
+        );
+        heap.device.addresses().0.borrow_mut().remove(&key);
     }
 }
 
@@ -121,17 +137,32 @@ impl Device {
         self.check_live()?;
         let owner = self.owner();
         let addresses = owner.addresses().0.borrow();
-        let (&start, view) = addresses
-            .range(..=address)
-            .next_back()
-            .ok_or(Error::INVALID_ARGUMENT)?;
-        let offset = address - start;
-        let view = view.upgrade().ok_or(Error::INVALID_ARGUMENT)?;
-        drop(addresses);
-        if offset >= u64::from(view.size) {
+        let mut candidates = addresses.range(..=(address, usize::MAX)).rev();
+        let (&(start, _), weak) = candidates.next().ok_or(Error::INVALID_ARGUMENT)?;
+        let nearest = weak.upgrade().ok_or(Error::INVALID_ARGUMENT)?;
+        let heap = &nearest.heap.0;
+        if address - heap.address >= u64::from(heap.memory.size()) {
             return Err(Error::INVALID_ARGUMENT);
         }
-        Ok((Buffer(view), offset as u32))
+        let delta = address - start;
+        if heap.active.is_none() {
+            return Ok((Buffer(nearest), delta as u32));
+        }
+        let mut found =
+            (delta < u64::from(nearest.size)).then(|| (Buffer(nearest.clone()), delta as u32));
+        let span = u64::from(heap.largest_view.get());
+        for (&(base, _), weak) in candidates {
+            let delta = address - base;
+            if base < heap.address || delta >= span {
+                break;
+            }
+            let view = weak.upgrade().ok_or(Error::INVALID_ARGUMENT)?;
+            if delta < u64::from(view.size) && found.replace((Buffer(view), delta as u32)).is_some()
+            {
+                return Err(Error::UNSUPPORTED);
+            }
+        }
+        found.ok_or(Error::INVALID_ARGUMENT)
     }
 
     fn allocate_buffer(
@@ -139,7 +170,7 @@ impl Device {
         kind: HeapType,
         size: u32,
         placed: bool,
-        allow_uav: bool,
+        flags: u32,
     ) -> Result<BufferHeap> {
         self.check_live()?;
         if size == 0 {
@@ -157,7 +188,8 @@ impl Device {
         Ok(BufferHeap(Rc::new(Allocation {
             device,
             kind,
-            allow_uav,
+            flags,
+            largest_view: Cell::default(),
             memory,
             address: self.reserve_gpu_address(u64::from(size))?,
             active: placed.then(Box::default),
@@ -175,20 +207,32 @@ impl Device {
         BufferHeap(Rc::new(Allocation {
             device: self.owner(),
             kind: HeapType::Default,
-            allow_uav: true,
+            flags: 0,
+            largest_view: Cell::default(),
             memory,
             address: self.reserve_gpu_address(u64::from(size))?,
             active: None,
             mappings: OnceCell::new(),
         }))
-        .place(0, size, ResourceState::COMMON)
+        .place(0, size, ResourceState::COMMON, true)
     }
 
     pub fn create_buffer_heap(&self, kind: HeapType, size: u32) -> Result<BufferHeap> {
+        self.create_buffer_heap_with_flags(kind, size, 0)
+    }
+    pub(crate) fn create_buffer_heap_with_flags(
+        &self,
+        kind: HeapType,
+        size: u32,
+        flags: u32,
+    ) -> Result<BufferHeap> {
+        if flags & !0xc0 != 0 {
+            return Err(Error::UNSUPPORTED);
+        }
         if !size.is_multiple_of(PLACEMENT_ALIGNMENT) {
             return Err(Error::INVALID_ARGUMENT);
         }
-        self.allocate_buffer(kind, size, true, kind == HeapType::Default)
+        self.allocate_buffer(kind, size, true, flags)
     }
 
     pub fn create_buffer(
@@ -213,8 +257,8 @@ impl Device {
         {
             return Err(Error::INVALID_ARGUMENT);
         }
-        self.allocate_buffer(kind, size, false, allow_uav)?
-            .place(0, size, initial)
+        self.allocate_buffer(kind, size, false, 0)?
+            .place(0, size, initial, allow_uav)
     }
 
     pub fn create_placed_buffer(
@@ -224,11 +268,28 @@ impl Device {
         size: u32,
         initial: ResourceState,
     ) -> Result<Buffer> {
+        self.create_placed_buffer_view(
+            heap,
+            offset,
+            size,
+            initial,
+            heap.kind() == HeapType::Default,
+        )
+    }
+
+    pub(crate) fn create_placed_buffer_view(
+        &self,
+        heap: &BufferHeap,
+        offset: u32,
+        size: u32,
+        initial: ResourceState,
+        allow_uav: bool,
+    ) -> Result<Buffer> {
         self.check_live()?;
         if !heap.0.device.same_device(self.dxgi_device()) {
             return Err(Error::INVALID_ARGUMENT);
         }
-        heap.place(offset, size, initial)
+        heap.place(offset, size, initial, allow_uav)
     }
 }
 
@@ -272,7 +333,11 @@ impl Buffer {
     }
 
     pub(crate) fn allows_uav(&self) -> bool {
-        self.0.heap.0.allow_uav
+        self.0.allow_uav
+    }
+
+    pub(crate) fn heap_flags(&self) -> u32 {
+        self.0.heap.0.flags
     }
 
     pub(super) fn is_placed(&self) -> bool {
@@ -435,6 +500,32 @@ mod tests {
         drop((buffer, resolved));
         assert!(device.buffer_address(base).is_err());
         assert!(device.owner().addresses().0.borrow().is_empty());
+    }
+
+    #[test]
+    fn placed_gpu_addresses_require_a_unique_live_view_and_keep_per_resource_flags() {
+        let d = device();
+        let heap = d
+            .create_buffer_heap_with_flags(HeapType::Default, 131072, 0xc0)
+            .unwrap();
+        let wide = d
+            .create_placed_buffer_view(&heap, 0, 65568, ResourceState::COMMON, false)
+            .unwrap();
+        let narrow = d
+            .create_placed_buffer_view(&heap, 65536, 16, ResourceState::COMMON, true)
+            .unwrap();
+        let start = narrow.gpu_virtual_address();
+        assert_eq!(start, wide.gpu_virtual_address() + 65536);
+        assert!(narrow.allows_uav() && !wide.allows_uav());
+        assert_eq!(wide.heap_flags(), 0xc0);
+        assert!(matches!(d.buffer_address(start), Err(Error::UNSUPPORTED)));
+        assert!(d.buffer_address(start + 16).unwrap().0.same_object(&wide));
+        drop((heap, wide));
+        let (resolved, offset) = d.buffer_address(start + 15).unwrap();
+        assert!(resolved.same_object(&narrow));
+        assert_eq!(offset, 15);
+        drop((resolved, narrow));
+        assert!(d.buffer_address(start).is_err());
     }
 
     #[test]

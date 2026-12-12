@@ -96,7 +96,23 @@ impl Devices {
         let limits = renderer.device_limits();
         let raster = renderer.d3d11_3_raster_capabilities();
         let vertex_streams = renderer.modern_vertex_streams();
-        let formats = TEXTURE_FORMATS.map(|(_, format)| renderer.modern_texture_support(format));
+        let formats = TEXTURE_FORMATS.map(|(_, format)| {
+            let support = renderer.modern_texture_support(format);
+            if format.block_extent() == 1 {
+                return support;
+            }
+            // Block-compressed resources are single-sample shader inputs only.
+            TextureSupport {
+                texture_1d: support.texture_1d,
+                texture_2d: support.texture_2d,
+                texture_3d: support.texture_3d,
+                texture_cube: support.texture_cube,
+                shader_load: support.shader_load,
+                shader_sample: support.shader_sample,
+                mip: support.mip,
+                ..Default::default()
+            }
+        });
         let device = dxgi::Device::new(adapter, renderer);
         device.check_live()?;
         let mut entries = self.0.borrow_mut();

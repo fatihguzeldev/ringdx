@@ -11,6 +11,7 @@ use std::{ops::Range, rc::Rc};
 
 mod buffers;
 mod formats;
+pub(crate) mod multisample;
 pub(crate) mod stages;
 pub(crate) use formats::{TEXTURE_FORMATS, dxgi_format, pixel_format};
 mod vertex_format;

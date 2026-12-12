@@ -2,7 +2,6 @@
 //! A recorded command resolves its resource immediately and keeps the backing.
 use super::super::InterfaceRef;
 use super::*;
-use crate::graphics::PixelFormat;
 use std::{
     cell::RefCell,
     collections::{BTreeMap, HashMap},
@@ -10,6 +9,7 @@ use std::{
 };
 
 const RTV: u32 = 2;
+const DSV: u32 = 3;
 const STEP: u64 = 32;
 type Heap = Child<Descriptors>;
 
@@ -68,7 +68,7 @@ impl Process {
                 if n == 0 || memory::at_u32(&desc, 12) > 1 {
                     return Err(Error::INVALID_ARGUMENT);
                 }
-                if memory::at_u32(&desc, 0) != RTV || memory::at_u32(&desc, 8) != 0 {
+                if !matches!(memory::at_u32(&desc, 0), RTV | DSV) || memory::at_u32(&desc, 8) != 0 {
                     return Err(Error::UNSUPPORTED);
                 }
                 let start = self.explicit.handles.next.max(0x10000);
@@ -95,31 +95,38 @@ impl Process {
                 }
                 Ok(result)
             }
-            15 if a.u32(0) == RTV => Ok(STEP),
-            20 => {
+            15 if matches!(a.u32(0), RTV | DSV) => Ok(STEP),
+            20 | 21 => {
+                let depth = slot == 21;
                 let (heap, index) = self.explicit.handles.resolve(a[2])?;
-                if !heap.device.same_object(&d) {
+                if !heap.device.same_object(&d)
+                    || heap.value.kind() != if depth { DSV } else { RTV }
+                {
                     return Err(Error::INVALID_ARGUMENT);
                 }
                 let Object::Texture(t) = self.explicit_object(h, a[0], Interface::Resource12)?
                 else {
                     return Err(Error::INVALID_ARGUMENT);
                 };
-                if !t.dxgi_device().same_device(d.dxgi_device()) {
+                if !t.dxgi_device().same_device(d.dxgi_device())
+                    || t.flags() & (if depth { 2 } else { 1 }) == 0
+                {
                     return Err(Error::INVALID_ARGUMENT);
                 }
                 if a[1] != 0 {
                     let raw = memory::read::<16>(h, a[1])?;
                     let word = |i| memory::at_u32(&raw, i);
-                    let format = match t.format() {
-                        PixelFormat::Abgr8888 => 28,
-                        PixelFormat::Argb8888 => 87,
-                        _ => return Err(Error::UNSUPPORTED),
+                    let ms = t.sample_count() > 1;
+                    let dimension = match (depth, ms) {
+                        (false, false) => 4,
+                        (false, true) => 6,
+                        (true, false) => 3,
+                        (true, true) => 5,
                     };
-                    if (word(0) != 0 && word(0) != format)
-                        || word(4) != 4
-                        || word(8) != 0
-                        || word(12) != 0
+                    if word(0) != 0 && word(0) != t.dxgi_format()
+                        || word(4) != dimension
+                        || (depth || !ms) && word(8) != 0
+                        || !ms && word(12) != 0
                     {
                         return Err(Error::UNSUPPORTED);
                     }
@@ -134,9 +141,37 @@ impl Process {
     }
 
     pub(in crate::direct3d11::abi) fn render_target12(&self, p: u64) -> Result<api::Texture> {
+        self.attachment12(p, RTV)
+    }
+
+    pub(super) fn depth_target12(&self, p: u64) -> Result<api::Texture> {
+        self.attachment12(p, DSV)
+    }
+
+    pub(super) fn render_target_range12(
+        &self,
+        start: u64,
+        count: u32,
+    ) -> Result<Vec<api::Texture>> {
+        let (heap, index) = self.explicit.handles.resolve(start)?;
+        if count > 8 || count > heap.value.count - index || heap.value.kind() != RTV {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        (index..index + count)
+            .map(|i| self.attachment_at12(&heap.value, i))
+            .collect()
+    }
+
+    fn attachment12(&self, p: u64, kind: u32) -> Result<api::Texture> {
         let (heap, index) = self.explicit.handles.resolve(p)?;
+        if heap.value.kind() != kind {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        self.attachment_at12(&heap.value, index)
+    }
+
+    fn attachment_at12(&self, heap: &Descriptors, index: u32) -> Result<api::Texture> {
         let reference = *heap
-            .value
             .views
             .borrow()
             .get(&index)
@@ -149,6 +184,10 @@ impl Process {
 }
 
 impl Descriptors {
+    fn kind(&self) -> u32 {
+        memory::at_u32(&self.desc, 0)
+    }
+
     pub(super) fn get(&self, h: &mut impl Host, slot: u32, out: u64) -> Result<u64> {
         match slot {
             8 => memory::bytes(h, out, &self.desc)?,

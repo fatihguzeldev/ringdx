@@ -33,7 +33,7 @@ impl Device {
             color: Rc::new(Color {
                 device: self.owner(),
                 image: buffer.image().clone(),
-                tracking: Tracking::back_buffer(state),
+                tracking: Tracking::back_buffer(state, buffer.shader_input()),
             }),
             lease: Some(buffer),
         })
@@ -46,19 +46,64 @@ impl Device {
         format: PixelFormat,
         initial: ResourceState,
     ) -> Result<Texture> {
+        self.create_texture_2d([width, height], format, 1, 1, initial)
+    }
+
+    /// Single-mip committed Texture2D. The physical image owns the entire
+    /// sample allocation even after its last public D3D12 view is released.
+    pub fn create_texture_2d(
+        &self,
+        [width, height]: [u32; 2],
+        format: PixelFormat,
+        samples: u32,
+        flags: u32,
+        initial: ResourceState,
+    ) -> Result<Texture> {
         self.check_live()?;
-        if width == 0 || height == 0 || width.max(height) > self.texture_limit() {
+        if width == 0
+            || height == 0
+            || width.max(height) > self.texture_limit()
+            || samples == 0
+            || !samples.is_power_of_two()
+            || flags & 3 == 3
+            || flags & 2 != 0 && flags & 4 != 0
+            || format.is_depth() != (flags & 2 != 0)
+            || samples != 1 && (flags & 3 == 0 || flags & 4 != 0)
+        {
             return Err(Error::INVALID_ARGUMENT);
         }
-        if !matches!(format, PixelFormat::Abgr8888 | PixelFormat::Argb8888) {
+        let support = self.texture_support(format);
+        let base_color = matches!(format, PixelFormat::Abgr8888 | PixelFormat::Argb8888);
+        if flags & !15 != 0
+            || format.bytes_per_pixel() == 0
+            || !base_color && !support.texture_2d
+            || flags & 1 != 0 && !base_color && !support.render_target
+            || flags & 2 != 0 && !support.depth_stencil
+            || flags & 4 != 0 && !support.typed_uav_store
+            || !match samples {
+                1 => true,
+                4 => support.sample_count_four,
+                8 => support.sample_count_eight,
+                _ => false,
+            }
+        {
             return Err(Error::UNSUPPORTED);
         }
-        let tracking = Tracking::new(Class::Color, initial)?;
+        let tracking = Tracking::new(
+            Class::Texture {
+                flags,
+                multisampled: samples > 1,
+            },
+            initial,
+        )?;
         let bytes = u64::from(width)
-            .checked_mul(u64::from(height) * 4)
+            .checked_mul(
+                u64::from(height) * u64::from(format.bytes_per_pixel()) * u64::from(samples),
+            )
             .ok_or(Error::OUT_OF_MEMORY)?;
         let charge = self.dxgi_device().adapter().charge(self.process(), bytes)?;
-        let image = Image::gpu_surface(width, height, format).map_err(dxgi::Error::from)?;
+        let image = Image::gpu_surface_with_samples(width, height, format, samples)
+            .map_err(dxgi::Error::from)?;
         image.set_charge(Some(charge));
         Ok(Texture {
             color: Rc::new(Color {
@@ -81,6 +126,18 @@ impl Texture {
 
     pub(crate) fn dxgi_device(&self) -> &dxgi::Device {
         &self.color.device
+    }
+
+    pub fn flags(&self) -> u32 {
+        self.color.tracking.texture_flags()
+    }
+
+    pub fn sample_count(&self) -> u32 {
+        self.color.image.sample_count()
+    }
+
+    pub(crate) fn dxgi_format(&self) -> u32 {
+        crate::graphics::modern::dxgi_format(self.format()).unwrap_or_default()
     }
 
     pub fn format(&self) -> PixelFormat {

@@ -1,5 +1,5 @@
 use super::*;
-use crate::{direct3d11::abi::BufferMapping12, graphics::PixelFormat};
+use crate::direct3d11::abi::BufferMapping12;
 use api::{HeapType, ResourceState};
 use std::ops::Range;
 
@@ -46,12 +46,7 @@ fn description(obj: &Object) -> Result<[u8; 56]> {
             Object::Buffer(b) => (1, b.size(), 1, 0, 1, if b.allows_uav() { 4 } else { 0 }),
             Object::Texture(t) => {
                 let [w, h] = t.extent();
-                let fmt = match t.format() {
-                    PixelFormat::Abgr8888 => 28,
-                    PixelFormat::Argb8888 => 87,
-                    _ => return Err(Error::UNSUPPORTED),
-                };
-                (3, w, h, fmt, 0, 1)
+                (3, w, h, t.dxgi_format(), 0, t.flags())
             }
             _ => return Err(NO_INTERFACE),
         };
@@ -61,7 +56,14 @@ fn description(obj: &Object) -> Result<[u8; 56]> {
         (24, height),
         (28, 0x10001),
         (32, format),
-        (36, 1),
+        (
+            36,
+            if let Object::Texture(t) = obj {
+                t.sample_count()
+            } else {
+                1
+            },
+        ),
         (44, layout),
         (48, flags),
     ] {
@@ -84,13 +86,16 @@ impl Process {
         if props(12) > 1 || props(16) > 1 || props(4) != 0 || props(8) != 0 {
             return Err(Error::INVALID_ARGUMENT);
         }
-        if a[1] != 0 || a[4] != 0 || !matches!(at(8), 0 | 65536) || at(12) != 0 {
+        if a[1] != 0
+            || !matches!((at(8), at(36)), (0, _) | (65536, 1) | (4194304, 2..))
+            || at(12) != 0
+        {
             return Err(Error::UNSUPPORTED);
         }
         if at(20) != 0 || at(16) == 0 || at(24) == 0 {
             return Err(Error::INVALID_ARGUMENT);
         }
-        if at(28) != 0x10001 || at(36) != 1 || at(40) != 0 {
+        if at(28) != 0x10001 || at(40) != 0 {
             return Err(Error::UNSUPPORTED);
         }
         let kind = match props(0) {
@@ -108,7 +113,13 @@ impl Process {
             return Err(NO_INTERFACE);
         }
         let obj = match at(0) {
-            1 if at(24) == 1 && at(32) == 0 && at(44) == 1 && matches!(at(48), 0 | 4) => {
+            1 if a[4] == 0
+                && at(36) == 1
+                && at(24) == 1
+                && at(32) == 0
+                && at(44) == 1
+                && matches!(at(48), 0 | 4) =>
+            {
                 Object::Buffer(device.create_committed_buffer(
                     kind,
                     at(16),
@@ -116,13 +127,23 @@ impl Process {
                     at(48) == 4,
                 )?)
             }
-            3 if kind == HeapType::Default && at(44) == 0 && at(48) == 1 => {
-                let fmt = match at(32) {
-                    28 => PixelFormat::Abgr8888,
-                    87 => PixelFormat::Argb8888,
-                    _ => return Err(Error::UNSUPPORTED),
-                };
-                Object::Texture(device.create_render_target(at(16), at(24), fmt, initial)?)
+            3 if kind == HeapType::Default && at(44) == 0 => {
+                let format =
+                    crate::graphics::modern::pixel_format(at(32)).ok_or(Error::UNSUPPORTED)?;
+                if a[4] != 0 {
+                    // The optimized clear value is a hint, not initial pixel data.
+                    let clear = memory::read::<20>(host, a[4])?;
+                    if at(48) & 3 == 0 || memory::at_u32(&clear, 0) != at(32) {
+                        return Err(Error::INVALID_ARGUMENT);
+                    }
+                }
+                Object::Texture(device.create_texture_2d(
+                    [at(16), at(24)],
+                    format,
+                    at(36),
+                    at(48),
+                    initial,
+                )?)
             }
             _ => return Err(Error::UNSUPPORTED),
         };

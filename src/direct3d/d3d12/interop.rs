@@ -32,7 +32,13 @@ impl Device {
             color: Rc::new(Color {
                 device: self.owner(),
                 image,
-                tracking: Tracking::new(Class::Color, ResourceState::COMMON)?,
+                tracking: Tracking::new(
+                    Class::Texture {
+                        flags: 1,
+                        multisampled: false,
+                    },
+                    ResourceState::COMMON,
+                )?,
             }),
             lease: None,
         })
@@ -65,9 +71,7 @@ impl Texture {
     }
 
     pub(crate) fn supports_shader_input(&self) -> bool {
-        self.lease
-            .as_ref()
-            .is_none_or(dxgi::BackBuffer::shader_input)
+        self.flags() & 8 == 0
     }
 
     pub(crate) fn direct_queue(&self) -> Option<&CommandQueue> {

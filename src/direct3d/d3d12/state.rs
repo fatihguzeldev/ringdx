@@ -15,6 +15,11 @@ impl ResourceState {
     pub const INDEX_BUFFER: Self = Self(2);
     pub const RENDER_TARGET: Self = Self(4);
     pub const UNORDERED_ACCESS: Self = Self(8);
+    pub const DEPTH_WRITE: Self = Self(0x10);
+    pub const DEPTH_READ: Self = Self(0x20);
+    pub const STREAM_OUT: Self = Self(0x100);
+    pub const RESOLVE_DEST: Self = Self(0x1000);
+    pub const RESOLVE_SOURCE: Self = Self(0x2000);
     pub const NON_PIXEL_SHADER_RESOURCE: Self = Self(0x40);
     pub const PIXEL_SHADER_RESOURCE: Self = Self(0x80);
     pub const INDIRECT_ARGUMENT: Self = Self(0x200);
@@ -34,7 +39,16 @@ impl ResourceState {
         match kind {
             QueueType::Direct => true,
             QueueType::Compute => {
-                self.0 & (Self::INDEX_BUFFER | Self::RENDER_TARGET | Self::PIXEL_SHADER_RESOURCE).0
+                self.0
+                    & (Self::INDEX_BUFFER
+                        | Self::RENDER_TARGET
+                        | Self::PIXEL_SHADER_RESOURCE
+                        | Self::DEPTH_WRITE
+                        | Self::DEPTH_READ
+                        | Self::STREAM_OUT
+                        | Self::RESOLVE_DEST
+                        | Self::RESOLVE_SOURCE)
+                        .0
                     == 0
             }
             QueueType::Copy => matches!(self, Self::COMMON | Self::COPY_SOURCE | Self::COPY_DEST),
@@ -63,7 +77,7 @@ pub(super) enum Class {
     Buffer,
     Upload,
     Readback,
-    Color,
+    Texture { flags: u32, multisampled: bool },
 }
 
 impl Class {
@@ -71,23 +85,57 @@ impl Class {
         use ResourceState as S;
         match self {
             Self::Buffer => {
-                state.read_only() || matches!(state, S::COMMON | S::UNORDERED_ACCESS | S::COPY_DEST)
+                state.read_only()
+                    || matches!(
+                        state,
+                        S::COMMON | S::UNORDERED_ACCESS | S::COPY_DEST | S::STREAM_OUT
+                    )
             }
             Self::Upload => state == S::GENERIC_READ,
             Self::Readback => state == S::COPY_DEST,
-            Self::Color => {
-                matches!(state, S::RENDER_TARGET | S::COPY_DEST | S::UNORDERED_ACCESS)
-                    || (S::COPY_SOURCE | S::PIXEL_SHADER_RESOURCE | S::NON_PIXEL_SHADER_RESOURCE)
-                        .includes(state)
+            Self::Texture {
+                flags,
+                multisampled,
+            } => {
+                let depth = flags & 2 != 0;
+                match state {
+                    S::COPY_DEST => true,
+                    S::RENDER_TARGET => flags & 1 != 0,
+                    S::UNORDERED_ACCESS => flags & 4 != 0,
+                    S::DEPTH_WRITE => depth,
+                    S::RESOLVE_DEST => !depth && !multisampled,
+                    _ => {
+                        let mut reads = S::COPY_SOURCE;
+                        if flags & 8 == 0 {
+                            reads = reads | S::PIXEL_SHADER_RESOURCE | S::NON_PIXEL_SHADER_RESOURCE;
+                        }
+                        if depth {
+                            reads = reads | S::DEPTH_READ;
+                        } else if multisampled {
+                            reads = reads | S::RESOLVE_SOURCE;
+                        }
+                        reads.includes(state)
+                    }
+                }
             }
         }
     }
 
     fn promotes(self, state: ResourceState) -> bool {
+        use ResourceState as S;
         self.allows(state)
-            && state != ResourceState::RENDER_TARGET
-            && !(self == Self::Color && state == ResourceState::UNORDERED_ACCESS)
-            && matches!(self, Self::Buffer | Self::Color)
+            && match self {
+                Self::Buffer => true,
+                // Depth/stencil images never promote from COMMON.
+                Self::Texture { flags, .. } if flags & 2 == 0 => {
+                    state == S::COPY_DEST
+                        || (S::COPY_SOURCE
+                            | S::PIXEL_SHADER_RESOURCE
+                            | S::NON_PIXEL_SHADER_RESOURCE)
+                            .includes(state)
+                }
+                _ => false,
+            }
     }
 }
 
@@ -144,9 +192,12 @@ impl Tracking {
         })
     }
 
-    pub(super) fn back_buffer(state: &BackBufferState) -> Self {
+    pub(super) fn back_buffer(state: &BackBufferState, shader_input: bool) -> Self {
         Self {
-            class: Class::Color,
+            class: Class::Texture {
+                flags: if shader_input { 1 } else { 9 },
+                multisampled: false,
+            },
             usage: state.0.clone(),
         }
     }
@@ -157,6 +208,13 @@ impl Tracking {
 
     pub(super) fn allows(&self, state: ResourceState) -> bool {
         self.class.allows(state)
+    }
+
+    pub(super) fn texture_flags(&self) -> u32 {
+        match self.class {
+            Class::Texture { flags, .. } => flags,
+            _ => unreachable!("only textures have resource flags"),
+        }
     }
 
     pub(super) fn ownership(&self) -> Ownership {
@@ -298,7 +356,7 @@ impl<'a> GroupStates<'a> {
             if usage.target.is_none()
                 && match resource.class {
                     Class::Buffer => true,
-                    Class::Color => {
+                    Class::Texture { .. } => {
                         queue == QueueType::Copy || usage.promoted && usage.state.read_only()
                     }
                     Class::Upload | Class::Readback => false,
@@ -321,8 +379,8 @@ mod tests {
     #[test]
     fn split_follows_the_physical_buffer_across_imports_and_rejection() {
         let image = BackBufferState::default();
-        let first = Tracking::back_buffer(&image);
-        let second = Tracking::back_buffer(&image);
+        let first = Tracking::back_buffer(&image, true);
+        let second = Tracking::back_buffer(&image, true);
         let mut group = GroupStates::default();
         group
             .transition(&first, S::PRESENT, S::RENDER_TARGET, Transition::Begin, 1)
@@ -344,6 +402,30 @@ mod tests {
         group.publish(QueueType::Direct);
         assert_eq!(first.state(), S::RENDER_TARGET);
         assert!(!image.is_presentable());
+    }
+
+    #[test]
+    fn texture_flags_limit_transitions_and_depth_never_promotes() {
+        let depth = Class::Texture {
+            flags: 2,
+            multisampled: false,
+        };
+        assert!(depth.allows(S::DEPTH_READ | S::PIXEL_SHADER_RESOURCE));
+        assert!(!depth.allows(S::DEPTH_WRITE | S::PIXEL_SHADER_RESOURCE));
+        assert!(!depth.promotes(S::COPY_SOURCE));
+        assert!(!depth.allows(S::RENDER_TARGET));
+        let msaa = Class::Texture {
+            flags: 9,
+            multisampled: true,
+        };
+        assert!(msaa.allows(S::RENDER_TARGET));
+        assert!(msaa.allows(S::RESOLVE_SOURCE));
+        assert!(!msaa.allows(S::RESOLVE_DEST));
+        assert!(!msaa.promotes(S::RESOLVE_SOURCE));
+        assert!(!msaa.allows(S::PIXEL_SHADER_RESOURCE));
+        assert!(!msaa.allows(S::UNORDERED_ACCESS));
+        assert!(!Class::Buffer.allows(S::DEPTH_WRITE));
+        assert!(Class::Buffer.allows(S::STREAM_OUT));
     }
 
     #[test]

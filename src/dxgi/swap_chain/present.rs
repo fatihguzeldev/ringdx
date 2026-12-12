@@ -221,7 +221,7 @@ impl SwapChain {
         versioned: bool,
     ) -> Result<PresentStatus> {
         self.device.check_renderer(renderer)?;
-        let flip = self.desc.effect == SwapEffect::FlipSequential;
+        let flip = self.desc.effect.is_flip();
         let versioned = versioned || flip || self.details.versioned;
         let fullscreen = self.active_fullscreen();
         let mut supported = PRESENT_TEST | PRESENT_DO_NOT_SEQUENCE;
@@ -242,6 +242,8 @@ impl SwapChain {
                     .as_ref()
                     .is_none_or(|monitor| !monitor.is_connected())
             || parameters.scroll.is_some() && !flip
+            || self.desc.effect == SwapEffect::FlipDiscard
+                && (!parameters.dirty.is_empty() || parameters.scroll.is_some())
         {
             return Err(Error::INVALID_CALL);
         }
@@ -256,7 +258,7 @@ impl SwapChain {
         if !test && !sequence && !self.presentation.has_current {
             return Ok(PresentStatus::Ignored);
         }
-        let source = self.buffers.image(0);
+        let source = &self.buffers.physical[self.buffers.first.get()];
         if source.leased() {
             return Err(Error::INVALID_CALL);
         }

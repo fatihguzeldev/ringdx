@@ -404,6 +404,7 @@ pub(super) fn swap_chain_desc(host: &impl Host, address: u64) -> Result<GuestSwa
         0 => SwapEffect::Discard,
         1 => SwapEffect::Sequential,
         3 => SwapEffect::FlipSequential,
+        4 => SwapEffect::FlipDiscard,
         _ => return Err(Error::UNSUPPORTED),
     };
     Ok(GuestSwapChainDesc {

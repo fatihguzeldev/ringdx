@@ -6,6 +6,7 @@ pub(super) mod present;
 use present::PresentState;
 mod frame;
 pub use frame::OffscreenFrame;
+mod color;
 mod v13;
 use v13::Version13;
 
@@ -48,6 +49,13 @@ pub enum SwapEffect {
     Discard,
     Sequential,
     FlipSequential,
+    FlipDiscard,
+}
+
+impl SwapEffect {
+    pub(crate) fn is_flip(self) -> bool {
+        matches!(self, Self::FlipSequential | Self::FlipDiscard)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -139,12 +147,16 @@ impl BackBuffer {
         [self.image().width(), self.image().height()]
     }
 
+    pub(crate) fn d3d12_state(&self) -> Option<&crate::direct3d::d3d12::BackBufferState> {
+        self.lease.indexed.as_ref()?.get(self.index)
+    }
+
     pub fn storage_id(&self) -> u64 {
         self.image().id()
     }
 
     pub fn is_writable(&self) -> bool {
-        self.index == 0
+        self.index == 0 || self.lease.indexed.is_some()
     }
 
     pub(crate) fn shader_input(&self) -> bool {
@@ -179,6 +191,7 @@ impl BackBuffer {
 
 struct BufferGeneration {
     physical: Vec<Image>,
+    indexed: Option<Vec<crate::direct3d::d3d12::BackBufferState>>,
     first: Cell<usize>,
     window_lease: Option<Rc<()>>,
 }
@@ -189,6 +202,9 @@ impl BufferGeneration {
     }
 
     fn physical_index(&self, index: usize) -> usize {
+        if self.indexed.is_some() {
+            return index;
+        }
         let index = self.first.get() + index;
         let len = self.physical.len();
         if index < len { index } else { index - len }
@@ -238,7 +254,7 @@ impl Factory {
         details: SwapChainDetails,
     ) -> Result<SwapChain> {
         if !self.same_object(device.adapter().parent())
-            && (!details.versioned && desc.effect != SwapEffect::FlipSequential
+            && (!details.versioned && !desc.effect.is_flip()
                 || self
                     .adapter_with_luid(device.adapter().desc().luid)
                     .ok()
@@ -251,7 +267,7 @@ impl Factory {
         if let Output::Window { handle, .. } = desc.output {
             renderer
                 .with_present_window(handle, 0, |renderer| {
-                    if desc.effect == SwapEffect::FlipSequential {
+                    if desc.effect.is_flip() {
                         renderer.validate_flip_target(details.alpha_mode)
                     } else {
                         Ok(())
@@ -259,7 +275,7 @@ impl Factory {
                 })
                 .map_err(|error| device.render_error(error))?;
         }
-        let window_lease = if desc.effect == SwapEffect::FlipSequential
+        let window_lease = if desc.effect.is_flip()
             && let Output::Window { handle, .. } = desc.output
         {
             Some(self.reserve_flip_window(handle, device)?)
@@ -366,7 +382,7 @@ impl SwapChain {
     }
 
     pub(crate) fn set_rotation(&mut self, rotation: u32) -> Result<()> {
-        if !(1..=4).contains(&rotation) || self.desc.effect != SwapEffect::FlipSequential {
+        if !(1..=4).contains(&rotation) || !self.desc.effect.is_flip() {
             return Err(Error::INVALID_CALL);
         }
         self.rotation = rotation;
@@ -379,7 +395,7 @@ impl SwapChain {
     }
 
     pub(crate) fn fullscreen_mode_changed(&mut self) {
-        if self.desc.effect == SwapEffect::FlipSequential {
+        if self.desc.effect.is_flip() {
             self.fullscreen_resize_required = true;
         }
     }
@@ -388,6 +404,10 @@ impl SwapChain {
         self.fullscreen
             .as_ref()
             .filter(|state| state.lease.is_active() && state.claim.is_live())
+    }
+
+    pub fn current_back_buffer_index(&self) -> u32 {
+        self.buffers.first.get() as u32
     }
 
     pub fn generation(&self) -> u64 {
@@ -495,7 +515,7 @@ fn checked_desc(
     mut desc: SwapChainDesc,
     details: SwapChainDetails,
 ) -> Result<SwapChainDesc> {
-    let flip = desc.effect == SwapEffect::FlipSequential;
+    let flip = desc.effect.is_flip();
     if details.flags & (RESTRICTED_CONTENT | HW_PROTECTED) != 0 {
         return Err(Error(0x887a002a)); // DXGI_ERROR_CANNOT_PROTECT_CONTENT
     }
@@ -608,7 +628,9 @@ async fn prepare(
 ) -> Result<Rc<BufferGeneration>> {
     let count = match desc.effect {
         SwapEffect::Discard => 1,
-        SwapEffect::Sequential | SwapEffect::FlipSequential => desc.buffer_count as usize,
+        SwapEffect::Sequential | SwapEffect::FlipSequential | SwapEffect::FlipDiscard => {
+            desc.buffer_count as usize
+        }
     };
     let mut images = Vec::new();
     images
@@ -627,8 +649,10 @@ async fn prepare(
         .while_live(renderer.prepare_images(&images))
         .await?
         .map_err(|error| device.render_error(error))?;
+    device.charge_images(&images)?;
     Ok(Rc::new(BufferGeneration {
         physical: images,
+        indexed: None,
         first: Cell::new(0),
         window_lease,
     }))

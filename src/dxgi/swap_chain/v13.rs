@@ -1,6 +1,6 @@
 use super::{
     Device, Error, FRAME_LATENCY_WAITABLE_OBJECT, Factory, Result, SwapChain, SwapChainDesc,
-    SwapChainDetails, SwapChainTarget, SwapEffect,
+    SwapChainDetails, SwapChainTarget,
 };
 use crate::{
     dxgi::FrameLatencyEvent,
@@ -21,7 +21,7 @@ impl Version13 {
             event: (flags & FRAME_LATENCY_WAITABLE_OBJECT != 0)
                 .then(|| FrameLatencyEvent::new(desc.buffer_count - 1, device.loss().clone())),
             transform: PresentationTransform::default(),
-            statistics: (desc.effect == SwapEffect::FlipSequential).then(FlipStatistics::default),
+            statistics: desc.effect.is_flip().then(FlipStatistics::default),
             statistics_disjoint: std::cell::Cell::new(true),
         }
     }
@@ -67,7 +67,7 @@ impl Factory {
 impl SwapChain {
     pub fn set_source_size(&mut self, extent: [u32; 2]) -> Result<()> {
         self.device.check_live()?;
-        if self.desc.effect != SwapEffect::FlipSequential {
+        if !self.desc.effect.is_flip() {
             return Err(Error::INVALID_CALL);
         }
         if extent.contains(&0) || extent[0] > self.desc.width || extent[1] > self.desc.height {
@@ -83,7 +83,7 @@ impl SwapChain {
 
     pub fn source_size(&self) -> Result<[u32; 2]> {
         self.device.check_live()?;
-        if self.desc.effect != SwapEffect::FlipSequential {
+        if !self.desc.effect.is_flip() {
             return Err(Error::INVALID_CALL);
         }
         let extent = self.version13.transform.source_extent;

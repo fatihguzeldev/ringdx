@@ -216,7 +216,7 @@ pub(super) fn frame_statistics(
         let observed = state.frame_statistics();
         chain.device().check_live()?;
         observed?
-    } else if chain.desc().effect == dxgi::SwapEffect::FlipSequential {
+    } else if chain.desc().effect.is_flip() {
         let timing = chain.latest_flip_timing()?;
         dxgi::FrameStatistics {
             present_count: timing.presents,

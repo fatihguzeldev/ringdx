@@ -227,6 +227,7 @@ impl Process {
                     SwapEffect::Discard => 0,
                     SwapEffect::Sequential => 1,
                     SwapEffect::FlipSequential => 3,
+                    SwapEffect::FlipDiscard => 4,
                 };
                 write_words(
                     host,
@@ -373,6 +374,7 @@ fn read_swap_chain_desc(
         0 => SwapEffect::Discard,
         1 => SwapEffect::Sequential,
         3 => SwapEffect::FlipSequential,
+        4 => SwapEffect::FlipDiscard,
         _ => return Err(Error::INVALID_CALL),
     };
     let flags = word(11);

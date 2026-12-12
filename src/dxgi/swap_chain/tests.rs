@@ -729,3 +729,60 @@ fn restricted_fullscreen_never_publishes_source_pixels_to_the_denied_monitor() {
     assert!(matches!(denied.frame(&device), Ok(Scanout::Visible(_, 1))));
     assert_eq!(renderer.copies, 1);
 }
+
+#[test]
+fn discard_flip_rejects_partial_frames_and_preserves_the_effective_color() {
+    use crate::dxgi::PresentParameters;
+    let mut renderer = Cpu::default();
+    let mut chain = create(&mut renderer, SwapEffect::FlipDiscard, Output::Headless);
+    let dirty = [crate::graphics::Rect {
+        left: 0,
+        top: 0,
+        right: 1,
+        bottom: 1,
+    }];
+    let parameters = PresentParameters {
+        dirty: &dirty,
+        scroll: None,
+    };
+    let usage = || {
+        chain
+            .device()
+            .adapter()
+            .query_video_memory_info(0, 0, 0)
+            .unwrap()
+            .current_usage
+    };
+    assert_eq!(usage(), 32);
+    assert_eq!(chain.desc().check_color_space_support(0), Ok(1));
+    assert_eq!(chain.desc().check_color_space_support(12), Ok(0));
+    assert_eq!(chain.set_color_space(1), Err(Error::INVALID_CALL));
+    assert_eq!(chain.set_color_space(26), Err(Error::INVALID_ARGUMENT));
+    assert_eq!(
+        chain.set_hdr_metadata(1, &[0; 27]),
+        Err(Error::INVALID_ARGUMENT)
+    );
+    assert_eq!(chain.set_hdr_metadata(1, &[0; 28]), Err(Error::UNSUPPORTED));
+    assert_eq!(chain.set_hdr_metadata(0, &[]), Ok(()));
+    assert_eq!(chain.desc().color_space(), 0);
+    assert_eq!(
+        ready(chain.present1(&mut renderer, 0, 0, parameters)),
+        Err(Error::INVALID_CALL)
+    );
+    assert_eq!(
+        ready(chain.present(&mut renderer, 0, 0x200)),
+        Err(Error::INVALID_CALL)
+    );
+    assert_eq!(chain.present_count(), 0);
+    assert_eq!(chain.current_back_buffer_index(), 0);
+    assert_eq!(
+        ready(chain.present(&mut renderer, 0, 0)),
+        Ok(PresentStatus::Presented)
+    );
+    assert_eq!(chain.current_back_buffer_index(), 1);
+    let mut sequential = create(&mut renderer, SwapEffect::FlipSequential, Output::Headless);
+    assert_eq!(
+        ready(sequential.present1(&mut renderer, 0, 0, parameters)),
+        Ok(PresentStatus::Presented)
+    );
+}

@@ -119,7 +119,7 @@ impl CreatedSwapChain {
     fn release_flip_bindings(&self, status: dxgi::PresentStatus, flags: u32) {
         if status == dxgi::PresentStatus::Presented
             && flags & dxgi::PRESENT_DO_NOT_SEQUENCE == 0
-            && self.chain.desc().effect == dxgi::SwapEffect::FlipSequential
+            && self.chain.desc().effect.is_flip()
             && let Ok(back_buffer) = self.chain.get_buffer(0)
         {
             self.device

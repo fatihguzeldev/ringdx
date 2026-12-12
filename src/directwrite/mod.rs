@@ -14,7 +14,9 @@ pub use analysis::{
     TextAnalyzer, TextCluster, Typography, analyze_text,
 };
 mod color;
+mod images;
 pub use color::{ColorGlyphRun, ColorLayer, FOREGROUND};
+pub use images::{GlyphImage, GlyphImageFormat, GlyphImageId};
 mod draw;
 pub use draw::{Decoration, InlineObject, RunDescription, TextRenderer};
 mod layout;

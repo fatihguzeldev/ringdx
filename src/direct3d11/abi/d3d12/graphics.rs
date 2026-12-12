@@ -125,8 +125,10 @@ impl Process {
         } else {
             self.root12(h, &device, field(0))?
         };
+        let (vs, vs_bindings) = api::root::shader(&vs)?;
+        let (ps, ps_bindings) = api::root::shader(&ps)?;
         let pso = device.named_graphics_pipeline(&vs, &ps, topology, &elements, output)?;
-        let pipeline = api::root::Pipeline::graphics(root, pso)?;
+        let pipeline = api::root::Pipeline::graphics(root, pso, [vs_bindings, ps_bindings])?;
         self.publish12(
             h,
             a[1],

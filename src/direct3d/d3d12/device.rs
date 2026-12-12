@@ -1,5 +1,11 @@
 use super::{Error, Result, queue::Scheduler, resources::AddressSpace};
-use crate::{dxgi, graphics::Renderer};
+use crate::{
+    dxgi,
+    graphics::{
+        DeviceLimits, PixelFormat, Renderer,
+        modern::{RasterCapabilities, TEXTURE_FORMATS, TextureSupport},
+    },
+};
 use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
@@ -22,7 +28,10 @@ struct State {
     next_address: Cell<u64>,
     addresses: AddressSpace,
     device: dxgi::Device,
-    limits: crate::graphics::DeviceLimits,
+    limits: DeviceLimits,
+    raster: RasterCapabilities,
+    vertex_streams: u32,
+    formats: [TextureSupport; TEXTURE_FORMATS.len()],
 }
 
 #[derive(Clone)]
@@ -83,6 +92,9 @@ impl Devices {
         let key = (process, adapter.desc().luid);
         // Renderer methods can reenter the host. Finish them before singleton publication.
         let limits = renderer.device_limits();
+        let raster = renderer.d3d11_3_raster_capabilities();
+        let vertex_streams = renderer.modern_vertex_streams();
+        let formats = TEXTURE_FORMATS.map(|(_, format)| renderer.modern_texture_support(format));
         let device = dxgi::Device::new(adapter, renderer);
         device.check_live()?;
         let mut entries = self.0.borrow_mut();
@@ -112,6 +124,9 @@ impl Devices {
             addresses: AddressSpace::default(),
             device,
             limits,
+            raster,
+            vertex_streams,
+            formats,
         });
         let queues = Rc::new(Scheduler::default());
         entries.insert(
@@ -160,6 +175,21 @@ impl Device {
     }
     pub fn removal_reason(&self) -> Result<()> {
         self.0.device.removal_reason().map_err(Into::into)
+    }
+    pub fn limits(&self) -> DeviceLimits {
+        self.0.limits
+    }
+    pub fn raster_capabilities(&self) -> RasterCapabilities {
+        self.0.raster
+    }
+    pub fn modern_vertex_streams(&self) -> u32 {
+        self.0.vertex_streams
+    }
+    pub fn texture_support(&self, format: PixelFormat) -> TextureSupport {
+        TEXTURE_FORMATS
+            .iter()
+            .position(|&(_, value)| value == format)
+            .map_or_else(TextureSupport::default, |index| self.0.formats[index])
     }
     pub fn buffer_limit(&self) -> u64 {
         self.0.limits.buffer_bytes

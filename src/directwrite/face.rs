@@ -131,6 +131,9 @@ impl FontFace {
     pub fn font_ref(&self) -> FontRef<'_> {
         FontRef::from_index(self.bytes(), self.index()).expect("validated immutable face")
     }
+    pub(super) fn shaper(&self) -> &harfrust::Font {
+        &self.0.shaper
+    }
     pub fn glyph_index(&self, c: char) -> u16 {
         self.0
             .shaper

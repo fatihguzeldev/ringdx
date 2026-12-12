@@ -1,5 +1,10 @@
 //! DirectWrite text and font objects. Ring3 supplies font bytes and invokes
 //! application callbacks. Neither discovery nor measurement touches the browser.
+mod analysis;
+pub use analysis::{
+    GlyphProperties, MeasuringMode, NumberSubstitution, RunOptions, Script, ShapedRun,
+    TextAnalyzer, TextCluster, Typography, analyze_text,
+};
 mod face;
 mod raster;
 pub use face::{FontFace, FontFile, FontFragment};

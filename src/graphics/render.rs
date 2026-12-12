@@ -476,9 +476,49 @@ pub(super) trait LossListener: Send + Sync {
 
 #[derive(Default)]
 struct DeviceLossState {
+    backend: Option<DeviceLoss>,
     listeners: std::sync::Mutex<Vec<std::sync::Weak<dyn LossListener>>>,
     completion: BlitCompletion,
     reason: std::sync::atomic::AtomicU8,
+}
+
+impl DeviceLossState {
+    fn report_reason(&self, reason: DeviceLossReason) {
+        use std::sync::atomic::Ordering;
+        if self
+            .reason
+            .compare_exchange(0, reason as u8, Ordering::Release, Ordering::Relaxed)
+            .is_ok()
+        {
+            let listeners = std::mem::take(&mut *self.listeners.lock().unwrap());
+            for listener in listeners
+                .into_iter()
+                .filter_map(|listener| listener.upgrade())
+            {
+                listener.lost();
+            }
+            self.completion.complete();
+        }
+    }
+}
+
+impl LossListener for DeviceLossState {
+    fn lost(&self) {
+        self.report_reason(
+            self.backend
+                .as_ref()
+                .and_then(DeviceLoss::reason)
+                .unwrap_or(DeviceLossReason::Removed),
+        );
+    }
+}
+
+pub(crate) struct WeakDeviceLoss(std::sync::Weak<DeviceLossState>);
+
+impl WeakDeviceLoss {
+    pub(crate) fn upgrade(&self) -> Option<DeviceLoss> {
+        self.0.upgrade().map(DeviceLoss)
+    }
 }
 
 #[derive(Clone, Default)]
@@ -493,22 +533,30 @@ impl DeviceLoss {
     }
 
     pub fn report_reason(&self, reason: DeviceLossReason) {
-        use std::sync::atomic::Ordering;
-        if self
-            .0
-            .reason
-            .compare_exchange(0, reason as u8, Ordering::Release, Ordering::Relaxed)
-            .is_ok()
+        self.0.report_reason(reason);
+    }
+
+    pub(crate) fn scoped(backend: Option<&Self>) -> Self {
+        let loss = Self(std::sync::Arc::new(DeviceLossState {
+            backend: backend.cloned(),
+            ..Default::default()
+        }));
+        if let Some(parent) = backend
+            && parent
+                .listen(std::sync::Arc::downgrade(&loss.0) as _)
+                .is_err()
         {
-            let listeners = std::mem::take(&mut *self.0.listeners.lock().unwrap());
-            for listener in listeners
-                .into_iter()
-                .filter_map(|listener| listener.upgrade())
-            {
-                listener.lost();
-            }
-            self.0.completion.complete();
+            loss.0.lost();
         }
+        loss
+    }
+
+    pub(crate) fn downgrade(&self) -> WeakDeviceLoss {
+        WeakDeviceLoss(std::sync::Arc::downgrade(&self.0))
+    }
+
+    pub(crate) fn backend(&self) -> Option<&Self> {
+        self.0.backend.as_ref()
     }
 
     pub(crate) fn on_loss(&self, callback: impl FnOnce() + Send + 'static) {

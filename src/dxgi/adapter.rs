@@ -369,9 +369,18 @@ impl AdapterRegistry {
         self.0
             .last_luid
             .set(self.0.last_luid.get().max(next.last_luid()));
-        *current = Rc::new(next);
+        let previous = std::mem::replace(&mut *current, Rc::new(next));
         drop(current);
         drop(removed);
+        for live in &previous.live {
+            if live.removed.get() {
+                for weak in live.losses.take() {
+                    if let Some(loss) = weak.upgrade() {
+                        loss.report();
+                    }
+                }
+            }
+        }
         self.0.changes.notify();
         for wake in wakes {
             wake.complete();
@@ -749,6 +758,30 @@ impl Adapter {
         &self.snapshot().desc
     }
 
+    fn loss_for_backend(&self, backend: Option<&DeviceLoss>) -> DeviceLoss {
+        // Shared fences need one lifetime per adapter generation and renderer.
+        let mut losses = self.live().losses.borrow_mut();
+        if let Some(parent) = backend {
+            for weak in losses.iter() {
+                if let Some(loss) = weak.upgrade()
+                    && loss.backend().is_some_and(|own| own.same_device(parent))
+                {
+                    return loss;
+                }
+            }
+        }
+        let loss = DeviceLoss::scoped(backend);
+        if !self.is_valid() {
+            loss.report();
+        } else {
+            if losses.len() == losses.capacity() {
+                losses.retain(|weak| weak.upgrade().is_some());
+            }
+            losses.push(loss.downgrade());
+        }
+        loss
+    }
+
     pub fn preferred(&self, preference: u32) -> bool {
         match preference {
             1 | 2 => self.snapshot().preferences[preference as usize - 1],
@@ -855,7 +888,6 @@ impl Adapter {
 struct DeviceState {
     adapter: Adapter,
     process: Cell<u64>,
-    has_backend: bool,
     loss: DeviceLoss,
     presents: RefCell<PendingPresents>,
     gpu_thread_priority: Cell<i32>,
@@ -877,11 +909,11 @@ impl WeakDevice {
 impl Device {
     pub fn new(adapter: Adapter, renderer: &impl Renderer) -> Self {
         let backend = renderer.device_loss();
+        let loss = adapter.loss_for_backend(backend.as_ref());
         Self(Rc::new(DeviceState {
             adapter,
             process: Cell::default(),
-            has_backend: backend.is_some(),
-            loss: backend.unwrap_or_default(),
+            loss,
             presents: RefCell::default(),
             gpu_thread_priority: Cell::default(),
             frame_latency: Cell::new(3),
@@ -989,14 +1021,14 @@ impl Device {
     }
 
     pub(crate) fn backend(&self) -> Option<&DeviceLoss> {
-        self.0.has_backend.then_some(&self.0.loss)
+        self.0.loss.backend()
     }
 
     pub(crate) fn check_backend(&self, backend: Option<&DeviceLoss>) -> Result<()> {
         self.check_live()?;
-        match (self.0.has_backend, backend) {
-            (true, Some(other)) if self.0.loss.same_device(other) => Ok(()),
-            (false, None) => Ok(()),
+        match (self.backend(), backend) {
+            (Some(own), Some(other)) if own.same_device(other) => Ok(()),
+            (None, None) => Ok(()),
             _ => Err(Error::INVALID_CALL),
         }
     }
@@ -1073,6 +1105,38 @@ mod tests {
         );
         backend.report();
         assert_eq!(device.check_live(), Err(Error::DEVICE_REMOVED));
+    }
+
+    #[test]
+    fn withdrawing_an_adapter_wakes_its_waiters_without_losing_the_backend() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        };
+        let entry = |luid| AdapterSnapshot::new(AdapterDesc::new(luid), vec![]);
+        let registry = AdapterRegistry::new(vec![entry(1), entry(2)]).unwrap();
+        let factory = registry.create_factory();
+        let backend = DeviceLoss::default();
+        let renderer = Cpu(Some(backend.clone()));
+        let first = factory.enum_adapter(0).unwrap();
+        let a = Device::new(first.clone(), &renderer);
+        let b = Device::new(first.clone(), &renderer);
+        let c = Device::new(factory.enum_adapter(1).unwrap(), &renderer);
+        assert!(a.loss().same_device(b.loss()));
+        assert!(!a.loss().same_device(c.loss()));
+        let notified = Arc::new(AtomicBool::new(false));
+        a.loss().on_loss({
+            let notified = notified.clone();
+            move || notified.store(true, Ordering::Relaxed)
+        });
+        registry.publish(vec![entry(2)]).unwrap();
+        assert!(notified.load(Ordering::Relaxed));
+        assert!(b.loss().is_lost());
+        assert!(Device::new(first, &renderer).loss().is_lost());
+        assert!(!backend.is_lost());
+        assert!(c.check_renderer(&renderer).is_ok());
+        backend.report_reason(DeviceLossReason::DriverInternal);
+        assert_eq!(c.removal_reason(), Err(Error::DRIVER_INTERNAL_ERROR));
     }
 
     #[test]

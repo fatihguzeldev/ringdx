@@ -4,6 +4,7 @@ use crate::graphics::{AdapterBudget, AllocationCharge, VideoMemoryInfo};
 #[derive(Default)]
 pub(super) struct LiveAdapter {
     pub(super) removed: Cell<bool>,
+    pub(super) losses: std::cell::RefCell<Vec<crate::graphics::WeakDeviceLoss>>,
     budget: AdapterBudget,
     pub(super) budget_changes: super::events::Changes,
 }

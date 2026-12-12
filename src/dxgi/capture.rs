@@ -302,13 +302,12 @@ impl CaptureAcquire {
                 }
             }
         };
-        if let Some(loss) = self.source.device.backend() {
-            loss.while_live(operation)
-                .await
-                .map_err(|_| Error::ACCESS_LOST)?
-        } else {
-            operation.await
-        }
+        self.source
+            .device
+            .loss()
+            .while_live(operation)
+            .await
+            .map_err(|_| Error::ACCESS_LOST)?
     }
 
     pub fn publish(self, frame: Box<CaptureFrame>) {

@@ -189,7 +189,7 @@ impl SharedTextures {
             resource_clamp: allocation.guest_resource_clamp,
             layout: allocation.layout,
             gdi_compatible: allocation.gdi_compatible,
-            keyed: keyed.then(|| Rc::new(KeyedState::new(device.backend().cloned()))),
+            keyed: keyed.then(|| Rc::new(KeyedState::new(Some(device.loss().clone())))),
             adapter: device.adapter().clone(),
             backend: device.backend().cloned(),
             nt_exported: nt.then(Cell::default),
@@ -255,9 +255,7 @@ impl SharedTextures {
             return Ok(None);
         };
         let dxgi = device.dxgi_device();
-        if !dxgi.adapter().same_session(&shared.adapter)
-            || dxgi.adapter().desc().luid != shared.adapter.desc().luid
-        {
+        if !dxgi.adapter().same_identity(&shared.adapter) {
             return Err(Error::INVALID_ARGUMENT);
         }
         dxgi.check_backend(shared.backend.as_ref())?;

@@ -32,7 +32,6 @@ struct Allocation {
     kind: HeapType,
     memory: BufferMemory,
     address: u64,
-    _charge: dxgi::AllocationCharge,
 }
 
 #[derive(Clone)]
@@ -87,12 +86,13 @@ impl Device {
         let charge = device
             .adapter()
             .charge(self.process(), u64::from(size).next_multiple_of(4))?;
+        let memory = BufferMemory::zeroed(size);
+        memory.set_charge(Some(charge));
         Ok(BufferHeap(Rc::new(Allocation {
             device,
             kind,
-            memory: BufferMemory::zeroed(size),
+            memory,
             address: self.reserve_gpu_address(u64::from(size))?,
-            _charge: charge,
         })))
     }
 

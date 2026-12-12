@@ -2,6 +2,8 @@
 mod device;
 mod resources;
 mod state;
+mod texture;
+pub use texture::Texture;
 use crate::{dxgi, graphics::RenderError};
 pub use device::{Device, Devices};
 pub use resources::{Buffer, BufferHeap, HeapType};

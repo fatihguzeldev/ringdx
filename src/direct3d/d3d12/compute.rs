@@ -138,6 +138,16 @@ impl CommandList {
         );
     }
 
+    pub fn uav_texture_barrier(&mut self, texture: &super::Texture) {
+        if !self.device().same_device(texture.dxgi_device()) || texture.flags() & 4 == 0 {
+            self.defer_error(Error::INVALID_ARGUMENT);
+            return;
+        }
+        // Separate WebGPU usage scopes order all prior UAV writes without
+        // changing any mip's resource state.
+        self.uav_barrier(None)
+    }
+
     pub fn uav_barrier(&mut self, buffer: Option<&Buffer>) {
         self.record(
             if matches!(self.kind(), QueueType::Direct | QueueType::Compute)

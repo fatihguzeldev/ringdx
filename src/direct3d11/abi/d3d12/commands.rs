@@ -25,7 +25,7 @@ fn narrow(n: u64) -> Result<u32> {
 enum Barrier {
     Transition(Object, ResourceState, ResourceState, Transition),
     Alias(api::Buffer, api::Buffer),
-    Uav(Option<api::Buffer>),
+    Uav(Option<Object>),
 }
 
 impl Process {
@@ -357,7 +357,7 @@ impl Process {
                 }
                 2 if transition == Transition::Full => Barrier::Uav(
                     (ptr(8) != 0)
-                        .then(|| self.buffer12(h, ptr(8)))
+                        .then(|| self.explicit_object(h, ptr(8), Interface::Resource12))
                         .transpose()?,
                 ),
                 _ => return Err(Error::UNSUPPORTED),
@@ -371,7 +371,9 @@ impl Process {
                 Barrier::Transition(Object::Texture(t), from, to, flag) => {
                     list.transition_texture(&t, from, to, flag)
                 }
-                Barrier::Uav(buffer) => list.uav_barrier(buffer.as_ref()),
+                Barrier::Uav(Some(Object::Texture(t))) => list.uav_texture_barrier(&t),
+                Barrier::Uav(Some(Object::Buffer(b))) => list.uav_barrier(Some(&b)),
+                Barrier::Uav(None) => list.uav_barrier(None),
                 Barrier::Alias(before, after) => list.aliasing_barrier(&before, &after),
                 _ => return Err(Error::INVALID_ARGUMENT),
             }

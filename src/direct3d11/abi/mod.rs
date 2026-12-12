@@ -625,6 +625,13 @@ pub struct Process {
     d3d10_projection: bool,
 }
 
+impl Drop for Process {
+    fn drop(&mut self) {
+        self.core_notifications.clear();
+        self.factory.release_reservations(self.process_id);
+    }
+}
+
 impl Process {
     pub fn new(factory: dxgi::Factory) -> Self {
         Self::with_shared_textures(factory, SharedTextures::default())

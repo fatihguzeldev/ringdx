@@ -246,3 +246,18 @@ fn dxcore_notifications_publish_before_dispatch_and_do_not_outlive_the_guest() {
         assert!(guest.core_events.borrow().is_empty());
     }
 }
+
+#[test]
+fn dxcore_exit_retires_reservations_but_keeps_live_backings_charged() {
+    let registry = dxgi::AdapterRegistry::new(vec![entry(1)]).unwrap();
+    let process = Process::new(registry.create_factory());
+    registry.publish(vec![entry(2)]).unwrap();
+    let adapter = registry.adapter_with_luid(2).unwrap();
+    let id = process.process_id();
+    adapter.set_video_memory_reservation(id, 0, 0, 100).unwrap();
+    let _owned_elsewhere = adapter.charge(id, 64).unwrap();
+    drop(process);
+    let info = adapter.query_video_memory_info(id, 0, 0).unwrap();
+    assert_eq!(info.current_usage, 64);
+    assert_eq!(info.current_reservation, 0);
+}

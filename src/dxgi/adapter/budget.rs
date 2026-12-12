@@ -9,6 +9,19 @@ pub(super) struct LiveAdapter {
     pub(super) budget_changes: super::events::Changes,
 }
 
+impl super::Factory {
+    pub(crate) fn release_reservations(&self, process: u64) {
+        let snapshot = if let Some(registry) = self.registry() {
+            registry.0.current.borrow().clone()
+        } else {
+            self.0.snapshot.clone()
+        };
+        for adapter in &snapshot.live {
+            adapter.budget.release_reservation(process);
+        }
+    }
+}
+
 impl Adapter {
     pub(super) fn live(&self) -> &Rc<LiveAdapter> {
         &self.factory.0.snapshot.live[self.index]

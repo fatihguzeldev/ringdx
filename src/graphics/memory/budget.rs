@@ -72,6 +72,15 @@ impl AdapterBudget {
         std::mem::replace(&mut self.0.borrow_mut().budget, bytes) != bytes
     }
 
+    pub(crate) fn release_reservation(&self, process: u64) {
+        let mut ledger = self.0.borrow_mut();
+        if let Some(account) = ledger.accounts.get_mut(&process) {
+            let reserved = std::mem::take(&mut account.reservation);
+            ledger.total.reservation -= reserved;
+            ledger.prune(process);
+        }
+    }
+
     pub(crate) fn reserve(&self, process: u64, bytes: u64) -> Option<bool> {
         let mut ledger = self.0.borrow_mut();
         let info = ledger.info(process);

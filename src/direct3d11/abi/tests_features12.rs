@@ -23,6 +23,11 @@ fn device_queries_preserve_padding_and_report_only_qualified_contracts() {
             assert!(data[..len as usize].iter().all(|&v| v == 0));
             assert_eq!(data[len as usize], 0xa5);
         }
+        h.store(128, &0x69u32.to_le_bytes());
+        assert_eq!(query!(7, 4), Err(Error::UNSUPPORTED));
+        assert_eq!(memory::read::<4>(&h, p).unwrap(), 0x69u32.to_le_bytes());
+        assert_eq!(query!(50, 4), Ok(0));
+        assert_eq!(memory::read::<4>(&h, p).unwrap(), [0; 4]);
         h.store(128, &28u32.to_le_bytes());
         assert_eq!(query!(3, 12), Ok(0));
         let data = memory::read::<12>(&h, p).unwrap();

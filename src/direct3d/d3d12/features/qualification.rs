@@ -23,6 +23,7 @@ pub struct Qualification {
     pub dimensions: bool,
     pub stages: bool,
     pub queries: bool,
+    pub predication: bool,
     pub formats: bool,
     pub missing_multisample_format: Option<u32>,
     pub output_logic: bool,
@@ -43,6 +44,7 @@ impl Qualification {
         if !self.dimensions
             || !self.stages
             || !self.queries
+            || !self.predication
             || !self.formats
             || self.missing_multisample_format.is_some()
             || !self.forced_sampling
@@ -145,9 +147,9 @@ impl Capabilities {
                 && renderer.supports_d3d11_compute_limits()
                 && renderer.supports_d3d11_resource_limits()
                 && renderer.supports_shader_buffer_views(),
+            predication: modern && renderer.supports_occlusion_predicates(),
             queries: renderer.supports_queue_completion()
                 && renderer.supports_counted_occlusion()
-                && renderer.supports_occlusion_predicates()
                 && renderer.supports_pipeline_statistics()
                 && renderer.timestamp_frequency().is_some_and(|hz| hz != 0),
             formats,
@@ -215,6 +217,7 @@ mod tests {
             dimensions: true,
             stages: true,
             queries: true,
+            predication: true,
             formats: true,
             forced_sampling: true,
             resource_binding_tier: 1,

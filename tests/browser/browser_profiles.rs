@@ -183,6 +183,7 @@ impl Probe {
             ("dimensions", q.dimensions),
             ("stages", q.stages),
             ("queries", q.queries),
+            ("predication", q.predication),
             ("formats", q.formats),
             ("outputLogic", q.output_logic),
             ("forcedSampling", q.forced_sampling),

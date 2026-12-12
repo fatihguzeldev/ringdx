@@ -124,7 +124,11 @@ pub(super) fn check(h: &mut impl Host, device: &api::Device, args: Arguments<'_>
             if !matches!(input, 0x51 | 0x60..=0x69) {
                 return Err(Error::INVALID_ARGUMENT);
             }
-            write(data, 0, device.shader_model().min(input));
+            let model = device.shader_model();
+            if model == 0 {
+                return Err(Error::UNSUPPORTED);
+            }
+            write(data, 0, model.min(input));
         }
         12 => {
             if !(1..=3).contains(&input) {
@@ -137,6 +141,7 @@ pub(super) fn check(h: &mut impl Host, device: &api::Device, args: Arguments<'_>
             let ok = matches!(input, 0 | 2 | 3) && matches!(priority, 0 | 100);
             write(data, 2, ok.into());
         }
+        50 => write(data, 0, device.qualification().predication.into()),
         51 => {
             let dimension = memory::at_u32(data, 4);
             if !(1..=4).contains(&dimension) || !api::features::valid_format(input) {
@@ -154,6 +159,14 @@ pub(super) fn check(h: &mut impl Host, device: &api::Device, args: Arguments<'_>
                 Err(e) => return Err(e),
             };
             write(data, 7, supported.into());
+        }
+        53 => {
+            data.fill(0);
+            // A public device must implement at least ExecuteIndirect Tier 1.0.
+            // The host-only subset cannot advertise that tier.
+            if device.feature_level().is_some() {
+                write(data, 1, 10);
+            }
         }
         // Fully output-only option structs. Zero is the documented absence
         // value for DXR, VRS, mesh shaders, sampler feedback and work graphs.

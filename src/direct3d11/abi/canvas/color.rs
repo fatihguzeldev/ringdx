@@ -142,13 +142,15 @@ impl Layers {
                     ptr(&mut bytes, desc, locale);
                     put(&mut bytes, locale, &d.locale);
                 }
-                ptr(&mut bytes, desc + p, text);
+                if !range.is_empty() {
+                    ptr(&mut bytes, desc + p, text);
+                    ptr(&mut bytes, desc + 3 * p, text + 2 * range.len());
+                }
                 put(
                     &mut bytes,
                     desc + 2 * p,
                     &(range.len() as u32).to_le_bytes(),
                 );
-                ptr(&mut bytes, desc + 3 * p, text + 2 * range.len());
                 put(
                     &mut bytes,
                     desc + 4 * p,
@@ -191,8 +193,7 @@ impl Process {
         if a.u32(4) > 2 || a[5] != 0 && !floats::<6>(host, a[5])?.into_iter().all(f32::is_finite) {
             return Err(Error::INVALID_ARGUMENT);
         }
-        let run = self.glyph_run(host, a[2])?;
-        let face = host.interface(memory::pointer(host, a[2])?)?;
+        let (run, face) = self.glyph_run(host, a[2])?;
         let description = (a[3] != 0)
             .then(|| Description::read(host, a[3], run.glyphs.len()))
             .transpose()?;

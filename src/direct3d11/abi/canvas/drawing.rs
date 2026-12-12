@@ -628,7 +628,7 @@ impl Process {
                     ctx.fail(d2::Error::INVALID_ARGUMENT);
                     return Ok(0);
                 }
-                let run = self.glyph_run(host, a[1])?;
+                let (run, _) = self.glyph_run(host, a[1])?;
                 ctx.draw_glyph_run(point(a[0]), &run, &self.brush(host, a[brush])?);
             }
             30 => ctx.set_transform(Matrix(floats(host, a[0])?)),

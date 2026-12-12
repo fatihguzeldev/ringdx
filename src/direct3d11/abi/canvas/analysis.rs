@@ -1,5 +1,6 @@
 //! Marshal DirectWrite shaping buffers as one transaction. No guest addresses
 //! are retained by the shaper, the glyph-run analysis or the renderer.
+use super::super::InterfaceRef;
 use super::*;
 
 fn binary_u16(words: impl IntoIterator<Item = u16>) -> Vec<u8> {
@@ -81,12 +82,16 @@ fn placements(host: &impl Host, a: Arguments<'_>, gdi: bool) -> Result<dw::Measu
 }
 
 impl Process {
-    fn font_face(&self, host: &impl Host, address: u64) -> Result<dw::FontFace> {
-        let object = self.canvas_value(host, address, I::WriteFontFace)?;
+    fn font_face(&self, host: &impl Host, address: u64) -> Result<(dw::FontFace, InterfaceRef)> {
+        let (Object::Canvas(object), reference) =
+            self.get_with_reference(host, address, I::WriteFontFace)?
+        else {
+            return Err(Error::INVALID_ARGUMENT);
+        };
         let Canvas::Face(face) = object.as_ref() else {
             return Err(Error::INVALID_ARGUMENT);
         };
-        Ok(face.clone())
+        Ok((face.clone(), reference))
     }
 
     pub(super) fn shape_call(
@@ -112,7 +117,7 @@ impl Process {
             };
         }
         let text = layout::utf16(host, a[0], len)?;
-        let face = self.font_face(host, a[if glyphs { 2 } else { 7 }])?;
+        let (face, _) = self.font_face(host, a[if glyphs { 2 } else { 7 }])?;
         let em_size = if glyphs { 1. } else { f32::from_bits(a.u32(8)) };
         let mode = placements(host, a, slot == 9)?;
         let axis = match slot {
@@ -240,12 +245,16 @@ impl Process {
         }
     }
 
-    pub(super) fn glyph_run(&self, host: &impl Host, address: u64) -> Result<dw::GlyphRun> {
+    pub(super) fn glyph_run(
+        &self,
+        host: &impl Host,
+        address: u64,
+    ) -> Result<(dw::GlyphRun, InterfaceRef)> {
         let p = memory::pointer_bytes(host);
         let header = memory::read_vec(host, address, 4 * p + 16)?;
         let ptr = |offset| memory::at_pointer(host, &header, offset);
         let word = |offset| memory::at_u32(&header, offset);
-        let face = self.font_face(host, ptr(0))?;
+        let (face, reference) = self.font_face(host, ptr(0))?;
         let em_size = f32::from_bits(word(p));
         let n = word(p + 4);
         if !em_size.is_finite() || em_size <= 0. || n > 65535 {
@@ -294,18 +303,21 @@ impl Process {
                 offset,
             });
         }
-        Ok(dw::GlyphRun {
-            face,
-            em_size,
-            bidi_level: word(4 * p + 12)
-                .try_into()
-                .map_err(|_| Error::INVALID_ARGUMENT)?,
-            sideways: word(4 * p + 8) != 0,
-            glyphs,
-        })
+        Ok((
+            dw::GlyphRun {
+                face,
+                em_size,
+                bidi_level: word(4 * p + 12)
+                    .try_into()
+                    .map_err(|_| Error::INVALID_ARGUMENT)?,
+                sideways: word(4 * p + 8) != 0,
+                glyphs,
+            },
+            reference,
+        ))
     }
     pub(super) fn run_analysis(&mut self, host: &mut impl Host, a: Arguments<'_>) -> Result<u64> {
-        let run = self.glyph_run(host, a[0])?;
+        let (run, _) = self.glyph_run(host, a[0])?;
         let transform = if a[2] == 0 {
             d2::Matrix::IDENTITY.0
         } else {

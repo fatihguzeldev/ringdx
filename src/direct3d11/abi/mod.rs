@@ -943,6 +943,16 @@ impl Process {
     }
 
     fn get(&self, host: &impl Host, address: u64, interface: Interface) -> Result<Object> {
+        self.get_with_reference(host, address, interface)
+            .map(|(object, _)| object)
+    }
+
+    fn get_with_reference(
+        &self,
+        host: &impl Host,
+        address: u64,
+        interface: Interface,
+    ) -> Result<(Object, InterfaceRef)> {
         memory::span(host, address, memory::pointer_bytes(host))?;
         let reference = host.interface(address)?;
         let expected = if self.d3d10_projection {
@@ -953,7 +963,7 @@ impl Process {
         if !reference.interface.derives(expected) {
             return Err(NO_INTERFACE);
         }
-        Ok(self.object(reference)?.clone())
+        Ok((self.object(reference)?.clone(), reference))
     }
 
     pub fn create_dxgi_factory(

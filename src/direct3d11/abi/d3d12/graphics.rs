@@ -2,8 +2,9 @@
 //! The two guest layouts share every field after each alignment boundary.
 use super::{pipeline::bytecode, *};
 mod attachments;
+mod output;
 use crate::graphics::{
-    Cull, PixelFormat, SignedRect,
+    Cull, SignedRect,
     modern::Viewport,
     programmable::{Assembly, IndexWidth},
 };
@@ -26,7 +27,7 @@ fn elements(h: &impl Host, p: u64, n: u32) -> Result<Vec<api::Element>> {
             return Err(Error::UNSUPPORTED);
         }
         let format =
-            crate::direct3d11::shader::vertex_format_for_dxgi(word(4)).ok_or(Error::UNSUPPORTED)?;
+            crate::graphics::modern::vertex_format_for_dxgi(word(4)).ok_or(Error::UNSUPPORTED)?;
         let offset = if word(12) == u32::MAX { next } else { word(12) };
         next = offset
             .checked_add(format.bytes())
@@ -65,61 +66,30 @@ impl Process {
         if word(strip_cut + 56) > 1 || word(strip_cut + 8) > 8 {
             return Err(Error::INVALID_ARGUMENT);
         }
-        // Reject unsupported stages, stream output, blending, depth/stencil,
-        // multisampling and cached state before reading guest shader payloads.
         if [6, 8, 10].into_iter().any(|i| field(i) != 0)
             || word(12 * width) != 0
             || word(14 * width) != 0
-            || [0, 4, 8, 12].into_iter().any(|off| word(blend + off) != 0)
-            || word(raster) != 3
-            || [12, 16, 20, 28, 32, 36, 40]
-                .into_iter()
-                .any(|off| word(raster + off) != 0)
-            || word(depth) != 0
-            || word(depth + 12) != 0
             || word(strip_cut) != 0
-            || word(strip_cut + 8) != 1
-            || word(strip_cut + 44) != 0
-            || word(strip_cut + 48) != 1
             || word(strip_cut + 52) != 0
             || ptr(cache + width) != 0
             || word(cache + width * 2) != 0
         {
             return Err(Error::UNSUPPORTED);
         }
-        let format = match word(strip_cut + 12) {
-            28 => PixelFormat::Abgr8888,
-            87 => PixelFormat::Argb8888,
-            _ => return Err(Error::UNSUPPORTED),
-        };
         let topology = match word(strip_cut + 4) {
             1 => Assembly::Points,
             2 => Assembly::Lines,
             3 => Assembly::Triangles,
             _ => return Err(Error::UNSUPPORTED),
         };
-        let front_ccw = word(raster + 8) != 0;
-        let cull = match (word(raster + 4), front_ccw) {
-            (1, _) => Cull::None,
-            (2, false) | (3, true) => Cull::Clockwise,
-            (3, false) | (2, true) => Cull::CounterClockwise,
-            _ => return Err(Error::INVALID_ARGUMENT),
-        };
-        let write_mask = raw[blend + 44];
-        if write_mask > 15 {
-            return Err(Error::INVALID_ARGUMENT);
-        }
-        let output = api::OutputState {
-            format,
-            cull,
-            front_ccw,
-            write_mask,
-            depth_clip: word(raster + 24) != 0,
-            sample_mask: word(raster - 4),
-        };
+        let output = output::output(&raw, blend, raster, depth, strip_cut)?;
         let elements = elements(h, ptr(layout), word(layout + width))?;
         let vs = bytecode(h, field(1), field(2))?;
-        let ps = bytecode(h, field(3), field(4))?;
+        let ps = if field(4) == 0 {
+            Vec::new()
+        } else {
+            bytecode(h, field(3), field(4))?
+        };
         let root = if field(0) == 0 {
             api::root::Signature::parse(&vs)?
         } else {

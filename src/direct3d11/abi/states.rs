@@ -587,7 +587,7 @@ fn encode_sampler(state: &SamplerState) -> Vec<u8> {
     .concat()
 }
 
-fn compare(value: u32) -> Result<Compare> {
+pub(super) fn compare(value: u32) -> Result<Compare> {
     [
         Compare::Never,
         Compare::Less,
@@ -603,7 +603,7 @@ fn compare(value: u32) -> Result<Compare> {
     .ok_or(Error::INVALID_ARGUMENT)
 }
 
-fn stencil(value: u32) -> Result<StencilOp> {
+pub(super) fn stencil(value: u32) -> Result<StencilOp> {
     [
         StencilOp::Keep,
         StencilOp::Zero,

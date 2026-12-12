@@ -7,7 +7,7 @@ use super::{
 };
 use crate::{
     graphics::{
-        CountedIndirect, Cull, PixelFormat, Renderer, SignedRect,
+        CountedIndirect, PixelFormat, Renderer, SignedRect,
         modern::{
             self, BufferData, BufferMemory, IndexBuffer, VertexAttribute, VertexFormat,
             VertexInput, VertexStream, Viewport,
@@ -22,22 +22,14 @@ use crate::{
 use std::{ops::Range, rc::Rc};
 
 mod attachments;
+mod output;
+pub(crate) use output::OutputState;
 
 #[derive(Clone)]
 pub struct GraphicsPipeline {
     device: super::device::Owner,
     pub(super) pipeline: Rc<modern::Pipeline>,
-    output: Option<OutputState>,
-}
-
-#[derive(Clone, Copy)]
-pub(crate) struct OutputState {
-    pub format: PixelFormat,
-    pub cull: Cull,
-    pub front_ccw: bool,
-    pub depth_clip: bool,
-    pub write_mask: u8,
-    pub sample_mask: u32,
+    output: Option<Rc<OutputState>>,
 }
 
 pub(crate) struct Element {
@@ -99,7 +91,9 @@ impl Device {
         attributes: &[VertexAttribute],
         output: Option<OutputState>,
     ) -> Result<GraphicsPipeline> {
-        let pixel = dxbc::Shader::parse(pixel, ShaderStage::Pixel)?;
+        let pixel = (!pixel.is_empty())
+            .then(|| dxbc::Shader::parse(pixel, ShaderStage::Pixel))
+            .transpose()?;
         let mut inputs = vertex
             .inputs()
             .iter()
@@ -115,7 +109,7 @@ impl Device {
                 .ok_or(Error::INVALID_ARGUMENT)?;
             if a.location >= 32
                 || locations & (1 << a.location) != 0
-                || !a.offset.is_multiple_of(4)
+                || !a.offset.is_multiple_of(a.format.bytes().min(4))
                 || a.offset
                     .checked_add(a.format.bytes())
                     .is_none_or(|end| end > 2048)
@@ -123,16 +117,7 @@ impl Device {
                 return Err(Error::INVALID_ARGUMENT);
             }
             locations |= 1 << a.location;
-            if input.component_type != ComponentType::Float
-                || !matches!(
-                    a.format,
-                    VertexFormat::Float1
-                        | VertexFormat::Float2
-                        | VertexFormat::Float3
-                        | VertexFormat::Float4
-                        | VertexFormat::Unorm8x4
-                )
-            {
+            if input.component_type != modern::vertex_component_type(a.format) {
                 return Err(Error::UNSUPPORTED);
             }
         }
@@ -145,28 +130,37 @@ impl Device {
                 per_instance: false,
             }]
         };
-        let program = dxbc::Pipeline::link(&vertex, &pixel)?;
+        let program = match &pixel {
+            Some(p) => dxbc::Pipeline::link(&vertex, p)?,
+            None => dxbc::Pipeline::link_without_pixel(&vertex)?,
+        };
         let pipeline = modern::Pipeline::from_dxbc(&program, inputs, topology);
+        let capabilities = self.raster_capabilities();
         if vertex.has_unordered_access()
-            || pixel.has_unordered_access()
-            || pipeline.pixel_target_mask != 1
-            || pipeline.pixel_target_components[0] != Some(ComponentType::Float)
-            || pipeline.writes_depth
+            || pixel.as_ref().is_some_and(|p| {
+                p.rasterizer_ordered_uavs() != 0 && !capabilities.rasterizer_ordered_views
+                    || p.writes_stencil_ref() && !capabilities.ps_specified_stencil_ref
+                    || p.reads_inner_coverage() && capabilities.conservative_rasterization_tier < 3
+                    || !p.unordered_access_counters().is_empty()
+            })
         {
             return Err(Error::UNSUPPORTED);
+        }
+        if let Some(output) = &output {
+            output.validate(self, &pipeline)?;
         }
         #[cfg(target_arch = "wasm32")]
         let pipeline = modern::Pipeline {
             software: Some(modern::SoftwareStages::new(
                 modern::SoftwareVertex::Guest(Rc::new(vertex)),
-                Some(Rc::new(pixel)),
+                pixel.map(Rc::new),
             )),
             ..pipeline
         };
         Ok(GraphicsPipeline {
             device: self.owner(),
             pipeline: Rc::new(pipeline),
-            output,
+            output: output.map(Rc::new),
         })
     }
 }
@@ -432,15 +426,11 @@ impl<'a> Graphics<'a> {
 
     pub fn validate(&self, states: &mut GroupStates<'a>, indexed: bool) -> Result<()> {
         let pipeline = self.pipeline.ok_or(Error::INVALID_ARGUMENT)?;
-        let first = self
-            .targets
-            .first()
-            .map(Rc::as_ref)
-            .or(self.depth)
-            .ok_or(Error::INVALID_ARGUMENT)?;
-        if pipeline
-            .output
-            .is_some_and(|state| state.format != first.image.format() || self.targets.len() != 1)
+        if self.targets.is_empty() && self.depth.is_none()
+            || pipeline
+                .output
+                .as_ref()
+                .is_some_and(|s| !s.matches(self.targets, self.depth))
         {
             return Err(Error::INVALID_ARGUMENT);
         }
@@ -502,14 +492,9 @@ impl<'a> Graphics<'a> {
             std::slice::from_ref(&viewport),
             self.scissor.as_ref().map(std::slice::from_ref),
         );
-        let mut raster = crate::graphics::programmable::Raster::default();
-        let mut outputs = [modern::ColorOutput::default(); modern::COLOR_TARGET_SLOTS];
-        if let Some(output) = state.output {
-            raster.cull = output.cull;
-            raster.sample_mask = output.sample_mask;
-            raster.write_mask[0] = output.write_mask;
-            outputs[0].write_mask = output.write_mask;
-        }
+        let output = state.output.as_deref();
+        let raster = output.map(|o| o.raster.clone()).unwrap_or_default();
+        let outputs = output.map(|o| o.outputs).unwrap_or_default();
         let mut targets = [None; modern::COLOR_TARGET_SLOTS];
         for (target, color) in targets.iter_mut().zip(self.targets) {
             *target = Some(&color.image);
@@ -535,9 +520,10 @@ impl<'a> Graphics<'a> {
             streams: &streams,
             constants: stages.map(|v| v.map_or(&[][..], |v| v.graphics_constants.as_slice())),
             textures: stages.map(|v| v.map_or(&[][..], |v| v.textures.as_slice())),
-            pixel_uavs: &[],
+            pixel_uavs: stages[1].map_or(&[][..], |v| v.writes.as_slice()),
             buffer_srvs: stages.map(|v| v.map_or(&[][..], |v| v.reads.as_slice())),
-            pixel_storage_textures: &[],
+            pixel_storage_textures: stages[1]
+                .map_or(&[][..], |v| v.graphics_storage_textures.as_slice()),
             samplers: stages.map(|v| v.map_or(&[][..], |v| v.samplers.as_slice())),
             indices: if args.indexed {
                 self.index.map(|(_, v)| v)
@@ -551,12 +537,12 @@ impl<'a> Graphics<'a> {
             raster_regions: regions,
             raster,
             color_outputs: outputs,
-            alpha_to_coverage: false,
-            depth_bias_slope: 0.,
-            depth_bias_clamp: 0.,
-            depth_clip_enable: state.output.is_none_or(|o| o.depth_clip),
-            front_counter_clockwise: state.output.is_some_and(|o| o.front_ccw),
-            line_rasterization: modern::LineRasterization::Aliased,
+            alpha_to_coverage: output.is_some_and(|s| s.alpha_to_coverage),
+            depth_bias_slope: output.map_or(0., |s| s.bias_slope),
+            depth_bias_clamp: output.map_or(0., |s| s.bias_clamp),
+            depth_clip_enable: output.is_none_or(|o| o.depth_clip),
+            front_counter_clockwise: output.is_some_and(|o| o.front_ccw),
+            line_rasterization: output.map_or(modern::LineRasterization::Aliased, |s| s.lines),
             stencil_reference: self.stencil.into(),
             blend_constant: self.blend.unwrap_or([1.; 4]),
             scissor: regions.scissor(0),

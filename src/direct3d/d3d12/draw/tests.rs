@@ -29,6 +29,22 @@ impl Renderer for Gpu {
         }
     }
 
+    fn draw_modern(&mut self, draw: &crate::graphics::modern::Draw<'_>) -> RenderResult {
+        assert_eq!(draw.targets.iter().flatten().count(), 3);
+        assert!(draw.attachments().all(|image| image.sample_count() == 4));
+        assert_eq!(draw.depth.unwrap().format(), PixelFormat::Z24S8);
+        assert!(draw.pipeline.writes_depth() && draw.raster.depth_write);
+        assert_eq!(draw.pipeline.pixel_target_mask(), 5);
+        assert_eq!(
+            (draw.color_outputs[2].write_mask, draw.stencil_reference),
+            (3, 0x27)
+        );
+        assert_eq!(draw.blend_constant, [0.5; 4]);
+        assert_eq!(draw.raster.sample_mask, 5);
+        self.events.push("MRT");
+        Ok(())
+    }
+
     fn clear(&mut self, clear: Clear<'_>) -> RenderResult {
         assert_eq!(clear.target.sample_count(), 4);
         self.events.push("color");
@@ -118,4 +134,83 @@ fn format_roles_follow_the_input_layout_and_committed_texture_path() {
         assert_eq!(d.format_support(code).unwrap(), [0, 0]);
         assert_eq!(d.multisample_quality_levels(code, 1, 0).unwrap(), 0);
     }
+}
+
+#[test]
+fn sparse_pixel_outputs_preserve_the_attachment_indices_and_dynamic_state() {
+    use crate::{
+        direct3d::d3d12::{Element, HeapType, OutputState},
+        graphics::{
+            SignedRect,
+            modern::{LineRasterization, VertexFormat, Viewport},
+            programmable::{Assembly, Raster},
+        },
+        test_dxbc as dxbc,
+    };
+    let (mut gpu, d, mut list) = setup();
+    let mut output = OutputState {
+        formats: vec![PixelFormat::Abgr8888; 3],
+        depth: Some(PixelFormat::Z24S8),
+        samples: 4,
+        raster: Raster {
+            depth_write: true,
+            sample_mask: 5,
+            ..Default::default()
+        },
+        outputs: Default::default(),
+        alpha_to_coverage: false,
+        bias_slope: 0.,
+        bias_clamp: 0.,
+        depth_clip: true,
+        front_ccw: false,
+        lines: LineRasterization::Aliased,
+    };
+    output.outputs[2].write_mask = 3;
+    let pso = d
+        .named_graphics_pipeline(
+            &dxbc::position_only_vertex_shader(),
+            &dxbc::mrt_depth_pixel_shader(),
+            Assembly::Triangles,
+            &[Element {
+                semantic: "POSITION".into(),
+                index: 0,
+                format: VertexFormat::Float4,
+                offset: 0,
+            }],
+            output,
+        )
+        .unwrap();
+    let colors = (0..3)
+        .map(|_| {
+            d.create_texture_2d([16, 16], PixelFormat::Abgr8888, 4, 1, S::RENDER_TARGET)
+                .unwrap()
+        })
+        .collect::<Vec<_>>();
+    let depth = d
+        .create_texture_2d([16, 16], PixelFormat::Z24S8, 4, 2, S::DEPTH_WRITE)
+        .unwrap();
+    let vb = d
+        .create_buffer(HeapType::Upload, 48, S::GENERIC_READ)
+        .unwrap();
+    list.set_graphics_pipeline(&pso);
+    list.set_render_targets(&colors, Some(&depth));
+    list.viewport(Some(Viewport {
+        x: 0.,
+        y: 0.,
+        width: 16.,
+        height: 16.,
+        near: 0.,
+        far: 1.,
+    }));
+    list.scissor(Some(SignedRect::new(0, 0, 16, 16)));
+    list.set_stencil_reference(0xf27);
+    list.set_blend_factor([0.5; 4]);
+    list.set_vertex_buffer(&vb, 0, 16);
+    list.draw_instanced(0..3, 0..1);
+    list.close().unwrap();
+    Group::accept(&d, QueueType::Direct, 1, &[&list])
+        .unwrap()
+        .execute(&mut gpu)
+        .unwrap();
+    assert_eq!(gpu.events, ["MRT"]);
 }

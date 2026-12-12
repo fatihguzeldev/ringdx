@@ -79,6 +79,7 @@ pub struct RenderTarget {
     failure: Option<DrawError>,
     recording: bool,
     frame: Overlay,
+    pub(super) glyphs: super::text::Atlas,
 }
 
 impl Device {
@@ -94,6 +95,7 @@ impl Device {
             failure: None,
             recording: false,
             frame: Default::default(),
+            glyphs: Default::default(),
         })
     }
     pub fn create_surface_render_target(

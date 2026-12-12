@@ -2,6 +2,7 @@
 //! handles and threading are managed by the host. All coordinates start in DIPs.
 use std::{cell::Cell, rc::Rc};
 
+pub mod geometry;
 mod matrix;
 pub use matrix::{Matrix, Point, Rect};
 
@@ -80,3 +81,4 @@ pub use target::{
 
 #[cfg(test)]
 mod tests;
+mod text;

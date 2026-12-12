@@ -178,3 +178,39 @@ fn compatible_target_preserves_requested_size_and_gradient_ties() {
     assert_eq!(stops.sample(0.49), [0.; 4]);
     assert_eq!(stops.sample(0.5), [1.; 4]);
 }
+
+#[test]
+fn glyph_phase_is_independent_of_integer_positions_and_paint() {
+    use crate::directwrite::{FontFace, Glyph, GlyphRun};
+    let (mut gpu, d, mut t) = setup();
+    let face = FontFace::from_bytes(font_test_data::VAZIRMATN_VAR, 0).unwrap();
+    let id = face.glyph_index('A');
+    assert_ne!(id, 0);
+    let run = GlyphRun {
+        face,
+        em_size: 12.,
+        bidi_level: 0,
+        sideways: false,
+        glyphs: vec![
+            Glyph {
+                id,
+                advance: 8.,
+                ..Default::default()
+            };
+            3
+        ],
+    };
+    let brush = d.create_solid_color_brush([1.; 4]);
+    t.begin_draw();
+    t.draw_glyph_run([0., 12.], &run, &brush);
+    assert_eq!(t.glyph_cache_misses(), 1);
+    brush.set_opacity(0.5);
+    t.draw_glyph_run([2., 15.], &run, &brush);
+    assert_eq!(t.glyph_cache_misses(), 1);
+    t.draw_glyph_run([2.5, 15.], &run, &brush);
+    assert_eq!(t.glyph_cache_misses(), 2);
+    t.end_draw(&mut gpu).unwrap();
+    assert_eq!(gpu.frames[0].spans.len(), 1);
+    assert_eq!(gpu.frames[0].quads.len(), 9);
+    assert_eq!(gpu.frames[0].quads[3].color, [0.5; 4]);
+}

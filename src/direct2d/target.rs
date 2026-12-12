@@ -80,14 +80,16 @@ pub(super) fn empty(r: Rect) -> bool {
 }
 
 pub struct RenderTarget {
-    bitmap: Bitmap,
+    device: Device,
+    bitmap: Option<Bitmap>,
     dpi: Point,
     pub(super) state: DrawingState,
     pub(super) clip: Rect,
     clips: Vec<Rect>,
     layers: Vec<layer::Layer>,
     pool: Vec<Image>,
-    writer: Option<Writer>,
+    writers: Vec<Writer>,
+    current: Option<u64>,
     readers: std::collections::HashMap<u64, resources::Reader>,
     failure: Option<DrawError>,
     recording: bool,
@@ -99,22 +101,30 @@ pub struct RenderTarget {
 impl Device {
     pub fn create_render_target(&self, bitmap: &Bitmap) -> Result<RenderTarget> {
         self.validate(bitmap.device())?;
-        Ok(RenderTarget {
-            bitmap: bitmap.clone(),
-            dpi: bitmap.dpi(),
+        let mut target = self.create_device_context();
+        target.bitmap = Some(bitmap.clone());
+        target.dpi = bitmap.dpi();
+        Ok(target)
+    }
+    pub fn create_device_context(&self) -> RenderTarget {
+        RenderTarget {
+            device: self.clone(),
+            bitmap: None,
+            dpi: self.factory().desktop_dpi(),
             state: Default::default(),
             clip: [0.; 4],
             clips: Vec::new(),
             layers: Vec::new(),
             pool: Vec::new(),
-            writer: None,
+            writers: Vec::new(),
+            current: None,
             readers: Default::default(),
             failure: None,
             recording: false,
             frame: Default::default(),
             masks: Default::default(),
             glyphs: Default::default(),
-        })
+        }
     }
     pub fn create_surface_render_target(
         &self,
@@ -128,9 +138,9 @@ impl Device {
 
 impl RenderTarget {
     pub fn device(&self) -> &Device {
-        self.bitmap.device()
+        &self.device
     }
-    pub fn bitmap(&self) -> Bitmap {
+    pub fn target(&self) -> Option<Bitmap> {
         self.bitmap.clone()
     }
     pub fn dpi(&self) -> Point {
@@ -144,7 +154,7 @@ impl RenderTarget {
         }
     }
     pub fn pixel_size(&self) -> [u32; 2] {
-        self.bitmap.pixel_size()
+        self.bitmap.as_ref().map_or([0; 2], Bitmap::pixel_size)
     }
     pub fn size(&self) -> Point {
         let size = self.pixel_size();
@@ -200,7 +210,10 @@ impl RenderTarget {
         });
         let bitmap = self.device().create_bitmap(
             size,
-            self.bitmap.pixel_format(),
+            self.bitmap
+                .as_ref()
+                .ok_or(Error::INVALID_TARGET)?
+                .pixel_format(),
             alpha.unwrap_or(AlphaMode::Premultiplied),
             dpi,
             None,
@@ -218,19 +231,43 @@ impl RenderTarget {
             tags: self.state.tags,
         });
     }
-    pub(super) fn active(&mut self) -> bool {
-        if !self.recording {
-            self.fail(Error::WRONG_STATE);
+    fn bound(&self) -> &Bitmap {
+        self.bitmap.as_ref().expect("validated target")
+    }
+    fn reserve(&mut self, bitmap: &Bitmap) -> Result<()> {
+        let id = bitmap.storage_id();
+        if !self.writers.iter().any(|writer| writer.id == id) {
+            self.writers.push(bitmap.acquire()?);
         }
-        if self
-            .writer
-            .as_ref()
-            .is_some_and(|w| w.id != self.bitmap.storage_id())
+        self.current = Some(id);
+        Ok(())
+    }
+    pub fn set_target(&mut self, bitmap: Option<&Bitmap>) {
+        if !self.layers.is_empty() || !self.clips.is_empty() {
+            return self.fail(Error::WRONG_STATE);
+        }
+        if let Some(b) = bitmap {
+            if let Err(e) = self.device.validate(b.device()) {
+                return self.fail(e);
+            }
+            if self.recording
+                && let Err(e) = self.reserve(b)
+            {
+                return self.fail(e);
+            }
+        } else {
+            self.current = None;
+        }
+        self.bitmap = bitmap.cloned();
+        let [w, h] = self.pixel_size();
+        self.clip = [0., 0., w as f32, h as f32];
+    }
+    pub(super) fn active(&mut self) -> bool {
+        if !self.recording
+            || self.current.is_none()
+            || self.current != self.bitmap.as_ref().map(Bitmap::storage_id)
         {
             self.fail(Error::WRONG_STATE);
-        }
-        if self.recording && self.writer.is_none() {
-            self.fail(Error::BITMAP_BOUND_AS_TARGET);
         }
         self.failure.is_none()
     }
@@ -239,18 +276,14 @@ impl RenderTarget {
             return self.fail(Error::WRONG_STATE);
         }
         self.recording = true;
-        let [w, h] = self.pixel_size();
-        self.clip = [0., 0., w as f32, h as f32];
-        match self.bitmap.acquire() {
-            Ok(writer) => self.writer = Some(writer),
-            Err(e) => self.fail(e),
-        }
+        let target = self.target();
+        self.set_target(target.as_ref());
     }
     fn submit(&mut self, renderer: &mut impl Renderer) -> DrawResult {
         if !self.recording {
             self.fail(Error::WRONG_STATE);
         }
-        if self.writer.is_some() {
+        if !self.writers.is_empty() {
             let result = self.device().check(renderer).and_then(|()| {
                 if !self.frame.spans.is_empty() {
                     renderer.overlay(&self.frame)?;
@@ -277,7 +310,8 @@ impl RenderTarget {
         let result = self.submit(renderer);
         self.clips.clear();
         self.layers.clear();
-        self.writer = None;
+        self.writers.clear();
+        self.current = None;
         self.recording = false;
         result
     }
@@ -325,7 +359,7 @@ impl RenderTarget {
         let (target, origin) = self
             .layers
             .last()
-            .map_or((self.bitmap.image(), [0.; 2]), |layer| {
+            .map_or((self.bound().image(), [0.; 2]), |layer| {
                 (&layer.image, layer.origin)
             });
         Projection {
@@ -359,8 +393,8 @@ impl RenderTarget {
         let target = self
             .layers
             .last()
-            .map_or(self.bitmap.image(), |layer| &layer.image);
-        let opaque = self.layers.is_empty() && self.bitmap.alpha_mode() == AlphaMode::Ignore;
+            .map_or(self.bitmap.as_ref().unwrap().image(), |layer| &layer.image);
+        let opaque = self.layers.is_empty() && self.bound().alpha_mode() == AlphaMode::Ignore;
         if let Some(last) = self.frame.spans.last_mut()
             && last.composite == blend
             && last.target.id() == target.id()
@@ -382,7 +416,7 @@ impl RenderTarget {
             return;
         }
         let mut c = color;
-        if self.layers.is_empty() && self.bitmap.alpha_mode() == AlphaMode::Ignore {
+        if self.layers.is_empty() && self.bound().alpha_mode() == AlphaMode::Ignore {
             c[3] = 1.;
         }
         self.emit(

@@ -118,7 +118,7 @@ fn first_error_keeps_tags_flush_recovers_and_end_consumes_once() {
 #[test]
 fn bitmap_writer_ownership_and_memory_pitch_are_atomic() {
     let (mut gpu, d, mut t) = setup();
-    let bitmap = t.bitmap();
+    let bitmap = t.target().unwrap();
     let mut other = d.create_render_target(&bitmap).unwrap();
     t.begin_draw();
     other.begin_draw();
@@ -237,7 +237,7 @@ fn layers_allocate_only_the_intersection_and_composite_once_in_stack_order() {
     assert_eq!(frame.quads[4].color, [0.5; 4]);
     assert_eq!(
         frame.spans.last().unwrap().target.id(),
-        t.bitmap().storage_id()
+        t.target().unwrap().storage_id()
     );
 }
 
@@ -335,4 +335,41 @@ fn realizations_keep_the_original_mesh_after_geometry_release() {
     t.end_draw(&mut gpu).unwrap();
     assert_eq!(gpu.frames[0].spans.len(), 1);
     assert_eq!(gpu.frames[0].quads.len(), 500);
+}
+
+#[test]
+fn switching_even_to_null_retains_all_writers_until_end_draw() {
+    let (mut gpu, d, mut a) = setup();
+    let first = a.target().unwrap();
+    let second = d
+        .create_bitmap(
+            [8, 8],
+            PixelFormat::Abgr8888,
+            AlphaMode::Premultiplied,
+            [96.; 2],
+            None,
+        )
+        .unwrap();
+    let mut b = d.create_render_target(&first).unwrap();
+    a.begin_draw();
+    a.clear([0.; 4]);
+    a.set_target(Some(&second));
+    a.clear([1.; 4]);
+    b.begin_draw();
+    assert_eq!(
+        b.end_draw(&mut gpu).unwrap_err().error,
+        Error::BITMAP_BOUND_AS_TARGET
+    );
+    a.set_target(None);
+    a.clear([1.; 4]);
+    assert_eq!(a.end_draw(&mut gpu).unwrap_err().error, Error::WRONG_STATE);
+    let spans = &gpu.frames[0].spans;
+    assert_eq!(spans[0].target.id(), first.storage_id());
+    assert_eq!(spans[1].target.id(), second.storage_id());
+    b.begin_draw();
+    b.end_draw(&mut gpu).unwrap();
+    a.begin_draw();
+    a.set_target(Some(&second));
+    a.clear([1.; 4]);
+    a.end_draw(&mut gpu).unwrap();
 }

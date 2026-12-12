@@ -19,14 +19,12 @@ impl RenderTarget {
         let origin = [l.floor(), t.floor()];
         let w = (r.ceil() - origin[0]).max(1.) as u32;
         let h = (b.ceil() - origin[1]).max(1.) as u32;
-        let image = if let Some(i) = self
-            .pool
-            .iter()
-            .position(|i| i.width() == w && i.height() == h)
-        {
+        let image = if let Some(i) = self.pool.iter().position(|i| {
+            i.width() == w && i.height() == h && i.format() == self.bound().pixel_format()
+        }) {
             self.pool.swap_remove(i)
         } else {
-            match Image::gpu_surface(w, h, self.bitmap.pixel_format()) {
+            match Image::gpu_surface(w, h, self.bound().pixel_format()) {
                 Ok(i) => i,
                 Err(e) => return self.fail(e.into()),
             }

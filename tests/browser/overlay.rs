@@ -105,7 +105,12 @@ impl Probe {
                 "overlay submissions or reads {before:?} {after:?}"
             )));
         }
-        let pixels = target.bitmap().read_pixels(renderer).await.map_err(js)?;
+        let pixels = target
+            .target()
+            .unwrap()
+            .read_pixels(renderer)
+            .await
+            .map_err(js)?;
         let pixel = |x: usize, y: usize| &pixels[(y * 64 + x) * 4..][..4];
         if pixel(0, 0) != [255, 0, 0, 255]
             || pixel(4, 4) != [0, 255, 0, 255]

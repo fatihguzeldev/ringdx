@@ -39,6 +39,11 @@ guard app.activationPolicy() == .prohibited || app.setActivationPolicy(.prohibit
 let navigation = Navigation()
 let config = WKWebViewConfiguration()
 config.websiteDataStore = .nonPersistent()
+// The fixture never attaches to a window. Keep JavaScript running while
+// WebGPU callbacks and the final result are pending.
+if #available(macOS 14.0, *) {
+    config.preferences.inactiveSchedulingPolicy = .none
+}
 config.userContentController.add(navigation, name: "fixtureError")
 let diagnostics = """
     addEventListener('error', event => webkit.messageHandlers.fixtureError.postMessage(event.error?.stack ?? event.message));

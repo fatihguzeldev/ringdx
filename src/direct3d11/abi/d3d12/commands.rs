@@ -188,9 +188,13 @@ impl Process {
                     list.defer_error(api::Error(error.0));
                 }
             }
-            25 | 29 | 30 | 33..=42 => {
-                if let Err(error) = self.bind_root12(h, &child.device, state, list.kind(), slot, a)
-                {
+            25 | 28..=42 => {
+                let result = if matches!(slot, 28 | 31 | 32) {
+                    self.bind_tables12(h, &child.device, state, list.kind(), slot, a)
+                } else {
+                    self.bind_root12(h, &child.device, state, list.kind(), slot, a)
+                };
+                if let Err(error) = result {
                     if error == super::super::POINTER {
                         return Err(error);
                     }

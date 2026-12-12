@@ -1,5 +1,6 @@
 //! CPU descriptor addresses belong to a process. Descriptors are non-owning.
-//! A recorded command resolves its resource immediately and keeps the backing.
+//! Attachments resolve on record, volatile shader descriptors at submission.
+mod shader;
 use super::super::InterfaceRef;
 use super::*;
 use std::{
@@ -8,6 +9,7 @@ use std::{
     rc::Weak,
 };
 
+const GPU_TAG: u64 = 1 << 63;
 const RTV: u32 = 2;
 const DSV: u32 = 3;
 const STEP: u64 = 32;
@@ -24,6 +26,7 @@ pub(in crate::direct3d11::abi) struct Descriptors {
     count: u32,
     desc: [u8; 16],
     views: RefCell<HashMap<u32, InterfaceRef>>,
+    shader: Option<Rc<api::root::Heap>>,
 }
 
 impl Bindings {
@@ -68,14 +71,25 @@ impl Process {
                 if n == 0 || memory::at_u32(&desc, 12) > 1 {
                     return Err(Error::INVALID_ARGUMENT);
                 }
-                if !matches!(memory::at_u32(&desc, 0), RTV | DSV) || memory::at_u32(&desc, 8) != 0 {
-                    return Err(Error::UNSUPPORTED);
+                let kind = memory::at_u32(&desc, 0);
+                let flags = memory::at_u32(&desc, 8);
+                if kind > DSV
+                    || flags > 1
+                    || flags == 1 && (kind >= RTV || n > if kind == 1 { 2048 } else { 1_000_000 })
+                {
+                    return Err(Error::INVALID_ARGUMENT);
                 }
+                if n > 1_000_000 {
+                    return Err(Error::OUT_OF_MEMORY);
+                }
+                let shader = (kind < RTV)
+                    .then(|| api::root::Heap::new(kind == 1, n))
+                    .transpose()?;
                 let start = self.explicit.handles.next.max(0x10000);
                 let end = start
                     .checked_add(u64::from(n) * STEP)
                     .ok_or(Error::OUT_OF_MEMORY)?;
-                if memory::pointer_bytes(h) == 4 && end > 1 << 32 {
+                if end > GPU_TAG || memory::pointer_bytes(h) == 4 && end > 1 << 32 {
                     return Err(Error::OUT_OF_MEMORY);
                 }
                 let heap = Child::new(
@@ -85,6 +99,7 @@ impl Process {
                         start,
                         count: n,
                         views: Default::default(),
+                        shader,
                     },
                 );
                 let result = self.publish12(h, a[1], a[2], Object::Descriptors(heap.clone()))?;
@@ -95,7 +110,8 @@ impl Process {
                 }
                 Ok(result)
             }
-            15 if matches!(a.u32(0), RTV | DSV) => Ok(STEP),
+            15 if a.u32(0) <= DSV => Ok(STEP),
+            17..=19 | 22 => self.shader_descriptor12(h, &d, slot, a),
             20 | 21 => {
                 let depth = slot == 21;
                 let (heap, index) = self.explicit.handles.resolve(a[2])?;
@@ -184,6 +200,13 @@ impl Process {
 }
 
 impl Descriptors {
+    fn visible(&self) -> bool {
+        memory::at_u32(&self.desc, 8) == 1
+    }
+    fn shader(&self) -> Result<&Rc<api::root::Heap>> {
+        self.shader.as_ref().ok_or(Error::INVALID_ARGUMENT)
+    }
+
     fn kind(&self) -> u32 {
         memory::at_u32(&self.desc, 0)
     }
@@ -196,7 +219,16 @@ impl Descriptors {
                 out,
                 &self.start.to_le_bytes()[..memory::pointer_bytes(h)],
             )?,
-            10 => memory::bytes(h, out, &[0; 8])?,
+            10 => memory::bytes(
+                h,
+                out,
+                &(if self.visible() {
+                    self.start | GPU_TAG
+                } else {
+                    0
+                })
+                .to_le_bytes(),
+            )?,
             _ => return Err(Error::UNSUPPORTED),
         };
         Ok(out)

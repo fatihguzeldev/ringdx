@@ -110,10 +110,9 @@ mod tests {
                         let step = format.block_extent() as usize;
                         for y in (0..height).step_by(step) {
                             for x in (0..width).step_by(step) {
-                                let tile = if d == 0 {
-                                    y / b * c + x / a
-                                } else {
-                                    (b + y / d * a + x / d * c) / TILE_BYTES
+                                let tile = match d {
+                                    0 => y / b * c + x / a,
+                                    block => (b + y / block * a + x / block * c) / TILE_BYTES,
                                 } + plane.pages.start;
                                 assert_eq!(layout.address(mip, [x, y, z]).unwrap().0, tile);
                                 let rect = plane.page_rectangle(tile).unwrap();

@@ -213,7 +213,7 @@ fn readonly_nt_video_alias_cannot_offer_the_producers_planes() {
             .unwrap(),
         [17, 19, 23, 29]
     );
-    assert!(chroma.try_read(|bytes| &bytes[..2] == [47, 49]).unwrap());
+    assert!(chroma.try_read(|bytes| bytes[..2] == [47, 49]).unwrap());
 }
 
 #[test]

@@ -53,7 +53,9 @@ fn shade(in: Vertex) -> vec4f {
         coverage *= clamp(0.5-d/band,0,1);
     }
     if coverage<=0 { discard; }
-    let mode=u32(q.params.z);
+    let paint=u32(q.params.z);
+    let mode=paint & 7u;
+    let clampSource=(paint & 8u)==0u;
     var color=q.color;
     if mode!=0u {
         let dim=vec2f(textureDimensions(pixels));
@@ -62,7 +64,7 @@ fn shade(in: Vertex) -> vec4f {
             let direction=q.source.zw-q.source.xy;
             let value=dot(local-q.source.xy,direction)/max(dot(direction,direction),1e-20);
             pos=vec2f(0.5+clamp(value,0,1)*(dim.x-1),0.5);
-        } else {
+        } else if clampSource {
             let halfStep=min(vec2f(0.5),(q.source.zw-q.source.xy)*0.5);
             pos=clamp(pos,q.source.xy+halfStep,q.source.zw-halfStep);
         }

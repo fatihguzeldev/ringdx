@@ -316,59 +316,62 @@ impl RenderTarget {
         ink: Ink,
         blend: PrimitiveBlend,
     ) {
-        if empty(rect) || empty(self.clip) || !rect.into_iter().all(f32::is_finite) {
-            return;
+        if let Some(quad) = self.projection().pack(rect, radii, m, &ink) {
+            self.append_instances(&[quad], ink.source, blend);
         }
-        let Some(inv) = m.inverse() else {
-            return;
-        };
-        let bounds = intersection(m.bounds(rect), self.clip);
-        if empty(bounds) {
-            return;
-        }
+    }
+
+    pub(super) fn projection(&self) -> Projection {
         let (target, origin) = self
             .layers
             .last()
             .map_or((self.bitmap.image(), [0.; 2]), |layer| {
                 (&layer.image, layer.origin)
             });
-        let (w, h) = (target.width(), target.height());
-        let [a, b, c, d, e, f] = Matrix::translation(origin).then(inv).0;
-        let shift = |r: Rect| std::array::from_fn(|i| r[i] - origin[i % 2]);
-        let [rx, ry] = std::array::from_fn(|i| radii[i].abs().min((rect[i + 2] - rect[i]) * 0.5));
-        let quad = Quad {
-            bounds: shift(bounds),
-            rect,
-            clip: shift(self.clip),
-            inverse: [a, b, c, d],
-            offset_radii: [e, f, rx, ry],
-            color: ink.color,
-            source: ink.coords,
-            params: [
-                w as f32,
-                h as f32,
-                ink.mode as f32,
-                if self.state.antialias == Antialias::Aliased {
-                    0.
-                } else {
-                    1.
-                },
-            ],
-        };
+        Projection {
+            origin,
+            clip: self.clip,
+            size: [target.width(), target.height()],
+            antialias: self.state.antialias,
+        }
+    }
+
+    pub(super) fn append_instances(
+        &mut self,
+        quads: &[Quad],
+        source: Option<Image>,
+        blend: PrimitiveBlend,
+    ) {
+        if quads.is_empty() {
+            return;
+        }
         let index = self.frame.quads.len() as u32;
-        self.frame.quads.push(quad);
+        let Some(end) = u32::try_from(quads.len())
+            .ok()
+            .and_then(|len| index.checked_add(len))
+        else {
+            return self.fail(Error::OUT_OF_MEMORY);
+        };
+        if self.frame.quads.try_reserve(quads.len()).is_err() {
+            return self.fail(Error::OUT_OF_MEMORY);
+        }
+        self.frame.quads.extend_from_slice(quads);
+        let target = self
+            .layers
+            .last()
+            .map_or(self.bitmap.image(), |layer| &layer.image);
         let opaque = self.layers.is_empty() && self.bitmap.alpha_mode() == AlphaMode::Ignore;
         if let Some(last) = self.frame.spans.last_mut()
             && last.composite == blend
             && last.target.id() == target.id()
-            && last.source.as_ref().map(Image::id) == ink.source.as_ref().map(Image::id)
+            && last.source.as_ref().map(Image::id) == source.as_ref().map(Image::id)
         {
-            last.instances.end += 1;
+            last.instances.end = end;
         } else {
             self.frame.spans.push(Span {
                 target: target.clone(),
-                source: ink.source,
-                instances: index..index + 1,
+                source,
+                instances: index..end,
                 composite: blend,
                 opaque,
             });
@@ -430,15 +433,8 @@ impl RenderTarget {
         if empty(src) || empty(destination) {
             return;
         }
-        if let std::collections::hash_map::Entry::Vacant(entry) =
-            self.readers.entry(bitmap.storage_id())
-        {
-            match bitmap.reader() {
-                Ok(reader) => {
-                    entry.insert(reader);
-                }
-                Err(e) => return self.fail(e),
-            }
+        if let Err(e) = self.retain_bitmap(bitmap) {
+            return self.fail(e);
         }
         let dst = std::array::from_fn(|i| {
             let j = i % 2;
@@ -446,12 +442,7 @@ impl RenderTarget {
                 + (src[i] - raw[j]) / (raw[j + 2] - raw[j]) * (destination[j + 2] - destination[j])
         });
         let coords = std::array::from_fn(|i| src[i] * bitmap.dpi()[i % 2] / 96.);
-        let mode = match (mode, bitmap.alpha_mode()) {
-            (Interpolation::Nearest, AlphaMode::Premultiplied) => 1,
-            (Interpolation::Linear, AlphaMode::Premultiplied) => 2,
-            (Interpolation::Nearest, AlphaMode::Ignore) => 5,
-            (Interpolation::Linear, AlphaMode::Ignore) => 6,
-        };
+        let mode = mode.paint(bitmap.alpha_mode());
         let ink = Ink {
             source: Some(bitmap.image().clone()),
             mode,
@@ -459,5 +450,76 @@ impl RenderTarget {
             color: [opacity.clamp(0., 1.); 4],
         };
         self.emit(dst, [0.; 2], self.transform(), ink, self.state.blend);
+    }
+}
+
+impl RenderTarget {
+    pub(super) fn retain_bitmap(&mut self, bitmap: &Bitmap) -> Result<()> {
+        if let std::collections::hash_map::Entry::Vacant(entry) =
+            self.readers.entry(bitmap.storage_id())
+        {
+            entry.insert(bitmap.reader()?);
+        }
+        Ok(())
+    }
+}
+
+impl Interpolation {
+    pub(super) fn paint(self, alpha: AlphaMode) -> u32 {
+        match (self, alpha) {
+            (Interpolation::Nearest, AlphaMode::Premultiplied) => 1,
+            (Interpolation::Linear, AlphaMode::Premultiplied) => 2,
+            (Interpolation::Nearest, AlphaMode::Ignore) => 5,
+            (Interpolation::Linear, AlphaMode::Ignore) => 6,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub(super) struct Projection {
+    clip: Rect,
+    origin: Point,
+    size: [u32; 2],
+    antialias: Antialias,
+}
+
+impl Projection {
+    pub(super) fn pack(&self, rect: Rect, radii: Point, m: Matrix, ink: &Ink) -> Option<Quad> {
+        if empty(rect) || empty(self.clip) || !rect.into_iter().all(f32::is_finite) {
+            return None;
+        }
+        let inv = m.inverse()?;
+        let bounds = intersection(m.bounds(rect), self.clip);
+        if empty(bounds) {
+            return None;
+        }
+        let Self {
+            clip: _,
+            origin,
+            size: [w, h],
+            antialias,
+        } = *self;
+        let [a, b, c, d, e, f] = Matrix::translation(origin).then(inv).0;
+        let shift = |r: Rect| std::array::from_fn(|i| r[i] - origin[i % 2]);
+        let [rx, ry] = std::array::from_fn(|i| radii[i].abs().min((rect[i + 2] - rect[i]) * 0.5));
+        Some(Quad {
+            bounds: shift(bounds),
+            rect,
+            clip: shift(self.clip),
+            inverse: [a, b, c, d],
+            offset_radii: [e, f, rx, ry],
+            color: ink.color,
+            source: ink.coords,
+            params: [
+                w as f32,
+                h as f32,
+                ink.mode as f32,
+                if antialias == Antialias::Aliased {
+                    0.
+                } else {
+                    1.
+                },
+            ],
+        })
     }
 }

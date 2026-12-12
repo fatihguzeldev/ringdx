@@ -113,12 +113,25 @@ impl Probe {
                 "overlay submissions or reads {before:?} {after:?}"
             )));
         }
-        let pixels = target
-            .target()
-            .unwrap()
-            .read_pixels(renderer)
-            .await
+        let staging = device
+            .create_readback_bitmap(
+                [64, 32],
+                PixelFormat::Abgr8888,
+                d2::AlphaMode::Premultiplied,
+                [96.; 2],
+            )
             .map_err(js)?;
+        staging
+            .copy_from_bitmap(renderer, [0, 0], &target.target().unwrap(), [0, 0, 64, 32])
+            .map_err(js)?;
+        let mapped = staging.map_read(renderer).await.map_err(js)?;
+        let pixels = mapped.read(<[u8]>::to_vec).map_err(js)?;
+        mapped.unmap();
+        let reads = counts()?[0];
+        staging.map_read(renderer).await.map_err(js)?.unmap();
+        if counts()?[0] != reads {
+            return Err(js("unchanged Direct2D staging data mapped from GPU twice"));
+        }
         let pixel = |x: usize, y: usize| &pixels[(y * 64 + x) * 4..][..4];
         if pixel(0, 0) != [255, 0, 0, 255]
             || pixel(4, 4) != [0, 255, 0, 255]

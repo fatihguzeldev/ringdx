@@ -50,9 +50,7 @@ pub struct Device(Rc<Resources>);
 
 impl Factory {
     pub fn create_device(&self, device: &dxgi::Device, renderer: &impl Renderer) -> Result<Device> {
-        device
-            .check_renderer(renderer)
-            .map_err(|_| Error::RECREATE_TARGET)?;
+        device.check_renderer(renderer).map_err(device_error)?;
         Ok(Device(Rc::new(Resources {
             priority: Cell::default(),
             factory: self.clone(),
@@ -83,10 +81,17 @@ impl Device {
         self.0.limit
     }
     pub(super) fn check(&self, renderer: &impl Renderer) -> Result<()> {
-        self.0
-            .device
-            .check_renderer(renderer)
-            .map_err(|_| Error::RECREATE_TARGET)
+        self.0.device.check_renderer(renderer).map_err(device_error)
+    }
+    async fn synchronize(&self, renderer: &mut impl Renderer, image: &Image) -> Result<()> {
+        self.check(renderer)?;
+        if !image.cpu_is_current() {
+            self.dxgi_device()
+                .loss()
+                .while_live(renderer.synchronize_image(image))
+                .await??;
+        }
+        self.check(renderer)
     }
     pub(super) fn check_size(&self, [w, h]: [u32; 2]) -> Result<()> {
         if w == 0 || h == 0 || w > self.0.limit || h > self.0.limit {
@@ -267,9 +272,7 @@ impl Bitmap {
     pub async fn read_pixels(&self, renderer: &mut impl Renderer) -> Result<Vec<u8>> {
         let _lease = self.reader()?;
         let image = self.image().clone();
-        self.device().check(renderer)?;
-        renderer.synchronize_image(&image).await?;
-        self.device().check(renderer)?;
+        self.device().synchronize(renderer, &image).await?;
         Ok(image.try_read(<[u8]>::to_vec)?)
     }
     fn region(&self, [l, t, r, b]: [u32; 4]) -> Result<graphics::Rect> {
@@ -365,4 +368,120 @@ impl Drop for Reader {
             readers.remove(&self.id);
         }
     }
+}
+
+/// CPU_READ | CANNOT_DRAW. Only copy and read mapping operations can access
+/// this allocation. A read grant cannot be rebound as a renderer source.
+#[derive(Clone)]
+pub struct ReadbackBitmap(Bitmap);
+
+pub struct MappedBitmap(Reader);
+
+impl Device {
+    pub fn create_readback_bitmap(
+        &self,
+        size: [u32; 2],
+        format: PixelFormat,
+        alpha: AlphaMode,
+        dpi: Point,
+    ) -> Result<ReadbackBitmap> {
+        self.create_bitmap(size, format, alpha, dpi, None)
+            .map(ReadbackBitmap)
+    }
+}
+impl ReadbackBitmap {
+    pub fn pixel_size(&self) -> [u32; 2] {
+        self.0.pixel_size()
+    }
+    pub fn copy_from_bitmap(
+        &self,
+        renderer: &mut impl Renderer,
+        position: [u32; 2],
+        source: &Bitmap,
+        rect: [u32; 4],
+    ) -> Result<()> {
+        self.0.copy_from_bitmap(renderer, position, source, rect)
+    }
+    pub async fn map_read(&self, renderer: &mut impl Renderer) -> Result<MappedBitmap> {
+        // Exclude competing maps before the first suspension. Canceling this
+        // future releases the same grant as dropping a completed mapping.
+        self.0.writable()?;
+        let grant = MappedBitmap(self.0.reader()?);
+        let image = self.0.image();
+        self.0
+            .device()
+            .synchronize(renderer, image)
+            .await
+            .map_err(map_error)?;
+        image.try_read(|_| ())?;
+        Ok(grant)
+    }
+}
+fn device_error(error: dxgi::Error) -> Error {
+    if error == dxgi::Error::INVALID_CALL {
+        Error::INVALID_ARGUMENT
+    } else {
+        Error::RECREATE_TARGET
+    }
+}
+fn map_error(error: Error) -> Error {
+    if error == Error::RECREATE_TARGET {
+        Error::DEVICE_LOST
+    } else {
+        error
+    }
+}
+impl MappedBitmap {
+    pub fn pitch(&self) -> u32 {
+        self.0.owner.image().pitch()
+    }
+    pub fn read<T>(&self, read: impl FnOnce(&[u8]) -> T) -> Result<T> {
+        Ok(self.0.owner.image().try_read(read)?)
+    }
+    pub fn unmap(self) {}
+}
+
+#[test]
+fn loss_or_dropped_future_releases_a_suspended_map() {
+    use std::{
+        future::Future,
+        task::{Context, Poll, Waker},
+    };
+    struct Stalled;
+    impl Renderer for Stalled {
+        fn clear(&mut self, _: graphics::Clear<'_>) -> std::result::Result<(), RenderError> {
+            unreachable!()
+        }
+        fn draw(&mut self, _: graphics::Draw<'_>) -> std::result::Result<(), RenderError> {
+            unreachable!()
+        }
+        async fn synchronize_image(&mut self, _: &Image) -> std::result::Result<(), RenderError> {
+            std::future::pending().await
+        }
+    }
+    let (_, d, _) = super::tests::setup();
+    let staging = d
+        .create_readback_bitmap(
+            [4, 2],
+            PixelFormat::Abgr8888,
+            AlphaMode::Premultiplied,
+            [96.; 2],
+        )
+        .unwrap();
+    staging.0.image().mark_gpu_write();
+    let mut gpu = Stalled;
+    let mut cx = Context::from_waker(Waker::noop());
+    let mut pending = Box::pin(staging.map_read(&mut gpu));
+    assert!(pending.as_mut().poll(&mut cx).is_pending());
+    assert_eq!(staging.0.writable(), Err(Error::WRONG_STATE));
+    drop(pending);
+    assert_eq!(staging.0.writable(), Ok(()));
+    let mut pending = Box::pin(staging.map_read(&mut gpu));
+    assert!(pending.as_mut().poll(&mut cx).is_pending());
+    d.dxgi_device().loss().report();
+    assert!(matches!(
+        pending.as_mut().poll(&mut cx),
+        Poll::Ready(Err(Error::DEVICE_LOST))
+    ));
+    assert_eq!(staging.0.writable(), Ok(()));
 }

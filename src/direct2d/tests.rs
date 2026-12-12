@@ -379,3 +379,40 @@ mod sprite_tests;
 
 #[path = "ink/tests.rs"]
 mod ink_tests;
+
+#[test]
+fn readback_is_exclusive_until_unmapped_and_owns_its_storage() {
+    use std::{
+        future::Future,
+        task::{Context, Poll, Waker},
+    };
+    fn ready<T>(f: impl Future<Output = T>) -> T {
+        let Poll::Ready(value) = std::pin::pin!(f)
+            .as_mut()
+            .poll(&mut Context::from_waker(Waker::noop()))
+        else {
+            panic!()
+        };
+        value
+    }
+    let (mut gpu, d, _) = setup();
+    let staging = d
+        .create_readback_bitmap(
+            [4, 2],
+            PixelFormat::Abgr8888,
+            AlphaMode::Premultiplied,
+            [96.; 2],
+        )
+        .unwrap();
+    let alias = staging.clone();
+    let map = ready(staging.map_read(&mut gpu)).unwrap();
+    assert_eq!(map.pitch(), 16);
+    assert!(matches!(
+        ready(alias.map_read(&mut gpu)),
+        Err(Error::WRONG_STATE)
+    ));
+    map.unmap();
+    let map = ready(alias.map_read(&mut gpu)).unwrap();
+    drop((alias, staging));
+    assert_eq!(map.read(|bytes| bytes.len()), Ok(32));
+}

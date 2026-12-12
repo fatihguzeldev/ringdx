@@ -20,6 +20,7 @@ impl Error {
     pub const PUSH_POP_UNBALANCED: Self = Self(0x88990016);
     pub const UNSUPPORTED_PIXEL_FORMAT: Self = Self(0x88982f80);
     pub const BITMAP_BOUND_AS_TARGET: Self = Self(0x88990025);
+    pub const DEVICE_LOST: Self = Self(0x88760868);
     pub const INVALID_TARGET: Self = Self(0x88990024);
 }
 
@@ -70,7 +71,7 @@ impl Factory {
 }
 
 mod resources;
-pub use resources::{AlphaMode, Bitmap, Device, RenderingPriority};
+pub use resources::{AlphaMode, Bitmap, Device, MappedBitmap, ReadbackBitmap, RenderingPriority};
 mod brush;
 pub use brush::{Brush, Color, GradientStop, GradientStops};
 mod target;

@@ -234,3 +234,44 @@ fn checked_out_buffers_block_maps_and_pinned_buffers_block_checkout() {
         buffer.lock(0, 16, nine::LockFlags(0)).unwrap();
     }
 }
+
+#[test]
+fn retained_explicit_views_have_access_only_during_a_live_checkout() {
+    use d3d12::{ResourceState as S, Transition};
+    let device = bridge();
+    let queue = device.on12_queue().unwrap();
+    let gpu = queue.device();
+    let back = device.back_buffer(0).unwrap();
+    let resource = nine::ResourceRef::Surface(&back);
+    let checkout = || {
+        device
+            .unwrap_underlying_resource(&mut Backend, resource, queue)
+            .unwrap()
+    };
+    let Underlying::Texture(retained) = checkout() else {
+        panic!()
+    };
+    let allocator = gpu.create_command_allocator(QueueType::Direct).unwrap();
+    let mut list = gpu.create_command_list(0, &allocator).unwrap();
+    list.transition_texture(&retained, S::COMMON, S::RENDER_TARGET, Transition::Full);
+    list.clear_render_target(&retained, [0., 1., 0., 1.]);
+    list.transition_texture(&retained, S::RENDER_TARGET, S::COMMON, Transition::Full);
+    list.close().unwrap();
+    let submit = || {
+        queue.execute_command_lists(&[&list])?;
+        gpu.submit(&mut Backend)
+    };
+    submit().unwrap();
+    device
+        .return_underlying_resource(&mut Backend, resource, &[])
+        .unwrap();
+    assert_eq!(submit(), Err(d3d12::Error::INVALID_ARGUMENT));
+    drop(checkout());
+    device.cancel_9on12(resource);
+    assert_eq!(submit(), Err(d3d12::Error::INVALID_ARGUMENT));
+    drop(checkout());
+    submit().unwrap();
+    device
+        .return_underlying_resource(&mut Backend, resource, &[])
+        .unwrap();
+}

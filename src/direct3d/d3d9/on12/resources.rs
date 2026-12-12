@@ -37,9 +37,17 @@ impl Bridge {
 
 // One shared state and descriptor for a texture and its level-zero surface.
 pub(crate) struct View {
+    domain: u64,
     resource: Resource,
     owner: CommandQueue,
     memory: Option<BufferMemory>,
+}
+
+impl Drop for View {
+    fn drop(&mut self) {
+        self.resource
+            .release(self.domain, d3d12::ResourceState::COMMON);
+    }
 }
 
 struct Lease {
@@ -123,7 +131,7 @@ impl Buffer {
 }
 
 impl View {
-    fn create(resource: ResourceRef<'_>, queue: &CommandQueue) -> Result<Self> {
+    fn create(resource: ResourceRef<'_>, queue: &CommandQueue, domain: u64) -> Result<Self> {
         let device = queue.device();
         let texture = |surface: &Surface| {
             if surface.image.sample_count() != 1 || surface.image.leased() {
@@ -133,6 +141,7 @@ impl View {
                 .import_interop_texture(surface.image.clone())
                 .map_err(error)?;
             Ok(Self {
+                domain,
                 owner: queue.clone(),
                 resource: Resource::Texture(view),
                 memory: None,
@@ -157,6 +166,7 @@ impl View {
                     .import_interop_buffer(memory.clone())
                     .map_err(error)?;
                 Ok(Self {
+                    domain,
                     owner: queue.clone(),
                     resource: Resource::Buffer(view),
                     memory: Some(memory),
@@ -220,7 +230,10 @@ impl Device {
         }
         self.validate(life)?;
         if life.interop.get().is_none() {
-            let view = View::create(resource, &bridge.queue)?;
+            let view = View::create(resource, &bridge.queue, life.id)?;
+            // Returning a resource must revoke all previously published explicit
+            // views. Keep the D3D9 owner's generation until its source retires.
+            view.resource.acquire(life.id, d3d12::ResourceState::COMMON);
             life.interop.set(view).map_err(|_| Error::INVALID_CALL)?;
         }
         let view = life.interop.get().unwrap();
@@ -284,6 +297,11 @@ impl Device {
         if let Some(bridge) = &self.bridge
             && let Ok((life, _)) = identity(resource)
         {
+            if let Some(view) = life.interop.get() {
+                // Output publication failed before the caller could use the
+                // resource. Restore D3D9 exclusivity without queuing any work.
+                let _ = view.resource.return_underlying(&bridge.queue, &[]);
+            }
             bridge.active.borrow_mut().remove(&life.id);
         }
     }

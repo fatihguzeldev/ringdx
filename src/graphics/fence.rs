@@ -1,5 +1,6 @@
 //! Shared Direct3D fence values. A physical queue receipt is never a guest fence value.
 mod broker;
+mod multiple;
 use super::{BlitCompletion, DeviceLoss, LossListener, RenderError};
 pub use broker::{FenceBroker, FenceHandle, FenceToken, GENERIC_ALL};
 use std::{

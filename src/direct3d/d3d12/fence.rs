@@ -32,6 +32,27 @@ impl Device {
         })
     }
 
+    pub fn set_event_on_multiple_fence_completion(
+        &self,
+        thresholds: &[(&Fence, u64)],
+        flags: u32,
+        event: Arc<dyn Fn() + Send + Sync>,
+    ) -> Result<()> {
+        self.check_live()?;
+        if flags > 1
+            || thresholds
+                .iter()
+                .any(|(f, _)| !self.same_object(f.device()))
+        {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        Ok(Timeline::subscribe_many(
+            thresholds.iter().map(|(f, v)| (&f.timeline, *v)),
+            flags == 1,
+            event,
+        )?)
+    }
+
     pub fn open_shared_fence(&self, broker: &FenceBroker, token: FenceToken) -> Result<Fence> {
         self.check_live()?;
         let dxgi = self.dxgi_device();
@@ -109,5 +130,51 @@ mod tests {
         view.signal(3).unwrap();
         assert_eq!(fence.completed_value(), 3);
         assert!(a.create_fence(1, 2).is_err());
+    }
+
+    #[test]
+    fn multiple_wait_is_one_shot_across_rewind_and_validates_before_delivery() {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        let gpu = Gpu::default();
+        let adapter = Factory::new(vec![AdapterDesc::new(12)])
+            .unwrap()
+            .enum_adapter(0)
+            .unwrap();
+        let devices = Devices::default();
+        let device = devices.create(1, adapter.clone(), &gpu).unwrap();
+        let a = device.create_fence(0, 0).unwrap();
+        let b = device.create_fence(0, 0).unwrap();
+        let foreign = devices
+            .create(2, adapter, &gpu)
+            .unwrap()
+            .create_fence(0, 0)
+            .unwrap();
+        let count = Arc::new(AtomicU32::new(0));
+        let seen = count.clone();
+        let event = Arc::new(move || {
+            seen.fetch_add(1, Ordering::Relaxed);
+        });
+        assert_eq!(
+            device.set_event_on_multiple_fence_completion(
+                &[(&a, 0), (&foreign, 0)],
+                1,
+                event.clone()
+            ),
+            Err(Error::INVALID_ARGUMENT)
+        );
+        device
+            .set_event_on_multiple_fence_completion(&[(&a, 3), (&b, 2)], 0, event.clone())
+            .unwrap();
+        a.signal(3).unwrap();
+        a.signal(0).unwrap();
+        assert_eq!(count.load(Ordering::Relaxed), 0);
+        b.signal(2).unwrap();
+        b.signal(3).unwrap();
+        assert_eq!(count.load(Ordering::Relaxed), 1);
+        device
+            .set_event_on_multiple_fence_completion(&[(&a, 3), (&b, 2)], 1, event)
+            .unwrap();
+        a.signal(3).unwrap();
+        assert_eq!(count.load(Ordering::Relaxed), 2);
     }
 }

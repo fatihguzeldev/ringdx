@@ -45,6 +45,7 @@ mod browser {
     include!("d3d11_feature_level.rs");
     include!("browser_profiles.rs");
     include!("shared_fences.rs");
+    include!("queue_present.rs");
     include!("d3d11_4.rs");
     mod d3d12 {
         include!("d3d12.rs");

@@ -58,7 +58,7 @@ pub(super) fn handles(interface: Interface, slot: u32) -> bool {
         Interface::DxgiSwapChain2
         | Interface::DxgiSwapChain3
         | Interface::DxgiSwapChain4
-        | Interface::DxgiSwapChain5 => (29..=40).contains(&slot) || slot == 42,
+        | Interface::DxgiSwapChain5 => matches!(slot, 29..=38 | 40 | 42),
         Interface::DxgiOutput2
         | Interface::DxgiOutput3
         | Interface::DxgiOutput4
@@ -299,10 +299,6 @@ impl Process {
                         args.count(1)?;
                         chain.set_color_space(args.u32(0))?;
                         Ok(0)
-                    }
-                    39 => {
-                        args.count(7)?;
-                        Err(Error::INVALID_CALL)
                     }
                     40 => {
                         args.count(3)?;

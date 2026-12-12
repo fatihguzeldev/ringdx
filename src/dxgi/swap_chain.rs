@@ -336,6 +336,8 @@ impl Factory {
 }
 
 impl SwapChain {
+    pub(crate) const MAX_BUFFERS: u32 = 16;
+
     pub fn device(&self) -> &Device {
         &self.device
     }
@@ -592,7 +594,8 @@ fn checked_desc(
         || details.target == SwapChainTarget::Composition && details.scaling_mode != 0
         || details.target == SwapChainTarget::Hwnd
             && (details.scaling_mode == 2 || matches!(details.alpha_mode, 1 | 2))
-        || flip && (!(2..=16).contains(&desc.buffer_count) || details.samples != 1)
+        || flip
+            && (!(2..=SwapChain::MAX_BUFFERS).contains(&desc.buffer_count) || details.samples != 1)
     {
         return Err(Error::INVALID_CALL);
     }
@@ -613,7 +616,10 @@ fn checked_desc(
             desc.height = extent[1];
         }
     }
-    if desc.width == 0 || desc.height == 0 || !(1..=16).contains(&desc.buffer_count) {
+    if desc.width == 0
+        || desc.height == 0
+        || !(1..=SwapChain::MAX_BUFFERS).contains(&desc.buffer_count)
+    {
         return Err(Error::INVALID_CALL);
     }
     if flip

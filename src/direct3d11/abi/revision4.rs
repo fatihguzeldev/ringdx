@@ -217,7 +217,7 @@ impl Object {
             Self::SwapChain(chain)
                 if matches!(slot, 8 | 22) && interface.derives(Interface::DxgiSwapChain) =>
             {
-                pending(chain.try_borrow().ok()?.device())
+                pending(chain.try_borrow().ok()?.immediate_device()?)
             }
             // OfferResources and OfferResources1 flush the immediate queue.
             Self::Device(device)

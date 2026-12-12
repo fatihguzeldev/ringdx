@@ -218,7 +218,11 @@ impl Process {
         let interfaces = [
             (
                 outputs.swap,
-                swap.map(|swap| Object::SwapChain(Rc::new(RefCell::new(swap)))),
+                swap.map(|swap| {
+                    Object::SwapChain(Rc::new(RefCell::new(super::swap_chain::Chain::Immediate(
+                        swap,
+                    ))))
+                }),
             ),
             (outputs.device, created.device.map(Object::Device)),
             (

@@ -5920,7 +5920,7 @@ fn dxgi_fullscreen_retains_explicit_output_generation_and_resolves_live_windows(
             .output(
                 &mut host,
                 out,
-                Object::SwapChain(Rc::new(RefCell::new(chain))),
+                Object::SwapChain(Rc::new(RefCell::new(swap_chain::Chain::Immediate(chain)))),
                 Interface::DxgiSwapChain,
             )
             .unwrap();
@@ -6252,7 +6252,7 @@ fn dxgi_capture_applies_the_rotation_selected_for_scanout() {
             .output(
                 &mut host,
                 out,
-                Object::SwapChain(Rc::new(RefCell::new(chain))),
+                Object::SwapChain(Rc::new(RefCell::new(swap_chain::Chain::Immediate(chain)))),
                 Interface::DxgiSwapChain,
             )
             .unwrap();
@@ -6327,7 +6327,7 @@ fn present1_decodes_native_width_guest_parameters_before_mutating_the_chain() {
         .unwrap();
         swap.dxgi_mut()
             .set_restriction(Some(factory.enum_adapter(0).unwrap().monitor(87)));
-        let shared = Rc::new(RefCell::new(swap));
+        let shared = Rc::new(RefCell::new(swap_chain::Chain::Immediate(swap)));
         let mut process = Process::new(factory);
         let out = host.base + 16;
         process

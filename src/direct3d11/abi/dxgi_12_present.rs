@@ -4,7 +4,6 @@ use super::{
     memory::{self, Arguments},
 };
 use crate::{
-    direct3d11::creation::CreatedSwapChain,
     dxgi::{
         self, NotificationTarget, Output, PresentParameters, PresentScroll, PresentStatus,
         SwapChain, SwapChainDesc, SwapChainDetails, SwapChainTarget, SwapEffect,
@@ -101,9 +100,7 @@ impl Process {
         request: VersionedChainRequest,
     ) -> Result<u64> {
         memory::validate_output(host, request.output, memory::pointer_bytes(host))?;
-        let Object::Device(device) = self.get(host, request.device, Interface::Unknown)? else {
-            return Err(Error::INVALID_CALL);
-        };
+        let source = self.chain_source(host, request.device)?;
         let (mut desc, mut details) = read_swap_chain_desc(host, request.desc, request.target)?;
         if request.desc2 {
             memory::span(host, request.desc, 52)?;
@@ -133,7 +130,7 @@ impl Process {
             else {
                 return Err(Error::INVALID_CALL);
             };
-            let adapter = device.dxgi_device().adapter();
+            let adapter = source.device().adapter();
             if !adapter.same_session(&output.adapter)
                 || adapter.desc().luid != output.adapter.desc().luid
                 || !output.is_connected()
@@ -165,8 +162,7 @@ impl Process {
         if matches!(request.target, SwapChainTarget::CoreWindow(_)) {
             details.target = SwapChainTarget::CoreWindow(window);
         }
-        let mut created =
-            CreatedSwapChain::create(factory, renderer, device, desc, details).await?;
+        let mut created = source.create(factory, renderer, desc, details).await?;
         let chain = created.dxgi_mut();
         chain.set_restriction(restriction.clone());
         if let Some(lease) = lease {
@@ -210,14 +206,14 @@ impl Process {
         let chain = Rc::get_mut(chain).ok_or(Error::INVALID_CALL)?.get_mut();
         update_window_extent(host, chain.dxgi_mut())?;
         let status = chain
-            .present1(
+            .present(
                 renderer,
                 args.u32(0),
                 args.u32(1),
-                PresentParameters {
+                Some(PresentParameters {
                     dirty: &dirty,
                     scroll,
-                },
+                }),
             )
             .await?;
         Ok(present_status(status))
@@ -226,7 +222,7 @@ impl Process {
     pub(super) fn dxgi_swap_chain1_call(
         &mut self,
         host: &mut impl Host,
-        chain: &Rc<RefCell<CreatedSwapChain>>,
+        chain: &Rc<RefCell<super::swap_chain::Chain>>,
         slot: u32,
         args: Arguments<'_>,
     ) -> Result<u64> {

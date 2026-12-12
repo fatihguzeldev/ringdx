@@ -8,6 +8,7 @@ use crate::{
 };
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
+#[cfg(test)]
 use super::creation::CreatedSwapChain;
 
 mod adapter;
@@ -317,7 +318,7 @@ enum Object {
     DeviceContextState(super::DeviceContextState),
     Immediate(ImmediateContext),
     Deferred(Rc<RefCell<DeferredContext>>),
-    SwapChain(Rc<RefCell<CreatedSwapChain>>),
+    SwapChain(Rc<RefCell<swap_chain::Chain>>),
     DecodeSwapChain(Rc<RefCell<Option<dxgi::DecodeSwapChain>>>),
     Buffer(Buffer),
     Texture2D(Texture2D),
@@ -1001,9 +1002,10 @@ impl Process {
                         Object::Deferred(context) => {
                             context.try_borrow().ok().map(|context| context.device())
                         }
-                        Object::SwapChain(chain) => {
-                            chain.try_borrow().ok().map(|chain| chain.device().clone())
-                        }
+                        Object::SwapChain(chain) => chain
+                            .try_borrow()
+                            .ok()
+                            .and_then(|chain| chain.immediate_device().cloned()),
                         _ => None,
                     };
                     if device.is_some_and(|device| {

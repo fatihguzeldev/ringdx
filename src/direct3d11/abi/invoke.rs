@@ -183,7 +183,7 @@ impl Process {
                 drop(chain);
                 self.dxgi_present1(host, renderer, reference, args).await
             }
-            Object::SwapChain(chain) if slot == 43 => {
+            Object::SwapChain(chain) if matches!(slot, 39 | 43) => {
                 drop(chain);
                 self.swap_chain_mut(host, renderer, reference, slot, args)
                     .await
@@ -203,12 +203,7 @@ impl Process {
                     SwapChainMethod::GetDevice => {
                         args.count(2)?;
                         let iid = memory::iid(host, args[0])?;
-                        self.output(
-                            host,
-                            args[1],
-                            Object::Device(chain.borrow().device().clone()),
-                            iid,
-                        )?;
+                        self.output(host, args[1], chain.borrow().device_object(), iid)?;
                         Ok(0)
                     }
                     SwapChainMethod::GetParent => {
@@ -221,11 +216,8 @@ impl Process {
                     SwapChainMethod::GetBuffer => {
                         args.count(3)?;
                         let iid = memory::iid(host, args[1])?;
-                        let chain = chain.borrow();
-                        let buffer = chain
-                            .device()
-                            .texture_from_back_buffer(chain.dxgi().get_buffer(args.u32(0))?)?;
-                        self.output(host, args[2], Object::Texture2D(buffer), iid)?;
+                        let buffer = chain.borrow().buffer(args.u32(0))?;
+                        self.output(host, args[2], buffer, iid)?;
                         Ok(0)
                     }
                     SwapChainMethod::GetDesc => {
@@ -252,7 +244,7 @@ impl Process {
                         };
                         self.monitor_output(
                             host,
-                            chain.device().dxgi_device().adapter().parent(),
+                            chain.dxgi().device().adapter().parent(),
                             dxgi::MonitorTarget::Window(handle),
                             args[0],
                         )
@@ -371,6 +363,11 @@ impl Process {
         slot: u32,
         args: Arguments<'_>,
     ) -> Result<u64> {
+        let bindings = if matches!(slot, 39 | 43) {
+            self.resize_bindings(host, reference, slot, args)?
+        } else {
+            super::swap_chain::Bindings::default()
+        };
         let Object::SwapChain(chain) = &mut self
             .entries
             .get_mut(&reference.id)
@@ -388,10 +385,14 @@ impl Process {
         super::dxgi_12_present::update_window_extent(host, chain.dxgi_mut())?;
         if slot == SwapChainMethod::Present as u32 {
             args.count(2)?;
-            let status = chain.present(renderer, args.u32(0), args.u32(1)).await?;
+            let status = chain
+                .present(renderer, args.u32(0), args.u32(1), None)
+                .await?;
             return Ok(super::dxgi_12_present::present_status(status));
         }
-        args.count(if slot == 43 { 8 } else { 5 })?;
+        if slot == SwapChainMethod::ResizeBuffers as u32 {
+            args.count(5)?;
+        }
         let flags = args.u32(4);
         if chain.dxgi().details().versioned {
             super::dxgi_12_present::validate_flags(host, flags)?;
@@ -409,19 +410,25 @@ impl Process {
             height: args.u32(2),
             format,
         };
-        if slot == 43 {
-            if args[5] != 0 || args[6] != 0 {
-                return Err(Error::INVALID_CALL);
+        let chain = chain.dxgi_mut();
+        let masks = bindings.masks.as_deref();
+        let queues = bindings.queues.as_deref();
+        match slot {
+            39 => {
+                chain
+                    .resize_buffers1_with_flags(renderer, request, flags, masks, queues)
+                    .await?
             }
-            chain
-                .dxgi_mut()
-                .resize_buffers2(renderer, request, flags, None, None, args.u32(7))
-                .await?;
-        } else {
-            chain
-                .dxgi_mut()
-                .resize_buffers_with_flags(renderer, request, flags)
-                .await?;
+            43 => {
+                chain
+                    .resize_buffers2(renderer, request, flags, masks, queues, args.u32(7))
+                    .await?
+            }
+            _ => {
+                chain
+                    .resize_buffers_with_flags(renderer, request, flags)
+                    .await?
+            }
         }
         Ok(0)
     }

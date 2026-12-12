@@ -112,7 +112,7 @@ fn waitable_handle_preserves_pointer_width_and_crop_is_generation_scoped() {
             },
         ))
         .unwrap();
-        let chain = Rc::new(RefCell::new(chain));
+        let chain = Rc::new(RefCell::new(swap_chain::Chain::Immediate(chain)));
         let mut process = Process::new(factory);
         let output = host.base + 16;
         process

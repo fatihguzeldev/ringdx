@@ -59,7 +59,7 @@ impl Object {
     pub(super) fn d3d10_device(&self) -> Option<Device> {
         Some(match self {
             Self::Device(device) => device.clone(),
-            Self::SwapChain(chain) => chain.borrow().device().clone(),
+            Self::SwapChain(chain) => chain.borrow().immediate_device()?.clone(),
             Self::Buffer(value) => value.device(),
             Self::Texture2D(value) => value.device(),
             Self::Texture3D(value) => value.device(),

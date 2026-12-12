@@ -55,7 +55,12 @@ impl Device {
         initial: ResourceState,
     ) -> Result<Texture> {
         let shape = layout.normalized().ok_or(Error::INVALID_ARGUMENT)?;
-        let format = pixel_format(shape.format).ok_or(Error::UNSUPPORTED)?;
+        let storage_format = if flags & 2 != 0 {
+            shape.depth_format()
+        } else {
+            shape.format
+        };
+        let format = pixel_format(storage_format).ok_or(Error::UNSUPPORTED)?;
         if shape.dimension == 1
             || samples > 1 && (shape.dimension != 3 || shape.mips != 1)
             || shape.dimension == 4 && format.is_depth()
@@ -64,7 +69,7 @@ impl Device {
         }
         let caps = self.texture_support(format);
         let limits = self.limits();
-        if shape.dimension == 3 && shape.count() == 1 {
+        if shape.dimension == 3 && shape.count() == 1 && shape.format == storage_format {
             return self.create_texture_2d(
                 [shape.width, shape.height],
                 format,
@@ -125,7 +130,7 @@ impl Texture {
                 height: self.extent()[1],
                 layers: 1,
                 mips: 1,
-                format: self.dxgi_format(),
+                format: self.attachment_format(),
             },
             |s| s.layout,
         )

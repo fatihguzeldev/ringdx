@@ -145,6 +145,9 @@ impl Texture {
     }
 
     pub(crate) fn dxgi_format(&self) -> u32 {
+        self.layout().format
+    }
+    pub(crate) fn attachment_format(&self) -> u32 {
         crate::graphics::modern::dxgi_format(self.format()).unwrap_or_default()
     }
 

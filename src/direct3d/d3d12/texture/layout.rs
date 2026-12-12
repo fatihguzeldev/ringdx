@@ -22,6 +22,15 @@ pub(crate) struct Footprint {
 }
 
 impl Layout {
+    pub(crate) fn depth_format(self) -> u32 {
+        match self.format {
+            19 => 20,
+            39 => 40,
+            44 => 45,
+            53 => 55,
+            value => value,
+        }
+    }
     pub fn normalized(mut self) -> Option<Self> {
         let volume = self.dimension == 4;
         if self.layers == 0 || self.width == 0 || self.height == 0 {

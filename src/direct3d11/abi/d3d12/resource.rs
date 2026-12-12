@@ -139,7 +139,12 @@ impl Process {
                 if a[4] != 0 {
                     // The optimized clear value is a hint, not initial pixel data.
                     let clear = memory::read::<20>(host, a[4])?;
-                    if at(48) & 3 == 0 || memory::at_u32(&clear, 0) != at(32) {
+                    let expected = if at(48) & 2 != 0 {
+                        layout(&desc).depth_format()
+                    } else {
+                        at(32)
+                    };
+                    if at(48) & 3 == 0 || memory::at_u32(&clear, 0) != expected {
                         return Err(Error::INVALID_ARGUMENT);
                     }
                 }

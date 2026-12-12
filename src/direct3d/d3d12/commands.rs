@@ -224,6 +224,10 @@ impl CommandList {
         });
     }
 
+    pub(crate) fn defer_error(&mut self, error: Error) {
+        self.record(Err(error));
+    }
+
     // D3D12's void record calls defer the first validation failure to Close.
     pub(super) fn record(&mut self, command: Result<Command>) {
         if let Phase::Recording(commands, error @ None) = &mut self.phase {

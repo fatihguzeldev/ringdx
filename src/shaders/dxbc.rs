@@ -7,7 +7,7 @@ mod tessellation;
 mod tokens;
 mod wgsl;
 
-pub(crate) use container::root_signature;
+pub(crate) use container::{MAX_CONTAINER_BYTES, root_signature};
 pub(crate) use geometry::StreamOutputSource;
 pub use geometry::{
     GEOMETRY_CONSTANT_BINDING_BASE, GEOMETRY_WORKGROUP_SIZE, GeometryInput, GeometryOutput,

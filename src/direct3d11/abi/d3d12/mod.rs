@@ -11,6 +11,7 @@ use crate::{
 use std::rc::Rc;
 
 mod commands;
+mod compute;
 mod descriptors;
 mod resource;
 use commands::Child;
@@ -29,7 +30,9 @@ pub(super) enum Object {
     Queue(api::CommandQueue),
     Fence(Rc<api::Fence>),
     Allocator(Rc<Child<api::CommandAllocator>>),
-    List(Rc<Child<std::cell::RefCell<api::CommandList>>>),
+    List(Rc<Child<std::cell::RefCell<commands::Recording>>>),
+    Root(Rc<Child<Rc<api::root::Signature>>>),
+    Pipeline(Rc<Child<Rc<api::root::Pipeline>>>),
     Signature(Rc<Child<api::CommandSignature>>),
     Buffer(api::Buffer),
     Texture(api::Texture),
@@ -39,6 +42,8 @@ impl Object {
     pub(super) fn primary(&self) -> Interface {
         match self {
             Self::Allocator(_) => Interface::CommandAllocator12,
+            Self::Root(_) => Interface::RootSignature12,
+            Self::Pipeline(_) => Interface::PipelineState12,
             Self::List(_) => Interface::GraphicsCommandList12,
             Self::Signature(_) => Interface::CommandSignature12,
             Self::Descriptors(_) => Interface::DescriptorHeap12,
@@ -56,6 +61,8 @@ impl Object {
             Self::Queue(q) => (0, q.weak_native()),
             Self::Fence(f) => (0, super::weak_native(f)),
             Self::Allocator(a) => (0, super::weak_native(a)),
+            Self::Root(r) => (0, super::weak_native(r)),
+            Self::Pipeline(p) => (0, super::weak_native(p)),
             Self::List(l) => (0, super::weak_native(l)),
             Self::Signature(s) => (0, super::weak_native(s)),
             Self::Buffer(b) => (0, b.weak_native()),
@@ -66,6 +73,8 @@ impl Object {
     fn parent(&self, devices: &api::Devices) -> Result<api::Device> {
         Ok(match self {
             Self::Allocator(a) => a.device.clone(),
+            Self::Root(r) => r.device.clone(),
+            Self::Pipeline(p) => p.device.clone(),
             Self::List(l) => l.device.clone(),
             Self::Signature(s) => s.device.clone(),
             Self::Descriptors(h) => h.device.clone(),
@@ -217,7 +226,9 @@ impl Process {
             }
             Object::Descriptors(h) => h.value.get(host, slot, args[0]),
             Object::Allocator(a) if slot == 8 => a.value.reset().map(|()| 0).map_err(Into::into),
-            Object::Allocator(_) | Object::Signature(_) => Err(Error::UNSUPPORTED),
+            Object::Allocator(_) | Object::Signature(_) | Object::Root(_) | Object::Pipeline(_) => {
+                Err(Error::UNSUPPORTED)
+            }
             Object::List(list) => self.command_list12(host, &list, slot, args),
             Object::Device(device) if slot == 45 => self.multiple_fences(host, &device, args).await,
             Object::Device(device) => self.device12(host, device, slot, args),
@@ -319,6 +330,7 @@ impl Process {
                 )?;
                 self.publish12(host, args[1], args[2], Object::Queue(q))
             }
+            11 | 16 => self.create_compute12(host, d, slot, args),
             9 | 12 | 41 => self.create_commands(host, d, slot, args),
             14 | 15 | 20 => self.descriptors12(host, d, slot, args),
             27 => self.committed_resource(host, &d, args),

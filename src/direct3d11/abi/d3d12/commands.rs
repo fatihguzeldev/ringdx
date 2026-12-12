@@ -12,6 +12,11 @@ impl<T> Child<T> {
     }
 }
 
+pub(in crate::direct3d11::abi) struct Recording {
+    list: api::CommandList,
+    compute: api::root::Arguments,
+}
+
 fn narrow(n: u64) -> Result<u32> {
     n.try_into().map_err(|_| Error::INVALID_ARGUMENT)
 }
@@ -54,11 +59,12 @@ impl Process {
                 if kind(a.u32(1))? != allocator.value.kind() {
                     return Err(Error::INVALID_ARGUMENT);
                 }
-                if a[3] != 0 {
-                    return Err(Error::UNSUPPORTED);
-                }
+                let compute = self.initial_compute12(h, &d, allocator.value.kind(), a[3])?;
                 let list = d.create_command_list(a.u32(0), &allocator.value)?;
-                (Object::List(Child::new(d, RefCell::new(list))), 4)
+                (
+                    Object::List(Child::new(d, RefCell::new(Recording { list, compute }))),
+                    4,
+                )
             }
             41 => {
                 if a[1] != 0 {
@@ -113,7 +119,7 @@ impl Process {
             .iter()
             .map(|l| l.value.try_borrow().map_err(|_| Error::INVALID_CALL))
             .collect::<Result<Vec<_>>>()?;
-        let lists: Vec<_> = guards.iter().map(|g| &**g).collect();
+        let lists: Vec<_> = guards.iter().map(|g| &g.list).collect();
         q.execute_command_lists(&lists)?;
         drop(guards);
         q.device().submit(renderer)?;
@@ -123,22 +129,26 @@ impl Process {
     pub(super) fn command_list12(
         &self,
         h: &impl Host,
-        list: &Child<RefCell<api::CommandList>>,
+        child: &Child<RefCell<Recording>>,
         slot: u32,
         a: Arguments<'_>,
     ) -> Result<u64> {
-        let mut list = list
+        let mut recording = child
             .value
             .try_borrow_mut()
             .map_err(|_| Error::INVALID_CALL)?;
+        let Recording { list, compute } = &mut *recording;
         match slot {
             8 => return Ok(kind_id(list.kind()).into()),
-            9 => list.close()?,
+            9 => {
+                let result = list.close();
+                *compute = Default::default();
+                result?;
+            }
             10 => {
-                if a[1] != 0 {
-                    return Err(Error::UNSUPPORTED);
-                }
+                let state = self.initial_compute12(h, &child.device, list.kind(), a[1])?;
                 list.reset(&self.allocator12(h, a[0])?.value)?;
+                *compute = state;
             }
             12 => list.draw_instanced(interval(a.u32(2), a.u32(0))?, interval(a.u32(3), a.u32(1))?),
             13 => list.draw_indexed_instanced(
@@ -146,7 +156,12 @@ impl Process {
                 interval(a.u32(4), a.u32(1))?,
                 a.u32(3) as i32,
             ),
-            14 => list.dispatch([a.u32(0), a.u32(1), a.u32(2)]),
+            14 => {
+                if let Err(error) = compute.bind(list) {
+                    list.defer_error(error);
+                }
+                list.dispatch([a.u32(0), a.u32(1), a.u32(2)]);
+            }
             15 => list.copy_buffer_region(
                 &self.buffer12(h, a[0])?,
                 narrow(a[1])?,
@@ -162,7 +177,20 @@ impl Process {
                 }
                 list.copy_buffer_region(&dst, 0, &src, 0, src.size());
             }
-            26 => self.record_barriers(h, &mut list, a.u32(0), a[1])?,
+            25 | 29 | 33 | 35 | 37 | 39 | 41 => {
+                if !matches!(
+                    list.kind(),
+                    api::QueueType::Direct | api::QueueType::Compute
+                ) {
+                    list.defer_error(api::Error::INVALID_ARGUMENT);
+                } else if let Err(error) = self.bind_compute12(h, &child.device, compute, slot, a) {
+                    if error == super::super::POINTER {
+                        return Err(error);
+                    }
+                    list.defer_error(api::Error(error.0));
+                }
+            }
+            26 => self.record_barriers(h, list, a.u32(0), a[1])?,
             27 => {
                 let Object::List(bundle) =
                     self.explicit_object(h, a[0], Interface::GraphicsCommandList12)?
@@ -170,7 +198,8 @@ impl Process {
                     return Err(Error::INVALID_ARGUMENT);
                 };
                 let bundle = bundle.value.try_borrow().map_err(|_| Error::INVALID_CALL)?;
-                list.execute_bundle(&bundle);
+                list.execute_bundle(&bundle.list);
+                *compute = Default::default();
             }
             46 => {
                 if a.u32(0) != 1 || a[3] != 0 {
@@ -201,6 +230,11 @@ impl Process {
                 } else {
                     Some((self.buffer12(h, a[4])?, narrow(a[5])?))
                 };
+                if sig.value.operation() == IndirectOperation::Dispatch
+                    && let Err(error) = compute.bind(list)
+                {
+                    list.defer_error(error);
+                }
                 list.execute_indirect(
                     &sig.value,
                     a.u32(1),

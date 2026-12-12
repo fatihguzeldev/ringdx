@@ -4,7 +4,7 @@ use super::{
 
 const HEADER_BYTES: usize = 32;
 const MAX_PARTS: usize = 256;
-const MAX_CONTAINER_BYTES: usize = 16 * 1024 * 1024;
+pub(crate) const MAX_CONTAINER_BYTES: usize = 16 * 1024 * 1024;
 const MAX_SEMANTIC_BYTES: usize = 1024;
 const AON9_HEADER_BYTES: usize = 36;
 

@@ -35,6 +35,12 @@ pub struct CommandSignature {
     stride: u32,
 }
 
+impl CommandSignature {
+    pub(crate) fn operation(&self) -> IndirectOperation {
+        self.operation
+    }
+}
+
 impl Device {
     pub fn create_command_signature(
         &self,

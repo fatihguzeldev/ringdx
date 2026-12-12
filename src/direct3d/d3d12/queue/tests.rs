@@ -213,3 +213,25 @@ fn repeated_peer_progress_does_not_grow_a_blocked_heads_observers() {
     device.submit(&mut gpu).unwrap();
     assert_eq!(Arc::strong_count(&device.queues().changed), 1);
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn an_idle_host_can_retire_completed_charges_without_another_submission() {
+    let (mut gpu, device, queue) = setup();
+    let usage = || {
+        device
+            .dxgi_device()
+            .adapter()
+            .query_video_memory_info(device.process(), 0, 0)
+            .unwrap()
+            .current_usage
+    };
+    clear(&queue, 1.);
+    device.submit(&mut gpu).unwrap();
+    device.retire_completed();
+    assert_eq!(usage(), 4);
+    gpu.markers[0].complete();
+    device.retire_completed();
+    assert_eq!(usage(), 0);
+    assert_eq!(gpu.markers.len(), 1);
+}

@@ -338,12 +338,7 @@ impl Device {
             return Err(Error::WAS_STILL_DRAWING);
         }
         #[cfg(not(target_arch = "wasm32"))]
-        {
-            let mut held = scheduler.in_flight.borrow_mut();
-            while held.front().is_some_and(|(m, _)| m.is_complete()) {
-                held.pop_front();
-            }
-        }
+        self.retire_completed();
         let mut batch = Batch::default();
         let result = (|| {
             while let Some((lane, record)) = scheduler.next()? {
@@ -369,6 +364,24 @@ impl Device {
         scheduler.submitting.set(false);
         self.check_live()?;
         result.and(completed)
+    }
+
+    /// Pump native completion receipts when the host is idle. WebGPU retires
+    /// resources on its local executor. A native completion can arrive from a
+    /// different thread, so group storage must be released on the owning worker.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn retire_completed(&self) {
+        let pending = &self.queues().in_flight;
+        loop {
+            let mut held = pending.borrow_mut();
+            if !held.front().is_some_and(|(m, _)| m.is_complete()) {
+                return;
+            }
+            let retired = held.pop_front();
+            drop(held);
+            // Dropping the last charge can notify a reentrant host.
+            drop(retired);
+        }
     }
 
     pub fn has_pending_work(&self) -> bool {

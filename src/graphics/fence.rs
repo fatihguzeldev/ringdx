@@ -1,0 +1,223 @@
+//! Shared Direct3D fence values. A physical queue receipt is never a guest fence value.
+use super::{BlitCompletion, DeviceLoss, LossListener, RenderError};
+use std::{
+    collections::BTreeMap,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FenceError(pub u32);
+type Result<T> = std::result::Result<T, FenceError>;
+
+impl FenceError {
+    const INVALID: Self = Self(0x8007_0057);
+    const REMOVED: Self = Self(0x887a_0005);
+    const OUT_OF_MEMORY: Self = Self(0x8007_000e);
+}
+
+type Key = (u64, u64);
+type Event = Arc<dyn Fn() + Send + Sync>;
+
+enum Watch {
+    Guest(Event),
+    Wait(Arc<Receipt>),
+}
+
+impl Watch {
+    fn finish(self, failed: bool) {
+        match self {
+            Self::Guest(event) => event(),
+            Self::Wait(receipt) => {
+                receipt.failed.store(failed, Ordering::Release);
+                receipt.ready.complete();
+            }
+        }
+    }
+}
+
+struct State {
+    value: u64,
+    sequence: u64,
+    watchers: BTreeMap<Key, Watch>,
+}
+
+struct Core {
+    state: Mutex<State>,
+    loss: DeviceLoss,
+    flags: u32,
+    luid: u64,
+}
+
+impl LossListener for Core {
+    fn lost(&self) {
+        let pending = std::mem::take(&mut self.state.lock().unwrap().watchers);
+        for watch in pending.into_values() {
+            watch.finish(true);
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct Timeline(Arc<Core>);
+
+impl Timeline {
+    pub fn new(initial: u64, flags: u32, loss: DeviceLoss, luid: u64) -> Result<Self> {
+        // SHARED and NON_MONITORED. Cross-adapter and protected fences are unavailable.
+        if flags & !5 != 0 {
+            return Err(FenceError::INVALID);
+        }
+        let core = Arc::new(Core {
+            state: Mutex::new(State {
+                value: initial,
+                sequence: 0,
+                watchers: BTreeMap::new(),
+            }),
+            flags,
+            loss,
+            luid,
+        });
+        core.loss
+            .listen(Arc::downgrade(&core) as _)
+            .map_err(|e| match e {
+                RenderError::DeviceLost => FenceError::REMOVED,
+                _ => FenceError::OUT_OF_MEMORY,
+            })?;
+        Ok(Self(core))
+    }
+
+    pub fn flags(&self) -> u32 {
+        self.0.flags
+    }
+
+    fn check(&self) -> Result<()> {
+        if self.0.loss.is_lost() {
+            Err(FenceError::REMOVED)
+        } else {
+            Ok(())
+        }
+    }
+
+    pub fn completed_value(&self) -> u64 {
+        let state = self.0.state.lock().unwrap();
+        if self.0.loss.is_lost() {
+            u64::MAX
+        } else {
+            state.value
+        }
+    }
+
+    pub fn signal(&self, value: u64) -> Result<()> {
+        let mut state = self.0.state.lock().unwrap();
+        self.check()?;
+        state.value = value;
+        if state
+            .watchers
+            .first_key_value()
+            .is_none_or(|(&(threshold, _), _)| threshold > value)
+        {
+            return Ok(());
+        }
+        // Detach all eligible waits before callbacks can rewind the fence.
+        let mut ready = std::mem::take(&mut state.watchers);
+        if let Some(next) = value.checked_add(1) {
+            state.watchers = ready.split_off(&(next, 0));
+        }
+        drop(state);
+        for watch in ready.into_values() {
+            watch.finish(false);
+        }
+        Ok(())
+    }
+
+    pub fn signal_after(&self, value: u64, marker: Option<BlitCompletion>) -> Result<()> {
+        let Some(marker) = marker else {
+            return self.signal(value);
+        };
+        self.check()?;
+        let timeline = self.clone();
+        marker.on_complete(move || {
+            let _ = timeline.signal(value);
+        });
+        Ok(())
+    }
+
+    fn register(&self, threshold: u64, watch: Watch) -> Result<Option<Key>> {
+        let mut state = self.0.state.lock().unwrap();
+        self.check()?;
+        if state.value >= threshold {
+            drop(state);
+            watch.finish(false);
+            return Ok(None);
+        }
+        state.sequence = state
+            .sequence
+            .checked_add(1)
+            .ok_or(FenceError::OUT_OF_MEMORY)?;
+        let key = (threshold, state.sequence);
+        state.watchers.insert(key, watch);
+        Ok(Some(key))
+    }
+
+    pub fn subscribe(&self, threshold: u64, event: Event) -> Result<()> {
+        self.register(threshold, Watch::Guest(event)).map(|_| ())
+    }
+
+    pub fn wait(&self, threshold: u64) -> Result<FenceWait> {
+        let receipt = Arc::new(Receipt::default());
+        let key = self.register(threshold, Watch::Wait(receipt.clone()))?;
+        Ok(FenceWait {
+            timeline: self.clone(),
+            key,
+            receipt,
+        })
+    }
+}
+
+#[derive(Default)]
+struct Receipt {
+    ready: BlitCompletion,
+    failed: AtomicBool,
+}
+
+/// One-shot queue dependency or parked guest call. Dropping it cancels registration.
+pub struct FenceWait {
+    timeline: Timeline,
+    key: Option<Key>,
+    receipt: Arc<Receipt>,
+}
+
+impl FenceWait {
+    pub fn is_ready(&self) -> bool {
+        self.receipt.ready.is_complete()
+    }
+    pub fn result(&self) -> Option<Result<()>> {
+        self.is_ready().then(|| {
+            if self.receipt.failed.load(Ordering::Acquire) {
+                Err(FenceError::REMOVED)
+            } else {
+                Ok(())
+            }
+        })
+    }
+
+    pub async fn wait(&self) -> Result<()> {
+        self.receipt.ready.wait().await;
+        self.result().unwrap()
+    }
+}
+
+impl Drop for FenceWait {
+    fn drop(&mut self) {
+        if let Some(key) = self.key
+            && !self.is_ready()
+        {
+            self.timeline.0.state.lock().unwrap().watchers.remove(&key);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

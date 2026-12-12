@@ -470,8 +470,13 @@ pub enum DeviceLossReason {
     DriverInternal = 2,
 }
 
+pub(super) trait LossListener: Send + Sync {
+    fn lost(&self);
+}
+
 #[derive(Default)]
 struct DeviceLossState {
+    listeners: std::sync::Mutex<Vec<std::sync::Weak<dyn LossListener>>>,
     completion: BlitCompletion,
     reason: std::sync::atomic::AtomicU8,
 }
@@ -495,8 +500,38 @@ impl DeviceLoss {
             .compare_exchange(0, reason as u8, Ordering::Release, Ordering::Relaxed)
             .is_ok()
         {
+            let listeners = std::mem::take(&mut *self.0.listeners.lock().unwrap());
+            for listener in listeners
+                .into_iter()
+                .filter_map(|listener| listener.upgrade())
+            {
+                listener.lost();
+            }
             self.0.completion.complete();
         }
+    }
+
+    pub(crate) fn on_loss(&self, callback: impl FnOnce() + Send + 'static) {
+        self.0.completion.on_complete(callback);
+    }
+
+    // Do not keep retired fences or one callback per fence until the device dies.
+    pub(super) fn listen(
+        &self,
+        listener: std::sync::Weak<dyn LossListener>,
+    ) -> Result<(), RenderError> {
+        let mut listeners = self.0.listeners.lock().unwrap();
+        if self.is_lost() {
+            return Err(RenderError::DeviceLost);
+        }
+        if listeners.len() == listeners.capacity() {
+            listeners.retain(|entry| entry.strong_count() > 0);
+            listeners
+                .try_reserve(1)
+                .map_err(|_| RenderError::OutOfMemory)?;
+        }
+        listeners.push(listener);
+        Ok(())
     }
 
     pub fn reason(&self) -> Option<DeviceLossReason> {

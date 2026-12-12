@@ -376,3 +376,6 @@ fn switching_even_to_null_retains_all_writers_until_end_draw() {
 
 #[path = "sprites/tests.rs"]
 mod sprite_tests;
+
+#[path = "ink/tests.rs"]
+mod ink_tests;

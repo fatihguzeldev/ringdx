@@ -275,10 +275,13 @@ impl Process {
             };
             batch.push(match word(0) {
                 0 => {
-                    if !matches!(word(8 + width), 0 | u32::MAX) {
-                        return Err(Error::INVALID_ARGUMENT);
-                    }
-                    let resource = self.explicit_object(h, ptr(8), Interface::Resource12)?;
+                    let index = word(8 + width);
+                    let resource = match self.explicit_object(h, ptr(8), Interface::Resource12)? {
+                        obj if index == u32::MAX => obj,
+                        Object::Texture(t) => Object::Texture(t.subresource(index)?),
+                        Object::Buffer(b) if index == 0 => Object::Buffer(b),
+                        _ => return Err(Error::INVALID_ARGUMENT),
+                    };
                     Barrier::Transition(
                         resource,
                         ResourceState(word(12 + width)),

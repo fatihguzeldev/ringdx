@@ -46,7 +46,7 @@ fn description(obj: &Object) -> Result<[u8; 56]> {
             Object::Buffer(b) => (1, b.size(), 1, 0, 1, if b.allows_uav() { 4 } else { 0 }),
             Object::Texture(t) => {
                 let [w, h] = t.extent();
-                (3, w, h, t.dxgi_format(), 0, t.flags())
+                (t.layout().dimension, w, h, t.dxgi_format(), 0, t.flags())
             }
             _ => return Err(NO_INTERFACE),
         };
@@ -54,7 +54,15 @@ fn description(obj: &Object) -> Result<[u8; 56]> {
         (0, dimension),
         (16, width),
         (24, height),
-        (28, 0x10001),
+        (
+            28,
+            if let Object::Texture(t) = obj {
+                let shape = t.layout();
+                shape.layers | (shape.mips << 16)
+            } else {
+                0x10001
+            },
+        ),
         (32, format),
         (
             36,
@@ -95,7 +103,7 @@ impl Process {
         if at(20) != 0 || at(16) == 0 || at(24) == 0 {
             return Err(Error::INVALID_ARGUMENT);
         }
-        if at(28) != 0x10001 || at(40) != 0 {
+        if at(0) == 1 && at(28) != 0x10001 || at(40) != 0 {
             return Err(Error::UNSUPPORTED);
         }
         let kind = match props(0) {
@@ -127,9 +135,7 @@ impl Process {
                     at(48) == 4,
                 )?)
             }
-            3 if kind == HeapType::Default && at(44) == 0 => {
-                let format =
-                    crate::graphics::modern::pixel_format(at(32)).ok_or(Error::UNSUPPORTED)?;
+            2..=4 if kind == HeapType::Default && at(44) == 0 => {
                 if a[4] != 0 {
                     // The optimized clear value is a hint, not initial pixel data.
                     let clear = memory::read::<20>(host, a[4])?;
@@ -137,9 +143,8 @@ impl Process {
                         return Err(Error::INVALID_ARGUMENT);
                     }
                 }
-                Object::Texture(device.create_texture_2d(
-                    [at(16), at(24)],
-                    format,
+                Object::Texture(device.create_texture_layout(
+                    layout(&desc),
                     at(36),
                     at(48),
                     initial,

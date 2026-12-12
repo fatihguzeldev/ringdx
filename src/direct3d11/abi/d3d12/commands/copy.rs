@@ -44,7 +44,10 @@ impl Process {
         let obj =
             self.explicit_object(h, memory::at_pointer(h, &desc, 0), Interface::Resource12)?;
         match (obj, memory::at_u32(&desc, width)) {
-            (Object::Texture(t), 0) if value(0) == 0 => Ok(Location::Texture(t)),
+            (Object::Texture(t), 0) if t.layout().dimension != 4 => {
+                Ok(Location::Texture(t.subresource(value(0))?))
+            }
+            (Object::Texture(_), 0) => Err(Error::UNSUPPORTED),
             (Object::Buffer(buffer), 1) if value(4) == 0 && value(20) == 1 => {
                 let (format, offset, pitch) = (value(8), value(0), value(24));
                 let [w, height] = [value(12), value(16)];
@@ -88,8 +91,18 @@ impl Process {
                 (Object::Buffer(dst), Object::Buffer(src)) if dst.size() == src.size() => {
                     list.copy_buffer_region(&dst, 0, &src, 0, src.size())
                 }
-                (Object::Texture(dst), Object::Texture(src)) if dst.extent() == src.extent() => {
-                    list.copy_texture_region(&dst, [0, 0], &src, full(src.extent()))
+                (Object::Texture(dst), Object::Texture(src)) if dst.layout() == src.layout() => {
+                    for i in 0..src.subresource_count() {
+                        for z in 0..src.layout().extent(i)[2] {
+                            let from = src.slice(i, z)?;
+                            list.copy_texture_region(
+                                &dst.slice(i, z)?,
+                                [0, 0],
+                                &from,
+                                full(from.extent()),
+                            );
+                        }
+                    }
                 }
                 _ => return Err(Error::INVALID_ARGUMENT),
             }

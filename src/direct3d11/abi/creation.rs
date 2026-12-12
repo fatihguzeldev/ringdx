@@ -31,6 +31,11 @@ impl Process {
             request(&args, adapter.as_ref(), levels.as_deref()),
             outputs.device_outputs(),
         )?;
+        if let Some(device) = &created.device {
+            device.dxgi_device().set_process(self.process_id);
+        } else if let Some(context) = &created.immediate_context {
+            context.device().dxgi_device().set_process(self.process_id);
+        }
         self.publish_created(host, outputs, created, None)
     }
 
@@ -65,12 +70,14 @@ impl Process {
             (0, _) => return Err(Error::INVALID_ARGUMENT),
             (address, _) => Some(swap_chain_desc(host, address)?),
         };
+        let process = self.process_id;
         let (created, mut swap) = d3d11::create_device_and_swap_chain_with_details(
             self.current_device_factory(),
             renderer,
             request(&args, adapter.as_ref(), levels.as_deref()),
             outputs.device_outputs(),
             desc.map(|desc| (desc.native, desc.details)),
+            process,
         )
         .await?;
         let status = if let Some((swap, desc)) = swap.as_mut().zip(desc) {
@@ -133,10 +140,11 @@ impl Process {
             } else {
                 d3d11::DRIVER_HARDWARE
             },
-            flags: flags & (0x1 | 0x8 | 0x20 | 0x80),
+            flags,
             feature_levels: Some(&levels),
             ..DeviceRequest::default()
         };
+        let process = self.process_id;
         let (created, mut swap) = d3d11::create_d3d10_device(
             self.current_device_factory(),
             renderer,
@@ -144,7 +152,7 @@ impl Process {
             outputs.device_outputs(),
             desc.map(|desc| (desc.native, desc.details)),
             revision1,
-            flags,
+            process,
         )
         .await?;
         let status = if let Some((swap, desc)) = swap.as_mut().zip(desc) {

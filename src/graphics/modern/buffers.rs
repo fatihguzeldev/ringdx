@@ -15,6 +15,7 @@ struct Contents {
     id: u64,
     size: u32,
     zero_revision: Cell<Option<u64>>,
+    charge: RefCell<Option<crate::graphics::AllocationCharge>>,
     offered: Cell<bool>,
     revision: Cell<u64>,
     cpu: RefCell<Option<Rc<[u8]>>>,
@@ -143,6 +144,7 @@ impl BufferMemory {
             id: NEXT_BUFFER.fetch_add(1, Ordering::Relaxed),
             size,
             zero_revision: Cell::new(zero_on_create.then_some(0)),
+            charge: RefCell::new(None),
             offered: Cell::new(false),
             revision: Cell::new(0),
             cpu: RefCell::new(cpu),
@@ -159,6 +161,10 @@ impl BufferMemory {
 
     pub fn size(&self) -> u32 {
         self.0.size
+    }
+
+    pub(crate) fn set_charge(&self, charge: Option<crate::graphics::AllocationCharge>) {
+        self.0.charge.replace(charge);
     }
 
     pub(crate) fn is_offered(&self) -> bool {
@@ -201,6 +207,7 @@ impl BufferMemory {
         debug_assert!(self.0.constant_view.is_none());
         let available = self.size().saturating_sub(offset);
         Self(Rc::new(Contents {
+            charge: RefCell::new(None),
             id: NEXT_BUFFER.fetch_add(1, Ordering::Relaxed),
             size: available.min(limit),
             zero_revision: Cell::new(None),

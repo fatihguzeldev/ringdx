@@ -642,6 +642,7 @@ impl Device {
             .map_err(|_| Error::OUT_OF_MEMORY)?;
         if let PixelFormat::Video(format) = desc.format {
             allocation.allocate_video_planes(format, initial)?;
+            self.0.charge_images(&allocation.levels)?;
             return Ok(Texture2D {
                 device: self.clone(),
                 storage: TextureStorage::Owned(Rc::new(allocation)),
@@ -667,6 +668,7 @@ impl Device {
                 allocation.levels.push(image);
             }
         }
+        self.0.charge_images(&allocation.levels)?;
         Ok(Texture2D {
             device: self.clone(),
             storage: TextureStorage::Owned(Rc::new(allocation)),

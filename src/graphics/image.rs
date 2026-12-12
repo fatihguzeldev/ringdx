@@ -302,6 +302,7 @@ struct Storage {
     rows: RefCell<DirtyBands>,
     cpu_current: Cell<bool>,
     gpu_preferred: bool,
+    charge: Cell<Option<crate::graphics::AllocationCharge>>,
     offered: Cell<bool>,
     zero_revision: Cell<u64>,
     leases: RefCell<Vec<super::Rect>>,
@@ -605,6 +606,7 @@ impl Image {
                 rows: RefCell::default(),
                 cpu_current: Cell::new(true),
                 gpu_preferred: false,
+                charge: Cell::new(None),
                 offered: Cell::new(false),
                 zero_revision: Cell::new(0),
                 leases: RefCell::default(),
@@ -695,6 +697,10 @@ impl Image {
 
     pub fn leased(&self) -> bool {
         self.is_offered() || !self.0.leases.borrow().is_empty()
+    }
+
+    pub(crate) fn set_charge(&self, charge: Option<crate::graphics::AllocationCharge>) {
+        self.0.charge.set(charge);
     }
 
     pub(crate) fn is_offered(&self) -> bool {

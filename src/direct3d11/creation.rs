@@ -247,6 +247,7 @@ pub async fn create_device_and_swap_chain(
         request,
         outputs,
         swap_chain.map(|desc| (desc, dxgi::SwapChainDetails::default())),
+        0,
     )
     .await
 }
@@ -257,12 +258,15 @@ pub(super) async fn create_device_and_swap_chain_with_details(
     request: DeviceRequest<'_>,
     outputs: DeviceOutputs,
     swap_chain: Option<(dxgi::SwapChainDesc, dxgi::SwapChainDetails)>,
+    process: u64,
 ) -> Result<(CreatedDevice, Option<CreatedSwapChain>)> {
-    prepare(factory, renderer, request, |levels, formats| {
+    let mut prepared = prepare(factory, renderer, request, |levels, formats| {
         qualify_with_formats(renderer, levels, formats)
-    })?
-    .finish_with_swap_chain(renderer, outputs, swap_chain)
-    .await
+    })?;
+    prepared.process = process;
+    prepared
+        .finish_with_swap_chain(renderer, outputs, swap_chain)
+        .await
 }
 
 pub(super) async fn create_d3d10_device(
@@ -272,11 +276,17 @@ pub(super) async fn create_d3d10_device(
     outputs: DeviceOutputs,
     swap_chain: Option<(dxgi::SwapChainDesc, dxgi::SwapChainDetails)>,
     revision1: bool,
-    flags: u32,
+    process: u64,
 ) -> Result<(CreatedDevice, Option<CreatedSwapChain>)> {
+    let flags = request.flags;
+    let request = DeviceRequest {
+        flags: flags & (0x1 | 0x8 | 0x20 | 0x80),
+        ..request
+    };
     let mut prepared = prepare(factory, renderer, request, |levels, formats| {
         qualify_with_formats(renderer, levels, formats)
     })?;
+    prepared.process = process;
     prepared.flags = flags;
     prepared.d3d10 = Some(D3d10Profile {
         revision1,
@@ -288,6 +298,7 @@ pub(super) async fn create_d3d10_device(
 }
 
 struct Prepared {
+    process: u64,
     adapter: dxgi::Adapter,
     level: FeatureLevel,
     flags: u32,
@@ -326,7 +337,9 @@ fn prepare(
         Some(adapter) => adapter.clone(),
         None => factory.enum_adapter(0).map_err(|_| Error::UNSUPPORTED)?,
     };
+    adapter.check_live()?;
     Ok(Prepared {
+        process: 0,
         adapter,
         level,
         flags: request.flags,
@@ -345,7 +358,9 @@ impl Prepared {
         if profile.d3d10.is_some() && self.flags & CREATE_DEVICE_SINGLETHREADED == 0 {
             profile.thread_state.set_protected(true);
         }
-        Device::with_profile(self.adapter.clone(), renderer, profile)
+        let device = Device::with_profile(self.adapter.clone(), renderer, profile);
+        device.dxgi_device().set_process(self.process);
+        device
     }
 
     fn output(&self, device: Option<Device>, outputs: DeviceOutputs) -> CreatedDevice {

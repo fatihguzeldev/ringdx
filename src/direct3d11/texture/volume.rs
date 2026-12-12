@@ -255,6 +255,7 @@ impl Device {
                 )?);
             }
         }
+        self.0.charge_images(&allocation.levels)?;
         Ok(Texture3D(self.clone(), Rc::new(allocation)))
     }
 }

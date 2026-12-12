@@ -329,3 +329,38 @@ fn host_pressure_ignores_an_equal_luid_from_another_virtual_session() {
         [false]
     );
 }
+
+#[test]
+fn budget_charges_shared_mips_once_until_the_last_view_is_released() {
+    let renderer = Backend::default();
+    let device = device(&renderer);
+    let adapter = device.dxgi_device().adapter();
+    let usage = || {
+        adapter
+            .query_video_memory_info(0, 0, 0)
+            .unwrap()
+            .current_usage
+    };
+    let vertex = buffer(&device, BufferUsage::Default);
+    let texture = device
+        .create_texture_2d(
+            Texture2DDesc {
+                width: 4,
+                height: 2,
+                mip_levels: 2,
+                format: PixelFormat::Abgr8888,
+                bind: TextureBind::RENDER_TARGET | TextureBind::SHADER_RESOURCE,
+                usage: TextureUsage::Default,
+            },
+            None,
+        )
+        .unwrap();
+    assert_eq!(usage(), 16 + 32 + 8);
+    let view = device.create_shader_resource_view(&texture, 0, 2).unwrap();
+    drop(texture);
+    assert_eq!(usage(), 56);
+    drop(vertex);
+    assert_eq!(usage(), 40);
+    drop(view);
+    assert_eq!(usage(), 0);
+}

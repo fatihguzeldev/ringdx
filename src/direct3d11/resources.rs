@@ -410,6 +410,13 @@ impl Device {
                 BufferMemory::new(bytes)
             }
         };
+        if memory.tiled_resource().is_none() {
+            memory.set_charge(Some(
+                self.0
+                    .adapter()
+                    .charge(self.0.process(), u64::from(desc.byte_width))?,
+            ));
+        }
         Ok(Buffer(
             self.clone(),
             Rc::new(BufferStorage {

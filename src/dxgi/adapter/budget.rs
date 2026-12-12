@@ -1,4 +1,4 @@
-use super::{Adapter, Cell, Error, Rc, Result};
+use super::{Adapter, Cell, Device, Error, Rc, Result};
 use crate::graphics::{AdapterBudget, AllocationCharge, VideoMemoryInfo};
 
 #[derive(Default)]
@@ -68,6 +68,19 @@ impl Adapter {
             (0, 1) if bytes == 0 => Ok(()),
             _ => Err(Error::INVALID_ARGUMENT),
         }
+    }
+}
+
+impl Device {
+    pub(crate) fn charge_images(&self, images: &[crate::graphics::Image]) -> Result<()> {
+        for image in images {
+            let bytes = u64::from(image.pitch()) * u64::from(image.format().rows(image.height()));
+            let bytes = bytes
+                .checked_mul(u64::from(image.sample_count()))
+                .ok_or(Error::OUT_OF_MEMORY)?;
+            image.set_charge(Some(self.adapter().charge(self.process(), bytes)?));
+        }
+        Ok(())
     }
 }
 

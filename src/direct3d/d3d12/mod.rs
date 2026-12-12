@@ -13,14 +13,14 @@ mod queue;
 mod resources;
 pub(crate) mod root;
 mod state;
-mod texture;
+pub(crate) mod texture;
 
 use crate::{dxgi, graphics::RenderError};
 pub use commands::{CommandAllocator, CommandList};
 pub use compute::{ComputePipeline, ComputeTable};
 pub use descriptors::ShaderTable;
 pub use device::{Device, Devices};
-pub(crate) use draw::{Element, OutputState};
+pub(crate) use draw::{Element, OutputState, ShaderSet};
 pub use draw::{GraphicsPipeline, GraphicsTable};
 pub use fence::Fence;
 pub use indirect::{CommandSignature, IndirectOperation};

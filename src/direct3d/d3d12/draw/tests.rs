@@ -139,7 +139,7 @@ fn format_roles_follow_the_input_layout_and_committed_texture_path() {
 #[test]
 fn sparse_pixel_outputs_preserve_the_attachment_indices_and_dynamic_state() {
     use crate::{
-        direct3d::d3d12::{Element, HeapType, OutputState},
+        direct3d::d3d12::{Element, HeapType, OutputState, ShaderSet},
         graphics::{
             SignedRect,
             modern::{LineRasterization, VertexFormat, Viewport},
@@ -168,14 +168,19 @@ fn sparse_pixel_outputs_preserve_the_attachment_indices_and_dynamic_state() {
     output.outputs[2].write_mask = 3;
     let pso = d
         .named_graphics_pipeline(
-            &dxbc::position_only_vertex_shader(),
-            &dxbc::mrt_depth_pixel_shader(),
-            Assembly::Triangles,
+            ShaderSet {
+                vertex: &dxbc::position_only_vertex_shader(),
+                pixel: &dxbc::mrt_depth_pixel_shader(),
+                ..Default::default()
+            },
+            crate::graphics::modern::InputTopology::Regular(Assembly::Triangles),
             &[Element {
                 semantic: "POSITION".into(),
                 index: 0,
                 format: VertexFormat::Float4,
                 offset: 0,
+                slot: 0,
+                instance_step: None,
             }],
             output,
         )

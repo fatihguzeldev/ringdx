@@ -22,6 +22,8 @@ use crate::{
 use std::{ops::Range, rc::Rc};
 
 mod attachments;
+mod pipeline;
+pub(crate) use pipeline::{Element, ShaderSet};
 mod output;
 pub(crate) use output::OutputState;
 
@@ -29,139 +31,18 @@ pub(crate) use output::OutputState;
 pub struct GraphicsPipeline {
     device: super::device::Owner,
     pub(super) pipeline: Rc<modern::Pipeline>,
+    pub(super) geometry: Option<Rc<modern::GeometryPipeline>>,
+    pub(super) tessellation: Option<Rc<modern::TessellationPipeline>>,
+    pub(super) vertex: Rc<dxbc::Shader>,
+    topology: modern::InputTopology,
+    strip: Option<Rc<modern::stages::Program>>,
     output: Option<Rc<OutputState>>,
 }
 
-pub(crate) struct Element {
-    pub semantic: String,
-    pub index: u32,
-    pub format: VertexFormat,
-    pub offset: u32,
-}
-
-impl Device {
-    /// A single interleaved stream of floating point attributes in signature location order.
-    pub fn create_graphics_pipeline(
-        &self,
-        vertex: &[u8],
-        pixel: &[u8],
-        topology: Assembly,
-        attributes: &[VertexAttribute],
-    ) -> Result<GraphicsPipeline> {
-        self.check_live()?;
-        let vertex = dxbc::Shader::parse(vertex, ShaderStage::Vertex)?;
-        self.compile_graphics(vertex, pixel, topology, attributes, None)
-    }
-
-    pub(crate) fn named_graphics_pipeline(
-        &self,
-        vertex: &[u8],
-        pixel: &[u8],
-        topology: Assembly,
-        elements: &[Element],
-        output: OutputState,
-    ) -> Result<GraphicsPipeline> {
-        self.check_live()?;
-        let vertex = dxbc::Shader::parse(vertex, ShaderStage::Vertex)?;
-        let mut attributes = Vec::with_capacity(elements.len());
-        for element in elements {
-            let input = vertex
-                .inputs()
-                .iter()
-                .find(|input| {
-                    input.system_value == SystemValue::Arbitrary
-                        && input.semantic.eq_ignore_ascii_case(&element.semantic)
-                        && input.semantic_index == element.index
-                })
-                .ok_or(Error::INVALID_ARGUMENT)?;
-            attributes.push(VertexAttribute {
-                location: input.location,
-                offset: element.offset,
-                format: element.format,
-            });
-        }
-        self.compile_graphics(vertex, pixel, topology, &attributes, Some(output))
-    }
-
-    fn compile_graphics(
-        &self,
-        vertex: dxbc::Shader,
-        pixel: &[u8],
-        topology: Assembly,
-        attributes: &[VertexAttribute],
-        output: Option<OutputState>,
-    ) -> Result<GraphicsPipeline> {
-        let pixel = (!pixel.is_empty())
-            .then(|| dxbc::Shader::parse(pixel, ShaderStage::Pixel))
-            .transpose()?;
-        let mut inputs = vertex
-            .inputs()
-            .iter()
-            .filter(|i| i.system_value == SystemValue::Arbitrary);
-        if inputs.clone().count() != attributes.len() || attributes.len() > 32 {
-            return Err(Error::INVALID_ARGUMENT);
-        }
-        let mut locations = 0u32;
-        for a in attributes {
-            let input = inputs
-                .clone()
-                .find(|i| i.location == a.location)
-                .ok_or(Error::INVALID_ARGUMENT)?;
-            if a.location >= 32
-                || locations & (1 << a.location) != 0
-                || !a.offset.is_multiple_of(a.format.bytes().min(4))
-                || a.offset
-                    .checked_add(a.format.bytes())
-                    .is_none_or(|end| end > 2048)
-            {
-                return Err(Error::INVALID_ARGUMENT);
-            }
-            locations |= 1 << a.location;
-            if input.component_type != modern::vertex_component_type(a.format) {
-                return Err(Error::UNSUPPORTED);
-            }
-        }
-        let inputs = if inputs.next().is_none() {
-            Vec::new()
-        } else {
-            vec![VertexInput {
-                slot: 0,
-                attributes: attributes.to_vec(),
-                per_instance: false,
-            }]
-        };
-        let program = match &pixel {
-            Some(p) => dxbc::Pipeline::link(&vertex, p)?,
-            None => dxbc::Pipeline::link_without_pixel(&vertex)?,
-        };
-        let pipeline = modern::Pipeline::from_dxbc(&program, inputs, topology);
-        let capabilities = self.raster_capabilities();
-        if vertex.has_unordered_access()
-            || pixel.as_ref().is_some_and(|p| {
-                p.rasterizer_ordered_uavs() != 0 && !capabilities.rasterizer_ordered_views
-                    || p.writes_stencil_ref() && !capabilities.ps_specified_stencil_ref
-                    || p.reads_inner_coverage() && capabilities.conservative_rasterization_tier < 3
-                    || !p.unordered_access_counters().is_empty()
-            })
-        {
-            return Err(Error::UNSUPPORTED);
-        }
-        if let Some(output) = &output {
-            output.validate(self, &pipeline)?;
-        }
-        #[cfg(target_arch = "wasm32")]
-        let pipeline = modern::Pipeline {
-            software: Some(modern::SoftwareStages::new(
-                modern::SoftwareVertex::Guest(Rc::new(vertex)),
-                pixel.map(Rc::new),
-            )),
-            ..pipeline
-        };
-        Ok(GraphicsPipeline {
-            device: self.owner(),
-            pipeline: Rc::new(pipeline),
-            output: output.map(Rc::new),
-        })
+fn stage_error(error: modern::stages::LinkError) -> Error {
+    match error {
+        modern::stages::LinkError::Unsupported => Error::UNSUPPORTED,
+        _ => Error::INVALID_ARGUMENT,
     }
 }
 
@@ -170,24 +51,48 @@ pub struct GraphicsTable {
     pipeline: GraphicsPipeline,
     vertex: ShaderTable,
     pixel: ShaderTable,
+    extra: [Option<ShaderTable>; 3],
 }
 
 impl GraphicsPipeline {
     pub fn create_table(&self) -> Result<GraphicsTable> {
         self.device.check_live()?;
-        let stage =
-            |stage| ShaderTable::graphics(self.device.clone(), self.pipeline.clone(), stage);
+        use dxbc::ResourceStage::*;
+        let stage = |stage| {
+            self.producer(stage)
+                .map(|_| ShaderTable::producer(self.device.clone(), self, stage))
+        };
         Ok(GraphicsTable {
             pipeline: self.clone(),
-            vertex: stage(ShaderStage::Vertex),
-            pixel: stage(ShaderStage::Pixel),
+            vertex: stage(Vertex).unwrap_or_else(|| {
+                ShaderTable::graphics(
+                    self.device.clone(),
+                    self.pipeline.clone(),
+                    ShaderStage::Vertex,
+                )
+            }),
+            pixel: ShaderTable::graphics(
+                self.device.clone(),
+                self.pipeline.clone(),
+                ShaderStage::Pixel,
+            ),
+            extra: [stage(Geometry), stage(Hull), stage(Domain)],
         })
     }
 }
 
-pub(super) type TableSnapshot = [Rc<Bindings>; 2];
+pub(super) type TableSnapshot = [Option<Rc<Bindings>>; 5];
 
 impl GraphicsTable {
+    pub fn geometry(&self) -> Result<&ShaderTable> {
+        self.extra[0].as_ref().ok_or(Error::INVALID_ARGUMENT)
+    }
+    pub fn hull(&self) -> Result<&ShaderTable> {
+        self.extra[1].as_ref().ok_or(Error::INVALID_ARGUMENT)
+    }
+    pub fn domain(&self) -> Result<&ShaderTable> {
+        self.extra[2].as_ref().ok_or(Error::INVALID_ARGUMENT)
+    }
     pub fn vertex(&self) -> &ShaderTable {
         &self.vertex
     }
@@ -195,12 +100,19 @@ impl GraphicsTable {
         &self.pixel
     }
     pub(super) fn snapshot(&self) -> Result<TableSnapshot> {
-        Ok([self.vertex.snapshot()?, self.pixel.snapshot()?])
+        let mut result: TableSnapshot = Default::default();
+        result[0] = Some(self.vertex.snapshot()?);
+        result[1] = Some(self.pixel.snapshot()?);
+        for (slot, stage) in result[2..].iter_mut().zip(&self.extra) {
+            *slot = stage.as_ref().map(ShaderTable::snapshot).transpose()?;
+        }
+        Ok(result)
     }
 }
 
 pub(super) enum Binding {
     Pipeline(GraphicsPipeline),
+    Topology(Option<modern::InputTopology>),
     Table(GraphicsTable),
     Attachments(Vec<Rc<Color>>, Option<Rc<Color>>),
     Blend([f32; 4]),
@@ -228,6 +140,10 @@ pub(super) struct Draw {
 impl CommandList {
     fn graphics(&self) -> bool {
         matches!(self.kind(), QueueType::Direct | QueueType::Bundle)
+    }
+
+    pub(crate) fn set_topology(&mut self, topology: Option<modern::InputTopology>) {
+        self.record(Ok(Command::Graphics(Binding::Topology(topology))));
     }
 
     pub fn set_graphics_pipeline(&mut self, pipeline: &GraphicsPipeline) {
@@ -383,6 +299,7 @@ impl CommandList {
 #[derive(Default)]
 pub(super) struct Graphics<'a> {
     pub pipeline: Option<&'a GraphicsPipeline>,
+    topology: Option<modern::InputTopology>,
     viewport: Option<Viewport>,
     scissor: Option<SignedRect>,
     views: Option<&'a TableSnapshot>,
@@ -409,6 +326,7 @@ impl<'a> Graphics<'a> {
                 self.pipeline = Some(&table.pipeline);
                 self.views = snapshots.next();
             }
+            Binding::Topology(t) => self.topology = *t,
             Binding::Viewport(v) => self.viewport = *v,
             Binding::Scissor(s) => self.scissor = *s,
             Binding::Attachments(colors, depth) => {
@@ -440,11 +358,21 @@ impl<'a> Graphics<'a> {
         if let Some(depth) = self.depth {
             states.access(&depth.tracking, S::DEPTH_WRITE)?;
         }
-        if let Some([vertex, pixel]) = self.views {
-            vertex.validate(states, S::NON_PIXEL_SHADER_RESOURCE)?;
-            pixel.validate(states, S::PIXEL_SHADER_RESOURCE)?;
+        if let Some(views) = self.views {
+            for (i, view) in views.iter().enumerate() {
+                if let Some(view) = view {
+                    view.validate(
+                        states,
+                        if i == 1 {
+                            S::PIXEL_SHADER_RESOURCE
+                        } else {
+                            S::NON_PIXEL_SHADER_RESOURCE
+                        },
+                    )?;
+                }
+            }
         }
-        if !pipeline.pipeline.inputs().is_empty() {
+        if !pipeline.inputs().is_empty() {
             let (buffer, _) = self.vertex.ok_or(Error::INVALID_ARGUMENT)?;
             states.access_buffer(buffer, S::VERTEX_AND_CONSTANT_BUFFER)?;
         }
@@ -500,9 +428,22 @@ impl<'a> Graphics<'a> {
             *target = Some(&color.image);
         }
         let streams = [self.vertex.map(|(_, v)| v.clone())];
-        let stages = self.views.map_or([None; 2], |views| {
-            views.each_ref().map(|v| Some(v.as_ref()))
-        });
+        let stages = self
+            .views
+            .map_or([None; 5], |views| views.each_ref().map(Option::as_deref));
+        let [vertex, _, gs, hs, ds] = stages;
+        let resources = |v: Option<&'a Bindings>| modern::TextureBindings {
+            textures: v.map_or(&[][..], |v| v.textures.as_slice()),
+            samplers: v.map_or(&[][..], |v| v.samplers.as_slice()),
+        };
+        let vertex_constants = vertex.map_or(&[][..], |v| v.constants.as_slice());
+        let strip = state
+            .strip
+            .as_ref()
+            .filter(|_| self.topology.is_some_and(|t| t != state.topology));
+        let geometry = strip.map_or(&state.geometry, |p| &p.geometry);
+        let stages = [vertex, stages[1]];
+        let empty_outputs = [const { None }; 4];
         let packet = modern::Draw {
             predicate: None,
             targets,
@@ -511,12 +452,35 @@ impl<'a> Graphics<'a> {
             render_layers: Default::default(),
             depth_read_only: Default::default(),
             sample_pattern: Default::default(),
-            pipeline: &state.pipeline,
-            geometry: None,
+            pipeline: strip.map_or(&state.pipeline, |p| &p.raster),
+            geometry: geometry.as_ref().map(|pipeline| modern::GeometryDraw {
+                pipeline,
+                vertex_constants,
+                geometry_constants: gs.map_or(&[][..], |v| v.constants.as_slice()),
+                resources: resources(gs),
+                shader_resources: gs.map_or(&[][..], |v| v.reads.as_slice()),
+                stream_outputs: &empty_outputs,
+                queries: &[],
+            }),
             occlusion_counts: &[],
             pipeline_statistics: &[],
-            raster_enabled: true,
-            tessellation: None,
+            raster_enabled: geometry
+                .as_ref()
+                .and_then(|g| g.stream_output())
+                .is_none_or(|layout| layout.rasterized_stream.is_some()),
+            tessellation: state
+                .tessellation
+                .as_ref()
+                .map(|pipeline| modern::TessellationDraw {
+                    pipeline,
+                    vertex_constants,
+                    hull_constants: hs.map_or(&[][..], |v| v.constants.as_slice()),
+                    domain_constants: ds.map_or(&[][..], |v| v.constants.as_slice()),
+                    hull_resources: resources(hs),
+                    domain_resources: resources(ds),
+                    hull_buffers: hs.map_or(&[][..], |v| v.reads.as_slice()),
+                    domain_buffers: ds.map_or(&[][..], |v| v.reads.as_slice()),
+                }),
             streams: &streams,
             constants: stages.map(|v| v.map_or(&[][..], |v| v.graphics_constants.as_slice())),
             textures: stages.map(|v| v.map_or(&[][..], |v| v.textures.as_slice())),

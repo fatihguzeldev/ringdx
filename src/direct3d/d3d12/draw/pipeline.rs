@@ -1,0 +1,320 @@
+use super::*;
+use modern::{
+    Adjacency, InputTopology,
+    stages::{self, StreamOutputElement},
+};
+
+#[derive(Default)]
+pub(crate) struct ShaderSet<'a> {
+    pub vertex: &'a [u8],
+    pub pixel: &'a [u8],
+    pub geometry: &'a [u8],
+    pub hull: &'a [u8],
+    pub domain: &'a [u8],
+    pub outputs: &'a [(u8, StreamOutputElement<'a>)],
+    pub strides: &'a [u32],
+    pub rasterized: Option<u8>,
+}
+
+pub(crate) struct Element {
+    pub semantic: String,
+    pub index: u32,
+    pub format: VertexFormat,
+    pub offset: u32,
+    pub slot: u32,
+    pub instance_step: Option<u32>,
+}
+
+#[derive(Default)]
+struct Layout {
+    inputs: Vec<VertexInput>,
+    steps: [u32; 32],
+}
+
+impl Layout {
+    fn push(
+        &mut self,
+        attribute: VertexAttribute,
+        slot: u32,
+        instance_step: Option<u32>,
+    ) -> Result<()> {
+        if slot >= 32
+            || attribute.location >= 32
+            || !attribute
+                .offset
+                .is_multiple_of(attribute.format.bytes().min(4))
+            || attribute
+                .offset
+                .checked_add(attribute.format.bytes())
+                .is_none_or(|end| end > 2048)
+            || self
+                .inputs
+                .iter()
+                .flat_map(|s| &s.attributes)
+                .any(|a| a.location == attribute.location)
+        {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        let index = slot as usize;
+        let per_instance = instance_step.is_some();
+        let step = instance_step.unwrap_or(1);
+        let stream = match self.inputs.binary_search_by_key(&slot, |s| s.slot) {
+            Ok(i) if self.inputs[i].per_instance == per_instance && self.steps[index] == step => {
+                &mut self.inputs[i]
+            }
+            Ok(_) => return Err(Error::INVALID_ARGUMENT),
+            Err(i) => {
+                self.steps[index] = step;
+                self.inputs.insert(
+                    i,
+                    VertexInput {
+                        slot,
+                        attributes: Vec::new(),
+                        per_instance,
+                    },
+                );
+                &mut self.inputs[i]
+            }
+        };
+        stream.attributes.push(attribute);
+        Ok(())
+    }
+}
+
+fn strip(topology: InputTopology) -> Option<InputTopology> {
+    use Assembly::*;
+    use InputTopology::{Adjacency as Adj, Regular};
+    Some(match topology {
+        Regular(Lines) => Regular(LineStrip),
+        Regular(Triangles) => Regular(TriangleStrip),
+        Adj(Adjacency::LineList) => Adj(Adjacency::LineStrip),
+        Adj(Adjacency::TriangleList) => Adj(Adjacency::TriangleStrip),
+        _ => return None,
+    })
+}
+
+impl GraphicsPipeline {
+    pub(in crate::direct3d::d3d12) fn inputs(&self) -> &[VertexInput] {
+        if let Some(stage) = &self.tessellation {
+            &stage.inputs
+        } else if let Some(stage) = &self.geometry {
+            &stage.inputs
+        } else {
+            self.pipeline.inputs()
+        }
+    }
+
+    pub(in crate::direct3d::d3d12) fn accepts_topology(
+        &self,
+        topology: Option<InputTopology>,
+    ) -> bool {
+        topology == Some(self.topology) || self.strip.is_some() && topology == strip(self.topology)
+    }
+}
+
+impl Device {
+    /// A single interleaved stream in signature location order.
+    pub fn create_graphics_pipeline(
+        &self,
+        vertex: &[u8],
+        pixel: &[u8],
+        topology: Assembly,
+        attributes: &[VertexAttribute],
+    ) -> Result<GraphicsPipeline> {
+        self.check_live()?;
+        let (vertex, _) = super::super::root::shader(vertex)?;
+        let (pixel, _) = super::super::root::shader(pixel)?;
+        let vertex = dxbc::Shader::parse(&vertex, ShaderStage::Vertex)?;
+        let mut layout = Layout::default();
+        for attribute in attributes {
+            layout.push(*attribute, 0, None)?;
+        }
+        self.compile_graphics(
+            vertex,
+            ShaderSet {
+                pixel: &pixel,
+                ..Default::default()
+            },
+            InputTopology::Regular(topology),
+            layout,
+            None,
+        )
+    }
+
+    pub(crate) fn named_graphics_pipeline(
+        &self,
+        shaders: ShaderSet<'_>,
+        topology: InputTopology,
+        elements: &[Element],
+        output: OutputState,
+    ) -> Result<GraphicsPipeline> {
+        self.check_live()?;
+        let vertex = dxbc::Shader::parse(shaders.vertex, ShaderStage::Vertex)?;
+        let mut layout = Layout::default();
+        for element in elements {
+            let Some(input) = vertex.inputs().iter().find(|i| {
+                i.system_value == SystemValue::Arbitrary
+                    && i.semantic.eq_ignore_ascii_case(&element.semantic)
+                    && i.semantic_index == element.index
+            }) else {
+                continue;
+            };
+            layout.push(
+                VertexAttribute {
+                    location: input.location,
+                    offset: element.offset,
+                    format: element.format,
+                },
+                element.slot,
+                element.instance_step,
+            )?;
+        }
+        self.compile_graphics(vertex, shaders, topology, layout, Some(output))
+    }
+    fn compile_graphics(
+        &self,
+        vertex: dxbc::Shader,
+        shaders: ShaderSet<'_>,
+        mut topology: InputTopology,
+        layout: Layout,
+        output: Option<OutputState>,
+    ) -> Result<GraphicsPipeline> {
+        let inputs = vertex
+            .inputs()
+            .iter()
+            .filter(|i| i.system_value == SystemValue::Arbitrary);
+        let attributes = layout.inputs.iter().flat_map(|s| &s.attributes);
+        if inputs.clone().count() != attributes.clone().count() {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        if layout.inputs.len() > self.modern_vertex_streams() as usize {
+            return Err(Error::UNSUPPORTED);
+        }
+        for input in inputs {
+            let a = attributes
+                .clone()
+                .find(|a| a.location == input.location)
+                .ok_or(Error::INVALID_ARGUMENT)?;
+            if input.component_type != modern::vertex_component_type(a.format) {
+                return Err(Error::UNSUPPORTED);
+            }
+        }
+        let vertex = Rc::new(vertex);
+        let pixel = (!shaders.pixel.is_empty())
+            .then(|| dxbc::Shader::parse(shaders.pixel, ShaderStage::Pixel))
+            .transpose()?
+            .map(Rc::new);
+        let hull = (!shaders.hull.is_empty())
+            .then(|| dxbc::HullShader::parse(shaders.hull))
+            .transpose()?
+            .map(Rc::new);
+        let domain = (!shaders.domain.is_empty())
+            .then(|| dxbc::DomainShader::parse(shaders.domain))
+            .transpose()?
+            .map(Rc::new);
+        if let Some(hull) = &hull {
+            if !matches!(topology, InputTopology::Patch(_)) {
+                return Err(Error::INVALID_ARGUMENT);
+            }
+            topology = InputTopology::Patch(hull.layout().input_control_points as u8);
+        }
+        let stage = if !shaders.geometry.is_empty() {
+            let geometry = Rc::new(dxbc::GeometryShader::parse(shaders.geometry)?);
+            if hull.is_none() {
+                match (topology, geometry.input_primitive()) {
+                    (
+                        InputTopology::Regular(Assembly::Lines),
+                        dxbc::GeometryInput::LineAdjacency,
+                    ) => topology = InputTopology::Adjacency(Adjacency::LineList),
+                    (
+                        InputTopology::Regular(Assembly::Triangles),
+                        dxbc::GeometryInput::TriangleAdjacency,
+                    ) => topology = InputTopology::Adjacency(Adjacency::TriangleList),
+                    _ => {}
+                }
+            }
+            Some(modern::GeometryStage::Shader(geometry))
+        } else if !shaders.outputs.is_empty() {
+            let outputs = domain
+                .as_ref()
+                .map_or_else(|| vertex.outputs(), |d| d.outputs());
+            Some(modern::GeometryStage::Passthrough(Rc::from(outputs)))
+        } else {
+            None
+        };
+        let geometry = stage
+            .map(|stage| -> Result<_> {
+                let stream_output = (!shaders.outputs.is_empty())
+                    .then(|| {
+                        stages::layout(
+                            &stage,
+                            shaders.outputs.iter().copied(),
+                            shaders.strides,
+                            shaders.rasterized,
+                        )
+                    })
+                    .transpose()
+                    .map_err(stage_error)?
+                    .map(Rc::new);
+                Ok(Rc::new(stages::GeometryProgram {
+                    stage,
+                    stream_output,
+                }))
+            })
+            .transpose()?;
+        let caps = self.raster_capabilities();
+        if vertex.has_unordered_access()
+            || geometry
+                .as_ref()
+                .and_then(|g| g.stage.shader())
+                .is_some_and(|g| g.requires_unordered_access())
+            || hull.as_ref().is_some_and(|h| h.requires_unordered_access())
+            || domain
+                .as_ref()
+                .is_some_and(|d| d.requires_unordered_access())
+            || pixel.as_ref().is_some_and(|p| {
+                p.rasterizer_ordered_uavs() != 0 && !caps.rasterizer_ordered_views
+                    || p.writes_stencil_ref() && !caps.ps_specified_stencil_ref
+                    || p.reads_inner_coverage() && caps.conservative_rasterization_tier < 3
+                    || !p.unordered_access_counters().is_empty()
+            })
+        {
+            return Err(Error::UNSUPPORTED);
+        }
+        let link = |inputs, topology| {
+            stages::Stages {
+                vertex: &vertex,
+                pixel: pixel.as_ref(),
+                geometry: geometry.as_ref(),
+                hull: hull.as_ref(),
+                domain: domain.as_ref(),
+            }
+            .link(inputs, topology, layout.steps)
+            .map_err(stage_error)
+        };
+        let strip = output
+            .as_ref()
+            .and_then(|_| strip(topology))
+            .map(|s| link(layout.inputs.clone(), s))
+            .transpose()?
+            .map(Rc::new);
+        let stages::Program {
+            raster: pipeline,
+            geometry,
+            tessellation,
+        } = link(layout.inputs, topology)?;
+        if let Some(output) = &output {
+            output.validate(self, &pipeline)?;
+        }
+        Ok(GraphicsPipeline {
+            device: self.owner(),
+            pipeline,
+            vertex,
+            geometry,
+            tessellation,
+            topology,
+            strip,
+            output: output.map(Rc::new),
+        })
+    }
+}

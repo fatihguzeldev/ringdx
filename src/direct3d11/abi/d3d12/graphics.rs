@@ -5,7 +5,7 @@ mod attachments;
 mod output;
 use crate::graphics::{
     Cull, SignedRect,
-    modern::Viewport,
+    modern::{Adjacency, InputTopology, Viewport},
     programmable::{Assembly, IndexWidth},
 };
 
@@ -36,6 +36,8 @@ fn elements(h: &impl Host, p: u64, n: u32) -> Result<Vec<api::Element>> {
         elements.push(api::Element {
             semantic: super::super::shaders::string(h, name)?,
             index: word(0),
+            slot: word(8),
+            instance_step: (word(16) != 0).then(|| word(20)),
             format,
             offset,
         });
@@ -66,8 +68,7 @@ impl Process {
         if word(strip_cut + 56) > 1 || word(strip_cut + 8) > 8 {
             return Err(Error::INVALID_ARGUMENT);
         }
-        if [6, 8, 10].into_iter().any(|i| field(i) != 0)
-            || word(12 * width) != 0
+        if word(12 * width) != 0
             || word(14 * width) != 0
             || word(strip_cut) != 0
             || word(strip_cut + 52) != 0
@@ -77,19 +78,26 @@ impl Process {
             return Err(Error::UNSUPPORTED);
         }
         let topology = match word(strip_cut + 4) {
-            1 => Assembly::Points,
-            2 => Assembly::Lines,
-            3 => Assembly::Triangles,
+            1 => InputTopology::Regular(Assembly::Points),
+            2 => InputTopology::Regular(Assembly::Lines),
+            3 => InputTopology::Regular(Assembly::Triangles),
+            4 => InputTopology::Patch(0),
             _ => return Err(Error::UNSUPPORTED),
         };
         let output = output::output(&raw, blend, raster, depth, strip_cut)?;
         let elements = elements(h, ptr(layout), word(layout + width))?;
         let vs = bytecode(h, field(1), field(2))?;
-        let ps = if field(4) == 0 {
-            Vec::new()
-        } else {
-            bytecode(h, field(3), field(4))?
+        let optional = |index: usize| {
+            if field(index + 1) == 0 {
+                Ok(Vec::new())
+            } else {
+                bytecode(h, field(index), field(index + 1))
+            }
         };
+        let ps = optional(3)?;
+        let gs = optional(9)?;
+        let hs = optional(7)?;
+        let ds = optional(5)?;
         let root = if field(0) == 0 {
             api::root::Signature::parse(&vs)?
         } else {
@@ -97,8 +105,29 @@ impl Process {
         };
         let (vs, vs_bindings) = api::root::shader(&vs)?;
         let (ps, ps_bindings) = api::root::shader(&ps)?;
-        let pso = device.named_graphics_pipeline(&vs, &ps, topology, &elements, output)?;
-        let pipeline = api::root::Pipeline::graphics(root, pso, [vs_bindings, ps_bindings])?;
+        let (gs, gs_bindings) = api::root::shader(&gs)?;
+        let (hs, hs_bindings) = api::root::shader(&hs)?;
+        let (ds, ds_bindings) = api::root::shader(&ds)?;
+        let shaders = api::ShaderSet {
+            vertex: &vs,
+            pixel: &ps,
+            geometry: &gs,
+            hull: &hs,
+            domain: &ds,
+            ..Default::default()
+        };
+        let pso = device.named_graphics_pipeline(shaders, topology, &elements, output)?;
+        let pipeline = api::root::Pipeline::graphics(
+            root,
+            pso,
+            [
+                vs_bindings,
+                ps_bindings,
+                gs_bindings,
+                hs_bindings,
+                ds_bindings,
+            ],
+        )?;
         self.publish12(
             h,
             a[1],
@@ -123,11 +152,19 @@ pub(super) fn record(
         20 => {
             state.topology = match a.u32(0) {
                 0 => None,
-                1 => Some(Assembly::Points),
-                2 => Some(Assembly::Lines),
-                4 => Some(Assembly::Triangles),
-                _ => return Err(Error::UNSUPPORTED),
-            }
+                1 => Some(InputTopology::Regular(Assembly::Points)),
+                2 => Some(InputTopology::Regular(Assembly::Lines)),
+                3 => Some(InputTopology::Regular(Assembly::LineStrip)),
+                4 => Some(InputTopology::Regular(Assembly::Triangles)),
+                5 => Some(InputTopology::Regular(Assembly::TriangleStrip)),
+                10 => Some(InputTopology::Adjacency(Adjacency::LineList)),
+                11 => Some(InputTopology::Adjacency(Adjacency::LineStrip)),
+                12 => Some(InputTopology::Adjacency(Adjacency::TriangleList)),
+                13 => Some(InputTopology::Adjacency(Adjacency::TriangleStrip)),
+                n @ 33..=64 => Some(InputTopology::Patch((n - 32) as u8)),
+                _ => return Err(Error::INVALID_ARGUMENT),
+            };
+            list.set_topology(state.topology);
         }
         21 | 22 if a.u32(0) > 1 => return Err(Error::UNSUPPORTED),
         21 if a.u32(0) == 0 => list.viewport(None),

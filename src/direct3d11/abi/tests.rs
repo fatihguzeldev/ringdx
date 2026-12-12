@@ -24,6 +24,9 @@ mod revision3;
 #[path = "tests_revision4.rs"]
 mod revision4;
 
+#[path = "tests_dxcore.rs"]
+mod dxcore;
+
 #[path = "tests_dxgi.rs"]
 mod dxgi_surfaces;
 

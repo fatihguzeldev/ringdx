@@ -272,6 +272,7 @@ pub enum Export {
     D3D10CreateDeviceAndSwapChain1,
     D3D11CreateDevice,
     D3D11CreateDeviceAndSwapChain,
+    DxCoreCreateAdapterFactory,
     CreateDxgiFactory,
     CreateDxgiFactory1,
     CreateDxgiFactory2,
@@ -290,7 +291,7 @@ pub(super) enum ReturnKind {
 
 #[derive(Clone, Copy)]
 pub(super) struct Signature {
-    args: u8,
+    pub(super) args: u8,
     pub(super) float_arguments: u16,
     wide_arguments: u16,
     result: ReturnKind,
@@ -651,7 +652,9 @@ impl Process {
             Export::D3D10CreateDeviceAndSwapChain1 => 9,
             Export::D3D11CreateDevice => 10,
             Export::D3D11CreateDeviceAndSwapChain => 12,
-            Export::CreateDxgiFactory | Export::CreateDxgiFactory1 => 2,
+            Export::DxCoreCreateAdapterFactory
+            | Export::CreateDxgiFactory
+            | Export::CreateDxgiFactory1 => 2,
             Export::CreateDxgiFactory2 | Export::DxgiGetDebugInterface1 => 3,
         };
         let signature = Signature::new(count, ReturnKind::HResult);
@@ -683,6 +686,9 @@ impl Process {
             Export::D3D11CreateDeviceAndSwapChain => {
                 self.d3d11_create_device_and_swap_chain_status(host, renderer, words)
                     .await
+            }
+            Export::DxCoreCreateAdapterFactory => {
+                self.dxcore_create_adapter_factory(host, words[0], words[1])
             }
             Export::CreateDxgiFactory | Export::CreateDxgiFactory1 => self
                 .create_dxgi_factory(host, words[0], words[1])

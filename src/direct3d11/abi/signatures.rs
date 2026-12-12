@@ -43,6 +43,13 @@ impl Interface {
     // Argument counts include the COM receiver and follow the SDK vtable order.
     fn own_signatures(self) -> &'static [Signature] {
         match self {
+            Self::DxCoreFactory => const { &[h(5), h(4), u(2), h(6), h(2)] },
+            Self::DxCoreFactory1 => const { &[h(6)] },
+            Self::DxCoreList => const { &[h(4), u(1), u(1), h(3), h(3), u(2)] },
+            Self::DxCoreAdapter => {
+                const { &[u(1), u(2), u(2), h(4), h(3), u(2), h(6), u(2), h(6), h(3)] }
+            }
+            Self::DxCoreAdapter1 => const { &[h(6)] },
             Self::Unknown => const { &[h(3), u(1), u(1)] },
             Self::DeviceChild => const { &[v(2), h(4), h(4), h(3)] },
             Self::DepthStencilState => const { &[v(2)] },

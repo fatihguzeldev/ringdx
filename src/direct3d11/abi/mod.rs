@@ -13,6 +13,7 @@ use super::creation::CreatedSwapChain;
 mod adapter;
 mod bindings;
 mod class_linkage;
+mod core_adapter;
 mod creation;
 mod d3d10;
 mod dxgi_12_present;
@@ -290,6 +291,9 @@ pub trait Host {
 
 #[derive(Clone)]
 enum Object {
+    CoreFactory(crate::dxcore::Factory),
+    CoreList(crate::dxcore::AdapterList),
+    CoreAdapter(crate::dxcore::Adapter),
     Factory(dxgi::Factory),
     Adapter(dxgi::Adapter),
     Monitor(Rc<dxgi::Monitor>),
@@ -349,6 +353,9 @@ impl IdentityRecord {
 impl Object {
     fn primary(&self) -> Interface {
         match self {
+            Self::CoreFactory(_) => Interface::DxCoreFactory1,
+            Self::CoreList(_) => Interface::DxCoreList,
+            Self::CoreAdapter(_) => Interface::DxCoreAdapter1,
             Self::Factory(_) => Interface::DxgiFactory1,
             Self::Adapter(_) => Interface::DxgiAdapter1,
             Self::Monitor(_) => Interface::DxgiOutput,
@@ -486,6 +493,9 @@ impl Object {
     fn identity(&self) -> (Identity, Option<WeakNative>) {
         let interface = self.primary();
         let (ordinal, owner) = match self {
+            Self::CoreFactory(value) => (0, value.weak_native()),
+            Self::CoreList(value) => (0, value.weak_native()),
+            Self::CoreAdapter(value) => (0, value.dxgi_adapter().weak_identity()),
             Self::Factory(value) => (0, value.weak_native()),
             Self::Adapter(value) => value.native_owner(),
             Self::Monitor(value) => (0, weak_native(value)),

@@ -111,6 +111,9 @@ impl Process {
             Object::Device(device) if slot == 9 => {
                 self.dxgi_resource_residency(host, renderer, &device, args)
             }
+            Object::CoreFactory(_) | Object::CoreAdapter(_) | Object::CoreList(_) => {
+                self.dxcore_call(host, object, slot, args)
+            }
             Object::Factory(factory) if slot == 10 => {
                 self.factory_create_swap_chain(host, renderer, &factory, args)
                     .await

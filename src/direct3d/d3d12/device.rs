@@ -1,7 +1,7 @@
 use super::{Error, Result};
 use crate::{dxgi, graphics::Renderer};
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::HashMap,
     rc::{Rc, Weak},
 };
@@ -15,9 +15,9 @@ pub struct Devices(Rc<Registry>);
 
 struct State {
     registry: Weak<Registry>,
-    process: u64,
+    next_address: Cell<u64>,
     device: dxgi::Device,
-    buffer_limit: u64,
+    limits: crate::graphics::DeviceLimits,
 }
 
 #[derive(Clone)]
@@ -28,7 +28,7 @@ impl Drop for State {
         if let Some(registry) = self.registry.upgrade() {
             registry
                 .borrow_mut()
-                .remove(&(self.process, self.device.adapter().desc().luid));
+                .remove(&(self.device.process(), self.device.adapter().desc().luid));
         }
     }
 }
@@ -43,7 +43,7 @@ impl Devices {
     ) -> Result<Device> {
         let key = (process, adapter.desc().luid);
         // Renderer methods can reenter the host. Finish them before singleton publication.
-        let buffer_limit = renderer.device_limits().buffer_bytes;
+        let limits = renderer.device_limits();
         let device = dxgi::Device::new(adapter, renderer);
         let mut entries = self.0.borrow_mut();
         if let Some(existing) = entries.get(&key).and_then(Weak::upgrade) {
@@ -52,12 +52,13 @@ impl Devices {
             return Ok(Device(existing));
         }
         device.check_live()?;
+        device.set_process(process);
         entries.try_reserve(1).map_err(|_| Error::OUT_OF_MEMORY)?;
         let state = Rc::new(State {
             registry: Rc::downgrade(&self.0),
-            process,
+            next_address: Cell::new(65536),
             device,
-            buffer_limit,
+            limits,
         });
         entries.insert(key, Rc::downgrade(&state));
         Ok(Device(state))
@@ -69,7 +70,7 @@ impl Device {
         Rc::ptr_eq(&self.0, &other.0)
     }
     pub fn process(&self) -> u64 {
-        self.0.process
+        self.0.device.process()
     }
     pub fn dxgi_device(&self) -> &dxgi::Device {
         &self.0.device
@@ -81,7 +82,22 @@ impl Device {
         self.0.device.removal_reason().map_err(Into::into)
     }
     pub fn buffer_limit(&self) -> u64 {
-        self.0.buffer_limit
+        self.0.limits.buffer_bytes
+    }
+    pub fn texture_limit(&self) -> u32 {
+        self.0.limits.texture_2d
+    }
+    pub(super) fn reserve_gpu_address(&self, bytes: u64) -> Result<u64> {
+        if bytes == 0 {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        let base = self.0.next_address.get();
+        let next = base
+            .checked_add(bytes)
+            .and_then(|n| n.checked_next_multiple_of(65536))
+            .ok_or(Error::OUT_OF_MEMORY)?;
+        self.0.next_address.set(next);
+        Ok(base)
     }
     pub fn node_count(&self) -> u32 {
         1
@@ -119,6 +135,13 @@ mod tests {
         let first = devices.create(11, adapter(), &gpu).unwrap();
         let alias = devices.create(11, adapter(), &gpu).unwrap();
         assert!(alias.same_object(&first));
+        assert_eq!(first.process(), 11);
+        assert_eq!(first.reserve_gpu_address(65537), Ok(65536));
+        assert_eq!(
+            first.reserve_gpu_address(u64::MAX),
+            Err(Error::OUT_OF_MEMORY)
+        );
+        assert_eq!(alias.reserve_gpu_address(1), Ok(3 * 65536));
         assert!(
             !devices
                 .create(12, adapter(), &gpu)

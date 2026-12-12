@@ -1,4 +1,54 @@
+use super::VertexFormat;
 use crate::shaders::dxbc::ComponentType;
+
+pub(crate) fn vertex_format_for_dxgi(format: u32) -> Option<VertexFormat> {
+    use VertexFormat::*;
+    Some(match format {
+        2 => Float4,
+        3 => Uint4,
+        4 => Sint4,
+        6 => Float3,
+        7 => Uint3,
+        8 => Sint3,
+        13 => Snorm16x4,
+        14 => Sint16x4,
+        16 => Float2,
+        17 => Uint2,
+        18 => Sint2,
+        28 => Unorm8x4,
+        30 => Uint8x4,
+        37 => Snorm16x2,
+        38 => Sint16x2,
+        41 => Float1,
+        42 => Uint1,
+        43 => Sint1,
+        _ => return PackedVertexFormat::from_dxgi(format).map(Packed),
+    })
+}
+
+pub(crate) fn vertex_component_type(format: VertexFormat) -> ComponentType {
+    match format {
+        VertexFormat::Packed(format) => format.component_type(),
+        VertexFormat::Float1
+        | VertexFormat::Float2
+        | VertexFormat::Float3
+        | VertexFormat::Float4
+        | VertexFormat::Unorm8x4
+        | VertexFormat::Snorm16x2
+        | VertexFormat::Snorm16x4 => ComponentType::Float,
+        VertexFormat::Uint1
+        | VertexFormat::Uint2
+        | VertexFormat::Uint3
+        | VertexFormat::Uint4
+        | VertexFormat::Uint8x4 => ComponentType::Uint,
+        VertexFormat::Sint1
+        | VertexFormat::Sint2
+        | VertexFormat::Sint3
+        | VertexFormat::Sint4
+        | VertexFormat::Sint16x2
+        | VertexFormat::Sint16x4 => ComponentType::Sint,
+    }
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[repr(u32)]

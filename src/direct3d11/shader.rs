@@ -310,31 +310,9 @@ pub(super) fn shader_error(error: ShaderError) -> Error {
     }
 }
 
-pub(super) fn vertex_format_for_dxgi(format: u32) -> Option<VertexFormat> {
-    use VertexFormat::*;
-    Some(match format {
-        2 => Float4,
-        3 => Uint4,
-        4 => Sint4,
-        6 => Float3,
-        7 => Uint3,
-        8 => Sint3,
-        13 => Snorm16x4,
-        14 => Sint16x4,
-        16 => Float2,
-        17 => Uint2,
-        18 => Sint2,
-        28 => Unorm8x4,
-        30 => Uint8x4,
-        37 => Snorm16x2,
-        38 => Sint16x2,
-        41 => Float1,
-        42 => Uint1,
-        43 => Sint1,
-        _ => return crate::graphics::modern::PackedVertexFormat::from_dxgi(format).map(Packed),
-    })
-}
-
+pub(super) use crate::graphics::modern::{
+    vertex_component_type as component_type, vertex_format_for_dxgi,
+};
 pub(super) fn vertex_format_supported(level: Option<FeatureLevel>, format: VertexFormat) -> bool {
     if matches!(format, VertexFormat::Packed(_)) {
         return level.is_none_or(|level| level >= FeatureLevel::Level10_0);
@@ -346,30 +324,6 @@ pub(super) fn vertex_format_supported(level: Option<FeatureLevel>, format: Verte
             format,
             Uint1 | Uint2 | Uint3 | Uint4 | Sint1 | Sint2 | Sint3 | Sint4
         )
-}
-
-pub(super) fn component_type(format: VertexFormat) -> dxbc::ComponentType {
-    match format {
-        VertexFormat::Packed(format) => format.component_type(),
-        VertexFormat::Float1
-        | VertexFormat::Float2
-        | VertexFormat::Float3
-        | VertexFormat::Float4
-        | VertexFormat::Unorm8x4
-        | VertexFormat::Snorm16x2
-        | VertexFormat::Snorm16x4 => dxbc::ComponentType::Float,
-        VertexFormat::Uint1
-        | VertexFormat::Uint2
-        | VertexFormat::Uint3
-        | VertexFormat::Uint4
-        | VertexFormat::Uint8x4 => dxbc::ComponentType::Uint,
-        VertexFormat::Sint1
-        | VertexFormat::Sint2
-        | VertexFormat::Sint3
-        | VertexFormat::Sint4
-        | VertexFormat::Sint16x2
-        | VertexFormat::Sint16x4 => dxbc::ComponentType::Sint,
-    }
 }
 
 #[cfg(test)]

@@ -15,6 +15,7 @@ pub(crate) use formats::{TEXTURE_FORMATS, dxgi_format, pixel_format};
 mod vertex_format;
 pub use buffers::{BufferMemory, WeakBufferMemory};
 pub use vertex_format::PackedVertexFormat;
+pub(crate) use vertex_format::{vertex_component_type, vertex_format_for_dxgi};
 
 #[derive(Clone, Debug)]
 pub enum BufferData {

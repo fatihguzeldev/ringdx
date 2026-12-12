@@ -13,7 +13,7 @@ use crate::{
     shaders::ShaderStage,
     shaders::dxbc::{
         ComponentType, ComputeConstantBuffer, ComputeShader, ResourceStage, SamplerUse,
-        StorageAccess, StorageKind, StorageTextureUse, StorageUse, TextureDimension, TextureUse,
+        StorageAccess, StorageKind, StorageTextureUse, StorageUse, TextureUse,
     },
 };
 use std::{cell::RefCell, collections::BTreeMap, ops::Range, rc::Rc};
@@ -535,11 +535,11 @@ impl ShaderTable {
                 return Err(Error::INVALID_ARGUMENT);
             }
             let range = t.sample_range(range)?;
-            check_texture(declared, t, range.dimension)?;
+            check_texture(declared, t, range)?;
             let planes = t.sample_planes(range)?;
             let view = TextureView {
                 levels: planes.iter().map(|p| p.image.clone()).collect(),
-                aspect: TextureAspect::Color,
+                aspect: range.aspect,
                 dimension: range.dimension,
                 depth_or_array_layers: range.layers,
                 srgb: t.format().is_srgb(),
@@ -655,11 +655,15 @@ fn component(format: PixelFormat) -> ComponentType {
 fn check_texture(
     declared: &TextureUse,
     texture: &Texture,
-    dimension: TextureDimension,
+    range: super::texture::SampleRange,
 ) -> Result<()> {
-    if texture.format().is_depth()
-        || declared.dimension != dimension
-        || declared.component != component(texture.format())
+    let expected = match range.aspect {
+        TextureAspect::Stencil => ComponentType::Uint,
+        TextureAspect::Depth => ComponentType::Float,
+        TextureAspect::Color => component(texture.format()),
+    };
+    if declared.dimension != range.dimension
+        || declared.component != expected
         || declared.samples != 0 && declared.samples != texture.sample_count()
     {
         return Err(Error::UNSUPPORTED);

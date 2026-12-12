@@ -1,10 +1,12 @@
 use super::{Color, Error, Result, Texture};
+use crate::graphics::modern::TextureAspect;
 use crate::shaders::dxbc::TextureDimension as Dim;
 use std::rc::Rc;
 
 #[derive(Clone, Copy)]
 pub(crate) struct SampleRange {
     pub dimension: Dim,
+    pub aspect: TextureAspect,
     pub mip: u32,
     pub levels: u32,
     pub layer: u32,
@@ -13,6 +15,16 @@ pub(crate) struct SampleRange {
 }
 
 impl Texture {
+    pub(crate) fn aspect(&self, format: u32) -> Result<TextureAspect> {
+        match (self.dxgi_format(), format) {
+            (19, 21) | (39, 41) | (44, 46) | (53, 56) => Ok(TextureAspect::Depth),
+            (19, 22) | (44, 47) => Ok(TextureAspect::Stencil),
+            (resource, view) if !self.format().is_depth() && (view == resource || view == 0) => {
+                Ok(TextureAspect::Color)
+            }
+            _ => Err(Error::INVALID_ARGUMENT),
+        }
+    }
     pub(crate) fn full_range(&self) -> SampleRange {
         let shape = self.layout();
         let dimension = match (shape.dimension, self.sample_count() > 1, shape.layers > 1) {
@@ -26,6 +38,11 @@ impl Texture {
         };
         SampleRange {
             dimension,
+            aspect: if self.format().is_depth() {
+                TextureAspect::Depth
+            } else {
+                TextureAspect::Color
+            },
             mip: 0,
             levels: shape.mips,
             layer: 0,
@@ -38,7 +55,10 @@ impl Texture {
         let shape = self.layout();
         let cube = matches!(range.dimension, Dim::Cube | Dim::CubeArray);
         let base = self.full_range();
-        if range.mip >= shape.mips
+        if self.format().is_depth() == (range.aspect == TextureAspect::Color)
+            || range.aspect == TextureAspect::Stencil
+                && !matches!(self.attachment_format(), 20 | 45)
+            || range.mip >= shape.mips
             || !range.min_lod.is_finite()
             || range.min_lod < 0.
             || !(range.dimension == base.dimension
@@ -118,6 +138,7 @@ mod tests {
         fn modern_texture_support(&self, _: PixelFormat) -> TextureSupport {
             TextureSupport {
                 texture_2d: true,
+                depth_stencil: true,
                 texture_3d: true,
                 texture_cube: true,
                 mip: true,
@@ -207,5 +228,35 @@ mod tests {
         assert!(states.access(&b.color.tracking, S::COPY_SOURCE).is_err());
         states.access(&c.color.tracking, S::COPY_SOURCE).unwrap();
         assert_eq!(t.sample_planes(t.full_range()).unwrap().len(), 8);
+    }
+
+    #[test]
+    fn typeless_depth_planes_retain_resource_and_attachment_formats() {
+        let adapter = dxgi::Factory::new(vec![dxgi::AdapterDesc::new(1)])
+            .unwrap()
+            .enum_adapter(0)
+            .unwrap();
+        let d = Devices::default().create(1, adapter, &Gpu).unwrap();
+        let t = d
+            .create_texture_layout(
+                Layout {
+                    dimension: 3,
+                    width: 16,
+                    height: 16,
+                    mips: 1,
+                    layers: 1,
+                    format: 44,
+                },
+                1,
+                2,
+                S::DEPTH_READ | S::PIXEL_SHADER_RESOURCE,
+            )
+            .unwrap();
+        assert_eq!((t.dxgi_format(), t.attachment_format()), (44, 45));
+        assert_eq!(t.aspect(46).unwrap(), TextureAspect::Depth);
+        assert_eq!(t.aspect(47).unwrap(), TextureAspect::Stencil);
+        for invalid in [0, 28, 44, 45, 56] {
+            assert!(t.aspect(invalid).is_err());
+        }
     }
 }

@@ -68,6 +68,9 @@ impl Process {
             if texture.is_none() {
                 return Err(Error::INVALID_ARGUMENT);
             }
+            if texture.is_some_and(|t| t.format().is_depth()) {
+                return Err(Error::INVALID_ARGUMENT);
+            }
             return Ok(Descriptor::texture(texture, write)?);
         }
         let raw = memory::read::<36>(h, address)?;
@@ -92,13 +95,16 @@ impl Process {
                 word(32) != 0,
             )?);
         }
-        if buffer.is_some()
-            || texture.is_some_and(|t| format != 0 && format != t.dxgi_format())
-            || texture.is_none() && format == 0
-        {
+        if buffer.is_some() || texture.is_none() && format == 0 {
             return Err(Error::INVALID_ARGUMENT);
         }
+        use crate::graphics::modern::TextureAspect;
         use crate::shaders::dxbc::TextureDimension as Dim;
+        let aspect = texture
+            .map(|t| t.aspect(format))
+            .transpose()?
+            .unwrap_or(TextureAspect::Color);
+        let plane = u32::from(aspect == TextureAspect::Stencil);
         let dimension = match dimension {
             2 => Dim::D1,
             3 => Dim::D1Array,
@@ -121,6 +127,7 @@ impl Process {
             };
             let range = api::texture::SampleRange {
                 dimension,
+                aspect,
                 mip: word(8),
                 levels: 1,
                 layer,
@@ -132,9 +139,9 @@ impl Process {
         let (layer, layers, min_lod) = match dimension {
             Dim::D1 => (0, 1, word(24)),
             Dim::D3 => (0, u32::MAX, word(24)),
-            Dim::D2 if word(24) == 0 => (0, 1, word(28)),
+            Dim::D2 if word(24) == plane => (0, 1, word(28)),
             Dim::D1Array => (word(24), word(28), word(32)),
-            Dim::D2Array if word(32) == 0 => (
+            Dim::D2Array if word(32) == plane => (
                 word(24),
                 word(28),
                 u32::from_le_bytes(memory::read(
@@ -159,6 +166,7 @@ impl Process {
         };
         let range = api::texture::SampleRange {
             dimension,
+            aspect,
             mip,
             levels,
             layer,

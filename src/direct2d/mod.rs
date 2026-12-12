@@ -79,7 +79,9 @@ pub use target::{
     StateBlock,
 };
 
+mod layout;
+mod shapes;
 #[cfg(test)]
 mod tests;
 mod text;
-mod shapes;
+pub use layout::TextEffects;

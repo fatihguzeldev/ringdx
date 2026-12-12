@@ -240,3 +240,38 @@ fn layers_allocate_only_the_intersection_and_composite_once_in_stack_order() {
         t.bitmap().storage_id()
     );
 }
+
+#[test]
+fn layout_draws_glyphs_then_decoration_with_resolved_paint() {
+    use crate::directwrite as dw;
+    struct Effects(Brush);
+    impl TextEffects for Effects {
+        fn brush(&mut self, token: u64) -> Option<Brush> {
+            assert_eq!(token, 27);
+            Some(self.0.clone())
+        }
+    }
+    let (mut gpu, d, mut t) = setup();
+    let dw = dw::Factories::default()
+        .create_factory(dw::FactoryType::Shared, &dw::FACTORY_IID)
+        .unwrap();
+    let face = dw::FontFace::from_bytes(font_test_data::VAZIRMATN_VAR, 0).unwrap();
+    let mut format = dw::TextFormat::new(face, 12., "en").unwrap();
+    format.style.underline = true;
+    format.style.effect = Some(27);
+    let layout = dw.text_layout(&[65, 65], &format, 32., 32.).unwrap();
+    let white = d.create_solid_color_brush([1.; 4]);
+    let red = [1., 0., 0., 1.];
+    t.begin_draw();
+    t.draw_text_layout_with(
+        [0.; 2],
+        &layout,
+        &white,
+        &mut Effects(d.create_solid_color_brush(red)),
+    );
+    t.end_draw(&mut gpu).unwrap();
+    assert_eq!(gpu.frames[0].quads.len(), 3);
+    assert!(gpu.frames[0].spans[0].source.is_some());
+    assert!(gpu.frames[0].spans[1].source.is_none());
+    assert!(gpu.frames[0].quads.iter().all(|q| q.color == red));
+}

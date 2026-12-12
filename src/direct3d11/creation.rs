@@ -2,7 +2,7 @@ use super::{
     Device, Error, FeatureLevel, ImmediateContext, Result,
     features::{counted_query_support, qualify_with_formats},
     queries::FormatSupport,
-    threading::D3d10ThreadState,
+    threading::ThreadState,
 };
 use crate::{dxgi, graphics::Renderer};
 use std::{cell::Cell, rc::Rc};
@@ -144,11 +144,11 @@ impl CreatedSwapChain {
 pub(super) struct D3d10Profile {
     pub(super) revision1: bool,
     pub(super) stream_output_offsets: Cell<[u32; 4]>,
-    pub(super) thread_state: Rc<D3d10ThreadState>,
 }
 
 #[derive(Default)]
 pub(super) struct Profile {
+    pub(super) thread_state: Rc<ThreadState>,
     pub(super) level: Option<FeatureLevel>,
     pub(super) resource_level: std::cell::Cell<Option<FeatureLevel>>,
     flags: u32,
@@ -281,9 +281,6 @@ pub(super) async fn create_d3d10_device(
     prepared.d3d10 = Some(D3d10Profile {
         revision1,
         stream_output_offsets: Cell::default(),
-        thread_state: Rc::new(D3d10ThreadState::new(
-            flags & CREATE_DEVICE_SINGLETHREADED == 0,
-        )),
     });
     prepared
         .finish_with_swap_chain(renderer, outputs, swap_chain)
@@ -345,6 +342,9 @@ impl Prepared {
             d3d10: self.d3d10.take(),
             ..Profile::for_renderer(renderer, self.formats, Some(self.level))
         };
+        if profile.d3d10.is_some() && self.flags & CREATE_DEVICE_SINGLETHREADED == 0 {
+            profile.thread_state.set_protected(true);
+        }
         Device::with_profile(self.adapter.clone(), renderer, profile)
     }
 

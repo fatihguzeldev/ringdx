@@ -6,7 +6,7 @@ use super::{
     private_data::Operation,
 };
 use crate::{
-    direct3d11::{Device, ImmediateContext, threading::D3d10ThreadState},
+    direct3d11::{Device, ImmediateContext, threading::ThreadState},
     graphics::{Renderer, modern::Viewport},
 };
 use slots::{Call, Special};
@@ -78,26 +78,15 @@ impl Object {
         })
     }
 
-    pub(super) fn d3d10_profile(&self) -> Option<(bool, Rc<D3d10ThreadState>)> {
+    pub(super) fn d3d10_profile(&self) -> Option<(bool, Rc<ThreadState>)> {
         let device = self.d3d10_device()?;
         let profile = device.2.d3d10.as_ref()?;
-        Some((profile.revision1, profile.thread_state.clone()))
-    }
-}
-
-pub(super) fn explicit_lock(interface: Interface, slot: u32) -> Option<bool> {
-    if interface == Interface::D3d10Multithread {
-        // Leave must run on the lock owner. A foreign Leave is an error rather than a wait.
-        matches!(slot, 3 | 5).then_some(true)
-    } else {
-        Some(!interface.derives(Interface::D3d10Device))
+        Some((profile.revision1, device.2.thread_state.clone()))
     }
 }
 
 pub(super) fn handles(interface: Interface) -> bool {
-    interface.derives(Interface::D3d10Device)
-        || interface.derives(Interface::D3d10DeviceChild)
-        || interface == Interface::D3d10Multithread
+    interface.derives(Interface::D3d10Device) || interface.derives(Interface::D3d10DeviceChild)
 }
 
 impl Process {

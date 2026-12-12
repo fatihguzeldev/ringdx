@@ -21,6 +21,9 @@ mod revision2;
 #[path = "tests_revision3.rs"]
 mod revision3;
 
+#[path = "tests_revision4.rs"]
+mod revision4;
+
 #[path = "tests_dxgi.rs"]
 mod dxgi_surfaces;
 

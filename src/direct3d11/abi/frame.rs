@@ -1,6 +1,6 @@
 use super::{Error, Host, InterfaceRef, POINTER, Process, Result, memory};
 use crate::{
-    direct3d11::threading::{D3d10ThreadState, ThreadWaiter},
+    direct3d11::threading::{ThreadState, ThreadWaiter},
     graphics::{PointerWidth, Renderer},
 };
 use std::{
@@ -38,21 +38,21 @@ pub struct Completion {
     pub x86_stack_argument_bytes: u32,
 }
 
-pub struct D3d10CallWait {
-    state: Weak<D3d10ThreadState>,
+pub struct DeviceCallWait {
+    state: Weak<ThreadState>,
     device: crate::dxgi::Device,
     explicit: bool,
-    ready: D3d10ReadyCall,
+    ready: DeviceReadyCall,
 }
 
-pub struct D3d10ReadyCall {
+pub struct DeviceReadyCall {
     process: u64,
     thread: u64,
     call: MethodFrame,
 }
 
-impl D3d10CallWait {
-    pub async fn wait(self) -> Result<D3d10ReadyCall> {
+impl DeviceCallWait {
+    pub async fn wait(self) -> Result<DeviceReadyCall> {
         let waiter = Rc::new(ThreadWaiter::default());
         let ready = self
             .device
@@ -72,7 +72,7 @@ impl D3d10CallWait {
     }
 }
 
-impl D3d10ReadyCall {
+impl DeviceReadyCall {
     /// Resume on the original logical thread. A newly held lock requires another preflight.
     pub async fn resume(
         self,
@@ -332,37 +332,45 @@ impl Frame {
 }
 
 impl Process {
-    /// Prepare a contended device call before the scheduler parks its logical thread.
-    /// Recheck the call after waking in case a different thread entered the critical section.
     pub fn prepare_d3d10_call(
         &self,
         host: &impl Host,
         slot: u32,
         frame: Frame,
-    ) -> Result<Option<D3d10CallWait>> {
+    ) -> Result<Option<DeviceCallWait>> {
+        self.prepare_device_call(host, slot, frame)
+    }
+
+    /// Prepare a contended device call before the scheduler parks its logical thread.
+    /// Recheck the call after waking in case a different thread entered the critical section.
+    pub fn prepare_device_call(
+        &self,
+        host: &impl Host,
+        slot: u32,
+        frame: Frame,
+    ) -> Result<Option<DeviceCallWait>> {
         let address = frame.receiver(host)?;
         memory::span(host, address, memory::pointer_bytes(host))?;
         let reference = host.interface(address)?;
         let entry = self.entry(reference)?;
-        let Some((state, thread, explicit)) =
-            entry.d3d10_thread_lock(host, reference.interface, slot)
+        let Some((state, thread, explicit)) = entry.thread_lock(host, reference.interface, slot)
         else {
             return Ok(None);
         };
         let call = MethodFrame::read(host, address, reference, slot, frame)?;
-        let ready = D3d10ReadyCall {
+        let ready = DeviceReadyCall {
             process: self.process_id,
             thread,
             call,
         };
-        Ok(Some(D3d10CallWait {
+        Ok(Some(DeviceCallWait {
             state: Rc::downgrade(state),
-            device: entry
-                .object
-                .d3d10_device()
-                .ok_or(super::NO_INTERFACE)?
-                .dxgi_device()
-                .clone(),
+            device: match &entry.object {
+                super::Object::Immediate(context) => context.device(),
+                object => object.d3d10_device().ok_or(super::NO_INTERFACE)?,
+            }
+            .dxgi_device()
+            .clone(),
             explicit,
             ready,
         }))
@@ -471,7 +479,7 @@ impl Process {
         if result == Err(Error::WAS_STILL_DRAWING)
             && self
                 .entry(reference)?
-                .d3d10_thread_lock(host, reference.interface, slot)
+                .thread_lock(host, reference.interface, slot)
                 .is_some()
         {
             return Err(Error::WAS_STILL_DRAWING);

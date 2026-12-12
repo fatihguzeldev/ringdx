@@ -29,6 +29,22 @@ impl Process {
                 .dxgi_13_call(host, renderer, reference.interface, object, slot, args)
                 .await;
         }
+        // ID3D10Multithread and ID3D11Multithread use the same IID and vtable.
+        if reference.interface == Interface::D3d10Multithread {
+            let state = match &object {
+                Object::Device(device) => &device.2.thread_state,
+                Object::Immediate(context) => &context.0.2.thread_state,
+                _ => return Err(super::NO_INTERFACE),
+            };
+            args.count(usize::from(slot == 5))?;
+            return match slot {
+                3 => state.enter(host.guest_thread_id()).map(|()| 0),
+                4 => state.leave(host.guest_thread_id()).map(|()| 0),
+                5 => Ok(u64::from(state.set_protected(args.u32(0) != 0))),
+                6 => Ok(u64::from(state.protected())),
+                _ => Err(super::NO_INTERFACE),
+            };
+        }
         if super::d3d10::handles(reference.interface) {
             return self
                 .d3d10_method(host, renderer, reference, object, slot, args)

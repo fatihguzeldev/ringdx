@@ -5,7 +5,8 @@ use std::{
     task::Waker,
 };
 
-pub(super) struct D3d10ThreadState {
+#[derive(Default)]
+pub(super) struct ThreadState {
     protected: Cell<bool>,
     owner: Cell<Option<(u64, u32)>>,
     waiters: RefCell<Vec<Weak<ThreadWaiter>>>,
@@ -17,15 +18,7 @@ pub(super) struct ThreadWaiter {
     waker: RefCell<Option<Waker>>,
 }
 
-impl D3d10ThreadState {
-    pub(super) fn new(protected: bool) -> Self {
-        Self {
-            protected: Cell::new(protected),
-            owner: Cell::default(),
-            waiters: RefCell::default(),
-        }
-    }
-
+impl ThreadState {
     pub(super) fn blocks(&self, thread: u64, explicit: bool) -> bool {
         self.owner(explicit).is_some_and(|owner| owner != thread)
     }
@@ -101,7 +94,7 @@ impl D3d10ThreadState {
     }
 }
 
-impl Drop for D3d10ThreadState {
+impl Drop for ThreadState {
     fn drop(&mut self) {
         self.wake_waiters();
     }

@@ -48,7 +48,8 @@ mod transfers;
 mod uav;
 
 pub use frame::{
-    Completion, D3d10CallWait, D3d10ReadyCall, DesktopAcquireFrame, DesktopAcquireReply, Export,
+    Completion, DesktopAcquireFrame, DesktopAcquireReply, DeviceCallWait,
+    DeviceCallWait as D3d10CallWait, DeviceReadyCall, DeviceReadyCall as D3d10ReadyCall, Export,
     Frame, KeyedAcquireFrame, ReturnValue,
 };
 pub use interfaces::{ContextMethod, DeviceMethod, Interface, SwapChainMethod};
@@ -407,8 +408,8 @@ impl Object {
         let primary = self.primary();
         let public = revision10.map_or(primary, |revision1| d3d10::project(primary, revision1));
         if requested == Interface::D3d10Multithread
-            && matches!(self, Self::Device(_))
-            && revision10.is_some()
+            && (matches!(self, Self::Device(_)) && revision10.is_some()
+                || matches!(self, Self::Immediate(_)))
         {
             Some(requested)
         } else if public.derives(requested) {
@@ -552,7 +553,7 @@ impl Object {
 
 struct Entry {
     object: Object,
-    d3d10: Option<(bool, Rc<super::threading::D3d10ThreadState>)>,
+    d3d10: Option<(bool, Rc<super::threading::ThreadState>)>,
     identity: Identity,
     refs: u32,
 }
@@ -562,14 +563,28 @@ impl Entry {
         self.d3d10.as_ref().map(|(revision1, _)| *revision1)
     }
 
-    fn d3d10_thread_lock(
+    fn thread_lock(
         &self,
         host: &impl Host,
         interface: Interface,
         slot: u32,
-    ) -> Option<(&Rc<super::threading::D3d10ThreadState>, u64, bool)> {
-        let (_, state) = self.d3d10.as_ref()?;
-        let explicit = d3d10::explicit_lock(interface, slot)?;
+    ) -> Option<(&Rc<super::threading::ThreadState>, u64, bool)> {
+        let state = if let Some((_, state)) = &self.d3d10 {
+            state
+        } else if let Object::Immediate(context) = &self.object {
+            &context.0.2.thread_state
+        } else {
+            return None;
+        };
+        let explicit = if interface == Interface::D3d10Multithread {
+            // A foreign Leave is an error. Neither Leave nor Get needs to park.
+            if !matches!(slot, 3 | 5) {
+                return None;
+            }
+            true
+        } else {
+            self.d3d10.is_some() && !interface.derives(Interface::D3d10Device)
+        };
         let owner = state.owner(explicit)?;
         let thread = host.guest_thread_id();
         (owner != thread).then_some((state, thread, explicit))
@@ -884,10 +899,7 @@ impl Process {
         if slot >= reference.interface.slots() {
             return Err(NO_INTERFACE);
         }
-        if entry
-            .d3d10_thread_lock(host, reference.interface, slot)
-            .is_some()
-        {
+        if entry.thread_lock(host, reference.interface, slot).is_some() {
             return Err(Error::WAS_STILL_DRAWING);
         }
         let args = memory::Arguments::new(arguments);

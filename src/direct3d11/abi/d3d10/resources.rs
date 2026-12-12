@@ -196,36 +196,6 @@ impl Process {
         args: Arguments<'_>,
     ) -> Result<u64> {
         let interface = reference.interface;
-        if interface == Interface::D3d10Multithread {
-            let Object::Device(device) = object else {
-                return Err(super::super::NO_INTERFACE);
-            };
-            let profile = device.2.d3d10.as_ref().unwrap();
-            let thread = host.guest_thread_id();
-            return match slot {
-                3 => {
-                    args.count(0)?;
-                    profile.thread_state.enter(thread)?;
-                    Ok(0)
-                }
-                4 => {
-                    args.count(0)?;
-                    profile.thread_state.leave(thread)?;
-                    Ok(0)
-                }
-                5 => {
-                    args.count(1)?;
-                    Ok(u64::from(
-                        profile.thread_state.set_protected(args.u32(0) != 0),
-                    ))
-                }
-                6 => {
-                    args.count(0)?;
-                    Ok(u64::from(profile.thread_state.protected()))
-                }
-                _ => Err(super::super::NO_INTERFACE),
-            };
-        }
         if interface.derives(Interface::D3d10Resource) {
             match slot {
                 8 | 9 => return self.resource_priority(reference, slot, args),

@@ -11,7 +11,7 @@ use crate::graphics::{TypedFormat, modern::SamplerBinding};
 pub(in crate::direct3d::d3d12) use clear::Clear;
 pub(crate) use clear::UavResource;
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     ops::Range,
     rc::{Rc, Weak},
 };
@@ -276,6 +276,24 @@ pub(super) struct Bound {
     heap: Rc<Heap>,
     base: u32,
     fixed: Vec<Range<u32>>,
+    lock_index: Cell<usize>,
+}
+
+// Each static table owns its registration until the last recorded reference
+// is released. Moving the last lock into a vacated slot keeps both insertion
+// and retirement constant time even for out-of-order command list resets.
+impl Drop for Bound {
+    fn drop(&mut self) {
+        if self.fixed.is_empty() {
+            return;
+        }
+        let mut locks = self.heap.locks.borrow_mut();
+        let index = self.lock_index.get();
+        locks.swap_remove(index);
+        if let Some(moved) = locks.get(index).and_then(Weak::upgrade) {
+            moved.lock_index.set(index);
+        }
+    }
 }
 
 impl Bound {
@@ -303,10 +321,15 @@ impl Bound {
                 fixed.push(start..end);
             }
         }
-        let binding = Rc::new(Self { heap, base, fixed });
+        let binding = Rc::new(Self {
+            heap,
+            base,
+            fixed,
+            lock_index: Cell::new(0),
+        });
         if !binding.fixed.is_empty() {
             let mut locks = binding.heap.locks.borrow_mut();
-            locks.retain(|l| l.strong_count() != 0);
+            binding.lock_index.set(locks.len());
             locks.push(Rc::downgrade(&binding));
         }
         Ok(binding)
@@ -357,7 +380,15 @@ mod tests {
         assert!(heap.write(3, view.clone()).is_err());
         assert!(heap.writable(5..7).is_err());
         assert!(heap.writable(6..8).is_ok());
+        let second = Bound::new(heap.clone(), 0, std::iter::once(&region)).unwrap();
+        let third = Bound::new(heap.clone(), 4, std::iter::once(&region)).unwrap();
         drop(pin);
+        assert!(heap.writable(6..8).is_err());
+        drop(third);
+        assert!(heap.writable(6..8).is_ok());
+        assert!(heap.writable(1..2).is_err());
+        drop(second);
+        assert!(heap.locks.borrow().is_empty());
         region.flags = 1;
         let _pin = Bound::new(heap.clone(), 2, std::iter::once(&region)).unwrap();
         assert!(heap.write(3, view).is_ok());

@@ -377,6 +377,8 @@ impl StorageTextureUse {
 pub struct ComputeShader {
     source: String,
     #[cfg(target_arch = "wasm32")]
+    dispatch_stream: Option<[u32; 2]>,
+    #[cfg(target_arch = "wasm32")]
     coherent_groups: bool,
     #[cfg(target_arch = "wasm32")]
     texture_fences: bool,
@@ -419,6 +421,18 @@ impl ComputeShader {
     }
 
     pub fn parse(bytes: &[u8]) -> Result<Self, ShaderError> {
+        Self::parse_compute(bytes, None)
+    }
+
+    /// Add two read-only views for the argument records and their GPU-written count.
+    pub(crate) fn dispatch_stream(bytes: &[u8], stride: u32) -> Result<Self, ShaderError> {
+        if stride < 12 || !stride.is_multiple_of(4) {
+            return Err(ShaderError::invalid(0, "invalid dispatch stride"));
+        }
+        Self::parse_compute(bytes, Some(stride))
+    }
+
+    fn parse_compute(bytes: &[u8], stream_stride: Option<u32>) -> Result<Self, ShaderError> {
         let container::Container {
             program,
             aon9,
@@ -432,14 +446,45 @@ impl ComputeShader {
                 "invalid DXBC compute interface",
             ));
         }
-        let shader = Shader {
+        let mut shader = Shader {
             stage: Stage::Compute,
             downlevel: None,
             program: tokens::Program::parse(program, Stage::Compute, &input, &output, &[])?,
             input,
             output,
         };
-        let (mut source, _srv_source, _compute_entry) = wgsl::emit_compute(&shader, false, None);
+        let dispatch_stream = if let Some(stride) = stream_stride {
+            let storage = &mut shader.program.storage;
+            let mut free = (0..BUFFER_SRV_SLOTS as u32).filter(|slot| {
+                !storage
+                    .iter()
+                    .any(|s| s.access == StorageAccess::ReadOnly && s.slot == *slot)
+            });
+            let (Some(records), Some(count)) = (free.next(), free.next()) else {
+                return Err(ShaderError::unsupported(
+                    0,
+                    "dispatch stream requires two free buffer SRVs",
+                ));
+            };
+            let operands = [
+                StorageUse {
+                    slot: records,
+                    access: StorageAccess::ReadOnly,
+                    kind: StorageKind::Structured { stride },
+                },
+                StorageUse {
+                    slot: count,
+                    access: StorageAccess::ReadOnly,
+                    kind: StorageKind::Raw,
+                },
+            ];
+            storage.extend(operands);
+            Some(operands.map(StorageUse::binding))
+        } else {
+            None
+        };
+        let (mut source, _srv_source, _compute_entry) =
+            wgsl::emit_compute(&shader, false, None, dispatch_stream);
         #[cfg(target_arch = "wasm32")]
         let storage_suffix = source.len();
         wgsl::emit_storage_textures(
@@ -452,7 +497,9 @@ impl ComputeShader {
         Ok(Self {
             source,
             #[cfg(target_arch = "wasm32")]
-            coherent_groups: shader.program.needs_coherent_groups(),
+            dispatch_stream,
+            #[cfg(target_arch = "wasm32")]
+            coherent_groups: dispatch_stream.is_none() && shader.program.needs_coherent_groups(),
             #[cfg(target_arch = "wasm32")]
             texture_fences: shader.program.has_storage_textures()
                 && shader
@@ -494,9 +541,13 @@ impl ComputeShader {
             uses_tiled_feedback: shader.uses_tiled_feedback(),
             workgroup_storage_bytes: (shader.program.shared_words
                 + shader.program.fence_scratch_words())
-                * 4,
+                * 4
+                + 16 * u32::from(dispatch_stream.is_some()),
             #[cfg(any(test, target_arch = "wasm32"))]
-            indirect_write: tokens::indirect_writes::IndirectWrite::analyze(&shader.program),
+            indirect_write: dispatch_stream
+                .is_none()
+                .then(|| tokens::indirect_writes::IndirectWrite::analyze(&shader.program))
+                .flatten(),
             storage_textures: shader.program.storage_textures,
             constants: shader.program.constants,
             storage: shader.program.storage,
@@ -558,7 +609,9 @@ impl ComputeShader {
             .variant_program
             .as_deref()
             .filter(|_| ordered_atomics || packed_uavs.is_some())
-            .map(|shader| wgsl::emit_compute(shader, ordered_atomics, packed_uavs));
+            .map(|shader| {
+                wgsl::emit_compute(shader, ordered_atomics, packed_uavs, self.dispatch_stream)
+            });
         let (shader_body, srv_range, entry) = match &variant {
             Some((body, srv, entry)) => (body.as_str(), srv, entry),
             None => {
@@ -1105,6 +1158,8 @@ impl Shader {
         Ok(VertexCapture {
             program: ComputeShader {
                 source,
+                #[cfg(target_arch = "wasm32")]
+                dispatch_stream: None,
                 #[cfg(target_arch = "wasm32")]
                 coherent_groups: false,
                 #[cfg(target_arch = "wasm32")]

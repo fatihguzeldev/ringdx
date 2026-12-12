@@ -5,7 +5,7 @@ use super::{
 use crate::{
     dxgi,
     graphics::{
-        Renderer,
+        CountedIndirect, Renderer,
         modern::{BufferMemory, Dispatch, DispatchGroups, StorageView},
     },
     shaders::{
@@ -28,6 +28,25 @@ impl From<ShaderError> for Error {
 pub struct ComputePipeline {
     device: dxgi::Device,
     shader: Rc<ComputeShader>,
+    counted: Rc<CountedDispatch>,
+}
+
+struct CountedDispatch {
+    code: Box<[u8]>,
+    last: RefCell<Option<(u32, Rc<ComputeShader>)>>,
+}
+
+impl CountedDispatch {
+    fn shader(&self, stride: u32) -> Result<Rc<ComputeShader>> {
+        if let Some((cached, shader)) = &*self.last.borrow()
+            && *cached == stride
+        {
+            return Ok(shader.clone());
+        }
+        let shader = Rc::new(ComputeShader::dispatch_stream(&self.code, stride)?);
+        self.last.replace(Some((stride, shader.clone())));
+        Ok(shader)
+    }
 }
 
 impl Device {
@@ -48,6 +67,10 @@ impl Device {
         Ok(ComputePipeline {
             device: self.dxgi_device().clone(),
             shader: Rc::new(shader),
+            counted: Rc::new(CountedDispatch {
+                code: code.into(),
+                last: RefCell::default(),
+            }),
         })
     }
 }
@@ -251,12 +274,61 @@ impl ComputeBindings {
         Ok(())
     }
 
+    pub(super) fn check_counted(&self, stride: u32) -> Result<()> {
+        self.pipeline.counted.shader(stride)?;
+        Ok(())
+    }
+
+    pub(super) fn dispatch_stream(
+        &self,
+        renderer: &mut impl Renderer,
+        span: CountedIndirect<'_>,
+    ) -> Result<()> {
+        let shader = self.pipeline.counted.shader(span.stride)?;
+        let [.., args, count] = shader.storage_buffers() else {
+            unreachable!()
+        };
+        let mut reads = self.reads.clone();
+        reads.resize_with(
+            reads.len().max(args.slot.max(count.slot) as usize + 1),
+            || None,
+        );
+        for (slot, memory, offset, size) in [
+            (
+                args.slot,
+                span.source,
+                span.offset,
+                span.records * span.stride,
+            ),
+            (count.slot, span.count, span.count_offset, 4),
+        ] {
+            reads[slot as usize] = Some(StorageView {
+                buffer: memory.clone(),
+                counter: None,
+                typed_format: None,
+                offset,
+                size,
+            });
+        }
+        renderer.dispatch_modern(&Dispatch {
+            shader: &shader,
+            shader_resources: &reads,
+            ..self.packet(DispatchGroups::Direct([1; 3]))
+        })?;
+        Ok(())
+    }
+
     pub(super) fn dispatch(
         &self,
         renderer: &mut impl Renderer,
         groups: DispatchGroups<'_>,
     ) -> Result<()> {
-        renderer.dispatch_modern(&Dispatch {
+        renderer.dispatch_modern(&self.packet(groups))?;
+        Ok(())
+    }
+
+    fn packet<'a>(&'a self, groups: DispatchGroups<'a>) -> Dispatch<'a> {
+        Dispatch {
             shader: &self.pipeline.shader,
             predicate: None,
             groups,
@@ -267,7 +339,6 @@ impl ComputeBindings {
             storage_textures: &[],
             textures: &[],
             samplers: &[],
-        })?;
-        Ok(())
+        }
     }
 }

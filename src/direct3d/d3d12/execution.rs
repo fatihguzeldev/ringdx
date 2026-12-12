@@ -94,7 +94,13 @@ impl Command {
             Self::Indirect(cmd) => {
                 cmd.validate(states)?;
                 match cmd.operation {
-                    IndirectOperation::Dispatch => bindings.compute()?.validate(states),
+                    IndirectOperation::Dispatch => {
+                        let compute = bindings.compute()?;
+                        if let Some(span) = cmd.counted().filter(|s| s.records > 1) {
+                            compute.check_counted(span.stride)?;
+                        }
+                        compute.validate(states)
+                    }
                 }
             }
             Self::Dispatch(_) => bindings.compute()?.validate(states),
@@ -121,11 +127,15 @@ impl Command {
             // Each WebGPU dispatch is a separate storage usage scope.
             Self::Barrier(..) | Self::UavBarrier(_) => {}
             Self::Indirect(cmd) => {
-                cmd.encode(renderer, |renderer, buffer, offset| match cmd.operation {
-                    IndirectOperation::Dispatch => bindings
-                        .compute()?
-                        .dispatch(renderer, DispatchGroups::Indirect { buffer, offset }),
-                })?
+                if let Some(span) = cmd.counted().filter(|s| s.records > 1) {
+                    bindings.compute()?.dispatch_stream(renderer, span)?;
+                } else {
+                    cmd.encode(renderer, |renderer, buffer, offset| match cmd.operation {
+                        IndirectOperation::Dispatch => bindings
+                            .compute()?
+                            .dispatch(renderer, DispatchGroups::Indirect { buffer, offset }),
+                    })?
+                }
             }
             Self::Dispatch(groups) => bindings
                 .compute()?

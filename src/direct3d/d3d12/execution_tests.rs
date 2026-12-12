@@ -213,3 +213,54 @@ fn counted_indirect_kernel_validates_on_the_portable_profile() {
     .validate(&module)
     .unwrap();
 }
+
+#[test]
+fn resident_dispatch_stream_preserves_shader_inputs_and_workgroup_barriers() {
+    use crate::shaders::dxbc::ComputeShader;
+    for bytes in [
+        dxbc::compute_fill_shader(),
+        dxbc::compute_workgroup_exchange_shader(),
+        dxbc::compute_structured_atomic_shader(),
+    ] {
+        let shader = ComputeShader::dispatch_stream(&bytes, 16).unwrap();
+        let module = naga::front::wgsl::parse_str(shader.source()).unwrap();
+        naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::empty(),
+        )
+        .validate(&module)
+        .unwrap();
+    }
+}
+
+#[test]
+fn opaque_dispatch_count_uses_one_physical_packet_even_with_65537_records() {
+    const RECORDS: u32 = 65537;
+    let (mut gpu, device, allocator) = setup();
+    let args = device
+        .create_buffer(HeapType::Default, RECORDS * 16 + 4, S::COMMON)
+        .unwrap();
+    args.memory().mark_gpu_write();
+    let result = device
+        .create_buffer(HeapType::Default, 16, S::COMMON)
+        .unwrap();
+    let table = device
+        .create_compute_pipeline(&dxbc::compute_fill_shader())
+        .unwrap()
+        .create_table()
+        .unwrap();
+    table.write_uav(0, Some((&result, 0..16))).unwrap();
+    let signature = device
+        .create_command_signature(IndirectOperation::Dispatch, 16, 1)
+        .unwrap();
+    let mut list = device.create_command_list(1, &allocator).unwrap();
+    list.set_compute_table(&table);
+    list.execute_indirect(&signature, RECORDS, &args, 4, Some((&args, 0)));
+    list.close().unwrap();
+    Group::accept(&device, QueueType::Direct, &[&list])
+        .unwrap()
+        .execute(&mut gpu)
+        .unwrap();
+    assert_eq!(gpu.dispatches, [(result.memory().id(), 0, 16)]);
+    assert!(args.memory().cpu_contents().is_none());
+}

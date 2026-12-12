@@ -115,39 +115,35 @@ impl Indirect {
         Ok(())
     }
 
+    pub(super) fn counted(&self) -> Option<CountedIndirect<'_>> {
+        let (counter, offset) = self.count.as_ref()?;
+        (self.max != 0).then_some(CountedIndirect {
+            source: self.args.memory(),
+            offset: self.offset,
+            stride: self.stride,
+            count: counter.memory(),
+            count_offset: *offset,
+            first: 0,
+            records: self.max,
+            width: self.operation.width(),
+        })
+    }
+
     pub(super) fn encode<R: Renderer>(
         &self,
         renderer: &mut R,
         mut consume: impl FnMut(&mut R, &BufferMemory, u32) -> Result<()>,
     ) -> Result<()> {
-        let source = self.args.memory();
-        let Some((counter, count_offset)) = &self.count else {
+        if let Some(span) = self.counted() {
+            if span.records != 1 {
+                return Err(Error::UNSUPPORTED);
+            }
+            let packed = renderer.normalize_indirect(span)?;
+            consume(renderer, &packed, 0)?;
+        } else {
             for i in 0..self.max {
-                consume(renderer, source, self.offset + i * self.stride)?;
+                consume(renderer, self.args.memory(), self.offset + i * self.stride)?;
             }
-            return Ok(());
-        };
-
-        // Limit a single strided binding to 64 MiB while retaining the full command range.
-        let width = self.operation.width();
-        let window = (1 + ((64 << 20) - width) / self.stride).min(256);
-        let mut first = 0;
-        while first < self.max {
-            let records = (self.max - first).min(window);
-            let packed = renderer.normalize_indirect(CountedIndirect {
-                source,
-                offset: self.offset + first * self.stride,
-                stride: self.stride,
-                count: counter.memory(),
-                count_offset: *count_offset,
-                first,
-                records,
-                width,
-            })?;
-            for index in 0..records {
-                consume(renderer, &packed, index * width)?;
-            }
-            first += records;
         }
         Ok(())
     }

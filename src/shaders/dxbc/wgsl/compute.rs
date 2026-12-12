@@ -1101,6 +1101,7 @@ pub(in crate::shaders::dxbc) fn emit_compute(
     shader: &Shader,
     ordered_images: bool,
     packed_uavs: Option<&PackedUavs>,
+    dispatch_stream: Option<[u32; 2]>,
 ) -> (
     String,
     std::ops::Range<usize>,
@@ -1166,6 +1167,29 @@ pub(in crate::shaders::dxbc) fn emit_compute(
     }
     emit_numeric_helpers(&mut result, &[shader]);
     let [x, y, z] = program.workgroup_size.unwrap();
+    if let Some([records, count]) = dispatch_stream {
+        result.push_str(ORDERED_COMPUTE_GROUP);
+        emit_compute_body(&mut result, shader);
+        result.push_str("}\n");
+        writeln!(result,
+        "var<workgroup> cs_stream_record: vec4u;
+@compute @workgroup_size({x}, {y}, {z})
+fn compute_main(@builtin(local_invocation_id) local: vec3u, @builtin(local_invocation_index) index: u32) {{
+    if index == 0u {{
+        cs_stream_record.x = min(cs_info{records}(), cs_load{count}(0u, 0u, 1u).x);
+    }}
+    let record_count = workgroupUniformLoad(&cs_stream_record).x;
+    for (var record = 0u; record < record_count; record++) {{
+        if index == 0u {{ cs_stream_record = cs_load{records}(record, 0u, 7u); }}
+        let dims = workgroupUniformLoad(&cs_stream_record).xyz;
+        if any(dims == vec3u(0u)) || any(dims > vec3u(65535u)) {{ continue; }}
+        var group = vec3u(0u);
+        let end = vec3u(0u, 0u, dims.z);"
+        ).unwrap();
+        emit_group_loop(&mut result, [x, y, z], true, false);
+        result.push_str("}\n}\n");
+        return (result, srv_source, None);
+    }
     if ordered_images || program.needs_coherent_groups() {
         result.push_str(ORDERED_COMPUTE_GROUP);
         if ordered_images {
@@ -1282,11 +1306,25 @@ fn compute_main(@builtin(local_invocation_id) local: vec3<u32>, @builtin(local_i
     let dims = cs_group_range.dims.xyz;
     if any(dims == vec3u(0u)) {{ return; }}
     var group = cs_group_range.first.xyz;
-    let end = select(vec3u(0u, 0u, dims.z), cs_group_range.end.xyz, cs_group_range.end.w != 0u);
-    while any(group != end) {{
+    let end = select(vec3u(0u, 0u, dims.z), cs_group_range.end.xyz, cs_group_range.end.w != 0u);"
+    ).unwrap();
+    emit_group_loop(result, [x, y, z], shared_memory, storage_textures);
+    result.push_str("}\n");
+}
+
+fn emit_group_loop(
+    result: &mut String,
+    [x, y, z]: [u32; 3],
+    shared_memory: bool,
+    storage_textures: bool,
+) {
+    writeln!(
+        result,
+        "    while any(group != end) {{
         cs_guest_group(group * vec3<u32>({x}u, {y}u, {z}u) + local, group, local, index);
         storageBarrier();"
-    ).unwrap();
+    )
+    .unwrap();
     if shared_memory {
         result.push_str("workgroupBarrier();\n");
     }
@@ -1304,7 +1342,6 @@ fn compute_main(@builtin(local_invocation_id) local: vec3<u32>, @builtin(local_i
             }
         }
     }
-}
 ",
     );
 }

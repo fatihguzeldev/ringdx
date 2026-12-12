@@ -5,6 +5,10 @@ use crate::directwrite::{
 };
 
 pub trait TextEffects {
+    fn palette(&self) -> Option<u32> {
+        None
+    }
+
     fn brush(&mut self, _effect: u64) -> Option<Brush> {
         None
     }
@@ -19,8 +23,12 @@ pub trait TextEffects {
     }
 }
 
-struct DefaultEffects;
-impl TextEffects for DefaultEffects {}
+struct DefaultEffects(Option<u32>);
+impl TextEffects for DefaultEffects {
+    fn palette(&self) -> Option<u32> {
+        self.0
+    }
+}
 
 struct Painter<'a, T> {
     target: &'a mut RenderTarget,
@@ -55,7 +63,12 @@ impl<T: TextEffects> TextRenderer for Painter<'_, T> {
         desc: &dw::RunDescription<'_>,
     ) -> dw::Result<()> {
         let brush = self.brush(desc.effect);
-        self.target.draw_glyph_run(origin, run, &brush);
+        if let Some(palette) = self.effects.palette() {
+            self.target
+                .draw_color_glyph_run(origin, run, &brush, palette);
+        } else {
+            self.target.draw_glyph_run(origin, run, &brush);
+        }
         self.check()
     }
     fn draw_decoration(&mut self, [x, y]: Point, decoration: &Decoration) -> dw::Result<()> {
@@ -103,7 +116,16 @@ impl RenderTarget {
         }
     }
     pub fn draw_text_layout(&mut self, origin: Point, layout: &TextLayout, brush: &Brush) {
-        self.draw_text_layout_with(origin, layout, brush, &mut DefaultEffects)
+        self.draw_text_layout_with(origin, layout, brush, &mut DefaultEffects(None))
+    }
+    pub fn draw_color_text_layout(
+        &mut self,
+        origin: Point,
+        layout: &TextLayout,
+        brush: &Brush,
+        palette: u32,
+    ) {
+        self.draw_text_layout_with(origin, layout, brush, &mut DefaultEffects(Some(palette)))
     }
     pub fn draw_text(
         &mut self,

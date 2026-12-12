@@ -570,7 +570,11 @@ impl Process {
                     let [w, h] = layout.bounds();
                     ctx.push_axis_aligned_clip([x, y, x + w, y + h], Antialias::Aliased);
                 }
-                ctx.draw_text_layout(origin, &layout, &brush);
+                if flags & 4 != 0 {
+                    ctx.draw_color_text_layout(origin, &layout, &brush, 0)
+                } else {
+                    ctx.draw_text_layout(origin, &layout, &brush);
+                }
                 if flags & 2 != 0 {
                     ctx.pop_axis_aligned_clip()
                 }

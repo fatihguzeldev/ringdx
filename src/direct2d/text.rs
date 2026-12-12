@@ -1,6 +1,7 @@
 //! Cache coverage independently of paint. Integer translations reuse masks.
 //! A retired page stays alive through the last queued span that samples it.
 use super::{brush::Ink, *};
+mod color;
 use crate::{
     directwrite::{self, Glyph, GlyphMask, GlyphRun, RasterSettings, TextureType},
     graphics::{Image, PixelFormat, TypedFormat},
@@ -26,6 +27,7 @@ struct Entry {
 
 #[derive(Default)]
 pub(super) struct Atlas {
+    strikes: color::Strikes,
     page: Option<Image>,
     x: u32,
     y: u32,

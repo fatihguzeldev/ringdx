@@ -54,6 +54,17 @@ impl Device {
         flags: u32,
         initial: ResourceState,
     ) -> Result<Texture> {
+        self.allocate_texture(layout, samples, flags, initial, None)
+    }
+
+    pub(super) fn allocate_texture(
+        &self,
+        layout: Layout,
+        samples: u32,
+        flags: u32,
+        initial: ResourceState,
+        placement: Option<&super::placement::Placement>,
+    ) -> Result<Texture> {
         let shape = layout.normalized().ok_or(Error::INVALID_ARGUMENT)?;
         let storage_format = if flags & 2 != 0 {
             shape.depth_format()
@@ -70,12 +81,13 @@ impl Device {
         let caps = self.texture_support(format);
         let limits = self.limits();
         if shape.dimension == 3 && shape.count() == 1 && shape.format == storage_format {
-            return self.create_texture_2d(
+            return self.create_plane(
                 [shape.width, shape.height],
                 format,
                 samples,
                 flags,
                 initial,
+                placement,
             );
         }
         if shape.dimension == 2 && !caps.texture_1d
@@ -95,7 +107,7 @@ impl Device {
             let [width, height, _] = shape.extent(mip);
             for z in 0..shape.depth(mip) {
                 let mut plane = self
-                    .create_texture_2d([width, height], format, samples, flags, initial)?
+                    .create_plane([width, height], format, samples, flags, initial, placement)?
                     .color;
                 if shape.dimension == 4 && z != 0 {
                     Rc::get_mut(&mut plane).unwrap().tracking =

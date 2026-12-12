@@ -1,4 +1,8 @@
-use std::{cell::RefCell, collections::HashMap, rc::Rc};
+use std::{
+    cell::RefCell,
+    collections::{BTreeMap, HashMap},
+    rc::Rc,
+};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct VideoMemoryInfo {
@@ -125,5 +129,55 @@ impl Drop for AllocationCharge {
         ledger.total.usage -= self.bytes;
         ledger.accounts.get_mut(&self.process).unwrap().usage -= self.bytes;
         ledger.prune(self.process);
+    }
+}
+
+/// Physical image planes in a placed allocation share a single budget charge.
+/// Until the backend can alias images, only disjoint live ranges are safe.
+pub(crate) struct ImageHeap {
+    charge: AllocationCharge,
+    ranges: RefCell<BTreeMap<u64, u64>>,
+}
+
+pub(crate) struct ImagePlacement {
+    heap: Rc<ImageHeap>,
+    start: u64,
+}
+
+impl ImageHeap {
+    pub(crate) fn new(charge: AllocationCharge) -> Rc<Self> {
+        Rc::new(Self {
+            charge,
+            ranges: RefCell::default(),
+        })
+    }
+
+    pub(crate) fn size(&self) -> u64 {
+        self.charge.bytes
+    }
+
+    pub(crate) fn reserve(self: &Rc<Self>, start: u64, bytes: u64) -> Option<Rc<ImagePlacement>> {
+        let end = start.checked_add(bytes)?;
+        let mut ranges = self.ranges.borrow_mut();
+        if bytes == 0
+            || end > self.size()
+            || ranges
+                .range(..end)
+                .next_back()
+                .is_some_and(|(_, last)| *last > start)
+        {
+            return None;
+        }
+        ranges.insert(start, end);
+        Some(Rc::new(ImagePlacement {
+            heap: self.clone(),
+            start,
+        }))
+    }
+}
+
+impl Drop for ImagePlacement {
+    fn drop(&mut self) {
+        self.heap.ranges.borrow_mut().remove(&self.start);
     }
 }

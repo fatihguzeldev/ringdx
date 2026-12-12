@@ -293,6 +293,11 @@ impl Drop for OverlayLease {
     }
 }
 
+enum ImageCharge {
+    Dedicated { _charge: super::AllocationCharge },
+    Placed { _lease: Rc<super::ImagePlacement> },
+}
+
 struct Storage {
     // -1 is the exclusive writer, nonnegative values count pending readers.
     overlay_users: Cell<i32>,
@@ -314,7 +319,7 @@ struct Storage {
     rows: RefCell<DirtyBands>,
     cpu_current: Cell<bool>,
     gpu_preferred: bool,
-    charge: Cell<Option<crate::graphics::AllocationCharge>>,
+    charge: Cell<Option<ImageCharge>>,
     offered: Cell<bool>,
     zero_revision: Cell<u64>,
     leases: RefCell<Vec<super::Rect>>,
@@ -726,7 +731,15 @@ impl Image {
     }
 
     pub(crate) fn set_charge(&self, charge: Option<crate::graphics::AllocationCharge>) {
-        self.0.charge.set(charge);
+        self.0
+            .charge
+            .set(charge.map(|_charge| ImageCharge::Dedicated { _charge }));
+    }
+
+    pub(crate) fn set_placement(&self, lease: &Rc<super::ImagePlacement>) {
+        self.0.charge.set(Some(ImageCharge::Placed {
+            _lease: lease.clone(),
+        }));
     }
 
     pub(crate) fn is_offered(&self) -> bool {

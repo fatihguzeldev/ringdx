@@ -80,6 +80,23 @@ fn description(obj: &Object) -> Result<[u8; 56]> {
     Ok(desc)
 }
 
+pub(super) fn validate_clear(host: &impl Host, desc: &[u8], address: u64) -> Result<()> {
+    let at = |offset| memory::at_u32(desc, offset);
+    if address != 0 {
+        // The optimized clear value is a hint, not initial pixel data.
+        let clear = memory::read::<20>(host, address)?;
+        let expected = if at(48) & 2 != 0 {
+            layout(desc).depth_format()
+        } else {
+            at(32)
+        };
+        if at(48) & 3 == 0 || memory::at_u32(&clear, 0) != expected {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+    }
+    Ok(())
+}
+
 impl Process {
     pub(super) fn committed_resource(
         &mut self,
@@ -115,18 +132,7 @@ impl Process {
                 device.create_committed_buffer(kind, at(16), initial, at(48) == 4)?,
             ),
             2..=4 if kind == HeapType::Default && at(44) == 0 => {
-                if a[4] != 0 {
-                    // The optimized clear value is a hint, not initial pixel data.
-                    let clear = memory::read::<20>(host, a[4])?;
-                    let expected = if at(48) & 2 != 0 {
-                        layout(&desc).depth_format()
-                    } else {
-                        at(32)
-                    };
-                    if at(48) & 3 == 0 || memory::at_u32(&clear, 0) != expected {
-                        return Err(Error::INVALID_ARGUMENT);
-                    }
-                }
+                validate_clear(host, &desc, a[4])?;
                 Object::Texture(device.create_texture_layout(
                     layout(&desc),
                     at(36),
@@ -216,6 +222,7 @@ impl Process {
             14 => {
                 let (kind, flags) = match obj {
                     Object::Buffer(b) => (b.heap_type(), b.heap_flags()),
+                    Object::Texture(t) => (HeapType::Default, t.heap_flags()),
                     _ => (HeapType::Default, 0),
                 };
                 let mut props = [0u8; 20];

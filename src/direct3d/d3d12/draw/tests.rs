@@ -531,3 +531,40 @@ fn selected_render_layers_validate_each_plane_before_a_read_only_depth_draw() {
         }
     }
 }
+
+#[test]
+fn placed_texture_ranges_follow_the_last_image_and_charge_the_heap_once() {
+    use crate::direct3d::d3d12::texture::{TextureHeap, layout::Layout};
+    let (_, d, _) = setup();
+    let usage = || {
+        d.dxgi_device()
+            .adapter()
+            .query_video_memory_info(1, 0, 0)
+            .unwrap()
+            .current_usage
+    };
+    let heap = TextureHeap::new(&d, 196608, 65536, 0x44).unwrap();
+    let shape = Layout {
+        dimension: 3,
+        width: 128,
+        height: 128,
+        layers: 1,
+        mips: 2,
+        format: 28,
+    };
+    let place = |offset, mips| heap.place(&d, offset, Layout { mips, ..shape }, 1, 0, S::COMMON);
+    // The second mip spills into the next allocation page.
+    let first = place(0, 2).unwrap();
+    let mip = first.subresource(1).unwrap().interop_image().clone();
+    let other = place(131072, 1).unwrap();
+    assert_eq!(usage(), 196608);
+    drop(first);
+    assert!(matches!(place(65536, 1), Err(Error::UNSUPPORTED)));
+    drop(mip);
+    assert!(matches!(place(65536, 2), Err(Error::UNSUPPORTED)));
+    let reused = place(65536, 1).unwrap();
+    drop((heap, other));
+    assert_eq!(usage(), 196608);
+    drop(reused);
+    assert_eq!(usage(), 0);
+}

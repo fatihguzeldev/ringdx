@@ -72,3 +72,58 @@ fn heap_properties_survive_guest_release_and_placed_views_validate_padded_extent
         assert_eq!(read(&h, info), u64::MAX);
     }
 }
+
+#[test]
+fn dedicated_texture_heaps_validate_category_clear_hints_and_live_overlap() {
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let mut h = Guest::new(width);
+        let mut process = Process::new(factory());
+        let out = h.base + 64;
+        process.bind_d3d12_device(&mut h, &Backend, 0, out).unwrap();
+        let dev = memory::pointer(&h, out).unwrap();
+        let heap_iid = h.store(96, &Interface::Heap12.iid());
+        let riid = h.store(112, &Interface::Resource12.iid());
+        let heap = h.store(128, &131072u64.to_le_bytes());
+        h.store(136, &1u32.to_le_bytes());
+        h.store(168, &0x84u32.to_le_bytes());
+        let info = h.base + 176;
+        let desc = h.base + 240;
+        let clear = h.store(320, &87u32.to_le_bytes());
+        for (offset, word) in [
+            (0, 3u32),
+            (16, 8),
+            (24, 4),
+            (28, 0x10001),
+            (32, 28),
+            (36, 1),
+        ] {
+            h.store(240 + offset, &word.to_le_bytes());
+        }
+        macro_rules! call {
+            ($o:expr,$s:expr,$a:expr) => {
+                ready(process.invoke(&mut h, &mut Backend, $o, $s, $a))
+            };
+        }
+        assert_eq!(call!(dev, 28, &[heap, heap_iid, 0]), Ok(1));
+        call!(dev, 28, &[heap, heap_iid, out]).unwrap();
+        let owner = memory::pointer(&h, out).unwrap();
+        assert_eq!(
+            call!(dev, 29, &[owner, 0, desc, 0, 0, riid, out]),
+            Err(Error::INVALID_ARGUMENT)
+        );
+        h.store(288, &1u32.to_le_bytes());
+        let args = [owner, 0, desc, 0, clear, riid, out];
+        assert_eq!(call!(dev, 29, &args), Err(Error::INVALID_ARGUMENT));
+        h.store(320, &28u32.to_le_bytes());
+        call!(dev, 29, &args).unwrap();
+        let first = memory::pointer(&h, out).unwrap();
+        assert_eq!(call!(dev, 29, &args), Err(Error::UNSUPPORTED));
+        assert_eq!(call!(first, 2, &[]), Ok(0));
+        call!(dev, 29, &args).unwrap();
+        let second = memory::pointer(&h, out).unwrap();
+        assert_eq!(call!(owner, 2, &[]), Ok(0));
+        call!(second, 14, &[0, info]).unwrap();
+        assert_eq!(memory::read::<4>(&h, info).unwrap(), 0x84u32.to_le_bytes());
+        assert_eq!(call!(second, 2, &[]), Ok(0));
+    }
+}

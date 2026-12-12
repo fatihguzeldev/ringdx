@@ -32,6 +32,7 @@ impl Device {
             storage: None,
             color: Rc::new(Color {
                 device: self.owner(),
+                heap_flags: 0,
                 image,
                 tracking: Tracking::new(
                     Class::Texture {

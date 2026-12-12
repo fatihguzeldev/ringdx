@@ -1,11 +1,16 @@
 //! D3D12 heap properties and hidden structure returns. The allocation lives
 //! with its placed resources when the guest releases ID3D12Heap.
 use super::*;
-use api::HeapType;
+use api::{HeapType, texture::TextureHeap};
+
+enum Backing {
+    Buffers(api::BufferHeap),
+    Textures(TextureHeap),
+}
 
 pub(in crate::direct3d11::abi) struct Heap {
     desc: [u8; 48],
-    backing: api::BufferHeap,
+    backing: Backing,
 }
 
 impl Heap {
@@ -138,18 +143,31 @@ impl Process {
         };
         let bytes = u64::from_le_bytes(raw[..8].try_into().unwrap())
             .checked_next_multiple_of(alignment)
-            .and_then(|n| u32::try_from(n).ok())
             .ok_or(Error::OUT_OF_MEMORY)?;
         if !Interface::Heap12.derives(memory::iid(h, a[1])?) {
             return Err(NO_INTERFACE);
         }
-        if a[2] == 0 {
-            d.validate_buffer_heap(bytes, flags)?;
-            return Ok(1);
+        if a[2] != 0 {
+            memory::validate_output(h, a[2], memory::pointer_bytes(h))?;
         }
-        memory::validate_output(h, a[2], memory::pointer_bytes(h))?;
-        let backing = d.create_buffer_heap_with_flags(kind, bytes, flags)?;
-        raw[..8].copy_from_slice(&u64::from(bytes).to_le_bytes());
+        let backing = if flags & 4 != 0 {
+            if kind != HeapType::Default {
+                return Err(Error::INVALID_ARGUMENT);
+            }
+            if a[2] == 0 {
+                TextureHeap::validate(bytes, alignment, flags)?;
+                return Ok(1);
+            }
+            Backing::Textures(TextureHeap::new(&d, bytes, alignment, flags)?)
+        } else {
+            let size = u32::try_from(bytes).map_err(|_| Error::OUT_OF_MEMORY)?;
+            if a[2] == 0 {
+                d.validate_buffer_heap(size, flags)?;
+                return Ok(1);
+            }
+            Backing::Buffers(d.create_buffer_heap_with_flags(kind, size, flags)?)
+        };
+        raw[..8].copy_from_slice(&bytes.to_le_bytes());
         raw[20..24].copy_from_slice(&1u32.to_le_bytes());
         raw[24..28].copy_from_slice(&1u32.to_le_bytes());
         raw[28..32].fill(0);
@@ -175,28 +193,47 @@ impl Process {
         if !heap.device.same_object(d) {
             return Err(Error::INVALID_ARGUMENT);
         }
-        let offset = u32::try_from(a[1]).map_err(|_| Error::INVALID_ARGUMENT)?;
         let desc = memory::read::<56>(h, a[2])?;
-        if memory::at_u32(&desc, 0) != 1 {
-            return Err(Error::UNSUPPORTED);
-        }
+        let at = |i| memory::at_u32(&desc, i);
         let (bytes, alignment) = size(&desc).ok_or(Error::INVALID_ARGUMENT)?;
-        if a[4] != 0
-            || !a[1].is_multiple_of(alignment)
-            || a[1] + bytes > u64::from(heap.value.backing.size())
-        {
-            return Err(Error::INVALID_ARGUMENT);
-        }
         if !Interface::Resource12.derives(memory::iid(h, a[5])?) {
             return Err(NO_INTERFACE);
         }
-        let view = d.create_placed_buffer_view(
-            &heap.value.backing,
-            offset,
-            memory::at_u32(&desc, 16),
-            api::ResourceState(a.u32(3)),
-            memory::at_u32(&desc, 48) == 4,
-        )?;
-        self.publish12(h, a[5], a[6], Object::Buffer(view))
+        if a[6] != 0 {
+            memory::validate_output(h, a[6], memory::pointer_bytes(h))?;
+        }
+        let initial = api::ResourceState(a.u32(3));
+        let view = match (&heap.value.backing, at(0)) {
+            (Backing::Buffers(backing), 1) => {
+                let offset = u32::try_from(a[1]).map_err(|_| Error::INVALID_ARGUMENT)?;
+                if a[4] != 0
+                    || !a[1].is_multiple_of(alignment)
+                    || a[1] + bytes > u64::from(backing.size())
+                {
+                    return Err(Error::INVALID_ARGUMENT);
+                }
+                Object::Buffer(d.create_placed_buffer_view(
+                    backing,
+                    offset,
+                    at(16),
+                    initial,
+                    at(48) == 4,
+                )?)
+            }
+            (Backing::Textures(backing), 2..=4) => {
+                resource::validate_clear(h, &desc, a[4])?;
+                Object::Texture(backing.place(
+                    d,
+                    a[1],
+                    resource::layout(&desc),
+                    at(36),
+                    at(48),
+                    initial,
+                )?)
+            }
+            (Backing::Buffers(_), 2..=4) => return Err(Error::UNSUPPORTED),
+            _ => return Err(Error::INVALID_ARGUMENT),
+        };
+        self.publish12(h, a[5], a[6], view)
     }
 }

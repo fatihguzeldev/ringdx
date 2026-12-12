@@ -8,6 +8,7 @@ use std::{
     cmp::Reverse,
     collections::VecDeque,
     rc::Rc,
+    sync::{Arc, Mutex},
 };
 
 #[derive(Clone)]
@@ -29,7 +30,7 @@ enum Record {
     Commands(Group),
     Signal(Timeline, u64),
     Wait(Timeline, u64),
-    Blocked(FenceWait),
+    Blocked { wait: FenceWait, armed: bool },
 }
 
 impl Device {
@@ -87,9 +88,7 @@ impl CommandQueue {
         queues.ticket.set(ticket);
         records.push_back((ticket, record));
         drop(records);
-        if let Some(wake) = queues.changed.take() {
-            wake.complete();
-        }
+        queues.changed.notify();
         Ok(())
     }
 
@@ -121,7 +120,7 @@ impl CommandQueue {
             if let Some(result) = wait.result() {
                 return result.map_err(Into::into);
             }
-            return self.enqueue(Record::Blocked(wait));
+            return self.enqueue(Record::Blocked { wait, armed: false });
         }
         self.enqueue(Record::Wait(fence.timeline.clone(), value))
     }
@@ -143,9 +142,21 @@ pub(super) struct Scheduler {
     active: RefCell<Vec<Rc<Lane>>>,
     ticket: Cell<u64>,
     submitting: Cell<bool>,
-    changed: RefCell<Option<BlitCompletion>>,
+    changed: Arc<Changes>,
     #[cfg(not(target_arch = "wasm32"))]
     in_flight: RefCell<VecDeque<(BlitCompletion, Vec<Group>)>>,
+}
+
+#[derive(Default)]
+struct Changes(Mutex<Option<BlitCompletion>>);
+
+impl Changes {
+    fn notify(&self) {
+        let pending = self.0.lock().unwrap().take();
+        if let Some(wake) = pending {
+            wake.complete();
+        }
+    }
 }
 
 impl Scheduler {
@@ -157,9 +168,12 @@ impl Scheduler {
             let (ticket, head) = records.front_mut().unwrap();
             // A wait behind an earlier wait must observe the value at its own head.
             if let Record::Wait(timeline, value) = head {
-                *head = Record::Blocked(timeline.wait(*value)?);
+                *head = Record::Blocked {
+                    wait: timeline.wait(*value)?,
+                    armed: false,
+                };
             }
-            if let Record::Blocked(wait) = head {
+            if let Record::Blocked { wait, .. } = head {
                 let Some(result) = wait.result() else {
                     continue;
                 };
@@ -188,9 +202,7 @@ impl Scheduler {
         }
         #[cfg(not(target_arch = "wasm32"))]
         drop(self.in_flight.take());
-        if let Some(wake) = self.changed.take() {
-            wake.complete();
-        }
+        self.changed.notify();
     }
 }
 
@@ -285,7 +297,7 @@ impl Device {
                         let marker = lane.marker.borrow().clone();
                         timeline.signal_after(value, marker)?;
                     }
-                    Record::Blocked(_) => (),
+                    Record::Blocked { .. } => (),
                     Record::Wait(..) => unreachable!(),
                 }
             }
@@ -306,37 +318,34 @@ impl Device {
     pub async fn queue_progress(&self) -> Result<()> {
         self.check_live()?;
         let queues = self.queues();
-        let change = {
-            let active = queues.active.borrow();
-            if active.is_empty() {
-                return Ok(());
-            }
-            let mut observer = queues.changed.borrow_mut();
-            if let Some(existing) = observer.as_ref() {
-                existing.clone()
-            } else {
-                let change = BlitCompletion::default();
-                for lane in active.iter() {
-                    let records = lane.records.borrow();
-                    let Some((_, Record::Blocked(wait))) = records.front() else {
-                        return Ok(());
-                    };
-                    let ready = change.clone();
-                    wait.on_ready(move || ready.complete());
-                }
-                *observer = Some(change.clone());
-                change
-            }
-        };
-        self.dxgi_device().loss().while_live(change.wait()).await?;
-        if queues
+        // Check after publishing the observer so a racing completion cannot be lost.
+        let change = queues
             .changed
-            .borrow()
-            .as_ref()
-            .is_some_and(BlitCompletion::is_complete)
-        {
-            queues.changed.take();
+            .0
+            .lock()
+            .unwrap()
+            .get_or_insert_with(BlitCompletion::default)
+            .clone();
+        let ready = {
+            let active = queues.active.borrow();
+            active.is_empty()
+                || active.iter().any(|lane| {
+                    let mut records = lane.records.borrow_mut();
+                    let Some((_, Record::Blocked { wait, armed })) = records.front_mut() else {
+                        return true;
+                    };
+                    if !*armed {
+                        *armed = true;
+                        let changed = queues.changed.clone();
+                        wait.on_ready(move || changed.notify());
+                    }
+                    wait.is_ready()
+                })
+        };
+        if ready {
+            queues.changed.notify();
         }
+        self.dxgi_device().loss().while_live(change.wait()).await?;
         self.check_live()
     }
 }

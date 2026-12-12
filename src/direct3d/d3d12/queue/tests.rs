@@ -191,3 +191,25 @@ fn a_failed_marker_cannot_publish_a_later_signal_from_an_older_prefix() {
     assert!(!device.has_pending_work());
     assert_eq!(gpu.markers.len(), 1);
 }
+
+#[test]
+fn repeated_peer_progress_does_not_grow_a_blocked_heads_observers() {
+    let (mut gpu, device, q) = setup();
+    let peer = device.create_command_queue(QueueType::Copy, 0, 0).unwrap();
+    let gate = device.create_fence(0, 0).unwrap();
+    let tick = device.create_fence(0, 0).unwrap();
+    q.wait(&gate, 1).unwrap();
+    let mut cx = Context::from_waker(Waker::noop());
+    for value in 1..=100 {
+        let mut progress = std::pin::pin!(device.queue_progress());
+        assert_eq!(progress.as_mut().poll(&mut cx), Poll::Pending);
+        assert_eq!(Arc::strong_count(&device.queues().changed), 2);
+        peer.signal(&tick, value).unwrap();
+        assert_eq!(progress.as_mut().poll(&mut cx), Poll::Ready(Ok(())));
+        device.submit(&mut gpu).unwrap();
+        assert_eq!(tick.completed_value(), value);
+    }
+    gate.signal(1).unwrap();
+    device.submit(&mut gpu).unwrap();
+    assert_eq!(Arc::strong_count(&device.queues().changed), 1);
+}

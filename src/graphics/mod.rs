@@ -14,6 +14,7 @@ pub use typed_format::TypedFormat;
 pub mod video_format;
 pub use video_format::{VideoFormat, VideoView};
 pub mod modern;
+pub mod overlay;
 pub mod programmable;
 pub mod tiled;
 pub(crate) use memory::AdapterBudget;

@@ -679,6 +679,10 @@ pub struct CountedIndirect<'a> {
 }
 
 pub trait Renderer {
+    /// Submit the ordered overlay together, preserving GPU-produced source images.
+    fn overlay(&mut self, _frame: &super::overlay::Overlay) -> Result<(), RenderError> {
+        Err(RenderError::Unsupported)
+    }
     fn annotate_commands(&mut self, _annotation: &CommandAnnotation) -> Result<(), RenderError> {
         Ok(())
     }

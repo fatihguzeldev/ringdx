@@ -54,6 +54,15 @@ impl Devices {
         if let Some(existing) = entries.get(&key).and_then(Weak::upgrade) {
             drop(entries);
             existing.device.check_backend(device.backend())?;
+            // Live registries own separate removal generations and budget ledgers.
+            // A fixed factory has only the process-local LUID as its adapter key.
+            let original = existing.device.adapter();
+            let candidate = device.adapter();
+            if (original.parent().registry().is_some() || candidate.parent().registry().is_some())
+                && !original.same_identity(candidate)
+            {
+                return Err(Error::INVALID_CALL);
+            }
             return Ok(Device(existing));
         }
         device.set_process(process);
@@ -190,6 +199,17 @@ pub(super) mod tests {
         let first = devices.create(1, adapter, &gpu).unwrap();
         let other = dxgi::AdapterRegistry::new(vec![snapshot]).unwrap();
         let stale = other.create_factory().enum_adapter(0).unwrap();
+        assert!(matches!(
+            devices.create(1, stale.clone(), &gpu),
+            Err(Error::INVALID_CALL)
+        ));
+        let sibling = registry.create_factory().enum_adapter(0).unwrap();
+        assert!(
+            devices
+                .create(1, sibling, &gpu)
+                .unwrap()
+                .same_object(&first)
+        );
         other.publish(vec![]).unwrap();
         assert!(matches!(
             devices.create(1, stale, &gpu),

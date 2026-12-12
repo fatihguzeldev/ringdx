@@ -8,7 +8,7 @@ use crate::{
 };
 use std::{
     cell::{Cell, RefCell},
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     rc::{Rc, Weak},
 };
 
@@ -49,6 +49,26 @@ pub enum OfferResource {
 enum Id {
     Buffer(u64),
     Image(u64),
+}
+
+// Preserve the original order for both publication and reclaim results. Avoid
+// hash storage for short requests and quadratic identity scans for large ones.
+fn validate_unique<T>(batch: &[(Id, Backing, T)]) -> Result<()> {
+    if batch.len() <= 8 {
+        for (i, (id, _, _)) in batch.iter().enumerate() {
+            if batch[..i].iter().any(|(other, _, _)| other == id) {
+                return Err(Error::INVALID_ARGUMENT);
+            }
+        }
+    } else {
+        let mut seen = HashSet::new();
+        seen.try_reserve(batch.len())
+            .map_err(|_| Error::OUT_OF_MEMORY)?;
+        if batch.iter().any(|(id, _, _)| !seen.insert(*id)) {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+    }
+    Ok(())
 }
 
 enum Backing {
@@ -257,12 +277,10 @@ impl Offers {
             .map_err(|_| Error::OUT_OF_MEMORY)?;
         for resource in resources {
             let backing = resource.backing(device)?;
-            if prepared.iter().any(|(id, _, _)| *id == backing.id()) {
-                return Err(Error::INVALID_ARGUMENT);
-            }
             let weak = backing.downgrade()?;
             prepared.push((backing.id(), backing, weak));
         }
+        validate_unique(&prepared)?;
         self.check_offer(&prepared)?;
         device.immediate_context().flush(renderer)?;
         let retirement = renderer
@@ -332,11 +350,9 @@ impl Offers {
                 .get(&id)
                 .filter(|offer| !offer.transitioning)
                 .ok_or(Error::INVALID_ARGUMENT)?;
-            if requested.iter().any(|(prior, _, _)| *prior == id) {
-                return Err(Error::INVALID_ARGUMENT);
-            }
             requested.push((id, backing, offer.result));
         }
+        validate_unique(&requested)?;
         for (id, _, _) in &requested {
             records.get_mut(id).unwrap().transitioning = true;
         }
@@ -366,7 +382,7 @@ impl Offers {
             eligible.extend(records.iter().filter_map(|(id, offer)| {
                 let matches = adapter.is_none_or(|requested| {
                     let offered = offer.backend.adapter();
-                    offered.desc().luid == requested.desc().luid && offered.same_session(requested)
+                    offered.same_identity(requested)
                 });
                 (matches && offer.can_discard()).then_some((*id, offer.priority, offer.order))
             }));

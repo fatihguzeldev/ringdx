@@ -284,9 +284,18 @@ fn register_change(
     args.count(2)?;
     memory::validate_output(host, args[1], 4)?;
     let event = host.dxgi_retain_queue_event(args[0])?;
+    let published = std::rc::Rc::new(std::cell::Cell::new(false));
+    let signal = {
+        let published = published.clone();
+        move || {
+            if published.get() {
+                event();
+            }
+        }
+    };
     let cookie = match adapter {
-        Some(adapter) => adapter.register_budget_change(move || event())?,
-        None => factory.register_adapters_changed(move || event())?,
+        Some(adapter) => adapter.register_budget_change(signal)?,
+        None => factory.register_adapters_changed(signal)?,
     };
     if let Err(error) = memory::bytes(host, args[1], &cookie.to_le_bytes()) {
         let _ = match adapter {
@@ -295,6 +304,7 @@ fn register_change(
         };
         return Err(error);
     }
+    published.set(true);
     Ok(0)
 }
 

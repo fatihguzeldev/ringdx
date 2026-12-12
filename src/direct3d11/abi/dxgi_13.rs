@@ -204,10 +204,14 @@ impl Process {
                     let len = count.checked_mul(4).ok_or(Error::INVALID_ARGUMENT)?;
                     memory::span(host, args[3], len)?;
                     host.validate_read(args[3], len)?;
-                    for i in 0..count {
-                        let code =
-                            u32::from_le_bytes(memory::read(host, args[3] + (i * 4) as u64)?);
-                        if !matches!(code, 10 | 24 | 28 | 87 | 88 | 89) {
+                    let mut codes = [0; 256];
+                    for offset in (0..len).step_by(codes.len()) {
+                        let bytes = (len - offset).min(codes.len());
+                        let chunk = &mut codes[..bytes];
+                        host.read(args[3] + offset as u64, chunk)?;
+                        if chunk.as_chunks::<4>().0.iter().any(|word| {
+                            !matches!(u32::from_le_bytes(*word), 10 | 24 | 28 | 87 | 88 | 89)
+                        }) {
                             return Err(Error::INVALID_ARGUMENT);
                         }
                     }

@@ -224,8 +224,10 @@ impl Process {
                     return Err(Error::INVALID_ARGUMENT);
                 };
                 let bundle = bundle.value.try_borrow().map_err(|_| Error::INVALID_CALL)?;
-                list.execute_bundle(&bundle.list);
-                state.inherit_bundle(&bundle.state);
+                match state.inherit_bundle(&bundle.state) {
+                    Ok(()) => list.execute_bundle(&bundle.list),
+                    Err(error) => list.defer_error(error),
+                }
             }
             46..=48 => self.output_merger12(h, list, slot, a)?,
             49 | 50 => {

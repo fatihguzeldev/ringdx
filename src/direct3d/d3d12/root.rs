@@ -417,19 +417,33 @@ impl Arguments {
 pub(crate) struct State {
     pipeline: Option<Rc<Pipeline>>,
     heaps: [Option<Rc<Heap>>; 2],
+    bundle_heaps: bool,
     pub(crate) compute: Arguments,
     pub(crate) graphics: Arguments,
     pub(crate) topology: Option<InputTopology>,
 }
 
 impl State {
-    pub(crate) fn set_heaps(&mut self, heaps: [Option<Rc<Heap>>; 2]) {
-        if self.heaps.iter().zip(&heaps).all(|(a, b)| match (a, b) {
+    fn same_heaps(&self, heaps: &[Option<Rc<Heap>>; 2]) -> bool {
+        self.heaps.iter().zip(heaps).all(|(a, b)| match (a, b) {
             (Some(a), Some(b)) => Rc::ptr_eq(a, b),
             (None, None) => true,
             _ => false,
-        }) {
-            return;
+        })
+    }
+
+    pub(crate) fn set_heaps(
+        &mut self,
+        kind: QueueType,
+        heaps: [Option<Rc<Heap>>; 2],
+    ) -> Result<()> {
+        let same = self.same_heaps(&heaps);
+        if self.bundle_heaps && !same {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        self.bundle_heaps = kind == QueueType::Bundle;
+        if same {
+            return Ok(());
         }
         self.heaps = heaps;
         for args in [&mut self.compute, &mut self.graphics] {
@@ -440,6 +454,7 @@ impl State {
                 }
             }
         }
+        Ok(())
     }
 
     pub(crate) fn current_uav(&self, heap: &Rc<Heap>, index: u32) -> Result<Rc<Descriptor>> {
@@ -480,11 +495,19 @@ impl State {
         Ok(())
     }
 
-    pub(crate) fn inherit_bundle(&mut self, child: &State) {
+    pub(crate) fn inherit_bundle(&mut self, child: &State) -> Result<()> {
+        if child.bundle_heaps && !self.same_heaps(&child.heaps) {
+            return Err(Error::INVALID_ARGUMENT);
+        }
         self.pipeline = child.pipeline.clone();
         self.topology = child.topology;
-        self.graphics = child.graphics.clone();
+        if child.graphics.root.is_some() {
+            self.graphics = child.graphics.clone();
+        } else {
+            self.graphics.bound = false;
+        }
         self.compute.bound = false;
+        Ok(())
     }
 
     pub(crate) fn pipeline(&mut self, kind: QueueType, pipeline: Rc<Pipeline>) -> Result<()> {
@@ -558,6 +581,26 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn explicit_bundle_heaps_are_fixed_and_must_match_the_caller() {
+        let mut caller = State::default();
+        let mut bundle = State::default();
+        let heaps = [Some(Heap::new(false, 4).unwrap()), None];
+        caller.set_heaps(QueueType::Direct, heaps.clone()).unwrap();
+        caller.inherit_bundle(&bundle).unwrap();
+        for _ in 0..2 {
+            bundle.set_heaps(QueueType::Bundle, heaps.clone()).unwrap();
+        }
+        let other = [Some(Heap::new(false, 4).unwrap()), None];
+        assert!(bundle.set_heaps(QueueType::Bundle, other.clone()).is_err());
+        caller.inherit_bundle(&bundle).unwrap();
+        caller.set_heaps(QueueType::Direct, other).unwrap();
+        assert!(caller.inherit_bundle(&bundle).is_err());
+        let mut empty = State::default();
+        empty.set_heaps(QueueType::Bundle, [None, None]).unwrap();
+        assert!(caller.inherit_bundle(&empty).is_err());
+    }
 
     #[test]
     fn serialized_roots_bound_offsets_cost_namespaces_and_promises() {

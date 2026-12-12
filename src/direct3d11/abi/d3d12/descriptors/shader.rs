@@ -226,7 +226,7 @@ impl Process {
                     return Err(Error::INVALID_ARGUMENT);
                 }
             }
-            state.set_heaps(heaps);
+            state.set_heaps(kind, heaps)?;
         } else {
             let address = a[1].checked_sub(GPU_TAG).ok_or(Error::INVALID_ARGUMENT)?;
             let (heap, index) = self.explicit.handles.resolve(address)?;

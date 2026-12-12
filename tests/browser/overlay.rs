@@ -70,6 +70,14 @@ impl Probe {
         let blue = device.create_solid_color_brush([0., 0., 1., 1.]);
         let white = device.create_solid_color_brush([1.; 4]);
         let face = FontFace::from_bytes(font_test_data::VAZIRMATN_VAR, 0).map_err(js)?;
+        use ringdx::directwrite as dw;
+        let text = dw::Factories::default()
+            .create_factory(dw::FactoryType::Shared, &dw::FACTORY_IID)
+            .map_err(js)?;
+        let format = dw::TextFormat::new(face.clone(), 16., "en").map_err(js)?;
+        let layout = text
+            .text_layout(&[u16::from(b'A')], &format, 18., 32.)
+            .map_err(js)?;
         let id = face.glyph_index('A');
         let run = GlyphRun {
             face,
@@ -91,7 +99,7 @@ impl Probe {
         target.fill_rectangle([0., 0., 12., 12.], &green);
         target.pop_axis_aligned_clip();
         target.fill_ellipse([12., 12.], [4., 4.], &blue);
-        target.draw_glyph_run([22., 20.], &run, &white);
+        target.draw_text_layout([22., 1.], &layout, &white);
         target.push_layer([40., 8., 48., 16.], 0.5);
         target.fill_rectangle([40., 8., 48., 16.], &blue);
         target.fill_rectangle([40., 8., 48., 16.], &blue);

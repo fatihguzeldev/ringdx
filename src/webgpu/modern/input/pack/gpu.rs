@@ -220,7 +220,9 @@ impl Layout {
                 } else {
                     None
                 };
-                let strip_indices = if super::super::strip(draw.pipeline.topology) {
+                let strip_indices = if draw.pipeline.index_cut
+                    && super::super::strip(draw.pipeline.topology)
+                {
                     let count = draw.range.end - draw.range.start;
                     let size = size(u64::from(count), 4, limit)?;
                     let output = allocate(&renderer.device, size, wgpu::BufferUsages::INDEX);

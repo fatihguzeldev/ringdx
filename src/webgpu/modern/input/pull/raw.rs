@@ -34,6 +34,7 @@ pub(in crate::webgpu::modern) struct RawInputs {
     pub(in crate::webgpu::modern) group: wgpu::BindGroup,
     sources: Vec<(usize, Source, u32, u32)>,
     index: Option<IndexSource>,
+    index_cut: bool,
 }
 
 enum Source {
@@ -95,7 +96,8 @@ impl IndexSource {
 
 impl RawInputs {
     pub(in crate::webgpu::modern) fn matches(&self, draw: &Draw<'_>) -> bool {
-        self.sources.len() == draw.pipeline.inputs.len()
+        self.index_cut == draw.pipeline.index_cut
+            && self.sources.len() == draw.pipeline.inputs.len()
             && self.sources.iter().all(|(slot, source, offset, stride)| {
                 draw.streams
                     .get(*slot)
@@ -170,7 +172,12 @@ impl<'a> Plan<'a> {
             }
             let word = plan.add_source(&index.data, limits)?;
             plan.metadata[INDEX_SLOT] = [word, index.byte_offset, index.data.size(), width];
-            let rows = index.data.size().saturating_sub(index.byte_offset) / width;
+            // A zero-row summary takes the no-restart fast path without scanning.
+            let rows = if draw.pipeline.index_cut {
+                index.data.size().saturating_sub(index.byte_offset) / width
+            } else {
+                0
+            };
             let bytes = cuts::table_size(rows);
             if bytes
                 > limits
@@ -580,6 +587,7 @@ impl Renderer {
             .collect();
         let index = indexed_lookup.then(|| IndexSource::new(draw.indices.unwrap()));
         Ok(RawInputs {
+            index_cut: draw.pipeline.index_cut,
             group,
             sources,
             index,

@@ -79,7 +79,8 @@ impl PrimitiveAssembly {
         let flags = adjacency
             | (u32::from(primitive_ids) << 1)
             | u32::from(topology.strip())
-            | (u32::from(measure) << 4);
+            | (u32::from(measure) << 4)
+            | (u32::from(!draw.pipeline.index_cut) << 5);
         Ok(Self {
             indices: IndexBuffer {
                 data: BufferData::Device(memory),

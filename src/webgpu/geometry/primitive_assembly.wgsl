@@ -86,7 +86,7 @@ fn assemble_primitives(@builtin(global_invocation_id) id: vec3u) {
     var accepted = 0u;
     for (var i = 0u; i < count; i += 1u) {
         let row = first + i;
-        if index_at(row) == cut {
+        if (flags & 32u) == 0u && index_at(row) == cut {
             if triangle_adjacency_strip && length >= width {
                 write_primitive(written, row - length, (length - width) / 2u, true);
                 written += corners;

@@ -49,9 +49,16 @@ pub(super) fn needs_vertex_pull(
         })
 }
 
+// WebGPU always interprets the all-ones index as a restart in indexed
+// strips. Materialize rows on the GPU when D3D12 treats it as a vertex.
+fn needs_strip_gather(draw: &Draw<'_>) -> bool {
+    !draw.pipeline.index_cut && draw.indices.is_some() && strip(draw.pipeline.topology)
+}
+
 pub(super) fn needs_indirect_packing(draw: &Draw<'_>, limits: &wgpu::Limits) -> bool {
     let inputs = draw.pipeline.inputs();
-    inputs.len() > limits.max_vertex_buffers as usize
+    needs_strip_gather(draw)
+        || inputs.len() > limits.max_vertex_buffers as usize
         || draw.pipeline.has_stepped_instances()
         || needs_vertex_pull(inputs, limits)
         || inputs.iter().any(|input| {
@@ -233,7 +240,7 @@ fn validate_inputs(
     let gpu_indices = draw.indices.is_some_and(
         |index| matches!(&index.data, BufferData::Device(memory) if !memory.is_initial_zero()),
     );
-    let gather = may_gather && gpu_indices;
+    let gather = may_gather && (gpu_indices || needs_strip_gather(draw));
     let pulls_attributes = raw_indirect || draw.geometry.is_some() || draw.tessellation.is_some();
     let mut vertices = if let Some(idx) = draw.indices {
         if u64::from(idx.data.size()).next_multiple_of(4) > limits.max_buffer_size {
@@ -248,7 +255,11 @@ fn validate_inputs(
         let bounds = if gather || pulls_attributes {
             None
         } else {
-            scanned.get(idx, draw.range.clone(), strip(draw.pipeline.topology))?
+            scanned.get(
+                idx,
+                draw.range.clone(),
+                draw.pipeline.index_cut && strip(draw.pipeline.topology),
+            )?
         };
         if let Some((min, max)) = bounds {
             let base = i64::from(draw.base_vertex);

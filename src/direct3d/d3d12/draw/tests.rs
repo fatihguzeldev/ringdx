@@ -74,6 +74,12 @@ impl Renderer for Gpu {
         assert!(draw.attachments().all(|image| image.sample_count() == 4));
         assert_eq!(draw.depth.unwrap().format(), PixelFormat::Z24S8);
         assert!(draw.pipeline.writes_depth() && draw.raster.depth_write);
+        assert_eq!(draw.raster_regions.viewport_count(), 2);
+        let rect = draw.raster_regions.select(1).unwrap().1.unwrap();
+        assert_eq!(
+            (rect.left, rect.top, rect.right, rect.bottom),
+            (0, 1, 4, 16)
+        );
         assert_eq!(draw.pipeline.pixel_target_mask(), 5);
         assert_eq!(
             (draw.color_outputs[2].write_mask, draw.stencil_reference),
@@ -241,15 +247,17 @@ fn sparse_pixel_outputs_preserve_the_attachment_indices_and_dynamic_state() {
         .unwrap();
     list.set_graphics_pipeline(&pso);
     list.set_render_targets(&colors, Some(&depth));
-    list.viewport(Some(Viewport {
-        x: 0.,
-        y: 0.,
-        width: 16.,
-        height: 16.,
-        near: 0.,
-        far: 1.,
-    }));
-    list.scissor(Some(SignedRect::new(0, 0, 16, 16)));
+    list.set_viewports(
+        &[Viewport {
+            x: 0.,
+            y: 0.,
+            width: 16.,
+            height: 16.,
+            near: 0.,
+            far: 1.,
+        }; 2],
+    );
+    list.set_scissor_rects(&[SignedRect::new(0, 0, 16, 16), SignedRect::new(-1, 1, 4, 16)]);
     list.set_stencil_reference(0xf27);
     list.set_blend_factor([0.5; 4]);
     list.set_vertex_buffer(&vb, 0, 16);

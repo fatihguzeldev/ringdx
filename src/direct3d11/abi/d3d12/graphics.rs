@@ -190,25 +190,43 @@ pub(super) fn record(
             };
             list.set_topology(state.topology);
         }
-        21 | 22 if a.u32(0) > 1 => return Err(Error::UNSUPPORTED),
-        21 if a.u32(0) == 0 => list.viewport(None),
-        22 if a.u32(0) == 0 => list.scissor(None),
-        21 => {
-            let raw = memory::read::<24>(h, a[1])?;
-            let f = |at| f32::from_bits(memory::at_u32(&raw, at));
-            list.viewport(Some(Viewport {
-                x: f(0),
-                y: f(4),
-                width: f(8),
-                height: f(12),
-                near: f(16),
-                far: f(20),
-            }));
-        }
-        22 => {
-            let raw = memory::read::<16>(h, a[1])?;
-            let i = |at| memory::at_u32(&raw, at) as i32;
-            list.scissor(Some(SignedRect::new(i(0), i(4), i(8), i(12))));
+        21 | 22 => {
+            let count = a.u32(0) as usize;
+            if count > crate::graphics::modern::RASTER_REGION_SLOTS {
+                return Err(Error::INVALID_ARGUMENT);
+            }
+            let stride = if slot == 21 { 24 } else { 16 };
+            let raw = if count == 0 {
+                Vec::new()
+            } else {
+                memory::read_vec(h, a[1], count * stride)?
+            };
+            if slot == 21 {
+                let views = raw
+                    .chunks_exact(stride)
+                    .map(|record| {
+                        let f = |at| f32::from_bits(memory::at_u32(record, at));
+                        Viewport {
+                            x: f(0),
+                            y: f(4),
+                            width: f(8),
+                            height: f(12),
+                            near: f(16),
+                            far: f(20),
+                        }
+                    })
+                    .collect::<Vec<_>>();
+                list.set_viewports(&views);
+            } else {
+                let scissors = raw
+                    .chunks_exact(stride)
+                    .map(|record| {
+                        let i = |at| memory::at_u32(record, at) as i32;
+                        SignedRect::new(i(0), i(4), i(8), i(12))
+                    })
+                    .collect::<Vec<_>>();
+                list.set_scissor_rects(&scissors);
+            }
         }
         23 => {
             let factor = if a[0] == 0 {

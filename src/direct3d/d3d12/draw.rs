@@ -120,8 +120,8 @@ pub(super) enum Binding {
     Blend([f32; 4]),
     Stencil(u8),
     Stream(u32, Option<streams::Target>),
-    Viewport(Option<Viewport>),
-    Scissor(Option<SignedRect>),
+    Viewports(Box<[Viewport]>),
+    Scissors(Box<[SignedRect]>),
     Vertex(u32, Option<(input::View, u32)>),
     Index(Option<(input::View, IndexWidth)>),
 }
@@ -172,10 +172,11 @@ impl CommandList {
         self.set_render_targets(std::slice::from_ref(target), None);
     }
 
-    pub(crate) fn viewport(&mut self, viewport: Option<Viewport>) {
+    pub fn set_viewports(&mut self, viewports: &[Viewport]) {
         self.record(
             if self.kind() != QueueType::Direct
-                || viewport.is_some_and(|v| {
+                || viewports.len() > modern::RASTER_REGION_SLOTS
+                || viewports.iter().any(|v| {
                     ![v.x, v.y, v.width, v.height, v.near, v.far]
                         .into_iter()
                         .all(f32::is_finite)
@@ -191,19 +192,22 @@ impl CommandList {
             {
                 Err(Error::INVALID_ARGUMENT)
             } else {
-                Ok(Command::Graphics(Binding::Viewport(viewport)))
+                Ok(Command::Graphics(Binding::Viewports(viewports.into())))
             },
         );
     }
 
-    pub(crate) fn scissor(&mut self, scissor: Option<SignedRect>) {
+    pub fn set_scissor_rects(&mut self, scissors: &[SignedRect]) {
         self.record(
             if self.kind() != QueueType::Direct
-                || scissor.is_some_and(|s| s.left > s.right || s.top > s.bottom)
+                || scissors.len() > modern::RASTER_REGION_SLOTS
+                || scissors
+                    .iter()
+                    .any(|s| s.left > s.right || s.top > s.bottom)
             {
                 Err(Error::INVALID_ARGUMENT)
             } else {
-                Ok(Command::Graphics(Binding::Scissor(scissor)))
+                Ok(Command::Graphics(Binding::Scissors(scissors.into())))
             },
         );
     }
@@ -249,8 +253,8 @@ impl CommandList {
 pub(super) struct Graphics<'a> {
     pub pipeline: Option<&'a GraphicsPipeline>,
     topology: Option<modern::InputTopology>,
-    viewport: Option<Viewport>,
-    scissor: Option<SignedRect>,
+    viewports: &'a [Viewport],
+    scissors: &'a [SignedRect],
     views: Option<&'a TableSnapshot>,
     targets: &'a [Rc<Color>],
     depth: Option<&'a Color>,
@@ -277,8 +281,8 @@ impl<'a> Graphics<'a> {
                 self.views = snapshots.next();
             }
             Binding::Topology(t) => self.topology = *t,
-            Binding::Viewport(v) => self.viewport = *v,
-            Binding::Scissor(s) => self.scissor = *s,
+            Binding::Viewports(v) => self.viewports = v,
+            Binding::Scissors(s) => self.scissors = s,
             Binding::Attachments(colors, depth) => {
                 self.targets = colors;
                 self.depth = depth.as_deref();
@@ -297,11 +301,10 @@ impl<'a> Graphics<'a> {
         if let Some(layout) = capture {
             self.validate_output(layout, states)?;
         }
-        if self.targets.is_empty() && self.depth.is_none() && capture.is_none()
-            || pipeline
-                .output
-                .as_ref()
-                .is_some_and(|s| !s.matches(self.targets, self.depth))
+        if pipeline
+            .output
+            .as_ref()
+            .is_some_and(|s| !s.matches(self.targets, self.depth))
         {
             return Err(Error::INVALID_ARGUMENT);
         }
@@ -349,7 +352,7 @@ impl<'a> Graphics<'a> {
         // Native command lists start without viewports or scissors. The typed
         // helper defaults to the full target when no output state is supplied.
         // Empty raster state must not discard geometry stream capture.
-        let viewport = self.viewport.unwrap_or(Viewport {
+        let viewport = self.viewports.first().copied().unwrap_or(Viewport {
             x: 0.,
             y: 0.,
             width: image.map_or(1., |i| i.width() as f32),
@@ -357,18 +360,27 @@ impl<'a> Graphics<'a> {
             near: 0.,
             far: 1.,
         });
-        let raster_enabled = image.is_some()
-            && viewport.width > 0.
-            && viewport.height > 0.
-            && (state.output.is_none() || self.viewport.is_some() && self.scissor.is_some())
+        let has_output = image.is_some()
+            || !state.pipeline.pixel_uavs.is_empty()
+            || !state.pipeline.pixel_storage_textures.is_empty()
+            || !queries.counts.is_empty()
+            || !queries.binary.is_empty()
+            || !queries.pipeline.is_empty();
+        let viewports = if self.viewports.is_empty() && state.output.is_none() {
+            std::slice::from_ref(&viewport)
+        } else {
+            self.viewports
+        };
+        let scissors =
+            (!self.scissors.is_empty() || state.output.is_some()).then_some(self.scissors);
+        let raster_enabled = has_output
+            && viewports.iter().any(|v| v.width > 0. && v.height > 0.)
+            && scissors.is_none_or(|s| !s.is_empty())
             && capture.is_none_or(|layout| layout.rasterized_stream.is_some());
-        if !raster_enabled && capture.is_none() {
+        if !raster_enabled && capture.is_none() && queries.pipeline.is_empty() {
             return Ok(());
         }
-        let regions = modern::RasterRegions::new(
-            std::slice::from_ref(&viewport),
-            self.scissor.as_ref().map(std::slice::from_ref),
-        );
+        let regions = modern::RasterRegions::new(viewports, scissors);
         let output = state.output.as_deref();
         let raster = output.map(|o| o.raster.clone()).unwrap_or_default();
         let outputs = output.map(|o| o.outputs).unwrap_or_default();

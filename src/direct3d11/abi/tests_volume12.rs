@@ -1,0 +1,159 @@
+use super::*;
+use crate::graphics::{BufferImageCopy, Image, PixelFormat, Rect, modern::TextureSupport};
+
+#[derive(Default)]
+struct Transfers {
+    rows: Vec<(u64, BufferImageCopy)>,
+    copies: Vec<(u64, u64)>,
+}
+
+impl Renderer for Transfers {
+    fn clear(&mut self, _: Clear<'_>) -> std::result::Result<(), RenderError> {
+        unreachable!()
+    }
+    fn draw(&mut self, _: Draw<'_>) -> std::result::Result<(), RenderError> {
+        unreachable!()
+    }
+    fn modern_texture_support(&self, _: PixelFormat) -> TextureSupport {
+        TextureSupport {
+            texture_2d: true,
+            texture_3d: true,
+            mip: true,
+            ..Default::default()
+        }
+    }
+    fn copy_buffer_image(
+        &mut self,
+        _: &BufferMemory,
+        image: &Image,
+        layout: BufferImageCopy,
+    ) -> std::result::Result<(), RenderError> {
+        assert_eq!((image.width(), image.height()), (8, 8));
+        self.rows.push((image.id(), layout));
+        Ok(())
+    }
+    fn copy_rect(
+        &mut self,
+        src: &Image,
+        region: Rect,
+        dst: &Image,
+        x: u32,
+        y: u32,
+    ) -> std::result::Result<(), RenderError> {
+        assert_eq!(
+            region,
+            Rect {
+                left: 2,
+                top: 3,
+                right: 6,
+                bottom: 6
+            }
+        );
+        assert_eq!([x, y], [1, 2]);
+        self.copies.push((src.id(), dst.id()));
+        Ok(())
+    }
+}
+
+fn words(h: &mut Guest, start: usize, values: &[u32]) -> u64 {
+    h.store(
+        start,
+        &values
+            .iter()
+            .flat_map(|v| v.to_le_bytes())
+            .collect::<Vec<_>>(),
+    )
+}
+
+#[test]
+fn guest_volume_copies_select_mip_and_slices_with_full_footprint_pitch() {
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let mut h = Guest::new(width);
+        let mut p = Process::new(factory());
+        let mut gpu = Transfers::default();
+        let out = h.base + 64;
+        p.bind_d3d12_device(&mut h, &gpu, 0, out).unwrap();
+        let d = memory::pointer(&h, out).unwrap();
+        let qiid = h.store(96, &Interface::CommandQueue12.iid());
+        let aiid = h.store(112, &Interface::CommandAllocator12.iid());
+        let liid = h.store(128, &Interface::GraphicsCommandList12.iid());
+        let riid = h.store(144, &Interface::Resource12.iid());
+        let queue_desc = h.base + 160;
+        let default = words(&mut h, 176, &[1]);
+        let upload = words(&mut h, 200, &[2]);
+        let readback = words(&mut h, 224, &[3]);
+        let buffer = words(&mut h, 248, &[1, 0, 0, 0, 6428, 0, 1, 0x10001, 0, 1, 0, 1]);
+        let texture = words(&mut h, 304, &[4, 0, 0, 0, 16, 0, 16, 0x20008, 28, 1, 0, 0]);
+        macro_rules! call {
+            ($o:expr,$s:expr,$a:expr) => {
+                ready(p.invoke(&mut h, &mut gpu, $o, $s, $a))
+            };
+        }
+        macro_rules! make {
+            ($s:expr,$a:expr) => {{
+                call!(d, $s, $a).unwrap();
+                memory::pointer(&h, out).unwrap()
+            }};
+        }
+        let queue = make!(8, &[queue_desc, qiid, out]);
+        let allocator = make!(9, &[0, aiid, out]);
+        let list = make!(12, &[0, 0, allocator, 0, liid, out]);
+        let input = make!(27, &[upload, 0, buffer, 0xac3, 0, riid, out]);
+        let output = make!(27, &[readback, 0, buffer, 0x400, 0, riid, out]);
+        let src = make!(27, &[default, 0, texture, 0x400, 0, riid, out]);
+        let dst = make!(27, &[default, 0, texture, 0x400, 0, riid, out]);
+        let n = memory::pointer_bytes(&h);
+        let mut location = |start: usize, resource: u64, is_linear: bool| {
+            let address = h.store(start, &resource.to_le_bytes()[..n]);
+            words(&mut h, start + n, &[u32::from(is_linear)]);
+            if is_linear {
+                words(&mut h, start + 2 * n, &[512, 0, 28, 7, 6, 4, 256]);
+            } else {
+                words(&mut h, start + 2 * n, &[1]);
+            }
+            address
+        };
+        let from = location(368, input, true);
+        let to = location(416, output, true);
+        let a = location(464, src, false);
+        let b = location(512, dst, false);
+        let src_box = words(&mut h, 560, &[1, 1, 1, 5, 4, 3]);
+        let middle_box = words(&mut h, 584, &[2, 3, 2, 6, 6, 4]);
+        let dst_box = words(&mut h, 608, &[1, 2, 1, 5, 5, 3]);
+        let barrier = h.base + 632;
+        words(&mut h, 640 + n, &[1, 0x400, 0x800]);
+        call!(list, 16, &[a, 2, 3, 2, from, src_box]).unwrap();
+        h.store(640, &src.to_le_bytes()[..n]);
+        call!(list, 26, &[1, barrier]).unwrap();
+        call!(list, 16, &[b, 1, 2, 1, a, middle_box]).unwrap();
+        h.store(640, &dst.to_le_bytes()[..n]);
+        call!(list, 26, &[1, barrier]).unwrap();
+        call!(list, 16, &[to, 1, 2, 1, b, dst_box]).unwrap();
+        call!(list, 9, &[]).unwrap();
+        let lists = h.store(680, &list.to_le_bytes()[..n]);
+        call!(queue, 10, &[1, lists]).unwrap();
+        assert_eq!(
+            gpu.rows
+                .iter()
+                .map(|(_, l)| (l.offset, l.pitch, l.to_image))
+                .collect::<Vec<_>>(),
+            [
+                (2308, 256, true),
+                (3844, 256, true),
+                (2564, 256, false),
+                (4100, 256, false)
+            ]
+        );
+        assert_eq!(
+            gpu.copies,
+            [
+                (gpu.rows[0].0, gpu.rows[2].0),
+                (gpu.rows[1].0, gpu.rows[3].0)
+            ]
+        );
+        assert_ne!(gpu.rows[0].0, gpu.rows[1].0);
+        let invalid = make!(12, &[0, 0, allocator, 0, liid, out]);
+        call!(invalid, 16, &[a, 2, 3, 3, from, src_box]).unwrap();
+        assert_eq!(call!(invalid, 9, &[]), Err(Error::INVALID_ARGUMENT));
+    }
+}

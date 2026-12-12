@@ -2,25 +2,25 @@ use super::*;
 use crate::graphics::{BufferImageCopy, Rect};
 
 enum Location {
-    Texture(api::Texture),
+    Texture(api::Texture, u32),
     Linear {
         buffer: api::Buffer,
         offset: u32,
         pitch: u32,
-        extent: [u32; 2],
+        extent: [u32; 3],
         format: u32,
     },
 }
 impl Location {
-    fn extent(&self) -> [u32; 2] {
+    fn extent(&self) -> [u32; 3] {
         match self {
-            Self::Texture(t) => t.extent(),
+            Self::Texture(t, i) => t.layout().extent(*i),
             Self::Linear { extent, .. } => *extent,
         }
     }
     fn format(&self) -> u32 {
         match self {
-            Self::Texture(t) => t.dxgi_format(),
+            Self::Texture(t, _) => t.dxgi_format(),
             Self::Linear { format, .. } => *format,
         }
     }
@@ -44,25 +44,27 @@ impl Process {
         let obj =
             self.explicit_object(h, memory::at_pointer(h, &desc, 0), Interface::Resource12)?;
         match (obj, memory::at_u32(&desc, width)) {
-            (Object::Texture(t), 0) if t.layout().dimension != 4 => {
-                Ok(Location::Texture(t.subresource(value(0))?))
+            (Object::Texture(t), 0) if value(0) < t.subresource_count() => {
+                Ok(Location::Texture(t, value(0)))
             }
-            (Object::Texture(_), 0) => Err(Error::UNSUPPORTED),
-            (Object::Buffer(buffer), 1) if value(4) == 0 && value(20) == 1 => {
+            (Object::Buffer(buffer), 1) if value(4) == 0 => {
                 let (format, offset, pitch) = (value(8), value(0), value(24));
-                let [w, height] = [value(12), value(16)];
+                let [w, height, depth] = [value(12), value(16), value(20)];
                 let pixel =
                     crate::graphics::modern::pixel_format(format).ok_or(Error::UNSUPPORTED)?;
                 let bytes = pixel.row_bytes(w).ok_or(Error::INVALID_ARGUMENT)?;
+                let rows = u64::from(pixel.rows(height)) * u64::from(depth);
+                // The final row has no trailing padding. Check the entire extent
+                // before expanding into slice records, even for a partial box.
+                let end = rows
+                    .checked_sub(1)
+                    .and_then(|n| n.checked_mul(u64::from(pitch)))
+                    .and_then(|n| n.checked_add(u64::from(offset) + u64::from(bytes)));
                 if bytes == 0
-                    || height == 0
                     || pitch < bytes
                     || !offset.is_multiple_of(512)
                     || !pitch.is_multiple_of(256)
-                    || u64::from(pixel.rows(height) - 1) * u64::from(pitch)
-                        + u64::from(offset)
-                        + u64::from(bytes)
-                        > u64::from(buffer.size())
+                    || end.is_none_or(|v| v > u64::from(buffer.size()))
                 {
                     return Err(Error::INVALID_ARGUMENT);
                 }
@@ -70,7 +72,7 @@ impl Process {
                     buffer,
                     offset,
                     pitch,
-                    extent: [w, height],
+                    extent: [w, height, depth],
                     format,
                 })
             }
@@ -109,48 +111,62 @@ impl Process {
         }
         let dst = self.location12(h, a[0])?;
         let src = self.location12(h, a[4])?;
-        if a.u32(3) != 0 || dst.format() != src.format() {
+        if dst.format() != src.format() {
             return Err(Error::INVALID_ARGUMENT);
         }
-        let region = if a[5] == 0 {
-            full(src.extent())
+        let [sw, sh, sd] = src.extent();
+        let [dw, dh, dd] = dst.extent();
+        let (region, front, back) = if a[5] == 0 {
+            (full([sw, sh]), 0, sd)
         } else {
             let bytes = memory::read::<24>(h, a[5])?;
             let word = |i| memory::at_u32(&bytes, i);
             if word(8) >= word(20) || word(0) >= word(12) || word(4) >= word(16) {
                 return Ok(());
             }
-            if word(8) != 0 || word(20) != 1 {
-                return Err(Error::INVALID_ARGUMENT);
-            }
-            Rect {
-                left: word(0),
-                top: word(4),
-                right: word(12),
-                bottom: word(16),
-            }
+            (
+                Rect {
+                    left: word(0),
+                    top: word(4),
+                    right: word(12),
+                    bottom: word(16),
+                },
+                word(8),
+                word(20),
+            )
         };
-        let [x, y] = [a.u32(1), a.u32(2)];
+        let [x, y, z] = [a.u32(1), a.u32(2), a.u32(3)];
         let width = region.right - region.left;
         let height = region.bottom - region.top;
-        if region.right > src.extent()[0]
-            || region.bottom > src.extent()[1]
-            || x.checked_add(width).is_none_or(|v| v > dst.extent()[0])
-            || y.checked_add(height).is_none_or(|v| v > dst.extent()[1])
+        let depth = back - front;
+        if region.right > sw
+            || region.bottom > sh
+            || back > sd
+            || x.checked_add(width).is_none_or(|v| v > dw)
+            || y.checked_add(height).is_none_or(|v| v > dh)
+            || z.checked_add(depth).is_none_or(|v| v > dd)
         {
             return Err(Error::INVALID_ARGUMENT);
         }
-        let to_image = matches!(dst, Location::Texture(_));
+        let to_image = matches!(dst, Location::Texture(..));
         match (dst, src) {
-            (Location::Texture(dst), Location::Texture(src)) => {
-                list.copy_texture_region(&dst, [x, y], &src, region)
+            (Location::Texture(dst, di), Location::Texture(src, si)) => {
+                for i in 0..depth {
+                    list.copy_texture_region(
+                        &dst.slice(di, z + i)?,
+                        [x, y],
+                        &src.slice(si, front + i)?,
+                        region,
+                    );
+                }
             }
             (
-                Location::Texture(texture),
+                Location::Texture(texture, index),
                 Location::Linear {
                     buffer,
                     offset,
                     pitch,
+                    extent,
                     ..
                 },
             )
@@ -159,14 +175,15 @@ impl Process {
                     buffer,
                     offset,
                     pitch,
+                    extent,
                     ..
                 },
-                Location::Texture(texture),
+                Location::Texture(texture, index),
             ) => {
-                let [bx, by] = if to_image {
-                    [region.left, region.top]
+                let ([bx, by, bz], image_z) = if to_image {
+                    ([region.left, region.top, front], z)
                 } else {
-                    [x, y]
+                    ([x, y, z], front)
                 };
                 let pixel = texture.format();
                 let size = pixel.block_extent();
@@ -176,7 +193,6 @@ impl Process {
                 {
                     return Err(Error::INVALID_ARGUMENT);
                 }
-                let offset = offset + pixel.rows(by) * pitch + bx / size * pixel.block_bytes();
                 let region = if to_image {
                     Rect {
                         left: x,
@@ -187,16 +203,23 @@ impl Process {
                 } else {
                     region
                 };
-                list.copy_buffer_texture(
-                    &buffer,
-                    &texture,
-                    BufferImageCopy {
-                        offset,
-                        pitch,
-                        region,
-                        to_image,
-                    },
-                );
+                // Slice offsets use the full footprint's block-row count, not
+                // the copied rectangle or the dimensions of the texture.
+                let slice_rows = pixel.rows(extent[1]);
+                for i in 0..depth {
+                    let row = (bz + i) * slice_rows + pixel.rows(by);
+                    let at = offset + row * pitch + (bx / size) * pixel.block_bytes();
+                    list.copy_buffer_texture(
+                        &buffer,
+                        &texture.slice(index, image_z + i)?,
+                        BufferImageCopy {
+                            offset: at,
+                            pitch,
+                            region,
+                            to_image,
+                        },
+                    );
+                }
             }
             _ => return Err(Error::INVALID_ARGUMENT),
         }

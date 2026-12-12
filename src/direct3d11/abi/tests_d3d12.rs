@@ -768,3 +768,6 @@ mod queries;
 
 #[path = "tests_heap12.rs"]
 mod heap;
+
+#[path = "tests_volume12.rs"]
+mod volume;

@@ -1,9 +1,9 @@
 use super::*;
 use crate::graphics::Rect;
 
-fn rectangles(h: &impl Host, image: &api::Texture, count: u32, base: u64) -> Result<Vec<Rect>> {
+fn rectangles(h: &impl Host, image: &api::Attachment, count: u32, base: u64) -> Result<Rc<[Rect]>> {
     if count == 0 {
-        return Ok(Vec::new());
+        return Ok(Rc::default());
     }
     let size = (count as usize)
         .checked_mul(16)
@@ -31,7 +31,7 @@ fn rectangles(h: &impl Host, image: &api::Texture, count: u32, base: u64) -> Res
         }
         rects.push(rect);
     }
-    Ok(rects)
+    Ok(rects.into())
 }
 
 impl Process {
@@ -41,14 +41,14 @@ impl Process {
         list: &mut api::CommandList,
         a: Arguments<'_>,
     ) -> Result<()> {
-        if a.u32(1) != 0 || a.u32(3) != 0 {
-            return Err(Error::INVALID_ARGUMENT);
-        }
         let texture = |address| match self.explicit_object(h, address, Interface::Resource12)? {
             Object::Texture(t) if t.dxgi_format() == a.u32(4) => Ok(t),
             _ => Err(Error::INVALID_ARGUMENT),
         };
-        list.resolve_subresource(&texture(a[0])?, &texture(a[2])?);
+        list.resolve_subresource(
+            &texture(a[0])?.subresource(a.u32(1))?,
+            &texture(a[2])?.subresource(a.u32(3))?,
+        );
         Ok(())
     }
 
@@ -77,7 +77,7 @@ impl Process {
                 let depth = (a[3] != 0)
                     .then(|| self.depth_target12(memory::pointer(h, a[3])?))
                     .transpose()?;
-                list.set_render_targets(&colors, depth.as_ref());
+                list.set_attachments(colors, depth);
             }
             47 => {
                 let bits = a.u32(1);
@@ -86,22 +86,29 @@ impl Process {
                 }
                 let target = self.depth_target12(a[0])?;
                 let rects = rectangles(h, &target, a.u32(4), a[5])?;
-                list.clear_depth_stencil_rects(
-                    &target,
-                    (bits & 1 != 0).then(|| f32::from_bits(a.u32(2))),
-                    (bits & 2 != 0).then(|| a.u32(3) as u8),
-                    rects,
-                );
+                if bits & target.read_only.bits() != 0 {
+                    return Err(Error::INVALID_ARGUMENT);
+                }
+                for plane in target.textures() {
+                    list.clear_depth_stencil_rects(
+                        plane,
+                        (bits & 1 != 0).then(|| f32::from_bits(a.u32(2))),
+                        (bits & 2 != 0).then(|| a.u32(3) as u8),
+                        rects.clone(),
+                    );
+                }
             }
             48 => {
                 let target = self.render_target12(a[0])?;
                 let bytes = memory::read::<16>(h, a[1])?;
                 let rects = rectangles(h, &target, a.u32(2), a[3])?;
-                list.clear_render_target_rects(
-                    &target,
-                    std::array::from_fn(|i| f32::from_bits(memory::at_u32(&bytes, i * 4))),
-                    rects,
-                );
+                for plane in target.textures() {
+                    list.clear_render_target_rects(
+                        plane,
+                        std::array::from_fn(|i| f32::from_bits(memory::at_u32(&bytes, i * 4))),
+                        rects.clone(),
+                    );
+                }
             }
             _ => return Err(Error::UNSUPPORTED),
         }

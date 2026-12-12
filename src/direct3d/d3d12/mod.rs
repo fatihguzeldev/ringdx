@@ -21,7 +21,7 @@ pub use commands::{CommandAllocator, CommandList};
 pub use compute::{ComputePipeline, ComputeTable};
 pub use descriptors::ShaderTable;
 pub use device::{Device, Devices};
-pub(crate) use draw::{Element, OutputState, ShaderSet};
+pub(crate) use draw::{Attachment, AttachmentRange, Element, OutputState, ShaderSet};
 pub use draw::{GraphicsPipeline, GraphicsTable};
 pub use fence::Fence;
 pub use indirect::{CommandSignature, IndirectOperation};

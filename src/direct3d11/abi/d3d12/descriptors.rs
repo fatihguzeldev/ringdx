@@ -1,5 +1,6 @@
 //! CPU descriptor addresses belong to a process. Descriptors are non-owning.
 //! Attachments resolve on record, volatile shader descriptors at submission.
+mod attachment;
 mod copy;
 mod shader;
 use super::super::InterfaceRef;
@@ -26,7 +27,7 @@ pub(in crate::direct3d11::abi) struct Descriptors {
     start: u64,
     count: u32,
     desc: [u8; 16],
-    views: RefCell<HashMap<u32, InterfaceRef>>,
+    views: RefCell<HashMap<u32, (InterfaceRef, api::AttachmentRange)>>,
     shader: Option<Rc<api::root::Heap>>,
 }
 
@@ -131,38 +132,21 @@ impl Process {
                 {
                     return Err(Error::INVALID_ARGUMENT);
                 }
-                if a[1] != 0 {
-                    let raw = memory::read::<16>(h, a[1])?;
-                    let word = |i| memory::at_u32(&raw, i);
-                    let ms = t.sample_count() > 1;
-                    let dimension = match (depth, ms) {
-                        (false, false) => 4,
-                        (false, true) => 6,
-                        (true, false) => 3,
-                        (true, true) => 5,
-                    };
-                    if word(0) != 0 && word(0) != t.dxgi_format()
-                        || word(4) != dimension
-                        || (depth || !ms) && word(8) != 0
-                        || !ms && word(12) != 0
-                    {
-                        return Err(Error::UNSUPPORTED);
-                    }
-                }
+                let range = attachment::range(h, &t, a[1], depth)?;
                 let mut views = heap.value.views.borrow_mut();
                 views.try_reserve(1).map_err(|_| Error::OUT_OF_MEMORY)?;
-                views.insert(index, h.interface(a[0])?);
+                views.insert(index, (h.interface(a[0])?, range));
                 Ok(0)
             }
             _ => Err(Error::UNSUPPORTED),
         }
     }
 
-    pub(in crate::direct3d11::abi) fn render_target12(&self, p: u64) -> Result<api::Texture> {
+    pub(in crate::direct3d11::abi) fn render_target12(&self, p: u64) -> Result<api::Attachment> {
         self.attachment12(p, RTV)
     }
 
-    pub(super) fn depth_target12(&self, p: u64) -> Result<api::Texture> {
+    pub(super) fn depth_target12(&self, p: u64) -> Result<api::Attachment> {
         self.attachment12(p, DSV)
     }
 
@@ -170,7 +154,7 @@ impl Process {
         &self,
         start: u64,
         count: u32,
-    ) -> Result<Vec<api::Texture>> {
+    ) -> Result<Vec<api::Attachment>> {
         let (heap, index) = self.explicit.handles.resolve(start)?;
         if count > 8 || count > heap.value.count - index || heap.value.kind() != RTV {
             return Err(Error::INVALID_ARGUMENT);
@@ -180,7 +164,7 @@ impl Process {
             .collect()
     }
 
-    fn attachment12(&self, p: u64, kind: u32) -> Result<api::Texture> {
+    fn attachment12(&self, p: u64, kind: u32) -> Result<api::Attachment> {
         let (heap, index) = self.explicit.handles.resolve(p)?;
         if heap.value.kind() != kind {
             return Err(Error::INVALID_ARGUMENT);
@@ -188,8 +172,8 @@ impl Process {
         self.attachment_at12(&heap.value, index)
     }
 
-    fn attachment_at12(&self, heap: &Descriptors, index: u32) -> Result<api::Texture> {
-        let reference = *heap
+    fn attachment_at12(&self, heap: &Descriptors, index: u32) -> Result<api::Attachment> {
+        let (reference, range) = *heap
             .views
             .borrow()
             .get(&index)
@@ -197,7 +181,7 @@ impl Process {
         let Public::D3d12(Object::Texture(target)) = self.object(reference)? else {
             return Err(Error::INVALID_ARGUMENT);
         };
-        Ok(target.clone())
+        Ok(target.attachment(range)?)
     }
 }
 

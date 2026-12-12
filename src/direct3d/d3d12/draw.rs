@@ -3,7 +3,6 @@ use super::{
     commands::Command,
     descriptors::{Bindings, ShaderTable},
     state::GroupStates,
-    texture::Color,
 };
 use crate::{
     graphics::{
@@ -22,6 +21,7 @@ use crate::{
 use std::{ops::Range, rc::Rc};
 
 mod attachments;
+pub(crate) use attachments::{Attachment, AttachmentRange};
 mod input;
 mod pipeline;
 mod streams;
@@ -116,7 +116,7 @@ pub(super) enum Binding {
     Pipeline(GraphicsPipeline),
     Topology(Option<modern::InputTopology>),
     Table(GraphicsTable),
-    Attachments(Vec<Rc<Color>>, Option<Rc<Color>>),
+    Attachments(Vec<Attachment>, Option<Attachment>),
     Blend([f32; 4]),
     Stencil(u8),
     Stream(u32, Option<streams::Target>),
@@ -256,8 +256,8 @@ pub(super) struct Graphics<'a> {
     viewports: &'a [Viewport],
     scissors: &'a [SignedRect],
     views: Option<&'a TableSnapshot>,
-    targets: &'a [Rc<Color>],
-    depth: Option<&'a Color>,
+    targets: &'a [Attachment],
+    depth: Option<&'a Attachment>,
     blend: Option<[f32; 4]>,
     stencil: u8,
     streams: [Option<&'a streams::Target>; 4],
@@ -285,7 +285,7 @@ impl<'a> Graphics<'a> {
             Binding::Scissors(s) => self.scissors = s,
             Binding::Attachments(colors, depth) => {
                 self.targets = colors;
-                self.depth = depth.as_deref();
+                self.depth = depth.as_ref();
             }
             Binding::Blend(factor) => self.blend = Some(*factor),
             Binding::Stencil(reference) => self.stencil = *reference,
@@ -309,10 +309,12 @@ impl<'a> Graphics<'a> {
             return Err(Error::INVALID_ARGUMENT);
         }
         for target in self.targets {
-            states.access(&target.tracking, S::RENDER_TARGET)?;
+            for plane in target.textures() {
+                states.access(&plane.color.tracking, S::RENDER_TARGET)?;
+            }
         }
         if let Some(depth) = self.depth {
-            states.access(&depth.tracking, S::DEPTH_WRITE)?;
+            depth.validate_depth(states, pipeline.output.as_deref())?;
         }
         if let Some(views) = self.views {
             for (i, view) in views.iter().enumerate() {
@@ -341,12 +343,7 @@ impl<'a> Graphics<'a> {
         if indirect.is_none() && (args.range.is_empty() || args.instances.is_empty()) {
             return Ok(());
         }
-        let image = self
-            .targets
-            .first()
-            .map(Rc::as_ref)
-            .or(self.depth)
-            .map(|c| &c.image);
+        let image = self.targets.first().or(self.depth).map(Attachment::image);
         let state = self.pipeline.ok_or(Error::INVALID_ARGUMENT)?;
         let capture = state.geometry.as_ref().and_then(|g| g.stream_output());
         // Native command lists start without viewports or scissors. The typed
@@ -385,8 +382,10 @@ impl<'a> Graphics<'a> {
         let raster = output.map(|o| o.raster.clone()).unwrap_or_default();
         let outputs = output.map(|o| o.outputs).unwrap_or_default();
         let mut targets = [None; modern::COLOR_TARGET_SLOTS];
-        for (target, color) in targets.iter_mut().zip(self.targets) {
-            *target = Some(&color.image);
+        let mut layers = [None; modern::COLOR_TARGET_SLOTS];
+        for (slot, color) in self.targets.iter().enumerate() {
+            targets[slot] = Some(color.image());
+            layers[slot] = color.layers();
         }
         let streams = self.vertex_streams(state, renderer)?;
         let indices = args
@@ -413,9 +412,12 @@ impl<'a> Graphics<'a> {
             predicate: queries.predicate.as_ref(),
             targets,
             buffer_targets: [None; modern::COLOR_TARGET_SLOTS],
-            depth: self.depth.map(|v| &v.image),
-            render_layers: Default::default(),
-            depth_read_only: Default::default(),
+            depth: self.depth.map(Attachment::image),
+            render_layers: modern::RenderLayers::new(
+                layers,
+                self.depth.and_then(Attachment::layers),
+            ),
+            depth_read_only: self.depth.map(|d| d.read_only).unwrap_or_default(),
             sample_pattern: Default::default(),
             pipeline: strip.map_or(&state.pipeline, |p| &p.raster),
             geometry: geometry.as_ref().map(|pipeline| modern::GeometryDraw {

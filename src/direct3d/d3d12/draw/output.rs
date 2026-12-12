@@ -124,13 +124,13 @@ impl OutputState {
         Ok(())
     }
 
-    pub(super) fn matches(&self, colors: &[Rc<Color>], depth: Option<&Color>) -> bool {
+    pub(super) fn matches(&self, colors: &[Attachment], depth: Option<&Attachment>) -> bool {
         colors.len() == self.formats.len()
             && colors
                 .iter()
                 .zip(&self.formats)
-                .all(|(v, f)| v.image.format() == *f && v.image.sample_count() == self.samples)
-            && depth.map(|v| v.image.format()) == self.depth
-            && depth.is_none_or(|d| d.image.sample_count() == self.samples)
+                .all(|(v, f)| v.image().format() == *f && v.image().sample_count() == self.samples)
+            && depth.map(|v| v.image().format()) == self.depth
+            && depth.is_none_or(|d| d.image().sample_count() == self.samples)
     }
 }

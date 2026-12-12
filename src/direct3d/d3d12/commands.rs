@@ -121,8 +121,8 @@ pub(super) enum Command {
         destination_offset: u32,
         size: u32,
     },
-    Clear(Rc<Color>, [f32; 4], Vec<Rect>),
-    ClearDepth(Rc<Color>, Option<f32>, Option<u8>, Vec<Rect>),
+    Clear(Rc<Color>, [f32; 4], Rc<[Rect]>),
+    ClearDepth(Rc<Color>, Option<f32>, Option<u8>, Rc<[Rect]>),
     Resolve(Rc<Color>, Rc<Color>),
 }
 
@@ -341,14 +341,14 @@ impl CommandList {
     }
 
     pub fn clear_render_target(&mut self, target: &Texture, color: [f32; 4]) {
-        self.clear_render_target_rects(target, color, Vec::new());
+        self.clear_render_target_rects(target, color, Rc::default());
     }
 
     pub(crate) fn clear_render_target_rects(
         &mut self,
         target: &Texture,
         color: [f32; 4],
-        rects: Vec<Rect>,
+        rects: Rc<[Rect]>,
     ) {
         self.record(if self.direct_image(target) && target.flags() & 1 != 0 {
             Ok(Command::Clear(target.color.clone(), color, rects))
@@ -367,7 +367,7 @@ impl CommandList {
         depth: Option<f32>,
         stencil: Option<u8>,
     ) {
-        self.clear_depth_stencil_rects(target, depth, stencil, Vec::new());
+        self.clear_depth_stencil_rects(target, depth, stencil, Rc::default());
     }
 
     pub(crate) fn clear_depth_stencil_rects(
@@ -375,7 +375,7 @@ impl CommandList {
         target: &Texture,
         depth: Option<f32>,
         stencil: Option<u8>,
-        rects: Vec<Rect>,
+        rects: Rc<[Rect]>,
     ) {
         self.record(
             if self.direct_image(target)

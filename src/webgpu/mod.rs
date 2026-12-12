@@ -25,6 +25,7 @@ mod depth_plane;
 mod image;
 mod indexed;
 mod indirect;
+mod overlay;
 mod packed;
 mod pipeline;
 mod software;
@@ -169,6 +170,7 @@ pub struct Renderer {
     sampled: HashSet<u64>,
     depth_transfer: std::cell::OnceCell<depth::Transfer>,
     plane_writer: std::cell::OnceCell<depth_plane::PlaneWriter>,
+    overlay: overlay::Cache,
     compositor: Option<composite::Compositor>,
     key_pipeline: Option<wgpu::RenderPipeline>,
     stretch_pipeline: Option<wgpu::RenderPipeline>,
@@ -356,6 +358,7 @@ impl Renderer {
             sampled: HashSet::new(),
             depth_transfer: Default::default(),
             plane_writer: Default::default(),
+            overlay: Default::default(),
             compositor: None,
             key_pipeline: None,
             stretch_pipeline: None,
@@ -410,7 +413,8 @@ impl Renderer {
         Statistics {
             cached_pipelines: self.pipelines.len()
                 + self.program.cached_pipelines()
-                + self.modern.cached_pipelines(),
+                + self.modern.cached_pipelines()
+                + self.overlay.len(),
             cached_indexed_bytes: self.indexed.cached_bytes(),
             ..self.stats
         }
@@ -1525,6 +1529,9 @@ impl Render for Renderer {
     }
     async fn synchronize_image(&mut self, image: &Image) -> Result<()> {
         self.readback(image).await
+    }
+    fn overlay(&mut self, frame: &crate::graphics::overlay::Overlay) -> Result<()> {
+        self.encode_overlay(frame)
     }
     fn submit_pending(&mut self) -> Result<()> {
         self.flush()

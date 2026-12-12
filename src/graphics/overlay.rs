@@ -42,3 +42,24 @@ pub struct Overlay {
     pub quads: Vec<Quad>,
     pub spans: Vec<Span>,
 }
+
+#[test]
+fn shader_matches_the_packed_instance_layout() {
+    let module = naga::front::wgsl::parse_str(include_str!("../webgpu/overlay.wgsl")).unwrap();
+    naga::valid::Validator::new(
+        naga::valid::ValidationFlags::all(),
+        naga::valid::Capabilities::empty(),
+    )
+    .validate(&module)
+    .unwrap();
+    let layout = module
+        .types
+        .iter()
+        .find(|(_, t)| t.name.as_deref() == Some("Quad"))
+        .unwrap()
+        .1;
+    let naga::TypeInner::Struct { span, .. } = layout.inner else {
+        panic!()
+    };
+    assert_eq!(span as usize, std::mem::size_of::<Quad>());
+}

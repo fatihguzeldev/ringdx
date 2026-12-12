@@ -42,17 +42,20 @@ impl Devices {
         adapter: dxgi::Adapter,
         renderer: &impl Renderer,
     ) -> Result<Device> {
+        if process == 0 {
+            return Err(Error::INVALID_ARGUMENT);
+        }
         let key = (process, adapter.desc().luid);
         // Renderer methods can reenter the host. Finish them before singleton publication.
         let limits = renderer.device_limits();
         let device = dxgi::Device::new(adapter, renderer);
+        device.check_live()?;
         let mut entries = self.0.borrow_mut();
         if let Some(existing) = entries.get(&key).and_then(Weak::upgrade) {
             drop(entries);
             existing.device.check_backend(device.backend())?;
             return Ok(Device(existing));
         }
-        device.check_live()?;
         device.set_process(process);
         entries.try_reserve(1).map_err(|_| Error::OUT_OF_MEMORY)?;
         let state = Rc::new(State {
@@ -171,5 +174,27 @@ pub(super) mod tests {
         drop(alias);
         assert!(devices.0.borrow().is_empty());
         devices.create(11, adapter(), &next).unwrap();
+    }
+
+    #[test]
+    fn a_stale_adapter_cannot_recover_a_live_singleton_by_number() {
+        let devices = Devices::default();
+        let gpu = Gpu::default();
+        let snapshot = dxgi::AdapterSnapshot::new(dxgi::AdapterDesc::new(8), vec![]);
+        let registry = dxgi::AdapterRegistry::new(vec![snapshot.clone()]).unwrap();
+        let adapter = registry.create_factory().enum_adapter(0).unwrap();
+        assert!(matches!(
+            devices.create(0, adapter.clone(), &gpu),
+            Err(Error::INVALID_ARGUMENT)
+        ));
+        let first = devices.create(1, adapter, &gpu).unwrap();
+        let other = dxgi::AdapterRegistry::new(vec![snapshot]).unwrap();
+        let stale = other.create_factory().enum_adapter(0).unwrap();
+        other.publish(vec![]).unwrap();
+        assert!(matches!(
+            devices.create(1, stale, &gpu),
+            Err(Error::DEVICE_REMOVED)
+        ));
+        assert!(first.check_live().is_ok());
     }
 }

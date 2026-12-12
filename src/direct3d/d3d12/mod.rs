@@ -1,0 +1,45 @@
+//! Explicit Direct3D queues on a single renderer.
+mod device;
+use crate::{dxgi, graphics::RenderError};
+pub use device::{Device, Devices};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum QueueType {
+    Direct,
+    Compute,
+    Copy,
+    Bundle,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Error(pub u32);
+pub type Result<T> = std::result::Result<T, Error>;
+
+impl Error {
+    pub const INVALID_ARGUMENT: Self = Self(dxgi::Error::INVALID_ARGUMENT.0);
+    pub const INVALID_CALL: Self = Self(dxgi::Error::INVALID_CALL.0);
+    pub const UNSUPPORTED: Self = Self(dxgi::Error::UNSUPPORTED.0);
+    pub const DEVICE_REMOVED: Self = Self(dxgi::Error::DEVICE_REMOVED.0);
+    pub const OUT_OF_MEMORY: Self = Self(dxgi::Error::OUT_OF_MEMORY.0);
+    pub const WAS_STILL_DRAWING: Self = Self(dxgi::Error::WAS_STILL_DRAWING.0);
+    pub const NO_INTERFACE: Self = Self(0x8000_4002);
+    pub const FAIL: Self = Self(0x8000_4005);
+}
+
+impl From<dxgi::Error> for Error {
+    fn from(error: dxgi::Error) -> Self {
+        Self(error.0)
+    }
+}
+
+impl From<Error> for dxgi::Error {
+    fn from(error: Error) -> Self {
+        Self(error.0)
+    }
+}
+
+impl From<RenderError> for Error {
+    fn from(error: RenderError) -> Self {
+        dxgi::Error::from(error).into()
+    }
+}

@@ -3,6 +3,7 @@
 mod buffer;
 mod caps;
 mod clear;
+pub mod d3d12;
 pub mod programmed;
 pub use caps::{HAL_GUID, RGB_GUID};
 mod draw;

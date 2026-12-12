@@ -11,8 +11,9 @@ use crate::{
 use std::rc::Rc;
 
 mod commands;
-mod compute;
 mod descriptors;
+mod graphics;
+mod pipeline;
 mod resource;
 use commands::Child;
 
@@ -325,6 +326,7 @@ impl Process {
                 )?;
                 self.publish12(host, args[1], args[2], Object::Queue(q))
             }
+            10 => self.create_graphics12(host, d, args),
             11 | 16 => self.create_compute12(host, d, slot, args),
             9 | 12 | 41 => self.create_commands(host, d, slot, args),
             14 | 15 | 20 => self.descriptors12(host, d, slot, args),

@@ -211,6 +211,8 @@ pub(super) enum Binding {
     Scissor(Option<SignedRect>),
     Vertex(Buffer, VertexStream),
     Index(Buffer, IndexBuffer),
+    UnbindVertex,
+    UnbindIndex,
 }
 
 pub(super) enum IndirectDraw<'a> {
@@ -311,6 +313,14 @@ impl CommandList {
         );
     }
 
+    pub(crate) fn unbind_input(&mut self, indexed: bool) {
+        self.record(Ok(Command::Graphics(if indexed {
+            Binding::UnbindIndex
+        } else {
+            Binding::UnbindVertex
+        })));
+    }
+
     pub fn set_vertex_buffer(&mut self, buffer: &Buffer, offset: u32, stride: u32) {
         self.record(self.vertex_offset(buffer, offset).and_then(|byte_offset| {
             if stride > 2048 || !(byte_offset | stride).is_multiple_of(4) {
@@ -407,6 +417,8 @@ impl<'a> Graphics<'a> {
             Binding::Viewport(v) => self.viewport = *v,
             Binding::Scissor(s) => self.scissor = *s,
             Binding::Target(color) => self.target = Some(color),
+            Binding::UnbindVertex => self.vertex = None,
+            Binding::UnbindIndex => self.index = None,
             Binding::Vertex(buffer, stream) => self.vertex = Some((buffer, stream)),
             Binding::Index(buffer, indices) => self.index = Some((buffer, indices)),
         }

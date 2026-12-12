@@ -179,6 +179,14 @@ impl Process {
                 }
                 list.copy_buffer_region(&dst, 0, &src, 0, src.size());
             }
+            20..=22 | 43 | 44 => {
+                if let Err(error) = graphics::record(h, &child.device, list, state, slot, a) {
+                    if error == super::super::POINTER {
+                        return Err(error);
+                    }
+                    list.defer_error(api::Error(error.0));
+                }
+            }
             25 | 29 | 30 | 33..=42 => {
                 if let Err(error) = self.bind_root12(h, &child.device, state, list.kind(), slot, a)
                 {

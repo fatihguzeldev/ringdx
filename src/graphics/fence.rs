@@ -3,6 +3,7 @@ mod broker;
 mod multiple;
 use super::{BlitCompletion, DeviceLoss, LossListener, RenderError};
 pub use broker::{FenceBroker, FenceHandle, FenceToken, GENERIC_ALL};
+pub(crate) use multiple::MultipleWait;
 use std::{
     collections::BTreeMap,
     sync::{

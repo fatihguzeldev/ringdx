@@ -221,8 +221,12 @@ async fn until_retired(
     .await
 }
 
+enum FenceDependency {
+    Single(crate::graphics::fence::FenceWait),
+    Multiple(crate::graphics::fence::MultipleWait),
+}
 pub struct FenceWaitFrame {
-    wait: Result<crate::graphics::fence::FenceWait>,
+    wait: Result<FenceDependency>,
     retired: BlitCompletion,
     frame: Frame,
     signature: Signature,
@@ -232,7 +236,10 @@ impl FenceWaitFrame {
     pub async fn wait(self) -> Result<Completion> {
         let result = until_retired(
             async {
-                self.wait?.wait().await?;
+                match self.wait? {
+                    FenceDependency::Single(wait) => wait.wait().await?,
+                    FenceDependency::Multiple(wait) => wait.wait().await?,
+                }
                 Ok(())
             },
             &self.retired,
@@ -560,7 +567,42 @@ impl Process {
                     fence.wait(call.words[1]).map_err(Into::into)
                 }
                 _ => return Err(super::NO_INTERFACE),
-            },
+            }
+            .map(FenceDependency::Single),
+            retired: self.retirement.done.clone(),
+            frame,
+            signature: call.signature,
+        })
+    }
+
+    /// Capture Device1::SetEventOnMultipleFenceCompletion before parking the
+    /// calling guest thread. Neither guest pointers nor renderer borrows survive.
+    pub fn prepare_multiple_fence_wait(
+        &self,
+        host: &impl Host,
+        frame: Frame,
+    ) -> Result<FenceWaitFrame> {
+        let address = frame.receiver(host)?;
+        memory::span(host, address, memory::pointer_bytes(host))?;
+        let reference = host.interface(address)?;
+        if !reference.interface.derives(super::Interface::Device12_1) {
+            return Err(super::NO_INTERFACE);
+        }
+        let call = MethodFrame::read(host, address, reference, 45, frame)?;
+        if call.words[5] != 0 {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        let super::Object::D3d12(super::d3d12::Object::Device(device)) = self.object(reference)?
+        else {
+            return Err(super::NO_INTERFACE);
+        };
+        let args = memory::Arguments::new(&call.words[1..6]);
+        let wait = self
+            .multiple_fences(host, device, args)
+            .and_then(|wait| wait.ok_or(Error::INVALID_ARGUMENT))
+            .map(FenceDependency::Multiple);
+        Ok(FenceWaitFrame {
+            wait,
             retired: self.retirement.done.clone(),
             frame,
             signature: call.signature,

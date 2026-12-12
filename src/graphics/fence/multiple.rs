@@ -1,5 +1,36 @@
 use super::{Arc, Core, Event, FenceError, Key, Mutex, Result, Timeline, Watch};
+use crate::graphics::BlitCompletion;
 use std::sync::Weak;
+
+type Pending = Arc<Mutex<Option<Selection>>>;
+
+/// Unlike an event subscription, abandoning a parked call unregisters every
+/// outstanding threshold. The original timelines survive public handle release.
+pub(crate) struct MultipleWait {
+    pending: Pending,
+    done: BlitCompletion,
+    sources: Vec<Timeline>,
+}
+
+impl MultipleWait {
+    pub(crate) async fn wait(&self) -> Result<()> {
+        self.sources[0]
+            .0
+            .loss
+            .while_live(self.done.wait())
+            .await
+            .map_err(|_| FenceError::REMOVED)
+    }
+}
+
+impl Drop for MultipleWait {
+    fn drop(&mut self) {
+        let pending = self.pending.lock().unwrap().take();
+        if let Some(selection) = pending {
+            selection.release(false);
+        }
+    }
+}
 
 struct Selection {
     remaining: usize,
@@ -27,6 +58,36 @@ impl Timeline {
         any: bool,
         event: Event,
     ) -> Result<()> {
+        Self::register_many(thresholds, any, event).map(drop)
+    }
+
+    pub(crate) fn wait_many<'a>(
+        thresholds: impl ExactSizeIterator<Item = (&'a Self, u64)>,
+        any: bool,
+    ) -> Result<MultipleWait> {
+        let done = BlitCompletion::default();
+        let event = done.clone();
+        let mut sources = Vec::new();
+        sources
+            .try_reserve_exact(thresholds.len())
+            .map_err(|_| FenceError::OUT_OF_MEMORY)?;
+        let pending = Self::register_many(
+            thresholds.inspect(|(timeline, _)| sources.push((*timeline).clone())),
+            any,
+            Arc::new(move || event.complete()),
+        )?;
+        Ok(MultipleWait {
+            pending,
+            done,
+            sources,
+        })
+    }
+
+    fn register_many<'a>(
+        thresholds: impl ExactSizeIterator<Item = (&'a Self, u64)>,
+        any: bool,
+        event: Event,
+    ) -> Result<Pending> {
         if thresholds.len() == 0 {
             return Err(FenceError::INVALID);
         }
@@ -80,8 +141,9 @@ impl Timeline {
             selection.release(result.is_ok());
         } else {
             *slot = Some(selection);
+            drop(slot);
         }
-        result
+        result.map(|_| pending)
     }
 }
 
@@ -105,4 +167,14 @@ fn first_completion_unsubscribes_other_thresholds_before_delivery() {
     first.signal(1).unwrap();
     second.signal(2).unwrap();
     assert_eq!(count.load(std::sync::atomic::Ordering::Relaxed), 1);
+}
+
+#[test]
+fn abandoning_a_multi_wait_unlinks_all_watches() {
+    let fence = Timeline::new(0, 0, super::DeviceLoss::default(), 1).unwrap();
+    let wait = Timeline::wait_many([(&fence, 3), (&fence, 8)].into_iter(), false).unwrap();
+    assert_eq!(fence.0.state.lock().unwrap().watchers.len(), 2);
+    fence.signal(3).unwrap();
+    drop(wait);
+    assert!(fence.0.state.lock().unwrap().watchers.is_empty());
 }

@@ -32,12 +32,7 @@ impl Device {
         })
     }
 
-    pub fn set_event_on_multiple_fence_completion(
-        &self,
-        thresholds: &[(&Fence, u64)],
-        flags: u32,
-        event: Arc<dyn Fn() + Send + Sync>,
-    ) -> Result<()> {
+    fn check_thresholds(&self, thresholds: &[(&Fence, u64)], flags: u32) -> Result<()> {
         self.check_live()?;
         if flags > 1
             || thresholds
@@ -46,6 +41,28 @@ impl Device {
         {
             return Err(Error::INVALID_ARGUMENT);
         }
+        Ok(())
+    }
+
+    pub(crate) fn wait_multiple(
+        &self,
+        thresholds: &[(&Fence, u64)],
+        flags: u32,
+    ) -> Result<crate::graphics::fence::MultipleWait> {
+        self.check_thresholds(thresholds, flags)?;
+        Ok(Timeline::wait_many(
+            thresholds.iter().map(|(f, v)| (&f.timeline, *v)),
+            flags == 1,
+        )?)
+    }
+
+    pub fn set_event_on_multiple_fence_completion(
+        &self,
+        thresholds: &[(&Fence, u64)],
+        flags: u32,
+        event: Arc<dyn Fn() + Send + Sync>,
+    ) -> Result<()> {
+        self.check_thresholds(thresholds, flags)?;
         Ok(Timeline::subscribe_many(
             thresholds.iter().map(|(f, v)| (&f.timeline, *v)),
             flags == 1,

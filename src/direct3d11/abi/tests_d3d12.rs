@@ -273,6 +273,54 @@ fn device1_multifence_retains_events_and_reads_values_at_u64_stride() {
         call!(f, 10, &[high]);
         assert_eq!(hits.load(Ordering::Relaxed), 2);
         call!(d, 45, &[ptrs, values, 2, 0, 0]);
+
+        // Admission captures both pointer-sized references and full-width values.
+        // A later guest write or fence rewind must not change the pending call.
+        host.store(176, &(high + 1).to_le_bytes());
+        host.store(184, &6u64.to_le_bytes());
+        let frame_all = frame(&mut host, 640, &[d, ptrs, values, 2, 0, 0], None);
+        let frame_any = frame(&mut host, 800, &[d, ptrs, values, 2, 1, 0], None);
+        let mut all = pin!(
+            process
+                .prepare_multiple_fence_wait(&host, frame_all)
+                .unwrap()
+                .wait()
+        );
+        let mut any = pin!(
+            process
+                .prepare_multiple_fence_wait(&host, frame_any)
+                .unwrap()
+                .wait()
+        );
+        host.store(176, &u64::MAX.to_le_bytes());
+        host.store(184, &u64::MAX.to_le_bytes());
+        let mut cx = Context::from_waker(Waker::noop());
+        assert!(all.as_mut().poll(&mut cx).is_pending());
+        assert!(any.as_mut().poll(&mut cx).is_pending());
+        call!(g, 10, &[6]);
+        call!(g, 10, &[0]);
+        assert_eq!(ready(any).unwrap().value, ReturnValue::HResult(0));
+        assert!(all.as_mut().poll(&mut cx).is_pending());
+        call!(f, 10, &[high + 1]);
+        let complete = ready(all).unwrap();
+        assert_eq!(complete.value, ReturnValue::HResult(0));
+        assert_eq!(
+            complete.x86_stack_argument_bytes,
+            if width == PointerWidth::Bits32 { 24 } else { 0 }
+        );
+
+        let mut cancel = pin!(
+            process
+                .prepare_multiple_fence_wait(&host, frame_all)
+                .unwrap()
+                .wait()
+        );
+        assert!(cancel.as_mut().poll(&mut cx).is_pending());
+        drop(process);
+        assert_eq!(
+            ready(cancel).unwrap().value,
+            ReturnValue::HResult(Error::DEVICE_REMOVED.0)
+        );
     }
 }
 

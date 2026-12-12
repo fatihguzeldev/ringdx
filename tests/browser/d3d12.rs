@@ -26,6 +26,17 @@ pub async fn run(renderer: &mut Renderer) -> Result<(), JsValue> {
             renderer.statistics().readbacks - before
         )));
     }
+    let before = renderer.statistics().readbacks;
+    let counted = ringdx::graphics::Renderer::supports_counted_occlusion(renderer);
+    let words = queries(renderer, &device, counted).await.map_err(js)?;
+    if words != [1, if counted { 64 } else { 1 }, 0, 9, 0, 9]
+        || renderer.statistics().readbacks != before + 1
+    {
+        return Err(js(format!(
+            "D3D12 occlusion and predication produced {words:?}, readbacks {}",
+            renderer.statistics().readbacks - before
+        )));
+    }
     for (shader, origin) in [
         (modern_shader_bytes::compute_fill_shader(), 7),
         (
@@ -320,4 +331,94 @@ async fn pitched_copy(renderer: &mut Renderer, device: &d3d12::Device) -> d3d12:
     queue.execute_command_lists(&[&list])?;
     device.submit(renderer)?;
     b.read_pixels(renderer).await
+}
+
+async fn queries(
+    renderer: &mut Renderer,
+    device: &d3d12::Device,
+    counted: bool,
+) -> d3d12::Result<Vec<u64>> {
+    use d3d12::{QueryHeapType, QueryType};
+    use ringdx::graphics::{
+        PixelFormat,
+        modern::{VertexAttribute, VertexFormat},
+        programmable::Assembly,
+    };
+    let target = device.create_render_target(8, 8, PixelFormat::Abgr8888, S::RENDER_TARGET)?;
+    let triangle = device.create_buffer(HeapType::Upload, 48, S::GENERIC_READ)?;
+    triangle.write(
+        0,
+        bytemuck::cast_slice(&[[-1f32, -1., 0., 1.], [-1., 3., 0., 1.], [3., -1., 0., 1.]]),
+    )?;
+    let pipeline = device.create_graphics_pipeline(
+        &modern_shader_bytes::position_only_vertex_shader(),
+        &modern_shader_bytes::color_target_pixel_shader([0., 1., 0., 1.]),
+        Assembly::Triangles,
+        &[VertexAttribute {
+            location: 0,
+            offset: 0,
+            format: VertexFormat::Float4,
+        }],
+    )?;
+    let source = device.create_buffer(HeapType::Upload, 24, S::GENERIC_READ)?;
+    source.write(0, bytemuck::cast_slice(&[9u64, 1 << 45, 0]))?;
+    let result = device.create_buffer(HeapType::Default, 16, S::COPY_DEST)?;
+    let readback = device.create_buffer(HeapType::Readback, 48, S::COPY_DEST)?;
+    let heap = device.create_query_heap(QueryHeapType::Occlusion, 2, 0)?;
+    let allocator = device.create_command_allocator(QueueType::Direct)?;
+    let mut list = device.create_command_list(0, &allocator)?;
+    list.set_render_target(&target);
+    list.set_vertex_buffer(&triangle, 0, 16);
+    list.set_graphics_pipeline(&pipeline);
+    let second = if counted {
+        QueryType::Occlusion
+    } else {
+        QueryType::BinaryOcclusion
+    };
+    for (i, kind) in [(0, QueryType::BinaryOcclusion), (1, second)] {
+        list.begin_query(&heap, kind, i);
+        list.draw_instanced(0..3, 0..1);
+        list.end_query(&heap, kind, i);
+        list.resolve_query_data(&heap, kind, i..i + 1, &result, 8 * i);
+    }
+    list.transition_buffer(&result, S::COPY_DEST, S::COPY_SOURCE, Transition::Full);
+    list.copy_buffer_region(&readback, 0, &result, 0, 16);
+    list.transition_buffer(
+        &result,
+        S::COPY_SOURCE,
+        S::INDIRECT_ARGUMENT,
+        Transition::Full,
+    );
+    // Overwrite the predicate itself on the passing branch. The second
+    // copy still uses the snapshot taken by SetPredication.
+    list.set_predication(Some(&result), 0, false);
+    list.transition_buffer(
+        &result,
+        S::INDIRECT_ARGUMENT,
+        S::COPY_DEST,
+        Transition::Full,
+    );
+    list.copy_buffer_region(&result, 0, &source, 16, 8);
+    list.copy_buffer_region(&readback, 24, &source, 0, 8);
+    list.set_predication(None, 0, false);
+    list.copy_buffer_region(&result, 8, &source, 8, 8);
+    list.transition_buffer(
+        &result,
+        S::COPY_DEST,
+        S::INDIRECT_ARGUMENT,
+        Transition::Full,
+    );
+    for (i, offset, skip_nonzero) in [(2, 0, false), (4, 8, true), (5, 8, false)] {
+        list.set_predication(Some(&result), offset, skip_nonzero);
+        list.copy_buffer_region(&readback, i * 8, &source, 0, 8);
+    }
+    list.close()?;
+    let queue = device.create_command_queue(QueueType::Direct, 0, 0)?;
+    queue.execute_command_lists(&[&list])?;
+    device.submit(renderer)?;
+    let bytes = readback.readback(renderer, 0, 48).await?;
+    Ok(bytes
+        .chunks_exact(8)
+        .map(|v| u64::from_le_bytes(v.try_into().unwrap()))
+        .collect())
 }

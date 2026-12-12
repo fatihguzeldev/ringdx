@@ -112,7 +112,9 @@ impl BlitCompletion {
             if let Some(task) = &registration {
                 task.lock().unwrap().clone_from(cx.waker());
             } else {
-                observers.waiters.retain(|e| e.strong_count() != 0);
+                if observers.waiters.len() == observers.waiters.capacity() {
+                    observers.waiters.retain(|e| e.strong_count() != 0);
+                }
                 let task = Arc::new(Mutex::new(cx.waker().clone()));
                 observers.waiters.push(Arc::downgrade(&task));
                 registration = Some(task);
@@ -184,5 +186,26 @@ mod tests {
         assert!(!gpu.is_complete());
         gpu.complete();
         assert_eq!(guest.0.load(Ordering::Acquire), 1);
+    }
+
+    #[test]
+    fn shared_marker_wakes_only_live_waiters_after_repeated_cancellation() {
+        let receipt = BlitCompletion::default();
+        let guest = Arc::new(Guest::default());
+        let waker = Waker::from(guest.clone());
+        let mut cx = Context::from_waker(&waker);
+        let mut live = Vec::new();
+        for i in 0..2048 {
+            let mut wait = Box::pin(receipt.wait());
+            assert!(wait.as_mut().poll(&mut cx).is_pending());
+            if i % 2 == 0 {
+                live.push(wait);
+            }
+        }
+        receipt.complete();
+        assert_eq!(guest.0.load(Ordering::Relaxed), 1024);
+        for mut wait in live {
+            assert!(wait.as_mut().poll(&mut cx).is_ready());
+        }
     }
 }

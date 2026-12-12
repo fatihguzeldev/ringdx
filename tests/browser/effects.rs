@@ -1,0 +1,85 @@
+#[wasm_bindgen]
+impl Probe {
+    pub async fn verify_effects(&mut self) -> Result<(), JsValue> {
+        use ringdx::{
+            direct2d::{
+                self as d2,
+                effects::{Input, Kind, Value},
+            },
+            direct3d11, dxgi,
+        };
+        let renderer = &mut self.renderer;
+        let dx = dxgi::Factory::new(vec![dxgi::AdapterDesc::new(203)]).map_err(js)?;
+        let d3 = direct3d11::Device::new(dx.enum_adapter(0).map_err(js)?, renderer);
+        let factory = d2::Factory::new(d2::FactoryType::SingleThreaded, [96.; 2]).map_err(js)?;
+        let d = factory
+            .create_device(d3.dxgi_device(), renderer)
+            .map_err(js)?;
+        let format = PixelFormat::Abgr8888;
+        let alpha = d2::AlphaMode::Premultiplied;
+        let size = [16; 2];
+        let image = d
+            .create_bitmap(size, format, alpha, [96.; 2], None)
+            .map_err(js)?;
+        let output = d
+            .create_bitmap(size, format, alpha, [96.; 2], None)
+            .map_err(js)?;
+        let mut target = d.create_render_target(&output).map_err(js)?;
+        let staging = d
+            .create_readback_bitmap(size, format, alpha, [96.; 2])
+            .map_err(js)?;
+        let saturation = d.create_effect(Kind::Saturation);
+        saturation.set_value(0, Value::Float(0.)).map_err(js)?;
+        saturation
+            .set_input(0, Some(&Input::Bitmap(image.clone())))
+            .map_err(js)?;
+        let opacity = d.create_effect(Kind::Opacity);
+        opacity.set_value(0, Value::Float(0.5)).map_err(js)?;
+        opacity
+            .set_input(0, Some(&Input::Effect(saturation)))
+            .map_err(js)?;
+        let blur = d.create_effect(Kind::GaussianBlur);
+        blur.set_value(0, Value::Float(1.)).map_err(js)?;
+        blur.set_input(0, Some(&Input::Effect(opacity)))
+            .map_err(js)?;
+        // Independent references: grayscale is 0.2126R+0.7152G+0.0722B.
+        for (frame, gray) in [27u8, 27, 91].into_iter().enumerate() {
+            if frame != 1 {
+                let color = if frame == 0 {
+                    [255, 0, 0, 255]
+                } else {
+                    [0, 255, 0, 255]
+                };
+                image
+                    .copy_from_memory([0, 0, 16, 16], &color.repeat(16 * 16), 64)
+                    .map_err(js)?;
+            }
+            target.begin_draw();
+            target.clear([0.; 4]);
+            target.push_axis_aligned_clip([4., 4., 12., 12.], d2::Antialias::Aliased);
+            target.draw_effect(&blur, [0.; 2], None, d2::Interpolation::Nearest);
+            target.pop_axis_aligned_clip();
+            target.end_draw(renderer).map_err(js)?;
+            staging
+                .copy_from_bitmap(renderer, [0, 0], &output, [0, 0, 16, 16])
+                .map_err(js)?;
+            let mapped = staging.map_read(renderer).await.map_err(js)?;
+            let pixels = mapped.read(<[u8]>::to_vec).map_err(js)?;
+            mapped.unmap();
+            for (i, rgba) in pixels.chunks_exact(4).enumerate() {
+                let (x, y) = (i % 16, i / 16);
+                let expected = if (4..12).contains(&x) && (4..12).contains(&y) {
+                    [gray, gray, gray, 128]
+                } else {
+                    [0; 4]
+                };
+                if rgba.iter().zip(expected).any(|(a, b)| a.abs_diff(b) > 1) {
+                    return Err(js(format!(
+                        "effect frame {frame} pixel {x},{y} expected {expected:?} got {rgba:?}"
+                    )));
+                }
+            }
+        }
+        Ok(())
+    }
+}

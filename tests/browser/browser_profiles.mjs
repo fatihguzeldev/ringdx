@@ -67,6 +67,7 @@ async function run() {
     await check("D3D12 indirect execution", () => candidate.verify_d3d12());
     await check("DXGI queue presentation and DXCore budget", () => candidate.verify_queue_present());
     const { fenceSamples, overlaySamples } = await check("Shared queues, D3D11On12 and Direct2D overlays", () => verifySharedQueues(candidate));
+    await check("Direct2D clipped effects and cache invalidation", () => candidate.verify_effects());
     const d3d9on12Samples = await check("D3D9On12 surface handoff", async () => {
       const raw = await candidate.verify_d3d9on12(() => performance.now());
       const samples = [];

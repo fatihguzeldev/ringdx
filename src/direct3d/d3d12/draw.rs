@@ -22,6 +22,7 @@ use crate::{
 use std::{ops::Range, rc::Rc};
 
 mod attachments;
+mod input;
 mod pipeline;
 mod streams;
 pub(crate) use pipeline::{Element, ShaderSet};
@@ -121,10 +122,8 @@ pub(super) enum Binding {
     Stream(u32, Option<streams::Target>),
     Viewport(Option<Viewport>),
     Scissor(Option<SignedRect>),
-    Vertex(Buffer, VertexStream),
-    Index(Buffer, IndexBuffer),
-    UnbindVertex,
-    UnbindIndex,
+    Vertex(u32, Option<(input::View, u32)>),
+    Index(Option<(input::View, IndexWidth)>),
 }
 
 pub(super) enum IndirectDraw<'a> {
@@ -173,20 +172,6 @@ impl CommandList {
         self.set_render_targets(std::slice::from_ref(target), None);
     }
 
-    fn vertex_offset(&self, buffer: &Buffer, offset: u32) -> Result<u32> {
-        if !self.graphics()
-            || !self.device().same_device(buffer.device())
-            || buffer.heap_type() == HeapType::Readback
-        {
-            return Err(Error::INVALID_ARGUMENT);
-        }
-        // The modern IA view runs from its byte offset to the end of the underlying storage.
-        if buffer.offset(buffer.size(), 0)? != buffer.memory().size() {
-            return Err(Error::UNSUPPORTED);
-        }
-        buffer.offset(offset, 1)
-    }
-
     pub(crate) fn viewport(&mut self, viewport: Option<Viewport>) {
         self.record(
             if self.kind() != QueueType::Direct
@@ -221,44 +206,6 @@ impl CommandList {
                 Ok(Command::Graphics(Binding::Scissor(scissor)))
             },
         );
-    }
-
-    pub(crate) fn unbind_input(&mut self, indexed: bool) {
-        self.record(Ok(Command::Graphics(if indexed {
-            Binding::UnbindIndex
-        } else {
-            Binding::UnbindVertex
-        })));
-    }
-
-    pub fn set_vertex_buffer(&mut self, buffer: &Buffer, offset: u32, stride: u32) {
-        self.record(self.vertex_offset(buffer, offset).and_then(|byte_offset| {
-            if stride > 2048 || !(byte_offset | stride).is_multiple_of(4) {
-                return Err(Error::INVALID_ARGUMENT);
-            }
-            let stream = VertexStream {
-                slot: 0,
-                data: BufferData::Device(buffer.memory().clone()),
-                byte_offset,
-                stride,
-                per_instance: false,
-            };
-            Ok(Command::Graphics(Binding::Vertex(buffer.clone(), stream)))
-        }));
-    }
-
-    pub fn set_index_buffer(&mut self, buffer: &Buffer, offset: u32, format: IndexWidth) {
-        self.record(self.vertex_offset(buffer, offset).and_then(|byte_offset| {
-            if !byte_offset.is_multiple_of(if format == IndexWidth::U16 { 2 } else { 4 }) {
-                return Err(Error::INVALID_ARGUMENT);
-            }
-            let indices = IndexBuffer {
-                data: BufferData::Device(buffer.memory().clone()),
-                byte_offset,
-                format,
-            };
-            Ok(Command::Graphics(Binding::Index(buffer.clone(), indices)))
-        }));
     }
 
     pub fn draw_instanced(&mut self, vertices: Range<u32>, instances: Range<u32>) {
@@ -310,8 +257,8 @@ pub(super) struct Graphics<'a> {
     blend: Option<[f32; 4]>,
     stencil: u8,
     streams: [Option<&'a streams::Target>; 4],
-    vertex: Option<(&'a Buffer, &'a VertexStream)>,
-    index: Option<(&'a Buffer, &'a IndexBuffer)>,
+    vertex: [Option<&'a (input::View, u32)>; 32],
+    index: Option<&'a (input::View, IndexWidth)>,
 }
 
 impl<'a> Graphics<'a> {
@@ -339,10 +286,8 @@ impl<'a> Graphics<'a> {
             Binding::Blend(factor) => self.blend = Some(*factor),
             Binding::Stencil(reference) => self.stencil = *reference,
             Binding::Stream(slot, target) => self.streams[*slot as usize] = target.as_ref(),
-            Binding::UnbindVertex => self.vertex = None,
-            Binding::UnbindIndex => self.index = None,
-            Binding::Vertex(buffer, stream) => self.vertex = Some((buffer, stream)),
-            Binding::Index(buffer, indices) => self.index = Some((buffer, indices)),
+            Binding::Vertex(slot, binding) => self.vertex[*slot as usize] = binding.as_ref(),
+            Binding::Index(binding) => self.index = binding.as_ref(),
         }
     }
 
@@ -380,15 +325,7 @@ impl<'a> Graphics<'a> {
                 }
             }
         }
-        if !pipeline.inputs().is_empty() {
-            let (buffer, _) = self.vertex.ok_or(Error::INVALID_ARGUMENT)?;
-            states.access_buffer(buffer, S::VERTEX_AND_CONSTANT_BUFFER)?;
-        }
-        if indexed {
-            let (buffer, _) = self.index.ok_or(Error::INVALID_ARGUMENT)?;
-            states.access_buffer(buffer, S::INDEX_BUFFER)?;
-        }
-        Ok(())
+        self.validate_inputs(pipeline, states, indexed)
     }
 
     pub fn encode(
@@ -439,7 +376,11 @@ impl<'a> Graphics<'a> {
         for (target, color) in targets.iter_mut().zip(self.targets) {
             *target = Some(&color.image);
         }
-        let streams = [self.vertex.map(|(_, v)| v.clone())];
+        let streams = self.vertex_streams(state, renderer)?;
+        let indices = args
+            .indexed
+            .then(|| self.index_stream(renderer))
+            .transpose()?;
         let stages = self
             .views
             .map_or([None; 5], |views| views.each_ref().map(Option::as_deref));
@@ -498,11 +439,7 @@ impl<'a> Graphics<'a> {
             pixel_storage_textures: stages[1]
                 .map_or(&[][..], |v| v.graphics_storage_textures.as_slice()),
             samplers: stages.map(|v| v.map_or(&[][..], |v| v.samplers.as_slice())),
-            indices: if args.indexed {
-                self.index.map(|(_, v)| v)
-            } else {
-                None
-            },
+            indices: indices.as_ref(),
             range: args.range.clone(),
             instances: args.instances.clone(),
             base_vertex: args.base_vertex,

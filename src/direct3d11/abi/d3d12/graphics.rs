@@ -20,16 +20,23 @@ fn elements(h: &impl Host, p: u64, n: u32) -> Result<Vec<api::Element>> {
     let stride = width + 24;
     let raw = memory::read_vec(h, p, n as usize * stride)?;
     let mut elements = Vec::with_capacity(n as usize);
-    let mut next = 0;
+    let mut next = [0u32; 32];
     for record in raw.chunks_exact(stride) {
         let word = |at| memory::at_u32(record, width + at);
-        if word(8) != 0 || word(16) != 0 || word(20) != 0 {
-            return Err(Error::UNSUPPORTED);
+        let slot = word(8) as usize;
+        if slot >= 32 || word(16) > 1 || word(16) == 0 && word(20) != 0 {
+            return Err(Error::INVALID_ARGUMENT);
         }
         let format =
             crate::graphics::modern::vertex_format_for_dxgi(word(4)).ok_or(Error::UNSUPPORTED)?;
-        let offset = if word(12) == u32::MAX { next } else { word(12) };
-        next = offset
+        let offset = if word(12) == u32::MAX {
+            next[slot]
+                .checked_next_multiple_of(format.bytes().min(4))
+                .ok_or(Error::INVALID_ARGUMENT)?
+        } else {
+            word(12)
+        };
+        next[slot] = offset
             .checked_add(format.bytes())
             .ok_or(Error::INVALID_ARGUMENT)?;
         let name = memory::at_pointer(h, record, 0);
@@ -235,39 +242,47 @@ pub(super) fn record(
                 list.set_stream_output(slot, &data, offset, size, &cursor, byte);
             }
         }
-        44 if a.u32(1) == 0 => {}
-        44 if a.u32(0) != 0 || a.u32(1) != 1 => return Err(Error::UNSUPPORTED),
         43 | 44 => {
-            let address = if slot == 43 { a[0] } else { a[2] };
-            if address == 0 {
-                list.unbind_input(slot == 43);
-                return Ok(());
-            }
-            let raw = memory::read::<16>(h, address)?;
-            let base = u64::from_le_bytes(raw[..8].try_into().unwrap());
-            let size = memory::at_u32(&raw, 8);
-            if base == 0 && size == 0 {
-                list.unbind_input(slot == 43);
-                return Ok(());
-            }
-            let (buffer, offset) = device.buffer_address(base)?;
-            // The renderer binds the remaining tail of the allocation.
-            if size > buffer.size() - offset {
+            let indexed = slot == 43;
+            let (start, count, ptr) = if indexed {
+                (0, 1, a[0])
+            } else {
+                (a.u32(0), a.u32(1), a[2])
+            };
+            if start > 32 || count > 32 - start {
                 return Err(Error::INVALID_ARGUMENT);
             }
-            if size < buffer.size() - offset {
-                return Err(Error::UNSUPPORTED);
+            if count == 0 {
+                return Ok(());
             }
-            let value = memory::at_u32(&raw, 12);
-            if slot == 43 {
-                let format = match value {
-                    42 => IndexWidth::U32,
-                    57 => IndexWidth::U16,
-                    _ => return Err(Error::INVALID_ARGUMENT),
-                };
-                list.set_index_buffer(&buffer, offset, format);
-            } else {
-                list.set_vertex_buffer(&buffer, offset, value);
+            if ptr == 0 && indexed {
+                list.unbind_index_buffer();
+                return Ok(());
+            }
+            let raw = memory::read_vec(h, ptr, count as usize * 16)?;
+            for (n, view) in (start..).zip(raw.chunks_exact(16)) {
+                let base = u64::from_le_bytes(view[..8].try_into().unwrap());
+                let size = memory::at_u32(view, 8);
+                if base == 0 && size == 0 {
+                    if indexed {
+                        list.unbind_index_buffer();
+                    } else {
+                        list.unbind_vertex_buffer(n);
+                    }
+                    continue;
+                }
+                let (buffer, offset) = device.buffer_address(base)?;
+                let value = memory::at_u32(view, 12);
+                if indexed {
+                    let format = match value {
+                        42 => IndexWidth::U32,
+                        57 => IndexWidth::U16,
+                        _ => return Err(Error::INVALID_ARGUMENT),
+                    };
+                    list.set_index_buffer_view(&buffer, offset, size, format);
+                } else {
+                    list.set_vertex_buffer_view(n, &buffer, offset, size, value);
+                }
             }
         }
         _ => return Err(Error::UNSUPPORTED),

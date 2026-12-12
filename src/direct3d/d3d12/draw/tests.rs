@@ -17,6 +17,10 @@ impl Renderer for Gpu {
         unreachable!()
     }
 
+    fn modern_vertex_streams(&self) -> u32 {
+        2
+    }
+
     fn modern_texture_support(&self, format: PixelFormat) -> TextureSupport {
         TextureSupport {
             texture_2d: true,
@@ -39,6 +43,7 @@ impl Renderer for Gpu {
     ) -> RenderResult {
         self.events
             .push(match (src.size(), start, dst.size(), at, size) {
+                (96, 0, 48, 0, 48) => "load vertices",
                 (128, 4, 8, 0, 4) => "load count",
                 (128, 16, 96, 0, 96) => "load data",
                 (96, 0, 128, 16, 96) => "store data",
@@ -51,6 +56,12 @@ impl Renderer for Gpu {
     fn draw_modern(&mut self, draw: &crate::graphics::modern::Draw<'_>) -> RenderResult {
         if let Some(geometry) = draw.geometry {
             assert!(draw.tessellation.is_some());
+            assert_eq!(draw.streams.iter().flatten().count(), 2);
+            assert_eq!(draw.streams[3].as_ref().unwrap().data.size(), 48);
+            let instance = draw.streams[31].as_ref().unwrap();
+            assert_eq!(instance.byte_offset, 48);
+            assert!(instance.per_instance);
+            assert_eq!(draw.pipeline.instance_step_rate(31), Some(2));
             assert!(draw.attachments().next().is_none() && !draw.raster_enabled);
             assert_eq!(
                 geometry.stream_outputs[0].as_ref().unwrap().memory.size(),
@@ -284,13 +295,13 @@ fn tessellated_geometry_capture_preserves_adjacent_gpu_words_without_rasterizing
                     ..Default::default()
                 },
                 InputTopology::Patch(0),
-                &[("POSITION", 0), ("COLOR", 16)].map(|(name, offset)| Element {
+                &[("POSITION", 3), ("COLOR", 31)].map(|(name, slot)| Element {
                     semantic: name.into(),
                     index: 0,
                     format: VertexFormat::Float4,
-                    offset,
-                    slot: 0,
-                    instance_step: None,
+                    offset: 0,
+                    slot,
+                    instance_step: (slot == 31).then_some(2),
                 }),
                 OutputState {
                     formats: Vec::new(),
@@ -318,7 +329,8 @@ fn tessellated_geometry_capture_preserves_adjacent_gpu_words_without_rasterizing
         let table = pso.create_table().unwrap();
         assert!(table.geometry().is_ok() && table.hull().is_ok() && table.domain().is_ok());
         list.set_graphics_table(&table);
-        list.set_vertex_buffer(&vb, 0, 32);
+        list.set_vertex_buffer_view(3, &vb, 0, 48, 16);
+        list.set_vertex_buffer_view(31, &vb, 48, 48, 16);
         list.set_stream_output(0, &out, 16, 96, &out, word);
         list.draw_instanced(0..3, 0..1);
         list.close().unwrap();
@@ -332,6 +344,7 @@ fn tessellated_geometry_capture_preserves_adjacent_gpu_words_without_rasterizing
             assert_eq!(
                 gpu.events,
                 [
+                    "load vertices",
                     "load count",
                     "load data",
                     "capture",

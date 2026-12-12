@@ -90,3 +90,4 @@ pub use realization::GeometryRealization;
 pub mod sprites;
 
 pub use target::{Command, CommandList, CommandSink, StreamError};
+pub mod ink;

@@ -428,3 +428,45 @@ fn split_barrier_cannot_be_ended_by_another_direct_queue() {
     device.submit(&mut gpu).unwrap();
     assert_eq!(target.state(), S::RENDER_TARGET);
 }
+
+#[test]
+fn unsupported_storage_aliases_fail_before_issuing_a_group_prefix() {
+    let (mut gpu, device, allocator) = setup();
+    let heap = device
+        .create_buffer_heap(HeapType::Default, 131072)
+        .unwrap();
+    let first = device
+        .create_placed_buffer(&heap, 0, 32, S::COMMON)
+        .unwrap();
+    let second = device
+        .create_placed_buffer(&heap, 65536, 32, S::COMMON)
+        .unwrap();
+    let other = device
+        .create_buffer(HeapType::Default, 32, S::COMMON)
+        .unwrap();
+    let table = device
+        .create_compute_pipeline(&dxbc::extended_uav_shader(false, &[0, 1], 10))
+        .unwrap()
+        .create_table()
+        .unwrap();
+    table.write_uav(0, Some((&first, 0..16))).unwrap();
+    table.write_uav(1, Some((&second, 0..16))).unwrap();
+    let signature = device
+        .create_command_signature(IndirectOperation::Dispatch, 16, 1)
+        .unwrap();
+    let mut list = device.create_command_list(1, &allocator).unwrap();
+    list.set_compute_table(&table);
+    list.dispatch([1; 3]);
+    list.execute_indirect(&signature, 2, &second, 0, Some((&other, 0)));
+    list.close().unwrap();
+    let execute = |gpu: &mut Gpu| {
+        Group::accept(&device, QueueType::Direct, 1, &[&list])
+            .unwrap()
+            .execute(gpu)
+    };
+    assert_eq!(execute(&mut gpu), Err(Error::UNSUPPORTED));
+    table.write_uav(1, None).unwrap();
+    assert_eq!(execute(&mut gpu), Err(Error::UNSUPPORTED));
+    assert!(gpu.dispatches.is_empty());
+    device.check_live().unwrap();
+}

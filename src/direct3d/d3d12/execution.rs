@@ -154,7 +154,7 @@ impl Command {
                     IndirectOperation::Dispatch => {
                         let compute = bindings.compute()?;
                         if let Some(span) = cmd.counted().filter(|s| s.records > 1) {
-                            compute.check_counted(span.stride)?;
+                            compute.check_counted(span)?;
                         }
                         compute.validate(states)
                     }

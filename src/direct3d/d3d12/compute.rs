@@ -261,6 +261,20 @@ impl CommandList {
 
 impl ComputeBindings {
     pub(super) fn validate<'a>(&'a self, states: &mut GroupStates<'a>) -> Result<()> {
+        // The renderer treats writable storage as exclusive across a dispatch,
+        // including nonoverlapping placed buffers on the same allocation.
+        for (slot, write) in self.writes.iter().enumerate() {
+            let Some(write) = write else { continue };
+            if self
+                .reads
+                .iter()
+                .chain(&self.writes[..slot])
+                .flatten()
+                .any(|other| other.buffer.id() == write.buffer.id())
+            {
+                return Err(Error::UNSUPPORTED);
+            }
+        }
         let views = self.pipeline.shader.storage_buffers();
         for (index, buffer) in self.resources.iter().enumerate() {
             let Some(buffer) = buffer else { continue };
@@ -274,8 +288,14 @@ impl ComputeBindings {
         Ok(())
     }
 
-    pub(super) fn check_counted(&self, stride: u32) -> Result<()> {
-        self.pipeline.counted.shader(stride)?;
+    pub(super) fn check_counted(&self, span: CountedIndirect<'_>) -> Result<()> {
+        if self.writes.iter().flatten().any(|write| {
+            let id = write.buffer.id();
+            id == span.source.id() || id == span.count.id()
+        }) {
+            return Err(Error::UNSUPPORTED);
+        }
+        self.pipeline.counted.shader(span.stride)?;
         Ok(())
     }
 

@@ -3,6 +3,7 @@ pub mod direct2d;
 pub mod direct3d;
 pub mod direct3d11;
 pub mod directdraw;
+pub mod directwrite;
 pub mod dxcore;
 pub mod dxgi;
 pub mod graphics;

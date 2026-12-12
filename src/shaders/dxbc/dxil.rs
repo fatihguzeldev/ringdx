@@ -113,9 +113,11 @@ mod tests {
             let pixel = parse(bytes, ShaderStage::Pixel);
             validate(Pipeline::link(&vertex, &pixel).unwrap().source());
         }
-        let texture = parse(fixture!("inputs.ps"), ShaderStage::Pixel);
         let uv = parse(fixture!("uv.vs"), ShaderStage::Vertex);
-        validate(Pipeline::link(&uv, &texture).unwrap().source());
+        for bytes in [fixture!("inputs.ps"), fixture!("linear.ps")] {
+            let texture = parse(bytes, ShaderStage::Pixel);
+            validate(Pipeline::link(&uv, &texture).unwrap().source());
+        }
         let (_, locations) = registers(fixture!("space.cs")).unwrap();
         assert_eq!(
             locations.location(crate::shaders::dxbc::BindingFile::Uav, 0),

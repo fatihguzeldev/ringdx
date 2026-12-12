@@ -128,9 +128,16 @@ impl Body {
                     float: name.ends_with("f32"),
                 }
             }
+            (7, "unary.f32", &[v]) if v.float(at)? => self.scalar(54 | 0x2000, args, true)?,
+            (46, "tertiary.f32", &[x, y, z]) if x.float(at)? && y.float(at)? && z.float(at)? => {
+                self.scalar(50, args, true)?
+            }
+            (35 | 36, "binary.f32", &[x, y]) if x.float(at)? && y.float(at)? => {
+                self.scalar(if op == 35 { 52 } else { 51 }, args, true)?
+            }
             (
-                60,
-                "sample.f32",
+                60 | 62,
+                "sample.f32" | "sampleLevel.f32",
                 &[
                     Handle {
                         class: 0,
@@ -149,15 +156,23 @@ impl Body {
                     Constant(0, false),
                     Constant(0, false),
                     Undef,
-                    Undef,
+                    lod,
                 ],
             ) => {
+                let (opcode, level) = match (op, name, lod) {
+                    (60, "sample.f32", Undef) => (69, &[][..]),
+                    (62, "sampleLevel.f32", v) if v.float(at)? => (72, std::slice::from_ref(&lod)),
+                    _ => return Err(bad()),
+                };
+                if !u.float(at)? || !v.float(at)? {
+                    return Err(bad());
+                }
                 let uv = self.temp()?;
                 self.instruction(54, &[0x0010_0012, uv], &[u])?;
                 self.instruction(54, &[0x0010_0022, uv], &[v])?;
                 let dst = self.temp()?;
                 self.instruction(
-                    69,
+                    opcode,
                     &[
                         0x0010_00f2,
                         dst,
@@ -170,7 +185,7 @@ impl Body {
                         sid,
                         s,
                     ],
-                    &[],
+                    level,
                 )?;
                 Vector {
                     index: dst,
@@ -306,6 +321,15 @@ impl Body {
                 }
                 let op = match (float, op) {
                     (true, 0) => 0,
+                    (true, 1) => {
+                        return self
+                            .scalar(
+                                50,
+                                &[args[1], Value::Constant((-1f32).to_bits(), true), args[0]],
+                                true,
+                            )
+                            .map(Some);
+                    }
                     (true, 2) => 56,
                     (true, 4) => 14,
                     (false, 0) => 30,

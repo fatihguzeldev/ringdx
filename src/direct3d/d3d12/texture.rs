@@ -19,7 +19,7 @@ pub(super) struct Color {
 #[derive(Clone)]
 pub struct Texture {
     pub(super) color: Rc<Color>,
-    lease: Option<dxgi::BackBuffer>,
+    pub(super) lease: Option<dxgi::BackBuffer>,
 }
 
 impl Device {
@@ -72,6 +72,17 @@ impl Device {
 }
 
 impl Texture {
+    pub(crate) fn native_owner(&self) -> (usize, std::rc::Weak<dyn std::any::Any>) {
+        match &self.lease {
+            Some(buffer) => buffer.native_owner(),
+            None => (0, Rc::<Color>::downgrade(&self.color)),
+        }
+    }
+
+    pub fn format(&self) -> PixelFormat {
+        self.color.image.format()
+    }
+
     pub fn state(&self) -> ResourceState {
         self.color.tracking.state()
     }

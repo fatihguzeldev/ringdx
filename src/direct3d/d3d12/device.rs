@@ -106,6 +106,16 @@ impl Devices {
 }
 
 impl Device {
+    /// The explicit queue subset can be bound by an embedding host. No complete
+    /// D3D12 hardware feature level has passed the admission matrix yet.
+    pub fn qualified_feature_level(_renderer: &impl Renderer) -> Option<u32> {
+        None
+    }
+
+    pub(crate) fn weak_native(&self) -> Weak<dyn std::any::Any> {
+        Rc::<State>::downgrade(&self.0)
+    }
+
     pub fn same_object(&self, other: &Self) -> bool {
         Rc::ptr_eq(&self.0, &other.0)
     }

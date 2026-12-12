@@ -22,6 +22,7 @@ struct Lane {
     id: u64,
     kind: QueueType,
     priority: i32,
+    node_mask: u32,
     records: RefCell<VecDeque<(u64, Record)>>,
     retirement: RefCell<Retirement>,
     dirty: Cell<bool>,
@@ -97,6 +98,7 @@ impl Device {
                 id: self.queues().next_ticket()?,
                 kind,
                 priority,
+                node_mask,
                 records: RefCell::default(),
                 retirement: RefCell::default(),
                 dirty: Cell::new(false),
@@ -111,6 +113,15 @@ impl CommandQueue {
     }
     pub fn kind(&self) -> QueueType {
         self.lane.kind
+    }
+    pub fn priority(&self) -> i32 {
+        self.lane.priority
+    }
+    pub fn node_mask(&self) -> u32 {
+        self.lane.node_mask
+    }
+    pub(crate) fn weak_native(&self) -> std::rc::Weak<dyn std::any::Any> {
+        Rc::<Lane>::downgrade(&self.lane)
     }
     pub fn same_object(&self, other: &Self) -> bool {
         Rc::ptr_eq(&self.lane, &other.lane)

@@ -186,3 +186,40 @@ fn out_of_budget_and_later_invalid_inputs_leave_no_partial_passes() {
     );
     assert!(gpu.frames.is_empty());
 }
+
+#[test]
+fn image_brush_uses_the_live_graph_but_snapshots_recorded_brush_properties() {
+    let (mut gpu, d, mut target) = setup();
+    let effect = d.create_effect(Kind::Opacity);
+    effect
+        .set_input(0, Some(&Input::Bitmap(bitmap(&d))))
+        .unwrap();
+    let brush = d
+        .create_image_brush(
+            Some(Input::Effect(effect)),
+            ImageBrushProperties {
+                source: [0., 0., 8., 8.],
+                extend: [1, 2],
+                interpolation: 1,
+            },
+        )
+        .unwrap();
+    target.begin_draw();
+    target.fill_rounded_rectangle([2., 3., 16., 17.], [2., 2.], &brush);
+    brush.set_opacity(0.25);
+    target.fill_rectangle([0., 0., 16., 16.], &brush);
+    target.end_draw(&mut gpu).unwrap();
+    let frame = gpu.frames.pop().unwrap();
+    assert_eq!(frame.quads.len(), 2);
+    assert_eq!(frame.quads[0].color, [1.; 4]);
+    assert_eq!(frame.quads[1].color, [0.25; 4]);
+    assert!(
+        frame
+            .spans
+            .iter()
+            .any(|s| s.filter.as_ref().is_some_and(|f| matches!(
+                f.stages[0],
+                crate::graphics::overlay::Filter::Border([1, 2])
+            )))
+    );
+}

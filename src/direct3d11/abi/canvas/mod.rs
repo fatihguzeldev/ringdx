@@ -112,6 +112,7 @@ impl Canvas {
             Self::Effect { .. } => I::D2dEffect,
             Self::Output { .. } => I::D2dImage,
             Self::Bitmap { .. } => I::D2dBitmap1,
+            Self::Brush { brush, .. } if brush.image_properties().is_some() => I::D2dImageBrush,
             Self::Brush { .. } => I::D2dSolidColorBrush,
             Self::Geometry { shape, .. } => shape.interface(),
             Self::Sink(_) => I::D2dGeometrySink,

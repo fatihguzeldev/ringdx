@@ -35,7 +35,7 @@ impl Process {
             I::D2dColorContext,
         )
     }
-    fn effect_input(&self, host: &impl Host, address: u64) -> Result<Input> {
+    pub(super) fn effect_input(&self, host: &impl Host, address: u64) -> Result<Input> {
         let value = self.canvas_value(host, address, I::D2dImage)?;
         Ok(match value.as_ref() {
             Canvas::Output { effect, .. } => Input::Effect(effect.clone()),
@@ -253,6 +253,31 @@ impl Process {
                     Canvas::Effect {
                         factory: target.device.factory()?.clone(),
                         effect,
+                    },
+                )
+            }
+            65 => {
+                let image = (a[0] != 0)
+                    .then(|| self.effect_input(host, a[0]))
+                    .transpose()?;
+                let [l, t, r, b, x, y, interpolation] = words(host, a[1])?;
+                let properties = d2::ImageBrushProperties {
+                    source: [l, t, r, b].map(f32::from_bits),
+                    extend: [x, y],
+                    interpolation,
+                };
+                let brush = ctx.device().create_image_brush(image, properties)?;
+                if a[2] != 0 {
+                    let [opacity, a, b, c, d, e, f] = floats(host, a[2])?;
+                    brush.set_opacity(opacity);
+                    brush.set_transform(d2::Matrix([a, b, c, d, e, f]));
+                }
+                self.canvas_output(
+                    host,
+                    a[3],
+                    Canvas::Brush {
+                        brush,
+                        factory: target.device.factory()?.clone(),
                     },
                 )
             }

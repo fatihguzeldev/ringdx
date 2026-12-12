@@ -345,6 +345,49 @@ impl Process {
                 12 => Ok(bitmap.options().into()),
                 _ => Err(NOT_IMPLEMENTED),
             },
+            Canvas::Brush { brush, factory } if slot >= 8 && brush.image_properties().is_some() => {
+                let mut props = brush.image_properties().unwrap();
+                match slot {
+                    8 => {
+                        brush.set_image(
+                            (a[0] != 0)
+                                .then(|| self.effect_input(host, a[0]))
+                                .transpose()?,
+                        )?;
+                        return Ok(0);
+                    }
+                    9 | 10 => props.extend[(slot - 9) as usize] = a.u32(0),
+                    11 => props.interpolation = a.u32(0),
+                    12 => props.source = floats(host, a[0])?,
+                    13 => {
+                        let image = brush.image().map(|i| {
+                            Object::Canvas(Rc::new(match i {
+                                d2::effects::Input::Bitmap(bitmap) => Canvas::Bitmap {
+                                    bitmap,
+                                    factory: factory.clone(),
+                                },
+                                d2::effects::Input::Effect(effect) => Canvas::Output {
+                                    effect,
+                                    factory: factory.clone(),
+                                },
+                            }))
+                        });
+                        return self.output_optional(host, a[0], image, I::D2dImage);
+                    }
+                    14 | 15 => return Ok(props.extend[(slot - 14) as usize].into()),
+                    16 => return Ok(props.interpolation.into()),
+                    17 => {
+                        return memory::bytes(
+                            host,
+                            a[0],
+                            props.source.map(f32::to_le_bytes).as_flattened(),
+                        );
+                    }
+                    _ => return Err(NOT_IMPLEMENTED),
+                }
+                brush.set_image_properties(props)?;
+                Ok(0)
+            }
             Canvas::Brush { brush, .. } => match slot {
                 4 => {
                     brush.set_opacity(f32::from_bits(a.u32(0)));
@@ -671,7 +714,7 @@ impl Process {
                 let view = self.surface_bitmap(host, a[0], &target.device, properties, options)?;
                 return self.canvas_reference(host, a[2], &view);
             }
-            59 | 63 | 70 | 71 | 83 | 87..=90 => {
+            59 | 63 | 65 | 70 | 71 | 83 | 87..=90 => {
                 return self.context_effect_call(host, target, slot, a);
             }
             68 => return Ok(format(a.u32(0)).is_ok().into()),

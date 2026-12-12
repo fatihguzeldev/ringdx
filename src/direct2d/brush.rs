@@ -1,5 +1,7 @@
 use super::*;
+mod image;
 use crate::graphics::{Image, PixelFormat};
+pub use image::ImageBrushProperties;
 pub type Color = [f32; 4];
 
 pub(super) fn premultiply([r, g, b, a]: Color, opacity: f32) -> Color {
@@ -46,6 +48,7 @@ fn sample(stops: &[GradientStop], t: f32) -> Color {
 #[derive(Clone)]
 enum Paint {
     Solid(Cell<Color>),
+    Image(Box<image::ImagePaint>),
     Linear(GradientStops, Point, Point),
 }
 #[derive(Clone)]
@@ -91,7 +94,9 @@ impl Brush {
         self.0.transform.get()
     }
     pub fn set_transform(&self, m: Matrix) {
-        self.0.transform.set(m);
+        if self.0.transform.replace(m) != m {
+            self.reset_graph();
+        }
     }
     pub fn set_color(&self, v: Color) -> Result<()> {
         let Paint::Solid(c) = &self.0.paint else {
@@ -110,6 +115,7 @@ impl Brush {
         self.device().validate(device)?;
         let opacity = self.opacity().clamp(0., 1.);
         match &self.0.paint {
+            Paint::Image(_) => Err(Error::UNSUPPORTED),
             Paint::Solid(c) => Ok(Ink::solid(premultiply(c.get(), opacity))),
             Paint::Linear(stops, start, end) => {
                 let m = self.transform();

@@ -294,6 +294,7 @@ impl Effect {
         offset: Point,
         source: Option<Rect>,
         interpolation: Interpolation,
+        shape: Option<(Rect, Point, f32)>,
     ) -> Result<()> {
         target.device().validate(self.device())?;
         let graph = &self.0.graph;
@@ -301,7 +302,7 @@ impl Effect {
         let mut areas = graph.areas(&order)?;
         let bounds = areas[&self.0.id].bounds;
         let original = source.unwrap_or(bounds);
-        let local = intersection(bounds, original);
+        let local = intersection(bounds, shape.map_or(original, |s| s.0));
         let shift = if source.is_some() {
             [offset[0] - original[0], offset[1] - original[1]]
         } else {
@@ -376,15 +377,16 @@ impl Effect {
             }
             output
         };
-        let coords = std::array::from_fn(|i| visible[i] - output.bounds[i % 2]);
+        let (rect, radii, opacity) = shape.unwrap_or((visible, [0.; 2], 1.));
+        let coords = std::array::from_fn(|i| rect[i] - output.bounds[i % 2]);
         target.emit(
-            visible,
-            [0.; 2],
+            rect,
+            radii,
             matrix,
             Ink {
                 source: Some(output.image),
                 mode: interpolation.paint(AlphaMode::Premultiplied),
-                color: [1.; 4],
+                color: [opacity.clamp(0., 1.); 4],
                 coords,
             },
             target.state.blend,
@@ -394,6 +396,25 @@ impl Effect {
 }
 
 impl RenderTarget {
+    pub(in super::super) fn fill_image_brush(
+        &mut self,
+        rect: Rect,
+        radii: Point,
+        brush: &Brush,
+    ) -> Result<()> {
+        self.device().validate(brush.device())?;
+        if let Some(effect) = brush.image_graph()? {
+            effect.schedule(
+                self,
+                [0.; 2],
+                None,
+                Interpolation::Linear,
+                Some((rect, radii, brush.opacity())),
+            )?;
+        }
+        Ok(())
+    }
+
     pub fn draw_effect(
         &mut self,
         effect: &Effect,
@@ -402,7 +423,7 @@ impl RenderTarget {
         interpolation: Interpolation,
     ) {
         if self.active()
-            && let Err(e) = effect.schedule(self, offset, source, interpolation)
+            && let Err(e) = effect.schedule(self, offset, source, interpolation, None)
         {
             self.fail(e);
         }

@@ -80,7 +80,7 @@ pub use resources::{AlphaMode, Bitmap, Device, MappedBitmap, ReadbackBitmap, Ren
 mod color;
 pub use color::{ColorContext, ColorSpace};
 mod brush;
-pub use brush::{Brush, Color, GradientStop, GradientStops};
+pub use brush::{Brush, Color, GradientStop, GradientStops, ImageBrushProperties};
 mod target;
 pub use target::{
     Antialias, DrawError, DrawResult, DrawingState, Interpolation, PrimitiveBlend, RenderTarget,

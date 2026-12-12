@@ -449,6 +449,12 @@ impl RenderTarget {
         if !self.active() {
             return;
         }
+        if brush.image_properties().is_some() {
+            if let Err(e) = self.fill_image_brush(rect, radii, brush) {
+                self.fail(e);
+            }
+            return;
+        }
         match brush.ink(self.device()) {
             Ok(ink) => self.emit(rect, radii, self.transform(), ink, self.state.blend),
             Err(e) => self.fail(e),

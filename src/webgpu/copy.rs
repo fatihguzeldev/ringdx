@@ -659,6 +659,9 @@ impl Renderer {
         } = layout.region;
         let full = left == 0 && top == 0 && right == image.width() && bottom == image.height();
         self.flush()?;
+        if super::blocks::supported(image.format()) {
+            return self.transfer_blocks(memory, image, layout, full);
+        }
         let resident = self.realize(image, layout.to_image && full)?;
         let texture = &resident.gpu.texture;
         if texture.format().block_copy_size(None) != Some(image.format().bytes_per_pixel()) {

@@ -243,6 +243,49 @@ impl Renderer {
             .insert(image.id(), (image.downgrade(), revision, surface));
     }
 
+    pub(super) fn transfer_blocks(
+        &mut self,
+        memory: &crate::graphics::modern::BufferMemory,
+        image: &Image,
+        layout: crate::graphics::BufferImageCopy,
+        full: bool,
+    ) -> Result<()> {
+        self.block_surfaces.prune();
+        let surface = self.tiled_block_surface(image, layout.to_image.then_some(full))?;
+        let buffer = self.realize_buffer_memory(memory)?;
+        let region = layout.region;
+        let format = image.format();
+        let mut raw = surface.raw.as_image_copy();
+        raw.origin.x = region.left / format.block_extent();
+        raw.origin.y = format.rows(region.top);
+        let extent = image::extent(
+            (region.right - region.left).div_ceil(format.block_extent()),
+            format.rows(region.bottom - region.top),
+        );
+        let linear = wgpu::TexelCopyBufferInfo {
+            buffer: &buffer,
+            layout: wgpu::TexelCopyBufferLayout {
+                offset: u64::from(layout.offset),
+                bytes_per_row: Some(layout.pitch),
+                rows_per_image: None,
+            },
+        };
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        if layout.to_image {
+            encoder.copy_buffer_to_texture(linear, raw, extent);
+            self.decode_integer_blocks(&mut encoder, &surface.raw, &surface.decoded, region)?;
+        } else {
+            encoder.copy_texture_to_buffer(raw, linear, extent);
+        }
+        self.queue.submit([encoder.finish()]);
+        if layout.to_image {
+            self.publish_tiled_block_destination(image, surface)
+        } else {
+            self.mark_buffer_memory_written(memory)
+        }
+        Ok(())
+    }
+
     pub(super) fn copy_block_rect(
         &mut self,
         (source, region): (&Image, Rect),

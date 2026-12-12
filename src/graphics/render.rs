@@ -11,30 +11,21 @@ pub struct BufferImageCopy {
 
 impl BufferImageCopy {
     pub fn byte_len(self, image: &Image) -> Option<u32> {
-        let Rect {
-            left,
-            top,
-            right,
-            bottom,
-        } = self.region;
-        let texel = image.format().bytes_per_pixel();
-        if left >= right
-            || top >= bottom
-            || right > image.width()
-            || bottom > image.height()
-            || image.sample_count() != 1
+        let region = image.region_layout(self.region).ok()?;
+        let block = image.format().block_bytes();
+        let row = u32::try_from(region.row_bytes).ok()?;
+        if image.sample_count() != 1
             || image.format().is_depth()
-            || texel == 0
-            || !self.offset.is_multiple_of(texel)
+            || block == 0
+            || !self.offset.is_multiple_of(block)
             || !self.pitch.is_multiple_of(256)
+            || self.pitch < row
         {
             return None;
         }
-        let row = (right - left).checked_mul(texel)?;
-        if row > self.pitch {
-            return None;
-        }
-        (bottom - top - 1).checked_mul(self.pitch)?.checked_add(row)
+        (region.rows as u32 - 1)
+            .checked_mul(self.pitch)?
+            .checked_add(row)
     }
 }
 

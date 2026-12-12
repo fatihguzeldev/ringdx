@@ -134,9 +134,8 @@ impl Session<'_> {
                     .map_err(|_| Error::NOT_AVAILABLE)?;
                 device.clone()
             } else {
-                d3d12::Device::qualified_feature_level(renderer).ok_or(Error::NOT_AVAILABLE)?;
                 self.devices
-                    .create(self.process, adapter, renderer)
+                    .create_qualified(self.process, adapter, renderer, 0xb000)
                     .map_err(construction_error)?
             };
             let queue = match &entry.queue {

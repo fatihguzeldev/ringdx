@@ -168,16 +168,19 @@ impl Process {
         if output != 0 {
             memory::validate_output(host, output, memory::pointer_bytes(host))?;
         }
-        if api::Device::qualified_feature_level(renderer).is_none_or(|level| level < minimum) {
-            return Err(Error::UNSUPPORTED);
-        }
         if output == 0 {
-            return Ok(1);
+            return if api::Device::qualified_feature_level(renderer)
+                .is_some_and(|level| level >= minimum)
+            {
+                Ok(1)
+            } else {
+                Err(Error::UNSUPPORTED)
+            };
         }
-        let device = self
-            .explicit
-            .devices
-            .create(self.process_id, adapter, renderer)?;
+        let device =
+            self.explicit
+                .devices
+                .create_qualified(self.process_id, adapter, renderer, minimum)?;
         self.output(
             host,
             output,

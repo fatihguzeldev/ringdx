@@ -83,9 +83,36 @@ impl Devices {
         adapter: dxgi::Adapter,
         renderer: &impl Renderer,
     ) -> Result<Device> {
+        self.bind(process, adapter, renderer, None)
+    }
+
+    pub(crate) fn create_qualified(
+        &self,
+        process: u64,
+        adapter: dxgi::Adapter,
+        renderer: &impl Renderer,
+        minimum: u32,
+    ) -> Result<Device> {
+        self.bind(process, adapter, renderer, Some(minimum))
+    }
+
+    fn bind(
+        &self,
+        process: u64,
+        adapter: dxgi::Adapter,
+        renderer: &impl Renderer,
+        minimum: Option<u32>,
+    ) -> Result<Device> {
         if process == 0 {
             return Err(Error::INVALID_ARGUMENT);
         }
+        let check = |q: &super::Qualification| {
+            if minimum.is_some_and(|m| q.feature_level().is_none_or(|level| level < m)) {
+                Err(Error::UNSUPPORTED)
+            } else {
+                Ok(())
+            }
+        };
         let key = (process, adapter.desc().luid);
         // Renderer methods can reenter the host. Finish them before singleton publication.
         let caps = Capabilities::query(renderer);
@@ -108,8 +135,10 @@ impl Devices {
             {
                 return Err(Error::INVALID_CALL);
             }
+            check(existing.qualification())?;
             return Ok(existing);
         }
+        check(&caps.qualification)?;
         device.set_process(process);
         entries.try_reserve(1).map_err(|_| Error::OUT_OF_MEMORY)?;
         let state = Rc::new(State {

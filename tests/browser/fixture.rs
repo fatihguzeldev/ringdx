@@ -46,6 +46,9 @@ mod browser {
     include!("browser_profiles.rs");
     include!("shared_fences.rs");
     include!("d3d11_4.rs");
+    mod d3d12 {
+        include!("d3d12.rs");
+    }
     include!("d3d10.rs");
     include!("modern_video_textures.rs");
     include!("mips_d3d11.rs");
@@ -185,6 +188,10 @@ mod browser {
     }
     #[wasm_bindgen]
     impl Probe {
+        pub async fn verify_d3d12(&mut self) -> Result<(), JsValue> {
+            d3d12::run(&mut self.renderer).await
+        }
+
         pub fn modern_d3d11_limits(&self) -> Vec<u32> {
             use ringdx::graphics::Renderer as _;
             let limits = self.renderer.device_limits();

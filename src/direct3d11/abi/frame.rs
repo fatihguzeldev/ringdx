@@ -4,7 +4,8 @@ use crate::{
     graphics::{PointerWidth, Renderer},
 };
 use std::{
-    future::poll_fn,
+    future::{Future, poll_fn},
+    pin::pin,
     rc::{Rc, Weak},
     task::Poll,
 };
@@ -40,10 +41,17 @@ pub struct Completion {
 }
 
 pub struct DeviceCallWait {
-    state: Weak<ThreadState>,
-    device: crate::dxgi::Device,
-    explicit: bool,
+    blocked: BlockedBy,
     ready: DeviceReadyCall,
+}
+
+enum BlockedBy {
+    Thread {
+        state: Weak<ThreadState>,
+        device: crate::dxgi::Device,
+        explicit: bool,
+    },
+    Queue(super::ImmediateContext, crate::graphics::BlitCompletion),
 }
 
 pub struct DeviceReadyCall {
@@ -54,20 +62,30 @@ pub struct DeviceReadyCall {
 
 impl DeviceCallWait {
     pub async fn wait(self) -> Result<DeviceReadyCall> {
+        let (state, device, explicit) = match self.blocked {
+            BlockedBy::Thread {
+                state,
+                device,
+                explicit,
+            } => (state, device, explicit),
+            BlockedBy::Queue(context, retired) => {
+                until_retired(context.wait_ready(), &retired).await?;
+                return Ok(self.ready);
+            }
+        };
         let waiter = Rc::new(ThreadWaiter::default());
-        let ready = self
-            .device
+        let ready = device
             .loss()
             .while_live(poll_fn(|context| -> Poll<Result<()>> {
-                let state = self.state.upgrade().ok_or(Error::DEVICE_REMOVED)?;
-                if !state.blocks(self.ready.thread, self.explicit) {
+                let state = state.upgrade().ok_or(Error::DEVICE_REMOVED)?;
+                if !state.blocks(self.ready.thread, explicit) {
                     return Poll::Ready(Ok(()));
                 }
                 state.register(&waiter, context.waker())?;
                 Poll::Pending
             }))
             .await
-            .map_err(|error| Error::from(self.device.render_error(error)))?;
+            .map_err(|error| Error::from(device.render_error(error)))?;
         ready?;
         Ok(self.ready)
     }
@@ -121,6 +139,43 @@ impl MethodFrame {
             signature,
             words,
         })
+    }
+}
+
+async fn until_retired(
+    work: impl Future<Output = Result<()>>,
+    retired: &crate::graphics::BlitCompletion,
+) -> Result<()> {
+    let mut work = pin!(work);
+    let mut stop = pin!(retired.wait());
+    poll_fn(|cx| {
+        if stop.as_mut().poll(cx).is_ready() {
+            Poll::Ready(Err(Error::DEVICE_REMOVED))
+        } else {
+            work.as_mut().poll(cx)
+        }
+    })
+    .await
+}
+
+pub struct FenceWaitFrame {
+    wait: Result<crate::graphics::fence::FenceWait>,
+    retired: crate::graphics::BlitCompletion,
+    frame: Frame,
+    signature: Signature,
+}
+
+impl FenceWaitFrame {
+    pub async fn wait(self) -> Result<Completion> {
+        let result = until_retired(
+            async {
+                self.wait?.wait().await?;
+                Ok(())
+            },
+            &self.retired,
+        )
+        .await;
+        self.signature.complete(self.frame, result.map(|_| 0))
     }
 }
 
@@ -356,27 +411,65 @@ impl Process {
         memory::span(host, address, memory::pointer_bytes(host))?;
         let reference = host.interface(address)?;
         let entry = self.entry(reference)?;
-        let Some((state, thread, explicit)) = entry.thread_lock(host, reference.interface, slot)
-        else {
+        let (blocked, thread) = if let Some((state, thread, explicit)) =
+            entry.thread_lock(host, reference.interface, slot)
+        {
+            let device = match &entry.object {
+                super::Object::Immediate(context) => context.device(),
+                object => object.d3d10_device().ok_or(super::NO_INTERFACE)?,
+            };
+            (
+                BlockedBy::Thread {
+                    state: Rc::downgrade(state),
+                    device: device.dxgi_device().clone(),
+                    explicit,
+                },
+                thread,
+            )
+        } else if let Some(context) = entry.object.dependent_queue(reference.interface, slot) {
+            (
+                BlockedBy::Queue(context, self.fences.retired.clone()),
+                host.guest_thread_id(),
+            )
+        } else {
             return Ok(None);
         };
         let call = MethodFrame::read(host, address, reference, slot, frame)?;
+        if matches!(blocked, BlockedBy::Queue(..))
+            && super::revision4::nonblocking(
+                reference.interface,
+                slot,
+                &call.words[1..usize::from(call.signature.args)],
+            )
+        {
+            return Ok(None);
+        }
         let ready = DeviceReadyCall {
             process: self.process_id,
             thread,
             call,
         };
-        Ok(Some(DeviceCallWait {
-            state: Rc::downgrade(state),
-            device: match &entry.object {
-                super::Object::Immediate(context) => context.device(),
-                object => object.d3d10_device().ok_or(super::NO_INTERFACE)?,
-            }
-            .dxgi_device()
-            .clone(),
-            explicit,
-            ready,
-        }))
+        Ok(Some(DeviceCallWait { blocked, ready }))
+    }
+
+    /// Detach a null-event SetEventOnCompletion from the renderer and process.
+    pub fn prepare_fence_wait(&self, host: &impl Host, frame: Frame) -> Result<FenceWaitFrame> {
+        let address = frame.receiver(host)?;
+        memory::span(host, address, memory::pointer_bytes(host))?;
+        let reference = host.interface(address)?;
+        let super::Object::Fence(fence) = self.object(reference)? else {
+            return Err(super::NO_INTERFACE);
+        };
+        let call = MethodFrame::read(host, address, reference, 9, frame)?;
+        if call.words[2] != 0 {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        Ok(FenceWaitFrame {
+            wait: fence.wait(call.words[1]),
+            retired: self.fences.retired.clone(),
+            frame,
+            signature: call.signature,
+        })
     }
 
     /// Decode AcquireNextFrame before the guest scheduler parks the calling thread.

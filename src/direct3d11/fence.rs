@@ -208,6 +208,13 @@ impl ImmediateQueue {
         }
     }
 
+    pub(super) fn blocked(&self) -> bool {
+        self.0
+            .borrow()
+            .as_ref()
+            .is_some_and(|gate| !gate.done.is_complete())
+    }
+
     pub(super) fn ready(&self) -> Result<()> {
         if let Some(gate) = self.0.borrow().as_ref() {
             if !gate.done.is_complete() {

@@ -51,7 +51,7 @@ mod uav;
 pub use frame::{
     Completion, DesktopAcquireFrame, DesktopAcquireReply, DeviceCallWait,
     DeviceCallWait as D3d10CallWait, DeviceReadyCall, DeviceReadyCall as D3d10ReadyCall, Export,
-    Frame, KeyedAcquireFrame, ReturnValue,
+    FenceWaitFrame, Frame, KeyedAcquireFrame, ReturnValue,
 };
 pub use interfaces::{ContextMethod, DeviceMethod, Interface, SwapChainMethod};
 
@@ -931,6 +931,15 @@ impl Process {
                     return self.private_data(host, reference, operation, args);
                 }
                 let object = entry.object.clone();
+                if let Some(context) = object.dependent_queue(reference.interface, slot) {
+                    if !revision4::nonblocking(reference.interface, slot, arguments) {
+                        context.wait_ready().await?;
+                    } else if matches!(object, Object::SwapChain(_))
+                        && arguments[1] as u32 & dxgi::PRESENT_TEST == 0
+                    {
+                        return Err(Error::WAS_STILL_DRAWING);
+                    }
+                }
                 let result = self
                     .invoke_method(host, renderer, reference, object, slot, args)
                     .await;

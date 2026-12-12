@@ -301,3 +301,100 @@ fn device5_and_context4_share_com_identity_and_full_width_fence_values() {
         assert_eq!(call!(context, 147, &[fence, 0]), Err(Error::DEVICE_REMOVED));
     }
 }
+
+#[test]
+fn parked_queue_work_and_null_event_wait_release_the_renderer_and_cancel_on_retire() {
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let mut host = Guest::new(width);
+        let factory = factory();
+        let mut process = Process::new(factory.clone());
+        let device = Device::new_for_process(
+            factory.enum_adapter(0).unwrap(),
+            &Backend,
+            process.process_id(),
+        )
+        .unwrap();
+        let fence = device.create_fence(0, 1).unwrap();
+        let handle = fence
+            .create_shared_handle(process.fence_broker(), crate::graphics::fence::GENERIC_ALL)
+            .unwrap();
+        let signal = process
+            .fence_broker()
+            .open(
+                handle.token(),
+                process.process_id(),
+                crate::graphics::fence::GENERIC_ALL,
+                device.dxgi_device().loss().clone(),
+                device.dxgi_device().adapter().desc().luid,
+            )
+            .unwrap();
+        let output = host.base + 64;
+        process
+            .output(
+                &mut host,
+                output,
+                Object::Immediate(device.immediate_context()),
+                Interface::DeviceContext4,
+            )
+            .unwrap();
+        let context = memory::pointer(&host, output).unwrap();
+        process
+            .output(&mut host, output, Object::Fence(fence), Interface::Fence)
+            .unwrap();
+        let fence = memory::pointer(&host, output).unwrap();
+        let high = (1u64 << 59) + 9;
+        let wait = wide_frame(&mut host, vec![context, fence, high], 2);
+        let enqueued = ready(process.invoke_frame(&mut host, &mut Backend, 148, wait)).unwrap();
+        assert_eq!(enqueued.value, ReturnValue::HResult(0));
+        let flush = frame(&mut host, 384, &[context], None);
+        let mut flush = pin!(
+            process
+                .prepare_device_call(&host, ContextMethod::Flush as u32, flush)
+                .unwrap()
+                .unwrap()
+                .wait()
+        );
+        let event = wide_frame(&mut host, vec![fence, high, 0], 1);
+        let mut parked = pin!(process.prepare_fence_wait(&host, event).unwrap().wait());
+        let mut cx = Context::from_waker(Waker::noop());
+        assert!(parked.as_mut().poll(&mut cx).is_pending());
+        assert!(flush.as_mut().poll(&mut cx).is_pending());
+        assert_eq!(
+            ready(process.invoke(&mut host, &mut Backend, fence, 8, &[])),
+            Ok(0)
+        );
+        assert_eq!(
+            ready(process.invoke(
+                &mut host,
+                &mut Backend,
+                context,
+                ContextMethod::GetType as u32,
+                &[]
+            )),
+            Ok(0)
+        );
+        signal.signal(high).unwrap();
+        signal.signal(0).unwrap();
+        let done = ready(parked).unwrap();
+        assert_eq!(done.value, ReturnValue::HResult(0));
+        assert_eq!(
+            done.x86_stack_argument_bytes,
+            if width == PointerWidth::Bits32 { 16 } else { 0 }
+        );
+        let work = ready(flush).unwrap();
+        assert_eq!(
+            ready(work.resume(&mut process, &mut host, &mut Backend))
+                .unwrap()
+                .value,
+            ReturnValue::Void
+        );
+        let mut canceled = pin!(process.prepare_fence_wait(&host, event).unwrap().wait());
+        assert!(canceled.as_mut().poll(&mut cx).is_pending());
+        process.retire(&mut host);
+        assert_eq!(
+            ready(canceled).unwrap().value,
+            ReturnValue::HResult(Error::DEVICE_REMOVED.0)
+        );
+        assert_eq!(signal.completed_value(), 0);
+    }
+}

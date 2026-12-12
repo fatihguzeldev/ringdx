@@ -6,7 +6,7 @@ use super::{
 use crate::{
     direct3d11::Fence,
     graphics::{
-        Renderer,
+        BlitCompletion, Renderer,
         fence::{FenceBroker, FenceHandle, FenceToken},
     },
 };
@@ -14,6 +14,7 @@ use std::collections::HashMap;
 
 #[derive(Default)]
 pub(super) struct SharedFences {
+    pub(super) retired: BlitCompletion,
     broker: FenceBroker,
     handles: HashMap<FenceToken, FenceHandle>,
 }
@@ -84,9 +85,7 @@ impl Process {
             _ => Err(NOT_IMPLEMENTED),
         }
     }
-}
 
-impl Process {
     pub(super) async fn fence_call(
         &mut self,
         host: &mut impl Host,
@@ -155,5 +154,56 @@ impl Process {
             _ => return Err(NOT_IMPLEMENTED),
         }
         Ok(0)
+    }
+}
+
+impl Drop for SharedFences {
+    fn drop(&mut self) {
+        self.retired.complete();
+    }
+}
+
+impl Object {
+    /// Bindings and queries about earlier work remain accessible while GPU commands wait.
+    pub(super) fn dependent_queue(
+        &self,
+        interface: Interface,
+        slot: u32,
+    ) -> Option<super::ImmediateContext> {
+        let context = match self {
+            Self::Immediate(context)
+                if context.1.queue.blocked()
+                    && matches!(slot,
+                        12..=15 | 20..=21 | 27..=28 | 34 | 37..=42 | 46..=55 | 57..=58 | 68 | 111
+                        | 115..=118 | 132..=139 | 141..=144
+                    ) =>
+            {
+                context.clone()
+            }
+            Self::SwapChain(chain)
+                if matches!(slot, 8 | 22) && interface.derives(Interface::DxgiSwapChain) =>
+            {
+                let chain = chain.try_borrow().ok()?;
+                if !chain.device().context_state().queue.blocked() {
+                    return None;
+                }
+                chain.device().immediate_context()
+            }
+            _ => return None,
+        };
+        Some(context)
+    }
+}
+
+pub(super) fn nonblocking(interface: Interface, slot: u32, arguments: &[u64]) -> bool {
+    if interface.derives(Interface::DxgiSwapChain) {
+        arguments.get(1).is_some_and(|flags| {
+            *flags as u32 & (crate::dxgi::PRESENT_TEST | crate::dxgi::PRESENT_DO_NOT_WAIT) != 0
+        })
+    } else {
+        slot == super::ContextMethod::Map as u32
+            && arguments
+                .get(3)
+                .is_some_and(|flags| *flags as u32 & 0x10_0000 != 0)
     }
 }

@@ -222,9 +222,15 @@ impl Batch {
         if self.groups.is_empty() {
             return Ok(());
         }
-        let marker = renderer
-            .blit_completion()
-            .map_err(|err| device.dxgi_device().render_error(err))?;
+        // After encoding, a missing retirement boundary cannot safely be retried
+        // or replaced by a marker for an earlier prefix.
+        let marker = renderer.blit_completion().map_err(|_| {
+            device
+                .dxgi_device()
+                .loss()
+                .report_reason(crate::graphics::DeviceLossReason::DriverInternal);
+            Error::DEVICE_REMOVED
+        })?;
         for lane in self.lanes.drain(..) {
             lane.dirty.set(false);
             lane.marker.replace(marker.clone());
@@ -285,10 +291,12 @@ impl Device {
             }
             Ok(())
         })();
-        let completed = batch.finish(self, renderer);
+        let completed = self
+            .check_live()
+            .and_then(|()| batch.finish(self, renderer));
         scheduler.submitting.set(false);
-        result.and(completed)?;
-        self.check_live()
+        self.check_live()?;
+        result.and(completed)
     }
 
     pub fn has_pending_work(&self) -> bool {

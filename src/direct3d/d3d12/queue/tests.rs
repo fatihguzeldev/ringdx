@@ -14,6 +14,7 @@ struct Probe {
     loss: DeviceLoss,
     colors: Vec<f32>,
     markers: Vec<BlitCompletion>,
+    refuse: bool,
 }
 
 impl Renderer for Probe {
@@ -28,6 +29,9 @@ impl Renderer for Probe {
         Ok(())
     }
     fn blit_completion(&mut self) -> std::result::Result<Option<BlitCompletion>, RenderError> {
+        if self.refuse {
+            return Err(RenderError::OutOfMemory);
+        }
         let marker = BlitCompletion::default();
         self.markers.push(marker.clone());
         Ok(Some(marker))
@@ -165,4 +169,25 @@ fn rejected_queues_and_satisfied_waits_do_not_touch_the_backend() {
     assert!(!device.has_pending_work());
     device.submit(&mut gpu).unwrap();
     assert!(gpu.markers.is_empty());
+}
+
+#[test]
+fn a_failed_marker_cannot_publish_a_later_signal_from_an_older_prefix() {
+    let (mut gpu, device, q) = setup();
+    let fence = device.create_fence(0, 0).unwrap();
+    clear(&q, 0.1);
+    device.submit(&mut gpu).unwrap();
+    let pending = fence.wait(9).unwrap();
+    clear(&q, 0.2);
+    q.signal(&fence, 9).unwrap();
+    q.signal(&fence, 10).unwrap();
+    gpu.refuse = true;
+    assert_eq!(device.submit(&mut gpu), Err(Error::DEVICE_REMOVED));
+    gpu.refuse = false;
+    gpu.markers[0].complete();
+    assert_eq!(device.submit(&mut gpu), Err(Error::DEVICE_REMOVED));
+    assert!(pending.result().unwrap().is_err());
+    assert_eq!(fence.completed_value(), u64::MAX);
+    assert!(!device.has_pending_work());
+    assert_eq!(gpu.markers.len(), 1);
 }

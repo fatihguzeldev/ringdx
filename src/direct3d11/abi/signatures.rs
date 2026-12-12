@@ -473,6 +473,9 @@ impl Interface {
                     ]
                 }
             }
+            Self::On12 => const { &[h(7), v(3), v(3)] },
+            Self::On12_1 => const { &[h(3)] },
+            Self::On12_2 => const { &[h(5), h(5)] },
             Self::Device5 => const { &[h(4), h(5).with_wide_argument(1)] },
             Self::DeviceContext4 => {
                 const { &[h(3).with_wide_argument(2), h(3).with_wide_argument(2)] }

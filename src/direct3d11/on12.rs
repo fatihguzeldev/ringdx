@@ -176,7 +176,7 @@ impl Wrapped {
         Ok(())
     }
 
-    fn acquire(&self) {
+    pub(super) fn acquire(&self) {
         if !self.active.replace(true) {
             self.resource.acquire(self.domain, self.input);
         }
@@ -260,6 +260,18 @@ impl Device {
         input: ResourceState,
         output: ResourceState,
     ) -> Result<Texture2D> {
+        let (wrapper, lease) = self.prepare_wrapped_texture(texture, flags, input, output)?;
+        lease.acquire();
+        Ok(wrapper)
+    }
+
+    pub(super) fn prepare_wrapped_texture(
+        &self,
+        texture: &d3d12::Texture,
+        flags: ResourceFlags,
+        input: ResourceState,
+        output: ResourceState,
+    ) -> Result<(Texture2D, Rc<Wrapped>)> {
         let bridge = self.bridge()?;
         if flags.cpu_access != 0
             || flags.misc != 0
@@ -283,8 +295,7 @@ impl Device {
             usage: TextureUsage::Default,
         };
         let wrapper = self.wrap_texture_2d(desc, texture.interop_image().clone(), lease.clone())?;
-        lease.acquire();
-        Ok(wrapper)
+        Ok((wrapper, lease))
     }
 
     pub fn create_wrapped_buffer(
@@ -294,6 +305,18 @@ impl Device {
         input: ResourceState,
         output: ResourceState,
     ) -> Result<Buffer> {
+        let (wrapper, lease) = self.prepare_wrapped_buffer(buffer, flags, input, output)?;
+        lease.acquire();
+        Ok(wrapper)
+    }
+
+    pub(super) fn prepare_wrapped_buffer(
+        &self,
+        buffer: &d3d12::Buffer,
+        flags: ResourceFlags,
+        input: ResourceState,
+        output: ResourceState,
+    ) -> Result<(Buffer, Rc<Wrapped>)> {
         const INDIRECT: u32 = 0x10;
         const RAW: u32 = 0x20;
         const STRUCTURED: u32 = 0x40;
@@ -326,8 +349,7 @@ impl Device {
             buffer.interop_memory()?.clone(),
             lease.clone(),
         )?;
-        lease.acquire();
-        Ok(wrapper)
+        Ok((wrapper, lease))
     }
 }
 
@@ -420,6 +442,15 @@ impl Device {
         texture: &Texture2D,
         queue: &CommandQueue,
     ) -> Result<d3d12::Texture> {
+        self.publish_unwrap(texture, queue, Ok)
+    }
+
+    pub(super) fn publish_unwrap<T>(
+        &self,
+        texture: &Texture2D,
+        queue: &CommandQueue,
+        publish: impl FnOnce(d3d12::Texture) -> Result<T>,
+    ) -> Result<T> {
         let bridge = self.bridge()?;
         let device = bridge.queues[0].device();
         if !texture.device.same_object(self)
@@ -465,8 +496,12 @@ impl Device {
         let Resource::Texture(native) = &lease.resource else {
             unreachable!()
         };
+        lease.resource.check_access()?;
+        let published = publish(native.clone())?;
+        // The lease is exclusively acquired, so its queue, state and resource
+        // generation cannot change while the host projects a new COM reference.
         lease.resource.checkout(queue)?;
-        Ok(native.clone())
+        Ok(published)
     }
 
     pub fn return_underlying_resource(

@@ -35,6 +35,7 @@ mod mapped_transfer;
 mod mapping;
 mod memory;
 mod monitor;
+mod on12;
 mod output_merger;
 mod private_data;
 mod queries;
@@ -425,6 +426,11 @@ impl Object {
     }
 
     fn vtable(&self, requested: Interface, revision10: Option<bool>) -> Option<Interface> {
+        if requested.derives(Interface::On12)
+            && matches!(self, Self::Device(device) if device.2.on12.is_some())
+        {
+            return Some(requested);
+        }
         if dxgi_13::supports(self, requested) {
             return Some(requested);
         }

@@ -298,6 +298,7 @@ pub enum Export {
     D3D10CreateDevice1,
     D3D10CreateDeviceAndSwapChain1,
     D3D12CreateDevice,
+    D3D11On12CreateDevice,
     D3D11CreateDevice,
     D3D11CreateDeviceAndSwapChain,
     DxCoreCreateAdapterFactory,
@@ -696,7 +697,7 @@ impl Process {
             Export::D3D10CreateDevice1 => 7,
             Export::D3D10CreateDeviceAndSwapChain1 => 9,
             Export::D3D12CreateDevice => 4,
-            Export::D3D11CreateDevice => 10,
+            Export::D3D11On12CreateDevice | Export::D3D11CreateDevice => 10,
             Export::D3D11CreateDeviceAndSwapChain => 12,
             Export::DxCoreCreateAdapterFactory
             | Export::CreateDxgiFactory
@@ -728,6 +729,9 @@ impl Process {
             }
             Export::D3D12CreateDevice => {
                 self.d3d12_create_device(host, renderer, words[..4].try_into().unwrap())
+            }
+            Export::D3D11On12CreateDevice => {
+                self.d3d11_on12_create_device(host, renderer, words[..10].try_into().unwrap())
             }
             Export::D3D11CreateDevice => self
                 .d3d11_create_device(host, renderer, words[..10].try_into().unwrap())

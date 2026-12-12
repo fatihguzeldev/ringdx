@@ -51,6 +51,9 @@ impl Process {
                 .await;
         }
         match object {
+            Object::Device(device) if reference.interface.derives(Interface::On12) => {
+                self.on12_call(host, &device, slot, args)
+            }
             Object::D3d12(value) => {
                 self.explicit_call(host, renderer, reference.id, value, slot, args)
                     .await

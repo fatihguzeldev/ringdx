@@ -10,6 +10,47 @@ use crate::{
 use std::{cell::RefCell, rc::Rc};
 
 impl Process {
+    pub(super) fn d3d11_on12_create_device(
+        &mut self,
+        host: &mut impl Host,
+        renderer: &impl Renderer,
+        args: [u64; 10],
+    ) -> Result<u64> {
+        let outputs = Outputs {
+            swap: 0,
+            device: args[7],
+            context: args[8],
+            level: args[9],
+        };
+        self.check_outputs(host, outputs)?;
+        if (args[2] == 0) != (args[3] as u32 == 0) || (args[4] == 0) != (args[5] as u32 == 0) {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        let Object::D3d12(super::d3d12::Object::Device(native)) =
+            self.get(host, args[0], Interface::Device12)?
+        else {
+            return Err(Error::INVALID_ARGUMENT);
+        };
+        let levels = feature_levels(host, args[2], args[3] as u32)?;
+        let queues = self.on12_queues(host, args[4], args[5] as u32)?;
+        let device = d3d11::create_device_on12(
+            self.current_device_factory(),
+            renderer,
+            &native,
+            args[1] as u32,
+            levels.as_deref(),
+            &queues,
+            args[6] as u32,
+        )?;
+        let created = CreatedDevice {
+            feature_level: device.feature_level().ok_or(Error::UNSUPPORTED)?,
+            immediate_context: (outputs.context != 0).then(|| device.immediate_context()),
+            device: (outputs.device != 0).then_some(device),
+        };
+        self.publish_created(host, outputs, created, None)?;
+        Ok(u64::from(outputs.device == 0 && outputs.context == 0))
+    }
+
     pub fn d3d11_create_device(
         &mut self,
         host: &mut impl Host,

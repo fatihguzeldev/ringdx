@@ -17,6 +17,13 @@ pub async fn run(renderer: &mut Renderer) -> Result<(), JsValue> {
         .create(1, adapter, renderer)
         .map_err(js)?;
     let before = renderer.statistics().readbacks;
+    let words = structured_counts(renderer, &device).await.map_err(js)?;
+    if words != [9, 42, 42, 0, 3, 77] || renderer.statistics().readbacks != before + 1 {
+        return Err(js(format!(
+            "D3D12 counter at offset 4096 produced {words:?}"
+        )));
+    }
+    let before = renderer.statistics().readbacks;
     let width = device.texture_limit().min(16_384);
     let sampled = sample_edge(renderer, &device, width, false)
         .await
@@ -123,6 +130,51 @@ impl d3d12::BufferLease for Readback {
         self.0.borrow_mut()[offset as usize..][..bytes.len()].copy_from_slice(bytes);
         Ok(())
     }
+}
+
+async fn structured_counts(
+    renderer: &mut Renderer,
+    device: &d3d12::Device,
+) -> d3d12::Result<Vec<u32>> {
+    let upload = device.create_buffer(HeapType::Upload, 12, S::GENERIC_READ)?;
+    upload.write(0, bytemuck::cast_slice(&[9u32, 1, 77]))?;
+    let storage = device.create_buffer(HeapType::Default, 4104, S::COMMON)?;
+    let result = device.create_buffer(HeapType::Readback, 24, S::COPY_DEST)?;
+    let pipeline = device
+        .create_compute_pipeline(&modern_shader_bytes::compute_counter_shader(true, false))?;
+    let table = pipeline.create_table()?;
+    table.write_uav_with_counter(0, (&storage, 0..16), (&storage, 4096))?;
+    let allocator = device.create_command_allocator(QueueType::Compute)?;
+    let mut list = device.create_command_list(0, &allocator)?;
+    list.copy_buffer_region(&storage, 0, &upload, 0, 4);
+    list.copy_buffer_region(&storage, 4096, &upload, 4, 8);
+    list.transition_buffer(
+        &storage,
+        S::COPY_DEST,
+        S::UNORDERED_ACCESS,
+        Transition::Full,
+    );
+    list.set_compute_table(&table);
+    list.dispatch([1; 3]);
+    list.uav_barrier(Some(&storage));
+    list.dispatch([1; 3]);
+    list.transition_buffer(
+        &storage,
+        S::UNORDERED_ACCESS,
+        S::COPY_SOURCE,
+        Transition::Full,
+    );
+    list.copy_buffer_region(&result, 0, &storage, 0, 16);
+    list.copy_buffer_region(&result, 16, &storage, 4096, 8);
+    list.close()?;
+    let queue = device.create_command_queue(QueueType::Compute, 0, 0)?;
+    queue.execute_command_lists(&[&list])?;
+    device.submit(renderer)?;
+    let bytes = result.readback(renderer, 0, 24).await?;
+    Ok(bytes
+        .chunks_exact(4)
+        .map(|b| u32::from_le_bytes(b.try_into().unwrap()))
+        .collect())
 }
 
 async fn compute(

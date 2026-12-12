@@ -834,3 +834,39 @@ fn committed_buffers_need_explicit_unordered_access_permission() {
     list.transition_buffer(&buffer, S::COMMON, S::UNORDERED_ACCESS, Transition::Full);
     assert_eq!(list.close(), Err(Error::INVALID_ARGUMENT));
 }
+
+#[test]
+fn structured_counter_ranges_are_validated_before_dispatch() {
+    let (mut gpu, device, allocator) = setup();
+    let output = device
+        .create_buffer(HeapType::Default, 4100, S::COMMON)
+        .unwrap();
+    let table = device
+        .create_compute_pipeline(&dxbc::compute_counter_shader(true, false))
+        .unwrap()
+        .create_table()
+        .unwrap();
+    let bind = |at| table.write_uav_with_counter(0, (&output, 0..16), (&output, at));
+    assert_eq!(
+        table.write_uav(0, Some((&output, 0..16))),
+        Err(Error::INVALID_ARGUMENT)
+    );
+    assert_eq!(bind(4), Err(Error::INVALID_ARGUMENT));
+    assert_eq!(bind(8192), Err(Error::INVALID_ARGUMENT));
+    let mut list = device.create_command_list(1, &allocator).unwrap();
+    list.set_compute_table(&table);
+    list.dispatch([1; 3]);
+    list.close().unwrap();
+    bind(0).unwrap();
+    let execute = |gpu: &mut Gpu| {
+        Group::accept(&device, QueueType::Direct, 1, &[&list])
+            .unwrap()
+            .execute(gpu)
+    };
+    assert_eq!(execute(&mut gpu), Err(Error::UNSUPPORTED));
+    assert!(gpu.dispatches.is_empty());
+    bind(4096).unwrap();
+    assert_eq!(bind(1), Err(Error::INVALID_ARGUMENT));
+    execute(&mut gpu).unwrap();
+    assert_eq!(gpu.dispatches, [(output.memory().id(), 0, 16)]);
+}

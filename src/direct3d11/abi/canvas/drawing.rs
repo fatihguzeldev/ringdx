@@ -5,7 +5,7 @@ use d2::{
     AlphaMode, Antialias, Bitmap, Brush, Interpolation, Matrix, PrimitiveBlend, TextAntialias,
 };
 
-pub(super) struct Target {
+pub(in super::super) struct Target {
     pub device: Rc<Canvas>,
     pub view: Option<Rc<Canvas>>,
     pub context: d2::RenderTarget,

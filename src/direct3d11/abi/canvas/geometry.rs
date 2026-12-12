@@ -4,7 +4,7 @@ use d2::{
     geometry::{Combine, FillMode, Geometry, GeometrySink, Relation, SegmentFlags},
 };
 
-pub(super) enum Shape {
+pub(in super::super) enum Shape {
     Rect([f32; 4]),
     Rounded([f32; 6]),
     Ellipse([f32; 4]),

@@ -8,6 +8,8 @@ use ringdx::{
 };
 use wasm_bindgen::JsValue;
 
+include!("nonuniform.rs");
+
 pub async fn run(renderer: &mut Renderer) -> Result<(), JsValue> {
     let adapter = Factory::new(vec![AdapterDesc::new(17)])
         .map_err(js)?
@@ -16,9 +18,12 @@ pub async fn run(renderer: &mut Renderer) -> Result<(), JsValue> {
     let device = Devices::default()
         .create(1, adapter, renderer)
         .map_err(js)?;
+    nonuniform(renderer, &device).await?;
     let before = renderer.statistics().readbacks;
     let words = structured_counts(renderer, &device).await.map_err(js)?;
-    if words != [9, 42, 42, 0, 3, 77] || renderer.statistics().readbacks != before + 1 {
+    if words != [9, 42, 42, 0, 3, 77, 26, 125, 125, u32::MAX]
+        || renderer.statistics().readbacks != before + 1
+    {
         return Err(js(format!(
             "D3D12 counter at offset 4096 produced {words:?}"
         )));
@@ -139,7 +144,17 @@ async fn structured_counts(
     let upload = device.create_buffer(HeapType::Upload, 12, S::GENERIC_READ)?;
     upload.write(0, bytemuck::cast_slice(&[9u32, 1, 77]))?;
     let storage = device.create_buffer(HeapType::Default, 4104, S::COMMON)?;
-    let result = device.create_buffer(HeapType::Readback, 24, S::COPY_DEST)?;
+    let result = device.create_buffer(HeapType::Readback, 40, S::COPY_DEST)?;
+    let transformed = device.create_buffer(HeapType::Default, 16, S::COMMON)?;
+    let transform = device
+        .create_compute_pipeline(include_bytes!("../support/dxil/transform.cs.dxil"))?
+        .create_table()?;
+    transform.write_srv(0, Some((&storage, 0..16)))?;
+    transform.write_uav(0, Some((&transformed, 0..16)))?;
+    let append = device
+        .create_compute_pipeline(include_bytes!("../support/dxil/append.cs.dxil"))?
+        .create_table()?;
+    append.write_uav_with_counter(0, (&storage, 0..16), (&storage, 4096))?;
     let pipeline = device
         .create_compute_pipeline(&modern_shader_bytes::compute_counter_shader(true, false))?;
     let table = pipeline.create_table()?;
@@ -157,6 +172,7 @@ async fn structured_counts(
     list.set_compute_table(&table);
     list.dispatch([1; 3]);
     list.uav_barrier(Some(&storage));
+    list.set_compute_table(&append);
     list.dispatch([1; 3]);
     list.transition_buffer(
         &storage,
@@ -166,11 +182,26 @@ async fn structured_counts(
     );
     list.copy_buffer_region(&result, 0, &storage, 0, 16);
     list.copy_buffer_region(&result, 16, &storage, 4096, 8);
+    list.transition_buffer(
+        &storage,
+        S::COPY_SOURCE,
+        S::NON_PIXEL_SHADER_RESOURCE,
+        Transition::Full,
+    );
+    list.set_compute_table(&transform);
+    list.dispatch([4, 1, 1]);
+    list.transition_buffer(
+        &transformed,
+        S::UNORDERED_ACCESS,
+        S::COPY_SOURCE,
+        Transition::Full,
+    );
+    list.copy_buffer_region(&result, 24, &transformed, 0, 16);
     list.close()?;
     let queue = device.create_command_queue(QueueType::Compute, 0, 0)?;
     queue.execute_command_lists(&[&list])?;
     device.submit(renderer)?;
-    let bytes = result.readback(renderer, 0, 24).await?;
+    let bytes = result.readback(renderer, 0, 40).await?;
     Ok(bytes
         .chunks_exact(4)
         .map(|b| u32::from_le_bytes(b.try_into().unwrap()))

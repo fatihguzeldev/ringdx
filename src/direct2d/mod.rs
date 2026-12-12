@@ -1,0 +1,69 @@
+//! Direct2D resource domains and drawing transactions. Guest memory, window
+//! handles and threading are managed by the host. All coordinates start in DIPs.
+use std::{cell::Cell, rc::Rc};
+
+mod matrix;
+pub use matrix::{Matrix, Point, Rect};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Error(pub u32);
+pub type Result<T> = std::result::Result<T, Error>;
+impl Error {
+    pub const INVALID_ARGUMENT: Self = Self(0x80070057);
+    pub const OUT_OF_MEMORY: Self = Self(0x8007000e);
+    pub const WRONG_STATE: Self = Self(0x88990001);
+    pub const UNSUPPORTED: Self = Self(0x88990003);
+    pub const RECREATE_TARGET: Self = Self(0x8899000c);
+    pub const WRONG_FACTORY: Self = Self(0x88990012);
+    pub const WRONG_RESOURCE_DOMAIN: Self = Self(0x88990015);
+    pub const PUSH_POP_UNBALANCED: Self = Self(0x88990016);
+    pub const UNSUPPORTED_PIXEL_FORMAT: Self = Self(0x88982f80);
+    pub const BITMAP_BOUND_AS_TARGET: Self = Self(0x88990025);
+    pub const INVALID_TARGET: Self = Self(0x88990024);
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FactoryType {
+    SingleThreaded,
+    MultiThreaded,
+}
+
+struct Domain {
+    kind: FactoryType,
+    dpi: Cell<Point>,
+}
+
+/// The host serializes calls for a multithreaded factory on its owning worker.
+#[derive(Clone)]
+pub struct Factory(Rc<Domain>);
+pub(crate) fn valid_dpi(dpi: Point) -> bool {
+    dpi.into_iter().all(|x| x.is_finite() && x > 0.)
+}
+
+impl Factory {
+    pub fn new(kind: FactoryType, dpi: Point) -> Result<Self> {
+        if !valid_dpi(dpi) {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        Ok(Self(Rc::new(Domain {
+            kind,
+            dpi: Cell::new(dpi),
+        })))
+    }
+    pub fn kind(&self) -> FactoryType {
+        self.0.kind
+    }
+    pub fn same_object(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.0, &other.0)
+    }
+    pub fn desktop_dpi(&self) -> Point {
+        self.0.dpi.get()
+    }
+    pub fn reload_system_metrics(&self, dpi: Point) -> Result<()> {
+        if !valid_dpi(dpi) {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        self.0.dpi.set(dpi);
+        Ok(())
+    }
+}

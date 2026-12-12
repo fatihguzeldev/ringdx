@@ -48,6 +48,7 @@ mod browser {
     include!("queue_present.rs");
     include!("d3d11_4.rs");
     include!("d3d11on12.rs");
+    include!("d3d9on12.rs");
     mod d3d12 {
         include!("d3d12.rs");
     }

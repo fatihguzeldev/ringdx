@@ -67,6 +67,15 @@ async function run() {
     await check("D3D12 indirect execution", () => candidate.verify_d3d12());
     await check("DXGI queue presentation and DXCore budget", () => candidate.verify_queue_present());
     const fenceSamples = await check("D3D11.4 and D3D12 shared queues", () => verifySharedQueues(candidate));
+    const d3d9on12Samples = await check("D3D9On12 surface handoff", async () => {
+      const raw = await candidate.verify_d3d9on12(() => performance.now());
+      const samples = [];
+      for (let i = 0; i < raw.length; i += 6) {
+        const [size, checkoutUsP95, returnUsP95, fenceWaitMs, frameMs, textureUploadBytes] = raw.slice(i, i + 6);
+        samples.push({ size, checkoutUsP95, returnUsP95, fenceWaitMs, frameMs, textureUploadBytes });
+      }
+      return samples;
+    });
     const on12Samples = await check("D3D11On12 wrapped resources", () =>
       [1000, 10000].map(iterations => {
         const [totalMs, p95Us, firstOverlayMs, warmOverlayMs] =
@@ -114,7 +123,7 @@ async function run() {
     return {
       browser,
       adapter: selectedAdapter,
-      features, limits, profiles, checks, fenceSamples, on12Samples, scenarios: [],
+      features, limits, profiles, checks, fenceSamples, on12Samples, d3d9on12Samples, scenarios: [],
     };
   } finally {
     candidate.free();

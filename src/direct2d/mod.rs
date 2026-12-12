@@ -87,3 +87,4 @@ mod text;
 pub use layout::TextEffects;
 mod realization;
 pub use realization::GeometryRealization;
+pub mod sprites;

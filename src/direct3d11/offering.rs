@@ -30,6 +30,14 @@ impl OfferPriority {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(u32)]
+pub enum ReclaimResult {
+    Ok = 0,
+    Discarded = 1,
+    NotCommitted = 2,
+}
+
 #[derive(Clone)]
 pub enum OfferResource {
     Buffer(Buffer),
@@ -108,6 +116,13 @@ impl Backing {
         match self {
             Self::Buffer(buffer) => buffer.memory.set_offered(state),
             Self::Images(images) => images.iter().for_each(|image| image.set_offered(state)),
+        }
+    }
+
+    fn decommit(&self) {
+        match self {
+            Self::Buffer(buffer) => buffer.memory.set_charge(None),
+            Self::Images(images) => images.iter().for_each(|image| image.set_charge(None)),
         }
     }
 
@@ -218,7 +233,8 @@ struct Offer {
     retirement: Option<BlitCompletion>,
     priority: OfferPriority,
     order: u64,
-    discarded: bool,
+    result: ReclaimResult,
+    allow_decommit: bool,
     transitioning: bool,
 }
 
@@ -229,6 +245,7 @@ impl Offers {
         renderer: &mut impl Renderer,
         resources: &[OfferResource],
         priority: OfferPriority,
+        allow_decommit: bool,
     ) -> Result<()> {
         device.dxgi_device().check_renderer(renderer)?;
         if resources.is_empty() {
@@ -270,7 +287,8 @@ impl Offers {
                     retirement: retirement.clone(),
                     priority,
                     order,
-                    discarded: false,
+                    result: ReclaimResult::Ok,
+                    allow_decommit,
                     transitioning: false,
                 },
             );
@@ -317,7 +335,7 @@ impl Offers {
             if requested.iter().any(|(prior, _, _)| *prior == id) {
                 return Err(Error::INVALID_ARGUMENT);
             }
-            requested.push((id, backing, offer.discarded));
+            requested.push((id, backing, offer.result));
         }
         for (id, _, _) in &requested {
             records.get_mut(id).unwrap().transitioning = true;
@@ -386,7 +404,12 @@ impl Offers {
             offer.transitioning = false;
             if let Some(released) = result? {
                 bytes = bytes.saturating_add(released);
-                offer.discarded = true;
+                offer.result = if offer.allow_decommit {
+                    backing.decommit();
+                    ReclaimResult::NotCommitted
+                } else {
+                    ReclaimResult::Discarded
+                };
             }
         }
         Ok(bytes)
@@ -395,7 +418,7 @@ impl Offers {
 
 impl Offer {
     fn can_discard(&self) -> bool {
-        !self.discarded
+        self.result == ReclaimResult::Ok
             && !self.transitioning
             && self
                 .retirement
@@ -412,7 +435,22 @@ impl super::SharedTextures {
         resources: &[OfferResource],
         priority: OfferPriority,
     ) -> Result<()> {
-        self.offers.offer(device, renderer, resources, priority)
+        self.offer_resources1(device, renderer, resources, priority, 0)
+    }
+
+    pub fn offer_resources1(
+        &self,
+        device: &Device,
+        renderer: &mut impl Renderer,
+        resources: &[OfferResource],
+        priority: OfferPriority,
+        flags: u32,
+    ) -> Result<()> {
+        if flags > 1 {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        self.offers
+            .offer(device, renderer, resources, priority, flags == 1)
     }
 
     pub fn discard_offered_resources(
@@ -429,12 +467,35 @@ impl super::SharedTextures {
         renderer: &mut impl Renderer,
         resources: &[OfferResource],
     ) -> Result<Vec<bool>> {
+        self.reclaim(device, renderer, resources, |value| {
+            value != ReclaimResult::Ok
+        })
+        .await
+    }
+
+    pub async fn reclaim_resources1(
+        &self,
+        device: &Device,
+        renderer: &mut impl Renderer,
+        resources: &[OfferResource],
+    ) -> Result<Vec<ReclaimResult>> {
+        self.reclaim(device, renderer, resources, std::convert::identity)
+            .await
+    }
+
+    async fn reclaim<T>(
+        &self,
+        device: &Device,
+        renderer: &mut impl Renderer,
+        resources: &[OfferResource],
+        project: impl Fn(ReclaimResult) -> T,
+    ) -> Result<Vec<T>> {
         let reclaim = self.offers.prepare_reclaim(device, resources)?;
         let mut result = Vec::new();
         result
             .try_reserve_exact(resources.len())
             .map_err(|_| Error::OUT_OF_MEMORY)?;
-        result.extend(reclaim.discarded());
+        result.extend(reclaim.results().map(project));
         reclaim.restore(device, renderer).await?;
         reclaim.commit();
         Ok(result)
@@ -443,15 +504,15 @@ impl super::SharedTextures {
 
 pub(super) struct Reclaim<'a> {
     offers: &'a Offers,
-    requested: Vec<(Id, Backing, bool)>,
+    requested: Vec<(Id, Backing, ReclaimResult)>,
     committed: bool,
 }
 
 impl Reclaim<'_> {
     pub async fn restore(&self, device: &Device, renderer: &mut impl Renderer) -> Result<()> {
         device.dxgi_device().check_renderer(renderer)?;
-        for (_, backing, discarded) in &self.requested {
-            if *discarded {
+        for (_, backing, result) in &self.requested {
+            if *result == ReclaimResult::Discarded {
                 backing
                     .restore(renderer)
                     .await
@@ -462,15 +523,18 @@ impl Reclaim<'_> {
         Ok(())
     }
 
-    pub fn discarded(&self) -> impl Iterator<Item = bool> + '_ {
-        self.requested.iter().map(|(_, _, discarded)| *discarded)
+    pub fn results(&self) -> impl Iterator<Item = ReclaimResult> + '_ {
+        self.requested.iter().map(|(_, _, result)| *result)
     }
 
     pub fn commit(mut self) {
         let mut records = self.offers.records.borrow_mut();
-        for (id, backing, _) in &self.requested {
+        for (id, backing, result) in &self.requested {
             records.remove(id);
-            backing.set_offered(false);
+            // The old identity must remain unavailable to every alias after decommit.
+            if *result != ReclaimResult::NotCommitted {
+                backing.set_offered(false);
+            }
         }
         self.committed = true;
     }

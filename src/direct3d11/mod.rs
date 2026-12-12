@@ -30,7 +30,7 @@ pub mod creation;
 mod features;
 mod geometry;
 mod offering;
-pub use offering::{OfferPriority, OfferResource};
+pub use offering::{OfferPriority, OfferResource, ReclaimResult};
 pub mod queries;
 mod removal;
 mod resources;

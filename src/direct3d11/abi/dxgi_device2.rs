@@ -29,23 +29,34 @@ impl Process {
         args: Arguments<'_>,
     ) -> Result<u64> {
         match slot {
-            14 | 15 => {
-                args.count(3)?;
+            14 | 15 | 18 | 19 => {
+                args.count(if slot == 18 { 4 } else { 3 })?;
                 let count = args.u32(0) as usize;
                 if count == 0 {
                     return Err(Error::INVALID_ARGUMENT);
                 }
                 let resources = self.offer_array(host, count, args[1])?;
-                if slot == 14 {
+                if matches!(slot, 14 | 18) {
                     let priority =
                         OfferPriority::from_raw(args.u32(2)).ok_or(Error::INVALID_ARGUMENT)?;
-                    self.shared_textures
-                        .offer_resources(device, renderer, &resources, priority)?;
+                    self.shared_textures.offer_resources1(
+                        device,
+                        renderer,
+                        &resources,
+                        priority,
+                        if slot == 18 { args.u32(3) } else { 0 },
+                    )?;
                 } else {
                     let size = count.checked_mul(4).ok_or(Error::INVALID_ARGUMENT)?;
                     let mut bytes = Vec::new();
                     if args[2] != 0 {
                         memory::validate_output(host, args[2], size)?;
+                        let input_end =
+                            u128::from(args[1]) + (count * memory::pointer_bytes(host)) as u128;
+                        let output_end = u128::from(args[2]) + size as u128;
+                        if u128::from(args[1]) < output_end && u128::from(args[2]) < input_end {
+                            return Err(Error::INVALID_ARGUMENT);
+                        }
                         bytes
                             .try_reserve_exact(size)
                             .map_err(|_| Error::OUT_OF_MEMORY)?;
@@ -56,8 +67,13 @@ impl Process {
                         .prepare_reclaim(device, &resources)?;
                     reclaim.restore(device, renderer).await?;
                     if args[2] != 0 {
-                        for discarded in reclaim.discarded() {
-                            bytes.extend_from_slice(&u32::from(discarded).to_le_bytes());
+                        for result in reclaim.results() {
+                            let raw = if slot == 19 {
+                                result as u32
+                            } else {
+                                u32::from(result != crate::direct3d11::ReclaimResult::Ok)
+                            };
+                            bytes.extend_from_slice(&raw.to_le_bytes());
                         }
                         memory::bytes(host, args[2], &bytes)?;
                     }

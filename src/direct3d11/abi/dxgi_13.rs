@@ -14,12 +14,13 @@ pub(super) fn supports(object: &Object, requested: Interface) -> bool {
         (
             Object::Factory(_),
             Interface::DxgiFactory3 | Interface::DxgiFactoryMedia
-        ) | (Object::Device(_), Interface::DxgiDevice3)
-            | (
-                Object::SwapChain(_),
-                Interface::DxgiSwapChain2 | Interface::DxgiSwapChainMedia
-            )
-            | (Object::DecodeSwapChain(_), Interface::DxgiSwapChainMedia)
+        ) | (
+            Object::Device(_),
+            Interface::DxgiDevice3 | Interface::DxgiDevice4
+        ) | (
+            Object::SwapChain(_),
+            Interface::DxgiSwapChain2 | Interface::DxgiSwapChainMedia
+        ) | (Object::DecodeSwapChain(_), Interface::DxgiSwapChainMedia)
             | (
                 Object::Monitor(_),
                 Interface::DxgiOutput2 | Interface::DxgiOutput3
@@ -30,7 +31,7 @@ pub(super) fn supports(object: &Object, requested: Interface) -> bool {
 pub(super) fn handles(interface: Interface, slot: u32) -> bool {
     match interface {
         Interface::DxgiFactory3 => slot == 25,
-        Interface::DxgiDevice3 => slot == 17,
+        Interface::DxgiDevice3 | Interface::DxgiDevice4 => slot >= 17,
         Interface::DxgiSwapChain2 => slot >= 29,
         Interface::DxgiOutput2 | Interface::DxgiOutput3 => slot >= 23,
         Interface::DxgiFactoryMedia
@@ -134,6 +135,10 @@ impl Process {
             }
             Object::Factory(factory) if interface == Interface::DxgiFactoryMedia => {
                 self.create_decode_swap_chain(host, renderer, &factory, args)
+            }
+            Object::Device(device) if slot >= 18 => {
+                self.dxgi_device2_call(host, renderer, &device, slot, args)
+                    .await
             }
             Object::Device(device) => {
                 args.count(0)?;

@@ -364,3 +364,59 @@ fn budget_charges_shared_mips_once_until_the_last_view_is_released() {
     drop(view);
     assert_eq!(usage(), 0);
 }
+
+#[test]
+fn decommit_retires_the_charge_and_never_reactivates_the_identity() {
+    let mut renderer = Backend::default();
+    let device = device(&renderer);
+    let registry = super::super::SharedTextures::default();
+    let buffers = std::array::from_fn::<_, 3, _>(|_| buffer(&device, BufferUsage::Default));
+    let resources = buffers.clone().map(OfferResource::Buffer);
+    let offer = |renderer: &mut Backend, index, flags| {
+        registry.offer_resources1(
+            &device,
+            renderer,
+            &resources[index..=index],
+            OfferPriority::Low,
+            flags,
+        )
+    };
+    assert_eq!(offer(&mut renderer, 0, 2), Err(Error::INVALID_ARGUMENT));
+    offer(&mut renderer, 0, 0).unwrap();
+    offer(&mut renderer, 1, 1).unwrap();
+    offer(&mut renderer, 2, 1).unwrap();
+    assert_eq!(
+        registry.discard_offered_resources(&mut renderer, 17),
+        Ok(32)
+    );
+    assert_eq!(
+        device
+            .dxgi_device()
+            .adapter()
+            .query_video_memory_info(0, 0, 0)
+            .unwrap()
+            .current_usage,
+        32
+    );
+    assert_eq!(
+        ready(registry.reclaim_resources1(&device, &mut renderer, &resources)).unwrap(),
+        [
+            ReclaimResult::Discarded,
+            ReclaimResult::NotCommitted,
+            ReclaimResult::Ok
+        ]
+    );
+    assert_eq!(offer(&mut renderer, 1, 1), Err(Error::INVALID_ARGUMENT));
+    assert_eq!(
+        ready(registry.reclaim_resources1(&device, &mut renderer, &resources[1..=1])),
+        Err(Error::INVALID_ARGUMENT)
+    );
+    let context = device.immediate_context();
+    assert_eq!(
+        context.set_vertex_buffer(0, Some(&buffers[1]), 4, 0),
+        Err(Error::INVALID_CALL)
+    );
+    context
+        .set_vertex_buffer(0, Some(&buffers[0]), 4, 0)
+        .unwrap();
+}

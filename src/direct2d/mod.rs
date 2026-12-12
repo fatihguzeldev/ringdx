@@ -70,13 +70,13 @@ impl Factory {
 }
 
 mod resources;
-pub use resources::{AlphaMode, Bitmap, Device};
+pub use resources::{AlphaMode, Bitmap, Device, RenderingPriority};
 mod brush;
 pub use brush::{Brush, Color, GradientStop, GradientStops};
 mod target;
 pub use target::{
     Antialias, DrawError, DrawResult, DrawingState, Interpolation, PrimitiveBlend, RenderTarget,
-    StateBlock,
+    StateBlock, TextAntialias,
 };
 
 mod layout;
@@ -85,3 +85,5 @@ mod shapes;
 mod tests;
 mod text;
 pub use layout::TextEffects;
+mod realization;
+pub use realization::GeometryRealization;

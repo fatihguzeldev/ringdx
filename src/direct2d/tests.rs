@@ -304,3 +304,35 @@ fn pending_bitmap_reads_hold_their_source_until_submission_or_drop() {
     drop(t);
     write().unwrap();
 }
+
+#[test]
+fn realizations_keep_the_original_mesh_after_geometry_release() {
+    let (mut gpu, d, mut t) = setup();
+    let geometry = d
+        .factory()
+        .create_ellipse_geometry([10., 10.], [5., 7.])
+        .unwrap();
+    assert!(matches!(
+        d.create_filled_geometry_realization(&geometry, 0.),
+        Err(Error::INVALID_ARGUMENT)
+    ));
+    let g = d
+        .create_filled_geometry_realization(&geometry, 0.1)
+        .unwrap();
+    assert!(
+        g.mesh()
+            .same_object(&geometry.tessellate(0.1, None).unwrap())
+    );
+    d.set_rendering_priority(RenderingPriority::Low);
+    assert_eq!(t.device().rendering_priority(), RenderingPriority::Low);
+    drop(geometry);
+    t.begin_draw();
+    let brush = d.create_solid_color_brush([1.; 4]);
+    for _ in 0..500 {
+        t.draw_geometry_realization(&g, &brush);
+    }
+    drop(g);
+    t.end_draw(&mut gpu).unwrap();
+    assert_eq!(gpu.frames[0].spans.len(), 1);
+    assert_eq!(gpu.frames[0].quads.len(), 500);
+}

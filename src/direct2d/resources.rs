@@ -29,7 +29,15 @@ impl From<RenderError> for Error {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum RenderingPriority {
+    #[default]
+    Normal,
+    Low,
+}
+
 struct Resources {
+    priority: Cell<RenderingPriority>,
     factory: Factory,
     device: dxgi::Device,
     limit: u32,
@@ -46,6 +54,7 @@ impl Factory {
             .check_renderer(renderer)
             .map_err(|_| Error::RECREATE_TARGET)?;
         Ok(Device(Rc::new(Resources {
+            priority: Cell::default(),
             factory: self.clone(),
             device: device.clone(),
             limit: renderer.device_limits().texture_2d,
@@ -55,6 +64,12 @@ impl Factory {
     }
 }
 impl Device {
+    pub fn rendering_priority(&self) -> RenderingPriority {
+        self.0.priority.get()
+    }
+    pub fn set_rendering_priority(&self, priority: RenderingPriority) {
+        self.0.priority.set(priority);
+    }
     pub fn factory(&self) -> &Factory {
         &self.0.factory
     }

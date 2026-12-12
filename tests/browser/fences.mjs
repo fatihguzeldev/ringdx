@@ -36,6 +36,11 @@ export async function verifySharedQueues(probe) {
         overlaySamples.push({ workload, warm, cpuMs, draws, passes, geometryBytes, textureBytes, pipelines });
       }
     }
+    for (const update of ["initial", "unchanged", "1% contiguous"]) {
+      const [cpuMs, geometryBytes] = raw.slice(i, i + 2);
+      i += 2;
+      overlaySamples.push({ workload: "100000 sprites", update, cpuMs, geometryBytes });
+    }
     return { fenceSamples: samples, overlaySamples };
   } finally {
     for (const undo of restore) undo();

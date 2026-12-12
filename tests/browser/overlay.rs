@@ -186,6 +186,7 @@ impl Probe {
                 let stats = renderer.statistics();
                 if after != [before[0], before[1] + 1.]
                     || (kind != 3 && stats.draws != old.draws + 1)
+                    || (warm && stats.geometry_bytes_uploaded != old.geometry_bytes_uploaded)
                     || (warm
                         && kind != 3
                         && stats.texture_bytes_uploaded != old.texture_bytes_uploaded)
@@ -206,6 +207,88 @@ impl Probe {
                 ]);
                 renderer.wait().await.map_err(js)?;
             }
+        }
+        use d2::sprites::{Column, SpriteColumns};
+        let batch = device.create_sprite_batch();
+        let positions: Vec<_> = (0..100_000)
+            .map(|i| {
+                let x = (i % 500) as f32;
+                let y = (i / 500) as f32;
+                [x, y, x + 1., y + 1.]
+            })
+            .collect();
+        batch
+            .add_sprites(
+                100_000,
+                SpriteColumns {
+                    destinations: Some(Column::Values(&positions)),
+                    ..Default::default()
+                },
+            )
+            .map_err(js)?;
+        let bitmap = device
+            .create_bitmap(
+                [512, 256],
+                PixelFormat::Argb8888,
+                d2::AlphaMode::Premultiplied,
+                [96.; 2],
+                None,
+            )
+            .map_err(js)?;
+        let sprite = device
+            .create_bitmap(
+                [1, 1],
+                PixelFormat::Abgr8888,
+                d2::AlphaMode::Premultiplied,
+                [96.; 2],
+                Some((&[255; 4], 4)),
+            )
+            .map_err(js)?;
+        let mut target = device.create_render_target(&bitmap).map_err(js)?;
+        for i in 0..3 {
+            if i == 2 {
+                batch
+                    .set_sprites(
+                        50_000,
+                        1000,
+                        SpriteColumns {
+                            colors: Some(Column::Strided {
+                                bytes: bytemuck::bytes_of(&[1., 0., 0., 1f32]),
+                                stride: 0,
+                            }),
+                            ..Default::default()
+                        },
+                    )
+                    .map_err(js)?;
+            }
+            let old = renderer.statistics();
+            let before = counts()?;
+            let start = now()?;
+            target.begin_draw();
+            target.draw_sprite_batch(
+                &batch,
+                0,
+                100_000,
+                &sprite,
+                d2::Interpolation::Nearest,
+                true,
+            );
+            target.end_draw(renderer).map_err(js)?;
+            let elapsed = now()? - start;
+            let stats = renderer.statistics();
+            let uploaded = stats.geometry_bytes_uploaded - old.geometry_bytes_uploaded;
+            if counts()? != [before[0], before[1] + 1.]
+                || stats.draws != old.draws + 1
+                || i == 1 && uploaded != 0
+                || i == 2 && !(1..=128_000).contains(&uploaded)
+            {
+                return Err(js(format!(
+                    "sprite phase {i}: uploaded {uploaded}, draws {}",
+                    stats.draws - old.draws
+                )));
+            }
+            samples.extend([elapsed, uploaded as f64]);
+            renderer.wait().await.map_err(js)?;
         }
         Ok(samples)
     }

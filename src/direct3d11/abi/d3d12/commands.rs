@@ -1,3 +1,4 @@
+mod copy;
 use super::*;
 use api::{IndirectOperation, ResourceState, Transition};
 use std::cell::RefCell;
@@ -171,13 +172,13 @@ impl Process {
                 narrow(a[3])?,
                 narrow(a[4])?,
             ),
-            17 => {
-                let dst = self.buffer12(h, a[0])?;
-                let src = self.buffer12(h, a[1])?;
-                if dst.size() != src.size() {
-                    return Err(Error::INVALID_ARGUMENT);
+            16 | 17 => {
+                if let Err(error) = self.copy12(h, list, slot, a) {
+                    if error == super::super::POINTER {
+                        return Err(error);
+                    }
+                    list.defer_error(api::Error(error.0));
                 }
-                list.copy_buffer_region(&dst, 0, &src, 0, src.size());
             }
             19 => self.resolve_subresource12(h, list, a)?,
             20..=24 | 43..=45 => {

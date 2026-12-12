@@ -76,6 +76,7 @@ impl FontFile {
             index,
             format,
             metrics,
+            colors: Default::default(),
             shaper,
         });
         self.faces.borrow_mut().insert(index, Rc::downgrade(&inner));
@@ -113,6 +114,7 @@ struct Face {
     index: u32,
     format: OutlineGlyphFormat,
     metrics: Metrics,
+    colors: std::cell::OnceCell<Result<super::color::Colors>>,
     shaper: harfrust::Font,
 }
 #[derive(Clone)]
@@ -127,6 +129,13 @@ impl std::fmt::Debug for FontFace {
     }
 }
 impl FontFace {
+    pub(super) fn colors(&self) -> Result<&super::color::Colors> {
+        self.0
+            .colors
+            .get_or_init(|| super::color::Colors::read(self))
+            .as_ref()
+            .map_err(|e| *e)
+    }
     pub fn from_bytes(bytes: impl Into<Blob>, index: u32) -> Result<Self> {
         FontFile::new(bytes, 0).face(index)
     }
@@ -191,6 +200,7 @@ impl FontFace {
             index: self.index(),
             format: self.format(),
             metrics,
+            colors: Default::default(),
             shaper,
         })))
     }

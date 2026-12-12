@@ -13,6 +13,8 @@ pub use analysis::{
     GlyphProperties, MeasuringMode, NumberSubstitution, RunOptions, Script, ShapedRun,
     TextAnalyzer, TextCluster, Typography, analyze_text,
 };
+mod color;
+pub use color::{ColorGlyphRun, ColorLayer, FOREGROUND};
 mod draw;
 pub use draw::{Decoration, InlineObject, RunDescription, TextRenderer};
 mod layout;
@@ -39,6 +41,7 @@ impl Error {
     pub const NOT_IMPLEMENTED: Self = Self(0x8000_4001);
     pub const NO_INTERFACE: Self = Self(0x8000_4002);
     pub const FILE_FORMAT: Self = Self(0x8898_5000);
+    pub const NO_COLOR: Self = Self(0x8898_500c);
     pub const NO_FONT: Self = Self(0x8898_5002);
     pub const FILE_NOT_FOUND: Self = Self(0x8898_5003);
     pub const ALREADY_REGISTERED: Self = Self(0x8898_5006);

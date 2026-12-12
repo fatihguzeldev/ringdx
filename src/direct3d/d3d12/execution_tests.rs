@@ -2,7 +2,11 @@ use super::super::{CommandAllocator, Devices, HeapType, Transition};
 use super::*;
 use crate::{
     dxgi,
-    graphics::{Draw, PixelFormat, RenderError},
+    graphics::{
+        Draw, PixelFormat, RenderError,
+        modern::{self, VertexAttribute, VertexFormat},
+        programmable::{Assembly, IndexWidth},
+    },
 };
 
 #[derive(Default)]
@@ -11,6 +15,7 @@ struct Gpu {
     clears: Vec<[f32; 4]>,
     fail_after: Option<usize>,
     dispatches: Vec<(u64, u32, u32)>,
+    draws: Vec<(bool, i32, u32, u32)>,
 }
 
 #[allow(dead_code)]
@@ -18,6 +23,27 @@ struct Gpu {
 mod dxbc;
 
 impl Renderer for Gpu {
+    fn draw_modern(&mut self, draw: &modern::Draw<'_>) -> std::result::Result<(), RenderError> {
+        self.draws.push((
+            draw.indices.is_some(),
+            draw.base_vertex,
+            draw.range.start,
+            draw.instances.start,
+        ));
+        Ok(())
+    }
+
+    fn draw_modern_indirect(
+        &mut self,
+        draw: &modern::Draw<'_>,
+        _: &BufferMemory,
+        offset: u32,
+        _: &[BufferMemory],
+    ) -> std::result::Result<(), RenderError> {
+        self.draws.push((draw.indices.is_some(), 0, offset, 0));
+        Ok(())
+    }
+
     fn dispatch_modern(
         &mut self,
         dispatch: &crate::graphics::modern::Dispatch<'_>,
@@ -293,4 +319,55 @@ fn an_encoder_failure_after_a_visible_prefix_retires_the_device() {
     );
     assert_eq!(gpu.clears, [[1.; 4]]);
     assert_eq!(target.state(), S::PRESENT);
+}
+
+fn graphics_pipeline(device: &Device) -> super::super::GraphicsPipeline {
+    device
+        .create_graphics_pipeline(
+            &dxbc::position_only_vertex_shader(),
+            &dxbc::color_target_pixel_shader([0., 1., 0., 1.]),
+            Assembly::Triangles,
+            &[VertexAttribute {
+                location: 0,
+                format: VertexFormat::Float4,
+                offset: 0,
+            }],
+        )
+        .unwrap()
+}
+
+#[test]
+fn indexed_draws_keep_signed_vertex_offsets_and_indirect_byte_strides() {
+    let (mut gpu, device, allocator) = setup();
+    let target = device
+        .create_render_target(8, 8, PixelFormat::Abgr8888, S::RENDER_TARGET)
+        .unwrap();
+    let vertices = device
+        .create_buffer(HeapType::Upload, 64, S::GENERIC_READ)
+        .unwrap();
+    let indices = device
+        .create_buffer(HeapType::Upload, 16, S::GENERIC_READ)
+        .unwrap();
+    let arguments = device
+        .create_buffer(HeapType::Default, 52, S::COMMON)
+        .unwrap();
+    let signature = device
+        .create_command_signature(IndirectOperation::DrawIndexed, 24, 0)
+        .unwrap();
+    let mut list = device.create_command_list(0, &allocator).unwrap();
+    list.set_graphics_pipeline(&graphics_pipeline(&device));
+    list.set_vertex_buffer(&vertices, 0, 16);
+    list.set_index_buffer(&indices, 0, IndexWidth::U16);
+    list.set_render_target(&target);
+    list.draw_indexed_instanced(1..4, 7..9, -3);
+    list.execute_indirect(&signature, 2, &arguments, 4, None);
+    list.close().unwrap();
+    Group::accept(&device, QueueType::Direct, &[&list])
+        .unwrap()
+        .execute(&mut gpu)
+        .unwrap();
+    assert_eq!(
+        gpu.draws,
+        [(true, -3, 1, 7), (true, 0, 4, 0), (true, 0, 28, 0)]
+    );
 }

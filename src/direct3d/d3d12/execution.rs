@@ -2,6 +2,7 @@ use super::{
     CommandList, Device, Error, IndirectOperation, QueueType, ResourceState as S, Result,
     commands::{Command, Stream},
     compute::ComputeBindings,
+    draw::{Binding, Graphics},
     state::GroupStates,
 };
 use crate::graphics::{
@@ -77,7 +78,16 @@ impl Group {
             let mut bindings = Bindings::default();
             for command in &stream.commands {
                 match command {
-                    Command::Compute(_) => bindings.compute = tables.next().map(Rc::as_ref),
+                    Command::Compute(_) => {
+                        bindings.compute = tables.next().map(Rc::as_ref);
+                        bindings.graphics.pipeline = None;
+                    }
+                    Command::Graphics(binding) => {
+                        if matches!(binding, Binding::Pipeline(_)) {
+                            bindings.compute = None;
+                        }
+                        bindings.graphics.bind(binding);
+                    }
                     command => operation(command, &bindings)?,
                 }
             }
@@ -89,6 +99,7 @@ impl Group {
 #[derive(Default)]
 struct Bindings<'a> {
     compute: Option<&'a ComputeBindings>,
+    graphics: Graphics<'a>,
 }
 
 impl<'a> Bindings<'a> {
@@ -105,7 +116,7 @@ impl Command {
         bindings: &Bindings<'a>,
     ) -> Result<()> {
         match self {
-            Self::Compute(_) => unreachable!(),
+            Self::Compute(_) | Self::Graphics(_) => unreachable!(),
             Self::Indirect(cmd) => {
                 cmd.validate(states)?;
                 match cmd.operation {
@@ -116,8 +127,12 @@ impl Command {
                         }
                         compute.validate(states)
                     }
+                    IndirectOperation::Draw | IndirectOperation::DrawIndexed => bindings
+                        .graphics
+                        .validate(states, cmd.operation == IndirectOperation::DrawIndexed),
                 }
             }
+            Self::Draw(args) => bindings.graphics.validate(states, args.indexed),
             Self::Dispatch(_) => bindings.compute()?.validate(states),
             Self::UavBarrier(Some(buffer)) => states.access(buffer.tracking(), S::UNORDERED_ACCESS),
             Self::UavBarrier(None) => Ok(()),
@@ -138,7 +153,7 @@ impl Command {
 
     fn encode(&self, renderer: &mut impl Renderer, bindings: &Bindings) -> Result<()> {
         match self {
-            Self::Compute(_) => unreachable!(),
+            Self::Compute(_) | Self::Graphics(_) => unreachable!(),
             // Each WebGPU dispatch is a separate storage usage scope.
             Self::Barrier(..) | Self::UavBarrier(_) => {}
             Self::Indirect(cmd) => {
@@ -146,12 +161,21 @@ impl Command {
                     bindings.compute()?.dispatch_stream(renderer, span)?;
                 } else {
                     cmd.encode(renderer, |renderer, buffer, offset| match cmd.operation {
+                        IndirectOperation::Draw | IndirectOperation::DrawIndexed => {
+                            bindings.graphics.indirect(
+                                renderer,
+                                cmd.operation == IndirectOperation::DrawIndexed,
+                                buffer,
+                                offset,
+                            )
+                        }
                         IndirectOperation::Dispatch => bindings
                             .compute()?
                             .dispatch(renderer, DispatchGroups::Indirect { buffer, offset }),
                     })?
                 }
             }
+            Self::Draw(args) => bindings.graphics.encode(renderer, args, None)?,
             Self::Dispatch(groups) => bindings
                 .compute()?
                 .dispatch(renderer, DispatchGroups::Direct(*groups))?,

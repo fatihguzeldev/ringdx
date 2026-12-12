@@ -10,18 +10,23 @@ use crate::{
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum IndirectOperation {
     Dispatch,
+    Draw,
+    DrawIndexed,
 }
 
 impl IndirectOperation {
     fn width(self) -> u32 {
         match self {
             Self::Dispatch => 12,
+            Self::Draw => 16,
+            Self::DrawIndexed => 20,
         }
     }
 
     fn supports(self, kind: QueueType) -> bool {
         match self {
             Self::Dispatch => matches!(kind, QueueType::Compute | QueueType::Direct),
+            Self::Draw | Self::DrawIndexed => matches!(kind, QueueType::Direct | QueueType::Bundle),
         }
     }
 }
@@ -85,6 +90,10 @@ impl CommandList {
                 || self.kind() == QueueType::Bundle && count.is_some()
             {
                 return Err(Error::INVALID_ARGUMENT);
+            }
+            if signature.operation != IndirectOperation::Dispatch && count.is_some() && max > 1 {
+                // A GPU-selected number of raster commands needs a resident raster consumer.
+                return Err(Error::UNSUPPORTED);
             }
             let size = max
                 .checked_mul(signature.stride)

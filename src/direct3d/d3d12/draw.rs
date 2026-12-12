@@ -1,0 +1,360 @@
+use super::{
+    Buffer, CommandList, Device, Error, HeapType, QueueType, ResourceState as S, Result, Texture,
+    commands::Command, state::GroupStates, texture::Color,
+};
+use crate::{
+    dxgi,
+    graphics::{
+        Renderer,
+        modern::{
+            self, BufferData, BufferMemory, IndexBuffer, VertexAttribute, VertexFormat,
+            VertexInput, VertexStream, Viewport,
+        },
+        programmable::{Assembly, IndexWidth},
+    },
+    shaders::{
+        ShaderStage,
+        dxbc::{self, ComponentType, SystemValue},
+    },
+};
+use std::{ops::Range, rc::Rc};
+
+#[derive(Clone)]
+pub struct GraphicsPipeline {
+    device: dxgi::Device,
+    pipeline: Rc<modern::Pipeline>,
+}
+
+impl Device {
+    /// A single interleaved stream of floating point attributes in signature location order.
+    pub fn create_graphics_pipeline(
+        &self,
+        vertex: &[u8],
+        pixel: &[u8],
+        topology: Assembly,
+        attributes: &[VertexAttribute],
+    ) -> Result<GraphicsPipeline> {
+        self.check_live()?;
+        let vertex = dxbc::Shader::parse(vertex, ShaderStage::Vertex)?;
+        let pixel = dxbc::Shader::parse(pixel, ShaderStage::Pixel)?;
+        let mut inputs = vertex
+            .inputs()
+            .iter()
+            .filter(|i| i.system_value == SystemValue::Arbitrary);
+        if inputs.clone().count() != attributes.len() || attributes.len() > 32 {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        let mut locations = 0u32;
+        for a in attributes {
+            let input = inputs
+                .clone()
+                .find(|i| i.location == a.location)
+                .ok_or(Error::INVALID_ARGUMENT)?;
+            if a.location >= 32
+                || locations & (1 << a.location) != 0
+                || !a.offset.is_multiple_of(4)
+                || a.offset
+                    .checked_add(a.format.bytes())
+                    .is_none_or(|end| end > 2048)
+            {
+                return Err(Error::INVALID_ARGUMENT);
+            }
+            locations |= 1 << a.location;
+            if input.component_type != ComponentType::Float
+                || !matches!(
+                    a.format,
+                    VertexFormat::Float1
+                        | VertexFormat::Float2
+                        | VertexFormat::Float3
+                        | VertexFormat::Float4
+                        | VertexFormat::Unorm8x4
+                )
+            {
+                return Err(Error::UNSUPPORTED);
+            }
+        }
+        let inputs = if inputs.next().is_none() {
+            Vec::new()
+        } else {
+            vec![VertexInput {
+                slot: 0,
+                attributes: attributes.to_vec(),
+                per_instance: false,
+            }]
+        };
+        let program = dxbc::Pipeline::link(&vertex, &pixel)?;
+        let pipeline = modern::Pipeline::from_dxbc(&program, inputs, topology);
+        if vertex.has_unordered_access()
+            || pixel.has_unordered_access()
+            || !pipeline.constants.is_empty()
+            || !pipeline.textures.is_empty()
+            || !pipeline.samplers.is_empty()
+            || pipeline.buffer_srvs.iter().any(|s| !s.is_empty())
+            || pipeline.pixel_target_mask != 1
+            || pipeline.pixel_target_components[0] != Some(ComponentType::Float)
+            || pipeline.writes_depth
+        {
+            return Err(Error::UNSUPPORTED);
+        }
+        #[cfg(target_arch = "wasm32")]
+        let pipeline = modern::Pipeline {
+            software: Some(modern::SoftwareStages::new(
+                modern::SoftwareVertex::Guest(Rc::new(vertex)),
+                Some(Rc::new(pixel)),
+            )),
+            ..pipeline
+        };
+        Ok(GraphicsPipeline {
+            device: self.dxgi_device().clone(),
+            pipeline: Rc::new(pipeline),
+        })
+    }
+}
+
+pub(super) enum Binding {
+    Pipeline(GraphicsPipeline),
+    Target(Rc<Color>),
+    Vertex(Buffer, VertexStream),
+    Index(Buffer, IndexBuffer),
+}
+
+pub(super) struct Draw {
+    pub indexed: bool,
+    range: Range<u32>,
+    instances: Range<u32>,
+    base_vertex: i32,
+}
+
+impl CommandList {
+    fn graphics(&self) -> bool {
+        matches!(self.kind(), QueueType::Direct | QueueType::Bundle)
+    }
+
+    pub fn set_graphics_pipeline(&mut self, pipeline: &GraphicsPipeline) {
+        self.record(
+            if self.graphics() && self.device().same_device(&pipeline.device) {
+                Ok(Command::Graphics(Binding::Pipeline(pipeline.clone())))
+            } else {
+                Err(Error::INVALID_ARGUMENT)
+            },
+        );
+    }
+
+    /// Sets the attachment, full viewport and full scissor in one operation.
+    pub fn set_render_target(&mut self, target: &Texture) {
+        self.record(
+            if self.kind() == QueueType::Direct && self.device().same_device(&target.color.device) {
+                Ok(Command::Graphics(Binding::Target(target.color.clone())))
+            } else {
+                Err(Error::INVALID_ARGUMENT)
+            },
+        );
+    }
+
+    fn vertex_offset(&self, buffer: &Buffer, offset: u32) -> Result<u32> {
+        if !self.graphics()
+            || !self.device().same_device(buffer.device())
+            || buffer.heap_type() == HeapType::Readback
+        {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        // The modern IA view runs from its byte offset to the end of the underlying storage.
+        if buffer.offset(buffer.size(), 0)? != buffer.memory().size() {
+            return Err(Error::UNSUPPORTED);
+        }
+        buffer.offset(offset, 1)
+    }
+
+    pub fn set_vertex_buffer(&mut self, buffer: &Buffer, offset: u32, stride: u32) {
+        self.record(self.vertex_offset(buffer, offset).and_then(|byte_offset| {
+            if stride > 2048 || !(byte_offset | stride).is_multiple_of(4) {
+                return Err(Error::INVALID_ARGUMENT);
+            }
+            let stream = VertexStream {
+                slot: 0,
+                data: BufferData::Device(buffer.memory().clone()),
+                byte_offset,
+                stride,
+                per_instance: false,
+            };
+            Ok(Command::Graphics(Binding::Vertex(buffer.clone(), stream)))
+        }));
+    }
+
+    pub fn set_index_buffer(&mut self, buffer: &Buffer, offset: u32, format: IndexWidth) {
+        self.record(self.vertex_offset(buffer, offset).and_then(|byte_offset| {
+            if !byte_offset.is_multiple_of(if format == IndexWidth::U16 { 2 } else { 4 }) {
+                return Err(Error::INVALID_ARGUMENT);
+            }
+            let indices = IndexBuffer {
+                data: BufferData::Device(buffer.memory().clone()),
+                byte_offset,
+                format,
+            };
+            Ok(Command::Graphics(Binding::Index(buffer.clone(), indices)))
+        }));
+    }
+
+    pub fn draw_instanced(&mut self, vertices: Range<u32>, instances: Range<u32>) {
+        self.draw(Draw {
+            indexed: false,
+            range: vertices,
+            instances,
+            base_vertex: 0,
+        });
+    }
+
+    pub fn draw_indexed_instanced(
+        &mut self,
+        indices: Range<u32>,
+        instances: Range<u32>,
+        base_vertex: i32,
+    ) {
+        self.draw(Draw {
+            indexed: true,
+            range: indices,
+            instances,
+            base_vertex,
+        });
+    }
+
+    fn draw(&mut self, draw: Draw) {
+        self.record(
+            if !self.graphics()
+                || draw.range.start > draw.range.end
+                || draw.instances.start > draw.instances.end
+            {
+                Err(Error::INVALID_ARGUMENT)
+            } else {
+                Ok(Command::Draw(draw))
+            },
+        );
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Graphics<'a> {
+    pub pipeline: Option<&'a Rc<modern::Pipeline>>,
+    target: Option<&'a Color>,
+    vertex: Option<(&'a Buffer, &'a VertexStream)>,
+    index: Option<(&'a Buffer, &'a IndexBuffer)>,
+}
+
+impl<'a> Graphics<'a> {
+    pub fn bind(&mut self, binding: &'a Binding) {
+        match binding {
+            Binding::Pipeline(state) => self.pipeline = Some(&state.pipeline),
+            Binding::Target(color) => self.target = Some(color),
+            Binding::Vertex(buffer, stream) => self.vertex = Some((buffer, stream)),
+            Binding::Index(buffer, indices) => self.index = Some((buffer, indices)),
+        }
+    }
+
+    pub fn validate(&self, states: &mut GroupStates<'a>, indexed: bool) -> Result<()> {
+        let pipeline = self.pipeline.ok_or(Error::INVALID_ARGUMENT)?;
+        states.access(
+            &self.target.ok_or(Error::INVALID_ARGUMENT)?.tracking,
+            S::RENDER_TARGET,
+        )?;
+        if !pipeline.inputs().is_empty() {
+            let (buffer, _) = self.vertex.ok_or(Error::INVALID_ARGUMENT)?;
+            states.access(buffer.tracking(), S::VERTEX_AND_CONSTANT_BUFFER)?;
+        }
+        if indexed {
+            let (buffer, _) = self.index.ok_or(Error::INVALID_ARGUMENT)?;
+            states.access(buffer.tracking(), S::INDEX_BUFFER)?;
+        }
+        Ok(())
+    }
+
+    pub fn encode(
+        &self,
+        renderer: &mut impl Renderer,
+        args: &Draw,
+        indirect: Option<(&BufferMemory, u32)>,
+    ) -> Result<()> {
+        if indirect.is_none() && (args.range.is_empty() || args.instances.is_empty()) {
+            return Ok(());
+        }
+        let image = &self.target.ok_or(Error::INVALID_ARGUMENT)?.image;
+        let viewport = Viewport {
+            x: 0.,
+            y: 0.,
+            width: image.width() as f32,
+            height: image.height() as f32,
+            near: 0.,
+            far: 1.,
+        };
+        let mut targets = [None; modern::COLOR_TARGET_SLOTS];
+        targets[0] = Some(image);
+        let streams = [self.vertex.map(|(_, v)| v.clone())];
+        let packet = modern::Draw {
+            predicate: None,
+            targets,
+            buffer_targets: [None; modern::COLOR_TARGET_SLOTS],
+            depth: None,
+            render_layers: Default::default(),
+            depth_read_only: Default::default(),
+            sample_pattern: Default::default(),
+            pipeline: self.pipeline.ok_or(Error::INVALID_ARGUMENT)?,
+            geometry: None,
+            occlusion_counts: &[],
+            pipeline_statistics: &[],
+            raster_enabled: true,
+            tessellation: None,
+            streams: &streams,
+            constants: [&[]; 2],
+            textures: [&[]; 2],
+            pixel_uavs: &[],
+            buffer_srvs: [&[]; 2],
+            pixel_storage_textures: &[],
+            samplers: [&[]; 2],
+            indices: if args.indexed {
+                self.index.map(|(_, v)| v)
+            } else {
+                None
+            },
+            range: args.range.clone(),
+            instances: args.instances.clone(),
+            base_vertex: args.base_vertex,
+            viewport,
+            raster_regions: modern::RasterRegions::new(std::slice::from_ref(&viewport), None),
+            raster: Default::default(),
+            color_outputs: [modern::ColorOutput::default(); modern::COLOR_TARGET_SLOTS],
+            alpha_to_coverage: false,
+            depth_bias_slope: 0.,
+            depth_bias_clamp: 0.,
+            depth_clip_enable: true,
+            front_counter_clockwise: false,
+            line_rasterization: modern::LineRasterization::Aliased,
+            stencil_reference: 0,
+            blend_constant: [1.; 4],
+            scissor: None,
+        };
+        if let Some((buffer, offset)) = indirect {
+            renderer.draw_modern_indirect(&packet, buffer, offset, &[])?;
+        } else {
+            renderer.draw_modern(&packet)?;
+        }
+        Ok(())
+    }
+
+    pub fn indirect(
+        &self,
+        renderer: &mut impl Renderer,
+        indexed: bool,
+        buffer: &BufferMemory,
+        offset: u32,
+    ) -> Result<()> {
+        self.encode(
+            renderer,
+            &Draw {
+                indexed,
+                range: 0..0,
+                instances: 0..0,
+                base_vertex: 0,
+            },
+            Some((buffer, offset)),
+        )
+    }
+}

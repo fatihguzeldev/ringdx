@@ -101,6 +101,8 @@ impl Resource {
 }
 
 pub(super) enum Command {
+    Graphics(super::draw::Binding),
+    Draw(super::draw::Draw),
     Indirect(super::indirect::Indirect),
     Compute(ComputeTable),
     Dispatch([u32; 3]),

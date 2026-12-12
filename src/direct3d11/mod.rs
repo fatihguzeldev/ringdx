@@ -37,7 +37,6 @@ pub mod queries;
 mod removal;
 mod resources;
 mod revision1;
-mod threading;
 pub use revision1::{ContextInterface, DeviceContextState};
 mod sampler;
 mod shader;
@@ -46,6 +45,7 @@ mod state_cache;
 mod stream_output;
 mod tessellation;
 mod texture;
+mod threading;
 mod tiled;
 mod uav_slots;
 pub use crate::{
@@ -124,6 +124,22 @@ impl Device {
             renderer,
             creation::Profile::for_renderer(renderer, formats, None),
         )
+    }
+
+    /// Associate allocations and emulated shared handles with this host process.
+    pub fn new_for_process(
+        adapter: dxgi::Adapter,
+        renderer: &impl Renderer,
+        process: u64,
+    ) -> Result<Self> {
+        if process == 0 {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        adapter.check_live()?;
+        let device = Self::new(adapter, renderer);
+        device.dxgi_device().check_live()?;
+        device.dxgi_device().set_process(process);
+        Ok(device)
     }
 
     fn with_profile(

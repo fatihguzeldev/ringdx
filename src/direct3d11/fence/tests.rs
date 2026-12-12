@@ -93,6 +93,12 @@ fn process_backend_and_loss_are_checked_even_for_already_satisfied_waits() {
     let mut backend = Backend::default();
     let first = device(&backend, 1);
     let context = first.immediate_context();
+    let unscoped = Device::new(first.dxgi_device().adapter().clone(), &backend);
+    assert!(matches!(
+        unscoped.create_fence(0, 1),
+        Err(Error(0x8007_0005))
+    ));
+    assert_eq!(unscoped.create_fence(8, 0).unwrap().completed_value(), 8);
     let fence = first.create_fence(u64::MAX, 1).unwrap();
     let broker = FenceBroker::default();
     assert!(fence.create_shared_handle(&broker, 0).is_err());

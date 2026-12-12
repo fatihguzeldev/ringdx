@@ -26,23 +26,11 @@ impl From<FenceError> for Error {
 pub struct Fence(Device, Rc<Timeline>);
 
 impl Device {
-    pub fn new_for_process(
-        adapter: dxgi::Adapter,
-        renderer: &impl Renderer,
-        process: u64,
-    ) -> Result<Self> {
-        if process == 0 {
-            return Err(Error::INVALID_ARGUMENT);
-        }
-        adapter.check_live()?;
-        let device = Self::new(adapter, renderer);
-        device.dxgi_device().check_live()?;
-        device.dxgi_device().set_process(process);
-        Ok(device)
-    }
-
     pub fn create_fence(&self, initial: u64, flags: u32) -> Result<Fence> {
         let device = self.dxgi_device();
+        if flags & 1 != 0 {
+            self.fence_process()?;
+        }
         let timeline = Timeline::new(
             initial,
             flags,

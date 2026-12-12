@@ -166,13 +166,20 @@ impl Timeline {
     }
 
     pub fn wait(&self, threshold: u64) -> Result<FenceWait> {
+        {
+            let state = self.0.state.lock().unwrap();
+            self.check()?;
+            if state.value >= threshold {
+                return Ok(FenceWait(None));
+            }
+        }
         let receipt = Arc::new(Receipt::default());
         let key = self.register(threshold, Watch::Wait(receipt.clone()))?;
-        Ok(FenceWait {
+        Ok(FenceWait(Some(Pending {
             timeline: self.clone(),
             key,
             receipt,
-        })
+        })))
     }
 }
 
@@ -183,7 +190,8 @@ struct Receipt {
 }
 
 /// One-shot queue dependency or parked guest call. Dropping it cancels registration.
-pub struct FenceWait {
+pub struct FenceWait(Option<Pending>);
+struct Pending {
     timeline: Timeline,
     key: Option<Key>,
     receipt: Arc<Receipt>,
@@ -191,11 +199,17 @@ pub struct FenceWait {
 
 impl FenceWait {
     pub fn is_ready(&self) -> bool {
-        self.receipt.ready.is_complete()
+        self.0
+            .as_ref()
+            .is_none_or(|p| p.receipt.ready.is_complete())
     }
     pub fn result(&self) -> Option<Result<()>> {
         self.is_ready().then(|| {
-            if self.receipt.failed.load(Ordering::Acquire) {
+            if self
+                .0
+                .as_ref()
+                .is_some_and(|p| p.receipt.failed.load(Ordering::Acquire))
+            {
                 Err(FenceError::REMOVED)
             } else {
                 Ok(())
@@ -203,16 +217,25 @@ impl FenceWait {
         })
     }
 
+    pub(crate) fn on_ready(&self, callback: impl FnOnce() + Send + 'static) {
+        match &self.0 {
+            Some(p) => p.receipt.ready.on_complete(callback),
+            None => callback(),
+        }
+    }
+
     pub async fn wait(&self) -> Result<()> {
-        self.receipt.ready.wait().await;
+        if let Some(p) = &self.0 {
+            p.receipt.ready.wait().await;
+        }
         self.result().unwrap()
     }
 }
 
-impl Drop for FenceWait {
+impl Drop for Pending {
     fn drop(&mut self) {
         if let Some(key) = self.key
-            && !self.is_ready()
+            && !self.receipt.ready.is_complete()
         {
             self.timeline.0.state.lock().unwrap().watchers.remove(&key);
         }

@@ -15,6 +15,9 @@ mod d3d9on12;
 #[path = "tests_d3d10.rs"]
 mod d3d10;
 
+#[path = "tests_on12.rs"]
+mod on12;
+
 #[path = "tests_d3d12.rs"]
 mod explicit;
 

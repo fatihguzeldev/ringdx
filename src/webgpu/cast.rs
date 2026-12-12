@@ -237,7 +237,13 @@ impl Renderer {
             .limits
             .max_storage_buffer_binding_size
             .min(self.limits.max_buffer_size);
-        let rows = (max_bytes.saturating_sub(alignment) / u64::from(layout.pitch.max(pitch)))
+        // The guest binding ends at the last texel. Its final row needs
+        // neither trailing padding nor a whole (potentially huge) stride.
+        let guest_rows = max_bytes
+            .checked_sub(alignment - 1 + u64::from(width * 4))
+            .map_or(0, |remaining| 1 + remaining / u64::from(layout.pitch));
+        let rows = guest_rows
+            .min(max_bytes / u64::from(pitch))
             .min(u64::from(height)) as u32;
         if rows == 0 {
             return Err(RenderError::OutOfMemory);

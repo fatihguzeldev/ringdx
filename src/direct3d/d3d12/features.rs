@@ -1,6 +1,9 @@
 //! D3D12 device queries use the capabilities frozen when the device was bound.
 use super::{Device, Error, Result};
-use crate::graphics::{PixelFormat, TypedFormat, modern::pixel_format};
+use crate::graphics::{
+    PixelFormat, TypedFormat,
+    modern::{pixel_format, vertex_format_for_dxgi},
+};
 
 pub(crate) fn valid_format(format: u32) -> bool {
     matches!(format, 0..=115 | 130..=132 | 189..=191)
@@ -12,21 +15,28 @@ impl Device {
         if !valid_format(format) {
             return Err(Error::INVALID_ARGUMENT);
         }
-        let Some(pixel) = pixel_format(format) else {
-            return Ok([0; 2]);
+        let mut roles = if vertex_format_for_dxgi(format).is_some() {
+            3
+        } else {
+            0
+        };
+        if matches!(format, 42 | 57) {
+            roles |= 5;
+        }
+        let Some(pixel) = pixel_format(format).filter(|p| p.bytes_per_pixel() != 0) else {
+            return Ok([roles, 0]);
         };
         let t = self.texture_support(pixel);
         // D3D12_FORMAT_SUPPORT1 and SUPPORT2 are separate masks. Never copy
         // CPU lock, autogen or other D3D11-only bits into them.
-        let mut roles = 0;
+        // The current committed texture path admits one two-dimensional mip.
+        if !t.texture_2d {
+            return Ok([roles, 0]);
+        }
         for (available, flag) in [
-            (t.texture_1d, 0x10),
             (t.texture_2d, 0x20),
-            (t.texture_3d, 0x40),
-            (t.texture_cube, 0x80),
             (t.shader_load, 0x100),
             (t.shader_sample, 0x200),
-            (t.mip, 0x1000),
             (t.render_target, 0x4000),
             (t.blendable, 0x8000),
             (t.depth_stencil, 0x10000),
@@ -39,9 +49,6 @@ impl Device {
             if available {
                 roles |= flag;
             }
-        }
-        if matches!(format, 42 | 57) {
-            roles |= 5;
         }
         let atomic = match pixel {
             PixelFormat::Typed(TypedFormat::R32Float) if t.typed_uav_atomics => 8,
@@ -61,7 +68,7 @@ impl Device {
         if !valid_format(format) || samples == 0 || samples > 32 || flags > 1 {
             return Err(Error::INVALID_ARGUMENT);
         }
-        let Some(pixel) = pixel_format(format) else {
+        let Some(pixel) = pixel_format(format).filter(|p| p.bytes_per_pixel() != 0) else {
             return Ok(0);
         };
         let support = self.texture_support(pixel);
@@ -72,6 +79,6 @@ impl Device {
             _ => false,
         };
         // Tiled support has a separate capability contract.
-        Ok(u32::from(flags == 0 && enabled))
+        Ok(u32::from(flags == 0 && support.texture_2d && enabled))
     }
 }

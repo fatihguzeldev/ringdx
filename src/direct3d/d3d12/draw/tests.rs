@@ -103,3 +103,19 @@ fn resolve_validates_the_entire_group_before_encoding_msaa_clears() {
         }
     }
 }
+
+#[test]
+fn format_roles_follow_the_input_layout_and_committed_texture_path() {
+    let (_, d, _) = setup();
+    for code in [6, 7, 8, 28, 42, 57, 87] {
+        assert_eq!(d.format_support(code).unwrap()[0] & 3, 3);
+    }
+    for code in [29, 91, 93] {
+        assert_eq!(d.format_support(code).unwrap()[0] & 2, 0);
+    }
+    assert_eq!(d.format_support(28).unwrap()[0] & 0x10f0, 0x20);
+    for code in [71, 103] {
+        assert_eq!(d.format_support(code).unwrap(), [0, 0]);
+        assert_eq!(d.multisample_quality_levels(code, 1, 0).unwrap(), 0);
+    }
+}

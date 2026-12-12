@@ -17,6 +17,13 @@ pub enum Antialias {
     Aliased,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TextAntialias {
+    Default,
+    Grayscale,
+    Aliased,
+    ClearType,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Interpolation {
     Nearest,
     Linear,
@@ -34,6 +41,7 @@ pub struct DrawingState {
     pub transform: Matrix,
     pub tags: [u64; 2],
     pub antialias: Antialias,
+    pub text_antialias: TextAntialias,
     pub blend: PrimitiveBlend,
 }
 impl Default for DrawingState {
@@ -42,6 +50,7 @@ impl Default for DrawingState {
             transform: Matrix::IDENTITY,
             tags: [0; 2],
             antialias: Antialias::PerPrimitive,
+            text_antialias: TextAntialias::Default,
             blend: PrimitiveBlend::SourceOver,
         }
     }
@@ -152,6 +161,9 @@ impl RenderTarget {
     }
     pub fn set_antialias_mode(&mut self, mode: Antialias) {
         self.state.antialias = mode;
+    }
+    pub fn set_text_antialias_mode(&mut self, mode: TextAntialias) {
+        self.state.text_antialias = mode;
     }
     pub fn set_primitive_blend(&mut self, mode: PrimitiveBlend) {
         self.state.blend = mode;

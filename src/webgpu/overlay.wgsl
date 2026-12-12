@@ -31,7 +31,7 @@ fn area(p:vec2f, box:vec4f) -> f32 {
     return extent.x * extent.y;
 }
 
-@fragment fn fs(in: Vertex) -> @location(0) vec4f {
+fn shade(in: Vertex) -> vec4f {
     let q = quads[in.index];
     let p = in.pos.xy;
     let inv = mat2x2f(q.inverse.xy,q.inverse.zw);
@@ -77,4 +77,13 @@ fn area(p:vec2f, box:vec4f) -> f32 {
         }
     }
     return color*coverage;
+}
+
+@fragment fn fs(in: Vertex) -> @location(0) vec4f {
+    return shade(in);
+}
+
+@fragment fn min_color(in: Vertex) -> @location(0) vec4f {
+    let source = shade(in);
+    return source + (1.0 - source.a);
 }

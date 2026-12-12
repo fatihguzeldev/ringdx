@@ -153,6 +153,11 @@ impl RenderTarget {
         if !self.active() {
             return;
         }
+        if self.state.text_antialias == TextAntialias::ClearType
+            && self.state.blend != PrimitiveBlend::SourceOver
+        {
+            return self.fail(Error::WRONG_STATE);
+        }
         if run.sideways {
             return self.fail(Error::UNSUPPORTED);
         }
@@ -187,7 +192,7 @@ impl RenderTarget {
                 run,
                 glyph.id,
                 phase,
-                self.state.antialias == Antialias::Aliased,
+                self.state.text_antialias == TextAntialias::Aliased,
                 limit,
             );
             let entry = match glyph {

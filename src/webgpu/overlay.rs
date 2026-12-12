@@ -28,6 +28,16 @@ fn pipeline(device: &wgpu::Device, op: Composite, opaque: bool) -> wgpu::RenderP
     let blend = match op {
         Composite::SourceOver => Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
         Composite::Copy => None,
+        Composite::Min => {
+            let component = wgpu::BlendComponent {
+                operation: wgpu::BlendOperation::Min,
+                ..add
+            };
+            Some(wgpu::BlendState {
+                color: component,
+                alpha: component,
+            })
+        }
         Composite::Add => Some(wgpu::BlendState {
             color: add,
             alpha: add,
@@ -47,7 +57,11 @@ fn pipeline(device: &wgpu::Device, op: Composite, opaque: bool) -> wgpu::RenderP
         multisample: Default::default(),
         fragment: Some(wgpu::FragmentState {
             module: &module,
-            entry_point: Some("fs"),
+            entry_point: Some(if op == Composite::Min {
+                "min_color"
+            } else {
+                "fs"
+            }),
             compilation_options: Default::default(),
             targets: &[Some(wgpu::ColorTargetState {
                 format: image::COLOR,

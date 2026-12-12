@@ -27,6 +27,7 @@ pub enum Composite {
     SourceOver,
     Copy,
     Add,
+    Min,
 }
 
 #[derive(Clone, Debug)]

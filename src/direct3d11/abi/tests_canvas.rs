@@ -31,3 +31,47 @@ fn analyzer_frames_decode_the_full_placement_signature_and_stack_size() {
         );
     }
 }
+
+#[test]
+fn factory_exports_keep_shared_write_identity_and_reject_unavailable_revisions() {
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let mut host = Guest::new(width);
+        let mut process = Process::new(factory());
+        let out = host.base + 32;
+        let iid = host.store(80, &Interface::WriteFactory.iid());
+        let mut create = |kind| {
+            let call = frame(&mut host, 512, &[kind, iid, out], None);
+            let result = ready(process.invoke_export(
+                &mut host,
+                &mut Backend,
+                Export::DWriteCreateFactory,
+                call,
+            ))
+            .unwrap();
+            assert_eq!(result.value, ReturnValue::HResult(0));
+            let pointer = memory::pointer(&host, out).unwrap();
+            host.interface(pointer).unwrap()
+        };
+        let a = create(0);
+        assert_eq!(a, create(0));
+        assert_ne!(a, create(1));
+        let call = frame(&mut host, 512, &[0, iid, 0, out], None);
+        let bad =
+            ready(process.invoke_export(&mut host, &mut Backend, Export::D2D1CreateFactory, call))
+                .unwrap();
+        assert_eq!(bad.value, ReturnValue::HResult(NO_INTERFACE.0));
+        assert_eq!(memory::pointer(&host, out).unwrap(), 0);
+        let iid = host.store(80, &Interface::D2dFactory.iid());
+        let call = frame(&mut host, 512, &[1, iid, 0, out], None);
+        let result =
+            ready(process.invoke_export(&mut host, &mut Backend, Export::D2D1CreateFactory, call))
+                .unwrap();
+        assert_eq!(result.value, ReturnValue::HResult(0));
+        let ptr = memory::pointer(&host, out).unwrap();
+        ready(process.invoke(&mut host, &mut Backend, ptr, 4, &[out, out + 4])).unwrap();
+        assert_eq!(
+            memory::read::<8>(&host, out).unwrap(),
+            [96f32; 2].map(f32::to_le_bytes).as_flattened()
+        );
+    }
+}

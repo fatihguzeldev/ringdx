@@ -13,6 +13,7 @@ use super::creation::CreatedSwapChain;
 
 mod adapter;
 mod bindings;
+mod canvas;
 mod class_linkage;
 mod core_adapter;
 mod creation;
@@ -102,6 +103,18 @@ pub struct BufferMapping12 {
 }
 
 pub trait Host {
+    fn d2d_desktop_dpi(&self) -> Result<[f32; 2]> {
+        Ok([96.; 2])
+    }
+
+    /// Supply a new immutable snapshot only when the host font collection changed.
+    fn dwrite_system_fonts(
+        &mut self,
+        _check_for_updates: bool,
+    ) -> Result<Option<crate::directwrite::FontCollection>> {
+        Ok(None)
+    }
+
     fn d3d12_buffer_mapping(&mut self, _size: u32, _writable: bool) -> Result<BufferMapping12> {
         Err(Error::UNSUPPORTED)
     }
@@ -318,6 +331,7 @@ pub trait Host {
 
 #[derive(Clone)]
 enum Object {
+    Canvas(Rc<canvas::Canvas>),
     D3d12(d3d12::Object),
     CoreFactory(crate::dxcore::Factory),
     CoreList(crate::dxcore::AdapterList),
@@ -381,6 +395,7 @@ impl IdentityRecord {
 impl Object {
     fn primary(&self) -> Interface {
         match self {
+            Self::Canvas(value) => value.primary(),
             Self::D3d12(object) => object.primary(),
             Self::CoreFactory(_) => Interface::DxCoreFactory1,
             Self::CoreList(_) => Interface::DxCoreList,
@@ -527,6 +542,7 @@ impl Object {
     fn identity(&self) -> (Identity, Option<WeakNative>) {
         let interface = self.primary();
         let (ordinal, owner) = match self {
+            Self::Canvas(value) => (0, weak_native(value)),
             Self::D3d12(object) => object.native_owner(),
             Self::CoreFactory(value) => (0, value.weak_native()),
             Self::CoreList(value) => (0, value.weak_native()),
@@ -643,6 +659,7 @@ pub struct Process {
         HashMap<crate::direct3d::programmed::SharedToken, super::SharedResourceHandle>,
     fences: revision4::SharedFences,
     explicit: d3d12::Bindings,
+    canvas: canvas::Bindings,
     retirement: frame::Retirement,
     process_id: u64,
     capture_mappings: HashMap<u64, u64>,
@@ -676,6 +693,7 @@ impl Process {
             dxgi_shared_handles: HashMap::new(),
             fences: Default::default(),
             explicit: Default::default(),
+            canvas: Default::default(),
             retirement: Default::default(),
             process_id: LAST_PROCESS.fetch_add(1, Ordering::Relaxed),
             capture_mappings: HashMap::new(),

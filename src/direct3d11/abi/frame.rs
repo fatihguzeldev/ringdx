@@ -310,6 +310,8 @@ impl DesktopAcquireReply {
 
 #[derive(Clone, Copy, Debug)]
 pub enum Export {
+    D2D1CreateFactory,
+    DWriteCreateFactory,
     D3D10CreateDevice,
     D3D10CreateDeviceAndSwapChain,
     D3D10CreateDevice1,
@@ -744,6 +746,8 @@ impl Process {
         frame: Frame,
     ) -> Result<Completion> {
         let count = match export {
+            Export::D2D1CreateFactory => 4,
+            Export::DWriteCreateFactory => 3,
             Export::D3D10CreateDevice => 6,
             Export::D3D10CreateDeviceAndSwapChain => 8,
             Export::D3D10CreateDevice1 => 7,
@@ -759,6 +763,12 @@ impl Process {
         let signature = Signature::new(count, ReturnKind::HResult);
         let words = frame.args(host, signature, None)?;
         let result = match export {
+            Export::D2D1CreateFactory => {
+                self.canvas_factory(host, false, words[0] as u32, words[1], words[2], words[3])
+            }
+            Export::DWriteCreateFactory => {
+                self.canvas_factory(host, true, words[0] as u32, words[1], 0, words[2])
+            }
             Export::D3D10CreateDevice
             | Export::D3D10CreateDeviceAndSwapChain
             | Export::D3D10CreateDevice1

@@ -205,7 +205,12 @@ impl Command {
                 }
                 states.transition(resource.tracking(), *before, *after, *transition, lane)
             }
-            Self::Clear(target, _) => states.access(&target.tracking, S::RENDER_TARGET),
+            Self::Clear(target, ..) => states.access(&target.tracking, S::RENDER_TARGET),
+            Self::ClearDepth(target, ..) => states.access(&target.tracking, S::DEPTH_WRITE),
+            Self::Resolve(dst, src) => {
+                states.access(&src.tracking, S::RESOLVE_SOURCE)?;
+                states.access(&dst.tracking, S::RESOLVE_DEST)
+            }
             Self::Copy {
                 source,
                 source_offset,
@@ -266,10 +271,14 @@ impl Command {
             Self::Dispatch(groups) => bindings
                 .compute()?
                 .dispatch(renderer, DispatchGroups::Direct(*groups))?,
-            Self::Clear(target, color) => renderer.clear(Clear {
+            Self::ClearDepth(target, depth, stencil, rects) => {
+                renderer.clear_depth_stencil_rects(&target.image, *depth, *stencil, rects)?
+            }
+            Self::Resolve(dst, src) => renderer.resolve_color(&src.image, &dst.image)?,
+            Self::Clear(target, color, rects) => renderer.clear(Clear {
                 target: &target.image,
                 depth: None,
-                rects: &[],
+                rects,
                 color: Some(*color),
                 z: None,
                 stencil: None,
@@ -313,3 +322,7 @@ impl Command {
 #[cfg(test)]
 #[path = "execution_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "draw/tests.rs"]
+mod draw_tests;

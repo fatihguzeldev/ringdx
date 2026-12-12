@@ -1,0 +1,105 @@
+use super::*;
+use crate::{
+    direct3d::d3d12::{Devices, Transition},
+    dxgi,
+    graphics::{Draw, Image, PixelFormat, RenderError, modern::TextureSupport},
+};
+
+#[derive(Default)]
+struct Gpu {
+    events: Vec<&'static str>,
+}
+
+type RenderResult = std::result::Result<(), RenderError>;
+
+impl Renderer for Gpu {
+    fn draw(&mut self, _: Draw<'_>) -> RenderResult {
+        unreachable!()
+    }
+
+    fn modern_texture_support(&self, format: PixelFormat) -> TextureSupport {
+        TextureSupport {
+            texture_2d: true,
+            sample_count_four: true,
+            render_target: !format.is_depth(),
+            blendable: !format.is_depth(),
+            depth_stencil: format.is_depth(),
+            multisample_resolve: !format.is_depth(),
+            ..Default::default()
+        }
+    }
+
+    fn clear(&mut self, clear: Clear<'_>) -> RenderResult {
+        assert_eq!(clear.target.sample_count(), 4);
+        self.events.push("color");
+        Ok(())
+    }
+
+    fn clear_depth_stencil(
+        &mut self,
+        image: &Image,
+        z: Option<f32>,
+        stencil: Option<u8>,
+    ) -> RenderResult {
+        assert_eq!(image.sample_count(), 4);
+        assert_eq!(image.format(), PixelFormat::Z24S8);
+        assert_eq!((z, stencil), (Some(0.75), Some(7)));
+        self.events.push("depth");
+        Ok(())
+    }
+
+    fn resolve_color(&mut self, source: &Image, dest: &Image) -> RenderResult {
+        assert_eq!((source.sample_count(), dest.sample_count()), (4, 1));
+        self.events.push("resolve");
+        Ok(())
+    }
+}
+
+fn setup() -> (Gpu, Device, CommandList) {
+    let gpu = Gpu::default();
+    let adapter = dxgi::Factory::new(vec![dxgi::AdapterDesc::new(1)])
+        .unwrap()
+        .enum_adapter(0)
+        .unwrap();
+    let device = Devices::default().create(1, adapter, &gpu).unwrap();
+    let allocator = device.create_command_allocator(QueueType::Direct).unwrap();
+    let list = device.create_command_list(0, &allocator).unwrap();
+    (gpu, device, list)
+}
+
+#[test]
+fn resolve_validates_the_entire_group_before_encoding_msaa_clears() {
+    for transition in [false, true] {
+        let (mut gpu, d, mut list) = setup();
+        let color = d
+            .create_texture_2d([16, 16], PixelFormat::Abgr8888, 4, 1, S::RENDER_TARGET)
+            .unwrap();
+        let depth = d
+            .create_texture_2d([16, 16], PixelFormat::Z24S8, 4, 2, S::DEPTH_WRITE)
+            .unwrap();
+        let dst = d
+            .create_render_target(16, 16, PixelFormat::Abgr8888, S::RESOLVE_DEST)
+            .unwrap();
+        list.clear_render_target(&color, [1.; 4]);
+        list.clear_depth_stencil(&depth, Some(0.75), Some(7));
+        if transition {
+            list.transition_texture(
+                &color,
+                S::RENDER_TARGET,
+                S::RESOLVE_SOURCE,
+                Transition::Full,
+            );
+        }
+        list.resolve_subresource(&dst, &color);
+        list.close().unwrap();
+        let group = Group::accept(&d, QueueType::Direct, 1, &[&list]).unwrap();
+        drop((color, depth, dst, list));
+        if transition {
+            group.execute(&mut gpu).unwrap();
+            assert_eq!(gpu.events, ["color", "depth", "resolve"]);
+        } else {
+            assert_eq!(group.execute(&mut gpu), Err(Error::INVALID_ARGUMENT));
+            assert!(gpu.events.is_empty());
+        }
+    }
+}

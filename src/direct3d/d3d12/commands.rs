@@ -2,7 +2,7 @@ use super::{
     Buffer, ComputeTable, Device, Error, QueueType, ResourceState, Result, Texture, Transition,
     state::Tracking, texture::Color,
 };
-use crate::dxgi;
+use crate::{dxgi, graphics::Rect};
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
@@ -117,7 +117,9 @@ pub(super) enum Command {
         destination_offset: u32,
         size: u32,
     },
-    Clear(Rc<Color>, [f32; 4]),
+    Clear(Rc<Color>, [f32; 4], Vec<Rect>),
+    ClearDepth(Rc<Color>, Option<f32>, Option<u8>, Vec<Rect>),
+    Resolve(Rc<Color>, Rc<Color>),
 }
 
 /// A sealed stream survives allocator and list resets until its last queue use retires.
@@ -332,9 +334,74 @@ impl CommandList {
     }
 
     pub fn clear_render_target(&mut self, target: &Texture, color: [f32; 4]) {
+        self.clear_render_target_rects(target, color, Vec::new());
+    }
+
+    pub(crate) fn clear_render_target_rects(
+        &mut self,
+        target: &Texture,
+        color: [f32; 4],
+        rects: Vec<Rect>,
+    ) {
+        self.record(if self.direct_image(target) && target.flags() & 1 != 0 {
+            Ok(Command::Clear(target.color.clone(), color, rects))
+        } else {
+            Err(Error::INVALID_ARGUMENT)
+        });
+    }
+
+    fn direct_image(&self, t: &Texture) -> bool {
+        self.kind() == QueueType::Direct && self.device().same_device(&t.color.device)
+    }
+
+    pub fn clear_depth_stencil(
+        &mut self,
+        target: &Texture,
+        depth: Option<f32>,
+        stencil: Option<u8>,
+    ) {
+        self.clear_depth_stencil_rects(target, depth, stencil, Vec::new());
+    }
+
+    pub(crate) fn clear_depth_stencil_rects(
+        &mut self,
+        target: &Texture,
+        depth: Option<f32>,
+        stencil: Option<u8>,
+        rects: Vec<Rect>,
+    ) {
         self.record(
-            if self.kind() == QueueType::Direct && self.device().same_device(&target.color.device) {
-                Ok(Command::Clear(target.color.clone(), color))
+            if self.direct_image(target)
+                && target.flags() & 2 != 0
+                && (depth.is_some() || stencil.is_some())
+                && (stencil.is_none() || target.format().has_stencil())
+            {
+                Ok(Command::ClearDepth(
+                    target.color.clone(),
+                    depth.map(|z| z.clamp(0., 1.)),
+                    stencil,
+                    rects,
+                ))
+            } else {
+                Err(Error::INVALID_ARGUMENT)
+            },
+        );
+    }
+
+    pub fn resolve_subresource(&mut self, destination: &Texture, source: &Texture) {
+        self.record(
+            if self.direct_image(source)
+                && self.direct_image(destination)
+                && destination.sample_count() == 1
+                && source.sample_count() > 1
+                && source.extent() == destination.extent()
+                && source.format() == destination.format()
+                && !source.format().is_depth()
+            {
+                Ok(Command::Resolve(
+                    destination.color.clone(),
+                    source.color.clone(),
+                ))
             } else {
                 Err(Error::INVALID_ARGUMENT)
             },

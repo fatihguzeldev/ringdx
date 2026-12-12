@@ -1,3 +1,4 @@
+mod layer;
 use super::{
     brush::{Ink, premultiply},
     resources::Writer,
@@ -75,6 +76,8 @@ pub struct RenderTarget {
     pub(super) state: DrawingState,
     pub(super) clip: Rect,
     clips: Vec<Rect>,
+    layers: Vec<layer::Layer>,
+    pool: Vec<Image>,
     writer: Option<Writer>,
     failure: Option<DrawError>,
     recording: bool,
@@ -92,6 +95,8 @@ impl Device {
             state: Default::default(),
             clip: [0.; 4],
             clips: Vec::new(),
+            layers: Vec::new(),
+            pool: Vec::new(),
             writer: None,
             failure: None,
             recording: false,
@@ -203,6 +208,9 @@ impl RenderTarget {
         if !self.recording {
             self.fail(Error::WRONG_STATE);
         }
+        if self.recording && self.writer.is_none() {
+            self.fail(Error::BITMAP_BOUND_AS_TARGET);
+        }
         self.failure.is_none()
     }
     pub fn begin_draw(&mut self) {
@@ -241,11 +249,12 @@ impl RenderTarget {
         self.submit(renderer)
     }
     pub fn end_draw(&mut self, renderer: &mut impl Renderer) -> DrawResult {
-        if !self.clips.is_empty() {
+        if !self.clips.is_empty() || !self.layers.is_empty() {
             self.fail(Error::PUSH_POP_UNBALANCED);
         }
         let result = self.submit(renderer);
         self.clips.clear();
+        self.layers.clear();
         self.writer = None;
         self.recording = false;
         result
@@ -264,6 +273,13 @@ impl RenderTarget {
     pub fn pop_axis_aligned_clip(&mut self) {
         if !self.active() {
             return;
+        }
+        if self
+            .layers
+            .last()
+            .is_some_and(|layer| layer.depth == self.clips.len())
+        {
+            return self.fail(Error::PUSH_POP_UNBALANCED);
         }
         match self.clips.pop() {
             Some(clip) => self.clip = clip,
@@ -288,13 +304,20 @@ impl RenderTarget {
         if empty(bounds) {
             return;
         }
-        let [w, h] = self.pixel_size();
-        let [a, b, c, d, e, f] = inv.0;
+        let (target, origin) = self
+            .layers
+            .last()
+            .map_or((self.bitmap.image(), [0.; 2]), |layer| {
+                (&layer.image, layer.origin)
+            });
+        let (w, h) = (target.width(), target.height());
+        let [a, b, c, d, e, f] = Matrix::translation(origin).then(inv).0;
+        let shift = |r: Rect| std::array::from_fn(|i| r[i] - origin[i % 2]);
         let [rx, ry] = std::array::from_fn(|i| radii[i].abs().min((rect[i + 2] - rect[i]) * 0.5));
         let quad = Quad {
-            bounds,
+            bounds: shift(bounds),
             rect,
-            clip: self.clip,
+            clip: shift(self.clip),
             inverse: [a, b, c, d],
             offset_radii: [e, f, rx, ry],
             color: ink.color,
@@ -312,8 +335,7 @@ impl RenderTarget {
         };
         let index = self.frame.quads.len() as u32;
         self.frame.quads.push(quad);
-        let target = self.bitmap.image();
-        let opaque = self.bitmap.alpha_mode() == AlphaMode::Ignore;
+        let opaque = self.layers.is_empty() && self.bitmap.alpha_mode() == AlphaMode::Ignore;
         if let Some(last) = self.frame.spans.last_mut()
             && last.composite == blend
             && last.target.id() == target.id()
@@ -335,7 +357,7 @@ impl RenderTarget {
             return;
         }
         let mut c = color;
-        if self.bitmap.alpha_mode() == AlphaMode::Ignore {
+        if self.layers.is_empty() && self.bitmap.alpha_mode() == AlphaMode::Ignore {
             c[3] = 1.;
         }
         self.emit(

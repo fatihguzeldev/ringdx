@@ -214,3 +214,29 @@ fn glyph_phase_is_independent_of_integer_positions_and_paint() {
     assert_eq!(gpu.frames[0].quads.len(), 9);
     assert_eq!(gpu.frames[0].quads[3].color, [0.5; 4]);
 }
+
+#[test]
+fn layers_allocate_only_the_intersection_and_composite_once_in_stack_order() {
+    let (mut gpu, d, mut t) = setup();
+    let paint = d.create_solid_color_brush([1.; 4]);
+    t.begin_draw();
+    t.push_axis_aligned_clip([8., 8., 24., 24.], Antialias::Aliased);
+    t.push_layer([4., 4., 18., 18.], 0.5);
+    t.push_layer([9., 9., 15., 15.], 0.5);
+    t.fill_rectangle([0., 0., 16., 16.], &paint);
+    t.pop_layer();
+    t.pop_layer();
+    t.pop_axis_aligned_clip();
+    t.end_draw(&mut gpu).unwrap();
+    let frame = &gpu.frames[0];
+    assert_eq!(frame.spans[0].target.width(), 10);
+    assert_eq!(frame.spans[1].target.width(), 6);
+    assert_eq!(frame.quads[2].bounds, [0., 0., 6., 6.]);
+    assert_eq!(frame.quads[3].bounds, [1., 1., 7., 7.]);
+    assert_eq!(frame.quads[4].bounds, [8., 8., 18., 18.]);
+    assert_eq!(frame.quads[4].color, [0.5; 4]);
+    assert_eq!(
+        frame.spans.last().unwrap().target.id(),
+        t.bitmap().storage_id()
+    );
+}

@@ -203,6 +203,12 @@ struct Pending {
 }
 
 impl FenceWait {
+    /// Wait without borrowing the queue record. The record keeps the
+    /// subscription and owns cancellation and the terminal result.
+    pub(crate) fn completion(&self) -> Option<BlitCompletion> {
+        self.0.as_ref().map(|p| p.receipt.ready.clone())
+    }
+
     pub fn is_ready(&self) -> bool {
         self.0
             .as_ref()

@@ -92,7 +92,14 @@ impl DeviceCallWait {
                 device,
                 explicit,
             } => (state, device, *explicit),
-            BlockedBy::Queue(context) => return context.wait_ready().await,
+            BlockedBy::Queue(context) => {
+                // The next On12 record may need a renderer. Resume revalidates
+                // the original call before driving that queue.
+                return match context.wait_ready().await {
+                    Err(Error::WAS_STILL_DRAWING) => Ok(()),
+                    result => result,
+                };
+            }
         };
         let waiter = Rc::new(ThreadWaiter::default());
         device
@@ -139,14 +146,14 @@ impl DeviceReadyCall {
         }
         let interface = self.call.reference.interface;
         let args = &self.call.words[1..usize::from(self.call.signature.args)];
-        if process
-            .entry(self.call.reference)?
-            .object
-            .dependent_queue(interface, self.call.slot)
-            .is_some()
+        let entry = process.entry(self.call.reference)?;
+        if entry.thread_lock(host, interface, self.call.slot).is_some() {
+            return Err(Error::WAS_STILL_DRAWING);
+        }
+        if let Some(context) = entry.object.dependent_queue(interface, self.call.slot)
             && !super::revision4::nonblocking(interface, self.call.slot, args)
         {
-            return Err(Error::WAS_STILL_DRAWING);
+            context.check_submission(renderer)?;
         }
         process.invoke_method_frame(host, renderer, self.call).await
     }

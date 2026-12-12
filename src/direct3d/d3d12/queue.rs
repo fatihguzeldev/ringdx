@@ -88,6 +88,27 @@ enum Record {
     Blocked { wait: FenceWait, armed: bool },
 }
 
+impl Record {
+    // A rewind before this record reaches the head must still affect it.
+    // Arming an already satisfied wait can wake a reentrant guest. Attach
+    // the observer only after the scheduler and lane borrows are released.
+    fn arm_wait(&mut self) -> Result<Option<impl FnOnce() + use<>>> {
+        let Self::Wait(timeline, value, ready) = self else {
+            return Ok(None);
+        };
+        let wait = timeline.wait(*value)?;
+        let observe = ready.take().map(|done| {
+            let receipt = wait.completion();
+            move || match receipt {
+                Some(receipt) => receipt.on_complete(move || done.complete()),
+                None => done.complete(),
+            }
+        });
+        *self = Self::Blocked { wait, armed: false };
+        Ok(observe)
+    }
+}
+
 impl Device {
     pub fn create_command_queue(
         &self,
@@ -236,6 +257,38 @@ impl CommandQueue {
         !self.lane.records.borrow().is_empty()
     }
 
+    /// A parked wrapper has no renderer. It can consume satisfied waits and
+    /// sleep on the first unresolved one, but must resume on the renderer
+    /// owner for a command, signal or checkpoint. Leave the last record in
+    /// place so only the scheduler adds and removes active lanes.
+    pub(crate) fn wait_dependency(&self, until: &BlitCompletion) -> Result<Option<BlitCompletion>> {
+        self.device.check_live()?;
+        while !until.is_complete() {
+            let mut records = self.lane.records.borrow_mut();
+            let Some((_, head)) = records.front_mut() else {
+                break;
+            };
+            if let Some(observe) = head.arm_wait()? {
+                drop(records);
+                observe();
+                self.device.check_live()?;
+                continue;
+            }
+            let Record::Blocked { wait, .. } = head else {
+                return Err(Error::WAS_STILL_DRAWING);
+            };
+            let Some(result) = wait.result() else {
+                return Ok(wait.completion());
+            };
+            result?;
+            if records.len() == 1 {
+                break;
+            }
+            records.pop_front();
+        }
+        Ok(None)
+    }
+
     pub(crate) fn lane_id(&self) -> u64 {
         self.lane.id
     }
@@ -352,39 +405,39 @@ impl Scheduler {
     }
 
     fn next(&self) -> Result<Option<(Rc<Lane>, Record)>> {
-        let mut active = self.active.borrow_mut();
-        let mut choice = None;
-        for (index, lane) in active.iter().enumerate() {
-            let mut records = lane.records.borrow_mut();
-            let (ticket, head) = records.front_mut().unwrap();
-            // A wait behind an earlier wait must observe the value at its own head.
-            if let Record::Wait(timeline, value, ready) = head {
-                let wait = timeline.wait(*value)?;
-                if let Some(done) = ready.take() {
-                    wait.on_ready(move || done.complete());
+        'select: loop {
+            let mut active = self.active.borrow_mut();
+            let mut choice = None;
+            for (index, lane) in active.iter().enumerate() {
+                let mut records = lane.records.borrow_mut();
+                let (ticket, head) = records.front_mut().unwrap();
+                if let Some(observe) = head.arm_wait()? {
+                    drop(records);
+                    drop(active);
+                    observe();
+                    continue 'select;
                 }
-                *head = Record::Blocked { wait, armed: false };
+                if let Record::Blocked { wait, .. } = head {
+                    let Some(result) = wait.result() else {
+                        continue;
+                    };
+                    result?;
+                }
+                let rank = (Reverse(lane.priority), *ticket, index);
+                if choice.is_none_or(|previous| rank < previous) {
+                    choice = Some(rank);
+                }
             }
-            if let Record::Blocked { wait, .. } = head {
-                let Some(result) = wait.result() else {
-                    continue;
-                };
-                result?;
+            let Some((_, _, index)) = choice else {
+                return Ok(None);
+            };
+            let lane = active[index].clone();
+            let (_, record) = lane.records.borrow_mut().pop_front().unwrap();
+            if lane.records.borrow().is_empty() {
+                active.swap_remove(index);
             }
-            let rank = (Reverse(lane.priority), *ticket, index);
-            if choice.is_none_or(|previous| rank < previous) {
-                choice = Some(rank);
-            }
+            return Ok(Some((lane, record)));
         }
-        let Some((_, _, index)) = choice else {
-            return Ok(None);
-        };
-        let lane = active[index].clone();
-        let (_, record) = lane.records.borrow_mut().pop_front().unwrap();
-        if lane.records.borrow().is_empty() {
-            active.swap_remove(index);
-        }
-        Ok(Some((lane, record)))
     }
 
     pub(super) fn cancel(&self) {

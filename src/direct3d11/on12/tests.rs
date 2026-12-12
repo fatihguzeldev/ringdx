@@ -384,3 +384,46 @@ fn losing_a_waiting_lane_cancels_its_observers_and_events() {
     assert_eq!(ctx.1.queue.ready(), Err(Error::DEVICE_REMOVED));
     assert_eq!(native.submit(&mut gpu), Err(d3d12::Error::DEVICE_REMOVED));
 }
+
+#[test]
+fn consecutive_context_waits_advance_at_their_heads_without_an_external_submit() {
+    use crate::graphics::fence::{FenceBroker, GENERIC_ALL};
+    use std::{
+        future::Future,
+        pin::pin,
+        task::{Context, Poll, Waker},
+    };
+
+    let mut gpu = Backend::default();
+    let native = explicit(&gpu);
+    let wrapper = Device::bind_on12(&native, &gpu, &[], 0).unwrap();
+    let ctx = wrapper.immediate_context();
+    let broker = FenceBroker::default();
+    let shared = |initial| {
+        let fence = native.create_fence(initial, 1).unwrap();
+        let handle = fence.create_shared_handle(&broker, GENERIC_ALL).unwrap();
+        let view = wrapper.open_shared_fence(&broker, handle.token()).unwrap();
+        (fence, view)
+    };
+    for rewind_second in [false, true] {
+        let (a, first) = shared(0);
+        let (b, second) = shared(7);
+        ctx.wait(&first, 3).unwrap();
+        ctx.wait(&second, 7).unwrap();
+        let mut waiter = pin!(ctx.wait_ready());
+        let mut cx = Context::from_waker(Waker::noop());
+        assert!(waiter.as_mut().poll(&mut cx).is_pending());
+        if rewind_second {
+            b.signal(0).unwrap();
+        }
+        a.signal(3).unwrap();
+        a.signal(0).unwrap();
+        if rewind_second {
+            // B was satisfied at enqueue but no longer is at the head.
+            assert!(waiter.as_mut().poll(&mut cx).is_pending());
+            b.signal(7).unwrap();
+        }
+        assert_eq!(waiter.as_mut().poll(&mut cx), Poll::Ready(Ok(())));
+        ctx.flush(&mut gpu).unwrap();
+    }
+}

@@ -1007,7 +1007,7 @@ impl Process {
                 let object = entry.object.clone();
                 if let Some(context) = object.dependent_queue(reference.interface, slot) {
                     if !revision4::nonblocking(reference.interface, slot, arguments) {
-                        context.wait_ready().await?;
+                        context.wait_with_renderer(renderer).await?;
                     } else if matches!(object, Object::SwapChain(_))
                         && arguments[1] as u32 & dxgi::PRESENT_TEST == 0
                     {

@@ -234,11 +234,10 @@ impl ImmediateQueue {
 impl ImmediateContext {
     pub(super) fn check_submission(&self, renderer: &mut impl Renderer) -> Result<()> {
         self.0.dxgi_device().check_renderer(renderer)?;
-        self.1.queue.ready()?;
         if let Some(bridge) = &self.0.2.on12 {
             bridge.prepare(renderer)?;
         }
-        Ok(())
+        self.1.queue.ready()
     }
 
     fn check_fence(&self, fence: &Fence) -> Result<()> {
@@ -308,18 +307,37 @@ impl ImmediateContext {
             .enqueue(Operation::Wait((*fence.1).clone(), value))
     }
 
+    pub(super) async fn wait_with_renderer(&self, renderer: &mut impl Renderer) -> Result<()> {
+        loop {
+            match self.wait_ready().await {
+                Err(Error::WAS_STILL_DRAWING) => self.0.d3d12_device()?.submit(renderer)?,
+                result => return result,
+            }
+        }
+    }
+
+    /// A detached wait yields WAS_STILL_DRAWING if the next On12 record
+    /// needs the renderer before this context's wait can be reached.
     pub async fn wait_ready(&self) -> Result<()> {
         self.0.dxgi_device().check_live()?;
         loop {
             let gate = self.1.queue.0.borrow().clone();
             let Some(gate) = gate else { return Ok(()) };
+            let dependency = if self.0.2.on12.is_some() && !gate.done.is_complete() {
+                self.0.direct_queues()?[0].wait_dependency(&gate.done)?
+            } else {
+                None
+            };
             self.0
                 .dxgi_device()
                 .loss()
-                .while_live(gate.done.wait())
+                .while_live(dependency.as_ref().unwrap_or(&gate.done).wait())
                 .await
                 .map_err(|error| self.0.render_error(error))?;
             self.0.dxgi_device().check_live()?;
+            if !gate.done.is_complete() {
+                continue;
+            }
             gate.pending.lock().unwrap().result.unwrap()?;
             if self
                 .1

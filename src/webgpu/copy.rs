@@ -634,3 +634,65 @@ impl Renderer {
         Ok(())
     }
 }
+
+impl Renderer {
+    pub(super) fn transfer_image_bytes(
+        &mut self,
+        memory: &crate::graphics::modern::BufferMemory,
+        image: &Image,
+        layout: crate::graphics::BufferImageCopy,
+    ) -> Result<()> {
+        let size = layout.byte_len(image).ok_or(RenderError::InvalidCall)?;
+        if layout
+            .offset
+            .checked_add(size)
+            .is_none_or(|n| n > memory.size())
+            || memory.tiled_resource().is_some()
+        {
+            return Err(RenderError::InvalidCall);
+        }
+        let Rect {
+            left,
+            top,
+            right,
+            bottom,
+        } = layout.region;
+        let full = left == 0 && top == 0 && right == image.width() && bottom == image.height();
+        self.flush()?;
+        let resident = self.realize(image, layout.to_image && full)?;
+        let texture = &resident.gpu.texture;
+        if texture.format().block_copy_size(None) != Some(image.format().bytes_per_pixel()) {
+            return Err(RenderError::Unsupported);
+        }
+        let mut texels = texture.as_image_copy();
+        texels.origin.x = left;
+        texels.origin.y = top;
+        let buffer = self.realize_buffer_memory(memory)?;
+        let linear = wgpu::TexelCopyBufferInfo {
+            buffer: &buffer,
+            layout: wgpu::TexelCopyBufferLayout {
+                offset: u64::from(layout.offset),
+                bytes_per_row: Some(layout.pitch),
+                rows_per_image: None,
+            },
+        };
+        let extent = image::extent(right - left, bottom - top);
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("Pitched buffer-image transfer"),
+            });
+        if layout.to_image {
+            encoder.copy_buffer_to_texture(linear, texels, extent);
+        } else {
+            encoder.copy_texture_to_buffer(texels, linear, extent);
+        }
+        self.queue.submit([encoder.finish()]);
+        if layout.to_image {
+            resident.revision.set(image.mark_gpu_write());
+        } else {
+            self.mark_buffer_memory_written(memory);
+        }
+        Ok(())
+    }
+}

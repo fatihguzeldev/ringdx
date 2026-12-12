@@ -1317,6 +1317,15 @@ impl Render for Renderer {
         self.clear_texture_words(images, pattern, predicate, rects)
     }
 
+    fn copy_buffer_image(
+        &mut self,
+        memory: &crate::graphics::modern::BufferMemory,
+        image: &Image,
+        layout: crate::graphics::BufferImageCopy,
+    ) -> Result<()> {
+        self.transfer_image_bytes(memory, image, layout)
+    }
+
     fn copy_modern_buffer(
         &mut self,
         source: &crate::graphics::modern::BufferMemory,

@@ -1,6 +1,43 @@
 use super::BlitCompletion;
 use super::{Image, PixelFormat};
 
+#[derive(Clone, Copy, Debug)]
+pub struct BufferImageCopy {
+    pub offset: u32,
+    pub pitch: u32,
+    pub region: Rect,
+    pub to_image: bool,
+}
+
+impl BufferImageCopy {
+    pub fn byte_len(self, image: &Image) -> Option<u32> {
+        let Rect {
+            left,
+            top,
+            right,
+            bottom,
+        } = self.region;
+        let texel = image.format().bytes_per_pixel();
+        if left >= right
+            || top >= bottom
+            || right > image.width()
+            || bottom > image.height()
+            || image.sample_count() != 1
+            || image.format().is_depth()
+            || texel == 0
+            || !self.offset.is_multiple_of(texel)
+            || !self.pitch.is_multiple_of(256)
+        {
+            return None;
+        }
+        let row = (right - left).checked_mul(texel)?;
+        if row > self.pitch {
+            return None;
+        }
+        (bottom - top - 1).checked_mul(self.pitch)?.checked_add(row)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Rect {
     pub left: u32,
@@ -1155,6 +1192,16 @@ pub trait Renderer {
         } else {
             Err(RenderError::Unsupported)
         }
+    }
+
+    /// Copy native texel bytes with a padded row stride in device memory.
+    fn copy_buffer_image(
+        &mut self,
+        _memory: &super::modern::BufferMemory,
+        _image: &Image,
+        _layout: BufferImageCopy,
+    ) -> Result<(), RenderError> {
+        Err(RenderError::Unsupported)
     }
 
     fn copy_modern_buffer(

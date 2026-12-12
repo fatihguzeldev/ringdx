@@ -239,7 +239,7 @@ fn versioned_buffer_transfers_and_dynamic_mapping_preserve_unwritten_bytes() {
         .capture_update_region(&device, 16, &data, true)
         .unwrap();
     data[0] = 20;
-    assert_eq!(captured[0], 10);
+    assert_eq!((captured[0], data[0]), (10, 20));
     assert_eq!(
         context.copy_buffer_region_with_renderer(&mut Cpu, &buffer, 16, &buffer, 0..32),
         Err(Error::INVALID_ARGUMENT)

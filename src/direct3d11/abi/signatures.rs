@@ -243,6 +243,19 @@ impl Interface {
             Self::DeviceContextState => const { &[] },
             Self::Device1 => const { &[v(2), h(3), h(3), h(3), h(8), h(4), h(5)] },
             Self::Device2 => const { &[v(2), h(3), v(8), h(5)] },
+            Self::Fence => {
+                const {
+                    &[
+                        h(5),
+                        Signature::new(1, ReturnKind::Unsigned64),
+                        h(3).with_wide_argument(1),
+                    ]
+                }
+            }
+            Self::Device5 => const { &[h(4), h(5).with_wide_argument(1)] },
+            Self::DeviceContext4 => {
+                const { &[h(3).with_wide_argument(2), h(3).with_wide_argument(2)] }
+            }
             Self::Device4 => const { &[h(3), v(2)] },
             Self::Device3 => {
                 const {

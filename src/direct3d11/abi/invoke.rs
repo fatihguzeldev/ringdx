@@ -153,7 +153,11 @@ impl Process {
                 self.dxgi_duplication_call(host, reference, &duplication, slot, args)
                     .await
             }
+            Object::Fence(fence) => self.fence_call(host, fence, slot, args).await,
             Object::Immediate(_) | Object::Deferred(_) => {
+                if slot >= Interface::DeviceContext3.slots() {
+                    return self.context4_call(host, renderer, object, slot, args);
+                }
                 let Some(method) = ContextMethod::from_slot(slot) else {
                     if slot >= Interface::DeviceContext2.slots() {
                         return self.context3_call(host, renderer, object, slot, args);

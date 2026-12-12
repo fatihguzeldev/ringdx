@@ -25,6 +25,7 @@ pub enum Frame {
 pub enum ReturnValue {
     HResult(u32),
     Unsigned(u32),
+    Unsigned64(u64),
     Pointer(u64),
     Float(f32),
     Void,
@@ -190,6 +191,7 @@ pub enum Export {
 pub(super) enum ReturnKind {
     HResult,
     Unsigned,
+    Unsigned64,
     Pointer,
     Float,
     Void,
@@ -223,6 +225,7 @@ impl Signature {
             ReturnKind::HResult => {
                 ReturnValue::HResult(result.unwrap_or_else(|error| error.0.into()) as u32)
             }
+            ReturnKind::Unsigned64 => ReturnValue::Unsigned64(result?),
             ReturnKind::Unsigned => ReturnValue::Unsigned(result? as u32),
             ReturnKind::Pointer => ReturnValue::Pointer(result?),
             ReturnKind::Float => ReturnValue::Float(f32::from_bits(result? as u32)),

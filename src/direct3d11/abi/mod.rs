@@ -295,6 +295,7 @@ enum Object {
     Monitor(Rc<dxgi::Monitor>),
     Duplication(Rc<dxgi_capture::Duplication>),
     Device(Device),
+    Fence(super::Fence),
     DeviceContextState(super::DeviceContextState),
     Immediate(ImmediateContext),
     Deferred(Rc<RefCell<DeferredContext>>),
@@ -353,6 +354,7 @@ impl Object {
             Self::Monitor(_) => Interface::DxgiOutput,
             Self::Duplication(_) => Interface::DxgiOutputDuplication,
             Self::Device(_) => Interface::Device,
+            Self::Fence(_) => Interface::Fence,
             Self::DeviceContextState(_) => Interface::DeviceContextState,
             Self::Immediate(_) | Self::Deferred(_) => Interface::DeviceContext,
             Self::SwapChain(_) => Interface::DxgiSwapChain,
@@ -422,6 +424,7 @@ impl Object {
                         | Interface::Device2
                         | Interface::Device3
                         | Interface::Device4
+                        | Interface::Device5
                 ) | (Self::Blend(_), Interface::BlendState1)
                     | (Self::Query(..), Interface::Query1)
                     | (
@@ -433,6 +436,7 @@ impl Object {
                         Interface::DeviceContext1
                             | Interface::DeviceContext2
                             | Interface::DeviceContext3
+                            | Interface::DeviceContext4
                     )
             ))
         {
@@ -488,6 +492,7 @@ impl Object {
             Self::Duplication(value) => (0, weak_native(value)),
             Self::DecodeSwapChain(value) => (0, weak_native(value)),
             Self::Device(value) => (0, weak_native(&value.1)),
+            Self::Fence(value) => (0, value.weak_native()),
             Self::DeviceContextState(value) => (0, weak_native(&value.1)),
             Self::Immediate(value) => (0, weak_native(&value.1)),
             Self::Deferred(value) => (0, weak_native(value)),
@@ -590,6 +595,7 @@ pub struct Process {
     dxgi_dcs: HashMap<u64, surface::DcLease>,
     dxgi_shared_handles:
         HashMap<crate::direct3d::programmed::SharedToken, super::SharedResourceHandle>,
+    fences: revision4::SharedFences,
     process_id: u64,
     capture_mappings: HashMap<u64, u64>,
     d3d10_projection: bool,
@@ -612,6 +618,7 @@ impl Process {
             mappings: HashMap::new(),
             dxgi_dcs: HashMap::new(),
             dxgi_shared_handles: HashMap::new(),
+            fences: Default::default(),
             process_id: LAST_PROCESS.fetch_add(1, Ordering::Relaxed),
             capture_mappings: HashMap::new(),
             d3d10_projection: false,

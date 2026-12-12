@@ -155,3 +155,149 @@ fn removal_event_cookie_is_published_before_notification_and_retires_with_device
         assert_eq!(Arc::strong_count(&event), 2);
     }
 }
+
+fn wide_frame(host: &mut Guest, mut args: Vec<u64>, wide: usize) -> Frame {
+    if host.width == PointerWidth::Bits32 {
+        args.insert(wide + 1, args[wide] >> 32);
+    }
+    frame(host, 512, &args, None)
+}
+
+#[test]
+fn device5_and_context4_share_com_identity_and_full_width_fence_values() {
+    use crate::graphics::fence::GENERIC_ALL;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicU32, Ordering},
+    };
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let mut host = Guest::new(width);
+        let factory = factory();
+        let mut process = Process::new(factory.clone());
+        let device = Device::new_for_process(
+            factory.enum_adapter(0).unwrap(),
+            &Backend,
+            process.process_id(),
+        )
+        .unwrap();
+        let loss = device.dxgi_device().loss().clone();
+        let output = host.base + 64;
+        let sentinel = host.store(80, &[0xaa; 8]);
+        let iid = host.store(112, &Interface::Fence.iid());
+        let incompatible = host.store(128, &Interface::Device.iid());
+        let d5 = host.store(144, &Interface::Device5.iid());
+        let c4 = host.store(160, &Interface::DeviceContext4.iid());
+        process
+            .output(&mut host, output, Object::Device(device), Interface::Device)
+            .unwrap();
+        let base = memory::pointer(&host, output).unwrap();
+        macro_rules! call {
+            ($receiver:expr, $slot:expr, $args:expr) => {
+                ready(process.invoke(&mut host, &mut Backend, $receiver, $slot, $args))
+            };
+        }
+        call!(base, 0, &[d5, output]).unwrap();
+        let device = memory::pointer(&host, output).unwrap();
+        assert_eq!(
+            host.interface(base).unwrap().id,
+            host.interface(device).unwrap().id
+        );
+        call!(device, 61, &[output]).unwrap();
+        let immediate = memory::pointer(&host, output).unwrap();
+        call!(immediate, 0, &[c4, output]).unwrap();
+        let context = memory::pointer(&host, output).unwrap();
+        assert_eq!(
+            host.interface(context).unwrap().id,
+            host.interface(immediate).unwrap().id
+        );
+        call!(device, 62, &[0, output]).unwrap();
+        let deferred = memory::pointer(&host, output).unwrap();
+        call!(deferred, 0, &[c4, output]).unwrap();
+        let deferred = memory::pointer(&host, output).unwrap();
+        let high = 0xfedc_ba98_7654_3210u64;
+        let create = wide_frame(&mut host, vec![device, high, 1, iid, output], 1);
+        let created = ready(process.invoke_frame(&mut host, &mut Backend, 68, create)).unwrap();
+        assert_eq!(created.value, ReturnValue::HResult(0));
+        assert_eq!(
+            created.x86_stack_argument_bytes,
+            if width == PointerWidth::Bits32 { 24 } else { 0 }
+        );
+        let fence = memory::pointer(&host, output).unwrap();
+        let read = frame(&mut host, 512, &[fence], None);
+        let completed = ready(process.invoke_frame(&mut host, &mut Backend, 8, read)).unwrap();
+        assert_eq!(completed.value, ReturnValue::Unsigned64(high));
+        for flags in [2, 3, 8, u32::MAX] {
+            assert_eq!(
+                call!(device, 68, &[0, flags.into(), iid, sentinel]),
+                Err(Error::INVALID_ARGUMENT)
+            );
+        }
+        assert_eq!(
+            call!(device, 68, &[0, 1, incompatible, sentinel]),
+            Err(NO_INTERFACE)
+        );
+        assert_eq!(call!(device, 68, &[0, 1, iid, 0]), Ok(1));
+        assert_eq!(
+            call!(device, 67, &[0xdeadbeef, iid, sentinel]),
+            Err(Error(0x80070006))
+        );
+        assert_eq!(
+            call!(fence, 7, &[0, 0, 0, sentinel]),
+            Err(Error::INVALID_ARGUMENT)
+        );
+        assert_eq!(memory::read::<8>(&host, sentinel).unwrap(), [0xaa; 8]);
+        assert_eq!(
+            call!(deferred, 147, &[fence, high]),
+            Err(Error::INVALID_ARGUMENT)
+        );
+        assert_eq!(
+            call!(deferred, 148, &[fence, high]),
+            Err(Error::INVALID_ARGUMENT)
+        );
+        assert_eq!(
+            call!(context, 148, &[base, 0]),
+            Err(Error::INVALID_ARGUMENT)
+        );
+        call!(fence, 3, &[output]).unwrap();
+        assert_eq!(memory::pointer(&host, output).unwrap(), base);
+        call!(fence, 7, &[0, GENERIC_ALL.into(), 0, output]).unwrap();
+        let handle = memory::pointer(&host, output).unwrap();
+        call!(fence, 2, &[]).unwrap();
+        call!(device, 67, &[handle, iid, output]).unwrap();
+        let fence = memory::pointer(&host, output).unwrap();
+        process.close_shared_fence_handle(handle).unwrap();
+        assert_eq!(
+            call!(device, 67, &[handle, iid, sentinel]),
+            Err(Error(0x80070006))
+        );
+        assert_eq!(call!(fence, 8, &[]), Ok(high));
+        let count = Arc::new(AtomicU32::new(0));
+        let tally = count.clone();
+        host.event = Some(Arc::new(move || {
+            tally.fetch_add(1, Ordering::Relaxed);
+        }));
+        let watch = wide_frame(&mut host, vec![fence, high + 1, 75], 1);
+        assert_eq!(
+            ready(process.invoke_frame(&mut host, &mut Backend, 9, watch))
+                .unwrap()
+                .value,
+            ReturnValue::HResult(0)
+        );
+        assert_eq!(count.load(Ordering::Relaxed), 0);
+        let signal = wide_frame(&mut host, vec![context, fence, high + 1], 2);
+        assert_eq!(
+            ready(process.invoke_frame(&mut host, &mut Backend, 147, signal))
+                .unwrap()
+                .value,
+            ReturnValue::HResult(0)
+        );
+        assert_eq!(count.load(Ordering::Relaxed), 1);
+        assert_eq!(call!(fence, 8, &[]), Ok(high + 1));
+        call!(context, 147, &[fence, 1]).unwrap();
+        assert_eq!(call!(fence, 8, &[]), Ok(1));
+        assert_eq!(count.load(Ordering::Relaxed), 1);
+        loss.report();
+        assert_eq!(call!(fence, 8, &[]), Ok(u64::MAX));
+        assert_eq!(call!(context, 147, &[fence, 0]), Err(Error::DEVICE_REMOVED));
+    }
+}

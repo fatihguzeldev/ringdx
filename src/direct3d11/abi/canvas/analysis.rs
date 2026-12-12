@@ -1,0 +1,360 @@
+//! Marshal DirectWrite shaping buffers as one transaction. No guest addresses
+//! are retained by the shaper, the glyph-run analysis or the renderer.
+use super::*;
+
+fn binary_u16(words: impl IntoIterator<Item = u16>) -> Vec<u8> {
+    words.into_iter().flat_map(u16::to_le_bytes).collect()
+}
+
+fn publish<const N: usize>(host: &mut impl Host, items: [(u64, &[u8]); N]) -> Result<u64> {
+    for (i, &(address, data)) in items.iter().enumerate() {
+        if data.is_empty() {
+            continue;
+        }
+        memory::validate_output(host, address, data.len())?;
+        for &(other, bytes) in &items[..i] {
+            if bytes.is_empty() {
+                continue;
+            }
+            if if address < other {
+                other - address < data.len() as u64
+            } else {
+                address - other < bytes.len() as u64
+            } {
+                return Err(Error::INVALID_ARGUMENT);
+            }
+        }
+    }
+    let writes = items.map(|(address, data)| Write {
+        address,
+        value: Value::Bytes(data),
+    });
+    host.publish(&writes)?;
+    Ok(0)
+}
+
+fn features(host: &impl Host, address: u64) -> Result<dw::Typography> {
+    let mut settings = dw::Typography::default();
+    if address == 0 {
+        return Ok(settings);
+    }
+    let size = memory::pointer_bytes(host);
+    let header = memory::read_vec(host, address, size + 4)?;
+    let pointer = memory::at_pointer(host, &header, 0);
+    let count = memory::at_u32(&header, size) as usize;
+    if count > 65536 {
+        return Err(Error::INVALID_ARGUMENT);
+    }
+    if count != 0 {
+        for feature in memory::read_vec(host, pointer, count * 8)?.chunks_exact(8) {
+            settings.add(feature[..4].try_into().unwrap(), memory::at_u32(feature, 4));
+        }
+    }
+    Ok(settings)
+}
+
+fn placements(host: &impl Host, a: Arguments<'_>, gdi: bool) -> Result<dw::MeasuringMode> {
+    if !gdi {
+        return Ok(dw::MeasuringMode::Natural);
+    }
+    let pixels_per_dip = f32::from_bits(a.u32(9));
+    let transform = if a[10] == 0 {
+        [1., 0., 0., 1.]
+    } else {
+        floats::<6>(host, a[10])?[..4].try_into().unwrap()
+    };
+    Ok(if a[11] != 0 {
+        dw::MeasuringMode::GdiNatural {
+            pixels_per_dip,
+            transform,
+        }
+    } else {
+        dw::MeasuringMode::GdiClassic {
+            pixels_per_dip,
+            transform,
+        }
+    })
+}
+
+impl Process {
+    fn font_face(&self, host: &impl Host, address: u64) -> Result<dw::FontFace> {
+        let object = self.canvas_value(host, address, I::WriteFontFace)?;
+        let Canvas::Face(face) = object.as_ref() else {
+            return Err(Error::INVALID_ARGUMENT);
+        };
+        Ok(face.clone())
+    }
+
+    pub(super) fn shape_call(
+        &self,
+        host: &mut impl Host,
+        analyzer: &dw::TextAnalyzer,
+        slot: u32,
+        a: Arguments<'_>,
+    ) -> Result<u64> {
+        let glyphs = slot == 7;
+        if !matches!(slot, 7..=9) {
+            return Err(NOT_IMPLEMENTED);
+        }
+        let len = a.u32(if glyphs { 1 } else { 3 });
+        if len > 65535 {
+            return Err(dw::Error::INSUFFICIENT_BUFFER.into());
+        }
+        if len == 0 {
+            return if glyphs {
+                memory::bytes(host, a[16], &0u32.to_le_bytes())
+            } else {
+                Ok(0)
+            };
+        }
+        let text = layout::utf16(host, a[0], len)?;
+        let face = self.font_face(host, a[if glyphs { 2 } else { 7 }])?;
+        let em_size = if glyphs { 1. } else { f32::from_bits(a.u32(8)) };
+        let mode = placements(host, a, slot == 9)?;
+        let axis = match slot {
+            7 => 3,
+            8 => 9,
+            _ => 12,
+        };
+        let upright = a[axis] != 0;
+        let rtl = a[axis + 1] != 0;
+        let _: [u8; 4] = memory::read(host, a[axis + 2])?;
+        let locale = if a[axis + 3] == 0 {
+            "und".into()
+        } else {
+            fonts::name(host, a[axis + 3])?
+        };
+        if glyphs && a[7] != 0 {
+            return Err(NOT_IMPLEMENTED);
+        }
+        let f = if glyphs { 8 } else { axis + 4 };
+        let count = a.u32(f + 2);
+        if count > len {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        let mut ranges = Vec::new();
+        if count == 0 {
+            ranges.push((text.len(), 0))
+        } else {
+            let lengths = memory::read_vec(host, a[f + 1], count as usize * 4)?;
+            for (i, ptr) in memory::pointers(host, a[f], count)?.enumerate() {
+                ranges.push((memory::at_u32(&lengths, i * 4) as usize, ptr?));
+            }
+        }
+        let mut ids = Vec::new();
+        let mut positions = Vec::new();
+        let mut props = Vec::new();
+        let mut clusters = Vec::new();
+        for (n, ptr) in ranges {
+            let start = clusters.len();
+            let end = n.checked_add(start).ok_or(Error::INVALID_ARGUMENT)?;
+            let piece = text.get(start..end).ok_or(Error::INVALID_ARGUMENT)?;
+            if piece.is_empty()
+                || end < text.len()
+                    && (0xd800..=0xdbff).contains(&text[end - 1])
+                    && (0xdc00..=0xdfff).contains(&text[end])
+            {
+                return Err(Error::INVALID_ARGUMENT);
+            }
+            let typography = features(host, ptr)?;
+            let script = dw::analyze_text(piece, rtl)
+                .first()
+                .ok_or(Error::INVALID_ARGUMENT)?
+                .script;
+            let options = dw::RunOptions {
+                locale: &locale,
+                script,
+                bidi_level: rtl.into(),
+                em_size,
+                typography: &typography,
+                measuring_mode: mode,
+            };
+            let shaped = if upright {
+                analyzer.shape_vertical(&face, piece, options)
+            } else {
+                analyzer.shape(&face, piece, options)
+            }?;
+            if shaped.run.glyphs.len() > 65535 - ids.len() {
+                return Err(dw::Error::INSUFFICIENT_BUFFER.into());
+            }
+            clusters.extend(
+                shaped
+                    .cluster_map
+                    .iter()
+                    .map(|v| ids.len() as u16 + *v as u16),
+            );
+            ids.extend(shaped.run.glyphs.iter().map(|g| g.id));
+            props.extend(shaped.properties.iter().map(|p| {
+                u16::from(p.cluster_start) << 4
+                    | u16::from(p.diacritic) << 5
+                    | u16::from(p.zero_width) << 6
+            }));
+            positions.extend(shaped.run.glyphs);
+        }
+        if clusters.len() != text.len() {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        if glyphs {
+            let count = ids.len() as u32;
+            if count > a.u32(11) {
+                return Err(dw::Error::INSUFFICIENT_BUFFER.into());
+            }
+            let text_props = binary_u16((0..clusters.len()).map(|i| {
+                let before = i == 0 || clusters[i] != clusters[i - 1];
+                let after = i + 1 == clusters.len() || clusters[i] != clusters[i + 1];
+                u16::from(before && after) | u16::from(after) << 2
+            }));
+            publish(
+                host,
+                [
+                    (a[12], &binary_u16(clusters)),
+                    (a[13], &text_props),
+                    (a[14], &binary_u16(ids)),
+                    (a[15], &binary_u16(props)),
+                    (a[16], &count.to_le_bytes()),
+                ],
+            )
+        } else {
+            if ids.len() != a.u32(6) as usize
+                || layout::utf16(host, a[1], len)? != clusters
+                || layout::utf16(host, a[4], a.u32(6))? != ids
+            {
+                return Err(Error::INVALID_ARGUMENT);
+            }
+            host.validate_read(a[2], text.len() * 2)?;
+            host.validate_read(a[5], ids.len() * 2)?;
+            let advances: Vec<_> = positions
+                .iter()
+                .flat_map(|g| g.advance.to_le_bytes())
+                .collect();
+            let offsets: Vec<_> = positions
+                .iter()
+                .flat_map(|g| [g.offset.advance_offset, g.offset.ascender_offset])
+                .flat_map(f32::to_le_bytes)
+                .collect();
+            publish(host, [(a[f + 3], &advances), (a[f + 4], &offsets)])
+        }
+    }
+
+    pub(super) fn glyph_run(&self, host: &impl Host, address: u64) -> Result<dw::GlyphRun> {
+        let p = memory::pointer_bytes(host);
+        let header = memory::read_vec(host, address, 4 * p + 16)?;
+        let ptr = |offset| memory::at_pointer(host, &header, offset);
+        let word = |offset| memory::at_u32(&header, offset);
+        let face = self.font_face(host, ptr(0))?;
+        let em_size = f32::from_bits(word(p));
+        let n = word(p + 4);
+        if !em_size.is_finite() || em_size <= 0. || n > 65535 {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        let ids = layout::utf16(host, ptr(p + 8), n)?;
+        let mut advances = vec![0.; n as usize];
+        if ptr(2 * p + 8) == 0 {
+            face.design_advances(&ids, &mut advances)?;
+            let scale = em_size / face.metrics().units_per_em as f32;
+            for v in &mut advances {
+                *v *= scale;
+            }
+        } else if n != 0 {
+            let bytes = memory::read_vec(host, ptr(2 * p + 8), n as usize * 4)?;
+            for (i, dst) in advances.iter_mut().enumerate() {
+                *dst = f32::from_bits(memory::at_u32(&bytes, 4 * i));
+            }
+        }
+        let offsets = (ptr(3 * p + 8) != 0 && n != 0)
+            .then(|| memory::read_vec(host, ptr(3 * p + 8), n as usize * 8))
+            .transpose()?;
+        let mut glyphs = Vec::with_capacity(ids.len());
+        for (i, (id, advance)) in ids.into_iter().zip(advances).enumerate() {
+            let offset =
+                offsets
+                    .as_ref()
+                    .map_or_else(dw::GlyphOffset::default, |b| dw::GlyphOffset {
+                        advance_offset: f32::from_bits(memory::at_u32(b, i * 8)),
+                        ascender_offset: f32::from_bits(memory::at_u32(b, i * 8 + 4)),
+                    });
+            if id as u32 >= face.metrics().glyph_count
+                || ![advance, offset.advance_offset, offset.ascender_offset]
+                    .iter()
+                    .all(|x| x.is_finite())
+            {
+                return Err(Error::INVALID_ARGUMENT);
+            }
+            glyphs.push(dw::Glyph {
+                id,
+                advance,
+                offset,
+            });
+        }
+        Ok(dw::GlyphRun {
+            face,
+            em_size,
+            bidi_level: word(4 * p + 12)
+                .try_into()
+                .map_err(|_| Error::INVALID_ARGUMENT)?,
+            sideways: word(4 * p + 8) != 0,
+            glyphs,
+        })
+    }
+    pub(super) fn run_analysis(&mut self, host: &mut impl Host, a: Arguments<'_>) -> Result<u64> {
+        let run = self.glyph_run(host, a[0])?;
+        let transform = if a[2] == 0 {
+            d2::Matrix::IDENTITY.0
+        } else {
+            floats(host, a[2])?
+        };
+        let texture = match a.u32(3) {
+            1 => dw::TextureType::Aliased,
+            2..=5 => dw::TextureType::ClearType,
+            _ => return Err(Error::INVALID_ARGUMENT),
+        };
+        if a.u32(4) > 2 {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        let settings = dw::RasterSettings {
+            pixels_per_dip: f32::from_bits(a.u32(1)),
+            transform,
+            texture,
+            hinted: matches!(a.u32(3), 2 | 3),
+        };
+        let analysis = run.analyze([a.u32(5), a.u32(6)].map(f32::from_bits), settings)?;
+        self.canvas_output(host, a[7], Canvas::Analysis(analysis, texture))
+    }
+}
+
+pub(super) fn alpha_texture(
+    host: &mut impl Host,
+    analysis: &dw::GlyphRunAnalysis,
+    texture: dw::TextureType,
+    slot: u32,
+    a: Arguments<'_>,
+) -> Result<u64> {
+    if !matches!(slot, 3 | 4) {
+        return Err(NOT_IMPLEMENTED);
+    }
+    let kind = match a.u32(0) {
+        0 => dw::TextureType::Aliased,
+        1 => dw::TextureType::ClearType,
+        _ => return Err(Error::INVALID_ARGUMENT),
+    };
+    if slot == 3 {
+        let rect = if kind == texture {
+            analysis.bounds()
+        } else {
+            [0; 4]
+        };
+        return memory::bytes(host, a[1], rect.map(i32::to_le_bytes).as_flattened());
+    }
+    let rect = words::<4>(host, a[1])?.map(|v| v as i32);
+    let size = analysis.required_bytes(rect)?;
+    if size > a.u32(3) as usize {
+        return Err(dw::Error::INSUFFICIENT_BUFFER.into());
+    }
+    memory::validate_output(host, a[2], size)?;
+    let mut out = Vec::new();
+    out.try_reserve_exact(size)
+        .map_err(|_| Error::OUT_OF_MEMORY)?;
+    out.resize(size, 0);
+    analysis.create_alpha_texture(kind, rect, &mut out)?;
+    memory::bytes(host, a[2], &out)
+}

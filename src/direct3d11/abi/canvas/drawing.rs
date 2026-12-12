@@ -579,6 +579,15 @@ impl Process {
                     ctx.pop_axis_aligned_clip()
                 }
             }
+            29 | 82 => {
+                let brush = if slot == 29 { 2 } else { 3 };
+                if a.u32(brush + 1) > 2 {
+                    ctx.fail(d2::Error::INVALID_ARGUMENT);
+                    return Ok(0);
+                }
+                let run = self.glyph_run(host, a[1])?;
+                ctx.draw_glyph_run(point(a[0]), &run, &self.brush(host, a[brush])?);
+            }
             30 => ctx.set_transform(Matrix(floats(host, a[0])?)),
             31 => {
                 return memory::bytes(

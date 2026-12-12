@@ -7,6 +7,7 @@ use super::{
 };
 use crate::{direct2d as d2, directwrite as dw, graphics::Renderer};
 use std::{cell::RefCell, rc::Rc};
+mod analysis;
 mod drawing;
 mod effects;
 mod fonts;
@@ -32,6 +33,8 @@ pub(super) struct Bindings {
 
 pub(super) enum Canvas {
     Drawing(d2::Factory),
+    Analyzer(dw::TextAnalyzer),
+    Analysis(dw::GlyphRunAnalysis, dw::TextureType),
     Geometry {
         factory: Rc<Canvas>,
         geometry: d2::geometry::Geometry,
@@ -96,6 +99,8 @@ impl Canvas {
 
     pub(super) fn primary(&self) -> I {
         match self {
+            Self::Analyzer(_) => I::WriteTextAnalyzer,
+            Self::Analysis(..) => I::WriteGlyphRunAnalysis,
             Self::Format(_) => I::WriteTextFormat,
             Self::Layout(_) => I::WriteTextLayout,
             Self::Typography(_) => I::WriteTypography,
@@ -284,9 +289,15 @@ impl Process {
                         Canvas::Collection(factory.system_collection()),
                     )
                 }
+                21 => self.canvas_output(host, args[0], Canvas::Analyzer(factory.text_analyzer())),
+                23 => self.run_analysis(host, args),
                 15 | 16 | 18 | 19 => self.create_text(host, factory, slot, args),
                 _ => Err(NOT_IMPLEMENTED),
             },
+            Canvas::Analyzer(analyzer) => self.shape_call(host, analyzer, slot, args),
+            Canvas::Analysis(analysis, texture) => {
+                analysis::alpha_texture(host, analysis, *texture, slot, args)
+            }
             Canvas::Format(_) | Canvas::Layout(_) | Canvas::Typography(_) => {
                 self.layout_call(host, &value, slot, args)
             }

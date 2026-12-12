@@ -518,3 +518,87 @@ fn effect_images_keep_com_identity_and_defer_only_draw_errors() {
         assert_eq!(memory::pointer(&h, out).unwrap(), 0);
     }
 }
+
+#[test]
+fn analyzer_placements_and_glyph_masks_share_one_validated_guest_run() {
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let (mut h, mut p, factory) = writing(width);
+        h.memory.resize(8192, 0);
+        let out = h.base + 32;
+        macro_rules! call {
+            ($o:expr,$s:expr,$a:expr) => {
+                ready(p.invoke(&mut h, &mut Backend, $o, $s, $a))
+            };
+        }
+        call!(factory, 3, &[out, 0]).unwrap();
+        let collection = memory::pointer(&h, out).unwrap();
+        call!(collection, 4, &[0, out]).unwrap();
+        let family = memory::pointer(&h, out).unwrap();
+        call!(family, 7, &[400, 5, 0, out]).unwrap();
+        let font = memory::pointer(&h, out).unwrap();
+        call!(font, 13, &[out]).unwrap();
+        let face = memory::pointer(&h, out).unwrap();
+        call!(factory, 21, &[out]).unwrap();
+        let analyzer = memory::pointer(&h, out).unwrap();
+        let text = wide(&mut h, 128, "Hi");
+        let script = h.store(160, &[0; 4]);
+        let map = h.store(192, &[0xcc; 4]);
+        let props = map + 8;
+        let ids = props + 8;
+        let flags = ids + 8;
+        let advances = flags + 8;
+        let offsets = advances + 8;
+        let mut glyphs = [
+            text, 2, face, 0, 0, script, 0, 0, 0, 0, 0, 1, map, props, ids, flags, out,
+        ];
+        assert_eq!(
+            call!(analyzer, 7, &glyphs),
+            Err(crate::directwrite::Error::INSUFFICIENT_BUFFER.into())
+        );
+        assert_eq!(memory::read::<4>(&h, map).unwrap(), [0xcc; 4]);
+        glyphs[11] = 2;
+        call!(analyzer, 7, &glyphs).unwrap();
+        assert_eq!(memory::read::<4>(&h, map).unwrap(), [0, 0, 1, 0]);
+        assert_eq!(memory::read::<4>(&h, out).unwrap(), [2, 0, 0, 0]);
+        let em = u64::from(18f32.to_bits());
+        let args = [
+            text, map, props, 2, ids, flags, 2, face, em, 0, 0, script, 0, 0, 0, 0, advances,
+            offsets,
+        ];
+        call!(analyzer, 8, &args).unwrap();
+        assert!(f32::from_le_bytes(memory::read(&h, advances).unwrap()) > 0.);
+        let n = memory::pointer_bytes(&h);
+        let mut bytes = face.to_le_bytes()[..n].to_vec();
+        bytes.extend((em as u32).to_le_bytes());
+        bytes.extend(2u32.to_le_bytes());
+        for ptr in [ids, advances, offsets] {
+            bytes.extend(&ptr.to_le_bytes()[..n]);
+        }
+        bytes.extend([0u8; 8]);
+        let run = h.store(320, &bytes);
+        call!(
+            factory,
+            23,
+            &[run, u64::from(1f32.to_bits()), 0, 1, 0, 0, 0, out]
+        )
+        .unwrap();
+        let analysis = memory::pointer(&h, out).unwrap();
+        let bounds = h.base + 448;
+        call!(analysis, 3, &[0, bounds]).unwrap();
+        let rect = memory::read::<16>(&h, bounds).unwrap();
+        let [l, t, r, b] = std::array::from_fn(|i| memory::at_u32(&rect, i * 4) as i32);
+        assert!(r > l && b > t);
+        let count = ((r - l) * (b - t)) as u64;
+        let data = h.base + 1024;
+        assert_eq!(
+            call!(analysis, 4, &[0, bounds, data, count - 1]),
+            Err(crate::directwrite::Error::INSUFFICIENT_BUFFER.into())
+        );
+        call!(analysis, 4, &[0, bounds, data, count]).unwrap();
+        assert!(
+            memory::read_vec(&h, data, count as usize)
+                .unwrap()
+                .contains(&255)
+        );
+    }
+}

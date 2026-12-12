@@ -126,6 +126,59 @@ impl State {
 }
 
 impl Renderer {
+    pub(in crate::webgpu) fn capture_predicate(
+        &mut self,
+        source: &BufferMemory,
+        offset: u32,
+    ) -> Result<BufferMemory> {
+        if !offset.is_multiple_of(8) || source.size().checked_sub(offset).is_none_or(|n| n < 8) {
+            return Err(RenderError::InvalidCall);
+        }
+        self.live()?;
+        self.flush()?;
+        let src = self.realize_buffer_memory(source)?;
+        let result = buffer(
+            &self.device,
+            wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+            PREDICATE_SIZE,
+        );
+        let storage = self
+            .modern
+            .occlusion
+            .storage
+            .get_or_insert_with(|| Storage::new(&self.device, &self.limits));
+        // An arbitrary 8-byte offset need not meet storage-buffer binding alignment.
+        let scratch = buffer(
+            &self.device,
+            wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::STORAGE,
+            QUERY_SIZE,
+        );
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        encoder.copy_buffer_to_buffer(&src, u64::from(offset), &scratch, 0, QUERY_SIZE);
+        let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Direct3D predicate capture"),
+            layout: &storage.reduce.get_bind_group_layout(0),
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: scratch.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: result.as_entire_binding(),
+                },
+            ],
+        });
+        {
+            let mut pass = encoder.begin_compute_pass(&Default::default());
+            pass.set_pipeline(&storage.reduce);
+            pass.set_bind_group(0, &group, &[]);
+            pass.dispatch_workgroups(1, 1, 1);
+        }
+        self.queue.submit([encoder.finish()]);
+        self.adopt_buffer_memory(result, PREDICATE_SIZE as u32)
+    }
+
     pub(super) fn record_occlusion(&mut self, scopes: &[BufferMemory]) -> Result<Option<u32>> {
         if scopes.is_empty() {
             return Ok(None);

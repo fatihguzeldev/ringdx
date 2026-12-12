@@ -1412,6 +1412,19 @@ impl Render for Renderer {
     fn modern_buffer_resident(&self, buffer: &crate::graphics::modern::BufferMemory) -> bool {
         self.has_buffer_memory(buffer)
     }
+    fn timestamp_buffer(&mut self) -> Result<crate::graphics::modern::BufferMemory> {
+        let resolved = self.resolve_timestamp()?;
+        self.adopt_buffer_memory(resolved, 8)
+    }
+
+    fn predicate_scope(
+        &mut self,
+        source: &crate::graphics::modern::BufferMemory,
+        offset: u32,
+    ) -> Result<crate::graphics::modern::BufferMemory> {
+        self.capture_predicate(source, offset)
+    }
+
     fn timestamp_frequency(&self) -> Option<u64> {
         self.device
             .features()

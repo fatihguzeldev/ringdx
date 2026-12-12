@@ -924,6 +924,27 @@ pub trait Renderer {
         Err(RenderError::Unsupported)
     }
 
+    /// Emit a queue-ordered timestamp that can be copied without a host readback.
+    fn timestamp_buffer(&mut self) -> Result<super::modern::BufferMemory, RenderError> {
+        let ticks = self.timestamp()?.read().ok_or(RenderError::Unsupported)??;
+        Ok(super::modern::BufferMemory::new(ticks.to_le_bytes().into()))
+    }
+
+    /// Snapshot a 64-bit predicate into an immutable zero/nonzero scope.
+    fn predicate_scope(
+        &mut self,
+        source: &super::modern::BufferMemory,
+        offset: u32,
+    ) -> Result<super::modern::BufferMemory, RenderError> {
+        let bytes = source.cpu_contents().ok_or(RenderError::Unsupported)?;
+        let selected = bytes
+            .get(offset as usize..)
+            .and_then(|bytes| bytes.get(..8))
+            .ok_or(RenderError::InvalidCall)?;
+        let value = u32::from(selected.iter().any(|v| *v != 0));
+        Ok(super::modern::BufferMemory::new(value.to_le_bytes().into()))
+    }
+
     /// Submit pending work without waiting for completion or manufacturing another fence.
     fn submit_pending(&mut self) -> Result<(), RenderError> {
         Ok(())

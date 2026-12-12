@@ -55,7 +55,7 @@ impl State {
 }
 
 impl Renderer {
-    pub(super) fn timestamp_marker(&mut self) -> Result<crate::graphics::GpuTimestamp> {
+    pub(super) fn resolve_timestamp(&mut self) -> Result<wgpu::Buffer> {
         self.live()?;
         if !self
             .device
@@ -89,6 +89,11 @@ impl Renderer {
         }
         encoder.resolve_query_set(&marker_state.query, 0..1, &resolved, 0);
         self.queue.submit([encoder.finish()]);
+        Ok(resolved)
+    }
+
+    pub(super) fn timestamp_marker(&mut self) -> Result<crate::graphics::GpuTimestamp> {
+        let resolved = self.resolve_timestamp()?;
         let marker = crate::graphics::GpuTimestamp::default();
         let read = self.query_snapshot(resolved, u64::from_le_bytes);
         self.queue.on_submitted_work_done(marker.defer(read));

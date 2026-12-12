@@ -1,12 +1,13 @@
 //! Direct2D and DirectWrite share the calling process and its COM identity table.
 //! Native objects own their resource domains. Only this adapter handles guest memory.
 use super::{
-    Error, Host, Interface as I, NO_INTERFACE, NOT_IMPLEMENTED, Object, Process, Result, Value,
-    Write,
+    Error, Host, Interface as I, NO_INTERFACE, NOT_IMPLEMENTED, Object, POINTER, Process, Result,
+    Value, Write,
     memory::{self, Arguments},
 };
 use crate::{direct2d as d2, directwrite as dw, graphics::Renderer};
 use std::rc::Rc;
+mod fonts;
 
 impl From<dw::Error> for Error {
     fn from(error: dw::Error) -> Self {
@@ -29,6 +30,20 @@ pub(super) enum Canvas {
     Drawing(d2::Factory),
     Writing(dw::Factory),
     Collection(dw::FontCollection),
+    Family {
+        collection: Rc<Canvas>,
+        index: usize,
+    },
+    List {
+        family: Rc<Canvas>,
+        list: Vec<dw::Font>,
+    },
+    Font {
+        family: Rc<Canvas>,
+        font: dw::Font,
+    },
+    Strings(dw::LocalizedStrings),
+    Face(dw::FontFace),
 }
 
 impl Canvas {
@@ -37,6 +52,11 @@ impl Canvas {
             Self::Drawing(_) => I::D2dFactory1,
             Self::Writing(_) => I::WriteFactory,
             Self::Collection(_) => I::WriteFontCollection,
+            Self::Family { .. } => I::WriteFontFamily,
+            Self::List { .. } => I::WriteFontList,
+            Self::Font { .. } => I::WriteFont,
+            Self::Strings(_) => I::WriteLocalizedStrings,
+            Self::Face(_) => I::WriteFontFace,
         }
     }
 }
@@ -57,6 +77,26 @@ fn pair(host: &mut impl Host, x: u64, y: u64, values: [u32; 2]) -> Result<u64> {
 }
 
 impl Process {
+    /// Publish a new host font snapshot without changing existing collection views.
+    pub fn refresh_system_fonts(&mut self, fonts: dw::FontCollection) {
+        self.canvas.fonts.refresh(fonts)
+    }
+
+    fn canvas_value(&self, host: &impl Host, address: u64, interface: I) -> Result<Rc<Canvas>> {
+        match self.get(host, address, interface)? {
+            Object::Canvas(value) => Ok(value),
+            _ => Err(Error::INVALID_ARGUMENT),
+        }
+    }
+    fn canvas_reference(
+        &mut self,
+        host: &mut impl Host,
+        out: u64,
+        value: &Rc<Canvas>,
+    ) -> Result<u64> {
+        self.output(host, out, Object::Canvas(value.clone()), value.primary())?;
+        Ok(0)
+    }
     fn canvas_output(&mut self, host: &mut impl Host, out: u64, value: Canvas) -> Result<u64> {
         let interface = value.primary();
         self.output(host, out, Object::Canvas(Rc::new(value)), interface)?;
@@ -144,7 +184,7 @@ impl Process {
                 3 => {
                     memory::validate_output(host, args[0], memory::pointer_bytes(host))?;
                     if let Some(fonts) = host.dwrite_system_fonts(args.u32(1) != 0)? {
-                        self.canvas.fonts.refresh(fonts);
+                        self.refresh_system_fonts(fonts);
                     }
                     self.canvas_output(
                         host,
@@ -154,8 +194,7 @@ impl Process {
                 }
                 _ => Err(NOT_IMPLEMENTED),
             },
-            Canvas::Collection(collection) if slot == 3 => Ok(collection.families().len() as u64),
-            _ => Err(NOT_IMPLEMENTED),
+            _ => self.font_call(host, &value, slot, args),
         }
     }
 }

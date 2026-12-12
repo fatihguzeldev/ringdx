@@ -75,3 +75,77 @@ fn factory_exports_keep_shared_write_identity_and_reject_unavailable_revisions()
         );
     }
 }
+
+fn writing(width: PointerWidth) -> (Guest, Process, u64) {
+    use crate::directwrite::{Font, FontCollection, FontFace};
+    let mut host = Guest::new(width);
+    let mut process = Process::new(factory());
+    let face = FontFace::from_bytes(font_test_data::NOTOSERIF_AUTOHINT_SHAPING, 0).unwrap();
+    process.refresh_system_fonts(
+        FontCollection::new(vec![Font::new("Sample", face).unwrap()]).unwrap(),
+    );
+    let iid = host.store(96, &Interface::WriteFactory.iid());
+    let out = host.base + 64;
+    let call = frame(&mut host, 512, &[0, iid, out], None);
+    let completion =
+        ready(process.invoke_export(&mut host, &mut Backend, Export::DWriteCreateFactory, call))
+            .unwrap();
+    assert_eq!(completion.value, ReturnValue::HResult(0));
+    let factory = memory::pointer(&host, out).unwrap();
+    (host, process, factory)
+}
+
+fn wide(host: &mut Guest, offset: usize, s: &str) -> u64 {
+    host.store(
+        offset,
+        &s.encode_utf16()
+            .chain([0])
+            .flat_map(u16::to_le_bytes)
+            .collect::<Vec<_>>(),
+    )
+}
+
+#[test]
+fn font_collection_snapshot_survives_refresh_and_localized_lengths_exclude_the_nul() {
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let (mut h, mut p, f) = writing(width);
+        let out = h.base + 64;
+        let name = wide(&mut h, 128, "Sample");
+        macro_rules! call {
+            ($o:expr,$s:expr,$a:expr) => {
+                ready(p.invoke(&mut h, &mut Backend, $o, $s, $a))
+            };
+        }
+        call!(f, 3, &[out, 0]).unwrap();
+        let collection = memory::pointer(&h, out).unwrap();
+        p.refresh_system_fonts(Default::default());
+        assert_eq!(call!(collection, 3, &[]), Ok(1));
+        call!(collection, 5, &[name, out, out + 4]).unwrap();
+        assert_eq!(
+            memory::read::<8>(&h, out).unwrap(),
+            [0, 0, 0, 0, 1, 0, 0, 0]
+        );
+        call!(collection, 4, &[0, out]).unwrap();
+        let family = memory::pointer(&h, out).unwrap();
+        call!(family, 6, &[out]).unwrap();
+        let strings = memory::pointer(&h, out).unwrap();
+        call!(strings, 7, &[0, out]).unwrap();
+        assert_eq!(u32::from_le_bytes(memory::read(&h, out).unwrap()), 6);
+        assert_eq!(
+            call!(strings, 8, &[0, out, 6]),
+            Err(crate::directwrite::Error::INSUFFICIENT_BUFFER.into())
+        );
+        call!(strings, 8, &[0, out, 7]).unwrap();
+        assert_eq!(
+            memory::read::<14>(&h, out).unwrap(),
+            memory::read::<14>(&h, name).unwrap()
+        );
+        call!(family, 7, &[400, 5, 0, out]).unwrap();
+        let font = memory::pointer(&h, out).unwrap();
+        call!(font, 13, &[out]).unwrap();
+        let face = memory::pointer(&h, out).unwrap();
+        let chars = h.store(180, &u32::from('H').to_le_bytes());
+        call!(face, 11, &[chars, 1, out]).unwrap();
+        assert_ne!(u16::from_le_bytes(memory::read(&h, out).unwrap()), 0);
+    }
+}

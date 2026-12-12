@@ -1,5 +1,5 @@
 use super::{
-    Buffer, Error, HeapType, ResourceState as S, Result, Texture, device::Owner,
+    Buffer, Error, GraphicsPipeline, HeapType, ResourceState as S, Result, Texture, device::Owner,
     state::GroupStates, texture::Color,
 };
 use crate::{
@@ -12,8 +12,8 @@ use crate::{
     },
     shaders::ShaderStage,
     shaders::dxbc::{
-        ComponentType, ComputeShader, ResourceStage, SamplerUse, StorageAccess, StorageKind,
-        StorageTextureUse, StorageUse, TextureDimension, TextureUse,
+        ComponentType, ComputeConstantBuffer, ComputeShader, ResourceStage, SamplerUse,
+        StorageAccess, StorageKind, StorageTextureUse, StorageUse, TextureDimension, TextureUse,
     },
 };
 use std::{cell::RefCell, collections::BTreeMap, ops::Range, rc::Rc};
@@ -98,8 +98,63 @@ impl Bindings {
     }
 }
 
+#[derive(Default)]
+pub(super) struct Producer<'a> {
+    pub constants: &'a [ComputeConstantBuffer],
+    pub buffers: &'a [StorageUse],
+    pub textures: &'a [TextureUse],
+    pub samplers: &'a [SamplerUse],
+}
+
+impl GraphicsPipeline {
+    pub(super) fn producer(&self, stage: ResourceStage) -> Option<Producer<'_>> {
+        let (constants, buffers, sampled) = match stage {
+            ResourceStage::Vertex if self.geometry.is_some() || self.tessellation.is_some() => {
+                let shader = &self.vertex;
+                (
+                    shader.constant_buffers(),
+                    shader.resident_buffer_srvs(),
+                    shader.sampled_resources(),
+                )
+            }
+            ResourceStage::Geometry => {
+                let shader = self.geometry.as_ref()?.stage.shader()?;
+                (
+                    shader.constant_buffers(),
+                    shader.storage_buffers(),
+                    shader.sampled_resources(),
+                )
+            }
+            ResourceStage::Hull => {
+                let shader = &self.tessellation.as_ref()?.hull;
+                (
+                    shader.constant_buffers(),
+                    shader.storage_buffers(),
+                    shader.sampled_resources(),
+                )
+            }
+            ResourceStage::Domain => {
+                let shader = &self.tessellation.as_ref()?.domain;
+                (
+                    shader.constant_buffers(),
+                    shader.storage_buffers(),
+                    shader.sampled_resources(),
+                )
+            }
+            _ => return None,
+        };
+        Some(Producer {
+            constants,
+            buffers,
+            textures: sampled.textures,
+            samplers: sampled.samplers,
+        })
+    }
+}
+
 #[derive(Clone)]
 enum Layout {
+    Producer(GraphicsPipeline, ResourceStage),
     Compute(Rc<ComputeShader>),
     Graphics(Rc<Pipeline>, ShaderStage),
 }
@@ -108,6 +163,7 @@ impl Layout {
     fn buffers(&self, access: StorageAccess) -> &[StorageUse] {
         match self {
             Self::Compute(shader) => shader.storage_buffers(),
+            Self::Producer(p, s) => p.producer(*s).unwrap_or_default().buffers,
             Self::Graphics(pipeline, ShaderStage::Pixel) if access == StorageAccess::ReadWrite => {
                 &pipeline.pixel_uavs
             }
@@ -119,6 +175,12 @@ impl Layout {
 
     fn constant(&self, slot: u32) -> bool {
         match self {
+            Self::Producer(p, s) => p
+                .producer(*s)
+                .unwrap_or_default()
+                .constants
+                .iter()
+                .any(|c| c.slot == slot),
             Self::Compute(shader) => shader.constant_buffers().iter().any(|c| c.slot == slot),
             Self::Graphics(pipeline, stage) => pipeline
                 .constants
@@ -129,6 +191,10 @@ impl Layout {
 
     fn sampled(&self) -> (ResourceStage, &[TextureUse], &[SamplerUse]) {
         match self {
+            Self::Producer(p, s) => {
+                let producer = p.producer(*s).unwrap_or_default();
+                (*s, producer.textures, producer.samplers)
+            }
             Self::Compute(shader) => (ResourceStage::Compute, shader.textures(), shader.samplers()),
             Self::Graphics(pipeline, stage) => {
                 ((*stage).into(), pipeline.textures(), pipeline.samplers())
@@ -140,7 +206,7 @@ impl Layout {
         match self {
             Self::Compute(shader) => shader.storage_textures(),
             Self::Graphics(pipeline, ShaderStage::Pixel) => &pipeline.pixel_storage_textures,
-            Self::Graphics(..) => &[],
+            Self::Graphics(..) | Self::Producer(..) => &[],
         }
     }
 }
@@ -172,6 +238,15 @@ fn set<T>(slots: &mut Vec<Option<T>>, index: u32, value: Option<T>) -> Result<()
 }
 
 impl ShaderTable {
+    pub(super) fn producer(device: Owner, pso: &GraphicsPipeline, stage: ResourceStage) -> Self {
+        Self(Rc::new(Slots {
+            device,
+            shader: Layout::Producer(pso.clone(), stage),
+            views: RefCell::default(),
+            links: RefCell::default(),
+        }))
+    }
+
     pub(super) fn compute(device: Owner, shader: Rc<ComputeShader>) -> Self {
         Self(Rc::new(Slots {
             device,
@@ -386,7 +461,7 @@ impl ShaderTable {
     pub(super) fn write_constants(&self, slot: u32, bytes: &[u8]) -> Result<()> {
         self.update(Register::Constant, slot, None, |views| {
             match self.0.shader {
-                Layout::Compute(_) => set(
+                Layout::Compute(_) | Layout::Producer(..) => set(
                     &mut views.constants,
                     slot,
                     Some(BufferMemory::new(bytes.into())),
@@ -430,7 +505,9 @@ impl ShaderTable {
         };
         self.update(Register::Constant, slot, retained, |views| {
             match self.0.shader {
-                Layout::Compute(_) => set(&mut views.constants, slot, descriptor),
+                Layout::Compute(_) | Layout::Producer(..) => {
+                    set(&mut views.constants, slot, descriptor)
+                }
                 Layout::Graphics(..) => set(
                     &mut views.graphics_constants,
                     slot,

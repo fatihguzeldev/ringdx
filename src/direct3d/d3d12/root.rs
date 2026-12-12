@@ -5,10 +5,10 @@ use super::{
     Result, ShaderTable,
 };
 use crate::shaders::dxbc::{
-    self, BindingFile as File, Registers, ResourceStage, StorageAccess, StorageKind,
+    self, BindingFile as File, Registers, ResourceStage as Stage, StorageAccess, StorageKind,
 };
 use crate::{
-    graphics::{modern::SamplerBinding, programmable::Assembly},
+    graphics::modern::{InputTopology, SamplerBinding},
     shaders::ShaderStage,
 };
 use std::{borrow::Cow, rc::Rc};
@@ -79,19 +79,14 @@ impl Signature {
     }
 }
 
-#[derive(Clone, Copy)]
-enum Stage {
-    Compute,
-    Vertex,
-    Pixel,
-}
-
-impl Stage {
-    fn sees(self, visibility: u32) -> bool {
-        matches!(
-            (self, visibility),
-            (_, 0) | (Self::Vertex, 1) | (Self::Pixel, 5)
-        )
+fn visibility(stage: Stage) -> u32 {
+    match stage {
+        Stage::Compute => 0,
+        Stage::Vertex => 1,
+        Stage::Hull => 2,
+        Stage::Domain => 3,
+        Stage::Geometry => 4,
+        Stage::Pixel => 5,
     }
 }
 
@@ -152,16 +147,19 @@ impl Pipeline {
     pub(crate) fn graphics(
         root: Rc<Signature>,
         graphics: GraphicsPipeline,
-        registers: [Registers; 2],
+        registers: [Registers; 5],
     ) -> Result<Rc<Self>> {
         let shader = &graphics.pipeline;
-        if !shader.inputs().is_empty() && root.flags & 1 == 0 {
+        if !graphics.inputs().is_empty() && root.flags & 1 == 0 {
             return Err(Error::INVALID_ARGUMENT);
         }
         let mut inputs = Vec::new();
-        for (index, (stage, resource, constant)) in [
-            (Stage::Vertex, ResourceStage::Vertex, ShaderStage::Vertex),
-            (Stage::Pixel, ResourceStage::Pixel, ShaderStage::Pixel),
+        for (index, stage) in [
+            Stage::Vertex,
+            Stage::Pixel,
+            Stage::Geometry,
+            Stage::Hull,
+            Stage::Domain,
         ]
         .into_iter()
         .enumerate()
@@ -171,32 +169,44 @@ impl Pipeline {
                 stage,
                 registers: &registers[index],
             };
-            for c in shader.constants.iter().filter(|c| c.stage == constant) {
-                inputs.push(link.constant(c.slot, c.registers)?);
-            }
-            for b in &shader.buffer_srvs[index] {
-                inputs.push(link.buffer(b)?);
-            }
-            if constant == ShaderStage::Pixel {
-                for b in &shader.pixel_uavs {
+            let (textures, samplers) = if let Some(producer) = graphics.producer(stage) {
+                for c in producer.constants {
+                    inputs.push(link.constant(c.slot, c.registers)?);
+                }
+                for b in producer.buffers {
                     inputs.push(link.buffer(b)?);
                 }
-                for t in &shader.pixel_storage_textures {
-                    inputs.push(link.input(File::Uav, t.slot, 0)?);
+                (producer.textures, producer.samplers)
+            } else if let Some(constant) = stage.graphics() {
+                for c in shader.constants.iter().filter(|c| c.stage == constant) {
+                    inputs.push(link.constant(c.slot, c.registers)?);
                 }
-            }
-            for t in shader.textures().iter().filter(|t| t.stage == resource) {
+                for b in &shader.buffer_srvs[index] {
+                    inputs.push(link.buffer(b)?);
+                }
+                if constant == ShaderStage::Pixel {
+                    for b in &shader.pixel_uavs {
+                        inputs.push(link.buffer(b)?);
+                    }
+                    for t in &shader.pixel_storage_textures {
+                        inputs.push(link.input(File::Uav, t.slot, 0)?);
+                    }
+                }
+                (shader.textures(), shader.samplers())
+            } else {
+                continue;
+            };
+            for t in textures.iter().filter(|t| t.stage == stage) {
                 inputs.push(link.input(File::Srv, t.slot, 0)?);
             }
-            for s in shader.samplers().iter().filter(|s| s.stage == resource) {
+            for s in samplers.iter().filter(|s| s.stage == stage) {
                 inputs.push(link.input(File::Sampler, s.slot, 0)?);
             }
         }
-        if inputs.iter().any(|input| match input.stage {
-            Stage::Vertex => root.flags & 2 != 0,
-            Stage::Pixel => root.flags & 32 != 0,
-            _ => false,
-        }) {
+        if inputs
+            .iter()
+            .any(|input| root.flags & (1 << visibility(input.stage)) != 0)
+        {
             return Err(Error::INVALID_ARGUMENT);
         }
         Ok(Rc::new(Self {
@@ -228,7 +238,7 @@ impl Link<'_> {
             .find(|(_, r)| {
                 r.file == file
                     && r.space == space
-                    && self.stage.sees(r.visibility)
+                    && (r.visibility == 0 || visibility(self.stage) == r.visibility)
                     && register >= r.first
                     && (r.count == u32::MAX || register - r.first < r.count)
             })
@@ -403,7 +413,7 @@ pub(crate) struct State {
     heaps: [Option<Rc<Heap>>; 2],
     pub(crate) compute: Arguments,
     pub(crate) graphics: Arguments,
-    pub(crate) topology: Option<Assembly>,
+    pub(crate) topology: Option<InputTopology>,
 }
 
 impl State {
@@ -480,7 +490,7 @@ impl State {
             return Err(Error::INVALID_ARGUMENT);
         }
         if let Program::Graphics(pso) = &pipeline.program
-            && self.topology != Some(pso.pipeline.topology())
+            && !pso.accepts_topology(self.topology)
         {
             return Err(Error::INVALID_ARGUMENT);
         }
@@ -510,10 +520,13 @@ impl State {
                 } else {
                     let table = pso.create_table()?;
                     for input in &pipeline.inputs {
-                        let stage = if matches!(input.stage, Stage::Vertex) {
-                            table.vertex()
-                        } else {
-                            table.pixel()
+                        let stage = match input.stage {
+                            Stage::Vertex => table.vertex(),
+                            Stage::Pixel => table.pixel(),
+                            Stage::Geometry => table.geometry()?,
+                            Stage::Hull => table.hull()?,
+                            Stage::Domain => table.domain()?,
+                            Stage::Compute => return Err(Error::INVALID_ARGUMENT),
                         };
                         args.apply(input, root, stage)?;
                     }
@@ -549,7 +562,7 @@ mod tests {
             assert_eq!(decode(&words), Err(Error::INVALID_ARGUMENT));
             words[slot] = old;
         }
-        words[7] = 2;
+        words[7] = 8;
         assert_eq!(decode(&words), Err(Error::UNSUPPORTED));
     }
 }

@@ -139,7 +139,7 @@ impl Signature {
         for (index, item) in table.chunks_exact(12).enumerate() {
             let ty = word(item, 0);
             let visibility = word(item, 4);
-            if !matches!(visibility, 0 | 1 | 5) {
+            if visibility > 5 {
                 return Err(Error::UNSUPPORTED);
             }
             let size = if ty == 0 || (ty != 1 && version == 1) {
@@ -250,7 +250,7 @@ impl Signature {
             .enumerate()
         {
             let visibility = word(s, 48);
-            if !matches!(visibility, 0 | 1 | 5) {
+            if visibility > 5 {
                 return Err(Error::UNSUPPORTED);
             }
             samplers.push(sampler(s, true)?);

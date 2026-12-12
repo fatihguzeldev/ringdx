@@ -137,3 +137,13 @@ fn plane_interpretations_do_not_shadow_standalone_formats() {
     assert_eq!(pixel_format(61), Some(PixelFormat::R8Unorm));
     assert_eq!(pixel_format(u32::MAX), None);
 }
+
+pub(crate) fn gather_format(format: u32) -> bool {
+    matches!(
+        format,
+        2 | 10 | 11 | 13 | 16 | 21 | 24 | 26 | 28 | 29 | 31 | 34 | 35 | 37
+        | 41 | 46 | 49 | 51 | 54 | 56 | 58 | 61 | 63 | 65 | 67..=69
+        | 71 | 72 | 74 | 75 | 77 | 78 | 80 | 81 | 83..=88 | 91 | 93
+        | 95 | 96 | 98..=105 | 107..=110 | 115
+    )
+}

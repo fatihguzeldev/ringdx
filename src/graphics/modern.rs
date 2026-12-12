@@ -13,7 +13,7 @@ mod buffers;
 mod formats;
 pub(crate) mod multisample;
 pub(crate) mod stages;
-pub(crate) use formats::{TEXTURE_FORMATS, dxgi_format, pixel_format};
+pub(crate) use formats::{TEXTURE_FORMATS, dxgi_format, gather_format, pixel_format};
 mod vertex_format;
 pub use buffers::{BufferMemory, WeakBufferMemory};
 pub use vertex_format::PackedVertexFormat;

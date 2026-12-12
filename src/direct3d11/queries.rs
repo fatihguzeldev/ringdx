@@ -578,13 +578,9 @@ impl FormatSupport {
                 Level10_1 => {
                     matches!(format, 21 | 41 | 46 | 54 | 56 | 58 | 61 | 63 | 100..=105 | 107..=110)
                 }
-                Level11_0 | Level11_1 | Level12_0 | Level12_1 => matches!(
-                    format,
-                    2 | 10 | 11 | 13 | 16 | 21 | 24 | 26 | 28 | 29 | 31 | 34 | 35 | 37
-                    | 41 | 46 | 49 | 51 | 54 | 56 | 58 | 61 | 63 | 65 | 67..=69
-                    | 71 | 72 | 74 | 75 | 77 | 78 | 80 | 81 | 83..=88 | 91 | 93
-                    | 95 | 96 | 98..=105 | 107..=110 | 115
-                ),
+                Level11_0 | Level11_1 | Level12_0 | Level12_1 => {
+                    crate::graphics::modern::gather_format(format)
+                }
                 _ => false,
             };
         (if comparison {

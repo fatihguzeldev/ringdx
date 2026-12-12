@@ -83,7 +83,8 @@ impl Retirement {
 enum Record {
     Commands(Group),
     Signal(Timeline, u64),
-    Wait(Timeline, u64),
+    Wait(Timeline, u64, Option<BlitCompletion>),
+    Checkpoint(BlitCompletion),
     Blocked { wait: FenceWait, armed: bool },
 }
 
@@ -176,14 +177,59 @@ impl CommandQueue {
 
     pub fn wait(&self, fence: &Fence, value: u64) -> Result<()> {
         self.validate(fence)?;
-        if self.lane.records.borrow().is_empty() {
-            let wait = fence.wait(value)?;
+        self.wait_timeline(&fence.timeline, value, false).map(drop)
+    }
+
+    /// A wrapper can observe the scheduled wait for parking. The lane owns
+    /// the one-shot observation, including the point at which a rewind matters.
+    pub(crate) fn wait_timeline(
+        &self,
+        timeline: &Timeline,
+        value: u64,
+        observe: bool,
+    ) -> Result<Option<BlitCompletion>> {
+        let ready = if self.has_pending_work() {
+            let ready = observe.then(BlitCompletion::default);
+            self.enqueue(Record::Wait(timeline.clone(), value, ready.clone()))?;
+            ready
+        } else {
+            let wait = timeline.wait(value)?;
             if let Some(result) = wait.result() {
-                return result.map_err(Into::into);
+                result?;
+                return Ok(None);
             }
-            return self.enqueue(Record::Blocked { wait, armed: false });
+            let ready = observe.then(BlitCompletion::default);
+            if let Some(done) = ready.clone() {
+                wait.on_ready(move || done.complete());
+            }
+            self.enqueue(Record::Blocked { wait, armed: false })?;
+            ready
+        };
+        Ok(ready)
+    }
+
+    /// Report retirement of this exact prefix. Commands behind an unresolved
+    /// wait do not have a GPU marker until the lane is eligible again.
+    pub(crate) fn interop_checkpoint(queues: &[Self]) -> Result<Option<BlitCompletion>> {
+        if let [only] = queues {
+            return only.checkpoint();
         }
-        self.enqueue(Record::Wait(fence.timeline.clone(), value))
+        let mut prefix = Retirement::default();
+        for queue in queues {
+            if let Some(marker) = queue.checkpoint()? {
+                prefix.track(marker);
+            }
+        }
+        Ok(prefix.marker())
+    }
+
+    fn checkpoint(&self) -> Result<Option<BlitCompletion>> {
+        if !self.has_pending_work() {
+            return Ok(self.lane.retirement.borrow_mut().marker());
+        }
+        let checkpoint = BlitCompletion::default();
+        self.enqueue(Record::Checkpoint(checkpoint.clone()))?;
+        Ok(Some(checkpoint))
     }
 
     pub(crate) fn has_pending_work(&self) -> bool {
@@ -219,7 +265,7 @@ impl CommandQueue {
                 }
                 Record::Blocked { wait, armed: false }
             } else {
-                Record::Wait(fence.timeline.clone(), value)
+                Record::Wait(fence.timeline.clone(), value, None)
             };
             added.push((queues.next_ticket()?, record));
         }
@@ -312,11 +358,12 @@ impl Scheduler {
             let mut records = lane.records.borrow_mut();
             let (ticket, head) = records.front_mut().unwrap();
             // A wait behind an earlier wait must observe the value at its own head.
-            if let Record::Wait(timeline, value) = head {
-                *head = Record::Blocked {
-                    wait: timeline.wait(*value)?,
-                    armed: false,
-                };
+            if let Record::Wait(timeline, value, ready) = head {
+                let wait = timeline.wait(*value)?;
+                if let Some(done) = ready.take() {
+                    wait.on_ready(move || done.complete());
+                }
+                *head = Record::Blocked { wait, armed: false };
             }
             if let Record::Blocked { wait, .. } = head {
                 let Some(result) = wait.result() else {
@@ -377,6 +424,18 @@ impl Batch {
         Ok(())
     }
 
+    fn marker(
+        &mut self,
+        device: &Device,
+        renderer: &mut impl Renderer,
+        lane: &Lane,
+    ) -> Result<Option<BlitCompletion>> {
+        if lane.dirty.get() {
+            self.finish(device, renderer)?;
+        }
+        Ok(lane.retirement.borrow_mut().marker())
+    }
+
     fn finish(&mut self, device: &Device, renderer: &mut impl Renderer) -> Result<()> {
         if self.groups.is_empty() {
             return Ok(());
@@ -435,12 +494,12 @@ impl Device {
                 match record {
                     Record::Commands(group) => batch.encode(lane, group, renderer)?,
                     Record::Signal(timeline, value) => {
-                        if lane.dirty.get() {
-                            batch.finish(self, renderer)?;
-                        }
-                        let marker = lane.retirement.borrow_mut().marker();
-                        timeline.signal_after(value, marker)?;
+                        timeline.signal_after(value, batch.marker(self, renderer, &lane)?)?;
                     }
+                    Record::Checkpoint(done) => match batch.marker(self, renderer, &lane)? {
+                        Some(marker) => marker.on_complete(move || done.complete()),
+                        None => done.complete(),
+                    },
                     Record::Blocked { .. } => (),
                     Record::Wait(..) => unreachable!(),
                 }

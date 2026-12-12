@@ -5,12 +5,18 @@ use skrifa::{
     instance::{LocationRef, Size},
     metrics::Metrics,
 };
-use std::{ops::Range, rc::Rc};
+use std::{
+    cell::RefCell,
+    collections::HashMap,
+    ops::Range,
+    rc::{Rc, Weak},
+};
 
 #[derive(Clone)]
 pub struct FontFile {
     bytes: Blob,
     revision: u64,
+    faces: Rc<RefCell<HashMap<u32, Weak<Face>>>>,
 }
 
 impl FontFile {
@@ -18,6 +24,7 @@ impl FontFile {
         Self {
             bytes: bytes.into(),
             revision,
+            faces: Default::default(),
         }
     }
     pub fn revision(&self) -> u64 {
@@ -45,6 +52,9 @@ impl FontFile {
         })
     }
     pub fn face(&self, index: u32) -> Result<FontFace> {
+        if let Some(face) = self.faces.borrow().get(&index).and_then(Weak::upgrade) {
+            return Ok(FontFace(face));
+        }
         let font = FontRef::from_index(self.bytes(), index).map_err(|_| Error::FILE_FORMAT)?;
         for table in font.table_directory().table_records() {
             self.fragment(table.offset().into(), table.length().into())
@@ -62,14 +72,16 @@ impl FontFile {
         let shaper = harfrust::Font::new(self.bytes.clone(), index).ok_or(Error::FILE_FORMAT)?;
         use std::sync::atomic::{AtomicU64, Ordering};
         static NEXT_ID: AtomicU64 = AtomicU64::new(1);
-        Ok(FontFace(Rc::new(Face {
+        let inner = Rc::new(Face {
             identity: NEXT_ID.fetch_add(1, Ordering::Relaxed),
             file: self.clone(),
             index,
             format,
             metrics,
             shaper,
-        })))
+        });
+        self.faces.borrow_mut().insert(index, Rc::downgrade(&inner));
+        Ok(FontFace(inner))
     }
 }
 

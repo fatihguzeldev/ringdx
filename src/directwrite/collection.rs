@@ -1,0 +1,234 @@
+//! A process publishes immutable manifest snapshots. Input order is the
+//! system order. Paths have already been canonicalized by Ring3's file broker.
+use super::{Error, FontFace, FontFile, Result, analysis::scalars};
+use std::{collections::HashMap, rc::Rc};
+
+#[derive(Clone, Debug)]
+pub struct LocalizedStrings(Vec<(String, String)>);
+impl LocalizedStrings {
+    pub fn new(values: Vec<(String, String)>) -> Result<Self> {
+        if values.is_empty()
+            || values
+                .iter()
+                .any(|(lang, s)| lang.contains('\0') || s.is_empty() || s.contains('\0'))
+        {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        Ok(Self(values))
+    }
+    pub fn entries(&self) -> &[(String, String)] {
+        &self.0
+    }
+    pub fn find_locale(&self, locale: &str) -> Option<usize> {
+        self.0
+            .iter()
+            .position(|(name, _)| locale.eq_ignore_ascii_case(name))
+    }
+    pub fn string(&self, index: usize, locale: bool) -> Result<&str> {
+        let (lang, name) = self.0.get(index).ok_or(Error::INVALID_ARGUMENT)?;
+        Ok(if locale { lang } else { name })
+    }
+    pub fn length(&self, index: usize, locale: bool) -> Result<usize> {
+        Ok(self.string(index, locale)?.encode_utf16().count())
+    }
+    pub fn write(&self, index: usize, locale: bool, out: &mut [u16]) -> Result<()> {
+        let text = self.string(index, locale)?;
+        if self.length(index, locale)? >= out.len() {
+            return Err(Error::INSUFFICIENT_BUFFER);
+        }
+        for (dst, src) in out.iter_mut().zip(text.encode_utf16().chain([0])) {
+            *dst = src;
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FontStyle {
+    #[default]
+    Normal,
+    Oblique,
+    Italic,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FontAttributes {
+    pub weight: u16,
+    pub stretch: u8,
+    pub style: FontStyle,
+}
+impl Default for FontAttributes {
+    fn default() -> Self {
+        Self {
+            weight: 400,
+            stretch: 5,
+            style: FontStyle::Normal,
+        }
+    }
+}
+impl FontAttributes {
+    fn distance(self, other: Self) -> (u8, u8, u16) {
+        let style = if self.style == other.style {
+            0
+        } else if self.style == FontStyle::Normal || other.style == FontStyle::Normal {
+            2
+        } else {
+            1
+        };
+        (
+            self.stretch.abs_diff(other.stretch),
+            style,
+            self.weight.abs_diff(other.weight),
+        )
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Font {
+    pub family_names: LocalizedStrings,
+    pub attributes: FontAttributes,
+    pub face: FontFace,
+    pub path: Option<String>,
+    /// Per-locale priority. Lower ranks are tried first.
+    pub fallback: Vec<(String, u32)>,
+}
+impl Font {
+    pub fn new(family: &str, face: FontFace) -> Result<Self> {
+        Ok(Self {
+            family_names: LocalizedStrings::new(vec![("en-US".into(), family.into())])?,
+            attributes: Default::default(),
+            face,
+            path: None,
+            fallback: Vec::new(),
+        })
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct FontFamily {
+    names: LocalizedStrings,
+    fonts: Vec<Font>,
+}
+impl FontFamily {
+    pub fn names(&self) -> &LocalizedStrings {
+        &self.names
+    }
+    pub fn fonts(&self) -> &[Font] {
+        &self.fonts
+    }
+    pub fn matching_fonts(&self, attributes: FontAttributes) -> Vec<&Font> {
+        let mut result = self.fonts.iter().collect::<Vec<_>>();
+        result.sort_by_key(|f| attributes.distance(f.attributes));
+        result
+    }
+    pub fn first_match(&self, attributes: FontAttributes) -> &Font {
+        self.fonts
+            .iter()
+            .min_by_key(|f| attributes.distance(f.attributes))
+            .expect("families are nonempty")
+    }
+}
+
+#[derive(Debug, Default)]
+struct Snapshot {
+    families: Vec<FontFamily>,
+    by_name: HashMap<String, usize>,
+    paths: HashMap<String, FontFace>,
+    system: Vec<FontFace>,
+    fallback: HashMap<String, Vec<(u32, FontFace)>>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct FontCollection(Rc<Snapshot>);
+impl FontCollection {
+    pub fn new(records: Vec<Font>) -> Result<Self> {
+        let mut s = Snapshot::default();
+        for font in records {
+            let attrs = font.attributes;
+            if !(1..=999).contains(&attrs.weight) || !(1..=9).contains(&attrs.stretch) {
+                return Err(Error::INVALID_ARGUMENT);
+            }
+            let names = font.family_names.entries();
+            let family = s
+                .by_name
+                .get(&names[0].1.to_lowercase())
+                .copied()
+                .unwrap_or_else(|| {
+                    s.families.push(FontFamily {
+                        names: font.family_names.clone(),
+                        fonts: Vec::new(),
+                    });
+                    s.families.len() - 1
+                });
+            for (_, name) in names {
+                s.by_name.entry(name.to_lowercase()).or_insert(family);
+            }
+            if let Some(path) = &font.path {
+                s.paths
+                    .entry(path.clone())
+                    .or_insert_with(|| font.face.clone());
+            }
+            for (locale, rank) in &font.fallback {
+                s.fallback
+                    .entry(locale.to_ascii_lowercase())
+                    .or_default()
+                    .push((*rank, font.face.clone()));
+            }
+            s.system.push(font.face.clone());
+            s.families[family].fonts.push(font);
+        }
+        for list in s.fallback.values_mut() {
+            list.sort_by_key(|&(rank, _)| rank);
+        }
+        Ok(Self(Rc::new(s)))
+    }
+    pub fn same_object(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.0, &other.0)
+    }
+    pub fn families(&self) -> &[FontFamily] {
+        &self.0.families
+    }
+    pub fn find_family_name(&self, name: &str) -> Option<usize> {
+        self.0.by_name.get(&name.to_lowercase()).copied()
+    }
+    pub fn font_file(&self, canonical_path: &str) -> Result<&FontFile> {
+        self.0
+            .paths
+            .get(canonical_path)
+            .map(FontFace::file)
+            .ok_or(Error::FILE_NOT_FOUND)
+    }
+    pub fn face(&self, name: &str, attrs: FontAttributes) -> Result<FontFace> {
+        let id = self.find_family_name(name).ok_or(Error::NO_FONT)?;
+        Ok(self.0.families[id].first_match(attrs).face.clone())
+    }
+    pub(crate) fn fallback(&self, locale: &str) -> impl Iterator<Item = &FontFace> {
+        let locale = locale.to_ascii_lowercase();
+        let primary = locale.split(['-', '_']).next().unwrap_or("");
+        let first = self.0.fallback.get(&locale);
+        let second = (primary != locale)
+            .then(|| self.0.fallback.get(primary))
+            .flatten();
+        first
+            .into_iter()
+            .chain(second)
+            .flatten()
+            .map(|(_, face)| face)
+            .chain(self.0.system.iter())
+    }
+    pub(crate) fn resolve(&self, face: &FontFace, locale: &str, cluster: &[u16]) -> FontFace {
+        let covers = |f: &FontFace| {
+            scalars(cluster).all(|c| {
+                matches!(c, '\u{200c}' | '\u{200d}' | '\u{fe00}'..='\u{fe0f}')
+                    || c.is_control()
+                    || f.glyph_index(c) != 0
+            })
+        };
+        if covers(face) {
+            return face.clone();
+        }
+        self.fallback(locale)
+            .find(|f| covers(f))
+            .unwrap_or(face)
+            .clone()
+    }
+}

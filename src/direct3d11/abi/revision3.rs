@@ -77,20 +77,12 @@ impl Process {
                 if args.u32(0) > 4 || !matches!(context, Object::Immediate(_)) {
                     return Err(Error::INVALID_ARGUMENT);
                 }
+                let immediate = device.immediate_context();
                 if args[1] == 0 {
-                    renderer
-                        .submit_pending()
-                        .map_err(|error| device.render_error(error))?;
+                    immediate.flush(renderer)?;
                 } else {
                     let event = host.dxgi_retain_queue_event(args[1])?;
-                    let completion = renderer
-                        .blit_completion()
-                        .map_err(|error| device.render_error(error))?
-                        .ok_or(Error::UNSUPPORTED)?;
-                    device
-                        .context_state()
-                        .queue
-                        .enqueue_event(Some(completion), event)?;
+                    immediate.enqueue_event(renderer, event, true)?;
                 }
                 Ok(0)
             }

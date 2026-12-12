@@ -308,3 +308,79 @@ fn handback_cannot_overtake_a_blocked_list_on_a_different_checkout_lane() {
     wrapper.return_underlying_resource(&view, &[]).unwrap();
     assert_eq!(&renderer.clears, &[target.interop_image().id()]);
 }
+
+#[test]
+fn both_interfaces_observe_the_same_lane_and_checkpoint_without_stalling_other_lanes() {
+    use crate::graphics::fence::{FenceBroker, GENERIC_ALL};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    let mut gpu = Backend::default();
+    let native = explicit(&gpu);
+    let wrapper = Device::bind_on12(&native, &gpu, &[], 0).unwrap();
+    let lane = &wrapper.direct_queues().unwrap()[0];
+    let independent = native
+        .create_command_queue(QueueType::Direct, 0, 0)
+        .unwrap();
+    let ctx = wrapper.immediate_context();
+    let gate = native.create_fence(0, 1).unwrap();
+    let broker = FenceBroker::default();
+    let handle = gate.create_shared_handle(&broker, GENERIC_ALL).unwrap();
+    let gate11 = wrapper.open_shared_fence(&broker, handle.token()).unwrap();
+    let done11 = wrapper.create_fence(0, 0).unwrap();
+    let done12 = native.create_fence(0, 0).unwrap();
+    let fired = Arc::new(AtomicUsize::default());
+    let event = fired.clone();
+    assert_eq!(
+        ctx.enqueue_event(&mut gpu, Arc::new(|| panic!("missing Flush1 marker")), true),
+        Err(Error::UNSUPPORTED)
+    );
+    lane.wait(&gate, 3).unwrap();
+    ctx.signal(&mut gpu, &done11, 17).unwrap();
+    ctx.enqueue_event(
+        &mut gpu,
+        Arc::new(move || {
+            event.fetch_add(1, Ordering::Relaxed);
+        }),
+        false,
+    )
+    .unwrap();
+    independent.signal(&done12, 11).unwrap();
+    native.submit(&mut gpu).unwrap();
+    assert_eq!(done12.completed_value(), 11);
+    assert_eq!(done11.completed_value(), 0);
+    assert_eq!(fired.load(Ordering::Relaxed), 0);
+    gate.signal(3).unwrap();
+    native.submit(&mut gpu).unwrap();
+    assert_eq!(done11.completed_value(), 17);
+    assert_eq!(fired.load(Ordering::Relaxed), 1);
+    ctx.wait(&gate11, 5).unwrap();
+    lane.signal(&done12, 23).unwrap();
+    native.submit(&mut gpu).unwrap();
+    assert_eq!(done12.completed_value(), 11);
+    assert_eq!(ctx.flush(&mut gpu), Err(Error::WAS_STILL_DRAWING));
+    gate.signal(5).unwrap();
+    gate.signal(0).unwrap();
+    ctx.flush(&mut gpu).unwrap();
+    assert_eq!(done12.completed_value(), 23);
+}
+
+#[test]
+fn losing_a_waiting_lane_cancels_its_observers_and_events() {
+    let mut gpu = Backend::default();
+    let native = explicit(&gpu);
+    let wrapper = Device::bind_on12(&native, &gpu, &[], 0).unwrap();
+    let ctx = wrapper.immediate_context();
+    let gate = wrapper.create_fence(0, 0).unwrap();
+    ctx.wait(&gate, 1).unwrap();
+    ctx.enqueue_event(
+        &mut gpu,
+        std::sync::Arc::new(|| panic!("retired event")),
+        false,
+    )
+    .unwrap();
+    gpu.loss.report();
+    assert_eq!(ctx.1.queue.ready(), Err(Error::DEVICE_REMOVED));
+    assert_eq!(native.submit(&mut gpu), Err(d3d12::Error::DEVICE_REMOVED));
+}

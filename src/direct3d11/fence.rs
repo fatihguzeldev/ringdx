@@ -198,12 +198,16 @@ impl ImmediateQueue {
         Ok(())
     }
 
-    pub(super) fn enqueue_event(
-        &self,
-        marker: Option<BlitCompletion>,
-        event: Arc<dyn Fn() + Send + Sync>,
-    ) -> Result<()> {
-        self.enqueue(Operation::Event(marker, event))
+    fn observe(&self, ready: BlitCompletion, loss: crate::graphics::DeviceLoss) {
+        let gate = Arc::new(Gate::default());
+        self.0.replace(Some(gate.clone()));
+        ready.on_complete(move || {
+            gate.advance(if loss.is_lost() {
+                Err(Error::DEVICE_REMOVED)
+            } else {
+                Ok(())
+            })
+        });
     }
 
     pub(super) fn blocked(&self) -> bool {
@@ -245,12 +249,43 @@ impl ImmediateContext {
         Ok(())
     }
 
-    pub fn signal(&self, renderer: &mut impl Renderer, fence: &Fence, value: u64) -> Result<()> {
-        self.check_fence(fence)?;
-        self.0.dxgi_device().check_renderer(renderer)?;
+    fn checkpoint(
+        &self,
+        renderer: &mut impl Renderer,
+        require_marker: bool,
+    ) -> Result<Option<BlitCompletion>> {
         let marker = renderer
             .blit_completion()
             .map_err(|error| self.0.render_error(error))?;
+        if require_marker && marker.is_none() {
+            return Err(Error::UNSUPPORTED);
+        }
+        match &self.0.2.on12 {
+            Some(bridge) => bridge.checkpoint(renderer, marker),
+            None => Ok(marker),
+        }
+    }
+
+    pub(super) fn enqueue_event(
+        &self,
+        renderer: &mut impl Renderer,
+        event: Arc<dyn Fn() + Send + Sync>,
+        require_marker: bool,
+    ) -> Result<()> {
+        self.0.dxgi_device().check_renderer(renderer)?;
+        if !require_marker {
+            renderer
+                .submit_pending()
+                .map_err(|error| self.0.render_error(error))?;
+        }
+        let marker = self.checkpoint(renderer, require_marker)?;
+        self.1.queue.enqueue(Operation::Event(marker, event))
+    }
+
+    pub fn signal(&self, renderer: &mut impl Renderer, fence: &Fence, value: u64) -> Result<()> {
+        self.check_fence(fence)?;
+        self.0.dxgi_device().check_renderer(renderer)?;
+        let marker = self.checkpoint(renderer, false)?;
         self.1
             .queue
             .enqueue(Operation::Signal((*fence.1).clone(), value, marker))
@@ -259,6 +294,15 @@ impl ImmediateContext {
     /// Enqueue the wait without blocking the caller. Later operations use wait_ready.
     pub fn wait(&self, fence: &Fence, value: u64) -> Result<()> {
         self.check_fence(fence)?;
+        if self.0.2.on12.is_some() {
+            let primary = &self.0.direct_queues()?[0];
+            if let Some(ready) = primary.wait_timeline(&fence.1, value, true)? {
+                self.1
+                    .queue
+                    .observe(ready, self.0.dxgi_device().loss().clone());
+            }
+            return Ok(());
+        }
         self.1
             .queue
             .enqueue(Operation::Wait((*fence.1).clone(), value))

@@ -7,7 +7,7 @@ use super::{
 use super::{Device, Error, FeatureLevel, Result};
 use crate::{
     direct3d::d3d12::{self, CommandQueue, QueueType},
-    graphics::Renderer,
+    graphics::{BlitCompletion, Renderer},
 };
 use d3d12::{ResourceState, interop::Resource};
 use std::{
@@ -65,6 +65,18 @@ impl Bridge {
             leases: Default::default(),
             releases: Default::default(),
         })
+    }
+
+    pub(super) fn checkpoint(
+        &self,
+        renderer: &mut impl Renderer,
+        marker: Option<BlitCompletion>,
+    ) -> Result<Option<BlitCompletion>> {
+        self.flush(marker);
+        if self.queues.iter().any(CommandQueue::has_pending_work) {
+            self.queues[0].device().submit(renderer)?;
+        }
+        Ok(CommandQueue::interop_checkpoint(&self.queues)?)
     }
 
     pub(super) fn prepare(&self, renderer: &mut impl Renderer) -> Result<()> {
@@ -237,7 +249,7 @@ impl Bridge {
         Ok(lease)
     }
 
-    pub(super) fn flush(&self, marker: Option<crate::graphics::BlitCompletion>) {
+    pub(super) fn flush(&self, marker: Option<BlitCompletion>) {
         if let Some(marker) = marker {
             for queue in &self.queues {
                 queue.track_present(&marker);

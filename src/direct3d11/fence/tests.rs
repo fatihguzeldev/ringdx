@@ -45,7 +45,8 @@ fn waits_latch_only_at_the_head_and_retire_signals_in_order() {
     let mut backend = Backend::default();
     let first = device(&backend, 1);
     let context = first.immediate_context();
-    let second = device(&backend, 1);
+    let second =
+        Device::new_for_process(first.dxgi_device().adapter().clone(), &backend, 1).unwrap();
     let producer = second.immediate_context();
     let broker = FenceBroker::default();
     let gate = first.create_fence(0, 1).unwrap();
@@ -97,12 +98,23 @@ fn process_backend_and_loss_are_checked_even_for_already_satisfied_waits() {
     assert!(fence.create_shared_handle(&broker, 0).is_err());
     let handle = fence.create_shared_handle(&broker, GENERIC_ALL).unwrap();
     assert!(
-        device(&backend, 2)
+        Device::new_for_process(first.dxgi_device().adapter().clone(), &backend, 2)
+            .unwrap()
             .open_shared_fence(&broker, handle.token())
             .is_err()
     );
     assert!(
-        device(&Backend::default(), 1)
+        Device::new_for_process(
+            first.dxgi_device().adapter().clone(),
+            &Backend::default(),
+            1
+        )
+        .unwrap()
+        .open_shared_fence(&broker, handle.token())
+        .is_err()
+    );
+    assert!(
+        device(&backend, 1)
             .open_shared_fence(&broker, handle.token())
             .is_err()
     );

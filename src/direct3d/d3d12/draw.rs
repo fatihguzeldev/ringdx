@@ -7,7 +7,7 @@ use super::{
 };
 use crate::{
     graphics::{
-        CountedIndirect, Renderer,
+        CountedIndirect, Cull, PixelFormat, Renderer, SignedRect,
         modern::{
             self, BufferData, BufferMemory, IndexBuffer, VertexAttribute, VertexFormat,
             VertexInput, VertexStream, Viewport,
@@ -24,7 +24,25 @@ use std::{ops::Range, rc::Rc};
 #[derive(Clone)]
 pub struct GraphicsPipeline {
     device: super::device::Owner,
-    pipeline: Rc<modern::Pipeline>,
+    pub(super) pipeline: Rc<modern::Pipeline>,
+    output: Option<OutputState>,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct OutputState {
+    pub format: PixelFormat,
+    pub cull: Cull,
+    pub front_ccw: bool,
+    pub depth_clip: bool,
+    pub write_mask: u8,
+    pub sample_mask: u32,
+}
+
+pub(crate) struct Element {
+    pub semantic: String,
+    pub index: u32,
+    pub format: VertexFormat,
+    pub offset: u32,
 }
 
 impl Device {
@@ -38,6 +56,47 @@ impl Device {
     ) -> Result<GraphicsPipeline> {
         self.check_live()?;
         let vertex = dxbc::Shader::parse(vertex, ShaderStage::Vertex)?;
+        self.compile_graphics(vertex, pixel, topology, attributes, None)
+    }
+
+    pub(crate) fn named_graphics_pipeline(
+        &self,
+        vertex: &[u8],
+        pixel: &[u8],
+        topology: Assembly,
+        elements: &[Element],
+        output: OutputState,
+    ) -> Result<GraphicsPipeline> {
+        self.check_live()?;
+        let vertex = dxbc::Shader::parse(vertex, ShaderStage::Vertex)?;
+        let mut attributes = Vec::with_capacity(elements.len());
+        for element in elements {
+            let input = vertex
+                .inputs()
+                .iter()
+                .find(|input| {
+                    input.system_value == SystemValue::Arbitrary
+                        && input.semantic.eq_ignore_ascii_case(&element.semantic)
+                        && input.semantic_index == element.index
+                })
+                .ok_or(Error::INVALID_ARGUMENT)?;
+            attributes.push(VertexAttribute {
+                location: input.location,
+                offset: element.offset,
+                format: element.format,
+            });
+        }
+        self.compile_graphics(vertex, pixel, topology, &attributes, Some(output))
+    }
+
+    fn compile_graphics(
+        &self,
+        vertex: dxbc::Shader,
+        pixel: &[u8],
+        topology: Assembly,
+        attributes: &[VertexAttribute],
+        output: Option<OutputState>,
+    ) -> Result<GraphicsPipeline> {
         let pixel = dxbc::Shader::parse(pixel, ShaderStage::Pixel)?;
         let mut inputs = vertex
             .inputs()
@@ -105,6 +164,7 @@ impl Device {
         Ok(GraphicsPipeline {
             device: self.owner(),
             pipeline: Rc::new(pipeline),
+            output,
         })
     }
 }
@@ -147,6 +207,8 @@ pub(super) enum Binding {
     Pipeline(GraphicsPipeline),
     Table(GraphicsTable),
     Target(Rc<Color>),
+    Viewport(Option<Viewport>),
+    Scissor(Option<SignedRect>),
     Vertex(Buffer, VertexStream),
     Index(Buffer, IndexBuffer),
 }
@@ -211,6 +273,42 @@ impl CommandList {
             return Err(Error::UNSUPPORTED);
         }
         buffer.offset(offset, 1)
+    }
+
+    pub(crate) fn viewport(&mut self, viewport: Option<Viewport>) {
+        self.record(
+            if self.kind() != QueueType::Direct
+                || viewport.is_some_and(|v| {
+                    ![v.x, v.y, v.width, v.height, v.near, v.far]
+                        .into_iter()
+                        .all(f32::is_finite)
+                        || v.x < -32768.
+                        || v.y < -32768.
+                        || v.width < 0.
+                        || v.height < 0.
+                        || v.x + v.width > 32767.
+                        || v.y + v.height > 32767.
+                        || !(0.0..=1.).contains(&v.near)
+                        || !(v.near..=1.).contains(&v.far)
+                })
+            {
+                Err(Error::INVALID_ARGUMENT)
+            } else {
+                Ok(Command::Graphics(Binding::Viewport(viewport)))
+            },
+        );
+    }
+
+    pub(crate) fn scissor(&mut self, scissor: Option<SignedRect>) {
+        self.record(
+            if self.kind() != QueueType::Direct
+                || scissor.is_some_and(|s| s.left > s.right || s.top > s.bottom)
+            {
+                Err(Error::INVALID_ARGUMENT)
+            } else {
+                Ok(Command::Graphics(Binding::Scissor(scissor)))
+            },
+        );
     }
 
     pub fn set_vertex_buffer(&mut self, buffer: &Buffer, offset: u32, stride: u32) {
@@ -282,7 +380,9 @@ impl CommandList {
 
 #[derive(Default)]
 pub(super) struct Graphics<'a> {
-    pub pipeline: Option<&'a Rc<modern::Pipeline>>,
+    pub pipeline: Option<&'a GraphicsPipeline>,
+    viewport: Option<Viewport>,
+    scissor: Option<SignedRect>,
     views: Option<&'a TableSnapshot>,
     target: Option<&'a Color>,
     vertex: Option<(&'a Buffer, &'a VertexStream)>,
@@ -297,13 +397,15 @@ impl<'a> Graphics<'a> {
     ) {
         match binding {
             Binding::Pipeline(state) => {
-                self.pipeline = Some(&state.pipeline);
+                self.pipeline = Some(state);
                 self.views = None;
             }
             Binding::Table(table) => {
-                self.pipeline = Some(&table.pipeline.pipeline);
+                self.pipeline = Some(&table.pipeline);
                 self.views = snapshots.next();
             }
+            Binding::Viewport(v) => self.viewport = *v,
+            Binding::Scissor(s) => self.scissor = *s,
             Binding::Target(color) => self.target = Some(color),
             Binding::Vertex(buffer, stream) => self.vertex = Some((buffer, stream)),
             Binding::Index(buffer, indices) => self.index = Some((buffer, indices)),
@@ -312,15 +414,19 @@ impl<'a> Graphics<'a> {
 
     pub fn validate(&self, states: &mut GroupStates<'a>, indexed: bool) -> Result<()> {
         let pipeline = self.pipeline.ok_or(Error::INVALID_ARGUMENT)?;
-        states.access(
-            &self.target.ok_or(Error::INVALID_ARGUMENT)?.tracking,
-            S::RENDER_TARGET,
-        )?;
+        let target = self.target.ok_or(Error::INVALID_ARGUMENT)?;
+        if pipeline
+            .output
+            .is_some_and(|state| state.format != target.image.format())
+        {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        states.access(&target.tracking, S::RENDER_TARGET)?;
         if let Some([vertex, pixel]) = self.views {
             vertex.validate(states, S::NON_PIXEL_SHADER_RESOURCE)?;
             pixel.validate(states, S::PIXEL_SHADER_RESOURCE)?;
         }
-        if !pipeline.inputs().is_empty() {
+        if !pipeline.pipeline.inputs().is_empty() {
             let (buffer, _) = self.vertex.ok_or(Error::INVALID_ARGUMENT)?;
             states.access_buffer(buffer, S::VERTEX_AND_CONSTANT_BUFFER)?;
         }
@@ -341,14 +447,35 @@ impl<'a> Graphics<'a> {
             return Ok(());
         }
         let image = &self.target.ok_or(Error::INVALID_ARGUMENT)?.image;
-        let viewport = Viewport {
+        let state = self.pipeline.ok_or(Error::INVALID_ARGUMENT)?;
+        // Native command lists start without viewports or scissors. The typed
+        // helper defaults to the full target when no output state is supplied.
+        if state.output.is_some() && (self.viewport.is_none() || self.scissor.is_none()) {
+            return Ok(());
+        }
+        let viewport = self.viewport.unwrap_or(Viewport {
             x: 0.,
             y: 0.,
             width: image.width() as f32,
             height: image.height() as f32,
             near: 0.,
             far: 1.,
-        };
+        });
+        if viewport.width == 0. || viewport.height == 0. {
+            return Ok(());
+        }
+        let regions = modern::RasterRegions::new(
+            std::slice::from_ref(&viewport),
+            self.scissor.as_ref().map(std::slice::from_ref),
+        );
+        let mut raster = crate::graphics::programmable::Raster::default();
+        let mut outputs = [modern::ColorOutput::default(); modern::COLOR_TARGET_SLOTS];
+        if let Some(output) = state.output {
+            raster.cull = output.cull;
+            raster.sample_mask = output.sample_mask;
+            raster.write_mask[0] = output.write_mask;
+            outputs[0].write_mask = output.write_mask;
+        }
         let mut targets = [None; modern::COLOR_TARGET_SLOTS];
         targets[0] = Some(image);
         let streams = [self.vertex.map(|(_, v)| v.clone())];
@@ -363,7 +490,7 @@ impl<'a> Graphics<'a> {
             render_layers: Default::default(),
             depth_read_only: Default::default(),
             sample_pattern: Default::default(),
-            pipeline: self.pipeline.ok_or(Error::INVALID_ARGUMENT)?,
+            pipeline: &state.pipeline,
             geometry: None,
             occlusion_counts: &[],
             pipeline_statistics: &[],
@@ -385,18 +512,18 @@ impl<'a> Graphics<'a> {
             instances: args.instances.clone(),
             base_vertex: args.base_vertex,
             viewport,
-            raster_regions: modern::RasterRegions::new(std::slice::from_ref(&viewport), None),
-            raster: Default::default(),
-            color_outputs: [modern::ColorOutput::default(); modern::COLOR_TARGET_SLOTS],
+            raster_regions: regions,
+            raster,
+            color_outputs: outputs,
             alpha_to_coverage: false,
             depth_bias_slope: 0.,
             depth_bias_clamp: 0.,
-            depth_clip_enable: true,
-            front_counter_clockwise: false,
+            depth_clip_enable: state.output.is_none_or(|o| o.depth_clip),
+            front_counter_clockwise: state.output.is_some_and(|o| o.front_ccw),
             line_rasterization: modern::LineRasterization::Aliased,
             stencil_reference: 0,
             blend_constant: [1.; 4],
-            scissor: None,
+            scissor: regions.scissor(0),
         };
         match indirect {
             Some(IndirectDraw::Packet(buffer, offset)) => {

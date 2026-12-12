@@ -330,11 +330,18 @@ impl ShaderTable {
 
     pub(super) fn write_constants(&self, slot: u32, bytes: &[u8]) -> Result<()> {
         self.update(Register::Constant, slot, None, |views| {
-            set(
-                &mut views.constants,
-                slot,
-                Some(BufferMemory::new(bytes.into())),
-            )
+            match self.0.shader {
+                Layout::Compute(_) => set(
+                    &mut views.constants,
+                    slot,
+                    Some(BufferMemory::new(bytes.into())),
+                ),
+                Layout::Graphics(..) => set(
+                    &mut views.graphics_constants,
+                    slot,
+                    Some(BufferData::Host(bytes.into())),
+                ),
+            }
         })
     }
 

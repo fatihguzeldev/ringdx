@@ -470,7 +470,7 @@ pub enum DeviceLossReason {
     DriverInternal = 2,
 }
 
-pub(super) trait LossListener: Send + Sync {
+pub(crate) trait LossListener: Send + Sync {
     fn lost(&self);
 }
 
@@ -564,7 +564,7 @@ impl DeviceLoss {
     }
 
     // Do not keep retired fences or one callback per fence until the device dies.
-    pub(super) fn listen(
+    pub(crate) fn listen(
         &self,
         listener: std::sync::Weak<dyn LossListener>,
     ) -> Result<(), RenderError> {
@@ -587,7 +587,7 @@ impl DeviceLoss {
         match self.0.reason.load(Ordering::Acquire) {
             1 => Some(DeviceLossReason::Removed),
             2 => Some(DeviceLossReason::DriverInternal),
-            _ => None,
+            _ => self.0.backend.as_ref().and_then(DeviceLoss::reason),
         }
     }
 
@@ -1580,4 +1580,16 @@ impl GpuPredicate {
     pub(crate) fn peek(&self) -> Option<Result<bool, RenderError>> {
         self.0.result.value.get().copied()
     }
+}
+
+#[cfg(test)]
+#[test]
+fn backend_loss_is_visible_to_sibling_devices_during_notification() {
+    let backend = DeviceLoss::default();
+    let first = DeviceLoss::scoped(Some(&backend));
+    let second = DeviceLoss::scoped(Some(&backend));
+    first.0.completion.on_complete(move || {
+        assert_eq!(second.reason(), Some(DeviceLossReason::DriverInternal));
+    });
+    backend.report_reason(DeviceLossReason::DriverInternal);
 }

@@ -476,7 +476,7 @@ fn pitched_copy_counts_only_the_live_bytes_of_the_last_block_row() {
     copy.offset = 0;
     copy.pitch = 255;
     assert_eq!(copy.byte_len(&image), None);
-    copy.pitch = u32::MAX & !255;
+    copy.pitch = u32::MAX - 255;
     copy.region.top = 4;
     assert_eq!(copy.byte_len(&image), Some(16));
     let linear = Image::new(9, 5, PixelFormat::Abgr8888).unwrap();

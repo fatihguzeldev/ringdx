@@ -228,7 +228,14 @@ impl Device {
         if life.pool != Pool::Default || life.shared.get().is_some() || life.leases.get() != 0 {
             return Err(Error::INVALID_CALL);
         }
-        self.validate(life)?;
+        // Validate identity and ownership before driving the queue. A prior
+        // return wait may have become ready since the last D3D9 access.
+        if let Err(status) = self.validate(life)
+            && status != Error::WAS_STILL_DRAWING
+        {
+            return Err(status);
+        }
+        self.prepare_9on12(renderer)?;
         if life.interop.get().is_none() {
             let view = View::create(resource, &bridge.queue, life.id)?;
             // Returning a resource must revoke all previously published explicit
@@ -237,7 +244,6 @@ impl Device {
             life.interop.set(view).map_err(|_| Error::INVALID_CALL)?;
         }
         let view = life.interop.get().unwrap();
-        self.prepare_9on12(renderer)?;
         renderer.submit_pending()?;
         let receipt = renderer.blit_completion()?;
         self.validate(life)?;

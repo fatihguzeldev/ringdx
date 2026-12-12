@@ -177,8 +177,14 @@ fn the_back_buffer_is_shared_and_return_waits_gate_future_access() {
         .return_underlying_resource(&mut Backend, resource, &[(&gate, 1)])
         .unwrap();
     assert_eq!(clear(&device), Err(Error::WAS_STILL_DRAWING));
+    assert_eq!(
+        device
+            .unwrap_underlying_resource(&mut Backend, resource, &queue)
+            .err(),
+        Some(Error::WAS_STILL_DRAWING)
+    );
     gate.signal(1).unwrap();
-    clear(&device).unwrap();
+    // No intervening Clear or explicit submit is needed to drain the wait.
     let Underlying::Texture(next) = device
         .unwrap_underlying_resource(&mut Backend, resource, &queue)
         .unwrap()

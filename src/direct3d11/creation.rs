@@ -254,10 +254,7 @@ pub fn create_device_on12(
         ..Default::default()
     };
     let mut prepared = prepare(factory, renderer, request, |requested, formats| {
-        let level = super::on12::select_level(
-            crate::direct3d::d3d12::Device::qualified_feature_level(renderer),
-            requested,
-        )?;
+        let level = super::on12::select_level(device.feature_level(), requested)?;
         qualify_with_formats(renderer, Some(&[level]), formats)
     })?;
     prepared.process = device.process();

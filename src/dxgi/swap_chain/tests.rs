@@ -786,3 +786,128 @@ fn discard_flip_rejects_partial_frames_and_preserves_the_effective_color() {
         Ok(PresentStatus::Presented)
     );
 }
+
+#[test]
+fn indexed_chain_preserves_each_queue_and_state_across_failed_presents_and_resize() {
+    use crate::direct3d::d3d12::{Devices, QueueType, ResourceState, Transition};
+    use crate::dxgi::PRESENT_DO_NOT_WAIT;
+    let mut renderer = Cpu::default();
+    let factory = Factory::new(vec![AdapterDesc::new(3)]).unwrap();
+    let adapter = factory.enum_adapter(0).unwrap();
+    let devices = Devices::default();
+    let device = devices.create(7, adapter.clone(), &renderer).unwrap();
+    let other = devices.create(8, adapter.clone(), &renderer).unwrap();
+    let first = device
+        .create_command_queue(QueueType::Direct, 0, 0)
+        .unwrap();
+    let second = device
+        .create_command_queue(QueueType::Direct, 0, 1)
+        .unwrap();
+    let copy = device.create_command_queue(QueueType::Copy, 0, 0).unwrap();
+    let foreign = other.create_command_queue(QueueType::Direct, 0, 0).unwrap();
+    let desc = SwapChainDesc {
+        width: 2,
+        height: 2,
+        format: PixelFormat::Abgr8888,
+        buffer_count: 3,
+        effect: SwapEffect::FlipDiscard,
+        output: Output::Window {
+            handle: 19,
+            extent: [2; 2],
+        },
+    };
+    assert!(matches!(
+        ready(factory.create_swap_chain_for_queue(&copy, &mut renderer, desc)),
+        Err(Error::INVALID_CALL)
+    ));
+    let mut chain =
+        ready(factory.create_swap_chain_for_queue(&first, &mut renderer, desc)).unwrap();
+    let slots = [first.clone(), second.clone(), first.clone()];
+    let request = ResizeBuffers {
+        width: 2,
+        height: 2,
+        ..resize()
+    };
+    ready(chain.resize_buffers1(&mut renderer, request, Some(&[0, 1, 0]), Some(&slots))).unwrap();
+    assert_eq!(
+        adapter
+            .query_video_memory_info(7, 0, 0)
+            .unwrap()
+            .current_usage,
+        48
+    );
+    let views = [0, 1, 2].map(|i| chain.get_buffer(i).unwrap());
+    assert!(views.iter().all(BackBuffer::is_writable));
+    let ids = views.each_ref().map(BackBuffer::storage_id);
+    assert_eq!(
+        ready(chain.present(&mut renderer, 0, PRESENT_TEST)),
+        Ok(PresentStatus::Tested)
+    );
+    assert_eq!(chain.current_back_buffer_index(), 0);
+    let texture = device.texture_from_back_buffer(views[0].clone()).unwrap();
+    let transition = |before, after| {
+        let allocator = device.create_command_allocator(QueueType::Direct).unwrap();
+        let mut list = device.create_command_list(0, &allocator).unwrap();
+        list.transition_texture(&texture, before, after, Transition::Full);
+        list.close().unwrap();
+        first.execute_command_lists(&[&list]).unwrap();
+    };
+    transition(ResourceState::PRESENT, ResourceState::RENDER_TARGET);
+    assert_eq!(
+        ready(chain.present(&mut renderer, 0, 0)),
+        Err(Error::INVALID_CALL)
+    );
+    assert_eq!(chain.present_count(), 0);
+    transition(ResourceState::RENDER_TARGET, ResourceState::PRESENT);
+    ready(chain.present(&mut renderer, 0, 0)).unwrap();
+    assert_eq!(renderer.shown, [ids[0]]);
+    assert!(chain.present_queue().unwrap().same_object(&second));
+    let fence = device.create_fence(0, 0).unwrap();
+    second.wait(&fence, 5).unwrap();
+    assert_eq!(
+        ready(chain.present(&mut renderer, 0, PRESENT_DO_NOT_WAIT)),
+        Err(Error::WAS_STILL_DRAWING)
+    );
+    assert_eq!(chain.current_back_buffer_index(), 1);
+    first.signal(&fence, 5).unwrap();
+    ready(chain.present(&mut renderer, 0, 0)).unwrap();
+    assert_eq!(fence.completed_value(), 5);
+    assert_eq!(renderer.shown, [ids[0], ids[1]]);
+    assert_eq!(views.each_ref().map(BackBuffer::storage_id), ids);
+    assert_eq!(
+        ready(chain.resize_buffers1(&mut renderer, request, None, None)),
+        Err(Error::INVALID_CALL)
+    );
+    drop(views);
+    drop(texture);
+    for invalid in [foreign, copy] {
+        let queues = [first.clone(), invalid, second.clone()];
+        assert_eq!(
+            ready(chain.resize_buffers1(&mut renderer, request, None, Some(&queues))),
+            Err(Error::INVALID_CALL)
+        );
+    }
+    assert_eq!(
+        ready(chain.resize_buffers1(&mut renderer, request, Some(&[1; 2]), None)),
+        Err(Error::INVALID_CALL)
+    );
+    renderer.failure = Some(RenderError::OutOfMemory);
+    assert_eq!(
+        ready(chain.resize_buffers1(&mut renderer, request, None, None)),
+        Err(Error::OUT_OF_MEMORY)
+    );
+    assert_eq!(chain.current_back_buffer_index(), 2);
+    assert_eq!(chain.get_buffer(2).unwrap().storage_id(), ids[2]);
+    ready(chain.present(&mut renderer, 0, 0)).unwrap();
+    assert_eq!(renderer.shown, ids);
+    ready(chain.resize_buffers1(&mut renderer, request, None, None)).unwrap();
+    assert_eq!(chain.current_back_buffer_index(), 0);
+    ready(chain.present(&mut renderer, 0, 0)).unwrap();
+    assert!(chain.present_queue().unwrap().same_object(&first));
+    let mut ordinary = create(&mut renderer, SwapEffect::FlipSequential, Output::Headless);
+    assert_eq!(
+        ready(ordinary.resize_buffers1(&mut renderer, request, None, None)),
+        Err(Error::INVALID_CALL)
+    );
+    ready(ordinary.resize_buffers(&mut renderer, request)).unwrap();
+}

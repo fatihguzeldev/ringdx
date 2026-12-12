@@ -336,6 +336,11 @@ impl SwapChain {
             if hidden.as_ref().is_some_and(BlitCompletion::is_complete) {
                 return Ok(PresentStatus::Occluded);
             }
+            if let Some(slots) = &self.buffers.indexed {
+                slots[self.buffers.first.get()]
+                    .prepare_present(renderer, no_wait)
+                    .await?;
+            }
             let admission = self.device.presents().prepare(
                 &self.presentation.owner,
                 self.generation,

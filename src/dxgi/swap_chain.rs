@@ -7,6 +7,8 @@ use present::PresentState;
 mod frame;
 pub use frame::OffscreenFrame;
 mod color;
+mod queues;
+use crate::direct3d::d3d12::CommandQueue;
 mod v13;
 use v13::Version13;
 
@@ -148,7 +150,7 @@ impl BackBuffer {
     }
 
     pub(crate) fn d3d12_state(&self) -> Option<&crate::direct3d::d3d12::BackBufferState> {
-        self.lease.indexed.as_ref()?.get(self.index)
+        Some(&self.lease.indexed.as_ref()?[self.index].state)
     }
 
     pub fn storage_id(&self) -> u64 {
@@ -191,7 +193,7 @@ impl BackBuffer {
 
 struct BufferGeneration {
     physical: Vec<Image>,
-    indexed: Option<Vec<crate::direct3d::d3d12::BackBufferState>>,
+    indexed: Option<Vec<queues::Slot>>,
     first: Cell<usize>,
     window_lease: Option<Rc<()>>,
 }
@@ -225,6 +227,7 @@ pub struct SwapChain {
     output: Output,
     generation: u64,
     buffers: Rc<BufferGeneration>,
+    creation_queue: Option<CommandQueue>,
     presentation: PresentState,
     version13: Version13,
     restriction: Option<Rc<Monitor>>,
@@ -253,12 +256,24 @@ impl Factory {
         desc: SwapChainDesc,
         details: SwapChainDetails,
     ) -> Result<SwapChain> {
+        self.create_chain(device, renderer, desc, details, None)
+            .await
+    }
+
+    async fn create_chain(
+        &self,
+        device: &Device,
+        renderer: &mut impl Renderer,
+        desc: SwapChainDesc,
+        details: SwapChainDetails,
+        queue: Option<&CommandQueue>,
+    ) -> Result<SwapChain> {
         if !self.same_object(device.adapter().parent())
             && (!details.versioned && !desc.effect.is_flip()
                 || self
                     .adapter_with_luid(device.adapter().desc().luid)
                     .ok()
-                    .is_none_or(|adapter| !adapter.same_session(device.adapter())))
+                    .is_none_or(|adapter| !adapter.same_identity(device.adapter())))
         {
             return Err(Error::INVALID_CALL);
         }
@@ -282,7 +297,18 @@ impl Factory {
         } else {
             None
         };
-        let buffers = prepare(device, renderer, desc, details.samples, window_lease).await?;
+        let indexed = queue
+            .map(|q| queues::Slot::prepare(q, desc.buffer_count, None, None))
+            .transpose()?;
+        let buffers = prepare(
+            device,
+            renderer,
+            desc,
+            details.samples,
+            window_lease,
+            indexed,
+        )
+        .await?;
         let version13 = Version13::new(device, desc, details.flags);
         Ok(SwapChain {
             device: device.clone(),
@@ -292,6 +318,7 @@ impl Factory {
             output: desc.output,
             generation: 1,
             buffers,
+            creation_queue: queue.cloned(),
             presentation: PresentState::default(),
             version13,
             fullscreen: None,
@@ -453,6 +480,18 @@ impl SwapChain {
         request: ResizeBuffers,
         flags: u32,
     ) -> Result<()> {
+        self.replace_buffers(renderer, request, flags, None, None)
+            .await
+    }
+
+    async fn replace_buffers(
+        &mut self,
+        renderer: &mut impl Renderer,
+        request: ResizeBuffers,
+        flags: u32,
+        masks: Option<&[u32]>,
+        queues: Option<&[CommandQueue]>,
+    ) -> Result<()> {
         self.device.check_renderer(renderer)?;
         self.check_replaceable()?;
         if (flags ^ self.details.flags) & FRAME_LATENCY_WAITABLE_OBJECT != 0 {
@@ -479,12 +518,23 @@ impl SwapChain {
             },
             details,
         )?;
+        let indexed = match &self.creation_queue {
+            Some(original) => Some(queues::Slot::prepare(
+                original,
+                desc.buffer_count,
+                masks,
+                queues,
+            )?),
+            None if masks.is_some() || queues.is_some() => return Err(Error::INVALID_CALL),
+            None => None,
+        };
         let buffers = prepare(
             &self.device,
             renderer,
             desc,
             self.details.samples,
             self.buffers.window_lease.clone(),
+            indexed,
         )
         .await?;
         self.check_replaceable()?;
@@ -625,6 +675,7 @@ async fn prepare(
     desc: SwapChainDesc,
     samples: u32,
     window_lease: Option<Rc<()>>,
+    indexed: Option<Vec<queues::Slot>>,
 ) -> Result<Rc<BufferGeneration>> {
     let count = match desc.effect {
         SwapEffect::Discard => 1,
@@ -652,7 +703,7 @@ async fn prepare(
     device.charge_images(&images)?;
     Ok(Rc::new(BufferGeneration {
         physical: images,
-        indexed: None,
+        indexed,
         first: Cell::new(0),
         window_lease,
     }))

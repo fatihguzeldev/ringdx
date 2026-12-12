@@ -70,10 +70,8 @@ impl FontFile {
             return Err(Error::FILE_FORMAT);
         }
         let shaper = harfrust::Font::new(self.bytes.clone(), index).ok_or(Error::FILE_FORMAT)?;
-        use std::sync::atomic::{AtomicU64, Ordering};
-        static NEXT_ID: AtomicU64 = AtomicU64::new(1);
         let inner = Rc::new(Face {
-            identity: NEXT_ID.fetch_add(1, Ordering::Relaxed),
+            identity: next_id(),
             file: self.clone(),
             index,
             format,
@@ -96,6 +94,19 @@ impl AsRef<[u8]> for FontFragment {
     }
 }
 
+fn next_id() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+    NEXT_ID.fetch_add(1, Ordering::Relaxed)
+}
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FontAxis {
+    pub tag: [u8; 4],
+    pub min: f32,
+    pub max: f32,
+    pub default: f32,
+    pub hidden: bool,
+}
 struct Face {
     identity: u64,
     file: FontFile,
@@ -139,6 +150,88 @@ impl FontFace {
     }
     pub fn metrics(&self) -> Metrics {
         self.0.metrics
+    }
+    pub fn axes(&self) -> Vec<FontAxis> {
+        self.font_ref()
+            .axes()
+            .iter()
+            .map(|axis| FontAxis {
+                tag: axis.tag().to_be_bytes(),
+                min: axis.min_value(),
+                max: axis.max_value(),
+                default: axis.default_value(),
+                hidden: axis.is_hidden(),
+            })
+            .collect()
+    }
+    pub fn with_axes(&self, settings: &[([u8; 4], f32)]) -> Result<Self> {
+        let font = self.font_ref();
+        let axes = font.axes();
+        if settings
+            .iter()
+            .any(|(tag, v)| !v.is_finite() || axes.get_by_tag(Tag::new(tag)).is_none())
+        {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        let shaper = self
+            .shaper()
+            .instance_builder()
+            .variations(settings.iter().map(|(t, v)| (Tag::new(t), *v)))
+            .build();
+        if shaper.normalized_coords() == self.shaper().normalized_coords() {
+            return Ok(self.clone());
+        }
+        let metrics = font.metrics(
+            Size::unscaled(),
+            LocationRef::new(shaper.normalized_coords()),
+        );
+        Ok(Self(Rc::new(Face {
+            identity: next_id(),
+            file: self.file().clone(),
+            index: self.index(),
+            format: self.format(),
+            metrics,
+            shaper,
+        })))
+    }
+    pub fn unicode_ranges(&self) -> Vec<std::ops::RangeInclusive<u32>> {
+        let mut ranges: Vec<std::ops::RangeInclusive<u32>> = Vec::new();
+        for (ch, id) in self.font_ref().charmap().mappings() {
+            if id.to_u32() == 0 {
+                continue;
+            }
+            if let Some(prev) = ranges.last_mut()
+                && prev.end().checked_add(1) == Some(ch)
+            {
+                *prev = *prev.start()..=ch;
+            } else {
+                ranges.push(ch..=ch);
+            }
+        }
+        ranges
+    }
+    pub(super) fn location(&self) -> LocationRef<'_> {
+        LocationRef::new(self.shaper().normalized_coords())
+    }
+    pub fn design_advances(&self, ids: &[u16], out: &mut [f32]) -> Result<()> {
+        if out.len() < ids.len() {
+            return Err(Error::INSUFFICIENT_BUFFER);
+        }
+        if ids
+            .iter()
+            .any(|&id| u32::from(id) >= self.metrics().glyph_count)
+        {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        let metrics = self
+            .font_ref()
+            .glyph_metrics(Size::unscaled(), self.location());
+        for (dst, &id) in out.iter_mut().zip(ids) {
+            *dst = metrics
+                .advance_width(skrifa::GlyphId::new(u32::from(id)))
+                .unwrap_or_default();
+        }
+        Ok(())
     }
     pub fn font_ref(&self) -> FontRef<'_> {
         FontRef::from_index(self.bytes(), self.index()).expect("validated immutable face")
@@ -194,4 +287,39 @@ fn damaged_tables_fail_before_face_publication_and_pins_keep_the_snapshot() {
     );
     let cff = FontFace::from_bytes(NOTO_SANS_JP_CFF, 0).unwrap();
     assert_eq!(cff.format(), OutlineGlyphFormat::Cff);
+}
+
+#[test]
+fn variation_instances_share_bytes_but_keep_metrics_and_outline_keys_separate() {
+    let regular = FontFace::from_bytes(font_test_data::VAZIRMATN_VAR, 0).unwrap();
+    let axis = regular
+        .axes()
+        .into_iter()
+        .find(|a| a.tag == *b"wght")
+        .unwrap();
+    let bold = regular.with_axes(&[(axis.tag, axis.max)]).unwrap();
+    assert_ne!(regular.identity(), bold.identity());
+    assert_eq!(regular.bytes().as_ptr(), bold.bytes().as_ptr());
+    let id = regular.glyph_index('A');
+    assert!(
+        regular
+            .unicode_ranges()
+            .iter()
+            .any(|r| r.contains(&u32::from('A')))
+    );
+    let mut advances = [0.; 1];
+    bold.design_advances(&[id], &mut advances).unwrap();
+    assert!(advances[0] > 0.);
+    assert_ne!(
+        regular.rasterize(id, 40., [0.; 2]).unwrap().alpha,
+        bold.rasterize(id, 40., [0.; 2]).unwrap().alpha
+    );
+    assert_eq!(
+        regular.with_axes(&[(*b"wght", f32::NAN)]).unwrap_err(),
+        Error::INVALID_ARGUMENT
+    );
+    assert_eq!(
+        regular.rasterize(id, f32::MAX, [0.; 2]).unwrap_err(),
+        Error::INVALID_ARGUMENT
+    );
 }

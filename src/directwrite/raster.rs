@@ -8,7 +8,7 @@ use lyon_tessellation::{
 };
 use skrifa::{
     GlyphId, MetadataProvider,
-    instance::{LocationRef, Size},
+    instance::Size,
     outline::{DrawSettings, HintingInstance, HintingOptions, OutlinePen},
 };
 
@@ -160,10 +160,19 @@ impl GlyphRunAnalysis {
         {
             return Err(Error::INVALID_ARGUMENT);
         }
+        // TrueType outline coordinates are represented as 26.6 fixed point.
+        // Reject non-representable scaling before hinting or curve subdivision.
+        let [a, b, c, d, tx, ty] = settings.transform;
+        let channels = settings.texture.channels() as f32;
+        let scale = a.abs().max(b.abs()).max(c.abs()).max(d.abs()).max(1.);
+        let tolerance = 1. / (64. * scale * channels);
+        if tolerance == 0. || size * scale * channels >= i32::MAX as f32 / 64. {
+            return Err(Error::INVALID_ARGUMENT);
+        }
         let font = face.font_ref();
         let outlines = font.outline_glyphs();
         let size = Size::new(size);
-        let location = LocationRef::default();
+        let location = face.location();
         let hint = settings
             .hinted
             .then(|| HintingInstance::new(&outlines, size, location, HintingOptions::default()))
@@ -171,12 +180,9 @@ impl GlyphRunAnalysis {
             .map_err(|_| Error::FILE_FORMAT)?;
         let mut mesh = VertexBuffers::new();
         let mut tess = FillTessellator::new();
-        let [a, b, c, d, tx, ty] = settings.transform;
-        let channels = settings.texture.channels() as f32;
-        let scale = a.abs().max(b.abs()).max(c.abs()).max(d.abs()).max(1.);
         let options = FillOptions::default()
             .with_fill_rule(FillRule::NonZero)
-            .with_tolerance(1. / (64. * scale * channels));
+            .with_tolerance(tolerance);
         for glyph in glyphs {
             let outline = outlines
                 .get(GlyphId::new(glyph.id as u32))

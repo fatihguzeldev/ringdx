@@ -21,7 +21,7 @@ pub use layout::{
 };
 mod face;
 mod raster;
-pub use face::{FontFace, FontFile, FontFragment};
+pub use face::{FontAxis, FontFace, FontFile, FontFragment};
 pub use raster::{GlyphMask, GlyphRunAnalysis, RasterSettings, RenderingParams, TextureType};
 pub use skrifa::outline::OutlineGlyphFormat;
 

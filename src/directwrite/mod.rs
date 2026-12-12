@@ -1,0 +1,42 @@
+//! DirectWrite text and font objects. Ring3 supplies font bytes and invokes
+//! application callbacks. Neither discovery nor measurement touches the browser.
+mod face;
+pub use face::{FontFace, FontFile, FontFragment};
+pub use skrifa::outline::OutlineGlyphFormat;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Error(pub u32);
+impl Error {
+    pub const INVALID_ARGUMENT: Self = Self(0x8007_0057);
+    pub const OUT_OF_MEMORY: Self = Self(0x8007_000e);
+    pub const INSUFFICIENT_BUFFER: Self = Self(0x8007_007a);
+    pub const NOT_IMPLEMENTED: Self = Self(0x8000_4001);
+    pub const NO_INTERFACE: Self = Self(0x8000_4002);
+    pub const FILE_FORMAT: Self = Self(0x8898_5000);
+    pub const NO_FONT: Self = Self(0x8898_5002);
+    pub const FILE_NOT_FOUND: Self = Self(0x8898_5003);
+    pub const ALREADY_REGISTERED: Self = Self(0x8898_5006);
+}
+pub type Result<T> = std::result::Result<T, Error>;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct GlyphOffset {
+    pub advance_offset: f32,
+    pub ascender_offset: f32,
+}
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Glyph {
+    pub id: u16,
+    pub advance: f32,
+    pub offset: GlyphOffset,
+}
+
+/// Glyphs are in reading order. Odd bidi levels advance from the right.
+#[derive(Clone, Debug)]
+pub struct GlyphRun {
+    pub face: FontFace,
+    pub em_size: f32,
+    pub bidi_level: u8,
+    pub sideways: bool,
+    pub glyphs: Vec<Glyph>,
+}

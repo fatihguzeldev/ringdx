@@ -64,14 +64,29 @@ impl BufferHeap {
         {
             return Err(Error::INVALID_ARGUMENT);
         }
-        Ok(Buffer(Rc::new(View {
+        let view = Rc::new(View {
             heap: self.clone(),
             offset,
             size,
             tracking: Tracking::new(self.kind().class(), initial)?,
-        })))
+        });
+        if self.0.active.is_none() {
+            self.0
+                .device
+                .addresses()
+                .0
+                .borrow_mut()
+                .insert(self.0.address, Rc::downgrade(&view));
+        }
+        Ok(Buffer(view))
     }
 }
+
+/// A guest root descriptor supplies only a GPU virtual address. Non-aliased
+/// allocations have one unambiguous live view. Placed views can overlap and
+/// require an explicit alias generation, so they do not participate here.
+#[derive(Default)]
+pub(super) struct AddressSpace(RefCell<BTreeMap<u64, Weak<View>>>);
 
 struct View {
     heap: BufferHeap,
@@ -80,11 +95,37 @@ struct View {
     tracking: Tracking,
 }
 
+impl Drop for View {
+    fn drop(&mut self) {
+        let heap = &self.heap.0;
+        if heap.active.is_none() {
+            heap.device.addresses().0.borrow_mut().remove(&heap.address);
+        }
+    }
+}
+
 /// The public buffer is a view of one charged allocation. Placed aliases share the same bytes.
 #[derive(Clone)]
 pub struct Buffer(Rc<View>);
 
 impl Device {
+    pub(crate) fn buffer_address(&self, address: u64) -> Result<(Buffer, u32)> {
+        self.check_live()?;
+        let owner = self.owner();
+        let addresses = owner.addresses().0.borrow();
+        let (&start, view) = addresses
+            .range(..=address)
+            .next_back()
+            .ok_or(Error::INVALID_ARGUMENT)?;
+        let offset = address - start;
+        let view = view.upgrade().ok_or(Error::INVALID_ARGUMENT)?;
+        drop(addresses);
+        if offset >= u64::from(view.size) {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        Ok((Buffer(view), offset as u32))
+    }
+
     fn allocate_buffer(
         &self,
         kind: HeapType,
@@ -364,6 +405,24 @@ mod tests {
         super::super::Devices::default()
             .create(1, adapter, &Gpu)
             .unwrap()
+    }
+
+    #[test]
+    fn root_addresses_exclude_padding_and_expire_without_pinning_allocations() {
+        let device = device();
+        let buffer = device
+            .create_buffer(HeapType::Default, 32, ResourceState::COMMON)
+            .unwrap();
+        let base = buffer.gpu_virtual_address();
+        let (resolved, offset) = device.buffer_address(base + 31).unwrap();
+        assert!(resolved.same_object(&buffer));
+        assert_eq!(offset, 31);
+        assert!(device.buffer_address(base + 32).is_err());
+        assert!(device.buffer_address(base - 1).is_err());
+        assert!(device.buffer_address(u64::MAX).is_err());
+        drop((buffer, resolved));
+        assert!(device.buffer_address(base).is_err());
+        assert!(device.owner().addresses().0.borrow().is_empty());
     }
 
     #[test]

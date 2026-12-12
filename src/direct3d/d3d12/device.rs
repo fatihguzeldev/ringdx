@@ -1,4 +1,4 @@
-use super::{Error, Result, queue::Scheduler};
+use super::{Error, Result, queue::Scheduler, resources::AddressSpace};
 use crate::{dxgi, graphics::Renderer};
 use std::{
     cell::{Cell, RefCell},
@@ -20,6 +20,7 @@ pub struct Devices(Rc<Registry>);
 struct State {
     registry: Weak<Registry>,
     next_address: Cell<u64>,
+    addresses: AddressSpace,
     device: dxgi::Device,
     limits: crate::graphics::DeviceLimits,
 }
@@ -31,6 +32,12 @@ pub struct Device(Rc<State>, Rc<Scheduler>);
 // address space, but never point back to the scheduler or worker by a strong edge.
 #[derive(Clone)]
 pub(super) struct Owner(Rc<State>);
+
+impl Owner {
+    pub(super) fn addresses(&self) -> &AddressSpace {
+        &self.0.addresses
+    }
+}
 
 impl std::ops::Deref for Owner {
     type Target = dxgi::Device;
@@ -102,6 +109,7 @@ impl Devices {
         let state = Rc::new(State {
             registry: Rc::downgrade(&self.0),
             next_address: Cell::new(65536),
+            addresses: AddressSpace::default(),
             device,
             limits,
         });

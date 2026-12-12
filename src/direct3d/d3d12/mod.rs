@@ -6,6 +6,7 @@ mod draw;
 mod execution;
 mod fence;
 mod indirect;
+pub(crate) mod interop;
 mod queue;
 mod resources;
 mod state;

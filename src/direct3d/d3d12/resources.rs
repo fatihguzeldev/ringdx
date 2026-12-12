@@ -196,6 +196,10 @@ impl Buffer {
         &self.0.heap.0.device
     }
 
+    pub(super) fn is_placed(&self) -> bool {
+        self.0.heap.0.active.is_some()
+    }
+
     pub(super) fn memory(&self) -> &BufferMemory {
         &self.0.heap.0.memory
     }

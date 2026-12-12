@@ -166,6 +166,15 @@ impl Tracking {
         self.usage.get().target.is_none() && self.allows(state)
     }
 
+    // Abandoning a checkout must not overwrite the producer's state or a split barrier.
+    pub(super) fn cancel_checkout(&self) {
+        let mut usage = self.usage.get();
+        if usage.ownership.checkout.is_some() {
+            usage.ownership = Ownership::default();
+            self.usage.set(usage);
+        }
+    }
+
     // Call only after preflighting the entire operation, including every alias.
     pub(super) fn transfer(&self, ownership: Ownership, state: ResourceState) {
         debug_assert!(self.can_transfer(state));

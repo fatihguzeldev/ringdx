@@ -1,12 +1,13 @@
 //! Resource identity and ownership shared with the translation layers.
 use super::{
-    Buffer, Device, Error, ResourceState, Result, Texture,
+    Buffer, CommandQueue, Device, Error, Fence, HeapType, QueueType, ResourceState, Result,
+    Texture,
     state::{Class, Tracking},
     texture::Color,
 };
 use crate::{
     dxgi,
-    graphics::{Image, PixelFormat},
+    graphics::{Image, PixelFormat, modern::BufferMemory},
 };
 use std::rc::Rc;
 
@@ -58,7 +59,24 @@ impl Resource {
     }
 }
 
-use super::{CommandQueue, Fence, QueueType};
+impl Texture {
+    pub(crate) fn interop_image(&self) -> &Image {
+        &self.color.image
+    }
+
+    pub(crate) fn direct_queue(&self) -> Option<&CommandQueue> {
+        self.lease.as_ref()?.direct_queue()
+    }
+}
+
+impl Buffer {
+    pub(crate) fn interop_memory(&self) -> Result<&BufferMemory> {
+        if self.heap_type() != HeapType::Default || self.is_placed() {
+            return Err(Error::UNSUPPORTED);
+        }
+        Ok(self.memory())
+    }
+}
 
 impl Resource {
     fn check_queue(&self, queue: &CommandQueue) -> Result<()> {
@@ -112,5 +130,47 @@ impl Resource {
         let mut owner = tracking.ownership();
         owner.checkout = None;
         owner_queue.accept_return(waits, || tracking.transfer(owner, ResourceState::COMMON))
+    }
+}
+
+impl Resource {
+    pub(crate) fn validate_acquire(
+        &self,
+        domain: u64,
+        input: ResourceState,
+        output: ResourceState,
+    ) -> Result<()> {
+        self.check_access()?;
+        let tracking = self.tracking();
+        if !tracking.can_transfer(input) || !tracking.allows(output) {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        if tracking.ownership().acquired.is_some_and(|id| id != domain) {
+            return Err(Error::INVALID_CALL);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn is_acquired_by(&self, domain: u64) -> bool {
+        self.tracking().ownership().acquired == Some(domain)
+    }
+
+    // The translation layer preflights the complete batch before committing it.
+    pub(crate) fn acquire(&self, domain: u64, input: ResourceState) {
+        let tracking = self.tracking();
+        let mut owner = tracking.ownership();
+        owner.acquired = Some(domain);
+        tracking.transfer(owner, input);
+    }
+
+    pub(crate) fn release(&self, domain: u64, output: ResourceState) {
+        if self.is_acquired_by(domain) {
+            self.tracking().transfer(Default::default(), output);
+        }
+    }
+
+    /// A retiring translation layer cannot leave a live swap-chain index checked out.
+    pub(crate) fn cancel_checkout(&self) {
+        self.tracking().cancel_checkout();
     }
 }

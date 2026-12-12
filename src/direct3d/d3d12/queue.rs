@@ -186,6 +186,10 @@ impl CommandQueue {
         self.enqueue(Record::Wait(fence.timeline.clone(), value))
     }
 
+    pub(crate) fn has_pending_work(&self) -> bool {
+        !self.lane.records.borrow().is_empty()
+    }
+
     pub(super) fn lane_id(&self) -> u64 {
         self.lane.id
     }
@@ -247,7 +251,7 @@ impl CommandQueue {
             return Err(Error::INVALID_ARGUMENT);
         }
         self.device.submit(renderer)?;
-        if !self.lane.records.borrow().is_empty() {
+        if self.has_pending_work() {
             return Err(Error::WAS_STILL_DRAWING);
         }
         Ok(())

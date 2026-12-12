@@ -1,4 +1,5 @@
 mod budget;
+mod events;
 use super::swap_chain::present::PendingPresents;
 use super::{Error, Monitor, MonitorDesc, Result, monitor::OutputState};
 use crate::graphics::{BlitCompletion, DeviceLoss, DeviceLossReason, Renderer};
@@ -48,6 +49,10 @@ pub struct AdapterMetadata {
     pub hardware_ids: [u32; 4],
     pub memory_bytes: [u64; 3],
     pub driver_version: u64,
+    pub integrated: Option<bool>,
+    pub supports_d3d11_graphics: bool,
+    pub supports_d3d12_graphics: bool,
+    pub supports_d3d12_compute: bool,
     pub supports_d3d10: bool,
     pub supports_d3d10_1: bool,
 }
@@ -60,6 +65,10 @@ impl Default for AdapterMetadata {
             hardware_ids: [0; 4],
             memory_bytes: [0; 3],
             driver_version: 0,
+            integrated: None,
+            supports_d3d11_graphics: false,
+            supports_d3d12_graphics: false,
+            supports_d3d12_compute: false,
             supports_d3d10: false,
             supports_d3d10_1: false,
         }
@@ -108,6 +117,7 @@ pub struct AdapterSnapshot {
     metadata: AdapterMetadata,
     outputs: Option<Vec<MonitorDesc>>,
     primary: bool,
+    preferences: [bool; 2],
 }
 
 impl AdapterSnapshot {
@@ -117,6 +127,7 @@ impl AdapterSnapshot {
             metadata: AdapterMetadata::default(),
             outputs: Some(outputs),
             primary: false,
+            preferences: [false; 2],
         }
     }
 
@@ -135,6 +146,11 @@ impl AdapterSnapshot {
         entry
     }
 
+    pub fn with_preferences(mut self, low_power: bool, high_performance: bool) -> Self {
+        self.preferences = [low_power, high_performance];
+        self
+    }
+
     pub fn with_metadata(mut self, metadata: AdapterMetadata) -> Self {
         self.metadata = metadata;
         self
@@ -150,6 +166,7 @@ struct Snapshot {
     generation: u64,
     adapters: Vec<AdapterSnapshot>,
     by_luid: HashMap<u64, usize>,
+    preferences: [Vec<usize>; 2],
     live: Vec<Rc<LiveAdapter>>,
     live_outputs: HashMap<(u64, u64), Rc<RefCell<OutputState>>>,
 }
@@ -194,7 +211,20 @@ impl Snapshot {
         let mut live = Vec::new();
         live.try_reserve_exact(adapters.len())
             .map_err(|_| Error::OUT_OF_MEMORY)?;
+        let mut preferences = [Vec::new(), Vec::new()];
+        for (criterion, order) in preferences.iter_mut().enumerate() {
+            order
+                .try_reserve_exact(adapters.len())
+                .map_err(|_| Error::OUT_OF_MEMORY)?;
+            for preferred in [true, false] {
+                order.extend(
+                    (0..adapters.len())
+                        .filter(|&i| adapters[i].preferences[criterion] == preferred),
+                );
+            }
+        }
         Ok(Self {
+            preferences,
             by_luid,
             live,
             generation,
@@ -273,6 +303,8 @@ struct FlipReservation {
 
 struct RegistryState {
     current: RefCell<Rc<Snapshot>>,
+    changes: events::Changes,
+    removed: RefCell<std::collections::HashSet<u64>>,
     window_factory: RefCell<Weak<FactoryState>>,
     flip_windows: RefCell<HashMap<u64, FlipReservation>>,
     last_luid: Cell<u64>,
@@ -289,6 +321,8 @@ impl AdapterRegistry {
         Ok(Self(Rc::new(RegistryState {
             last_luid: Cell::new(snapshot.last_luid()),
             current: RefCell::new(Rc::new(snapshot)),
+            changes: events::Changes::default(),
+            removed: RefCell::default(),
             window_factory: RefCell::default(),
             capture_sessions: Rc::default(),
             flip_windows: RefCell::default(),
@@ -317,6 +351,10 @@ impl AdapterRegistry {
             return Ok(());
         }
         next.prepare_output_states(Some(&current))?;
+        let mut removed = self.0.removed.borrow_mut();
+        removed
+            .try_reserve(current.live.len())
+            .map_err(|_| Error::OUT_OF_MEMORY)?;
         let wakes = current.retire_outputs_except(&next)?;
         for (&luid, &i) in &current.by_luid {
             if !next
@@ -325,6 +363,7 @@ impl AdapterRegistry {
                 .is_some_and(|&j| Rc::ptr_eq(&current.live[i], &next.live[j]))
             {
                 current.live[i].removed.set(true);
+                removed.insert(luid);
             }
         }
         self.0
@@ -332,10 +371,26 @@ impl AdapterRegistry {
             .set(self.0.last_luid.get().max(next.last_luid()));
         *current = Rc::new(next);
         drop(current);
+        drop(removed);
+        self.0.changes.notify();
         for wake in wakes {
             wake.complete();
         }
         Ok(())
+    }
+
+    pub fn same_session(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.0, &other.0)
+    }
+
+    pub fn adapter_with_luid(&self, luid: u64) -> Result<Adapter> {
+        let result = self.current_window_factory().adapter_with_luid(luid);
+        match result {
+            Err(Error::NOT_FOUND) if self.0.removed.borrow().contains(&luid) => {
+                Err(Error::DEVICE_REMOVED)
+            }
+            _ => result,
+        }
     }
 
     pub fn create_factory(&self) -> Factory {
@@ -371,6 +426,7 @@ struct FactoryState {
     registry: Option<AdapterRegistry>,
     associated_window: Cell<Option<(u64, u32)>>,
     notifications: RefCell<HashMap<u32, Notification>>,
+    subscriptions: events::Subscriptions,
     notification_cookie: Cell<u32>,
     monitors: RefCell<HashMap<(usize, u64), Weak<Monitor>>>,
     local_capture_sessions: Rc<super::capture::CaptureSessions>,
@@ -398,6 +454,7 @@ impl Factory {
                 metadata: AdapterMetadata::default(),
                 outputs: None,
                 primary: false,
+                preferences: [false; 2],
             })
             .collect();
         let mut snapshot = Snapshot::checked(adapters, 0)?;
@@ -419,6 +476,7 @@ impl Factory {
             registry,
             associated_window: Cell::default(),
             notifications: RefCell::default(),
+            subscriptions: events::Subscriptions::default(),
             notification_cookie: Cell::default(),
             monitors: RefCell::default(),
             local_capture_sessions: Rc::default(),
@@ -631,6 +689,17 @@ impl Factory {
             .monitor(handle))
     }
 
+    pub fn enum_adapter_by_gpu_preference(&self, index: u32, preference: u32) -> Result<Adapter> {
+        let index = match preference {
+            0 => index,
+            1 | 2 => *self.0.snapshot.preferences[preference as usize - 1]
+                .get(index as usize)
+                .ok_or(Error::NOT_FOUND)? as u32,
+            _ => return Err(Error::INVALID_ARGUMENT),
+        };
+        self.enum_adapter(index)
+    }
+
     pub fn enum_adapter1(&self, index: u32) -> Result<Adapter> {
         self.enum_adapter(index)
     }
@@ -678,6 +747,22 @@ pub struct Adapter {
 impl Adapter {
     pub fn desc(&self) -> &AdapterDesc {
         &self.snapshot().desc
+    }
+
+    pub fn preferred(&self, preference: u32) -> bool {
+        match preference {
+            1 | 2 => self.snapshot().preferences[preference as usize - 1],
+            _ => false,
+        }
+    }
+
+    pub fn set_single_adapter_hybrid_mode(&self, mode: u32) -> Result<()> {
+        self.check_live()?;
+        match mode {
+            0 => Ok(()),
+            1 | 2 => Err(Error::UNSUPPORTED),
+            _ => Err(Error::INVALID_ARGUMENT),
+        }
     }
 
     pub fn desc1(&self) -> &AdapterMetadata {
@@ -881,7 +966,7 @@ impl Device {
     }
 
     pub(crate) fn check_live(&self) -> Result<()> {
-        if self.0.loss.is_lost() {
+        if self.0.loss.is_lost() || !self.adapter().is_valid() {
             self.presents().clear();
             Err(Error::DEVICE_REMOVED)
         } else {

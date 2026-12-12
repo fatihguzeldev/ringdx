@@ -5,10 +5,11 @@ use crate::graphics::{AdapterBudget, AllocationCharge, VideoMemoryInfo};
 pub(super) struct LiveAdapter {
     pub(super) removed: Cell<bool>,
     budget: AdapterBudget,
+    pub(super) budget_changes: super::events::Changes,
 }
 
 impl Adapter {
-    fn live(&self) -> &Rc<LiveAdapter> {
+    pub(super) fn live(&self) -> &Rc<LiveAdapter> {
         &self.factory.0.snapshot.live[self.index]
     }
 
@@ -34,7 +35,11 @@ impl Adapter {
 
     pub fn set_memory_budget(&self, bytes: u64) -> Result<bool> {
         self.check_live()?;
-        Ok(self.live().budget.change_limit(bytes))
+        let changed = self.live().budget.change_limit(bytes);
+        if changed {
+            self.live().budget_changes.notify();
+        }
+        Ok(changed)
     }
 
     pub fn query_video_memory_info(

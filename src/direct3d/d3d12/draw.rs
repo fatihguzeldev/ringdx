@@ -23,6 +23,7 @@ use std::{ops::Range, rc::Rc};
 
 mod attachments;
 mod pipeline;
+mod streams;
 pub(crate) use pipeline::{Element, ShaderSet};
 mod output;
 pub(crate) use output::OutputState;
@@ -117,6 +118,7 @@ pub(super) enum Binding {
     Attachments(Vec<Rc<Color>>, Option<Rc<Color>>),
     Blend([f32; 4]),
     Stencil(u8),
+    Stream(u32, Option<streams::Target>),
     Viewport(Option<Viewport>),
     Scissor(Option<SignedRect>),
     Vertex(Buffer, VertexStream),
@@ -307,6 +309,7 @@ pub(super) struct Graphics<'a> {
     depth: Option<&'a Color>,
     blend: Option<[f32; 4]>,
     stencil: u8,
+    streams: [Option<&'a streams::Target>; 4],
     vertex: Option<(&'a Buffer, &'a VertexStream)>,
     index: Option<(&'a Buffer, &'a IndexBuffer)>,
 }
@@ -335,6 +338,7 @@ impl<'a> Graphics<'a> {
             }
             Binding::Blend(factor) => self.blend = Some(*factor),
             Binding::Stencil(reference) => self.stencil = *reference,
+            Binding::Stream(slot, target) => self.streams[*slot as usize] = target.as_ref(),
             Binding::UnbindVertex => self.vertex = None,
             Binding::UnbindIndex => self.index = None,
             Binding::Vertex(buffer, stream) => self.vertex = Some((buffer, stream)),
@@ -344,7 +348,11 @@ impl<'a> Graphics<'a> {
 
     pub fn validate(&self, states: &mut GroupStates<'a>, indexed: bool) -> Result<()> {
         let pipeline = self.pipeline.ok_or(Error::INVALID_ARGUMENT)?;
-        if self.targets.is_empty() && self.depth.is_none()
+        let capture = pipeline.geometry.as_ref().and_then(|g| g.stream_output());
+        if let Some(layout) = capture {
+            self.validate_output(layout, states)?;
+        }
+        if self.targets.is_empty() && self.depth.is_none() && capture.is_none()
             || pipeline
                 .output
                 .as_ref()
@@ -393,28 +401,31 @@ impl<'a> Graphics<'a> {
         if indirect.is_none() && (args.range.is_empty() || args.instances.is_empty()) {
             return Ok(());
         }
-        let image = &self
+        let image = self
             .targets
             .first()
             .map(Rc::as_ref)
             .or(self.depth)
-            .ok_or(Error::INVALID_ARGUMENT)?
-            .image;
+            .map(|c| &c.image);
         let state = self.pipeline.ok_or(Error::INVALID_ARGUMENT)?;
+        let capture = state.geometry.as_ref().and_then(|g| g.stream_output());
         // Native command lists start without viewports or scissors. The typed
         // helper defaults to the full target when no output state is supplied.
-        if state.output.is_some() && (self.viewport.is_none() || self.scissor.is_none()) {
-            return Ok(());
-        }
+        // Empty raster state must not discard geometry stream capture.
         let viewport = self.viewport.unwrap_or(Viewport {
             x: 0.,
             y: 0.,
-            width: image.width() as f32,
-            height: image.height() as f32,
+            width: image.map_or(1., |i| i.width() as f32),
+            height: image.map_or(1., |i| i.height() as f32),
             near: 0.,
             far: 1.,
         });
-        if viewport.width == 0. || viewport.height == 0. {
+        let raster_enabled = image.is_some()
+            && viewport.width > 0.
+            && viewport.height > 0.
+            && (state.output.is_none() || self.viewport.is_some() && self.scissor.is_some())
+            && capture.is_none_or(|layout| layout.rasterized_stream.is_some());
+        if !raster_enabled && capture.is_none() {
             return Ok(());
         }
         let regions = modern::RasterRegions::new(
@@ -444,7 +455,7 @@ impl<'a> Graphics<'a> {
             .filter(|_| self.topology.is_some_and(|t| t != state.topology));
         let geometry = strip.map_or(&state.geometry, |p| &p.geometry);
         let stages = [vertex, stages[1]];
-        let empty_outputs = [const { None }; 4];
+        let stream_outputs = self.prepare_output(renderer, capture)?;
         let packet = modern::Draw {
             predicate: queries.predicate.as_ref(),
             targets,
@@ -460,15 +471,12 @@ impl<'a> Graphics<'a> {
                 geometry_constants: gs.map_or(&[][..], |v| v.constants.as_slice()),
                 resources: resources(gs),
                 shader_resources: gs.map_or(&[][..], |v| v.reads.as_slice()),
-                stream_outputs: &empty_outputs,
+                stream_outputs: &stream_outputs,
                 queries: &queries.streams,
             }),
             occlusion_counts: &queries.counts,
             pipeline_statistics: &queries.pipeline,
-            raster_enabled: geometry
-                .as_ref()
-                .and_then(|g| g.stream_output())
-                .is_none_or(|layout| layout.rasterized_stream.is_some()),
+            raster_enabled,
             tessellation: state
                 .tessellation
                 .as_ref()
@@ -521,6 +529,9 @@ impl<'a> Graphics<'a> {
                 renderer.draw_modern_with_occlusion(&packet, &queries.binary)?
             }
             None => renderer.draw_modern(&packet)?,
+        }
+        if capture.is_some() {
+            self.finish_output(renderer, &stream_outputs)?;
         }
         Ok(())
     }

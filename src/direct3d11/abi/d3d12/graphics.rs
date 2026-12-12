@@ -68,9 +68,7 @@ impl Process {
         if word(strip_cut + 56) > 1 || word(strip_cut + 8) > 8 {
             return Err(Error::INVALID_ARGUMENT);
         }
-        if word(12 * width) != 0
-            || word(14 * width) != 0
-            || word(strip_cut) != 0
+        if word(strip_cut) != 0
             || word(strip_cut + 52) != 0
             || ptr(cache + width) != 0
             || word(cache + width * 2) != 0
@@ -108,15 +106,34 @@ impl Process {
         let (gs, gs_bindings) = api::root::shader(&gs)?;
         let (hs, hs_bindings) = api::root::shader(&hs)?;
         let (ds, ds_bindings) = api::root::shader(&ds)?;
-        let shaders = api::ShaderSet {
-            vertex: &vs,
-            pixel: &ps,
-            geometry: &gs,
-            hull: &hs,
-            domain: &ds,
-            ..Default::default()
-        };
-        let pso = device.named_graphics_pipeline(shaders, topology, &elements, output)?;
+        let pso = super::super::shaders::with_stream_output(
+            h,
+            field(11),
+            word(12 * width),
+            field(13),
+            word(14 * width),
+            word(14 * width + 4),
+            |outputs, strides, rasterized| {
+                if outputs.is_empty() && !strides.is_empty() {
+                    return Err(Error::INVALID_ARGUMENT);
+                }
+                Ok(device.named_graphics_pipeline(
+                    api::ShaderSet {
+                        vertex: &vs,
+                        pixel: &ps,
+                        geometry: &gs,
+                        hull: &hs,
+                        domain: &ds,
+                        outputs,
+                        strides,
+                        rasterized,
+                    },
+                    topology,
+                    &elements,
+                    output,
+                )?)
+            },
+        )?;
         let pipeline = api::root::Pipeline::graphics(
             root,
             pso,
@@ -196,6 +213,28 @@ pub(super) fn record(
             list.set_blend_factor(factor);
         }
         24 => list.set_stencil_reference(a.u32(0)),
+        45 => {
+            let start = a.u32(0);
+            let count = a.u32(1);
+            if start > 4 || count > 4 - start || list.kind() != api::QueueType::Direct {
+                return Err(Error::INVALID_ARGUMENT);
+            }
+            if count == 0 {
+                return Ok(());
+            }
+            let raw = memory::read_vec(h, a[2], count as usize * 24)?;
+            for (slot, view) in (start..).zip(raw.chunks_exact(24)) {
+                let word = |at| u64::from_le_bytes(view[at..at + 8].try_into().unwrap());
+                if word(0) == 0 && word(8) == 0 && word(16) == 0 {
+                    list.unbind_stream_output(slot);
+                    continue;
+                }
+                let (data, offset) = device.buffer_address(word(0))?;
+                let (cursor, byte) = device.buffer_address(word(16))?;
+                let size = u32::try_from(word(8)).map_err(|_| Error::INVALID_ARGUMENT)?;
+                list.set_stream_output(slot, &data, offset, size, &cursor, byte);
+            }
+        }
         44 if a.u32(1) == 0 => {}
         44 if a.u32(0) != 0 || a.u32(1) != 1 => return Err(Error::UNSUPPORTED),
         43 | 44 => {

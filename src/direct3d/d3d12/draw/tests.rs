@@ -29,7 +29,36 @@ impl Renderer for Gpu {
         }
     }
 
+    fn copy_modern_buffer(
+        &mut self,
+        src: &BufferMemory,
+        start: u32,
+        dst: &BufferMemory,
+        at: u32,
+        size: u32,
+    ) -> RenderResult {
+        self.events
+            .push(match (src.size(), start, dst.size(), at, size) {
+                (128, 4, 8, 0, 4) => "load count",
+                (128, 16, 96, 0, 96) => "load data",
+                (96, 0, 128, 16, 96) => "store data",
+                (8, 0, 128, 4, 4) => "store count",
+                _ => unreachable!(),
+            });
+        Ok(())
+    }
+
     fn draw_modern(&mut self, draw: &crate::graphics::modern::Draw<'_>) -> RenderResult {
+        if let Some(geometry) = draw.geometry {
+            assert!(draw.tessellation.is_some());
+            assert!(draw.attachments().next().is_none() && !draw.raster_enabled);
+            assert_eq!(
+                geometry.stream_outputs[0].as_ref().unwrap().memory.size(),
+                96
+            );
+            self.events.push("capture");
+            return Ok(());
+        }
         assert_eq!(draw.targets.iter().flatten().count(), 3);
         assert!(draw.attachments().all(|image| image.sample_count() == 4));
         assert_eq!(draw.depth.unwrap().format(), PixelFormat::Z24S8);
@@ -126,6 +155,8 @@ fn format_roles_follow_the_input_layout_and_committed_texture_path() {
     for code in [6, 7, 8, 28, 42, 57, 87] {
         assert_eq!(d.format_support(code).unwrap()[0] & 3, 3);
     }
+    assert_eq!(d.format_support(6).unwrap()[0] & 8, 8);
+    assert_eq!(d.format_support(28).unwrap()[0] & 8, 0);
     for code in [29, 91, 93] {
         assert_eq!(d.format_support(code).unwrap()[0] & 2, 0);
     }
@@ -218,4 +249,96 @@ fn sparse_pixel_outputs_preserve_the_attachment_indices_and_dynamic_state() {
         .execute(&mut gpu)
         .unwrap();
     assert_eq!(gpu.events, ["MRT"]);
+}
+
+#[test]
+fn tessellated_geometry_capture_preserves_adjacent_gpu_words_without_rasterizing() {
+    use crate::{
+        direct3d::d3d12::{Element, HeapType, OutputState, ShaderSet},
+        graphics::modern::{
+            InputTopology, LineRasterization, VertexFormat, stages::StreamOutputElement,
+        },
+        test_dxbc as dxbc,
+    };
+    for word in [16, 4] {
+        let (mut gpu, d, mut list) = setup();
+        let (hull, domain) = dxbc::triangle_tessellation_shaders(1.);
+        let pso = d
+            .named_graphics_pipeline(
+                ShaderSet {
+                    vertex: &dxbc::vertex_shader(),
+                    hull: &hull,
+                    domain: &domain,
+                    geometry: &dxbc::tessellated_triangle_geometry_shader(),
+                    outputs: &[(
+                        0,
+                        StreamOutputElement {
+                            semantic: Some("COLOR"),
+                            semantic_index: 0,
+                            first_component: 0,
+                            components: 4,
+                            output_slot: 0,
+                        },
+                    )],
+                    strides: &[16],
+                    ..Default::default()
+                },
+                InputTopology::Patch(0),
+                &[("POSITION", 0), ("COLOR", 16)].map(|(name, offset)| Element {
+                    semantic: name.into(),
+                    index: 0,
+                    format: VertexFormat::Float4,
+                    offset,
+                    slot: 0,
+                    instance_step: None,
+                }),
+                OutputState {
+                    formats: Vec::new(),
+                    depth: None,
+                    samples: 1,
+                    raster: Default::default(),
+                    outputs: Default::default(),
+                    alpha_to_coverage: false,
+                    bias_slope: 0.,
+                    bias_clamp: 0.,
+                    depth_clip: true,
+                    front_ccw: false,
+                    lines: LineRasterization::Aliased,
+                },
+            )
+            .unwrap();
+        assert!(pso.accepts_topology(Some(InputTopology::Patch(3))));
+        assert!(!pso.accepts_topology(Some(InputTopology::Patch(2))));
+        let vb = d
+            .create_buffer(HeapType::Upload, 96, S::GENERIC_READ)
+            .unwrap();
+        let out = d
+            .create_buffer(HeapType::Default, 128, S::STREAM_OUT)
+            .unwrap();
+        let table = pso.create_table().unwrap();
+        assert!(table.geometry().is_ok() && table.hull().is_ok() && table.domain().is_ok());
+        list.set_graphics_table(&table);
+        list.set_vertex_buffer(&vb, 0, 32);
+        list.set_stream_output(0, &out, 16, 96, &out, word);
+        list.draw_instanced(0..3, 0..1);
+        list.close().unwrap();
+        let group = Group::accept(&d, QueueType::Direct, 1, &[&list]).unwrap();
+        drop((list, out, vb, table));
+        if word == 16 {
+            assert_eq!(group.execute(&mut gpu), Err(Error::INVALID_ARGUMENT));
+            assert!(gpu.events.is_empty());
+        } else {
+            group.execute(&mut gpu).unwrap();
+            assert_eq!(
+                gpu.events,
+                [
+                    "load count",
+                    "load data",
+                    "capture",
+                    "store data",
+                    "store count"
+                ]
+            );
+        }
+    }
 }

@@ -2,7 +2,7 @@
 use super::{Device, Error, Result};
 use crate::graphics::{
     PixelFormat, TypedFormat,
-    modern::{pixel_format, vertex_format_for_dxgi},
+    modern::{pixel_format, stages::stream_output_format, vertex_format_for_dxgi},
 };
 
 pub(crate) fn valid_format(format: u32) -> bool {
@@ -20,6 +20,9 @@ impl Device {
         } else {
             0
         };
+        if stream_output_format(format) {
+            roles |= 9;
+        }
         if matches!(format, 42 | 57) {
             roles |= 5;
         }

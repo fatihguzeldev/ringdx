@@ -531,6 +531,9 @@ impl SwapChain {
         let receipt = result.map_err(|error| self.device.render_error(error))?;
         self.device.check_live()?;
         if let Some(pending) = receipt.as_ref().filter(|receipt| !receipt.is_complete()) {
+            if let Some(queue) = self.present_queue() {
+                queue.track_present(pending);
+            }
             self.device.presents().frames.push_back(Pending {
                 owner: self.presentation.owner.clone(),
                 generation: self.generation,

@@ -21,8 +21,49 @@ struct Lane {
     kind: QueueType,
     priority: i32,
     records: RefCell<VecDeque<(u64, Record)>>,
-    marker: RefCell<Option<BlitCompletion>>,
+    retirement: RefCell<Retirement>,
     dirty: Cell<bool>,
+}
+
+// A canvas can finish a submitted flip after a later command buffer retires.
+// Signals on that lane cover both, without delaying independent queue heads.
+#[derive(Default)]
+struct Retirement {
+    commands: Option<BlitCompletion>,
+    presents: Vec<BlitCompletion>,
+    joined: Option<BlitCompletion>,
+}
+
+impl Retirement {
+    fn marker(&mut self) -> Option<BlitCompletion> {
+        if let Some(joined) = &self.joined {
+            return Some(joined.clone());
+        }
+        self.presents.retain(|p| !p.is_complete());
+        if self.presents.is_empty() {
+            return self.commands.clone();
+        }
+        let commands = self.commands.as_ref().filter(|m| !m.is_complete());
+        let mut pending = self.presents.iter().chain(commands);
+        let count = self.presents.len() + usize::from(commands.is_some());
+        if count == 1 {
+            return pending.next().cloned();
+        }
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let remaining = Arc::new(AtomicUsize::new(count));
+        let joined = BlitCompletion::default();
+        for part in pending {
+            let count = remaining.clone();
+            let done = joined.clone();
+            part.on_complete(move || {
+                if count.fetch_sub(1, Ordering::AcqRel) == 1 {
+                    done.complete();
+                }
+            });
+        }
+        self.joined = Some(joined.clone());
+        Some(joined)
+    }
 }
 
 // Queued records retain the underlying allocation or timeline, never the scheduler.
@@ -53,7 +94,7 @@ impl Device {
                 kind,
                 priority,
                 records: RefCell::default(),
-                marker: RefCell::default(),
+                retirement: RefCell::default(),
                 dirty: Cell::new(false),
             }),
         })
@@ -123,6 +164,13 @@ impl CommandQueue {
             return self.enqueue(Record::Blocked { wait, armed: false });
         }
         self.enqueue(Record::Wait(fence.timeline.clone(), value))
+    }
+
+    pub(crate) fn track_present(&self, receipt: &BlitCompletion) {
+        let mut retirement = self.lane.retirement.borrow_mut();
+        retirement.presents.retain(|p| !p.is_complete());
+        retirement.presents.push(receipt.clone());
+        retirement.joined = None;
     }
 
     pub fn prepare_present(&self, renderer: &mut impl Renderer) -> Result<()> {
@@ -245,7 +293,9 @@ impl Batch {
         })?;
         for lane in self.lanes.drain(..) {
             lane.dirty.set(false);
-            lane.marker.replace(marker.clone());
+            let mut retirement = lane.retirement.borrow_mut();
+            retirement.commands = marker.clone();
+            retirement.joined = None;
         }
         let groups = std::mem::take(&mut self.groups);
         if let Some(marker) = marker.filter(|m| !m.is_complete()) {
@@ -294,7 +344,7 @@ impl Device {
                         if lane.dirty.get() {
                             batch.finish(self, renderer)?;
                         }
-                        let marker = lane.marker.borrow().clone();
+                        let marker = lane.retirement.borrow_mut().marker();
                         timeline.signal_after(value, marker)?;
                     }
                     Record::Blocked { .. } => (),

@@ -911,3 +911,57 @@ fn indexed_chain_preserves_each_queue_and_state_across_failed_presents_and_resiz
     );
     ready(ordinary.resize_buffers(&mut renderer, request)).unwrap();
 }
+
+#[test]
+fn signal_after_present_covers_the_original_slot_only() {
+    use crate::direct3d::d3d12::{Devices, QueueType};
+    let mut renderer = Cpu::default();
+    let factory = Factory::new(vec![AdapterDesc::new(3)]).unwrap();
+    let device = Devices::default()
+        .create(1, factory.enum_adapter(0).unwrap(), &renderer)
+        .unwrap();
+    let first = device
+        .create_command_queue(QueueType::Direct, 0, 0)
+        .unwrap();
+    let next = device
+        .create_command_queue(QueueType::Direct, 0, 0)
+        .unwrap();
+    let mut chain = ready(factory.create_swap_chain_for_queue(
+        &first,
+        &mut renderer,
+        SwapChainDesc {
+            width: 2,
+            height: 2,
+            buffer_count: 2,
+            effect: SwapEffect::FlipSequential,
+            format: PixelFormat::Abgr8888,
+            output: Output::Headless,
+        },
+    ))
+    .unwrap();
+    ready(chain.resize_buffers1(
+        &mut renderer,
+        ResizeBuffers {
+            width: 2,
+            height: 2,
+            buffer_count: 2,
+            format: None,
+        },
+        None,
+        Some(&[first.clone(), next.clone()]),
+    ))
+    .unwrap();
+    let retirement = BlitCompletion::default();
+    renderer.receipt = Some(retirement.clone());
+    ready(chain.present(&mut renderer, 0, 0)).unwrap();
+    let frame = device.create_fence(0, 0).unwrap();
+    let peer = device.create_fence(0, 0).unwrap();
+    first.signal(&frame, 1).unwrap();
+    next.signal(&peer, 1).unwrap();
+    device.submit(&mut renderer).unwrap();
+    assert_eq!(peer.completed_value(), 1);
+    assert_eq!(frame.completed_value(), 0);
+    retirement.complete();
+    assert_eq!(frame.completed_value(), 1);
+    assert_eq!(chain.offscreen_frame().unwrap().unwrap().serial(), 1);
+}

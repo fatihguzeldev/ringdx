@@ -273,3 +273,25 @@ fn overhangs_are_cached_independently_of_logical_hit_widths() {
     assert_eq!(inline.bottom, -92.);
     assert_eq!(layout.hit_test_position(0, false).unwrap().1.width, 6.);
 }
+
+#[test]
+fn one_inline_object_replaces_the_entire_assigned_utf16_range() {
+    let (factory, format) = setup();
+    let text = utf16("Hfi🙂\tH");
+    let mut layout = factory.text_layout(&text, &format, 200., 100.).unwrap();
+    layout
+        .set_style(
+            1..6,
+            TextStyle {
+                inline_object: Some(SIGN),
+                ..format.style
+            },
+        )
+        .unwrap();
+    let mut callbacks = Sink::default();
+    layout.draw([0.; 2], &mut callbacks).unwrap();
+    assert_eq!(callbacks.calls, ["snap", "glyphs", "inline", "glyphs"]);
+    let hit = layout.hit_test_position(4, false).unwrap().1;
+    assert_eq!(hit.range, 1..6);
+    assert_eq!(hit.width, SIGN.width);
+}

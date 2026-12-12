@@ -52,6 +52,11 @@ impl Group<'_> {
         self.info.hard_break || self.info.tab || self.style.inline_object.is_some()
     }
     fn joins(&self, next: &Self) -> bool {
+        if self.style.inline_object.is_some() {
+            return Rc::ptr_eq(&self.style, &next.style)
+                && !self.info.hard_break
+                && !next.info.hard_break;
+        }
         !self.separate()
             && !next.separate()
             && self.info.script == next.info.script
@@ -121,9 +126,10 @@ impl TextLayout {
             });
             while i < end {
                 let current = &clusters[i];
-                let mut j = i + 1;
+                let inline = style.inline_object.filter(|_| !current.hard_break);
+                let mut j = if inline.is_some() { end } else { i + 1 };
                 let mut glyphs = 0..0;
-                let mut width = style.inline_object.map_or(0., |o| o.width);
+                let mut width = inline.map_or(0., |o| o.width);
                 if let Some(shaped) = &source.shaped {
                     let base = shaped.cluster_map[current.range.start - start];
                     while j < end && shaped.cluster_map[clusters[j].range.start - start] == base {
@@ -147,11 +153,11 @@ impl TextLayout {
                     glyphs,
                     width,
                     level,
-                    whitespace: current.whitespace,
+                    whitespace: current.whitespace && inline.is_none(),
                     break_after: tail.break_after,
-                    tab: current.tab,
+                    tab: current.tab && inline.is_none(),
                     newline: current.hard_break,
-                    inline: style.inline_object,
+                    inline,
                     trimmed: false,
                 });
                 i = j;

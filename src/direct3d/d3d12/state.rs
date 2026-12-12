@@ -88,7 +88,20 @@ impl Class {
 }
 
 #[derive(Clone, Copy, Default)]
+pub(super) struct Ownership {
+    pub acquired: Option<u64>,
+    pub checkout: Option<u64>,
+}
+
+impl Ownership {
+    fn exclusive(self) -> bool {
+        self.acquired.is_some() && self.checkout.is_none()
+    }
+}
+
+#[derive(Clone, Copy, Default)]
 struct Usage {
+    ownership: Ownership,
     state: ResourceState,
     target: Option<(ResourceState, u64)>,
     promoted: bool,
@@ -101,7 +114,10 @@ pub(crate) struct BackBufferState(Rc<Cell<Usage>>);
 impl BackBufferState {
     pub(crate) fn is_presentable(&self) -> bool {
         let usage = self.0.get();
-        usage.state == ResourceState::PRESENT && usage.target.is_none()
+        usage.state == ResourceState::PRESENT
+            && usage.target.is_none()
+            && usage.ownership.checkout.is_none()
+            && !usage.ownership.exclusive()
     }
 }
 
@@ -138,6 +154,24 @@ impl Tracking {
     pub(super) fn allows(&self, state: ResourceState) -> bool {
         self.class.allows(state)
     }
+
+    pub(super) fn ownership(&self) -> Ownership {
+        self.usage.get().ownership
+    }
+
+    pub(super) fn can_transfer(&self, state: ResourceState) -> bool {
+        self.usage.get().target.is_none() && self.allows(state)
+    }
+
+    // Call only after preflighting the entire operation, including every alias.
+    pub(super) fn transfer(&self, ownership: Ownership, state: ResourceState) {
+        debug_assert!(self.can_transfer(state));
+        self.usage.set(Usage {
+            ownership,
+            state,
+            ..Default::default()
+        });
+    }
 }
 
 /// One speculative state per touched allocation. A failed group publishes nothing.
@@ -168,6 +202,8 @@ impl<'a> GroupStates<'a> {
     pub(super) fn transfer(&mut self, before: &'a Buffer, after: &'a Buffer) -> Result<()> {
         if self.usage(before.tracking()).target.is_some()
             || self.usage(after.tracking()).target.is_some()
+            || before.tracking().ownership().exclusive()
+            || after.tracking().ownership().exclusive()
         {
             return Err(Error::INVALID_ARGUMENT);
         }
@@ -176,7 +212,7 @@ impl<'a> GroupStates<'a> {
 
     pub(super) fn access(&mut self, resource: &'a Tracking, required: ResourceState) -> Result<()> {
         let usage = self.usage(resource);
-        if usage.target.is_some() {
+        if usage.target.is_some() || usage.ownership.exclusive() {
             return Err(Error::INVALID_ARGUMENT);
         }
         if usage.state.includes(required) {
@@ -205,6 +241,9 @@ impl<'a> GroupStates<'a> {
         lane: u64,
     ) -> Result<()> {
         let usage = self.usage(resource);
+        if usage.ownership.exclusive() {
+            return Err(Error::INVALID_ARGUMENT);
+        }
         if usage.state != before {
             if usage.target.is_some()
                 || usage.state != ResourceState::COMMON
@@ -240,7 +279,10 @@ impl<'a> GroupStates<'a> {
                     Class::Upload | Class::Readback => false,
                 }
             {
-                usage = Usage::default();
+                usage = Usage {
+                    ownership: usage.ownership,
+                    ..Default::default()
+                };
             }
             resource.usage.set(usage);
         }

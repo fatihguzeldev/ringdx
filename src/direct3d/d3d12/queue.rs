@@ -186,6 +186,58 @@ impl CommandQueue {
         self.enqueue(Record::Wait(fence.timeline.clone(), value))
     }
 
+    pub(super) fn lane_id(&self) -> u64 {
+        self.lane.id
+    }
+
+    // A failed return must never add a prefix of the caller's fence list.
+    pub(super) fn accept_return(
+        &self,
+        waits: &[(&Fence, u64)],
+        publish: impl FnOnce(),
+    ) -> Result<()> {
+        self.device.check_live()?;
+        for (fence, _) in waits {
+            self.validate(fence)?;
+        }
+        let queues = self.device.queues();
+        let mut records = self.lane.records.borrow_mut();
+        let mut added = Vec::new();
+        added
+            .try_reserve_exact(waits.len())
+            .map_err(|_| Error::OUT_OF_MEMORY)?;
+        for &(fence, value) in waits {
+            let record = if records.is_empty() && added.is_empty() {
+                let wait = fence.wait(value)?;
+                if let Some(result) = wait.result() {
+                    result?;
+                    continue;
+                }
+                Record::Blocked { wait, armed: false }
+            } else {
+                Record::Wait(fence.timeline.clone(), value)
+            };
+            added.push((queues.next_ticket()?, record));
+        }
+        if added.is_empty() {
+            publish();
+            return Ok(());
+        }
+        records
+            .try_reserve(added.len())
+            .map_err(|_| Error::OUT_OF_MEMORY)?;
+        if records.is_empty() {
+            let mut active = queues.active.borrow_mut();
+            active.try_reserve(1).map_err(|_| Error::OUT_OF_MEMORY)?;
+            active.push(self.lane.clone());
+        }
+        records.extend(added);
+        publish();
+        drop(records);
+        queues.changed.notify();
+        Ok(())
+    }
+
     pub(crate) fn track_present(&self, receipt: &BlitCompletion) {
         self.lane.retirement.borrow_mut().track(receipt.clone());
     }

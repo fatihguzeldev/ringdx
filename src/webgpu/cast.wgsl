@@ -1,6 +1,7 @@
 struct Params {
     shape: vec4u,
     layouts: vec4u,
+    origins: vec4u,
 }
 @group(0) @binding(0) var<storage, read> source: array<u32>;
 @group(0) @binding(1) var<storage, read_write> dest: array<u32>;
@@ -51,9 +52,9 @@ fn cast_pixels(@builtin(global_invocation_id) id: vec3u) {
     var packed = 0u;
     for (var lane = 0u; lane < group && first + lane < params.shape.x; lane += 1u) {
         let offset = (first + lane) * params.layouts.x;
-        let source_word = source[id.y * params.shape.z + offset / 4u];
+        let source_word = source[params.origins.x + id.y * params.shape.z + offset / 4u];
         let value = (source_word >> ((offset & 3u) * 8u)) & source_mask;
         packed |= (encode(decode(value)) & dest_mask) << (lane * params.layouts.y * 8u);
     }
-    dest[id.y * params.shape.w + id.x] = packed;
+    dest[params.origins.y + id.y * params.shape.w + id.x] = packed;
 }

@@ -682,7 +682,14 @@ impl Renderer {
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("Pitched buffer-image transfer"),
             });
-        if layout.to_image {
+        if texture.format() == image::COLOR
+            && matches!(
+                image.format(),
+                PixelFormat::Abgr8888 | PixelFormat::Abgr8888Srgb
+            )
+        {
+            self.transfer_rgba_rows(&mut encoder, &buffer, texture, layout)?;
+        } else if layout.to_image {
             encoder.copy_buffer_to_texture(linear, texels, extent);
         } else {
             encoder.copy_texture_to_buffer(texels, linear, extent);

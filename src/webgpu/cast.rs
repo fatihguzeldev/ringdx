@@ -127,6 +127,44 @@ impl Renderer {
                 rows_per_image: None,
             },
         };
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        for top in (0..height).step_by(rows as usize) {
+            let count = (height - top).min(rows);
+            let extent = image::extent(width, count);
+            let mut from = source.texture.as_image_copy();
+            from.origin.y = top;
+            encoder.copy_texture_to_buffer(from, copy_info(0), extent);
+            self.cast_rows(
+                &mut encoder,
+                [
+                    buffers[0].as_entire_binding(),
+                    buffers[1].as_entire_binding(),
+                ],
+                [width, count],
+                pitches,
+                bytes,
+                encodings,
+                [0, 0],
+            );
+            let mut to = dest.texture.as_image_copy();
+            to.origin.y = top;
+            encoder.copy_buffer_to_texture(copy_info(1), to, extent);
+        }
+        self.queue.submit([encoder.finish()]);
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn cast_rows(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        [src, dst]: [wgpu::BindingResource<'_>; 2],
+        [width, count]: [u32; 2],
+        pitches: [u32; 2],
+        bytes: [u32; 2],
+        encodings: [u32; 2],
+        origins: [u32; 2],
+    ) {
         let pipeline = self.cast_words.get_or_insert_with(|| {
             let module = self
                 .device
@@ -141,57 +179,126 @@ impl Renderer {
                     cache: None,
                 })
         });
-        let mut encoder = self.device.create_command_encoder(&Default::default());
-        for top in (0..height).step_by(rows as usize) {
-            let count = (height - top).min(rows);
-            let extent = image::extent(width, count);
-            let mut from = source.texture.as_image_copy();
-            from.origin.y = top;
-            encoder.copy_texture_to_buffer(from, copy_info(0), extent);
-            let constants = self
-                .device
-                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                    label: Some("Direct3D color cast rows"),
-                    contents: bytemuck::bytes_of(&[
-                        [width, count, pitches[0] / 4, pitches[1] / 4],
-                        [bytes[0], bytes[1], encodings[0], encodings[1]],
-                    ]),
-                    usage: wgpu::BufferUsages::UNIFORM,
-                });
-            let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("Direct3D color cast resources"),
-                layout: &pipeline.get_bind_group_layout(0),
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: buffers[0].as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: buffers[1].as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 2,
-                        resource: constants.as_entire_binding(),
-                    },
-                ],
+        let constants = self
+            .device
+            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("Direct3D color cast rows"),
+                contents: bytemuck::bytes_of(&[
+                    [width, count, pitches[0] / 4, pitches[1] / 4],
+                    [bytes[0], bytes[1], encodings[0], encodings[1]],
+                    [origins[0], origins[1], 0, 0],
+                ]),
+                usage: wgpu::BufferUsages::UNIFORM,
             });
-            {
-                let mut pass = encoder.begin_compute_pass(&Default::default());
-                pass.set_pipeline(pipeline);
-                pass.set_bind_group(0, &group, &[]);
-                let pixels_per_invocation = (4 / bytes[1]).max(1);
-                pass.dispatch_workgroups(
-                    width.div_ceil(8 * pixels_per_invocation),
-                    count.div_ceil(8),
-                    1,
+        let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Direct3D color cast resources"),
+            layout: &pipeline.get_bind_group_layout(0),
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: src,
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: dst,
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: constants.as_entire_binding(),
+                },
+            ],
+        });
+        {
+            let mut pass = encoder.begin_compute_pass(&Default::default());
+            pass.set_pipeline(pipeline);
+            pass.set_bind_group(0, &group, &[]);
+            let pixels_per_invocation = (4 / bytes[1]).max(1);
+            pass.dispatch_workgroups(
+                width.div_ceil(8 * pixels_per_invocation),
+                count.div_ceil(8),
+                1,
+            );
+        }
+    }
+
+    pub(super) fn transfer_rgba_rows(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        buffer: &wgpu::Buffer,
+        texture: &wgpu::Texture,
+        layout: crate::graphics::BufferImageCopy,
+    ) -> Result<()> {
+        let region = layout.region;
+        let width = region.right - region.left;
+        let height = region.bottom - region.top;
+        let pitch = (width * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+        let alignment = u64::from(self.limits.min_storage_buffer_offset_alignment);
+        let max_bytes = self
+            .limits
+            .max_storage_buffer_binding_size
+            .min(self.limits.max_buffer_size);
+        let rows = (max_bytes.saturating_sub(alignment) / u64::from(layout.pitch.max(pitch)))
+            .min(u64::from(height)) as u32;
+        if rows == 0 {
+            return Err(RenderError::OutOfMemory);
+        }
+        let scratch = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("RGBA transfer rows"),
+            size: u64::from(pitch) * u64::from(rows),
+            usage: wgpu::BufferUsages::COPY_SRC
+                | wgpu::BufferUsages::COPY_DST
+                | wgpu::BufferUsages::STORAGE,
+            mapped_at_creation: false,
+        });
+        for y in (0..height).step_by(rows as usize) {
+            let count = rows.min(height - y);
+            let offset = u64::from(layout.offset + y * layout.pitch);
+            let binding = offset / alignment * alignment;
+            let skip = (offset - binding) as u32;
+            let size = u64::from(skip)
+                + u64::from(count - 1) * u64::from(layout.pitch)
+                + u64::from(width * 4);
+            let user = wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                buffer,
+                offset: binding,
+                size: std::num::NonZeroU64::new(size),
+            });
+            let mut texels = texture.as_image_copy();
+            texels.origin.x = region.left;
+            texels.origin.y = region.top + y;
+            let linear = wgpu::TexelCopyBufferInfo {
+                buffer: &scratch,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(pitch),
+                    rows_per_image: None,
+                },
+            };
+            let extent = image::extent(width, count);
+            if layout.to_image {
+                self.cast_rows(
+                    encoder,
+                    [user, scratch.as_entire_binding()],
+                    [width, count],
+                    [layout.pitch, pitch],
+                    [4, 4],
+                    [0, 1],
+                    [skip / 4, 0],
+                );
+                encoder.copy_buffer_to_texture(linear, texels, extent);
+            } else {
+                encoder.copy_texture_to_buffer(texels, linear, extent);
+                self.cast_rows(
+                    encoder,
+                    [scratch.as_entire_binding(), user],
+                    [width, count],
+                    [pitch, layout.pitch],
+                    [4, 4],
+                    [1, 0],
+                    [0, skip / 4],
                 );
             }
-            let mut to = dest.texture.as_image_copy();
-            to.origin.y = top;
-            encoder.copy_buffer_to_texture(copy_info(1), to, extent);
         }
-        self.queue.submit([encoder.finish()]);
         Ok(())
     }
 }

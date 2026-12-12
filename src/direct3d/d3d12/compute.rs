@@ -283,7 +283,7 @@ impl ComputeBindings {
                 Some(StorageAccess::ReadOnly) => S::NON_PIXEL_SHADER_RESOURCE,
                 None => S::VERTEX_AND_CONSTANT_BUFFER,
             };
-            states.access(buffer.tracking(), usage)?;
+            states.access_buffer(buffer, usage)?;
         }
         Ok(())
     }

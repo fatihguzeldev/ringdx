@@ -1,4 +1,4 @@
-use super::{Error, QueueType, Result};
+use super::{Buffer, Error, QueueType, Result, resources::AliasChanges};
 use std::{cell::Cell, collections::BTreeMap, ops::BitOr, rc::Rc};
 
 /// The legacy state bits are kept intact so a read transition can combine uses.
@@ -143,6 +143,7 @@ impl Tracking {
 /// One speculative state per touched allocation. A failed group publishes nothing.
 #[derive(Default)]
 pub(super) struct GroupStates<'a> {
+    pub(super) aliases: AliasChanges<'a>,
     touched: BTreeMap<*const Cell<Usage>, (&'a Tracking, Usage)>,
 }
 
@@ -153,6 +154,24 @@ impl<'a> GroupStates<'a> {
             .entry(Rc::as_ptr(&resource.usage))
             .or_insert_with(|| (resource, resource.usage.get()))
             .1
+    }
+
+    pub(super) fn access_buffer(
+        &mut self,
+        buffer: &'a Buffer,
+        required: ResourceState,
+    ) -> Result<()> {
+        self.aliases.activate(buffer, None)?;
+        self.access(buffer.tracking(), required)
+    }
+
+    pub(super) fn transfer(&mut self, before: &'a Buffer, after: &'a Buffer) -> Result<()> {
+        if self.usage(before.tracking()).target.is_some()
+            || self.usage(after.tracking()).target.is_some()
+        {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        self.aliases.activate(after, Some(before))
     }
 
     pub(super) fn access(&mut self, resource: &'a Tracking, required: ResourceState) -> Result<()> {
@@ -210,6 +229,7 @@ impl<'a> GroupStates<'a> {
     }
 
     pub(super) fn publish(self, queue: QueueType) {
+        self.aliases.publish();
         for (resource, mut usage) in self.touched.into_values() {
             if usage.target.is_none()
                 && match resource.class {

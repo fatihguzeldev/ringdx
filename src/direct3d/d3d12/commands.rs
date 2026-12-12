@@ -108,6 +108,7 @@ pub(super) enum Command {
     Compute(ComputeTable),
     Dispatch([u32; 3]),
     UavBarrier(Option<Buffer>),
+    Alias(Buffer, Buffer),
     Barrier(Resource, ResourceState, ResourceState, Transition),
     Copy {
         source: Buffer,
@@ -256,6 +257,20 @@ impl CommandList {
         } else {
             Err(Error::INVALID_ARGUMENT)
         });
+    }
+
+    pub fn aliasing_barrier(&mut self, before: &Buffer, after: &Buffer) {
+        self.record(
+            if self.kind() != QueueType::Bundle
+                && self.device().same_device(before.device())
+                && !before.same_object(after)
+                && before.overlaps(after)
+            {
+                Ok(Command::Alias(before.clone(), after.clone()))
+            } else {
+                Err(Error::INVALID_ARGUMENT)
+            },
+        );
     }
 
     pub fn transition_buffer(

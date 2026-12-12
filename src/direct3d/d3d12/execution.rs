@@ -1,6 +1,6 @@
 use super::{
     CommandList, Device, Error, IndirectOperation, QueueType, ResourceState as S, Result,
-    commands::{Command, Stream},
+    commands::{Command, Resource, Stream},
     compute::ComputeBindings,
     draw::{Binding, Graphics},
     state::GroupStates,
@@ -165,9 +165,13 @@ impl Command {
             }
             Self::Draw(args) => bindings.graphics.validate(states, args.indexed),
             Self::Dispatch(_) => bindings.compute()?.validate(states),
-            Self::UavBarrier(Some(buffer)) => states.access(buffer.tracking(), S::UNORDERED_ACCESS),
+            Self::UavBarrier(Some(buffer)) => states.access_buffer(buffer, S::UNORDERED_ACCESS),
             Self::UavBarrier(None) => Ok(()),
+            Self::Alias(before, after) => states.transfer(before, after),
             Self::Barrier(resource, before, after, transition) => {
+                if let Resource::Buffer(buffer) = resource {
+                    states.aliases.activate(buffer, None)?;
+                }
                 states.transition(resource.tracking(), *before, *after, *transition, lane)
             }
             Self::Clear(target, _) => states.access(&target.tracking, S::RENDER_TARGET),
@@ -176,8 +180,8 @@ impl Command {
                 destination,
                 ..
             } => {
-                states.access(source.tracking(), S::COPY_SOURCE)?;
-                states.access(destination.tracking(), S::COPY_DEST)
+                states.access_buffer(source, S::COPY_SOURCE)?;
+                states.access_buffer(destination, S::COPY_DEST)
             }
         }
     }
@@ -186,7 +190,7 @@ impl Command {
         match self {
             Self::Bundle(_) | Self::Compute(_) | Self::Graphics(_) => unreachable!(),
             // Each WebGPU dispatch is a separate storage usage scope.
-            Self::Barrier(..) | Self::UavBarrier(_) => {}
+            Self::Barrier(..) | Self::UavBarrier(_) | Self::Alias(..) => {}
             Self::Indirect(cmd) => {
                 if let Some(span) = cmd.counted().filter(|s| s.records > 1) {
                     bindings.compute()?.dispatch_stream(renderer, span)?;

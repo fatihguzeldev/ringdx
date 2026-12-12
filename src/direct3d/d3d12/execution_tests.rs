@@ -470,3 +470,42 @@ fn unsupported_storage_aliases_fail_before_issuing_a_group_prefix() {
     assert!(gpu.dispatches.is_empty());
     device.check_live().unwrap();
 }
+
+#[test]
+fn overlapping_placements_transfer_atomically_and_preserve_disjoint_uses() {
+    let (mut gpu, device, allocator) = setup();
+    let heap = device
+        .create_buffer_heap(HeapType::Default, 131072)
+        .unwrap();
+    let place = |offset| {
+        device
+            .create_placed_buffer(&heap, offset, 16, S::COMMON)
+            .unwrap()
+    };
+    let first = place(0);
+    let alias = place(0);
+    let neighbor = place(65536);
+    let dst = device
+        .create_buffer(HeapType::Readback, 16, S::COPY_DEST)
+        .unwrap();
+    let run = |gpu: &mut Gpu, transfer: bool, src: &super::super::Buffer| {
+        let mut list = device.create_command_list(1, &allocator).unwrap();
+        if transfer {
+            list.aliasing_barrier(&first, &alias);
+        }
+        list.copy_buffer_region(&dst, 0, src, 0, 8);
+        list.copy_buffer_region(&dst, 8, &neighbor, 0, 8);
+        list.close().unwrap();
+        Group::accept(&device, QueueType::Direct, 1, &[&list])
+            .unwrap()
+            .execute(gpu)
+    };
+    run(&mut gpu, false, &first).unwrap();
+    assert_eq!(run(&mut gpu, false, &alias), Err(Error::INVALID_ARGUMENT));
+    assert_eq!(run(&mut gpu, true, &first), Err(Error::INVALID_ARGUMENT));
+    assert_eq!(gpu.copies.len(), 2);
+    run(&mut gpu, true, &alias).unwrap();
+    assert_eq!(run(&mut gpu, false, &first), Err(Error::INVALID_ARGUMENT));
+    assert_eq!(gpu.copies[0], gpu.copies[2]);
+    assert_eq!(gpu.copies[1], gpu.copies[3]);
+}

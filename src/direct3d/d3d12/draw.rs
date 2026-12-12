@@ -258,11 +258,11 @@ impl<'a> Graphics<'a> {
         )?;
         if !pipeline.inputs().is_empty() {
             let (buffer, _) = self.vertex.ok_or(Error::INVALID_ARGUMENT)?;
-            states.access(buffer.tracking(), S::VERTEX_AND_CONSTANT_BUFFER)?;
+            states.access_buffer(buffer, S::VERTEX_AND_CONSTANT_BUFFER)?;
         }
         if indexed {
             let (buffer, _) = self.index.ok_or(Error::INVALID_ARGUMENT)?;
-            states.access(buffer.tracking(), S::INDEX_BUFFER)?;
+            states.access_buffer(buffer, S::INDEX_BUFFER)?;
         }
         Ok(())
     }

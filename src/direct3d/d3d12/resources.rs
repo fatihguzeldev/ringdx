@@ -6,7 +6,11 @@ use crate::{
     dxgi,
     graphics::{Renderer, modern::BufferMemory},
 };
-use std::rc::Rc;
+use std::{
+    cell::RefCell,
+    collections::BTreeMap,
+    rc::{Rc, Weak},
+};
 
 pub(super) const PLACEMENT_ALIGNMENT: u32 = 64 * 1024;
 
@@ -32,6 +36,7 @@ struct Allocation {
     kind: HeapType,
     memory: BufferMemory,
     address: u64,
+    active: Option<Box<RefCell<Active>>>,
 }
 
 #[derive(Clone)]
@@ -74,7 +79,7 @@ struct View {
 pub struct Buffer(Rc<View>);
 
 impl Device {
-    fn allocate_buffer(&self, kind: HeapType, size: u32) -> Result<BufferHeap> {
+    fn allocate_buffer(&self, kind: HeapType, size: u32, placed: bool) -> Result<BufferHeap> {
         self.check_live()?;
         if size == 0 {
             return Err(Error::INVALID_ARGUMENT);
@@ -93,6 +98,7 @@ impl Device {
             kind,
             memory,
             address: self.reserve_gpu_address(u64::from(size))?,
+            active: placed.then(Box::default),
         })))
     }
 
@@ -100,7 +106,7 @@ impl Device {
         if !size.is_multiple_of(PLACEMENT_ALIGNMENT) {
             return Err(Error::INVALID_ARGUMENT);
         }
-        self.allocate_buffer(kind, size)
+        self.allocate_buffer(kind, size, true)
     }
 
     pub fn create_buffer(
@@ -112,7 +118,8 @@ impl Device {
         if !kind.class().allows(initial) {
             return Err(Error::INVALID_ARGUMENT);
         }
-        self.allocate_buffer(kind, size)?.place(0, size, initial)
+        self.allocate_buffer(kind, size, false)?
+            .place(0, size, initial)
     }
 
     pub fn create_placed_buffer(
@@ -149,6 +156,12 @@ impl Buffer {
 
     pub fn same_object(&self, other: &Self) -> bool {
         Rc::ptr_eq(&self.0, &other.0)
+    }
+
+    pub(super) fn overlaps(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.0.heap.0, &other.0.heap.0)
+            && self.0.offset < other.0.offset + other.size()
+            && other.0.offset < self.0.offset + self.size()
     }
 
     pub(super) fn device(&self) -> &dxgi::Device {
@@ -208,6 +221,64 @@ impl Buffer {
         } else {
             Rc::from(&bytes[start..start + size as usize])
         })
+    }
+}
+
+// Live intervals are disjoint. Weak identities keep a heap from owning its own views.
+type Active = BTreeMap<u32, Weak<View>>;
+
+#[derive(Default)]
+pub(super) struct AliasChanges<'a>(BTreeMap<u64, (&'a RefCell<Active>, Active)>);
+
+impl<'a> AliasChanges<'a> {
+    pub(super) fn activate(&mut self, buffer: &'a Buffer, before: Option<&Buffer>) -> Result<()> {
+        let Some(active) = buffer.0.heap.0.active.as_deref() else {
+            return Ok(());
+        };
+        let id = buffer.memory().id();
+        let start = buffer.0.offset;
+        let matches = |view: &Weak<View>| view.as_ptr() == Rc::as_ptr(&buffer.0);
+        // A steady-state placement needs no copy of the interval map.
+        if before.is_none()
+            && !self.0.contains_key(&id)
+            && active.borrow().get(&start).is_some_and(matches)
+        {
+            return Ok(());
+        }
+        let (_, intervals) = self
+            .0
+            .entry(id)
+            .or_insert_with(|| (active, active.borrow().clone()));
+        if let Some(before) = before {
+            if intervals
+                .get(&before.0.offset)
+                .is_none_or(|v| v.as_ptr() != Rc::as_ptr(&before.0))
+            {
+                return Err(Error::INVALID_ARGUMENT);
+            }
+            intervals.remove(&before.0.offset);
+        }
+        let end = start + buffer.size();
+        if let Some(other) = intervals
+            .range(..end)
+            .rev()
+            .find_map(|(_, view)| view.upgrade())
+        {
+            if Rc::ptr_eq(&buffer.0, &other) {
+                return Ok(());
+            }
+            if start < other.offset + other.size {
+                return Err(Error::INVALID_ARGUMENT);
+            }
+        }
+        intervals.insert(start, Rc::downgrade(&buffer.0));
+        Ok(())
+    }
+
+    pub(super) fn publish(self) {
+        for (active, intervals) in self.0.into_values() {
+            active.replace(intervals);
+        }
     }
 }
 

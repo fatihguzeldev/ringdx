@@ -9,7 +9,7 @@ use std::{
 pub(super) struct ThreadState {
     protected: Cell<bool>,
     owner: Cell<Option<(u64, u32)>>,
-    waiters: ThreadWaiters,
+    waiters: RefCell<Vec<Weak<ThreadWaiter>>>,
 }
 
 #[derive(Default)]
@@ -50,7 +50,7 @@ impl ThreadState {
         }
         self.owner.set((depth > 1).then_some((owner, depth - 1)));
         if depth == 1 {
-            self.waiters.wake();
+            self.wake_waiters();
         }
         Ok(())
     }
@@ -58,7 +58,7 @@ impl ThreadState {
     pub(super) fn set_protected(&self, protected: bool) -> bool {
         let previous = self.protected.replace(protected);
         if previous && !protected {
-            self.waiters.wake();
+            self.wake_waiters();
         }
         previous
     }
@@ -69,7 +69,12 @@ impl ThreadState {
 
     pub(super) fn register(&self, waiter: &Rc<ThreadWaiter>, waker: &Waker) -> Result<()> {
         if !waiter.registered.get() {
-            self.waiters.watch(waiter)?;
+            let mut waiters = self.waiters.borrow_mut();
+            if waiters.len() == waiters.capacity() {
+                waiters.retain(|waiting| waiting.strong_count() != 0);
+                waiters.try_reserve(1).map_err(|_| Error::OUT_OF_MEMORY)?;
+            }
+            waiters.push(Rc::downgrade(waiter));
             waiter.registered.set(true);
         }
         let mut next = waiter.waker.borrow_mut();
@@ -78,25 +83,9 @@ impl ThreadState {
         }
         Ok(())
     }
-}
 
-/// The process and the lock watch the same parked call. Only one can take its waker.
-#[derive(Default)]
-pub(super) struct ThreadWaiters(RefCell<Vec<Weak<ThreadWaiter>>>);
-
-impl ThreadWaiters {
-    pub(super) fn watch(&self, waiter: &Rc<ThreadWaiter>) -> Result<()> {
-        let mut waiters = self.0.borrow_mut();
-        if waiters.len() == waiters.capacity() {
-            waiters.retain(|waiting| waiting.strong_count() != 0);
-            waiters.try_reserve(1).map_err(|_| Error::OUT_OF_MEMORY)?;
-        }
-        waiters.push(Rc::downgrade(waiter));
-        Ok(())
-    }
-
-    fn wake(&self) {
-        let waiters = std::mem::take(&mut *self.0.borrow_mut());
+    fn wake_waiters(&self) {
+        let waiters = std::mem::take(&mut *self.waiters.borrow_mut());
         for waiter in waiters.into_iter().filter_map(|waiter| waiter.upgrade()) {
             waiter.registered.set(false);
             let waker = waiter.waker.borrow_mut().take();
@@ -107,8 +96,8 @@ impl ThreadWaiters {
     }
 }
 
-impl Drop for ThreadWaiters {
+impl Drop for ThreadState {
     fn drop(&mut self) {
-        self.wake();
+        self.wake_waiters();
     }
 }

@@ -461,9 +461,30 @@ fn parked_queue_work_and_null_event_wait_release_the_renderer_and_cancel_on_reti
                 .value,
             ReturnValue::Void
         );
+        use std::sync::{
+            Arc,
+            atomic::{AtomicU32, Ordering},
+        };
+        #[derive(Default)]
+        struct WakeCount(AtomicU32);
+        impl std::task::Wake for WakeCount {
+            fn wake(self: Arc<Self>) {
+                self.0.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        let wakes = Arc::new(WakeCount::default());
+        let wake = Waker::from(wakes.clone());
         let mut canceled = pin!(process.prepare_fence_wait(&host, event).unwrap().wait());
-        assert!(canceled.as_mut().poll(&mut cx).is_pending());
+        assert!(
+            canceled
+                .as_mut()
+                .poll(&mut Context::from_waker(&wake))
+                .is_pending()
+        );
+        signal.signal(high).unwrap();
+        signal.signal(0).unwrap();
         process.retire(&mut host);
+        assert_eq!(wakes.0.load(Ordering::Relaxed), 1);
         assert_eq!(
             ready(canceled).unwrap().value,
             ReturnValue::HResult(Error::DEVICE_REMOVED.0)

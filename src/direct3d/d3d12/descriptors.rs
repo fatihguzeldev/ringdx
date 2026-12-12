@@ -28,8 +28,7 @@ enum Register {
 #[derive(Clone)]
 enum Retained {
     Buffer(Buffer, Range<u32>),
-    Texture(Rc<Color>),
-    Sampled(Rc<[Rc<Color>]>),
+    Texture(Rc<[Rc<Color>]>),
 }
 
 #[derive(Clone, Default)]
@@ -70,8 +69,7 @@ impl Bindings {
                 Retained::Buffer(buffer, range) => {
                     states.access_buffer_range(buffer, usage, range.clone())?
                 }
-                Retained::Texture(color) => states.access(&color.tracking, usage)?,
-                Retained::Sampled(planes) => {
+                Retained::Texture(planes) => {
                     for plane in planes.iter() {
                         states.access(&plane.tracking, usage)?
                     }
@@ -87,17 +85,8 @@ impl Bindings {
     ) -> Result<Vec<Option<StorageTexture<'_>>>> {
         let mut views = Vec::new();
         for declared in declarations {
-            if let Some(Retained::Texture(color)) =
-                self.resources.get(&(Register::Unordered, declared.slot))
-            {
-                set(
-                    &mut views,
-                    declared.slot,
-                    Some(StorageTexture {
-                        images: std::slice::from_ref(&color.image),
-                        dimension: declared.dimension,
-                    }),
-                )?;
+            if let Some(Some(view)) = self.graphics_storage_textures.get(declared.slot as usize) {
+                set(&mut views, declared.slot, Some(view.as_storage_texture()))?;
             }
         }
         Ok(views)
@@ -557,7 +546,7 @@ impl ShaderTable {
                 resource_min_lod: (range.min_lod - range.mip as f32).max(0.),
                 sample_pattern: Default::default(),
             };
-            (Some(view), Some(Retained::Sampled(planes)))
+            (Some(view), Some(Retained::Texture(planes)))
         } else {
             (None, None)
         };
@@ -567,6 +556,25 @@ impl ShaderTable {
     }
 
     pub fn write_texture_uav(&self, slot: u32, texture: Option<&Texture>) -> Result<()> {
+        self.write_storage_view(
+            slot,
+            texture.map(|t| {
+                (
+                    t,
+                    super::texture::SampleRange {
+                        levels: 1,
+                        ..t.full_range()
+                    },
+                )
+            }),
+        )
+    }
+
+    pub(super) fn write_storage_view(
+        &self,
+        slot: u32,
+        texture: Option<(&Texture, super::texture::SampleRange)>,
+    ) -> Result<()> {
         self.0.device.check_live()?;
         let declared = self
             .0
@@ -575,14 +583,16 @@ impl ShaderTable {
             .iter()
             .find(|v| v.slot == slot)
             .ok_or(Error::INVALID_ARGUMENT)?;
-        if let Some(texture) = texture {
+        let (retained, view) = if let Some((texture, range)) = texture {
             if !self.0.device.same_device(&texture.color.device)
                 || texture.lease.is_some()
                 || texture.flags() & 4 == 0
+                || range.levels != 1
             {
                 return Err(Error::INVALID_ARGUMENT);
             }
-            if declared.dimension != TextureDimension::D2
+            let range = texture.sample_range(range)?;
+            if declared.dimension != range.dimension
                 || declared.component != component(texture.format())
                 || declared.atomic()
                     && !matches!(
@@ -592,25 +602,18 @@ impl ShaderTable {
             {
                 return Err(Error::UNSUPPORTED);
             }
-        }
-        self.update(
-            Register::Unordered,
-            slot,
-            texture.map(|t| Retained::Texture(t.color.clone())),
-            |views| {
-                if matches!(self.0.shader, Layout::Graphics(..)) {
-                    set(
-                        &mut views.graphics_storage_textures,
-                        slot,
-                        texture.map(|t| StorageTextureView {
-                            images: Rc::from([t.color.image.clone()]),
-                            dimension: declared.dimension,
-                        }),
-                    )?;
-                }
-                Ok(())
-            },
-        )
+            let planes = texture.sample_planes(range)?;
+            let view = StorageTextureView {
+                images: planes.iter().map(|p| p.image.clone()).collect(),
+                dimension: range.dimension,
+            };
+            (Some(Retained::Texture(planes)), Some(view))
+        } else {
+            (None, None)
+        };
+        self.update(Register::Unordered, slot, retained, |views| {
+            set(&mut views.graphics_storage_textures, slot, view)
+        })
     }
 
     pub fn write_sampler(&self, slot: u32, sampler: Option<SamplerBinding>) -> Result<()> {

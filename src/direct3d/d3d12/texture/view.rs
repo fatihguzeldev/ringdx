@@ -54,8 +54,11 @@ impl Texture {
         {
             return Err(Error::INVALID_ARGUMENT);
         }
-        if range.dimension == Dim::D3 {
-            range.layers = shape.depth(range.mip);
+        if range.dimension == Dim::D3 && range.layers == u32::MAX {
+            range.layers = shape
+                .depth(range.mip)
+                .checked_sub(range.layer)
+                .ok_or(Error::INVALID_ARGUMENT)?;
         }
         if range.levels == u32::MAX {
             range.levels = shape.mips - range.mip
@@ -81,7 +84,7 @@ impl Texture {
         let mut planes = Vec::new();
         for mip in view.mip..view.mip + view.levels {
             if shape.dimension == 4 {
-                for z in 0..shape.depth(mip) {
+                for z in view.layer..(view.layer + view.layers).min(shape.depth(mip)) {
                     planes.push(self.slice(mip, z)?.color);
                 }
             } else {

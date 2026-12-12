@@ -126,7 +126,15 @@ impl Descriptor {
             write,
             resource: resource.map(Texture::weak),
             range: resource
-                .map(|t| t.sample_range(range.unwrap_or_else(|| t.full_range())))
+                .map(|t| {
+                    t.sample_range(range.unwrap_or_else(|| {
+                        let mut r = t.full_range();
+                        if write {
+                            r.levels = 1;
+                        }
+                        r
+                    }))
+                })
                 .transpose()?,
         }))
     }
@@ -161,7 +169,7 @@ impl Descriptor {
             } => {
                 let texture = resource.as_ref().map(WeakTexture::upgrade).transpose()?;
                 if *write {
-                    table.write_texture_uav(slot, texture.as_ref())
+                    table.write_storage_view(slot, texture.as_ref().zip(*range))
                 } else {
                     table.write_sampled_view(slot, texture.as_ref().zip(*range))
                 }

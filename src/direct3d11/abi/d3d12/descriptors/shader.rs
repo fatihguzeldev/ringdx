@@ -98,20 +98,6 @@ impl Process {
         {
             return Err(Error::INVALID_ARGUMENT);
         }
-        if write {
-            if dimension != 4 || word(start + 4) != 0 {
-                return Err(Error::UNSUPPORTED);
-            }
-            let selected = texture
-                .map(|t| {
-                    if t.full_range().dimension != crate::shaders::dxbc::TextureDimension::D2 {
-                        return Err(api::Error::UNSUPPORTED);
-                    }
-                    t.subresource(word(start))
-                })
-                .transpose()?;
-            return Ok(Descriptor::texture(selected.as_ref(), true)?);
-        }
         use crate::shaders::dxbc::TextureDimension as Dim;
         let dimension = match dimension {
             2 => Dim::D1,
@@ -125,8 +111,27 @@ impl Process {
             10 => Dim::CubeArray,
             _ => return Err(Error::UNSUPPORTED),
         };
+        if write {
+            let (layer, layers) = match dimension {
+                Dim::D1 => (0, 1),
+                Dim::D2 if word(12) == 0 => (0, 1),
+                Dim::D1Array | Dim::D3 => (word(12), word(16)),
+                Dim::D2Array if word(20) == 0 => (word(12), word(16)),
+                _ => return Err(Error::UNSUPPORTED),
+            };
+            let range = api::texture::SampleRange {
+                dimension,
+                mip: word(8),
+                levels: 1,
+                layer,
+                layers,
+                min_lod: 0.,
+            };
+            return Ok(Descriptor::texture_view(texture, true, Some(range))?);
+        }
         let (layer, layers, min_lod) = match dimension {
-            Dim::D1 | Dim::D3 => (0, 1, word(24)),
+            Dim::D1 => (0, 1, word(24)),
+            Dim::D3 => (0, u32::MAX, word(24)),
             Dim::D2 if word(24) == 0 => (0, 1, word(28)),
             Dim::D1Array => (word(24), word(28), word(32)),
             Dim::D2Array if word(32) == 0 => (

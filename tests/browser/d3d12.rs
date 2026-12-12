@@ -28,6 +28,17 @@ pub async fn run(renderer: &mut Renderer) -> Result<(), JsValue> {
             renderer.statistics().readbacks - before
         )));
     }
+    let before = renderer.statistics().readbacks;
+    let pixels = raster(renderer, &device).await.map_err(js)?;
+    if pixels.len() != 8 * 8 * 4
+        || !pixels.chunks_exact(4).all(|p| p == [0, 255, 0, 255])
+        || renderer.statistics().readbacks != before + 1
+    {
+        return Err(js(format!(
+            "D3D12 indirect raster returned {pixels:?}, readbacks {}",
+            renderer.statistics().readbacks - before
+        )));
+    }
     Ok(())
 }
 
@@ -100,4 +111,60 @@ async fn compute(
         device.submit(renderer)?;
     }
     readback.readback(renderer, 0, 32).await
+}
+
+async fn raster(renderer: &mut Renderer, device: &d3d12::Device) -> d3d12::Result<Vec<u8>> {
+    use ringdx::graphics::{
+        PixelFormat,
+        modern::{VertexAttribute, VertexFormat},
+        programmable::Assembly,
+    };
+    let target = device.create_render_target(8, 8, PixelFormat::Abgr8888, S::COMMON)?;
+    let triangle = device.create_buffer(HeapType::Upload, 48, S::GENERIC_READ)?;
+    triangle.write(
+        0,
+        bytemuck::cast_slice(&[-1f32, -1., 0., 1., -1., 3., 0., 1., 3., -1., 0., 1.]),
+    )?;
+    let upload = device.create_buffer(HeapType::Upload, 20, S::GENERIC_READ)?;
+    upload.write(0, bytemuck::cast_slice(&[0u32, 3, 1, 0, 0]))?;
+    let args = device.create_buffer(HeapType::Default, 20, S::COMMON)?;
+    let pipeline = device.create_graphics_pipeline(
+        &modern_shader_bytes::position_only_vertex_shader(),
+        &modern_shader_bytes::color_target_pixel_shader([0., 1., 0., 1.]),
+        Assembly::Triangles,
+        &[VertexAttribute {
+            location: 0,
+            offset: 0,
+            format: VertexFormat::Float4,
+        }],
+    )?;
+    let allocator = device.create_command_allocator(QueueType::Direct)?;
+    let mut list = device.create_command_list(0, &allocator)?;
+    list.copy_buffer_region(&args, 0, &upload, 0, 20);
+    list.transition_buffer(&args, S::COPY_DEST, S::UNORDERED_ACCESS, Transition::Full);
+    let store = device
+        .create_compute_pipeline(&modern_shader_bytes::compute_store_raw_word(1))?
+        .create_table()?;
+    store.write_uav(0, Some((&args, 0..4)))?;
+    list.set_compute_table(&store);
+    list.dispatch([1, 1, 1]);
+    list.transition_buffer(
+        &args,
+        S::UNORDERED_ACCESS,
+        S::INDIRECT_ARGUMENT,
+        Transition::Full,
+    );
+    list.transition_texture(&target, S::COMMON, S::RENDER_TARGET, Transition::Full);
+    list.clear_render_target(&target, [0., 0., 0., 1.]);
+    list.set_render_target(&target);
+    list.set_vertex_buffer(&triangle, 0, 16);
+    list.set_graphics_pipeline(&pipeline);
+    let signature = device.create_command_signature(IndirectOperation::Draw, 16, 0)?;
+    list.execute_indirect(&signature, 1, &args, 4, Some((&args, 0)));
+    list.transition_texture(&target, S::RENDER_TARGET, S::COPY_SOURCE, Transition::Full);
+    list.close()?;
+    let queue = device.create_command_queue(QueueType::Direct, 0, 0)?;
+    queue.execute_command_lists(&[&list])?;
+    device.submit(renderer)?;
+    target.read_pixels(renderer).await
 }

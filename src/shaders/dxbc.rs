@@ -1204,7 +1204,10 @@ impl Shader {
 }
 
 impl Shader {
-    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn constant_buffers(&self) -> &[ComputeConstantBuffer] {
+        &self.program.constants
+    }
+
     pub(crate) fn resident_buffer_srvs(&self) -> &[StorageUse] {
         let end = self
             .program

@@ -1052,7 +1052,7 @@ impl ImmediateContext {
 
     fn prepare_indirect_draw(
         &self,
-        renderer: &impl Renderer,
+        renderer: &mut impl Renderer,
         arguments: &crate::direct3d11::Buffer,
         offset: u32,
         indexed: bool,

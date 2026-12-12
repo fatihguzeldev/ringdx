@@ -347,7 +347,7 @@ impl ImmediateContext {
 
     fn check_copy(
         &self,
-        renderer: &impl Renderer,
+        renderer: &mut impl Renderer,
         dest: &Texture2D,
         source: &Texture2D,
     ) -> Result<()> {

@@ -148,6 +148,7 @@ pub(super) struct D3d10Profile {
 
 #[derive(Default)]
 pub(super) struct Profile {
+    pub(super) on12: Option<super::on12::Bridge>,
     pub(super) thread_state: Rc<ThreadState>,
     pub(super) removal: super::removal::RemovalEvents,
     pub(super) level: Option<FeatureLevel>,
@@ -233,6 +234,36 @@ pub fn create_device(
         qualify_with_formats(renderer, levels, formats)
     })?;
     Ok(prepared.finish(renderer, outputs))
+}
+
+pub fn create_device_on12(
+    factory: &dxgi::Factory,
+    renderer: &impl Renderer,
+    device: &crate::direct3d::d3d12::Device,
+    flags: u32,
+    levels: Option<&[u32]>,
+    queues: &[crate::direct3d::d3d12::CommandQueue],
+    node_mask: u32,
+) -> Result<Device> {
+    let bridge = super::on12::Bridge::new(device, renderer, queues, node_mask)?;
+    let request = DeviceRequest {
+        driver_type: DRIVER_UNKNOWN,
+        adapter: Some(device.dxgi_device().adapter()),
+        flags,
+        feature_levels: levels,
+        ..Default::default()
+    };
+    let mut prepared = prepare(factory, renderer, request, |requested, formats| {
+        let level = super::on12::select_level(
+            crate::direct3d::d3d12::Device::qualified_feature_level(renderer),
+            requested,
+        )?;
+        qualify_with_formats(renderer, Some(&[level]), formats)
+    })?;
+    prepared.process = device.process();
+    let mut wrapper = prepared.make_device(renderer);
+    Rc::get_mut(&mut wrapper.2).unwrap().on12 = Some(bridge);
+    Ok(wrapper)
 }
 
 pub async fn create_device_and_swap_chain(

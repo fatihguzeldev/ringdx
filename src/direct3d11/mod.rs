@@ -30,6 +30,7 @@ mod fence;
 pub use fence::Fence;
 mod geometry;
 mod offering;
+pub mod on12;
 pub use offering::{OfferPriority, OfferResource, ReclaimResult};
 pub mod queries;
 mod removal;
@@ -99,6 +100,12 @@ impl Error {
     pub const DRIVER_INTERNAL_ERROR: Self = Self(dxgi::Error::DRIVER_INTERNAL_ERROR.0);
     pub const WAS_STILL_DRAWING: Self = Self(0x887a000a);
     pub const SDK_COMPONENT_MISSING: Self = Self(0x887a002d);
+}
+
+impl From<crate::direct3d::d3d12::Error> for Error {
+    fn from(error: crate::direct3d::d3d12::Error) -> Self {
+        Self(error.0)
+    }
 }
 
 impl From<dxgi::Error> for Error {

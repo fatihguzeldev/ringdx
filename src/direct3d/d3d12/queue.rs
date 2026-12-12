@@ -190,7 +190,7 @@ impl CommandQueue {
         !self.lane.records.borrow().is_empty()
     }
 
-    pub(super) fn lane_id(&self) -> u64 {
+    pub(crate) fn lane_id(&self) -> u64 {
         self.lane.id
     }
 

@@ -1007,7 +1007,7 @@ struct Replay<'a> {
 impl<'a> Replay<'a> {
     fn new(
         context: &'a ImmediateContext,
-        renderer: &impl Renderer,
+        renderer: &mut impl Renderer,
         commands: &'a CommandList,
         restore_state: bool,
     ) -> Result<Self> {

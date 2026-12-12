@@ -465,7 +465,7 @@ fn predication_uses_the_issued_generation_and_restores_context_binding() {
     let commands = deferred.finish_command_list().unwrap();
     context.set_topology(Some(Assembly::Points)).unwrap();
     {
-        let mut replay = Replay::new(&context, &backend, &commands, true).unwrap();
+        let mut replay = Replay::new(&context, &mut backend, &commands, true).unwrap();
         assert!(replay.advance(&mut backend, true).unwrap().is_some());
         assert_eq!(context.topology(), Some(Assembly::Triangles));
         assert!(pending.is_active());

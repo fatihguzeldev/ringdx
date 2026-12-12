@@ -228,9 +228,13 @@ impl ImmediateQueue {
 }
 
 impl ImmediateContext {
-    pub(super) fn check_submission(&self, renderer: &impl Renderer) -> Result<()> {
+    pub(super) fn check_submission(&self, renderer: &mut impl Renderer) -> Result<()> {
         self.0.dxgi_device().check_renderer(renderer)?;
-        self.1.queue.ready()
+        self.1.queue.ready()?;
+        if let Some(bridge) = &self.0.2.on12 {
+            bridge.prepare(renderer)?;
+        }
+        Ok(())
     }
 
     fn check_fence(&self, fence: &Fence) -> Result<()> {

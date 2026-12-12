@@ -12,6 +12,10 @@ mod tessellation;
 pub use stream_output::StreamOutputElement;
 pub(crate) use stream_output::layout;
 
+pub(crate) fn stream_output_format(dxgi: u32) -> bool {
+    matches!(dxgi, 2..=4 | 6..=8 | 16..=18 | 41..=43)
+}
+
 pub(crate) enum LinkError {
     Signature,
     Topology,

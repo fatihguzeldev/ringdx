@@ -302,71 +302,27 @@ impl Process {
     ) -> Result<u64> {
         args.count(9)?;
         let linkage = self.shader_linkage(host, args[7], args[8])?;
-        let rasterized_stream = match args.u32(6) {
-            stream @ 0..=3 => Some(stream as u8),
-            u32::MAX => None,
-            _ => return Err(Error::INVALID_ARGUMENT),
-        };
-        let pointer_offset = memory::pointer_bytes(host);
-        let tail = pointer_offset * 2;
-        let stride = if pointer_offset == 4 { 16 } else { 24 };
-        let count = args.u32(3) as usize;
-        let num_strides = args.u32(5) as usize;
-        if count > 512 || num_strides > 4 {
-            return Err(Error::INVALID_ARGUMENT);
-        }
-        let records = if count == 0 {
-            Vec::new()
-        } else {
-            memory::read_vec(host, args[2], count * stride)?
-        };
-        let names = records
-            .chunks_exact(stride)
-            .map(|record| {
-                let name = memory::at_pointer(host, record, pointer_offset);
-                (name != 0).then(|| string(host, name)).transpose()
-            })
-            .collect::<Result<Vec<_>>>()?;
-        let mut declarations = Vec::with_capacity(count);
-        for (record, name) in records.chunks_exact(stride).zip(&names) {
-            let stream = memory::at_u32(record, 0);
-            if stream >= 4 {
-                return Err(Error::INVALID_ARGUMENT);
-            }
-            declarations.push((
-                stream as u8,
-                StreamOutputElement {
-                    semantic: name.as_deref(),
-                    semantic_index: memory::at_u32(record, tail),
-                    first_component: record[tail + 4],
-                    components: record[tail + 5],
-                    output_slot: record[tail + 6],
-                },
-            ));
-        }
-        let stride_bytes = if num_strides == 0 {
-            Vec::new()
-        } else {
-            memory::read_vec(host, args[4], num_strides * 4)?
-        };
-        let strides = stride_bytes
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .copied()
-            .map(u32::from_le_bytes)
-            .collect::<Vec<_>>();
-        let bytecode = memory::read_vec(
+        let geometry = with_stream_output(
             host,
-            args[0],
-            usize::try_from(args[1]).map_err(|_| Error::INVALID_ARGUMENT)?,
-        )?;
-        let geometry = device.create_geometry_shader_with_streams_and_linkage(
-            &bytecode,
-            &declarations,
-            &strides,
-            rasterized_stream,
-            linkage.as_ref(),
+            args[2],
+            args.u32(3),
+            args[4],
+            args.u32(5),
+            args.u32(6),
+            |declarations, strides, rasterized_stream| {
+                let bytecode = memory::read_vec(
+                    host,
+                    args[0],
+                    usize::try_from(args[1]).map_err(|_| Error::INVALID_ARGUMENT)?,
+                )?;
+                device.create_geometry_shader_with_streams_and_linkage(
+                    &bytecode,
+                    declarations,
+                    strides,
+                    rasterized_stream,
+                    linkage.as_ref(),
+                )
+            },
         )?;
         self.output_shader(host, args[8], Shader::Geometry(geometry))
     }
@@ -396,4 +352,72 @@ pub(super) fn string(host: &impl Host, address: u64) -> Result<String> {
         result.push(byte);
     }
     Err(Error::INVALID_ARGUMENT)
+}
+
+/// Both D3D11 and D3D12 use the native SO_DECLARATION_ENTRY layout.
+/// Keep borrowed semantics alive until the typed shader owner has linked them.
+pub(super) fn with_stream_output<T>(
+    host: &impl Host,
+    entries: u64,
+    count: u32,
+    stride_ptr: u64,
+    num_strides: u32,
+    rasterized: u32,
+    link: impl FnOnce(&[(u8, StreamOutputElement<'_>)], &[u32], Option<u8>) -> Result<T>,
+) -> Result<T> {
+    let rasterized_stream = match rasterized {
+        stream @ 0..=3 => Some(stream as u8),
+        u32::MAX => None,
+        _ => return Err(Error::INVALID_ARGUMENT),
+    };
+    let pointer_offset = memory::pointer_bytes(host);
+    let tail = pointer_offset * 2;
+    let stride = if pointer_offset == 4 { 16 } else { 24 };
+    let count = count as usize;
+    let num_strides = num_strides as usize;
+    if count > 512 || num_strides > 4 {
+        return Err(Error::INVALID_ARGUMENT);
+    }
+    let records = if count == 0 {
+        Vec::new()
+    } else {
+        memory::read_vec(host, entries, count * stride)?
+    };
+    let names = records
+        .chunks_exact(stride)
+        .map(|record| {
+            let name = memory::at_pointer(host, record, pointer_offset);
+            (name != 0).then(|| string(host, name)).transpose()
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let mut declarations = Vec::with_capacity(count);
+    for (record, name) in records.chunks_exact(stride).zip(&names) {
+        let stream = memory::at_u32(record, 0);
+        if stream >= 4 {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        declarations.push((
+            stream as u8,
+            StreamOutputElement {
+                semantic: name.as_deref(),
+                semantic_index: memory::at_u32(record, tail),
+                first_component: record[tail + 4],
+                components: record[tail + 5],
+                output_slot: record[tail + 6],
+            },
+        ));
+    }
+    let stride_bytes = if num_strides == 0 {
+        Vec::new()
+    } else {
+        memory::read_vec(host, stride_ptr, num_strides * 4)?
+    };
+    let strides = stride_bytes
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .copied()
+        .map(u32::from_le_bytes)
+        .collect::<Vec<_>>();
+    link(&declarations, &strides, rasterized_stream)
 }

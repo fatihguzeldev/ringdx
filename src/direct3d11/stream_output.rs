@@ -7,9 +7,7 @@ use std::rc::Rc;
 
 pub const STREAM_OUTPUT_APPEND: u32 = u32::MAX;
 
-pub(super) fn format_supported(dxgi: u32) -> bool {
-    matches!(dxgi, 2..=4 | 6..=8 | 16..=18 | 41..=43)
-}
+pub(super) use modern::stages::stream_output_format as format_supported;
 
 pub use crate::graphics::modern::stages::StreamOutputElement;
 #[derive(Clone, Copy)]

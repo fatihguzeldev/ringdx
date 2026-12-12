@@ -82,3 +82,4 @@ pub use target::{
 #[cfg(test)]
 mod tests;
 mod text;
+mod shapes;

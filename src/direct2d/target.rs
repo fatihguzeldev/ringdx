@@ -79,6 +79,7 @@ pub struct RenderTarget {
     failure: Option<DrawError>,
     recording: bool,
     frame: Overlay,
+    pub(super) masks: super::shapes::Masks,
     pub(super) glyphs: super::text::Atlas,
 }
 
@@ -95,6 +96,7 @@ impl Device {
             failure: None,
             recording: false,
             frame: Default::default(),
+            masks: Default::default(),
             glyphs: Default::default(),
         })
     }

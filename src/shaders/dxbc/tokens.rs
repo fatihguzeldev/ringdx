@@ -36,6 +36,7 @@ mod flow;
 #[cfg(any(test, target_arch = "wasm32"))]
 pub(super) mod indirect_writes;
 pub(super) mod raw;
+pub(crate) mod sm51;
 mod subroutines;
 mod uniform_resources;
 use flow::Flow;

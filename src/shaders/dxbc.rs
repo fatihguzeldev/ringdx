@@ -9,6 +9,7 @@ mod wgsl;
 
 pub(crate) use container::{MAX_CONTAINER_BYTES, root_signature};
 pub(crate) use geometry::StreamOutputSource;
+pub(crate) use tokens::sm51::{File as BindingFile, Registers, registers};
 pub use geometry::{
     GEOMETRY_CONSTANT_BINDING_BASE, GEOMETRY_WORKGROUP_SIZE, GeometryInput, GeometryOutput,
     GeometryShader,

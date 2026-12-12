@@ -17,7 +17,7 @@ const fn f(args: u8) -> Signature {
 }
 
 const fn with_float(mut signature: Signature, position: u8) -> Signature {
-    signature.float_arguments = 1 << position;
+    signature.float_arguments |= 1 << position;
     signature
 }
 
@@ -43,6 +43,414 @@ impl Interface {
     // Argument counts include the COM receiver and follow the SDK vtable order.
     fn own_signatures(self) -> &'static [Signature] {
         match self {
+            Self::D2dResource => const { &[v(2)] },
+            Self::D2dFactory => {
+                const {
+                    &[
+                        h(1), // 3 ReloadSystemMetrics
+                        v(3), // 4 GetDesktopDpi
+                        h(3), // 5 CreateRectangleGeometry
+                        h(3), // 6 CreateRoundedRectangleGeometry
+                        h(3), // 7 CreateEllipseGeometry
+                        h(5), // 8 CreateGeometryGroup
+                        h(4), // 9 CreateTransformedGeometry
+                        h(2), // 10 CreatePathGeometry
+                        h(5), // 11 CreateStrokeStyle
+                        h(4), // 12 CreateDrawingStateBlock
+                        h(4), // 13 CreateWicBitmapRenderTarget
+                        h(4), // 14 CreateHwndRenderTarget
+                        h(4), // 15 CreateDxgiSurfaceRenderTarget
+                        h(3), // 16 CreateDCRenderTarget
+                    ]
+                }
+            }
+            Self::D2dFactory1 => {
+                const {
+                    &[
+                        h(3), // 17 CreateDevice
+                        h(5), // 18 CreateStrokeStyle
+                        h(2), // 19 CreatePathGeometry
+                        h(4), // 20 CreateDrawingStateBlock
+                        h(3), // 21 CreateGdiMetafile
+                        h(6), // 22 RegisterEffectFromStream
+                        h(6), // 23 RegisterEffectFromString
+                        h(2), // 24 UnregisterEffect
+                        h(5), // 25 GetRegisteredEffects
+                        h(3), // 26 GetEffectProperties
+                    ]
+                }
+            }
+            Self::D2dImage => const { &[] },
+            Self::D2dBitmap => {
+                const {
+                    &[
+                        Signature::new(2, ReturnKind::Pointer), // 4 GetSize
+                        Signature::new(2, ReturnKind::Pointer), // 5 GetPixelSize
+                        Signature::new(2, ReturnKind::Pointer), // 6 GetPixelFormat
+                        v(3),                                   // 7 GetDpi
+                        h(4),                                   // 8 CopyFromBitmap
+                        h(4),                                   // 9 CopyFromRenderTarget
+                        h(4),                                   // 10 CopyFromMemory
+                    ]
+                }
+            }
+            Self::D2dBitmap1 => const { &[v(2), u(1), h(2), h(3), h(1)] },
+            Self::D2dBrush => const { &[with_float(v(2), 1), v(2), f(1), v(2)] },
+            Self::D2dSolidColorBrush => const { &[v(2), Signature::new(2, ReturnKind::Pointer)] },
+            Self::D2dGradientStopCollection => const { &[u(1), v(3), u(1), u(1)] },
+            Self::D2dLinearGradientBrush => {
+                const {
+                    &[
+                        v(2).with_wide_argument(1),
+                        v(2).with_wide_argument(1),
+                        Signature::new(2, ReturnKind::Pointer),
+                        Signature::new(2, ReturnKind::Pointer),
+                        v(2),
+                    ]
+                }
+            }
+            Self::D2dGeometry => {
+                const {
+                    &[
+                        h(3),                                      // 4 GetBounds
+                        with_float(h(6), 1),                       // 5 GetWidenedBounds
+                        with_float(h(7).with_wide_argument(1), 2), // 6 StrokeContainsPoint
+                        with_float(h(5).with_wide_argument(1), 3), // 7 FillContainsPoint
+                        with_float(h(5), 3),                       // 8 CompareWithGeometry
+                        with_float(h(5), 3),                       // 9 Simplify
+                        with_float(h(4), 2),                       // 10 Tessellate
+                        h(6),                                      // 11 CombineWithGeometry
+                        with_float(h(4), 2),                       // 12 Outline
+                        with_float(h(4), 2),                       // 13 ComputeArea
+                        with_float(h(4), 2),                       // 14 ComputeLength
+                        with_float(with_float(h(6), 1), 3),        // 15 ComputePointAtLength
+                        with_float(h(6), 1),                       // 16 Widen
+                    ]
+                }
+            }
+            Self::D2dRectangleGeometry => const { &[v(2)] },
+            Self::D2dRoundedRectangleGeometry => const { &[v(2)] },
+            Self::D2dEllipseGeometry => const { &[v(2)] },
+            Self::D2dPathGeometry => const { &[h(2), h(2), h(2), h(2)] },
+            Self::D2dTransformedGeometry => const { &[v(2), v(2)] },
+            Self::D2dSimplifiedGeometrySink => {
+                const {
+                    &[
+                        v(2),                       // 3 SetFillMode
+                        v(2),                       // 4 SetSegmentFlags
+                        v(3).with_wide_argument(1), // 5 BeginFigure
+                        v(3),                       // 6 AddLines
+                        v(3),                       // 7 AddBeziers
+                        v(2),                       // 8 EndFigure
+                        h(1),                       // 9 Close
+                    ]
+                }
+            }
+            Self::D2dGeometrySink => {
+                const { &[v(2).with_wide_argument(1), v(2), v(2), v(3), v(2)] }
+            }
+            Self::D2dDevice => {
+                const {
+                    &[
+                        h(3),
+                        h(5),
+                        v(2).with_wide_argument(1),
+                        Signature::new(1, ReturnKind::Unsigned64),
+                        v(2),
+                    ]
+                }
+            }
+            Self::D2dRenderTarget => {
+                const {
+                    &[
+                        h(6).with_wide_argument(1),                       // 4 CreateBitmap
+                        h(4), // 5 CreateBitmapFromWicBitmap
+                        h(5), // 6 CreateSharedBitmap
+                        h(5), // 7 CreateBitmapBrush
+                        h(4), // 8 CreateSolidColorBrush
+                        h(6), // 9 CreateGradientStopCollection
+                        h(5), // 10 CreateLinearGradientBrush
+                        h(5), // 11 CreateRadialGradientBrush
+                        h(6), // 12 CreateCompatibleRenderTarget
+                        h(3), // 13 CreateLayer
+                        h(2), // 14 CreateMesh
+                        v(6).with_wide_argument(1).with_wide_argument(2), // 15 DrawLine
+                        with_float(v(5), 3), // 16 DrawRectangle
+                        v(3), // 17 FillRectangle
+                        with_float(v(5), 3), // 18 DrawRoundedRectangle
+                        v(3), // 19 FillRoundedRectangle
+                        with_float(v(5), 3), // 20 DrawEllipse
+                        v(3), // 21 FillEllipse
+                        with_float(v(5), 3), // 22 DrawGeometry
+                        v(4), // 23 FillGeometry
+                        v(3), // 24 FillMesh
+                        v(6), // 25 FillOpacityMask
+                        with_float(v(6), 3), // 26 DrawBitmap
+                        v(8), // 27 DrawText
+                        v(5).with_wide_argument(1), // 28 DrawTextLayout
+                        v(5).with_wide_argument(1), // 29 DrawGlyphRun
+                        v(2), // 30 SetTransform
+                        v(2), // 31 GetTransform
+                        v(2), // 32 SetAntialiasMode
+                        u(1), // 33 GetAntialiasMode
+                        v(2), // 34 SetTextAntialiasMode
+                        u(1), // 35 GetTextAntialiasMode
+                        v(2), // 36 SetTextRenderingParams
+                        v(2), // 37 GetTextRenderingParams
+                        v(3).with_wide_argument(1).with_wide_argument(2), // 38 SetTags
+                        v(3), // 39 GetTags
+                        v(3), // 40 PushLayer
+                        v(1), // 41 PopLayer
+                        h(3), // 42 Flush
+                        v(2), // 43 SaveDrawingState
+                        v(2), // 44 RestoreDrawingState
+                        v(3), // 45 PushAxisAlignedClip
+                        v(1), // 46 PopAxisAlignedClip
+                        v(2), // 47 Clear
+                        v(1), // 48 BeginDraw
+                        h(3), // 49 EndDraw
+                        Signature::new(2, ReturnKind::Pointer), // 50 GetPixelFormat
+                        with_float(with_float(v(3), 1), 2), // 51 SetDpi
+                        v(3), // 52 GetDpi
+                        Signature::new(2, ReturnKind::Pointer), // 53 GetSize
+                        Signature::new(2, ReturnKind::Pointer), // 54 GetPixelSize
+                        u(1), // 55 GetMaximumBitmapSize
+                        u(2), // 56 IsSupported
+                    ]
+                }
+            }
+            Self::D2dDeviceContext => {
+                const {
+                    &[
+                        h(6).with_wide_argument(1), // 57 CreateBitmap
+                        h(4),                       // 58 CreateBitmapFromWicBitmap
+                        h(5),                       // 59 CreateColorContext
+                        h(3),                       // 60 CreateColorContextFromFilename
+                        h(3),                       // 61 CreateColorContextFromWicColorContext
+                        h(4),                       // 62 CreateBitmapFromDxgiSurface
+                        h(3),                       // 63 CreateEffect
+                        h(9),                       // 64 CreateGradientStopCollection
+                        h(5),                       // 65 CreateImageBrush
+                        h(5),                       // 66 CreateBitmapBrush
+                        h(2),                       // 67 CreateCommandList
+                        u(2),                       // 68 IsDxgiFormatSupported
+                        u(2),                       // 69 IsBufferPrecisionSupported
+                        h(3),                       // 70 GetImageLocalBounds
+                        h(3),                       // 71 GetImageWorldBounds
+                        h(5).with_wide_argument(1), // 72 GetGlyphRunWorldBounds
+                        v(2),                       // 73 GetDevice
+                        v(2),                       // 74 SetTarget
+                        v(2),                       // 75 GetTarget
+                        v(2),                       // 76 SetRenderingControls
+                        v(2),                       // 77 GetRenderingControls
+                        v(2),                       // 78 SetPrimitiveBlend
+                        u(1),                       // 79 GetPrimitiveBlend
+                        v(2),                       // 80 SetUnitMode
+                        u(1),                       // 81 GetUnitMode
+                        v(6).with_wide_argument(1), // 82 DrawGlyphRun
+                        v(6),                       // 83 DrawImage
+                        v(3),                       // 84 DrawGdiMetafile
+                        with_float(v(7), 3),        // 85 DrawBitmap
+                        v(3),                       // 86 PushLayer
+                        h(4),                       // 87 InvalidateEffectInputRectangle
+                        h(3),                       // 88 GetEffectInvalidRectangleCount
+                        h(4),                       // 89 GetEffectInvalidRectangles
+                        h(6),                       // 90 GetEffectRequiredInputRectangles
+                        v(5),                       // 91 FillOpacityMask
+                    ]
+                }
+            }
+            Self::D2dProperties => {
+                const {
+                    &[
+                        u(1), // 3 GetPropertyCount
+                        h(4), // 4 GetPropertyName
+                        u(2), // 5 GetPropertyNameLength
+                        u(2), // 6 GetType
+                        u(2), // 7 GetPropertyIndex
+                        h(5), // 8 SetValueByName
+                        h(5), // 9 SetValue
+                        h(5), // 10 GetValueByName
+                        h(5), // 11 GetValue
+                        u(2), // 12 GetValueSize
+                        h(3), // 13 GetSubProperties
+                    ]
+                }
+            }
+            Self::D2dEffect => const { &[v(4), h(2), v(3), u(1), v(2)] },
+            Self::D2dColorContext => const { &[u(1), u(1), h(3)] },
+            Self::WriteFactory => {
+                const {
+                    &[
+                        h(3),                                              // 3 GetSystemFontCollection
+                        h(5), // 4 CreateCustomFontCollection
+                        h(2), // 5 RegisterFontCollectionLoader
+                        h(2), // 6 UnregisterFontCollectionLoader
+                        h(4), // 7 CreateFontFileReference
+                        h(5), // 8 CreateCustomFontFileReference
+                        h(7), // 9 CreateFontFace
+                        h(2), // 10 CreateRenderingParams
+                        h(3), // 11 CreateMonitorRenderingParams
+                        with_float(with_float(with_float(h(7), 1), 2), 3), // 12 CreateCustomRenderingParams
+                        h(2),                // 13 RegisterFontFileLoader
+                        h(2),                // 14 UnregisterFontFileLoader
+                        h(9),                // 15 CreateTextFormat
+                        h(2),                // 16 CreateTypography
+                        h(2),                // 17 GetGdiInterop
+                        h(7),                // 18 CreateTextLayout
+                        h(10),               // 19 CreateGdiCompatibleTextLayout
+                        h(3),                // 20 CreateEllipsisTrimmingSign
+                        h(2),                // 21 CreateTextAnalyzer
+                        h(5),                // 22 CreateNumberSubstitution
+                        with_float(h(9), 2), // 23 CreateGlyphRunAnalysis
+                    ]
+                }
+            }
+            Self::WriteFontCollection => const { &[u(1), h(3), h(4), h(3)] },
+            Self::WriteFontList => const { &[h(2), u(1), h(3)] },
+            Self::WriteFontFamily => const { &[h(2), h(5), h(5)] },
+            Self::WriteLocalizedStrings => {
+                const {
+                    &[
+                        u(1), // 3 GetCount
+                        h(4), // 4 FindLocaleName
+                        h(3), // 5 GetLocaleNameLength
+                        h(4), // 6 GetLocaleName
+                        h(3), // 7 GetStringLength
+                        h(4), // 8 GetString
+                    ]
+                }
+            }
+            Self::WriteFont => {
+                const {
+                    &[
+                        h(2), // 3 GetFontFamily
+                        u(1), // 4 GetWeight
+                        u(1), // 5 GetStretch
+                        u(1), // 6 GetStyle
+                        u(1), // 7 IsSymbolFont
+                        h(2), // 8 GetFaceNames
+                        h(4), // 9 GetInformationalStrings
+                        u(1), // 10 GetSimulations
+                        v(2), // 11 GetMetrics
+                        h(3), // 12 HasCharacter
+                        h(2), // 13 CreateFontFace
+                    ]
+                }
+            }
+            Self::WriteFontFace => {
+                const {
+                    &[
+                        u(1),                               // 3 GetType
+                        h(3),                               // 4 GetFiles
+                        u(1),                               // 5 GetIndex
+                        u(1),                               // 6 GetSimulations
+                        u(1),                               // 7 IsSymbolFont
+                        v(2),                               // 8 GetMetrics
+                        u(1),                               // 9 GetGlyphCount
+                        h(5),                               // 10 GetDesignGlyphMetrics
+                        h(4),                               // 11 GetGlyphIndices
+                        h(6),                               // 12 TryGetFontTable
+                        v(2),                               // 13 ReleaseFontTable
+                        with_float(h(9), 1),                // 14 GetGlyphRunOutline
+                        with_float(with_float(h(6), 1), 2), // 15 GetRecommendedRenderingMode
+                        with_float(with_float(h(5), 1), 2), // 16 GetGdiCompatibleMetrics
+                        with_float(with_float(h(9), 1), 2), // 17 GetGdiCompatibleGlyphMetrics
+                    ]
+                }
+            }
+            Self::WriteTextFormat => {
+                const {
+                    &[
+                        h(2),                               // 3 SetTextAlignment
+                        h(2),                               // 4 SetParagraphAlignment
+                        h(2),                               // 5 SetWordWrapping
+                        h(2),                               // 6 SetReadingDirection
+                        h(2),                               // 7 SetFlowDirection
+                        with_float(h(2), 1),                // 8 SetIncrementalTabStop
+                        h(3),                               // 9 SetTrimming
+                        with_float(with_float(h(4), 2), 3), // 10 SetLineSpacing
+                        u(1),                               // 11 GetTextAlignment
+                        u(1),                               // 12 GetParagraphAlignment
+                        u(1),                               // 13 GetWordWrapping
+                        u(1),                               // 14 GetReadingDirection
+                        u(1),                               // 15 GetFlowDirection
+                        f(1),                               // 16 GetIncrementalTabStop
+                        h(3),                               // 17 GetTrimming
+                        h(4),                               // 18 GetLineSpacing
+                        h(2),                               // 19 GetFontCollection
+                        u(1),                               // 20 GetFontFamilyNameLength
+                        h(3),                               // 21 GetFontFamilyName
+                        u(1),                               // 22 GetFontWeight
+                        u(1),                               // 23 GetFontStyle
+                        u(1),                               // 24 GetFontStretch
+                        f(1),                               // 25 GetFontSize
+                        u(1),                               // 26 GetLocaleNameLength
+                        h(3),                               // 27 GetLocaleName
+                    ]
+                }
+            }
+            Self::WriteTextLayout => {
+                const {
+                    &[
+                        with_float(h(2), 1),                       // 28 SetMaxWidth
+                        with_float(h(2), 1),                       // 29 SetMaxHeight
+                        h(3).with_wide_argument(2),                // 30 SetFontCollection
+                        h(3).with_wide_argument(2),                // 31 SetFontFamilyName
+                        h(3).with_wide_argument(2),                // 32 SetFontWeight
+                        h(3).with_wide_argument(2),                // 33 SetFontStyle
+                        h(3).with_wide_argument(2),                // 34 SetFontStretch
+                        with_float(h(3), 1).with_wide_argument(2), // 35 SetFontSize
+                        h(3).with_wide_argument(2),                // 36 SetUnderline
+                        h(3).with_wide_argument(2),                // 37 SetStrikethrough
+                        h(3).with_wide_argument(2),                // 38 SetDrawingEffect
+                        h(3).with_wide_argument(2),                // 39 SetInlineObject
+                        h(3).with_wide_argument(2),                // 40 SetTypography
+                        h(3).with_wide_argument(2),                // 41 SetLocaleName
+                        f(1),                                      // 42 GetMaxWidth
+                        f(1),                                      // 43 GetMaxHeight
+                        h(4),                                      // 44 GetFontCollection
+                        h(4),                                      // 45 GetFontFamilyNameLength
+                        h(5),                                      // 46 GetFontFamilyName
+                        h(4),                                      // 47 GetFontWeight
+                        h(4),                                      // 48 GetFontStyle
+                        h(4),                                      // 49 GetFontStretch
+                        h(4),                                      // 50 GetFontSize
+                        h(4),                                      // 51 GetUnderline
+                        h(4),                                      // 52 GetStrikethrough
+                        h(4),                                      // 53 GetDrawingEffect
+                        h(4),                                      // 54 GetInlineObject
+                        h(4),                                      // 55 GetTypography
+                        h(4),                                      // 56 GetLocaleNameLength
+                        h(5),                                      // 57 GetLocaleName
+                        with_float(h(5), 3),                       // 58 Draw
+                        h(4),                                      // 59 GetLineMetrics
+                        h(2),                                      // 60 GetMetrics
+                        h(2),                                      // 61 GetOverhangMetrics
+                        h(4),                                      // 62 GetClusterMetrics
+                        h(2),                                      // 63 DetermineMinWidth
+                        with_float(with_float(h(6), 1), 2),        // 64 HitTestPoint
+                        h(6),                                      // 65 HitTestTextPosition
+                        with_float(h(8), 3),                       // 66 HitTestTextRange
+                    ]
+                }
+            }
+            Self::WriteTypography => const { &[h(2).with_wide_argument(1), u(1), h(3)] },
+            Self::WriteTextAnalyzer => {
+                const {
+                    &[
+                        h(5),  // 3 AnalyzeScript
+                        h(5),  // 4 AnalyzeBidi
+                        h(5),  // 5 AnalyzeNumberSubstitution
+                        h(5),  // 6 AnalyzeLineBreakpoints
+                        h(18), // 7 GetGlyphs
+                        h(19), // 8 GetGlyphPlacements
+                        h(22), // 9 GetGdiCompatibleGlyphPlacements
+                    ]
+                }
+            }
+            Self::WriteRenderingParams => const { &[f(1), f(1), f(1), u(1), u(1)] },
+            Self::WriteGlyphRunAnalysis => const { &[h(3), h(5), h(5)] },
             Self::Object12 => {
                 const {
                     &[

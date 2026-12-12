@@ -159,13 +159,16 @@ impl DeviceReadyCall {
     }
 }
 
+// IDWriteTextAnalyzer::GetGdiCompatibleGlyphPlacements includes 21 arguments plus this.
+const MAX_WORDS: usize = 22;
+
 struct MethodFrame {
     address: u64,
     reference: InterfaceRef,
     slot: u32,
     frame: Frame,
     signature: Signature,
-    words: [u64; 12],
+    words: [u64; MAX_WORDS],
 }
 
 impl MethodFrame {
@@ -336,7 +339,7 @@ pub(super) enum ReturnKind {
 pub(super) struct Signature {
     pub(super) args: u8,
     pub(super) float_arguments: u16,
-    wide_arguments: u16,
+    wide_arguments: u32,
     result: ReturnKind,
 }
 
@@ -396,9 +399,9 @@ impl Frame {
         host: &impl Host,
         signature: Signature,
         receiver: Option<u64>,
-    ) -> Result<[u64; 12]> {
+    ) -> Result<[u64; MAX_WORDS]> {
         let count = usize::from(signature.args);
-        let mut words = [0; 12];
+        let mut words = [0; MAX_WORDS];
         let first = usize::from(receiver.is_some());
         words[0] = receiver.unwrap_or(0);
         if let Self::X86 { stack_pointer } = self
@@ -407,7 +410,7 @@ impl Frame {
         {
             let address = u64::from(stack_pointer) + ((first + 1) * 4) as u64;
             let len = (count - first + signature.wide_arguments.count_ones() as usize) * 4;
-            let mut raw = [0; 12 * 8];
+            let mut raw = [0; MAX_WORDS * 8];
             memory::span(host, address, len)?;
             host.read(address, &mut raw[..len])?;
             let mut offset = 0;
@@ -449,7 +452,7 @@ impl Frame {
             _ => return Err(Error::INVALID_ARGUMENT),
         };
         if stack_start != count {
-            let mut raw = [0; 12 * 8];
+            let mut raw = [0; MAX_WORDS * 8];
             let address = stack
                 .checked_add(((stack_start + 1) * bytes) as u64)
                 .ok_or(POINTER)?;
@@ -786,8 +789,12 @@ impl Process {
                 .d3d11_create_device(host, renderer, words[..10].try_into().unwrap())
                 .map(|()| u64::from(words[7] == 0 && words[9] == 0)),
             Export::D3D11CreateDeviceAndSwapChain => {
-                self.d3d11_create_device_and_swap_chain_status(host, renderer, words)
-                    .await
+                self.d3d11_create_device_and_swap_chain_status(
+                    host,
+                    renderer,
+                    words[..12].try_into().unwrap(),
+                )
+                .await
             }
             Export::DxCoreCreateAdapterFactory => {
                 self.dxcore_create_adapter_factory(host, words[0], words[1])

@@ -1,0 +1,360 @@
+use super::{
+    super::{
+        brush::Ink,
+        target::{empty, intersection},
+    },
+    plan::{Area, expand},
+    *,
+};
+use crate::graphics::{
+    Image, PixelFormat, TypedFormat,
+    overlay::{Filter, FilterPass, Span},
+};
+
+#[derive(Clone)]
+struct Surface {
+    image: Image,
+    bounds: Rect,
+    opaque: bool,
+}
+
+#[derive(PartialEq)]
+struct Stamp {
+    id: Id,
+    generation: u64,
+    request: Rect,
+    bitmaps: Vec<(u64, u64)>,
+}
+
+pub(super) struct Cached {
+    stamps: Vec<Stamp>,
+    output: Surface,
+    bytes: u64,
+}
+
+pub(in super::super) struct Publication {
+    graph: Weak<Graph>,
+    epoch: u64,
+    id: Id,
+    cache: Cached,
+}
+
+impl Publication {
+    pub(in super::super) fn publish(self, budget: u64) {
+        let Some(graph) = self.graph.upgrade() else {
+            return;
+        };
+        if graph.generation.get() != self.epoch || !graph.nodes.borrow().contains_key(&self.id) {
+            return;
+        }
+        let mut saved = graph.saved.borrow_mut();
+        if saved.values().map(|c| c.bytes).sum::<u64>() + self.cache.bytes > budget {
+            saved.clear();
+        }
+        if self.cache.bytes <= budget {
+            saved.insert(self.id, self.cache);
+        }
+    }
+}
+
+struct Recording<'a> {
+    device: &'a Device,
+    graph: &'a Graph,
+    spans: Vec<Span>,
+    bytes: u64,
+}
+
+impl Recording<'_> {
+    fn pass(
+        &mut self,
+        src: Surface,
+        second: Option<Surface>,
+        bounds: Rect,
+        precision: u32,
+        stages: Vec<Filter>,
+    ) -> Result<Surface> {
+        let size = [
+            (bounds[2] - bounds[0]) as u32,
+            (bounds[3] - bounds[1]) as u32,
+        ];
+        self.device.check_size(size)?;
+        let float = precision != 1;
+        self.bytes += size[0] as u64 * size[1] as u64 * if float { 8 } else { 4 };
+        if self.bytes > self.device.maximum_texture_memory() {
+            return Err(Error::OUT_OF_MEMORY);
+        }
+        let format = if float {
+            PixelFormat::Typed(TypedFormat::Rgba16Float)
+        } else {
+            PixelFormat::Argb8888
+        };
+        let image = Image::gpu_surface(size[0], size[1], format)?;
+        let filter = FilterPass {
+            origin: [bounds[0], bounds[1]],
+            inputs: [src.bounds, second.as_ref().map_or([0.; 4], |s| s.bounds)],
+            opaque: [src.opaque, second.as_ref().is_some_and(|s| s.opaque)],
+            second: second.map(|s| s.image),
+            stages,
+        };
+        self.spans.push(Span {
+            target: image.clone(),
+            source: Some(src.image),
+            instances: 0..0,
+            filter: Some(Box::new(filter)),
+            composite: PrimitiveBlend::Copy,
+            opaque: false,
+        });
+        Ok(Surface {
+            image,
+            bounds,
+            opaque: false,
+        })
+    }
+
+    fn schedule(&mut self, order: &[Id], areas: &HashMap<Id, Area>) -> Result<Surface> {
+        let nodes = self.graph.nodes.borrow();
+        // Fuse only when no other node consumes the intermediate or requests a
+        // precision/caching boundary. Each transfer still owns its clamp rule.
+        let mut fused = HashSet::new();
+        for &id in order {
+            let node = &nodes[&id];
+            if node.pointwise()
+                && let Some(child) = node.links().next()
+            {
+                let prev = &nodes[&child];
+                if prev.pointwise()
+                    && !prev.cached
+                    && prev.precision == 0
+                    && areas[&child].users == 1
+                    && areas[&id].request == areas[&child].request
+                {
+                    fused.insert(child);
+                }
+            }
+        }
+        let mut outputs = HashMap::new();
+        for &id in order {
+            let rect = areas[&id].request;
+            if fused.contains(&id) {
+                continue;
+            }
+            if empty(rect) {
+                outputs.insert(
+                    id,
+                    Surface {
+                        image: Image::new(1, 1, PixelFormat::Argb8888)?,
+                        bounds: [0., 0., 1., 1.],
+                        opaque: false,
+                    },
+                );
+                continue;
+            }
+            let precision = nodes[&id].precision;
+            let mut node = &nodes[&id];
+            let mut stages = vec![node.filter(&self.graph.colors, 0)?];
+            while let Some(child) = node.links().find(|c| fused.contains(c)) {
+                node = &nodes[&child];
+                stages.push(node.filter(&self.graph.colors, 0)?);
+            }
+            stages.reverse();
+            let mut inputs = node.inputs.iter().flatten().map(|link| match link {
+                Link::Node(child) => outputs[child].clone(),
+                Link::Bitmap(b) => Surface {
+                    image: b.image().clone(),
+                    bounds: link.bounds(areas),
+                    opaque: b.alpha_mode() == AlphaMode::Ignore,
+                },
+            });
+            let src = inputs.next().unwrap();
+            let result = match node.kind {
+                Kind::GaussianBlur | Kind::Shadow => {
+                    let mut halo = expand(rect, [0., node.radius()]);
+                    halo[1] = halo[1].max(src.bounds[1].floor());
+                    halo[3] = halo[3].min(src.bounds[3].ceil());
+                    let horizontal = self.pass(src, None, halo, 4, stages)?;
+                    self.pass(
+                        horizontal,
+                        None,
+                        rect,
+                        precision,
+                        vec![node.filter(&self.graph.colors, 1)?],
+                    )?
+                }
+                Kind::Composite => {
+                    if node.inputs.len() == 1 {
+                        self.pass(src, None, rect, precision, vec![Filter::Opacity(1.)])?
+                    } else {
+                        let mut out = src;
+                        for next in inputs {
+                            out = self.pass(out, Some(next), rect, precision, stages.clone())?;
+                        }
+                        out
+                    }
+                }
+                _ => self.pass(src, inputs.next(), rect, precision, stages)?,
+            };
+            outputs.insert(id, result);
+        }
+        outputs
+            .remove(order.last().unwrap())
+            .ok_or(Error::INVALID_GRAPH)
+    }
+}
+
+impl Device {
+    pub fn maximum_texture_memory(&self) -> u64 {
+        self.effect_budget().get()
+    }
+    pub fn set_maximum_texture_memory(&self, bytes: u64) {
+        self.effect_budget().set(bytes);
+        let graph = self.effect_graph();
+        graph.saved.borrow_mut().clear();
+    }
+    pub fn clear_effect_cache(&self) {
+        self.effect_graph().saved.borrow_mut().clear();
+    }
+}
+
+impl Effect {
+    pub fn bounds(&self) -> Result<Rect> {
+        let graph = &self.0.graph;
+        let order = graph.order(self.0.id)?;
+        Ok(graph.areas(&order)?[&self.0.id].bounds)
+    }
+
+    pub fn invalidate_input(&self, index: u32, rect: Rect) -> Result<()> {
+        if index >= self.input_count() || !rect.iter().all(|x| x.is_finite()) || empty(rect) {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        let graph = &self.0.graph;
+        let node = self.node();
+        graph.saved.borrow_mut().retain(|_, entry| {
+            !entry
+                .stamps
+                .iter()
+                .any(|s| s.id == self.0.id && !empty(intersection(node.required(s.request), rect)))
+        });
+        graph.advance();
+        Ok(())
+    }
+
+    fn schedule(
+        &self,
+        target: &mut RenderTarget,
+        offset: Point,
+        source: Option<Rect>,
+        interpolation: Interpolation,
+    ) -> Result<()> {
+        target.device().validate(self.device())?;
+        let graph = &self.0.graph;
+        let order = graph.order(self.0.id)?;
+        let mut areas = graph.areas(&order)?;
+        let bounds = areas[&self.0.id].bounds;
+        let original = source.unwrap_or(bounds);
+        let local = intersection(bounds, original);
+        let shift = if source.is_some() {
+            [offset[0] - original[0], offset[1] - original[1]]
+        } else {
+            offset
+        };
+        let matrix = Matrix::translation(shift).then(target.transform());
+        let Some(inverse) = matrix.inverse() else {
+            return Ok(());
+        };
+        let visible = intersection(local, inverse.bounds(target.clip));
+        if empty(visible) || empty(intersection(matrix.bounds(visible), target.clip)) {
+            return Ok(());
+        }
+        graph.request(&order, &mut areas, visible);
+        let mut stamps = Vec::with_capacity(order.len());
+        let mut cacheable = true;
+        {
+            let nodes = graph.nodes.borrow();
+            for &id in &order {
+                let node = &nodes[&id];
+                let mut bitmaps = Vec::new();
+                for input in node.inputs.iter().flatten() {
+                    if let Link::Bitmap(bitmap) = input {
+                        target.validate_source(bitmap)?;
+                        target.retain_bitmap(bitmap)?;
+                        let image = bitmap.image();
+                        cacheable &= !target
+                            .frame
+                            .spans
+                            .iter()
+                            .any(|s| s.target.id() == image.id());
+                        bitmaps.push((image.id(), image.revision()));
+                    }
+                }
+                stamps.push(Stamp {
+                    id,
+                    generation: node.generation,
+                    request: areas[&id].request,
+                    bitmaps,
+                });
+            }
+        }
+        let saved = graph.saved.borrow();
+        let output = if let Some(hit) = saved
+            .get(&self.0.id)
+            .filter(|c| cacheable && c.stamps == stamps)
+        {
+            hit.output.clone()
+        } else {
+            let mut recording = Recording {
+                device: self.device(),
+                graph,
+                spans: vec![],
+                bytes: 0,
+            };
+            let output = recording.schedule(&order, &areas)?;
+            target.frame.spans.extend(recording.spans);
+            if cacheable {
+                let bytes = output.image.width() as u64
+                    * output.image.height() as u64
+                    * if self.node().precision == 1 { 4 } else { 8 };
+                target.effects.push(Publication {
+                    graph: Rc::downgrade(graph),
+                    id: self.0.id,
+                    epoch: graph.generation.get(),
+                    cache: Cached {
+                        stamps,
+                        output: output.clone(),
+                        bytes,
+                    },
+                });
+            }
+            output
+        };
+        let coords = std::array::from_fn(|i| visible[i] - output.bounds[i % 2]);
+        target.emit(
+            visible,
+            [0.; 2],
+            matrix,
+            Ink {
+                source: Some(output.image),
+                mode: interpolation.paint(AlphaMode::Premultiplied),
+                color: [1.; 4],
+                coords,
+            },
+            target.state.blend,
+        );
+        Ok(())
+    }
+}
+
+impl RenderTarget {
+    pub fn draw_effect(
+        &mut self,
+        effect: &Effect,
+        offset: Point,
+        source: Option<Rect>,
+        interpolation: Interpolation,
+    ) {
+        if self.active()
+            && let Err(e) = effect.schedule(self, offset, source, interpolation)
+        {
+            self.fail(e);
+        }
+    }
+}

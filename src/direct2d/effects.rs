@@ -7,11 +7,14 @@ use std::{
     collections::{HashMap, HashSet},
     rc::Weak,
 };
+mod plan;
 mod properties;
 mod registry;
+mod render;
 use properties::Property;
 pub use properties::Value;
 pub use registry::Kind;
+pub(super) use render::Publication;
 
 #[derive(Clone)]
 pub struct Effect(Rc<Root>);
@@ -32,6 +35,8 @@ struct Root {
 pub(super) struct Graph {
     nodes: RefCell<HashMap<Id, Node>>,
     generation: Cell<u64>,
+    saved: RefCell<HashMap<Id, render::Cached>>,
+    colors: color::ColorCache,
 }
 
 enum Link {
@@ -83,6 +88,7 @@ impl Graph {
             }
         }
         nodes.retain(|id, _| live.contains(id));
+        self.saved.borrow_mut().retain(|id, _| live.contains(id));
     }
     // Iterative postorder bounds stack usage even for deep guest graphs.
     fn order(&self, id: Id) -> Result<Vec<Id>> {

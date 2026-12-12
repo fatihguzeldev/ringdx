@@ -33,6 +33,7 @@ pub enum RenderingPriority {
 }
 
 struct Resources {
+    budget: Cell<u64>,
     effects: std::cell::RefCell<std::rc::Weak<effects::Graph>>,
     priority: Cell<RenderingPriority>,
     factory: Factory,
@@ -47,6 +48,7 @@ impl Factory {
     pub fn create_device(&self, device: &dxgi::Device, renderer: &impl Renderer) -> Result<Device> {
         device.check_renderer(renderer).map_err(device_error)?;
         Ok(Device(Rc::new(Resources {
+            budget: Cell::new(256 * 1024 * 1024),
             effects: Default::default(),
             priority: Cell::default(),
             factory: self.clone(),
@@ -56,6 +58,9 @@ impl Factory {
     }
 }
 impl Device {
+    pub(super) fn effect_budget(&self) -> &Cell<u64> {
+        &self.0.budget
+    }
     pub(super) fn effect_graph(&self) -> Rc<effects::Graph> {
         let mut graph = self.0.effects.borrow_mut();
         if let Some(graph) = graph.upgrade() {

@@ -95,7 +95,8 @@ pub struct RenderTarget {
     readers: std::collections::HashMap<u64, resources::Reader>,
     failure: Option<DrawError>,
     recording: bool,
-    frame: Overlay,
+    pub(super) frame: Overlay,
+    pub(super) effects: Vec<effects::Publication>,
     pub(super) masks: super::shapes::Masks,
     pub(super) glyphs: super::text::Atlas,
 }
@@ -124,6 +125,7 @@ impl Device {
             failure: None,
             recording: false,
             frame: Default::default(),
+            effects: vec![],
             masks: Default::default(),
             glyphs: Default::default(),
         }
@@ -299,6 +301,11 @@ impl RenderTarget {
             });
             if let Err(e) = result {
                 self.fail(e);
+            }
+        }
+        for effect in self.effects.drain(..) {
+            if self.failure.is_none() {
+                effect.publish(self.device.maximum_texture_memory());
             }
         }
         self.frame.quads.clear();

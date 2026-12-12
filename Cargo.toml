@@ -23,6 +23,7 @@ harfrust = "0.16.2"
 i_overlay = { version = "9.3", default-features = false }
 icu_segmenter = "2.4"
 lyon_tessellation = "1.0.23"
+moxcms = { version = "0.9.3", default-features = false, features = ["lut"] }
 read-fonts = "0.47"
 skrifa = "0.50"
 unicode-bidi = "0.3.18"

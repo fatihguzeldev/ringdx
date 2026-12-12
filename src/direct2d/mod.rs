@@ -72,6 +72,8 @@ impl Factory {
 
 mod resources;
 pub use resources::{AlphaMode, Bitmap, Device, MappedBitmap, ReadbackBitmap, RenderingPriority};
+mod color;
+pub use color::{ColorContext, ColorSpace};
 mod brush;
 pub use brush::{Brush, Color, GradientStop, GradientStops};
 mod target;

@@ -71,7 +71,12 @@ pub struct DeviceReadyCall {
     process: u64,
     thread: u64,
     call: MethodFrame,
-    fence: Option<InterfaceRef>,
+    capability: Option<ParkedCapability>,
+}
+
+enum ParkedCapability {
+    Fence(InterfaceRef),
+    Event(u64, Arc<dyn Fn() + Send + Sync>),
 }
 
 impl DeviceCallWait {
@@ -119,10 +124,18 @@ impl DeviceReadyCall {
         {
             return Err(Error::INVALID_CALL);
         }
-        if let Some(fence) = self.fence
-            && host.interface(self.call.words[1])? != fence
-        {
-            return Err(Error::INVALID_ARGUMENT);
+        match self.capability {
+            Some(ParkedCapability::Fence(fence))
+                if host.interface(self.call.words[1])? != fence =>
+            {
+                return Err(Error::INVALID_ARGUMENT);
+            }
+            Some(ParkedCapability::Event(handle, event))
+                if !Arc::ptr_eq(&host.dxgi_retain_queue_event(handle)?, &event) =>
+            {
+                return Err(Error::INVALID_ARGUMENT);
+            }
+            _ => {}
         }
         let interface = self.call.reference.interface;
         let args = &self.call.words[1..usize::from(self.call.signature.args)];
@@ -492,18 +505,35 @@ impl Process {
         {
             return Ok(None);
         }
-        let fence = if matches!(slot, 147 | 148)
-            && reference.interface == super::Interface::DeviceContext4
-        {
-            Some(host.interface(call.words[1])?)
-        } else {
-            None
+        let capability = match slot {
+            147 | 148 if reference.interface == super::Interface::DeviceContext4 => {
+                Some(ParkedCapability::Fence(host.interface(call.words[1])?))
+            }
+            144 if reference
+                .interface
+                .derives(super::Interface::DeviceContext3)
+                && call.words[2] != 0 =>
+            {
+                let handle = call.words[2];
+                Some(ParkedCapability::Event(
+                    handle,
+                    host.dxgi_retain_queue_event(handle)?,
+                ))
+            }
+            16 if reference.interface.derives(super::Interface::DxgiDevice2) => {
+                let handle = call.words[1];
+                Some(ParkedCapability::Event(
+                    handle,
+                    host.dxgi_retain_queue_event(handle)?,
+                ))
+            }
+            _ => None,
         };
         let ready = DeviceReadyCall {
             process: self.process_id,
             thread,
             call,
-            fence,
+            capability,
         };
         Ok(Some(DeviceCallWait {
             blocked,

@@ -366,7 +366,19 @@ fn parked_queue_work_and_null_event_wait_release_the_renderer_and_cancel_on_reti
             .prepare_device_call(&host, 147, blocked)
             .unwrap()
             .unwrap();
+        host.event = Some(std::sync::Arc::new(|| panic!("stale event")));
+        let flush1 = frame(&mut host, 384, &[context, 0, 75], None);
+        let parked_flush = process
+            .prepare_device_call(&host, 144, flush1)
+            .unwrap()
+            .unwrap();
         state.leave(9).unwrap();
+        host.event = Some(std::sync::Arc::new(|| panic!("replacement event")));
+        let parked_flush = ready(parked_flush.wait()).unwrap();
+        assert_eq!(
+            ready(parked_flush.resume(&mut process, &mut host, &mut Backend)),
+            Err(Error::INVALID_ARGUMENT)
+        );
         let parked = ready(parked.wait()).unwrap();
         let replacement = device.create_fence(0, 0).unwrap();
         let other = process

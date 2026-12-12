@@ -3,9 +3,13 @@
 use super::{
     CUSTOM_DATA, MAX_CONSTANT_SLOTS, MAX_INSTRUCTIONS, ShaderError, instruction_length,
     raw::{extended_end, operand_end},
+    uniform_resources,
 };
 use crate::shaders::dxbc::{UAV_SLOTS, container::Parts};
-use std::{borrow::Cow, collections::BTreeMap};
+use std::{
+    borrow::Cow,
+    collections::{BTreeMap, BTreeSet},
+};
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub(crate) enum File {
@@ -55,7 +59,6 @@ struct Range<'a> {
     declaration: &'a [u32],
     insert: usize,
     used: BTreeMap<u32, u32>,
-    dynamic: bool,
 }
 
 impl Range<'_> {
@@ -135,7 +138,50 @@ pub(crate) fn registers(bytes: &[u8]) -> Result<(Cow<'_, [u8]>, Registers), Shad
     ))
 }
 
+// Reserve bounded indexed arrays contiguously before a static reference
+// (possibly to the last element) can fragment the compact slot allocation.
+fn dynamic_ids(words: &[u32], offset: usize) -> Result<BTreeSet<(File, u32)>, ShaderError> {
+    let mut dynamic = BTreeSet::new();
+    if !words
+        .iter()
+        .any(|&word| matches!(word >> 25 & 7, 2 | 3) && File::operand(word).is_some())
+    {
+        return Ok(dynamic);
+    }
+    let mut cursor = 2;
+    while cursor < words.len() {
+        let invalid = || ShaderError::invalid(offset + 4 * cursor, "malformed SM5.1 index");
+        let length = instruction_length(words, cursor).ok_or_else(invalid)?;
+        let packet = &words[cursor..cursor + length];
+        let opcode = packet[0] & 2047;
+        if !matches!(opcode,CUSTOM_DATA | 88..=106 | 113..=116 | 143..=162 | 206) {
+            let mut pos = extended_end(packet, 0).ok_or_else(invalid)?;
+            while pos < length {
+                if let Some(file) = File::operand(packet[pos])
+                    && matches!((packet[pos] >> 25) & 7, 2 | 3)
+                {
+                    let start = extended_end(packet, pos).ok_or_else(invalid)?;
+                    dynamic.insert((file, *packet.get(start).ok_or_else(invalid)?));
+                    if dynamic.len() > 256 {
+                        return Err(invalid());
+                    }
+                }
+                pos = operand_end(packet, pos).ok_or_else(invalid)?;
+            }
+        }
+        cursor += length;
+    }
+    Ok(dynamic)
+}
+
 fn lower(words: &[u32], offset: usize) -> Result<(Vec<u32>, Registers), ShaderError> {
+    if words.len() < 2 || words[0] & 0xffff != 0x51 || words.len() > MAX_INSTRUCTIONS * 16 {
+        return Err(ShaderError::unsupported(
+            offset,
+            "SM5.1 program size or version",
+        ));
+    }
+    let dynamic = dynamic_ids(words, offset)?;
     let mut registers = Registers::default();
     let mut ranges = Vec::<Range>::new();
     let mut ids = BTreeMap::new();
@@ -178,7 +224,7 @@ fn lower(words: &[u32], offset: usize) -> Result<(Vec<u32>, Registers), ShaderEr
             if ranges.len() >= 256 {
                 return Err(ShaderError::unsupported(at, "SM5.1 descriptor range count"));
             }
-            ranges.push(Range {
+            let mut range = Range {
                 file,
                 space,
                 low,
@@ -186,8 +232,19 @@ fn lower(words: &[u32], offset: usize) -> Result<(Vec<u32>, Registers), ShaderEr
                 declaration: packet,
                 insert: body.len(),
                 used: BTreeMap::new(),
-                dynamic: false,
-            });
+            };
+            if dynamic.contains(&(file, id)) {
+                if high == u32::MAX || high - low >= file.limit() as u32 {
+                    return Err(ShaderError::unsupported(
+                        at,
+                        "unbounded dynamic SM5.1 descriptor index",
+                    ));
+                }
+                for index in low..=high {
+                    range.index(&mut registers, index, at)?;
+                }
+            }
+            ranges.push(range);
             continue;
         }
         if matches!(opcode,CUSTOM_DATA | 91..=106 | 113..=116 | 143..=155 | 159..=160 | 206) {
@@ -195,6 +252,7 @@ fn lower(words: &[u32], offset: usize) -> Result<(Vec<u32>, Registers), ShaderEr
             continue;
         }
         let start = body.len();
+        let mut selectors = Vec::new();
         let mut pos = extended_end(packet, 0).ok_or_else(invalid)?;
         body.extend_from_slice(&packet[..pos]);
         while pos < length {
@@ -218,26 +276,45 @@ fn lower(words: &[u32], offset: usize) -> Result<(Vec<u32>, Registers), ShaderEr
                     | (token & 0x8000_0000);
                 let index = match mode {
                     0 => range.index(&mut registers, packet[first + 1], at)?,
-                    2 | 3 if matches!(file, File::Srv | File::Sampler | File::Cbv) => {
-                        if range.high - range.low >= file.limit() as u32 || range.high == u32::MAX {
-                            return Err(ShaderError::unsupported(
-                                at,
-                                "unbounded dynamic SM5.1 descriptor index",
-                            ));
-                        }
-                        range.dynamic = true;
-                        for index in range.low..=range.high {
-                            range.index(&mut registers, index, at)?;
-                        }
-                        operand |= 1 << 22;
+                    2 | 3 => {
                         let base = if mode == 2 { 0 } else { packet[first + 1] };
-                        base.wrapping_sub(range.low)
-                            .wrapping_add(range.used[&range.low])
+                        let first_slot = range.used[&range.low];
+                        let index = base.wrapping_sub(range.low).wrapping_add(first_slot);
+                        operand |= 1 << 22;
+                        if file != File::Cbv {
+                            let relative = &packet[first + if mode == 2 { 1 } else { 2 }..end];
+                            let token_pos = body.len() - start;
+                            let index_header = token_pos + first - pos;
+                            selectors.push(uniform_resources::DynamicOperand {
+                                words: token_pos..index_header + 1 + relative.len(),
+                                index_header,
+                                relative,
+                                base: index,
+                                slots: (first_slot..first_slot + range.used.len() as u32).collect(),
+                            });
+                        }
+                        index
                     }
                     _ => return Err(ShaderError::unsupported(at, "SM5.1 descriptor index mode")),
                 };
                 body.push(operand);
-                body.extend_from_slice(&packet[pos + 1..first]);
+                for &extension in &packet[pos + 1..first] {
+                    // A divergent switch cannot provide the implicit quad
+                    // derivatives of the original sample or gather operation.
+                    if extension & 0x0002_0000 != 0
+                        && mode != 0
+                        && file != File::Cbv
+                        && matches!(opcode, 69 | 70 | 74 | 108 | 109 | 126..=128)
+                    {
+                        return Err(ShaderError::unsupported(
+                            at,
+                            "nonuniform SM5.1 implicit gradients",
+                        ));
+                    }
+                    // NonUniformResourceIndex is explicit in the per-invocation
+                    // switch. Preserve the precision and modifier bits.
+                    body.push(extension & !0x0002_0000);
+                }
                 body.push(index);
                 body.extend_from_slice(&packet[first + if mode == 2 { 1 } else { 2 }..end]);
             } else {
@@ -245,7 +322,15 @@ fn lower(words: &[u32], offset: usize) -> Result<(Vec<u32>, Registers), ShaderEr
             }
             pos = end;
         }
-        body[start] = (body[start] & 0x80ff_ffff) | ((body.len() - start) as u32) << 24;
+        let length = body.len() - start;
+        if length > 127 {
+            return Err(invalid());
+        }
+        body[start] = (body[start] & 0x80ff_ffff) | (length as u32) << 24;
+        if !selectors.is_empty() {
+            let instruction = body.split_off(start);
+            uniform_resources::expand_array(&instruction, selectors, at, &mut body)?;
+        }
     }
     let mut result = Vec::with_capacity(body.len());
     let mut pos = 0;
@@ -253,18 +338,6 @@ fn lower(words: &[u32], offset: usize) -> Result<(Vec<u32>, Registers), ShaderEr
         // A dense declaration is only required for dynamically selected arrays.
         if range.used.is_empty() {
             range.index(&mut registers, range.low, offset)?;
-        }
-        if range.dynamic
-            && !range
-                .used
-                .values()
-                .copied()
-                .eq((range.used[&range.low]..).take(range.used.len()))
-        {
-            return Err(ShaderError::unsupported(
-                offset,
-                "non-contiguous dynamic SM5.1 register range",
-            ));
         }
         result.extend_from_slice(&body[pos..range.insert]);
         for &slot in range.used.values() {
@@ -280,6 +353,60 @@ fn lower(words: &[u32], offset: usize) -> Result<(Vec<u32>, Registers), ShaderEr
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn mixed_static_and_per_lane_arrays_preserve_spaces_and_reach_wgsl() {
+        use crate::shaders::dxbc::ComputeShader;
+        // Read b22 first, then dynamically choose b21..22. The sampler and
+        // resource use different selectors. u13..14 writes have no result.
+        #[rustfmt::skip]
+        let mut program = [
+            0x0005_0051,0,
+            0x0700_0059,0x0030_8e46,4,21,22,1,8,
+            0x0700_1858,0x0030_7000,0,17,18,0x5555,7,
+            0x0600_005a,0x0030_6000,0,2,3,13,
+            0x0600_009d,0x0031_e000,0,13,14,4,
+            0x0200_0068,2,
+            0x0400_009b,1,1,1,
+            0x0700_0036,0x0010_0032,0,0x0030_8e46,4,22,0,
+            0x0900_0036,0x0010_00f2,1,0x0630_8e46,4,21,0x0010_000a,0,0,
+            0x1200_0048,0x0010_00f2,1,0x0010_0e46,1,
+            0x8620_7e46,0x20001,0,17,0x0010_000a,0,
+            0x0620_6000,0,2,0x0010_001a,0,0x4001,0,
+            0x0b00_00a6,0x8621_e0f2,0x20001,0,13,0x0010_000a,0,0x4001,0,0x0010_0e46,1,
+            0x0100_003e,
+        ];
+        program[1] = program.len() as u32;
+        let base = crate::test_dxbc::compute_fill_shader();
+        let bytes = Parts::parse(&base)
+            .unwrap()
+            .with_specialized_program(&base, &program)
+            .unwrap();
+        let (normalized, slots) = registers(&bytes).unwrap();
+        let shader = ComputeShader::parse(&normalized).unwrap();
+        for (file, base, space) in [
+            (File::Cbv, 21, 8),
+            (File::Srv, 17, 7),
+            (File::Sampler, 2, 13),
+            (File::Uav, 13, 4),
+        ] {
+            assert_eq!(slots.location(file, 0), (base, space));
+            assert_eq!(slots.location(file, 1), (base + 1, space));
+        }
+        assert_eq!(shader.constant_buffers().len(), 2);
+        assert_eq!(shader.textures().len(), 2);
+        assert_eq!(shader.samplers().len(), 2);
+        let sample = program.iter_mut().find(|op| **op == 0x1200_0048).unwrap();
+        *sample = 0x1200_004a; // SAMPLE_B needs implicit derivatives.
+        assert!(lower(&program, 0).is_err());
+        let module = naga::front::wgsl::parse_str(shader.source()).unwrap();
+        naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::all(),
+        )
+        .validate(&module)
+        .unwrap();
+    }
+
     #[test]
     fn sparse_register_spaces_and_absolute_range_checks() {
         #[rustfmt::skip]

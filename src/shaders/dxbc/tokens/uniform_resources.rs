@@ -23,12 +23,12 @@ struct Declarations {
     samplers: Vec<(u32, bool)>,
 }
 
-struct DynamicOperand<'a> {
-    words: Range<usize>,
-    index_header: usize,
-    relative: &'a [u32],
-    base: u32,
-    slots: Vec<u32>,
+pub(super) struct DynamicOperand<'a> {
+    pub(super) words: Range<usize>,
+    pub(super) index_header: usize,
+    pub(super) relative: &'a [u32],
+    pub(super) base: u32,
+    pub(super) slots: Vec<u32>,
 }
 
 struct Dispatch<'a> {
@@ -244,6 +244,41 @@ impl Declarations {
     }
 }
 
+/// SM5.1 knows the precise range and selector from each declaration.
+/// Keep unrelated declarations out of the generated switch, including when
+/// both a sampler and a resource use the same index.
+pub(super) fn expand_array(
+    instruction: &[u32],
+    operands: Vec<DynamicOperand<'_>>,
+    at: usize,
+    output: &mut Vec<u32>,
+) -> Result<(), ShaderError> {
+    let invalid = || ShaderError::invalid(at, "invalid SM5.1 resource selection");
+    let first = extended_end(instruction, 0).ok_or_else(invalid)?;
+    let destination = match instruction[0] & 2047 {
+        164 | 166 | 168..=177 => &[][..],
+        45 | 46 | 61 | 69..=74 | 108..=111 | 121 | 126..=128 | 163 | 165 | 167 | 178..=189 => {
+            let end = operand_end(instruction, first).ok_or_else(invalid)?;
+            if (instruction[first] >> 12) & 255 == 13 {
+                &[]
+            } else {
+                &instruction[first..end]
+            }
+        }
+        _ => return Err(invalid()),
+    };
+    if operands.len() > 2 || operands.iter().any(|op| op.relative.is_empty()) {
+        return Err(invalid());
+    }
+    Dispatch {
+        instruction,
+        operands,
+        destination,
+        at,
+    }
+    .emit(output, &mut Vec::new())
+}
+
 fn relative_index(words: &[u32]) -> bool {
     match *words {
         [token, _] => token & !0x30 == 0x0010_000a,
@@ -303,6 +338,10 @@ impl<'a> Dispatch<'a> {
     }
 
     fn emit_zero(&self, output: &mut Vec<u32>) -> Result<(), ShaderError> {
+        // Stores and atomics with a null result have no destination register.
+        if self.destination.is_empty() {
+            return Ok(());
+        }
         self.append(output, &[54 | ((3 + self.destination.len()) as u32) << 24])?;
         self.append(output, self.destination)?;
         self.append(output, &[0x4001, 0])

@@ -130,7 +130,6 @@ impl Operation {
 
 #[derive(Default)]
 struct Pending {
-    head: Option<Arc<FenceWait>>,
     tail: VecDeque<Operation>,
     result: Option<Result<()>>,
 }
@@ -145,19 +144,11 @@ struct Gate {
 
 impl Gate {
     fn arm(self: &Arc<Self>, wait: FenceWait) {
-        let head = Arc::new(wait);
-        self.pending.lock().unwrap().head = Some(head.clone());
-        let gate = Arc::downgrade(self);
-        head.on_ready(move || {
-            if let Some(gate) = gate.upgrade() {
-                gate.advance();
-            }
-        });
+        let gate = self.clone();
+        wait.continue_with(move |result| gate.advance(result.map_err(Error::from)));
     }
 
-    fn advance(self: &Arc<Self>) {
-        let head = self.pending.lock().unwrap().head.take().unwrap();
-        let mut result = head.result().unwrap().map_err(Error::from);
+    fn advance(self: &Arc<Self>, mut result: Result<()>) {
         loop {
             let next = {
                 let mut pending = self.pending.lock().unwrap();
@@ -274,7 +265,12 @@ impl ImmediateContext {
         loop {
             let gate = self.1.queue.0.borrow().clone();
             let Some(gate) = gate else { return Ok(()) };
-            gate.done.wait().await;
+            self.0
+                .dxgi_device()
+                .loss()
+                .while_live(gate.done.wait())
+                .await
+                .map_err(|error| self.0.render_error(error))?;
             self.0.dxgi_device().check_live()?;
             gate.pending.lock().unwrap().result.unwrap()?;
             if self

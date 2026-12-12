@@ -168,7 +168,7 @@ impl Timeline {
         let receipt = Arc::new(Receipt::default());
         let key = state.register(threshold, Watch::Wait(receipt.clone()))?;
         Ok(FenceWait(Some(Pending {
-            timeline: self.clone(),
+            timeline: Some(self.clone()),
             key,
             receipt,
         })))
@@ -196,7 +196,7 @@ struct Receipt {
 /// One-shot queue dependency or parked guest call. Dropping it cancels registration.
 pub struct FenceWait(Option<Pending>);
 struct Pending {
-    timeline: Timeline,
+    timeline: Option<Timeline>,
     key: Key,
     receipt: Arc<Receipt>,
 }
@@ -228,6 +228,26 @@ impl FenceWait {
         }
     }
 
+    /// Transfer an accepted queue dependency to the fence. The callback may
+    /// retain the queue, so it must not retain the receipt or its source.
+    pub(crate) fn continue_with(self, resume: impl FnOnce(Result<()>) + Send + 'static) {
+        let Some(mut pending) = self.0 else {
+            resume(Ok(()));
+            return;
+        };
+        let weak = Arc::downgrade(&pending.receipt);
+        pending.receipt.ready.on_complete(move || {
+            if let Some(receipt) = weak.upgrade() {
+                resume(if receipt.failed.load(Ordering::Acquire) {
+                    Err(FenceError::REMOVED)
+                } else {
+                    Ok(())
+                });
+            }
+        });
+        pending.timeline.take();
+    }
+
     pub async fn wait(&self) -> Result<()> {
         if let Some(p) = &self.0 {
             p.receipt.ready.wait().await;
@@ -238,14 +258,10 @@ impl FenceWait {
 
 impl Drop for Pending {
     fn drop(&mut self) {
-        if !self.receipt.ready.is_complete() {
-            self.timeline
-                .0
-                .state
-                .lock()
-                .unwrap()
-                .watchers
-                .remove(&self.key);
+        if !self.receipt.ready.is_complete()
+            && let Some(timeline) = &self.timeline
+        {
+            timeline.0.state.lock().unwrap().watchers.remove(&self.key);
         }
     }
 }

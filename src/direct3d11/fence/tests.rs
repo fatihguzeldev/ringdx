@@ -140,3 +140,32 @@ fn process_backend_and_loss_are_checked_even_for_already_satisfied_waits() {
     assert_eq!(context.wait(&fence, 0), Err(Error::DEVICE_REMOVED));
     assert_eq!(fence.completed_value(), u64::MAX);
 }
+
+#[test]
+fn accepted_signals_survive_the_last_immediate_device_reference() {
+    let mut backend = Backend::default();
+    let producer = device(&backend, 1);
+    let broker = FenceBroker::default();
+    let (input, output) = {
+        let first =
+            Device::new_for_process(producer.dxgi_device().adapter().clone(), &backend, 1).unwrap();
+        let context = first.immediate_context();
+        let share = |fence: &Fence| {
+            let handle = fence.create_shared_handle(&broker, GENERIC_ALL).unwrap();
+            producer.open_shared_fence(&broker, handle.token()).unwrap()
+        };
+        let gate = first.create_fence(0, 1).unwrap();
+        let done = first.create_fence(0, 1).unwrap();
+        context.wait(&gate, 7).unwrap();
+        context.signal(&mut backend, &done, 23).unwrap();
+        (share(&gate), share(&done))
+    };
+    backend.checkpoints[0].complete();
+    assert_eq!(output.completed_value(), 0);
+    producer
+        .immediate_context()
+        .signal(&mut backend, &input, 7)
+        .unwrap();
+    backend.checkpoints[1].complete();
+    assert_eq!(output.completed_value(), 23);
+}

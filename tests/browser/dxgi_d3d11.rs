@@ -15,27 +15,49 @@ impl Probe {
         result.and(retired)
     }
 
-    pub async fn verify_dxgi_output_copy(&mut self, maps: &js_sys::Function) -> Result<(), JsValue> {
+    pub async fn verify_dxgi_output_copy(
+        &mut self,
+        maps: &js_sys::Function,
+    ) -> Result<(), JsValue> {
         use ringdx::graphics::{Clear, Image, Rect, Renderer as _};
 
         let source = Image::new(2, 3, PixelFormat::Abgr8888).map_err(js)?;
         let target = Image::new(6, 4, PixelFormat::Argb8888).map_err(js)?;
         let colors = [
-            [1.0, 0.0, 0.0, 1.0], [0.0, 1.0, 0.0, 1.0],
-            [0.0, 0.0, 1.0, 1.0], [1.0, 1.0, 1.0, 1.0],
-            [1.0, 1.0, 0.0, 1.0], [0.0, 1.0, 1.0, 1.0],
+            [1.0, 0.0, 0.0, 1.0],
+            [0.0, 1.0, 0.0, 1.0],
+            [0.0, 0.0, 1.0, 1.0],
+            [1.0, 1.0, 1.0, 1.0],
+            [1.0, 1.0, 0.0, 1.0],
+            [0.0, 1.0, 1.0, 1.0],
         ];
         let readbacks = self.renderer.statistics().readbacks;
         let before_maps = maps.call0(&JsValue::UNDEFINED)?;
         for (index, color) in colors.into_iter().enumerate() {
             let (x, y) = ((index % 2) as u32, (index / 2) as u32);
-            self.renderer.clear(Clear { target: &source, depth: None,
-                rects: &[Rect { left: x, top: y, right: x + 1, bottom: y + 1 }],
-                color: Some(color), z: None, stencil: None }).map_err(js)?;
+            self.renderer
+                .clear(Clear {
+                    target: &source,
+                    depth: None,
+                    rects: &[Rect {
+                        left: x,
+                        top: y,
+                        right: x + 1,
+                        bottom: y + 1,
+                    }],
+                    color: Some(color),
+                    z: None,
+                    stencil: None,
+                })
+                .map_err(js)?;
         }
-        self.renderer.copy_display_image(&source, &target, 2).map_err(js)?;
+        self.renderer
+            .copy_display_image(&source, &target, 2)
+            .map_err(js)?;
         self.renderer.wait().await.map_err(js)?;
-        if self.renderer.statistics().readbacks != readbacks || maps.call0(&JsValue::UNDEFINED)? != before_maps {
+        if self.renderer.statistics().readbacks != readbacks
+            || maps.call0(&JsValue::UNDEFINED)? != before_maps
+        {
             return Err(js("DXGI output copy performed a hidden readback"));
         }
         self.renderer.synchronize_image(&target).await.map_err(js)?;
@@ -43,17 +65,22 @@ impl Probe {
             [[0, 255, 255, 255], [255, 0, 0, 255], [0, 0, 255, 255]],
             [[255, 255, 0, 255], [255, 255, 255, 255], [0, 255, 0, 255]],
         ];
-        target.try_read(|bytes| {
-            for y in 0..4 {
-                for x in 0..6 {
-                    let start = (y * 6 + x) * 4;
-                    if bytes[start..start + 4] != rows[y / 2][x / 2] {
-                        return Err(js(format!("DXGI rotated BGRA pixel {x},{y}: {:?}", &bytes[start..start + 4])));
+        target
+            .try_read(|bytes| {
+                for y in 0..4 {
+                    for x in 0..6 {
+                        let start = (y * 6 + x) * 4;
+                        if bytes[start..start + 4] != rows[y / 2][x / 2] {
+                            return Err(js(format!(
+                                "DXGI rotated BGRA pixel {x},{y}: {:?}",
+                                &bytes[start..start + 4]
+                            )));
+                        }
                     }
                 }
-            }
-            Ok(())
-        }).map_err(js)?
+                Ok(())
+            })
+            .map_err(js)?
     }
 
     pub async fn verify_dxgi_reclaim_typed_image(&mut self) -> Result<(), JsValue> {
@@ -220,13 +247,14 @@ async fn verify_dxgi_back_buffer(
 ) -> Result<(), JsValue> {
     use ringdx::{direct3d11, dxgi};
     let extent = [canvas.width(), canvas.height()];
-    let snapshot = dxgi::AdapterSnapshot::for_renderer(
-        dxgi::AdapterDesc::new(7), Vec::new(), renderer,
-    );
+    let snapshot =
+        dxgi::AdapterSnapshot::for_renderer(dxgi::AdapterDesc::new(7), Vec::new(), renderer);
     let registry = dxgi::AdapterRegistry::new(vec![snapshot]).map_err(js)?;
     let factory = registry.create_factory();
     let adapter = factory.enum_adapter1(0).map_err(js)?;
-    let core = ringdx::dxcore::Factory::new(&factory).adapter_by_luid(7).map_err(js)?;
+    let core = ringdx::dxcore::Factory::new(&factory)
+        .adapter_by_luid(7)
+        .map_err(js)?;
     let d3d11 = direct3d11::qualify_feature_level(renderer, None).is_ok();
     let d3d12 = ringdx::direct3d::d3d12::Device::qualified_feature_level(renderer).is_some();
     if core.is_attribute_supported(&ringdx::dxcore::D3D11_GRAPHICS) != d3d11
@@ -241,7 +269,9 @@ async fn verify_dxgi_back_buffer(
         _ => 0,
     };
     if adapter.desc1().flags() != expected_flags || !factory.is_current() {
-        return Err(JsValue::from_str("DXGI snapshot did not report the granted browser adapter"));
+        return Err(JsValue::from_str(
+            "DXGI snapshot did not report the granted browser adapter",
+        ));
     }
     let device = direct3d11::Device::new(adapter, renderer);
     let context = device.immediate_context();

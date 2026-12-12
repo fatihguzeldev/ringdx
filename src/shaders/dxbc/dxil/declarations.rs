@@ -120,9 +120,13 @@ pub(super) fn declarations(
                     return Err(invalid());
                 };
                 let (kind, first, count) = (md.number(kind)?, md.number(first)?, md.number(count)?);
-                let last = first
-                    .checked_add(count.checked_sub(1).ok_or_else(invalid)?)
-                    .ok_or_else(invalid)?;
+                let last = if count == u32::MAX {
+                    u32::MAX
+                } else {
+                    first
+                        .checked_add(count.checked_sub(1).ok_or_else(invalid)?)
+                        .ok_or_else(invalid)?
+                };
                 let (opcode, reg, param) = match (class, kind, extra) {
                     (0, 2, [_, component]) if matches!(md.node(*component)?,[_,t] if md.number(*t)?==9) => {
                         (88 | 3 << 11, 0x7000, Some(0x5555))

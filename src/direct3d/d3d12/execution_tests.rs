@@ -1,0 +1,129 @@
+use super::super::{CommandAllocator, Devices, HeapType, Transition};
+use super::*;
+use crate::{
+    dxgi,
+    graphics::{Draw, PixelFormat, RenderError},
+};
+
+#[derive(Default)]
+struct Gpu {
+    copies: Vec<(u64, u32, u64, u32, u32)>,
+    clears: Vec<[f32; 4]>,
+}
+
+impl Renderer for Gpu {
+    fn copy_modern_buffer(
+        &mut self,
+        src: &BufferMemory,
+        from: u32,
+        dst: &BufferMemory,
+        to: u32,
+        n: u32,
+    ) -> std::result::Result<(), RenderError> {
+        self.copies.push((src.id(), from, dst.id(), to, n));
+        Ok(())
+    }
+    fn clear(&mut self, clear: Clear<'_>) -> std::result::Result<(), RenderError> {
+        self.clears.push(clear.color.unwrap());
+        Ok(())
+    }
+    fn draw(&mut self, _: Draw<'_>) -> std::result::Result<(), RenderError> {
+        unreachable!()
+    }
+}
+
+fn setup() -> (Gpu, Device, CommandAllocator) {
+    let gpu = Gpu::default();
+    let adapter = dxgi::Factory::new(vec![dxgi::AdapterDesc::new(1)])
+        .unwrap()
+        .enum_adapter(0)
+        .unwrap();
+    let device = Devices::default().create(1, adapter, &gpu).unwrap();
+    let allocator = device.create_command_allocator(QueueType::Direct).unwrap();
+    (gpu, device, allocator)
+}
+
+#[test]
+fn allocator_exclusivity_and_in_flight_generation_survive_reset() {
+    let (mut gpu, device, allocator) = setup();
+    let mut list = device.create_command_list(1, &allocator).unwrap();
+    assert_eq!(allocator.reset(), Err(Error::FAIL));
+    assert!(device.create_command_list(0, &allocator).is_err());
+    assert!(Group::accept(&device, QueueType::Direct, &[&list]).is_err());
+    let src = device
+        .create_buffer(HeapType::Upload, 32, S::GENERIC_READ)
+        .unwrap();
+    let dst = device
+        .create_buffer(HeapType::Readback, 8, S::COPY_DEST)
+        .unwrap();
+    list.copy_buffer_region(&dst, 2, &src, 11, 5);
+    list.close().unwrap();
+    let old = Group::accept(&device, QueueType::Direct, &[&list]).unwrap();
+    assert!(Group::accept(&device, QueueType::Copy, &[&list]).is_err());
+    allocator.reset().unwrap();
+    assert!(Group::accept(&device, QueueType::Direct, &[&list]).is_err());
+    list.reset(&allocator).unwrap();
+    drop(list);
+    drop(allocator);
+    let expected = (src.memory().id(), 11, dst.memory().id(), 2, 5);
+    drop((src, dst));
+    old.execute(&mut gpu).unwrap();
+    assert_eq!(gpu.copies, [expected]);
+}
+
+#[test]
+fn deferred_error_and_abandoned_recording_release_the_allocator() {
+    let (_, device, allocator) = setup();
+    let mut list = device.create_command_list(0, &allocator).unwrap();
+    let src = device
+        .create_buffer(HeapType::Upload, 32, S::GENERIC_READ)
+        .unwrap();
+    let dst = device
+        .create_buffer(HeapType::Default, 8, S::COMMON)
+        .unwrap();
+    list.copy_buffer_region(&dst, 6, &src, 0, 4);
+    assert_eq!(list.close(), Err(Error::INVALID_ARGUMENT));
+    assert_eq!(list.reset(&allocator), Err(Error::INVALID_ARGUMENT));
+    allocator.reset().unwrap();
+    drop(device.create_command_list(1, &allocator).unwrap());
+    allocator.reset().unwrap();
+    assert!(device.create_command_list(2, &allocator).is_err());
+}
+
+#[test]
+fn one_group_validates_all_lists_before_any_backend_effect_or_state_publication() {
+    let (mut gpu, device, allocator) = setup();
+    let target = device
+        .create_render_target(4, 4, PixelFormat::Abgr8888, S::PRESENT)
+        .unwrap();
+    let buffer = device
+        .create_buffer(HeapType::Default, 8, S::COMMON)
+        .unwrap();
+    let upload = device
+        .create_buffer(HeapType::Upload, 8, S::GENERIC_READ)
+        .unwrap();
+    let readback = device
+        .create_buffer(HeapType::Readback, 8, S::COPY_DEST)
+        .unwrap();
+    let mut first = device.create_command_list(0, &allocator).unwrap();
+    first.transition_texture(&target, S::PRESENT, S::RENDER_TARGET, Transition::Full);
+    first.clear_render_target(&target, [1., 0., 0., 1.]);
+    first.copy_buffer_region(&buffer, 0, &upload, 0, 8);
+    first.close().unwrap();
+    let mut second = device.create_command_list(0, &allocator).unwrap();
+    second.copy_buffer_region(&readback, 0, &buffer, 0, 8);
+    second.close().unwrap();
+    let accept = |lists: &[&CommandList]| Group::accept(&device, QueueType::Direct, lists).unwrap();
+    assert_eq!(
+        accept(&[&first, &second]).execute(&mut gpu),
+        Err(Error::INVALID_ARGUMENT)
+    );
+    assert!(gpu.copies.is_empty() && gpu.clears.is_empty());
+    assert_eq!(target.state(), S::PRESENT);
+    accept(&[&first]).execute(&mut gpu).unwrap();
+    assert_eq!(target.state(), S::RENDER_TARGET);
+    assert_eq!(buffer.state(), S::COMMON);
+    accept(&[&second]).execute(&mut gpu).unwrap();
+    assert_eq!(gpu.clears, [[1., 0., 0., 1.]]);
+    assert_eq!(gpu.copies.len(), 2);
+}

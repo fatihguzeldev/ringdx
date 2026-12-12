@@ -1,0 +1,298 @@
+use super::{
+    Buffer, Device, Error, QueueType, ResourceState, Result, Texture, Transition, state::Tracking,
+    texture::Color,
+};
+use crate::dxgi;
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
+
+struct Allocator {
+    device: dxgi::Device,
+    kind: QueueType,
+    recording: Cell<bool>,
+    generation: Cell<u64>,
+    spare: RefCell<Vec<Command>>,
+}
+
+#[derive(Clone)]
+pub struct CommandAllocator(Rc<Allocator>);
+
+impl Device {
+    pub fn create_command_allocator(&self, kind: QueueType) -> Result<CommandAllocator> {
+        self.check_live()?;
+        Ok(CommandAllocator(Rc::new(Allocator {
+            device: self.dxgi_device().clone(),
+            kind,
+            recording: Cell::new(false),
+            generation: Cell::new(0),
+            spare: RefCell::default(),
+        })))
+    }
+
+    pub fn create_command_list(
+        &self,
+        node_mask: u32,
+        allocator: &CommandAllocator,
+    ) -> Result<CommandList> {
+        self.check_live()?;
+        if node_mask > 1 || !self.dxgi_device().same_device(&allocator.0.device) {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        Ok(CommandList {
+            allocator: allocator.clone(),
+            phase: allocator.begin()?,
+        })
+    }
+}
+
+impl CommandAllocator {
+    pub fn kind(&self) -> QueueType {
+        self.0.kind
+    }
+
+    pub fn reset(&self) -> Result<()> {
+        self.0.device.check_live()?;
+        if self.0.recording.get() {
+            return Err(Error::FAIL);
+        }
+        self.0
+            .generation
+            .set(self.0.generation.get().checked_add(1).ok_or(Error::FAIL)?);
+        Ok(())
+    }
+
+    fn begin(&self) -> Result<Phase> {
+        if self.0.recording.replace(true) {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        Ok(Phase::Recording(self.0.spare.take(), None))
+    }
+
+    fn recycle(&self, commands: &mut Vec<Command>) {
+        commands.clear();
+        let mut spare = self.0.spare.borrow_mut();
+        if commands.capacity() > spare.capacity() {
+            *spare = std::mem::take(commands);
+        }
+    }
+}
+
+pub(super) enum Resource {
+    Buffer(Buffer),
+    Color(Rc<Color>),
+}
+
+impl Resource {
+    pub(super) fn tracking(&self) -> &Tracking {
+        match self {
+            Self::Buffer(b) => b.tracking(),
+            Self::Color(c) => &c.tracking,
+        }
+    }
+
+    fn device(&self) -> &dxgi::Device {
+        match self {
+            Self::Buffer(b) => b.device(),
+            Self::Color(c) => &c.device,
+        }
+    }
+}
+
+pub(super) enum Command {
+    Barrier(Resource, ResourceState, ResourceState, Transition),
+    Copy {
+        source: Buffer,
+        source_offset: u32,
+        destination: Buffer,
+        destination_offset: u32,
+        size: u32,
+    },
+    Clear(Rc<Color>, [f32; 4]),
+}
+
+/// A sealed stream survives allocator and list resets until its last queue use retires.
+pub(super) struct Stream {
+    allocator: CommandAllocator,
+    generation: u64,
+    pub commands: Vec<Command>,
+}
+
+impl Drop for Stream {
+    fn drop(&mut self) {
+        self.allocator.recycle(&mut self.commands);
+    }
+}
+
+enum Phase {
+    Recording(Vec<Command>, Option<Error>),
+    Closed(Rc<Stream>),
+    Failed(Error),
+}
+
+pub struct CommandList {
+    allocator: CommandAllocator,
+    phase: Phase,
+}
+
+impl Drop for CommandList {
+    fn drop(&mut self) {
+        if let Phase::Recording(commands, _) = &mut self.phase {
+            self.allocator.0.recording.set(false);
+            self.allocator.recycle(commands);
+        }
+    }
+}
+
+impl CommandList {
+    pub fn kind(&self) -> QueueType {
+        self.allocator.kind()
+    }
+
+    pub(super) fn device(&self) -> &dxgi::Device {
+        &self.allocator.0.device
+    }
+
+    pub fn close(&mut self) -> Result<()> {
+        self.device().check_live()?;
+        let Phase::Recording(commands, error) = &mut self.phase else {
+            return Err(Error::FAIL);
+        };
+        self.allocator.0.recording.set(false);
+        if let Some(error) = *error {
+            self.allocator.recycle(commands);
+            self.phase = Phase::Failed(error);
+            return Err(error);
+        }
+        self.phase = Phase::Closed(Rc::new(Stream {
+            allocator: self.allocator.clone(),
+            generation: self.allocator.0.generation.get(),
+            commands: std::mem::take(commands),
+        }));
+        Ok(())
+    }
+
+    pub fn reset(&mut self, allocator: &CommandAllocator) -> Result<()> {
+        self.device().check_live()?;
+        match self.phase {
+            Phase::Failed(error) => return Err(error),
+            Phase::Recording(..) => return Err(Error::FAIL),
+            Phase::Closed(_) => {}
+        }
+        if !self.device().same_device(&allocator.0.device) || self.kind() != allocator.kind() {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        self.phase = allocator.begin()?;
+        self.allocator = allocator.clone();
+        Ok(())
+    }
+
+    pub(super) fn stream(&self, device: &dxgi::Device, kind: QueueType) -> Result<Rc<Stream>> {
+        if let Phase::Closed(stream) = &self.phase
+            && self.kind() == kind
+            && self.device().same_device(device)
+            && stream.generation == self.allocator.0.generation.get()
+        {
+            Ok(stream.clone())
+        } else {
+            Err(Error::INVALID_ARGUMENT)
+        }
+    }
+
+    // D3D12's void record calls defer the first validation failure to Close.
+    pub(super) fn record(&mut self, command: Result<Command>) {
+        if let Phase::Recording(commands, error @ None) = &mut self.phase {
+            match command {
+                Err(e) => *error = Some(e),
+                Ok(command) => {
+                    if commands.try_reserve(1).is_err() {
+                        *error = Some(Error::OUT_OF_MEMORY);
+                    } else {
+                        commands.push(command);
+                    }
+                }
+            }
+        }
+    }
+
+    fn barrier(
+        &mut self,
+        resource: Resource,
+        before: ResourceState,
+        after: ResourceState,
+        transition: Transition,
+    ) {
+        let valid = before != after
+            && resource.device().same_device(self.device())
+            && [before, after]
+                .into_iter()
+                .all(|s| resource.tracking().allows(s) && s.valid_on(self.kind()));
+        self.record(if valid {
+            Ok(Command::Barrier(resource, before, after, transition))
+        } else {
+            Err(Error::INVALID_ARGUMENT)
+        });
+    }
+
+    pub fn transition_buffer(
+        &mut self,
+        buffer: &Buffer,
+        before: ResourceState,
+        after: ResourceState,
+        transition: Transition,
+    ) {
+        self.barrier(Resource::Buffer(buffer.clone()), before, after, transition);
+    }
+
+    pub fn transition_texture(
+        &mut self,
+        texture: &Texture,
+        before: ResourceState,
+        after: ResourceState,
+        transition: Transition,
+    ) {
+        self.barrier(
+            Resource::Color(texture.color.clone()),
+            before,
+            after,
+            transition,
+        );
+    }
+
+    pub fn copy_buffer_region(
+        &mut self,
+        destination: &Buffer,
+        destination_offset: u32,
+        source: &Buffer,
+        source_offset: u32,
+        size: u32,
+    ) {
+        self.record((|| {
+            if self.kind() == QueueType::Bundle
+                || !self.device().same_device(source.device())
+                || !self.device().same_device(destination.device())
+                || destination.same_object(source)
+            {
+                return Err(Error::INVALID_ARGUMENT);
+            }
+            Ok(Command::Copy {
+                source: source.clone(),
+                source_offset: source.offset(source_offset, size)?,
+                destination: destination.clone(),
+                destination_offset: destination.offset(destination_offset, size)?,
+                size,
+            })
+        })());
+    }
+
+    pub fn clear_render_target(&mut self, target: &Texture, color: [f32; 4]) {
+        self.record(
+            if self.kind() == QueueType::Direct && self.device().same_device(&target.color.device) {
+                Ok(Command::Clear(target.color.clone(), color))
+            } else {
+                Err(Error::INVALID_ARGUMENT)
+            },
+        );
+    }
+}

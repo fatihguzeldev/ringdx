@@ -8,6 +8,7 @@ use crate::{
 #[derive(Default)]
 struct Gpu {
     events: Vec<&'static str>,
+    layers: Vec<(u64, u64)>,
 }
 
 type RenderResult = std::result::Result<(), RenderError>;
@@ -24,6 +25,7 @@ impl Renderer for Gpu {
     fn modern_texture_support(&self, format: PixelFormat) -> TextureSupport {
         TextureSupport {
             texture_2d: true,
+            mip: true,
             sample_count_four: true,
             render_target: !format.is_depth(),
             blendable: !format.is_depth(),
@@ -54,6 +56,17 @@ impl Renderer for Gpu {
     }
 
     fn draw_modern(&mut self, draw: &crate::graphics::modern::Draw<'_>) -> RenderResult {
+        if draw.render_layers.layer_count() != 0 {
+            assert_eq!(draw.depth_read_only.bits(), 3);
+            for i in 0..draw.render_layers.layer_count() {
+                let view = draw.render_layers.select(i);
+                let color = view.targets[0].unwrap();
+                let depth = view.depth.unwrap();
+                assert_eq!((color.width(), depth.height()), (4, 4));
+                self.layers.push((color.id(), depth.id()));
+            }
+            return Ok(());
+        }
         if let Some(geometry) = draw.geometry {
             assert!(draw.tessellation.is_some());
             assert_eq!(draw.streams.iter().flatten().count(), 2);
@@ -177,7 +190,7 @@ fn format_roles_follow_the_input_layout_and_committed_texture_path() {
     for code in [29, 91, 93] {
         assert_eq!(d.format_support(code).unwrap()[0] & 2, 0);
     }
-    assert_eq!(d.format_support(28).unwrap()[0] & 0x10f0, 0x20);
+    assert_eq!(d.format_support(28).unwrap()[0] & 0xf0, 0x20);
     for code in [71, 103] {
         assert_eq!(d.format_support(code).unwrap(), [0, 0]);
         assert_eq!(d.multisample_quality_levels(code, 1, 0).unwrap(), 0);
@@ -360,6 +373,91 @@ fn tessellated_geometry_capture_preserves_adjacent_gpu_words_without_rasterizing
                     "store count"
                 ]
             );
+        }
+    }
+}
+
+#[test]
+fn selected_render_layers_validate_each_plane_before_a_read_only_depth_draw() {
+    use crate::{
+        direct3d::d3d12::{HeapType, texture::layout::Layout},
+        graphics::{
+            modern::{VertexAttribute, VertexFormat},
+            programmable::Assembly,
+        },
+        test_dxbc as dxbc,
+    };
+    for bad_layer in [false, true] {
+        let (mut gpu, d, mut list) = setup();
+        let layout = Layout {
+            dimension: 3,
+            width: 8,
+            height: 8,
+            mips: 2,
+            layers: 3,
+            format: 28,
+        };
+        let colors = d
+            .create_texture_layout(layout, 1, 1, S::RENDER_TARGET)
+            .unwrap();
+        let depth = d
+            .create_texture_layout(
+                Layout {
+                    format: 45,
+                    ..layout
+                },
+                1,
+                2,
+                S::DEPTH_READ,
+            )
+            .unwrap();
+        assert!(colors.attachment_range(2, 0, 1, 0).is_err());
+        assert!(colors.attachment_range(1, 2, 2, 0).is_err());
+        assert!(colors.attachment_range(1, 1, 2, 1).is_err());
+        let layer_ids = [3, 5].map(|n| {
+            (
+                colors.subresource(n).unwrap().color.image.id(),
+                depth.subresource(n).unwrap().color.image.id(),
+            )
+        });
+        let pso = d
+            .create_graphics_pipeline(
+                &dxbc::position_only_vertex_shader(),
+                &dxbc::color_target_pixel_shader([1.; 4]),
+                Assembly::Triangles,
+                &[VertexAttribute {
+                    location: 0,
+                    format: VertexFormat::Float4,
+                    offset: 0,
+                }],
+            )
+            .unwrap();
+        let vb = d
+            .create_buffer(HeapType::Upload, 48, S::GENERIC_READ)
+            .unwrap();
+        let selected = |t: &crate::direct3d::d3d12::Texture, flags| {
+            t.attachment(t.attachment_range(1, 1, u32::MAX, flags).unwrap())
+                .unwrap()
+        };
+        list.set_attachments(vec![selected(&colors, 0)], Some(selected(&depth, 3)));
+        list.set_graphics_pipeline(&pso);
+        list.set_vertex_buffer(&vb, 0, 16);
+        list.transition_texture(
+            &depth.subresource(if bad_layer { 5 } else { 1 }).unwrap(),
+            S::DEPTH_READ,
+            S::DEPTH_WRITE,
+            Transition::Full,
+        );
+        list.draw_instanced(0..3, 0..1);
+        list.close().unwrap();
+        let group = Group::accept(&d, QueueType::Direct, 1, &[&list]).unwrap();
+        drop((list, colors, depth, vb));
+        if bad_layer {
+            assert_eq!(group.execute(&mut gpu), Err(Error::INVALID_ARGUMENT));
+            assert!(gpu.layers.is_empty());
+        } else {
+            group.execute(&mut gpu).unwrap();
+            assert_eq!(gpu.layers, layer_ids);
         }
     }
 }

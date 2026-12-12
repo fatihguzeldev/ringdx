@@ -146,42 +146,43 @@ impl Timeline {
         Ok(())
     }
 
-    fn register(&self, threshold: u64, watch: Watch) -> Result<Option<Key>> {
+    pub fn subscribe(&self, threshold: u64, event: Event) -> Result<()> {
         let mut state = self.0.state.lock().unwrap();
         self.check()?;
         if state.value >= threshold {
             drop(state);
-            watch.finish(false);
-            return Ok(None);
+            event();
+        } else {
+            state.register(threshold, Watch::Guest(event))?;
         }
-        state.sequence = state
-            .sequence
-            .checked_add(1)
-            .ok_or(FenceError::OUT_OF_MEMORY)?;
-        let key = (threshold, state.sequence);
-        state.watchers.insert(key, watch);
-        Ok(Some(key))
-    }
-
-    pub fn subscribe(&self, threshold: u64, event: Event) -> Result<()> {
-        self.register(threshold, Watch::Guest(event)).map(|_| ())
+        Ok(())
     }
 
     pub fn wait(&self, threshold: u64) -> Result<FenceWait> {
-        {
-            let state = self.0.state.lock().unwrap();
-            self.check()?;
-            if state.value >= threshold {
-                return Ok(FenceWait(None));
-            }
+        let mut state = self.0.state.lock().unwrap();
+        self.check()?;
+        if state.value >= threshold {
+            return Ok(FenceWait(None));
         }
         let receipt = Arc::new(Receipt::default());
-        let key = self.register(threshold, Watch::Wait(receipt.clone()))?;
+        let key = state.register(threshold, Watch::Wait(receipt.clone()))?;
         Ok(FenceWait(Some(Pending {
             timeline: self.clone(),
             key,
             receipt,
         })))
+    }
+}
+
+impl State {
+    fn register(&mut self, threshold: u64, watch: Watch) -> Result<Key> {
+        self.sequence = self
+            .sequence
+            .checked_add(1)
+            .ok_or(FenceError::OUT_OF_MEMORY)?;
+        let key = (threshold, self.sequence);
+        self.watchers.insert(key, watch);
+        Ok(key)
     }
 }
 
@@ -195,7 +196,7 @@ struct Receipt {
 pub struct FenceWait(Option<Pending>);
 struct Pending {
     timeline: Timeline,
-    key: Option<Key>,
+    key: Key,
     receipt: Arc<Receipt>,
 }
 
@@ -236,10 +237,14 @@ impl FenceWait {
 
 impl Drop for Pending {
     fn drop(&mut self) {
-        if let Some(key) = self.key
-            && !self.receipt.ready.is_complete()
-        {
-            self.timeline.0.state.lock().unwrap().watchers.remove(&key);
+        if !self.receipt.ready.is_complete() {
+            self.timeline
+                .0
+                .state
+                .lock()
+                .unwrap()
+                .watchers
+                .remove(&self.key);
         }
     }
 }

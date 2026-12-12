@@ -1,0 +1,208 @@
+use super::{Color, Error, Result, Texture};
+use crate::shaders::dxbc::TextureDimension as Dim;
+use std::rc::Rc;
+
+#[derive(Clone, Copy)]
+pub(crate) struct SampleRange {
+    pub dimension: Dim,
+    pub mip: u32,
+    pub levels: u32,
+    pub layer: u32,
+    pub layers: u32,
+    pub min_lod: f32,
+}
+
+impl Texture {
+    pub(crate) fn full_range(&self) -> SampleRange {
+        let shape = self.layout();
+        let dimension = match (shape.dimension, self.sample_count() > 1, shape.layers > 1) {
+            (2, _, false) => Dim::D1,
+            (2, _, true) => Dim::D1Array,
+            (4, _, _) => Dim::D3,
+            (_, true, true) => Dim::D2MsArray,
+            (_, true, false) => Dim::D2Ms,
+            (_, false, true) => Dim::D2Array,
+            (_, false, false) => Dim::D2,
+        };
+        SampleRange {
+            dimension,
+            mip: 0,
+            levels: shape.mips,
+            layer: 0,
+            layers: shape.layers,
+            min_lod: 0.,
+        }
+    }
+
+    pub(crate) fn sample_range(&self, mut range: SampleRange) -> Result<SampleRange> {
+        let shape = self.layout();
+        let cube = matches!(range.dimension, Dim::Cube | Dim::CubeArray);
+        let base = self.full_range();
+        if range.mip >= shape.mips
+            || !range.min_lod.is_finite()
+            || range.min_lod < 0.
+            || !(range.dimension == base.dimension
+                || matches!(
+                    (base.dimension, range.dimension),
+                    (Dim::D1, Dim::D1Array) | (Dim::D2, Dim::D2Array) | (Dim::D2Ms, Dim::D2MsArray)
+                )
+                || cube
+                    && base.dimension == Dim::D2Array
+                    && shape.width == shape.height
+                    && range.layers.is_multiple_of(6)
+                    && range.layer.is_multiple_of(6))
+        {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        if range.dimension == Dim::D3 {
+            range.layers = shape.depth(range.mip);
+        }
+        if range.levels == u32::MAX {
+            range.levels = shape.mips - range.mip
+        }
+        if range.levels == 0
+            || range.layers == 0
+            || range.levels > shape.mips - range.mip
+            || range
+                .layer
+                .checked_add(range.layers)
+                .is_none_or(|v| v > shape.depth(range.mip))
+        {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        Ok(range)
+    }
+
+    pub(in crate::direct3d::d3d12) fn sample_planes(
+        &self,
+        view: SampleRange,
+    ) -> Result<Rc<[Rc<Color>]>> {
+        let shape = self.layout();
+        let mut planes = Vec::new();
+        for mip in view.mip..view.mip + view.levels {
+            if shape.dimension == 4 {
+                for z in 0..shape.depth(mip) {
+                    planes.push(self.slice(mip, z)?.color);
+                }
+            } else {
+                for layer in view.layer..view.layer + view.layers {
+                    planes.push(self.subresource(mip + shape.mips * layer)?.color);
+                }
+            }
+        }
+        Ok(planes.into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        direct3d::d3d12::{
+            Devices, ResourceState as S, state::GroupStates, texture::layout::Layout,
+        },
+        dxgi,
+        graphics::{Clear, Draw, PixelFormat, RenderError, Renderer, modern::TextureSupport},
+    };
+    struct Gpu;
+    impl Renderer for Gpu {
+        fn draw(&mut self, _: Draw<'_>) -> std::result::Result<(), RenderError> {
+            unreachable!()
+        }
+        fn clear(&mut self, _: Clear<'_>) -> std::result::Result<(), RenderError> {
+            unreachable!()
+        }
+        fn modern_texture_support(&self, _: PixelFormat) -> TextureSupport {
+            TextureSupport {
+                texture_2d: true,
+                texture_3d: true,
+                texture_cube: true,
+                mip: true,
+                ..Default::default()
+            }
+        }
+    }
+
+    #[test]
+    fn array_addressing_is_layer_major_and_shader_planes_are_mip_major() {
+        let adapter = dxgi::Factory::new(vec![dxgi::AdapterDesc::new(1)])
+            .unwrap()
+            .enum_adapter(0)
+            .unwrap();
+        let d = Devices::default().create(1, adapter, &Gpu).unwrap();
+        let shape = Layout {
+            dimension: 3,
+            width: 8,
+            height: 8,
+            mips: 0,
+            layers: 6,
+            format: 28,
+        };
+        let t = d.create_texture_layout(shape, 1, 0, S::COMMON).unwrap();
+        assert_eq!(t.subresource_count(), 24);
+        let view = t
+            .sample_range(SampleRange {
+                dimension: Dim::Cube,
+                mip: 2,
+                levels: u32::MAX,
+                ..t.full_range()
+            })
+            .unwrap();
+        let planes = t.sample_planes(view).unwrap();
+        assert_eq!(planes.len(), 12);
+        for (n, plane) in planes.iter().enumerate() {
+            let index = (n % 6) * 4 + 2 + n / 6;
+            assert!(Rc::ptr_eq(
+                plane,
+                &t.subresource(index as u32).unwrap().color
+            ));
+            assert_eq!(plane.image.width(), if n < 6 { 2 } else { 1 });
+        }
+        for invalid in [
+            SampleRange { layer: 1, ..view },
+            SampleRange { layers: 5, ..view },
+            SampleRange { levels: 3, ..view },
+        ] {
+            assert!(t.sample_range(invalid).is_err());
+        }
+        assert!(t.subresource(24).is_err());
+        let weak = t.weak();
+        drop(t);
+        assert!(weak.upgrade().is_err());
+        assert_eq!(planes[0].image.width(), 2);
+    }
+
+    #[test]
+    fn volume_slices_share_barriers_only_inside_the_same_mip() {
+        let adapter = dxgi::Factory::new(vec![dxgi::AdapterDesc::new(1)])
+            .unwrap()
+            .enum_adapter(0)
+            .unwrap();
+        let d = Devices::default().create(1, adapter, &Gpu).unwrap();
+        let t = d
+            .create_texture_layout(
+                Layout {
+                    dimension: 4,
+                    width: 8,
+                    height: 8,
+                    mips: 0,
+                    layers: 4,
+                    format: 28,
+                },
+                1,
+                0,
+                S::COMMON,
+            )
+            .unwrap();
+        let a = t.slice(0, 0).unwrap();
+        let b = t.slice(0, 3).unwrap();
+        let c = t.slice(1, 1).unwrap();
+        assert_ne!(a.color.image.id(), b.color.image.id());
+        assert!(t.slice(1, 2).is_err());
+        let mut states = GroupStates::default();
+        states.access(&a.color.tracking, S::COPY_DEST).unwrap();
+        assert!(states.access(&b.color.tracking, S::COPY_SOURCE).is_err());
+        states.access(&c.color.tracking, S::COPY_SOURCE).unwrap();
+        assert_eq!(t.sample_planes(t.full_range()).unwrap().len(), 8);
+    }
+}

@@ -98,22 +98,69 @@ impl Process {
         {
             return Err(Error::INVALID_ARGUMENT);
         }
-        match dimension {
-            4 if word(start) == 0
-                && if write {
-                    word(start + 4) == 0
-                } else {
-                    matches!(word(start + 4), 1 | u32::MAX)
-                        && word(start + 8) == 0
-                        && word(start + 12) == 0
-                } => {}
-            6 if !write => {}
+        if write {
+            if dimension != 4 || word(start + 4) != 0 {
+                return Err(Error::UNSUPPORTED);
+            }
+            let selected = texture
+                .map(|t| {
+                    if t.full_range().dimension != crate::shaders::dxbc::TextureDimension::D2 {
+                        return Err(api::Error::UNSUPPORTED);
+                    }
+                    t.subresource(word(start))
+                })
+                .transpose()?;
+            return Ok(Descriptor::texture(selected.as_ref(), true)?);
+        }
+        use crate::shaders::dxbc::TextureDimension as Dim;
+        let dimension = match dimension {
+            2 => Dim::D1,
+            3 => Dim::D1Array,
+            4 => Dim::D2,
+            5 => Dim::D2Array,
+            6 => Dim::D2Ms,
+            7 => Dim::D2MsArray,
+            8 => Dim::D3,
+            9 => Dim::Cube,
+            10 => Dim::CubeArray,
             _ => return Err(Error::UNSUPPORTED),
-        }
-        if texture.is_some_and(|t| (t.sample_count() > 1) != (dimension == 6)) {
-            return Err(Error::INVALID_ARGUMENT);
-        }
-        Ok(Descriptor::texture(texture, write)?)
+        };
+        let (layer, layers, min_lod) = match dimension {
+            Dim::D1 | Dim::D3 => (0, 1, word(24)),
+            Dim::D2 if word(24) == 0 => (0, 1, word(28)),
+            Dim::D1Array => (word(24), word(28), word(32)),
+            Dim::D2Array if word(32) == 0 => (
+                word(24),
+                word(28),
+                u32::from_le_bytes(memory::read(
+                    h,
+                    address.checked_add(36).ok_or(Error::INVALID_ARGUMENT)?,
+                )?),
+            ),
+            Dim::D2Ms => (0, 1, 0),
+            Dim::D2MsArray => (word(16), word(20), 0),
+            Dim::Cube => (0, 6, word(24)),
+            Dim::CubeArray => (
+                word(24),
+                word(28).checked_mul(6).ok_or(Error::INVALID_ARGUMENT)?,
+                word(32),
+            ),
+            _ => return Err(Error::UNSUPPORTED),
+        };
+        let (mip, levels) = if dimension.is_multisampled() {
+            (0, 1)
+        } else {
+            (word(16), word(20))
+        };
+        let range = api::texture::SampleRange {
+            dimension,
+            mip,
+            levels,
+            layer,
+            layers,
+            min_lod: f32::from_bits(min_lod),
+        };
+        Ok(Descriptor::texture_view(texture, false, Some(range))?)
     }
 
     pub(in crate::direct3d11::abi::d3d12) fn bind_tables12(

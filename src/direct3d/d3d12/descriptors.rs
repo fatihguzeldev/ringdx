@@ -29,6 +29,7 @@ enum Register {
 enum Retained {
     Buffer(Buffer, Range<u32>),
     Texture(Rc<Color>),
+    Sampled(Rc<[Rc<Color>]>),
 }
 
 #[derive(Clone, Default)]
@@ -70,6 +71,11 @@ impl Bindings {
                     states.access_buffer_range(buffer, usage, range.clone())?
                 }
                 Retained::Texture(color) => states.access(&color.tracking, usage)?,
+                Retained::Sampled(planes) => {
+                    for plane in planes.iter() {
+                        states.access(&plane.tracking, usage)?
+                    }
+                }
             }
         }
         Ok(())
@@ -518,43 +524,46 @@ impl ShaderTable {
     }
 
     pub fn write_texture_srv(&self, slot: u32, texture: Option<&Texture>) -> Result<()> {
+        self.write_sampled_view(slot, texture.map(|t| (t, t.full_range())))
+    }
+
+    pub(super) fn write_sampled_view(
+        &self,
+        slot: u32,
+        texture: Option<(&Texture, super::texture::SampleRange)>,
+    ) -> Result<()> {
         self.0.device.check_live()?;
         let (stage, textures, _) = self.0.shader.sampled();
         let declared = textures
             .iter()
             .find(|v| v.stage == stage && v.slot == slot)
             .ok_or(Error::INVALID_ARGUMENT)?;
-        let view = if let Some(texture) = texture {
-            if !self.0.device.same_device(&texture.color.device)
-                || texture
-                    .lease
-                    .as_ref()
-                    .is_some_and(|lease| !lease.shader_input())
+        let (view, retain) = if let Some((t, range)) = texture {
+            if !self.0.device.same_device(&t.color.device)
+                || t.lease.as_ref().is_some_and(|b| !b.shader_input())
+                || t.flags() & 8 != 0
             {
                 return Err(Error::INVALID_ARGUMENT);
             }
-            if texture.flags() & 8 != 0 {
-                return Err(Error::INVALID_ARGUMENT);
-            }
-            check_texture(declared, texture)?;
-            Some(TextureView {
-                levels: Rc::from([texture.color.image.clone()]),
+            let range = t.sample_range(range)?;
+            check_texture(declared, t, range.dimension)?;
+            let planes = t.sample_planes(range)?;
+            let view = TextureView {
+                levels: planes.iter().map(|p| p.image.clone()).collect(),
                 aspect: TextureAspect::Color,
-                dimension: declared.dimension,
-                depth_or_array_layers: 1,
-                srgb: texture.format().is_srgb(),
-                resource_min_lod: 0.,
+                dimension: range.dimension,
+                depth_or_array_layers: range.layers,
+                srgb: t.format().is_srgb(),
+                resource_min_lod: (range.min_lod - range.mip as f32).max(0.),
                 sample_pattern: Default::default(),
-            })
+            };
+            (Some(view), Some(Retained::Sampled(planes)))
         } else {
-            None
+            (None, None)
         };
-        self.update(
-            Register::Resource,
-            slot,
-            texture.map(|t| Retained::Texture(t.color.clone())),
-            |views| set(&mut views.textures, slot, view),
-        )
+        self.update(Register::Resource, slot, retain, |views| {
+            set(&mut views.textures, slot, view)
+        })
     }
 
     pub fn write_texture_uav(&self, slot: u32, texture: Option<&Texture>) -> Result<()> {
@@ -640,12 +649,11 @@ fn component(format: PixelFormat) -> ComponentType {
     }
 }
 
-fn check_texture(declared: &TextureUse, texture: &Texture) -> Result<()> {
-    let dimension = if texture.sample_count() > 1 {
-        TextureDimension::D2Ms
-    } else {
-        TextureDimension::D2
-    };
+fn check_texture(
+    declared: &TextureUse,
+    texture: &Texture,
+    dimension: TextureDimension,
+) -> Result<()> {
     if texture.format().is_depth()
         || declared.dimension != dimension
         || declared.component != component(texture.format())

@@ -32,12 +32,15 @@ impl Device {
         let t = self.texture_support(pixel);
         // D3D12_FORMAT_SUPPORT1 and SUPPORT2 are separate masks. Never copy
         // CPU lock, autogen or other D3D11-only bits into them.
-        // The current committed texture path admits one two-dimensional mip.
         if !t.texture_2d {
             return Ok([roles, 0]);
         }
         for (available, flag) in [
+            (t.texture_1d, 0x10),
             (t.texture_2d, 0x20),
+            (t.texture_3d && !pixel.is_depth(), 0x40),
+            (t.texture_cube && !pixel.is_depth(), 0x80),
+            (t.mip, 0x1000),
             (t.shader_load, 0x100),
             (t.shader_sample, 0x200),
             (t.render_target, 0x4000),

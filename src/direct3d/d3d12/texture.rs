@@ -1,3 +1,5 @@
+mod view;
+pub(crate) use view::SampleRange;
 mod array;
 pub(super) use array::WeakTexture;
 pub(crate) mod layout;

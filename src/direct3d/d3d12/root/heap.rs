@@ -1,8 +1,9 @@
 //! D3D12 descriptors do not own the referenced resource. A recorded table
 //! identifies a heap generation. Submission retains only its consumed views.
 use super::super::{
-    Buffer, Error, HeapType, Result, ShaderTable, Texture, resources::WeakBuffer,
-    texture::WeakTexture,
+    Buffer, Error, HeapType, Result, ShaderTable, Texture,
+    resources::WeakBuffer,
+    texture::{SampleRange, WeakTexture},
 };
 use super::{File, Region};
 use crate::graphics::{TypedFormat, modern::SamplerBinding};
@@ -32,6 +33,7 @@ enum View {
     Texture {
         write: bool,
         resource: Option<WeakTexture>,
+        range: Option<SampleRange>,
     },
     Sampler(SamplerBinding),
 }
@@ -104,6 +106,13 @@ impl Descriptor {
     }
 
     pub(crate) fn texture(resource: Option<&Texture>, write: bool) -> Result<Self> {
+        Self::texture_view(resource, write, None)
+    }
+    pub(crate) fn texture_view(
+        resource: Option<&Texture>,
+        write: bool,
+        range: Option<SampleRange>,
+    ) -> Result<Self> {
         if resource.is_some_and(|t| {
             if write {
                 t.flags() & 4 == 0
@@ -116,6 +125,9 @@ impl Descriptor {
         Ok(Self(View::Texture {
             write,
             resource: resource.map(Texture::weak),
+            range: resource
+                .map(|t| t.sample_range(range.unwrap_or_else(|| t.full_range())))
+                .transpose()?,
         }))
     }
 
@@ -142,12 +154,16 @@ impl Descriptor {
                 )
             }
             View::Sampler(s) => table.write_sampler(slot, Some(*s)),
-            View::Texture { write, resource } => {
+            View::Texture {
+                write,
+                resource,
+                range,
+            } => {
                 let texture = resource.as_ref().map(WeakTexture::upgrade).transpose()?;
                 if *write {
                     table.write_texture_uav(slot, texture.as_ref())
                 } else {
-                    table.write_texture_srv(slot, texture.as_ref())
+                    table.write_sampled_view(slot, texture.as_ref().zip(*range))
                 }
             }
             View::Buffer {

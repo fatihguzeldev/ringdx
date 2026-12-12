@@ -1323,3 +1323,164 @@ fn factory8_publishes_only_compatible_colors_and_preserves_older_descriptor_size
         assert_eq!(memory::at_u32(&guest.memory, 128), 0);
     }
 }
+
+#[test]
+fn guest_queue_chains_preserve_device_buffer_identity_and_present_affinity() {
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let (mut host, mut renderer) = (Guest::new(width), WindowBackend::default());
+        let factory = factory();
+        let mut process = Process::new(factory.clone());
+        let factory_slot = host.base + 8;
+        process
+            .output(
+                &mut host,
+                factory_slot,
+                Object::Factory(factory),
+                Interface::DxgiFactory8,
+            )
+            .unwrap();
+        let factory = address(&host, 8);
+        let device_slot = host.base + 16;
+        process
+            .bind_d3d12_device(&mut host, &renderer, 0, device_slot)
+            .unwrap();
+        let dev = address(&host, 16);
+        let queue_iid = host.store(288, &Interface::CommandQueue12.iid());
+        for (offset, kind) in [(24, 0), (32, 0), (40, 3)] {
+            let dst = host.base + offset;
+            let queue_desc = store_words(&mut host, 320, [kind, 0, 0, 0]);
+            ready(process.invoke(
+                &mut host,
+                &mut renderer,
+                dev,
+                8,
+                &[queue_desc, queue_iid, dst],
+            ))
+            .unwrap();
+        }
+        let [q1, q2, bad] = [24, 32, 40].map(|offset| address(&host, offset));
+        let desc = store_words(&mut host, 64, [4, 4, 28, 0, 1, 0, 0x20, 2, 0, 3, 3, 0, 0]);
+        let out = host.base + 120;
+        for wrong in [dev, bad] {
+            assert_eq!(
+                ready(process.invoke(
+                    &mut host,
+                    &mut renderer,
+                    factory,
+                    34,
+                    &[wrong, desc, 0, out]
+                )),
+                Err(Error::INVALID_CALL)
+            );
+        }
+        ready(process.invoke(&mut host, &mut renderer, factory, 34, &[q1, desc, 0, out])).unwrap();
+        let chain = address(&host, 120);
+        let device_iid = host.store(128, &Interface::Device12.iid());
+        let resource_iid = host.store(144, &Interface::Resource12.iid());
+        ready(process.invoke(&mut host, &mut renderer, chain, 7, &[device_iid, out])).unwrap();
+        assert_eq!(address(&host, 120), dev);
+        let get_buffer =
+            |process: &mut Process, host: &mut Guest, renderer: &mut WindowBackend, index| {
+                ready(process.invoke(host, renderer, chain, 9, &[index, resource_iid, out]))
+                    .unwrap();
+                address(host, 120)
+            };
+        let buffer = get_buffer(&mut process, &mut host, &mut renderer, 0);
+        assert_eq!(
+            buffer,
+            get_buffer(&mut process, &mut host, &mut renderer, 0)
+        );
+        let masks = store_words(&mut host, 160, [0, 1, 0]);
+        let queues = host.base + 176;
+        let write = |host: &mut Guest, index: usize, q: u64| {
+            let size = memory::pointer_bytes(host);
+            host.store(176 + index * size, &q.to_le_bytes()[..size]);
+        };
+        for (index, q) in [q1, q2, q1].into_iter().enumerate() {
+            write(&mut host, index, q);
+        }
+        let resize = [3, 8, 8, 0, 0, masks, queues];
+        assert_eq!(
+            ready(process.invoke(&mut host, &mut renderer, chain, 39, &resize)),
+            Err(Error::INVALID_CALL)
+        );
+        for refs in [1, 0] {
+            assert_eq!(
+                ready(process.invoke(&mut host, &mut renderer, buffer, 2, &[])),
+                Ok(refs)
+            );
+        }
+        write(&mut host, 1, bad);
+        assert_eq!(
+            ready(process.invoke(&mut host, &mut renderer, chain, 39, &resize)),
+            Err(Error::INVALID_CALL)
+        );
+        let original = get_buffer(&mut process, &mut host, &mut renderer, 0);
+        assert_eq!(original, buffer);
+        ready(process.invoke(&mut host, &mut renderer, original, 2, &[])).unwrap();
+        write(&mut host, 1, q2);
+        let call = frame(&mut host, 512, &[chain, 3, 8, 8, 0, 0, masks, queues], None);
+        assert_eq!(
+            ready(process.invoke_frame(&mut host, &mut renderer, 39, call))
+                .unwrap()
+                .value,
+            ReturnValue::HResult(0)
+        );
+        let next = get_buffer(&mut process, &mut host, &mut renderer, 0);
+        assert_ne!(next, buffer);
+        ready(process.invoke(&mut host, &mut renderer, next, 2, &[])).unwrap();
+        ready(process.invoke(&mut host, &mut renderer, chain, 8, &[0, 0])).unwrap();
+        assert_eq!(
+            ready(process.invoke(&mut host, &mut renderer, chain, 36, &[])),
+            Ok(1)
+        );
+        let fence_iid = host.store(240, &Interface::Fence12.iid());
+        ready(process.invoke(&mut host, &mut renderer, dev, 36, &[0, 0, fence_iid, out])).unwrap();
+        let gate = address(&host, 120);
+        ready(process.invoke(&mut host, &mut renderer, q2, 15, &[gate, 1])).unwrap();
+        assert_eq!(
+            ready(process.invoke(
+                &mut host,
+                &mut renderer,
+                chain,
+                8,
+                &[0, dxgi::PRESENT_DO_NOT_WAIT.into()]
+            )),
+            Err(Error::WAS_STILL_DRAWING)
+        );
+        ready(process.invoke(&mut host, &mut renderer, q1, 14, &[gate, 1])).unwrap();
+        ready(process.invoke(&mut host, &mut renderer, chain, 8, &[0, 0])).unwrap();
+        assert_eq!(
+            ready(process.invoke(&mut host, &mut renderer, chain, 36, &[])),
+            Ok(2)
+        );
+        host.store(168, &2u32.to_le_bytes());
+        assert_eq!(
+            ready(process.invoke(
+                &mut host,
+                &mut renderer,
+                chain,
+                43,
+                &[0, 8, 8, 0, 0, masks, queues, 0]
+            )),
+            Err(Error::INVALID_CALL)
+        );
+        assert_eq!(
+            ready(process.invoke(&mut host, &mut renderer, chain, 36, &[])),
+            Ok(2)
+        );
+        host.store(168, &0u32.to_le_bytes());
+        ready(process.invoke(
+            &mut host,
+            &mut renderer,
+            chain,
+            43,
+            &[0, 8, 8, 0, 0, masks, queues, 0],
+        ))
+        .unwrap();
+        assert_eq!(
+            ready(process.invoke(&mut host, &mut renderer, chain, 36, &[])),
+            Ok(0)
+        );
+    }
+}

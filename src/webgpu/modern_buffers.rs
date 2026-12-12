@@ -5,7 +5,7 @@ use super::{
     tiled::{TileGuard, TileGuards},
 };
 use crate::graphics::{
-    RenderError,
+    BlitCompletion, RenderError,
     modern::{BufferMemory, Predicate, WeakBufferMemory},
     tiled::{TILE_BYTES, TileAccesses, TileBufferCopy},
 };
@@ -912,6 +912,46 @@ impl Renderer {
         let (revision, mut transfer) = self.queue_buffer_readback(memory, offset, size)?;
         transfer.wait(&self.device_loss).await?;
         self.decode_buffer_readback(memory, revision, size, transfer)
+    }
+
+    pub(super) fn publish_buffer_bytes(
+        &mut self,
+        memory: &BufferMemory,
+        range: std::ops::Range<u32>,
+        after: Option<BlitCompletion>,
+        publish: impl FnOnce(Result<&[u8]>) + 'static,
+    ) -> Result<BlitCompletion> {
+        if range.is_empty() {
+            return Err(RenderError::InvalidCall);
+        }
+        let base = range.start & !3;
+        let bytes = (range.start - base) as usize..(range.end - base) as usize;
+        // Each mapped copy is an ordered observation, even if a newer GPU write
+        // supersedes this revision before the staging buffer becomes readable.
+        let (_, mut transfer) = self.queue_buffer_readback(memory, base, range.end - base)?;
+        let loss = self.device_loss.clone();
+        let done = BlitCompletion::default();
+        let receipt = done.clone();
+        self.stats.readbacks += 1;
+        wasm_bindgen_futures::spawn_local(async move {
+            let mut publish = Some(publish);
+            let result = async {
+                if let Some(previous) = after {
+                    loss.while_live(previous.wait()).await?;
+                }
+                transfer.wait(&loss).await?;
+                transfer.read(|staging| {
+                    publish.take().unwrap()(Ok(&staging[bytes]));
+                    Ok(())
+                })
+            }
+            .await;
+            if let Err(error) = result {
+                publish.unwrap()(Err(error));
+            }
+            done.complete();
+        });
+        Ok(receipt)
     }
 
     fn queue_buffer_readback(

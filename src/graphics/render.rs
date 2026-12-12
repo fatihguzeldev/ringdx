@@ -1189,6 +1189,31 @@ pub trait Renderer {
         }
         Ok(())
     }
+    /// Snapshot an ordered byte interval now. The receipt covers delivery to the
+    /// caller, including the preceding publication for the same mapped allocation.
+    fn publish_buffer_range(
+        &mut self,
+        memory: &super::modern::BufferMemory,
+        range: std::ops::Range<u32>,
+        after: Option<BlitCompletion>,
+        publish: impl FnOnce(Result<&[u8], RenderError>) + 'static,
+    ) -> Result<BlitCompletion, RenderError>
+    where
+        Self: Sized,
+    {
+        if after.is_some_and(|m| !m.is_complete()) {
+            return Err(RenderError::WouldBlock);
+        }
+        let cpu = memory.cpu_contents().ok_or(RenderError::Unsupported)?;
+        let bytes = cpu
+            .get(range.start as usize..range.end as usize)
+            .ok_or(RenderError::InvalidCall)?;
+        publish(Ok(bytes));
+        let done = BlitCompletion::default();
+        done.complete();
+        Ok(done)
+    }
+
     /// Start or poll a guest-requested buffer read without waiting for its completion.
     fn try_synchronize_modern_buffer(
         &mut self,

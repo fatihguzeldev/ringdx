@@ -1343,6 +1343,16 @@ impl Render for Renderer {
         self.copy_backing_page_buffers(copies, predicate)
     }
 
+    fn publish_buffer_range(
+        &mut self,
+        memory: &crate::graphics::modern::BufferMemory,
+        range: std::ops::Range<u32>,
+        after: Option<crate::graphics::BlitCompletion>,
+        publish: impl FnOnce(Result<&[u8]>) + 'static,
+    ) -> Result<crate::graphics::BlitCompletion> {
+        self.publish_buffer_bytes(memory, range, after, publish)
+    }
+
     fn try_synchronize_modern_buffer(
         &mut self,
         memory: &crate::graphics::modern::BufferMemory,

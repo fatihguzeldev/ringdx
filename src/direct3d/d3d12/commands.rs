@@ -111,6 +111,7 @@ pub(super) enum Command {
     Compute(ComputeTable),
     Dispatch([u32; 3]),
     UavBarrier(Option<Buffer>),
+    ClearUav(super::root::heap::Clear),
     Alias(Buffer, Buffer),
     Barrier(Resource, ResourceState, ResourceState, Transition),
     TextureCopy(texture_copy::Copy),

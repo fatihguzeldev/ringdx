@@ -206,6 +206,7 @@ impl Command {
             }
             Self::Draw(args) => bindings.graphics.validate(states, args.indexed),
             Self::Dispatch(_) => bindings.compute()?.validate(states),
+            Self::ClearUav(clear) => clear.validate(states),
             Self::UavBarrier(Some(buffer)) => states.access_buffer(buffer, S::UNORDERED_ACCESS),
             Self::UavBarrier(None) => Ok(()),
             Self::Alias(before, after) => states.transfer(before, after),
@@ -295,6 +296,7 @@ impl Command {
                 DispatchGroups::Direct(*groups),
                 &bindings.queries,
             )?,
+            Self::ClearUav(clear) => clear.encode(renderer, bindings.queries.predicate.as_ref())?,
             Self::ClearDepth(target, depth, stencil, rects) => {
                 if let Some(test) = &bindings.queries.predicate {
                     renderer.mutate_texture_predicated(

@@ -228,6 +228,14 @@ impl Process {
                 state.inherit_bundle(&bundle.state);
             }
             46..=48 => self.output_merger12(h, list, slot, a)?,
+            49 | 50 => {
+                if let Err(error) = self.clear_uav12(h, list, state, slot == 50, a) {
+                    if error == super::super::POINTER {
+                        return Err(error);
+                    }
+                    list.defer_error(api::Error(error.0));
+                }
+            }
             52..=55 => {
                 if let Err(error) = self.query12(h, list, slot, a) {
                     if error == super::super::POINTER {

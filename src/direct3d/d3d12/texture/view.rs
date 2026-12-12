@@ -3,7 +3,7 @@ use crate::graphics::modern::TextureAspect;
 use crate::shaders::dxbc::TextureDimension as Dim;
 use std::rc::Rc;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub(crate) struct SampleRange {
     pub dimension: Dim,
     pub aspect: TextureAspect,

@@ -1,5 +1,6 @@
 //! D3D12 descriptors do not own the referenced resource. A recorded table
 //! identifies a heap generation. Submission retains only its consumed views.
+mod clear;
 use super::super::{
     Buffer, Error, HeapType, Result, ShaderTable, Texture,
     resources::WeakBuffer,
@@ -7,6 +8,8 @@ use super::super::{
 };
 use super::{File, Region};
 use crate::graphics::{TypedFormat, modern::SamplerBinding};
+pub(in crate::direct3d::d3d12) use clear::Clear;
+pub(crate) use clear::UavResource;
 use std::{
     cell::RefCell,
     ops::Range,

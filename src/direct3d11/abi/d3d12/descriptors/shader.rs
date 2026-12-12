@@ -231,3 +231,54 @@ impl Process {
         Ok(())
     }
 }
+
+impl Process {
+    pub(in crate::direct3d11::abi::d3d12) fn clear_uav12(
+        &self,
+        h: &impl Host,
+        list: &mut api::CommandList,
+        state: &root::State,
+        float: bool,
+        a: Arguments<'_>,
+    ) -> Result<()> {
+        let address = a[0].checked_sub(GPU_TAG).ok_or(Error::INVALID_ARGUMENT)?;
+        let (gpu, index) = self.explicit.handles.resolve(address)?;
+        let (cpu, source) = self.explicit.handles.resolve(a[1])?;
+        if cpu.value.visible() || !gpu.value.visible() || !gpu.device.same_object(&cpu.device) {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        let gpu = state.current_uav(gpu.value.shader()?, index)?;
+        let cpu = cpu.value.shader()?.read(source)?;
+        let resource = self.explicit_object(h, a[2], Interface::Resource12)?;
+        let target = match &resource {
+            Object::Buffer(b) => root::UavResource::Buffer(b),
+            Object::Texture(t) => root::UavResource::Texture(t),
+            _ => return Err(Error::INVALID_ARGUMENT),
+        };
+        let values = memory::read::<16>(h, a[3])?;
+        let mut rects = Vec::new();
+        let count = a.u32(4) as usize;
+        if count > 0 {
+            let len = count.checked_mul(16).ok_or(Error::INVALID_ARGUMENT)?;
+            let bytes = memory::read_vec(h, a[5], len)?;
+            rects
+                .try_reserve_exact(count)
+                .map_err(|_| Error::OUT_OF_MEMORY)?;
+            for r in bytes.chunks_exact(16) {
+                rects.push(crate::graphics::Rect {
+                    left: memory::at_u32(r, 0),
+                    top: memory::at_u32(r, 4),
+                    right: memory::at_u32(r, 8),
+                    bottom: memory::at_u32(r, 12),
+                });
+            }
+        }
+        Ok(list.clear_uav(
+            [&cpu, &gpu],
+            target,
+            std::array::from_fn(|i| memory::at_u32(&values, i * 4)),
+            float,
+            rects,
+        )?)
+    }
+}

@@ -15,7 +15,7 @@ use std::{borrow::Cow, rc::Rc};
 
 pub(super) mod heap;
 mod signature;
-pub(crate) use heap::{Descriptor, Heap};
+pub(crate) use heap::{Descriptor, Heap, UavResource};
 pub(crate) use signature::sampler;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -440,6 +440,16 @@ impl State {
                 }
             }
         }
+    }
+
+    pub(crate) fn current_uav(&self, heap: &Rc<Heap>, index: u32) -> Result<Rc<Descriptor>> {
+        if !self.heaps[0]
+            .as_ref()
+            .is_some_and(|set| Rc::ptr_eq(set, heap))
+        {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        heap.read(index)
     }
 
     pub(crate) fn table(

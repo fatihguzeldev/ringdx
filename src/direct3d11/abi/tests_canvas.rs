@@ -335,3 +335,87 @@ fn geometry_sink_consumes_packed_points_and_closes_once() {
         assert_eq!(f32::from_le_bytes(memory::read(&h, out).unwrap()), 16.);
     }
 }
+
+#[test]
+fn surface_bitmap_options_and_rejected_aliases_survive_guest_target_changes() {
+    use crate::{
+        direct2d as d2,
+        dxgi::{Output, SwapChainDesc, SwapEffect},
+        graphics::PixelFormat,
+    };
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let mut h = Guest::new(width);
+        let mut gpu = Backend;
+        let factory = factory();
+        let mut p = Process::new(factory.clone());
+        let out = h.base + 64;
+        let device = Device::new(factory.enum_adapter(0).unwrap(), &gpu);
+        let chain = ready(factory.create_swap_chain(
+            device.dxgi_device(),
+            &mut gpu,
+            SwapChainDesc {
+                width: 8,
+                height: 8,
+                format: PixelFormat::Abgr8888,
+                output: Output::Headless,
+                buffer_count: 2,
+                effect: SwapEffect::Sequential,
+            },
+        ))
+        .unwrap();
+        let texture = device
+            .texture_from_back_buffer(chain.get_buffer(0).unwrap())
+            .unwrap();
+        p.output(
+            &mut h,
+            out,
+            Object::Texture2D(texture),
+            Interface::DxgiSurface,
+        )
+        .unwrap();
+        let surface = memory::pointer(&h, out).unwrap();
+        let create = frame(&mut h, 512, &[surface, 0, out], None);
+        let result =
+            ready(p.invoke_export(&mut h, &mut gpu, Export::D2D1CreateDeviceContext, create))
+                .unwrap();
+        assert_eq!(result.value, ReturnValue::HResult(0));
+        let ctx = memory::pointer(&h, out).unwrap();
+        macro_rules! call {
+            ($o:expr,$s:expr,$a:expr) => {
+                ready(p.invoke(&mut h, &mut gpu, $o, $s, $a))
+            };
+        }
+        let props = h.store(
+            192,
+            [28u32, 1, 0, 0, 1, 0, 0, 0]
+                .map(u32::to_le_bytes)
+                .as_flattened(),
+        );
+        // A render-only back buffer cannot acquire a shader-readable view.
+        assert_eq!(
+            call!(ctx, 62, &[surface, props, out]),
+            Err(Error::INVALID_ARGUMENT)
+        );
+        h.store(208, &3u32.to_le_bytes());
+        call!(ctx, 62, &[surface, props, out]).unwrap();
+        let alias = memory::pointer(&h, out).unwrap();
+        assert_eq!(call!(alias, 12, &[]), Ok(3));
+        call!(ctx, 75, &[out]).unwrap();
+        let previous = memory::pointer(&h, out).unwrap();
+        assert_ne!(h.interface(previous).unwrap(), h.interface(alias).unwrap());
+        let rect = h.store(288, [1f32, 1., 7., 8.].map(f32::to_le_bytes).as_flattened());
+        call!(ctx, 48, &[]).unwrap();
+        call!(ctx, 45, &[rect, 0]).unwrap();
+        call!(ctx, 74, &[alias]).unwrap();
+        call!(ctx, 75, &[out]).unwrap();
+        assert_eq!(memory::pointer(&h, out).unwrap(), previous);
+        call!(ctx, 46, &[]).unwrap();
+        assert_eq!(call!(ctx, 49, &[0, 0]), Err(d2::Error::WRONG_STATE.into()));
+        call!(ctx, 48, &[]).unwrap();
+        call!(ctx, 26, &[alias, 0, u64::from(1f32.to_bits()), 1, 0]).unwrap();
+        assert_eq!(
+            call!(ctx, 49, &[0, 0]),
+            Err(d2::Error::BITMAP_CANNOT_DRAW.into())
+        );
+    }
+}

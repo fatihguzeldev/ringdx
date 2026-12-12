@@ -19,8 +19,17 @@ web-sys = { version = "0.3", features = ["HtmlCanvasElement", "Document", "Event
 
 [dependencies]
 half = "2"
+harfrust = "0.16.2"
+icu_segmenter = "2.4"
+lyon_tessellation = "1.0.23"
+read-fonts = "0.47"
+skrifa = "0.50"
+unicode-bidi = "0.3.18"
+unicode-script = "0.5.9"
+zeno = "0.3.3"
 
 [dev-dependencies]
+font-test-data = "0.10.2"
 bcdec_rs = "=0.2.1"
 naga = { version = "30", features = ["wgsl-in"] }
 

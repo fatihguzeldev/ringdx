@@ -17,6 +17,15 @@ pub async fn run(renderer: &mut Renderer) -> Result<(), JsValue> {
         .create(1, adapter, renderer)
         .map_err(js)?;
     let before = renderer.statistics().readbacks;
+    let width = device.texture_limit().min(16_384);
+    let sampled = sample_edge(renderer, &device, width).await.map_err(js)?;
+    if sampled != [32, 32, 192, 255] || renderer.statistics().readbacks != before + 1 {
+        return Err(js(format!(
+            "D3D12 DXIL sample from {width}x1 produced {sampled:?} with {} reads",
+            renderer.statistics().readbacks - before
+        )));
+    }
+    let before = renderer.statistics().readbacks;
     let bytes = pitched_copy(renderer, &device).await.map_err(js)?;
     if bytes != [1, 2, 3, 4, 9, 10, 11, 12, 5, 6, 7, 8, 13, 14, 15, 16]
         || renderer.statistics().readbacks != before + 1
@@ -421,4 +430,97 @@ async fn queries(
         .chunks_exact(8)
         .map(|v| u64::from_le_bytes(v.try_into().unwrap()))
         .collect())
+}
+
+async fn sample_edge(
+    renderer: &mut Renderer,
+    device: &d3d12::Device,
+    width: u32,
+) -> d3d12::Result<Vec<u8>> {
+    use ringdx::graphics::{
+        AddressMode, BufferImageCopy, PixelFormat, Rect,
+        modern::{Filter, SamplerDesc, VertexAttribute, VertexFormat},
+        programmable::Assembly,
+    };
+    let format = PixelFormat::Abgr8888;
+    let image = device.create_texture_2d([width, 1], format, 1, 0, S::COPY_DEST)?;
+    let target = device.create_render_target(1, 1, format, S::RENDER_TARGET)?;
+    let pixels = device.create_buffer(HeapType::Upload, 512, S::GENERIC_READ)?;
+    pixels.write(4, &[64, 128, 192, 255])?;
+    let constants = device.create_buffer(HeapType::Upload, 256, S::GENERIC_READ)?;
+    constants.write(0, bytemuck::cast_slice(&[0.5f32, 0.25, 1.0, 1.0]))?;
+    let vertices = device.create_buffer(HeapType::Upload, 72, S::GENERIC_READ)?;
+    let uv = 1.0 - 0.5 / width as f32;
+    vertices.write(
+        0,
+        bytemuck::cast_slice(&[
+            [-1f32, -1., 0., 1., uv, 0.5],
+            [-1., 3., 0., 1., uv, 0.5],
+            [3., -1., 0., 1., uv, 0.5],
+        ]),
+    )?;
+    let pso = device.create_graphics_pipeline(
+        include_bytes!("../support/dxil/uv.vs.dxil"),
+        include_bytes!("../support/dxil/inputs.ps.dxil"),
+        Assembly::Triangles,
+        &[
+            VertexAttribute {
+                location: 0,
+                offset: 0,
+                format: VertexFormat::Float4,
+            },
+            VertexAttribute {
+                location: 1,
+                offset: 16,
+                format: VertexFormat::Float2,
+            },
+        ],
+    )?;
+    let table = pso.create_table()?;
+    let sampler = SamplerDesc {
+        min: Filter::Point,
+        mag: Filter::Point,
+        mip: Filter::Point,
+        u: AddressMode::Clamp,
+        v: AddressMode::Clamp,
+        w: AddressMode::Clamp,
+        lod_min: 0.,
+        lod_max: 0.,
+    };
+    table.pixel().write_sampler(0, Some(sampler.into()))?;
+    table.pixel().write_texture_srv(0, Some(&image))?;
+    table.pixel().write_cbv(0, Some((&constants, 0..256)))?;
+    let allocator = device.create_command_allocator(QueueType::Direct)?;
+    let mut list = device.create_command_list(0, &allocator)?;
+    list.copy_buffer_texture(
+        &pixels,
+        &image,
+        BufferImageCopy {
+            offset: 4,
+            pitch: 256,
+            to_image: true,
+            region: Rect {
+                left: width - 1,
+                top: 0,
+                right: width,
+                bottom: 1,
+            },
+        },
+    );
+    list.transition_texture(
+        &image,
+        S::COPY_DEST,
+        S::PIXEL_SHADER_RESOURCE,
+        Transition::Full,
+    );
+    list.set_render_target(&target);
+    list.set_graphics_table(&table);
+    list.set_vertex_buffer(&vertices, 0, 24);
+    list.draw_instanced(0..3, 0..1);
+    list.transition_texture(&target, S::RENDER_TARGET, S::COPY_SOURCE, Transition::Full);
+    list.close()?;
+    let queue = device.create_command_queue(QueueType::Direct, 0, 0)?;
+    queue.execute_command_lists(&[&list])?;
+    device.submit(renderer)?;
+    target.read_pixels(renderer).await
 }

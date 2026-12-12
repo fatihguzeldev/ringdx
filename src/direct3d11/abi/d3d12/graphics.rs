@@ -1,6 +1,7 @@
 //! D3D12_GRAPHICS_PIPELINE_STATE_DESC contains nested pointer-aligned structs.
 //! The two guest layouts share every field after each alignment boundary.
 use super::{pipeline::bytecode, *};
+mod attachments;
 use crate::graphics::{
     Cull, PixelFormat, SignedRect,
     modern::Viewport,
@@ -176,6 +177,16 @@ pub(super) fn record(
             let i = |at| memory::at_u32(&raw, at) as i32;
             list.scissor(Some(SignedRect::new(i(0), i(4), i(8), i(12))));
         }
+        23 => {
+            let factor = if a[0] == 0 {
+                [1.; 4]
+            } else {
+                let raw = memory::read::<16>(h, a[0])?;
+                std::array::from_fn(|i| f32::from_bits(memory::at_u32(&raw, i * 4)))
+            };
+            list.set_blend_factor(factor);
+        }
+        24 => list.set_stencil_reference(a.u32(0)),
         44 if a.u32(1) == 0 => {}
         44 if a.u32(0) != 0 || a.u32(1) != 1 => return Err(Error::UNSUPPORTED),
         43 | 44 => {

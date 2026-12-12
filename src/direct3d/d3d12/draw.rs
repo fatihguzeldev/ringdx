@@ -21,6 +21,8 @@ use crate::{
 };
 use std::{ops::Range, rc::Rc};
 
+mod attachments;
+
 #[derive(Clone)]
 pub struct GraphicsPipeline {
     device: super::device::Owner,
@@ -206,7 +208,9 @@ impl GraphicsTable {
 pub(super) enum Binding {
     Pipeline(GraphicsPipeline),
     Table(GraphicsTable),
-    Target(Rc<Color>),
+    Attachments(Vec<Rc<Color>>, Option<Rc<Color>>),
+    Blend([f32; 4]),
+    Stencil(u8),
     Viewport(Option<Viewport>),
     Scissor(Option<SignedRect>),
     Vertex(Buffer, VertexStream),
@@ -254,13 +258,7 @@ impl CommandList {
 
     /// Sets the attachment, full viewport and full scissor in one operation.
     pub fn set_render_target(&mut self, target: &Texture) {
-        self.record(
-            if self.kind() == QueueType::Direct && self.device().same_device(&target.color.device) {
-                Ok(Command::Graphics(Binding::Target(target.color.clone())))
-            } else {
-                Err(Error::INVALID_ARGUMENT)
-            },
-        );
+        self.set_render_targets(std::slice::from_ref(target), None);
     }
 
     fn vertex_offset(&self, buffer: &Buffer, offset: u32) -> Result<u32> {
@@ -394,7 +392,10 @@ pub(super) struct Graphics<'a> {
     viewport: Option<Viewport>,
     scissor: Option<SignedRect>,
     views: Option<&'a TableSnapshot>,
-    target: Option<&'a Color>,
+    targets: &'a [Rc<Color>],
+    depth: Option<&'a Color>,
+    blend: Option<[f32; 4]>,
+    stencil: u8,
     vertex: Option<(&'a Buffer, &'a VertexStream)>,
     index: Option<(&'a Buffer, &'a IndexBuffer)>,
 }
@@ -416,7 +417,12 @@ impl<'a> Graphics<'a> {
             }
             Binding::Viewport(v) => self.viewport = *v,
             Binding::Scissor(s) => self.scissor = *s,
-            Binding::Target(color) => self.target = Some(color),
+            Binding::Attachments(colors, depth) => {
+                self.targets = colors;
+                self.depth = depth.as_deref();
+            }
+            Binding::Blend(factor) => self.blend = Some(*factor),
+            Binding::Stencil(reference) => self.stencil = *reference,
             Binding::UnbindVertex => self.vertex = None,
             Binding::UnbindIndex => self.index = None,
             Binding::Vertex(buffer, stream) => self.vertex = Some((buffer, stream)),
@@ -426,14 +432,24 @@ impl<'a> Graphics<'a> {
 
     pub fn validate(&self, states: &mut GroupStates<'a>, indexed: bool) -> Result<()> {
         let pipeline = self.pipeline.ok_or(Error::INVALID_ARGUMENT)?;
-        let target = self.target.ok_or(Error::INVALID_ARGUMENT)?;
+        let first = self
+            .targets
+            .first()
+            .map(Rc::as_ref)
+            .or(self.depth)
+            .ok_or(Error::INVALID_ARGUMENT)?;
         if pipeline
             .output
-            .is_some_and(|state| state.format != target.image.format())
+            .is_some_and(|state| state.format != first.image.format() || self.targets.len() != 1)
         {
             return Err(Error::INVALID_ARGUMENT);
         }
-        states.access(&target.tracking, S::RENDER_TARGET)?;
+        for target in self.targets {
+            states.access(&target.tracking, S::RENDER_TARGET)?;
+        }
+        if let Some(depth) = self.depth {
+            states.access(&depth.tracking, S::DEPTH_WRITE)?;
+        }
         if let Some([vertex, pixel]) = self.views {
             vertex.validate(states, S::NON_PIXEL_SHADER_RESOURCE)?;
             pixel.validate(states, S::PIXEL_SHADER_RESOURCE)?;
@@ -458,7 +474,13 @@ impl<'a> Graphics<'a> {
         if indirect.is_none() && (args.range.is_empty() || args.instances.is_empty()) {
             return Ok(());
         }
-        let image = &self.target.ok_or(Error::INVALID_ARGUMENT)?.image;
+        let image = &self
+            .targets
+            .first()
+            .map(Rc::as_ref)
+            .or(self.depth)
+            .ok_or(Error::INVALID_ARGUMENT)?
+            .image;
         let state = self.pipeline.ok_or(Error::INVALID_ARGUMENT)?;
         // Native command lists start without viewports or scissors. The typed
         // helper defaults to the full target when no output state is supplied.
@@ -489,7 +511,9 @@ impl<'a> Graphics<'a> {
             outputs[0].write_mask = output.write_mask;
         }
         let mut targets = [None; modern::COLOR_TARGET_SLOTS];
-        targets[0] = Some(image);
+        for (target, color) in targets.iter_mut().zip(self.targets) {
+            *target = Some(&color.image);
+        }
         let streams = [self.vertex.map(|(_, v)| v.clone())];
         let stages = self.views.map_or([None; 2], |views| {
             views.each_ref().map(|v| Some(v.as_ref()))
@@ -498,7 +522,7 @@ impl<'a> Graphics<'a> {
             predicate: None,
             targets,
             buffer_targets: [None; modern::COLOR_TARGET_SLOTS],
-            depth: None,
+            depth: self.depth.map(|v| &v.image),
             render_layers: Default::default(),
             depth_read_only: Default::default(),
             sample_pattern: Default::default(),
@@ -533,8 +557,8 @@ impl<'a> Graphics<'a> {
             depth_clip_enable: state.output.is_none_or(|o| o.depth_clip),
             front_counter_clockwise: state.output.is_some_and(|o| o.front_ccw),
             line_rasterization: modern::LineRasterization::Aliased,
-            stencil_reference: 0,
-            blend_constant: [1.; 4],
+            stencil_reference: self.stencil.into(),
+            blend_constant: self.blend.unwrap_or([1.; 4]),
             scissor: regions.scissor(0),
         };
         match indirect {

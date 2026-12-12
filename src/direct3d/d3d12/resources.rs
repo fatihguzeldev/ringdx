@@ -102,6 +102,23 @@ impl Device {
         })))
     }
 
+    /// The originating API already owns the allocation and its charge.
+    pub(crate) fn import_interop_buffer(&self, memory: BufferMemory) -> Result<Buffer> {
+        self.check_live()?;
+        let size = memory.size();
+        if size == 0 || u64::from(size).next_multiple_of(4) > self.buffer_limit() {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        BufferHeap(Rc::new(Allocation {
+            device: self.owner(),
+            kind: HeapType::Default,
+            memory,
+            address: self.reserve_gpu_address(u64::from(size))?,
+            active: None,
+        }))
+        .place(0, size, ResourceState::COMMON)
+    }
+
     pub fn create_buffer_heap(&self, kind: HeapType, size: u32) -> Result<BufferHeap> {
         if !size.is_multiple_of(PLACEMENT_ALIGNMENT) {
             return Err(Error::INVALID_ARGUMENT);
@@ -348,6 +365,25 @@ mod tests {
         assert_eq!(usage(), 131072);
         drop(other);
         assert_eq!(usage(), 0);
+    }
+
+    #[test]
+    fn interop_import_reuses_the_charged_storage() {
+        let device = device();
+        let memory = BufferMemory::zeroed(16);
+        let view = device.import_interop_buffer(memory.clone()).unwrap();
+        assert_eq!(view.memory().id(), memory.id());
+        assert_eq!(view.state(), S::COMMON);
+        assert_eq!(view.heap_type(), HeapType::Default);
+        assert_eq!(
+            device
+                .dxgi_device()
+                .adapter()
+                .query_video_memory_info(1, 0, 0)
+                .unwrap()
+                .current_usage,
+            0
+        );
     }
 
     #[test]

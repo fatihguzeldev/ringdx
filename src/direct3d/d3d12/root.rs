@@ -4,9 +4,17 @@ use super::{
     Buffer, CommandList, ComputePipeline, Device, Error, GraphicsPipeline, HeapType, QueueType,
     Result, ShaderTable,
 };
-use crate::shaders::dxbc::{self, StorageAccess, StorageKind};
-use crate::{graphics::programmable::Assembly, shaders::ShaderStage};
-use std::rc::Rc;
+use crate::shaders::dxbc::{
+    self, BindingFile as File, Registers, ResourceStage, StorageAccess, StorageKind,
+};
+use crate::{
+    graphics::{modern::SamplerBinding, programmable::Assembly},
+    shaders::ShaderStage,
+};
+use std::{borrow::Cow, rc::Rc};
+
+mod signature;
+pub(crate) use signature::sampler;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Kind {
@@ -14,20 +22,39 @@ pub(crate) enum Kind {
     Cbv,
     Srv,
     Uav,
+    Table(bool),
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 struct Parameter {
     kind: Kind,
-    register: u32,
+}
+
+#[derive(Debug, PartialEq)]
+struct Region {
+    file: File,
     visibility: u32,
+    index: usize,
+    space: u32,
+    first: u32,
+    count: u32,
+    offset: u32,
     flags: u32,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 pub(crate) struct Signature {
     flags: u32,
     parameters: Vec<Parameter>,
+    regions: Vec<Region>,
+    samplers: Vec<SamplerBinding>,
+}
+
+pub(crate) fn shader(code: &[u8]) -> Result<(Cow<'_, [u8]>, Registers)> {
+    if code.is_empty() {
+        return Ok((Cow::Borrowed(code), Registers::default()));
+    }
+    Ok(dxbc::registers(code)?)
 }
 
 fn block(part: &[u8], offset: u32, size: usize) -> Result<&[u8]> {
@@ -48,86 +75,6 @@ impl Signature {
         let part = dxbc::root_signature(bytes)?.ok_or(Error::INVALID_ARGUMENT)?;
         Self::decode(part).map(Rc::new)
     }
-
-    fn decode(part: &[u8]) -> Result<Self> {
-        let header = block(part, 0, 24)?;
-        let version = word(header, 0);
-        let count = word(header, 4);
-        let offset = word(header, 8);
-        let flags = word(header, 20);
-        if count > 64 || count != 0 && offset < 24 {
-            return Err(Error::INVALID_ARGUMENT);
-        }
-        if !matches!(version, 1 | 2) || word(header, 12) != 0 || flags & !0x37f != 0 {
-            return Err(Error::UNSUPPORTED);
-        }
-        let table = block(part, offset, count as usize * 12)?;
-        let mut parameters = Vec::<Parameter>::with_capacity(count as usize);
-        let mut cost = 0;
-        let mut spans = vec![0..24, offset as usize..offset as usize + table.len()];
-        for item in table.chunks_exact(12) {
-            let ty = word(item, 0);
-            let start = word(item, 8);
-            let visibility = word(item, 4);
-            if !matches!(visibility, 0 | 1 | 5) || ty == 0 {
-                return Err(Error::UNSUPPORTED);
-            }
-            let payload = block(part, start, if ty == 1 || version == 2 { 12 } else { 8 })?;
-            let span = start as usize..start as usize + payload.len();
-            if spans
-                .iter()
-                .any(|s| span.start < s.end && s.start < span.end)
-            {
-                return Err(Error::INVALID_ARGUMENT);
-            }
-            spans.push(span);
-            let register = word(payload, 0);
-            if word(payload, 4) != 0 {
-                return Err(Error::UNSUPPORTED);
-            }
-            let kind = match ty {
-                1 => Kind::Constants(word(payload, 8)),
-                2 => Kind::Cbv,
-                3 => Kind::Srv,
-                4 => Kind::Uav,
-                _ => return Err(Error::INVALID_ARGUMENT),
-            };
-            let flags = if ty == 1 {
-                0
-            } else if version == 2 {
-                word(payload, 8)
-            } else {
-                2
-            };
-            let units = match kind {
-                Kind::Constants(n) => n,
-                _ => 2,
-            };
-            let namespace = |k| match k {
-                Kind::Constants(_) => Kind::Cbv,
-                k => k,
-            };
-            if !matches!(flags, 0 | 2 | 4 | 8)
-                || units == 0
-                || units > 64 - cost
-                || parameters.iter().any(|p| {
-                    p.register == register
-                        && namespace(p.kind) == namespace(kind)
-                        && (p.visibility == 0 || visibility == 0 || p.visibility == visibility)
-                })
-            {
-                return Err(Error::INVALID_ARGUMENT);
-            }
-            cost += units;
-            parameters.push(Parameter {
-                kind,
-                register,
-                visibility,
-                flags,
-            });
-        }
-        Ok(Self { flags, parameters })
-    }
 }
 
 #[derive(Clone, Copy)]
@@ -138,9 +85,9 @@ enum Stage {
 }
 
 impl Stage {
-    fn sees(self, param: &Parameter) -> bool {
+    fn sees(self, visibility: u32) -> bool {
         matches!(
-            (self, param.visibility),
+            (self, visibility),
             (_, 0) | (Self::Vertex, 1) | (Self::Pixel, 5)
         )
     }
@@ -148,7 +95,9 @@ impl Stage {
 
 struct Input {
     stage: Stage,
-    index: usize,
+    slot: u32,
+    region: usize,
+    offset: u32,
     size: u32,
 }
 
@@ -167,20 +116,29 @@ pub(crate) struct Pipeline {
 
 impl Pipeline {
     pub(crate) fn new(device: &Device, root: Rc<Signature>, code: &[u8]) -> Result<Rc<Self>> {
-        let compute = device.create_compute_pipeline(code)?;
+        let (code, registers) = shader(code)?;
+        let compute = device.create_compute_pipeline(&code)?;
         let shader = &compute.shader;
-        if !shader.textures().is_empty()
-            || !shader.storage_textures().is_empty()
-            || !shader.samplers().is_empty()
-        {
-            return Err(Error::UNSUPPORTED);
-        }
         let mut inputs = Vec::new();
+        let link = Link {
+            root: &root,
+            stage: Stage::Compute,
+            registers: &registers,
+        };
         for c in shader.constant_buffers() {
-            inputs.push(root.constant(Stage::Compute, c.slot, c.registers)?);
+            inputs.push(link.constant(c.slot, c.registers)?);
         }
         for b in shader.storage_buffers() {
-            inputs.push(root.buffer(Stage::Compute, b)?);
+            inputs.push(link.buffer(b)?);
+        }
+        for t in shader.storage_textures() {
+            inputs.push(link.input(File::Uav, t.slot, 0)?);
+        }
+        for t in shader.textures() {
+            inputs.push(link.input(File::Srv, t.slot, 0)?);
+        }
+        for s in shader.samplers() {
+            inputs.push(link.input(File::Sampler, s.slot, 0)?);
         }
         Ok(Rc::new(Self {
             program: Program::Compute(compute),
@@ -189,29 +147,39 @@ impl Pipeline {
         }))
     }
 
-    pub(crate) fn graphics(root: Rc<Signature>, graphics: GraphicsPipeline) -> Result<Rc<Self>> {
+    pub(crate) fn graphics(
+        root: Rc<Signature>,
+        graphics: GraphicsPipeline,
+        registers: [Registers; 2],
+    ) -> Result<Rc<Self>> {
         let shader = &graphics.pipeline;
-        if !shader.textures().is_empty() || !shader.samplers().is_empty() {
-            return Err(Error::UNSUPPORTED);
-        }
         if !shader.inputs().is_empty() && root.flags & 1 == 0 {
             return Err(Error::INVALID_ARGUMENT);
         }
         let mut inputs = Vec::new();
-        for c in &shader.constants {
-            let stage = if c.stage == ShaderStage::Vertex {
-                Stage::Vertex
-            } else {
-                Stage::Pixel
-            };
-            inputs.push(root.constant(stage, c.slot, c.registers)?);
-        }
-        for (stage, buffers) in [Stage::Vertex, Stage::Pixel]
-            .into_iter()
-            .zip(&shader.buffer_srvs)
+        for (index, (stage, resource, constant)) in [
+            (Stage::Vertex, ResourceStage::Vertex, ShaderStage::Vertex),
+            (Stage::Pixel, ResourceStage::Pixel, ShaderStage::Pixel),
+        ]
+        .into_iter()
+        .enumerate()
         {
-            for b in buffers {
-                inputs.push(root.buffer(stage, b)?);
+            let link = Link {
+                root: &root,
+                stage,
+                registers: &registers[index],
+            };
+            for c in shader.constants.iter().filter(|c| c.stage == constant) {
+                inputs.push(link.constant(c.slot, c.registers)?);
+            }
+            for b in &shader.buffer_srvs[index] {
+                inputs.push(link.buffer(b)?);
+            }
+            for t in shader.textures().iter().filter(|t| t.stage == resource) {
+                inputs.push(link.input(File::Srv, t.slot, 0)?);
+            }
+            for s in shader.samplers().iter().filter(|s| s.stage == resource) {
+                inputs.push(link.input(File::Sampler, s.slot, 0)?);
             }
         }
         if inputs.iter().any(|input| match input.stage {
@@ -233,43 +201,68 @@ impl Pipeline {
     }
 }
 
-impl Signature {
-    fn constant(&self, stage: Stage, slot: u32, registers: u32) -> Result<Input> {
-        let index = self
-            .parameters
+struct Link<'a> {
+    root: &'a Signature,
+    stage: Stage,
+    registers: &'a Registers,
+}
+
+impl Link<'_> {
+    fn input(&self, file: File, slot: u32, size: u32) -> Result<Input> {
+        let (register, space) = self.registers.location(file, slot);
+        let (region, r) = self
+            .root
+            .regions
             .iter()
-            .position(|p| {
-                stage.sees(p)
-                    && p.register == slot
-                    && match p.kind {
-                        Kind::Cbv => true,
-                        Kind::Constants(n) => n.div_ceil(4) >= registers,
-                        _ => false,
-                    }
+            .enumerate()
+            .find(|(_, r)| {
+                r.file == file
+                    && r.space == space
+                    && self.stage.sees(r.visibility)
+                    && register >= r.first
+                    && (r.count == u32::MAX || register - r.first < r.count)
             })
             .ok_or(Error::INVALID_ARGUMENT)?;
+        let offset = r
+            .offset
+            .checked_add(register - r.first)
+            .ok_or(Error::INVALID_ARGUMENT)?;
+        if let Some(parameter) = self.root.parameters.get(r.index) {
+            match parameter.kind {
+                Kind::Constants(n) if n.div_ceil(4) * 16 < size => {
+                    return Err(Error::INVALID_ARGUMENT);
+                }
+                Kind::Table(_) => {}
+                _ if size == 0 => return Err(Error::INVALID_ARGUMENT),
+                _ => {}
+            }
+        }
         Ok(Input {
-            stage,
-            index,
-            size: registers.checked_mul(16).ok_or(Error::INVALID_ARGUMENT)?,
+            stage: self.stage,
+            slot,
+            region,
+            offset,
+            size,
         })
     }
-    fn buffer(&self, stage: Stage, b: &dxbc::StorageUse) -> Result<Input> {
-        let kind = match b.access {
-            StorageAccess::ReadOnly => Kind::Srv,
-            StorageAccess::ReadWrite => Kind::Uav,
+    fn constant(&self, slot: u32, registers: u32) -> Result<Input> {
+        self.input(
+            File::Cbv,
+            slot,
+            registers.checked_mul(16).ok_or(Error::INVALID_ARGUMENT)?,
+        )
+    }
+    fn buffer(&self, b: &dxbc::StorageUse) -> Result<Input> {
+        let file = match b.access {
+            StorageAccess::ReadOnly => File::Srv,
+            StorageAccess::ReadWrite => File::Uav,
         };
         let size = match b.kind {
             StorageKind::Raw => 4,
-            StorageKind::Structured { stride } if stride != 0 => stride,
-            _ => return Err(Error::UNSUPPORTED),
+            StorageKind::Structured { stride } => stride,
+            StorageKind::Typed { .. } => 0,
         };
-        let index = self
-            .parameters
-            .iter()
-            .position(|p| stage.sees(p) && p.register == b.slot && p.kind == kind)
-            .ok_or(Error::INVALID_ARGUMENT)?;
-        Ok(Input { stage, index, size })
+        self.input(file, b.slot, size)
     }
 }
 
@@ -354,10 +347,14 @@ impl Arguments {
         Ok(())
     }
 
-    fn apply(&self, input: &Input, parameter: &Parameter, table: &ShaderTable) -> Result<()> {
-        let Input { index, size, .. } = *input;
-        let slot = parameter.register;
-        match (parameter.kind, &self.values[index]) {
+    fn apply(&self, input: &Input, root: &Signature, table: &ShaderTable) -> Result<()> {
+        let Input { slot, size, .. } = *input;
+        let region = &root.regions[input.region];
+        let index = region.index;
+        if index >= root.parameters.len() {
+            return table.write_sampler(slot, Some(root.samplers[index - root.parameters.len()]));
+        }
+        match (root.parameters[index].kind, &self.values[index]) {
             (Kind::Constants(_), Value::Constants(bytes)) => {
                 table.write_constants(slot, &bytes[..size as usize])?
             }
@@ -436,7 +433,7 @@ impl State {
             Program::Compute(pso) => {
                 let table = pso.create_table()?;
                 for input in &pipeline.inputs {
-                    args.apply(input, &root.parameters[input.index], &table)?;
+                    args.apply(input, root, &table)?;
                 }
                 list.set_compute_table(&table);
             }
@@ -451,7 +448,7 @@ impl State {
                         } else {
                             table.pixel()
                         };
-                        args.apply(input, &root.parameters[input.index], stage)?;
+                        args.apply(input, root, stage)?;
                     }
                     list.set_graphics_table(&table);
                 }

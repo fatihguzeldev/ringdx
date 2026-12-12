@@ -532,3 +532,230 @@ fn guest_compute_pso_freezes_root_addresses_for_direct_and_indirect_dispatches()
         assert_eq!(call!(list, 9, &[]), Err(Error::INVALID_ARGUMENT));
     }
 }
+
+#[derive(Default)]
+struct RasterPackets(Vec<(bool, Option<u32>)>);
+
+impl Renderer for RasterPackets {
+    fn clear(&mut self, _: Clear<'_>) -> std::result::Result<(), RenderError> {
+        unreachable!()
+    }
+    fn draw(&mut self, _: Draw<'_>) -> std::result::Result<(), RenderError> {
+        unreachable!()
+    }
+    fn draw_modern(
+        &mut self,
+        packet: &crate::graphics::modern::Draw<'_>,
+    ) -> std::result::Result<(), RenderError> {
+        use crate::graphics::modern::BufferData;
+        assert_eq!(packet.targets[0].unwrap().width(), 16);
+        assert_eq!(packet.range, 0..3);
+        assert_eq!(packet.viewport.width, 12.);
+        assert_eq!(packet.scissor.unwrap().left, 3);
+        assert_eq!(packet.streams[0].as_ref().unwrap().byte_offset, 32);
+        assert_eq!(packet.pipeline.inputs()[0].attributes[1].offset, 16);
+        if let Some(indices) = packet.indices {
+            assert_eq!(indices.byte_offset, 506);
+            assert_eq!(packet.base_vertex, -1);
+        }
+        let first = match packet.constants[0][1].as_ref().unwrap() {
+            BufferData::Host(bytes) => Some(memory::at_u32(bytes, 0)),
+            BufferData::Device(view) => {
+                assert_eq!(view.size(), 16);
+                None
+            }
+        };
+        self.0.push((packet.indices.is_some(), first));
+        Ok(())
+    }
+}
+
+#[test]
+fn guest_graphics_pipeline_routes_native_layout_rtv_constants_and_indexed_draws() {
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let mut h = Guest::new(width);
+        h.memory.resize(4096, 0);
+        let w = memory::pointer_bytes(&h);
+        let mut process = Process::new(factory());
+        let mut gpu = RasterPackets::default();
+        let out = h.base + 64;
+        let qiid = h.store(96, &Interface::CommandQueue12.iid());
+        let aiid = h.store(112, &Interface::CommandAllocator12.iid());
+        let liid = h.store(128, &Interface::GraphicsCommandList12.iid());
+        let riid = h.store(144, &Interface::Resource12.iid());
+        let root_iid = h.store(160, &Interface::RootSignature12.iid());
+        let pso_iid = h.store(176, &Interface::PipelineState12.iid());
+        let hiid = h.store(192, &Interface::DescriptorHeap12.iid());
+        let queue_desc = h.base + 208;
+        let heap = h.store(224, &1u32.to_le_bytes());
+        let upload = h.store(248, &2u32.to_le_bytes());
+        let rtv_desc = h.store(272, &2u32.to_le_bytes());
+        h.store(276, &1u32.to_le_bytes());
+        let desc = h.base + 288;
+        for (off, value) in [
+            (0, 3u32),
+            (16, 16),
+            (24, 16),
+            (28, 0x10001),
+            (32, 28),
+            (36, 1),
+            (48, 1),
+        ] {
+            h.store(288 + off, &value.to_le_bytes());
+        }
+        let vs = crate::test_dxbc::constant_vertex_shader();
+        let ps = crate::test_dxbc::pixel_shader();
+        let vs_ptr = h.store(384, &vs);
+        let ps_ptr = h.store(832, &ps);
+        let position = h.store(1200, b"POSITION\0");
+        let color = h.store(1216, b"COLOR\0");
+        let inputs = h.base + 1232;
+        for (i, name) in [position, color].into_iter().enumerate() {
+            let base = 1232 + i * (24 + w);
+            h.store(base, &name.to_le_bytes()[..w]);
+            h.store(base + w + 4, &2u32.to_le_bytes());
+            h.store(base + w + 12, &u32::MAX.to_le_bytes());
+        }
+        let viewport = h.store(
+            1312,
+            &[1f32, 2., 12., 12., 0., 1.]
+                .into_iter()
+                .flat_map(f32::to_le_bytes)
+                .collect::<Vec<_>>(),
+        );
+        let scissor = h.store(
+            1344,
+            &[3i32, 4, 15, 16]
+                .into_iter()
+                .flat_map(i32::to_le_bytes)
+                .collect::<Vec<_>>(),
+        );
+        let values = h.store(
+            1360,
+            &[12u32, 13, 14, 15]
+                .into_iter()
+                .flat_map(u32::to_le_bytes)
+                .collect::<Vec<_>>(),
+        );
+        let pso_desc = h.base + 2560;
+        // SDK x86 and x64 offsets of BlendState, RasterizerState, InputLayout,
+        // and IBStripCutValue. Deliberately independent of the descriptor reader.
+        let (blend, raster, layout, strip) = if w == 4 {
+            (64, 396, 492, 500)
+        } else {
+            (120, 452, 552, 568)
+        };
+        for (off, value) in [
+            (blend + 44, 15u32),
+            (raster - 4, u32::MAX),
+            (raster, 3),
+            (raster + 4, 1),
+            (raster + 24, 1),
+            (layout + w, 2),
+            (strip + 4, 3),
+            (strip + 8, 1),
+            (strip + 12, 28),
+            (strip + 48, 1),
+        ] {
+            h.store(2560 + off, &value.to_le_bytes());
+        }
+        h.store(2560 + layout, &inputs.to_le_bytes()[..w]);
+        for (i, value) in [vs_ptr, vs.len() as u64, ps_ptr, ps.len() as u64]
+            .into_iter()
+            .enumerate()
+        {
+            h.store(2560 + (i + 1) * w, &value.to_le_bytes()[..w]);
+        }
+        process.bind_d3d12_device(&mut h, &gpu, 0, out).unwrap();
+        let device = memory::pointer(&h, out).unwrap();
+        macro_rules! call {
+            ($o:expr,$s:expr,$a:expr) => {
+                ready(process.invoke(&mut h, &mut gpu, $o, $s, $a)).unwrap()
+            };
+        }
+        macro_rules! create {
+            ($s:expr,$a:expr) => {{
+                call!(device, $s, $a);
+                memory::pointer(&h, out).unwrap()
+            }};
+        }
+        let queue = create!(8, &[queue_desc, qiid, out]);
+        let alloc = create!(9, &[0, aiid, out]);
+        let list = create!(12, &[0, 0, alloc, 0, liid, out]);
+        let rtvs = create!(14, &[rtv_desc, hiid, out]);
+        let texture = create!(27, &[heap, 0, desc, 4, 0, riid, out]);
+        let rtv = h.base + 1408;
+        call!(rtvs, 9, &[rtv]);
+        let cpu = memory::pointer(&h, rtv).unwrap();
+        call!(device, 20, &[texture, 0, cpu]);
+        for (off, value) in [(0, 1u32), (16, 512), (24, 1), (32, 0), (44, 1), (48, 0)] {
+            h.store(288 + off, &value.to_le_bytes());
+        }
+        let buffer = create!(27, &[upload, 0, desc, 0xac3, 0, riid, out]);
+        let address = call!(buffer, 11, &[]);
+        let vb = h.store(1424, &(address + 32).to_le_bytes());
+        h.store(1432, &480u32.to_le_bytes());
+        h.store(1436, &32u32.to_le_bytes());
+        let ib = h.store(1440, &(address + 506).to_le_bytes());
+        h.store(1448, &6u32.to_le_bytes());
+        h.store(1452, &57u32.to_le_bytes());
+        call!(list, 46, &[1, rtv, 0, 0]);
+        call!(list, 20, &[4]);
+        call!(list, 21, &[1, viewport]);
+        call!(list, 22, &[1, scissor]);
+        call!(list, 44, &[0, 1, vb]);
+        call!(list, 43, &[ib]);
+        for kind in [1, 2] {
+            // Root signature 1.1, vertex-visible b1, input assembly enabled.
+            let words = [
+                u32::from_le_bytes(*b"DXBC"),
+                0,
+                0,
+                0,
+                0,
+                1,
+                92,
+                1,
+                36,
+                u32::from_le_bytes(*b"RTS0"),
+                48,
+                2,
+                1,
+                24,
+                0,
+                48,
+                1,
+                kind,
+                1,
+                36,
+                1,
+                0,
+                4,
+            ];
+            let blob = h.store(
+                1472,
+                &words
+                    .iter()
+                    .flat_map(|x| x.to_le_bytes())
+                    .collect::<Vec<_>>(),
+            );
+            let root = create!(16, &[0, blob, 92, root_iid, out]);
+            h.store(2560, &root.to_le_bytes()[..w]);
+            let pso = create!(10, &[pso_desc, pso_iid, out]);
+            call!(list, 25, &[pso]);
+            call!(list, 30, &[root]);
+            if kind == 1 {
+                call!(list, 36, &[0, 4, values, 0]);
+                call!(list, 12, &[3, 1, 0, 0]);
+                call!(list, 34, &[0, 42, 0]);
+            } else {
+                call!(list, 38, &[0, address + 256]);
+            }
+            call!(list, 13, &[3, 1, 0, u32::MAX as u64, 0]);
+        }
+        call!(list, 9, &[]);
+        let lists = h.store(1600, &list.to_le_bytes());
+        call!(queue, 10, &[1, lists]);
+        assert_eq!(gpu.0, [(false, Some(12)), (true, Some(42)), (true, None)]);
+    }
+}

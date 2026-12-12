@@ -16,7 +16,7 @@ fn narrow(n: u64) -> Result<u32> {
     n.try_into().map_err(|_| Error::INVALID_ARGUMENT)
 }
 
-fn pointers(
+pub(super) fn pointers(
     host: &impl Host,
     address: u64,
     n: u32,

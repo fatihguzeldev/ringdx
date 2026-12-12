@@ -212,6 +212,7 @@ impl Process {
             Object::Allocator(a) if slot == 8 => a.value.reset().map(|()| 0).map_err(Into::into),
             Object::Allocator(_) | Object::Signature(_) => Err(Error::UNSUPPORTED),
             Object::List(list) => self.command_list12(host, &list, slot, args),
+            Object::Device(device) if slot == 45 => self.multiple_fences(host, &device, args).await,
             Object::Device(device) => self.device12(host, device, slot, args),
             Object::Queue(queue) => self.queue12(host, renderer, queue, slot, args),
             Object::Fence(fence) => match slot {
@@ -238,6 +239,56 @@ impl Process {
                 _ => Err(Error::UNSUPPORTED),
             },
         }
+    }
+
+    async fn multiple_fences(
+        &self,
+        h: &impl Host,
+        d: &api::Device,
+        a: Arguments<'_>,
+    ) -> Result<u64> {
+        use crate::graphics::BlitCompletion;
+        use std::sync::Arc;
+        let n = a.u32(2);
+        if n == 0 || a.u32(3) > 1 {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        let pointers = commands::pointers(h, a[0], n)?;
+        let size = (n as usize).checked_mul(8).ok_or(Error::INVALID_ARGUMENT)?;
+        memory::span(h, a[1], size)?;
+        h.validate_read(a[1], size)?;
+        let mut held = Vec::new();
+        held.try_reserve_exact(n as usize)
+            .map_err(|_| Error::OUT_OF_MEMORY)?;
+        for (i, ptr) in pointers.enumerate() {
+            let Object::Fence(f) = self.explicit_object(h, ptr?, Interface::Fence12)? else {
+                return Err(Error::INVALID_ARGUMENT);
+            };
+            let value = u64::from_le_bytes(memory::read(h, a[1] + i as u64 * 8)?);
+            held.push((f, value));
+        }
+        let thresholds: Vec<_> = held.iter().map(|(f, v)| (f.as_ref(), *v)).collect();
+        if a[4] != 0 {
+            d.set_event_on_multiple_fence_completion(
+                &thresholds,
+                a.u32(3),
+                h.dxgi_retain_queue_event(a[4])?,
+            )?;
+        } else {
+            let done = BlitCompletion::default();
+            let event = done.clone();
+            d.set_event_on_multiple_fence_completion(
+                &thresholds,
+                a.u32(3),
+                Arc::new(move || event.complete()),
+            )?;
+            let dxgi = d.dxgi_device();
+            dxgi.loss()
+                .while_live(done.wait())
+                .await
+                .map_err(|e| dxgi.render_error(e))?;
+        }
+        Ok(0)
     }
 
     fn device12(

@@ -225,3 +225,53 @@ fn guest_lists_reuse_the_same_pointer_across_two_fenced_publications() {
         assert_eq!(Rc::strong_count(&host.result), 1);
     }
 }
+
+#[test]
+fn device1_multifence_retains_events_and_reads_values_at_u64_stride() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let mut host = Guest::new(width);
+        let mut process = Process::new(factory());
+        let out = host.base + 64;
+        let fiid = host.store(96, &Interface::Fence12.iid());
+        let diid = host.store(112, &Interface::Device12_1.iid());
+        process
+            .bind_d3d12_device(&mut host, &Backend, 0, out)
+            .unwrap();
+        let dev = memory::pointer(&host, out).unwrap();
+        macro_rules! call {
+            ($o:expr,$s:expr,$a:expr) => {
+                ready(process.invoke(&mut host, &mut Backend, $o, $s, $a)).unwrap()
+            };
+        }
+        call!(dev, 0, &[diid, out]);
+        let d = memory::pointer(&host, out).unwrap();
+        call!(d, 36, &[0, 0, fiid, out]);
+        let f = memory::pointer(&host, out).unwrap();
+        call!(d, 36, &[0, 0, fiid, out]);
+        let g = memory::pointer(&host, out).unwrap();
+        let ptrs = host.store(144, &f.to_le_bytes());
+        host.store(144 + memory::pointer_bytes(&host), &g.to_le_bytes());
+        let high = (1u64 << 40) + 1;
+        let values = host.store(176, &high.to_le_bytes());
+        host.store(184, &5u64.to_le_bytes());
+        let hits = Arc::new(AtomicUsize::new(0));
+        let x = hits.clone();
+        host.event = Some(Arc::new(move || {
+            x.fetch_add(1, Ordering::Relaxed);
+        }));
+        call!(d, 45, &[ptrs, values, 2, 0, 75]);
+        call!(d, 45, &[ptrs, values, 2, 1, 75]);
+        host.event = None;
+        call!(f, 10, &[1]);
+        assert_eq!(hits.load(Ordering::Relaxed), 0);
+        call!(g, 10, &[5]);
+        assert_eq!(hits.load(Ordering::Relaxed), 1);
+        call!(f, 10, &[high]);
+        assert_eq!(hits.load(Ordering::Relaxed), 2);
+        call!(d, 45, &[ptrs, values, 2, 0, 0]);
+    }
+}

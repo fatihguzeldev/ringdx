@@ -6,6 +6,8 @@ use std::{
     rc::Rc,
 };
 
+mod boolean;
+pub use boolean::{Combine, Relation};
 mod flatten;
 mod mesh;
 mod stroke;
@@ -355,3 +357,6 @@ impl Factory {
         Ok(geometry)
     }
 }
+
+#[cfg(test)]
+mod tests;

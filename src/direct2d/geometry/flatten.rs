@@ -132,23 +132,43 @@ impl Polyline {
                             sweep: clockwise,
                         },
                     };
-                    let mut result = Ok(());
-                    arc.for_each_cubic_bezier(&mut |c| {
-                        if result.is_ok() {
-                            result = line.cubic(
-                                CubicBezierSegment {
-                                    from: tx(c.from),
-                                    ctrl1: tx(c.ctrl1),
-                                    ctrl2: tx(c.ctrl2),
-                                    to: tx(c.to),
-                                },
-                                flags,
-                                tolerance,
-                                0,
-                            );
-                        }
-                    });
-                    result?;
+                    if arc.is_straight_line() {
+                        line.push(tx(arc.to), flags)?;
+                        from = arc.to;
+                        continue;
+                    }
+                    let arc = arc.to_arc();
+                    // Budget arc-to-cubic error separately from chord error.
+                    // Quarter turns lose measurable area on fine-tolerance queries.
+                    let [a, b, c, d, _, _] = transform.0.map(f64::from);
+                    let radius = arc.radii.x.max(arc.radii.y) * (a.hypot(b) + c.hypot(d));
+                    let angle = (tolerance / (0.002 * radius))
+                        .powf(1. / 6.)
+                        .min(std::f64::consts::FRAC_PI_4);
+                    let parts = (arc.sweep_angle.radians.abs() / angle).ceil().max(1.);
+                    if parts > 65_536. {
+                        return Err(Error::OUT_OF_MEMORY);
+                    }
+                    for i in 0..parts as u32 {
+                        let part = arc.split_range(f64::from(i) / parts..f64::from(i + 1) / parts);
+                        let mut result = Ok(());
+                        part.for_each_cubic_bezier(&mut |c| {
+                            if result.is_ok() {
+                                result = line.cubic(
+                                    CubicBezierSegment {
+                                        from: tx(c.from),
+                                        ctrl1: tx(c.ctrl1),
+                                        ctrl2: tx(c.ctrl2),
+                                        to: tx(c.to),
+                                    },
+                                    flags,
+                                    tolerance * 0.5,
+                                    0,
+                                );
+                            }
+                        });
+                        result?;
+                    }
                     *line.points.last_mut().unwrap() = as_point(tx(p(end)))?;
                     p(end)
                 }

@@ -205,6 +205,40 @@ impl Probe {
         if pixels != row.repeat(4) {
             return Err(js(format!("On12 overlay pixels {pixels:?}")));
         }
+        // Both interfaces submit to the same direct queue. Drain the browser
+        // before each negative assertion so a slow callback cannot hide a bypass.
+        use ringdx::graphics::fence::{FenceBroker, GENERIC_ALL};
+        let broker = FenceBroker::default();
+        let gate = native.create_fence(0, 1).map_err(js)?;
+        let handle = gate
+            .create_shared_handle(&broker, GENERIC_ALL)
+            .map_err(js)?;
+        let gate11 = device
+            .open_shared_fence(&broker, handle.token())
+            .map_err(js)?;
+        drop(handle);
+        let done11 = device.create_fence(0, 0).map_err(js)?;
+        queue.wait(&gate, 3).map_err(js)?;
+        ctx.signal(renderer, &done11, 17).map_err(js)?;
+        native.submit(renderer).map_err(js)?;
+        renderer.wait().await.map_err(js)?;
+        if done11.completed_value() != 0 {
+            return Err(js("11On12 signal passed a native wait"));
+        }
+        gate.signal(3).map_err(js)?;
+        native.submit(renderer).map_err(js)?;
+        done11.wait(17).map_err(js)?.wait().await.map_err(js)?;
+
+        ctx.wait(&gate11, 5).map_err(js)?;
+        queue.signal(&done, 23).map_err(js)?;
+        native.submit(renderer).map_err(js)?;
+        renderer.wait().await.map_err(js)?;
+        if done.completed_value() != 1 {
+            return Err(js("native signal passed an 11On12 wait"));
+        }
+        gate.signal(5).map_err(js)?;
+        native.submit(renderer).map_err(js)?;
+        done.wait(23).map_err(js)?.wait().await.map_err(js)?;
         Ok(())
     }
 

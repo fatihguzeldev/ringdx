@@ -762,3 +762,6 @@ fn guest_graphics_pipeline_routes_native_layout_rtv_constants_and_indexed_draws(
 
 #[path = "tests_descriptors12.rs"]
 mod descriptors;
+
+#[path = "tests_queries12.rs"]
+mod queries;

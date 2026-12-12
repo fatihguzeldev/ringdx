@@ -211,6 +211,7 @@ impl Command {
                 states.access(&src.tracking, S::RESOLVE_SOURCE)?;
                 states.access(&dst.tracking, S::RESOLVE_DEST)
             }
+            Self::TextureCopy(copy) => copy.preflight(states),
             Self::Copy {
                 source,
                 source_offset,
@@ -274,6 +275,7 @@ impl Command {
             Self::ClearDepth(target, depth, stencil, rects) => {
                 renderer.clear_depth_stencil_rects(&target.image, *depth, *stencil, rects)?
             }
+            Self::TextureCopy(copy) => copy.encode(renderer)?,
             Self::Resolve(dst, src) => renderer.resolve_color(&src.image, &dst.image)?,
             Self::Clear(target, color, rects) => renderer.clear(Clear {
                 target: &target.image,

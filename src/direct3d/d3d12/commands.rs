@@ -1,3 +1,4 @@
+mod texture_copy;
 use super::{
     Buffer, ComputeTable, Device, Error, QueueType, ResourceState, Result, Texture, Transition,
     state::Tracking, texture::Color,
@@ -110,6 +111,7 @@ pub(super) enum Command {
     UavBarrier(Option<Buffer>),
     Alias(Buffer, Buffer),
     Barrier(Resource, ResourceState, ResourceState, Transition),
+    TextureCopy(texture_copy::Copy),
     Copy {
         source: Buffer,
         source_offset: u32,

@@ -1,0 +1,138 @@
+use super::{
+    Buffer, Color, Command, CommandList, Error, QueueType, Rc, Rect, ResourceState as S, Result,
+    Texture,
+};
+use crate::{
+    direct3d::d3d12::state::GroupStates,
+    graphics::{BufferImageCopy, Renderer},
+};
+
+pub(in crate::direct3d::d3d12) enum Copy {
+    Linear {
+        buffer: Buffer,
+        texture: Rc<Color>,
+        layout: BufferImageCopy,
+        length: u32,
+    },
+    Region {
+        src: Rc<Color>,
+        dst: Rc<Color>,
+        region: Rect,
+        origin: [u32; 2],
+    },
+}
+
+impl CommandList {
+    pub fn copy_texture_region(
+        &mut self,
+        dst: &Texture,
+        origin: [u32; 2],
+        src: &Texture,
+        region: Rect,
+    ) {
+        self.record((|| {
+            let [x, y] = origin;
+            let [width, height] = dst.extent();
+            if self.kind() == QueueType::Bundle
+                || !self.device().same_device(src.dxgi_device())
+                || !self.device().same_device(dst.dxgi_device())
+                || src.color.image.id() == dst.color.image.id()
+                || src.format() != dst.format()
+                || region.left >= region.right
+                || region.top >= region.bottom
+                || region.right > src.extent()[0]
+                || region.bottom > src.extent()[1]
+                || x.checked_add(region.right - region.left)
+                    .is_none_or(|n| n > width)
+                || y.checked_add(region.bottom - region.top)
+                    .is_none_or(|n| n > height)
+            {
+                return Err(Error::INVALID_ARGUMENT);
+            }
+            if src.sample_count() != 1
+                || dst.sample_count() != 1
+                || src.format().is_depth()
+                || src.format().bytes_per_pixel() == 0
+            {
+                return Err(Error::UNSUPPORTED);
+            }
+            Ok(Command::TextureCopy(Copy::Region {
+                src: src.color.clone(),
+                dst: dst.color.clone(),
+                region,
+                origin,
+            }))
+        })())
+    }
+
+    pub fn copy_buffer_texture(
+        &mut self,
+        buffer: &Buffer,
+        texture: &Texture,
+        mut layout: BufferImageCopy,
+    ) {
+        self.record((|| {
+            if self.kind() == QueueType::Bundle
+                || !self.device().same_device(buffer.device())
+                || !self.device().same_device(texture.dxgi_device())
+            {
+                return Err(Error::INVALID_ARGUMENT);
+            }
+            let length = layout
+                .byte_len(&texture.color.image)
+                .ok_or(Error::INVALID_ARGUMENT)?;
+            layout.offset = buffer.offset(layout.offset, length)?;
+            Ok(Command::TextureCopy(Copy::Linear {
+                buffer: buffer.clone(),
+                texture: texture.color.clone(),
+                layout,
+                length,
+            }))
+        })())
+    }
+}
+
+impl Copy {
+    pub(in crate::direct3d::d3d12) fn preflight<'a>(
+        &'a self,
+        states: &mut GroupStates<'a>,
+    ) -> Result<()> {
+        match self {
+            Self::Linear {
+                buffer,
+                texture,
+                layout,
+                length,
+            } => {
+                let (b, t) = if layout.to_image {
+                    (S::COPY_SOURCE, S::COPY_DEST)
+                } else {
+                    (S::COPY_DEST, S::COPY_SOURCE)
+                };
+                states.access_buffer_range(buffer, b, layout.offset..layout.offset + length)?;
+                states.access(&texture.tracking, t)
+            }
+            Self::Region { src, dst, .. } => {
+                states.access(&src.tracking, S::COPY_SOURCE)?;
+                states.access(&dst.tracking, S::COPY_DEST)
+            }
+        }
+    }
+    pub(in crate::direct3d::d3d12) fn encode(&self, renderer: &mut impl Renderer) -> Result<()> {
+        match self {
+            Self::Linear {
+                buffer,
+                texture,
+                layout,
+                ..
+            } => renderer.copy_buffer_image(buffer.memory(), &texture.image, *layout)?,
+            Self::Region {
+                src,
+                dst,
+                region,
+                origin,
+            } => renderer.copy_rect(&src.image, *region, &dst.image, origin[0], origin[1])?,
+        }
+        Ok(())
+    }
+}

@@ -12,6 +12,9 @@ use crate::{
     graphics::Renderer,
 };
 use std::collections::HashMap;
+mod resources;
+pub use resources::Underlying;
+pub(super) use resources::{Bridge, View};
 
 #[derive(Clone, Default)]
 pub struct Override {
@@ -159,7 +162,10 @@ fn construction_error(error: d3d12::Error) -> Error {
 impl Device {
     pub fn on12_queue(&self) -> Result<&CommandQueue> {
         self.live()?;
-        self.queue12.as_ref().ok_or(NO_INTERFACE)
+        self.bridge
+            .as_ref()
+            .map(|bridge| &bridge.queue)
+            .ok_or(NO_INTERFACE)
     }
 
     pub fn get_d3d12_device(&self) -> Result<d3d12::Device> {

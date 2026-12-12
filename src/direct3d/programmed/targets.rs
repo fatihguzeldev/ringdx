@@ -71,6 +71,7 @@ impl Device {
         if !self.rendering_active()? {
             return Ok(());
         }
+        self.prepare_9on12(r)?;
         self.check_targets()?;
         if z.is_some_and(|v| !(0.0..=1.0).contains(&v))
             || color.is_some_and(|v| !v.into_iter().all(f32::is_finite))
@@ -143,6 +144,9 @@ impl Device {
     pub(super) fn check_targets(&self) -> Result<()> {
         let first = self.targets[0].as_ref().ok_or(Error::INVALID_CALL)?;
         for (i, target) in self.targets.iter().enumerate() {
+            if let Some(s) = target {
+                s.life().check_interop()?;
+            }
             if let Some(s) = target
                 && (s.image.leased()
                     || s.image.width() != first.image.width()

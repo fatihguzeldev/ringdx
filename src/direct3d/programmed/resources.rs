@@ -57,6 +57,7 @@ impl LockFlags {
 
 // Reset counts guest-visible references independently of the device's own bindings.
 pub(super) struct Life {
+    pub(super) interop: std::cell::OnceCell<super::on12::View>,
     pub(super) private: std::cell::OnceCell<Rc<super::private_data::Store>>,
     pub owner: u64,
     pub generation: u64,
@@ -85,6 +86,7 @@ impl Handle {
     pub fn new(owner: u64, generation: u64, pool: Pool) -> Result<Self> {
         Ok(Self {
             life: Rc::new(Life {
+                interop: Default::default(),
                 private: Default::default(),
                 owner,
                 generation,
@@ -221,9 +223,15 @@ impl Buffer {
         self.len() == 0
     }
     pub(super) fn matches(&self, version: &Rc<[u8]>) -> bool {
-        !self.data.locked.get() && Rc::ptr_eq(&self.data.bytes.borrow(), version)
+        !self.data.locked.get()
+            && self.refresh_interop().is_ok()
+            && Rc::ptr_eq(&self.data.bytes.borrow(), version)
+    }
+    pub(super) fn replace_snapshot(&self, bytes: Rc<[u8]>) {
+        self.data.bytes.replace(bytes);
     }
     pub fn snapshot(&self) -> Result<Rc<[u8]>> {
+        self.refresh_interop()?;
         if self.data.locked.get() {
             return Err(Error::INVALID_CALL);
         }
@@ -241,6 +249,7 @@ impl Buffer {
         size: usize,
         flags: LockFlags,
     ) -> Result<BufferLock> {
+        self.refresh_interop()?;
         flags.check(self.data.usage, true)?;
         let old = self.data.bytes.borrow();
         let end = if size == 0 {
@@ -294,6 +303,13 @@ impl BufferLock {
         if self.flags.0 & LockFlags::READ_ONLY != 0 {
             return Ok(());
         }
+        self.commit_bytes()?;
+        if let Some(memory) = self.buffer.life().interop_memory() {
+            memory.replace_cpu_contents(self.buffer.data.bytes.borrow().clone());
+        }
+        Ok(())
+    }
+    fn commit_bytes(&mut self) -> Result<()> {
         let mut data = self.buffer.data.bytes.borrow_mut();
         let discard = self.flags.0 & LockFlags::DISCARD != 0;
         if !discard && let Some(current) = Rc::get_mut(&mut data) {
@@ -429,6 +445,7 @@ impl Surface {
         }
     }
     pub fn lock(&self, rect: Option<Rect>, flags: LockFlags) -> Result<SurfaceLock> {
+        self.life().check_interop()?;
         flags.check(self.usage, false)?;
         if !self.lockable || !self.life().can_lock.get() {
             return Err(Error::INVALID_CALL);

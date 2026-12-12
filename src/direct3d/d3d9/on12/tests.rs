@@ -117,3 +117,120 @@ fn explicit_overrides_win_without_changing_ordinary_factory_semantics() {
             .is_none()
     );
 }
+
+fn bridge() -> Device {
+    let s = Session {
+        adapters: &adapters(),
+        devices: &d3d12::Devices::default(),
+        process: 7,
+    };
+    s.direct3d_create9_on12_ex(32, Default::default(), &Backend, &[explicit(&s)])
+        .unwrap()
+        .create_device(1, 7, params())
+        .unwrap()
+}
+
+#[test]
+fn the_back_buffer_is_shared_and_return_waits_gate_future_access() {
+    let mut device = bridge();
+    let queue = device.on12_queue().unwrap().clone();
+    let gpu = queue.device();
+    let gate = gpu.create_fence(0, 0).unwrap();
+    let back = device.back_buffer(0).unwrap();
+    let resource = nine::ResourceRef::Surface(&back);
+    let clear =
+        |device: &Device| device.clear(&mut Backend, &[], Some([1., 0., 0., 1.]), None, None);
+    clear(&device).unwrap();
+    let Underlying::Texture(texture) = device
+        .unwrap_underlying_resource(&mut Backend, resource, &queue)
+        .unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(texture.interop_image().id(), back.image.id());
+    assert_eq!(texture.state(), d3d12::ResourceState::COMMON);
+    assert_eq!(
+        device
+            .unwrap_underlying_resource(&mut Backend, resource, &queue)
+            .err(),
+        Some(Error::INVALID_CALL)
+    );
+    assert_eq!(clear(&device), Err(Error::INVALID_CALL));
+    assert_eq!(
+        device
+            .present_with(Default::default(), |_, _, _| unreachable!())
+            .err(),
+        Some(Error::INVALID_CALL)
+    );
+    assert_eq!(device.reset(1, params()), Err(Error::INVALID_CALL));
+    let foreign = bridge()
+        .get_d3d12_device()
+        .unwrap()
+        .create_fence(0, 0)
+        .unwrap();
+    assert_eq!(
+        device.return_underlying_resource(&mut Backend, resource, &[(&gate, 2), (&foreign, 1)]),
+        Err(Error::INVALID_CALL)
+    );
+    assert_eq!(clear(&device), Err(Error::INVALID_CALL));
+    device
+        .return_underlying_resource(&mut Backend, resource, &[(&gate, 1)])
+        .unwrap();
+    assert_eq!(clear(&device), Err(Error::WAS_STILL_DRAWING));
+    gate.signal(1).unwrap();
+    clear(&device).unwrap();
+    let Underlying::Texture(next) = device
+        .unwrap_underlying_resource(&mut Backend, resource, &queue)
+        .unwrap()
+    else {
+        panic!()
+    };
+    assert!(next.same_object(&texture));
+    drop((next, texture));
+    assert_eq!(clear(&device), Err(Error::INVALID_CALL));
+    device
+        .return_underlying_resource(&mut Backend, resource, &[])
+        .unwrap();
+    assert_eq!(
+        device.return_underlying_resource(&mut Backend, resource, &[]),
+        Err(Error::INVALID_CALL)
+    );
+    let frame = device
+        .present_with(Default::default(), |_, _, _| Ok(None))
+        .unwrap();
+    assert_eq!(frame.image.id(), back.image.id());
+}
+
+#[test]
+fn checked_out_buffers_block_maps_and_pinned_buffers_block_checkout() {
+    let mut device = bridge();
+    for kind in [nine::BufferKind::Vertex, nine::BufferKind::Index16] {
+        let buffer = device
+            .create_buffer(kind, 16, nine::Usage(0), nine::Pool::Default)
+            .unwrap();
+        let queue = device.on12_queue().unwrap();
+        let resource = nine::ResourceRef::Buffer(&buffer);
+        let checkout = || device.unwrap_underlying_resource(&mut Backend, resource, queue);
+        let lock = buffer.lock(0, 16, nine::LockFlags(0)).unwrap();
+        assert_eq!(checkout().err(), Some(Error::INVALID_CALL));
+        drop(lock);
+        let Underlying::Buffer(first) = checkout().unwrap() else {
+            panic!()
+        };
+        assert_eq!(
+            buffer.lock(0, 16, nine::LockFlags(0)).err(),
+            Some(Error::INVALID_CALL)
+        );
+        device
+            .return_underlying_resource(&mut Backend, resource, &[])
+            .unwrap();
+        let Underlying::Buffer(next) = checkout().unwrap() else {
+            panic!()
+        };
+        assert!(first.same_object(&next));
+        device
+            .return_underlying_resource(&mut Backend, resource, &[])
+            .unwrap();
+        buffer.lock(0, 16, nine::LockFlags(0)).unwrap();
+    }
+}

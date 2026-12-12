@@ -303,6 +303,7 @@ impl Device {
         if !self.scene || self.recording.is_some() {
             return Err(Error::INVALID_CALL);
         }
+        self.check_draw_interop()?;
         if let Some((record, range)) = self.state.replay.find(kind, count, &source) {
             return record.submit(&self.state, range, b);
         }

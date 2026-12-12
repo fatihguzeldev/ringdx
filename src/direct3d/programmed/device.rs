@@ -176,7 +176,7 @@ impl Chain {
 }
 
 pub struct Device {
-    pub(super) queue12: Option<crate::direct3d::d3d12::CommandQueue>,
+    pub(super) bridge: Option<Box<super::on12::Bridge>>,
     pub(super) output: crate::directdraw::OutputOwner,
     pub(super) owner: u64,
     pub(super) factory: Factory,
@@ -256,7 +256,7 @@ impl Device {
             .select(mode, version == Version::D3d9Ex)
             .map_err(mode_error)?;
         Ok(Self {
-            queue12,
+            bridge: queue12.map(super::on12::Bridge::new),
             output,
             owner,
             factory,
@@ -362,9 +362,9 @@ impl Device {
     fn status(&self) -> DeviceStatus {
         if self.backend_loss.as_ref().is_some_and(|b| b.is_lost())
             || self
-                .queue12
+                .bridge
                 .as_ref()
-                .is_some_and(|queue| queue.device().check_live().is_err())
+                .is_some_and(|bridge| bridge.queue.device().check_live().is_err())
         {
             self.output.release();
             if self.version == Version::D3d9Ex {
@@ -458,7 +458,7 @@ impl Device {
         {
             return Err(Error::INVALID_CALL);
         }
-        Ok(())
+        life.check_interop()
     }
     pub fn reset(&mut self, thread: u64, params: PresentationParameters) -> Result<()> {
         self.reset_with_mode(thread, params, None)
@@ -469,7 +469,15 @@ impl Device {
         params: PresentationParameters,
         fullscreen: Option<super::abi::DisplayModeEx>,
     ) -> Result<()> {
-        if thread != self.thread || self.resetting || self.scene || self.recording.is_some() {
+        if thread != self.thread
+            || self.resetting
+            || self.scene
+            || self.recording.is_some()
+            || self
+                .bridge
+                .as_ref()
+                .is_some_and(|bridge| bridge.busy() || bridge.queue.has_pending_work())
+        {
             return Err(Error::INVALID_CALL);
         }
         if self.status() == DeviceStatus::Removed {

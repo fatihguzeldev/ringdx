@@ -346,6 +346,7 @@ impl Device {
         extra: Option<&SwapChain>,
         request: &PresentRequest,
     ) -> Result<PresentAttempt> {
+        self.prepare_9on12(render)?;
         let (params, gamma, pending_tick) = if let Some(swap) = extra {
             self.validate(&swap.0.handle.life)?;
             let chain = swap.0.chain.borrow();
@@ -511,13 +512,15 @@ impl Device {
             return Err(Error::NOT_AVAILABLE);
         }
         let back = chain.back(0)?;
+        back.life().check_interop()?;
         if back.image.leased() {
             return Err(Error::INVALID_CALL);
         }
         let image = if request.flags & DONOTFLIP != 0 && chain.buffers.len() > chain.visible {
-            chain.buffers[(chain.cursor + chain.buffers.len() - 1) % chain.buffers.len()]
-                .image
-                .clone()
+            let previous =
+                &chain.buffers[(chain.cursor + chain.buffers.len() - 1) % chain.buffers.len()];
+            previous.life().check_interop()?;
+            previous.image.clone()
         } else {
             back.image.clone()
         };

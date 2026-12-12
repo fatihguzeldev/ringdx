@@ -179,7 +179,8 @@ impl Process {
                 }
                 list.copy_buffer_region(&dst, 0, &src, 0, src.size());
             }
-            20..=22 | 43 | 44 => {
+            19 => self.resolve_subresource12(h, list, a)?,
+            20..=24 | 43..=45 => {
                 if let Err(error) = graphics::record(h, &child.device, list, state, slot, a) {
                     if error == super::super::POINTER {
                         return Err(error);
@@ -207,23 +208,7 @@ impl Process {
                 list.execute_bundle(&bundle.list);
                 state.inherit_bundle(&bundle.state);
             }
-            46 => {
-                if a.u32(0) != 1 || a[3] != 0 {
-                    return Err(Error::UNSUPPORTED);
-                }
-                list.set_render_target(&self.render_target12(memory::pointer(h, a[1])?)?);
-            }
-            48 => {
-                if a.u32(2) != 0 {
-                    return Err(Error::UNSUPPORTED);
-                }
-                let target = self.render_target12(a[0])?;
-                let bytes = memory::read::<16>(h, a[1])?;
-                list.clear_render_target(
-                    &target,
-                    std::array::from_fn(|i| f32::from_bits(memory::at_u32(&bytes, i * 4))),
-                );
-            }
+            46..=48 => self.output_merger12(h, list, slot, a)?,
             59 => {
                 let Object::Signature(sig) =
                     self.explicit_object(h, a[0], Interface::CommandSignature12)?

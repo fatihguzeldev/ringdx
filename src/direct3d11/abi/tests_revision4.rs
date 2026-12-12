@@ -384,6 +384,40 @@ fn parked_queue_work_and_null_event_wait_release_the_renderer_and_cancel_on_reti
         let wait = wide_frame(&mut host, vec![context, fence, high], 2);
         let enqueued = ready(process.invoke_frame(&mut host, &mut Backend, 148, wait)).unwrap();
         assert_eq!(enqueued.value, ReturnValue::HResult(0));
+        // DXGI queue events observe the same Wait. A nonblocking Map must never be parked.
+        process
+            .output(
+                &mut host,
+                output,
+                Object::Device(device.clone()),
+                Interface::DxgiDevice4,
+            )
+            .unwrap();
+        let dxgi = memory::pointer(&host, output).unwrap();
+        let enqueue = frame(&mut host, 384, &[dxgi, 75], None);
+        let event_ready = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let wake = event_ready.clone();
+        host.event = Some(std::sync::Arc::new(move || {
+            wake.store(true, std::sync::atomic::Ordering::Release)
+        }));
+        assert!(
+            process
+                .prepare_device_call(&host, 16, enqueue)
+                .unwrap()
+                .is_none()
+        );
+        let queued = ready(process.invoke_frame(&mut host, &mut Backend, 16, enqueue)).unwrap();
+        assert_eq!(queued.value, ReturnValue::HResult(0));
+        // Closing or recycling the numeric handle must not redirect the queued event.
+        host.event = None;
+        assert!(!event_ready.load(std::sync::atomic::Ordering::Acquire));
+        let map = frame(&mut host, 384, &[context, 0, 0, 1, 0x10_0000, 0], None);
+        assert!(
+            process
+                .prepare_device_call(&host, ContextMethod::Map as u32, map)
+                .unwrap()
+                .is_none()
+        );
         let flush = frame(&mut host, 384, &[context], None);
         let mut flush = pin!(
             process
@@ -419,6 +453,7 @@ fn parked_queue_work_and_null_event_wait_release_the_renderer_and_cancel_on_reti
             done.x86_stack_argument_bytes,
             if width == PointerWidth::Bits32 { 16 } else { 0 }
         );
+        assert!(event_ready.load(std::sync::atomic::Ordering::Acquire));
         let work = ready(flush).unwrap();
         assert_eq!(
             ready(work.resume(&mut process, &mut host, &mut Backend))

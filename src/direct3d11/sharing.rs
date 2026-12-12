@@ -413,6 +413,11 @@ impl KeyedMutex {
             key,
             || {
                 device.dxgi_device().check_renderer(renderer)?;
+                device
+                    .context_state()
+                    .queue
+                    .ready()
+                    .map_err(|error| dxgi::Error(error.0))?;
                 // Every alias uses this queue. The submit precedes all work from the next owner.
                 renderer
                     .submit_pending()

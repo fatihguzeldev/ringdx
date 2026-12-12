@@ -156,6 +156,46 @@ impl Process {
     }
 }
 
+fn depends_on_gpu(slot: u32) -> bool {
+    use super::ContextMethod::*;
+    match super::ContextMethod::from_slot(slot) {
+        Some(method) => matches!(
+            method,
+            DrawIndexed
+                | Draw
+                | Map
+                | Unmap
+                | DrawIndexedInstanced
+                | DrawInstanced
+                | Begin
+                | End
+                | OMSetRenderTargetsAndUnorderedAccessViews
+                | SOSetTargets
+                | DrawAuto
+                | DrawIndexedInstancedIndirect
+                | DrawInstancedIndirect
+                | Dispatch
+                | DispatchIndirect
+                | CopySubresourceRegion
+                | CopyResource
+                | UpdateSubresource
+                | CopyStructureCount
+                | ClearRenderTargetView
+                | ClearUnorderedAccessViewUint
+                | ClearUnorderedAccessViewFloat
+                | ClearDepthStencilView
+                | GenerateMips
+                | SetResourceMinLOD
+                | ResolveSubresource
+                | ExecuteCommandList
+                | CSSetUnorderedAccessViews
+                | Flush
+        ),
+        // Context1 transfers, discards and ClearView, Context2 tiles and annotations.
+        None => matches!(slot, 115..=118 | 132..=139 | 141..=143),
+    }
+}
+
 impl Object {
     /// Bindings and queries about earlier work remain accessible while GPU commands wait.
     pub(super) fn dependent_queue(
@@ -163,28 +203,39 @@ impl Object {
         interface: Interface,
         slot: u32,
     ) -> Option<super::ImmediateContext> {
-        let context = match self {
-            Self::Immediate(context)
-                if context.1.queue.blocked()
-                    && matches!(slot,
-                        12..=15 | 20..=21 | 27..=28 | 34 | 37..=42 | 46..=55 | 57..=58 | 68 | 111
-                        | 115..=118 | 132..=139 | 141..=144
-                    ) =>
-            {
-                context.clone()
+        let pending = |device: &Device| {
+            device
+                .context_state()
+                .queue
+                .blocked()
+                .then(|| device.immediate_context())
+        };
+        match self {
+            Self::Immediate(context) if context.1.queue.blocked() && depends_on_gpu(slot) => {
+                Some(context.clone())
             }
             Self::SwapChain(chain)
                 if matches!(slot, 8 | 22) && interface.derives(Interface::DxgiSwapChain) =>
             {
-                let chain = chain.try_borrow().ok()?;
-                if !chain.device().context_state().queue.blocked() {
-                    return None;
-                }
-                chain.device().immediate_context()
+                pending(chain.try_borrow().ok()?.device())
             }
-            _ => return None,
-        };
-        Some(context)
+            // OfferResources and OfferResources1 flush the immediate queue.
+            Self::Device(device)
+                if matches!(slot, 14 | 18) && interface.derives(Interface::DxgiDevice2) =>
+            {
+                pending(device)
+            }
+            Self::Texture2D(texture)
+                if (matches!(slot, 9 | 11) && interface.derives(Interface::DxgiSurface))
+                    || (slot == 9 && interface == Interface::DxgiKeyedMutex) =>
+            {
+                pending(&texture.device())
+            }
+            Self::SubresourceSurface(view) if matches!(slot, 9 | 11) => {
+                pending(&view.texture.device())
+            }
+            _ => None,
+        }
     }
 }
 
@@ -195,6 +246,7 @@ pub(super) fn nonblocking(interface: Interface, slot: u32, arguments: &[u64]) ->
         })
     } else {
         slot == super::ContextMethod::Map as u32
+            && interface.derives(Interface::DeviceContext)
             && arguments
                 .get(3)
                 .is_some_and(|flags| *flags as u32 & 0x10_0000 != 0)

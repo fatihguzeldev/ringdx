@@ -1,0 +1,168 @@
+use super::*;
+use crate::{
+    direct3d::d3d12::{Devices, ResourceState},
+    dxgi::{AdapterDesc, Factory},
+    graphics::{Clear, DeviceLoss, Draw, PixelFormat, RenderError},
+};
+use std::{
+    sync::{Arc, Mutex},
+    task::{Context, Poll, Waker},
+};
+
+#[derive(Default)]
+struct Probe {
+    loss: DeviceLoss,
+    colors: Vec<f32>,
+    markers: Vec<BlitCompletion>,
+}
+
+impl Renderer for Probe {
+    fn device_loss(&self) -> Option<DeviceLoss> {
+        Some(self.loss.clone())
+    }
+    fn draw(&mut self, _: Draw<'_>) -> std::result::Result<(), RenderError> {
+        unreachable!()
+    }
+    fn clear(&mut self, clear: Clear<'_>) -> std::result::Result<(), RenderError> {
+        self.colors.push(clear.color.unwrap()[0]);
+        Ok(())
+    }
+    fn blit_completion(&mut self) -> std::result::Result<Option<BlitCompletion>, RenderError> {
+        let marker = BlitCompletion::default();
+        self.markers.push(marker.clone());
+        Ok(Some(marker))
+    }
+}
+
+fn setup() -> (Probe, Device, CommandQueue) {
+    let gpu = Probe::default();
+    let adapter = Factory::new(vec![AdapterDesc::new(7)])
+        .unwrap()
+        .enum_adapter(0)
+        .unwrap();
+    let device = Devices::default().create(1, adapter, &gpu).unwrap();
+    let queue = device
+        .create_command_queue(QueueType::Direct, 0, 1)
+        .unwrap();
+    (gpu, device, queue)
+}
+
+fn clear(queue: &CommandQueue, red: f32) {
+    let device = queue.device();
+    let color = device
+        .create_render_target(1, 1, PixelFormat::Abgr8888, ResourceState::RENDER_TARGET)
+        .unwrap();
+    let allocator = device.create_command_allocator(QueueType::Direct).unwrap();
+    let mut list = device.create_command_list(0, &allocator).unwrap();
+    list.clear_render_target(&color, [red, 0., 0., 1.]);
+    list.close().unwrap();
+    queue.execute_command_lists(&[&list]).unwrap();
+    allocator.reset().unwrap();
+}
+
+#[test]
+fn priority_and_ticket_order_batches_without_a_marker_per_group() {
+    let (mut gpu, device, a) = setup();
+    let b = device
+        .create_command_queue(QueueType::Direct, 0, 0)
+        .unwrap();
+    let high = device
+        .create_command_queue(QueueType::Direct, 100, 0)
+        .unwrap();
+    for (q, c) in [(&a, 0.1), (&b, 0.2), (&a, 0.3), (&high, 0.4)] {
+        clear(q, c);
+    }
+    drop(high);
+    device.submit(&mut gpu).unwrap();
+    assert_eq!(gpu.colors, [0.4, 0.1, 0.2, 0.3]);
+    assert_eq!(gpu.markers.len(), 1);
+    let fence = device.create_fence(0, 0).unwrap();
+    let one = fence.wait(1).unwrap();
+    a.signal(&fence, 2).unwrap();
+    b.signal(&fence, 0).unwrap();
+    device.submit(&mut gpu).unwrap();
+    assert!(!one.is_ready());
+    assert_eq!(gpu.markers.len(), 1);
+    gpu.markers[0].complete();
+    assert!(one.is_ready());
+    assert_eq!(fence.completed_value(), 0);
+}
+
+#[test]
+fn dependent_work_yields_to_other_lanes_and_restarts_after_a_rewind() {
+    let (mut gpu, device, consumer) = setup();
+    let producer = device
+        .create_command_queue(QueueType::Direct, 0, 0)
+        .unwrap();
+    let fence = device.create_fence(0, 0).unwrap();
+    consumer.wait(&fence, 5).unwrap();
+    clear(&consumer, 1.);
+    clear(&producer, 0.5);
+    producer.signal(&fence, 5).unwrap();
+    producer.signal(&fence, 0).unwrap();
+    assert_eq!(
+        consumer.prepare_present(&mut gpu),
+        Err(Error::WAS_STILL_DRAWING)
+    );
+    assert_eq!(gpu.colors, [0.5]);
+    let mut progress = std::pin::pin!(device.queue_progress());
+    let mut cx = Context::from_waker(Waker::noop());
+    assert_eq!(progress.as_mut().poll(&mut cx), Poll::Pending);
+    gpu.markers[0].complete();
+    assert_eq!(progress.as_mut().poll(&mut cx), Poll::Ready(Ok(())));
+    assert_eq!(fence.completed_value(), 0);
+    consumer.prepare_present(&mut gpu).unwrap();
+    assert_eq!(gpu.colors, [0.5, 1.]);
+    assert!(!device.has_pending_work());
+}
+
+#[test]
+fn second_wait_checks_eligibility_at_its_own_head_and_loss_cancels_the_tail() {
+    let (mut gpu, device, q) = setup();
+    let first = device.create_fence(0, 0).unwrap();
+    let second = device.create_fence(2, 0).unwrap();
+    let event = Arc::new(Mutex::new(false));
+    let observed = event.clone();
+    second
+        .set_event_on_completion(3, Arc::new(move || *observed.lock().unwrap() = true))
+        .unwrap();
+    q.wait(&first, 1).unwrap();
+    q.wait(&second, 2).unwrap();
+    clear(&q, 0.7);
+    second.signal(0).unwrap();
+    first.signal(1).unwrap();
+    device.submit(&mut gpu).unwrap();
+    assert!(device.has_pending_work());
+    assert!(!*event.lock().unwrap());
+    gpu.loss.report();
+    assert_eq!(device.submit(&mut gpu), Err(Error::DEVICE_REMOVED));
+    assert!(gpu.colors.is_empty());
+    assert!(!device.has_pending_work());
+    assert_eq!(second.completed_value(), u64::MAX);
+}
+
+#[test]
+fn rejected_queues_and_satisfied_waits_do_not_touch_the_backend() {
+    let (mut gpu, device, q) = setup();
+    let (_, other, _) = setup();
+    let foreign = other.create_fence(1, 0).unwrap();
+    assert_eq!(q.wait(&foreign, 1), Err(Error::INVALID_ARGUMENT));
+    assert_eq!(q.signal(&foreign, 2), Err(Error::INVALID_ARGUMENT));
+    for (kind, priority, mask) in [
+        (QueueType::Bundle, 0, 1),
+        (QueueType::Direct, 1, 1),
+        (QueueType::Direct, 0, 2),
+    ] {
+        assert!(matches!(
+            device.create_command_queue(kind, priority, mask),
+            Err(Error::INVALID_ARGUMENT)
+        ));
+    }
+    let ready = device.create_fence(u64::MAX, 0).unwrap();
+    for threshold in 0..10000 {
+        q.wait(&ready, threshold).unwrap();
+    }
+    assert!(!device.has_pending_work());
+    device.submit(&mut gpu).unwrap();
+    assert!(gpu.markers.is_empty());
+}

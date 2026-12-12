@@ -332,3 +332,6 @@ impl Device {
         self.check_live()
     }
 }
+
+#[cfg(test)]
+mod tests;

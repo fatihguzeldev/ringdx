@@ -21,6 +21,14 @@ pub use memory::{AllocationCharge, VideoMemory, VideoMemoryInfo, VideoReservatio
 pub(crate) use image::ImageMapping;
 pub use image::{CallerImageMemory, Image, ImageError, PackedRgbFormat, PixelFormat, WeakImage};
 
+// Guest handles for shared textures and fences must never alias, even after close.
+pub(crate) fn next_object_id() -> Option<u64> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
+        .ok()
+}
+
 /// Pointer width of the Windows caller, independent of the Rust target.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PointerWidth {

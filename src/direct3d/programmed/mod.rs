@@ -1,6 +1,5 @@
 //! Direct3D 8, 9 and 9Ex objects and their version-specific device rules.
 use crate::graphics::{ImageError, RenderError};
-use std::sync::atomic::{AtomicU64, Ordering};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Version {
@@ -55,9 +54,7 @@ impl From<RenderError> for Error {
     }
 }
 fn new_id() -> Result<u64> {
-    static NEXT: AtomicU64 = AtomicU64::new(1);
-    NEXT.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
-        .map_err(|_| Error::OUT_OF_MEMORY)
+    crate::graphics::next_object_id().ok_or(Error::OUT_OF_MEMORY)
 }
 
 pub(crate) fn new_shared_token() -> Result<SharedToken> {

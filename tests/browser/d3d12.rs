@@ -28,18 +28,44 @@ pub async fn run(renderer: &mut Renderer) -> Result<(), JsValue> {
             renderer.statistics().readbacks - before
         )));
     }
-    let before = renderer.statistics().readbacks;
-    let pixels = raster(renderer, &device).await.map_err(js)?;
-    if pixels.len() != 8 * 8 * 4
-        || !pixels.chunks_exact(4).all(|p| p == [0, 255, 0, 255])
-        || renderer.statistics().readbacks != before + 1
-    {
-        return Err(js(format!(
-            "D3D12 indirect raster returned {pixels:?}, readbacks {}",
-            renderer.statistics().readbacks - before
-        )));
+    for indexed in [false, true] {
+        let before = renderer.statistics().readbacks;
+        let pixels = raster(renderer, &device, indexed).await.map_err(js)?;
+        let expected = |i: usize| {
+            if i % 8 < 4 {
+                [0, 255, 0, 255]
+            } else {
+                [0, 0, 0, 255]
+            }
+        };
+        if pixels.len() != 8 * 8 * 4
+            || !pixels
+                .chunks_exact(4)
+                .enumerate()
+                .all(|(i, p)| p == expected(i))
+            || renderer.statistics().readbacks != before + 1
+        {
+            return Err(js(format!(
+                "D3D12 counted raster indexed={indexed} returned {pixels:?}, readbacks {}",
+                renderer.statistics().readbacks - before
+            )));
+        }
     }
     Ok(())
+}
+
+#[derive(Default)]
+struct Readback(std::cell::RefCell<[u8; 32]>);
+
+impl d3d12::BufferLease for Readback {
+    fn read(&self, _: u32, _: &mut [u8]) -> d3d12::Result<()> {
+        Err(d3d12::Error::INVALID_CALL)
+    }
+
+    fn write(&self, offset: u32, bytes: &[u8]) -> d3d12::Result<()> {
+        self.0.borrow_mut()[offset as usize..][..bytes.len()].copy_from_slice(bytes);
+        Ok(())
+    }
 }
 
 async fn compute(
@@ -53,6 +79,8 @@ async fn compute(
     let arguments = device.create_buffer(HeapType::Default, 36, S::COMMON)?;
     let destination = device.create_buffer(HeapType::Default, 32, S::COMMON)?;
     let readback = device.create_buffer(HeapType::Readback, 32, S::COPY_DEST)?;
+    let bytes = std::rc::Rc::new(Readback::default());
+    let mapping = readback.map(renderer, None, bytes.clone()).await?;
     let allocator = device.create_command_allocator(QueueType::Compute)?;
     let mut producer = device.create_command_list(0, &allocator)?;
     producer.copy_buffer_region(&arguments, 0, &source, 0, 36);
@@ -100,6 +128,8 @@ async fn compute(
     list.close()?;
     table.write_uav(0, Some((&destination, 0..32)))?;
     direct.execute_command_lists(&[&list])?;
+    let delivered = device.create_fence(0, 0)?;
+    direct.signal(&delivered, 1)?;
     table.write_uav(0, None)?;
     queue.execute_command_lists(&[&producer])?;
     queue.signal(&timeline, value)?;
@@ -110,24 +140,44 @@ async fn compute(
         device.queue_progress().await?;
         device.submit(renderer)?;
     }
-    readback.readback(renderer, 0, 32).await
+    delivered.wait(1)?.wait().await?;
+    mapping.unmap(None)?;
+    Ok(std::rc::Rc::from(&bytes.0.borrow()[..]))
 }
 
-async fn raster(renderer: &mut Renderer, device: &d3d12::Device) -> d3d12::Result<Vec<u8>> {
+async fn raster(
+    renderer: &mut Renderer,
+    device: &d3d12::Device,
+    indexed: bool,
+) -> d3d12::Result<Vec<u8>> {
     use ringdx::graphics::{
         PixelFormat,
         modern::{VertexAttribute, VertexFormat},
-        programmable::Assembly,
+        programmable::{Assembly, IndexWidth},
     };
     let target = device.create_render_target(8, 8, PixelFormat::Abgr8888, S::COMMON)?;
-    let triangle = device.create_buffer(HeapType::Upload, 48, S::GENERIC_READ)?;
-    triangle.write(
+    // Two live triangles cover the left half. Executing the third record
+    // would overwrite the untouched black half with green.
+    let triangle = device.create_buffer(HeapType::Upload, 9 * 16, S::GENERIC_READ)?;
+    let vertices = [
+        [-1f32, -1., 0., 1.],
+        [-1., 1., 0., 1.],
+        [0., -1., 0., 1.],
+        [0., -1., 0., 1.],
+        [-1., 1., 0., 1.],
+        [0., 1., 0., 1.],
+        [-1., -1., 0., 1.],
+        [-1., 3., 0., 1.],
+        [3., -1., 0., 1.],
+    ];
+    triangle.write(0, bytemuck::cast_slice(&vertices))?;
+    let upload = device.create_buffer(HeapType::Upload, 64, S::GENERIC_READ)?;
+    let bias = if indexed { u32::MAX } else { 0 };
+    upload.write(
         0,
-        bytemuck::cast_slice(&[-1f32, -1., 0., 1., -1., 3., 0., 1., 3., -1., 0., 1.]),
+        bytemuck::cast_slice(&[0u32, 3, 1, 0, bias, 0, 3, 1, 3, bias, 0, 3, 1, 6, bias, 0]),
     )?;
-    let upload = device.create_buffer(HeapType::Upload, 20, S::GENERIC_READ)?;
-    upload.write(0, bytemuck::cast_slice(&[0u32, 3, 1, 0, 0]))?;
-    let args = device.create_buffer(HeapType::Default, 20, S::COMMON)?;
+    let args = device.create_buffer(HeapType::Default, 64, S::COMMON)?;
     let pipeline = device.create_graphics_pipeline(
         &modern_shader_bytes::position_only_vertex_shader(),
         &modern_shader_bytes::color_target_pixel_shader([0., 1., 0., 1.]),
@@ -140,10 +190,10 @@ async fn raster(renderer: &mut Renderer, device: &d3d12::Device) -> d3d12::Resul
     )?;
     let allocator = device.create_command_allocator(QueueType::Direct)?;
     let mut list = device.create_command_list(0, &allocator)?;
-    list.copy_buffer_region(&args, 0, &upload, 0, 20);
+    list.copy_buffer_region(&args, 0, &upload, 0, 64);
     list.transition_buffer(&args, S::COPY_DEST, S::UNORDERED_ACCESS, Transition::Full);
     let store = device
-        .create_compute_pipeline(&modern_shader_bytes::compute_store_raw_word(1))?
+        .create_compute_pipeline(&modern_shader_bytes::compute_store_raw_word(2))?
         .create_table()?;
     store.write_uav(0, Some((&args, 0..4)))?;
     list.set_compute_table(&store);
@@ -159,8 +209,16 @@ async fn raster(renderer: &mut Renderer, device: &d3d12::Device) -> d3d12::Resul
     list.set_render_target(&target);
     list.set_vertex_buffer(&triangle, 0, 16);
     list.set_graphics_pipeline(&pipeline);
-    let signature = device.create_command_signature(IndirectOperation::Draw, 16, 0)?;
-    list.execute_indirect(&signature, 1, &args, 4, Some((&args, 0)));
+    let operation = if indexed {
+        let indices = device.create_buffer(HeapType::Upload, 20, S::GENERIC_READ)?;
+        indices.write(0, bytemuck::cast_slice(&[1u16, 2, 3, 4, 5, 6, 7, 8, 9, 0]))?;
+        list.set_index_buffer(&indices, 0, IndexWidth::U16);
+        IndirectOperation::DrawIndexed
+    } else {
+        IndirectOperation::Draw
+    };
+    let signature = device.create_command_signature(operation, 20, 0)?;
+    list.execute_indirect(&signature, 3, &args, 4, Some((&args, 0)));
     list.transition_texture(&target, S::RENDER_TARGET, S::COPY_SOURCE, Transition::Full);
     list.close()?;
     let queue = device.create_command_queue(QueueType::Direct, 0, 0)?;

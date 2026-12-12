@@ -22,6 +22,8 @@ pub use layout::{
 };
 mod fallback;
 pub use fallback::{FontFallback, FontFallbackBuilder, FontMapping, MappedCharacters};
+mod gdi;
+pub use gdi::{BitmapRenderTarget, GdiHost};
 mod face;
 mod raster;
 pub use face::{FontAxis, FontFace, FontFile, FontFragment};

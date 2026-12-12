@@ -264,7 +264,7 @@ impl GlyphRunAnalysis {
             .and_then(|n| n.checked_mul(self.texture.channels() as usize))
             .ok_or(Error::INVALID_ARGUMENT)
     }
-    fn render(&self, [l, t, r, b]: [i32; 4]) -> Result<Vec<u8>> {
+    pub(super) fn render(&self, [l, t, r, b]: [i32; 4]) -> Result<Vec<u8>> {
         let channels = self.texture.channels();
         let x = |v: i32| v.checked_mul(channels).ok_or(Error::INVALID_ARGUMENT);
         if l == r || t == b {

@@ -4,7 +4,10 @@ use super::{
 };
 use crate::{
     direct3d::d3d12::state::GroupStates,
-    graphics::{BufferImageCopy, Renderer},
+    graphics::{
+        BlitCompletion, BufferImageCopy, Renderer,
+        modern::{BufferMemory, Predicate, TextureMutation},
+    },
 };
 
 pub(in crate::direct3d::d3d12) enum Copy {
@@ -118,20 +121,89 @@ impl Copy {
             }
         }
     }
-    pub(in crate::direct3d::d3d12) fn encode(&self, renderer: &mut impl Renderer) -> Result<()> {
+    pub(in crate::direct3d::d3d12) fn encode(
+        &self,
+        renderer: &mut impl Renderer,
+        predicate: Option<&Predicate>,
+        deliver: &mut impl FnMut(BlitCompletion),
+    ) -> Result<()> {
         match self {
             Self::Linear {
                 buffer,
                 texture,
                 layout,
-                ..
-            } => renderer.copy_buffer_image(buffer.memory(), &texture.image, *layout)?,
+                length,
+            } => {
+                let image = &texture.image;
+                if let Some(test) = predicate {
+                    // Preserve the original destination and row padding while the
+                    // predicate is still GPU-owned.
+                    let scratch = BufferMemory::zeroed(*length);
+                    let mut copy = *layout;
+                    copy.offset = 0;
+                    copy.to_image = false;
+                    if !layout.to_image {
+                        renderer.copy_modern_buffer(
+                            buffer.memory(),
+                            layout.offset,
+                            &scratch,
+                            0,
+                            *length,
+                        )?;
+                    }
+                    renderer.copy_buffer_image(&scratch, image, copy)?;
+                    if layout.to_image {
+                        renderer.copy_modern_buffer_predicated(
+                            buffer.memory(),
+                            layout.offset,
+                            &scratch,
+                            0,
+                            *length,
+                            test,
+                        )?;
+                        copy.to_image = true;
+                        renderer.copy_buffer_image(&scratch, image, copy)?;
+                    } else {
+                        renderer.copy_modern_buffer_predicated(
+                            &scratch,
+                            0,
+                            buffer.memory(),
+                            layout.offset,
+                            *length,
+                            test,
+                        )?;
+                    }
+                } else {
+                    renderer.copy_buffer_image(buffer.memory(), image, *layout)?;
+                }
+                if !layout.to_image {
+                    buffer.publish_mapped(
+                        renderer,
+                        layout.offset..layout.offset + length,
+                        deliver,
+                    )?;
+                }
+            }
             Self::Region {
                 src,
                 dst,
                 region,
                 origin,
-            } => renderer.copy_rect(&src.image, *region, &dst.image, origin[0], origin[1])?,
+            } => {
+                if let Some(test) = predicate {
+                    renderer.mutate_texture_predicated(
+                        TextureMutation::Copy {
+                            source: &src.image,
+                            dest: &dst.image,
+                            region: *region,
+                            origin: *origin,
+                        },
+                        test,
+                    )?;
+                } else {
+                    renderer.copy_rect(&src.image, *region, &dst.image, origin[0], origin[1])?;
+                }
+            }
         }
         Ok(())
     }

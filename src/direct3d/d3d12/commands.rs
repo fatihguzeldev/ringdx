@@ -44,6 +44,7 @@ impl Device {
         Ok(CommandList {
             allocator: allocator.clone(),
             phase: allocator.begin()?,
+            open_queries: Default::default(),
         })
     }
 }
@@ -102,6 +103,7 @@ impl Resource {
 }
 
 pub(super) enum Command {
+    Query(super::queries::Operation),
     Bundle(Rc<Stream>),
     Graphics(super::draw::Binding),
     Draw(super::draw::Draw),
@@ -152,6 +154,7 @@ enum Phase {
 pub struct CommandList {
     allocator: CommandAllocator,
     phase: Phase,
+    pub(super) open_queries: super::queries::Recording,
 }
 
 impl Drop for CommandList {
@@ -178,6 +181,9 @@ impl CommandList {
             return Err(Error::FAIL);
         };
         self.allocator.0.recording.set(false);
+        if !self.open_queries.finished() {
+            error.get_or_insert(Error::INVALID_ARGUMENT);
+        }
         if let Some(error) = *error {
             self.allocator.recycle(commands);
             self.phase = Phase::Failed(error);
@@ -202,6 +208,7 @@ impl CommandList {
             return Err(Error::INVALID_ARGUMENT);
         }
         self.phase = allocator.begin()?;
+        self.open_queries = Default::default();
         self.allocator = allocator.clone();
         Ok(())
     }

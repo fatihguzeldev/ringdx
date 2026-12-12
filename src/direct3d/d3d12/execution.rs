@@ -7,7 +7,7 @@ use super::{
 };
 use crate::graphics::{
     BlitCompletion, Clear, DeviceLoss, DeviceLossReason, Renderer,
-    modern::{BufferMemory, DispatchGroups},
+    modern::{BufferMemory, DispatchGroups, TextureMutation},
 };
 use std::rc::Rc;
 
@@ -88,7 +88,10 @@ impl Group {
         mut deliver: impl FnMut(BlitCompletion),
     ) -> Result<()> {
         let mut states = GroupStates::default();
-        self.visit(|command, bindings| command.validate(&mut states, self.lane, bindings))?;
+        let mut pending = super::queries::Pending::default();
+        self.visit(|command, bindings| {
+            command.validate(&mut states, self.lane, bindings, renderer, &mut pending)
+        })?;
         states.uploads.capture()?;
         if let Err(error) =
             self.visit(|command, bindings| command.encode(renderer, bindings, &mut deliver))
@@ -112,7 +115,7 @@ impl Group {
 
     fn visit<'a>(
         &'a self,
-        mut operation: impl FnMut(&'a Command, &Bindings<'a>) -> Result<()>,
+        mut operation: impl FnMut(&'a Command, &mut Bindings<'a>) -> Result<()>,
     ) -> Result<()> {
         let mut tables = self.tables.iter();
         let mut graphics_tables = self.graphics_tables.iter();
@@ -153,7 +156,7 @@ impl<'a> Bindings<'a> {
         &mut self,
         command: &'a Command,
         graphics_tables: &mut std::slice::Iter<'a, TableSnapshot>,
-        operation: &mut impl FnMut(&'a Command, &Self) -> Result<()>,
+        operation: &mut impl FnMut(&'a Command, &mut Self) -> Result<()>,
     ) -> Result<()> {
         if let Command::Graphics(binding) = command {
             if matches!(binding, Binding::Pipeline(_) | Binding::Table(_)) {
@@ -177,11 +180,17 @@ impl Command {
         states: &mut GroupStates<'a>,
         lane: u64,
         bindings: &Bindings<'a>,
+        renderer: &impl Renderer,
+        pending: &mut super::queries::Pending,
     ) -> Result<()> {
         match self {
             Self::Bundle(_) | Self::Compute(_) | Self::Graphics(_) => unreachable!(),
+            Self::Query(operation) => operation.validate(renderer, states, pending),
             Self::Indirect(cmd) => {
                 cmd.validate(states)?;
+                if pending.open != 0 && cmd.counted().is_some_and(|span| span.records > 1) {
+                    return Err(Error::UNSUPPORTED);
+                }
                 match cmd.operation {
                     IndirectOperation::Dispatch => {
                         let compute = bindings.compute()?;
@@ -233,11 +242,12 @@ impl Command {
     fn encode(
         &self,
         renderer: &mut impl Renderer,
-        bindings: &Bindings,
+        bindings: &mut Bindings,
         deliver: &mut impl FnMut(BlitCompletion),
     ) -> Result<()> {
         match self {
             Self::Bundle(_) | Self::Compute(_) | Self::Graphics(_) => unreachable!(),
+            Self::Query(operation) => operation.encode(renderer, &mut bindings.queries, deliver)?,
             // Each WebGPU dispatch is a separate storage usage scope.
             Self::Barrier(..) | Self::UavBarrier(_) | Self::Alias(..) => {}
             Self::Indirect(cmd) => {
@@ -286,18 +296,48 @@ impl Command {
                 &bindings.queries,
             )?,
             Self::ClearDepth(target, depth, stencil, rects) => {
-                renderer.clear_depth_stencil_rects(&target.image, *depth, *stencil, rects)?
+                if let Some(test) = &bindings.queries.predicate {
+                    renderer.mutate_texture_predicated(
+                        TextureMutation::ClearDepthStencil(&target.image, *depth, *stencil, rects),
+                        test,
+                    )?;
+                } else {
+                    renderer.clear_depth_stencil_rects(&target.image, *depth, *stencil, rects)?;
+                }
             }
-            Self::TextureCopy(copy) => copy.encode(renderer)?,
-            Self::Resolve(dst, src) => renderer.resolve_color(&src.image, &dst.image)?,
-            Self::Clear(target, color, rects) => renderer.clear(Clear {
-                target: &target.image,
-                depth: None,
-                rects,
-                color: Some(*color),
-                z: None,
-                stencil: None,
-            })?,
+            Self::TextureCopy(copy) => {
+                copy.encode(renderer, bindings.queries.predicate.as_ref(), deliver)?
+            }
+            Self::Resolve(dst, src) => {
+                if let Some(test) = &bindings.queries.predicate {
+                    renderer.mutate_texture_predicated(
+                        TextureMutation::Resolve {
+                            source: &src.image,
+                            dest: &dst.image,
+                        },
+                        test,
+                    )?;
+                } else {
+                    renderer.resolve_color(&src.image, &dst.image)?;
+                }
+            }
+            Self::Clear(target, color, rects) => {
+                if let Some(test) = &bindings.queries.predicate {
+                    renderer.mutate_texture_predicated(
+                        TextureMutation::ClearColor(&target.image, *color, rects),
+                        test,
+                    )?;
+                } else {
+                    renderer.clear(Clear {
+                        target: &target.image,
+                        depth: None,
+                        rects,
+                        color: Some(*color),
+                        z: None,
+                        stencil: None,
+                    })?;
+                }
+            }
             Self::Copy {
                 source,
                 source_offset,
@@ -307,21 +347,34 @@ impl Command {
             } => {
                 let src = source.memory();
                 let dst = destination.memory();
-                if *size != 0 && src.id() == dst.id() {
-                    // WebGPU forbids copying between two ranges of one buffer.
-                    let temporary = BufferMemory::zeroed(*size);
-                    renderer.copy_modern_buffer(src, *source_offset, &temporary, 0, *size)?;
-                    renderer.copy_modern_buffer(&temporary, 0, dst, *destination_offset, *size)?;
-                } else if *size != 0 {
-                    renderer.copy_modern_buffer(
-                        src,
-                        *source_offset,
-                        dst,
-                        *destination_offset,
-                        *size,
-                    )?;
-                }
                 if *size != 0 {
+                    let temporary;
+                    let (src, offset) = if src.id() == dst.id() {
+                        // WebGPU forbids copying between two ranges of one buffer.
+                        temporary = BufferMemory::zeroed(*size);
+                        renderer.copy_modern_buffer(src, *source_offset, &temporary, 0, *size)?;
+                        (&temporary, 0)
+                    } else {
+                        (src, *source_offset)
+                    };
+                    if let Some(test) = &bindings.queries.predicate {
+                        renderer.copy_modern_buffer_predicated(
+                            src,
+                            offset,
+                            dst,
+                            *destination_offset,
+                            *size,
+                            test,
+                        )?;
+                    } else {
+                        renderer.copy_modern_buffer(
+                            src,
+                            offset,
+                            dst,
+                            *destination_offset,
+                            *size,
+                        )?;
+                    }
                     destination.publish_mapped(
                         renderer,
                         *destination_offset..destination_offset + size,

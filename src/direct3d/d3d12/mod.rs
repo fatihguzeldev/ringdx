@@ -25,6 +25,7 @@ pub(crate) use draw::{Element, OutputState, ShaderSet};
 pub use draw::{GraphicsPipeline, GraphicsTable};
 pub use fence::Fence;
 pub use indirect::{CommandSignature, IndirectOperation};
+pub use queries::{QueryHeap, QueryHeapType, QueryType};
 pub use queue::CommandQueue;
 pub use resources::{Buffer, BufferHeap, BufferLease, HeapType, MappedBuffer};
 pub(crate) use state::BackBufferState;

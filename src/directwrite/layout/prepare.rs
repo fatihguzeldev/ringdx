@@ -392,6 +392,7 @@ impl TextLayout {
     }
 
     pub(super) fn position(&mut self) {
+        self.ink.take();
         let mut lines: Vec<Placed> = Vec::new();
         let mut total = 0.;
         let mut iter = self

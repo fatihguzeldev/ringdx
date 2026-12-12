@@ -256,3 +256,20 @@ fn explicit_fallback_preserves_mapping_precedence_scale_and_unmapped_utf16_lengt
     assert_eq!(spans[0].run.as_ref().unwrap().em_size, 8.);
     assert_eq!(spans[1].run.as_ref().unwrap().em_size, 16.);
 }
+
+#[test]
+fn overhangs_are_cached_independently_of_logical_hit_widths() {
+    let (factory, format) = setup();
+    let mut layout = factory
+        .text_layout(&utf16("H"), &format, 100., 100.)
+        .unwrap();
+    let ink = layout.overhang_metrics().unwrap();
+    assert!(ink.right < 0. && ink.bottom < 0.);
+    let mut style = format.style.clone();
+    style.inline_object = Some(SIGN);
+    layout.set_style(0..1, style).unwrap();
+    let inline = layout.overhang_metrics().unwrap();
+    assert_eq!(inline.right, -94.);
+    assert_eq!(inline.bottom, -92.);
+    assert_eq!(layout.hit_test_position(0, false).unwrap().1.width, 6.);
+}

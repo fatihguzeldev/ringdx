@@ -17,8 +17,8 @@ mod draw;
 pub use draw::{Decoration, InlineObject, RunDescription, TextRenderer};
 mod layout;
 pub use layout::{
-    Alignment, CharacterSpacing, Hit, LineMetrics, TextFormat, TextLayout, TextMetrics, TextStyle,
-    Trimming, Wrapping,
+    Alignment, CharacterSpacing, Hit, LineMetrics, OverhangMetrics, TextFormat, TextLayout,
+    TextMetrics, TextStyle, Trimming, Wrapping,
 };
 mod fallback;
 pub use fallback::{FontFallback, FontFallbackBuilder, FontMapping, MappedCharacters};

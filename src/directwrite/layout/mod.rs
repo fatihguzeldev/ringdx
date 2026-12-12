@@ -4,6 +4,8 @@ use super::*;
 use std::{ops::Range, rc::Rc};
 mod spacing;
 pub use spacing::CharacterSpacing;
+mod ink;
+pub use ink::OverhangMetrics;
 mod hit;
 mod prepare;
 pub use hit::Hit;
@@ -182,6 +184,7 @@ pub struct TextLayout {
     paragraphs: Vec<Rc<Paragraph>>,
     lines: Vec<Placed>,
     metrics: TextMetrics,
+    ink: std::cell::OnceCell<Result<OverhangMetrics>>,
 }
 
 impl TextLayout {
@@ -215,6 +218,7 @@ impl TextLayout {
             paragraphs: Vec::new(),
             lines: Vec::new(),
             metrics: TextMetrics::default(),
+            ink: Default::default(),
         };
         let mut start = 0;
         let mut i = 0;

@@ -9,6 +9,7 @@ use crate::{direct2d as d2, directwrite as dw, graphics::Renderer};
 use std::{cell::RefCell, rc::Rc};
 mod drawing;
 mod fonts;
+mod geometry;
 mod layout;
 
 impl From<dw::Error> for Error {
@@ -30,6 +31,12 @@ pub(super) struct Bindings {
 
 pub(super) enum Canvas {
     Drawing(d2::Factory),
+    Geometry {
+        factory: Rc<Canvas>,
+        geometry: d2::geometry::Geometry,
+        shape: geometry::Shape,
+    },
+    Sink(RefCell<d2::geometry::GeometrySink>),
     DrawingDevice {
         factory: Rc<Canvas>,
         device: d2::Device,
@@ -75,6 +82,8 @@ impl Canvas {
             Self::Target(_) => I::D2dDeviceContext,
             Self::Bitmap { .. } => I::D2dBitmap1,
             Self::Brush { .. } => I::D2dSolidColorBrush,
+            Self::Geometry { shape, .. } => shape.interface(),
+            Self::Sink(_) => I::D2dGeometrySink,
             Self::Drawing(_) => I::D2dFactory1,
             Self::Writing(_) => I::WriteFactory,
             Self::Collection(_) => I::WriteFontCollection,
@@ -208,7 +217,10 @@ impl Process {
         let signature = value.primary().signature(slot).ok_or(NO_INTERFACE)?;
         args.count(usize::from(signature.args) - 1)?;
         match value.as_ref() {
+            Canvas::Geometry { .. } => self.geometry_call(host, &value, slot, args),
+            Canvas::Sink(s) => geometry::sink_call(host, s, slot, args),
             Canvas::Drawing(factory) => match slot {
+                5..=7 | 9 | 10 => self.create_shape(host, &value, slot, args),
                 3 => {
                     factory.reload_system_metrics(host.d2d_desktop_dpi()?)?;
                     Ok(0)

@@ -452,6 +452,15 @@ impl Process {
                     return Err(NOT_IMPLEMENTED);
                 }
             }
+            22 if a[3] == 0 => ctx.draw_geometry(
+                &self.geometry(host, a[0])?,
+                &self.brush(host, a[1])?,
+                f(2),
+                None,
+            ),
+            23 if a[2] == 0 => {
+                ctx.fill_geometry(&self.geometry(host, a[0])?, &self.brush(host, a[1])?)
+            }
             26 | 85 => {
                 if slot == 85 && a[5] != 0 {
                     return Err(NOT_IMPLEMENTED);

@@ -290,3 +290,48 @@ fn guest_device_context_maps_bitmap_aliases_snapshots_brush_and_retires_with_tag
         assert_eq!(gpu.0[1].color, [0.5, 0., 0., 0.5]);
     }
 }
+
+#[test]
+fn geometry_sink_consumes_packed_points_and_closes_once() {
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let mut h = Guest::new(width);
+        let mut p = Process::new(factory());
+        let out = h.base + 64;
+        let iid = h.store(96, &Interface::D2dFactory.iid());
+        let call = frame(&mut h, 512, &[0, iid, 0, out], None);
+        ready(p.invoke_export(&mut h, &mut Backend, Export::D2D1CreateFactory, call)).unwrap();
+        let factory = memory::pointer(&h, out).unwrap();
+        macro_rules! call {
+            ($o:expr,$s:expr,$a:expr) => {
+                ready(p.invoke(&mut h, &mut Backend, $o, $s, $a))
+            };
+        }
+        call!(factory, 10, &[out]).unwrap();
+        let shape = memory::pointer(&h, out).unwrap();
+        call!(shape, 17, &[out]).unwrap();
+        let sink = memory::pointer(&h, out).unwrap();
+        call!(sink, 5, &[0, 0]).unwrap();
+        for (x, y) in [(8f32, 0f32), (0., 4.)] {
+            let packed = u64::from(x.to_bits()) | (u64::from(y.to_bits()) << 32);
+            let args = if width == PointerWidth::Bits32 {
+                vec![sink, packed, packed >> 32]
+            } else {
+                vec![sink, packed]
+            };
+            let add = frame(&mut h, 512, &args, None);
+            let done = ready(p.invoke_frame(&mut h, &mut Backend, 10, add)).unwrap();
+            assert_eq!(
+                done.x86_stack_argument_bytes,
+                if width == PointerWidth::Bits32 { 12 } else { 0 }
+            );
+        }
+        call!(sink, 8, &[1]).unwrap();
+        call!(sink, 9, &[]).unwrap();
+        assert_eq!(
+            call!(sink, 9, &[]),
+            Err(crate::direct2d::Error::WRONG_STATE.into())
+        );
+        call!(shape, 13, &[0, u64::from(0.25f32.to_bits()), out]).unwrap();
+        assert_eq!(f32::from_le_bytes(memory::read(&h, out).unwrap()), 16.);
+    }
+}

@@ -16,6 +16,16 @@ pub async fn run(renderer: &mut Renderer) -> Result<(), JsValue> {
     let device = Devices::default()
         .create(1, adapter, renderer)
         .map_err(js)?;
+    let before = renderer.statistics().readbacks;
+    let bytes = pitched_copy(renderer, &device).await.map_err(js)?;
+    if bytes != [1, 2, 3, 4, 9, 10, 11, 12, 5, 6, 7, 8, 13, 14, 15, 16]
+        || renderer.statistics().readbacks != before + 1
+    {
+        return Err(js(format!(
+            "D3D12 texture copy produced {bytes:?} with {} reads",
+            renderer.statistics().readbacks - before
+        )));
+    }
     for (shader, origin) in [
         (modern_shader_bytes::compute_fill_shader(), 7),
         (
@@ -264,4 +274,50 @@ async fn raster(
     queue.execute_command_lists(&[&list])?;
     device.submit(renderer)?;
     target.read_pixels(renderer).await
+}
+
+async fn pitched_copy(renderer: &mut Renderer, device: &d3d12::Device) -> d3d12::Result<Vec<u8>> {
+    use ringdx::graphics::{BufferImageCopy, PixelFormat, Rect};
+    let upload = device.create_buffer(HeapType::Upload, 512, S::GENERIC_READ)?;
+    upload.write(0, &[9, 10, 11, 12, 1, 2, 3, 4])?;
+    upload.write(256, &[13, 14, 15, 16, 5, 6, 7, 8])?;
+    let a = device.create_texture_2d([2, 2], PixelFormat::Abgr8888, 1, 0, S::COPY_DEST)?;
+    let b = device.create_texture_2d([2, 2], PixelFormat::Abgr8888, 1, 0, S::COPY_DEST)?;
+    let queue = device.create_command_queue(QueueType::Direct, 0, 0)?;
+    let allocator = device.create_command_allocator(QueueType::Direct)?;
+    let mut list = device.create_command_list(0, &allocator)?;
+    let region = Rect {
+        left: 0,
+        top: 0,
+        right: 2,
+        bottom: 2,
+    };
+    list.copy_buffer_texture(
+        &upload,
+        &a,
+        BufferImageCopy {
+            offset: 0,
+            pitch: 256,
+            region,
+            to_image: true,
+        },
+    );
+    list.transition_texture(&a, S::COPY_DEST, S::COPY_SOURCE, Transition::Full);
+    for x in [0, 1] {
+        list.copy_texture_region(
+            &b,
+            [1 - x, 0],
+            &a,
+            Rect {
+                left: x,
+                right: x + 1,
+                ..region
+            },
+        );
+    }
+    list.transition_texture(&b, S::COPY_DEST, S::COPY_SOURCE, Transition::Full);
+    list.close()?;
+    queue.execute_command_lists(&[&list])?;
+    device.submit(renderer)?;
+    b.read_pixels(renderer).await
 }

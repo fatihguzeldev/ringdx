@@ -16,22 +16,6 @@ fn narrow(n: u64) -> Result<u32> {
     n.try_into().map_err(|_| Error::INVALID_ARGUMENT)
 }
 
-pub(super) fn pointers(
-    host: &impl Host,
-    address: u64,
-    n: u32,
-) -> Result<impl Iterator<Item = Result<u64>> + '_> {
-    let size = memory::pointer_bytes(host);
-    let len = size
-        .checked_mul(n as usize)
-        .ok_or(Error::INVALID_ARGUMENT)?;
-    if len != 0 {
-        memory::span(host, address, len)?;
-        host.validate_read(address, len)?;
-    }
-    Ok((0..n).map(move |i| memory::pointer(host, address + u64::from(i) * size as u64)))
-}
-
 enum Barrier {
     Transition(Object, ResourceState, ResourceState, Transition),
     Alias(api::Buffer, api::Buffer),
@@ -113,7 +97,7 @@ impl Process {
         q: &api::CommandQueue,
         a: Arguments<'_>,
     ) -> Result<u64> {
-        let pointers = pointers(h, a[1], a.u32(0))?;
+        let pointers = memory::pointers(h, a[1], a.u32(0))?;
         let mut held = Vec::new();
         held.try_reserve_exact(a.u32(0) as usize)
             .map_err(|_| Error::OUT_OF_MEMORY)?;

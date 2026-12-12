@@ -260,7 +260,7 @@ impl Process {
         if n == 0 || a.u32(3) > 1 {
             return Err(Error::INVALID_ARGUMENT);
         }
-        let pointers = commands::pointers(h, a[0], n)?;
+        let pointers = memory::pointers(h, a[0], n)?;
         let size = (n as usize).checked_mul(8).ok_or(Error::INVALID_ARGUMENT)?;
         memory::span(h, a[1], size)?;
         h.validate_read(a[1], size)?;

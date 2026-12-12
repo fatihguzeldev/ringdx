@@ -70,6 +70,22 @@ pub(super) fn pointer(host: &impl Host, address: u64) -> Result<u64> {
     Ok(u64::from_le_bytes(read(host, address)?))
 }
 
+pub(super) fn pointers(
+    host: &impl Host,
+    address: u64,
+    n: u32,
+) -> Result<impl Iterator<Item = Result<u64>> + '_> {
+    let size = pointer_bytes(host);
+    let len = size
+        .checked_mul(n as usize)
+        .ok_or(Error::INVALID_ARGUMENT)?;
+    if len != 0 {
+        span(host, address, len)?;
+        host.validate_read(address, len)?;
+    }
+    Ok((0..n).map(move |i| pointer(host, address + u64::from(i) * size as u64)))
+}
+
 pub(super) fn iid(host: &impl Host, address: u64) -> Result<Interface> {
     Interface::from_iid(&read(host, address)?).ok_or(super::NO_INTERFACE)
 }

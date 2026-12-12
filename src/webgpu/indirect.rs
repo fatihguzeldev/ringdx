@@ -1,0 +1,139 @@
+use super::{Renderer, Result};
+use crate::graphics::{CountedIndirect, RenderError, modern::BufferMemory};
+use std::num::NonZeroU64;
+use wgpu::util::DeviceExt;
+
+#[derive(Default)]
+pub(super) struct Normalizer {
+    pipeline: Option<wgpu::ComputePipeline>,
+    scratch: Option<BufferMemory>,
+}
+
+impl Renderer {
+    pub(super) fn pack_indirect(&mut self, span: CountedIndirect<'_>) -> Result<BufferMemory> {
+        let CountedIndirect {
+            source,
+            offset,
+            stride,
+            count,
+            count_offset,
+            first,
+            records,
+            width,
+        } = span;
+        if !matches!(width, 12 | 16 | 20)
+            || stride < width
+            || records == 0
+            || !(stride | offset | count_offset).is_multiple_of(4)
+            || first.checked_add(records).is_none()
+        {
+            return Err(RenderError::InvalidCall);
+        }
+        let alignment = u64::from(self.limits.min_storage_buffer_offset_alignment);
+        let range = |buffer: &BufferMemory, offset: u32, size: u64| {
+            let base = u64::from(offset) / alignment * alignment;
+            let delta = u64::from(offset) - base;
+            let bytes = delta.checked_add(size).ok_or(RenderError::InvalidCall)?;
+            if base
+                .checked_add(bytes)
+                .is_none_or(|end| end > u64::from(buffer.size()))
+            {
+                return Err(RenderError::InvalidCall);
+            }
+            if bytes > self.limits.max_storage_buffer_binding_size {
+                return Err(RenderError::Unsupported);
+            }
+            Ok((base, bytes, (delta / 4) as u32))
+        };
+        let input_size = u64::from(records - 1) * u64::from(stride) + u64::from(width);
+        let (src_base, src_size, src_word) = range(source, offset, input_size)?;
+        let (cnt_base, cnt_size, cnt_word) = range(count, count_offset, 4)?;
+        let size = records.checked_mul(width).ok_or(RenderError::InvalidCall)?;
+        if u64::from(size) > self.limits.max_storage_buffer_binding_size
+            || records.div_ceil(64) > self.limits.max_compute_workgroups_per_dimension
+        {
+            return Err(RenderError::Unsupported);
+        }
+
+        // Finish ordered producers and all prior consumers before reusing the packing window.
+        self.flush()?;
+        let src = self.realize_buffer_memory(source)?;
+        let cnt = self.realize_buffer_memory(count)?;
+        let scratch = &mut self.indirect.scratch;
+        if scratch
+            .as_ref()
+            .is_none_or(|buffer| buffer.size() < size || !buffer.is_uniquely_owned())
+        {
+            *scratch = Some(BufferMemory::zeroed(size));
+        }
+        let output = scratch.as_ref().unwrap().clone();
+        let dst = self.realize_buffer_memory(&output)?;
+        let params = self
+            .device
+            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("Indirect count window"),
+                contents: bytemuck::cast_slice(&[
+                    src_word,
+                    stride / 4,
+                    cnt_word,
+                    first,
+                    records,
+                    width / 4,
+                ]),
+                usage: wgpu::BufferUsages::UNIFORM,
+            });
+        let pipeline = self.indirect.pipeline.get_or_insert_with(|| {
+            let module = self
+                .device
+                .create_shader_module(wgpu::ShaderModuleDescriptor {
+                    label: Some("Indirect count"),
+                    source: wgpu::ShaderSource::Wgsl(include_str!("indirect.wgsl").into()),
+                });
+            self.device
+                .create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                    label: Some("Indirect count"),
+                    layout: None,
+                    module: &module,
+                    entry_point: Some("pack"),
+                    compilation_options: Default::default(),
+                    cache: None,
+                })
+        });
+        let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Indirect count resources"),
+            layout: &pipeline.get_bind_group_layout(0),
+            entries: &[
+                binding(0, &src, src_base, src_size),
+                binding(1, &cnt, cnt_base, cnt_size),
+                binding(2, &dst, 0, u64::from(size)),
+                binding(3, &params, 0, params.size()),
+            ],
+        });
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        {
+            let mut pass = encoder.begin_compute_pass(&Default::default());
+            pass.set_pipeline(pipeline);
+            pass.set_bind_group(0, &group, &[]);
+            pass.dispatch_workgroups(records.div_ceil(64), 1, 1);
+        }
+        self.queue.submit([encoder.finish()]);
+        self.mark_buffer_memory_written(&output);
+        Ok(output)
+    }
+}
+
+fn binding(
+    binding: u32,
+    buffer: &wgpu::Buffer,
+    offset: u64,
+    size: u64,
+) -> wgpu::BindGroupEntry<'_> {
+    wgpu::BindGroupEntry {
+        binding,
+        resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+            buffer,
+            offset,
+            size: NonZeroU64::new(size),
+        }),
+    }
+}

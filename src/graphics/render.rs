@@ -617,6 +617,18 @@ pub enum CommandAnnotation {
     End,
 }
 
+/// One bounded window of draw or dispatch arguments. Offsets, stride and width are bytes.
+pub struct CountedIndirect<'a> {
+    pub source: &'a super::modern::BufferMemory,
+    pub offset: u32,
+    pub stride: u32,
+    pub count: &'a super::modern::BufferMemory,
+    pub count_offset: u32,
+    pub first: u32,
+    pub records: u32,
+    pub width: u32,
+}
+
 pub trait Renderer {
     fn annotate_commands(&mut self, _annotation: &CommandAnnotation) -> Result<(), RenderError> {
         Ok(())
@@ -1026,6 +1038,13 @@ pub trait Renderer {
         &mut self,
         _scope: &super::modern::BufferMemory,
     ) -> Result<GpuPredicate, RenderError> {
+        Err(RenderError::Unsupported)
+    }
+    /// Inactive records become zero commands. Consume this transient before the next window.
+    fn normalize_indirect(
+        &mut self,
+        _span: CountedIndirect<'_>,
+    ) -> Result<super::modern::BufferMemory, RenderError> {
         Err(RenderError::Unsupported)
     }
     fn dispatch_modern(

@@ -24,6 +24,7 @@ mod depth;
 mod depth_plane;
 mod image;
 mod indexed;
+mod indirect;
 mod packed;
 mod pipeline;
 mod software;
@@ -156,6 +157,7 @@ pub struct Renderer {
     software: software::State,
     compute: compute::State,
     predicate_arguments: Option<wgpu::ComputePipeline>,
+    indirect: indirect::Normalizer,
     tile_directory_update: Option<wgpu::ComputePipeline>,
     tile_predicate_reduce: Option<wgpu::ComputePipeline>,
     predicate_clears: predication::ClearPipelines,
@@ -342,6 +344,7 @@ impl Renderer {
             software: Default::default(),
             compute: Default::default(),
             predicate_arguments: None,
+            indirect: Default::default(),
             tile_directory_update: None,
             tile_predicate_reduce: None,
             predicate_clears: Default::default(),
@@ -1250,6 +1253,13 @@ impl Render for Renderer {
         scope: &crate::graphics::modern::BufferMemory,
     ) -> Result<crate::graphics::GpuPredicate> {
         self.read_occlusion(scope)
+    }
+
+    fn normalize_indirect(
+        &mut self,
+        span: crate::graphics::CountedIndirect<'_>,
+    ) -> Result<crate::graphics::modern::BufferMemory> {
+        self.pack_indirect(span)
     }
 
     fn dispatch_modern(&mut self, dispatch: &crate::graphics::modern::Dispatch<'_>) -> Result<()> {

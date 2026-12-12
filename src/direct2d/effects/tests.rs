@@ -57,3 +57,132 @@ fn links_preserve_reachable_components_and_collect_unreachable_cycles() {
     drop(outside);
     assert!(graph.upgrade().is_none());
 }
+
+fn bitmap(device: &Device) -> Bitmap {
+    device
+        .create_bitmap(
+            [64; 2],
+            crate::graphics::PixelFormat::Abgr8888,
+            AlphaMode::Premultiplied,
+            [96.; 2],
+            None,
+        )
+        .unwrap()
+}
+
+#[test]
+fn every_registered_effect_schedules_one_ordered_graph_with_valid_defaults() {
+    let (mut gpu, d, mut target) = setup();
+    let image = Input::Bitmap(bitmap(&d));
+    for &(kind, _) in Kind::REGISTERED {
+        let effect = d.create_effect(kind);
+        for i in 0..effect.input_count() {
+            effect.set_input(i, Some(&image)).unwrap();
+        }
+        target.begin_draw();
+        target.draw_effect(&effect, [0.; 2], None, Interpolation::Linear);
+        assert_eq!(target.end_draw(&mut gpu), Ok(()), "{kind:?}");
+        let spans = &gpu.frames.pop().unwrap().spans;
+        assert!(spans[0].filter.is_some(), "{kind:?}");
+        assert!(spans.last().unwrap().filter.is_none());
+    }
+}
+
+#[test]
+fn draw_detects_cycles_with_tags_then_recovers_and_fuses_only_compatible_nodes() {
+    let (mut gpu, d, mut target) = setup();
+    let a = d.create_effect(Kind::Opacity);
+    let b = d.create_effect(Kind::Saturation);
+    a.set_input(0, Some(&Input::Effect(b.clone()))).unwrap();
+    b.set_input(0, Some(&Input::Effect(a.clone()))).unwrap();
+    target.begin_draw();
+    target.set_tags([17, 2]);
+    target.draw_effect(&a, [0.; 2], None, Interpolation::Nearest);
+    target.set_tags([0; 2]);
+    assert_eq!(
+        target.end_draw(&mut gpu),
+        Err(DrawError {
+            error: Error::CYCLIC_GRAPH,
+            tags: [17, 2]
+        })
+    );
+    assert!(gpu.frames.is_empty());
+    b.set_input(0, Some(&Input::Bitmap(bitmap(&d)))).unwrap();
+    let mut draw = || {
+        target.begin_draw();
+        target.draw_effect(&a, [0.; 2], None, Interpolation::Nearest);
+        target.end_draw(&mut gpu).unwrap();
+        gpu.frames.pop().unwrap()
+    };
+    let frame = draw();
+    assert_eq!(frame.spans.len(), 2);
+    assert_eq!(frame.spans[0].filter.as_ref().unwrap().stages.len(), 2);
+    b.set_value(PRECISION, Value::Enum(1)).unwrap();
+    assert_eq!(draw().spans.len(), 3);
+}
+
+#[test]
+fn clipped_blur_requests_only_its_halo_and_reuses_the_output_until_a_dependency_changes() {
+    let (mut gpu, d, mut target) = setup();
+    let bitmap = bitmap(&d);
+    let color = d.create_effect(Kind::Opacity);
+    let blur = d.create_effect(Kind::GaussianBlur);
+    color
+        .set_input(0, Some(&Input::Bitmap(bitmap.clone())))
+        .unwrap();
+    blur.set_input(0, Some(&Input::Effect(color.clone())))
+        .unwrap();
+    blur.set_value(0, Value::Float(1.)).unwrap();
+    assert_eq!(blur.bounds().unwrap(), [-3., -3., 67., 67.]);
+    let mut draw = || {
+        target.begin_draw();
+        target.push_axis_aligned_clip([10., 10., 14., 14.], Antialias::Aliased);
+        target.draw_effect(&blur, [0.; 2], None, Interpolation::Linear);
+        target.pop_axis_aligned_clip();
+        target.end_draw(&mut gpu).unwrap();
+        gpu.frames.pop().unwrap()
+    };
+    let frame = draw();
+    let sizes: Vec<_> = frame
+        .spans
+        .iter()
+        .map(|span| [span.target.width(), span.target.height()])
+        .collect();
+    assert_eq!(sizes, [[10, 10], [4, 10], [4, 4], [32, 32]]);
+    assert_eq!(draw().spans.len(), 1);
+    blur.invalidate_input(0, [0., 0., 2., 2.]).unwrap();
+    assert_eq!(draw().spans.len(), 1);
+    blur.invalidate_input(0, [8., 8., 9., 9.]).unwrap();
+    assert_eq!(draw().spans.len(), 4);
+    bitmap
+        .copy_from_memory([10, 10, 11, 11], &[255; 4], 4)
+        .unwrap();
+    assert_eq!(draw().spans.len(), 4);
+    color.set_value(0, Value::Float(0.5)).unwrap();
+    assert_eq!(draw().spans.len(), 4);
+}
+
+#[test]
+fn out_of_budget_and_later_invalid_inputs_leave_no_partial_passes() {
+    let (mut gpu, d, mut target) = setup();
+    let blur = d.create_effect(Kind::GaussianBlur);
+    blur.set_input(0, Some(&Input::Bitmap(bitmap(&d)))).unwrap();
+    d.set_maximum_texture_memory(12000);
+    target.begin_draw();
+    target.draw_effect(&blur, [0.; 2], None, Interpolation::Linear);
+    assert_eq!(
+        target.end_draw(&mut gpu).unwrap_err().error,
+        Error::OUT_OF_MEMORY
+    );
+    assert!(gpu.frames.is_empty());
+    d.set_maximum_texture_memory(100000);
+    blur.set_input(0, Some(&Input::Bitmap(target.target().unwrap())))
+        .unwrap();
+    target.begin_draw();
+    target.draw_effect(&blur, [0.; 2], None, Interpolation::Linear);
+    assert_eq!(
+        target.end_draw(&mut gpu).unwrap_err().error,
+        Error::BITMAP_BOUND_AS_TARGET
+    );
+    assert!(gpu.frames.is_empty());
+}

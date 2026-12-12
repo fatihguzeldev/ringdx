@@ -55,6 +55,23 @@ macro_rules! interfaces {
 }
 
 interfaces! {
+    Object12 = ("ID3D12Object", 0xc4fec28f_7966_4e95_9f94_f431cb56c3b8, 7, Unknown),
+    DeviceChild12 = ("ID3D12DeviceChild", 0x905db94b_a00c_4140_9df5_2b64ca9ea357, 8, Object12),
+    Pageable12 = ("ID3D12Pageable", 0x63ee58fb_1268_4835_86da_f008ce62f0d6, 8, DeviceChild12),
+    Device12 = ("ID3D12Device", 0x189819f1_1db6_4b57_be54_1821339b85f7, 44, Object12),
+    Device12_1 = ("ID3D12Device1", 0x77acce80_638e_4e65_8895_c1f23386863e, 47, Device12),
+    CommandQueue12 = ("ID3D12CommandQueue", 0x0ec870a6_5d7e_4c22_8cfc_5baae07616ed, 19, Pageable12),
+    Fence12 = ("ID3D12Fence", 0x0a753dcf_c4d8_4b91_adf6_be5a60d95a76, 11, Pageable12),
+    Fence12_1 = ("ID3D12Fence1", 0x433685fe_e22b_4ca0_a8db_b5b4f4dd0e4a, 12, Fence12),
+    Resource12 = ("ID3D12Resource", 0x696442be_a72e_4059_bc79_5b5c98040fad, 15, Pageable12),
+    CommandAllocator12 = ("ID3D12CommandAllocator", 0x6102dee4_af59_4b09_b999_b44d73f09b24, 9, Pageable12),
+    CommandList12 = ("ID3D12CommandList", 0x7116d91c_e7e4_47ce_b8c6_ec8168f437e5, 9, DeviceChild12),
+    GraphicsCommandList12 = ("ID3D12GraphicsCommandList", 0x5b160d0f_ac1b_4185_8ba8_b3ae42a5a455, 60, CommandList12),
+    CommandSignature12 = ("ID3D12CommandSignature", 0xc36a797c_ec80_4f0a_8985_a7b2475082d1, 8, Pageable12),
+    DescriptorHeap12 = ("ID3D12DescriptorHeap", 0x8efb471d_616c_4f49_90f7_127bb763fa51, 11, Pageable12),
+    Heap12 = ("ID3D12Heap", 0x6b3b2502_6e51_45b3_90ee_9884265e8df3, 9, Pageable12),
+    PipelineState12 = ("ID3D12PipelineState", 0x765a30f3_f624_4c6f_a828_ace948622445, 9, Pageable12),
+    RootSignature12 = ("ID3D12RootSignature", 0xc54a6b66_72df_4ee8_8be5_a946a1429214, 8, DeviceChild12),
     DeviceChild = ("ID3D11DeviceChild", 0x1841_e5c8_16b0_489b_bcc8_44cf_b0d5_deae, 7, Unknown),
     DepthStencilState = ("ID3D11DepthStencilState", 0x0382_3efb_8d8f_4e1c_9aa2_f64b_b2cb_fdf1, 8, DeviceChild),
     BlendState = ("ID3D11BlendState", 0x75b6_8faa_347d_4159_8f45_a064_0f01_cd9a, 8, DeviceChild),

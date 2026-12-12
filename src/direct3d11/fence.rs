@@ -113,6 +113,31 @@ impl Fence {
 enum Operation {
     Signal(Timeline, u64, Option<BlitCompletion>),
     Wait(Timeline, u64),
+    Event(Option<BlitCompletion>, Arc<dyn Fn() + Send + Sync>),
+}
+
+impl Operation {
+    /// Only an unsatisfied wait stops the queue. Submit events against the original
+    /// marker and retained handle generation, even when a prior wait delayed them.
+    fn issue(self) -> Result<Option<FenceWait>> {
+        match self {
+            Self::Signal(fence, value, marker) => fence.signal_after(value, marker)?,
+            Self::Wait(fence, value) => {
+                let wait = fence.wait(value)?;
+                match wait.result() {
+                    Some(result) => result?,
+                    None => return Ok(Some(wait)),
+                }
+            }
+            Self::Event(Some(marker), event) => {
+                marker
+                    .signal_queue_event(event)
+                    .map_err(dxgi::Error::from)?;
+            }
+            Self::Event(None, event) => event(),
+        }
+        Ok(None)
+    }
 }
 
 #[derive(Default)]
@@ -123,7 +148,7 @@ struct Pending {
 }
 
 /// Only an unresolved queue wait allocates a gate. Backend completions advance the
-/// fence-only tail without borrowing guest state or parking a renderer.
+/// synchronization records without borrowing guest state or parking a renderer.
 #[derive(Default)]
 struct Gate {
     pending: Mutex<Pending>,
@@ -158,17 +183,10 @@ impl Gate {
                 }
                 pending.tail.pop_front().unwrap()
             };
-            result = match next {
-                Operation::Signal(fence, value, marker) => {
-                    fence.signal_after(value, marker).map_err(Error::from)
-                }
-                Operation::Wait(fence, value) => match fence.wait(value) {
-                    Ok(wait) => match wait.result() {
-                        Some(result) => result.map_err(Error::from),
-                        None => return self.arm(wait),
-                    },
-                    Err(error) => Err(error.into()),
-                },
+            result = match next.issue() {
+                Ok(None) => Ok(()),
+                Ok(Some(wait)) => return self.arm(wait),
+                Err(error) => Err(error),
             };
         }
     }
@@ -193,19 +211,20 @@ impl ImmediateQueue {
             }
         }
         self.0.take();
-        match operation {
-            Operation::Signal(fence, value, marker) => Ok(fence.signal_after(value, marker)?),
-            Operation::Wait(fence, value) => {
-                let wait = fence.wait(value)?;
-                if let Some(result) = wait.result() {
-                    return result.map_err(Error::from);
-                }
-                let gate = Arc::new(Gate::default());
-                self.0.replace(Some(gate.clone()));
-                gate.arm(wait);
-                Ok(())
-            }
+        if let Some(wait) = operation.issue()? {
+            let gate = Arc::new(Gate::default());
+            self.0.replace(Some(gate.clone()));
+            gate.arm(wait);
         }
+        Ok(())
+    }
+
+    pub(super) fn enqueue_event(
+        &self,
+        marker: Option<BlitCompletion>,
+        event: Arc<dyn Fn() + Send + Sync>,
+    ) -> Result<()> {
+        self.enqueue(Operation::Event(marker, event))
     }
 
     pub(super) fn blocked(&self) -> bool {

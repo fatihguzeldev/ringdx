@@ -87,9 +87,10 @@ impl Process {
                         .blit_completion()
                         .map_err(|error| device.render_error(error))?
                         .ok_or(Error::UNSUPPORTED)?;
-                    completion
-                        .signal_queue_event(event)
-                        .map_err(|error| device.render_error(error))?;
+                    device
+                        .context_state()
+                        .queue
+                        .enqueue_event(Some(completion), event)?;
                 }
                 Ok(0)
             }

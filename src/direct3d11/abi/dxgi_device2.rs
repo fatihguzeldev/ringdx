@@ -88,17 +88,13 @@ impl Process {
                     return Err(Error::INVALID_ARGUMENT);
                 }
                 let event = host.dxgi_retain_queue_event(args[0])?;
-                device.immediate_context().flush(renderer)?;
-                if let Some(receipt) = renderer
+                renderer
+                    .submit_pending()
+                    .map_err(|error| device.render_error(error))?;
+                let marker = renderer
                     .blit_completion()
-                    .map_err(|err| device.render_error(err))?
-                {
-                    receipt
-                        .signal_queue_event(event)
-                        .map_err(|err| device.render_error(err))?;
-                } else {
-                    event();
-                }
+                    .map_err(|error| device.render_error(error))?;
+                device.context_state().queue.enqueue_event(marker, event)?;
                 Ok(0)
             }
             _ => Err(super::NOT_IMPLEMENTED),

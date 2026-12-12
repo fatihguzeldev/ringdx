@@ -11,17 +11,20 @@ use crate::{
 use std::rc::Rc;
 
 mod commands;
+mod descriptors;
 mod resource;
 use commands::Child;
 
 #[derive(Default)]
 pub(super) struct Bindings {
     pub(super) devices: api::Devices,
+    handles: descriptors::Handles,
     maps: std::collections::HashMap<u64, resource::ActiveMap>,
 }
 
 #[derive(Clone)]
 pub(super) enum Object {
+    Descriptors(Rc<Child<descriptors::Descriptors>>),
     Device(api::Device),
     Queue(api::CommandQueue),
     Fence(Rc<api::Fence>),
@@ -38,6 +41,7 @@ impl Object {
             Self::Allocator(_) => Interface::CommandAllocator12,
             Self::List(_) => Interface::GraphicsCommandList12,
             Self::Signature(_) => Interface::CommandSignature12,
+            Self::Descriptors(_) => Interface::DescriptorHeap12,
             Self::Device(_) => Interface::Device12_1,
             Self::Queue(_) => Interface::CommandQueue12,
             Self::Fence(_) => Interface::Fence12_1,
@@ -47,6 +51,7 @@ impl Object {
 
     pub(super) fn native_owner(&self) -> (usize, WeakNative) {
         match self {
+            Self::Descriptors(h) => (0, super::weak_native(h)),
             Self::Device(d) => (0, d.weak_native()),
             Self::Queue(q) => (0, q.weak_native()),
             Self::Fence(f) => (0, super::weak_native(f)),
@@ -63,6 +68,7 @@ impl Object {
             Self::Allocator(a) => a.device.clone(),
             Self::List(l) => l.device.clone(),
             Self::Signature(s) => s.device.clone(),
+            Self::Descriptors(h) => h.device.clone(),
             Self::Device(d) => d.clone(),
             Self::Queue(q) => q.device().clone(),
             Self::Fence(f) => f.device().clone(),
@@ -209,6 +215,7 @@ impl Process {
                 self.resource12(host, renderer, id, object, slot, args)
                     .await
             }
+            Object::Descriptors(h) => h.value.get(host, slot, args[0]),
             Object::Allocator(a) if slot == 8 => a.value.reset().map(|()| 0).map_err(Into::into),
             Object::Allocator(_) | Object::Signature(_) => Err(Error::UNSUPPORTED),
             Object::List(list) => self.command_list12(host, &list, slot, args),
@@ -313,6 +320,7 @@ impl Process {
                 self.publish12(host, args[1], args[2], Object::Queue(q))
             }
             9 | 12 | 41 => self.create_commands(host, d, slot, args),
+            14 | 15 | 20 => self.descriptors12(host, d, slot, args),
             27 => self.committed_resource(host, &d, args),
             31 => {
                 if args[1] != 0 || args[3] != 0 {

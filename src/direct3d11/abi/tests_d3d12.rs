@@ -275,3 +275,55 @@ fn device1_multifence_retains_events_and_reads_values_at_u64_stride() {
         call!(d, 45, &[ptrs, values, 2, 0, 0]);
     }
 }
+
+#[test]
+fn cpu_descriptor_stride_and_release_do_not_pin_guest_resources() {
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let mut host = Guest::new(width);
+        let mut process = Process::new(factory());
+        let out = host.base + 64;
+        let hiid = host.store(96, &Interface::DescriptorHeap12.iid());
+        let riid = host.store(112, &Interface::Resource12.iid());
+        let heap = host.store(128, &1u32.to_le_bytes());
+        let desc = host.base + 160;
+        for (off, v) in [
+            (0, 3u32),
+            (16, 4),
+            (24, 4),
+            (28, 0x10001),
+            (32, 28),
+            (36, 1),
+            (48, 1),
+        ] {
+            host.store(160 + off, &v.to_le_bytes());
+        }
+        let heap_desc = host.store(240, &2u32.to_le_bytes());
+        host.store(244, &2u32.to_le_bytes());
+        process
+            .bind_d3d12_device(&mut host, &Backend, 0, out)
+            .unwrap();
+        let dev = memory::pointer(&host, out).unwrap();
+        macro_rules! call {
+            ($o:expr,$s:expr,$a:expr) => {
+                ready(process.invoke(&mut host, &mut Backend, $o, $s, $a))
+            };
+        }
+        call!(dev, 14, &[heap_desc, hiid, out]).unwrap();
+        let rtvs = memory::pointer(&host, out).unwrap();
+        let stride = call!(dev, 15, &[2]).unwrap();
+        call!(rtvs, 9, &[out]).unwrap();
+        let base = memory::pointer(&host, out).unwrap();
+        call!(dev, 27, &[heap, 0, desc, 4, 0, riid, out]).unwrap();
+        let t = memory::pointer(&host, out).unwrap();
+        let addr = base + stride;
+        for bad in [base + 1, addr + stride] {
+            assert_eq!(call!(dev, 20, &[t, 0, bad]), Err(Error::INVALID_ARGUMENT));
+        }
+        call!(dev, 20, &[t, 0, addr]).unwrap();
+        assert_eq!(process.render_target12(addr).unwrap().extent(), [4, 4]);
+        assert_eq!(call!(t, 2, &[]).unwrap(), 0);
+        assert!(process.render_target12(addr).is_err());
+        assert_eq!(call!(rtvs, 2, &[]).unwrap(), 0);
+        assert!(process.render_target12(addr).is_err());
+    }
+}

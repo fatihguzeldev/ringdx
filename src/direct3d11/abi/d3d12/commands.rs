@@ -187,6 +187,23 @@ impl Process {
                 let bundle = bundle.value.try_borrow().map_err(|_| Error::INVALID_CALL)?;
                 list.execute_bundle(&bundle);
             }
+            46 => {
+                if a.u32(0) != 1 || a[3] != 0 {
+                    return Err(Error::UNSUPPORTED);
+                }
+                list.set_render_target(&self.render_target12(memory::pointer(h, a[1])?)?);
+            }
+            48 => {
+                if a.u32(2) != 0 {
+                    return Err(Error::UNSUPPORTED);
+                }
+                let target = self.render_target12(a[0])?;
+                let bytes = memory::read::<16>(h, a[1])?;
+                list.clear_render_target(
+                    &target,
+                    std::array::from_fn(|i| f32::from_bits(memory::at_u32(&bytes, i * 4))),
+                );
+            }
             59 => {
                 let Object::Signature(sig) =
                     self.explicit_object(h, a[0], Interface::CommandSignature12)?

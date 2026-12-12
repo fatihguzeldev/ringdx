@@ -147,6 +147,21 @@ impl ImmediateContext {
     }
 }
 
+impl ImmediateContext {
+    pub fn clear_render_target_rects(
+        &self,
+        renderer: &mut impl Renderer,
+        view: &super::RenderTargetView,
+        color: [f32; 4],
+        rects: &[crate::graphics::SignedRect],
+    ) -> Result<()> {
+        self.check_submission(renderer)?;
+        let target = ClearTarget::Color(view.clone());
+        target.validate(&self.0)?;
+        target.clear(self, renderer, color, Some(rects))
+    }
+}
+
 pub(super) enum ClearTarget {
     Color(super::RenderTargetView),
     Depth(super::DepthStencilView),

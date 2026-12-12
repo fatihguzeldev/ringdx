@@ -95,6 +95,24 @@ impl Probe {
             .map_err(js)?;
         let before = counts()?;
         target.begin_draw();
+        // Distinct D2D devices still refer to one physical DXGI back buffer.
+        {
+            let mut alias = factory
+                .create_device(d3.dxgi_device(), renderer)
+                .map_err(js)?
+                .create_surface_render_target(
+                    chain.get_buffer(0).map_err(js)?,
+                    d2::AlphaMode::Ignore,
+                    [96.; 2],
+                )
+                .map_err(js)?;
+            alias.begin_draw();
+            if alias.end_draw(renderer).err().map(|e| e.error)
+                != Some(d2::Error::BITMAP_BOUND_AS_TARGET)
+            {
+                return Err(js("two Direct2D devices wrote the same DXGI buffer"));
+            }
+        }
         target.push_axis_aligned_clip([2., 2., 6., 6.], d2::Antialias::Aliased);
         target.fill_rectangle([0., 0., 12., 12.], &green);
         target.pop_axis_aligned_clip();

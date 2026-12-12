@@ -416,3 +416,36 @@ fn readback_is_exclusive_until_unmapped_and_owns_its_storage() {
     drop((alias, staging));
     assert_eq!(map.read(|bytes| bytes.len()), Ok(32));
 }
+
+#[test]
+fn earlier_targets_are_readable_only_inside_the_recording_context() {
+    let (mut gpu, d, mut target) = setup();
+    let first = target.target().unwrap();
+    let second = target
+        .create_compatible_render_target(None, None, None)
+        .unwrap()
+        .target()
+        .unwrap();
+    let mut other = d.create_render_target(&second).unwrap();
+    target.begin_draw();
+    target.clear([1.; 4]);
+    target.set_target(Some(&second));
+    target.draw_bitmap(&first, [0., 0., 8., 8.], None, 1., Interpolation::Nearest);
+    target.set_target(Some(&first));
+    target.draw_bitmap(&second, [0., 0., 8., 8.], None, 1., Interpolation::Nearest);
+    other.begin_draw();
+    assert_eq!(
+        other.end_draw(&mut gpu).unwrap_err().error,
+        Error::BITMAP_BOUND_AS_TARGET
+    );
+    target.end_draw(&mut gpu).unwrap();
+    assert_eq!(gpu.frames[0].spans.len(), 3);
+    assert_eq!(
+        gpu.frames[0].spans[1].source.as_ref().unwrap().id(),
+        first.storage_id()
+    );
+    assert_eq!(
+        gpu.frames[0].spans[2].source.as_ref().unwrap().id(),
+        second.storage_id()
+    );
+}

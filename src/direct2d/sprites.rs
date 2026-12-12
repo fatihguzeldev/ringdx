@@ -308,7 +308,7 @@ impl RenderTarget {
             .device()
             .validate(batch.device())
             .and_then(|()| self.device().validate(bitmap.device()))
-            .and_then(|()| bitmap.readable())
+            .and_then(|()| self.validate_source(bitmap))
         {
             return self.fail(e);
         }

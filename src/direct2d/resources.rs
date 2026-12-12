@@ -3,10 +3,6 @@ use crate::{
     dxgi,
     graphics::{self, Image, ImageError, PixelFormat, RenderError, Renderer},
 };
-use std::{
-    cell::RefCell,
-    collections::{HashMap, HashSet},
-};
 
 impl From<ImageError> for Error {
     fn from(e: ImageError) -> Self {
@@ -41,8 +37,6 @@ struct Resources {
     factory: Factory,
     device: dxgi::Device,
     limit: u32,
-    writers: RefCell<HashSet<u64>>,
-    readers: RefCell<HashMap<u64, usize>>,
 }
 
 #[derive(Clone)]
@@ -56,8 +50,6 @@ impl Factory {
             factory: self.clone(),
             device: device.clone(),
             limit: renderer.device_limits().texture_2d,
-            writers: RefCell::default(),
-            readers: RefCell::default(),
         })))
     }
 }
@@ -224,50 +216,32 @@ impl Bitmap {
         }
     }
     pub(super) fn acquire(&self) -> Result<Writer> {
-        let id = self.storage_id();
-        let device = self.device();
         self.writable()?;
-        if !device.0.writers.borrow_mut().insert(id) {
-            return Err(Error::BITMAP_BOUND_AS_TARGET);
-        }
         Ok(Writer {
-            owner: self.clone(),
-            id,
+            _owner: self.clone(),
+            _lease: self.image().reserve_overlay(true)?,
+            id: self.storage_id(),
         })
     }
     pub(super) fn readable(&self) -> Result<()> {
-        if self
-            .device()
-            .0
-            .writers
-            .borrow()
-            .contains(&self.storage_id())
-        {
-            return Err(Error::BITMAP_BOUND_AS_TARGET);
-        }
-        Ok(())
+        self.image()
+            .overlay_readers()
+            .ok_or(Error::BITMAP_BOUND_AS_TARGET)
+            .map(drop)
     }
     pub(super) fn reader(&self) -> Result<Reader> {
         self.readable()?;
-        let id = self.storage_id();
-        *self.device().0.readers.borrow_mut().entry(id).or_default() += 1;
         Ok(Reader {
             owner: self.clone(),
-            id,
+            _lease: self.image().reserve_overlay(false)?,
         })
     }
     fn writable(&self) -> Result<()> {
-        self.readable()?;
-        if self
-            .device()
-            .0
-            .readers
-            .borrow()
-            .contains_key(&self.storage_id())
-        {
-            return Err(Error::WRONG_STATE);
+        match self.image().overlay_readers() {
+            Some(0) => Ok(()),
+            Some(_) => Err(Error::WRONG_STATE),
+            None => Err(Error::BITMAP_BOUND_AS_TARGET),
         }
-        Ok(())
     }
     pub async fn read_pixels(&self, renderer: &mut impl Renderer) -> Result<Vec<u8>> {
         let _lease = self.reader()?;
@@ -346,28 +320,13 @@ impl Bitmap {
 }
 
 pub(super) struct Writer {
-    owner: Bitmap,
+    _owner: Bitmap,
+    _lease: graphics::OverlayLease,
     pub id: u64,
 }
-impl Drop for Writer {
-    fn drop(&mut self) {
-        self.owner.device().0.writers.borrow_mut().remove(&self.id);
-    }
-}
-
 pub(super) struct Reader {
     owner: Bitmap,
-    id: u64,
-}
-impl Drop for Reader {
-    fn drop(&mut self) {
-        let mut readers = self.owner.device().0.readers.borrow_mut();
-        let count = readers.get_mut(&self.id).unwrap();
-        *count -= 1;
-        if *count == 0 {
-            readers.remove(&self.id);
-        }
-    }
+    _lease: graphics::OverlayLease,
 }
 
 /// CPU_READ | CANNOT_DRAW. Only copy and read mapping operations can access

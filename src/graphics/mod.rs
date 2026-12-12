@@ -22,8 +22,8 @@ pub mod tiled;
 pub(crate) use memory::AdapterBudget;
 pub use memory::{AllocationCharge, VideoMemory, VideoMemoryInfo, VideoReservation};
 
-pub(crate) use image::ImageMapping;
 pub use image::{CallerImageMemory, Image, ImageError, PackedRgbFormat, PixelFormat, WeakImage};
+pub(crate) use image::{ImageMapping, OverlayLease};
 
 // Guest handles for shared textures and fences must never alias, even after close.
 pub(crate) fn next_object_id() -> Option<u64> {

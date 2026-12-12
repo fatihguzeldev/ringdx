@@ -239,6 +239,10 @@ impl RenderTarget {
     fn reserve(&mut self, bitmap: &Bitmap) -> Result<()> {
         let id = bitmap.storage_id();
         if !self.writers.iter().any(|writer| writer.id == id) {
+            // Our own earlier reads precede this write in the same ordered batch.
+            if bitmap.image().overlay_readers() == Some(1) {
+                self.readers.remove(&id);
+            }
             self.writers.push(bitmap.acquire()?);
         }
         self.current = Some(id);
@@ -399,6 +403,7 @@ impl RenderTarget {
         let opaque = self.layers.is_empty() && self.bound().alpha_mode() == AlphaMode::Ignore;
         if let Some(last) = self.frame.spans.last_mut()
             && last.composite == blend
+            && last.opaque == opaque
             && last.target.id() == target.id()
             && last.source.as_ref().map(Image::id) == source.as_ref().map(Image::id)
         {
@@ -458,7 +463,7 @@ impl RenderTarget {
         if let Err(e) = self
             .device()
             .validate(bitmap.device())
-            .and_then(|()| bitmap.readable())
+            .and_then(|()| self.validate_source(bitmap))
         {
             return self.fail(e);
         }
@@ -490,7 +495,20 @@ impl RenderTarget {
 }
 
 impl RenderTarget {
+    pub(super) fn validate_source(&self, bitmap: &Bitmap) -> Result<()> {
+        let id = bitmap.storage_id();
+        if self.current == Some(id) {
+            return Err(Error::BITMAP_BOUND_AS_TARGET);
+        }
+        if self.writers.iter().any(|w| w.id == id) {
+            return Ok(());
+        }
+        bitmap.readable()
+    }
     pub(super) fn retain_bitmap(&mut self, bitmap: &Bitmap) -> Result<()> {
+        if self.writers.iter().any(|w| w.id == bitmap.storage_id()) {
+            return Ok(());
+        }
         if let std::collections::hash_map::Entry::Vacant(entry) =
             self.readers.entry(bitmap.storage_id())
         {

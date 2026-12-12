@@ -283,7 +283,19 @@ impl WeakImage {
     }
 }
 
+/// A submitted overlay retains the concrete image. While recording, aliases
+/// of this storage must also agree on which context may write to it.
+pub(crate) struct OverlayLease(Image);
+impl Drop for OverlayLease {
+    fn drop(&mut self) {
+        let count = &self.0.0.overlay_users;
+        count.set((count.get() - 1).max(0));
+    }
+}
+
 struct Storage {
+    // -1 is the exclusive writer, nonnegative values count pending readers.
+    overlay_users: Cell<i32>,
     caller: Option<Box<CallerBacking>>,
     budget: Option<ImageBudget>,
     id: u64,
@@ -588,6 +600,7 @@ impl Image {
             .map_err(|_| ImageError::OutOfMemory)?;
         Ok(Self(
             Rc::new(Storage {
+                overlay_users: Cell::default(),
                 caller: None,
                 budget,
                 id,
@@ -695,6 +708,19 @@ impl Image {
         Rc::strong_count(&self.0)
     }
 
+    pub(crate) fn overlay_readers(&self) -> Option<u32> {
+        self.0.overlay_users.get().try_into().ok()
+    }
+    pub(crate) fn reserve_overlay(&self, write: bool) -> Result<OverlayLease, ImageError> {
+        let count = self.0.overlay_users.get();
+        let next = match (count, write) {
+            (0, true) => -1,
+            (0.., false) => count.checked_add(1).ok_or(ImageError::Busy)?,
+            _ => return Err(ImageError::Busy),
+        };
+        self.0.overlay_users.set(next);
+        Ok(OverlayLease(self.clone()))
+    }
     pub fn leased(&self) -> bool {
         self.is_offered() || !self.0.leases.borrow().is_empty()
     }

@@ -8,6 +8,25 @@ use crate::{
     graphics::{PointerWidth, Renderer},
 };
 
+pub(super) fn supports(object: &Object, requested: Interface) -> bool {
+    matches!(
+        (object, requested),
+        (
+            Object::Factory(_),
+            Interface::DxgiFactory3 | Interface::DxgiFactoryMedia
+        ) | (Object::Device(_), Interface::DxgiDevice3)
+            | (
+                Object::SwapChain(_),
+                Interface::DxgiSwapChain2 | Interface::DxgiSwapChainMedia
+            )
+            | (Object::DecodeSwapChain(_), Interface::DxgiSwapChainMedia)
+            | (
+                Object::Monitor(_),
+                Interface::DxgiOutput2 | Interface::DxgiOutput3
+            )
+    )
+}
+
 pub(super) fn handles(interface: Interface, slot: u32) -> bool {
     match interface {
         Interface::DxgiFactory3 => slot == 25,

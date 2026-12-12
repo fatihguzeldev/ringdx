@@ -388,22 +388,7 @@ impl Object {
     }
 
     fn vtable(&self, requested: Interface, revision10: Option<bool>) -> Option<Interface> {
-        if matches!(
-            (self, requested),
-            (
-                Self::Factory(_),
-                Interface::DxgiFactory3 | Interface::DxgiFactoryMedia
-            ) | (Self::Device(_), Interface::DxgiDevice3)
-                | (
-                    Self::SwapChain(_),
-                    Interface::DxgiSwapChain2 | Interface::DxgiSwapChainMedia
-                )
-                | (Self::DecodeSwapChain(_), Interface::DxgiSwapChainMedia)
-                | (
-                    Self::Monitor(_),
-                    Interface::DxgiOutput2 | Interface::DxgiOutput3
-                )
-        ) {
+        if dxgi_13::supports(self, requested) {
             return Some(requested);
         }
         let primary = self.primary();

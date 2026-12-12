@@ -423,6 +423,24 @@ impl Interface {
                 }
             }
             Self::DxgiOutput3 => const { &[h(4)] },
+            Self::DxgiSwapChain3 => const { &[u(1), h(3), h(2), h(8)] },
+            Self::DxgiOutput4 => const { &[h(5)] },
+            Self::DxgiFactory4 => const { &[h(4).with_wide_argument(1), h(3)] },
+            Self::DxgiAdapter3 => {
+                const { &[h(3), v(2), h(4), h(4).with_wide_argument(3), h(3), v(2)] }
+            }
+            Self::DxgiOutput5 => const { &[h(6)] },
+            Self::DxgiSwapChain4 => const { &[h(4)] },
+            Self::DxgiDevice4 => const { &[h(5), h(4)] },
+            Self::DxgiFactory5 => const { &[h(4)] },
+            Self::DxgiAdapter4 => const { &[h(2)] },
+            Self::DxgiOutput6 => const { &[h(2), h(2)] },
+            Self::DxgiFactory6 => const { &[h(5)] },
+            Self::DxgiFactory7 => const { &[h(3), h(2)] },
+            Self::DxgiAdapter5 => const { &[h(2), h(2), h(2)] },
+            Self::DxgiSwapChain5 => const { &[h(2), u(1), h(9)] },
+            Self::DxgiFactory8 => const { &[h(7), h(6), h(5)] },
+            Self::DxgiFactoryMedia2 => const { &[h(6)] },
             Self::DxgiFactoryMedia => const { &[h(6), h(7)] },
             Self::DxgiSwapChainMedia => const { &[h(2), h(2), h(4)] },
             Self::DxgiDecodeSwapChain => {

@@ -1,13 +1,14 @@
+use super::stream::{Stream, UploadContext};
 use super::{Renderer, Result, image};
 use crate::graphics::{
     PixelFormat, RenderError, TypedFormat,
-    overlay::{Composite, Overlay},
+    overlay::{Composite, Overlay, Quad},
 };
 use std::collections::HashMap;
-use wgpu::util::DeviceExt;
 
 #[derive(Default)]
 pub(super) struct Cache {
+    instances: Stream,
     pipelines: HashMap<(Composite, bool), wgpu::RenderPipeline>,
     fixed: Option<(wgpu::TextureView, wgpu::Sampler)>,
 }
@@ -83,10 +84,8 @@ impl Renderer {
         if frame.spans.is_empty() {
             return Ok(());
         }
-        let bytes = bytemuck::cast_slice(&frame.quads);
-        if bytes.is_empty()
-            || bytes.len() as u64 > self.limits.max_storage_buffer_binding_size as u64
-        {
+        let length = std::mem::size_of_val(frame.quads.as_slice()) as u64;
+        if length == 0 || length > self.limits.max_storage_buffer_binding_size {
             return Err(RenderError::Unsupported);
         }
         let rgba = |f| matches!(f, PixelFormat::Argb8888 | PixelFormat::Abgr8888);
@@ -106,13 +105,35 @@ impl Renderer {
             }
         }
         self.flush()?;
-        let data = self
-            .device
-            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("overlay instances"),
-                contents: bytes,
-                usage: wgpu::BufferUsages::STORAGE,
-            });
+        // Resolve every fallible image access before touching the GPU stream mirror.
+        // On an error no scatter update can be lost with an abandoned encoder.
+        for span in &frame.spans {
+            self.realize(&span.target, false)?;
+            if let Some(source) = &span.source {
+                self.realize(source, false)?;
+            }
+        }
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        let stream = &mut self.overlay.instances;
+        stream.reserve::<Quad>(
+            frame
+                .quads
+                .len()
+                .try_into()
+                .map_err(|_| RenderError::OutOfMemory)?,
+        )?;
+        let packed = stream.append(&frame.quads);
+        let (uploaded, patches) = stream.upload(
+            &mut UploadContext {
+                device: &self.device,
+                queue: &self.queue,
+                encoder: &mut encoder,
+                limits: &self.limits,
+                pipeline: &self.patch_pipeline,
+            },
+            wgpu::BufferUsages::STORAGE,
+        );
+        let data = stream.buffer.as_ref().unwrap();
         let (empty, sampler) = self
             .overlay
             .fixed
@@ -135,19 +156,16 @@ impl Renderer {
                 (dummy.create_view(&Default::default()), sampler)
             })
             .clone();
-        let mut encoder = self.device.create_command_encoder(&Default::default());
         let mut passes = 0;
         let mut bindings = Vec::new();
         for spans in frame.spans.chunk_by(|a, b| a.target.id() == b.target.id()) {
-            let target = self.realize(&spans[0].target, false)?;
+            let target = &self.images[&spans[0].target.id()];
             bindings.clear();
             for span in spans {
-                let source = span
+                let view = span
                     .source
                     .as_ref()
-                    .map(|s| self.realize(s, false))
-                    .transpose()?;
-                let view = source.as_ref().map_or(&empty, |r| &r.gpu.view);
+                    .map_or(&empty, |s| &self.images[&s.id()].gpu.view);
                 let pipeline = self
                     .overlay
                     .pipelines
@@ -159,7 +177,11 @@ impl Renderer {
                     entries: &[
                         wgpu::BindGroupEntry {
                             binding: 0,
-                            resource: data.as_entire_binding(),
+                            resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                                buffer: data,
+                                offset: 0,
+                                size: wgpu::BufferSize::new(length),
+                            }),
                         },
                         wgpu::BindGroupEntry {
                             binding: 1,
@@ -186,13 +208,17 @@ impl Renderer {
             passes += 1;
         }
         self.queue.submit([encoder.finish()]);
+        stream.rewind();
         for spans in frame.spans.chunk_by(|a, b| a.target.id() == b.target.id()) {
             self.mark(&spans[0].target);
         }
         self.stats.render_passes += passes;
         self.stats.batches += 1;
         self.stats.draws += frame.spans.len() as u64;
-        self.stats.geometry_bytes_uploaded += bytes.len() as u64;
+        self.stats.geometry_bytes_uploaded += uploaded;
+        self.stats.geometry_bytes_packed += packed;
+        self.stats.geometry_bytes_reused += length - packed;
+        self.stats.geometry_patch_bytes_staged += patches;
         Ok(())
     }
 }

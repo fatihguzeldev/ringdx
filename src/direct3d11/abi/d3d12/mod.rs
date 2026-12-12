@@ -365,6 +365,7 @@ impl Process {
                 self.publish12(host, args[2], args[3], Object::Fence(Rc::new(f)))
             }
             37 => d.removal_reason().map(|()| 0).map_err(Into::into),
+            38 => resource::footprints(host, args),
             43 => {
                 memory::bytes(
                     host,

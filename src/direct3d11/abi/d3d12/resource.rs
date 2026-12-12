@@ -250,3 +250,63 @@ impl Process {
         }
     }
 }
+
+fn layout(desc: &[u8]) -> api::texture::layout::Layout {
+    let word = |i| memory::at_u32(desc, i);
+    api::texture::layout::Layout {
+        dimension: word(0),
+        width: word(16),
+        height: word(24),
+        layers: word(28) & 65535,
+        mips: word(28) >> 16,
+        format: word(32),
+    }
+}
+
+pub(super) fn footprints(h: &mut impl Host, a: Arguments<'_>) -> Result<u64> {
+    let desc = memory::read::<56>(h, a[0])?;
+    let result = if memory::at_u32(&desc, 20) == 0 && memory::at_u32(&desc, 36) == 1 {
+        layout(&desc).footprints(a.u32(1), a.u32(2), a[3])
+    } else {
+        None
+    };
+    if a[7] != 0 {
+        memory::validate_output(h, a[7], 8)?;
+    }
+    let Some((layouts, total)) = result else {
+        if a[7] != 0 {
+            memory::bytes(h, a[7], &u64::MAX.to_le_bytes())?;
+        }
+        return Ok(0);
+    };
+    for (ptr, stride) in [(a[4], 32), (a[5], 4), (a[6], 8)] {
+        if ptr != 0 {
+            memory::validate_output(h, ptr, layouts.len() * stride)?;
+        }
+    }
+    for (i, f) in layouts.into_iter().enumerate() {
+        let i = i as u64;
+        if a[4] != 0 {
+            let [w, hgt, d] = f.extent;
+            let mut bytes = [0; 28];
+            bytes[..8].copy_from_slice(&f.offset.to_le_bytes());
+            for (chunk, n) in bytes[8..]
+                .chunks_exact_mut(4)
+                .zip([f.format, w, hgt, d, f.row_pitch])
+            {
+                chunk.copy_from_slice(&n.to_le_bytes());
+            }
+            memory::bytes(h, a[4] + i * 32, &bytes)?;
+        }
+        if a[5] != 0 {
+            memory::bytes(h, a[5] + i * 4, &f.rows.to_le_bytes())?;
+        }
+        if a[6] != 0 {
+            memory::bytes(h, a[6] + i * 8, &u64::from(f.row_size).to_le_bytes())?;
+        }
+    }
+    if a[7] != 0 {
+        memory::bytes(h, a[7], &total.to_le_bytes())?;
+    }
+    Ok(0)
+}

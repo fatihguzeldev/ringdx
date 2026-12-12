@@ -48,3 +48,58 @@ fn device_queries_preserve_padding_and_report_only_qualified_contracts() {
         assert_eq!(query!(u64::MAX, 4), Err(Error::INVALID_ARGUMENT));
     }
 }
+
+#[test]
+fn copyable_footprints_keep_64_bit_offsets_and_exclude_final_padding() {
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let mut h = Guest::new(width);
+        let mut process = Process::new(factory());
+        let out = h.base + 64;
+        process.bind_d3d12_device(&mut h, &Backend, 0, out).unwrap();
+        let dev = memory::pointer(&h, out).unwrap();
+        let desc = h.store(128, &[0; 56]);
+        for (off, n) in [
+            (0, 3u32),
+            (16, 5),
+            (24, 3),
+            (28, 0x20001),
+            (32, 28),
+            (36, 1),
+        ] {
+            h.store(128 + off, &n.to_le_bytes());
+        }
+        let layouts = h.store(256, &[0xa5; 128]);
+        let base = 1u64 << 40;
+        let mut args = [
+            desc,
+            0,
+            2,
+            base,
+            layouts,
+            layouts + 64,
+            layouts + 72,
+            layouts + 88,
+        ];
+        assert_eq!(
+            ready(process.invoke(&mut h, &mut Backend, dev, 38, &args)),
+            Ok(0)
+        );
+        let bytes = memory::read::<96>(&h, layouts).unwrap();
+        let wide =
+            |offset: usize| u64::from_le_bytes(bytes[offset..offset + 8].try_into().unwrap());
+        assert_eq!(
+            [wide(0), wide(32), wide(72), wide(80), wide(88)],
+            [base, base + 1024, 20, 8, 1032]
+        );
+        assert_eq!(memory::at_u32(&bytes, 24), 256);
+        assert_eq!(&bytes[28..32], &[0xa5; 4]);
+        assert_eq!(wide(64), 3 + (1 << 32));
+        args[2] = 3;
+        assert_eq!(
+            ready(process.invoke(&mut h, &mut Backend, dev, 38, &args)),
+            Ok(0)
+        );
+        assert_eq!(memory::read::<8>(&h, layouts + 88).unwrap(), [255; 8]);
+        assert_eq!(memory::read::<88>(&h, layouts).unwrap(), bytes[..88]);
+    }
+}

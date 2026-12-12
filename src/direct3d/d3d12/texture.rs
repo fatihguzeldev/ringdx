@@ -1,3 +1,4 @@
+pub(crate) mod layout;
 use super::{
     Device, Error, ResourceState, Result,
     state::{Class, Tracking},

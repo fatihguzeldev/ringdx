@@ -67,3 +67,6 @@ impl Factory {
         Ok(())
     }
 }
+
+mod resources;
+pub use resources::{AlphaMode, Bitmap, Device};

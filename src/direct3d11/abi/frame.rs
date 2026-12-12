@@ -340,7 +340,7 @@ impl Signature {
         self
     }
 
-    fn complete(self, frame: Frame, result: Result<u64>) -> Result<Completion> {
+    pub(super) fn complete(self, frame: Frame, result: Result<u64>) -> Result<Completion> {
         let value = match self.result {
             ReturnKind::HResult => {
                 ReturnValue::HResult(result.unwrap_or_else(|error| error.0.into()) as u32)
@@ -376,7 +376,7 @@ impl Frame {
         }
     }
 
-    fn args(
+    pub(super) fn args(
         self,
         host: &impl Host,
         signature: Signature,

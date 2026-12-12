@@ -9,6 +9,9 @@ use std::{
     task::{Context, Poll, Waker},
 };
 
+#[path = "tests_d3d9on12.rs"]
+mod d3d9on12;
+
 #[path = "tests_d3d10.rs"]
 mod d3d10;
 
@@ -122,6 +125,7 @@ struct Guest {
     base: u64,
     memory: Vec<u8>,
     interfaces: HashMap<u64, InterfaceRef>,
+    legacy: HashMap<u64, crate::direct3d::programmed::com::ObjectId>,
     annotation_context: Option<u64>,
     mapped: bool,
     gdi: Option<Rc<std::cell::Cell<u32>>>,
@@ -153,6 +157,7 @@ impl Guest {
             },
             memory: vec![0; 1024],
             interfaces: HashMap::new(),
+            legacy: HashMap::new(),
             annotation_context: None,
             mapped: false,
             gdi: None,

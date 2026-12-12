@@ -160,6 +160,17 @@ impl Objects {
             _ => Err(Error::INVALID_CALL),
         }
     }
+    pub(crate) fn process_id(&self) -> u64 {
+        self.process
+    }
+    pub(crate) fn resource9(&self, id: ObjectId) -> Result<ResourceRef<'_>> {
+        match &self.entry(id)?.object {
+            Object::Surface(s) => Ok(ResourceRef::Surface(s)),
+            Object::Buffer(b) => Ok(ResourceRef::Buffer(b)),
+            Object::Texture(t) => Ok(ResourceRef::Texture(t)),
+            _ => Err(Error::INVALID_CALL),
+        }
+    }
     pub fn device9_on12(&self, id: ObjectId) -> Result<&Device> {
         if id.interface != Interface::Device9On12 {
             return Err(NO_INTERFACE);

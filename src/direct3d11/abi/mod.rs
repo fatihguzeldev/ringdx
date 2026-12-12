@@ -18,6 +18,8 @@ mod core_adapter;
 mod creation;
 mod d3d10;
 mod d3d12;
+mod d3d9on12;
+pub use d3d9on12::D3d9Host;
 mod dxgi_12_present;
 mod dxgi_13;
 mod dxgi_13_decode;

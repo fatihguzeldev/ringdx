@@ -13,7 +13,7 @@ use std::rc::Rc;
 
 pub(super) struct Group {
     streams: Vec<Rc<Stream>>,
-    tables: Vec<Rc<ComputeBindings>>,
+    tables: Vec<ComputeBindings>,
     kind: QueueType,
     lane: u64,
     loss: DeviceLoss,
@@ -103,7 +103,7 @@ impl Group {
             for command in &stream.commands {
                 match command {
                     Command::Compute(_) => {
-                        bindings.compute = tables.next().map(Rc::as_ref);
+                        bindings.compute = tables.next();
                         bindings.graphics.pipeline = None;
                     }
                     Command::Bundle(bundle) => {

@@ -1,0 +1,405 @@
+use super::{
+    Buffer, Error, HeapType, ResourceState as S, Result, Texture, device::Owner,
+    state::GroupStates, texture::Color,
+};
+use crate::{
+    graphics::{
+        PixelFormat, TypedFormat,
+        modern::{
+            BufferMemory, SamplerBinding, StorageTexture, StorageView, TextureAspect, TextureView,
+        },
+    },
+    shaders::dxbc::{
+        ComponentType, ComputeShader, SamplerUse, StorageAccess, StorageKind, StorageTextureUse,
+        StorageUse, TextureDimension, TextureUse,
+    },
+};
+use std::{cell::RefCell, collections::BTreeMap, ops::Range, rc::Rc};
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Register {
+    Constant,
+    Resource,
+    Unordered,
+}
+
+#[derive(Clone)]
+enum Retained {
+    Buffer(Buffer, Range<u32>),
+    Texture(Rc<Color>),
+}
+
+#[derive(Clone, Default)]
+pub(super) struct Bindings {
+    pub constants: Vec<Option<BufferMemory>>,
+    pub reads: Vec<Option<StorageView>>,
+    pub writes: Vec<Option<StorageView>>,
+    pub textures: Vec<Option<TextureView>>,
+    pub samplers: Vec<Option<SamplerBinding>>,
+    resources: BTreeMap<(Register, u32), Retained>,
+}
+
+impl Bindings {
+    pub(super) fn validate<'a>(&'a self, states: &mut GroupStates<'a>, read: S) -> Result<()> {
+        // Writable storage is exclusive across one dispatch, including disjoint
+        // placed buffers backed by one WebGPU allocation.
+        for (slot, write) in self.writes.iter().enumerate() {
+            let Some(write) = write else { continue };
+            if self
+                .reads
+                .iter()
+                .chain(&self.writes[..slot])
+                .flatten()
+                .any(|other| other.buffer.id() == write.buffer.id())
+            {
+                return Err(Error::UNSUPPORTED);
+            }
+        }
+        for (&(register, _), view) in &self.resources {
+            let usage = match register {
+                Register::Constant => S::VERTEX_AND_CONSTANT_BUFFER,
+                Register::Resource => read,
+                Register::Unordered => S::UNORDERED_ACCESS,
+            };
+            match view {
+                Retained::Buffer(buffer, range) => {
+                    states.access_buffer_range(buffer, usage, range.clone())?
+                }
+                Retained::Texture(color) => states.access(&color.tracking, usage)?,
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn storage_textures(
+        &self,
+        declarations: &[StorageTextureUse],
+    ) -> Result<Vec<Option<StorageTexture<'_>>>> {
+        let mut views = Vec::new();
+        for declared in declarations {
+            if let Some(Retained::Texture(color)) =
+                self.resources.get(&(Register::Unordered, declared.slot))
+            {
+                set(
+                    &mut views,
+                    declared.slot,
+                    Some(StorageTexture {
+                        images: std::slice::from_ref(&color.image),
+                        dimension: declared.dimension,
+                    }),
+                )?;
+            }
+        }
+        Ok(views)
+    }
+}
+
+struct Slots {
+    device: Owner,
+    shader: Rc<ComputeShader>,
+    views: RefCell<Rc<Bindings>>,
+}
+
+/// Volatile descriptors for a single reflected shader stage. Buffer ranges are bytes.
+#[derive(Clone)]
+pub struct ShaderTable(Rc<Slots>);
+
+fn set<T>(slots: &mut Vec<Option<T>>, index: u32, value: Option<T>) -> Result<()> {
+    let index = index as usize;
+    if index >= slots.len() {
+        if value.is_none() {
+            return Ok(());
+        }
+        slots
+            .try_reserve(index + 1 - slots.len())
+            .map_err(|_| Error::OUT_OF_MEMORY)?;
+        slots.resize_with(index + 1, || None);
+    }
+    slots[index] = value;
+    Ok(())
+}
+
+impl ShaderTable {
+    pub(super) fn compute(device: Owner, shader: Rc<ComputeShader>) -> Self {
+        Self(Rc::new(Slots {
+            device,
+            shader,
+            views: RefCell::default(),
+        }))
+    }
+
+    pub(super) fn snapshot(&self) -> Rc<Bindings> {
+        self.0.views.borrow().clone()
+    }
+
+    fn update(
+        &self,
+        register: Register,
+        slot: u32,
+        view: Option<Retained>,
+        apply: impl FnOnce(&mut Bindings) -> Result<()>,
+    ) -> Result<()> {
+        let mut current = self.0.views.borrow_mut();
+        let bindings = Rc::make_mut(&mut current);
+        apply(bindings)?;
+        if let Some(view) = view {
+            bindings.resources.insert((register, slot), view);
+        } else {
+            bindings.resources.remove(&(register, slot));
+        }
+        Ok(())
+    }
+
+    fn buffer(&self, slot: u32, access: StorageAccess) -> Result<StorageUse> {
+        self.0.device.check_live()?;
+        self.0
+            .shader
+            .storage_buffers()
+            .iter()
+            .find(|s| s.slot == slot && s.access == access)
+            .copied()
+            .ok_or(Error::INVALID_ARGUMENT)
+    }
+
+    pub fn write_srv(&self, slot: u32, view: Option<(&Buffer, Range<u32>)>) -> Result<()> {
+        self.write_storage(self.buffer(slot, StorageAccess::ReadOnly)?, None, view)
+    }
+
+    pub fn write_uav(&self, slot: u32, view: Option<(&Buffer, Range<u32>)>) -> Result<()> {
+        self.write_storage(self.buffer(slot, StorageAccess::ReadWrite)?, None, view)
+    }
+
+    pub fn write_typed_srv(
+        &self,
+        slot: u32,
+        format: TypedFormat,
+        view: Option<(&Buffer, Range<u32>)>,
+    ) -> Result<()> {
+        self.write_storage(
+            self.buffer(slot, StorageAccess::ReadOnly)?,
+            Some(format),
+            view,
+        )
+    }
+
+    pub fn write_typed_uav(
+        &self,
+        slot: u32,
+        format: TypedFormat,
+        view: Option<(&Buffer, Range<u32>)>,
+    ) -> Result<()> {
+        self.write_storage(
+            self.buffer(slot, StorageAccess::ReadWrite)?,
+            Some(format),
+            view,
+        )
+    }
+
+    fn write_storage(
+        &self,
+        reflected: StorageUse,
+        format: Option<TypedFormat>,
+        view: Option<(&Buffer, Range<u32>)>,
+    ) -> Result<()> {
+        let writable = reflected.access == StorageAccess::ReadWrite;
+        let stride = match (reflected.kind, format) {
+            (StorageKind::Raw, None) => 4,
+            (StorageKind::Structured { stride }, None) => stride,
+            (StorageKind::Typed { component, atomic }, Some(format)) => {
+                let layout = format.buffer_view().ok_or(Error::UNSUPPORTED)?;
+                if layout.component != component
+                    || writable && !layout.writable()
+                    || atomic
+                        && !matches!(
+                            format,
+                            TypedFormat::R32Float | TypedFormat::R32Uint | TypedFormat::R32Sint
+                        )
+                {
+                    return Err(Error::INVALID_ARGUMENT);
+                }
+                format.bytes_per_pixel()
+            }
+            _ => return Err(Error::INVALID_ARGUMENT),
+        };
+        let (retained, descriptor) = if let Some((buffer, range)) = view {
+            if !self.0.device.same_device(buffer.device())
+                || range.is_empty()
+                || stride == 0
+                || !range.start.is_multiple_of(stride)
+                || !range.end.is_multiple_of(stride)
+                || buffer.heap_type() == HeapType::Readback
+                || writable && buffer.heap_type() != HeapType::Default
+            {
+                return Err(Error::INVALID_ARGUMENT);
+            }
+            let size = range.end - range.start;
+            let offset = buffer.offset(range.start, size)?;
+            if !offset.is_multiple_of(if format.is_some() { stride } else { 4 }) {
+                return Err(Error::UNSUPPORTED);
+            }
+            (
+                Some(Retained::Buffer(buffer.clone(), offset..offset + size)),
+                Some(StorageView {
+                    buffer: buffer.memory().clone(),
+                    offset,
+                    size,
+                    counter: None,
+                    typed_format: format,
+                }),
+            )
+        } else {
+            (None, None)
+        };
+        let register = if writable {
+            Register::Unordered
+        } else {
+            Register::Resource
+        };
+        self.update(register, reflected.slot, retained, |views| {
+            let slots = if writable {
+                &mut views.writes
+            } else {
+                &mut views.reads
+            };
+            set(slots, reflected.slot, descriptor)
+        })
+    }
+
+    pub fn write_cbv(&self, slot: u32, view: Option<(&Buffer, Range<u32>)>) -> Result<()> {
+        self.0.device.check_live()?;
+        if !self
+            .0
+            .shader
+            .constant_buffers()
+            .iter()
+            .any(|c| c.slot == slot)
+        {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        let (retained, descriptor) = if let Some((buffer, range)) = view {
+            if !self.0.device.same_device(buffer.device())
+                || range.is_empty()
+                || !range.start.is_multiple_of(256)
+                || !range.end.is_multiple_of(256)
+                || range.end - range.start > 65536
+                || buffer.heap_type() == HeapType::Readback
+            {
+                return Err(Error::INVALID_ARGUMENT);
+            }
+            let size = range.end - range.start;
+            let offset = buffer.offset(range.start, size)?;
+            (
+                Some(Retained::Buffer(buffer.clone(), offset..offset + size)),
+                Some(buffer.memory().constant_view(offset, size)),
+            )
+        } else {
+            (None, None)
+        };
+        self.update(Register::Constant, slot, retained, |views| {
+            set(&mut views.constants, slot, descriptor)
+        })
+    }
+
+    pub fn write_texture_srv(&self, slot: u32, texture: Option<&Texture>) -> Result<()> {
+        self.0.device.check_live()?;
+        let declared = self
+            .0
+            .shader
+            .textures()
+            .iter()
+            .find(|v| v.slot == slot)
+            .ok_or(Error::INVALID_ARGUMENT)?;
+        let view = if let Some(texture) = texture {
+            if !self.0.device.same_device(&texture.color.device)
+                || texture
+                    .lease
+                    .as_ref()
+                    .is_some_and(|lease| !lease.shader_input())
+            {
+                return Err(Error::INVALID_ARGUMENT);
+            }
+            check_texture(declared)?;
+            Some(TextureView {
+                levels: Rc::from([texture.color.image.clone()]),
+                aspect: TextureAspect::Color,
+                dimension: declared.dimension,
+                depth_or_array_layers: 1,
+                srgb: false,
+                resource_min_lod: 0.,
+                sample_pattern: Default::default(),
+            })
+        } else {
+            None
+        };
+        self.update(
+            Register::Resource,
+            slot,
+            texture.map(|t| Retained::Texture(t.color.clone())),
+            |views| set(&mut views.textures, slot, view),
+        )
+    }
+
+    pub fn write_texture_uav(&self, slot: u32, texture: Option<&Texture>) -> Result<()> {
+        self.0.device.check_live()?;
+        let declared = self
+            .0
+            .shader
+            .storage_textures()
+            .iter()
+            .find(|v| v.slot == slot)
+            .ok_or(Error::INVALID_ARGUMENT)?;
+        if let Some(texture) = texture {
+            if !self.0.device.same_device(&texture.color.device) || texture.lease.is_some() {
+                return Err(Error::INVALID_ARGUMENT);
+            }
+            if declared.dimension != TextureDimension::D2
+                || declared.component != ComponentType::Float
+                || declared.atomic()
+                || texture.color.image.format() != PixelFormat::Abgr8888
+            {
+                return Err(Error::UNSUPPORTED);
+            }
+        }
+        self.update(
+            Register::Unordered,
+            slot,
+            texture.map(|t| Retained::Texture(t.color.clone())),
+            |_| Ok(()),
+        )
+    }
+
+    pub fn write_sampler(&self, slot: u32, sampler: Option<SamplerBinding>) -> Result<()> {
+        self.0.device.check_live()?;
+        let declared = self
+            .0
+            .shader
+            .samplers()
+            .iter()
+            .find(|v| v.slot == slot)
+            .ok_or(Error::INVALID_ARGUMENT)?;
+        if let Some(sampler) = sampler {
+            check_sampler(declared, sampler)?;
+        }
+        let mut views = self.0.views.borrow_mut();
+        set(&mut Rc::make_mut(&mut views).samplers, slot, sampler)
+    }
+}
+
+fn check_sampler(declared: &SamplerUse, state: SamplerBinding) -> Result<()> {
+    let desc = state.desc();
+    if state.comparison().is_some() != declared.comparison
+        || !desc.lod_min.is_finite()
+        || !desc.lod_max.is_finite()
+        || desc.lod_min > desc.lod_max
+    {
+        return Err(Error::INVALID_ARGUMENT);
+    }
+    Ok(())
+}
+
+fn check_texture(declared: &TextureUse) -> Result<()> {
+    if declared.dimension != TextureDimension::D2 || declared.component != ComponentType::Float {
+        return Err(Error::UNSUPPORTED);
+    }
+    Ok(())
+}

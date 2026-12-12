@@ -1,6 +1,7 @@
 //! Explicit Direct3D queues on a single renderer.
 mod commands;
 mod compute;
+mod descriptors;
 mod device;
 mod draw;
 mod execution;
@@ -15,6 +16,7 @@ mod texture;
 use crate::{dxgi, graphics::RenderError};
 pub use commands::{CommandAllocator, CommandList};
 pub use compute::{ComputePipeline, ComputeTable};
+pub use descriptors::ShaderTable;
 pub use device::{Device, Devices};
 pub use draw::GraphicsPipeline;
 pub use fence::Fence;

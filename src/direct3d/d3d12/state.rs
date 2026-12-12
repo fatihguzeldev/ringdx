@@ -76,7 +76,7 @@ impl Class {
             Self::Upload => state == S::GENERIC_READ,
             Self::Readback => state == S::COPY_DEST,
             Self::Color => {
-                matches!(state, S::RENDER_TARGET | S::COPY_DEST)
+                matches!(state, S::RENDER_TARGET | S::COPY_DEST | S::UNORDERED_ACCESS)
                     || (S::COPY_SOURCE | S::PIXEL_SHADER_RESOURCE | S::NON_PIXEL_SHADER_RESOURCE)
                         .includes(state)
             }
@@ -86,6 +86,7 @@ impl Class {
     fn promotes(self, state: ResourceState) -> bool {
         self.allows(state)
             && state != ResourceState::RENDER_TARGET
+            && !(self == Self::Color && state == ResourceState::UNORDERED_ACCESS)
             && matches!(self, Self::Buffer | Self::Color)
     }
 }

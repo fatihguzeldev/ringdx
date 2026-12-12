@@ -17,6 +17,7 @@ struct Gpu {
     clears: Vec<[f32; 4]>,
     fail_after: Option<usize>,
     dispatches: Vec<(u64, u32, u32)>,
+    shader_inputs: Vec<[usize; 3]>,
     draws: Vec<(bool, i32, u32, u32)>,
     counted: Vec<(bool, u32, u32, u32, u32)>,
 }
@@ -62,6 +63,11 @@ impl Renderer for Gpu {
         &mut self,
         dispatch: &crate::graphics::modern::Dispatch<'_>,
     ) -> std::result::Result<(), RenderError> {
+        self.shader_inputs.push([
+            dispatch.shader_resources.iter().flatten().count(),
+            dispatch.textures.iter().flatten().count(),
+            dispatch.samplers.iter().flatten().count(),
+        ]);
         let output = dispatch.unordered_access[0].as_ref().unwrap();
         self.dispatches
             .push((output.buffer.id(), output.offset, output.size));
@@ -660,4 +666,82 @@ fn persistent_maps_capture_at_execution_and_publish_each_range_before_its_signal
     assert_eq!(fence.completed_value(), 2);
     assert_eq!(*output.bytes.borrow(), [17, 17, 17, 3, 4, 5, 17, 17]);
     drop(unread);
+}
+
+fn point_sampler() -> modern::SamplerBinding {
+    use crate::graphics::AddressMode;
+    modern::SamplerDesc {
+        min: modern::Filter::Point,
+        mag: modern::Filter::Point,
+        mip: modern::Filter::Point,
+        u: AddressMode::Clamp,
+        v: AddressMode::Clamp,
+        w: AddressMode::Clamp,
+        lod_min: 0.,
+        lod_max: 1.,
+    }
+    .into()
+}
+
+#[test]
+fn compute_tables_capture_typed_buffers_and_sampled_textures_at_acceptance() {
+    use crate::graphics::TypedFormat;
+    let (mut gpu, device, allocator) = setup();
+    let input = device
+        .create_buffer(HeapType::Upload, 16, S::GENERIC_READ)
+        .unwrap();
+    let output = device
+        .create_buffer(HeapType::Default, 32, S::COMMON)
+        .unwrap();
+    let texture = device
+        .create_render_target(2, 2, PixelFormat::Abgr8888, S::COMMON)
+        .unwrap();
+    let typed = device
+        .create_compute_pipeline(&dxbc::compute_typed_buffer_shader())
+        .unwrap()
+        .create_table()
+        .unwrap();
+    typed
+        .write_typed_srv(4, TypedFormat::R32Uint, Some((&input, 0..16)))
+        .unwrap();
+    assert_eq!(
+        typed.write_typed_srv(4, TypedFormat::R32Float, Some((&input, 0..16))),
+        Err(Error::INVALID_ARGUMENT)
+    );
+    assert_eq!(
+        typed.write_typed_srv(4, TypedFormat::R32Uint, Some((&input, 0..7))),
+        Err(Error::INVALID_ARGUMENT)
+    );
+    typed
+        .write_typed_uav(0, TypedFormat::R32Uint, Some((&output, 0..16)))
+        .unwrap();
+    let sampled = device
+        .create_compute_pipeline(&dxbc::compute_texture_shader(true))
+        .unwrap()
+        .create_table()
+        .unwrap();
+    sampled.write_texture_srv(4, Some(&texture)).unwrap();
+    sampled.write_sampler(2, Some(point_sampler())).unwrap();
+    sampled.write_uav(0, Some((&output, 16..32))).unwrap();
+    let mut list = device.create_command_list(0, &allocator).unwrap();
+    list.set_compute_table(&typed);
+    list.dispatch([1; 3]);
+    list.set_compute_table(&sampled);
+    list.dispatch([1; 3]);
+    list.close().unwrap();
+    let group = Group::accept(&device, QueueType::Direct, 1, &[&list]).unwrap();
+    sampled.write_sampler(2, None).unwrap();
+    sampled.write_texture_srv(4, None).unwrap();
+    typed
+        .write_typed_srv(4, TypedFormat::R32Uint, None)
+        .unwrap();
+    group.execute(&mut gpu).unwrap();
+    assert_eq!(gpu.shader_inputs, [[1, 0, 0], [0, 1, 1]]);
+    assert_eq!(
+        gpu.dispatches,
+        [
+            (output.memory().id(), 0, 16),
+            (output.memory().id(), 16, 16)
+        ]
+    );
 }

@@ -205,6 +205,7 @@ impl Renderer {
     }
 
     pub(super) fn mark_buffer_memory_written(&mut self, memory: &BufferMemory) {
+        let (memory, _) = memory.view_source().unwrap_or((memory, 0));
         self.set_buffer_revision(memory, memory.mark_gpu_write());
     }
 

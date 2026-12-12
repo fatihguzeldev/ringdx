@@ -79,18 +79,18 @@ pub(super) struct Command {
 // All counter UAVs share one shader binding while retaining independent view storage.
 pub(super) struct CounterCopies {
     scratch: wgpu::Buffer,
-    views: [Option<wgpu::Buffer>; COUNTER_SLOTS],
+    views: [Option<(wgpu::Buffer, u64)>; COUNTER_SLOTS],
 }
 
 impl CounterCopies {
     pub(super) fn transfer(&self, encoder: &mut wgpu::CommandEncoder, to_scratch: bool) {
         for (slot, view) in self.views.iter().enumerate() {
-            if let Some(view) = view {
+            if let Some((view, at)) = view {
                 let offset = slot as u64 * 4;
                 if to_scratch {
-                    encoder.copy_buffer_to_buffer(view, 0, &self.scratch, offset, 4);
+                    encoder.copy_buffer_to_buffer(view, *at, &self.scratch, offset, 4);
                 } else {
-                    encoder.copy_buffer_to_buffer(&self.scratch, offset, view, 0, 4);
+                    encoder.copy_buffer_to_buffer(&self.scratch, offset, view, *at, 4);
                 }
             }
         }
@@ -608,7 +608,11 @@ impl Renderer {
         let mut views = std::array::from_fn(|_| None);
         for (slot, counters) in counters {
             if let Some(counter) = counters {
-                views[slot] = Some(self.realize_buffer_memory(counter)?);
+                let (source, at) = counter.view_source().unwrap_or((counter, 0));
+                if counter.size() != 4 || !at.is_multiple_of(4) {
+                    return Err(RenderError::InvalidCall);
+                }
+                views[slot] = Some((self.realize_buffer_memory(source)?, u64::from(at)));
             }
         }
         Ok(CounterCopies { scratch, views })
@@ -773,7 +777,7 @@ impl Renderer {
         memory: &'a BufferMemory,
         size: u64,
     ) -> Option<(&'a BufferMemory, u32)> {
-        let (source, offset) = memory.constant_source()?;
+        let (source, offset) = memory.view_source()?;
         (u64::from(memory.size()) >= size
             && offset.is_multiple_of(
                 self.limits
@@ -820,7 +824,7 @@ impl Renderer {
             }
             return Ok(self.compute.zero_uniform.as_ref().unwrap().clone());
         };
-        if u64::from(memory.size()) >= size && memory.constant_source().is_none() {
+        if u64::from(memory.size()) >= size && memory.view_source().is_none() {
             return self.realize_buffer_memory(memory);
         }
         if let Some(padded) = self.compute.padded.iter().find(|item| {
@@ -828,7 +832,7 @@ impl Renderer {
         }) {
             return Ok(padded.buffer.clone());
         }
-        let (source, offset) = memory.constant_source().unwrap_or((memory, 0));
+        let (source, offset) = memory.view_source().unwrap_or((memory, 0));
         let source = self.realize_buffer_memory(source)?;
         self.flush()?;
         let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {

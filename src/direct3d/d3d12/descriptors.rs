@@ -493,7 +493,7 @@ impl ShaderTable {
             let offset = buffer.offset(range.start, size)?;
             (
                 Some(Retained::Buffer(buffer.clone(), offset..offset + size)),
-                Some(buffer.memory().constant_view(offset, size)),
+                Some(buffer.memory().range_view(offset, size)),
             )
         } else {
             (None, None)

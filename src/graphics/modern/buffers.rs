@@ -19,7 +19,7 @@ struct Contents {
     offered: Cell<bool>,
     revision: Cell<u64>,
     cpu: RefCell<Option<Rc<[u8]>>>,
-    constant_view: Option<(BufferMemory, u32)>,
+    range_view: Option<(BufferMemory, u32)>,
     tiled: Option<Box<TileBinding>>,
     #[cfg(any(test, target_arch = "wasm32"))]
     indirect: Option<RefCell<Option<Box<KnownWords>>>>,
@@ -148,7 +148,7 @@ impl BufferMemory {
             offered: Cell::new(false),
             revision: Cell::new(0),
             cpu: RefCell::new(cpu),
-            constant_view: None,
+            range_view: None,
             tiled: None,
             #[cfg(any(test, target_arch = "wasm32"))]
             indirect: _indirect.then(|| RefCell::new(None)),
@@ -169,7 +169,7 @@ impl BufferMemory {
 
     pub(crate) fn is_offered(&self) -> bool {
         self.0
-            .constant_view
+            .range_view
             .as_ref()
             .map_or_else(|| self.0.offered.get(), |(source, _)| source.is_offered())
     }
@@ -185,13 +185,13 @@ impl BufferMemory {
 
     pub fn revision(&self) -> u64 {
         self.0
-            .constant_view
+            .range_view
             .as_ref()
             .map_or_else(|| self.0.revision.get(), |(source, _)| source.revision())
     }
 
     pub fn cpu_contents(&self) -> Option<Rc<[u8]>> {
-        if let Some((source, offset)) = &self.0.constant_view {
+        if let Some((source, offset)) = &self.0.range_view {
             if self.size() == 0 {
                 return Some(Rc::from([]));
             }
@@ -203,8 +203,8 @@ impl BufferMemory {
         self.0.cpu.borrow().clone()
     }
 
-    pub(crate) fn constant_view(&self, offset: u32, limit: u32) -> Self {
-        debug_assert!(self.0.constant_view.is_none());
+    pub(crate) fn range_view(&self, offset: u32, limit: u32) -> Self {
+        debug_assert!(self.0.range_view.is_none());
         let available = self.size().saturating_sub(offset);
         Self(Rc::new(Contents {
             charge: RefCell::new(None),
@@ -214,7 +214,7 @@ impl BufferMemory {
             offered: Cell::new(false),
             revision: Cell::new(0),
             cpu: RefCell::default(),
-            constant_view: Some((self.clone(), offset)),
+            range_view: Some((self.clone(), offset)),
             tiled: None,
             #[cfg(any(test, target_arch = "wasm32"))]
             indirect: None,
@@ -222,9 +222,9 @@ impl BufferMemory {
     }
 
     #[cfg(target_arch = "wasm32")]
-    pub(crate) fn constant_source(&self) -> Option<(&BufferMemory, u32)> {
+    pub(crate) fn view_source(&self) -> Option<(&BufferMemory, u32)> {
         self.0
-            .constant_view
+            .range_view
             .as_ref()
             .map(|(source, offset)| (source, *offset))
     }

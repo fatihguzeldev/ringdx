@@ -316,12 +316,12 @@ impl Source {
             BufferData::Host(bytes) => Self::Host(Rc::downgrade(bytes)),
             BufferData::Device(memory) => Self::Device {
                 owner: memory
-                    .constant_source()
+                    .view_source()
                     .map_or(memory, |(source, _)| source)
                     .downgrade(),
                 id: memory.id(),
                 padded_revision: (u64::from(memory.size()) < size
-                    || memory.constant_source().is_some())
+                    || memory.view_source().is_some())
                 .then(|| memory.revision()),
             },
         }
@@ -491,8 +491,8 @@ impl Renderer {
                             has_range = true;
                             (self.realize_buffer_memory(source)?, u64::from(offset))
                         } else {
-                            needs_padding |= memory.constant_source().is_some()
-                                || u64::from(memory.size()) < size;
+                            needs_padding |=
+                                memory.view_source().is_some() || u64::from(memory.size()) < size;
                             (self.compute_uniform(Some(memory), size)?, 0)
                         }
                     }

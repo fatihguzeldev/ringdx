@@ -694,7 +694,7 @@ impl ImmediateContext {
                     buffer
                         .1
                         .memory
-                        .constant_view(first.saturating_mul(16), count * 16)
+                        .range_view(first.saturating_mul(16), count * 16)
                 }),
             });
             stage != ConstantStage::Compute

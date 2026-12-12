@@ -327,3 +327,155 @@ fn cpu_descriptor_stride_and_release_do_not_pin_guest_resources() {
         assert!(process.render_target12(addr).is_err());
     }
 }
+
+#[derive(Default)]
+struct ComputePackets(Vec<(u32, u32, bool)>);
+
+impl Renderer for ComputePackets {
+    fn clear(&mut self, _: Clear<'_>) -> std::result::Result<(), RenderError> {
+        unreachable!()
+    }
+    fn draw(&mut self, _: Draw<'_>) -> std::result::Result<(), RenderError> {
+        unreachable!()
+    }
+    fn dispatch_modern(
+        &mut self,
+        packet: &crate::graphics::modern::Dispatch<'_>,
+    ) -> std::result::Result<(), RenderError> {
+        use crate::graphics::modern::DispatchGroups;
+        let out = packet.unordered_access[0].as_ref().unwrap();
+        let indirect = match packet.groups {
+            DispatchGroups::Indirect { offset, .. } => {
+                assert_eq!(offset, 4);
+                true
+            }
+            DispatchGroups::Direct(groups) => {
+                assert_eq!(groups, [1; 3]);
+                false
+            }
+        };
+        self.0.push((out.offset, out.size, indirect));
+        Ok(())
+    }
+}
+
+#[test]
+fn guest_compute_pso_freezes_root_addresses_for_direct_and_indirect_dispatches() {
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let mut h = Guest::new(width);
+        let mut process = Process::new(factory());
+        let mut gpu = ComputePackets::default();
+        let out = h.base + 64;
+        let qiid = h.store(96, &Interface::CommandQueue12.iid());
+        let aiid = h.store(112, &Interface::CommandAllocator12.iid());
+        let liid = h.store(128, &Interface::GraphicsCommandList12.iid());
+        let riid = h.store(144, &Interface::Resource12.iid());
+        let root_iid = h.store(160, &Interface::RootSignature12.iid());
+        let pso_iid = h.store(176, &Interface::PipelineState12.iid());
+        let sig_iid = h.store(192, &Interface::CommandSignature12.iid());
+        let queue_desc = h.store(208, &2u32.to_le_bytes());
+        let heap = h.store(224, &1u32.to_le_bytes());
+        let desc = h.base + 256;
+        for (off, v) in [
+            (0, 1u32),
+            (16, 32),
+            (24, 1),
+            (28, 0x10001),
+            (36, 1),
+            (44, 1),
+            (48, 4),
+        ] {
+            h.store(256 + off, &v.to_le_bytes());
+        }
+        // DXBC with a version 1.0 RTS0 containing one root UAV at u0.
+        let words = [
+            u32::from_le_bytes(*b"DXBC"),
+            0,
+            0,
+            0,
+            0,
+            1,
+            88,
+            1,
+            36,
+            u32::from_le_bytes(*b"RTS0"),
+            44,
+            1,
+            1,
+            24,
+            0,
+            44,
+            0,
+            4,
+            0,
+            36,
+            0,
+            0,
+        ];
+        let rts = h.store(
+            320,
+            &words
+                .iter()
+                .flat_map(|w| w.to_le_bytes())
+                .collect::<Vec<_>>(),
+        );
+        let shader = crate::test_dxbc::compute_fill_shader();
+        let code = h.store(416, &shader);
+        let stride = memory::pointer_bytes(&h);
+        let arg = h.store(640, &2u32.to_le_bytes());
+        let sig_desc = h.store(660, &12u32.to_le_bytes());
+        h.store(664, &1u32.to_le_bytes());
+        h.store(668, &arg.to_le_bytes()[..stride]);
+        process.bind_d3d12_device(&mut h, &gpu, 0, out).unwrap();
+        let device = memory::pointer(&h, out).unwrap();
+        macro_rules! call {
+            ($o:expr,$s:expr,$a:expr) => {
+                ready(process.invoke(&mut h, &mut gpu, $o, $s, $a))
+            };
+        }
+        macro_rules! create {
+            ($s:expr,$a:expr) => {{
+                call!(device, $s, $a).unwrap();
+                memory::pointer(&h, out).unwrap()
+            }};
+        }
+        let root = create!(16, &[0, rts, 88, root_iid, out]);
+        let pso_desc = h.base + 704;
+        for (i, field) in [root, code, shader.len() as u64].into_iter().enumerate() {
+            h.store(704 + i * stride, &field.to_le_bytes()[..stride]);
+        }
+        let pso = create!(11, &[pso_desc, pso_iid, out]);
+        let queue = create!(8, &[queue_desc, qiid, out]);
+        let alloc = create!(9, &[2, aiid, out]);
+        let list = create!(12, &[0, 2, alloc, pso, liid, out]);
+        let signature = create!(41, &[sig_desc, 0, sig_iid, out]);
+        let resource = create!(27, &[heap, 0, desc, 0, 0, riid, out]);
+        let args = create!(27, &[heap, 0, desc, 0, 0, riid, out]);
+        let address = call!(resource, 11, &[]).unwrap();
+        call!(list, 29, &[root]).unwrap();
+        let words = if stride == 4 {
+            vec![list, 0, address, 0]
+        } else {
+            vec![list, 0, address]
+        };
+        let f = frame(&mut h, 800, &words, None);
+        let done = ready(process.invoke_frame(&mut h, &mut gpu, 41, f)).unwrap();
+        assert_eq!(
+            done.x86_stack_argument_bytes,
+            if stride == 4 { 16 } else { 0 }
+        );
+        call!(list, 14, &[1, 1, 1]).unwrap();
+        call!(list, 41, &[0, address + 16]).unwrap();
+        call!(list, 29, &[root]).unwrap();
+        call!(list, 59, &[signature, 1, args, 4, 0, 0]).unwrap();
+        call!(list, 9, &[]).unwrap();
+        let lists = h.store(784, &list.to_le_bytes());
+        call!(queue, 10, &[1, lists]).unwrap();
+        assert_eq!(gpu.0, [(0, 32, false), (16, 16, true)]);
+        call!(list, 10, &[alloc, 0]).unwrap();
+        call!(list, 25, &[pso]).unwrap();
+        call!(list, 29, &[root]).unwrap();
+        call!(list, 41, &[0, address + 32]).unwrap();
+        assert_eq!(call!(list, 9, &[]), Err(Error::INVALID_ARGUMENT));
+    }
+}

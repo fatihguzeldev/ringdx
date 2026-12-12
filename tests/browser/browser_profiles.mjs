@@ -64,6 +64,7 @@ async function run() {
     }
     await check("Programmable rendering", () => candidate.verify_programmable());
     await check("Explicit Readback", () => candidate.verify_process_readback());
+    const d3d12 = await check("D3D12 guest feature levels", () => candidate.verify_d3d12_profile());
     await check("D3D12 indirect execution", () => candidate.verify_d3d12());
     await check("DXGI queue presentation and DXCore budget", () => candidate.verify_queue_present());
     const { fenceSamples, overlaySamples } = await check("Shared queues, D3D11On12 and Direct2D overlays", () => verifySharedQueues(candidate));
@@ -124,7 +125,7 @@ async function run() {
     return {
       browser,
       adapter: selectedAdapter,
-      features, limits, profiles, checks, fenceSamples, overlaySamples, on12Samples, d3d9on12Samples, scenarios: [],
+      features, limits, profiles, d3d12, checks, fenceSamples, overlaySamples, on12Samples, d3d9on12Samples, scenarios: [],
     };
   } finally {
     candidate.free();

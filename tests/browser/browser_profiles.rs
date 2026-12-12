@@ -116,3 +116,83 @@ impl Probe {
         Ok(profiles)
     }
 }
+
+#[wasm_bindgen]
+impl Probe {
+    pub async fn verify_d3d12_profile(&mut self) -> Result<JsValue, JsValue> {
+        use ringdx::{
+            direct3d::d3d12::Devices,
+            direct3d11::{
+                Error,
+                abi::{Export, Interface, Process, ReturnValue},
+            },
+            dxgi::{AdapterDesc, Factory},
+            graphics::PointerWidth,
+        };
+        let renderer = &mut self.renderer;
+        let factory = Factory::new(vec![AdapterDesc::new(321)]).map_err(js)?;
+        let device = Devices::default()
+            .create(1, factory.enum_adapter(0).map_err(js)?, renderer)
+            .map_err(js)?;
+        let q = device.qualification();
+        let level = q.feature_level().unwrap_or(0);
+        for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+            for minimum in [0xb000, 0xb100, 0xc000, 0xc100, 0xc200] {
+                let mut host = FeatureLevelGuest {
+                    width,
+                    memory: [0; 2048],
+                    interfaces: Vec::new(),
+                    window: None,
+                };
+                host.memory[64..80].copy_from_slice(&Interface::Device12.iid());
+                let mut process = Process::new(factory.clone());
+                for output in [0, 24] {
+                    let frame = host.export_frame(&[0, minimum, 64, output]);
+                    let result = process
+                        .invoke_export(&mut host, renderer, Export::D3D12CreateDevice, frame)
+                        .await
+                        .map_err(js)?;
+                    let supported = minimum <= level && minimum != 0xc200;
+                    let expected = if supported { u32::from(output == 0) } else { Error::UNSUPPORTED.0 };
+                    let published = supported && output != 0;
+                    if result.value != ReturnValue::HResult(expected)
+                        || (host.pointer(24).map_err(js)? != 0) != published
+                        || host.interfaces.is_empty() == published
+                    {
+                        return Err(js(format!(
+                            "D3D12CreateDevice({minimum:#x}, {width:?}, {output}) returned {result:?} at {level:#x}"
+                        )));
+                    }
+                }
+            }
+        }
+        let report = js_sys::Object::new();
+        for (key, value) in [
+            ("featureLevel", level),
+            ("textureWidth", device.texture_limit()),
+            ("missingMultisampleFormat", q.missing_multisample_format.unwrap_or(0)),
+            ("resourceHeapTier", q.resource_heap_tier),
+            ("resourceBindingTier", q.resource_binding_tier),
+            ("tiledResourcesTier", q.tiled_resources_tier),
+            ("shaderModel", q.shader_model),
+            ("conservativeRasterizationTier", q.conservative_rasterization_tier),
+        ] {
+            js_sys::Reflect::set(&report, &key.into(), &value.into())?;
+        }
+        for (key, ok) in [
+            ("dimensions", q.dimensions),
+            ("stages", q.stages),
+            ("queries", q.queries),
+            ("formats", q.formats),
+            ("outputLogic", q.output_logic),
+            ("forcedSampling", q.forced_sampling),
+            ("uavAllStages", q.uav_all_stages),
+            ("additionalTypedLoads", q.additional_typed_loads),
+            ("minMaxFilter", q.min_max_filter),
+            ("orderedViews", q.rasterizer_ordered_views),
+        ] {
+            js_sys::Reflect::set(&report, &key.into(), &ok.into())?;
+        }
+        Ok(report.into())
+    }
+}

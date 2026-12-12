@@ -1,6 +1,7 @@
 use super::{GlyphRun, MeasuringMode, Result};
 
 pub struct RunDescription<'a> {
+    pub vertical: bool,
     pub text: &'a [u16],
     pub text_position: usize,
     pub cluster_map: &'a [u32],
@@ -10,6 +11,7 @@ pub struct RunDescription<'a> {
 }
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Decoration {
+    pub vertical: bool,
     pub width: f32,
     pub offset: f32,
     pub thickness: f32,

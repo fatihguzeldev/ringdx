@@ -63,16 +63,33 @@ impl<T: TextEffects> TextRenderer for Painter<'_, T> {
         desc: &dw::RunDescription<'_>,
     ) -> dw::Result<()> {
         let brush = self.brush(desc.effect);
+        let transform = self.target.state.transform;
+        if desc.vertical {
+            let [x, y] = origin;
+            self.target
+                .set_transform(Matrix([0., 1., -1., 0., x + y, y - x]).then(transform));
+        }
         if let Some(palette) = self.effects.palette() {
             self.target
                 .draw_color_glyph_run(origin, run, &brush, palette);
         } else {
             self.target.draw_glyph_run(origin, run, &brush);
         }
+        if desc.vertical {
+            self.target.set_transform(transform);
+        }
         self.check()
     }
     fn draw_decoration(&mut self, [x, y]: Point, decoration: &Decoration) -> dw::Result<()> {
         let brush = self.brush(decoration.effect);
+        if decoration.vertical {
+            let right = x - decoration.offset;
+            self.target.fill_rectangle(
+                [right - decoration.thickness, y, right, y + decoration.width],
+                &brush,
+            );
+            return self.check();
+        }
         let y = y + decoration.offset;
         self.target.fill_rectangle(
             [x, y, x + decoration.width, y + decoration.thickness],

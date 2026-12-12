@@ -21,6 +21,7 @@ web-sys = { version = "0.3", features = ["HtmlCanvasElement", "Document", "Event
 half = "2"
 harfrust = "0.16.2"
 i_overlay = { version = "9.3", default-features = false }
+icu_properties = { version = "2.4", default-features = false, features = ["compiled_data"] }
 icu_segmenter = "2.4"
 lyon_tessellation = "1.0.23"
 moxcms = { version = "0.9.3", default-features = false, features = ["lut"] }

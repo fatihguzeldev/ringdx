@@ -317,3 +317,63 @@ fn paragraph_reflow_keeps_range_styles_and_preserves_old_results_on_failure() {
     assert!(layout.style_at(1).unwrap().0.underline);
     assert!(!layout.style_at(4).unwrap().0.underline);
 }
+
+#[test]
+fn vertical_layout_maps_mixed_clusters_to_columns_and_preserves_hits_on_reflow() {
+    #[derive(Default)]
+    struct Vertical(Vec<(bool, usize, [f32; 2])>);
+    impl TextRenderer for Vertical {
+        fn draw_glyph_run(
+            &mut self,
+            origin: [f32; 2],
+            run: &GlyphRun,
+            description: &RunDescription<'_>,
+        ) -> Result<()> {
+            assert!(description.vertical);
+            self.0
+                .push((run.sideways, description.text_position, origin));
+            Ok(())
+        }
+    }
+    let (factory, mut format) = setup();
+    format.vertical_flow = Some(VerticalFlow::RightToLeft);
+    format.wrapping = Wrapping::NoWrap;
+    let text: Vec<_> = "A日\nA".encode_utf16().collect();
+    let mut layout = factory.text_layout(&text, &format, 160., 120.).unwrap();
+    let mut painter = Vertical::default();
+    layout.draw([0.; 2], &mut painter).unwrap();
+    assert_eq!(
+        painter
+            .0
+            .iter()
+            .map(|&(upright, pos, _)| (upright, pos))
+            .collect::<Vec<_>>(),
+        [(false, 0), (true, 1), (false, 3)]
+    );
+    assert!(painter.0[0].2[0] > painter.0[2].2[0]);
+    assert!(painter.0[1].2[1] > painter.0[0].2[1]);
+    assert_eq!(layout.bounds(), [160., 120.]);
+    for i in [0, 1, 3] {
+        let (lead, hit) = layout.hit_test_position(i, false).unwrap();
+        let (tail, _) = layout.hit_test_position(i, true).unwrap();
+        assert_eq!(lead[0], tail[0]);
+        assert!(lead[1] < tail[1]);
+        let p = [hit.left + hit.width * 0.5, hit.top + hit.height * 0.75];
+        assert_eq!(layout.hit_test_point(p).unwrap(), (hit, true, true));
+    }
+    assert!(layout.overhang_metrics().unwrap().left.is_finite());
+    format.vertical_flow = Some(VerticalFlow::LeftToRight);
+    format.stacked = true;
+    layout.reflow(&format, [160., 120.]).unwrap();
+    let mut painter = Vertical::default();
+    layout.draw([0.; 2], &mut painter).unwrap();
+    assert!(painter.0.iter().all(|r| r.0));
+    assert!(painter.0[0].2[0] < painter.0[2].2[0]);
+    assert!(
+        layout
+            .hit_test_range(0..2)
+            .unwrap()
+            .iter()
+            .all(|h| h.vertical)
+    );
+}

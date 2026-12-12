@@ -2,6 +2,8 @@
 //! Editing an interval rebuilds its paragraphs and repositions subsequent lines.
 use super::*;
 use std::{ops::Range, rc::Rc};
+mod vertical;
+pub use vertical::VerticalFlow;
 mod spacing;
 pub use spacing::CharacterSpacing;
 mod ink;
@@ -71,6 +73,8 @@ pub struct TextFormat {
     pub family: Rc<str>,
     pub attributes: FontAttributes,
     pub rtl: bool,
+    pub vertical_flow: Option<VerticalFlow>,
+    pub stacked: bool,
     pub alignment: Alignment,
     pub paragraph_alignment: Alignment,
     pub wrapping: Wrapping,
@@ -114,6 +118,8 @@ impl TextFormat {
             family: "".into(),
             attributes: Default::default(),
             rtl: false,
+            vertical_flow: None,
+            stacked: false,
             alignment: Default::default(),
             paragraph_alignment: Default::default(),
             wrapping: Default::default(),
@@ -210,6 +216,7 @@ impl TextLayout {
         height: f32,
     ) -> Result<Self> {
         format.validate_bounds(width, height)?;
+        let [width, height] = format.axes([width, height]);
         let mut layout = Self {
             analyzer,
             text: text.into(),
@@ -248,7 +255,12 @@ impl TextLayout {
         &self.text
     }
     pub fn metrics(&self) -> TextMetrics {
-        self.metrics
+        let mut m = self.metrics;
+        if self.format.vertical_flow.is_some() {
+            std::mem::swap(&mut m.width, &mut m.height);
+            m.width_including_trailing_whitespace = m.width;
+        }
+        m
     }
     pub fn lines(&self) -> impl ExactSizeIterator<Item = &LineMetrics> {
         self.lines.iter().map(|l| &l.metrics)
@@ -344,7 +356,7 @@ impl TextLayout {
     }
 
     pub fn bounds(&self) -> [f32; 2] {
-        [self.width, self.height]
+        self.format.axes([self.width, self.height])
     }
 
     /// Paragraph-level edits preserve range styling. Publish only after every
@@ -352,8 +364,7 @@ impl TextLayout {
     pub(crate) fn reflow(&mut self, format: &TextFormat, [width, height]: [f32; 2]) -> Result<()> {
         format.validate_bounds(width, height)?;
         let mut next = self.clone();
-        next.width = width;
-        next.height = height;
+        [next.width, next.height] = format.axes([width, height]);
         next.format = format.clone();
         for i in 0..next.paragraphs.len() {
             let range = next.paragraphs[i].range.clone();
@@ -376,28 +387,41 @@ impl TextLayout {
         if dpi.is_some_and(|v| !v.is_finite() || v <= 0.) {
             return Err(Error::INVALID_ARGUMENT);
         }
+        let vertical = self.format.vertical_flow.is_some();
+        let map = |x, y| {
+            let [u, v] = self.map_point([x, y]);
+            let mut point = [origin[0] + u, origin[1] + v];
+            let cross = usize::from(!vertical);
+            if let Some(d) = dpi {
+                point[cross] = (point[cross] * d).round() / d;
+            }
+            point
+        };
         for placed in &self.lines {
             let metrics = &placed.metrics;
-            let top = origin[1] + metrics.top;
-            let baseline = top + metrics.baseline;
-            let y = dpi.map_or(baseline, |d| (baseline * d).round() / d);
+            let y = metrics.top + metrics.baseline;
             for span in &placed.line.spans {
-                let x = origin[0] + metrics.left + span.left;
+                let x = metrics.left + span.left;
                 let style = &span.style;
                 if let Some(object) = span.inline {
-                    renderer.draw_inline_object([x, y - object.baseline], &object, style.effect)?;
+                    renderer.draw_inline_object(
+                        map(x, y - object.baseline),
+                        &object,
+                        style.effect,
+                    )?;
                 } else if let Some(run) = &span.run {
                     renderer.draw_glyph_run(
-                        [
+                        map(
                             if run.bidi_level & 1 == 0 {
                                 x
                             } else {
                                 x + span.width
                             },
                             y,
-                        ],
+                        ),
                         run,
                         &RunDescription {
+                            vertical,
                             text: &self.text[span.range.clone()],
                             text_position: span.range.start,
                             cluster_map: &span.map,
@@ -424,8 +448,9 @@ impl TextLayout {
                             let thickness =
                                 decoration.map_or(run.em_size / 16., |d| d.thickness * scale);
                             renderer.draw_decoration(
-                                [x, y],
+                                map(x, y),
                                 &Decoration {
+                                    vertical,
                                     width: span.width,
                                     offset,
                                     thickness,

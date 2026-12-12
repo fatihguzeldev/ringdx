@@ -43,6 +43,7 @@ pub(super) struct Line {
 
 struct Group<'a> {
     info: &'a TextCluster,
+    upright: bool,
     style: Rc<TextStyle>,
     face: FontFace,
     em_size: f32,
@@ -59,6 +60,7 @@ impl Group<'_> {
         }
         !self.separate()
             && !next.separate()
+            && self.upright == next.upright
             && self.info.script == next.info.script
             && self.info.bidi_level == next.info.bidi_level
             && Rc::ptr_eq(&self.style, &next.style)
@@ -83,6 +85,7 @@ impl TextLayout {
                 let style = self.interval(offset + info.range.start).style.clone();
                 let (face, em_size) = self.format.resolve(&style, &text[info.range.clone()]);
                 Group {
+                    upright: self.format.upright(&text[info.range.clone()]),
                     info,
                     style,
                     face,
@@ -105,7 +108,7 @@ impl TextLayout {
             let shaped = if g.separate() {
                 None
             } else {
-                let mut shaped = self.analyzer.shape(
+                let mut shaped = self.analyzer.shape_axis(
                     &g.face,
                     &text[start..finish],
                     RunOptions {
@@ -116,6 +119,7 @@ impl TextLayout {
                         bidi_level: level,
                         measuring_mode: self.format.measuring_mode,
                     },
+                    g.upright,
                 )?;
                 style.spacing.apply(&mut shaped)?;
                 Some(shaped)
@@ -295,6 +299,9 @@ impl TextLayout {
             descender = descender.max(d);
         }
         let height = baseline + descender;
+        if self.format.vertical_flow.is_some() {
+            baseline = height * 0.5;
+        }
         let remaining = self.width - width;
         let left = match (self.format.alignment, self.format.rtl) {
             (Alignment::Center, _) => remaining * 0.5,
@@ -325,6 +332,7 @@ impl TextLayout {
         for (i, &index) in visual.iter().enumerate() {
             let piece = &pieces[index];
             hits.push(Hit {
+                vertical: false,
                 range: piece.range.clone(),
                 left: x,
                 top: 0.,
@@ -374,7 +382,7 @@ impl TextLayout {
                         glyphs: shaped.run.glyphs[glyphs].to_vec(),
                         em_size: shaped.run.em_size,
                         bidi_level: first.level,
-                        sideways: false,
+                        sideways: shaped.run.sideways,
                     }
                 });
             spans.push(Span {

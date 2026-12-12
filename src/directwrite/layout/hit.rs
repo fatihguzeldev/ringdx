@@ -3,6 +3,7 @@ use super::*;
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Hit {
     pub range: Range<usize>,
+    pub vertical: bool,
     pub left: f32,
     pub top: f32,
     pub width: f32,
@@ -14,7 +15,11 @@ pub struct Hit {
 impl Hit {
     pub fn point(&self, trailing: bool) -> [f32; 2] {
         let right = trailing ^ (self.bidi_level & 1 != 0);
-        [self.left + if right { self.width } else { 0. }, self.top]
+        if self.vertical {
+            [self.left, self.top + if right { self.height } else { 0. }]
+        } else {
+            [self.left + if right { self.width } else { 0. }, self.top]
+        }
     }
 }
 impl Placed {
@@ -43,6 +48,7 @@ impl TextLayout {
         let order = &line.line.logical;
         let i = order.partition_point(|&i| line.line.hits[i].range.end <= position);
         let hit = line.hit(order.get(i).or_else(|| order.last()).copied().unwrap_or(0));
+        let hit = self.map_hit(hit);
         Ok((hit.point(trailing || position == self.text.len()), hit))
     }
 
@@ -51,6 +57,7 @@ impl TextLayout {
         if !x.is_finite() || !y.is_finite() {
             return Err(Error::INVALID_ARGUMENT);
         }
+        let [x, y] = self.logical([x, y]);
         let index = self
             .lines
             .partition_point(|l| l.metrics.top + l.metrics.height <= y)
@@ -65,7 +72,7 @@ impl TextLayout {
         let trailing = (x >= hit.left + hit.width * 0.5) ^ (hit.bidi_level & 1 != 0);
         let inside =
             x >= hit.left && x < hit.left + hit.width && y >= hit.top && y < hit.top + hit.height;
-        Ok((hit, trailing, inside))
+        Ok((self.map_hit(hit), trailing, inside))
     }
     pub fn hit_test_range(&self, range: Range<usize>) -> Result<Vec<Hit>> {
         if range.start > range.end || range.end > self.text.len() {
@@ -104,7 +111,7 @@ impl TextLayout {
                 }
             }
         }
-        Ok(out)
+        Ok(out.into_iter().map(|h| self.map_hit(h)).collect())
     }
     /// Return the required count on both success and insufficient capacity.
     pub fn write_hits(

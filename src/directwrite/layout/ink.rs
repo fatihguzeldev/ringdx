@@ -29,8 +29,9 @@ impl TextRenderer for Ink {
         &mut self,
         [mut x, y]: [f32; 2],
         run: &GlyphRun,
-        _: &RunDescription<'_>,
+        desc: &RunDescription<'_>,
     ) -> Result<()> {
+        let origin = [x, y];
         let font = run.face.font_ref();
         let metrics = font.glyph_metrics(Size::new(run.em_size), run.face.location());
         let rtl = run.bidi_level & 1 != 0;
@@ -45,13 +46,32 @@ impl TextRenderer for Ink {
                 x += glyph.advance;
             }
             if let Some(b) = metrics.bounds(GlyphId::new(glyph.id.into())) {
-                self.include([u + b.x_min, v - b.y_max, u + b.x_max, v - b.y_min]);
+                let transform = |mut x: f32, mut y: f32| {
+                    if run.sideways {
+                        (x, y) = (y, -x);
+                    }
+                    if desc.vertical {
+                        [
+                            origin[0] - (v + y - origin[1]),
+                            origin[1] + u + x - origin[0],
+                        ]
+                    } else {
+                        [u + x, v + y]
+                    }
+                };
+                let [l, t] = transform(b.x_min, -b.y_max);
+                let [r, b] = transform(b.x_max, -b.y_min);
+                self.include([l.min(r), t.min(b), l.max(r), t.max(b)]);
             }
         }
         Ok(())
     }
     fn draw_decoration(&mut self, [x, y]: [f32; 2], d: &Decoration) -> Result<()> {
-        self.include([x, y + d.offset, x + d.width, y + d.offset + d.thickness]);
+        if d.vertical {
+            self.include([x - d.offset - d.thickness, y, x - d.offset, y + d.width]);
+        } else {
+            self.include([x, y + d.offset, x + d.width, y + d.offset + d.thickness]);
+        }
         Ok(())
     }
     fn draw_inline_object(
@@ -75,8 +95,8 @@ impl TextLayout {
                 .map_or_else(OverhangMetrics::default, |[l, t, r, b]| OverhangMetrics {
                     left: -l,
                     top: -t,
-                    right: r - self.width,
-                    bottom: b - self.height,
+                    right: r - self.bounds()[0],
+                    bottom: b - self.bounds()[1],
                 }))
         })
     }

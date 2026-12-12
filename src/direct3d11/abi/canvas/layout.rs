@@ -57,8 +57,24 @@ fn paragraph(format: &mut TextFormat, slot: u32, value: u32) -> Result<()> {
                 _ => return Err(Error::INVALID_ARGUMENT),
             }
         }
-        6 if value <= 1 => format.rtl = value != 0,
-        7 if value == 0 => (),
+        6 if value <= 1 => {
+            format.rtl = value != 0;
+            format.vertical_flow = None;
+        }
+        6 if value == 2 => {
+            format.rtl = false;
+            format
+                .vertical_flow
+                .get_or_insert(dw::VerticalFlow::RightToLeft);
+        }
+        7 if matches!(value, 2 | 3) => {
+            format.vertical_flow = Some(if value == 2 {
+                dw::VerticalFlow::LeftToRight
+            } else {
+                dw::VerticalFlow::RightToLeft
+            })
+        }
+        7 if value == 0 => format.vertical_flow = None,
         8 => {
             let x = f32::from_bits(value);
             if !x.is_finite() || x <= 0. {
@@ -233,8 +249,16 @@ impl Process {
             11 => Ok(f.alignment as u64),
             12 => Ok(f.paragraph_alignment as u64),
             13 => Ok(wrapping(f.wrapping)),
-            14 => Ok(f.rtl.into()),
-            15 => Ok(0),
+            14 => Ok(if f.vertical_flow.is_some() {
+                2
+            } else {
+                f.rtl.into()
+            }),
+            15 => Ok(match f.vertical_flow {
+                None => 0,
+                Some(dw::VerticalFlow::LeftToRight) => 2,
+                Some(dw::VerticalFlow::RightToLeft) => 3,
+            }),
             16 => Ok(f.tab_stop.to_bits().into()),
             19 => self.canvas_output(host, a[0], Canvas::Collection(f.collection)),
             20 => Ok(f.family.encode_utf16().count() as u64),

@@ -1,7 +1,9 @@
 //! DirectWrite text and font objects. Ring3 supplies font bytes and invokes
 //! application callbacks. Neither discovery nor measurement touches the browser.
 mod face;
+mod raster;
 pub use face::{FontFace, FontFile, FontFragment};
+pub use raster::{GlyphMask, GlyphRunAnalysis, RasterSettings, RenderingParams, TextureType};
 pub use skrifa::outline::OutlineGlyphFormat;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

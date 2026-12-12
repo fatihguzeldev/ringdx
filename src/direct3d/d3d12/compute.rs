@@ -100,11 +100,11 @@ impl ComputePipeline {
 }
 
 impl ComputeTable {
-    pub(super) fn snapshot(&self) -> ComputeBindings {
-        ComputeBindings {
+    pub(super) fn snapshot(&self) -> Result<ComputeBindings> {
+        Ok(ComputeBindings {
             pipeline: self.pipeline.clone(),
-            views: self.table.snapshot(),
-        }
+            views: self.table.snapshot()?,
+        })
     }
 }
 

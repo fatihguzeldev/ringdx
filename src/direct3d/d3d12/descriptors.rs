@@ -181,8 +181,8 @@ impl ShaderTable {
         }))
     }
 
-    pub(super) fn snapshot(&self) -> Rc<Bindings> {
-        self.0.views.borrow().clone()
+    pub(super) fn snapshot(&self) -> Result<Rc<Bindings>> {
+        Ok(self.0.views.borrow().clone())
     }
 
     fn update(

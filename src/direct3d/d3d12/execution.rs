@@ -45,7 +45,7 @@ impl Group {
                 graphics_tables
                     .try_reserve(1)
                     .map_err(|_| Error::OUT_OF_MEMORY)?;
-                graphics_tables.push(table.snapshot());
+                graphics_tables.push(table.snapshot()?);
             }
             Ok(())
         };
@@ -63,7 +63,7 @@ impl Group {
                 }
                 if let Command::Compute(table) = command {
                     tables.try_reserve(1).map_err(|_| Error::OUT_OF_MEMORY)?;
-                    tables.push(table.snapshot());
+                    tables.push(table.snapshot()?);
                 }
             }
         }

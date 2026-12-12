@@ -198,8 +198,8 @@ impl GraphicsTable {
     pub fn pixel(&self) -> &ShaderTable {
         &self.pixel
     }
-    pub(super) fn snapshot(&self) -> TableSnapshot {
-        [self.vertex.snapshot(), self.pixel.snapshot()]
+    pub(super) fn snapshot(&self) -> Result<TableSnapshot> {
+        Ok([self.vertex.snapshot()?, self.pixel.snapshot()?])
     }
 }
 

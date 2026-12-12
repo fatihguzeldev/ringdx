@@ -1526,7 +1526,8 @@ impl Render for Renderer {
             }
         };
         let label = label.replace("#d", &value.to_string());
-        self.queue.record_annotation(&self.device, &format!("D3D11 {kind} {label} ({value})"));
+        self.queue
+            .record_annotation(&self.device, &format!("D3D11 {kind} {label} ({value})"));
         Ok(())
     }
     fn compact(&mut self) -> Result<()> {

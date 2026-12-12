@@ -12,6 +12,7 @@ use std::rc::Rc;
 
 mod commands;
 mod descriptors;
+mod features;
 mod graphics;
 mod pipeline;
 mod resource;
@@ -329,6 +330,7 @@ impl Process {
             10 => self.create_graphics12(host, d, args),
             11 | 16 => self.create_compute12(host, d, slot, args),
             9 | 12 | 41 => self.create_commands(host, d, slot, args),
+            13 => features::check(host, &d, args),
             14 | 15 | 17..=24 => self.descriptors12(host, d, slot, args),
             27 => self.committed_resource(host, &d, args),
             31 => {

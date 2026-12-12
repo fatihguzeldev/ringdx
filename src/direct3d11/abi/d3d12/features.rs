@@ -1,0 +1,143 @@
+use super::*;
+
+// All structures except FEATURE_LEVELS have fixed-width fields. Keep input
+// words and ABI padding intact, including the byte-sized PlaneCount output.
+pub(super) fn check(h: &mut impl Host, device: &api::Device, args: Arguments<'_>) -> Result<u64> {
+    let feature = args.u32(0);
+    let address = args[1];
+    let size = args.u32(2) as usize;
+    let width = memory::pointer_bytes(h);
+    let expected = match feature {
+        0 => 60,
+        1 | 4 | 53 => 16,
+        2 => 3 * width,
+        3 | 20 | 23 | 27 | 41 | 43 => 12,
+        5 | 6 | 10 | 18 | 24 | 25 | 28 | 32 | 33 | 39 | 44..=46 | 49 => 8,
+        7 | 12 | 19 | 22 | 36 | 40 | 47 | 50 | 52 | 54 | 56 | 57 => 4,
+        8 | 37 | 42 => 24,
+        16 | 21 | 30 => 20,
+        48 => 40,
+        _ => return Err(Error::INVALID_ARGUMENT),
+    };
+    if size != expected {
+        return Err(Error::INVALID_ARGUMENT);
+    }
+    device.check_live()?;
+    memory::validate_output(h, address, size)?;
+    let mut bytes = [0u8; 60];
+    let data = &mut bytes[..size];
+    h.read(address, data)?;
+    let input = memory::at_u32(data, 0);
+    let write = |data: &mut [u8], index: usize, value: u32| {
+        data[4 * index..4 * index + 4].copy_from_slice(&value.to_le_bytes());
+    };
+    match feature {
+        0 => {
+            data.fill(0);
+            let raster = device.raster_capabilities();
+            write(data, 5, raster.ps_specified_stencil_ref.into());
+            write(data, 6, raster.typed_uav_load_additional_formats.into());
+            write(data, 7, raster.rasterizer_ordered_views.into());
+            write(data, 8, raster.conservative_rasterization_tier);
+            write(data, 9, address_bits(device));
+            write(
+                data,
+                13,
+                raster.vp_and_rt_array_index_from_any_shader.into(),
+            );
+        }
+        1 | 10 | 16 | 24 | 33 => {
+            if input != 0 {
+                return Err(Error::INVALID_ARGUMENT);
+            }
+            data[4..].fill(0);
+        }
+        2 => {
+            if input == 0 {
+                return Err(Error::INVALID_ARGUMENT);
+            }
+            let ptr = memory::at_pointer(h, data, width);
+            let len = (input as usize)
+                .checked_mul(4)
+                .ok_or(Error::INVALID_ARGUMENT)?;
+            memory::span(h, ptr, len)?;
+            h.validate_read(ptr, len)?;
+            let mut best = 0;
+            for i in 0..input {
+                let level = u32::from_le_bytes(memory::read(h, ptr + u64::from(i) * 4)?);
+                if !matches!(
+                    level,
+                    0x9100
+                        | 0x9200
+                        | 0x9300
+                        | 0xa000
+                        | 0xa100
+                        | 0xb000
+                        | 0xb100
+                        | 0xc000
+                        | 0xc100
+                        | 0xc200
+                ) {
+                    return Err(Error::INVALID_ARGUMENT);
+                }
+                if device.feature_level().is_some_and(|max| level <= max) {
+                    best = best.max(level);
+                }
+            }
+            write(data, width / 2, best);
+        }
+        3 => {
+            let [first, second] = device.format_support(input)?;
+            write(data, 1, first);
+            write(data, 2, second);
+        }
+        4 => {
+            let count = device.multisample_quality_levels(
+                input,
+                memory::at_u32(data, 4),
+                memory::at_u32(data, 8),
+            )?;
+            write(data, 3, count);
+        }
+        5 => {
+            if !api::features::valid_format(input) {
+                return Err(Error::INVALID_ARGUMENT);
+            }
+            data[4] = match input {
+                0 => 0,
+                19..=22 | 44..=47 | 103..=106 | 110 | 130 => 2,
+                131 | 132 => 3,
+                _ => 1,
+            };
+        }
+        6 => {
+            write(data, 0, address_bits(device));
+            write(data, 1, 64);
+        }
+        7 => {
+            if !matches!(input, 0x51 | 0x60..=0x69) {
+                return Err(Error::INVALID_ARGUMENT);
+            }
+            write(data, 0, device.shader_model().min(input));
+        }
+        12 => {
+            if !(1..=3).contains(&input) {
+                return Err(Error::INVALID_ARGUMENT);
+            }
+            write(data, 0, input.min(2));
+        }
+        20 => {
+            let priority = memory::at_u32(data, 4);
+            let ok = matches!(input, 0 | 2 | 3) && matches!(priority, 0 | 100);
+            write(data, 2, ok.into());
+        }
+        // Fully output-only option structs. Zero is the documented absence
+        // value for DXR, VRS, mesh shaders, sampler feedback and work graphs.
+        _ => data.fill(0),
+    }
+    memory::bytes(h, address, data)
+}
+
+fn address_bits(device: &api::Device) -> u32 {
+    u64::BITS - device.buffer_limit().saturating_sub(1).leading_zeros()
+}

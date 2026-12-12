@@ -5,6 +5,7 @@ mod descriptors;
 mod device;
 mod draw;
 mod execution;
+pub(crate) mod features;
 mod fence;
 mod indirect;
 pub(crate) mod interop;

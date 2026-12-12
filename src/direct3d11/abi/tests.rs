@@ -24,6 +24,9 @@ mod on12;
 #[path = "tests_d3d12.rs"]
 mod explicit;
 
+#[path = "tests_features12.rs"]
+mod features12;
+
 #[path = "tests_revision1.rs"]
 mod revision1;
 

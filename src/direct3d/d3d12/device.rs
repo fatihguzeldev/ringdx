@@ -28,6 +28,7 @@ struct State {
     next_address: Cell<u64>,
     addresses: AddressSpace,
     device: dxgi::Device,
+    level: Option<u32>,
     limits: DeviceLimits,
     raster: RasterCapabilities,
     vertex_streams: u32,
@@ -91,6 +92,7 @@ impl Devices {
         }
         let key = (process, adapter.desc().luid);
         // Renderer methods can reenter the host. Finish them before singleton publication.
+        let level = Device::qualified_feature_level(renderer);
         let limits = renderer.device_limits();
         let raster = renderer.d3d11_3_raster_capabilities();
         let vertex_streams = renderer.modern_vertex_streams();
@@ -123,6 +125,7 @@ impl Devices {
             next_address: Cell::new(65536),
             addresses: AddressSpace::default(),
             device,
+            level,
             limits,
             raster,
             vertex_streams,
@@ -175,6 +178,16 @@ impl Device {
     }
     pub fn removal_reason(&self) -> Result<()> {
         self.0.device.removal_reason().map_err(Into::into)
+    }
+    pub fn feature_level(&self) -> Option<u32> {
+        self.0.level
+    }
+    pub fn shader_model(&self) -> u32 {
+        match self.feature_level() {
+            Some(0xc000..) => 0x60,
+            Some(_) => 0x51,
+            None => 0,
+        }
     }
     pub fn limits(&self) -> DeviceLimits {
         self.0.limits

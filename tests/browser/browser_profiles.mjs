@@ -64,7 +64,7 @@ async function run() {
     }
     await check("Programmable rendering", () => candidate.verify_programmable());
     await check("Explicit Readback", () => candidate.verify_process_readback());
-    await check("D3D11.4 and D3D12 shared queues", () => verifySharedQueues(candidate));
+    const fenceSamples = await check("D3D11.4 and D3D12 shared queues", () => verifySharedQueues(candidate));
     for (const [level, revision1] of [[0xa000, false], [0xa100, true]]) {
       if (!profiles[level].supported) continue;
       const canvas = document.createElement("canvas");
@@ -106,7 +106,7 @@ async function run() {
     return {
       browser,
       adapter: selectedAdapter,
-      features, limits, profiles, checks, scenarios: [],
+      features, limits, profiles, checks, fenceSamples, scenarios: [],
     };
   } finally {
     candidate.free();

@@ -56,7 +56,7 @@ fn inline_adjacency_primitive(row: u32, instance: u32) -> SoftwarePrimitive {
             inline_run = 0u;
             inline_next_id = 0u;
         }
-        inline_accepted = inline_index(row) != inline_cut();
+        inline_accepted = !inline_is_cut(inline_index(row));
         if !inline_accepted {
             inline_run = 0u;
             return SoftwarePrimitive();
@@ -91,7 +91,7 @@ fn inline_build_primitive(row: u32, instance: u32) -> SoftwarePrimitive {
             inline_next_id = 0u;
         }
         let raw = inline_index(row);
-        inline_accepted = raw != inline_cut();
+        inline_accepted = !inline_is_cut(raw);
         if !inline_accepted {
             inline_run = 0u;
             return SoftwarePrimitive();

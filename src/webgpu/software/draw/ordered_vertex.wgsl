@@ -22,7 +22,7 @@ fn ordered_vertex_next(
         var vertex = ordinal;
         if indexed {
             vertex = inline_index(ordinal);
-            if strip && vertex == inline_cut() {
+            if strip && inline_is_cut(vertex) {
                 (*cursor).run = 0u;
                 continue;
             }

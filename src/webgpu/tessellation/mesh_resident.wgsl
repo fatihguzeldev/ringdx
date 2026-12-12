@@ -49,7 +49,7 @@ fn resident_assemble_index(row: u32) -> bool {
         resident_next_patch = 0u;
     }
     let raw = inline_index(row);
-    resident_index_accepted = raw != inline_cut();
+    resident_index_accepted = !inline_is_cut(raw);
     if !resident_index_accepted {
         resident_input_count = 0u;
         return false;

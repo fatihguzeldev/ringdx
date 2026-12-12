@@ -33,7 +33,7 @@ fn resident_indexed_row(row: u32, instance: u32) {
     }
     var raw = row;
     if SOFTWARE_INLINE_INDEXED { raw = inline_index(row); }
-    let cut = SOFTWARE_INLINE_INDEXED && (GEOMETRY_STRIP || !RESIDENT_EFFECTFUL_VERTEX) && raw == inline_cut();
+    let cut = SOFTWARE_INLINE_INDEXED && (GEOMETRY_STRIP || !RESIDENT_EFFECTFUL_VERTEX) && inline_is_cut(raw);
     resident_accepted = u32(!cut);
     if resident_accepted == 0u {
         if GEOMETRY_ADJACENCY_TAIL && resident_run >= dx_geom_corners {

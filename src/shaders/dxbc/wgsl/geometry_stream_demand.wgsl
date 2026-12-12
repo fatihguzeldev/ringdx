@@ -15,7 +15,7 @@ fn dx_capture_indexed_instance(count: u32, instance: u32) {
     var primitive = 0u;
     var accepted = 0u;
     for (var row = 0u; row < count; row++) {
-        if dx_capture_index(row) == cut {
+        if (dx_capture_layout.index.w & 2u) == 0u && dx_capture_index(row) == cut {
             if adjacency_strip && length >= dx_geom_corners {
                 dx_capture_indexed_primitive(row - length, (length - dx_geom_corners) / 2u,
                     primitive, instance, true);
@@ -55,7 +55,7 @@ fn capture_stream_output() {
     let instances = dx_capture_result.arguments[1];
     let count = dx_geom_count(vertices);
     if instances == 0u || vertices == 0u
-        || (count == 0u && (dx_capture_layout.index.y == 0u || dx_capture_layout.index.w == 0u)) {
+        || (count == 0u && (dx_capture_layout.index.y == 0u || (dx_capture_layout.index.w & 1u) == 0u)) {
         return;
     }
     let limit = 0xffffffffu;

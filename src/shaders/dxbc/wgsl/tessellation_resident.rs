@@ -276,7 +276,7 @@ fn resident_eval_domain(point: u32) {
             source.push_str(
                 "const SOFTWARE_INLINE_INDEXED = false;
 fn inline_index(row: u32) -> u32 { return dx_capture_index(row); }
-fn inline_cut() -> u32 { return select(65535u, 0xffffffffu, dx_capture_layout.index.y == 4u); }",
+fn inline_is_cut(raw: u32) -> bool { return (dx_capture_layout.index.w & 2u) == 0u && raw == select(65535u, 0xffffffffu, dx_capture_layout.index.y == 4u); }",
             );
         }
         source.push_str(include_str!("geometry_stream_tessellated.wgsl"));

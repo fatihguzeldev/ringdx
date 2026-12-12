@@ -181,7 +181,7 @@ const SOFTWARE_ADJACENCY_STEP = 1u;
 const SOFTWARE_ADJACENCY_FLAGS = 0u;
 fn inline_argument(slot: u32) -> u32 { return captured_arguments[slot]; }
 fn inline_index(row: u32) -> u32 { return row; }
-fn inline_cut() -> u32 { return 0u; }
+fn inline_is_cut(raw: u32) -> bool { return false; }
 fn software_inline_inputs(vertex: vec2u, instance: u32) -> array<vec4u, 32> {
     var inputs: array<vec4u, 32>;
     inputs[0] = inline_decode(vec4u(vertex, instance, 0u), 0u, 4u, 0u);

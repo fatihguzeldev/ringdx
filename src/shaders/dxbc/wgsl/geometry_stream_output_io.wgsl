@@ -34,7 +34,7 @@ fn dx_capture_statistic(index: u32, count: vec2u) {
 }
 
 fn dx_capture_measure(vertices: u32, primitives: u32) {
-    if dx_capture_layout.index.w == 0u { return; }
+    if (dx_capture_layout.index.w & 1u) == 0u { return; }
     let counts = array<vec2u, 4>(vec2u(vertices, 0u), vec2u(primitives, 0u),
         dx_capture_mul(primitives, dx_geom_corners),
         dx_capture_mul(primitives, select(0u, dx_geom_instances, dx_capture_has_geometry)));
@@ -100,7 +100,7 @@ fn dx_capture_emit(
     if restart { dx_capture_length = 0u; }
     dx_capture_length++;
     if dx_capture_length >= dx_geom_arity {
-        if dx_capture_has_geometry && dx_capture_layout.index.w != 0u {
+        if dx_capture_has_geometry && (dx_capture_layout.index.w & 1u) != 0u {
             dx_capture_statistic(4u, vec2u(1u, 0u));
         }
         let bytes = dx_capture_reserve_primitive(stream, dx_geom_arity);

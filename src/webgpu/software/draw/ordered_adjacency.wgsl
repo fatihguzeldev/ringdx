@@ -30,7 +30,7 @@ fn ordered_adjacency_next(cursor: ptr<function, OrderedVertexCursor>, count: u32
         var raw = row;
         if SOFTWARE_INLINE_INDEXED {
             raw = inline_index(row);
-            if strip && raw == inline_cut() {
+            if strip && inline_is_cut(raw) {
                 let run = (*cursor).run;
                 (*cursor).run = 0u;
                 if triangle_strip && run >= 6u {

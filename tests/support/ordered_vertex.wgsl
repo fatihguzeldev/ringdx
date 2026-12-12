@@ -22,7 +22,7 @@ fn inline_index(ordinal: u32) -> u32 {
     return vertex_cases[case_index].indices[ordinal];
 }
 
-fn inline_cut() -> u32 { return 0xffffffffu; }
+fn inline_is_cut(raw: u32) -> bool { return raw == 0xffffffffu; }
 
 fn inline_shade(vertex: u32, slot: u32, instance: u32) {
     let prior = atomicAdd(&vertex_results[case_index].invocations, 1u);

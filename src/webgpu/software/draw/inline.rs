@@ -599,7 +599,7 @@ fn input_source(
     }
     if arena && indexed {
         source.push_str(include_str!("inline_arena_index.wgsl"));
-        source.push_str("fn inline_index(row: u32) -> u32 { return inline_arena_index(inline_argument(2u) + row); }\nfn inline_cut() -> u32 { return select(65535u, 0xffffffffu, inline_metadata[32u].w == 4u); }\n");
+        source.push_str("fn inline_index(row: u32) -> u32 { return inline_arena_index(inline_argument(2u) + row); }\n");
     } else if indexed {
         writeln!(
             source,
@@ -607,9 +607,19 @@ fn input_source(
         )
         .unwrap();
         source.push_str(include_str!("../../../graphics/ia_index.wgsl"));
-        writeln!(source, "fn inline_index(row: u32) -> u32 {{ return dx_ia_index(inline_argument(2u) + row, inline_metadata[{}u]); }}\nfn inline_cut() -> u32 {{ return select(65535u, 0xffffffffu, inline_metadata[{}u].y == 4u); }}", layouts.len(), layouts.len()).unwrap();
+        writeln!(source, "fn inline_index(row: u32) -> u32 {{ return dx_ia_index(inline_argument(2u) + row, inline_metadata[{}u]); }}\n", layouts.len()).unwrap();
     } else {
-        source.push_str("fn inline_index(row: u32) -> u32 { return row; }\nfn inline_cut() -> u32 { return 0u; }\n");
+        source.push_str("fn inline_index(row: u32) -> u32 { return row; }\n");
+    }
+    if indexed && draw.pipeline.index_cut {
+        let (slot, lane) = if arena {
+            (32, "w")
+        } else {
+            (layouts.len(), "y")
+        };
+        writeln!(source, "fn inline_is_cut(raw: u32) -> bool {{ return raw == select(65535u, 0xffffffffu, inline_metadata[{slot}u].{lane} == 4u); }}").unwrap();
+    } else {
+        source.push_str("fn inline_is_cut(raw: u32) -> bool { return false; }\n");
     }
     for (index, _) in layouts.iter().enumerate().filter(|_| !arena) {
         let binding = STREAM_BINDING + index as u32;

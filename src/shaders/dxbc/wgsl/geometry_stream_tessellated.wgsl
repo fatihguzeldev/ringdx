@@ -11,7 +11,7 @@ fn tess_capture_patch(primitive: u32, first: u32, instance: u32, indexed: bool) 
     var mesh = Mesh(0u, 0u, 0u);
     fixed_domain(&mesh, 0u);
     let count = select(mesh.index_count, mesh.point_count, params.inside.w == 0u) / RESIDENT_DOMAIN_CORNERS;
-    if dx_capture_layout.index.w != 0u {
+    if (dx_capture_layout.index.w & 1u) != 0u {
         dx_capture_statistic(1u, vec2u(1u, 0u));
         dx_capture_statistic(2u, vec2u(PATCH_CORNERS, 0u));
         if dx_capture_has_geometry {
@@ -47,7 +47,7 @@ fn capture_stream_output() {
             var accepted = 0u;
             var primitive = 0u;
             for (var row = 0u; row < vertices; row++) {
-                if dx_capture_index(row) == inline_cut() {
+                if inline_is_cut(dx_capture_index(row)) {
                     accepted = 0u;
                     continue;
                 }
@@ -66,7 +66,7 @@ fn capture_stream_output() {
                 tess_capture_patch(primitive, primitive * PATCH_CORNERS, instance, false);
             }
         }
-        if dx_capture_layout.index.w != 0u {
+        if (dx_capture_layout.index.w & 1u) != 0u {
             dx_capture_statistic(0u, vec2u(input_vertices, 0u));
         }
     }

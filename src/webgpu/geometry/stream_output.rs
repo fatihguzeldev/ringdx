@@ -696,12 +696,13 @@ impl Renderer {
             (arguments, offset)
         };
         let mut declaration = stream_declaration(geometry, layout);
-        let measure = u32::from(!draw.pipeline_statistics.is_empty());
-        declaration[134][3] = measure;
+        let flags = u32::from(!draw.pipeline_statistics.is_empty())
+            | (u32::from(!draw.pipeline.index_cut) << 1);
+        declaration[134][3] = flags;
         let index_source = draw
             .indices
             .map(|index| {
-                declaration[134] = [index.byte_offset, index_width, index.data.size(), measure];
+                declaration[134] = [index.byte_offset, index_width, index.data.size(), flags];
                 inputs
                     .is_none()
                     .then(|| self.geometry_source(&index.data))

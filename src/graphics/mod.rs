@@ -1,3 +1,5 @@
+pub(crate) mod coverage;
+
 mod completion;
 pub(crate) mod compressed;
 #[cfg(any(target_arch = "wasm32", test))]

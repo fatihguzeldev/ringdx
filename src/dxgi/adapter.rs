@@ -149,6 +149,13 @@ impl AdapterSnapshot {
         renderer: &impl Renderer,
     ) -> Self {
         let mut entry = Self::new(desc, outputs);
+        // Freeze the device admission predicates once. Adapter enumeration and
+        // immutable DXCore properties must not query the renderer again.
+        entry.metadata.supports_d3d11_graphics =
+            crate::direct3d11::qualify_feature_level(renderer, None).is_ok();
+        let d3d12 = crate::direct3d::d3d12::Device::qualified_feature_level(renderer).is_some();
+        entry.metadata.supports_d3d12_graphics = d3d12;
+        entry.metadata.supports_d3d12_compute = d3d12;
         if let Some(description) = renderer.adapter_description() {
             entry.metadata = entry.metadata.with_description(description);
         }

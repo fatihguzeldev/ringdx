@@ -226,6 +226,16 @@ async fn verify_dxgi_back_buffer(
     let registry = dxgi::AdapterRegistry::new(vec![snapshot]).map_err(js)?;
     let factory = registry.create_factory();
     let adapter = factory.enum_adapter1(0).map_err(js)?;
+    let core = ringdx::dxcore::Factory::new(&factory).adapter_by_luid(7).map_err(js)?;
+    let d3d11 = direct3d11::qualify_feature_level(renderer, None).is_ok();
+    let d3d12 = ringdx::direct3d::d3d12::Device::qualified_feature_level(renderer).is_some();
+    if core.is_attribute_supported(&ringdx::dxcore::D3D11_GRAPHICS) != d3d11
+        || core.is_attribute_supported(&ringdx::dxcore::D3D12_GRAPHICS) != d3d12
+        || core.is_attribute_supported(&ringdx::dxcore::D3D12_CORE_COMPUTE) != d3d12
+        || core.is_attribute_supported(&ringdx::dxcore::GPU) != (d3d11 || d3d12)
+    {
+        return Err(js("DXCore attributes diverged from device admission"));
+    }
     let expected_flags = match ringdx::graphics::Renderer::is_fallback_adapter(renderer) {
         Some(true) => 2,
         _ => 0,

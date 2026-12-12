@@ -70,3 +70,5 @@ impl Factory {
 
 mod resources;
 pub use resources::{AlphaMode, Bitmap, Device};
+mod brush;
+pub use brush::{Brush, Color, GradientStop, GradientStops};

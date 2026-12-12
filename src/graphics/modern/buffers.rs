@@ -239,6 +239,41 @@ impl BufferMemory {
         revision
     }
 
+    /// Modify a CPU-resident allocation without changing previously captured snapshots.
+    pub(crate) fn write_upload(
+        &self,
+        start: usize,
+        bytes: &[u8],
+    ) -> Result<(), crate::graphics::RenderError> {
+        use crate::graphics::RenderError;
+
+        let size = self.size() as usize;
+        let end = start
+            .checked_add(bytes.len())
+            .filter(|&n| n <= size)
+            .ok_or(RenderError::InvalidCall)?;
+        let mut cpu = self.0.cpu.borrow_mut();
+        if let Some(data) = cpu.as_mut().and_then(Rc::get_mut) {
+            data[start..end].copy_from_slice(bytes);
+        } else if bytes.len() == size {
+            *cpu = Some(Rc::from(bytes));
+        } else {
+            let mut data = Vec::new();
+            data.try_reserve_exact(size)
+                .map_err(|_| RenderError::OutOfMemory)?;
+            match cpu.as_deref() {
+                Some(old) => data.extend_from_slice(old),
+                None if self.is_initial_zero() => data.resize(size, 0),
+                None => return Err(RenderError::WouldBlock),
+            }
+            data[start..end].copy_from_slice(bytes);
+            *cpu = Some(data.into());
+        }
+        self.discard_known_words();
+        self.advance_revision();
+        Ok(())
+    }
+
     pub(crate) fn replace_cpu_contents(&self, bytes: Rc<[u8]>) {
         debug_assert_eq!(bytes.len(), self.size() as usize);
         *self.0.cpu.borrow_mut() = Some(bytes);

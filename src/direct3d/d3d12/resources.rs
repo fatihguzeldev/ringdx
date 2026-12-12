@@ -1,0 +1,316 @@
+use super::{
+    Device, Error, ResourceState, Result,
+    state::{Class, Tracking},
+};
+use crate::{
+    dxgi,
+    graphics::{Renderer, modern::BufferMemory},
+};
+use std::rc::Rc;
+
+pub(super) const PLACEMENT_ALIGNMENT: u32 = 64 * 1024;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HeapType {
+    Default,
+    Upload,
+    Readback,
+}
+
+impl HeapType {
+    fn class(self) -> Class {
+        match self {
+            Self::Default => Class::Buffer,
+            Self::Upload => Class::Upload,
+            Self::Readback => Class::Readback,
+        }
+    }
+}
+
+struct Allocation {
+    device: dxgi::Device,
+    kind: HeapType,
+    memory: BufferMemory,
+    address: u64,
+    _charge: dxgi::AllocationCharge,
+}
+
+#[derive(Clone)]
+pub struct BufferHeap(Rc<Allocation>);
+
+impl BufferHeap {
+    pub fn size(&self) -> u32 {
+        self.0.memory.size()
+    }
+
+    pub fn kind(&self) -> HeapType {
+        self.0.kind
+    }
+
+    fn place(&self, offset: u32, size: u32, initial: ResourceState) -> Result<Buffer> {
+        if size == 0
+            || !offset.is_multiple_of(PLACEMENT_ALIGNMENT)
+            || offset.checked_add(size).is_none_or(|end| end > self.size())
+        {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        Ok(Buffer(Rc::new(View {
+            heap: self.clone(),
+            offset,
+            size,
+            tracking: Tracking::new(self.kind().class(), initial)?,
+        })))
+    }
+}
+
+struct View {
+    heap: BufferHeap,
+    offset: u32,
+    size: u32,
+    tracking: Tracking,
+}
+
+/// The public buffer is a view of one charged allocation. Placed aliases share the same bytes.
+#[derive(Clone)]
+pub struct Buffer(Rc<View>);
+
+impl Device {
+    fn allocate_buffer(&self, kind: HeapType, size: u32) -> Result<BufferHeap> {
+        self.check_live()?;
+        if size == 0 {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        if u64::from(size).next_multiple_of(4) > self.buffer_limit() {
+            return Err(Error::OUT_OF_MEMORY);
+        }
+        let device = self.dxgi_device().clone();
+        let charge = device
+            .adapter()
+            .charge(self.process(), u64::from(size).next_multiple_of(4))?;
+        Ok(BufferHeap(Rc::new(Allocation {
+            device,
+            kind,
+            memory: BufferMemory::zeroed(size),
+            address: self.reserve_gpu_address(u64::from(size))?,
+            _charge: charge,
+        })))
+    }
+
+    pub fn create_buffer_heap(&self, kind: HeapType, size: u32) -> Result<BufferHeap> {
+        if !size.is_multiple_of(PLACEMENT_ALIGNMENT) {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        self.allocate_buffer(kind, size)
+    }
+
+    pub fn create_buffer(
+        &self,
+        kind: HeapType,
+        size: u32,
+        initial: ResourceState,
+    ) -> Result<Buffer> {
+        if !kind.class().allows(initial) {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        self.allocate_buffer(kind, size)?.place(0, size, initial)
+    }
+
+    pub fn create_placed_buffer(
+        &self,
+        heap: &BufferHeap,
+        offset: u32,
+        size: u32,
+        initial: ResourceState,
+    ) -> Result<Buffer> {
+        self.check_live()?;
+        if !heap.0.device.same_device(self.dxgi_device()) {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        heap.place(offset, size, initial)
+    }
+}
+
+impl Buffer {
+    pub fn size(&self) -> u32 {
+        self.0.size
+    }
+
+    pub fn heap_type(&self) -> HeapType {
+        self.0.heap.kind()
+    }
+
+    pub fn state(&self) -> ResourceState {
+        self.tracking().state()
+    }
+
+    pub fn gpu_virtual_address(&self) -> u64 {
+        self.0.heap.0.address + u64::from(self.0.offset)
+    }
+
+    pub fn same_object(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.0, &other.0)
+    }
+
+    pub(super) fn device(&self) -> &dxgi::Device {
+        &self.0.heap.0.device
+    }
+
+    pub(super) fn memory(&self) -> &BufferMemory {
+        &self.0.heap.0.memory
+    }
+
+    pub(super) fn tracking(&self) -> &Tracking {
+        &self.0.tracking
+    }
+
+    pub(super) fn offset(&self, start: u32, size: u32) -> Result<u32> {
+        if start.checked_add(size).is_none_or(|end| end > self.size()) {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        Ok(self.0.offset + start)
+    }
+
+    pub fn write(&self, offset: u32, bytes: &[u8]) -> Result<()> {
+        self.device().check_live()?;
+        if self.heap_type() != HeapType::Upload {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        let count = u32::try_from(bytes.len()).map_err(|_| Error::INVALID_ARGUMENT)?;
+        let start = self.offset(offset, count)? as usize;
+        if !bytes.is_empty() {
+            self.memory().write_upload(start, bytes)?;
+        }
+        Ok(())
+    }
+
+    pub async fn readback(
+        &self,
+        renderer: &mut impl Renderer,
+        offset: u32,
+        size: u32,
+    ) -> Result<Rc<[u8]>> {
+        self.device().check_renderer(renderer)?;
+        if self.heap_type() != HeapType::Readback {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        let start = self.offset(offset, size)? as usize;
+        if size == 0 {
+            return Ok(Rc::from([]));
+        }
+        let memory = self.memory();
+        if memory.cpu_contents().is_none() {
+            renderer.synchronize_modern_buffer(memory).await?;
+        }
+        self.device().check_live()?;
+        let bytes = memory.cpu_contents().ok_or(Error::WAS_STILL_DRAWING)?;
+        Ok(if size == memory.size() {
+            bytes
+        } else {
+            Rc::from(&bytes[start..start + size as usize])
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ResourceState as S, *};
+    use crate::graphics::{Clear, Draw, RenderError};
+
+    struct Gpu;
+
+    impl Renderer for Gpu {
+        fn clear(&mut self, _: Clear<'_>) -> std::result::Result<(), RenderError> {
+            unreachable!()
+        }
+        fn draw(&mut self, _: Draw<'_>) -> std::result::Result<(), RenderError> {
+            unreachable!()
+        }
+    }
+
+    fn device() -> Device {
+        let adapter = dxgi::Factory::new(vec![dxgi::AdapterDesc::new(1)])
+            .unwrap()
+            .enum_adapter(0)
+            .unwrap();
+        super::super::Devices::default()
+            .create(1, adapter, &Gpu)
+            .unwrap()
+    }
+
+    #[test]
+    fn placed_aliases_keep_one_charge_and_preserve_old_upload_snapshots() {
+        let device = device();
+        let usage = || {
+            device
+                .dxgi_device()
+                .adapter()
+                .query_video_memory_info(1, 0, 0)
+                .unwrap()
+                .current_usage
+        };
+        let heap = device.create_buffer_heap(HeapType::Upload, 131072).unwrap();
+        let place = |offset| device.create_placed_buffer(&heap, offset, 8, S::GENERIC_READ);
+        assert!(place(1).is_err());
+        assert!(place(131072).is_err());
+        let first = place(0).unwrap();
+        let alias = place(0).unwrap();
+        let other = place(65536).unwrap();
+        assert_eq!(first.gpu_virtual_address(), alias.gpu_virtual_address());
+        assert_eq!(
+            other.gpu_virtual_address(),
+            first.gpu_virtual_address() + 65536
+        );
+        assert!(!first.same_object(&alias));
+        assert_eq!(usage(), 131072);
+        drop(heap);
+        first.write(1, &[1, 2, 3]).unwrap();
+        let old = first.memory().cpu_contents().unwrap();
+        alias.write(2, &[4]).unwrap();
+        other.write(0, &[5]).unwrap();
+        assert_eq!(alias.write(u32::MAX, &[6]), Err(Error::INVALID_ARGUMENT));
+        assert_eq!(alias.write(8, &[6]), Err(Error::INVALID_ARGUMENT));
+        let current = first.memory().cpu_contents().unwrap();
+        assert_eq!(&old[..4], &[0, 1, 2, 3]);
+        assert_eq!(&current[..4], &[0, 1, 4, 3]);
+        assert_eq!(current[65536], 5);
+        drop((first, alias));
+        assert_eq!(usage(), 131072);
+        drop(other);
+        assert_eq!(usage(), 0);
+    }
+
+    #[test]
+    fn reject_cross_device_placements_and_invalid_heap_states() {
+        let first = device();
+        let other = device();
+        let heap = first.create_buffer_heap(HeapType::Readback, 65536).unwrap();
+        assert!(
+            other
+                .create_placed_buffer(&heap, 0, 4, S::COPY_DEST)
+                .is_err()
+        );
+        assert!(
+            first
+                .create_placed_buffer(&heap, 0, 4, S::COPY_SOURCE)
+                .is_err()
+        );
+        assert!(
+            first
+                .create_buffer(HeapType::Default, 0, S::COMMON)
+                .is_err()
+        );
+        assert!(
+            first
+                .create_buffer(HeapType::Default, 8, S::COPY_SOURCE | S::COPY_DEST)
+                .is_err()
+        );
+        assert!(first.create_buffer(HeapType::Upload, 8, S::COMMON).is_err());
+        assert!(
+            first
+                .create_buffer(HeapType::Default, 8, S::COMMON)
+                .unwrap()
+                .write(0, &[1])
+                .is_err()
+        );
+    }
+}

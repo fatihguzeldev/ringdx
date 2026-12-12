@@ -1,10 +1,12 @@
 //! Explicit Direct3D queues on a single renderer.
 mod device;
+mod resources;
 mod state;
-pub use state::{ResourceState, Transition};
-pub(crate) use state::BackBufferState;
 use crate::{dxgi, graphics::RenderError};
 pub use device::{Device, Devices};
+pub use resources::{Buffer, BufferHeap, HeapType};
+pub(crate) use state::BackBufferState;
+pub use state::{ResourceState, Transition};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum QueueType {

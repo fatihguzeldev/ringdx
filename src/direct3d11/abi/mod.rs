@@ -103,6 +103,14 @@ pub struct BufferMapping12 {
 }
 
 pub trait Host {
+    /// Retain the callback for the dynamic extent of one TextLayout::Draw call.
+    fn dwrite_renderer(
+        &mut self,
+        _context: u64,
+        _renderer: u64,
+    ) -> Result<Box<dyn crate::directwrite::TextRenderer + '_>> {
+        Err(NOT_IMPLEMENTED)
+    }
     fn d2d_desktop_dpi(&self) -> Result<[f32; 2]> {
         Ok([96.; 2])
     }

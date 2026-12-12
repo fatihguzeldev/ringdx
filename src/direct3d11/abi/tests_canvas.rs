@@ -149,3 +149,64 @@ fn font_collection_snapshot_survives_refresh_and_localized_lengths_exclude_the_n
         assert_ne!(u16::from_le_bytes(memory::read(&h, out).unwrap()), 0);
     }
 }
+
+pub(super) struct Capture<'a>(pub(super) u64, pub(super) &'a mut Vec<(u64, Vec<u16>)>);
+impl crate::directwrite::TextRenderer for Capture<'_> {
+    fn draw_glyph_run(
+        &mut self,
+        _: [f32; 2],
+        _: &crate::directwrite::GlyphRun,
+        desc: &crate::directwrite::RunDescription<'_>,
+    ) -> crate::directwrite::Result<()> {
+        self.1.push((self.0, desc.text.to_vec()));
+        Ok(())
+    }
+}
+
+#[test]
+fn guest_layout_passes_utf16_runs_checks_ranges_and_publishes_complete_metrics() {
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let (mut h, mut p, f) = writing(width);
+        let out = h.base + 64;
+        let name = wide(&mut h, 128, "Sample");
+        let locale = wide(&mut h, 160, "en-US");
+        let text = wide(&mut h, 192, "Hfi");
+        let bits = |x: f32| u64::from(x.to_bits());
+        macro_rules! call {
+            ($o:expr,$s:expr,$a:expr) => {
+                ready(p.invoke(&mut h, &mut Backend, $o, $s, $a))
+            };
+        }
+        call!(f, 15, &[name, 0, 400, 0, 5, bits(16.), locale, out]).unwrap();
+        let format = memory::pointer(&h, out).unwrap();
+        call!(f, 18, &[text, 3, format, bits(100.), bits(40.), out]).unwrap();
+        let layout = memory::pointer(&h, out).unwrap();
+        call!(layout, 60, &[out]).unwrap();
+        let metrics = memory::read::<36>(&h, out).unwrap();
+        assert_eq!(memory::at_u32(&metrics, 20), 100f32.to_bits());
+        assert_eq!(memory::at_u32(&metrics, 32), 1);
+        assert!(f32::from_bits(memory::at_u32(&metrics, 8)) > 0.);
+        assert_eq!(
+            call!(layout, 59, &[0, 0, out]),
+            Err(crate::directwrite::Error::INSUFFICIENT_BUFFER.into())
+        );
+        assert_eq!(memory::at_u32(&memory::read::<4>(&h, out).unwrap(), 0), 1);
+        call!(layout, 58, &[name, 53, bits(0.), bits(0.)]).unwrap();
+        assert_eq!(h.text_runs, [(name, "Hfi".encode_utf16().collect())]);
+        assert_eq!(
+            call!(layout, 36, &[1, u64::MAX]),
+            Err(Error::INVALID_ARGUMENT)
+        );
+        call!(layout, 36, &[1, 1 | (2u64 << 32)]).unwrap();
+        call!(layout, 51, &[2, out, out + 4]).unwrap();
+        assert_eq!(
+            memory::read::<12>(&h, out).unwrap(),
+            [1u32, 1, 2].map(u32::to_le_bytes).as_flattened()
+        );
+        call!(layout, 65, &[1, 0, out, out + 4, out + 8]).unwrap();
+        assert_eq!(
+            memory::at_u32(&memory::read::<36>(&h, out + 8).unwrap(), 4),
+            2
+        );
+    }
+}

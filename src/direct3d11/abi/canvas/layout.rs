@@ -1,0 +1,457 @@
+use super::*;
+use dw::{Alignment, TextFormat, Wrapping};
+use fonts::{attrs, name, string};
+use std::ops::Range;
+
+pub(super) fn utf16(host: &impl Host, address: u64, count: u32) -> Result<Vec<u16>> {
+    if count == 0 {
+        return Ok(Vec::new());
+    }
+    let n = (count as usize)
+        .checked_mul(2)
+        .ok_or(Error::INVALID_ARGUMENT)?;
+    Ok(memory::read_vec(host, address, n)?
+        .chunks_exact(2)
+        .map(|c| u16::from_le_bytes(c.try_into().unwrap()))
+        .collect())
+}
+
+fn range(value: u64) -> Result<Range<usize>> {
+    let first = value as u32;
+    let end = first
+        .checked_add((value >> 32) as u32)
+        .ok_or(Error::INVALID_ARGUMENT)?;
+    Ok(first as usize..end as usize)
+}
+
+fn wrapping(mode: Wrapping) -> u64 {
+    match mode {
+        Wrapping::Wrap => 0,
+        Wrapping::NoWrap => 1,
+        Wrapping::WholeWord => 3,
+        Wrapping::Character => 4,
+    }
+}
+
+fn paragraph(format: &mut TextFormat, slot: u32, value: u32) -> Result<()> {
+    match slot {
+        3 | 4 => {
+            let alignment = match value {
+                0 => Alignment::Leading,
+                1 => Alignment::Trailing,
+                2 => Alignment::Center,
+                _ => return Err(Error::INVALID_ARGUMENT),
+            };
+            if slot == 3 {
+                format.alignment = alignment
+            } else {
+                format.paragraph_alignment = alignment
+            }
+        }
+        5 => {
+            format.wrapping = match value {
+                0 => Wrapping::Wrap,
+                1 => Wrapping::NoWrap,
+                3 => Wrapping::WholeWord,
+                4 => Wrapping::Character,
+                _ => return Err(Error::INVALID_ARGUMENT),
+            }
+        }
+        6 if value <= 1 => format.rtl = value != 0,
+        7 if value == 0 => (),
+        8 => {
+            let x = f32::from_bits(value);
+            if !x.is_finite() || x <= 0. {
+                return Err(Error::INVALID_ARGUMENT);
+            }
+            format.tab_stop = x;
+        }
+        6 | 7 => return Err(NOT_IMPLEMENTED),
+        _ => return Err(Error::INVALID_ARGUMENT),
+    }
+    Ok(())
+}
+
+fn hit_bytes(hit: &dw::Hit, origin: [f32; 2]) -> [[u8; 4]; 9] {
+    [
+        hit.range.start as u32,
+        hit.range.len() as u32,
+        (hit.left + origin[0]).to_bits(),
+        (hit.top + origin[1]).to_bits(),
+        hit.width.to_bits(),
+        hit.height.to_bits(),
+        hit.bidi_level.into(),
+        u32::from(!hit.inline),
+        u32::from(hit.trimmed),
+    ]
+    .map(u32::to_le_bytes)
+}
+
+fn counted<const N: usize>(
+    host: &mut impl Host,
+    output: u64,
+    capacity: u32,
+    count: u64,
+    records: impl ExactSizeIterator<Item = [[u8; 4]; N]>,
+) -> Result<u64> {
+    let n = u32::try_from(records.len()).map_err(|_| Error::OUT_OF_MEMORY)?;
+    if n > capacity || n == 0 {
+        memory::bytes(host, count, &n.to_le_bytes())?;
+        return if n == 0 {
+            Ok(0)
+        } else {
+            Err(dw::Error::INSUFFICIENT_BUFFER.into())
+        };
+    }
+    let len = (n as usize)
+        .checked_mul(N * 4)
+        .ok_or(Error::OUT_OF_MEMORY)?;
+    memory::validate_output_pair(host, (output, len), (count, 4))?;
+    let mut data = Vec::new();
+    data.try_reserve_exact(n as usize)
+        .map_err(|_| Error::OUT_OF_MEMORY)?;
+    data.extend(records);
+    host.publish(&[
+        Write {
+            address: output,
+            value: Value::Bytes(data.as_flattened().as_flattened()),
+        },
+        Write {
+            address: count,
+            value: Value::Bytes(&n.to_le_bytes()),
+        },
+    ])?;
+    Ok(0)
+}
+
+impl Canvas {
+    pub(super) fn format(&self) -> Result<TextFormat> {
+        match self {
+            Self::Format(f) => Ok(f.borrow().clone()),
+            Self::Layout(l) => Ok(l.borrow().format().clone()),
+            _ => Err(Error::INVALID_ARGUMENT),
+        }
+    }
+}
+
+impl Process {
+    pub(super) fn create_text(
+        &mut self,
+        host: &mut impl Host,
+        factory: &dw::Factory,
+        slot: u32,
+        a: Arguments<'_>,
+    ) -> Result<u64> {
+        match slot {
+            15 => {
+                let family = name(host, a[0])?;
+                let locale = name(host, a[6])?;
+                let attributes = attrs(a.u32(2), a.u32(4), a.u32(3))?;
+                let em = f32::from_bits(a.u32(5));
+                let format = if a[1] == 0 {
+                    if let Some(fonts) = host.dwrite_system_fonts(false)? {
+                        self.refresh_system_fonts(fonts)
+                    }
+                    factory.text_format(&family, attributes, em, &locale)?
+                } else {
+                    let c = self.canvas_value(host, a[1], I::WriteFontCollection)?;
+                    let Canvas::Collection(c) = c.as_ref() else {
+                        return Err(Error::INVALID_ARGUMENT);
+                    };
+                    let face = c.face(&family, attributes)?;
+                    TextFormat {
+                        collection: c.clone(),
+                        family: family.into(),
+                        attributes,
+                        ..TextFormat::new(face, em, &locale)?
+                    }
+                };
+                self.canvas_output(host, a[7], Canvas::Format(RefCell::new(format)))
+            }
+            16 => self.canvas_output(host, a[0], Canvas::Typography(Default::default())),
+            18 | 19 => {
+                let text = utf16(host, a[0], a.u32(1))?;
+                let mut format = self
+                    .canvas_value(host, a[2], I::WriteTextFormat)?
+                    .format()?;
+                if slot == 19 {
+                    let pixels_per_dip = f32::from_bits(a.u32(5));
+                    let transform = if a[6] == 0 {
+                        [1., 0., 0., 1.]
+                    } else {
+                        floats::<6>(host, a[6])?[..4].try_into().unwrap()
+                    };
+                    format.measuring_mode = if a.u32(7) != 0 {
+                        dw::MeasuringMode::GdiNatural {
+                            pixels_per_dip,
+                            transform,
+                        }
+                    } else {
+                        dw::MeasuringMode::GdiClassic {
+                            pixels_per_dip,
+                            transform,
+                        }
+                    };
+                }
+                let layout = factory.text_layout(
+                    &text,
+                    &format,
+                    f32::from_bits(a.u32(3)),
+                    f32::from_bits(a.u32(4)),
+                )?;
+                self.canvas_output(
+                    host,
+                    a[if slot == 18 { 5 } else { 8 }],
+                    Canvas::Layout(RefCell::new(Rc::new(layout))),
+                )
+            }
+            _ => Err(NOT_IMPLEMENTED),
+        }
+    }
+
+    fn format_call(
+        &mut self,
+        host: &mut impl Host,
+        value: &Canvas,
+        slot: u32,
+        a: Arguments<'_>,
+    ) -> Result<u64> {
+        let mut f = value.format()?;
+        match slot {
+            3..=8 => {
+                paragraph(&mut f, slot, a.u32(0))?;
+                match value {
+                    Canvas::Format(state) => *state.borrow_mut() = f,
+                    Canvas::Layout(state) => {
+                        let bounds = state.borrow().bounds();
+                        Rc::make_mut(&mut state.borrow_mut()).reflow(&f, bounds)?;
+                    }
+                    _ => unreachable!(),
+                }
+                Ok(0)
+            }
+            11 => Ok(f.alignment as u64),
+            12 => Ok(f.paragraph_alignment as u64),
+            13 => Ok(wrapping(f.wrapping)),
+            14 => Ok(f.rtl.into()),
+            15 => Ok(0),
+            16 => Ok(f.tab_stop.to_bits().into()),
+            19 => self.canvas_output(host, a[0], Canvas::Collection(f.collection)),
+            20 => Ok(f.family.encode_utf16().count() as u64),
+            21 => string(host, a[0], a.u32(1), &f.family),
+            22 => Ok(f.attributes.weight.into()),
+            23 => Ok(f.attributes.style as u64),
+            24 => Ok(f.attributes.stretch.into()),
+            25 => Ok(f.style.em_size.to_bits().into()),
+            26 => Ok(f.style.locale.encode_utf16().count() as u64),
+            27 => string(host, a[0], a.u32(1), &f.style.locale),
+            _ => Err(NOT_IMPLEMENTED),
+        }
+    }
+
+    pub(super) fn layout_call(
+        &mut self,
+        host: &mut impl Host,
+        value: &Canvas,
+        slot: u32,
+        a: Arguments<'_>,
+    ) -> Result<u64> {
+        if let Canvas::Typography(typography) = value {
+            return match slot {
+                3 => {
+                    typography
+                        .borrow_mut()
+                        .add(a.u32(0).to_le_bytes(), (a[0] >> 32) as u32);
+                    Ok(0)
+                }
+                4 => Ok(typography.borrow().features().len() as u64),
+                5 => {
+                    let t = typography.borrow();
+                    let (tag, param) = t
+                        .features()
+                        .get(a.u32(0) as usize)
+                        .ok_or(Error::INVALID_ARGUMENT)?;
+                    memory::bytes(host, a[1], [*tag, param.to_le_bytes()].as_flattened())
+                }
+                _ => Err(NOT_IMPLEMENTED),
+            };
+        }
+        if slot < 28 {
+            return self.format_call(host, value, slot, a);
+        }
+        let Canvas::Layout(state) = value else {
+            return Err(Error::INVALID_ARGUMENT);
+        };
+        if matches!(slot, 28 | 29) {
+            let mut state = state.borrow_mut();
+            let mut bounds = state.bounds();
+            bounds[(slot - 28) as usize] = f32::from_bits(a.u32(0));
+            let format = state.format().clone();
+            Rc::make_mut(&mut state).reflow(&format, bounds)?;
+            return Ok(0);
+        }
+        if matches!(slot, 35..=37 | 40 | 41) {
+            let range = range(a[1])?;
+            let locale = if slot == 41 {
+                Some(Rc::<str>::from(name(host, a[0])?))
+            } else {
+                None
+            };
+            let typography = if slot == 40 && a[0] != 0 {
+                let t = self.canvas_value(host, a[0], I::WriteTypography)?;
+                let Canvas::Typography(t) = t.as_ref() else {
+                    return Err(Error::INVALID_ARGUMENT);
+                };
+                Some(t.borrow().clone())
+            } else {
+                None
+            };
+            Rc::make_mut(&mut state.borrow_mut()).edit_style(range, |old| {
+                let mut style = old.clone();
+                match slot {
+                    35 => style.em_size = f32::from_bits(a.u32(0)),
+                    36 => style.underline = a.u32(0) != 0,
+                    37 => style.strikethrough = a.u32(0) != 0,
+                    40 => style.typography = typography.clone().unwrap_or_default(),
+                    41 => style.locale = locale.clone().unwrap(),
+                    _ => unreachable!(),
+                }
+                Rc::new(style)
+            })?;
+            return Ok(0);
+        }
+        let layout = state.borrow().clone();
+        let [width, height] = layout.bounds();
+        match slot {
+            42 => Ok(width.to_bits().into()),
+            43 => Ok(height.to_bits().into()),
+            50..=52 | 56 => {
+                let (style, range) = layout.style_at(a.u32(0) as usize)?;
+                let v = match slot {
+                    50 => style.em_size.to_bits(),
+                    51 => u32::from(style.underline),
+                    52 => u32::from(style.strikethrough),
+                    _ => style.locale.encode_utf16().count() as u32,
+                };
+                if a[2] == 0 {
+                    return memory::bytes(host, a[1], &v.to_le_bytes());
+                }
+                let span = [range.start as u32, range.len() as u32].map(u32::to_le_bytes);
+                memory::validate_output_pair(host, (a[1], 4), (a[2], 8))?;
+                host.publish(&[
+                    Write {
+                        address: a[1],
+                        value: Value::Bytes(&v.to_le_bytes()),
+                    },
+                    Write {
+                        address: a[2],
+                        value: Value::Bytes(span.as_flattened()),
+                    },
+                ])?;
+                Ok(0)
+            }
+            58 => {
+                if a[1] == 0 {
+                    return Err(POINTER);
+                }
+                let mut sink = host.dwrite_renderer(a[0], a[1])?;
+                layout.draw(
+                    [f32::from_bits(a.u32(2)), f32::from_bits(a.u32(3))],
+                    &mut *sink,
+                )?;
+                Ok(0)
+            }
+            59 => counted(
+                host,
+                a[0],
+                a.u32(1),
+                a[2],
+                layout.lines().map(|l| {
+                    [
+                        l.range.len() as u32,
+                        l.trailing_whitespace_length as u32,
+                        l.newline_length as u32,
+                        l.height.to_bits(),
+                        l.baseline.to_bits(),
+                        u32::from(l.trimmed),
+                    ]
+                    .map(u32::to_le_bytes)
+                }),
+            ),
+            60 => {
+                let m = layout.metrics();
+                let left = layout
+                    .lines()
+                    .map(|l| l.left)
+                    .reduce(f32::min)
+                    .unwrap_or(0.);
+                let top = layout.lines().next().map_or(0., |l| l.top);
+                let fields = [
+                    left.to_bits(),
+                    top.to_bits(),
+                    m.width.to_bits(),
+                    m.width_including_trailing_whitespace.to_bits(),
+                    m.height.to_bits(),
+                    width.to_bits(),
+                    height.to_bits(),
+                    layout.max_bidi_depth(),
+                    m.line_count as u32,
+                ];
+                memory::bytes(host, a[0], fields.map(u32::to_le_bytes).as_flattened())
+            }
+            61 => {
+                let m = layout.overhang_metrics()?;
+                memory::bytes(
+                    host,
+                    a[0],
+                    [m.left, m.top, m.right, m.bottom]
+                        .map(f32::to_le_bytes)
+                        .as_flattened(),
+                )
+            }
+            64 | 65 => {
+                let (hit, values) = if slot == 64 {
+                    let (hit, trailing, inside) = layout
+                        .hit_test_point([f32::from_bits(a.u32(0)), f32::from_bits(a.u32(1))])?;
+                    (hit, [u32::from(trailing), u32::from(inside)])
+                } else {
+                    let (point, hit) =
+                        layout.hit_test_position(a.u32(0) as usize, a.u32(1) != 0)?;
+                    (hit, point.map(f32::to_bits))
+                };
+                let bytes = hit_bytes(&hit, [0.; 2]);
+                memory::validate_output_pair(host, (a[2], 4), (a[3], 4))?;
+                memory::validate_output(host, a[4], 36)?;
+                host.publish(&[
+                    Write {
+                        address: a[2],
+                        value: Value::Bytes(&values[0].to_le_bytes()),
+                    },
+                    Write {
+                        address: a[3],
+                        value: Value::Bytes(&values[1].to_le_bytes()),
+                    },
+                    Write {
+                        address: a[4],
+                        value: Value::Bytes(bytes.as_flattened()),
+                    },
+                ])?;
+                Ok(0)
+            }
+            66 => {
+                let start = a.u32(0);
+                let end = start.checked_add(a.u32(1)).ok_or(Error::INVALID_ARGUMENT)?;
+                let hits = layout.hit_test_range(start as usize..end as usize)?;
+                let origin = [f32::from_bits(a.u32(2)), f32::from_bits(a.u32(3))];
+                counted(
+                    host,
+                    a[4],
+                    a.u32(5),
+                    a[6],
+                    hits.iter().map(|h| hit_bytes(h, origin)),
+                )
+            }
+            _ => Err(NOT_IMPLEMENTED),
+        }
+    }
+}

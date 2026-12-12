@@ -6,8 +6,9 @@ use super::{
     memory::{self, Arguments},
 };
 use crate::{direct2d as d2, directwrite as dw, graphics::Renderer};
-use std::rc::Rc;
+use std::{cell::RefCell, rc::Rc};
 mod fonts;
+mod layout;
 
 impl From<dw::Error> for Error {
     fn from(error: dw::Error) -> Self {
@@ -28,6 +29,9 @@ pub(super) struct Bindings {
 
 pub(super) enum Canvas {
     Drawing(d2::Factory),
+    Format(RefCell<dw::TextFormat>),
+    Layout(RefCell<Rc<dw::TextLayout>>),
+    Typography(RefCell<dw::Typography>),
     Writing(dw::Factory),
     Collection(dw::FontCollection),
     Family {
@@ -49,6 +53,9 @@ pub(super) enum Canvas {
 impl Canvas {
     pub(super) fn primary(&self) -> I {
         match self {
+            Self::Format(_) => I::WriteTextFormat,
+            Self::Layout(_) => I::WriteTextLayout,
+            Self::Typography(_) => I::WriteTypography,
             Self::Drawing(_) => I::D2dFactory1,
             Self::Writing(_) => I::WriteFactory,
             Self::Collection(_) => I::WriteFontCollection,
@@ -59,6 +66,13 @@ impl Canvas {
             Self::Face(_) => I::WriteFontFace,
         }
     }
+}
+
+fn floats<const N: usize>(host: &impl Host, address: u64) -> Result<[f32; N]> {
+    let bytes = memory::read_vec(host, address, N * 4)?;
+    Ok(std::array::from_fn(|i| {
+        f32::from_bits(memory::at_u32(&bytes, i * 4))
+    }))
 }
 
 fn pair(host: &mut impl Host, x: u64, y: u64, values: [u32; 2]) -> Result<u64> {
@@ -192,8 +206,12 @@ impl Process {
                         Canvas::Collection(factory.system_collection()),
                     )
                 }
+                15 | 16 | 18 | 19 => self.create_text(host, factory, slot, args),
                 _ => Err(NOT_IMPLEMENTED),
             },
+            Canvas::Format(_) | Canvas::Layout(_) | Canvas::Typography(_) => {
+                self.layout_call(host, &value, slot, args)
+            }
             _ => self.font_call(host, &value, slot, args),
         }
     }

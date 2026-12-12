@@ -151,6 +151,7 @@ struct Guest {
     vblank: Option<crate::graphics::BlitCompletion>,
     dxgi13: dxgi13::Broker,
     core_events: Rc<RefCell<Vec<u32>>>,
+    text_runs: Vec<(u64, Vec<u16>)>,
 }
 
 impl Guest {
@@ -159,6 +160,7 @@ impl Guest {
             width,
             guest_thread: 0,
             core_events: Default::default(),
+            text_runs: Vec::new(),
             base: if width == PointerWidth::Bits32 {
                 0x1000
             } else {
@@ -202,6 +204,17 @@ impl Guest {
 }
 
 impl Host for Guest {
+    fn dwrite_renderer(
+        &mut self,
+        context: u64,
+        renderer: u64,
+    ) -> Result<Box<dyn crate::directwrite::TextRenderer + '_>> {
+        if renderer != 53 {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        Ok(Box::new(canvas::Capture(context, &mut self.text_runs)))
+    }
+
     fn d3d11_annotations_enabled(&self, context: InterfaceRef) -> bool {
         self.annotation_context == Some(context.id)
     }

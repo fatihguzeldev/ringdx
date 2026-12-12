@@ -1,5 +1,6 @@
 use super::*;
 use crate::{
+    direct3d11::{OfferPriority, OfferResource, SharedTextures},
     dxgi,
     graphics::{Clear, DeviceLoss, Draw, RenderError},
 };
@@ -118,6 +119,16 @@ fn aliases_have_one_guard_and_release_only_publishes_at_flush() {
     };
     let first = wrap().unwrap();
     let second = wrap().unwrap();
+    assert_eq!(
+        SharedTextures::default().offer_resources1(
+            &wrapper,
+            &mut backend,
+            &[OfferResource::Texture2D(first.clone())],
+            OfferPriority::Low,
+            1,
+        ),
+        Err(Error::INVALID_ARGUMENT)
+    );
     assert!(!first.same_object(&second));
     assert_eq!(first.image().id(), target.interop_image().id());
     let rtv = wrapper.create_render_target_view(&first).unwrap();
@@ -223,6 +234,16 @@ fn default_buffers_share_the_exact_allocation_and_reject_incompatible_flags() {
     );
     assert_eq!(original.state(), S::COMMON);
     let indirect = wrap(flags).unwrap();
+    assert_eq!(
+        SharedTextures::default().offer_resources1(
+            &wrapper,
+            &mut backend,
+            &[OfferResource::Buffer(indirect.clone())],
+            OfferPriority::Low,
+            1,
+        ),
+        Err(Error::INVALID_ARGUMENT)
+    );
     assert_eq!(
         original.interop_memory().unwrap().id(),
         indirect.1.memory.id()

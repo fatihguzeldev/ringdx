@@ -84,8 +84,11 @@ impl OfferResource {
     fn backing(&self, device: &Device) -> Result<Backing> {
         let owns = |owner: Device| device.same_object(&owner);
         match self {
+            // Wrapped 11On12 views cannot offer or decommit D3D12 storage.
             Self::Buffer(buffer)
-                if owns(buffer.device()) && buffer.desc().usage != BufferUsage::Immutable =>
+                if owns(buffer.device())
+                    && buffer.1.on12.is_none()
+                    && buffer.desc().usage != BufferUsage::Immutable =>
             {
                 Ok(Backing::Buffer(buffer.1.clone()))
             }
@@ -95,6 +98,9 @@ impl OfferResource {
                 let TextureStorage::Owned(allocation) = &texture.storage else {
                     return Err(Error::INVALID_ARGUMENT);
                 };
+                if allocation.on12.get().is_some() {
+                    return Err(Error::INVALID_ARGUMENT);
+                }
                 if !allocation.shared_access.writable() {
                     return Err(Error(0x8007_0005));
                 }

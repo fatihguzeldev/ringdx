@@ -29,6 +29,7 @@ impl Device {
             return Err(Error::UNSUPPORTED);
         }
         Ok(Texture {
+            storage: None,
             color: Rc::new(Color {
                 device: self.owner(),
                 image,

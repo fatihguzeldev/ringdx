@@ -1,3 +1,5 @@
+mod array;
+pub(super) use array::WeakTexture;
 pub(crate) mod layout;
 use super::{
     Device, Error, ResourceState, Result,
@@ -19,6 +21,7 @@ pub(super) struct Color {
 /// the actual fixed-index image, even across a subsequent resize.
 #[derive(Clone)]
 pub struct Texture {
+    pub(super) storage: Option<Rc<array::Storage>>,
     pub(super) color: Rc<Color>,
     pub(super) lease: Option<dxgi::BackBuffer>,
 }
@@ -31,6 +34,7 @@ impl Device {
         }
         let state = buffer.d3d12_state().ok_or(Error::INVALID_ARGUMENT)?;
         Ok(Texture {
+            storage: None,
             color: Rc::new(Color {
                 device: self.owner(),
                 image: buffer.image().clone(),
@@ -107,6 +111,7 @@ impl Device {
             .map_err(dxgi::Error::from)?;
         image.set_charge(Some(charge));
         Ok(Texture {
+            storage: None,
             color: Rc::new(Color {
                 device: self.owner(),
                 image,

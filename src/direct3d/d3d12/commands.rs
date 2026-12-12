@@ -301,12 +301,10 @@ impl CommandList {
         after: ResourceState,
         transition: Transition,
     ) {
-        self.barrier(
-            Resource::Color(texture.color.clone()),
-            before,
-            after,
-            transition,
-        );
+        for i in 0..texture.subresource_count() {
+            let part = texture.subresource(i).expect("bounded subresource");
+            self.barrier(Resource::Color(part.color), before, after, transition);
+        }
     }
 
     pub fn copy_buffer_region(

@@ -173,6 +173,7 @@ impl BackBufferState {
     }
 }
 
+#[derive(Clone)]
 pub(super) struct Tracking {
     class: Class,
     usage: Rc<Cell<Usage>>,

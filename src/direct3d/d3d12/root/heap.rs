@@ -1,7 +1,8 @@
 //! D3D12 descriptors do not own the referenced resource. A recorded table
 //! identifies a heap generation. Submission retains only its consumed views.
 use super::super::{
-    Buffer, Error, HeapType, Result, ShaderTable, Texture, resources::WeakBuffer, texture::Color,
+    Buffer, Error, HeapType, Result, ShaderTable, Texture, resources::WeakBuffer,
+    texture::WeakTexture,
 };
 use super::{File, Region};
 use crate::graphics::{TypedFormat, modern::SamplerBinding};
@@ -30,7 +31,7 @@ enum View {
     },
     Texture {
         write: bool,
-        resource: Option<Weak<Color>>,
+        resource: Option<WeakTexture>,
     },
     Sampler(SamplerBinding),
 }
@@ -114,7 +115,7 @@ impl Descriptor {
         }
         Ok(Self(View::Texture {
             write,
-            resource: resource.map(|t| Rc::downgrade(&t.color)),
+            resource: resource.map(Texture::weak),
         }))
     }
 
@@ -142,14 +143,7 @@ impl Descriptor {
             }
             View::Sampler(s) => table.write_sampler(slot, Some(*s)),
             View::Texture { write, resource } => {
-                let texture = resource
-                    .as_ref()
-                    .map(|ref_| {
-                        ref_.upgrade()
-                            .map(|color| Texture { color, lease: None })
-                            .ok_or(Error::INVALID_ARGUMENT)
-                    })
-                    .transpose()?;
+                let texture = resource.as_ref().map(WeakTexture::upgrade).transpose()?;
                 if *write {
                     table.write_texture_uav(slot, texture.as_ref())
                 } else {

@@ -299,6 +299,12 @@ impl Device {
         {
             return Err(Error::INVALID_ARGUMENT);
         }
+        if texture.subresource_count() != 1
+            || texture.layout().dimension != 3
+            || texture.sample_count() != 1
+        {
+            return Err(Error::UNSUPPORTED);
+        }
         let lease = bridge.lease(Resource::Texture(texture.clone()), input, output, true)?;
         let [width, height] = texture.extent();
         let desc = Texture2DDesc {

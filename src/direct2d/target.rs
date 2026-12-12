@@ -79,6 +79,7 @@ pub struct RenderTarget {
     layers: Vec<layer::Layer>,
     pool: Vec<Image>,
     writer: Option<Writer>,
+    readers: std::collections::HashMap<u64, resources::Reader>,
     failure: Option<DrawError>,
     recording: bool,
     frame: Overlay,
@@ -98,6 +99,7 @@ impl Device {
             layers: Vec::new(),
             pool: Vec::new(),
             writer: None,
+            readers: Default::default(),
             failure: None,
             recording: false,
             frame: Default::default(),
@@ -208,6 +210,13 @@ impl RenderTarget {
         if !self.recording {
             self.fail(Error::WRONG_STATE);
         }
+        if self
+            .writer
+            .as_ref()
+            .is_some_and(|w| w.id != self.bitmap.storage_id())
+        {
+            self.fail(Error::WRONG_STATE);
+        }
         if self.recording && self.writer.is_none() {
             self.fail(Error::BITMAP_BOUND_AS_TARGET);
         }
@@ -243,6 +252,7 @@ impl RenderTarget {
         }
         self.frame.quads.clear();
         self.frame.spans.clear();
+        self.readers.clear();
         self.failure.take().map_or(Ok(()), Err)
     }
     pub fn flush(&mut self, renderer: &mut impl Renderer) -> DrawResult {
@@ -407,6 +417,16 @@ impl RenderTarget {
         let src = intersection(raw, bounds);
         if empty(src) || empty(destination) {
             return;
+        }
+        if let std::collections::hash_map::Entry::Vacant(entry) =
+            self.readers.entry(bitmap.storage_id())
+        {
+            match bitmap.reader() {
+                Ok(reader) => {
+                    entry.insert(reader);
+                }
+                Err(e) => return self.fail(e),
+            }
         }
         let dst = std::array::from_fn(|i| {
             let j = i % 2;

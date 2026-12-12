@@ -275,3 +275,32 @@ fn layout_draws_glyphs_then_decoration_with_resolved_paint() {
     assert!(gpu.frames[0].spans[1].source.is_none());
     assert!(gpu.frames[0].quads.iter().all(|q| q.color == red));
 }
+
+#[test]
+fn pending_bitmap_reads_hold_their_source_until_submission_or_drop() {
+    let (mut gpu, d, mut t) = setup();
+    let src = d
+        .create_bitmap(
+            [2; 2],
+            PixelFormat::Argb8888,
+            AlphaMode::Premultiplied,
+            [96.; 2],
+            Some((&[2; 16], 8)),
+        )
+        .unwrap();
+    let write = || src.copy_from_memory([0, 0, 2, 2], &[3; 16], 8);
+    t.begin_draw();
+    t.draw_bitmap(&src, [0., 0., 2., 2.], None, 1., Interpolation::Nearest);
+    assert_eq!(write(), Err(Error::WRONG_STATE));
+    t.flush(&mut gpu).unwrap();
+    write().unwrap();
+    t.draw_bitmap(&src, [0., 0., 2., 2.], None, 1., Interpolation::Nearest);
+    let mut writer = d.create_render_target(&src).unwrap();
+    writer.begin_draw();
+    assert_eq!(
+        writer.end_draw(&mut gpu).unwrap_err().error,
+        Error::WRONG_STATE
+    );
+    drop(t);
+    write().unwrap();
+}

@@ -3,7 +3,10 @@ use crate::{
     dxgi,
     graphics::{self, Image, ImageError, PixelFormat, RenderError, Renderer},
 };
-use std::{cell::RefCell, collections::HashSet};
+use std::{
+    cell::RefCell,
+    collections::{HashMap, HashSet},
+};
 
 impl From<ImageError> for Error {
     fn from(e: ImageError) -> Self {
@@ -31,6 +34,7 @@ struct Resources {
     device: dxgi::Device,
     limit: u32,
     writers: RefCell<HashSet<u64>>,
+    readers: RefCell<HashMap<u64, usize>>,
 }
 
 #[derive(Clone)]
@@ -46,6 +50,7 @@ impl Factory {
             device: device.clone(),
             limit: renderer.device_limits().texture_2d,
             writers: RefCell::default(),
+            readers: RefCell::default(),
         })))
     }
 }
@@ -200,11 +205,15 @@ impl Bitmap {
     }
     pub(super) fn acquire(&self) -> Result<Writer> {
         let id = self.storage_id();
-        let device = self.device().clone();
+        let device = self.device();
+        self.writable()?;
         if !device.0.writers.borrow_mut().insert(id) {
             return Err(Error::BITMAP_BOUND_AS_TARGET);
         }
-        Ok(Writer { device, id })
+        Ok(Writer {
+            owner: self.clone(),
+            id,
+        })
     }
     pub(super) fn readable(&self) -> Result<()> {
         if self
@@ -218,12 +227,35 @@ impl Bitmap {
         }
         Ok(())
     }
-    pub async fn read_pixels(&self, renderer: &mut impl Renderer) -> Result<Vec<u8>> {
+    pub(super) fn reader(&self) -> Result<Reader> {
         self.readable()?;
+        let id = self.storage_id();
+        *self.device().0.readers.borrow_mut().entry(id).or_default() += 1;
+        Ok(Reader {
+            owner: self.clone(),
+            id,
+        })
+    }
+    fn writable(&self) -> Result<()> {
+        self.readable()?;
+        if self
+            .device()
+            .0
+            .readers
+            .borrow()
+            .contains_key(&self.storage_id())
+        {
+            return Err(Error::WRONG_STATE);
+        }
+        Ok(())
+    }
+    pub async fn read_pixels(&self, renderer: &mut impl Renderer) -> Result<Vec<u8>> {
+        let _lease = self.reader()?;
+        let image = self.image().clone();
         self.device().check(renderer)?;
-        renderer.synchronize_image(self.image()).await?;
+        renderer.synchronize_image(&image).await?;
         self.device().check(renderer)?;
-        Ok(self.image().try_read(<[u8]>::to_vec)?)
+        Ok(image.try_read(<[u8]>::to_vec)?)
     }
     fn region(&self, [l, t, r, b]: [u32; 4]) -> Result<graphics::Rect> {
         let [w, h] = self.pixel_size();
@@ -238,7 +270,7 @@ impl Bitmap {
         })
     }
     pub fn copy_from_memory(&self, dst: [u32; 4], bytes: &[u8], pitch: u32) -> Result<()> {
-        self.readable()?;
+        self.writable()?;
         let rect = self.region(dst)?;
         let pitch = pitch as usize;
         let n = (rect.right - rect.left) as usize * 4;
@@ -269,7 +301,7 @@ impl Bitmap {
     ) -> Result<()> {
         self.device().validate(source.device())?;
         self.device().check(renderer)?;
-        self.readable()?;
+        self.writable()?;
         source.readable()?;
         let rect = source.region(src)?;
         let w = rect.right - rect.left;
@@ -296,11 +328,26 @@ impl Bitmap {
 }
 
 pub(super) struct Writer {
-    device: Device,
-    id: u64,
+    owner: Bitmap,
+    pub id: u64,
 }
 impl Drop for Writer {
     fn drop(&mut self) {
-        self.device.0.writers.borrow_mut().remove(&self.id);
+        self.owner.device().0.writers.borrow_mut().remove(&self.id);
+    }
+}
+
+pub(super) struct Reader {
+    owner: Bitmap,
+    id: u64,
+}
+impl Drop for Reader {
+    fn drop(&mut self) {
+        let mut readers = self.owner.device().0.readers.borrow_mut();
+        let count = readers.get_mut(&self.id).unwrap();
+        *count -= 1;
+        if *count == 0 {
+            readers.remove(&self.id);
+        }
     }
 }

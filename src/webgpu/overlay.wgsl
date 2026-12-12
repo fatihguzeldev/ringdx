@@ -45,7 +45,7 @@ fn area(p:vec2f, box:vec4f) -> f32 {
     let band = max(fwidth(d),1e-10);
     var coverage = area(p,q.clip);
     if q.params.w==0 {
-        if d>0 || any(p<q.clip.xy) || any(p>=q.clip.zw) { discard; }
+        if d>0 || any(local>=q.rect.zw) || any(p<q.clip.xy) || any(p>=q.clip.zw) { discard; }
         coverage = 1;
     } else if !rounded && q.inverse.y==0 && q.inverse.z==0 {
         coverage = area(p,q.bounds);

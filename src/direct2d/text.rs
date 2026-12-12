@@ -130,10 +130,12 @@ impl Atlas {
             },
             ..Default::default()
         };
-        let mask = glyph
-            .analyze([0.; 2], settings)
-            .and_then(|a| a.mask())
-            .map_err(|e| Error(e.0))?;
+        let analysis = glyph.analyze([0.; 2], settings)?;
+        let [l, t, r, b] = analysis.bounds();
+        if l.abs_diff(r) > limit || t.abs_diff(b) > limit {
+            return Err(Error::UNSUPPORTED);
+        }
+        let mask = analysis.mask()?;
         let entry = self.put(mask, limit)?;
         if self.cached.len() >= 8192 {
             self.cached.clear();

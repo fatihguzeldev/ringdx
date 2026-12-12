@@ -9,6 +9,7 @@ pub(super) fn link(
     inputs: Vec<modern::VertexInput>,
     topology: InputTopology,
     _instance_steps: [u32; 32],
+    _index_cut: bool,
 ) -> Result<(modern::Pipeline, modern::GeometryPipeline)> {
     let capture = vertex.vertex_capture()?;
     let (raster, stage) = link_raster(vertex.outputs(), program, pixel, topology)?;
@@ -77,6 +78,7 @@ pub(super) fn link(
             let raster = modern::Pipeline::from_dxbc(&linked, inputs.clone(), topology);
             Rc::new(modern::Pipeline {
                 instance_steps: _instance_steps,
+                index_cut: _index_cut,
                 software: Some(modern::SoftwareStages::new(
                     modern::SoftwareVertex::Guest(vertex.clone()),
                     pixel.cloned().map(Rc::new),

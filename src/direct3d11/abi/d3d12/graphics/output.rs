@@ -86,6 +86,12 @@ pub(super) fn output(
         *mask = out.write_mask;
     }
     Ok(api::OutputState {
+        strip_cut: match word(strip) {
+            0 => None,
+            1 => Some(IndexWidth::U16),
+            2 => Some(IndexWidth::U32),
+            _ => return Err(Error::INVALID_ARGUMENT),
+        },
         formats,
         depth: depth_format,
         samples,
@@ -150,6 +156,19 @@ fn pso_keeps_per_target_blending_depth_faces_and_sample_mask() {
             raw[at..at + 4].copy_from_slice(&value.to_le_bytes());
         }
         let s = output(&raw, blend, raster, depth, strip).unwrap();
+        assert_eq!(s.strip_cut, None);
+        for (mode, expected) in [(1u32, IndexWidth::U16), (2, IndexWidth::U32)] {
+            raw[strip..strip + 4].copy_from_slice(&mode.to_le_bytes());
+            assert_eq!(
+                output(&raw, blend, raster, depth, strip).unwrap().strip_cut,
+                Some(expected)
+            );
+        }
+        raw[strip..strip + 4].copy_from_slice(&3u32.to_le_bytes());
+        assert!(matches!(
+            output(&raw, blend, raster, depth, strip),
+            Err(Error::INVALID_ARGUMENT)
+        ));
         assert_eq!(s.formats, [PixelFormat::Abgr8888, PixelFormat::Argb8888]);
         assert_eq!(s.depth, Some(PixelFormat::Z24S8));
         assert!(

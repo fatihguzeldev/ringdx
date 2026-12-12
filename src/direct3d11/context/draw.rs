@@ -192,7 +192,7 @@ impl ContextState {
             hull,
             domain,
         }
-        .link(inputs, topology, instance_steps)
+        .link(inputs, topology, instance_steps, true)
         .map_err(|e| match e {
             LinkError::Topology => Error::INVALID_CALL,
             LinkError::Signature => Error::INVALID_ARGUMENT,

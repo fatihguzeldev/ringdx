@@ -118,7 +118,17 @@ impl<'a> Graphics<'a> {
             )?;
         }
         if indexed {
-            let (view, _) = self.index.ok_or(Error::INVALID_ARGUMENT)?;
+            let (view, format) = self.index.ok_or(Error::INVALID_ARGUMENT)?;
+            let raster = pipeline
+                .strip
+                .as_ref()
+                .filter(|_| self.topology.is_some_and(|t| t != pipeline.topology))
+                .map_or(&pipeline.pipeline, |s| &s.raster);
+            if raster.index_cut
+                && pipeline.output.as_ref().and_then(|o| o.strip_cut) != Some(*format)
+            {
+                return Err(Error::INVALID_ARGUMENT);
+            }
             states.access_buffer_range(
                 &view.buffer,
                 S::INDEX_BUFFER,

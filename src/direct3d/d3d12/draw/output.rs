@@ -6,6 +6,7 @@ use crate::graphics::{
 };
 
 pub(crate) struct OutputState {
+    pub strip_cut: Option<IndexWidth>,
     pub formats: Vec<PixelFormat>,
     pub depth: Option<PixelFormat>,
     pub samples: u32,

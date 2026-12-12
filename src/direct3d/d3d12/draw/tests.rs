@@ -210,6 +210,7 @@ fn sparse_pixel_outputs_preserve_the_attachment_indices_and_dynamic_state() {
     };
     let (mut gpu, d, mut list) = setup();
     let mut output = OutputState {
+        strip_cut: None,
         formats: vec![PixelFormat::Abgr8888; 3],
         depth: Some(PixelFormat::Z24S8),
         samples: 4,
@@ -325,6 +326,7 @@ fn tessellated_geometry_capture_preserves_adjacent_gpu_words_without_rasterizing
                     instance_step: (slot == 31).then_some(2),
                 }),
                 OutputState {
+                    strip_cut: None,
                     formats: Vec::new(),
                     depth: None,
                     samples: 1,

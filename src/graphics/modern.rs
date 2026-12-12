@@ -153,6 +153,16 @@ impl Adjacency {
     }
 }
 
+impl InputTopology {
+    pub(crate) fn strip(self) -> bool {
+        matches!(
+            self,
+            Self::Regular(Assembly::LineStrip | Assembly::TriangleStrip)
+                | Self::Adjacency(Adjacency::LineStrip | Adjacency::TriangleStrip)
+        )
+    }
+}
+
 #[cfg(target_arch = "wasm32")]
 impl InputTopology {
     pub(crate) fn input_corners(self) -> u32 {
@@ -164,14 +174,6 @@ impl InputTopology {
             Self::Adjacency(Adjacency::TriangleList | Adjacency::TriangleStrip) => 6,
             Self::Patch(corners) => u32::from(corners),
         }
-    }
-
-    pub(crate) fn strip(self) -> bool {
-        matches!(
-            self,
-            Self::Regular(Assembly::LineStrip | Assembly::TriangleStrip)
-                | Self::Adjacency(Adjacency::LineStrip | Adjacency::TriangleStrip)
-        )
     }
 
     pub(crate) fn assembly_units(self, vertices: u32, indexed: bool) -> u32 {
@@ -646,6 +648,8 @@ pub struct Pipeline {
     #[cfg(target_arch = "wasm32")]
     pub(crate) reads_primitive_id: bool,
     pub(crate) topology: Assembly,
+    /// Interpret the index format's all-ones value as a primitive restart.
+    pub(crate) index_cut: bool,
     pub(crate) varying_count: u32,
     pub(crate) draw_ids: [bool; 2],
     #[cfg(target_arch = "wasm32")]
@@ -722,6 +726,7 @@ impl Pipeline {
         Self {
             source: Rc::from(program.source()),
             inputs,
+            index_cut: true,
             instance_steps: [1; 32],
             topology,
             varying_count: program.varying_count(),
@@ -766,6 +771,7 @@ impl Pipeline {
             source: Rc::from(""),
             inputs: Vec::new(),
             topology: Assembly::Points,
+            index_cut: true,
             instance_steps: [1; 32],
             varying_count: 0,
             draw_ids: [false; 2],

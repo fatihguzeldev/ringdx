@@ -56,6 +56,7 @@ impl Stages<'_> {
         inputs: Vec<modern::VertexInput>,
         topology: InputTopology,
         instance_steps: [u32; 32],
+        index_cut: bool,
     ) -> Result<Program> {
         let Self {
             vertex,
@@ -73,6 +74,7 @@ impl Stages<'_> {
                     inputs,
                     topology,
                     instance_steps,
+                    index_cut,
                 )?;
                 (raster, Some(Rc::new(plan)), None)
             }
@@ -88,6 +90,7 @@ impl Stages<'_> {
                     inputs,
                     topology,
                     instance_steps,
+                    index_cut,
                 )?;
                 (raster, Some(Rc::new(plan)), None)
             }
@@ -117,6 +120,7 @@ impl Stages<'_> {
             _ => return Err(LinkError::Topology),
         };
         let mut raster = modern::Pipeline {
+            index_cut,
             instance_steps,
             ..raster
         };

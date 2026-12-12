@@ -280,7 +280,7 @@ impl Device {
         {
             return Err(Error::UNSUPPORTED);
         }
-        let link = |inputs, topology| {
+        let link = |inputs, topology: InputTopology| {
             stages::Stages {
                 vertex: &vertex,
                 pixel: pixel.as_ref(),
@@ -288,7 +288,12 @@ impl Device {
                 hull: hull.as_ref(),
                 domain: domain.as_ref(),
             }
-            .link(inputs, topology, layout.steps)
+            .link(
+                inputs,
+                topology,
+                layout.steps,
+                topology.strip() && output.as_ref().is_some_and(|o| o.strip_cut.is_some()),
+            )
             .map_err(stage_error)
         };
         let strip = output

@@ -329,7 +329,7 @@ impl Process {
             10 => self.create_graphics12(host, d, args),
             11 | 16 => self.create_compute12(host, d, slot, args),
             9 | 12 | 41 => self.create_commands(host, d, slot, args),
-            14 | 15 | 20 => self.descriptors12(host, d, slot, args),
+            14 | 15 | 17..=24 => self.descriptors12(host, d, slot, args),
             27 => self.committed_resource(host, &d, args),
             31 => {
                 if args[1] != 0 || args[3] != 0 {

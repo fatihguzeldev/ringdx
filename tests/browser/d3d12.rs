@@ -16,24 +16,38 @@ pub async fn run(renderer: &mut Renderer) -> Result<(), JsValue> {
     let device = Devices::default()
         .create(1, adapter, renderer)
         .map_err(js)?;
-    let before = renderer.statistics().readbacks;
-    let data = compute(renderer, &device).await.map_err(js)?;
-    let words: Vec<_> = data
-        .chunks_exact(4)
-        .map(|w| u32::from_le_bytes(w.try_into().unwrap()))
-        .collect();
-    if words != [7, 8, 9, 10, 0, 0, 0, 0] || renderer.statistics().readbacks != before + 1 {
-        return Err(js(format!(
-            "D3D12 counted dispatch produced {words:?}, readbacks {}",
-            renderer.statistics().readbacks - before
-        )));
-    }
-    for indexed in [false, true] {
+    for (shader, origin) in [
+        (modern_shader_bytes::compute_fill_shader(), 7),
+        (
+            include_bytes!("../support/dxil/upload.cs.dxil").to_vec(),
+            42,
+        ),
+    ] {
         let before = renderer.statistics().readbacks;
-        let pixels = raster(renderer, &device, indexed).await.map_err(js)?;
+        let data = compute(renderer, &device, &shader).await.map_err(js)?;
+        let words: Vec<_> = data
+            .chunks_exact(4)
+            .map(|w| u32::from_le_bytes(w.try_into().unwrap()))
+            .collect();
+        if words != [origin, origin + 1, origin + 2, origin + 3, 0, 0, 0, 0]
+            || renderer.statistics().readbacks != before + 1
+        {
+            return Err(js(format!(
+                "D3D12 counted dispatch produced {words:?}, readbacks {}",
+                renderer.statistics().readbacks - before
+            )));
+        }
+    }
+    for (indexed, dxil) in [(false, false), (true, false), (true, true)] {
+        let before = renderer.statistics().readbacks;
+        let pixels = raster(renderer, &device, indexed, dxil).await.map_err(js)?;
         let expected = |i: usize| {
             if i % 8 < 4 {
-                [0, 255, 0, 255]
+                if dxil {
+                    [128, 64, 255, 255]
+                } else {
+                    [0, 255, 0, 255]
+                }
             } else {
                 [0, 0, 0, 255]
             }
@@ -46,7 +60,7 @@ pub async fn run(renderer: &mut Renderer) -> Result<(), JsValue> {
             || renderer.statistics().readbacks != before + 1
         {
             return Err(js(format!(
-                "D3D12 counted raster indexed={indexed} returned {pixels:?}, readbacks {}",
+                "D3D12 counted raster indexed={indexed} dxil={dxil} returned {pixels:?}, readbacks {}",
                 renderer.statistics().readbacks - before
             )));
         }
@@ -71,6 +85,7 @@ impl d3d12::BufferLease for Readback {
 async fn compute(
     renderer: &mut Renderer,
     device: &d3d12::Device,
+    shader: &[u8],
 ) -> d3d12::Result<std::rc::Rc<[u8]>> {
     let source = device.create_buffer(HeapType::Upload, 36, S::GENERIC_READ)?;
     // Count and the first dispatch's X dimension start at zero and are GPU-authored.
@@ -112,9 +127,7 @@ async fn compute(
     direct.wait(&timeline, value)?;
     let graphics = device.create_command_allocator(QueueType::Direct)?;
     let mut list = device.create_command_list(0, &graphics)?;
-    let table = device
-        .create_compute_pipeline(&modern_shader_bytes::compute_fill_shader())?
-        .create_table()?;
+    let table = device.create_compute_pipeline(shader)?.create_table()?;
     let signature = device.create_command_signature(IndirectOperation::Dispatch, 16, 1)?;
     list.set_compute_table(&table);
     list.execute_indirect(&signature, 2, &arguments, 4, Some((&arguments, 0)));
@@ -149,6 +162,7 @@ async fn raster(
     renderer: &mut Renderer,
     device: &d3d12::Device,
     indexed: bool,
+    dxil: bool,
 ) -> d3d12::Result<Vec<u8>> {
     use ringdx::graphics::{
         PixelFormat,
@@ -158,7 +172,8 @@ async fn raster(
     let target = device.create_render_target(8, 8, PixelFormat::Abgr8888, S::COMMON)?;
     // Two live triangles cover the left half. Executing the third record
     // would overwrite the untouched black half with green.
-    let triangle = device.create_buffer(HeapType::Upload, 9 * 16, S::GENERIC_READ)?;
+    let stride = if dxil { 32 } else { 16 };
+    let triangle = device.create_buffer(HeapType::Upload, 9 * stride, S::GENERIC_READ)?;
     let vertices = [
         [-1f32, -1., 0., 1.],
         [-1., 1., 0., 1.],
@@ -170,7 +185,11 @@ async fn raster(
         [-1., 3., 0., 1.],
         [3., -1., 0., 1.],
     ];
-    triangle.write(0, bytemuck::cast_slice(&vertices))?;
+    if dxil {
+        triangle.write(0, bytemuck::cast_slice(&vertices.map(|p| [p, [1.0; 4]])))?;
+    } else {
+        triangle.write(0, bytemuck::cast_slice(&vertices))?;
+    }
     let upload = device.create_buffer(HeapType::Upload, 64, S::GENERIC_READ)?;
     let bias = if indexed { u32::MAX } else { 0 };
     upload.write(
@@ -178,16 +197,36 @@ async fn raster(
         bytemuck::cast_slice(&[0u32, 3, 1, 0, bias, 0, 3, 1, 3, bias, 0, 3, 1, 6, bias, 0]),
     )?;
     let args = device.create_buffer(HeapType::Default, 64, S::COMMON)?;
-    let pipeline = device.create_graphics_pipeline(
-        &modern_shader_bytes::position_only_vertex_shader(),
-        &modern_shader_bytes::color_target_pixel_shader([0., 1., 0., 1.]),
-        Assembly::Triangles,
-        &[VertexAttribute {
-            location: 0,
-            offset: 0,
-            format: VertexFormat::Float4,
-        }],
-    )?;
+    let pipeline = if dxil {
+        device.create_graphics_pipeline(
+            include_bytes!("../support/dxil/passthrough.vs.dxil"),
+            include_bytes!("../support/dxil/tint.ps.dxil"),
+            Assembly::Triangles,
+            &[
+                VertexAttribute {
+                    location: 0,
+                    offset: 0,
+                    format: VertexFormat::Float4,
+                },
+                VertexAttribute {
+                    location: 1,
+                    offset: 16,
+                    format: VertexFormat::Float4,
+                },
+            ],
+        )?
+    } else {
+        device.create_graphics_pipeline(
+            &modern_shader_bytes::position_only_vertex_shader(),
+            &modern_shader_bytes::color_target_pixel_shader([0., 1., 0., 1.]),
+            Assembly::Triangles,
+            &[VertexAttribute {
+                location: 0,
+                offset: 0,
+                format: VertexFormat::Float4,
+            }],
+        )?
+    };
     let allocator = device.create_command_allocator(QueueType::Direct)?;
     let mut list = device.create_command_list(0, &allocator)?;
     list.copy_buffer_region(&args, 0, &upload, 0, 64);
@@ -207,7 +246,7 @@ async fn raster(
     list.transition_texture(&target, S::COMMON, S::RENDER_TARGET, Transition::Full);
     list.clear_render_target(&target, [0., 0., 0., 1.]);
     list.set_render_target(&target);
-    list.set_vertex_buffer(&triangle, 0, 16);
+    list.set_vertex_buffer(&triangle, 0, stride);
     list.set_graphics_pipeline(&pipeline);
     let operation = if indexed {
         let indices = device.create_buffer(HeapType::Upload, 20, S::GENERIC_READ)?;

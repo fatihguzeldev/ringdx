@@ -1,9 +1,9 @@
-use super::{Error, Result, queue::Scheduler, resources::AddressSpace};
+use super::{Error, Result, features::Capabilities, queue::Scheduler, resources::AddressSpace};
 use crate::{
     dxgi,
     graphics::{
         DeviceLimits, PixelFormat, Renderer,
-        modern::{RasterCapabilities, TEXTURE_FORMATS, TextureSupport},
+        modern::{RasterCapabilities, TextureSupport},
     },
 };
 use std::{
@@ -28,11 +28,7 @@ struct State {
     next_address: Cell<u64>,
     addresses: AddressSpace,
     device: dxgi::Device,
-    level: Option<u32>,
-    limits: DeviceLimits,
-    raster: RasterCapabilities,
-    vertex_streams: u32,
-    formats: [TextureSupport; TEXTURE_FORMATS.len()],
+    caps: Capabilities,
 }
 
 #[derive(Clone)]
@@ -92,27 +88,7 @@ impl Devices {
         }
         let key = (process, adapter.desc().luid);
         // Renderer methods can reenter the host. Finish them before singleton publication.
-        let level = Device::qualified_feature_level(renderer);
-        let limits = renderer.device_limits();
-        let raster = renderer.d3d11_3_raster_capabilities();
-        let vertex_streams = renderer.modern_vertex_streams();
-        let formats = TEXTURE_FORMATS.map(|(_, format)| {
-            let support = renderer.modern_texture_support(format);
-            if format.block_extent() == 1 {
-                return support;
-            }
-            // Block-compressed resources are single-sample shader inputs only.
-            TextureSupport {
-                texture_1d: support.texture_1d,
-                texture_2d: support.texture_2d,
-                texture_3d: support.texture_3d,
-                texture_cube: support.texture_cube,
-                shader_load: support.shader_load,
-                shader_sample: support.shader_sample,
-                mip: support.mip,
-                ..Default::default()
-            }
-        });
+        let caps = Capabilities::query(renderer);
         let device = dxgi::Device::new(adapter, renderer);
         device.check_live()?;
         let mut entries = self.0.borrow_mut();
@@ -141,11 +117,7 @@ impl Devices {
             next_address: Cell::new(65536),
             addresses: AddressSpace::default(),
             device,
-            level,
-            limits,
-            raster,
-            vertex_streams,
-            formats,
+            caps,
         });
         let queues = Rc::new(Scheduler::default());
         entries.insert(
@@ -160,10 +132,14 @@ impl Devices {
 }
 
 impl Device {
-    /// The explicit queue subset can be bound by an embedding host. No complete
-    /// D3D12 hardware feature level has passed the admission matrix yet.
-    pub fn qualified_feature_level(_renderer: &impl Renderer) -> Option<u32> {
-        None
+    pub fn qualified_feature_level(renderer: &impl Renderer) -> Option<u32> {
+        Capabilities::query(renderer).qualification.feature_level()
+    }
+    pub fn qualification(&self) -> &super::Qualification {
+        &self.0.caps.qualification
+    }
+    pub(super) fn capabilities(&self) -> &Capabilities {
+        &self.0.caps
     }
 
     pub(crate) fn weak_native(&self) -> Weak<dyn std::any::Any> {
@@ -196,35 +172,28 @@ impl Device {
         self.0.device.removal_reason().map_err(Into::into)
     }
     pub fn feature_level(&self) -> Option<u32> {
-        self.0.level
+        self.qualification().feature_level()
     }
     pub fn shader_model(&self) -> u32 {
-        match self.feature_level() {
-            Some(0xc000..) => 0x60,
-            Some(_) => 0x51,
-            None => 0,
-        }
+        self.qualification().shader_model
     }
     pub fn limits(&self) -> DeviceLimits {
-        self.0.limits
+        self.0.caps.limits
     }
     pub fn raster_capabilities(&self) -> RasterCapabilities {
-        self.0.raster
+        self.0.caps.raster
     }
     pub fn modern_vertex_streams(&self) -> u32 {
-        self.0.vertex_streams
+        self.0.caps.vertex_streams
     }
     pub fn texture_support(&self, format: PixelFormat) -> TextureSupport {
-        TEXTURE_FORMATS
-            .iter()
-            .position(|&(_, value)| value == format)
-            .map_or_else(TextureSupport::default, |index| self.0.formats[index])
+        self.0.caps.support(format)
     }
     pub fn buffer_limit(&self) -> u64 {
-        self.0.limits.buffer_bytes
+        self.0.caps.limits.buffer_bytes
     }
     pub fn texture_limit(&self) -> u32 {
-        self.0.limits.texture_2d
+        self.0.caps.limits.texture_2d
     }
     pub(super) fn reserve_gpu_address(&self, bytes: u64) -> Result<u64> {
         if bytes == 0 {

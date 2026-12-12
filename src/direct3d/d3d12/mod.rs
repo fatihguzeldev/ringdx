@@ -23,6 +23,7 @@ pub use descriptors::ShaderTable;
 pub use device::{Device, Devices};
 pub(crate) use draw::{Attachment, AttachmentRange, Element, OutputState, ShaderSet};
 pub use draw::{GraphicsPipeline, GraphicsTable};
+pub use features::Qualification;
 pub use fence::Fence;
 pub use indirect::{CommandSignature, IndirectOperation};
 pub use queries::{QueryHeap, QueryHeapType, QueryType};

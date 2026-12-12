@@ -1,9 +1,12 @@
 //! D3D12 device queries use the capabilities frozen when the device was bound.
+mod qualification;
 use super::{Device, Error, Result};
 use crate::graphics::{
     PixelFormat, TypedFormat,
     modern::{pixel_format, stages::stream_output_format, vertex_format_for_dxgi},
 };
+pub(super) use qualification::Capabilities;
+pub use qualification::Qualification;
 
 pub(crate) fn valid_format(format: u32) -> bool {
     matches!(format, 0..=115 | 130..=132 | 189..=191)
@@ -25,6 +28,38 @@ impl Device {
         }
         if matches!(format, 42 | 57) {
             roles |= 5;
+        }
+        let caps = self.capabilities();
+        if caps.depth_views && matches!(format, 19 | 21 | 22 | 39 | 44 | 46 | 47 | 53) {
+            let physical = match format {
+                19 | 21 | 22 => 20,
+                39 => 40,
+                44 | 46 | 47 => 45,
+                _ => 55,
+            };
+            if let Some(t) = pixel_format(physical)
+                .map(|p| self.texture_support(p))
+                .filter(|t| t.texture_2d && t.depth_stencil)
+            {
+                roles |= 0x100020;
+                if t.texture_1d {
+                    roles |= 0x10;
+                }
+                if t.mip {
+                    roles |= 0x1000;
+                }
+                if matches!(format, 21 | 22 | 46 | 47) {
+                    roles |= 0x100;
+                    if t.sample_count_four || t.sample_count_eight {
+                        roles |= 0x400000;
+                    }
+                    if matches!(format, 21 | 46) && t.shader_sample {
+                        roles |= 0x200;
+                    }
+                    roles |= self.sampler_roles(format, roles);
+                }
+            }
+            return Ok([roles, 0]);
         }
         let Some(pixel) = pixel_format(format)
             .filter(|p| p.block_bytes() != 0 && !matches!(p, PixelFormat::Video(_)))
@@ -58,6 +93,7 @@ impl Device {
                 roles |= flag;
             }
         }
+        roles |= self.sampler_roles(format, roles);
         let atomic = match pixel {
             PixelFormat::Typed(TypedFormat::R32Float) if t.typed_uav_atomics => 8,
             PixelFormat::Typed(TypedFormat::R32Uint | TypedFormat::R32Sint)
@@ -71,6 +107,17 @@ impl Device {
         Ok([roles, storage])
     }
 
+    fn sampler_roles(&self, format: u32, available: u32) -> u32 {
+        if available & 0x120 != 0x120 {
+            return 0;
+        }
+        let caps = self.capabilities();
+        let comparison = caps.depth_views && caps.comparison && matches!(format, 21 | 41 | 46 | 56);
+        let gather = caps.gather && crate::graphics::modern::gather_format(format);
+        u32::from(comparison) << 10
+            | u32::from(gather) << 23
+            | u32::from(comparison && gather) << 26
+    }
     pub fn multisample_quality_levels(&self, format: u32, samples: u32, flags: u32) -> Result<u32> {
         self.check_live()?;
         if !valid_format(format) || samples == 0 || samples > 32 || flags > 1 {

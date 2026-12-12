@@ -1,0 +1,245 @@
+//! The negotiated renderer bounds the explicit API. D3D11 and D3D12 use
+//! different resource binding and heap contracts even on the same adapter.
+use crate::graphics::{
+    DeviceLimits, PixelFormat, Renderer,
+    modern::{RasterCapabilities, TEXTURE_FORMATS, TextureSupport, multisample::*, pixel_format},
+};
+
+pub(in crate::direct3d::d3d12) struct Capabilities {
+    pub limits: DeviceLimits,
+    pub raster: RasterCapabilities,
+    pub vertex_streams: u32,
+    pub qualification: Qualification,
+    pub comparison: bool,
+    pub gather: bool,
+    pub depth_views: bool,
+    formats: [TextureSupport; TEXTURE_FORMATS.len()],
+}
+
+/// Mandatory paths for the explicit device. Only publish tiers after verifying
+/// them together at their documented simultaneous limits.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Qualification {
+    pub dimensions: bool,
+    pub stages: bool,
+    pub queries: bool,
+    pub formats: bool,
+    pub missing_multisample_format: Option<u32>,
+    pub output_logic: bool,
+    pub forced_sampling: bool,
+    pub uav_all_stages: bool,
+    pub additional_typed_loads: bool,
+    pub min_max_filter: bool,
+    pub rasterizer_ordered_views: bool,
+    pub conservative_rasterization_tier: u32,
+    pub resource_binding_tier: u32,
+    pub resource_heap_tier: u32,
+    pub tiled_resources_tier: u32,
+    pub shader_model: u32,
+}
+
+impl Qualification {
+    pub fn feature_level(&self) -> Option<u32> {
+        if !self.dimensions
+            || !self.stages
+            || !self.queries
+            || !self.formats
+            || self.missing_multisample_format.is_some()
+            || !self.forced_sampling
+            || self.shader_model < 0x51
+            || self.resource_binding_tier < 1
+            || self.resource_heap_tier < 1
+        {
+            return None;
+        }
+        if !self.output_logic || !self.uav_all_stages {
+            return Some(0xb000);
+        }
+        if self.shader_model < 0x60
+            || self.resource_binding_tier < 2
+            || self.tiled_resources_tier < 2
+            || !self.min_max_filter
+            || !self.additional_typed_loads
+        {
+            return Some(0xb100);
+        }
+        if self.rasterizer_ordered_views && self.conservative_rasterization_tier >= 1 {
+            Some(0xc100)
+        } else {
+            Some(0xc000)
+        }
+    }
+}
+impl Capabilities {
+    pub fn support(&self, format: PixelFormat) -> TextureSupport {
+        TEXTURE_FORMATS
+            .iter()
+            .position(|&(_, v)| v == format)
+            .map_or_else(TextureSupport::default, |i| self.formats[i])
+    }
+    pub fn query(renderer: &impl Renderer) -> Self {
+        let limits = renderer.device_limits();
+        let raster = renderer.d3d11_3_raster_capabilities();
+        let vertex_streams = renderer.modern_vertex_streams();
+        let formats = TEXTURE_FORMATS.map(|(_, format)| {
+            let support = renderer.modern_texture_support(format);
+            if format.block_extent() == 1 {
+                return support;
+            }
+            // Block-compressed resources are single-sample shader inputs only.
+            TextureSupport {
+                texture_1d: support.texture_1d,
+                texture_2d: support.texture_2d,
+                texture_3d: support.texture_3d,
+                texture_cube: support.texture_cube,
+                shader_load: support.shader_load,
+                shader_sample: support.shader_sample,
+                mip: support.mip,
+                ..Default::default()
+            }
+        });
+
+        let comparison = renderer.supports_texture_comparison();
+        let gather = renderer.supports_texture_gather();
+        let depth_views = renderer.supports_depth_shader_views();
+        let mut caps = Self {
+            limits,
+            raster,
+            vertex_streams,
+            formats,
+            comparison,
+            gather,
+            depth_views,
+            qualification: Qualification::default(),
+        };
+        let modern = renderer.supports_modern_draw();
+        let supported = |dxgi| {
+            pixel_format(dxgi)
+                .map(|format| caps.support(format))
+                .unwrap_or_default()
+        };
+        let typed = |code| {
+            let t = supported(code);
+            t.typed_uav_load && t.typed_uav_store
+        };
+        let formats = [41, 42, 43].into_iter().all(typed)
+            && [71, 72, 74, 75, 77, 78, 80, 81, 83, 84, 95, 96, 98, 99]
+                .into_iter()
+                .all(|code| {
+                    let t = supported(code);
+                    t.texture_2d && t.texture_cube && t.shader_sample && t.mip
+                });
+        caps.qualification = Qualification {
+            dimensions: limits.texture_2d >= 16384
+                && limits.texture_3d >= 2048
+                && limits.texture_array_layers >= 2048
+                && limits.buffer_bytes >= 128 << 20
+                && limits.render_targets >= 8
+                && vertex_streams >= 32
+                && limits.stride >= 2048,
+            stages: modern
+                && renderer.supports_stream_output()
+                && depth_views
+                && gather
+                && comparison
+                && renderer.supports_d3d11_compute_limits()
+                && renderer.supports_d3d11_resource_limits()
+                && renderer.supports_shader_buffer_views(),
+            queries: renderer.supports_queue_completion()
+                && renderer.supports_counted_occlusion()
+                && renderer.supports_occlusion_predicates()
+                && renderer.supports_pipeline_statistics()
+                && renderer.timestamp_frequency().is_some_and(|hz| hz != 0),
+            formats,
+            missing_multisample_format: caps.missing_multisample_format(),
+            output_logic: modern && renderer.supports_output_logic(),
+            forced_sampling: modern && renderer.supports_forced_sampling(),
+            additional_typed_loads: raster.typed_uav_load_additional_formats
+                && [2, 3, 4, 10, 12, 14, 28, 30, 32, 54, 57, 59, 61, 62, 64]
+                    .into_iter()
+                    .all(typed),
+            min_max_filter: renderer.supports_min_max_filtering(),
+            rasterizer_ordered_views: raster.rasterizer_ordered_views,
+            conservative_rasterization_tier: raster.conservative_rasterization_tier,
+            // Pre-raster writes, arbitrary SM5.1 table indexing, placed aliases
+            // and reserved-resource mappings lack an end-to-end passing result.
+            // In particular a D3D11 tiled tier cannot qualify D3D12 mappings.
+            ..Qualification::default()
+        };
+        caps
+    }
+    fn missing_multisample_format(&self) -> Option<u32> {
+        let supports = |code| {
+            pixel_format(code)
+                .map(|f| self.support(f))
+                .unwrap_or_default()
+        };
+        REQUIRED_EIGHT_SAMPLE
+            .iter()
+            .copied()
+            .find(|&code| {
+                let t = supports(code);
+                !t.sample_count_eight || !t.sample_count_four
+            })
+            .or_else(|| {
+                EXTRA_FOUR_SAMPLE
+                    .iter()
+                    .copied()
+                    .find(|&code| !supports(code).sample_count_four)
+            })
+            .or_else(|| {
+                REQUIRED_MULTISAMPLE_LOAD
+                    .iter()
+                    .copied()
+                    .find(|&code| match code {
+                        21 | 22 => !self.depth_views || !supports(20).sample_count_four,
+                        46 | 47 => !self.depth_views || !supports(45).sample_count_four,
+                        _ => !supports(code).multisample_load,
+                    })
+            })
+            .or_else(|| {
+                REQUIRED_MULTISAMPLE_RESOLVE
+                    .iter()
+                    .copied()
+                    .find(|&code| !supports(code).multisample_resolve)
+            })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn each_level_requires_every_lower_contract() {
+        let mut q = Qualification {
+            dimensions: true,
+            stages: true,
+            queries: true,
+            formats: true,
+            forced_sampling: true,
+            resource_binding_tier: 1,
+            resource_heap_tier: 1,
+            shader_model: 0x51,
+            ..Default::default()
+        };
+        assert_eq!(q.feature_level(), Some(0xb000));
+        q.output_logic = true;
+        q.uav_all_stages = true;
+        assert_eq!(q.feature_level(), Some(0xb100));
+        q.tiled_resources_tier = 2;
+        q.resource_binding_tier = 2;
+        q.min_max_filter = true;
+        q.additional_typed_loads = true;
+        assert_eq!(q.feature_level(), Some(0xb100));
+        q.shader_model = 0x60;
+        assert_eq!(q.feature_level(), Some(0xc000));
+        q.rasterizer_ordered_views = true;
+        q.conservative_rasterization_tier = 3;
+        assert_eq!(q.feature_level(), Some(0xc100));
+        q.missing_multisample_format = Some(28);
+        assert_eq!(q.feature_level(), None);
+        q.missing_multisample_format = None;
+        q.resource_binding_tier = 0;
+        assert_eq!(q.feature_level(), None);
+    }
+}

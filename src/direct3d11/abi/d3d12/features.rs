@@ -35,8 +35,13 @@ pub(super) fn check(h: &mut impl Host, device: &api::Device, args: Arguments<'_>
         0 => {
             data.fill(0);
             let raster = device.raster_capabilities();
+            let caps = device.qualification();
+            write(data, 1, caps.output_logic.into());
+            write(data, 3, caps.tiled_resources_tier);
+            write(data, 4, caps.resource_binding_tier);
+            write(data, 14, caps.resource_heap_tier);
             write(data, 5, raster.ps_specified_stencil_ref.into());
-            write(data, 6, raster.typed_uav_load_additional_formats.into());
+            write(data, 6, caps.additional_typed_loads.into());
             write(data, 7, raster.rasterizer_ordered_views.into());
             write(data, 8, raster.conservative_rasterization_tier);
             write(data, 9, address_bits(device));

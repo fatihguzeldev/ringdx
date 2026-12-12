@@ -22,11 +22,22 @@ impl Renderer for Gpu {
         2
     }
 
+    fn supports_depth_shader_views(&self) -> bool {
+        true
+    }
+    fn supports_texture_comparison(&self) -> bool {
+        true
+    }
+    fn supports_texture_gather(&self) -> bool {
+        true
+    }
     fn modern_texture_support(&self, format: PixelFormat) -> TextureSupport {
         TextureSupport {
             texture_2d: true,
             mip: true,
             sample_count_four: true,
+            shader_sample: true,
+            shader_load: !format.is_depth(),
             render_target: !format.is_depth(),
             blendable: !format.is_depth(),
             depth_stencil: format.is_depth(),
@@ -195,6 +206,12 @@ fn format_roles_follow_the_input_layout_and_committed_texture_path() {
     assert_eq!(d.multisample_quality_levels(71, 1, 0).unwrap(), 1);
     assert_eq!(d.multisample_quality_levels(71, 4, 0).unwrap(), 0);
     assert_eq!(d.format_support(71).unwrap()[0] & 0x0265_c000, 0);
+    for (depth, stencil) in [(21, 22), (46, 47)] {
+        let sampler = 0x0480_0600;
+        assert_eq!(d.format_support(depth).unwrap()[0] & sampler, sampler);
+        assert_eq!(d.format_support(stencil).unwrap()[0] & sampler, 0);
+        assert_eq!(d.format_support(stencil).unwrap()[0] & 0x40_0100, 0x40_0100);
+    }
     assert_eq!(d.format_support(103).unwrap(), [0, 0]);
     assert_eq!(d.multisample_quality_levels(103, 1, 0).unwrap(), 0);
 }

@@ -44,6 +44,12 @@ impl OutputState {
             }
         }
         let forced = self.raster.forced_sample_count;
+        let caps = device.qualification();
+        if forced != 0 && !caps.forced_sampling
+            || self.raster.logic_op.is_some() && !caps.output_logic
+        {
+            return Err(Error::UNSUPPORTED);
+        }
         if forced != 0
             && (!matches!(forced, 1 | 4 | 8 | 16)
                 || self.samples != 1

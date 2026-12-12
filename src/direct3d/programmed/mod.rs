@@ -77,6 +77,8 @@ pub mod abi;
 mod caps;
 pub mod com;
 mod factory;
+#[path = "../d3d9/on12/mod.rs"]
+pub mod on12;
 mod sampler;
 pub use caps::DeviceLimits;
 pub use factory::{

@@ -56,6 +56,7 @@ interfaces! {
     PixelShader9 = (0x6d3bdbdc5b024415b852ce5e8bccb289, 5),
     StateBlock9 = (0xb07c4fe5310d4ba8a23c4f0f206f218b, 6),
     Query9 = (0xd9771460a6954f26bbd327b840b541cc, 8),
+    Device9On12 = (0xe7fda234b5894049940d8878977531c8, 6),
     Device9 = (0xd0223b96bf7a43fd92bda43b0d82b9eb, 119),
     Factory9Ex = (0x0217724169fc400c8ff193a44df6861d, 22),
     SwapChain9Ex = (0x91886caf1c3d4d2ea0ab3e4c7d8d3303, 13),

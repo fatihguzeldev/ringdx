@@ -33,6 +33,7 @@ pub struct DeviceCreation {
 }
 
 struct FactoryInner {
+    queues: Option<Vec<Option<crate::direct3d::d3d12::CommandQueue>>>,
     profile: SdkProfile,
     displays: DisplaySession,
     limits: DeviceLimits,
@@ -133,6 +134,7 @@ impl Factory {
             });
         limits.streams = limits.streams.min(16);
         Self(Rc::new(FactoryInner {
+            queues: None,
             profile,
             displays,
             limits,
@@ -158,8 +160,35 @@ impl Factory {
         self.version() == requested
             || self.version() == Version::D3d9Ex && requested == Version::D3d9
     }
+    pub(super) fn with_queues(
+        mut self,
+        queues: Vec<Option<crate::direct3d::d3d12::CommandQueue>>,
+    ) -> Result<Self> {
+        Rc::get_mut(&mut self.0).ok_or(Error::INVALID_CALL)?.queues = Some(queues);
+        Ok(self)
+    }
+    pub(super) fn queue12(
+        &self,
+        ordinal: u32,
+        process: u64,
+    ) -> Result<Option<crate::direct3d::d3d12::CommandQueue>> {
+        let Some(queues) = &self.0.queues else {
+            return Ok(None);
+        };
+        let queue = queues.get(ordinal as usize).ok_or(Error::INVALID_CALL)?;
+        if let Some(q) = queue {
+            if q.device().process() != process {
+                return Err(Error::INVALID_CALL);
+            }
+            q.device().check_live().map_err(|_| Error::NOT_AVAILABLE)?;
+        }
+        Ok(queue.clone())
+    }
     pub fn adapter_count(&self) -> u32 {
-        self.0.displays.output_count()
+        self.0.queues.as_ref().map_or_else(
+            || self.0.displays.output_count(),
+            |queues| queues.len() as u32,
+        )
     }
     pub fn adapter_guid(&self, adapter: u32) -> Result<[u8; 16]> {
         self.0
@@ -168,7 +197,13 @@ impl Factory {
             .ok_or(Error::INVALID_CALL)
     }
     pub fn adapter_luid(&self, adapter: u32) -> Result<u64> {
-        if self.version() != Version::D3d9Ex || adapter >= self.adapter_count() {
+        if self.version() != Version::D3d9Ex {
+            return Err(Error::INVALID_CALL);
+        }
+        self.logical_luid(adapter)
+    }
+    pub(super) fn logical_luid(&self, adapter: u32) -> Result<u64> {
+        if adapter >= self.adapter_count() {
             return Err(Error::INVALID_CALL);
         }
         // Attached outputs are append-only in this logical display session.

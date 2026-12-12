@@ -176,6 +176,7 @@ impl Chain {
 }
 
 pub struct Device {
+    pub(super) queue12: Option<crate::direct3d::d3d12::CommandQueue>,
     pub(super) output: crate::directdraw::OutputOwner,
     pub(super) owner: u64,
     pub(super) factory: Factory,
@@ -231,6 +232,7 @@ impl Device {
         fullscreen: Option<super::abi::DisplayModeEx>,
     ) -> Result<Self> {
         let version = factory.version();
+        let queue12 = factory.queue12(creation.adapter, process)?;
         let backend_loss = factory.backend_loss();
         if backend_loss.as_ref().is_some_and(|b| b.is_lost()) {
             return Err(if version == Version::D3d9Ex {
@@ -254,6 +256,7 @@ impl Device {
             .select(mode, version == Version::D3d9Ex)
             .map_err(mode_error)?;
         Ok(Self {
+            queue12,
             output,
             owner,
             factory,
@@ -357,7 +360,12 @@ impl Device {
         self.live()
     }
     fn status(&self) -> DeviceStatus {
-        if self.backend_loss.as_ref().is_some_and(|b| b.is_lost()) {
+        if self.backend_loss.as_ref().is_some_and(|b| b.is_lost())
+            || self
+                .queue12
+                .as_ref()
+                .is_some_and(|queue| queue.device().check_live().is_err())
+        {
             self.output.release();
             if self.version == Version::D3d9Ex {
                 DeviceStatus::Removed

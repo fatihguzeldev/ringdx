@@ -27,6 +27,7 @@ impl ObjectId {
 enum Object {
     Factory(Factory),
     Device(Box<Device>),
+    Device9On12,
     ImplicitChain { _back_buffer: Surface },
     Chain(SwapChain),
     Volume(usize),
@@ -100,7 +101,29 @@ impl Objects {
         Ok(0)
     }
     pub fn query_interface(&mut self, id: ObjectId, iid: &[u8; 16]) -> Result<ObjectId> {
-        self.entry(id)?;
+        let entry = self.entry(id)?;
+        if id.interface == Interface::Device9On12 && *iid != Interface::Device9On12.iid() {
+            let owner = entry.parent.ok_or(NO_INTERFACE)?;
+            return self.query_interface(owner, iid);
+        }
+        if *iid == Interface::Device9On12.iid() {
+            let owner = self.owning_device(id).map_err(|_| NO_INTERFACE)?;
+            if !matches!(
+                id.interface,
+                Interface::Device9 | Interface::Device9Ex | Interface::Device9On12
+            ) || self.device(owner)?.on12_queue().is_err()
+            {
+                return Err(NO_INTERFACE);
+            }
+            return self.add(
+                ObjectId {
+                    interface: Interface::Device9On12,
+                    ..owner
+                },
+                Some(owner),
+                Object::Device9On12,
+            );
+        }
         if !id.interface.recognizes(iid) {
             return Err(NO_INTERFACE);
         }
@@ -136,6 +159,12 @@ impl Objects {
             Object::Factory(f) => Ok(f),
             _ => Err(Error::INVALID_CALL),
         }
+    }
+    pub fn device9_on12(&self, id: ObjectId) -> Result<&Device> {
+        if id.interface != Interface::Device9On12 {
+            return Err(NO_INTERFACE);
+        }
+        self.device(self.owning_device(id)?)
     }
     pub fn device(&self, id: ObjectId) -> Result<&Device> {
         match &self.entry(id)?.object {

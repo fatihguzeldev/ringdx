@@ -5,7 +5,7 @@ use super::{
     state::GroupStates,
 };
 use crate::graphics::{
-    Clear, Renderer,
+    Clear, DeviceLoss, DeviceLossReason, Renderer,
     modern::{BufferMemory, DispatchGroups},
 };
 use std::rc::Rc;
@@ -14,6 +14,7 @@ pub(super) struct Group {
     streams: Vec<Rc<Stream>>,
     tables: Vec<Rc<ComputeBindings>>,
     kind: QueueType,
+    loss: DeviceLoss,
 }
 
 impl Group {
@@ -42,13 +43,27 @@ impl Group {
             streams,
             tables,
             kind,
+            loss: device.dxgi_device().loss().clone(),
         })
     }
 
     pub(super) fn execute(&self, renderer: &mut impl Renderer) -> Result<()> {
         let mut states = GroupStates::default();
         self.visit(|command, bindings| command.validate(&mut states, self.kind, bindings))?;
-        self.visit(|command, bindings| command.encode(renderer, bindings))?;
+        if let Err(error) = self.visit(|command, bindings| command.encode(renderer, bindings)) {
+            // The renderer can have already submitted a prefix. Never replay or expose that
+            // prefix under the previous group's state.
+            let reason = if error == Error::DEVICE_REMOVED {
+                DeviceLossReason::Removed
+            } else {
+                DeviceLossReason::DriverInternal
+            };
+            self.loss.report_reason(reason);
+            return Err(Error::DEVICE_REMOVED);
+        }
+        if self.loss.is_lost() {
+            return Err(Error::DEVICE_REMOVED);
+        }
         states.publish(self.kind);
         Ok(())
     }

@@ -9,6 +9,7 @@ use crate::{
 struct Gpu {
     copies: Vec<(u64, u32, u64, u32, u32)>,
     clears: Vec<[f32; 4]>,
+    fail_after: Option<usize>,
     dispatches: Vec<(u64, u32, u32)>,
 }
 
@@ -39,6 +40,9 @@ impl Renderer for Gpu {
         Ok(())
     }
     fn clear(&mut self, clear: Clear<'_>) -> std::result::Result<(), RenderError> {
+        if self.fail_after == Some(self.clears.len()) {
+            return Err(RenderError::OutOfMemory);
+        }
         self.clears.push(clear.color.unwrap());
         Ok(())
     }
@@ -263,4 +267,30 @@ fn opaque_dispatch_count_uses_one_physical_packet_even_with_65537_records() {
         .unwrap();
     assert_eq!(gpu.dispatches, [(result.memory().id(), 0, 16)]);
     assert!(args.memory().cpu_contents().is_none());
+}
+
+#[test]
+fn an_encoder_failure_after_a_visible_prefix_retires_the_device() {
+    let (mut gpu, device, allocator) = setup();
+    let target = device
+        .create_render_target(1, 1, PixelFormat::Abgr8888, S::PRESENT)
+        .unwrap();
+    let mut list = device.create_command_list(0, &allocator).unwrap();
+    list.transition_texture(&target, S::PRESENT, S::RENDER_TARGET, Transition::Full);
+    list.clear_render_target(&target, [1.; 4]);
+    list.clear_render_target(&target, [0.; 4]);
+    list.close().unwrap();
+    let queue = device
+        .create_command_queue(QueueType::Direct, 0, 0)
+        .unwrap();
+    queue.execute_command_lists(&[&list]).unwrap();
+    gpu.fail_after = Some(1);
+    assert_eq!(device.submit(&mut gpu), Err(Error::DEVICE_REMOVED));
+    assert_eq!(device.check_live(), Err(Error::DEVICE_REMOVED));
+    assert_eq!(
+        device.removal_reason(),
+        Err(dxgi::Error::DRIVER_INTERNAL_ERROR.into())
+    );
+    assert_eq!(gpu.clears, [[1.; 4]]);
+    assert_eq!(target.state(), S::PRESENT);
 }

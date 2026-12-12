@@ -3,7 +3,6 @@ use super::{
     commands::Command, state::GroupStates, texture::Color,
 };
 use crate::{
-    dxgi,
     graphics::{
         Renderer,
         modern::{
@@ -21,7 +20,7 @@ use std::{ops::Range, rc::Rc};
 
 #[derive(Clone)]
 pub struct GraphicsPipeline {
-    device: dxgi::Device,
+    device: super::device::Owner,
     pipeline: Rc<modern::Pipeline>,
 }
 
@@ -105,7 +104,7 @@ impl Device {
             ..pipeline
         };
         Ok(GraphicsPipeline {
-            device: self.dxgi_device().clone(),
+            device: self.owner(),
             pipeline: Rc::new(pipeline),
         })
     }

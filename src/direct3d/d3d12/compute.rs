@@ -3,7 +3,6 @@ use super::{
     commands::Command, state::GroupStates,
 };
 use crate::{
-    dxgi,
     graphics::{
         CountedIndirect, Renderer,
         modern::{BufferMemory, Dispatch, DispatchGroups, StorageView},
@@ -26,7 +25,7 @@ impl From<ShaderError> for Error {
 
 #[derive(Clone)]
 pub struct ComputePipeline {
-    device: dxgi::Device,
+    device: super::device::Owner,
     shader: Rc<ComputeShader>,
     counted: Rc<CountedDispatch>,
 }
@@ -70,7 +69,7 @@ impl Device {
             return Err(Error::UNSUPPORTED);
         }
         Ok(ComputePipeline {
-            device: self.dxgi_device().clone(),
+            device: self.owner(),
             shader: Rc::new(shader),
             counted: Rc::new(CountedDispatch {
                 code: code.into(),

@@ -7,7 +7,11 @@ use std::{
 };
 
 type Key = (u64, u64);
-type Registry = RefCell<HashMap<Key, Weak<State>>>;
+struct Entry {
+    state: Weak<State>,
+    queues: Rc<Scheduler>,
+}
+type Registry = RefCell<HashMap<Key, Entry>>;
 
 /// One host graphics worker serializes creation for all its guest processes.
 #[derive(Clone, Default)]
@@ -15,21 +19,33 @@ pub struct Devices(Rc<Registry>);
 
 struct State {
     registry: Weak<Registry>,
-    queues: Scheduler,
     next_address: Cell<u64>,
     device: dxgi::Device,
     limits: crate::graphics::DeviceLimits,
 }
 
 #[derive(Clone)]
-pub struct Device(Rc<State>);
+pub struct Device(Rc<State>, Rc<Scheduler>);
+
+// The worker owns pending queues. Lanes and children retain the identity and
+// address space, but never point back to the scheduler or worker by a strong edge.
+#[derive(Clone)]
+pub(super) struct Owner(Rc<State>);
+
+impl std::ops::Deref for Owner {
+    type Target = dxgi::Device;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0.device
+    }
+}
 
 impl Drop for State {
     fn drop(&mut self) {
         if let Some(registry) = self.registry.upgrade() {
-            registry
-                .borrow_mut()
-                .remove(&(self.device.process(), self.device.adapter().desc().luid));
+            let key = (self.device.process(), self.device.adapter().desc().luid);
+            let entry = registry.borrow_mut().remove(&key);
+            drop(entry);
         }
     }
 }
@@ -51,31 +67,41 @@ impl Devices {
         let device = dxgi::Device::new(adapter, renderer);
         device.check_live()?;
         let mut entries = self.0.borrow_mut();
-        if let Some(existing) = entries.get(&key).and_then(Weak::upgrade) {
+        if let Some(entry) = entries.get(&key)
+            && let Some(state) = entry.state.upgrade()
+        {
+            let existing = Device(state, entry.queues.clone());
             drop(entries);
-            existing.device.check_backend(device.backend())?;
+            existing.check_live()?;
+            existing.dxgi_device().check_backend(device.backend())?;
             // Live registries own separate removal generations and budget ledgers.
             // A fixed factory has only the process-local LUID as its adapter key.
-            let original = existing.device.adapter();
+            let original = existing.dxgi_device().adapter();
             let candidate = device.adapter();
             if (original.parent().registry().is_some() || candidate.parent().registry().is_some())
                 && !original.same_identity(candidate)
             {
                 return Err(Error::INVALID_CALL);
             }
-            return Ok(Device(existing));
+            return Ok(existing);
         }
         device.set_process(process);
         entries.try_reserve(1).map_err(|_| Error::OUT_OF_MEMORY)?;
         let state = Rc::new(State {
             registry: Rc::downgrade(&self.0),
-            queues: Scheduler::default(),
             next_address: Cell::new(65536),
             device,
             limits,
         });
-        entries.insert(key, Rc::downgrade(&state));
-        Ok(Device(state))
+        let queues = Rc::new(Scheduler::default());
+        entries.insert(
+            key,
+            Entry {
+                state: Rc::downgrade(&state),
+                queues: queues.clone(),
+            },
+        );
+        Ok(Device(state, queues))
     }
 }
 
@@ -91,13 +117,16 @@ impl Device {
     }
     pub fn check_live(&self) -> Result<()> {
         if let Err(e) = self.0.device.check_live() {
-            self.0.queues.cancel();
+            self.1.cancel();
             return Err(e.into());
         }
         Ok(())
     }
     pub(super) fn queues(&self) -> &Scheduler {
-        &self.0.queues
+        &self.1
+    }
+    pub(super) fn owner(&self) -> Owner {
+        Owner(self.0.clone())
     }
     pub fn removal_reason(&self) -> Result<()> {
         self.0.device.removal_reason().map_err(Into::into)
@@ -183,6 +212,69 @@ pub(super) mod tests {
         drop(alias);
         assert!(devices.0.borrow().is_empty());
         devices.create(11, adapter(), &next).unwrap();
+    }
+
+    #[test]
+    fn surviving_children_keep_the_device_and_accepted_work_until_submission() {
+        use super::super::{HeapType, QueueType, ResourceState, Transition};
+        let devices = Devices::default();
+        let gpu = &mut Gpu::default();
+        let adapter = dxgi::Factory::new(vec![dxgi::AdapterDesc::new(8)])
+            .unwrap()
+            .enum_adapter(0)
+            .unwrap();
+        let create = |gpu: &Gpu| devices.create(1, adapter.clone(), gpu).unwrap();
+        let first = create(gpu);
+        let buffer = first
+            .create_buffer(HeapType::Default, 4, ResourceState::COMMON)
+            .unwrap();
+        let queues = Rc::downgrade(&first.1);
+        let queue = first.create_command_queue(QueueType::Direct, 0, 0).unwrap();
+        let allocator = first.create_command_allocator(QueueType::Direct).unwrap();
+        let mut list = first.create_command_list(0, &allocator).unwrap();
+        list.transition_buffer(
+            &buffer,
+            ResourceState::COMMON,
+            ResourceState::COPY_DEST,
+            Transition::Full,
+        );
+        list.close().unwrap();
+        queue.execute_command_lists(&[&list]).unwrap();
+        drop((allocator, list, queue, first));
+
+        let second = create(gpu);
+        assert!(second.dxgi_device().same_device(buffer.device()));
+        assert!(second.reserve_gpu_address(4).unwrap() > buffer.gpu_virtual_address());
+        assert!(second.has_pending_work());
+        second.submit(gpu).unwrap();
+        assert!(!second.has_pending_work());
+        drop(second);
+        assert!(create(gpu).dxgi_device().same_device(buffer.device()));
+        drop(buffer);
+        assert!(devices.0.borrow().is_empty());
+        assert!(queues.upgrade().is_none());
+    }
+
+    #[test]
+    fn dropping_the_worker_releases_an_unresolved_queue() {
+        use super::super::QueueType;
+        let devices = Devices::default();
+        let gpu = Gpu::default();
+        let adapter = dxgi::Factory::new(vec![dxgi::AdapterDesc::new(8)])
+            .unwrap()
+            .enum_adapter(0)
+            .unwrap();
+        let device = devices.create(1, adapter, &gpu).unwrap();
+        let queues = Rc::downgrade(&device.1);
+        let queue = device
+            .create_command_queue(QueueType::Direct, 0, 0)
+            .unwrap();
+        let fence = device.create_fence(0, 0).unwrap();
+        queue.wait(&fence, 1).unwrap();
+        drop((queue, fence, device));
+        assert!(queues.upgrade().is_some());
+        drop(devices);
+        assert!(queues.upgrade().is_none());
     }
 
     #[test]

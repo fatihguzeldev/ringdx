@@ -2,10 +2,7 @@ use super::{
     Buffer, CommandList, Device, Error, HeapType, QueueType, ResourceState as S, Result,
     commands::Command, state::GroupStates,
 };
-use crate::{
-    dxgi,
-    graphics::{CountedIndirect, Renderer, modern::BufferMemory},
-};
+use crate::graphics::{CountedIndirect, Renderer, modern::BufferMemory};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum IndirectOperation {
@@ -33,7 +30,7 @@ impl IndirectOperation {
 
 #[derive(Clone)]
 pub struct CommandSignature {
-    device: dxgi::Device,
+    device: super::device::Owner,
     operation: IndirectOperation,
     stride: u32,
 }
@@ -50,7 +47,7 @@ impl Device {
             return Err(Error::INVALID_ARGUMENT);
         }
         Ok(CommandSignature {
-            device: self.dxgi_device().clone(),
+            device: self.owner(),
             operation,
             stride,
         })

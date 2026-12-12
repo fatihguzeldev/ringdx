@@ -9,7 +9,7 @@ use crate::{
 use std::rc::Rc;
 
 pub(super) struct Color {
-    pub device: dxgi::Device,
+    pub device: super::device::Owner,
     pub image: Image,
     pub tracking: Tracking,
 }
@@ -31,7 +31,7 @@ impl Device {
         let state = buffer.d3d12_state().ok_or(Error::INVALID_ARGUMENT)?;
         Ok(Texture {
             color: Rc::new(Color {
-                device: buffer.device().clone(),
+                device: self.owner(),
                 image: buffer.image().clone(),
                 tracking: Tracking::back_buffer(state),
             }),
@@ -62,7 +62,7 @@ impl Device {
         image.set_charge(Some(charge));
         Ok(Texture {
             color: Rc::new(Color {
-                device: self.dxgi_device().clone(),
+                device: self.owner(),
                 image,
                 tracking,
             }),

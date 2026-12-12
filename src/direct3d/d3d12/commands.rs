@@ -9,7 +9,7 @@ use std::{
 };
 
 struct Allocator {
-    device: dxgi::Device,
+    device: super::device::Owner,
     kind: QueueType,
     recording: Cell<bool>,
     generation: Cell<u64>,
@@ -23,7 +23,7 @@ impl Device {
     pub fn create_command_allocator(&self, kind: QueueType) -> Result<CommandAllocator> {
         self.check_live()?;
         Ok(CommandAllocator(Rc::new(Allocator {
-            device: self.dxgi_device().clone(),
+            device: self.owner(),
             kind,
             recording: Cell::new(false),
             generation: Cell::new(0),

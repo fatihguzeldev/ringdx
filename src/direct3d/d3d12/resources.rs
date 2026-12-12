@@ -32,7 +32,7 @@ impl HeapType {
 }
 
 struct Allocation {
-    device: dxgi::Device,
+    device: super::device::Owner,
     kind: HeapType,
     memory: BufferMemory,
     address: u64,
@@ -87,7 +87,7 @@ impl Device {
         if u64::from(size).next_multiple_of(4) > self.buffer_limit() {
             return Err(Error::OUT_OF_MEMORY);
         }
-        let device = self.dxgi_device().clone();
+        let device = self.owner();
         let charge = device
             .adapter()
             .charge(self.process(), u64::from(size).next_multiple_of(4))?;

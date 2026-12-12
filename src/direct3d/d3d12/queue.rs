@@ -18,6 +18,7 @@ pub struct CommandQueue {
 }
 
 struct Lane {
+    _owner: super::device::Owner,
     id: u64,
     kind: QueueType,
     priority: i32,
@@ -92,6 +93,7 @@ impl Device {
         Ok(CommandQueue {
             device: self.clone(),
             lane: Rc::new(Lane {
+                _owner: self.owner(),
                 id: self.queues().next_ticket()?,
                 kind,
                 priority,

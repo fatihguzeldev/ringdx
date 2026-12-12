@@ -230,6 +230,7 @@ impl Probe {
         done11.wait(17).map_err(js)?.wait().await.map_err(js)?;
 
         ctx.wait(&gate11, 5).map_err(js)?;
+        ctx.wait(&gate11, 4).map_err(js)?;
         queue.signal(&done, 23).map_err(js)?;
         native.submit(renderer).map_err(js)?;
         renderer.wait().await.map_err(js)?;
@@ -237,6 +238,7 @@ impl Probe {
             return Err(js("native signal passed an 11On12 wait"));
         }
         gate.signal(5).map_err(js)?;
+        ctx.wait_ready().await.map_err(js)?;
         native.submit(renderer).map_err(js)?;
         done.wait(23).map_err(js)?.wait().await.map_err(js)?;
         Ok(())

@@ -10,6 +10,7 @@ mod indirect;
 pub(crate) mod interop;
 mod queue;
 mod resources;
+pub(crate) mod root;
 mod state;
 mod texture;
 

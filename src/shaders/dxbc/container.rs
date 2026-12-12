@@ -116,7 +116,12 @@ pub(super) struct Parts<'a> {
     input: Option<TaggedChunk<'a>>,
     output: Option<TaggedChunk<'a>>,
     patch: Option<TaggedChunk<'a>>,
+    root: Option<TaggedChunk<'a>>,
     interfaces: Option<TaggedChunk<'a>>,
+}
+
+pub(crate) fn root_signature(bytes: &[u8]) -> Result<Option<&[u8]>, ShaderError> {
+    Ok(Parts::parse(bytes)?.root.map(|(part, _)| part.bytes))
 }
 
 impl<'a> Container<'a> {
@@ -197,6 +202,7 @@ impl<'a> Parts<'a> {
                 b"OSGN" | b"OSG5" | b"OSG1" => &mut parsed.output,
                 b"PCSG" => &mut parsed.patch,
                 b"IFCE" => &mut parsed.interfaces,
+                b"RTS0" => &mut parsed.root,
                 _ => continue,
             };
             if entry.replace((part, tag)).is_some() {

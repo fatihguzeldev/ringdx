@@ -12,6 +12,9 @@ use std::{
 #[path = "tests_d3d10.rs"]
 mod d3d10;
 
+#[path = "tests_d3d12.rs"]
+mod explicit;
+
 #[path = "tests_revision1.rs"]
 mod revision1;
 

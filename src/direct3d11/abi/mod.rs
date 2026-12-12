@@ -16,6 +16,7 @@ mod class_linkage;
 mod core_adapter;
 mod creation;
 mod d3d10;
+mod d3d12;
 mod dxgi_12_present;
 mod dxgi_13;
 mod dxgi_13_decode;
@@ -303,6 +304,7 @@ pub trait Host {
 
 #[derive(Clone)]
 enum Object {
+    D3d12(d3d12::Object),
     CoreFactory(crate::dxcore::Factory),
     CoreList(crate::dxcore::AdapterList),
     CoreAdapter(crate::dxcore::Adapter),
@@ -365,6 +367,7 @@ impl IdentityRecord {
 impl Object {
     fn primary(&self) -> Interface {
         match self {
+            Self::D3d12(object) => object.primary(),
             Self::CoreFactory(_) => Interface::DxCoreFactory1,
             Self::CoreList(_) => Interface::DxCoreList,
             Self::CoreAdapter(_) => Interface::DxCoreAdapter1,
@@ -505,6 +508,7 @@ impl Object {
     fn identity(&self) -> (Identity, Option<WeakNative>) {
         let interface = self.primary();
         let (ordinal, owner) = match self {
+            Self::D3d12(object) => object.native_owner(),
             Self::CoreFactory(value) => (0, value.weak_native()),
             Self::CoreList(value) => (0, value.weak_native()),
             Self::CoreAdapter(value) => (0, value.dxgi_adapter().weak_identity()),
@@ -619,6 +623,7 @@ pub struct Process {
     dxgi_shared_handles:
         HashMap<crate::direct3d::programmed::SharedToken, super::SharedResourceHandle>,
     fences: revision4::SharedFences,
+    explicit: d3d12::Bindings,
     retirement: frame::Retirement,
     process_id: u64,
     capture_mappings: HashMap<u64, u64>,
@@ -651,6 +656,7 @@ impl Process {
             dxgi_dcs: HashMap::new(),
             dxgi_shared_handles: HashMap::new(),
             fences: Default::default(),
+            explicit: Default::default(),
             retirement: Default::default(),
             process_id: LAST_PROCESS.fetch_add(1, Ordering::Relaxed),
             capture_mappings: HashMap::new(),

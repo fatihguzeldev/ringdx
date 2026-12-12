@@ -25,6 +25,12 @@ impl Operation {
             interface
         };
         match (interface, slot) {
+            (interface, slot) if interface.derives(Interface::Object12) => match slot {
+                3 => Some(Self::Get),
+                4 => Some(Self::Set),
+                5 => Some(Self::SetInterface),
+                _ => None,
+            },
             (Interface::Device, 34) => Some(Self::Get),
             (Interface::Device, 35) => Some(Self::Set),
             (Interface::Device, 36) => Some(Self::SetInterface),

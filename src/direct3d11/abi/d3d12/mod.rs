@@ -1,0 +1,320 @@
+//! ABI conversion shares the process COM table with DXGI and D3D11. The explicit
+//! device owns ordering, resource state and the process-local GPU address space.
+use super::{
+    Error, Host, Interface, NO_INTERFACE, Object as Public, Process, Result, WeakNative,
+    memory::{self, Arguments},
+};
+use crate::{
+    direct3d::d3d12 as api,
+    graphics::{Renderer, fence::FenceToken},
+};
+use std::rc::Rc;
+
+#[derive(Default)]
+pub(super) struct Bindings {
+    devices: api::Devices,
+}
+
+impl From<api::Error> for Error {
+    fn from(error: api::Error) -> Self {
+        Self(error.0)
+    }
+}
+
+#[derive(Clone)]
+pub(super) enum Object {
+    Device(api::Device),
+    Queue(api::CommandQueue),
+    Fence(Rc<api::Fence>),
+    Buffer(api::Buffer),
+    Texture(api::Texture),
+}
+
+impl Object {
+    pub(super) fn primary(&self) -> Interface {
+        match self {
+            Self::Device(_) => Interface::Device12_1,
+            Self::Queue(_) => Interface::CommandQueue12,
+            Self::Fence(_) => Interface::Fence12_1,
+            Self::Texture(_) | Self::Buffer(_) => Interface::Resource12,
+        }
+    }
+
+    pub(super) fn native_owner(&self) -> (usize, WeakNative) {
+        match self {
+            Self::Device(d) => (0, d.weak_native()),
+            Self::Queue(q) => (0, q.weak_native()),
+            Self::Fence(f) => (0, super::weak_native(f)),
+            Self::Buffer(b) => (0, b.weak_native()),
+            Self::Texture(t) => t.native_owner(),
+        }
+    }
+
+    fn parent(&self, devices: &api::Devices) -> Result<api::Device> {
+        Ok(match self {
+            Self::Device(d) => d.clone(),
+            Self::Queue(q) => q.device().clone(),
+            Self::Fence(f) => f.device().clone(),
+            Self::Buffer(b) => devices.bound(b.device())?,
+            Self::Texture(t) => devices.bound(t.dxgi_device())?,
+        })
+    }
+}
+
+fn kind(value: u32) -> Result<api::QueueType> {
+    Ok(match value {
+        0 => api::QueueType::Direct,
+        1 => api::QueueType::Bundle,
+        2 => api::QueueType::Compute,
+        3 => api::QueueType::Copy,
+        4..=6 => return Err(Error::UNSUPPORTED),
+        _ => return Err(Error::INVALID_ARGUMENT),
+    })
+}
+
+fn kind_id(kind: api::QueueType) -> u32 {
+    match kind {
+        api::QueueType::Direct => 0,
+        api::QueueType::Bundle => 1,
+        api::QueueType::Compute => 2,
+        api::QueueType::Copy => 3,
+    }
+}
+
+impl Process {
+    /// Supply a pre-bound explicit device to an interop caller. This path does
+    /// not select or claim a public hardware feature level.
+    pub fn bind_d3d12_device(
+        &mut self,
+        host: &mut impl Host,
+        renderer: &impl Renderer,
+        adapter: u32,
+        output: u64,
+    ) -> Result<()> {
+        memory::validate_output(host, output, memory::pointer_bytes(host))?;
+        let native = self.factory.enum_adapter(adapter)?;
+        let device = self
+            .explicit
+            .devices
+            .create(self.process_id, native, renderer)?;
+        self.output(
+            host,
+            output,
+            Public::D3d12(Object::Device(device)),
+            Interface::Device12,
+        )
+    }
+
+    pub(super) fn d3d12_create_device(
+        &mut self,
+        host: &mut impl Host,
+        renderer: &impl Renderer,
+        [adapter, minimum, iid, output]: [u64; 4],
+    ) -> Result<u64> {
+        let adapter = if adapter == 0 {
+            self.factory.enum_adapter(0)?
+        } else {
+            let Public::Adapter(adapter) = self.get(host, adapter, Interface::DxgiAdapter)? else {
+                return Err(Error::INVALID_ARGUMENT);
+            };
+            adapter
+        };
+        adapter.check_live()?;
+        let minimum = minimum as u32;
+        if !matches!(minimum, 0xb000 | 0xb100 | 0xc000 | 0xc100 | 0xc200) {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        let interface = memory::iid(host, iid)?;
+        if !Interface::Device12_1.derives(interface) {
+            return Err(NO_INTERFACE);
+        }
+        if output != 0 {
+            memory::validate_output(host, output, memory::pointer_bytes(host))?;
+        }
+        if api::Device::qualified_feature_level(renderer).is_none_or(|level| level < minimum) {
+            return Err(Error::UNSUPPORTED);
+        }
+        if output == 0 {
+            return Ok(1);
+        }
+        let device = self
+            .explicit
+            .devices
+            .create(self.process_id, adapter, renderer)?;
+        self.output(
+            host,
+            output,
+            Public::D3d12(Object::Device(device)),
+            interface,
+        )?;
+        Ok(0)
+    }
+
+    fn explicit_object(&self, host: &impl Host, ptr: u64, iid: Interface) -> Result<Object> {
+        let Public::D3d12(obj) = self.get(host, ptr, iid)? else {
+            return Err(Error::INVALID_ARGUMENT);
+        };
+        Ok(obj)
+    }
+
+    fn publish12(
+        &mut self,
+        host: &mut impl Host,
+        iid: u64,
+        output: u64,
+        obj: Object,
+    ) -> Result<u64> {
+        let interface = memory::iid(host, iid)?;
+        if !obj.primary().derives(interface) {
+            return Err(NO_INTERFACE);
+        }
+        if output == 0 {
+            return Ok(1);
+        }
+        self.output(host, output, Public::D3d12(obj), interface)?;
+        Ok(0)
+    }
+
+    pub(super) async fn explicit_call(
+        &mut self,
+        host: &mut impl Host,
+        renderer: &mut impl Renderer,
+        object: Object,
+        slot: u32,
+        args: Arguments<'_>,
+    ) -> Result<u64> {
+        let signature = object.primary().signature(slot).ok_or(NO_INTERFACE)?;
+        args.count(usize::from(signature.args) - 1)?;
+        if slot == 7 && !matches!(object, Object::Device(_)) {
+            let parent = object.parent(&self.explicit.devices)?;
+            if args[1] == 0 {
+                return Err(super::POINTER);
+            }
+            return self.publish12(host, args[0], args[1], Object::Device(parent));
+        }
+        match object {
+            Object::Device(device) => self.device12(host, device, slot, args),
+            Object::Queue(queue) => self.queue12(host, renderer, queue, slot, args),
+            Object::Fence(fence) => match slot {
+                8 => Ok(fence.completed_value()),
+                9 => {
+                    if args[1] == 0 {
+                        fence.wait(args[0])?.wait().await?;
+                    } else {
+                        fence.set_event_on_completion(
+                            args[0],
+                            host.dxgi_retain_queue_event(args[1])?,
+                        )?;
+                    }
+                    Ok(0)
+                }
+                10 => {
+                    fence.signal(args[0])?;
+                    Ok(0)
+                }
+                11 => Ok(fence.flags().into()),
+                _ => Err(Error::UNSUPPORTED),
+            },
+            _ => Err(Error::UNSUPPORTED),
+        }
+    }
+
+    fn device12(
+        &mut self,
+        host: &mut impl Host,
+        d: api::Device,
+        slot: u32,
+        args: Arguments<'_>,
+    ) -> Result<u64> {
+        match slot {
+            7 => Ok(d.node_count().into()),
+            8 => {
+                let desc = memory::read::<16>(host, args[0])?;
+                if memory::at_u32(&desc, 8) != 0 {
+                    return Err(Error::UNSUPPORTED);
+                }
+                let q = d.create_command_queue(
+                    kind(memory::at_u32(&desc, 0))?,
+                    memory::at_u32(&desc, 4) as i32,
+                    memory::at_u32(&desc, 12),
+                )?;
+                self.publish12(host, args[1], args[2], Object::Queue(q))
+            }
+            31 => {
+                if args[1] != 0 || args[3] != 0 {
+                    return Err(Error::UNSUPPORTED);
+                }
+                let Object::Fence(f) = self.explicit_object(host, args[0], Interface::Fence12)?
+                else {
+                    return Err(Error::INVALID_ARGUMENT);
+                };
+                if !f.device().same_object(&d) {
+                    return Err(Error::INVALID_ARGUMENT);
+                }
+                let size = memory::pointer_bytes(host);
+                memory::validate_output(host, args[4], size)?;
+                self.fences
+                    .handles
+                    .try_reserve(1)
+                    .map_err(|_| Error::OUT_OF_MEMORY)?;
+                let handle = f.create_shared_handle(self.fence_broker(), args.u32(2))?;
+                let token = handle.token();
+                memory::bytes(host, args[4], &token.0.to_le_bytes()[..size])?;
+                self.fences.handles.insert(token, handle);
+                Ok(0)
+            }
+            32 => {
+                let f = d.open_shared_fence(self.fence_broker(), FenceToken(args[0]))?;
+                self.publish12(host, args[1], args[2], Object::Fence(Rc::new(f)))
+            }
+            36 => {
+                let f = d.create_fence(args[0], args.u32(1))?;
+                self.publish12(host, args[2], args[3], Object::Fence(Rc::new(f)))
+            }
+            37 => d.removal_reason().map(|()| 0).map_err(Into::into),
+            43 => {
+                memory::bytes(
+                    host,
+                    args[0],
+                    &d.dxgi_device().adapter().desc().luid.to_le_bytes(),
+                )?;
+                Ok(args[0])
+            }
+            _ => Err(Error::UNSUPPORTED),
+        }
+    }
+
+    fn queue12(
+        &self,
+        host: &mut impl Host,
+        renderer: &mut impl Renderer,
+        q: api::CommandQueue,
+        slot: u32,
+        args: Arguments<'_>,
+    ) -> Result<u64> {
+        match slot {
+            14 | 15 => {
+                let Object::Fence(f) = self.explicit_object(host, args[0], Interface::Fence12)?
+                else {
+                    return Err(Error::INVALID_ARGUMENT);
+                };
+                if slot == 14 {
+                    q.signal(&f, args[1])?;
+                } else {
+                    q.wait(&f, args[1])?;
+                }
+                q.device().submit(renderer)?;
+                Ok(0)
+            }
+            18 => {
+                let mut desc = [0; 16];
+                desc[..4].copy_from_slice(&kind_id(q.kind()).to_le_bytes());
+                desc[4..8].copy_from_slice(&q.priority().to_le_bytes());
+                desc[12..].copy_from_slice(&q.node_mask().to_le_bytes());
+                memory::bytes(host, args[0], &desc)?;
+                Ok(args[0])
+            }
+            _ => Err(Error::UNSUPPORTED),
+        }
+    }
+}

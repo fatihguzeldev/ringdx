@@ -51,6 +51,18 @@ impl Drop for State {
 }
 
 impl Devices {
+    pub(crate) fn bound(&self, native: &dxgi::Device) -> Result<Device> {
+        let entries = self.0.borrow();
+        let entry = entries
+            .get(&(native.process(), native.adapter().desc().luid))
+            .ok_or(Error::INVALID_ARGUMENT)?;
+        let state = entry.state.upgrade().ok_or(Error::DEVICE_REMOVED)?;
+        if !state.device.same_device(native) {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        Ok(Device(state, entry.queues.clone()))
+    }
+
     /// Bind an initialized renderer. This does not advertise any unqualified feature level.
     pub fn create(
         &self,

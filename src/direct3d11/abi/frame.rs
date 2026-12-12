@@ -297,6 +297,7 @@ pub enum Export {
     D3D10CreateDeviceAndSwapChain,
     D3D10CreateDevice1,
     D3D10CreateDeviceAndSwapChain1,
+    D3D12CreateDevice,
     D3D11CreateDevice,
     D3D11CreateDeviceAndSwapChain,
     DxCoreCreateAdapterFactory,
@@ -547,15 +548,18 @@ impl Process {
         let address = frame.receiver(host)?;
         memory::span(host, address, memory::pointer_bytes(host))?;
         let reference = host.interface(address)?;
-        let super::Object::Fence(fence) = self.object(reference)? else {
-            return Err(super::NO_INTERFACE);
-        };
         let call = MethodFrame::read(host, address, reference, 9, frame)?;
         if call.words[2] != 0 {
             return Err(Error::INVALID_ARGUMENT);
         }
         Ok(FenceWaitFrame {
-            wait: fence.wait(call.words[1]),
+            wait: match self.object(reference)? {
+                super::Object::Fence(fence) => fence.wait(call.words[1]),
+                super::Object::D3d12(super::d3d12::Object::Fence(fence)) => {
+                    fence.wait(call.words[1]).map_err(Into::into)
+                }
+                _ => return Err(super::NO_INTERFACE),
+            },
             retired: self.retirement.done.clone(),
             frame,
             signature: call.signature,
@@ -691,6 +695,7 @@ impl Process {
             Export::D3D10CreateDeviceAndSwapChain => 8,
             Export::D3D10CreateDevice1 => 7,
             Export::D3D10CreateDeviceAndSwapChain1 => 9,
+            Export::D3D12CreateDevice => 4,
             Export::D3D11CreateDevice => 10,
             Export::D3D11CreateDeviceAndSwapChain => 12,
             Export::DxCoreCreateAdapterFactory
@@ -720,6 +725,9 @@ impl Process {
                     ),
                 )
                 .await
+            }
+            Export::D3D12CreateDevice => {
+                self.d3d12_create_device(host, renderer, words[..4].try_into().unwrap())
             }
             Export::D3D11CreateDevice => self
                 .d3d11_create_device(host, renderer, words[..10].try_into().unwrap())

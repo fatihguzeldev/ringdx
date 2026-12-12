@@ -15,7 +15,7 @@ use std::collections::HashMap;
 #[derive(Default)]
 pub(super) struct SharedFences {
     broker: FenceBroker,
-    handles: HashMap<FenceToken, FenceHandle>,
+    pub(super) handles: HashMap<FenceToken, FenceHandle>,
 }
 
 impl Process {

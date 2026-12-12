@@ -79,6 +79,10 @@ impl Texture {
         }
     }
 
+    pub(crate) fn dxgi_device(&self) -> &dxgi::Device {
+        &self.color.device
+    }
+
     pub fn format(&self) -> PixelFormat {
         self.color.image.format()
     }

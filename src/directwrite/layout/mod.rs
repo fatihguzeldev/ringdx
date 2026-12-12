@@ -80,6 +80,20 @@ pub struct TextFormat {
     pub number_substitution: NumberSubstitution,
 }
 impl TextFormat {
+    fn validate_bounds(&self, width: f32, height: f32) -> Result<()> {
+        self.style.validate()?;
+        if ![width, height]
+            .into_iter()
+            .all(|d| d.is_finite() && d >= 0.)
+            || !self.tab_stop.is_finite()
+            || self.tab_stop <= 0.
+            || self.trimming.is_some_and(|s| !s.sign().valid())
+        {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        Ok(())
+    }
+
     pub fn new(face: FontFace, em_size: f32, locale: &str) -> Result<Self> {
         let style = TextStyle {
             face,
@@ -195,16 +209,7 @@ impl TextLayout {
         width: f32,
         height: f32,
     ) -> Result<Self> {
-        format.style.validate()?;
-        if ![width, height]
-            .into_iter()
-            .all(|d| d.is_finite() && d >= 0.)
-            || !format.tab_stop.is_finite()
-            || format.tab_stop <= 0.
-            || format.trimming.is_some_and(|s| !s.sign().valid())
-        {
-            return Err(Error::INVALID_ARGUMENT);
-        }
+        format.validate_bounds(width, height)?;
         let mut layout = Self {
             analyzer,
             text: text.into(),
@@ -266,7 +271,7 @@ impl TextLayout {
         let style = Rc::new(style);
         self.edit_style(range, |_| style.clone())
     }
-    fn edit_style(
+    pub(crate) fn edit_style(
         &mut self,
         range: Range<usize>,
         mut edit: impl FnMut(&TextStyle) -> Rc<TextStyle>,
@@ -325,7 +330,45 @@ impl TextLayout {
         *self = next;
         Ok(())
     }
-    pub fn draw(&self, origin: [f32; 2], renderer: &mut impl TextRenderer) -> Result<()> {
+    pub fn max_bidi_depth(&self) -> u32 {
+        self.lines
+            .iter()
+            .flat_map(|placed| placed.line.hits.iter())
+            .map(|h| u32::from(h.bidi_level) + 1)
+            .max()
+            .unwrap_or(1)
+    }
+
+    pub fn format(&self) -> &TextFormat {
+        &self.format
+    }
+
+    pub fn bounds(&self) -> [f32; 2] {
+        [self.width, self.height]
+    }
+
+    /// Paragraph-level edits preserve range styling. Publish only after every
+    /// affected paragraph has been successfully reshaped.
+    pub(crate) fn reflow(&mut self, format: &TextFormat, [width, height]: [f32; 2]) -> Result<()> {
+        format.validate_bounds(width, height)?;
+        let mut next = self.clone();
+        next.width = width;
+        next.height = height;
+        next.format = format.clone();
+        for i in 0..next.paragraphs.len() {
+            let range = next.paragraphs[i].range.clone();
+            next.paragraphs[i] = Rc::new(next.prepare(range)?);
+        }
+        next.position();
+        *self = next;
+        Ok(())
+    }
+
+    pub fn draw(
+        &self,
+        origin: [f32; 2],
+        renderer: &mut (impl TextRenderer + ?Sized),
+    ) -> Result<()> {
         if !origin.into_iter().all(f32::is_finite) {
             return Err(Error::INVALID_ARGUMENT);
         }

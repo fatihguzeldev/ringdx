@@ -295,3 +295,25 @@ fn one_inline_object_replaces_the_entire_assigned_utf16_range() {
     assert_eq!(hit.range, 1..6);
     assert_eq!(hit.width, SIGN.width);
 }
+
+#[test]
+fn paragraph_reflow_keeps_range_styles_and_preserves_old_results_on_failure() {
+    let (factory, mut format) = setup();
+    let mut layout = factory
+        .text_layout(&utf16("word word word"), &format, 500., 500.)
+        .unwrap();
+    let mut emphasis = format.style.clone();
+    emphasis.underline = true;
+    layout.set_style(1..4, emphasis).unwrap();
+    let original = layout.metrics();
+    assert_eq!(
+        layout.reflow(&format, [f32::NAN, 200.]),
+        Err(Error::INVALID_ARGUMENT)
+    );
+    assert_eq!(layout.metrics(), original);
+    format.wrapping = Wrapping::Character;
+    layout.reflow(&format, [25., 200.]).unwrap();
+    assert!(layout.metrics().line_count > 1);
+    assert!(layout.style_at(1).unwrap().0.underline);
+    assert!(!layout.style_at(4).unwrap().0.underline);
+}

@@ -210,3 +210,83 @@ fn guest_layout_passes_utf16_runs_checks_ranges_and_publishes_complete_metrics()
         );
     }
 }
+
+#[derive(Default)]
+struct OverlayBackend(Vec<crate::graphics::overlay::Quad>);
+impl Renderer for OverlayBackend {
+    fn clear(&mut self, _: Clear<'_>) -> std::result::Result<(), RenderError> {
+        unreachable!()
+    }
+    fn draw(&mut self, _: Draw<'_>) -> std::result::Result<(), RenderError> {
+        unreachable!()
+    }
+    fn overlay(
+        &mut self,
+        frame: &crate::graphics::overlay::Overlay,
+    ) -> std::result::Result<(), RenderError> {
+        self.0.extend_from_slice(&frame.quads);
+        Ok(())
+    }
+}
+
+#[test]
+fn guest_device_context_maps_bitmap_aliases_snapshots_brush_and_retires_with_tags() {
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let mut h = Guest::new(width);
+        let mut gpu = OverlayBackend::default();
+        let factory = factory();
+        let mut p = Process::new(factory.clone());
+        let out = h.base + 64;
+        let device = Device::new(factory.enum_adapter(0).unwrap(), &gpu);
+        p.output(&mut h, out, Object::Device(device), Interface::DxgiDevice)
+            .unwrap();
+        let dxgi = memory::pointer(&h, out).unwrap();
+        let create = frame(&mut h, 512, &[dxgi, 0, out], None);
+        let result =
+            ready(p.invoke_export(&mut h, &mut gpu, Export::D2D1CreateDevice, create)).unwrap();
+        assert_eq!(result.value, ReturnValue::HResult(0));
+        let device = memory::pointer(&h, out).unwrap();
+        macro_rules! call {
+            ($o:expr,$s:expr,$a:expr) => {
+                ready(p.invoke(&mut h, &mut gpu, $o, $s, $a))
+            };
+        }
+        call!(device, 4, &[0, out]).unwrap();
+        let ctx = memory::pointer(&h, out).unwrap();
+        let props = h.store(
+            192,
+            [87u32, 1, 0, 0, 1, 0, 0, 0]
+                .map(u32::to_le_bytes)
+                .as_flattened(),
+        );
+        call!(ctx, 57, &[16 | 12u64 << 32, 0, 0, props, out]).unwrap();
+        let bitmap = memory::pointer(&h, out).unwrap();
+        call!(ctx, 74, &[bitmap]).unwrap();
+        call!(ctx, 75, &[out]).unwrap();
+        assert_eq!(
+            h.interface(bitmap).unwrap(),
+            h.interface(memory::pointer(&h, out).unwrap()).unwrap()
+        );
+        let color = h.store(256, [1f32, 0., 0., 1.].map(f32::to_le_bytes).as_flattened());
+        let rect = h.store(288, [1f32, 1., 7., 8.].map(f32::to_le_bytes).as_flattened());
+        call!(ctx, 8, &[color, 0, out]).unwrap();
+        let brush = memory::pointer(&h, out).unwrap();
+        call!(ctx, 48, &[]).unwrap();
+        call!(ctx, 17, &[rect, brush]).unwrap();
+        call!(brush, 4, &[u64::from(0.5f32.to_bits())]).unwrap();
+        call!(ctx, 17, &[rect, brush]).unwrap();
+        call!(ctx, 38, &[u64::MAX, 1 << 53]).unwrap();
+        call!(ctx, 46, &[]).unwrap();
+        assert_eq!(
+            call!(ctx, 49, &[out, out + 8]),
+            Err(crate::direct2d::Error::PUSH_POP_UNBALANCED.into())
+        );
+        assert_eq!(
+            memory::read::<16>(&h, out).unwrap(),
+            [u64::MAX, 1 << 53].map(u64::to_le_bytes).as_flattened()
+        );
+        assert_eq!(gpu.0.len(), 2);
+        assert_eq!(gpu.0[0].color, [1., 0., 0., 1.]);
+        assert_eq!(gpu.0[1].color, [0.5, 0., 0., 0.5]);
+    }
+}

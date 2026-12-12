@@ -227,7 +227,7 @@ impl RenderTarget {
             .transform
             .then(Matrix::scale(self.dpi.map(|x| x / 96.)))
     }
-    pub(super) fn fail(&mut self, error: Error) {
+    pub(crate) fn fail(&mut self, error: Error) {
         self.failure.get_or_insert(DrawError {
             error,
             tags: self.state.tags,

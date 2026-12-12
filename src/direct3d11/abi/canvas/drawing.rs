@@ -1,0 +1,637 @@
+use super::super::{Export, TextureStorage};
+use super::*;
+use crate::graphics::PixelFormat;
+use d2::{
+    AlphaMode, Antialias, Bitmap, Brush, Interpolation, Matrix, PrimitiveBlend, TextAntialias,
+};
+
+pub(super) struct Target {
+    pub device: Rc<Canvas>,
+    pub view: Option<Rc<Canvas>>,
+    pub context: d2::RenderTarget,
+}
+
+fn format(code: u32) -> Result<PixelFormat> {
+    match code {
+        28 => Ok(PixelFormat::Abgr8888),
+        87 => Ok(PixelFormat::Argb8888),
+        _ => Err(d2::Error::UNSUPPORTED_PIXEL_FORMAT.into()),
+    }
+}
+fn pixel_format(bitmap: &Bitmap) -> [u32; 2] {
+    [
+        if bitmap.pixel_format() == PixelFormat::Abgr8888 {
+            28
+        } else {
+            87
+        },
+        if bitmap.alpha_mode() == AlphaMode::Ignore {
+            3
+        } else {
+            1
+        },
+    ]
+}
+fn alpha(code: u32) -> Result<AlphaMode> {
+    match code {
+        0 | 1 => Ok(AlphaMode::Premultiplied),
+        3 => Ok(AlphaMode::Ignore),
+        _ => Err(d2::Error::UNSUPPORTED_PIXEL_FORMAT.into()),
+    }
+}
+fn dpi([x, y]: [u32; 2], fallback: [f32; 2]) -> [f32; 2] {
+    if x == 0 && y == 0 {
+        fallback
+    } else {
+        [f32::from_bits(x), f32::from_bits(y)]
+    }
+}
+fn interpolation(code: u32) -> Result<Interpolation> {
+    match code {
+        0 => Ok(Interpolation::Nearest),
+        1 => Ok(Interpolation::Linear),
+        _ => Err(Error::INVALID_ARGUMENT),
+    }
+}
+fn antialias(code: u32) -> Result<Antialias> {
+    match code {
+        0 => Ok(Antialias::PerPrimitive),
+        1 => Ok(Antialias::Aliased),
+        _ => Err(Error::INVALID_ARGUMENT),
+    }
+}
+fn structure<const N: usize>(host: &mut impl Host, out: u64, fields: [u32; N]) -> Result<u64> {
+    memory::bytes(host, out, fields.map(u32::to_le_bytes).as_flattened())?;
+    Ok(out)
+}
+fn read_pixels(host: &impl Host, addr: u64, pitch: u32, [w, h]: [u32; 2]) -> Result<Vec<u8>> {
+    let row = w.checked_mul(4).ok_or(Error::INVALID_ARGUMENT)?;
+    if row == 0 || h == 0 || pitch < row {
+        return Err(Error::INVALID_ARGUMENT);
+    }
+    let len = (h as usize - 1)
+        .checked_mul(pitch as usize)
+        .and_then(|n| n.checked_add(row as usize))
+        .ok_or(Error::INVALID_ARGUMENT)?;
+    memory::read_vec(host, addr, len)
+}
+
+impl Canvas {
+    fn factory(&self) -> Result<&Rc<Self>> {
+        match self {
+            Self::DrawingDevice { factory, .. }
+            | Self::Bitmap { factory, .. }
+            | Self::Brush { factory, .. } => Ok(factory),
+            _ => Err(Error::INVALID_ARGUMENT),
+        }
+    }
+    fn device(&self) -> Result<&d2::Device> {
+        match self {
+            Self::DrawingDevice { device, .. } => Ok(device),
+            _ => Err(Error::INVALID_ARGUMENT),
+        }
+    }
+    pub(super) fn bitmap(&self) -> Result<&Bitmap> {
+        match self {
+            Self::Bitmap { bitmap, .. } => Ok(bitmap),
+            _ => Err(Error::INVALID_ARGUMENT),
+        }
+    }
+}
+impl Process {
+    fn surface_bitmap(
+        &self,
+        host: &impl Host,
+        surface: u64,
+        device: &Rc<Canvas>,
+        properties: [u32; 4],
+    ) -> Result<Rc<Canvas>> {
+        let Object::Texture2D(texture) = self.get(host, surface, I::DxgiSurface)? else {
+            return Err(Error::INVALID_ARGUMENT);
+        };
+        let [fmt, mode, x, y] = properties;
+        if fmt != 0 && format(fmt)? != texture.format() {
+            return Err(d2::Error::UNSUPPORTED_PIXEL_FORMAT.into());
+        }
+        let TextureStorage::BackBuffer(buffer) = texture.storage else {
+            return Err(Error::UNSUPPORTED);
+        };
+        let bitmap = device
+            .device()?
+            .from_surface(buffer, alpha(mode)?, dpi([x, y], [96.; 2]))?;
+        Ok(Rc::new(Canvas::Bitmap {
+            factory: device.factory()?.clone(),
+            bitmap,
+            options: 1,
+        }))
+    }
+    fn create_context(
+        &mut self,
+        host: &mut impl Host,
+        device: Rc<Canvas>,
+        view: Option<Rc<Canvas>>,
+        out: u64,
+    ) -> Result<u64> {
+        let context = if let Some(view) = &view {
+            device.device()?.create_render_target(view.bitmap()?)?
+        } else {
+            device.device()?.create_device_context()
+        };
+        self.canvas_output(
+            host,
+            out,
+            Canvas::Target(Box::new(RefCell::new(Target {
+                device,
+                view,
+                context,
+            }))),
+        )
+    }
+    pub(in super::super) fn d2d_device(
+        &mut self,
+        host: &mut impl Host,
+        renderer: &impl Renderer,
+        export: Export,
+        source: u64,
+        props: u64,
+        out: u64,
+    ) -> Result<u64> {
+        let [threaded, debug, options] = if props == 0 {
+            [0; 3]
+        } else {
+            words(host, props)?
+        };
+        if threaded > 1 || debug > 3 || options > 1 {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        let kind = if threaded == 0 {
+            d2::FactoryType::SingleThreaded
+        } else {
+            d2::FactoryType::MultiThreaded
+        };
+        let factory = Rc::new(Canvas::Drawing(d2::Factory::new(
+            kind,
+            host.d2d_desktop_dpi()?,
+        )?));
+        self.drawing_device(
+            host,
+            renderer,
+            &factory,
+            source,
+            matches!(export, Export::D2D1CreateDeviceContext).then_some([0; 4]),
+            out,
+        )
+    }
+    pub(super) fn drawing_device(
+        &mut self,
+        host: &mut impl Host,
+        renderer: &impl Renderer,
+        factory: &Rc<Canvas>,
+        source: u64,
+        surface: Option<[u32; 4]>,
+        out: u64,
+    ) -> Result<u64> {
+        let Canvas::Drawing(f) = factory.as_ref() else {
+            unreachable!()
+        };
+        let d3d = if surface.is_some() {
+            let Object::Texture2D(texture) = self.get(host, source, I::DxgiSurface)? else {
+                return Err(Error::INVALID_ARGUMENT);
+            };
+            texture.device()
+        } else {
+            let Object::Device(device) = self.get(host, source, I::DxgiDevice)? else {
+                return Err(Error::INVALID_ARGUMENT);
+            };
+            device
+        };
+        let device = Rc::new(Canvas::DrawingDevice {
+            factory: factory.clone(),
+            device: f.create_device(d3d.dxgi_device(), renderer)?,
+        });
+        if let Some(properties) = surface {
+            let view = self.surface_bitmap(host, source, &device, properties)?;
+            self.create_context(host, device, Some(view), out)
+        } else {
+            self.canvas_reference(host, out, &device)
+        }
+    }
+    pub(super) fn drawing_call(
+        &mut self,
+        host: &mut impl Host,
+        renderer: &mut impl Renderer,
+        value: &Rc<Canvas>,
+        slot: u32,
+        a: Arguments<'_>,
+    ) -> Result<u64> {
+        if slot == 3 {
+            let factory = match value.as_ref() {
+                Canvas::Target(target) => target.borrow().device.factory()?.clone(),
+                _ => value.factory()?.clone(),
+            };
+            return self.canvas_reference(host, a[0], &factory);
+        }
+        match value.as_ref() {
+            Canvas::DrawingDevice { .. } if slot == 4 => {
+                if a.u32(0) > 1 {
+                    return Err(Error::INVALID_ARGUMENT);
+                }
+                self.create_context(host, value.clone(), None, a[1])
+            }
+            Canvas::Target(target) => self.target_call(
+                host,
+                renderer,
+                &mut *target.try_borrow_mut().map_err(|_| Error::INVALID_CALL)?,
+                slot,
+                a,
+            ),
+            Canvas::Bitmap {
+                bitmap, options, ..
+            } => match slot {
+                4 => structure(host, a[0], bitmap.size().map(f32::to_bits)),
+                5 => structure(host, a[0], bitmap.pixel_size()),
+                6 => structure(host, a[0], pixel_format(bitmap)),
+                7 => pair(host, a[0], a[1], bitmap.dpi().map(f32::to_bits)),
+                8 => {
+                    let source = self.canvas_value(host, a[1], I::D2dBitmap)?;
+                    let source = source.bitmap()?;
+                    let dst = if a[0] == 0 {
+                        [0; 2]
+                    } else {
+                        words(host, a[0])?
+                    };
+                    let [w, h] = source.pixel_size();
+                    let rect = if a[2] == 0 {
+                        [0, 0, w, h]
+                    } else {
+                        words(host, a[2])?
+                    };
+                    bitmap.copy_from_bitmap(renderer, dst, source, rect)?;
+                    Ok(0)
+                }
+                10 => {
+                    let [w, h] = bitmap.pixel_size();
+                    let rect = if a[0] == 0 {
+                        [0, 0, w, h]
+                    } else {
+                        words(host, a[0])?
+                    };
+                    let [x, y, r, b] = rect;
+                    if x >= r || y >= b || r > w || b > h {
+                        return Err(Error::INVALID_ARGUMENT);
+                    }
+                    let bytes = read_pixels(host, a[1], a.u32(2), [r - x, b - y])?;
+                    bitmap.copy_from_memory(rect, &bytes, a.u32(2))?;
+                    Ok(0)
+                }
+                12 => Ok((*options).into()),
+                _ => Err(NOT_IMPLEMENTED),
+            },
+            Canvas::Brush { brush, .. } => match slot {
+                4 => {
+                    brush.set_opacity(f32::from_bits(a.u32(0)));
+                    Ok(0)
+                }
+                5 => {
+                    brush.set_transform(Matrix(floats(host, a[0])?));
+                    Ok(0)
+                }
+                6 => Ok(brush.opacity().to_bits().into()),
+                7 => memory::bytes(
+                    host,
+                    a[0],
+                    brush.transform().0.map(f32::to_le_bytes).as_flattened(),
+                ),
+                8 => {
+                    brush.set_color(floats(host, a[0])?)?;
+                    Ok(0)
+                }
+                9 => structure(
+                    host,
+                    a[0],
+                    brush
+                        .color()
+                        .ok_or(Error::INVALID_ARGUMENT)?
+                        .map(f32::to_bits),
+                ),
+                _ => Err(NOT_IMPLEMENTED),
+            },
+            _ => Err(NOT_IMPLEMENTED),
+        }
+    }
+    pub(super) fn brush(&self, host: &impl Host, address: u64) -> Result<Brush> {
+        let value = self.canvas_value(host, address, I::D2dBrush)?;
+        let Canvas::Brush { brush, .. } = value.as_ref() else {
+            return Err(Error::INVALID_ARGUMENT);
+        };
+        Ok(brush.clone())
+    }
+}
+
+fn tags(host: &mut impl Host, a: Arguments<'_>, tags: [u64; 2]) -> Result<u64> {
+    let data = tags.map(u64::to_le_bytes);
+    let writes = [
+        Write {
+            address: a[0],
+            value: Value::Bytes(&data[0]),
+        },
+        Write {
+            address: a[1],
+            value: Value::Bytes(&data[1]),
+        },
+    ];
+    match (a[0] != 0, a[1] != 0) {
+        (false, false) => {}
+        (true, false) => host.publish(&writes[..1])?,
+        (false, true) => host.publish(&writes[1..])?,
+        (true, true) => host.publish(&writes)?,
+    }
+    Ok(0)
+}
+
+impl Process {
+    fn target_call(
+        &mut self,
+        host: &mut impl Host,
+        renderer: &mut impl Renderer,
+        target: &mut Target,
+        slot: u32,
+        a: Arguments<'_>,
+    ) -> Result<u64> {
+        let ctx = &mut target.context;
+        let f = |i| f32::from_bits(a.u32(i));
+        match slot {
+            4 | 57 => {
+                let size = [a.u32(0), (a[0] >> 32) as u32];
+                let [fmt, mode, x, y] = if a[3] == 0 && slot == 57 {
+                    let [fmt, mode] = ctx.target().as_ref().map(pixel_format).unwrap_or([87, 1]);
+                    [fmt, mode, 0, 0]
+                } else {
+                    words(host, a[3])?
+                };
+                let options = if slot == 57 && a[3] != 0 {
+                    u32::from_le_bytes(memory::read(host, a[3].checked_add(16).ok_or(POINTER)?)?)
+                } else {
+                    0
+                };
+                if options & !1 != 0 {
+                    return Err(d2::Error::UNSUPPORTED.into());
+                }
+                let data = if a[1] == 0 {
+                    None
+                } else {
+                    Some(read_pixels(host, a[1], a.u32(2), size)?)
+                };
+                let bitmap = ctx.device().create_bitmap(
+                    size,
+                    format(fmt)?,
+                    alpha(mode)?,
+                    dpi([x, y], [96.; 2]),
+                    data.as_deref().map(|bytes| (bytes, a.u32(2))),
+                )?;
+                return self.canvas_output(
+                    host,
+                    a[4],
+                    Canvas::Bitmap {
+                        factory: target.device.factory()?.clone(),
+                        bitmap,
+                        options,
+                    },
+                );
+            }
+            8 => {
+                let brush = ctx.device().create_solid_color_brush(floats(host, a[0])?);
+                if a[1] != 0 {
+                    let [opacity, a, b, c, d, e, f] = floats(host, a[1])?;
+                    brush.set_opacity(opacity);
+                    brush.set_transform(Matrix([a, b, c, d, e, f]));
+                }
+                return self.canvas_output(
+                    host,
+                    a[2],
+                    Canvas::Brush {
+                        factory: target.device.factory()?.clone(),
+                        brush,
+                    },
+                );
+            }
+            15 if a[4] == 0 => ctx.draw_line(
+                point(a[0]),
+                point(a[1]),
+                &self.brush(host, a[2])?,
+                f(3),
+                None,
+            ),
+            16 if a[3] == 0 => {
+                ctx.draw_rectangle(floats(host, a[0])?, &self.brush(host, a[1])?, f(2), None)
+            }
+            17 => ctx.fill_rectangle(floats(host, a[0])?, &self.brush(host, a[1])?),
+            18 | 19 => {
+                let [l, t, r, b, x, y] = floats(host, a[0])?;
+                let brush = self.brush(host, a[1])?;
+                if slot == 19 {
+                    ctx.fill_rounded_rectangle([l, t, r, b], [x, y], &brush)
+                } else if a[3] == 0 {
+                    let g = ctx
+                        .device()
+                        .factory()
+                        .create_rounded_rectangle_geometry([l, t, r, b], [x, y])?;
+                    ctx.draw_geometry(&g, &brush, f(2), None)
+                } else {
+                    return Err(NOT_IMPLEMENTED);
+                }
+            }
+            20 | 21 => {
+                let [x, y, rx, ry] = floats(host, a[0])?;
+                let brush = self.brush(host, a[1])?;
+                if slot == 21 {
+                    ctx.fill_ellipse([x, y], [rx, ry], &brush)
+                } else if a[3] == 0 {
+                    ctx.draw_ellipse([x, y], [rx, ry], &brush, f(2), None)
+                } else {
+                    return Err(NOT_IMPLEMENTED);
+                }
+            }
+            26 | 85 => {
+                if slot == 85 && a[5] != 0 {
+                    return Err(NOT_IMPLEMENTED);
+                }
+                let value = self.canvas_value(host, a[0], I::D2dBitmap)?;
+                let bitmap = value.bitmap()?;
+                let [w, h] = bitmap.size();
+                let dst = if a[1] == 0 {
+                    [0., 0., w, h]
+                } else {
+                    floats(host, a[1])?
+                };
+                let source = if a[4] == 0 {
+                    None
+                } else {
+                    Some(floats(host, a[4])?)
+                };
+                ctx.draw_bitmap(bitmap, dst, source, f(2), interpolation(a.u32(3))?)
+            }
+            27 | 28 => {
+                let (origin, layout, brush, flags) = if slot == 28 {
+                    let object = self.canvas_value(host, a[1], I::WriteTextLayout)?;
+                    let Canvas::Layout(layout) = object.as_ref() else {
+                        return Err(Error::INVALID_ARGUMENT);
+                    };
+                    (
+                        point(a[0]),
+                        layout.borrow().clone(),
+                        self.brush(host, a[2])?,
+                        a.u32(3),
+                    )
+                } else {
+                    let text = layout::utf16(host, a[0], a.u32(1))?;
+                    let format = self
+                        .canvas_value(host, a[2], I::WriteTextFormat)?
+                        .format()?;
+                    let [l, t, r, b] = floats(host, a[3])?;
+                    let factory = self
+                        .canvas
+                        .fonts
+                        .create_factory(dw::FactoryType::Shared, &dw::FACTORY_IID)?;
+                    let layout = factory.text_layout(&text, &format, r - l, b - t)?;
+                    ([l, t], Rc::new(layout), self.brush(host, a[4])?, a.u32(5))
+                };
+                if flags & 2 != 0 {
+                    let [x, y] = origin;
+                    let [w, h] = layout.bounds();
+                    ctx.push_axis_aligned_clip([x, y, x + w, y + h], Antialias::Aliased);
+                }
+                ctx.draw_text_layout(origin, &layout, &brush);
+                if flags & 2 != 0 {
+                    ctx.pop_axis_aligned_clip()
+                }
+            }
+            30 => ctx.set_transform(Matrix(floats(host, a[0])?)),
+            31 => {
+                return memory::bytes(
+                    host,
+                    a[0],
+                    ctx.state().transform.0.map(f32::to_le_bytes).as_flattened(),
+                );
+            }
+            32 => ctx.set_antialias_mode(antialias(a.u32(0))?),
+            33 => return Ok(ctx.state().antialias as u64),
+            34 => ctx.set_text_antialias_mode(match a.u32(0) {
+                0 => TextAntialias::Default,
+                1 => TextAntialias::ClearType,
+                2 => TextAntialias::Grayscale,
+                3 => TextAntialias::Aliased,
+                _ => return Err(Error::INVALID_ARGUMENT),
+            }),
+            35 => {
+                return Ok(match ctx.state().text_antialias {
+                    TextAntialias::Default => 0,
+                    TextAntialias::ClearType => 1,
+                    TextAntialias::Grayscale => 2,
+                    TextAntialias::Aliased => 3,
+                });
+            }
+            38 => ctx.set_tags([a[0], a[1]]),
+            39 => return tags(host, a, ctx.state().tags),
+            42 | 49 => {
+                for address in [a[0], a[1]] {
+                    if address != 0 {
+                        memory::validate_output(host, address, 8)?
+                    }
+                }
+                let result = if slot == 42 {
+                    ctx.flush(renderer)
+                } else {
+                    ctx.end_draw(renderer)
+                };
+                tags(host, a, result.err().map_or([0; 2], |err| err.tags))?;
+                result.map_err(|e| Error(e.error.0))?;
+            }
+            45 => ctx.push_axis_aligned_clip(floats(host, a[0])?, antialias(a.u32(1))?),
+            46 => ctx.pop_axis_aligned_clip(),
+            47 => ctx.clear(if a[0] == 0 {
+                [0.; 4]
+            } else {
+                floats(host, a[0])?
+            }),
+            48 => ctx.begin_draw(),
+            50 => {
+                return structure(
+                    host,
+                    a[0],
+                    ctx.target().as_ref().map(pixel_format).unwrap_or([0; 2]),
+                );
+            }
+            51 => ctx.set_dpi([f(0), f(1)]),
+            52 => return pair(host, a[0], a[1], ctx.dpi().map(f32::to_bits)),
+            53 => return structure(host, a[0], ctx.size().map(f32::to_bits)),
+            54 => return structure(host, a[0], ctx.pixel_size()),
+            55 => return Ok(ctx.device().maximum_bitmap_size().into()),
+            56 => {
+                let [kind, fmt, mode, _, _, usage, level] = words(host, a[0])?;
+                return Ok(u64::from(
+                    kind <= 2
+                        && (fmt == 0 || format(fmt).is_ok())
+                        && alpha(mode).is_ok()
+                        && usage == 0
+                        && level == 0,
+                ));
+            }
+            62 => {
+                let properties = if a[1] == 0 {
+                    [0; 4]
+                } else {
+                    words(host, a[1])?
+                };
+                let view = self.surface_bitmap(host, a[0], &target.device, properties)?;
+                return self.canvas_reference(host, a[2], &view);
+            }
+            68 => return Ok(format(a.u32(0)).is_ok().into()),
+            69 => return Ok((a.u32(0) == 1).into()),
+            73 => return self.canvas_reference(host, a[0], &target.device),
+            74 => {
+                let view = if a[0] == 0 {
+                    None
+                } else {
+                    Some(self.canvas_value(host, a[0], I::D2dBitmap)?)
+                };
+                if let Some(value) = &view
+                    && !matches!(value.as_ref(),Canvas::Bitmap{options,..} if options&1!=0)
+                {
+                    ctx.fail(d2::Error::INVALID_TARGET);
+                    return Ok(0);
+                }
+                let bitmap = view.as_deref().map(Canvas::bitmap).transpose()?;
+                ctx.set_target(bitmap);
+                if ctx.target().as_ref().map(Bitmap::storage_id) == bitmap.map(Bitmap::storage_id) {
+                    target.view = view
+                }
+            }
+            75 => {
+                return self.output_optional(
+                    host,
+                    a[0],
+                    target.view.as_ref().cloned().map(Object::Canvas),
+                    I::D2dImage,
+                );
+            }
+            78 => ctx.set_primitive_blend(match a.u32(0) {
+                0 => PrimitiveBlend::SourceOver,
+                1 => PrimitiveBlend::Copy,
+                2 => PrimitiveBlend::Min,
+                3 => PrimitiveBlend::Add,
+                _ => return Err(Error::INVALID_ARGUMENT),
+            }),
+            79 => {
+                return Ok(match ctx.state().blend {
+                    PrimitiveBlend::SourceOver => 0,
+                    PrimitiveBlend::Copy => 1,
+                    PrimitiveBlend::Min => 2,
+                    PrimitiveBlend::Add => 3,
+                });
+            }
+            _ => return Err(NOT_IMPLEMENTED),
+        }
+        Ok(0)
+    }
+}

@@ -7,6 +7,7 @@ use super::{
 };
 use crate::{direct2d as d2, directwrite as dw, graphics::Renderer};
 use std::{cell::RefCell, rc::Rc};
+mod drawing;
 mod fonts;
 mod layout;
 
@@ -29,6 +30,20 @@ pub(super) struct Bindings {
 
 pub(super) enum Canvas {
     Drawing(d2::Factory),
+    DrawingDevice {
+        factory: Rc<Canvas>,
+        device: d2::Device,
+    },
+    Target(Box<RefCell<drawing::Target>>),
+    Bitmap {
+        factory: Rc<Canvas>,
+        bitmap: d2::Bitmap,
+        options: u32,
+    },
+    Brush {
+        factory: Rc<Canvas>,
+        brush: d2::Brush,
+    },
     Format(RefCell<dw::TextFormat>),
     Layout(RefCell<Rc<dw::TextLayout>>),
     Typography(RefCell<dw::Typography>),
@@ -56,6 +71,10 @@ impl Canvas {
             Self::Format(_) => I::WriteTextFormat,
             Self::Layout(_) => I::WriteTextLayout,
             Self::Typography(_) => I::WriteTypography,
+            Self::DrawingDevice { .. } => I::D2dDevice,
+            Self::Target(_) => I::D2dDeviceContext,
+            Self::Bitmap { .. } => I::D2dBitmap1,
+            Self::Brush { .. } => I::D2dSolidColorBrush,
             Self::Drawing(_) => I::D2dFactory1,
             Self::Writing(_) => I::WriteFactory,
             Self::Collection(_) => I::WriteFontCollection,
@@ -68,11 +87,19 @@ impl Canvas {
     }
 }
 
+fn words<const N: usize>(host: &impl Host, address: u64) -> Result<[u32; N]> {
+    const { assert!(N <= 20) }
+    let mut bytes = [0; 80];
+    memory::span(host, address, N * 4)?;
+    host.read(address, &mut bytes[..N * 4])?;
+    Ok(std::array::from_fn(|i| memory::at_u32(&bytes, i * 4)))
+}
+
 fn floats<const N: usize>(host: &impl Host, address: u64) -> Result<[f32; N]> {
-    let bytes = memory::read_vec(host, address, N * 4)?;
-    Ok(std::array::from_fn(|i| {
-        f32::from_bits(memory::at_u32(&bytes, i * 4))
-    }))
+    Ok(words(host, address)?.map(f32::from_bits))
+}
+fn point(bits: u64) -> [f32; 2] {
+    [bits as u32, (bits >> 32) as u32].map(f32::from_bits)
 }
 
 fn pair(host: &mut impl Host, x: u64, y: u64, values: [u32; 2]) -> Result<u64> {
@@ -173,7 +200,7 @@ impl Process {
     pub(super) fn canvas_method(
         &mut self,
         host: &mut impl Host,
-        _renderer: &mut impl Renderer,
+        renderer: &mut impl Renderer,
         value: Rc<Canvas>,
         slot: u32,
         args: Arguments<'_>,
@@ -192,6 +219,21 @@ impl Process {
                     args[1],
                     factory.desktop_dpi().map(f32::to_bits),
                 ),
+                15 => {
+                    let [kind, fmt, mode, x, y, usage, level] = words(host, args[1])?;
+                    if kind > 2 || usage != 0 || level != 0 {
+                        return Err(d2::Error::UNSUPPORTED.into());
+                    }
+                    self.drawing_device(
+                        host,
+                        renderer,
+                        &value,
+                        args[0],
+                        Some([fmt, mode, x, y]),
+                        args[2],
+                    )
+                }
+                17 => self.drawing_device(host, renderer, &value, args[0], None, args[1]),
                 _ => Err(NOT_IMPLEMENTED),
             },
             Canvas::Writing(factory) => match slot {
@@ -212,6 +254,10 @@ impl Process {
             Canvas::Format(_) | Canvas::Layout(_) | Canvas::Typography(_) => {
                 self.layout_call(host, &value, slot, args)
             }
+            Canvas::DrawingDevice { .. }
+            | Canvas::Target(_)
+            | Canvas::Bitmap { .. }
+            | Canvas::Brush { .. } => self.drawing_call(host, renderer, &value, slot, args),
             _ => self.font_call(host, &value, slot, args),
         }
     }

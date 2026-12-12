@@ -371,3 +371,30 @@ fn indexed_draws_keep_signed_vertex_offsets_and_indirect_byte_strides() {
         [(true, -3, 1, 7), (true, 0, 4, 0), (true, 0, 28, 0)]
     );
 }
+
+#[test]
+fn bundle_state_flows_in_both_directions_and_retains_accepted_generations() {
+    let (mut gpu, device, direct) = setup();
+    let allocator = device.create_command_allocator(QueueType::Bundle).unwrap();
+    let mut bundle = device.create_command_list(0, &allocator).unwrap();
+    bundle.set_graphics_pipeline(&graphics_pipeline(&device));
+    bundle.draw_instanced(0..3, 0..1);
+    bundle.close().unwrap();
+    let mut list = device.create_command_list(0, &direct).unwrap();
+    let target = device
+        .create_render_target(2, 2, PixelFormat::Abgr8888, S::RENDER_TARGET)
+        .unwrap();
+    let vertices = device
+        .create_buffer(HeapType::Upload, 48, S::GENERIC_READ)
+        .unwrap();
+    list.set_render_target(&target);
+    list.set_vertex_buffer(&vertices, 0, 16);
+    list.execute_bundle(&bundle);
+    list.draw_instanced(0..3, 4..5);
+    list.close().unwrap();
+    let group = Group::accept(&device, QueueType::Direct, &[&list]).unwrap();
+    allocator.reset().unwrap();
+    assert!(Group::accept(&device, QueueType::Direct, &[&list]).is_err());
+    group.execute(&mut gpu).unwrap();
+    assert_eq!(gpu.draws, [(false, 0, 0, 0), (false, 0, 0, 4)]);
+}

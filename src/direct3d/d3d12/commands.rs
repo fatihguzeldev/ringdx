@@ -101,6 +101,7 @@ impl Resource {
 }
 
 pub(super) enum Command {
+    Bundle(Rc<Stream>),
     Graphics(super::draw::Binding),
     Draw(super::draw::Draw),
     Indirect(super::indirect::Indirect),
@@ -123,6 +124,12 @@ pub(super) struct Stream {
     allocator: CommandAllocator,
     generation: u64,
     pub commands: Vec<Command>,
+}
+
+impl Stream {
+    pub(super) fn current(&self) -> bool {
+        self.generation == self.allocator.0.generation.get()
+    }
 }
 
 impl Drop for Stream {
@@ -198,12 +205,22 @@ impl CommandList {
         if let Phase::Closed(stream) = &self.phase
             && self.kind() == kind
             && self.device().same_device(device)
-            && stream.generation == self.allocator.0.generation.get()
+            && stream.current()
         {
             Ok(stream.clone())
         } else {
             Err(Error::INVALID_ARGUMENT)
         }
+    }
+
+    pub fn execute_bundle(&mut self, bundle: &CommandList) {
+        self.record(if self.kind() == QueueType::Direct {
+            bundle
+                .stream(self.device(), QueueType::Bundle)
+                .map(Command::Bundle)
+        } else {
+            Err(Error::INVALID_ARGUMENT)
+        });
     }
 
     // D3D12's void record calls defer the first validation failure to Close.

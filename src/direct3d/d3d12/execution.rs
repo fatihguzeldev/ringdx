@@ -34,6 +34,11 @@ impl Group {
         let mut tables = Vec::new();
         for stream in &streams {
             for command in &stream.commands {
+                if let Command::Bundle(bundle) = command
+                    && !bundle.current()
+                {
+                    return Err(Error::INVALID_ARGUMENT);
+                }
                 if let Command::Compute(table) = command {
                     tables.try_reserve(1).map_err(|_| Error::OUT_OF_MEMORY)?;
                     tables.push(table.snapshot());
@@ -82,13 +87,16 @@ impl Group {
                         bindings.compute = tables.next().map(Rc::as_ref);
                         bindings.graphics.pipeline = None;
                     }
-                    Command::Graphics(binding) => {
-                        if matches!(binding, Binding::Pipeline(_)) {
-                            bindings.compute = None;
+                    Command::Bundle(bundle) => {
+                        // The parent supplies attachments and IA bindings. The bundle starts
+                        // with its own PSO and its final state persists in the parent.
+                        bindings.compute = None;
+                        bindings.graphics.pipeline = None;
+                        for nested in &bundle.commands {
+                            bindings.apply(nested, &mut operation)?;
                         }
-                        bindings.graphics.bind(binding);
                     }
-                    command => operation(command, &bindings)?,
+                    command => bindings.apply(command, &mut operation)?,
                 }
             }
         }
@@ -103,6 +111,22 @@ struct Bindings<'a> {
 }
 
 impl<'a> Bindings<'a> {
+    fn apply(
+        &mut self,
+        command: &'a Command,
+        operation: &mut impl FnMut(&'a Command, &Self) -> Result<()>,
+    ) -> Result<()> {
+        if let Command::Graphics(binding) = command {
+            if matches!(binding, Binding::Pipeline(_)) {
+                self.compute = None;
+            }
+            self.graphics.bind(binding);
+            Ok(())
+        } else {
+            operation(command, self)
+        }
+    }
+
     fn compute(&self) -> Result<&'a ComputeBindings> {
         self.compute.ok_or(Error::INVALID_ARGUMENT)
     }
@@ -116,7 +140,7 @@ impl Command {
         bindings: &Bindings<'a>,
     ) -> Result<()> {
         match self {
-            Self::Compute(_) | Self::Graphics(_) => unreachable!(),
+            Self::Bundle(_) | Self::Compute(_) | Self::Graphics(_) => unreachable!(),
             Self::Indirect(cmd) => {
                 cmd.validate(states)?;
                 match cmd.operation {
@@ -153,7 +177,7 @@ impl Command {
 
     fn encode(&self, renderer: &mut impl Renderer, bindings: &Bindings) -> Result<()> {
         match self {
-            Self::Compute(_) | Self::Graphics(_) => unreachable!(),
+            Self::Bundle(_) | Self::Compute(_) | Self::Graphics(_) => unreachable!(),
             // Each WebGPU dispatch is a separate storage usage scope.
             Self::Barrier(..) | Self::UavBarrier(_) => {}
             Self::Indirect(cmd) => {

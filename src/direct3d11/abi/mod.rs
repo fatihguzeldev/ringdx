@@ -670,7 +670,7 @@ pub struct Process {
     canvas: canvas::Bindings,
     retirement: frame::Retirement,
     process_id: u64,
-    capture_mappings: HashMap<u64, u64>,
+    borrowed_mappings: HashMap<u64, u64>,
     d3d10_projection: bool,
 }
 
@@ -704,7 +704,7 @@ impl Process {
             canvas: Default::default(),
             retirement: Default::default(),
             process_id: LAST_PROCESS.fetch_add(1, Ordering::Relaxed),
-            capture_mappings: HashMap::new(),
+            borrowed_mappings: HashMap::new(),
             d3d10_projection: false,
         }
     }
@@ -716,7 +716,7 @@ impl Process {
                 host.release_mapping(mapping.address);
             }
         }
-        for (_, address) in self.capture_mappings.drain() {
+        for (_, address) in self.borrowed_mappings.drain() {
             host.release_mapping(address);
         }
     }
@@ -1021,7 +1021,11 @@ impl Process {
                     return Err(Error::INVALID_CALL);
                 }
                 let remaining = self.release(reference)?;
-                if remaining == 0 && !self.mappings.is_empty() {
+                if remaining == 0
+                    && (!self.mappings.is_empty()
+                        || !self.borrowed_mappings.is_empty()
+                        || !self.dxgi_dcs.is_empty())
+                {
                     self.release_orphaned_mappings(host);
                 }
                 Ok(u64::from(remaining))

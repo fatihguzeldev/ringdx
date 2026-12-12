@@ -253,7 +253,7 @@ impl Process {
                 }
                 let image = source.inspect(|frame| Ok(frame.image.clone()))?;
                 let pitch = i32::try_from(image.pitch()).map_err(|_| Error::INVALID_CALL)?;
-                self.capture_mappings
+                self.borrowed_mappings
                     .try_reserve(1)
                     .map_err(|_| Error::OUT_OF_MEMORY)?;
                 let address = image
@@ -273,13 +273,13 @@ impl Process {
                     return result;
                 }
                 source.set_mapping(address);
-                self.capture_mappings.insert(reference.id, address);
+                self.borrowed_mappings.insert(reference.id, address);
                 Ok(0)
             }
             13 => {
                 args.count(0)?;
                 let address = source.take_mapping().ok_or(Error::INVALID_CALL)?;
-                self.capture_mappings.remove(&reference.id);
+                self.borrowed_mappings.remove(&reference.id);
                 host.release_mapping(address);
                 Ok(0)
             }

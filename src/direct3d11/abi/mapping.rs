@@ -426,7 +426,7 @@ impl Process {
     }
 
     pub(super) fn release_orphaned_mappings(&mut self, host: &mut impl Host) {
-        self.capture_mappings.retain(|id, address| {
+        self.borrowed_mappings.retain(|id, address| {
             if self.entries.contains_key(id) {
                 true
             } else {

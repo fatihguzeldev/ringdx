@@ -45,6 +45,7 @@ pub enum AdapterClass {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AdapterMetadata {
     description: [u16; 128],
+    description_utf8: String,
     pub class: AdapterClass,
     pub hardware_ids: [u32; 4],
     pub memory_bytes: [u64; 3],
@@ -61,6 +62,7 @@ impl Default for AdapterMetadata {
     fn default() -> Self {
         Self {
             description: [0; 128],
+            description_utf8: String::new(),
             class: AdapterClass::Unknown,
             hardware_ids: [0; 4],
             memory_bytes: [0; 3],
@@ -79,6 +81,7 @@ impl Default for AdapterMetadata {
 impl AdapterMetadata {
     pub fn with_description(mut self, description: &str) -> Self {
         self.description.fill(0);
+        self.description_utf8.clear();
         let mut offset = 0;
         for character in description.chars().take_while(|&value| value != '\0') {
             let end = offset + character.len_utf16();
@@ -86,9 +89,18 @@ impl AdapterMetadata {
                 break;
             }
             character.encode_utf16(&mut self.description[offset..end]);
+            self.description_utf8.push(character);
             offset = end;
         }
+        if self.description_utf8.is_empty() {
+            self.description_utf8.push_str("ringdx graphics adapter");
+        }
+        self.description_utf8.push('\0');
         self
+    }
+
+    pub(crate) fn description_utf8(&self) -> &[u8] {
+        self.description_utf8.as_bytes()
     }
 
     pub fn description(&self) -> &[u16; 128] {
@@ -406,7 +418,11 @@ impl AdapterRegistry {
         Factory::from_snapshot(self.0.current.borrow().clone(), Some(self.clone()))
     }
 
-    fn current_window_factory(&self) -> Factory {
+    pub(crate) fn weak_native(&self) -> Weak<dyn std::any::Any> {
+        Rc::<RegistryState>::downgrade(&self.0)
+    }
+
+    pub(crate) fn current_window_factory(&self) -> Factory {
         let snapshot = self.0.current.borrow();
         if let Some(factory) = self.0.window_factory.borrow().upgrade()
             && Rc::ptr_eq(&factory.snapshot, &snapshot)
@@ -591,6 +607,14 @@ impl Factory {
         };
         drop(registration);
         Ok(())
+    }
+
+    pub(crate) fn registry(&self) -> Option<&AdapterRegistry> {
+        self.0.registry.as_ref()
+    }
+
+    pub(crate) fn adapter_count(&self) -> u32 {
+        self.0.snapshot.adapters.len() as u32
     }
 
     pub fn snapshot_generation(&self) -> u64 {
@@ -780,6 +804,10 @@ impl Adapter {
             losses.push(loss.downgrade());
         }
         loss
+    }
+
+    pub(crate) fn weak_identity(&self) -> Weak<dyn std::any::Any> {
+        Rc::<budget::LiveAdapter>::downgrade(self.live())
     }
 
     pub fn preferred(&self, preference: u32) -> bool {

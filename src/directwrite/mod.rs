@@ -20,6 +20,8 @@ pub use layout::{
     Alignment, CharacterSpacing, Hit, LineMetrics, TextFormat, TextLayout, TextMetrics, TextStyle,
     Trimming, Wrapping,
 };
+mod fallback;
+pub use fallback::{FontFallback, FontFallbackBuilder, FontMapping, MappedCharacters};
 mod face;
 mod raster;
 pub use face::{FontAxis, FontFace, FontFile, FontFragment};

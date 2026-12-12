@@ -65,6 +65,9 @@ impl TextStyle {
 pub struct TextFormat {
     pub style: TextStyle,
     pub collection: FontCollection,
+    pub fallback: Option<FontFallback>,
+    pub family: Rc<str>,
+    pub attributes: FontAttributes,
     pub rtl: bool,
     pub alignment: Alignment,
     pub paragraph_alignment: Alignment,
@@ -91,6 +94,9 @@ impl TextFormat {
         Ok(Self {
             style,
             collection: Default::default(),
+            fallback: None,
+            family: "".into(),
+            attributes: Default::default(),
             rtl: false,
             alignment: Default::default(),
             paragraph_alignment: Default::default(),
@@ -120,6 +126,8 @@ impl Factory {
         })?;
         Ok(TextFormat {
             collection,
+            family: family.into(),
+            attributes,
             ..TextFormat::new(face, em_size, locale)?
         })
     }

@@ -212,3 +212,47 @@ fn spacing_adjusts_ligatures_once_and_kerning_preserves_other_style_intervals() 
     );
     assert_eq!(layout.character_spacing(1).unwrap().0, spacing);
 }
+
+#[test]
+fn explicit_fallback_preserves_mapping_precedence_scale_and_unmapped_utf16_length() {
+    let (factory, mut format) = setup();
+    let face = FontFace::from_bytes(VAZIRMATN_VAR, 0).unwrap();
+    let collection = FontCollection::new(vec![Font::new("Small", face.clone()).unwrap()]).unwrap();
+    let mapping = FontMapping {
+        collection,
+        families: vec!["Small".into()],
+        ranges: vec![65..=90],
+        locale: Some("en".into()),
+        base_family: Some("Primary".into()),
+        scale: 0.5,
+    };
+    let mut builder = FontFallbackBuilder::default();
+    assert_eq!(
+        builder.add_mapping(FontMapping {
+            scale: 0.,
+            ..mapping.clone()
+        }),
+        Err(Error::INVALID_ARGUMENT)
+    );
+    builder.add_mapping(mapping.clone()).unwrap();
+    let mut copy = FontFallbackBuilder::default();
+    copy.add_mappings(&builder.build());
+    copy.add_mapping(FontMapping {
+        scale: 2.,
+        ..mapping
+    })
+    .unwrap();
+    format.fallback = Some(copy.build());
+    let mapped = format.map_characters(&utf16("AAH"));
+    assert_eq!((mapped.scale, mapped.length), (0.5, 2));
+    assert!(mapped.face.unwrap().same_object(&face));
+    let unmapped = format.map_characters(&utf16("🙂🙂H"));
+    assert!(unmapped.face.is_none());
+    assert_eq!(unmapped.length, 4);
+    let layout = factory
+        .text_layout(&utf16("AAH"), &format, 100., 100.)
+        .unwrap();
+    let spans = &layout.lines[0].line.spans;
+    assert_eq!(spans[0].run.as_ref().unwrap().em_size, 8.);
+    assert_eq!(spans[1].run.as_ref().unwrap().em_size, 16.);
+}

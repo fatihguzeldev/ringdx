@@ -1,6 +1,6 @@
 //! A process publishes immutable manifest snapshots. Input order is the
 //! system order. Paths have already been canonicalized by Ring3's file broker.
-use super::{Error, FontFace, FontFile, Result, analysis::scalars};
+use super::{Error, FontFace, FontFile, Result};
 use std::{collections::HashMap, rc::Rc};
 
 #[derive(Clone, Debug)]
@@ -214,21 +214,5 @@ impl FontCollection {
             .flatten()
             .map(|(_, face)| face)
             .chain(self.0.system.iter())
-    }
-    pub(crate) fn resolve(&self, face: &FontFace, locale: &str, cluster: &[u16]) -> FontFace {
-        let covers = |f: &FontFace| {
-            scalars(cluster).all(|c| {
-                matches!(c, '\u{200c}' | '\u{200d}' | '\u{fe00}'..='\u{fe0f}')
-                    || c.is_control()
-                    || f.glyph_index(c) != 0
-            })
-        };
-        if covers(face) {
-            return face.clone();
-        }
-        self.fallback(locale)
-            .find(|f| covers(f))
-            .unwrap_or(face)
-            .clone()
     }
 }

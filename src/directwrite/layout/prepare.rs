@@ -45,6 +45,7 @@ struct Group<'a> {
     info: &'a TextCluster,
     style: Rc<TextStyle>,
     face: FontFace,
+    em_size: f32,
 }
 impl Group<'_> {
     fn separate(&self) -> bool {
@@ -56,6 +57,7 @@ impl Group<'_> {
             && self.info.script == next.info.script
             && self.info.bidi_level == next.info.bidi_level
             && Rc::ptr_eq(&self.style, &next.style)
+            && self.em_size == next.em_size
             && self.face.same_object(&next.face)
     }
 }
@@ -74,12 +76,13 @@ impl TextLayout {
             .iter()
             .map(|info| {
                 let style = self.interval(offset + info.range.start).style.clone();
-                let face = self.format.collection.resolve(
-                    &style.face,
-                    &style.locale,
-                    &text[info.range.clone()],
-                );
-                Group { info, style, face }
+                let (face, em_size) = self.format.resolve(&style, &text[info.range.clone()]);
+                Group {
+                    info,
+                    style,
+                    face,
+                    em_size,
+                }
             })
             .collect::<Vec<_>>();
         let mut pieces = Vec::with_capacity(groups.len());
@@ -101,7 +104,7 @@ impl TextLayout {
                     &g.face,
                     &text[start..finish],
                     RunOptions {
-                        em_size: style.em_size,
+                        em_size: g.em_size,
                         locale: &style.locale,
                         typography: &style.typography,
                         script: g.info.script,
@@ -274,7 +277,13 @@ impl TextLayout {
                     .shaped
                     .as_ref()
                     .map_or(&source.style.face, |s| &s.run.face);
-                include(face, source.style.em_size)
+                include(
+                    face,
+                    source
+                        .shaped
+                        .as_ref()
+                        .map_or(source.style.em_size, |s| s.run.em_size),
+                )
             };
             baseline = baseline.max(a);
             descender = descender.max(d);

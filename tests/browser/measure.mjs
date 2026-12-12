@@ -1377,12 +1377,14 @@ async function run() {
   wide.width = wide.height = 4;
   let wideFrames = 0;
   await candidate.verify_wide_d3d11(wide, () => {
-    const context = new OffscreenCanvas(4, 4).getContext("2d");
+    // Capture each frame into a fresh readback surface. A transparent frame
+    // must not inherit any pixels from the preceding presentation.
+    const context = new OffscreenCanvas(4, 4).getContext("2d", { willReadFrequently: true });
     context.drawImage(wide, 0, 0);
     const data = context.getImageData(0, 0, 4, 4).data;
     const expected = [wideFrames >= 4 || wideFrames % 2 === 0 ? 128 : 223, 128, 64, 255];
     if (data.some((value, i) => value !== expected[i % 4]))
-      throw Error(`D3D11 32-stream frame ${wideFrames} pixels differ: ${data}`);
+      throw Error(`D3D11 ${wideFrames < 4 ? 16 : 32}-stream frame ${wideFrames} pixels differ: ${data}`);
     wideFrames++;
   });
   if (wideFrames !== 8) throw Error("D3D11 32-stream draws missed a frame");

@@ -18,7 +18,7 @@ pub use commands::{CommandAllocator, CommandList};
 pub use compute::{ComputePipeline, ComputeTable};
 pub use descriptors::ShaderTable;
 pub use device::{Device, Devices};
-pub use draw::GraphicsPipeline;
+pub use draw::{GraphicsPipeline, GraphicsTable};
 pub use fence::Fence;
 pub use indirect::{CommandSignature, IndirectOperation};
 pub use queue::CommandQueue;

@@ -1,6 +1,9 @@
 use super::{
     Buffer, CommandList, Device, Error, HeapType, QueueType, ResourceState as S, Result, Texture,
-    commands::Command, state::GroupStates, texture::Color,
+    commands::Command,
+    descriptors::{Bindings, ShaderTable},
+    state::GroupStates,
+    texture::Color,
 };
 use crate::{
     graphics::{
@@ -85,10 +88,6 @@ impl Device {
         let pipeline = modern::Pipeline::from_dxbc(&program, inputs, topology);
         if vertex.has_unordered_access()
             || pixel.has_unordered_access()
-            || !pipeline.constants.is_empty()
-            || !pipeline.textures.is_empty()
-            || !pipeline.samplers.is_empty()
-            || pipeline.buffer_srvs.iter().any(|s| !s.is_empty())
             || pipeline.pixel_target_mask != 1
             || pipeline.pixel_target_components[0] != Some(ComponentType::Float)
             || pipeline.writes_depth
@@ -110,8 +109,43 @@ impl Device {
     }
 }
 
+#[derive(Clone)]
+pub struct GraphicsTable {
+    pipeline: GraphicsPipeline,
+    vertex: ShaderTable,
+    pixel: ShaderTable,
+}
+
+impl GraphicsPipeline {
+    pub fn create_table(&self) -> Result<GraphicsTable> {
+        self.device.check_live()?;
+        let stage =
+            |stage| ShaderTable::graphics(self.device.clone(), self.pipeline.clone(), stage);
+        Ok(GraphicsTable {
+            pipeline: self.clone(),
+            vertex: stage(ShaderStage::Vertex),
+            pixel: stage(ShaderStage::Pixel),
+        })
+    }
+}
+
+pub(super) type TableSnapshot = [Rc<Bindings>; 2];
+
+impl GraphicsTable {
+    pub fn vertex(&self) -> &ShaderTable {
+        &self.vertex
+    }
+    pub fn pixel(&self) -> &ShaderTable {
+        &self.pixel
+    }
+    pub(super) fn snapshot(&self) -> TableSnapshot {
+        [self.vertex.snapshot(), self.pixel.snapshot()]
+    }
+}
+
 pub(super) enum Binding {
     Pipeline(GraphicsPipeline),
+    Table(GraphicsTable),
     Target(Rc<Color>),
     Vertex(Buffer, VertexStream),
     Index(Buffer, IndexBuffer),
@@ -138,6 +172,16 @@ impl CommandList {
         self.record(
             if self.graphics() && self.device().same_device(&pipeline.device) {
                 Ok(Command::Graphics(Binding::Pipeline(pipeline.clone())))
+            } else {
+                Err(Error::INVALID_ARGUMENT)
+            },
+        );
+    }
+
+    pub fn set_graphics_table(&mut self, table: &GraphicsTable) {
+        self.record(
+            if self.graphics() && self.device().same_device(&table.pipeline.device) {
+                Ok(Command::Graphics(Binding::Table(table.clone())))
             } else {
                 Err(Error::INVALID_ARGUMENT)
             },
@@ -239,15 +283,27 @@ impl CommandList {
 #[derive(Default)]
 pub(super) struct Graphics<'a> {
     pub pipeline: Option<&'a Rc<modern::Pipeline>>,
+    views: Option<&'a TableSnapshot>,
     target: Option<&'a Color>,
     vertex: Option<(&'a Buffer, &'a VertexStream)>,
     index: Option<(&'a Buffer, &'a IndexBuffer)>,
 }
 
 impl<'a> Graphics<'a> {
-    pub fn bind(&mut self, binding: &'a Binding) {
+    pub fn bind(
+        &mut self,
+        binding: &'a Binding,
+        snapshots: &mut std::slice::Iter<'a, TableSnapshot>,
+    ) {
         match binding {
-            Binding::Pipeline(state) => self.pipeline = Some(&state.pipeline),
+            Binding::Pipeline(state) => {
+                self.pipeline = Some(&state.pipeline);
+                self.views = None;
+            }
+            Binding::Table(table) => {
+                self.pipeline = Some(&table.pipeline.pipeline);
+                self.views = snapshots.next();
+            }
             Binding::Target(color) => self.target = Some(color),
             Binding::Vertex(buffer, stream) => self.vertex = Some((buffer, stream)),
             Binding::Index(buffer, indices) => self.index = Some((buffer, indices)),
@@ -260,6 +316,10 @@ impl<'a> Graphics<'a> {
             &self.target.ok_or(Error::INVALID_ARGUMENT)?.tracking,
             S::RENDER_TARGET,
         )?;
+        if let Some([vertex, pixel]) = self.views {
+            vertex.validate(states, S::NON_PIXEL_SHADER_RESOURCE)?;
+            pixel.validate(states, S::PIXEL_SHADER_RESOURCE)?;
+        }
         if !pipeline.inputs().is_empty() {
             let (buffer, _) = self.vertex.ok_or(Error::INVALID_ARGUMENT)?;
             states.access_buffer(buffer, S::VERTEX_AND_CONSTANT_BUFFER)?;
@@ -292,6 +352,9 @@ impl<'a> Graphics<'a> {
         let mut targets = [None; modern::COLOR_TARGET_SLOTS];
         targets[0] = Some(image);
         let streams = [self.vertex.map(|(_, v)| v.clone())];
+        let stages = self.views.map_or([None; 2], |views| {
+            views.each_ref().map(|v| Some(v.as_ref()))
+        });
         let packet = modern::Draw {
             predicate: None,
             targets,
@@ -307,12 +370,12 @@ impl<'a> Graphics<'a> {
             raster_enabled: true,
             tessellation: None,
             streams: &streams,
-            constants: [&[]; 2],
-            textures: [&[]; 2],
+            constants: stages.map(|v| v.map_or(&[][..], |v| v.graphics_constants.as_slice())),
+            textures: stages.map(|v| v.map_or(&[][..], |v| v.textures.as_slice())),
             pixel_uavs: &[],
-            buffer_srvs: [&[]; 2],
+            buffer_srvs: stages.map(|v| v.map_or(&[][..], |v| v.reads.as_slice())),
             pixel_storage_textures: &[],
-            samplers: [&[]; 2],
+            samplers: stages.map(|v| v.map_or(&[][..], |v| v.samplers.as_slice())),
             indices: if args.indexed {
                 self.index.map(|(_, v)| v)
             } else {

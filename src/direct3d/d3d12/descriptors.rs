@@ -6,12 +6,14 @@ use crate::{
     graphics::{
         PixelFormat, TypedFormat,
         modern::{
-            BufferMemory, SamplerBinding, StorageTexture, StorageView, TextureAspect, TextureView,
+            BufferData, BufferMemory, Pipeline, SamplerBinding, StorageTexture, StorageView,
+            TextureAspect, TextureView,
         },
     },
+    shaders::ShaderStage,
     shaders::dxbc::{
-        ComponentType, ComputeShader, SamplerUse, StorageAccess, StorageKind, StorageTextureUse,
-        StorageUse, TextureDimension, TextureUse,
+        ComponentType, ComputeShader, ResourceStage, SamplerUse, StorageAccess, StorageKind,
+        StorageTextureUse, StorageUse, TextureDimension, TextureUse,
     },
 };
 use std::{cell::RefCell, collections::BTreeMap, ops::Range, rc::Rc};
@@ -32,6 +34,7 @@ enum Retained {
 #[derive(Clone, Default)]
 pub(super) struct Bindings {
     pub constants: Vec<Option<BufferMemory>>,
+    pub graphics_constants: Vec<Option<BufferData>>,
     pub reads: Vec<Option<StorageView>>,
     pub writes: Vec<Option<StorageView>>,
     pub textures: Vec<Option<TextureView>>,
@@ -94,9 +97,51 @@ impl Bindings {
     }
 }
 
+enum Layout {
+    Compute(Rc<ComputeShader>),
+    Graphics(Rc<Pipeline>, ShaderStage),
+}
+
+impl Layout {
+    fn buffers(&self) -> &[StorageUse] {
+        match self {
+            Self::Compute(shader) => shader.storage_buffers(),
+            Self::Graphics(pipeline, stage) => {
+                &pipeline.buffer_srvs[usize::from(*stage == ShaderStage::Pixel)]
+            }
+        }
+    }
+
+    fn constant(&self, slot: u32) -> bool {
+        match self {
+            Self::Compute(shader) => shader.constant_buffers().iter().any(|c| c.slot == slot),
+            Self::Graphics(pipeline, stage) => pipeline
+                .constants
+                .iter()
+                .any(|c| c.stage == *stage && c.slot == slot),
+        }
+    }
+
+    fn sampled(&self) -> (ResourceStage, &[TextureUse], &[SamplerUse]) {
+        match self {
+            Self::Compute(shader) => (ResourceStage::Compute, shader.textures(), shader.samplers()),
+            Self::Graphics(pipeline, stage) => {
+                ((*stage).into(), pipeline.textures(), pipeline.samplers())
+            }
+        }
+    }
+
+    fn storage_textures(&self) -> &[StorageTextureUse] {
+        match self {
+            Self::Compute(shader) => shader.storage_textures(),
+            Self::Graphics(..) => &[],
+        }
+    }
+}
+
 struct Slots {
     device: Owner,
-    shader: Rc<ComputeShader>,
+    shader: Layout,
     views: RefCell<Rc<Bindings>>,
 }
 
@@ -123,7 +168,15 @@ impl ShaderTable {
     pub(super) fn compute(device: Owner, shader: Rc<ComputeShader>) -> Self {
         Self(Rc::new(Slots {
             device,
-            shader,
+            shader: Layout::Compute(shader),
+            views: RefCell::default(),
+        }))
+    }
+
+    pub(super) fn graphics(device: Owner, pipeline: Rc<Pipeline>, stage: ShaderStage) -> Self {
+        Self(Rc::new(Slots {
+            device,
+            shader: Layout::Graphics(pipeline, stage),
             views: RefCell::default(),
         }))
     }
@@ -154,7 +207,7 @@ impl ShaderTable {
         self.0.device.check_live()?;
         self.0
             .shader
-            .storage_buffers()
+            .buffers()
             .iter()
             .find(|s| s.slot == slot && s.access == access)
             .copied()
@@ -267,13 +320,7 @@ impl ShaderTable {
 
     pub fn write_cbv(&self, slot: u32, view: Option<(&Buffer, Range<u32>)>) -> Result<()> {
         self.0.device.check_live()?;
-        if !self
-            .0
-            .shader
-            .constant_buffers()
-            .iter()
-            .any(|c| c.slot == slot)
-        {
+        if !self.0.shader.constant(slot) {
             return Err(Error::INVALID_ARGUMENT);
         }
         let (retained, descriptor) = if let Some((buffer, range)) = view {
@@ -296,18 +343,23 @@ impl ShaderTable {
             (None, None)
         };
         self.update(Register::Constant, slot, retained, |views| {
-            set(&mut views.constants, slot, descriptor)
+            match self.0.shader {
+                Layout::Compute(_) => set(&mut views.constants, slot, descriptor),
+                Layout::Graphics(..) => set(
+                    &mut views.graphics_constants,
+                    slot,
+                    descriptor.map(BufferData::Device),
+                ),
+            }
         })
     }
 
     pub fn write_texture_srv(&self, slot: u32, texture: Option<&Texture>) -> Result<()> {
         self.0.device.check_live()?;
-        let declared = self
-            .0
-            .shader
-            .textures()
+        let (stage, textures, _) = self.0.shader.sampled();
+        let declared = textures
             .iter()
-            .find(|v| v.slot == slot)
+            .find(|v| v.stage == stage && v.slot == slot)
             .ok_or(Error::INVALID_ARGUMENT)?;
         let view = if let Some(texture) = texture {
             if !self.0.device.same_device(&texture.color.device)
@@ -370,12 +422,10 @@ impl ShaderTable {
 
     pub fn write_sampler(&self, slot: u32, sampler: Option<SamplerBinding>) -> Result<()> {
         self.0.device.check_live()?;
-        let declared = self
-            .0
-            .shader
-            .samplers()
+        let (stage, _, samplers) = self.0.shader.sampled();
+        let declared = samplers
             .iter()
-            .find(|v| v.slot == slot)
+            .find(|v| v.stage == stage && v.slot == slot)
             .ok_or(Error::INVALID_ARGUMENT)?;
         if let Some(sampler) = sampler {
             check_sampler(declared, sampler)?;

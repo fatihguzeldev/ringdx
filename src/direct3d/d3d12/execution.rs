@@ -2,7 +2,7 @@ use super::{
     CommandList, Device, Error, IndirectOperation, QueueType, ResourceState as S, Result,
     commands::{Command, Resource, Stream},
     compute::ComputeBindings,
-    draw::{Binding, Graphics, IndirectDraw},
+    draw::{Binding, Graphics, IndirectDraw, TableSnapshot},
     state::GroupStates,
 };
 use crate::graphics::{
@@ -14,6 +14,7 @@ use std::rc::Rc;
 pub(super) struct Group {
     streams: Vec<Rc<Stream>>,
     tables: Vec<ComputeBindings>,
+    graphics_tables: Vec<TableSnapshot>,
     kind: QueueType,
     lane: u64,
     loss: DeviceLoss,
@@ -38,12 +39,27 @@ impl Group {
             streams.push(list.stream(device.dxgi_device(), kind)?);
         }
         let mut tables = Vec::new();
+        let mut graphics_tables = Vec::new();
+        let mut capture = |command: &Command| -> Result<()> {
+            if let Command::Graphics(Binding::Table(table)) = command {
+                graphics_tables
+                    .try_reserve(1)
+                    .map_err(|_| Error::OUT_OF_MEMORY)?;
+                graphics_tables.push(table.snapshot());
+            }
+            Ok(())
+        };
         for stream in &streams {
             for command in &stream.commands {
-                if let Command::Bundle(bundle) = command
-                    && !bundle.current()
-                {
-                    return Err(Error::INVALID_ARGUMENT);
+                if let Command::Bundle(bundle) = command {
+                    if !bundle.current() {
+                        return Err(Error::INVALID_ARGUMENT);
+                    }
+                    for nested in &bundle.commands {
+                        capture(nested)?;
+                    }
+                } else {
+                    capture(command)?;
                 }
                 if let Command::Compute(table) = command {
                     tables.try_reserve(1).map_err(|_| Error::OUT_OF_MEMORY)?;
@@ -54,6 +70,7 @@ impl Group {
         Ok(Self {
             streams,
             tables,
+            graphics_tables,
             kind,
             lane,
             loss: device.dxgi_device().loss().clone(),
@@ -98,6 +115,7 @@ impl Group {
         mut operation: impl FnMut(&'a Command, &Bindings<'a>) -> Result<()>,
     ) -> Result<()> {
         let mut tables = self.tables.iter();
+        let mut graphics_tables = self.graphics_tables.iter();
         for stream in &self.streams {
             let mut bindings = Bindings::default();
             for command in &stream.commands {
@@ -112,10 +130,10 @@ impl Group {
                         bindings.compute = None;
                         bindings.graphics.pipeline = None;
                         for nested in &bundle.commands {
-                            bindings.apply(nested, &mut operation)?;
+                            bindings.apply(nested, &mut graphics_tables, &mut operation)?;
                         }
                     }
-                    command => bindings.apply(command, &mut operation)?,
+                    command => bindings.apply(command, &mut graphics_tables, &mut operation)?,
                 }
             }
         }
@@ -133,13 +151,14 @@ impl<'a> Bindings<'a> {
     fn apply(
         &mut self,
         command: &'a Command,
+        graphics_tables: &mut std::slice::Iter<'a, TableSnapshot>,
         operation: &mut impl FnMut(&'a Command, &Self) -> Result<()>,
     ) -> Result<()> {
         if let Command::Graphics(binding) = command {
-            if matches!(binding, Binding::Pipeline(_)) {
+            if matches!(binding, Binding::Pipeline(_) | Binding::Table(_)) {
                 self.compute = None;
             }
-            self.graphics.bind(binding);
+            self.graphics.bind(binding, graphics_tables);
             Ok(())
         } else {
             operation(command, self)

@@ -19,11 +19,17 @@ struct Gpu {
     dispatches: Vec<(u64, u32, u32)>,
     shader_inputs: Vec<[usize; 3]>,
     draws: Vec<(bool, i32, u32, u32)>,
+    draw_inputs: Vec<[usize; 3]>,
     counted: Vec<(bool, u32, u32, u32, u32)>,
 }
 
 impl Renderer for Gpu {
     fn draw_modern(&mut self, draw: &modern::Draw<'_>) -> std::result::Result<(), RenderError> {
+        self.draw_inputs.push([
+            draw.constants[0].iter().flatten().count(),
+            draw.textures[1].iter().flatten().count(),
+            draw.samplers[1].iter().flatten().count(),
+        ]);
         self.draws.push((
             draw.indices.is_some(),
             draw.base_vertex,
@@ -744,4 +750,62 @@ fn compute_tables_capture_typed_buffers_and_sampled_textures_at_acceptance() {
             (output.memory().id(), 16, 16)
         ]
     );
+}
+
+#[test]
+fn bundles_capture_graphics_stage_views_at_submission_for_every_inherited_draw() {
+    let (mut gpu, device, direct) = setup();
+    let allocator = device.create_command_allocator(QueueType::Bundle).unwrap();
+    let table = device
+        .create_graphics_pipeline(
+            &dxbc::constant_vertex_shader(),
+            &dxbc::sample_level_pixel_shader(0.),
+            Assembly::Triangles,
+            &[0, 1].map(|location| VertexAttribute {
+                location,
+                format: VertexFormat::Float4,
+                offset: location * 16,
+            }),
+        )
+        .unwrap()
+        .create_table()
+        .unwrap();
+    let vertices = device
+        .create_buffer(HeapType::Upload, 512, S::GENERIC_READ)
+        .unwrap();
+    let target = device
+        .create_render_target(2, 2, PixelFormat::Abgr8888, S::RENDER_TARGET)
+        .unwrap();
+    let source = device
+        .create_render_target(2, 2, PixelFormat::Abgr8888, S::PIXEL_SHADER_RESOURCE)
+        .unwrap();
+    let mut bundle = device.create_command_list(0, &allocator).unwrap();
+    bundle.set_graphics_table(&table);
+    bundle.draw_instanced(0..3, 0..1);
+    bundle.close().unwrap();
+    let mut list = device.create_command_list(0, &direct).unwrap();
+    list.set_render_target(&target);
+    list.set_vertex_buffer(&vertices, 0, 32);
+    list.execute_bundle(&bundle);
+    list.draw_instanced(0..3, 4..5);
+    list.close().unwrap();
+    assert_eq!(
+        table.vertex().write_texture_srv(4, Some(&source)),
+        Err(Error::INVALID_ARGUMENT)
+    );
+    table
+        .vertex()
+        .write_cbv(1, Some((&vertices, 256..512)))
+        .unwrap();
+    table.pixel().write_texture_srv(4, Some(&source)).unwrap();
+    table
+        .pixel()
+        .write_sampler(2, Some(point_sampler()))
+        .unwrap();
+    let accept = || Group::accept(&device, QueueType::Direct, 1, &[&list]).unwrap();
+    let group = accept();
+    table.pixel().write_texture_srv(4, Some(&target)).unwrap();
+    group.execute(&mut gpu).unwrap();
+    assert_eq!(accept().execute(&mut gpu), Err(Error::INVALID_ARGUMENT));
+    assert_eq!(gpu.draw_inputs, [[1, 1, 1]; 2]);
 }

@@ -4,8 +4,8 @@ use crate::{
     graphics::{Clear, Draw, PixelFormat, RenderError, Renderer, overlay::Overlay},
 };
 #[derive(Default)]
-struct Capture {
-    frames: Vec<Overlay>,
+pub(super) struct Capture {
+    pub(super) frames: Vec<Overlay>,
     error: Option<RenderError>,
 }
 impl Renderer for Capture {
@@ -23,7 +23,7 @@ impl Renderer for Capture {
         Ok(())
     }
 }
-fn setup() -> (Capture, Device, RenderTarget) {
+pub(super) fn setup() -> (Capture, Device, RenderTarget) {
     let gpu = Capture::default();
     let adapter = dxgi::Factory::new(vec![dxgi::AdapterDesc::new(1)])
         .unwrap()
@@ -373,3 +373,6 @@ fn switching_even_to_null_retains_all_writers_until_end_draw() {
     a.clear([1.; 4]);
     a.end_draw(&mut gpu).unwrap();
 }
+
+#[path = "sprites/tests.rs"]
+mod sprite_tests;

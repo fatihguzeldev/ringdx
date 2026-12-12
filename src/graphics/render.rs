@@ -458,6 +458,34 @@ impl Default for DeviceLimits {
 }
 #[cfg(test)]
 #[test]
+fn pitched_copy_counts_only_the_live_bytes_of_the_last_block_row() {
+    use crate::graphics::{CompressedFormat, PixelFormat};
+    let image = Image::new(9, 5, PixelFormat::Compressed(CompressedFormat::Bc1Unorm)).unwrap();
+    let mut copy = BufferImageCopy {
+        offset: 8,
+        pitch: 256,
+        region: image.bounds(),
+        to_image: true,
+    };
+    assert_eq!(copy.byte_len(&image), Some(256 + 24));
+    copy.region.left = 1;
+    assert_eq!(copy.byte_len(&image), None);
+    copy.region.left = 4;
+    copy.offset = 4;
+    assert_eq!(copy.byte_len(&image), None);
+    copy.offset = 0;
+    copy.pitch = 255;
+    assert_eq!(copy.byte_len(&image), None);
+    copy.pitch = u32::MAX & !255;
+    copy.region.top = 4;
+    assert_eq!(copy.byte_len(&image), Some(16));
+    let linear = Image::new(9, 5, PixelFormat::Abgr8888).unwrap();
+    copy.region = linear.bounds();
+    assert_eq!(copy.byte_len(&linear), None);
+}
+
+#[cfg(test)]
+#[test]
 fn renderer_loss_retires_an_operation_even_when_its_work_never_completes() {
     use std::future::{Future, pending};
     use std::sync::{

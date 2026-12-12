@@ -24,13 +24,14 @@ impl Process {
                 };
                 (a[1], descriptor)
             }
-            18 => (a[2], self.resource_descriptor12(h, d, a[0], a[1], false)?),
-            19 => {
-                if a[1] != 0 {
-                    return Err(Error::UNSUPPORTED);
-                }
-                (a[3], self.resource_descriptor12(h, d, a[0], a[2], true)?)
-            }
+            18 => (
+                a[2],
+                self.resource_descriptor12(h, d, a[0], a[1], false, 0)?,
+            ),
+            19 => (
+                a[3],
+                self.resource_descriptor12(h, d, a[0], a[2], true, a[1])?,
+            ),
             22 => (
                 a[1],
                 Descriptor::sampler(root::sampler(&memory::read::<52>(h, a[0])?, false)?),
@@ -52,6 +53,7 @@ impl Process {
         resource: u64,
         address: u64,
         write: bool,
+        counter: u64,
     ) -> Result<Descriptor> {
         let obj = (resource != 0)
             .then(|| self.explicit_object(h, resource, Interface::Resource12))
@@ -64,6 +66,9 @@ impl Process {
             None => (None, None),
             _ => return Err(Error::INVALID_ARGUMENT),
         };
+        if counter != 0 && buffer.is_none() {
+            return Err(Error::INVALID_ARGUMENT);
+        }
         if address == 0 {
             if texture.is_none() {
                 return Err(Error::INVALID_ARGUMENT);
@@ -82,10 +87,10 @@ impl Process {
         }
         let start = if write { 8 } else { 16 };
         if dimension == 1 {
-            if texture.is_some() || word(32) > 1 || write && wide(&raw, 24) != 0 {
+            if texture.is_some() || word(32) > 1 || write && counter == 0 && wide(&raw, 24) != 0 {
                 return Err(Error::INVALID_ARGUMENT);
             }
-            return Ok(Descriptor::buffer(
+            let descriptor = Descriptor::buffer(
                 buffer,
                 write,
                 wide(&raw, start),
@@ -93,7 +98,15 @@ impl Process {
                 word(start + 12),
                 format,
                 word(32) != 0,
-            )?);
+            )?;
+            if counter == 0 {
+                return Ok(descriptor);
+            }
+            let Object::Buffer(word) = self.explicit_object(h, counter, Interface::Resource12)?
+            else {
+                return Err(Error::INVALID_ARGUMENT);
+            };
+            return Ok(descriptor.with_counter(&word, wide(&raw, 24))?);
         }
         if buffer.is_some() || texture.is_none() && format == 0 {
             return Err(Error::INVALID_ARGUMENT);

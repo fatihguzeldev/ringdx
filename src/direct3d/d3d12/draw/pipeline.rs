@@ -276,7 +276,6 @@ impl Device {
                 p.rasterizer_ordered_uavs() != 0 && !caps.rasterizer_ordered_views
                     || p.writes_stencil_ref() && !caps.ps_specified_stencil_ref
                     || p.reads_inner_coverage() && caps.conservative_rasterization_tier < 3
-                    || !p.unordered_access_counters().is_empty()
             })
         {
             return Err(Error::UNSUPPORTED);

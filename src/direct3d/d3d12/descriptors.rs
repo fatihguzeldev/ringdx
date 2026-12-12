@@ -23,6 +23,7 @@ enum Register {
     Constant,
     Resource,
     Unordered,
+    Counter,
 }
 
 #[derive(Clone)]
@@ -43,6 +44,18 @@ pub(super) struct Bindings {
     resources: BTreeMap<(Register, u32), Retained>,
 }
 
+impl Buffer {
+    pub(super) fn counter_address(&self, word: &Buffer, at: u32) -> Result<u32> {
+        if !self.device().same_device(word.device())
+            || !word.allows_uav()
+            || !at.is_multiple_of(4096)
+        {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        word.offset(at, 4)
+    }
+}
+
 impl Bindings {
     pub(super) fn validate<'a>(&'a self, states: &mut GroupStates<'a>, read: S) -> Result<()> {
         // Writable storage is exclusive across one dispatch, including disjoint
@@ -59,14 +72,30 @@ impl Bindings {
                 return Err(Error::UNSUPPORTED);
             }
         }
-        for (&(register, _), view) in &self.resources {
+        for (&(register, slot), view) in &self.resources {
             let usage = match register {
                 Register::Constant => S::VERTEX_AND_CONSTANT_BUFFER,
                 Register::Resource => read,
-                Register::Unordered => S::UNORDERED_ACCESS,
+                Register::Unordered | Register::Counter => S::UNORDERED_ACCESS,
             };
             match view {
                 Retained::Buffer(buffer, range) => {
+                    if register == Register::Counter {
+                        // The counter is staged for the duration of one pass.
+                        // Do not split overlapping live words across scratch slots.
+                        for (&(kind, other_slot), other) in &self.resources {
+                            if kind == Register::Counter && slot == other_slot {
+                                continue;
+                            }
+                            if let Retained::Buffer(other, bytes) = other
+                                && buffer.memory().id() == other.memory().id()
+                                && range.start < bytes.end
+                                && bytes.start < range.end
+                            {
+                                return Err(Error::UNSUPPORTED);
+                            }
+                        }
+                    }
                     states.access_buffer_range(buffer, usage, range.clone())?
                 }
                 Retained::Texture(planes) => {
@@ -155,6 +184,19 @@ enum Layout {
 }
 
 impl Layout {
+    fn uses_counter(&self, slot: u32) -> bool {
+        match self {
+            Self::Compute(shader) => shader
+                .counters()
+                .iter()
+                .any(|c| c.slot == slot && c.increment.is_some()),
+            Self::Graphics(p, ShaderStage::Pixel) => {
+                p.pixel_uav_counter_mask() & (1u64 << slot) != 0
+            }
+            _ => false,
+        }
+    }
+
     fn buffers(&self, access: StorageAccess) -> &[StorageUse] {
         match self {
             Self::Compute(shader) => shader.storage_buffers(),
@@ -291,6 +333,7 @@ impl ShaderTable {
         stride: u32,
         format: Option<TypedFormat>,
         view: Option<(&Buffer, Range<u32>)>,
+        counter: Option<(&Buffer, u32)>,
     ) -> Result<()> {
         let reflected = self.buffer(
             slot,
@@ -307,7 +350,7 @@ impl ShaderTable {
         if stride != expected {
             return Err(Error::INVALID_ARGUMENT);
         }
-        self.write_storage(reflected, format, view)
+        self.write_storage(reflected, format, view, counter)
     }
 
     fn update(
@@ -340,11 +383,21 @@ impl ShaderTable {
     }
 
     pub fn write_srv(&self, slot: u32, view: Option<(&Buffer, Range<u32>)>) -> Result<()> {
-        self.write_storage(self.buffer(slot, StorageAccess::ReadOnly)?, None, view)
+        self.write_storage(
+            self.buffer(slot, StorageAccess::ReadOnly)?,
+            None,
+            view,
+            None,
+        )
     }
 
     pub fn write_uav(&self, slot: u32, view: Option<(&Buffer, Range<u32>)>) -> Result<()> {
-        self.write_storage(self.buffer(slot, StorageAccess::ReadWrite)?, None, view)
+        self.write_storage(
+            self.buffer(slot, StorageAccess::ReadWrite)?,
+            None,
+            view,
+            None,
+        )
     }
 
     pub fn write_typed_srv(
@@ -357,6 +410,7 @@ impl ShaderTable {
             self.buffer(slot, StorageAccess::ReadOnly)?,
             Some(format),
             view,
+            None,
         )
     }
 
@@ -370,6 +424,21 @@ impl ShaderTable {
             self.buffer(slot, StorageAccess::ReadWrite)?,
             Some(format),
             view,
+            None,
+        )
+    }
+
+    pub fn write_uav_with_counter(
+        &self,
+        slot: u32,
+        view: (&Buffer, Range<u32>),
+        counter: (&Buffer, u32),
+    ) -> Result<()> {
+        self.write_storage(
+            self.buffer(slot, StorageAccess::ReadWrite)?,
+            None,
+            Some(view),
+            Some(counter),
         )
     }
 
@@ -378,6 +447,7 @@ impl ShaderTable {
         reflected: StorageUse,
         format: Option<TypedFormat>,
         view: Option<(&Buffer, Range<u32>)>,
+        counter: Option<(&Buffer, u32)>,
     ) -> Result<()> {
         let writable = reflected.access == StorageAccess::ReadWrite;
         let stride = match (reflected.kind, format) {
@@ -399,6 +469,8 @@ impl ShaderTable {
             }
             _ => return Err(Error::INVALID_ARGUMENT),
         };
+        let used = writable && self.0.shader.uses_counter(reflected.slot);
+        let mut keep_counter = None;
         let (retained, descriptor) = if let Some((buffer, range)) = view {
             if !self.0.device.same_device(buffer.device())
                 || range.is_empty()
@@ -415,13 +487,29 @@ impl ShaderTable {
             if !offset.is_multiple_of(if format.is_some() { stride } else { 4 }) {
                 return Err(Error::UNSUPPORTED);
             }
+            let counter = if let Some((word, at)) = counter {
+                if !writable || !matches!(reflected.kind, StorageKind::Structured { .. }) {
+                    return Err(Error::INVALID_ARGUMENT);
+                }
+                let at = buffer.counter_address(word, at)?;
+                if used {
+                    keep_counter = Some(Retained::Buffer(word.clone(), at..at + 4));
+                    Some(word.memory().range_view(at, 4))
+                } else {
+                    None
+                }
+            } else if used {
+                return Err(Error::INVALID_ARGUMENT);
+            } else {
+                None
+            };
             (
                 Some(Retained::Buffer(buffer.clone(), offset..offset + size)),
                 Some(StorageView {
                     buffer: buffer.memory().clone(),
                     offset,
                     size,
-                    counter: None,
+                    counter,
                     typed_format: format,
                 }),
             )
@@ -439,7 +527,16 @@ impl ShaderTable {
             } else {
                 &mut views.reads
             };
-            set(slots, reflected.slot, descriptor)
+            set(slots, reflected.slot, descriptor)?;
+            if used {
+                let key = (Register::Counter, reflected.slot);
+                if let Some(word) = keep_counter {
+                    views.resources.insert(key, word);
+                } else {
+                    views.resources.remove(&key);
+                }
+            }
+            Ok(())
         })
     }
 

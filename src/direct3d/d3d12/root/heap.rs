@@ -29,6 +29,7 @@ enum View {
     Buffer {
         write: bool,
         resource: Option<WeakBuffer>,
+        counter: Option<(WeakBuffer, u32)>,
         range: Range<u32>,
         stride: u32,
         format: Option<TypedFormat>,
@@ -102,10 +103,28 @@ impl Descriptor {
         Ok(Self(View::Buffer {
             write,
             resource: resource.map(Buffer::weak_view),
+            counter: None,
             range: offset..end,
             stride,
             format: typed,
         }))
+    }
+
+    pub(crate) fn with_counter(mut self, word: &Buffer, at: u64) -> Result<Self> {
+        let View::Buffer {
+            write: true,
+            resource: Some(resource),
+            counter,
+            stride: 4..,
+            ..
+        } = &mut self.0
+        else {
+            return Err(Error::INVALID_ARGUMENT);
+        };
+        let at = u32::try_from(at).map_err(|_| Error::INVALID_ARGUMENT)?;
+        resource.upgrade()?.counter_address(word, at)?;
+        *counter = Some((word.weak_view(), at));
+        Ok(self)
     }
 
     pub(crate) fn texture(resource: Option<&Texture>, write: bool) -> Result<Self> {
@@ -183,7 +202,12 @@ impl Descriptor {
                 range,
                 stride,
                 format,
+                counter,
             } => {
+                let counter = counter
+                    .as_ref()
+                    .map(|(word, offset)| word.upgrade().map(|b| (b, *offset)))
+                    .transpose()?;
                 let buffer = resource.as_ref().map(WeakBuffer::upgrade).transpose()?;
                 table.bind_buffer_descriptor(
                     slot,
@@ -191,6 +215,7 @@ impl Descriptor {
                     *stride,
                     *format,
                     buffer.as_ref().map(|b| (b, range.clone())),
+                    counter.as_ref().map(|(b, at)| (b, *at)),
                 )
             }
         }

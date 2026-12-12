@@ -61,9 +61,6 @@ impl Device {
     pub(super) fn compile_compute(&self, code: &[u8]) -> Result<ComputePipeline> {
         self.check_live()?;
         let shader = ComputeShader::parse(code)?;
-        if !shader.counters().is_empty() {
-            return Err(Error::UNSUPPORTED);
-        }
         Ok(ComputePipeline {
             device: self.owner(),
             shader: Rc::new(shader),

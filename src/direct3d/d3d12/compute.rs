@@ -13,7 +13,7 @@ use crate::{
         dxbc::{ComputeShader, StorageAccess, StorageKind},
     },
 };
-use std::{cell::RefCell, ops::Range, rc::Rc};
+use std::{cell::RefCell, collections::VecDeque, ops::Range, rc::Rc};
 
 impl From<ShaderError> for Error {
     fn from(error: ShaderError) -> Self {
@@ -33,18 +33,23 @@ pub struct ComputePipeline {
 
 struct CountedDispatch {
     code: Box<[u8]>,
-    last: RefCell<Option<(u32, Rc<ComputeShader>)>>,
+    variants: RefCell<VecDeque<(u32, Rc<ComputeShader>)>>,
 }
 
 impl CountedDispatch {
     fn shader(&self, stride: u32) -> Result<Rc<ComputeShader>> {
-        if let Some((cached, shader)) = &*self.last.borrow()
-            && *cached == stride
-        {
+        // The stride is part of the generated shader. Keep alternating signatures
+        // warm across both group passes without retaining unbounded guest variants.
+        const VARIANTS: usize = 4;
+        let mut variants = self.variants.borrow_mut();
+        if let Some((_, shader)) = variants.iter().find(|(cached, _)| *cached == stride) {
             return Ok(shader.clone());
         }
         let shader = Rc::new(ComputeShader::dispatch_stream(&self.code, stride)?);
-        self.last.replace(Some((stride, shader.clone())));
+        if variants.len() == VARIANTS {
+            variants.pop_front();
+        }
+        variants.push_back((stride, shader.clone()));
         Ok(shader)
     }
 }
@@ -69,7 +74,7 @@ impl Device {
             shader: Rc::new(shader),
             counted: Rc::new(CountedDispatch {
                 code: code.into(),
-                last: RefCell::default(),
+                variants: RefCell::default(),
             }),
         })
     }

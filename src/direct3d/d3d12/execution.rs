@@ -6,7 +6,7 @@ use super::{
     state::GroupStates,
 };
 use crate::graphics::{
-    Clear, DeviceLoss, DeviceLossReason, Renderer,
+    BlitCompletion, Clear, DeviceLoss, DeviceLossReason, Renderer,
     modern::{BufferMemory, DispatchGroups},
 };
 use std::rc::Rc;
@@ -60,10 +60,21 @@ impl Group {
         })
     }
 
-    pub(super) fn execute(&self, renderer: &mut impl Renderer) -> Result<()> {
+    #[cfg(test)]
+    fn execute(&self, renderer: &mut impl Renderer) -> Result<()> {
+        self.execute_observed(renderer, |_| {})
+    }
+
+    pub(super) fn execute_observed(
+        &self,
+        renderer: &mut impl Renderer,
+        mut deliver: impl FnMut(BlitCompletion),
+    ) -> Result<()> {
         let mut states = GroupStates::default();
         self.visit(|command, bindings| command.validate(&mut states, self.lane, bindings))?;
-        if let Err(error) = self.visit(|command, bindings| command.encode(renderer, bindings)) {
+        if let Err(error) =
+            self.visit(|command, bindings| command.encode(renderer, bindings, &mut deliver))
+        {
             // The renderer can have already submitted a prefix. Never replay or expose that
             // prefix under the previous group's state.
             let reason = if error == Error::DEVICE_REMOVED {
@@ -186,7 +197,12 @@ impl Command {
         }
     }
 
-    fn encode(&self, renderer: &mut impl Renderer, bindings: &Bindings) -> Result<()> {
+    fn encode(
+        &self,
+        renderer: &mut impl Renderer,
+        bindings: &Bindings,
+        _deliver: &mut impl FnMut(BlitCompletion),
+    ) -> Result<()> {
         match self {
             Self::Bundle(_) | Self::Compute(_) | Self::Graphics(_) => unreachable!(),
             // Each WebGPU dispatch is a separate storage usage scope.

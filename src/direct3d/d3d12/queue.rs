@@ -28,27 +28,37 @@ struct Lane {
     dirty: Cell<bool>,
 }
 
-// A canvas can finish a submitted flip after a later command buffer retires.
+// A flip or mapped readback can complete after a later command buffer retires.
 // Signals on that lane cover both, without delaying independent queue heads.
 #[derive(Default)]
 struct Retirement {
     commands: Option<BlitCompletion>,
-    presents: Vec<BlitCompletion>,
+    deliveries: Vec<BlitCompletion>,
     joined: Option<BlitCompletion>,
 }
 
 impl Retirement {
+    fn track(&mut self, receipt: BlitCompletion) {
+        if !receipt.is_complete() {
+            if self.deliveries.len() == self.deliveries.capacity() {
+                self.deliveries.retain(|pending| !pending.is_complete());
+            }
+            self.deliveries.push(receipt);
+            self.joined = None;
+        }
+    }
+
     fn marker(&mut self) -> Option<BlitCompletion> {
         if let Some(joined) = &self.joined {
             return Some(joined.clone());
         }
-        self.presents.retain(|p| !p.is_complete());
-        if self.presents.is_empty() {
+        self.deliveries.retain(|p| !p.is_complete());
+        if self.deliveries.is_empty() {
             return self.commands.clone();
         }
         let commands = self.commands.as_ref().filter(|m| !m.is_complete());
-        let mut pending = self.presents.iter().chain(commands);
-        let count = self.presents.len() + usize::from(commands.is_some());
+        let mut pending = self.deliveries.iter().chain(commands);
+        let count = self.deliveries.len() + usize::from(commands.is_some());
         if count == 1 {
             return pending.next().cloned();
         }
@@ -177,10 +187,7 @@ impl CommandQueue {
     }
 
     pub(crate) fn track_present(&self, receipt: &BlitCompletion) {
-        let mut retirement = self.lane.retirement.borrow_mut();
-        retirement.presents.retain(|p| !p.is_complete());
-        retirement.presents.push(receipt.clone());
-        retirement.joined = None;
+        self.lane.retirement.borrow_mut().track(receipt.clone());
     }
 
     pub fn prepare_present(&self, renderer: &mut impl Renderer) -> Result<()> {
@@ -291,7 +298,9 @@ impl Batch {
                 .try_reserve(1)
                 .map_err(|_| Error::OUT_OF_MEMORY)?;
         }
-        group.execute(renderer)?;
+        group.execute_observed(renderer, |receipt| {
+            lane.retirement.borrow_mut().track(receipt)
+        })?;
         self.groups.push(group);
         if !lane.dirty.replace(true) {
             self.lanes.push(lane);

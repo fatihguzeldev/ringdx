@@ -22,6 +22,10 @@ impl Error {
     pub const BITMAP_BOUND_AS_TARGET: Self = Self(0x88990025);
     pub const DEVICE_LOST: Self = Self(0x88760868);
     pub const INVALID_TARGET: Self = Self(0x88990024);
+    pub const INVALID_GRAPH: Self = Self(0x8899001e);
+    pub const CYCLIC_GRAPH: Self = Self(0x88990020);
+    pub const EFFECT_IS_NOT_REGISTERED: Self = Self(0x88990028);
+    pub const INVALID_PROPERTY: Self = Self(0x88990029);
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -93,4 +97,5 @@ pub use realization::GeometryRealization;
 pub mod sprites;
 
 pub use target::{Command, CommandList, CommandSink, StreamError};
+pub mod effects;
 pub mod ink;

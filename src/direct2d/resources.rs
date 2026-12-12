@@ -33,6 +33,7 @@ pub enum RenderingPriority {
 }
 
 struct Resources {
+    effects: std::cell::RefCell<std::rc::Weak<effects::Graph>>,
     priority: Cell<RenderingPriority>,
     factory: Factory,
     device: dxgi::Device,
@@ -46,6 +47,7 @@ impl Factory {
     pub fn create_device(&self, device: &dxgi::Device, renderer: &impl Renderer) -> Result<Device> {
         device.check_renderer(renderer).map_err(device_error)?;
         Ok(Device(Rc::new(Resources {
+            effects: Default::default(),
             priority: Cell::default(),
             factory: self.clone(),
             device: device.clone(),
@@ -54,6 +56,15 @@ impl Factory {
     }
 }
 impl Device {
+    pub(super) fn effect_graph(&self) -> Rc<effects::Graph> {
+        let mut graph = self.0.effects.borrow_mut();
+        if let Some(graph) = graph.upgrade() {
+            return graph;
+        }
+        let arena = Rc::new(effects::Graph::default());
+        *graph = Rc::downgrade(&arena);
+        arena
+    }
     pub fn rendering_priority(&self) -> RenderingPriority {
         self.0.priority.get()
     }

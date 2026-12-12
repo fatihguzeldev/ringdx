@@ -9,9 +9,24 @@ use crate::{
 struct Gpu {
     copies: Vec<(u64, u32, u64, u32, u32)>,
     clears: Vec<[f32; 4]>,
+    dispatches: Vec<(u64, u32, u32)>,
 }
 
+#[allow(dead_code)]
+#[path = "../../../tests/support/dxbc.rs"]
+mod dxbc;
+
 impl Renderer for Gpu {
+    fn dispatch_modern(
+        &mut self,
+        dispatch: &crate::graphics::modern::Dispatch<'_>,
+    ) -> std::result::Result<(), RenderError> {
+        let output = dispatch.unordered_access[0].as_ref().unwrap();
+        self.dispatches
+            .push((output.buffer.id(), output.offset, output.size));
+        Ok(())
+    }
+
     fn copy_modern_buffer(
         &mut self,
         src: &BufferMemory,
@@ -126,4 +141,39 @@ fn one_group_validates_all_lists_before_any_backend_effect_or_state_publication(
     accept(&[&second]).execute(&mut gpu).unwrap();
     assert_eq!(gpu.clears, [[1., 0., 0., 1.]]);
     assert_eq!(gpu.copies.len(), 2);
+}
+
+#[test]
+fn volatile_descriptors_are_captured_on_acceptance_and_isolated_across_replay() {
+    let (mut gpu, device, allocator) = setup();
+    let pipeline = device
+        .create_compute_pipeline(&dxbc::compute_fill_shader())
+        .unwrap();
+    let table = pipeline.create_table().unwrap();
+    let first = device
+        .create_buffer(HeapType::Default, 32, S::COMMON)
+        .unwrap();
+    let second = device
+        .create_buffer(HeapType::Default, 32, S::COMMON)
+        .unwrap();
+    let write = |buffer, range| table.write_uav(0, Some((buffer, range)));
+    write(&first, 0..16).unwrap();
+    let mut list = device.create_command_list(0, &allocator).unwrap();
+    list.set_compute_table(&table);
+    list.dispatch([1, 1, 1]);
+    list.uav_barrier(None);
+    list.close().unwrap();
+    write(&second, 4..20).unwrap();
+    assert_eq!(write(&first, 1..17), Err(Error::INVALID_ARGUMENT));
+    let accept = || Group::accept(&device, QueueType::Direct, &[&list]).unwrap();
+    let first_group = accept();
+    write(&first, 0..16).unwrap();
+    let second_group = accept();
+    table.write_uav(0, None).unwrap();
+    first_group.execute(&mut gpu).unwrap();
+    second_group.execute(&mut gpu).unwrap();
+    assert_eq!(
+        gpu.dispatches,
+        [(second.memory().id(), 4, 16), (first.memory().id(), 0, 16)]
+    );
 }

@@ -1,6 +1,6 @@
 use super::{
-    Buffer, Device, Error, QueueType, ResourceState, Result, Texture, Transition, state::Tracking,
-    texture::Color,
+    Buffer, ComputeTable, Device, Error, QueueType, ResourceState, Result, Texture, Transition,
+    state::Tracking, texture::Color,
 };
 use crate::dxgi;
 use std::{
@@ -101,6 +101,9 @@ impl Resource {
 }
 
 pub(super) enum Command {
+    Compute(ComputeTable),
+    Dispatch([u32; 3]),
+    UavBarrier(Option<Buffer>),
     Barrier(Resource, ResourceState, ResourceState, Transition),
     Copy {
         source: Buffer,

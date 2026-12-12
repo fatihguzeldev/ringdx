@@ -1,9 +1,11 @@
 //! Explicit Direct3D queues on a single renderer.
 mod commands;
+mod compute;
 mod device;
 mod execution;
 mod fence;
 mod queue;
+pub use compute::{ComputePipeline, ComputeTable};
 pub use commands::{CommandAllocator, CommandList};
 pub use fence::Fence;
 pub use queue::CommandQueue;

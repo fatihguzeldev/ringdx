@@ -1,13 +1,18 @@
 use super::{
     CommandList, Device, Error, QueueType, ResourceState as S, Result,
     commands::{Command, Stream},
+    compute::ComputeBindings,
     state::GroupStates,
 };
-use crate::graphics::{Clear, Renderer, modern::BufferMemory};
+use crate::graphics::{
+    Clear, Renderer,
+    modern::{BufferMemory, DispatchGroups},
+};
 use std::rc::Rc;
 
 pub(super) struct Group {
     streams: Vec<Rc<Stream>>,
+    tables: Vec<Rc<ComputeBindings>>,
     kind: QueueType,
 }
 
@@ -24,29 +29,71 @@ impl Group {
         for list in lists {
             streams.push(list.stream(device.dxgi_device(), kind)?);
         }
-        Ok(Self { streams, kind })
+        let mut tables = Vec::new();
+        for stream in &streams {
+            for command in &stream.commands {
+                if let Command::Compute(table) = command {
+                    tables.try_reserve(1).map_err(|_| Error::OUT_OF_MEMORY)?;
+                    tables.push(table.snapshot());
+                }
+            }
+        }
+        Ok(Self {
+            streams,
+            tables,
+            kind,
+        })
     }
 
     pub(super) fn execute(&self, renderer: &mut impl Renderer) -> Result<()> {
         let mut states = GroupStates::default();
-        for stream in &self.streams {
-            for command in &stream.commands {
-                command.validate(&mut states, self.kind)?;
-            }
-        }
-        for stream in &self.streams {
-            for command in &stream.commands {
-                command.encode(renderer)?;
-            }
-        }
+        self.visit(|command, bindings| command.validate(&mut states, self.kind, bindings))?;
+        self.visit(|command, bindings| command.encode(renderer, bindings))?;
         states.publish(self.kind);
+        Ok(())
+    }
+
+    fn visit<'a>(
+        &'a self,
+        mut operation: impl FnMut(&'a Command, &Bindings<'a>) -> Result<()>,
+    ) -> Result<()> {
+        let mut tables = self.tables.iter();
+        for stream in &self.streams {
+            let mut bindings = Bindings::default();
+            for command in &stream.commands {
+                match command {
+                    Command::Compute(_) => bindings.compute = tables.next().map(Rc::as_ref),
+                    command => operation(command, &bindings)?,
+                }
+            }
+        }
         Ok(())
     }
 }
 
+#[derive(Default)]
+struct Bindings<'a> {
+    compute: Option<&'a ComputeBindings>,
+}
+
+impl<'a> Bindings<'a> {
+    fn compute(&self) -> Result<&'a ComputeBindings> {
+        self.compute.ok_or(Error::INVALID_ARGUMENT)
+    }
+}
+
 impl Command {
-    fn validate<'a>(&'a self, states: &mut GroupStates<'a>, kind: QueueType) -> Result<()> {
+    fn validate<'a>(
+        &'a self,
+        states: &mut GroupStates<'a>,
+        kind: QueueType,
+        bindings: &Bindings<'a>,
+    ) -> Result<()> {
         match self {
+            Self::Compute(_) => unreachable!(),
+            Self::Dispatch(_) => bindings.compute()?.validate(states),
+            Self::UavBarrier(Some(buffer)) => states.access(buffer.tracking(), S::UNORDERED_ACCESS),
+            Self::UavBarrier(None) => Ok(()),
             Self::Barrier(resource, before, after, transition) => {
                 states.transition(resource.tracking(), *before, *after, *transition, kind)
             }
@@ -62,9 +109,14 @@ impl Command {
         }
     }
 
-    fn encode(&self, renderer: &mut impl Renderer) -> Result<()> {
+    fn encode(&self, renderer: &mut impl Renderer, bindings: &Bindings) -> Result<()> {
         match self {
-            Self::Barrier(..) => {}
+            Self::Compute(_) => unreachable!(),
+            // Each WebGPU dispatch is a separate storage usage scope.
+            Self::Barrier(..) | Self::UavBarrier(_) => {}
+            Self::Dispatch(groups) => bindings
+                .compute()?
+                .dispatch(renderer, DispatchGroups::Direct(*groups))?,
             Self::Clear(target, color) => renderer.clear(Clear {
                 target: &target.image,
                 depth: None,

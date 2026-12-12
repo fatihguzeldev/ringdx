@@ -236,3 +236,27 @@ fn default_buffers_share_the_exact_allocation_and_reject_incompatible_flags() {
     wrapper.immediate_context().flush(&mut backend).unwrap();
     assert_eq!(original.state(), S::COMMON);
 }
+
+#[test]
+fn wrapping_cannot_upgrade_a_committed_buffers_permissions() {
+    let backend = Backend::default();
+    let native = explicit(&backend);
+    let wrapper = Device::bind_on12(&native, &backend, &[], 0).unwrap();
+    let buffer = native
+        .create_committed_buffer(d3d12::HeapType::Default, 16, S::COMMON, false)
+        .unwrap();
+    for (bind, input) in [
+        (BufferBind::UNORDERED_ACCESS, S::COMMON),
+        (BufferBind::VERTEX, S::UNORDERED_ACCESS),
+    ] {
+        let flags = ResourceFlags {
+            bind: bind.0,
+            ..Default::default()
+        };
+        assert!(matches!(
+            wrapper.create_wrapped_buffer(&buffer, flags, input, S::COMMON),
+            Err(Error::INVALID_ARGUMENT)
+        ));
+    }
+    assert_eq!(buffer.state(), S::COMMON);
+}

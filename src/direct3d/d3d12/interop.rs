@@ -64,6 +64,12 @@ impl Texture {
         &self.color.image
     }
 
+    pub(crate) fn supports_shader_input(&self) -> bool {
+        self.lease
+            .as_ref()
+            .is_none_or(dxgi::BackBuffer::shader_input)
+    }
+
     pub(crate) fn direct_queue(&self) -> Option<&CommandQueue> {
         self.lease.as_ref()?.direct_queue()
     }

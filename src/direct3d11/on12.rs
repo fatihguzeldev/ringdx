@@ -277,6 +277,13 @@ impl Device {
             || flags.misc != 0
             || flags.stride != 0
             || flags.bind & !(TextureBind::RENDER_TARGET | TextureBind::SHADER_RESOURCE).0 != 0
+            || !texture.supports_shader_input()
+                && (flags.bind & TextureBind::SHADER_RESOURCE.0 != 0
+                    || (input | output).0
+                        & (ResourceState::NON_PIXEL_SHADER_RESOURCE
+                            | ResourceState::PIXEL_SHADER_RESOURCE)
+                            .0
+                        != 0)
         {
             return Err(Error::INVALID_ARGUMENT);
         }
@@ -288,7 +295,11 @@ impl Device {
             mip_levels: 1,
             format: texture.format(),
             bind: if flags.bind == 0 {
-                TextureBind::RENDER_TARGET | TextureBind::SHADER_RESOURCE
+                if texture.supports_shader_input() {
+                    TextureBind::RENDER_TARGET | TextureBind::SHADER_RESOURCE
+                } else {
+                    TextureBind::RENDER_TARGET
+                }
             } else {
                 TextureBind(flags.bind)
             },
@@ -324,6 +335,9 @@ impl Device {
         let indirect = flags.misc & INDIRECT != 0;
         if flags.cpu_access != 0
             || flags.misc & !(INDIRECT | RAW | STRUCTURED) != 0
+            || !buffer.allows_uav()
+                && (flags.bind & BufferBind::UNORDERED_ACCESS.0 != 0
+                    || (input | output).0 & ResourceState::UNORDERED_ACCESS.0 != 0)
             || flags.bind & (BufferBind::RENDER_TARGET | BufferBind::STREAM_OUTPUT).0 != 0
             || indirect
                 && (!buffer.size().is_multiple_of(4) || flags.bind & BufferBind::CONSTANT.0 != 0)

@@ -1,7 +1,6 @@
 use super::{ShaderError, ShaderStage};
 
 mod container;
-#[cfg(test)]
 mod dxil;
 mod geometry;
 mod linkage;

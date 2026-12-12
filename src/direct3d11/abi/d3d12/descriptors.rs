@@ -1,5 +1,6 @@
 //! CPU descriptor addresses belong to a process. Descriptors are non-owning.
 //! Attachments resolve on record, volatile shader descriptors at submission.
+mod copy;
 mod shader;
 use super::super::InterfaceRef;
 use super::*;
@@ -112,6 +113,7 @@ impl Process {
             }
             15 if a.u32(0) <= DSV => Ok(STEP),
             17..=19 | 22 => self.shader_descriptor12(h, &d, slot, a),
+            23 | 24 => self.explicit.handles.copy(h, &d, slot, a),
             20 | 21 => {
                 let depth = slot == 21;
                 let (heap, index) = self.explicit.handles.resolve(a[2])?;

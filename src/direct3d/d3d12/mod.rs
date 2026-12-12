@@ -20,7 +20,7 @@ pub use draw::GraphicsPipeline;
 pub use fence::Fence;
 pub use indirect::{CommandSignature, IndirectOperation};
 pub use queue::CommandQueue;
-pub use resources::{Buffer, BufferHeap, HeapType};
+pub use resources::{Buffer, BufferHeap, BufferLease, HeapType, MappedBuffer};
 pub(crate) use state::BackBufferState;
 pub use state::{ResourceState, Transition};
 pub use texture::Texture;

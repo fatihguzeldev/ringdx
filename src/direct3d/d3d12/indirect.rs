@@ -114,9 +114,13 @@ impl CommandList {
 
 impl Indirect {
     pub(super) fn validate<'a>(&'a self, states: &mut GroupStates<'a>) -> Result<()> {
-        states.access_buffer(&self.args, S::INDIRECT_ARGUMENT)?;
-        if let Some((count, _)) = &self.count {
-            states.access_buffer(count, S::INDIRECT_ARGUMENT)?;
+        states.access_buffer_range(
+            &self.args,
+            S::INDIRECT_ARGUMENT,
+            self.offset..self.offset + self.stride * self.max,
+        )?;
+        if let Some((count, offset)) = &self.count {
+            states.access_buffer_range(count, S::INDIRECT_ARGUMENT, *offset..offset + 4)?;
         }
         Ok(())
     }

@@ -72,6 +72,7 @@ impl Group {
     ) -> Result<()> {
         let mut states = GroupStates::default();
         self.visit(|command, bindings| command.validate(&mut states, self.lane, bindings))?;
+        states.uploads.capture()?;
         if let Err(error) =
             self.visit(|command, bindings| command.encode(renderer, bindings, &mut deliver))
         {
@@ -188,10 +189,16 @@ impl Command {
             Self::Clear(target, _) => states.access(&target.tracking, S::RENDER_TARGET),
             Self::Copy {
                 source,
+                source_offset,
                 destination,
+                size,
                 ..
             } => {
-                states.access_buffer(source, S::COPY_SOURCE)?;
+                states.access_buffer_range(
+                    source,
+                    S::COPY_SOURCE,
+                    *source_offset..source_offset + size,
+                )?;
                 states.access_buffer(destination, S::COPY_DEST)
             }
         }
@@ -201,7 +208,7 @@ impl Command {
         &self,
         renderer: &mut impl Renderer,
         bindings: &Bindings,
-        _deliver: &mut impl FnMut(BlitCompletion),
+        deliver: &mut impl FnMut(BlitCompletion),
     ) -> Result<()> {
         match self {
             Self::Bundle(_) | Self::Compute(_) | Self::Graphics(_) => unreachable!(),
@@ -259,6 +266,13 @@ impl Command {
                         dst,
                         *destination_offset,
                         *size,
+                    )?;
+                }
+                if *size != 0 {
+                    destination.publish_mapped(
+                        renderer,
+                        *destination_offset..destination_offset + size,
+                        deliver,
                     )?;
                 }
             }

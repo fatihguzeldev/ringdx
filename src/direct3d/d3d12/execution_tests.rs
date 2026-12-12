@@ -13,6 +13,7 @@ use crate::{
 #[derive(Default)]
 struct Gpu {
     copies: Vec<(u64, u32, u64, u32, u32)>,
+    deliveries: std::collections::VecDeque<Box<dyn FnOnce()>>,
     clears: Vec<[f32; 4]>,
     fail_after: Option<usize>,
     dispatches: Vec<(u64, u32, u32)>,
@@ -60,8 +61,29 @@ impl Renderer for Gpu {
         n: u32,
     ) -> std::result::Result<(), RenderError> {
         self.copies.push((src.id(), from, dst.id(), to, n));
+        if let Some(bytes) = src.cpu_contents() {
+            dst.write_upload(to as usize, &bytes[from as usize..(from + n) as usize])?;
+        }
         Ok(())
     }
+    fn publish_buffer_range(
+        &mut self,
+        memory: &BufferMemory,
+        range: std::ops::Range<u32>,
+        after: Option<BlitCompletion>,
+        publish: impl FnOnce(std::result::Result<&[u8], RenderError>) + 'static,
+    ) -> std::result::Result<BlitCompletion, RenderError> {
+        let bytes = memory.cpu_contents().unwrap();
+        let done = BlitCompletion::default();
+        let signal = done.clone();
+        self.deliveries.push_back(Box::new(move || {
+            assert!(after.is_none_or(|m| m.is_complete()));
+            publish(Ok(&bytes[range.start as usize..range.end as usize]));
+            signal.complete();
+        }));
+        Ok(done)
+    }
+
     fn clear(&mut self, clear: Clear<'_>) -> std::result::Result<(), RenderError> {
         if self.fail_after == Some(self.clears.len()) {
             return Err(RenderError::OutOfMemory);
@@ -505,4 +527,83 @@ fn overlapping_placements_transfer_atomically_and_preserve_disjoint_uses() {
     assert_eq!(run(&mut gpu, false, &first), Err(Error::INVALID_ARGUMENT));
     assert_eq!(gpu.copies[0], gpu.copies[2]);
     assert_eq!(gpu.copies[1], gpu.copies[3]);
+}
+
+#[derive(Default)]
+struct Pinned {
+    bytes: std::cell::RefCell<[u8; 8]>,
+    reads: std::cell::RefCell<Vec<(u32, usize)>>,
+}
+impl super::super::BufferLease for Pinned {
+    fn read(&self, offset: u32, bytes: &mut [u8]) -> Result<()> {
+        self.reads.borrow_mut().push((offset, bytes.len()));
+        bytes.copy_from_slice(&self.bytes.borrow()[offset as usize..][..bytes.len()]);
+        Ok(())
+    }
+    fn write(&self, offset: u32, bytes: &[u8]) -> Result<()> {
+        self.bytes.borrow_mut()[offset as usize..][..bytes.len()].copy_from_slice(bytes);
+        Ok(())
+    }
+}
+
+fn ready<T>(future: impl Future<Output = T>) -> T {
+    use std::task::{Context, Poll, Waker};
+    match std::pin::pin!(future)
+        .as_mut()
+        .poll(&mut Context::from_waker(Waker::noop()))
+    {
+        Poll::Ready(output) => output,
+        Poll::Pending => panic!("unexpected pending map"),
+    }
+}
+
+#[test]
+fn persistent_maps_capture_at_execution_and_publish_each_range_before_its_signal() {
+    let (mut gpu, device, allocator) = setup();
+    let queue = device
+        .create_command_queue(QueueType::Direct, 0, 0)
+        .unwrap();
+    let source = device
+        .create_buffer(HeapType::Upload, 8, S::GENERIC_READ)
+        .unwrap();
+    let result = device
+        .create_buffer(HeapType::Readback, 8, S::COPY_DEST)
+        .unwrap();
+    let input = Rc::new(Pinned::default());
+    let output = Rc::new(Pinned::default());
+    output.bytes.borrow_mut().fill(17);
+    let upload = ready(source.map(&mut gpu, Some(0..0), input.clone())).unwrap();
+    let readback = ready(result.map(&mut gpu, Some(3..6), output.clone())).unwrap();
+    let unread = ready(result.map(&mut gpu, Some(0..0), Rc::new(Pinned::default()))).unwrap();
+    let mut list = device.create_command_list(0, &allocator).unwrap();
+    list.copy_buffer_region(&result, 2, &source, 1, 4);
+    list.close().unwrap();
+    let gate = device.create_fence(0, 0).unwrap();
+    let fence = device.create_fence(0, 0).unwrap();
+    queue.wait(&gate, 1).unwrap();
+    queue.execute_command_lists(&[&list]).unwrap();
+    queue.signal(&fence, 1).unwrap();
+    device.submit(&mut gpu).unwrap();
+    assert!(input.reads.borrow().is_empty());
+    *input.bytes.borrow_mut() = [1, 2, 3, 4, 5, 6, 7, 8];
+    gate.signal(1).unwrap();
+    device.submit(&mut gpu).unwrap();
+    input.bytes.borrow_mut().fill(9);
+    queue.execute_command_lists(&[&list]).unwrap();
+    queue.signal(&fence, 2).unwrap();
+    device.submit(&mut gpu).unwrap();
+    assert_eq!(fence.completed_value(), 0);
+    assert_eq!(gpu.deliveries.len(), 2);
+    assert_eq!(*input.reads.borrow(), [(1, 4), (1, 4)]);
+    gpu.deliveries.pop_front().unwrap()();
+    assert_eq!(fence.completed_value(), 1);
+    assert_eq!(*output.bytes.borrow(), [17, 17, 17, 3, 4, 5, 17, 17]);
+    assert_eq!(upload.unmap(Some(8..9)), Err(Error::INVALID_ARGUMENT));
+    upload.unmap(Some(2..5)).unwrap();
+    assert_eq!(input.reads.borrow()[2], (2, 3));
+    readback.unmap(None).unwrap();
+    gpu.deliveries.pop_front().unwrap()();
+    assert_eq!(fence.completed_value(), 2);
+    assert_eq!(*output.bytes.borrow(), [17, 17, 17, 3, 4, 5, 17, 17]);
+    drop(unread);
 }

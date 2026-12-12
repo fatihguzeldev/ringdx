@@ -7,10 +7,14 @@ use crate::{
     graphics::{Renderer, modern::BufferMemory},
 };
 use std::{
-    cell::RefCell,
+    cell::{OnceCell, RefCell},
     collections::BTreeMap,
     rc::{Rc, Weak},
 };
+
+mod mapping;
+pub(super) use mapping::Uploads;
+pub use mapping::{BufferLease, MappedBuffer};
 
 pub(super) const PLACEMENT_ALIGNMENT: u32 = 64 * 1024;
 
@@ -37,6 +41,7 @@ struct Allocation {
     memory: BufferMemory,
     address: u64,
     active: Option<Box<RefCell<Active>>>,
+    mappings: OnceCell<Box<mapping::Mappings>>,
 }
 
 #[derive(Clone)]
@@ -99,6 +104,7 @@ impl Device {
             memory,
             address: self.reserve_gpu_address(u64::from(size))?,
             active: placed.then(Box::default),
+            mappings: OnceCell::new(),
         })))
     }
 
@@ -115,6 +121,7 @@ impl Device {
             memory,
             address: self.reserve_gpu_address(u64::from(size))?,
             active: None,
+            mappings: OnceCell::new(),
         }))
         .place(0, size, ResourceState::COMMON)
     }

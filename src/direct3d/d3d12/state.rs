@@ -1,4 +1,7 @@
-use super::{Buffer, Error, QueueType, Result, resources::AliasChanges};
+use super::{
+    Buffer, Error, QueueType, Result,
+    resources::{AliasChanges, Uploads},
+};
 use std::{cell::Cell, collections::BTreeMap, ops::BitOr, rc::Rc};
 
 /// The legacy state bits are kept intact so a read transition can combine uses.
@@ -177,6 +180,7 @@ impl Tracking {
 /// One speculative state per touched allocation. A failed group publishes nothing.
 #[derive(Default)]
 pub(super) struct GroupStates<'a> {
+    pub(super) uploads: Uploads,
     pub(super) aliases: AliasChanges<'a>,
     touched: BTreeMap<*const Cell<Usage>, (&'a Tracking, Usage)>,
 }
@@ -195,8 +199,19 @@ impl<'a> GroupStates<'a> {
         buffer: &'a Buffer,
         required: ResourceState,
     ) -> Result<()> {
+        let start = buffer.offset(0, 0)?;
+        self.access_buffer_range(buffer, required, start..start + buffer.size())
+    }
+
+    pub(super) fn access_buffer_range(
+        &mut self,
+        buffer: &'a Buffer,
+        required: ResourceState,
+        range: std::ops::Range<u32>,
+    ) -> Result<()> {
         self.aliases.activate(buffer, None)?;
-        self.access(buffer.tracking(), required)
+        self.access(buffer.tracking(), required)?;
+        self.uploads.use_range(buffer, range)
     }
 
     pub(super) fn transfer(&mut self, before: &'a Buffer, after: &'a Buffer) -> Result<()> {

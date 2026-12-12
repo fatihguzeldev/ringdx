@@ -175,6 +175,14 @@ impl Pipeline {
             for b in &shader.buffer_srvs[index] {
                 inputs.push(link.buffer(b)?);
             }
+            if constant == ShaderStage::Pixel {
+                for b in &shader.pixel_uavs {
+                    inputs.push(link.buffer(b)?);
+                }
+                for t in &shader.pixel_storage_textures {
+                    inputs.push(link.input(File::Uav, t.slot, 0)?);
+                }
+            }
             for t in shader.textures().iter().filter(|t| t.stage == resource) {
                 inputs.push(link.input(File::Srv, t.slot, 0)?);
             }

@@ -6,8 +6,8 @@ use crate::{
     graphics::{
         PixelFormat, TypedFormat,
         modern::{
-            BufferData, BufferMemory, Pipeline, SamplerBinding, StorageTexture, StorageView,
-            TextureAspect, TextureView,
+            BufferData, BufferMemory, Pipeline, SamplerBinding, StorageTexture, StorageTextureView,
+            StorageView, TextureAspect, TextureView,
         },
     },
     shaders::ShaderStage,
@@ -37,6 +37,7 @@ pub(super) struct Bindings {
     pub graphics_constants: Vec<Option<BufferData>>,
     pub reads: Vec<Option<StorageView>>,
     pub writes: Vec<Option<StorageView>>,
+    pub graphics_storage_textures: Vec<Option<StorageTextureView>>,
     pub textures: Vec<Option<TextureView>>,
     pub samplers: Vec<Option<SamplerBinding>>,
     resources: BTreeMap<(Register, u32), Retained>,
@@ -103,9 +104,12 @@ enum Layout {
 }
 
 impl Layout {
-    fn buffers(&self) -> &[StorageUse] {
+    fn buffers(&self, access: StorageAccess) -> &[StorageUse] {
         match self {
             Self::Compute(shader) => shader.storage_buffers(),
+            Self::Graphics(pipeline, ShaderStage::Pixel) if access == StorageAccess::ReadWrite => {
+                &pipeline.pixel_uavs
+            }
             Self::Graphics(pipeline, stage) => {
                 &pipeline.buffer_srvs[usize::from(*stage == ShaderStage::Pixel)]
             }
@@ -134,6 +138,7 @@ impl Layout {
     fn storage_textures(&self) -> &[StorageTextureUse] {
         match self {
             Self::Compute(shader) => shader.storage_textures(),
+            Self::Graphics(pipeline, ShaderStage::Pixel) => &pipeline.pixel_storage_textures,
             Self::Graphics(..) => &[],
         }
     }
@@ -207,7 +212,7 @@ impl ShaderTable {
         self.0.device.check_live()?;
         self.0
             .shader
-            .buffers()
+            .buffers(access)
             .iter()
             .find(|s| s.slot == slot && s.access == access)
             .copied()
@@ -401,13 +406,16 @@ impl ShaderTable {
             {
                 return Err(Error::INVALID_ARGUMENT);
             }
-            check_texture(declared)?;
+            if texture.flags() & 8 != 0 {
+                return Err(Error::INVALID_ARGUMENT);
+            }
+            check_texture(declared, texture)?;
             Some(TextureView {
                 levels: Rc::from([texture.color.image.clone()]),
                 aspect: TextureAspect::Color,
                 dimension: declared.dimension,
                 depth_or_array_layers: 1,
-                srgb: false,
+                srgb: texture.format().is_srgb(),
                 resource_min_lod: 0.,
                 sample_pattern: Default::default(),
             })
@@ -432,13 +440,19 @@ impl ShaderTable {
             .find(|v| v.slot == slot)
             .ok_or(Error::INVALID_ARGUMENT)?;
         if let Some(texture) = texture {
-            if !self.0.device.same_device(&texture.color.device) || texture.lease.is_some() {
+            if !self.0.device.same_device(&texture.color.device)
+                || texture.lease.is_some()
+                || texture.flags() & 4 == 0
+            {
                 return Err(Error::INVALID_ARGUMENT);
             }
             if declared.dimension != TextureDimension::D2
-                || declared.component != ComponentType::Float
+                || declared.component != component(texture.format())
                 || declared.atomic()
-                || texture.color.image.format() != PixelFormat::Abgr8888
+                    && !matches!(
+                        texture.format(),
+                        PixelFormat::Typed(TypedFormat::R32Uint | TypedFormat::R32Sint)
+                    )
             {
                 return Err(Error::UNSUPPORTED);
             }
@@ -447,7 +461,19 @@ impl ShaderTable {
             Register::Unordered,
             slot,
             texture.map(|t| Retained::Texture(t.color.clone())),
-            |_| Ok(()),
+            |views| {
+                if matches!(self.0.shader, Layout::Graphics(..)) {
+                    set(
+                        &mut views.graphics_storage_textures,
+                        slot,
+                        texture.map(|t| StorageTextureView {
+                            images: Rc::from([t.color.image.clone()]),
+                            dimension: declared.dimension,
+                        }),
+                    )?;
+                }
+                Ok(())
+            },
         )
     }
 
@@ -478,8 +504,26 @@ fn check_sampler(declared: &SamplerUse, state: SamplerBinding) -> Result<()> {
     Ok(())
 }
 
-fn check_texture(declared: &TextureUse) -> Result<()> {
-    if declared.dimension != TextureDimension::D2 || declared.component != ComponentType::Float {
+fn component(format: PixelFormat) -> ComponentType {
+    match format {
+        PixelFormat::Typed(f) => f
+            .buffer_view()
+            .map_or(ComponentType::Float, |v| v.component),
+        _ => ComponentType::Float,
+    }
+}
+
+fn check_texture(declared: &TextureUse, texture: &Texture) -> Result<()> {
+    let dimension = if texture.sample_count() > 1 {
+        TextureDimension::D2Ms
+    } else {
+        TextureDimension::D2
+    };
+    if texture.format().is_depth()
+        || declared.dimension != dimension
+        || declared.component != component(texture.format())
+        || declared.samples != 0 && declared.samples != texture.sample_count()
+    {
         return Err(Error::UNSUPPORTED);
     }
     Ok(())

@@ -1025,6 +1025,14 @@ pub trait Renderer {
     ) -> Result<(), RenderError> {
         Err(RenderError::Unsupported)
     }
+    /// Execute a GPU-selected number of draw records, preserving record order.
+    fn draw_modern_counted(
+        &mut self,
+        _draw: &super::modern::Draw<'_>,
+        _span: CountedIndirect<'_>,
+    ) -> Result<(), RenderError> {
+        Err(RenderError::Unsupported)
+    }
     fn draw_modern_indirect_with_readback(
         &mut self,
         draw: &super::modern::Draw<'_>,

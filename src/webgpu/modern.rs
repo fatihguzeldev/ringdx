@@ -979,6 +979,53 @@ impl Renderer {
             .unwrap_or(Err(RenderError::Unsupported))
     }
 
+    pub(super) fn render_counted_indirect(
+        &mut self,
+        draw: &Draw<'_>,
+        span: crate::graphics::CountedIndirect<'_>,
+    ) -> Result<()> {
+        let width = if draw.indices.is_some() { 20 } else { 16 };
+        if span.width != width
+            || span.stride < width
+            || span.first != 0
+            || !(span.stride | span.offset | span.count_offset).is_multiple_of(4)
+            || u64::from(span.offset) + u64::from(span.stride) * u64::from(span.records)
+                > u64::from(span.source.size())
+            || span
+                .count_offset
+                .checked_add(4)
+                .is_none_or(|end| end > span.count.size())
+        {
+            return Err(RenderError::InvalidCall);
+        }
+        if span.records == 0 {
+            return Ok(());
+        }
+        if draw.geometry.is_some()
+            || draw.tessellation.is_some()
+            || !draw.pipeline_statistics.is_empty()
+            || !draw.occlusion_counts.is_empty()
+            || draw.render_layers.layer_count() > 1
+            || super::software::requires_primitive_order(draw)
+            || !draw.pipeline.pixel_uavs.is_empty()
+            || !draw.pipeline.pixel_storage_textures.is_empty()
+            || !self.can_inline_software_indirect(draw)
+            || u64::from(span.source.size()).next_multiple_of(4)
+                > self.limits.max_storage_buffer_binding_size
+        {
+            return Err(RenderError::Unsupported);
+        }
+        self.flush()?;
+        let source = self.realize_buffer_memory(span.source)?;
+        let kind = InlinePacketKind::Counted {
+            count: self.realize_buffer_memory(span.count)?,
+            count_offset: span.count_offset,
+            records: span.records,
+            stride: span.stride,
+        };
+        self.render_opaque_software(draw, (source, u64::from(span.offset), kind), &[])
+    }
+
     fn render_inline_software_indirect(
         &mut self,
         draw: &Draw<'_>,
@@ -1001,6 +1048,7 @@ impl Renderer {
         scopes: &[BufferMemory],
     ) -> Result<()> {
         let layer_count = draw.render_layers.layer_count();
+        let pin = matches!(kind, InlinePacketKind::Arguments);
         let mut indirect = IndirectRaster {
             buffer,
             offset,
@@ -1020,7 +1068,7 @@ impl Renderer {
             return self.render_modern_draw(draw, scopes, Some(&indirect));
         }
 
-        if kind == InlinePacketKind::Arguments {
+        if pin {
             // Preserve one packet before the first layer can publish UAV or SO writes.
             self.flush()?;
             let mut encoder = self.device.create_command_encoder(&Default::default());
@@ -1666,7 +1714,7 @@ impl Renderer {
                 Some(InlineArguments {
                     buffer: &args.buffer,
                     offset: args.offset,
-                    kind: args.inline_software?,
+                    kind: args.inline_software.as_ref()?,
                 })
             });
             let guest_bounds = if captured.is_none() {

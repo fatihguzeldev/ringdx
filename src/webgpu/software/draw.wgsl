@@ -380,7 +380,7 @@ fn software_shade_output(primitive: SoftwarePrimitive, row: u32, state: ptr<func
     }
 }
 
-fn software_pixel(at: vec2<u32>) -> u32 {
+fn software_record(at: vec2<u32>) -> u32 {
     let pixel = at + draw_params.scissor.xy;
     let pixel_live = all(pixel < draw_params.scissor.zw);
     let shape = software_raster_shape(pixel_live);

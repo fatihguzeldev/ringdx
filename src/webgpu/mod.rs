@@ -1206,6 +1206,14 @@ impl Render for Renderer {
         self.render_indirect(draw, arguments, offset, scopes)
     }
 
+    fn draw_modern_counted(
+        &mut self,
+        draw: &crate::graphics::modern::Draw<'_>,
+        span: crate::graphics::CountedIndirect<'_>,
+    ) -> Result<()> {
+        self.render_counted_indirect(draw, span)
+    }
+
     async fn draw_modern_indirect_with_readback(
         &mut self,
         draw: &crate::graphics::modern::Draw<'_>,

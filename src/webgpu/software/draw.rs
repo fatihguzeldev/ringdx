@@ -65,17 +65,23 @@ const INLINE_CONTROL_PAGE_BYTES: u64 = (PRIMITIVE_PAGE_HEADER_BYTES
     + STATISTIC_BYTES
     + INLINE_PACKET_BYTES.next_multiple_of(16)) as u64;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone)]
 pub(in crate::webgpu) enum InlinePacketKind {
     Arguments,
     ControlPage,
+    Counted {
+        count: wgpu::Buffer,
+        count_offset: u32,
+        records: u32,
+        stride: u32,
+    },
 }
 
 #[derive(Clone, Copy)]
 pub(in crate::webgpu) struct InlineArguments<'a> {
     pub buffer: &'a wgpu::Buffer,
     pub offset: u64,
-    pub kind: InlinePacketKind,
+    pub kind: &'a InlinePacketKind,
 }
 
 fn resident_tile_width(limits: &wgpu::Limits) -> u32 {
@@ -154,6 +160,7 @@ struct ProgramKey {
     ordered_attachments: bool,
     ordered_stream: Option<ordered_stream::Layout>,
     inline_vertex: Option<inline::Mode>,
+    counted: bool,
     shared_depth: bool,
     shared_tessellation: bool,
 }
@@ -1069,6 +1076,11 @@ fn software_fragment(primitive:SoftwarePrimitive, row:u32, triangle:RasterTriang
             key.dual_source,
         )
         .unwrap();
+        fragment.push_str(if key.counted {
+            include_str!("draw/count_stream.wgsl")
+        } else {
+            "fn software_pixel(at: vec2u) -> u32 { return software_record(at); }"
+        });
         let raster = include_str!("draw.wgsl");
         let (raster, statistics) = if key.pipeline_statistics {
             writeln!(
@@ -1363,7 +1375,9 @@ fn write_depth_word(word: u32, value: u32) { write_color_word(word, value); }",
             source
                 + "\nconst ORDERED_PASSTHROUGH_STREAM = false;\nfn ordered_stream_begin() {}\nfn ordered_stream_end() {}\nfn ordered_stream_capture(row: u32) {}"
         };
-        let source = if key.inline_vertex.is_some() {
+        let source = if key.counted {
+            source.replace("captured_arguments", "stream_arguments")
+        } else if key.inline_vertex.is_some() {
             source.replace("captured_arguments", "primitive_page.arguments")
         } else {
             source
@@ -2015,6 +2029,14 @@ impl Renderer {
         offset: u64,
         workspace_bytes: u64,
     ) -> (wgpu::Buffer, u64) {
+        let page = self.inline_control_page(workspace_bytes);
+        let packet_offset = u64::from(primitive_page_header(draw));
+        let packet_bytes = u64::from(INLINE_PACKET_BYTES - 4 * u32::from(draw.indices.is_none()));
+        encoder.copy_buffer_to_buffer(source, offset, &page, packet_offset, packet_bytes);
+        (page, packet_offset)
+    }
+
+    fn inline_control_page(&mut self, workspace_bytes: u64) -> wgpu::Buffer {
         let size = INLINE_CONTROL_PAGE_BYTES + workspace_bytes;
         let cache = &mut self.software.draw.inline_control_page;
         if cache.as_ref().is_none_or(|page| page.size() < size) {
@@ -2027,11 +2049,7 @@ impl Renderer {
                 mapped_at_creation: false,
             }));
         }
-        let page = cache.as_ref().unwrap().clone();
-        let packet_offset = u64::from(primitive_page_header(draw));
-        let packet_bytes = u64::from(INLINE_PACKET_BYTES - 4 * u32::from(draw.indices.is_none()));
-        encoder.copy_buffer_to_buffer(source, offset, &page, packet_offset, packet_bytes);
-        (page, packet_offset)
+        cache.as_ref().unwrap().clone()
     }
 
     fn shared_tessellation_work(
@@ -2203,6 +2221,8 @@ impl Renderer {
         guest_bounds: Option<&wgpu::Buffer>,
         (inline_arguments, output_layer): (Option<InlineArguments<'_>>, [u32; 2]),
     ) -> Result<()> {
+        let counted =
+            inline_arguments.filter(|a| matches!(a.kind, InlinePacketKind::Counted { .. }));
         let inline_plan = inline_arguments
             .map(|_| {
                 self.software_inline_mode(draw)
@@ -2337,8 +2357,18 @@ impl Renderer {
             Some((_, inputs)) => inputs,
             None => self.captured_fragment_inputs(draw)?,
         };
-        let mut binding_plan =
-            fragment_binding_plan(&self.limits, draw, storage_textures.as_ref(), inline_mode)?;
+        let mut binding_limits = self.limits.clone();
+        if counted.is_some() {
+            binding_limits.max_storage_buffers_per_shader_stage = binding_limits
+                .max_storage_buffers_per_shader_stage
+                .saturating_sub(1);
+        }
+        let mut binding_plan = fragment_binding_plan(
+            &binding_limits,
+            draw,
+            storage_textures.as_ref(),
+            inline_mode,
+        )?;
         let shared_depth = binding_plan.0.shared_depth;
         let ordered_layers =
             if ordered_vertices && draw.raster_enabled && draw.pipeline.selects_target_layer() {
@@ -2529,6 +2559,7 @@ impl Renderer {
             sampled_atlas,
             pipeline_statistics: !draw.pipeline_statistics.is_empty(),
             inline_vertex: inline_mode,
+            counted: counted.is_some(),
             shared_depth,
             shared_tessellation: shared.patches != 0,
         };
@@ -2784,6 +2815,34 @@ impl Renderer {
                         workspace,
                     )
                     .0
+                }
+                InlinePacketKind::Counted {
+                    count,
+                    count_offset,
+                    records,
+                    stride,
+                } => {
+                    let page = self.inline_control_page(0);
+                    let offset = u64::from(header_bytes);
+                    let words = if draw.indices.is_some() { 5 } else { 4 };
+                    self.queue.write_buffer(
+                        &page,
+                        offset + 4,
+                        bytemuck::cast_slice(&[
+                            *records,
+                            stride / 4,
+                            (arguments.offset / 4) as u32,
+                            words,
+                        ]),
+                    );
+                    encoder.copy_buffer_to_buffer(
+                        count,
+                        u64::from(*count_offset),
+                        &page,
+                        offset,
+                        4,
+                    );
+                    page
                 }
                 InlinePacketKind::ControlPage => {
                     if arguments.buffer.size() < INLINE_CONTROL_PAGE_BYTES + workspace {
@@ -3262,6 +3321,7 @@ impl Renderer {
                     (3, depth_words.filter(|_| !needs_ordered_attachments)),
                     (4, Some(config)),
                     (0, (!inline_vertex).then_some(output)),
+                    (6, counted.map(|args| args.buffer)),
                 ]
                 .into_iter()
                 .filter_map(|(binding, buffer)| Some((binding, buffer?)));

@@ -281,6 +281,19 @@ impl Changes {
 }
 
 impl Scheduler {
+    pub(super) fn pending_commands(&self, lane: u64) -> bool {
+        self.active
+            .borrow()
+            .iter()
+            .find(|q| q.id == lane)
+            .is_some_and(|q| {
+                q.records
+                    .borrow()
+                    .iter()
+                    .any(|(_, record)| matches!(record, Record::Commands(_)))
+            })
+    }
+
     // Lane identities cannot be recycled while a pending split barrier names one.
     fn next_ticket(&self) -> Result<u64> {
         let ticket = self

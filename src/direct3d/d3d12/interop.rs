@@ -127,14 +127,16 @@ impl Resource {
     ) -> Result<()> {
         self.check_queue(owner_queue)?;
         let tracking = self.tracking();
-        if !self.checked_out()
-            || self.state() != ResourceState::COMMON
-            || !tracking.can_transfer(ResourceState::COMMON)
-        {
+        let mut owner = tracking.ownership();
+        let lane = owner.checkout.take().ok_or(Error::INVALID_CALL)?;
+        // A queue wait can keep accepted command lists from acquiring their
+        // resources yet. Keep the checkout live until those lists are submitted.
+        if owner_queue.device().queues().pending_commands(lane) {
+            return Err(Error::WAS_STILL_DRAWING);
+        }
+        if self.state() != ResourceState::COMMON || !tracking.can_transfer(ResourceState::COMMON) {
             return Err(Error::INVALID_CALL);
         }
-        let mut owner = tracking.ownership();
-        owner.checkout = None;
         owner_queue.accept_return(waits, || tracking.transfer(owner, ResourceState::COMMON))
     }
 }

@@ -260,3 +260,51 @@ fn wrapping_cannot_upgrade_a_committed_buffers_permissions() {
     }
     assert_eq!(buffer.state(), S::COMMON);
 }
+
+#[test]
+fn handback_cannot_overtake_a_blocked_list_on_a_different_checkout_lane() {
+    let mut renderer = Backend::default();
+    let native = explicit(&renderer);
+    let wrapper = Device::bind_on12(&native, &renderer, &[], 0).unwrap();
+    let producer = native
+        .create_command_queue(QueueType::Direct, 0, 1)
+        .unwrap();
+    let texture = native
+        .create_render_target(2, 2, PixelFormat::Abgr8888, S::COMMON)
+        .unwrap();
+    let view = wrapper
+        .create_wrapped_texture(&texture, Default::default(), S::RENDER_TARGET, S::COMMON)
+        .unwrap();
+    let target = wrapper
+        .unwrap_underlying_resource(&view, &producer)
+        .unwrap();
+    let allocator = native.create_command_allocator(QueueType::Direct).unwrap();
+    let mut list = native.create_command_list(0, &allocator).unwrap();
+    list.transition_texture(
+        &target,
+        S::COMMON,
+        S::RENDER_TARGET,
+        d3d12::Transition::Full,
+    );
+    list.clear_render_target(&target, [0.; 4]);
+    list.transition_texture(
+        &target,
+        S::RENDER_TARGET,
+        S::COMMON,
+        d3d12::Transition::Full,
+    );
+    list.close().unwrap();
+    let gate = native.create_fence(0, 0).unwrap();
+    producer.wait(&gate, 1).unwrap();
+    producer.execute_command_lists(&[&list]).unwrap();
+    native.submit(&mut renderer).unwrap();
+    assert_eq!(
+        wrapper.return_underlying_resource(&view, &[]),
+        Err(Error::WAS_STILL_DRAWING)
+    );
+    assert!(renderer.clears.is_empty());
+    gate.signal(1).unwrap();
+    native.submit(&mut renderer).unwrap();
+    wrapper.return_underlying_resource(&view, &[]).unwrap();
+    assert_eq!(&renderer.clears, &[target.interop_image().id()]);
+}

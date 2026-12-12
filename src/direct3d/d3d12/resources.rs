@@ -181,7 +181,11 @@ impl Buffer {
             && other.0.offset < self.0.offset + self.size()
     }
 
-    pub(super) fn device(&self) -> &dxgi::Device {
+    pub(crate) fn weak_native(&self) -> Weak<dyn std::any::Any> {
+        Rc::<View>::downgrade(&self.0)
+    }
+
+    pub(crate) fn device(&self) -> &dxgi::Device {
         &self.0.heap.0.device
     }
 

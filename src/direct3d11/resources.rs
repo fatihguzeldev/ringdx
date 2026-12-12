@@ -435,6 +435,7 @@ impl Device {
 
 impl ImmediateContext {
     pub fn update_buffer(&self, buffer: &Buffer, bytes: &[u8]) -> Result<()> {
+        self.1.queue.ready()?;
         let replacement = buffer.capture_update(&self.0, bytes)?;
         if self.host_predication_passes()? {
             self.apply_update(buffer, replacement)?;
@@ -481,7 +482,7 @@ impl ImmediateContext {
         offset: u32,
         snapshot: Rc<[u8]>,
     ) -> Result<()> {
-        self.0.dxgi_device().check_renderer(renderer)?;
+        self.check_submission(renderer)?;
         if buffer.1.is_mapped() {
             return Err(Error::INVALID_CALL);
         }
@@ -512,7 +513,7 @@ impl ImmediateContext {
         buffer: &Buffer,
         replacement: Rc<[u8]>,
     ) -> Result<()> {
-        self.0.dxgi_device().check_renderer(renderer)?;
+        self.check_submission(renderer)?;
         if buffer.1.is_mapped() {
             return Err(Error::INVALID_CALL);
         }
@@ -549,6 +550,7 @@ impl ImmediateContext {
     }
 
     pub fn map_buffer(&self, buffer: &Buffer, mode: MapMode) -> Result<BufferMapping> {
+        self.1.queue.ready()?;
         let desc = self.check_buffer_map(buffer, mode)?;
         if buffer.1.is_mapped() {
             return Err(Error::INVALID_CALL);
@@ -573,7 +575,7 @@ impl ImmediateContext {
         buffer: &Buffer,
         mode: MapMode,
     ) -> Result<BufferMapping> {
-        self.0.dxgi_device().check_renderer(renderer)?;
+        self.check_submission(renderer)?;
         match self.map_buffer(buffer, mode) {
             Err(Error::WAS_STILL_DRAWING) => {
                 renderer
@@ -591,7 +593,7 @@ impl ImmediateContext {
         buffer: &Buffer,
         mode: MapMode,
     ) -> Result<BufferMapping> {
-        self.0.dxgi_device().check_renderer(renderer)?;
+        self.check_submission(renderer)?;
         self.check_buffer_map(buffer, mode)?;
         if buffer.1.is_mapped() {
             return Err(Error::INVALID_CALL);
@@ -640,6 +642,7 @@ impl ImmediateContext {
     }
 
     pub fn copy_buffer(&self, dst: &Buffer, src: &Buffer) -> Result<()> {
+        self.1.queue.ready()?;
         self.check_buffer_copy(dst, src)?;
         if dst.desc().byte_width != src.desc().byte_width {
             return Err(Error::INVALID_ARGUMENT);
@@ -683,7 +686,7 @@ impl ImmediateContext {
         region: Range<u32>,
         allow_overlap: bool,
     ) -> Result<()> {
-        self.0.dxgi_device().check_renderer(renderer)?;
+        self.check_submission(renderer)?;
         self.check_buffer_copy_impl(dst, src, allow_overlap)?;
         let size = region
             .end
@@ -763,6 +766,7 @@ impl ImmediateContext {
         src: &Buffer,
         region: Range<u32>,
     ) -> Result<()> {
+        self.1.queue.ready()?;
         self.check_buffer_copy(dst, src)?;
         if !self.host_predication_passes()? {
             return Ok(());

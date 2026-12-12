@@ -257,7 +257,7 @@ impl ImmediateContext {
     }
 
     fn issue_timestamp(&self, renderer: &mut impl Renderer) -> Result<(u64, GpuTimestamp)> {
-        self.0.dxgi_device().check_renderer(renderer)?;
+        self.check_submission(renderer)?;
         let frequency = renderer
             .timestamp_frequency()
             .filter(|hz| *hz != 0)

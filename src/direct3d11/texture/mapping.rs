@@ -110,7 +110,7 @@ impl DeferredVolumeMapping {
         context: &ImmediateContext,
         renderer: &mut impl Renderer,
     ) -> Result<()> {
-        context.0.dxgi_device().check_renderer(renderer)?;
+        context.check_submission(renderer)?;
         let images = self.texture.mip_images(0)?;
         if images.iter().any(Image::leased) {
             return Err(Error::INVALID_CALL);
@@ -258,7 +258,7 @@ impl ImmediateContext {
         mode: MapMode,
         do_not_wait: bool,
     ) -> Result<VolumeMapping> {
-        self.0.dxgi_device().check_renderer(renderer)?;
+        self.check_submission(renderer)?;
         let allowed = match texture.desc().usage {
             TextureUsage::Dynamic => mode == MapMode::WriteDiscard,
             TextureUsage::Staging(access) => access.permits(mode),
@@ -323,7 +323,7 @@ impl ImmediateContext {
         mode: MapMode,
         do_not_wait: bool,
     ) -> Result<TextureMapping> {
-        self.0.dxgi_device().check_renderer(renderer)?;
+        self.check_submission(renderer)?;
         let allowed = match texture.desc().usage {
             TextureUsage::Dynamic => mode == MapMode::WriteDiscard,
             TextureUsage::Staging(access) => access.permits(mode),

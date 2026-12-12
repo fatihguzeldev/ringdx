@@ -37,6 +37,7 @@ pub(super) const VERTEX_SLOTS: usize = 32;
 pub(super) const CONSTANT_SLOTS: usize = 14;
 
 pub(super) struct ContextState {
+    pub(super) queue: super::fence::ImmediateQueue,
     pub(super) bindings: RefCell<Bindings>,
     pub(super) active_context: RefCell<Option<Rc<super::revision1::SavedContext>>>,
     pub(super) replay_level: Cell<Option<Option<FeatureLevel>>>,
@@ -59,6 +60,7 @@ pub(super) struct ContextState {
 impl ContextState {
     pub(super) fn new(limits: DeviceLimits) -> Self {
         Self {
+            queue: Default::default(),
             bindings: RefCell::default(),
             active_context: RefCell::default(),
             replay_level: Cell::default(),

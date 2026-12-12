@@ -113,7 +113,7 @@ impl Device {
 impl ImmediateContext {
     pub fn end_event(&self, renderer: &mut impl Renderer, query: &EventQuery) -> Result<()> {
         self.check_event_query(query)?;
-        self.0.dxgi_device().check_renderer(renderer)?;
+        self.check_submission(renderer)?;
         self.context_state()
             .query_order
             .borrow_mut()

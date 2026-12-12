@@ -780,7 +780,7 @@ impl ImmediateContext {
         region: Option<Rect>,
         data: TextureData<'_>,
     ) -> Result<()> {
-        self.0.dxgi_device().check_renderer(renderer)?;
+        self.check_submission(renderer)?;
         let updates = texture_update(&self.0, texture, mip, layer, region, data)?;
         if updates[0].is_none() {
             return Ok(());

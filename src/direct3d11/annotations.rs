@@ -17,7 +17,7 @@ impl ImmediateContext {
     ) -> Result<()> {
         let depth = &self.context_state().annotation_depth;
         if let Some(next) = annotation_depth(depth.get(), annotation) {
-            self.0.dxgi_device().check_renderer(renderer)?;
+            self.check_submission(renderer)?;
             renderer
                 .annotate_commands(annotation)
                 .map_err(|error| self.0.render_error(error))?;

@@ -261,7 +261,7 @@ impl ImmediateContext {
         predicate: &OcclusionPredicate,
     ) -> Result<()> {
         self.check_predicate_owner(predicate)?;
-        self.0.dxgi_device().check_renderer(renderer)?;
+        self.check_submission(renderer)?;
         if self
             .context_state()
             .bindings

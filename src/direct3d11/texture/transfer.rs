@@ -10,7 +10,7 @@ impl ImmediateContext {
         renderer: &mut impl Renderer,
         view: &ShaderResourceView,
     ) -> Result<()> {
-        self.0.dxgi_device().check_renderer(renderer)?;
+        self.check_submission(renderer)?;
         if !self.0.same_object(&view.0) {
             return Err(Error::INVALID_ARGUMENT);
         }
@@ -351,7 +351,7 @@ impl ImmediateContext {
         dest: &Texture2D,
         source: &Texture2D,
     ) -> Result<()> {
-        self.0.dxgi_device().check_renderer(renderer)?;
+        self.check_submission(renderer)?;
         if !self.0.same_object(&dest.device)
             || !self.0.same_object(&source.device)
             || dest.desc().usage == TextureUsage::Immutable

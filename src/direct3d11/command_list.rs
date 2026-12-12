@@ -1011,7 +1011,7 @@ impl<'a> Replay<'a> {
         commands: &'a CommandList,
         restore_state: bool,
     ) -> Result<Self> {
-        context.0.dxgi_device().check_renderer(renderer)?;
+        context.check_submission(renderer)?;
         if !context.0.same_object(&commands.0.device) {
             return Err(Error::INVALID_ARGUMENT);
         }

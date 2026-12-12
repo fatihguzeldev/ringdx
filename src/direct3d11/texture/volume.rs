@@ -267,7 +267,7 @@ impl ImmediateContext {
         dest: &Texture3D,
         source: &Texture3D,
     ) -> Result<()> {
-        self.0.dxgi_device().check_renderer(renderer)?;
+        self.check_submission(renderer)?;
         self.check_volume_copy(dest, source)?;
         let a = dest.desc();
         let b = source.desc();
@@ -304,7 +304,7 @@ impl ImmediateContext {
         (source, source_mip, region): (&Texture3D, u32, Option<TextureBox>),
         allow_overlap: bool,
     ) -> Result<()> {
-        self.0.dxgi_device().check_renderer(renderer)?;
+        self.check_submission(renderer)?;
         self.check_volume_copy(dest, source)?;
         let same_subresource = dest.same_object(source) && dest_mip == source_mip;
         if !allow_overlap && same_subresource {
@@ -415,7 +415,7 @@ impl ImmediateContext {
         region: Option<TextureBox>,
         data: VolumeData<'_>,
     ) -> Result<()> {
-        self.0.dxgi_device().check_renderer(renderer)?;
+        self.check_submission(renderer)?;
         let Some((TextureBox { rect, front, back }, data)) =
             texture.prepare_update(&self.0, mip, region, data)?
         else {

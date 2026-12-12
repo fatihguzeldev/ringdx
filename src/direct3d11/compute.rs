@@ -843,7 +843,7 @@ impl ImmediateContext {
         view: &BufferUnorderedAccessView,
         clear: UavClear,
     ) -> Result<()> {
-        self.0.dxgi_device().check_renderer(renderer)?;
+        self.check_submission(renderer)?;
         self.check_clear_uav(view, clear)?;
         self.clear_buffer_uav_rects(renderer, view, clear, &[])
     }
@@ -855,7 +855,7 @@ impl ImmediateContext {
         clear: UavClear,
         rects: &[crate::graphics::Rect],
     ) -> Result<()> {
-        self.0.dxgi_device().check_renderer(renderer)?;
+        self.check_submission(renderer)?;
         self.check_compute()?;
         if !self.0.same_object(&view.0) {
             return Err(Error::INVALID_ARGUMENT);
@@ -928,7 +928,7 @@ impl ImmediateContext {
         byte_offset: u32,
         view: &BufferUnorderedAccessView,
     ) -> Result<()> {
-        self.0.dxgi_device().check_renderer(renderer)?;
+        self.check_submission(renderer)?;
         let source = self.check_structure_count(destination, byte_offset, view)?;
         let result = if let Some(predicate) = self.active_predication()? {
             renderer.copy_modern_buffer_predicated(
@@ -949,7 +949,7 @@ impl ImmediateContext {
 
     pub fn dispatch(&self, renderer: &mut impl Renderer, groups: [u32; 3]) -> Result<()> {
         self.check_compute()?;
-        self.0.dxgi_device().check_renderer(renderer)?;
+        self.check_submission(renderer)?;
         if groups.into_iter().any(|count| count > 65_535) {
             return Err(Error::INVALID_ARGUMENT);
         }
@@ -966,7 +966,7 @@ impl ImmediateContext {
         byte_offset: u32,
     ) -> Result<()> {
         self.check_compute()?;
-        self.0.dxgi_device().check_renderer(renderer)?;
+        self.check_submission(renderer)?;
         arguments.check_indirect(&self.0, byte_offset, 12)?;
         self.submit_dispatch(
             renderer,

@@ -28,6 +28,8 @@ mod compute;
 mod context;
 pub mod creation;
 mod features;
+mod fence;
+pub use fence::Fence;
 mod geometry;
 mod offering;
 pub use offering::{OfferPriority, OfferResource, ReclaimResult};
@@ -630,7 +632,7 @@ impl ImmediateContext {
         target: &RenderTargetView,
         color: [f32; 4],
     ) -> Result<()> {
-        self.0.dxgi_device().check_renderer(renderer)?;
+        self.check_submission(renderer)?;
         if !self.0.same_object(&target.0) {
             return Err(Error::INVALID_ARGUMENT);
         }
@@ -694,7 +696,7 @@ impl ImmediateContext {
     }
 
     pub fn flush(&self, renderer: &mut impl Renderer) -> Result<()> {
-        self.0.dxgi_device().check_renderer(renderer)?;
+        self.check_submission(renderer)?;
         renderer
             .submit_pending()
             .map_err(|error| self.0.render_error(error))

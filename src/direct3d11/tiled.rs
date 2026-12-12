@@ -426,7 +426,7 @@ impl ImmediateContext {
         renderer: &mut impl Renderer,
         command: &TileCommand,
     ) -> Result<()> {
-        self.0.dxgi_device().check_renderer(renderer)?;
+        self.check_submission(renderer)?;
         command.validate_device(&self.0)?;
         let predicate = if matches!(
             command,

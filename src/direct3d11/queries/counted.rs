@@ -86,7 +86,7 @@ impl ImmediateContext {
         query: &OcclusionQuery,
     ) -> Result<()> {
         self.check_occlusion_query(query)?;
-        self.0.dxgi_device().check_renderer(renderer)?;
+        self.check_submission(renderer)?;
         let count = {
             let state = query.1.borrow();
             let State::Active { owner, count } = &*state else {

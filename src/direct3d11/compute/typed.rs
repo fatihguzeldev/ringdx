@@ -319,7 +319,7 @@ impl ImmediateContext {
         view: &TextureUnorderedAccessView,
         clear: UavClear,
     ) -> Result<()> {
-        self.0.dxgi_device().check_renderer(renderer)?;
+        self.check_submission(renderer)?;
         self.check_clear_texture_uav(view, clear)?;
         self.clear_texture_uav_rects(renderer, view, clear, &[])
     }
@@ -331,7 +331,7 @@ impl ImmediateContext {
         clear: UavClear,
         rects: &[crate::graphics::Rect],
     ) -> Result<()> {
-        self.0.dxgi_device().check_renderer(renderer)?;
+        self.check_submission(renderer)?;
         self.check_compute()?;
         if !self.0.same_object(&view.0) {
             return Err(Error::INVALID_ARGUMENT);

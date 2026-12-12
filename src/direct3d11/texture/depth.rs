@@ -363,7 +363,7 @@ impl ImmediateContext {
         stencil: Option<u8>,
         rects: &[crate::graphics::Rect],
     ) -> Result<()> {
-        self.0.dxgi_device().check_renderer(renderer)?;
+        self.check_submission(renderer)?;
         view.validate_clear(&self.0, depth, stencil)?;
         if depth.is_none() && stencil.is_none() {
             return Ok(());

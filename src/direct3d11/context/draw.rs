@@ -895,7 +895,7 @@ impl ImmediateContext {
             .execution_feature_level()
             .is_some_and(|level| level <= FeatureLevel::Level9_3)
         {
-            self.0.dxgi_device().check_renderer(renderer)?;
+            self.check_submission(renderer)?;
             return Err(Error::UNSUPPORTED);
         }
         self.submit_draw(
@@ -919,7 +919,7 @@ impl ImmediateContext {
             .execution_feature_level()
             .is_some_and(|level| level < FeatureLevel::Level9_3)
         {
-            self.0.dxgi_device().check_renderer(renderer)?;
+            self.check_submission(renderer)?;
             return Err(Error::UNSUPPORTED);
         }
         self.submit_draw(
@@ -931,7 +931,7 @@ impl ImmediateContext {
     }
 
     pub fn draw_auto(&self, renderer: &mut impl Renderer) -> Result<()> {
-        self.0.dxgi_device().check_renderer(renderer)?;
+        self.check_submission(renderer)?;
         let (cursor, offset_stride_capacity) = {
             let bindings = self.context_state().bindings.borrow();
             let buffer = bindings.vertex[0].as_ref().ok_or(Error::INVALID_CALL)?;
@@ -1057,7 +1057,7 @@ impl ImmediateContext {
         offset: u32,
         indexed: bool,
     ) -> Result<Option<IndirectDraw>> {
-        self.0.dxgi_device().check_renderer(renderer)?;
+        self.check_submission(renderer)?;
         arguments.check_indirect(&self.0, offset, if indexed { 20 } else { 16 })?;
         let state = self.context_state();
         let Some(prepared) = state.prepared(&self.0, false)? else {
@@ -1081,7 +1081,7 @@ impl ImmediateContext {
         base_vertex: Option<i32>,
         instances: Range<u32>,
     ) -> Result<()> {
-        self.0.dxgi_device().check_renderer(renderer)?;
+        self.check_submission(renderer)?;
         if range.is_empty() || instances.is_empty() {
             return Ok(());
         }

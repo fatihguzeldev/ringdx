@@ -123,19 +123,26 @@ impl FontFace {
             id,
             ..Default::default()
         };
-        GlyphRunAnalysis::build(self, em_size, &[glyph], false, offset, Default::default())?.mask()
+        GlyphRunAnalysis::build(
+            self,
+            em_size,
+            &[glyph],
+            false,
+            false,
+            offset,
+            Default::default(),
+        )?
+        .mask()
     }
 }
 impl GlyphRun {
     pub fn analyze(&self, origin: [f32; 2], settings: RasterSettings) -> Result<GlyphRunAnalysis> {
-        if self.sideways {
-            return Err(Error::NOT_IMPLEMENTED);
-        }
         GlyphRunAnalysis::build(
             &self.face,
             self.em_size,
             &self.glyphs,
             self.bidi_level & 1 != 0,
+            self.sideways,
             origin,
             settings,
         )
@@ -147,6 +154,7 @@ impl GlyphRunAnalysis {
         em: f32,
         glyphs: &[Glyph],
         rtl: bool,
+        sideways: bool,
         [mut x, y]: [f32; 2],
         settings: RasterSettings,
     ) -> Result<Self> {
@@ -221,7 +229,11 @@ impl GlyphRunAnalysis {
                 &options,
                 &mut BuffersBuilder::new(&mut mesh, |v: FillVertex<'_>| {
                     let p = v.position();
-                    let (u, v) = (p.x + gx, p.y + gy);
+                    let (u, v) = if sideways {
+                        (p.y + gx, -p.x + gy)
+                    } else {
+                        (p.x + gx, p.y + gy)
+                    };
                     [
                         (a * u + c * v + tx * dpi) * channels,
                         b * u + d * v + ty * dpi,

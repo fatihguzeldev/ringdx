@@ -15,6 +15,7 @@ struct Key {
     face: u64,
     id: u16,
     size: u32,
+    sideways: bool,
     transform: [u32; 6],
     aliased: bool,
 }
@@ -107,6 +108,7 @@ impl Atlas {
             face: run.face.identity(),
             id,
             size: run.em_size.to_bits(),
+            sideways: run.sideways,
             transform: transform.0.map(f32::to_bits),
             aliased,
         };
@@ -117,7 +119,7 @@ impl Atlas {
             face: run.face.clone(),
             em_size: run.em_size,
             bidi_level: 0,
-            sideways: false,
+            sideways: run.sideways,
             glyphs: vec![Glyph {
                 id,
                 ..Default::default()
@@ -159,9 +161,6 @@ impl RenderTarget {
             && self.state.blend != PrimitiveBlend::SourceOver
         {
             return self.fail(Error::WRONG_STATE);
-        }
-        if run.sideways {
-            return self.fail(Error::UNSUPPORTED);
         }
         let ink = match brush.ink(self.device()) {
             Ok(i) if i.source.is_none() => i,

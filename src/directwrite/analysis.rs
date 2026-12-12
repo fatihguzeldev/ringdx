@@ -234,6 +234,7 @@ struct Key {
     text: Box<[u16]>,
     script: Script,
     rtl: bool,
+    vertical: bool,
     locale: Box<str>,
     features: Typography,
 }
@@ -259,6 +260,25 @@ impl TextAnalyzer {
         text: &[u16],
         options: RunOptions<'_>,
     ) -> Result<ShapedRun> {
+        self.shape_axis(face, text, options, false)
+    }
+    /// Upright vertical text uses OpenType vertical metrics and substitutions.
+    /// Glyph offsets are still in DirectWrite advance/ascender coordinates.
+    pub fn shape_vertical(
+        &self,
+        face: &FontFace,
+        text: &[u16],
+        options: RunOptions<'_>,
+    ) -> Result<ShapedRun> {
+        self.shape_axis(face, text, options, true)
+    }
+    pub(super) fn shape_axis(
+        &self,
+        face: &FontFace,
+        text: &[u16],
+        options: RunOptions<'_>,
+        vertical: bool,
+    ) -> Result<ShapedRun> {
         if !options.em_size.is_finite()
             || options.em_size <= 0.
             || text.len() > u32::MAX as usize
@@ -272,6 +292,7 @@ impl TextAnalyzer {
             text: text.into(),
             script: options.script,
             rtl: options.bidi_level & 1 != 0,
+            vertical,
             locale: options.locale.into(),
             features: options.typography.clone(),
         };
@@ -284,10 +305,21 @@ impl TextAnalyzer {
             .iter()
             .map(|&(id, p)| Glyph {
                 id,
-                advance: fit(p.x_advance as f32 * scale),
-                offset: GlyphOffset {
-                    advance_offset: fit(direction * p.x_offset as f32 * scale),
-                    ascender_offset: fit(p.y_offset as f32 * scale),
+                advance: fit(if vertical {
+                    -(p.y_advance as f32)
+                } else {
+                    p.x_advance as f32
+                } * scale),
+                offset: if vertical {
+                    GlyphOffset {
+                        advance_offset: fit(-(p.y_offset as f32) * scale),
+                        ascender_offset: fit(p.x_offset as f32 * scale),
+                    }
+                } else {
+                    GlyphOffset {
+                        advance_offset: fit(direction * p.x_offset as f32 * scale),
+                        ascender_offset: fit(p.y_offset as f32 * scale),
+                    }
                 },
             })
             .collect();
@@ -296,7 +328,7 @@ impl TextAnalyzer {
                 face: face.clone(),
                 em_size: options.em_size,
                 bidi_level: options.bidi_level,
-                sideways: false,
+                sideways: vertical,
                 glyphs,
             },
             cluster_map: design.clusters.clone(),
@@ -313,7 +345,9 @@ impl TextAnalyzer {
         buffer.set_script(harfrust::Script::from_iso15924_tag(Tag::from_be_bytes(
             key.script.as_iso15924_tag().to_be_bytes(),
         )));
-        buffer.set_direction(if key.rtl {
+        buffer.set_direction(if key.vertical {
+            Direction::TopToBottom
+        } else if key.rtl {
             Direction::RightToLeft
         } else {
             Direction::LeftToRight
@@ -335,7 +369,11 @@ impl TextAnalyzer {
         let mut start = 0;
         let mut previous = None;
         for i in 0..infos.len() {
-            let j = if key.rtl { infos.len() - 1 - i } else { i };
+            let j = if key.rtl && !key.vertical {
+                infos.len() - 1 - i
+            } else {
+                i
+            };
             let (info, pos) = (infos[j], positions[j]);
             let cluster = info.cluster as usize;
             let cluster_start = previous.is_none() || start != cluster;
@@ -349,7 +387,11 @@ impl TextAnalyzer {
                 previous = Some(i as u32);
                 start = cluster;
             }
-            let zero_width = pos.x_advance == 0;
+            let zero_width = if key.vertical {
+                pos.y_advance == 0
+            } else {
+                pos.x_advance == 0
+            };
             properties.push(GlyphProperties {
                 cluster_start,
                 zero_width,
@@ -481,4 +523,27 @@ mod tests {
         assert_eq!(ids[0], face.glyph_index('H'));
         assert_eq!(ids[2], 77);
     }
+}
+
+#[test]
+fn upright_shaping_separates_vertical_advances_from_horizontal_plans() {
+    let face = FontFace::from_bytes(font_test_data::NOTO_SANS_JP_CFF, 0).unwrap();
+    let analyzer = TextAnalyzer::default();
+    let text: Vec<_> = "日。".encode_utf16().collect();
+    let typography = Typography::default();
+    let options = || RunOptions {
+        locale: "ja",
+        script: Script::Han,
+        bidi_level: 0,
+        em_size: 20.,
+        typography: &typography,
+        measuring_mode: MeasuringMode::Natural,
+    };
+    let normal = analyzer.shape(&face, &text, options()).unwrap();
+    let upright = analyzer.shape_vertical(&face, &text, options()).unwrap();
+    assert_eq!(&*normal.cluster_map, &*upright.cluster_map);
+    assert!(upright.run.sideways && !normal.run.sideways);
+    assert!(upright.run.glyphs.iter().all(|g| g.advance > 0.));
+    assert_eq!(analyzer.0.borrow().records.len(), 2);
+    assert!(upright.run.analyze([0.; 2], Default::default()).is_ok());
 }

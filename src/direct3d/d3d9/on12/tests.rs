@@ -272,9 +272,22 @@ fn retained_explicit_views_have_access_only_during_a_live_checkout() {
         .return_underlying_resource(&mut Backend, resource, &[])
         .unwrap();
     assert_eq!(submit(), Err(d3d12::Error::INVALID_ARGUMENT));
-    drop(checkout());
+    // Unrelated work already parked on the destination lane cannot block
+    // rollback of a failed guest COM publication.
+    let other = gpu.create_command_queue(QueueType::Direct, 0, 0).unwrap();
+    let gate = gpu.create_fence(0, 0).unwrap();
+    let mut empty = gpu.create_command_list(0, &allocator).unwrap();
+    empty.close().unwrap();
+    other.wait(&gate, 1).unwrap();
+    other.execute_command_lists(&[&empty]).unwrap();
+    drop(
+        device
+            .unwrap_underlying_resource(&mut Backend, resource, &other)
+            .unwrap(),
+    );
     device.cancel_9on12(resource);
     assert_eq!(submit(), Err(d3d12::Error::INVALID_ARGUMENT));
+    gate.signal(1).unwrap();
     drop(checkout());
     submit().unwrap();
     device

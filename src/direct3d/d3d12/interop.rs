@@ -120,6 +120,19 @@ impl Resource {
         Ok(())
     }
 
+    /// A failed guest publication never gave the caller a usable checkout.
+    /// Existing work on the destination lane predates this transfer.
+    pub(crate) fn rollback_checkout(&self) {
+        let tracking = self.tracking();
+        let mut owner = tracking.ownership();
+        if owner.checkout.take().is_some()
+            && tracking.can_transfer(ResourceState::COMMON)
+            && tracking.state() == ResourceState::COMMON
+        {
+            tracking.transfer(owner, ResourceState::COMMON);
+        }
+    }
+
     pub(crate) fn return_underlying(
         &self,
         owner_queue: &CommandQueue,

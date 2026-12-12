@@ -306,7 +306,7 @@ impl Device {
             if let Some(view) = life.interop.get() {
                 // Output publication failed before the caller could use the
                 // resource. Restore D3D9 exclusivity without queuing any work.
-                let _ = view.resource.return_underlying(&bridge.queue, &[]);
+                view.resource.rollback_checkout();
             }
             bridge.active.borrow_mut().remove(&life.id);
         }

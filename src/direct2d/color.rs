@@ -58,6 +58,9 @@ impl Device {
 }
 
 impl ColorContext {
+    pub(crate) fn weak_native(&self) -> std::rc::Weak<dyn std::any::Any> {
+        Rc::<Context>::downgrade(&self.0)
+    }
     pub fn device(&self) -> &Device {
         &self.0.device
     }

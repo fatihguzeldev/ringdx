@@ -419,3 +419,102 @@ fn surface_bitmap_options_and_rejected_aliases_survive_guest_target_changes() {
         );
     }
 }
+
+#[test]
+fn effect_images_keep_com_identity_and_defer_only_draw_errors() {
+    use crate::direct2d::{self as d2, effects::Kind};
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let mut h = Guest::new(width);
+        let mut gpu = OverlayBackend::default();
+        let factory = factory();
+        let mut p = Process::new(factory.clone());
+        let out = h.base + 64;
+        let device = Device::new(factory.enum_adapter(0).unwrap(), &gpu);
+        p.output(&mut h, out, Object::Device(device), Interface::DxgiDevice)
+            .unwrap();
+        let dxgi = memory::pointer(&h, out).unwrap();
+        let create = frame(&mut h, 512, &[dxgi, 0, out], None);
+        let result =
+            ready(p.invoke_export(&mut h, &mut gpu, Export::D2D1CreateDevice, create)).unwrap();
+        assert_eq!(result.value, ReturnValue::HResult(0));
+        let device = memory::pointer(&h, out).unwrap();
+        macro_rules! call {
+            ($o:expr,$s:expr,$a:expr) => {
+                ready(p.invoke(&mut h, &mut gpu, $o, $s, $a))
+            };
+        }
+        call!(device, 4, &[0, out]).unwrap();
+        let ctx = memory::pointer(&h, out).unwrap();
+        let props = h.store(
+            192,
+            [87u32, 1, 0, 0, 1, 0, 0, 0]
+                .map(u32::to_le_bytes)
+                .as_flattened(),
+        );
+        call!(ctx, 57, &[16 | 12u64 << 32, 0, 0, props, out]).unwrap();
+        let bitmap = memory::pointer(&h, out).unwrap();
+        call!(ctx, 74, &[bitmap]).unwrap();
+        call!(ctx, 75, &[out]).unwrap();
+        assert_eq!(
+            h.interface(bitmap).unwrap(),
+            h.interface(memory::pointer(&h, out).unwrap()).unwrap()
+        );
+        let clsid = h.store(256, &Kind::Opacity.clsid());
+        call!(ctx, 63, &[clsid, out]).unwrap();
+        let opacity = memory::pointer(&h, out).unwrap();
+        let property = wide(&mut h, 320, "Opacity");
+        let half = h.store(384, &0.5f32.to_le_bytes());
+        call!(opacity, 8, &[property, 5, half, 4]).unwrap();
+        call!(opacity, 11, &[0, 0, out, 4]).unwrap();
+        assert_eq!(memory::read::<4>(&h, out).unwrap(), 0.5f32.to_le_bytes());
+        call!(opacity, 18, &[out]).unwrap();
+        let image = memory::pointer(&h, out).unwrap();
+        call!(opacity, 14, &[0, image, 1]).unwrap();
+        call!(opacity, 16, &[0, out]).unwrap();
+        assert_eq!(
+            h.interface(image).unwrap(),
+            h.interface(memory::pointer(&h, out).unwrap()).unwrap()
+        );
+        call!(ctx, 48, &[]).unwrap();
+        call!(ctx, 38, &[41, 42]).unwrap();
+        call!(ctx, 83, &[image, 0, 0, 1, 0]).unwrap();
+        assert_eq!(
+            call!(ctx, 49, &[out, out + 8]),
+            Err(d2::Error::CYCLIC_GRAPH.into())
+        );
+        assert_eq!(
+            memory::read::<16>(&h, out).unwrap(),
+            [41u64, 42].map(u64::to_le_bytes).as_flattened()
+        );
+        call!(ctx, 59, &[2, 0, 0, out]).unwrap();
+        let color = memory::pointer(&h, out).unwrap();
+        if width == PointerWidth::Bits32 {
+            h.store(212, &(color as u32).to_le_bytes());
+        } else {
+            h.store(216, &color.to_le_bytes());
+        }
+        call!(ctx, 57, &[8 | (8u64 << 32), 0, 0, props, out]).unwrap();
+        let bitmap = memory::pointer(&h, out).unwrap();
+        call!(bitmap, 11, &[out]).unwrap();
+        assert_eq!(
+            h.interface(color).unwrap(),
+            h.interface(memory::pointer(&h, out).unwrap()).unwrap()
+        );
+        call!(opacity, 14, &[0, bitmap, 1]).unwrap();
+        call!(ctx, 70, &[image, out]).unwrap();
+        assert_eq!(
+            memory::read::<16>(&h, out).unwrap(),
+            [0f32, 0., 8., 8.].map(f32::to_le_bytes).as_flattened()
+        );
+        call!(ctx, 48, &[]).unwrap();
+        call!(ctx, 83, &[image, 0, 0, 1, 0]).unwrap();
+        call!(ctx, 49, &[out, out + 8]).unwrap();
+        assert_eq!(gpu.0.len(), 1);
+        h.store(256, &[0; 16]);
+        assert_eq!(
+            call!(ctx, 63, &[clsid, out]),
+            Err(d2::Error::EFFECT_IS_NOT_REGISTERED.into())
+        );
+        assert_eq!(memory::pointer(&h, out).unwrap(), 0);
+    }
+}

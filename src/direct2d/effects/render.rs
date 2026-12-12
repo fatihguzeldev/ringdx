@@ -47,6 +47,12 @@ impl Publication {
         if graph.generation.get() != self.epoch || !graph.nodes.borrow().contains_key(&self.id) {
             return;
         }
+        let nodes = graph.nodes.borrow();
+        for stamp in &self.cache.stamps {
+            if let Some(node) = nodes.get(&stamp.id) {
+                node.invalid.set(None);
+            }
+        }
         let mut saved = graph.saved.borrow_mut();
         if saved.values().map(|c| c.bytes).sum::<u64>() + self.cache.bytes > budget {
             saved.clear();
@@ -222,12 +228,56 @@ impl Effect {
         Ok(graph.areas(&order)?[&self.0.id].bounds)
     }
 
+    pub fn invalid_rectangle(&self) -> Option<Rect> {
+        self.node().invalid.get()
+    }
+
+    pub fn required_inputs(
+        &self,
+        rect: Option<Rect>,
+        inputs: &[(Effect, u32, Rect)],
+    ) -> Result<Vec<Rect>> {
+        let graph = &self.0.graph;
+        let order = graph.order(self.0.id)?;
+        let mut areas = graph.areas(&order)?;
+        let requested = rect.unwrap_or(areas[&self.0.id].bounds);
+        if !requested.iter().all(|x| x.is_finite()) {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        graph.request(&order, &mut areas, requested);
+        inputs
+            .iter()
+            .map(|(effect, index, bounds)| {
+                self.device().validate(effect.device())?;
+                if *index >= effect.input_count() || !bounds.iter().all(|x| x.is_finite()) {
+                    return Err(Error::INVALID_ARGUMENT);
+                }
+                let request = areas
+                    .get(&effect.0.id)
+                    .ok_or(Error::INVALID_ARGUMENT)?
+                    .request;
+                let required = intersection(effect.node().required(request), *bounds);
+                Ok(if empty(request) || empty(required) {
+                    [0.; 4]
+                } else {
+                    required
+                })
+            })
+            .collect()
+    }
+
     pub fn invalidate_input(&self, index: u32, rect: Rect) -> Result<()> {
         if index >= self.input_count() || !rect.iter().all(|x| x.is_finite()) || empty(rect) {
             return Err(Error::INVALID_ARGUMENT);
         }
         let graph = &self.0.graph;
         let node = self.node();
+        let affected = node.bounds(std::iter::once(rect))?;
+        node.invalid.set(Some(
+            node.invalid
+                .get()
+                .map_or(affected, |old| plan::union(old, affected)),
+        ));
         graph.saved.borrow_mut().retain(|_, entry| {
             !entry
                 .stamps

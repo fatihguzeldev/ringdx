@@ -66,7 +66,11 @@ fn structure<const N: usize>(host: &mut impl Host, out: u64, fields: [u32; N]) -
 }
 const TARGET: u32 = 1;
 const CANNOT_DRAW: u32 = 2;
-fn bitmap_options(host: &impl Host, properties: u64) -> Result<u32> {
+fn bitmap_options(
+    process: &Process,
+    host: &impl Host,
+    properties: u64,
+) -> Result<(u32, Option<d2::ColorContext>)> {
     let options = u32::from_le_bytes(memory::read(
         host,
         properties.checked_add(16).ok_or(POINTER)?,
@@ -78,10 +82,13 @@ fn bitmap_options(host: &impl Host, properties: u64) -> Result<u32> {
             20
         })
         .ok_or(POINTER)?;
-    if options & !(TARGET | CANNOT_DRAW) != 0 || memory::pointer(host, color_context)? != 0 {
+    if options & !(TARGET | CANNOT_DRAW) != 0 {
         return Err(d2::Error::UNSUPPORTED.into());
     }
-    Ok(options)
+    Ok((
+        options,
+        process.color_context(host, memory::pointer(host, color_context)?)?,
+    ))
 }
 fn read_pixels(host: &impl Host, addr: u64, pitch: u32, [w, h]: [u32; 2]) -> Result<Vec<u8>> {
     let row = w.checked_mul(4).ok_or(Error::INVALID_ARGUMENT)?;
@@ -96,7 +103,7 @@ fn read_pixels(host: &impl Host, addr: u64, pitch: u32, [w, h]: [u32; 2]) -> Res
 }
 
 impl Canvas {
-    fn factory(&self) -> Result<&Rc<Self>> {
+    pub(super) fn factory(&self) -> Result<&Rc<Self>> {
         match self {
             Self::DrawingDevice { factory, .. }
             | Self::Bitmap { factory, .. }
@@ -112,7 +119,7 @@ impl Canvas {
     }
     pub(super) fn drawable_bitmap(&self) -> d2::Result<&Bitmap> {
         match self {
-            Self::Bitmap { options, .. } if options & CANNOT_DRAW != 0 => {
+            Self::Bitmap { bitmap, .. } if bitmap.options() & CANNOT_DRAW != 0 => {
                 Err(d2::Error::BITMAP_CANNOT_DRAW)
             }
             Self::Bitmap { bitmap, .. } => Ok(bitmap),
@@ -133,7 +140,7 @@ impl Process {
         surface: u64,
         device: &Rc<Canvas>,
         properties: [u32; 4],
-        options: Option<u32>,
+        options: Option<(u32, Option<d2::ColorContext>)>,
     ) -> Result<Rc<Canvas>> {
         let Object::Texture2D(texture) = self.get(host, surface, I::DxgiSurface)? else {
             return Err(Error::INVALID_ARGUMENT);
@@ -145,14 +152,15 @@ impl Process {
         let TextureStorage::BackBuffer(buffer) = texture.storage else {
             return Err(Error::UNSUPPORTED);
         };
-        let options = options.unwrap_or(
+        let (options, color) = options.unwrap_or((
             TARGET
                 | if buffer.shader_input() {
                     0
                 } else {
                     CANNOT_DRAW
                 },
-        );
+            None,
+        ));
         if options & CANNOT_DRAW == 0 && !buffer.shader_input() {
             return Err(Error::INVALID_ARGUMENT);
         }
@@ -161,8 +169,7 @@ impl Process {
             .from_surface(buffer, alpha(mode)?, dpi([x, y], [96.; 2]))?;
         Ok(Rc::new(Canvas::Bitmap {
             factory: device.factory()?.clone(),
-            bitmap,
-            options,
+            bitmap: bitmap.with_properties(options, color)?,
         }))
     }
     fn create_context(
@@ -285,9 +292,19 @@ impl Process {
                 slot,
                 a,
             ),
-            Canvas::Bitmap {
-                bitmap, options, ..
-            } => match slot {
+            Canvas::DrawingDevice { device, .. } => match slot {
+                6 => {
+                    device.set_maximum_texture_memory(a[0]);
+                    Ok(0)
+                }
+                7 => Ok(device.maximum_texture_memory()),
+                8 => {
+                    device.clear_effect_cache();
+                    Ok(0)
+                }
+                _ => Err(NOT_IMPLEMENTED),
+            },
+            Canvas::Bitmap { bitmap, factory } => match slot {
                 4 => structure(host, a[0], bitmap.size().map(f32::to_bits)),
                 5 => structure(host, a[0], bitmap.pixel_size()),
                 6 => structure(host, a[0], pixel_format(bitmap)),
@@ -324,7 +341,8 @@ impl Process {
                     bitmap.copy_from_memory(rect, &bytes, a.u32(2))?;
                     Ok(0)
                 }
-                12 => Ok((*options).into()),
+                11 => self.color_output(host, a[0], factory, bitmap.color_context().cloned()),
+                12 => Ok(bitmap.options().into()),
                 _ => Err(NOT_IMPLEMENTED),
             },
             Canvas::Brush { brush, .. } => match slot {
@@ -409,10 +427,10 @@ impl Process {
                 } else {
                     words(host, a[3])?
                 };
-                let options = if slot == 57 && a[3] != 0 {
-                    bitmap_options(host, a[3])?
+                let (options, color) = if slot == 57 && a[3] != 0 {
+                    bitmap_options(self, host, a[3])?
                 } else {
-                    0
+                    (0, None)
                 };
                 let data = if a[1] == 0 {
                     None
@@ -431,8 +449,7 @@ impl Process {
                     a[4],
                     Canvas::Bitmap {
                         factory: target.device.factory()?.clone(),
-                        bitmap,
-                        options,
+                        bitmap: bitmap.with_properties(options, color)?,
                     },
                 );
             }
@@ -636,13 +653,16 @@ impl Process {
                     words(host, a[1])?
                 };
                 let options = (a[1] != 0)
-                    .then(|| bitmap_options(host, a[1]))
+                    .then(|| bitmap_options(self, host, a[1]))
                     .transpose()?;
                 let view = self.surface_bitmap(host, a[0], &target.device, properties, options)?;
                 return self.canvas_reference(host, a[2], &view);
             }
+            59 | 63 | 70 | 71 | 83 | 87..=90 => {
+                return self.context_effect_call(host, target, slot, a);
+            }
             68 => return Ok(format(a.u32(0)).is_ok().into()),
-            69 => return Ok((a.u32(0) == 1).into()),
+            69 => return Ok(matches!(a.u32(0), 1 | 4).into()),
             73 => return self.canvas_reference(host, a[0], &target.device),
             74 => {
                 let view = if a[0] == 0 {
@@ -651,7 +671,7 @@ impl Process {
                     Some(self.canvas_value(host, a[0], I::D2dBitmap)?)
                 };
                 if let Some(value) = &view
-                    && !matches!(value.as_ref(),Canvas::Bitmap{options,..} if options & TARGET != 0)
+                    && !matches!(value.as_ref(),Canvas::Bitmap{bitmap,..} if bitmap.options() & TARGET != 0)
                 {
                     ctx.fail(d2::Error::INVALID_TARGET);
                     return Ok(0);

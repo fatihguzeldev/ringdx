@@ -550,7 +550,7 @@ impl Object {
     fn identity(&self) -> (Identity, Option<WeakNative>) {
         let interface = self.primary();
         let (ordinal, owner) = match self {
-            Self::Canvas(value) => (0, weak_native(value)),
+            Self::Canvas(value) => (0, value.native_owner()),
             Self::D3d12(object) => object.native_owner(),
             Self::CoreFactory(value) => (0, value.weak_native()),
             Self::CoreList(value) => (0, value.weak_native()),

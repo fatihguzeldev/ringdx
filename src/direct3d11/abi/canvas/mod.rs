@@ -8,6 +8,7 @@ use super::{
 use crate::{direct2d as d2, directwrite as dw, graphics::Renderer};
 use std::{cell::RefCell, rc::Rc};
 mod drawing;
+mod effects;
 mod fonts;
 mod geometry;
 mod layout;
@@ -45,7 +46,18 @@ pub(super) enum Canvas {
     Bitmap {
         factory: Rc<Canvas>,
         bitmap: d2::Bitmap,
-        options: u32,
+    },
+    Color {
+        factory: Rc<Canvas>,
+        context: d2::ColorContext,
+    },
+    Effect {
+        factory: Rc<Canvas>,
+        effect: d2::effects::Effect,
+    },
+    Output {
+        factory: Rc<Canvas>,
+        effect: d2::effects::Effect,
     },
     Brush {
         factory: Rc<Canvas>,
@@ -73,6 +85,15 @@ pub(super) enum Canvas {
 }
 
 impl Canvas {
+    pub(super) fn native_owner(self: &Rc<Self>) -> super::WeakNative {
+        match self.as_ref() {
+            Self::Bitmap { bitmap, .. } => bitmap.weak_native(),
+            Self::Effect { effect, .. } | Self::Output { effect, .. } => effect.weak_native(),
+            Self::Color { context, .. } => context.weak_native(),
+            _ => super::weak_native(self),
+        }
+    }
+
     pub(super) fn primary(&self) -> I {
         match self {
             Self::Format(_) => I::WriteTextFormat,
@@ -80,6 +101,9 @@ impl Canvas {
             Self::Typography(_) => I::WriteTypography,
             Self::DrawingDevice { .. } => I::D2dDevice,
             Self::Target(_) => I::D2dDeviceContext,
+            Self::Color { .. } => I::D2dColorContext,
+            Self::Effect { .. } => I::D2dEffect,
+            Self::Output { .. } => I::D2dImage,
             Self::Bitmap { .. } => I::D2dBitmap1,
             Self::Brush { .. } => I::D2dSolidColorBrush,
             Self::Geometry { shape, .. } => shape.interface(),
@@ -265,6 +289,9 @@ impl Process {
             },
             Canvas::Format(_) | Canvas::Layout(_) | Canvas::Typography(_) => {
                 self.layout_call(host, &value, slot, args)
+            }
+            Canvas::Effect { .. } | Canvas::Output { .. } | Canvas::Color { .. } => {
+                self.effect_call(host, &value, slot, args)
             }
             Canvas::DrawingDevice { .. }
             | Canvas::Target(_)

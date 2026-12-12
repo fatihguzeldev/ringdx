@@ -48,6 +48,7 @@ struct Node {
     inputs: Vec<Option<Link>>,
     kind: Kind,
     properties: Vec<Property>,
+    invalid: Cell<Option<Rect>>,
     generation: u64,
     precision: u32,
     cached: bool,
@@ -140,6 +141,7 @@ impl Device {
                 root: Rc::downgrade(&root),
                 kind,
                 properties: kind.defaults(),
+                invalid: Cell::new(None),
                 inputs: (0..if kind == Kind::Composite {
                     2
                 } else {
@@ -162,6 +164,9 @@ pub const MIN_INPUTS: u32 = 0x80000008;
 pub const MAX_INPUTS: u32 = 0x80000009;
 
 impl Effect {
+    pub(crate) fn weak_native(&self) -> std::rc::Weak<dyn std::any::Any> {
+        Rc::<Root>::downgrade(&self.0)
+    }
     fn node(&self) -> std::cell::Ref<'_, Node> {
         std::cell::Ref::map(self.0.graph.nodes.borrow(), |nodes| &nodes[&self.0.id])
     }

@@ -136,6 +136,8 @@ impl Device {
         };
         let bitmap = Bitmap(Rc::new(Storage {
             device: self.clone(),
+            options: 0,
+            color: None,
             backing: Backing::Image(image),
             alpha,
             dpi,
@@ -165,6 +167,8 @@ impl Device {
         validate(surface.image().format(), dpi)?;
         Ok(Bitmap(Rc::new(Storage {
             device: self.clone(),
+            options: 0,
+            color: None,
             backing: Backing::Dxgi(surface),
             alpha,
             dpi,
@@ -196,6 +200,8 @@ enum Backing {
 struct Storage {
     device: Device,
     backing: Backing,
+    options: u32,
+    color: Option<ColorContext>,
     alpha: AlphaMode,
     dpi: Point,
 }
@@ -203,6 +209,29 @@ struct Storage {
 #[derive(Clone)]
 pub struct Bitmap(Rc<Storage>);
 impl Bitmap {
+    pub(crate) fn with_properties(
+        mut self,
+        options: u32,
+        color: Option<ColorContext>,
+    ) -> Result<Self> {
+        if let Some(c) = &color {
+            self.device().validate(c.device())?;
+        }
+        let storage = Rc::get_mut(&mut self.0).ok_or(Error::WRONG_STATE)?;
+        storage.options = options;
+        storage.color = color;
+        Ok(self)
+    }
+    pub fn color_context(&self) -> Option<&ColorContext> {
+        self.0.color.as_ref()
+    }
+    pub fn options(&self) -> u32 {
+        self.0.options
+    }
+    pub(crate) fn weak_native(&self) -> std::rc::Weak<dyn std::any::Any> {
+        Rc::<Storage>::downgrade(&self.0)
+    }
+
     pub(crate) fn same_object(&self, other: &Self) -> bool {
         Rc::ptr_eq(&self.0, &other.0)
     }

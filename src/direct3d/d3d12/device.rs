@@ -105,11 +105,11 @@ impl Device {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::graphics::{Clear, DeviceLoss, Draw, RenderError};
     #[derive(Default)]
-    struct Gpu(DeviceLoss);
+    pub(in crate::direct3d::d3d12) struct Gpu(pub(in crate::direct3d::d3d12) DeviceLoss);
     impl Renderer for Gpu {
         fn device_loss(&self) -> Option<DeviceLoss> {
             Some(self.0.clone())

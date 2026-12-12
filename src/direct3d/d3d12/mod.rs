@@ -2,7 +2,9 @@
 mod commands;
 mod device;
 mod execution;
+mod fence;
 pub use commands::{CommandAllocator, CommandList};
+pub use fence::Fence;
 mod resources;
 mod state;
 mod texture;

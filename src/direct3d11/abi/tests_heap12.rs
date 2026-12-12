@@ -1,0 +1,74 @@
+use super::*;
+
+#[test]
+fn heap_properties_survive_guest_release_and_placed_views_validate_padded_extents() {
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let mut h = Guest::new(width);
+        let mut process = Process::new(factory());
+        let out = h.base + 64;
+        process.bind_d3d12_device(&mut h, &Backend, 0, out).unwrap();
+        let dev = memory::pointer(&h, out).unwrap();
+        let heap_iid = h.store(96, &Interface::Heap12.iid());
+        let riid = h.store(112, &Interface::Resource12.iid());
+        let heap = h.store(128, &65537u64.to_le_bytes());
+        h.store(136, &1u32.to_le_bytes());
+        h.store(168, &0xc0u32.to_le_bytes());
+        let info = h.base + 176;
+        let desc = h.base + 240;
+        for i in 0..2 {
+            for (offset, word) in [
+                (0, 1u32),
+                (16, 32),
+                (24, 1),
+                (28, 0x10001),
+                (36, 1),
+                (44, 1),
+            ] {
+                h.store(240 + i * 56 + offset, &word.to_le_bytes());
+            }
+        }
+        macro_rules! call {
+            ($o:expr,$s:expr,$a:expr) => {
+                ready(process.invoke(&mut h, &mut Backend, $o, $s, $a))
+            };
+        }
+        let read = |h: &Guest, addr| u64::from_le_bytes(memory::read(h, addr).unwrap());
+        assert_eq!(call!(dev, 25, &[info, 0, 2, desc]), Ok(info));
+        assert_eq!((read(&h, info), read(&h, info + 8)), (131072, 65536));
+        assert_eq!(call!(dev, 28, &[heap, heap_iid, 0]), Ok(1));
+        call!(dev, 28, &[heap, heap_iid, out]).unwrap();
+        let owner = memory::pointer(&h, out).unwrap();
+        assert_eq!(call!(owner, 8, &[info]), Ok(info));
+        assert_eq!((read(&h, info), read(&h, info + 32)), (131072, 65536));
+        for invalid in [4, 131072, u64::MAX] {
+            assert_eq!(
+                call!(dev, 29, &[owner, invalid, desc, 0, 0, riid, out]),
+                Err(Error::INVALID_ARGUMENT)
+            );
+        }
+        call!(dev, 29, &[owner, 0, desc, 0, 0, riid, out]).unwrap();
+        let first = memory::pointer(&h, out).unwrap();
+        call!(dev, 29, &[owner, 65536, desc, 0, 0, riid, out]).unwrap();
+        let second = memory::pointer(&h, out).unwrap();
+        assert_eq!(call!(owner, 2, &[]), Ok(0));
+        assert_eq!(
+            call!(second, 11, &[]).unwrap(),
+            call!(first, 11, &[]).unwrap() + 65536
+        );
+        call!(first, 14, &[info, info + 20]).unwrap();
+        let returned = memory::read::<24>(&h, info).unwrap();
+        assert_eq!(
+            [0, 4, 8, 12, 16, 20].map(|i| memory::at_u32(&returned, i)),
+            [1, 0, 0, 1, 1, 0xc0]
+        );
+        call!(dev, 26, &[info, 1, 2]).unwrap();
+        let custom = memory::read::<20>(&h, info).unwrap();
+        assert_eq!(
+            [0, 4, 8, 12, 16].map(|i| memory::at_u32(&custom, i)),
+            [4, 2, 1, 1, 1]
+        );
+        h.store(240 + 56 + 16, &0u32.to_le_bytes());
+        assert_eq!(call!(dev, 25, &[info, 0, 2, desc]), Ok(info));
+        assert_eq!(read(&h, info), u64::MAX);
+    }
+}

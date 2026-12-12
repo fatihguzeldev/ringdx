@@ -165,6 +165,17 @@ impl Device {
         found.ok_or(Error::INVALID_ARGUMENT)
     }
 
+    fn validate_buffer_size(&self, size: u32) -> Result<()> {
+        self.check_live()?;
+        if size == 0 {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        if u64::from(size).next_multiple_of(4) > self.buffer_limit() {
+            return Err(Error::OUT_OF_MEMORY);
+        }
+        Ok(())
+    }
+
     fn allocate_buffer(
         &self,
         kind: HeapType,
@@ -172,12 +183,10 @@ impl Device {
         placed: bool,
         flags: u32,
     ) -> Result<BufferHeap> {
-        self.check_live()?;
-        if size == 0 {
-            return Err(Error::INVALID_ARGUMENT);
-        }
-        if u64::from(size).next_multiple_of(4) > self.buffer_limit() {
-            return Err(Error::OUT_OF_MEMORY);
+        if placed {
+            self.validate_buffer_heap(size, flags)?;
+        } else {
+            self.validate_buffer_size(size)?;
         }
         let device = self.owner();
         let charge = device
@@ -226,13 +235,17 @@ impl Device {
         size: u32,
         flags: u32,
     ) -> Result<BufferHeap> {
+        self.allocate_buffer(kind, size, true, flags)
+    }
+
+    pub(crate) fn validate_buffer_heap(&self, size: u32, flags: u32) -> Result<()> {
         if flags & !0xc0 != 0 {
             return Err(Error::UNSUPPORTED);
         }
         if !size.is_multiple_of(PLACEMENT_ALIGNMENT) {
             return Err(Error::INVALID_ARGUMENT);
         }
-        self.allocate_buffer(kind, size, true, flags)
+        self.validate_buffer_size(size)
     }
 
     pub fn create_buffer(

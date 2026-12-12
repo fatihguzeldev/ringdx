@@ -90,10 +90,7 @@ impl Process {
         let heap = memory::read::<20>(host, a[0])?;
         let desc = memory::read::<56>(host, a[2])?;
         let at = |offset| memory::at_u32(&desc, offset);
-        let props = |offset| memory::at_u32(&heap, offset);
-        if props(12) > 1 || props(16) > 1 || props(4) != 0 || props(8) != 0 {
-            return Err(Error::INVALID_ARGUMENT);
-        }
+        let kind = heap::properties(&heap)?;
         if a[1] != 0
             || !matches!((at(8), at(36)), (0, _) | (65536, 1) | (4194304, 2..))
             || at(12) != 0
@@ -106,13 +103,6 @@ impl Process {
         if at(0) == 1 && at(28) != 0x10001 || at(40) != 0 {
             return Err(Error::UNSUPPORTED);
         }
-        let kind = match props(0) {
-            1 => HeapType::Default,
-            2 => HeapType::Upload,
-            3 => HeapType::Readback,
-            4 | 5 => return Err(Error::UNSUPPORTED),
-            _ => return Err(Error::INVALID_ARGUMENT),
-        };
         let initial = ResourceState(a.u32(3));
         if a[6] != 0 {
             memory::validate_output(host, a[6], memory::pointer_bytes(host))?;
@@ -121,20 +111,9 @@ impl Process {
             return Err(NO_INTERFACE);
         }
         let obj = match at(0) {
-            1 if a[4] == 0
-                && at(36) == 1
-                && at(24) == 1
-                && at(32) == 0
-                && at(44) == 1
-                && matches!(at(48), 0 | 4) =>
-            {
-                Object::Buffer(device.create_committed_buffer(
-                    kind,
-                    at(16),
-                    initial,
-                    at(48) == 4,
-                )?)
-            }
+            1 if a[4] == 0 && heap::buffer(&desc) => Object::Buffer(
+                device.create_committed_buffer(kind, at(16), initial, at(48) == 4)?,
+            ),
             2..=4 if kind == HeapType::Default && at(44) == 0 => {
                 if a[4] != 0 {
                     // The optimized clear value is a hint, not initial pixel data.
@@ -235,15 +214,15 @@ impl Process {
                 _ => 0,
             }),
             14 => {
-                let kind = match obj {
-                    Object::Buffer(b) => b.heap_type(),
-                    _ => HeapType::Default,
+                let (kind, flags) = match obj {
+                    Object::Buffer(b) => (b.heap_type(), b.heap_flags()),
+                    _ => (HeapType::Default, 0),
                 };
                 let mut props = [0u8; 20];
                 props[..4].copy_from_slice(&heap_type(kind).to_le_bytes());
                 props[12] = 1;
                 props[16] = 1;
-                let flags = [0u8; 4];
+                let flags = flags.to_le_bytes();
                 let writes = [(a[0], props.as_slice()), (a[1], flags.as_slice())];
                 let valid = writes
                     .iter()
@@ -261,7 +240,7 @@ impl Process {
     }
 }
 
-fn layout(desc: &[u8]) -> api::texture::layout::Layout {
+pub(super) fn layout(desc: &[u8]) -> api::texture::layout::Layout {
     let word = |i| memory::at_u32(desc, i);
     api::texture::layout::Layout {
         dimension: word(0),

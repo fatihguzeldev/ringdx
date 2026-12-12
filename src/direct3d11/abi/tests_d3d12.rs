@@ -765,3 +765,6 @@ mod descriptors;
 
 #[path = "tests_queries12.rs"]
 mod queries;
+
+#[path = "tests_heap12.rs"]
+mod heap;

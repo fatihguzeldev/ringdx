@@ -1,0 +1,202 @@
+//! D3D12 heap properties and hidden structure returns. The allocation lives
+//! with its placed resources when the guest releases ID3D12Heap.
+use super::*;
+use api::HeapType;
+
+pub(in crate::direct3d11::abi) struct Heap {
+    desc: [u8; 48],
+    backing: api::BufferHeap,
+}
+
+impl Heap {
+    pub(super) fn description(&self, h: &mut impl Host, out: u64) -> Result<u64> {
+        memory::bytes(h, out, &self.desc)?;
+        Ok(out)
+    }
+}
+
+pub(super) fn properties(raw: &[u8]) -> Result<HeapType> {
+    let p = |at| memory::at_u32(raw, at);
+    if p(12) > 1 || p(16) > 1 || p(4) != 0 || p(8) != 0 {
+        return Err(Error::INVALID_ARGUMENT);
+    }
+    match p(0) {
+        1 => Ok(HeapType::Default),
+        2 => Ok(HeapType::Upload),
+        3 => Ok(HeapType::Readback),
+        4 | 5 => Err(Error::UNSUPPORTED),
+        _ => Err(Error::INVALID_ARGUMENT),
+    }
+}
+
+fn size(desc: &[u8]) -> Option<(u64, u64)> {
+    let at = |i| memory::at_u32(desc, i);
+    let shape = resource::layout(desc);
+    if at(12) != 0 || at(20) != 0 || at(40) != 0 {
+        return None;
+    }
+    if shape.dimension == 1 {
+        if !buffer(desc) {
+            return None;
+        }
+    } else if at(44) != 0 || at(48) & !15 != 0 || at(48) & 3 == 3 {
+        return None;
+    }
+    shape.allocation(at(36), u64::from(at(8)))
+}
+
+pub(super) fn buffer(desc: &[u8]) -> bool {
+    let at = |i| memory::at_u32(desc, i);
+    at(0) == 1
+        && at(24) == 1
+        && at(28) == 0x10001
+        && at(32) == 0
+        && at(36) == 1
+        && at(44) == 1
+        && matches!(at(48), 0 | 4)
+}
+
+pub(super) fn allocation(h: &mut impl Host, a: Arguments<'_>) -> Result<u64> {
+    memory::validate_output(h, a[0], 16)?;
+    let mut count = a.u32(2) as usize;
+    let mut ptr = a[3];
+    let span = count.checked_mul(56).ok_or(Error::INVALID_ARGUMENT)?;
+    let mut total = 0u64;
+    let mut alignment = 65536u64;
+    if count == 0 || a.u32(1) > 1 {
+        total = u64::MAX;
+    } else {
+        memory::span(h, ptr, span)?;
+        h.validate_read(ptr, span)?;
+        let mut block = [0; 56 * 16];
+        'batch: while count > 0 {
+            let n = count.min(16);
+            let chunk = &mut block[..n * 56];
+            h.read(ptr, chunk)?;
+            for desc in chunk.chunks_exact(56) {
+                let Some((bytes, align)) = size(desc) else {
+                    total = u64::MAX;
+                    break 'batch;
+                };
+                alignment = alignment.max(align);
+                let Some(end) = total
+                    .checked_next_multiple_of(align)
+                    .and_then(|v| v.checked_add(bytes))
+                else {
+                    total = u64::MAX;
+                    break 'batch;
+                };
+                total = end;
+            }
+            count -= n;
+            if count != 0 {
+                ptr += chunk.len() as u64;
+            }
+        }
+    }
+    let size = total
+        .checked_next_multiple_of(alignment)
+        .unwrap_or(u64::MAX);
+    let mut bytes = [0; 16];
+    bytes[..8].copy_from_slice(&size.to_le_bytes());
+    bytes[8..].copy_from_slice(&alignment.to_le_bytes());
+    memory::bytes(h, a[0], &bytes)?;
+    Ok(a[0])
+}
+
+pub(super) fn custom(h: &mut impl Host, a: Arguments<'_>) -> Result<u64> {
+    let kind = a.u32(2);
+    if a.u32(1) > 1 || !matches!(kind, 1..=3) {
+        return Err(Error::INVALID_ARGUMENT);
+    }
+    // The explicit device's architecture query exposes a non-UMA adapter.
+    let mut bytes = [0; 20];
+    bytes[0] = 4;
+    bytes[4] = kind as u8;
+    bytes[8] = if kind == 1 { 2 } else { 1 };
+    bytes[12] = 1;
+    bytes[16] = 1;
+    memory::bytes(h, a[0], &bytes)?;
+    Ok(a[0])
+}
+
+impl Process {
+    pub(super) fn create_heap12(
+        &mut self,
+        h: &mut impl Host,
+        d: api::Device,
+        a: Arguments<'_>,
+    ) -> Result<u64> {
+        d.check_live()?;
+        let mut raw = memory::read::<48>(h, a[0])?;
+        let kind = properties(&raw[8..])?;
+        let flags = memory::at_u32(&raw, 40);
+        let alignment = match u64::from_le_bytes(raw[32..40].try_into().unwrap()) {
+            0 | 65536 => 65536u64,
+            4194304 => 4194304,
+            _ => return Err(Error::INVALID_ARGUMENT),
+        };
+        let bytes = u64::from_le_bytes(raw[..8].try_into().unwrap())
+            .checked_next_multiple_of(alignment)
+            .and_then(|n| u32::try_from(n).ok())
+            .ok_or(Error::OUT_OF_MEMORY)?;
+        if !Interface::Heap12.derives(memory::iid(h, a[1])?) {
+            return Err(NO_INTERFACE);
+        }
+        if a[2] == 0 {
+            d.validate_buffer_heap(bytes, flags)?;
+            return Ok(1);
+        }
+        memory::validate_output(h, a[2], memory::pointer_bytes(h))?;
+        let backing = d.create_buffer_heap_with_flags(kind, bytes, flags)?;
+        raw[..8].copy_from_slice(&u64::from(bytes).to_le_bytes());
+        raw[20..24].copy_from_slice(&1u32.to_le_bytes());
+        raw[24..28].copy_from_slice(&1u32.to_le_bytes());
+        raw[28..32].fill(0);
+        raw[32..40].copy_from_slice(&alignment.to_le_bytes());
+        raw[44..].fill(0);
+        self.publish12(
+            h,
+            a[1],
+            a[2],
+            Object::Heap(Child::new(d, Heap { desc: raw, backing })),
+        )
+    }
+
+    pub(super) fn placed_resource12(
+        &mut self,
+        h: &mut impl Host,
+        d: &api::Device,
+        a: Arguments<'_>,
+    ) -> Result<u64> {
+        let Object::Heap(heap) = self.explicit_object(h, a[0], Interface::Heap12)? else {
+            return Err(Error::INVALID_ARGUMENT);
+        };
+        if !heap.device.same_object(d) {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        let offset = u32::try_from(a[1]).map_err(|_| Error::INVALID_ARGUMENT)?;
+        let desc = memory::read::<56>(h, a[2])?;
+        if memory::at_u32(&desc, 0) != 1 {
+            return Err(Error::UNSUPPORTED);
+        }
+        let (bytes, alignment) = size(&desc).ok_or(Error::INVALID_ARGUMENT)?;
+        if a[4] != 0
+            || !a[1].is_multiple_of(alignment)
+            || a[1] + bytes > u64::from(heap.value.backing.size())
+        {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        if !Interface::Resource12.derives(memory::iid(h, a[5])?) {
+            return Err(NO_INTERFACE);
+        }
+        let view = d.create_placed_buffer_view(
+            &heap.value.backing,
+            offset,
+            memory::at_u32(&desc, 16),
+            api::ResourceState(a.u32(3)),
+            memory::at_u32(&desc, 48) == 4,
+        )?;
+        self.publish12(h, a[5], a[6], Object::Buffer(view))
+    }
+}

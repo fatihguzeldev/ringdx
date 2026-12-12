@@ -14,6 +14,7 @@ mod commands;
 mod descriptors;
 mod features;
 mod graphics;
+mod heap;
 mod pipeline;
 mod resource;
 use commands::Child;
@@ -29,6 +30,7 @@ pub(super) struct Bindings {
 pub(super) enum Object {
     Descriptors(Rc<Child<descriptors::Descriptors>>),
     QueryHeap(Rc<Child<api::QueryHeap>>),
+    Heap(Rc<Child<heap::Heap>>),
     Device(api::Device),
     Queue(api::CommandQueue),
     Fence(Rc<api::Fence>),
@@ -51,6 +53,7 @@ impl Object {
             Self::Signature(_) => Interface::CommandSignature12,
             Self::Descriptors(_) => Interface::DescriptorHeap12,
             Self::QueryHeap(_) => Interface::QueryHeap12,
+            Self::Heap(_) => Interface::Heap12,
             Self::Device(_) => Interface::Device12_1,
             Self::Queue(_) => Interface::CommandQueue12,
             Self::Fence(_) => Interface::Fence12_1,
@@ -62,6 +65,7 @@ impl Object {
         match self {
             Self::Descriptors(h) => (0, super::weak_native(h)),
             Self::QueryHeap(h) => (0, super::weak_native(h)),
+            Self::Heap(h) => (0, super::weak_native(h)),
             Self::Device(d) => (0, d.weak_native()),
             Self::Queue(q) => (0, q.weak_native()),
             Self::Fence(f) => (0, super::weak_native(f)),
@@ -84,6 +88,7 @@ impl Object {
             Self::Signature(s) => s.device.clone(),
             Self::Descriptors(h) => h.device.clone(),
             Self::QueryHeap(h) => h.device.clone(),
+            Self::Heap(h) => h.device.clone(),
             Self::Device(d) => d.clone(),
             Self::Queue(q) => q.device().clone(),
             Self::Fence(f) => f.device().clone(),
@@ -231,6 +236,8 @@ impl Process {
                     .await
             }
             Object::Descriptors(h) => h.value.get(host, slot, args[0]),
+            Object::Heap(h) if slot == 8 => h.value.description(host, args[0]),
+            Object::Heap(_) => Err(Error::UNSUPPORTED),
             Object::Allocator(a) if slot == 8 => a.value.reset().map(|()| 0).map_err(Into::into),
             Object::Allocator(_)
             | Object::Signature(_)
@@ -338,7 +345,11 @@ impl Process {
             9 | 12 | 39 | 41 => self.create_commands(host, d, slot, args),
             13 => features::check(host, &d, args),
             14 | 15 | 17..=24 => self.descriptors12(host, d, slot, args),
+            25 => heap::allocation(host, args),
+            26 => heap::custom(host, args),
             27 => self.committed_resource(host, &d, args),
+            28 => self.create_heap12(host, d, args),
+            29 => self.placed_resource12(host, &d, args),
             31 => {
                 if args[1] != 0 || args[3] != 0 {
                     return Err(Error::UNSUPPORTED);

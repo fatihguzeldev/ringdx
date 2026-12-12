@@ -81,10 +81,10 @@ impl Reader<'_> {
 
     fn abbreviation(&mut self) -> Result<Vec<Field>> {
         let n = self.number(5)? as usize;
-        self.charge(n + 4)?;
         if !(1..=128).contains(&n) {
             return Err(self.error());
         }
+        self.charge(n + 4)?;
         let mut fields = Vec::with_capacity(n);
         for i in 0..n {
             let field = if self.bits(1)? == 1 {
@@ -232,7 +232,10 @@ struct Stream {
 }
 
 pub(super) fn parse(bytes: &[u8], base: usize) -> Result<Vec<Record>> {
-    if !bytes.starts_with(b"BC\xc0\xde") || !bytes.len().is_multiple_of(4) {
+    if bytes.len() > crate::shaders::dxbc::MAX_CONTAINER_BYTES
+        || !bytes.starts_with(b"BC\xc0\xde")
+        || !bytes.len().is_multiple_of(4)
+    {
         return Err(ShaderError::invalid(base, "invalid DXIL bitcode header"));
     }
     let mut reader = Reader {
@@ -245,4 +248,14 @@ pub(super) fn parse(bytes: &[u8], base: usize) -> Result<Vec<Record>> {
     let mut stream = Stream::default();
     reader.block(&mut stream, u32::MAX, 2, 0)?;
     Ok(stream.records)
+}
+
+#[cfg(test)]
+#[test]
+fn rejects_excessive_abbreviation_before_expansion() {
+    // DEFINE_ABBREV then an operand count of 0xffff_ffff encoded in VBR5.
+    let word = 2 | ((1u64 << 39) - 1) << 2;
+    let mut bytes = b"BC\xc0\xde".to_vec();
+    bytes.extend(word.to_le_bytes());
+    assert!(parse(&bytes, 0).is_err());
 }

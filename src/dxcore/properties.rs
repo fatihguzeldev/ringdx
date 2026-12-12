@@ -10,7 +10,7 @@ impl Adapter {
             11 if metadata.class != AdapterClass::Unknown => Ok(1),
             12 if metadata.integrated.is_some() => Ok(1),
             14 if metadata.hardware_ids[0] != 0 => Ok(20),
-            15 if self.attributes() != 0 => Ok(4),
+            15 if Self::attributes(metadata) != 0 => Ok(4),
             1 | 3..=17 => Err(Error::UNSUPPORTED),
             _ => Err(Error::INVALID_CALL),
         }

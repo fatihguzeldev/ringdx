@@ -315,6 +315,7 @@ struct FlipReservation {
 
 struct RegistryState {
     current: RefCell<Rc<Snapshot>>,
+    snapshot_observers: events::Changes,
     changes: events::Changes,
     removed: RefCell<std::collections::HashSet<u64>>,
     window_factory: RefCell<Weak<FactoryState>>,
@@ -333,6 +334,7 @@ impl AdapterRegistry {
         Ok(Self(Rc::new(RegistryState {
             last_luid: Cell::new(snapshot.last_luid()),
             current: RefCell::new(Rc::new(snapshot)),
+            snapshot_observers: events::Changes::default(),
             changes: events::Changes::default(),
             removed: RefCell::default(),
             window_factory: RefCell::default(),
@@ -384,6 +386,9 @@ impl AdapterRegistry {
         let previous = std::mem::replace(&mut *current, Rc::new(next));
         drop(current);
         drop(removed);
+        // Derived snapshots must observe this generation before any guest event
+        // or device-loss callback can publish a subsequent generation.
+        self.0.snapshot_observers.notify();
         for live in &previous.live {
             if live.removed.get() {
                 for weak in live.losses.take() {
@@ -398,6 +403,20 @@ impl AdapterRegistry {
             wake.complete();
         }
         Ok(())
+    }
+
+    pub(crate) fn observe_snapshot(&self, refresh: impl Fn() + 'static) -> Result<Rc<dyn Fn()>> {
+        self.0.snapshot_observers.listen(refresh)
+    }
+
+    pub(crate) fn count_matching(&self, matches: impl Fn(&AdapterMetadata) -> bool) -> usize {
+        self.0
+            .current
+            .borrow()
+            .adapters
+            .iter()
+            .filter(|entry| matches(&entry.metadata))
+            .count()
     }
 
     pub fn same_session(&self, other: &Self) -> bool {

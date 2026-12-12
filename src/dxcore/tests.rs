@@ -148,3 +148,28 @@ fn budget_and_property_writes_are_atomic_and_share_the_live_ledger() {
         0
     );
 }
+
+#[test]
+fn reentrant_publication_cannot_hide_a_transient_matching_arrival() {
+    let existing = entry(1, true, false);
+    let registry = AdapterRegistry::new(vec![existing.clone()]).unwrap();
+    let _earlier = registry
+        .observe_adapters({
+            let registry = registry.clone();
+            let existing = existing.clone();
+            move || {
+                if registry.adapter_with_luid(2).is_ok() {
+                    registry.publish(vec![existing.clone()]).unwrap();
+                }
+            }
+        })
+        .unwrap();
+    let list = Factory::new(&registry.create_factory())
+        .create_adapter_list(&[GPU])
+        .unwrap();
+    registry
+        .publish(vec![existing, entry(2, true, false)])
+        .unwrap();
+    assert!(list.is_stale());
+    assert!(list.adapter(0).unwrap().is_valid());
+}

@@ -111,7 +111,7 @@ impl Factory {
             .map_err(|_| Error::OUT_OF_MEMORY)?;
         for index in 0..current.adapter_count() {
             let adapter = Adapter(current.enum_adapter(index)?);
-            if filter.matches(&adapter) {
+            if filter.matches(adapter.0.desc1()) {
                 members.push(adapter);
             }
         }
@@ -121,13 +121,16 @@ impl Factory {
             stale: Cell::new(false),
         });
         let weak = Rc::downgrade(&state);
-        let observer = self.observe(move || {
-            if let Some(list) = weak.upgrade()
-                && !list.stale.get()
-            {
-                list.stale.set(list.changed(filter));
-            }
-        })?;
+        let observer = match &self.0 {
+            Source::Session(registry) => Some(registry.observe_snapshot(move || {
+                if let Some(list) = weak.upgrade()
+                    && !list.stale.get()
+                {
+                    list.stale.set(list.changed(filter));
+                }
+            })?),
+            Source::Fixed(_) => None,
+        };
         Ok(AdapterList {
             state,
             _observer: observer,
@@ -159,8 +162,8 @@ enum Filter {
 }
 
 impl Filter {
-    fn matches(self, adapter: &Adapter) -> bool {
-        let found = adapter.attributes();
+    fn matches(self, metadata: &dxgi::AdapterMetadata) -> bool {
+        let found = Adapter::attributes(metadata);
         match self {
             Self::All(mask) => found & mask == mask,
             Self::Any(mask) => found & mask != 0,
@@ -184,8 +187,7 @@ impl Adapter {
         self.0.is_valid()
     }
 
-    fn attributes(&self) -> u8 {
-        let meta = self.0.desc1();
+    fn attributes(meta: &dxgi::AdapterMetadata) -> u8 {
         let mut mask = 0;
         if meta.supports_d3d11_graphics {
             mask |= attribute_bit(&D3D11_GRAPHICS);
@@ -203,7 +205,7 @@ impl Adapter {
     }
 
     pub fn is_attribute_supported(&self, id: &Attribute) -> bool {
-        self.attributes() & attribute_bit(id) != 0
+        Self::attributes(self.0.desc1()) & attribute_bit(id) != 0
     }
 
     fn preferred(&self, preference: u32) -> bool {
@@ -217,7 +219,7 @@ impl Adapter {
 #[derive(Clone)]
 pub struct AdapterList {
     state: Rc<ListState>,
-    _observer: Rc<dyn Fn()>,
+    _observer: Option<Rc<dyn Fn()>>,
 }
 
 struct ListState {
@@ -233,15 +235,8 @@ impl ListState {
             return true;
         }
         // No member was removed. Only a new matching member can change the count.
-        let current = self.factory.current();
-        (0..current.adapter_count())
-            .filter(|&i| {
-                current
-                    .enum_adapter(i)
-                    .is_ok_and(|a| filter.matches(&Adapter(a)))
-            })
-            .count()
-            > members.len()
+        matches!(&self.factory.0, Source::Session(registry)
+            if registry.count_matching(|metadata| filter.matches(metadata)) > members.len())
     }
 }
 

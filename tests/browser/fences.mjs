@@ -15,7 +15,9 @@ export async function verifySharedQueues(probe) {
       };
       restore.push(() => { owner[method] = original; });
     });
-    await probe.verify_shared_queues(() => counts);
+    const counters = () => counts;
+    await probe.verify_shared_queues(counters);
+    await probe.verify_d3d11on12(counters);
     const maps = () => counts[0], completions = () => counts[1];
     await probe.verify_d3d11_4(maps, completions);
     const samples = [];

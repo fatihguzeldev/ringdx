@@ -67,6 +67,12 @@ async function run() {
     await check("D3D12 indirect execution", () => candidate.verify_d3d12());
     await check("DXGI queue presentation and DXCore budget", () => candidate.verify_queue_present());
     const fenceSamples = await check("D3D11.4 and D3D12 shared queues", () => verifySharedQueues(candidate));
+    const on12Samples = await check("D3D11On12 wrapped resources", () =>
+      [1000, 10000].map(iterations => {
+        const [totalMs, p95Us, firstOverlayMs, warmOverlayMs] =
+          candidate.measure_d3d11on12(() => performance.now(), iterations);
+        return { iterations, totalMs, p95Us, firstOverlayMs, warmOverlayMs };
+      }));
     for (const [level, revision1] of [[0xa000, false], [0xa100, true]]) {
       if (!profiles[level].supported) continue;
       const canvas = document.createElement("canvas");
@@ -108,7 +114,7 @@ async function run() {
     return {
       browser,
       adapter: selectedAdapter,
-      features, limits, profiles, checks, fenceSamples, scenarios: [],
+      features, limits, profiles, checks, fenceSamples, on12Samples, scenarios: [],
     };
   } finally {
     candidate.free();

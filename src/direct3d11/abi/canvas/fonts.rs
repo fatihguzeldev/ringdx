@@ -264,6 +264,48 @@ impl Process {
                     }
                     memory::bytes(host, a[2], &bytes[..n * 2])
                 }
+                21 => {
+                    let ranges = face.unicode_ranges();
+                    let count = ranges.len() as u32;
+                    if a.u32(0) < count {
+                        memory::bytes(host, a[2], &count.to_le_bytes())?;
+                        return Err(dw::Error::INSUFFICIENT_BUFFER.into());
+                    }
+                    let bytes: Vec<_> = ranges
+                        .iter()
+                        .flat_map(|r| [*r.start(), *r.end()])
+                        .flat_map(u32::to_le_bytes)
+                        .collect();
+                    analysis::publish(host, [(a[1], &bytes), (a[2], &count.to_le_bytes())])
+                }
+                22 => Ok(face.metrics().is_monospace.into()),
+                23 => {
+                    let ids = layout::utf16(host, a[1], a.u32(0))?;
+                    let mut values = vec![0.; ids.len()];
+                    if a.u32(3) != 0 {
+                        face.vertical_advances(&ids, &mut values)?;
+                    } else {
+                        face.design_advances(&ids, &mut values)?;
+                    }
+                    let bytes = values
+                        .iter()
+                        .flat_map(|f| (f.round() as i32).to_le_bytes())
+                        .collect::<Vec<_>>();
+                    memory::bytes(host, a[2], &bytes)
+                }
+                30 => Ok(face.is_color_font().into()),
+                31 => Ok(face.palette_count().into()),
+                32 => Ok(face.palette_entry_count().into()),
+                33 => {
+                    let entries = face.palette_entries(a.u32(0), a.u32(1), a.u32(2))?;
+                    let bytes = entries
+                        .iter()
+                        .flatten()
+                        .copied()
+                        .flat_map(f32::to_le_bytes)
+                        .collect::<Vec<_>>();
+                    memory::bytes(host, a[3], &bytes)
+                }
                 _ => Err(NOT_IMPLEMENTED),
             },
             _ => Err(NOT_IMPLEMENTED),

@@ -55,6 +55,14 @@ macro_rules! interfaces {
 }
 
 interfaces! {
+    WriteFactory1 = ("IDWriteFactory1", 0x30572f99_dac6_41db_a16e_0486307e606a, 26, WriteFactory),
+    WriteFactory2 = ("IDWriteFactory2", 0x0439fc60_ca44_4994_8dee_3a9af7b732ec, 31, WriteFactory1),
+    WriteFontFace1 = ("IDWriteFontFace1", 0xa71efdb4_9fdb_4838_ad90_cfc3be8c3daf, 30, WriteFontFace),
+    WriteFontFace2 = ("IDWriteFontFace2", 0xd8b768ff_64bc_4e66_982b_ec8e87f693f7, 35, WriteFontFace1),
+    WriteTextLayout1 = ("IDWriteTextLayout1", 0x9064d822_80a7_465c_a986_df65f78b8feb, 71, WriteTextLayout),
+    WriteTextLayout2 = ("IDWriteTextLayout2", 0x1093c18f_8d5e_43f0_b064_0917311b525e, 80, WriteTextLayout1),
+    WriteTextFormat1 = ("IDWriteTextFormat1", 0x5f174b49_0d8b_4cfb_8bca_f1cce9d06c67, 36, WriteTextFormat),
+    WriteColorGlyphRunEnumerator = ("IDWriteColorGlyphRunEnumerator", 0xd31fbe17_f157_41a2_8d24_cb779e0560e8, 5, Unknown),
     D2dResource = ("ID2D1Resource", 0x2cd90691_12e2_11dc_9fed_001143a055f9, 4, Unknown),
     D2dFactory = ("ID2D1Factory", 0x06152247_6f50_465a_9245_118bfd3b6007, 17, Unknown),
     D2dFactory1 = ("ID2D1Factory1", 0xbb12d362_daee_4b9a_aa1d_14ba401cfa1f, 27, D2dFactory),

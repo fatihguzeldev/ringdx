@@ -223,6 +223,23 @@ impl FontFace {
     pub(super) fn location(&self) -> LocationRef<'_> {
         LocationRef::new(self.shaper().normalized_coords())
     }
+    pub fn vertical_advances(&self, ids: &[u16], out: &mut [f32]) -> Result<()> {
+        if out.len() < ids.len() {
+            return Err(Error::INSUFFICIENT_BUFFER);
+        }
+        let metrics = self.metrics();
+        if ids.iter().any(|&id| id as u32 >= metrics.glyph_count) {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        let vertical = self.font_ref().vmtx().ok();
+        for (&id, dst) in ids.iter().zip(out) {
+            *dst = vertical
+                .as_ref()
+                .and_then(|v| v.advance(skrifa::GlyphId::new(id as u32)))
+                .map_or(metrics.ascent - metrics.descent, f32::from);
+        }
+        Ok(())
+    }
     pub fn design_advances(&self, ids: &[u16], out: &mut [f32]) -> Result<()> {
         if out.len() < ids.len() {
             return Err(Error::INSUFFICIENT_BUFFER);

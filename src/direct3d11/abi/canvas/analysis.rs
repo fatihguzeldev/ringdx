@@ -6,7 +6,10 @@ fn binary_u16(words: impl IntoIterator<Item = u16>) -> Vec<u8> {
     words.into_iter().flat_map(u16::to_le_bytes).collect()
 }
 
-fn publish<const N: usize>(host: &mut impl Host, items: [(u64, &[u8]); N]) -> Result<u64> {
+pub(super) fn publish<const N: usize>(
+    host: &mut impl Host,
+    items: [(u64, &[u8]); N],
+) -> Result<u64> {
     for (i, &(address, data)) in items.iter().enumerate() {
         if data.is_empty() {
             continue;
@@ -16,11 +19,12 @@ fn publish<const N: usize>(host: &mut impl Host, items: [(u64, &[u8]); N]) -> Re
             if bytes.is_empty() {
                 continue;
             }
-            if if address < other {
+            let overlaps = if address < other {
                 other - address < data.len() as u64
             } else {
                 address - other < bytes.len() as u64
-            } {
+            };
+            if overlaps {
                 return Err(Error::INVALID_ARGUMENT);
             }
         }
@@ -250,7 +254,11 @@ impl Process {
         let ids = layout::utf16(host, ptr(p + 8), n)?;
         let mut advances = vec![0.; n as usize];
         if ptr(2 * p + 8) == 0 {
-            face.design_advances(&ids, &mut advances)?;
+            if word(4 * p + 8) != 0 {
+                face.vertical_advances(&ids, &mut advances)?;
+            } else {
+                face.design_advances(&ids, &mut advances)?;
+            }
             let scale = em_size / face.metrics().units_per_em as f32;
             for v in &mut advances {
                 *v *= scale;

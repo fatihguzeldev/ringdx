@@ -101,8 +101,8 @@ impl Canvas {
         match self {
             Self::Analyzer(_) => I::WriteTextAnalyzer,
             Self::Analysis(..) => I::WriteGlyphRunAnalysis,
-            Self::Format(_) => I::WriteTextFormat,
-            Self::Layout(_) => I::WriteTextLayout,
+            Self::Format(_) => I::WriteTextFormat1,
+            Self::Layout(_) => I::WriteTextLayout2,
             Self::Typography(_) => I::WriteTypography,
             Self::DrawingDevice { .. } => I::D2dDevice,
             Self::Target(_) => I::D2dDeviceContext,
@@ -120,7 +120,7 @@ impl Canvas {
             Self::List { .. } => I::WriteFontList,
             Self::Font { .. } => I::WriteFont,
             Self::Strings(_) => I::WriteLocalizedStrings,
-            Self::Face(_) => I::WriteFontFace,
+            Self::Face(_) => I::WriteFontFace2,
         }
     }
 }

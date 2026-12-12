@@ -451,6 +451,89 @@ impl Interface {
             }
             Self::WriteRenderingParams => const { &[f(1), f(1), f(1), u(1), u(1)] },
             Self::WriteGlyphRunAnalysis => const { &[h(3), h(5), h(5)] },
+            Self::WriteFactory1 => {
+                const { &[h(3), with_float(with_float(with_float(h(8), 1), 2), 3)] }
+            }
+            Self::WriteFactory2 => {
+                const {
+                    &[
+                        h(2),
+                        h(2),
+                        with_float(with_float(h(9), 1), 2),
+                        with_float(with_float(with_float(h(9), 1), 2), 3),
+                        h(10),
+                    ]
+                }
+            }
+            Self::WriteFontFace1 => {
+                const {
+                    &[
+                        v(2),                                              // 18 GetMetrics
+                        with_float(with_float(h(5), 1), 2), // 19 GetGdiCompatibleMetrics
+                        v(2),                               // 20 GetCaretMetrics
+                        h(4),                               // 21 GetUnicodeRanges
+                        u(1),                               // 22 IsMonospacedFont
+                        h(5),                               // 23 GetDesignGlyphAdvances
+                        with_float(with_float(h(9), 1), 2), // 24 GetGdiCompatibleGlyphAdvances
+                        h(4),                               // 25 GetKerningPairAdjustments
+                        u(1),                               // 26 HasKerningPairs
+                        with_float(with_float(with_float(h(9), 1), 2), 3), // 27 GetRecommendedRenderingMode
+                        h(4), // 28 GetVerticalGlyphVariants
+                        u(1), // 29 HasVerticalGlyphVariants
+                    ]
+                }
+            }
+            Self::WriteFontFace2 => {
+                const {
+                    &[
+                        u(1),
+                        u(1),
+                        u(1),
+                        h(5),
+                        with_float(with_float(with_float(h(11), 1), 2), 3),
+                    ]
+                }
+            }
+            Self::WriteTextLayout1 => {
+                const {
+                    &[
+                        h(3).with_wide_argument(2),
+                        h(4),
+                        with_float(with_float(with_float(h(5), 1), 2), 3).with_wide_argument(4),
+                        h(6),
+                    ]
+                }
+            }
+            Self::WriteTextLayout2 => {
+                const {
+                    &[
+                        h(2), // 71 GetMetrics
+                        h(2), // 72 SetVerticalGlyphOrientation
+                        u(1), // 73 GetVerticalGlyphOrientation
+                        h(2), // 74 SetLastLineWrapping
+                        u(1), // 75 GetLastLineWrapping
+                        h(2), // 76 SetOpticalAlignment
+                        u(1), // 77 GetOpticalAlignment
+                        h(2), // 78 SetFontFallback
+                        h(2), // 79 GetFontFallback
+                    ]
+                }
+            }
+            Self::WriteTextFormat1 => {
+                const {
+                    &[
+                        h(2), // 28 SetVerticalGlyphOrientation
+                        u(1), // 29 GetVerticalGlyphOrientation
+                        h(2), // 30 SetLastLineWrapping
+                        u(1), // 31 GetLastLineWrapping
+                        h(2), // 32 SetOpticalAlignment
+                        u(1), // 33 GetOpticalAlignment
+                        h(2), // 34 SetFontFallback
+                        h(2), // 35 GetFontFallback
+                    ]
+                }
+            }
+            Self::WriteColorGlyphRunEnumerator => const { &[h(2), h(2)] },
             Self::Object12 => {
                 const {
                     &[

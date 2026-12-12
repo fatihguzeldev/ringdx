@@ -234,8 +234,15 @@ impl Process {
     ) -> Result<u64> {
         let mut f = value.format()?;
         match slot {
-            3..=8 => {
-                paragraph(&mut f, slot, a.u32(0))?;
+            3..=8 | 28 => {
+                if slot == 28 {
+                    if a.u32(0) > 1 {
+                        return Err(Error::INVALID_ARGUMENT);
+                    }
+                    f.stacked = a.u32(0) == 1;
+                } else {
+                    paragraph(&mut f, slot, a.u32(0))?;
+                }
                 match value {
                     Canvas::Format(state) => *state.borrow_mut() = f,
                     Canvas::Layout(state) => {
@@ -246,6 +253,7 @@ impl Process {
                 }
                 Ok(0)
             }
+            29 => Ok(f.stacked.into()),
             11 => Ok(f.alignment as u64),
             12 => Ok(f.paragraph_alignment as u64),
             13 => Ok(wrapping(f.wrapping)),
@@ -300,12 +308,32 @@ impl Process {
                 _ => Err(NOT_IMPLEMENTED),
             };
         }
-        if slot < 28 {
+        if matches!(slot, 72 | 73) && matches!(value, Canvas::Layout(_)) {
+            return self.format_call(host, value, slot - 44, a);
+        }
+        if slot < 28 || matches!(value, Canvas::Format(_)) {
             return self.format_call(host, value, slot, a);
         }
         let Canvas::Layout(state) = value else {
             return Err(Error::INVALID_ARGUMENT);
         };
+        if slot == 67 {
+            Rc::make_mut(&mut state.borrow_mut()).set_pair_kerning(range(a[1])?, a.u32(0) != 0)?;
+            return Ok(0);
+        }
+        if slot == 69 {
+            let [leading, trailing, minimum_advance] =
+                [a.u32(0), a.u32(1), a.u32(2)].map(f32::from_bits);
+            Rc::make_mut(&mut state.borrow_mut()).set_character_spacing(
+                range(a[3])?,
+                dw::CharacterSpacing {
+                    leading,
+                    trailing,
+                    minimum_advance,
+                },
+            )?;
+            return Ok(0);
+        }
         if matches!(slot, 28 | 29) {
             let mut state = state.borrow_mut();
             let mut bounds = state.bounds();
@@ -349,12 +377,13 @@ impl Process {
         match slot {
             42 => Ok(width.to_bits().into()),
             43 => Ok(height.to_bits().into()),
-            50..=52 | 56 => {
+            50..=52 | 56 | 68 => {
                 let (style, range) = layout.style_at(a.u32(0) as usize)?;
                 let v = match slot {
                     50 => style.em_size.to_bits(),
                     51 => u32::from(style.underline),
                     52 => u32::from(style.strikethrough),
+                    68 => u32::from(style.typography.pair_kerning()),
                     _ => style.locale.encode_utf16().count() as u32,
                 };
                 if a[2] == 0 {
@@ -402,7 +431,28 @@ impl Process {
                     .map(u32::to_le_bytes)
                 }),
             ),
-            60 => {
+            70 => {
+                let (spacing, range) = layout.character_spacing(a.u32(0) as usize)?;
+                let values = [spacing.leading, spacing.trailing, spacing.minimum_advance]
+                    .map(f32::to_le_bytes);
+                if a[4] == 0 {
+                    return analysis::publish(
+                        host,
+                        [(a[1], &values[0]), (a[2], &values[1]), (a[3], &values[2])],
+                    );
+                }
+                let range = [range.start as u32, range.len() as u32].map(u32::to_le_bytes);
+                analysis::publish(
+                    host,
+                    [
+                        (a[1], &values[0]),
+                        (a[2], &values[1]),
+                        (a[3], &values[2]),
+                        (a[4], range.as_flattened()),
+                    ],
+                )
+            }
+            60 | 71 => {
                 let m = layout.metrics();
                 let left = layout
                     .lines()
@@ -410,6 +460,24 @@ impl Process {
                     .reduce(f32::min)
                     .unwrap_or(0.);
                 let top = layout.lines().next().map_or(0., |l| l.top);
+                let mut trailing = m.height;
+                let (left, top) = match layout.format().vertical_flow {
+                    None => (left, top),
+                    Some(flow) => {
+                        trailing = layout
+                            .lines()
+                            .map(|l| l.width_including_trailing_whitespace)
+                            .fold(0., f32::max);
+                        (
+                            if flow == dw::VerticalFlow::RightToLeft {
+                                width - top - m.width
+                            } else {
+                                top
+                            },
+                            left,
+                        )
+                    }
+                };
                 let fields = [
                     left.to_bits(),
                     top.to_bits(),
@@ -420,8 +488,14 @@ impl Process {
                     height.to_bits(),
                     layout.max_bidi_depth(),
                     m.line_count as u32,
-                ];
-                memory::bytes(host, a[0], fields.map(u32::to_le_bytes).as_flattened())
+                    trailing.to_bits(),
+                ]
+                .map(u32::to_le_bytes);
+                memory::bytes(
+                    host,
+                    a[0],
+                    fields[..if slot == 71 { 10 } else { 9 }].as_flattened(),
+                )
             }
             61 => {
                 let m = layout.overhang_metrics()?;

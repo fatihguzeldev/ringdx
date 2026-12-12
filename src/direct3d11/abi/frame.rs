@@ -1,6 +1,6 @@
 use super::{Error, Host, InterfaceRef, POINTER, Process, Result, memory};
 use crate::{
-    direct3d11::threading::{ThreadState, ThreadWaiter},
+    direct3d11::threading::{ThreadState, ThreadWaiter, ThreadWaiters},
     graphics::{BlitCompletion, PointerWidth, Renderer},
 };
 use std::{
@@ -41,11 +41,14 @@ pub struct Completion {
 }
 
 #[derive(Default)]
-pub(super) struct Retirement(BlitCompletion);
+pub(super) struct Retirement {
+    done: BlitCompletion,
+    threads: ThreadWaiters,
+}
 
 impl Drop for Retirement {
     fn drop(&mut self) {
-        self.0.complete();
+        self.done.complete();
     }
 }
 
@@ -58,6 +61,7 @@ pub struct DeviceCallWait {
 enum BlockedBy {
     Thread {
         state: Weak<ThreadState>,
+        waiter: Rc<ThreadWaiter>,
         device: crate::dxgi::Device,
         explicit: bool,
     },
@@ -73,28 +77,33 @@ pub struct DeviceReadyCall {
 
 impl DeviceCallWait {
     pub async fn wait(self) -> Result<DeviceReadyCall> {
-        until_retired(self.wait_for_turn(), &self.retired).await?;
+        self.wait_for_turn().await?;
         Ok(self.ready)
     }
 
     async fn wait_for_turn(&self) -> Result<()> {
-        let (state, device, explicit) = match &self.blocked {
+        let (state, device, explicit, waiter) = match &self.blocked {
             BlockedBy::Thread {
                 state,
                 device,
                 explicit,
-            } => (state, device, *explicit),
-            BlockedBy::Queue(context) => return context.wait_ready().await,
+                waiter,
+            } => (state, device, *explicit, waiter),
+            BlockedBy::Queue(context) => {
+                return until_retired(context.wait_ready(), &self.retired).await;
+            }
         };
-        let waiter = Rc::new(ThreadWaiter::default());
         device
             .loss()
             .while_live(poll_fn(|context| -> Poll<Result<()>> {
+                if self.retired.is_complete() {
+                    return Poll::Ready(Err(Error::DEVICE_REMOVED));
+                }
                 let state = state.upgrade().ok_or(Error::DEVICE_REMOVED)?;
                 if !state.blocks(self.ready.thread, explicit) {
                     return Poll::Ready(Ok(()));
                 }
-                state.register(&waiter, context.waker())?;
+                state.register(waiter, context.waker())?;
                 Poll::Pending
             }))
             .await
@@ -445,8 +454,11 @@ impl Process {
                 super::Object::Immediate(context) => context.device(),
                 object => object.d3d10_device().ok_or(super::NO_INTERFACE)?,
             };
+            let waiter = Rc::new(ThreadWaiter::default());
+            self.retirement.threads.watch(&waiter)?;
             (
                 BlockedBy::Thread {
+                    waiter,
                     state: Rc::downgrade(state),
                     device: device.dxgi_device().clone(),
                     explicit,
@@ -484,7 +496,7 @@ impl Process {
         Ok(Some(DeviceCallWait {
             blocked,
             ready,
-            retired: self.retirement.0.clone(),
+            retired: self.retirement.done.clone(),
         }))
     }
 
@@ -502,7 +514,7 @@ impl Process {
         }
         Ok(FenceWaitFrame {
             wait: fence.wait(call.words[1]),
-            retired: self.retirement.0.clone(),
+            retired: self.retirement.done.clone(),
             frame,
             signature: call.signature,
         })

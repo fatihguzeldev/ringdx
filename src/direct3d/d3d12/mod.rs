@@ -1,5 +1,8 @@
 //! Explicit Direct3D queues on a single renderer.
 mod device;
+mod state;
+pub use state::{ResourceState, Transition};
+pub(crate) use state::BackBufferState;
 use crate::{dxgi, graphics::RenderError};
 pub use device::{Device, Devices};
 

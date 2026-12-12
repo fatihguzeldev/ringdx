@@ -1,0 +1,294 @@
+use super::{Error, QueueType, Result};
+use std::{cell::Cell, collections::BTreeMap, ops::BitOr, rc::Rc};
+
+/// The legacy state bits are kept intact so a read transition can combine uses.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ResourceState(pub u32);
+
+impl ResourceState {
+    pub const COMMON: Self = Self(0);
+    pub const PRESENT: Self = Self::COMMON;
+    pub const VERTEX_AND_CONSTANT_BUFFER: Self = Self(1);
+    pub const INDEX_BUFFER: Self = Self(2);
+    pub const RENDER_TARGET: Self = Self(4);
+    pub const UNORDERED_ACCESS: Self = Self(8);
+    pub const NON_PIXEL_SHADER_RESOURCE: Self = Self(0x40);
+    pub const PIXEL_SHADER_RESOURCE: Self = Self(0x80);
+    pub const INDIRECT_ARGUMENT: Self = Self(0x200);
+    pub const COPY_DEST: Self = Self(0x400);
+    pub const COPY_SOURCE: Self = Self(0x800);
+    pub const GENERIC_READ: Self = Self(0xac3);
+
+    fn includes(self, required: Self) -> bool {
+        self.0 & required.0 == required.0
+    }
+
+    fn read_only(self) -> bool {
+        self != Self::COMMON && Self::GENERIC_READ.includes(self)
+    }
+
+    pub(super) fn valid_on(self, kind: QueueType) -> bool {
+        match kind {
+            QueueType::Direct => true,
+            QueueType::Compute => {
+                self.0 & (Self::INDEX_BUFFER | Self::RENDER_TARGET | Self::PIXEL_SHADER_RESOURCE).0
+                    == 0
+            }
+            QueueType::Copy => matches!(self, Self::COMMON | Self::COPY_SOURCE | Self::COPY_DEST),
+            QueueType::Bundle => false,
+        }
+    }
+}
+
+impl BitOr for ResourceState {
+    type Output = Self;
+
+    fn bitor(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Transition {
+    Full,
+    Begin,
+    End,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Class {
+    Buffer,
+    Upload,
+    Readback,
+    Color,
+}
+
+impl Class {
+    pub(super) fn allows(self, state: ResourceState) -> bool {
+        use ResourceState as S;
+        match self {
+            Self::Buffer => {
+                state.read_only() || matches!(state, S::COMMON | S::UNORDERED_ACCESS | S::COPY_DEST)
+            }
+            Self::Upload => state == S::GENERIC_READ,
+            Self::Readback => state == S::COPY_DEST,
+            Self::Color => {
+                matches!(state, S::RENDER_TARGET | S::COPY_DEST)
+                    || (S::COPY_SOURCE | S::PIXEL_SHADER_RESOURCE | S::NON_PIXEL_SHADER_RESOURCE)
+                        .includes(state)
+            }
+        }
+    }
+
+    fn promotes(self, state: ResourceState) -> bool {
+        self.allows(state)
+            && state != ResourceState::RENDER_TARGET
+            && matches!(self, Self::Buffer | Self::Color)
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct Usage {
+    state: ResourceState,
+    target: Option<(ResourceState, QueueType)>,
+    promoted: bool,
+}
+
+/// DXGI keeps this state with each fixed physical index, even with no public view alive.
+#[derive(Clone, Default)]
+pub(crate) struct BackBufferState(Rc<Cell<Usage>>);
+
+impl BackBufferState {
+    pub(crate) fn is_presentable(&self) -> bool {
+        let usage = self.0.get();
+        usage.state == ResourceState::PRESENT && usage.target.is_none()
+    }
+}
+
+pub(super) struct Tracking {
+    class: Class,
+    usage: Rc<Cell<Usage>>,
+}
+
+impl Tracking {
+    pub(super) fn new(class: Class, state: ResourceState) -> Result<Self> {
+        if !class.allows(state) {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        Ok(Self {
+            class,
+            usage: Rc::new(Cell::new(Usage {
+                state,
+                ..Default::default()
+            })),
+        })
+    }
+
+    pub(super) fn back_buffer(state: &BackBufferState) -> Self {
+        Self {
+            class: Class::Color,
+            usage: state.0.clone(),
+        }
+    }
+
+    pub(super) fn state(&self) -> ResourceState {
+        self.usage.get().state
+    }
+
+    pub(super) fn allows(&self, state: ResourceState) -> bool {
+        self.class.allows(state)
+    }
+}
+
+/// One speculative state per touched allocation. A failed group publishes nothing.
+#[derive(Default)]
+pub(super) struct GroupStates<'a> {
+    touched: BTreeMap<*const Cell<Usage>, (&'a Tracking, Usage)>,
+}
+
+impl<'a> GroupStates<'a> {
+    fn usage(&mut self, resource: &'a Tracking) -> &mut Usage {
+        &mut self
+            .touched
+            .entry(Rc::as_ptr(&resource.usage))
+            .or_insert_with(|| (resource, resource.usage.get()))
+            .1
+    }
+
+    pub(super) fn access(&mut self, resource: &'a Tracking, required: ResourceState) -> Result<()> {
+        let usage = self.usage(resource);
+        if usage.target.is_some() {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        if usage.state.includes(required) {
+            return Ok(());
+        }
+        if !resource.class.promotes(required) {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        if usage.state == ResourceState::COMMON {
+            usage.state = required;
+            usage.promoted = true;
+        } else if usage.promoted && usage.state.read_only() && required.read_only() {
+            usage.state = usage.state | required;
+        } else {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        Ok(())
+    }
+
+    pub(super) fn transition(
+        &mut self,
+        resource: &'a Tracking,
+        before: ResourceState,
+        after: ResourceState,
+        transition: Transition,
+        queue: QueueType,
+    ) -> Result<()> {
+        let usage = self.usage(resource);
+        if usage.state != before {
+            if usage.target.is_some()
+                || usage.state != ResourceState::COMMON
+                || !resource.class.promotes(before)
+            {
+                return Err(Error::INVALID_ARGUMENT);
+            }
+            usage.state = before;
+        }
+        let target = (after, queue);
+        match (transition, usage.target) {
+            (Transition::Begin, None) => usage.target = Some(target),
+            (Transition::End, Some(open)) if open == target => usage.target = None,
+            (Transition::Full, None) => {}
+            _ => return Err(Error::INVALID_ARGUMENT),
+        }
+        if transition != Transition::Begin {
+            usage.state = after;
+            usage.promoted = false;
+        }
+        Ok(())
+    }
+
+    pub(super) fn publish(self, queue: QueueType) {
+        for (resource, mut usage) in self.touched.into_values() {
+            if usage.target.is_none()
+                && match resource.class {
+                    Class::Buffer => true,
+                    Class::Color => {
+                        queue == QueueType::Copy || usage.promoted && usage.state.read_only()
+                    }
+                    Class::Upload | Class::Readback => false,
+                }
+            {
+                usage = Usage::default();
+            }
+            resource.usage.set(usage);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ResourceState as S, *};
+
+    #[test]
+    fn split_follows_the_physical_buffer_across_imports_and_rejection() {
+        let image = BackBufferState::default();
+        let first = Tracking::back_buffer(&image);
+        let second = Tracking::back_buffer(&image);
+        let mut group = GroupStates::default();
+        group
+            .transition(
+                &first,
+                S::PRESENT,
+                S::RENDER_TARGET,
+                Transition::Begin,
+                QueueType::Direct,
+            )
+            .unwrap();
+        group.publish(QueueType::Direct);
+        assert!(!image.is_presentable());
+        let mut group = GroupStates::default();
+        assert!(group.access(&second, S::COPY_SOURCE).is_err());
+        assert!(
+            group
+                .transition(
+                    &second,
+                    S::PRESENT,
+                    S::COPY_SOURCE,
+                    Transition::End,
+                    QueueType::Direct
+                )
+                .is_err()
+        );
+        let mut group = GroupStates::default();
+        group
+            .transition(
+                &second,
+                S::PRESENT,
+                S::RENDER_TARGET,
+                Transition::End,
+                QueueType::Direct,
+            )
+            .unwrap();
+        group.access(&first, S::RENDER_TARGET).unwrap();
+        group.publish(QueueType::Direct);
+        assert_eq!(first.state(), S::RENDER_TARGET);
+        assert!(!image.is_presentable());
+    }
+
+    #[test]
+    fn promoted_reads_accumulate_until_group_decay_but_uploads_remain_fixed() {
+        let src = Tracking::new(Class::Buffer, S::COMMON).unwrap();
+        let upload = Tracking::new(Class::Upload, S::GENERIC_READ).unwrap();
+        let mut group = GroupStates::default();
+        group.access(&src, S::COPY_SOURCE).unwrap();
+        group.access(&src, S::INDIRECT_ARGUMENT).unwrap();
+        group.access(&upload, S::COPY_SOURCE).unwrap();
+        assert!(group.access(&src, S::COPY_DEST).is_err());
+        assert!(group.access(&upload, S::COPY_DEST).is_err());
+        group.publish(QueueType::Direct);
+        assert_eq!(src.state(), S::COMMON);
+        assert_eq!(upload.state(), S::GENERIC_READ);
+    }
+}

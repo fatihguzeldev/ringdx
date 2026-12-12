@@ -6,7 +6,7 @@ use super::{
 use crate::{
     direct3d11::Fence,
     graphics::{
-        BlitCompletion, Renderer,
+        Renderer,
         fence::{FenceBroker, FenceHandle, FenceToken},
     },
 };
@@ -14,7 +14,6 @@ use std::collections::HashMap;
 
 #[derive(Default)]
 pub(super) struct SharedFences {
-    pub(super) retired: BlitCompletion,
     broker: FenceBroker,
     handles: HashMap<FenceToken, FenceHandle>,
 }
@@ -154,12 +153,6 @@ impl Process {
             _ => return Err(NOT_IMPLEMENTED),
         }
         Ok(0)
-    }
-}
-
-impl Drop for SharedFences {
-    fn drop(&mut self) {
-        self.retired.complete();
     }
 }
 

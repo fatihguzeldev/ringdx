@@ -596,6 +596,7 @@ pub struct Process {
     dxgi_shared_handles:
         HashMap<crate::direct3d::programmed::SharedToken, super::SharedResourceHandle>,
     fences: revision4::SharedFences,
+    retirement: frame::Retirement,
     process_id: u64,
     capture_mappings: HashMap<u64, u64>,
     d3d10_projection: bool,
@@ -619,6 +620,7 @@ impl Process {
             dxgi_dcs: HashMap::new(),
             dxgi_shared_handles: HashMap::new(),
             fences: Default::default(),
+            retirement: Default::default(),
             process_id: LAST_PROCESS.fetch_add(1, Ordering::Relaxed),
             capture_mappings: HashMap::new(),
             d3d10_projection: false,

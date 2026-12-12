@@ -1,7 +1,7 @@
 use super::{Error, Host, InterfaceRef, POINTER, Process, Result, memory};
 use crate::{
     direct3d11::threading::{ThreadState, ThreadWaiter},
-    graphics::{PointerWidth, Renderer},
+    graphics::{BlitCompletion, PointerWidth, Renderer},
 };
 use std::{
     future::{Future, poll_fn},
@@ -40,7 +40,17 @@ pub struct Completion {
     pub x86_stack_argument_bytes: u32,
 }
 
+#[derive(Default)]
+pub(super) struct Retirement(BlitCompletion);
+
+impl Drop for Retirement {
+    fn drop(&mut self) {
+        self.0.complete();
+    }
+}
+
 pub struct DeviceCallWait {
+    retired: BlitCompletion,
     blocked: BlockedBy,
     ready: DeviceReadyCall,
 }
@@ -51,30 +61,33 @@ enum BlockedBy {
         device: crate::dxgi::Device,
         explicit: bool,
     },
-    Queue(super::ImmediateContext, crate::graphics::BlitCompletion),
+    Queue(super::ImmediateContext),
 }
 
 pub struct DeviceReadyCall {
     process: u64,
     thread: u64,
     call: MethodFrame,
+    fence: Option<InterfaceRef>,
 }
 
 impl DeviceCallWait {
     pub async fn wait(self) -> Result<DeviceReadyCall> {
-        let (state, device, explicit) = match self.blocked {
+        until_retired(self.wait_for_turn(), &self.retired).await?;
+        Ok(self.ready)
+    }
+
+    async fn wait_for_turn(&self) -> Result<()> {
+        let (state, device, explicit) = match &self.blocked {
             BlockedBy::Thread {
                 state,
                 device,
                 explicit,
-            } => (state, device, explicit),
-            BlockedBy::Queue(context, retired) => {
-                until_retired(context.wait_ready(), &retired).await?;
-                return Ok(self.ready);
-            }
+            } => (state, device, *explicit),
+            BlockedBy::Queue(context) => return context.wait_ready().await,
         };
         let waiter = Rc::new(ThreadWaiter::default());
-        let ready = device
+        device
             .loss()
             .while_live(poll_fn(|context| -> Poll<Result<()>> {
                 let state = state.upgrade().ok_or(Error::DEVICE_REMOVED)?;
@@ -85,9 +98,7 @@ impl DeviceCallWait {
                 Poll::Pending
             }))
             .await
-            .map_err(|error| Error::from(device.render_error(error)))?;
-        ready?;
-        Ok(self.ready)
+            .map_err(|error| Error::from(device.render_error(error)))?
     }
 }
 
@@ -104,6 +115,22 @@ impl DeviceReadyCall {
             || host.interface(self.call.address)? != self.call.reference
         {
             return Err(Error::INVALID_CALL);
+        }
+        if let Some(fence) = self.fence
+            && host.interface(self.call.words[1])? != fence
+        {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        let interface = self.call.reference.interface;
+        let args = &self.call.words[1..usize::from(self.call.signature.args)];
+        if process
+            .entry(self.call.reference)?
+            .object
+            .dependent_queue(interface, self.call.slot)
+            .is_some()
+            && !super::revision4::nonblocking(interface, self.call.slot, args)
+        {
+            return Err(Error::WAS_STILL_DRAWING);
         }
         process.invoke_method_frame(host, renderer, self.call).await
     }
@@ -144,7 +171,7 @@ impl MethodFrame {
 
 async fn until_retired(
     work: impl Future<Output = Result<()>>,
-    retired: &crate::graphics::BlitCompletion,
+    retired: &BlitCompletion,
 ) -> Result<()> {
     let mut work = pin!(work);
     let mut stop = pin!(retired.wait());
@@ -160,7 +187,7 @@ async fn until_retired(
 
 pub struct FenceWaitFrame {
     wait: Result<crate::graphics::fence::FenceWait>,
-    retired: crate::graphics::BlitCompletion,
+    retired: BlitCompletion,
     frame: Frame,
     signature: Signature,
 }
@@ -427,10 +454,7 @@ impl Process {
                 thread,
             )
         } else if let Some(context) = entry.object.dependent_queue(reference.interface, slot) {
-            (
-                BlockedBy::Queue(context, self.fences.retired.clone()),
-                host.guest_thread_id(),
-            )
+            (BlockedBy::Queue(context), host.guest_thread_id())
         } else {
             return Ok(None);
         };
@@ -444,12 +468,24 @@ impl Process {
         {
             return Ok(None);
         }
+        let fence = if matches!(slot, 147 | 148)
+            && reference.interface == super::Interface::DeviceContext4
+        {
+            Some(host.interface(call.words[1])?)
+        } else {
+            None
+        };
         let ready = DeviceReadyCall {
             process: self.process_id,
             thread,
             call,
+            fence,
         };
-        Ok(Some(DeviceCallWait { blocked, ready }))
+        Ok(Some(DeviceCallWait {
+            blocked,
+            ready,
+            retired: self.retirement.0.clone(),
+        }))
     }
 
     /// Detach a null-event SetEventOnCompletion from the renderer and process.
@@ -466,7 +502,7 @@ impl Process {
         }
         Ok(FenceWaitFrame {
             wait: fence.wait(call.words[1]),
-            retired: self.fences.retired.clone(),
+            retired: self.retirement.0.clone(),
             frame,
             signature: call.signature,
         })

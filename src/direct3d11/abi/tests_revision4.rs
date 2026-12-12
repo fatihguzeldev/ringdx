@@ -68,7 +68,21 @@ fn immediate_context_reuses_the_multithread_iid_and_parks_competing_threads() {
                 .value,
             ReturnValue::Void
         );
-        assert_eq!(call!(lock, 5, &[0]), Ok(1));
+        // A live device held by the embedding host must not pin parked guest calls after retirement.
+        host.guest_thread = 1;
+        call!(lock, 3, &[]).unwrap();
+        host.guest_thread = 2;
+        let mut parked = pin!(
+            process
+                .prepare_device_call(&host, slot, blocked)
+                .unwrap()
+                .unwrap()
+                .wait()
+        );
+        assert!(parked.as_mut().poll(&mut cx).is_pending());
+        process.retire(&mut host);
+        assert!(matches!(ready(parked), Err(Error::DEVICE_REMOVED)));
+        assert!(device.2.thread_state.protected());
     }
 }
 
@@ -343,6 +357,30 @@ fn parked_queue_work_and_null_event_wait_release_the_renderer_and_cancel_on_reti
             .unwrap();
         let fence = memory::pointer(&host, output).unwrap();
         let high = (1u64 << 59) + 9;
+        // A parked signal cannot be redirected by recycling its guest fence address.
+        let state = &device.2.thread_state;
+        state.set_protected(true);
+        state.enter(9).unwrap();
+        let blocked = wide_frame(&mut host, vec![context, fence, high], 2);
+        let parked = process
+            .prepare_device_call(&host, 147, blocked)
+            .unwrap()
+            .unwrap();
+        state.leave(9).unwrap();
+        let parked = ready(parked.wait()).unwrap();
+        let replacement = device.create_fence(0, 0).unwrap();
+        let other = process
+            .export(Object::Fence(replacement.clone()), Interface::Fence)
+            .unwrap();
+        let original = host.interfaces.insert(fence, other).unwrap();
+        assert_eq!(
+            ready(parked.resume(&mut process, &mut host, &mut Backend)),
+            Err(Error::INVALID_ARGUMENT)
+        );
+        assert_eq!(replacement.completed_value(), 0);
+        process.release(other).unwrap();
+        host.interfaces.insert(fence, original);
+        assert!(state.set_protected(false));
         let wait = wide_frame(&mut host, vec![context, fence, high], 2);
         let enqueued = ready(process.invoke_frame(&mut host, &mut Backend, 148, wait)).unwrap();
         assert_eq!(enqueued.value, ReturnValue::HResult(0));

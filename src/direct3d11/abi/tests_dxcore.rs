@@ -145,3 +145,104 @@ fn dxcore_export_preserves_session_identity_and_windows_layouts_on_both_widths()
         assert_eq!(&guest.memory[64..72], &23u64.to_le_bytes());
     }
 }
+
+#[test]
+fn dxcore_notifications_publish_before_dispatch_and_do_not_outlive_the_guest() {
+    use ReturnValue::{HResult, NonContinuableException, Unsigned};
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let mut guest = Guest::new(width);
+        let registry = dxgi::AdapterRegistry::new(vec![entry(23)]).unwrap();
+        let mut process = Process::new(registry.create_factory());
+        let factory = create(&mut process, &mut guest);
+        let adapter_iid = guest.store(16, &Interface::DxCoreAdapter1.iid());
+        let list_iid = guest.store(32, &Interface::DxCoreList.iid());
+        let luid = guest.store(48, &23u64.to_le_bytes());
+        let out = guest.base + 64;
+        let cookie = guest.base + 512;
+        let callback = guest.base + 600;
+        assert_eq!(
+            method(
+                &mut process,
+                &mut guest,
+                8,
+                &[factory, 0, 1, 0, list_iid, out]
+            ),
+            HResult(0)
+        );
+        let list = memory::pointer(&guest, out).unwrap();
+        assert_eq!(
+            method(
+                &mut process,
+                &mut guest,
+                4,
+                &[factory, luid, adapter_iid, out]
+            ),
+            HResult(0)
+        );
+        let adapter = memory::pointer(&guest, out).unwrap();
+        let register = |process: &mut Process, guest: &mut Guest, object, kind, result| {
+            assert_eq!(
+                method(
+                    process,
+                    guest,
+                    6,
+                    &[factory, object, kind, callback, 99, cookie]
+                ),
+                HResult(result)
+            );
+            let id = u32::from_le_bytes(memory::read(guest, cookie).unwrap());
+            assert_eq!(id != 0, result == 0);
+            id
+        };
+        register(&mut process, &mut guest, list, 2, Error::INVALID_ARGUMENT.0);
+        register(&mut process, &mut guest, adapter, 3, Error::INVALID_CALL.0);
+        let budget = register(&mut process, &mut guest, adapter, 2, 0);
+        assert_eq!(*guest.core_events.borrow(), [0, 0, budget, 2]);
+        assert_eq!(
+            method(&mut process, &mut guest, 2, &[adapter]),
+            NonContinuableException(Error::INVALID_CALL.0)
+        );
+        let native = registry.adapter_with_luid(23).unwrap();
+        native.set_memory_budget(512).unwrap();
+        assert_eq!(
+            method(&mut process, &mut guest, 7, &[factory, budget.into()]),
+            HResult(0)
+        );
+        native.set_memory_budget(1024).unwrap();
+        assert_eq!(*guest.core_events.borrow(), [0, 0, budget, 2, 2]);
+        guest.core_events.borrow_mut().clear();
+        let stale = register(&mut process, &mut guest, list, 0, 0);
+        let removed = register(&mut process, &mut guest, adapter, 1, 0);
+        registry.publish(vec![entry(24)]).unwrap();
+        registry.publish(vec![entry(25)]).unwrap();
+        let late = register(&mut process, &mut guest, list, 0, 0);
+        assert_eq!(*guest.core_events.borrow(), [stale, removed, 0, 1, late, 0]);
+        for id in [stale, removed, late] {
+            assert_eq!(
+                method(&mut process, &mut guest, 7, &[factory, id.into()]),
+                HResult(0)
+            );
+        }
+        assert_eq!(method(&mut process, &mut guest, 2, &[adapter]), Unsigned(0));
+        guest.store(48, &25u64.to_le_bytes());
+        assert_eq!(
+            method(
+                &mut process,
+                &mut guest,
+                4,
+                &[factory, luid, adapter_iid, out]
+            ),
+            HResult(0)
+        );
+        let live = memory::pointer(&guest, out).unwrap();
+        register(&mut process, &mut guest, live, 2, 0);
+        process.retire(&mut guest);
+        guest.core_events.borrow_mut().clear();
+        registry
+            .adapter_with_luid(25)
+            .unwrap()
+            .set_memory_budget(128)
+            .unwrap();
+        assert!(guest.core_events.borrow().is_empty());
+    }
+}

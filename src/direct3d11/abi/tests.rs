@@ -134,6 +134,7 @@ struct Guest {
     keyed_deadline: Option<crate::graphics::BlitCompletion>,
     vblank: Option<crate::graphics::BlitCompletion>,
     dxgi13: dxgi13::Broker,
+    core_events: Rc<RefCell<Vec<u32>>>,
 }
 
 impl Guest {
@@ -141,6 +142,7 @@ impl Guest {
         Self {
             width,
             guest_thread: 0,
+            core_events: Default::default(),
             base: if width == PointerWidth::Bits32 {
                 0x1000
             } else {
@@ -274,6 +276,19 @@ impl Host for Guest {
     fn interface(&self, address: u64) -> Result<InterfaceRef> {
         self.interfaces.get(&address).copied().ok_or(POINTER)
     }
+    fn dxcore_notification(
+        &mut self,
+        _: InterfaceRef,
+        kind: u32,
+        callback: u64,
+        context: u64,
+    ) -> Result<Rc<dyn Fn()>> {
+        if callback != self.base + 600 || context != 99 {
+            return Err(POINTER);
+        }
+        let events = self.core_events.clone();
+        Ok(Rc::new(move || events.borrow_mut().push(kind)))
+    }
     fn publish(&mut self, writes: &[Write<'_>]) -> Result<()> {
         let size = memory::pointer_bytes(self);
         for write in writes {
@@ -309,6 +324,11 @@ impl Host for Guest {
             };
             let range = self.range(write.address, bytes.len())?;
             self.memory[range].copy_from_slice(bytes);
+            if write.address == self.base + 512 && bytes.len() == 4 {
+                self.core_events
+                    .borrow_mut()
+                    .push(u32::from_le_bytes(bytes.try_into().unwrap()));
+            }
         }
         Ok(())
     }

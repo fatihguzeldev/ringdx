@@ -95,6 +95,18 @@ pub trait Host {
     fn guest_thread_id(&self) -> u64 {
         0
     }
+    /// Validate and retain a guest callback and its context in the host dispatcher.
+    /// Dropping the token cancels queued invocations and drains active callbacks,
+    /// deferring disposal until return for a self-unregistering callback.
+    fn dxcore_notification(
+        &mut self,
+        _object: InterfaceRef,
+        _notification: u32,
+        _callback: u64,
+        _context: u64,
+    ) -> Result<Rc<dyn Fn()>> {
+        Err(NOT_IMPLEMENTED)
+    }
     fn d3d11_annotations_enabled(&self, _context: InterfaceRef) -> bool {
         false
     }
@@ -602,6 +614,7 @@ pub struct Process {
     identities: HashMap<Identity, IdentityRecord>,
     retired: usize,
     mappings: HashMap<mapping::Key, mapping::Mapping>,
+    core_notifications: HashMap<u32, (u64, crate::dxcore::Notification)>,
     dxgi_dcs: HashMap<u64, surface::DcLease>,
     dxgi_shared_handles:
         HashMap<crate::direct3d::programmed::SharedToken, super::SharedResourceHandle>,
@@ -627,6 +640,7 @@ impl Process {
             identities: HashMap::new(),
             retired: 0,
             mappings: HashMap::new(),
+            core_notifications: HashMap::new(),
             dxgi_dcs: HashMap::new(),
             dxgi_shared_handles: HashMap::new(),
             fences: Default::default(),
@@ -638,6 +652,7 @@ impl Process {
     }
 
     pub fn retire(mut self, host: &mut impl Host) {
+        self.core_notifications.clear();
         for mapping in self.mappings.drain().map(|(_, mapping)| mapping) {
             if mapping.address != 0 {
                 host.release_mapping(mapping.address);
@@ -932,6 +947,15 @@ impl Process {
             }
             2 => {
                 args.count(0)?;
+                if entry.refs == 1
+                    && self
+                        .core_notifications
+                        .values()
+                        .any(|(id, _)| *id == reference.id)
+                {
+                    *raised = Some(Error::INVALID_CALL);
+                    return Err(Error::INVALID_CALL);
+                }
                 let remaining = self.release(reference)?;
                 if remaining == 0 && !self.mappings.is_empty() {
                     self.release_orphaned_mappings(host);

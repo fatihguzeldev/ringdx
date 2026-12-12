@@ -63,6 +63,13 @@ impl Process {
                     Ok(Object::CoreAdapter(factory.adapter_by_luid(luid)?))
                 }),
                 5 => Ok(u64::from(args.u32(0) <= 2)),
+                6 => self.core_register(host, &factory, args),
+                7 => {
+                    self.core_notifications
+                        .remove(&args.u32(0))
+                        .ok_or(Error::INVALID_ARGUMENT)?;
+                    Ok(0)
+                }
                 8 => self.core_output(host, args[3], args[4], |_| {
                     let list = factory.create_adapter_list_by_workload(
                         args.u32(0),
@@ -199,4 +206,66 @@ fn write_value(
     };
     fill(bytes)?;
     memory::bytes(host, address, bytes)
+}
+
+impl Process {
+    fn core_register(
+        &mut self,
+        host: &mut impl Host,
+        factory: &Factory,
+        args: Arguments<'_>,
+    ) -> Result<u64> {
+        use crate::dxcore::Notification;
+        use std::sync::atomic::{AtomicU32, Ordering};
+
+        static NEXT: AtomicU32 = AtomicU32::new(1);
+        memory::validate_output(host, args[4], 4)?;
+        let registration = (|| {
+            if args[2] == 0 {
+                return Err(super::POINTER);
+            }
+            let subject = host
+                .interface(args[0])
+                .map_err(|_| Error::INVALID_ARGUMENT)?;
+            let object = self
+                .object(subject)
+                .map_err(|_| Error::INVALID_ARGUMENT)?
+                .clone();
+            let kind = args.u32(1);
+            if kind == 3 {
+                return Err(Error::INVALID_CALL);
+            }
+            self.core_notifications
+                .try_reserve(1)
+                .map_err(|_| Error::OUT_OF_MEMORY)?;
+            let mut retain = || host.dxcore_notification(subject, kind, args[2], args[3]);
+            let notification = match (&object, kind) {
+                (Object::CoreList(list), 0) if factory.same_object(list.factory()) => {
+                    Notification::stale(list.clone(), retain()?)?
+                }
+                (Object::CoreAdapter(adapter), 1) if factory.same_object(&adapter.factory()) => {
+                    Notification::removed(adapter.clone(), retain()?)?
+                }
+                (Object::CoreAdapter(adapter), 2) if factory.same_object(&adapter.factory()) => {
+                    Notification::budget(adapter, retain()?)?
+                }
+                _ => return Err(Error::INVALID_ARGUMENT),
+            };
+            let cookie = NEXT
+                .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
+                .map_err(|_| Error::OUT_OF_MEMORY)?;
+            Ok((cookie, subject.id, notification))
+        })();
+        let (cookie, id, notification) = match registration {
+            Ok(result) => result,
+            Err(error) => {
+                memory::bytes(host, args[4], &0u32.to_le_bytes())?;
+                return Err(error);
+            }
+        };
+        memory::bytes(host, args[4], &cookie.to_le_bytes())?;
+        self.core_notifications.insert(cookie, (id, notification));
+        self.core_notifications[&cookie].1.activate();
+        Ok(0)
+    }
 }

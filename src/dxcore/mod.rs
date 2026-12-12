@@ -5,6 +5,8 @@ use std::any::Any;
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 
+mod notification;
+pub(crate) use notification::Notification;
 mod properties;
 #[cfg(test)]
 mod tests;

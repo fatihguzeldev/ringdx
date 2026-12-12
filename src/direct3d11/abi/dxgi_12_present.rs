@@ -18,6 +18,7 @@ pub(super) struct VersionedChainRequest {
     pub target: SwapChainTarget,
     pub window: u64,
     pub desc: u64,
+    pub desc2: bool,
     pub fullscreen: u64,
     pub restriction: u64,
     pub output: u64,
@@ -38,7 +39,7 @@ impl Process {
                 args.count(0)?;
                 return Ok(0);
             }
-            15 => {
+            15 | 32 => {
                 args.count(6)?;
                 VersionedChainRequest {
                     device: args[0],
@@ -48,10 +49,11 @@ impl Process {
                     fullscreen: args[3],
                     restriction: args[4],
                     output: args[5],
+                    desc2: slot >= 32,
                     target_lease: None,
                 }
             }
-            16 => {
+            16 | 33 => {
                 args.count(5)?;
                 VersionedChainRequest {
                     device: args[0],
@@ -61,6 +63,7 @@ impl Process {
                     fullscreen: 0,
                     restriction: args[3],
                     output: args[4],
+                    desc2: slot >= 32,
                     target_lease: None,
                 }
             }
@@ -70,7 +73,7 @@ impl Process {
                 factory.unregister_notification(args.u32(0), slot == 20)?;
                 return Ok(0);
             }
-            24 => {
+            24 | 34 => {
                 args.count(4)?;
                 VersionedChainRequest {
                     device: args[0],
@@ -80,6 +83,7 @@ impl Process {
                     fullscreen: 0,
                     restriction: args[2],
                     output: args[3],
+                    desc2: slot >= 32,
                     target_lease: None,
                 }
             }
@@ -101,6 +105,13 @@ impl Process {
             return Err(Error::INVALID_CALL);
         };
         let (mut desc, mut details) = read_swap_chain_desc(host, request.desc, request.target)?;
+        if request.desc2 {
+            memory::span(host, request.desc, 52)?;
+            let color = u32::from_le_bytes(memory::read(host, request.desc + 48)?);
+            if desc.check_color_space_support(color)? == 0 {
+                return Err(Error::UNSUPPORTED);
+            }
+        }
         let fullscreen = if request.fullscreen != 0 {
             let bytes = memory::read::<20>(host, request.fullscreen)?;
             let word = |index: usize| memory::at_u32(&bytes, 4 * index);
@@ -170,7 +181,11 @@ impl Process {
             host,
             request.output,
             Object::SwapChain(Rc::new(RefCell::new(created))),
-            Interface::DxgiSwapChain1,
+            if request.desc2 {
+                Interface::DxgiSwapChain5
+            } else {
+                Interface::DxgiSwapChain1
+            },
         )?;
         Ok(status)
     }
@@ -219,7 +234,7 @@ impl Process {
         let chain = chain.dxgi_mut();
         chain.device().check_live()?;
         match slot {
-            18 => {
+            18 | 41 => {
                 args.count(1)?;
                 let desc = chain.desc();
                 let details = chain.details();
@@ -229,24 +244,24 @@ impl Process {
                     SwapEffect::FlipSequential => 3,
                     SwapEffect::FlipDiscard => 4,
                 };
-                write_words(
-                    host,
-                    args[0],
-                    [
-                        desc.width,
-                        desc.height,
-                        super::textures::raw_format(desc.format)?,
-                        0,
-                        details.samples,
-                        details.sample_pattern as u32,
-                        details.usage,
-                        desc.buffer_count,
-                        details.scaling_mode,
-                        effect,
-                        details.alpha_mode,
-                        details.flags,
-                    ],
-                )
+                let words = [
+                    desc.width,
+                    desc.height,
+                    super::textures::raw_format(desc.format)?,
+                    0,
+                    details.samples,
+                    details.sample_pattern as u32,
+                    details.usage,
+                    desc.buffer_count,
+                    details.scaling_mode,
+                    effect,
+                    details.alpha_mode,
+                    details.flags,
+                    desc.color_space(),
+                ]
+                .map(u32::to_le_bytes);
+                let count = if slot == 41 { 13 } else { 12 };
+                memory::bytes(host, args[0], words[..count].as_flattened())
             }
             19 => {
                 args.count(1)?;

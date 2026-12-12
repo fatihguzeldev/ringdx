@@ -18,7 +18,9 @@ pub(super) fn supports(object: &Object, requested: Interface) -> bool {
                 | Interface::DxgiFactory5
                 | Interface::DxgiFactory6
                 | Interface::DxgiFactory7
+                | Interface::DxgiFactory8
                 | Interface::DxgiFactoryMedia
+                | Interface::DxgiFactoryMedia2
         ) | (
             Object::Adapter(_),
             Interface::DxgiAdapter3 | Interface::DxgiAdapter4 | Interface::DxgiAdapter5
@@ -27,11 +29,19 @@ pub(super) fn supports(object: &Object, requested: Interface) -> bool {
             Interface::DxgiDevice3 | Interface::DxgiDevice4
         ) | (
             Object::SwapChain(_),
-            Interface::DxgiSwapChain2 | Interface::DxgiSwapChainMedia
+            Interface::DxgiSwapChain2
+                | Interface::DxgiSwapChain3
+                | Interface::DxgiSwapChain4
+                | Interface::DxgiSwapChain5
+                | Interface::DxgiSwapChainMedia
         ) | (Object::DecodeSwapChain(_), Interface::DxgiSwapChainMedia)
             | (
                 Object::Monitor(_),
-                Interface::DxgiOutput2 | Interface::DxgiOutput3
+                Interface::DxgiOutput2
+                    | Interface::DxgiOutput3
+                    | Interface::DxgiOutput4
+                    | Interface::DxgiOutput5
+                    | Interface::DxgiOutput6
             )
     )
 }
@@ -42,11 +52,20 @@ pub(super) fn handles(interface: Interface, slot: u32) -> bool {
         | Interface::DxgiFactory4
         | Interface::DxgiFactory5
         | Interface::DxgiFactory6
-        | Interface::DxgiFactory7 => slot == 25,
+        | Interface::DxgiFactory7
+        | Interface::DxgiFactory8 => slot == 25,
         Interface::DxgiDevice3 | Interface::DxgiDevice4 => slot >= 17,
-        Interface::DxgiSwapChain2 => slot >= 29,
-        Interface::DxgiOutput2 | Interface::DxgiOutput3 => slot >= 23,
+        Interface::DxgiSwapChain2
+        | Interface::DxgiSwapChain3
+        | Interface::DxgiSwapChain4
+        | Interface::DxgiSwapChain5 => (29..=40).contains(&slot) || slot == 42,
+        Interface::DxgiOutput2
+        | Interface::DxgiOutput3
+        | Interface::DxgiOutput4
+        | Interface::DxgiOutput5
+        | Interface::DxgiOutput6 => slot >= 23,
         Interface::DxgiFactoryMedia
+        | Interface::DxgiFactoryMedia2
         | Interface::DxgiSwapChainMedia
         | Interface::DxgiDecodeSwapChain => slot >= 3,
         _ => false,
@@ -66,7 +85,9 @@ impl Process {
             return Err(Error::INVALID_ARGUMENT);
         }
         let requested = memory::iid(host, iid)?;
-        if !Interface::DxgiFactory7.derives(requested) && requested != Interface::DxgiFactoryMedia {
+        if !Interface::DxgiFactory8.derives(requested)
+            && !Interface::DxgiFactoryMedia2.derives(requested)
+        {
             return Err(NO_INTERFACE);
         }
         if flags != 0 && !host.dxgi_debug_available() {
@@ -114,7 +135,7 @@ impl Process {
                 args.count(0)?;
                 Ok(u64::from(factory.creation_flags()))
             }
-            Object::Factory(factory) if interface == Interface::DxgiFactoryMedia && slot == 3 => {
+            Object::Factory(factory) if matches!(slot, 3 | 5) => {
                 args.count(5)?;
                 memory::validate_output(host, args[4], memory::pointer_bytes(host))?;
                 if args[1] == 0 {
@@ -125,6 +146,7 @@ impl Process {
                     return Err(Error(0x8007_0006));
                 }
                 let request = VersionedChainRequest {
+                    desc2: slot == 5,
                     device: args[0],
                     target: SwapChainTarget::Composition,
                     window: lease.window(),
@@ -145,7 +167,7 @@ impl Process {
                 );
                 result
             }
-            Object::Factory(factory) if interface == Interface::DxgiFactoryMedia => {
+            Object::Factory(factory) if slot == 4 => {
                 self.create_decode_swap_chain(host, renderer, &factory, args)
             }
             Object::Device(device) if slot >= 18 => {
@@ -173,21 +195,65 @@ impl Process {
                     args.count(0)?;
                     return Ok(0);
                 }
-                args.count(3)?;
-                memory::validate_output(host, args[2], 4)?;
-                let Object::Device(device) = self.get(host, args[1], Interface::Unknown)? else {
+                if slot == 26 {
+                    args.count(5)?;
+                    let count = args.u32(2) as usize;
+                    if args.u32(1) > 1 || count == 0 || args[3] == 0 {
+                        return Err(Error::INVALID_ARGUMENT);
+                    }
+                    let len = count.checked_mul(4).ok_or(Error::INVALID_ARGUMENT)?;
+                    memory::span(host, args[3], len)?;
+                    host.validate_read(args[3], len)?;
+                    for i in 0..count {
+                        let code =
+                            u32::from_le_bytes(memory::read(host, args[3] + (i * 4) as u64)?);
+                        if !matches!(code, 10 | 24 | 28 | 87 | 88 | 89) {
+                            return Err(Error::INVALID_ARGUMENT);
+                        }
+                    }
+                    // The virtual compositor currently exports only BGRA8, also the desktop fallback.
+                    return self.duplicate_dxgi_output(
+                        host,
+                        renderer,
+                        monitor,
+                        Arguments::new(&[args[0], args[4]]),
+                    );
+                }
+                if slot >= 27 {
+                    args.count(1)?;
+                    if !monitor.is_connected() {
+                        return Err(Error::INVALID_CALL);
+                    }
+                    return if slot == 27 {
+                        super::monitor::description1(host, &monitor, args[0])
+                    } else {
+                        memory::bytes(host, args[0], &0u32.to_le_bytes())
+                    };
+                }
+                let device_arg = if slot == 25 {
+                    args.count(4)?;
+                    dxgi::SwapChainDesc::validate_color_space(args.u32(1))?;
+                    2
+                } else {
+                    args.count(3)?;
+                    1
+                };
+                memory::validate_output(host, args[device_arg + 1], 4)?;
+                let Object::Device(device) =
+                    self.get(host, args[device_arg], Interface::Unknown)?
+                else {
                     return Err(Error::INVALID_ARGUMENT);
                 };
                 let adapter = device.dxgi_device().adapter();
                 if args.u32(0) == 0
-                    || adapter.desc().luid != monitor.adapter.desc().luid
-                    || !adapter.same_session(&monitor.adapter)
+                    || !adapter.same_identity(&monitor.adapter)
+                    || !monitor.is_connected()
                 {
                     return Err(Error::INVALID_ARGUMENT);
                 }
                 device.dxgi_device().check_live()?;
                 device.check_format_support(args.u32(0))?;
-                memory::bytes(host, args[2], &[0; 4])
+                memory::bytes(host, args[device_arg + 1], &[0; 4])
             }
             Object::SwapChain(chain) if interface == Interface::DxgiSwapChainMedia => {
                 let chain = chain.try_borrow().map_err(|_| Error::INVALID_CALL)?;
@@ -216,6 +282,43 @@ impl Process {
                 let mut chain = chain.try_borrow_mut().map_err(|_| Error::INVALID_CALL)?;
                 let chain = chain.dxgi_mut();
                 match slot {
+                    36 => {
+                        args.count(0)?;
+                        Ok(chain.current_back_buffer_index().into())
+                    }
+                    37 => {
+                        args.count(2)?;
+                        let support = chain.desc().check_color_space_support(args.u32(0))?;
+                        memory::bytes(host, args[1], &support.to_le_bytes())
+                    }
+                    38 => {
+                        args.count(1)?;
+                        chain.set_color_space(args.u32(0))?;
+                        Ok(0)
+                    }
+                    39 => {
+                        args.count(7)?;
+                        Err(Error::INVALID_CALL)
+                    }
+                    40 => {
+                        args.count(3)?;
+                        let size = args.u32(1) as usize;
+                        let mut bytes = [0; 72];
+                        if size > bytes.len() {
+                            return Err(Error::INVALID_ARGUMENT);
+                        }
+                        if size > 0 {
+                            memory::span(host, args[2], size)
+                                .and_then(|_| host.read(args[2], &mut bytes[..size]))
+                                .map_err(|_| Error::INVALID_ARGUMENT)?;
+                        }
+                        chain.set_hdr_metadata(args.u32(0), &bytes[..size])?;
+                        Ok(0)
+                    }
+                    42 => {
+                        args.count(0)?;
+                        Ok(chain.desc().color_space().into())
+                    }
                     29 => {
                         args.count(2)?;
                         chain.set_source_size([args.u32(0), args.u32(1)])?;

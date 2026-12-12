@@ -1218,3 +1218,108 @@ fn adapter_preference_and_luid_share_guest_budget_and_identity() {
         );
     }
 }
+
+#[test]
+fn factory8_publishes_only_compatible_colors_and_preserves_older_descriptor_sizes() {
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let (mut guest, mut renderer) = (Guest::new(width), WindowBackend::default());
+        let monitor = dxgi::MonitorDesc {
+            adapter_luid: 7,
+            handle: 14,
+            device_name: [0; 32],
+            desktop_rect: [0, 0, 64, 64],
+            attached_to_desktop: true,
+            rotation: 1,
+        };
+        let registry = dxgi::AdapterRegistry::new(vec![dxgi::AdapterSnapshot::new(
+            dxgi::AdapterDesc::new(7),
+            vec![monitor],
+        )])
+        .unwrap();
+        let factory = registry.create_factory();
+        let adapter = factory.enum_adapter(0).unwrap();
+        let device = Device::new(adapter.clone(), &renderer);
+        let mut process = Process::new(factory.clone());
+        for (offset, object, interface) in [
+            (8, Object::Device(device), Interface::Device),
+            (16, Object::Factory(factory), Interface::DxgiFactory8),
+            (
+                32,
+                Object::Monitor(adapter.enum_output(0).unwrap()),
+                Interface::DxgiOutput6,
+            ),
+        ] {
+            let output = guest.base + offset;
+            process
+                .output(&mut guest, output, object, interface)
+                .unwrap();
+        }
+        let device = address(&guest, 8);
+        let factory = address(&guest, 16);
+        let output = address(&guest, 32);
+        let desc = store_words(
+            &mut guest,
+            64,
+            [64, 64, 28, 0, 1, 0, 0x20, 2, 0, 4, 3, 0, 1],
+        );
+        let out = guest.base + 24;
+        let args = [device, desc, 0, out];
+        assert_eq!(
+            ready(process.invoke(&mut guest, &mut renderer, factory, 34, &args)),
+            Err(Error::UNSUPPORTED)
+        );
+        guest.store(112, &0u32.to_le_bytes());
+        ready(process.invoke(&mut guest, &mut renderer, factory, 34, &args)).unwrap();
+        let chain = address(&guest, 24);
+        let bytes = guest.store(128, &[0x5a; 160]);
+        ready(process.invoke(&mut guest, &mut renderer, chain, 18, &[bytes])).unwrap();
+        assert_eq!(guest.memory[176], 0x5a);
+        ready(process.invoke(&mut guest, &mut renderer, chain, 41, &[bytes])).unwrap();
+        assert_eq!(&guest.memory[128..180], &guest.memory[64..116]);
+        assert_eq!(guest.memory[180], 0x5a);
+        assert_eq!(
+            ready(process.invoke(&mut guest, &mut renderer, chain, 42, &[])),
+            Ok(0)
+        );
+        assert_eq!(
+            ready(process.invoke(&mut guest, &mut renderer, chain, 39, &[0; 7])),
+            Err(Error::INVALID_CALL)
+        );
+        assert_eq!(
+            ready(process.invoke(
+                &mut guest,
+                &mut renderer,
+                chain,
+                43,
+                &[0, 8, 8, 0, 0, 0, 0, 1]
+            )),
+            Err(Error::INVALID_CALL)
+        );
+        ready(process.invoke(
+            &mut guest,
+            &mut renderer,
+            chain,
+            43,
+            &[0, 8, 8, 0, 0, 0, 0, 0],
+        ))
+        .unwrap();
+        ready(process.invoke(&mut guest, &mut renderer, chain, 41, &[bytes])).unwrap();
+        assert_eq!(memory::at_u32(&guest.memory, 128), 8);
+        ready(process.invoke(&mut guest, &mut renderer, output, 27, &[bytes])).unwrap();
+        let base = 128 + 88 + memory::pointer_bytes(&guest);
+        assert_eq!(memory::at_u32(&guest.memory, base), 8);
+        assert_eq!(memory::at_u32(&guest.memory, base + 8), 0.64f32.to_bits());
+        assert_eq!(memory::at_u32(&guest.memory, base + 48), 80f32.to_bits());
+        assert_eq!(
+            ready(process.invoke(
+                &mut guest,
+                &mut renderer,
+                output,
+                25,
+                &[28, 0, device, bytes]
+            )),
+            Ok(0)
+        );
+        assert_eq!(memory::at_u32(&guest.memory, 128), 0);
+    }
+}

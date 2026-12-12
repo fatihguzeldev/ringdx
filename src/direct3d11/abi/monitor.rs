@@ -295,8 +295,26 @@ pub(super) fn description(host: &mut impl Host, monitor: &Monitor, address: u64)
     if address == 0 {
         return Err(Error::INVALID_CALL);
     }
-    let desc = output_description(host, monitor)?;
     let mut bytes = [0; 96];
+    let size = encode_description(host, monitor, &mut bytes)?;
+    memory::bytes(host, address, &bytes[..size])
+}
+
+pub(super) fn description1(host: &mut impl Host, monitor: &Monitor, address: u64) -> Result<u64> {
+    let mut bytes = [0; 152];
+    let base = encode_description(host, monitor, &mut bytes)?;
+    bytes[base..base + 4].copy_from_slice(&8u32.to_le_bytes());
+    // Full-range RGB G22 / Rec.709, D65 white and 80-nit SDR reference.
+    let color = [
+        0.64f32, 0.33, 0.30, 0.60, 0.15, 0.06, 0.3127, 0.3290, 0.0, 80.0, 80.0,
+    ];
+    bytes[base + 8..base + 52].copy_from_slice(color.map(f32::to_le_bytes).as_flattened());
+    let size = (base + 52).next_multiple_of(memory::pointer_bytes(host));
+    memory::bytes(host, address, &bytes[..size])
+}
+
+fn encode_description(host: &impl Host, monitor: &Monitor, bytes: &mut [u8]) -> Result<usize> {
+    let desc = output_description(host, monitor)?;
     for (target, code_unit) in bytes[..64].chunks_exact_mut(2).zip(desc.device_name) {
         target.copy_from_slice(&code_unit.to_le_bytes());
     }
@@ -308,7 +326,7 @@ pub(super) fn description(host: &mut impl Host, monitor: &Monitor, address: u64)
     let pointer = memory::pointer_bytes(host);
     let size = 88 + pointer;
     bytes[88..size].copy_from_slice(&desc.handle.to_le_bytes()[..pointer]);
-    memory::bytes(host, address, &bytes[..size])
+    Ok(size)
 }
 
 fn output_description(host: &impl Host, monitor: &Monitor) -> Result<MonitorDesc> {

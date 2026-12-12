@@ -132,7 +132,7 @@ impl Process {
             Object::Factory(factory) if slot == 17 => {
                 self.dxgi_shared_resource_luid(host, &factory, args)
             }
-            Object::Factory(factory) if matches!(slot, 14..=16 | 18..=24) => {
+            Object::Factory(factory) if matches!(slot, 14..=16 | 18..=24 | 32..=34) => {
                 self.dxgi_factory2_present_call(host, renderer, &factory, slot, args)
                     .await
             }
@@ -179,7 +179,12 @@ impl Process {
                 drop(chain);
                 self.dxgi_present1(host, renderer, reference, args).await
             }
-            Object::SwapChain(chain) if matches!(slot, 18..=21 | 23..=28) => {
+            Object::SwapChain(chain) if slot == 43 => {
+                drop(chain);
+                self.swap_chain_mut(host, renderer, reference, slot, args)
+                    .await
+            }
+            Object::SwapChain(chain) if matches!(slot, 18..=21 | 23..=28 | 41) => {
                 self.dxgi_swap_chain1_call(host, &chain, slot, args)
             }
             Object::SwapChain(chain) => {
@@ -382,7 +387,7 @@ impl Process {
             let status = chain.present(renderer, args.u32(0), args.u32(1)).await?;
             return Ok(super::dxgi_12_present::present_status(status));
         }
-        args.count(5)?;
+        args.count(if slot == 43 { 8 } else { 5 })?;
         let flags = args.u32(4);
         if chain.dxgi().details().versioned {
             super::dxgi_12_present::validate_flags(host, flags)?;
@@ -394,19 +399,26 @@ impl Process {
         } else {
             Some(creation::format(args.u32(3))?)
         };
-        chain
-            .dxgi_mut()
-            .resize_buffers_with_flags(
-                renderer,
-                dxgi::ResizeBuffers {
-                    buffer_count: args.u32(0),
-                    width: args.u32(1),
-                    height: args.u32(2),
-                    format,
-                },
-                flags,
-            )
-            .await?;
+        let request = dxgi::ResizeBuffers {
+            buffer_count: args.u32(0),
+            width: args.u32(1),
+            height: args.u32(2),
+            format,
+        };
+        if slot == 43 {
+            if args[5] != 0 || args[6] != 0 {
+                return Err(Error::INVALID_CALL);
+            }
+            chain
+                .dxgi_mut()
+                .resize_buffers2(renderer, request, flags, None, None, args.u32(7))
+                .await?;
+        } else {
+            chain
+                .dxgi_mut()
+                .resize_buffers_with_flags(renderer, request, flags)
+                .await?;
+        }
         Ok(0)
     }
 

@@ -7,10 +7,15 @@ impl SwapChainDesc {
         u32::from(self.format == PixelFormat::Typed(TypedFormat::Rgba16Float))
     }
 
-    pub fn check_color_space_support(&self, color: u32) -> Result<u32> {
+    pub(crate) fn validate_color_space(color: u32) -> Result<()> {
         if !matches!(color, 0..=3 | 5..=25 | u32::MAX) {
             return Err(Error::INVALID_ARGUMENT);
         }
+        Ok(())
+    }
+
+    pub fn check_color_space_support(&self, color: u32) -> Result<u32> {
+        Self::validate_color_space(color)?;
         Ok(u32::from(color == self.color_space()))
     }
 }

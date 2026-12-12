@@ -18,6 +18,7 @@ struct Gpu {
     fail_after: Option<usize>,
     dispatches: Vec<(u64, u32, u32)>,
     draws: Vec<(bool, i32, u32, u32)>,
+    counted: Vec<(bool, u32, u32, u32, u32)>,
 }
 
 impl Renderer for Gpu {
@@ -39,6 +40,21 @@ impl Renderer for Gpu {
         _: &[BufferMemory],
     ) -> std::result::Result<(), RenderError> {
         self.draws.push((draw.indices.is_some(), 0, offset, 0));
+        Ok(())
+    }
+
+    fn draw_modern_counted(
+        &mut self,
+        draw: &modern::Draw<'_>,
+        span: crate::graphics::CountedIndirect<'_>,
+    ) -> std::result::Result<(), RenderError> {
+        self.counted.push((
+            draw.indices.is_some(),
+            span.records,
+            span.width,
+            span.stride,
+            span.offset,
+        ));
         Ok(())
     }
 
@@ -390,6 +406,44 @@ fn indexed_draws_keep_signed_vertex_offsets_and_indirect_byte_strides() {
         gpu.draws,
         [(true, -3, 1, 7), (true, 0, 4, 0), (true, 0, 28, 0)]
     );
+}
+
+#[test]
+fn gpu_counted_draws_retain_indexed_and_nonindexed_streams_without_packet_expansion() {
+    let (mut gpu, device, allocator) = setup();
+    const RECORDS: u32 = 65537;
+    let target = device
+        .create_render_target(4, 4, PixelFormat::Abgr8888, S::RENDER_TARGET)
+        .unwrap();
+    let vertices = device
+        .create_buffer(HeapType::Upload, 64, S::GENERIC_READ)
+        .unwrap();
+    let indices = device
+        .create_buffer(HeapType::Upload, 16, S::GENERIC_READ)
+        .unwrap();
+    let args = device
+        .create_buffer(HeapType::Default, 4 + 24 * RECORDS, S::COMMON)
+        .unwrap();
+    args.memory().mark_gpu_write();
+    let mut list = device.create_command_list(0, &allocator).unwrap();
+    list.set_graphics_pipeline(&graphics_pipeline(&device));
+    list.set_vertex_buffer(&vertices, 0, 16);
+    list.set_index_buffer(&indices, 0, IndexWidth::U16);
+    list.set_render_target(&target);
+    for operation in [IndirectOperation::Draw, IndirectOperation::DrawIndexed] {
+        let signature = device.create_command_signature(operation, 24, 0).unwrap();
+        list.execute_indirect(&signature, RECORDS, &args, 4, Some((&args, 0)));
+    }
+    list.close().unwrap();
+    Group::accept(&device, QueueType::Direct, 1, &[&list])
+        .unwrap()
+        .execute(&mut gpu)
+        .unwrap();
+    assert_eq!(
+        gpu.counted,
+        [(false, RECORDS, 16, 24, 4), (true, RECORDS, 20, 24, 4)]
+    );
+    assert!(gpu.draws.is_empty() && args.memory().cpu_contents().is_none());
 }
 
 #[test]

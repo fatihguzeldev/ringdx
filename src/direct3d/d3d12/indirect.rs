@@ -88,10 +88,6 @@ impl CommandList {
             {
                 return Err(Error::INVALID_ARGUMENT);
             }
-            if signature.operation != IndirectOperation::Dispatch && count.is_some() && max > 1 {
-                // A GPU-selected number of raster commands needs a resident raster consumer.
-                return Err(Error::UNSUPPORTED);
-            }
             let size = max
                 .checked_mul(signature.stride)
                 .ok_or(Error::INVALID_ARGUMENT)?;

@@ -2,7 +2,7 @@ use super::{
     CommandList, Device, Error, IndirectOperation, QueueType, ResourceState as S, Result,
     commands::{Command, Resource, Stream},
     compute::ComputeBindings,
-    draw::{Binding, Graphics},
+    draw::{Binding, Graphics, IndirectDraw},
     state::GroupStates,
 };
 use crate::graphics::{
@@ -216,15 +216,25 @@ impl Command {
             Self::Barrier(..) | Self::UavBarrier(_) | Self::Alias(..) => {}
             Self::Indirect(cmd) => {
                 if let Some(span) = cmd.counted().filter(|s| s.records > 1) {
-                    bindings.compute()?.dispatch_stream(renderer, span)?;
+                    match cmd.operation {
+                        IndirectOperation::Dispatch => {
+                            bindings.compute()?.dispatch_stream(renderer, span)?
+                        }
+                        IndirectOperation::Draw | IndirectOperation::DrawIndexed => {
+                            bindings.graphics.indirect(
+                                renderer,
+                                cmd.operation == IndirectOperation::DrawIndexed,
+                                IndirectDraw::Stream(span),
+                            )?
+                        }
+                    }
                 } else {
                     cmd.encode(renderer, |renderer, buffer, offset| match cmd.operation {
                         IndirectOperation::Draw | IndirectOperation::DrawIndexed => {
                             bindings.graphics.indirect(
                                 renderer,
                                 cmd.operation == IndirectOperation::DrawIndexed,
-                                buffer,
-                                offset,
+                                IndirectDraw::Packet(buffer, offset),
                             )
                         }
                         IndirectOperation::Dispatch => bindings

@@ -4,7 +4,7 @@ use super::{
 };
 use crate::{
     graphics::{
-        Renderer,
+        CountedIndirect, Renderer,
         modern::{
             self, BufferData, BufferMemory, IndexBuffer, VertexAttribute, VertexFormat,
             VertexInput, VertexStream, Viewport,
@@ -115,6 +115,11 @@ pub(super) enum Binding {
     Target(Rc<Color>),
     Vertex(Buffer, VertexStream),
     Index(Buffer, IndexBuffer),
+}
+
+pub(super) enum IndirectDraw<'a> {
+    Packet(&'a BufferMemory, u32),
+    Stream(CountedIndirect<'a>),
 }
 
 pub(super) struct Draw {
@@ -270,7 +275,7 @@ impl<'a> Graphics<'a> {
         &self,
         renderer: &mut impl Renderer,
         args: &Draw,
-        indirect: Option<(&BufferMemory, u32)>,
+        indirect: Option<IndirectDraw<'_>>,
     ) -> Result<()> {
         if indirect.is_none() && (args.range.is_empty() || args.instances.is_empty()) {
             return Ok(());
@@ -330,10 +335,12 @@ impl<'a> Graphics<'a> {
             blend_constant: [1.; 4],
             scissor: None,
         };
-        if let Some((buffer, offset)) = indirect {
-            renderer.draw_modern_indirect(&packet, buffer, offset, &[])?;
-        } else {
-            renderer.draw_modern(&packet)?;
+        match indirect {
+            Some(IndirectDraw::Packet(buffer, offset)) => {
+                renderer.draw_modern_indirect(&packet, buffer, offset, &[])?
+            }
+            Some(IndirectDraw::Stream(span)) => renderer.draw_modern_counted(&packet, span)?,
+            None => renderer.draw_modern(&packet)?,
         }
         Ok(())
     }
@@ -342,8 +349,7 @@ impl<'a> Graphics<'a> {
         &self,
         renderer: &mut impl Renderer,
         indexed: bool,
-        buffer: &BufferMemory,
-        offset: u32,
+        source: IndirectDraw<'_>,
     ) -> Result<()> {
         self.encode(
             renderer,
@@ -353,7 +359,7 @@ impl<'a> Graphics<'a> {
                 instances: 0..0,
                 base_vertex: 0,
             },
-            Some((buffer, offset)),
+            Some(source),
         )
     }
 }

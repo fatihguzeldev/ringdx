@@ -8,7 +8,7 @@ use crate::{
     direct3d11::{
         AttachmentState, BufferUsage, CpuAccess, DepthTextureFormat, Device, Texture1DDesc,
         Texture2D, Texture2DDesc, Texture3DDesc, TextureBind, TextureData, TextureResource,
-        TextureStorage, TextureUsage, VolumeData, queries,
+        TextureStorage, TextureUsage, VolumeData,
         sharing::{RESTRICTED_CONTENT, SHARED_RESOURCE_RESTRICTIONS, ShareKind, ShareRestrictions},
         texture::{ColorFamily, TextureLayout},
     },
@@ -1464,17 +1464,11 @@ fn buffer_usage(usage: TextureUsage) -> BufferUsage {
 }
 
 pub(super) fn format(value: u32) -> Result<PixelFormat> {
-    queries::TEXTURE_FORMATS
-        .iter()
-        .find_map(|(raw, format)| (*raw == value).then_some(*format))
-        .ok_or(Error::UNSUPPORTED)
+    crate::graphics::modern::pixel_format(value).ok_or(Error::UNSUPPORTED)
 }
 
 pub(super) fn raw_format(value: PixelFormat) -> Result<u32> {
-    queries::TEXTURE_FORMATS
-        .iter()
-        .find_map(|(raw, format)| (*format == value).then_some(*raw))
-        .ok_or(Error::UNSUPPORTED)
+    crate::graphics::modern::dxgi_format(value).ok_or(Error::UNSUPPORTED)
 }
 
 fn uav_texture_dimension(dimension: TextureDimension) -> TextureDimension {

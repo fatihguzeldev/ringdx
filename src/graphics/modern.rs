@@ -10,6 +10,8 @@ use crate::shaders::{ShaderStage, dxbc::ComponentType};
 use std::{ops::Range, rc::Rc};
 
 mod buffers;
+mod formats;
+pub(crate) use formats::{TEXTURE_FORMATS, dxgi_format, pixel_format};
 mod vertex_format;
 pub use buffers::{BufferMemory, WeakBufferMemory};
 pub use vertex_format::PackedVertexFormat;

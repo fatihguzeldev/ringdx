@@ -7,7 +7,7 @@ use super::{
 };
 use crate::direct3d11::uav_slots::UavSlots;
 use crate::{
-    direct3d11::shader::{arbitrary_input_count, component_type, shader_error},
+    direct3d11::shader::{arbitrary_input_count, component_type},
     graphics::{
         Renderer,
         modern::{self, InputTopology},
@@ -91,13 +91,7 @@ struct PreparedTessellation {
     domain_constants: [Option<modern::BufferMemory>; CONSTANT_SLOTS],
 }
 
-#[derive(Clone)]
-struct Program {
-    raster: Rc<modern::Pipeline>,
-    geometry: Option<Rc<modern::GeometryPipeline>>,
-    tessellation: Option<Rc<modern::TessellationPipeline>>,
-}
-
+use modern::stages::{LinkError, Program, Stages};
 pub(super) struct ProgramVariant {
     vertex: Rc<dxbc::Shader>,
     pixel: Option<Rc<dxbc::Shader>>,
@@ -191,167 +185,19 @@ impl ContextState {
         }
         let instance_steps =
             layout.map_or([1; super::VERTEX_SLOTS], |layout| layout.instance_steps);
-        let (raster, geometry_plan, tessellation) = match (topology, hull, domain, geometry) {
-            (topology, None, None, Some(geometry)) => {
-                let (raster, plan) = crate::direct3d11::geometry::link(
-                    vertex,
-                    geometry,
-                    pixel.map(Rc::as_ref),
-                    inputs,
-                    topology,
-                    instance_steps,
-                )?;
-                (raster, Some(Rc::new(plan)), None)
-            }
-            (InputTopology::Adjacency(_), None, None, None) => {
-                let program = crate::direct3d11::geometry::Program {
-                    stage: modern::GeometryStage::Passthrough(Rc::from(vertex.outputs())),
-                    stream_output: None,
-                };
-                let (raster, plan) = crate::direct3d11::geometry::link(
-                    vertex,
-                    &program,
-                    pixel.map(Rc::as_ref),
-                    inputs,
-                    topology,
-                    instance_steps,
-                )?;
-                (raster, Some(Rc::new(plan)), None)
-            }
-            (InputTopology::Regular(topology), None, None, None) => {
-                let program = match pixel {
-                    Some(pixel) => dxbc::Pipeline::link(vertex, pixel),
-                    None => dxbc::Pipeline::link_without_pixel(vertex),
-                }
-                .map_err(shader_error)?;
-                (
-                    modern::Pipeline::from_dxbc(&program, inputs, topology),
-                    None,
-                    None,
-                )
-            }
-            (InputTopology::Patch(points), Some(hull), Some(domain), geometry) => {
-                let (raster, plan, geometry) = crate::direct3d11::tessellation::link(
-                    vertex,
-                    hull,
-                    domain,
-                    geometry,
-                    pixel.map(Rc::as_ref),
-                    inputs,
-                    points,
-                )?;
-                (raster, geometry.map(Rc::new), Some(Rc::new(plan)))
-            }
-            _ => return Err(Error::INVALID_CALL),
-        };
-        let mut raster = modern::Pipeline {
-            instance_steps,
-            ..raster
-        };
-        let gs = geometry_plan
-            .as_ref()
-            .and_then(|plan| plan.stage.shader())
-            .and_then(|shader| shader.uav_shader());
-        let hs = tessellation
-            .as_ref()
-            .map_or(&[][..], |plan| plan.hull.buffer_uavs());
-        let ds = tessellation
-            .as_ref()
-            .and_then(|plan| plan.domain.uav_shader());
-        if vertex.has_unordered_access() || gs.is_some() || !hs.is_empty() || ds.is_some() {
-            raster.pixel_uavs = dxbc::merge_graphics_uavs(
-                raster
-                    .pixel_uavs
-                    .iter()
-                    .copied()
-                    .chain(vertex.buffer_uavs())
-                    .chain(gs.into_iter().flat_map(dxbc::Shader::buffer_uavs))
-                    .chain(hs.iter().copied())
-                    .chain(ds.into_iter().flat_map(dxbc::Shader::buffer_uavs)),
-            )
-            .map_err(shader_error)?;
+        let program = Stages {
+            vertex,
+            pixel,
+            geometry,
+            hull,
+            domain,
         }
-        if gs.is_some()
-            || tessellation.is_some()
-            || geometry_plan.is_some() && vertex.has_unordered_access()
-        {
-            let textures = [Some(vertex.as_ref()), pixel.map(Rc::as_ref), gs, ds]
-                .into_iter()
-                .flatten()
-                .flat_map(dxbc::Shader::texture_uavs)
-                .chain(
-                    tessellation
-                        .iter()
-                        .flat_map(|plan| plan.hull.texture_uavs()),
-                )
-                .copied();
-            raster.pixel_storage_textures =
-                dxbc::merge_graphics_texture_uavs(textures, &raster.pixel_uavs)
-                    .map_err(shader_error)?;
-        }
-        if !raster.pixel_uavs.is_empty() {
-            raster.buffer_uav_data_mask |= vertex.buffer_uav_data_mask()
-                | gs.map_or(0, dxbc::Shader::buffer_uav_data_mask)
-                | ds.map_or(0, dxbc::Shader::buffer_uav_data_mask)
-                | tessellation
-                    .as_ref()
-                    .map_or(0, |plan| plan.hull.buffer_uav_data_mask);
-            let counters = [Some(vertex.as_ref()), pixel.map(Rc::as_ref), gs, ds]
-                .into_iter()
-                .flatten()
-                .flat_map(dxbc::Shader::unordered_access_counters)
-                .chain(
-                    tessellation
-                        .iter()
-                        .flat_map(|plan| plan.hull.uav_counters()),
-                )
-                .copied();
-            raster.graphics_counters =
-                dxbc::merge_graphics_uav_counters(counters).map_err(shader_error)?;
-            raster.pixel_counter_mask = raster.graphics_counters.iter().fold(0, |mask, counter| {
-                mask | (u64::from(counter.increment.is_some()) << counter.slot)
-            });
-        }
-        #[cfg(target_arch = "wasm32")]
-        let raster = {
-            let captured = if let Some(plan) = &geometry_plan {
-                if plan.raster_outputs().is_empty() && plan.stage.shader().is_none() {
-                    let outputs = tessellation
-                        .as_ref()
-                        .map_or_else(|| vertex.outputs(), |plan| plan.domain.outputs());
-                    Some((
-                        outputs,
-                        outputs
-                            .iter()
-                            .map(|output| output.location + 1)
-                            .max()
-                            .unwrap_or(0),
-                    ))
-                } else {
-                    Some((plan.raster_outputs(), plan.output_register_count()))
-                }
-            } else {
-                tessellation
-                    .as_ref()
-                    .map(|plan| (plan.domain.outputs(), plan.domain.output_register_count()))
-            };
-            let vertex = match captured {
-                Some((outputs, registers)) => modern::SoftwareVertex::Captured {
-                    outputs: Rc::from(outputs),
-                    registers,
-                },
-                None => modern::SoftwareVertex::Guest(vertex.clone()),
-            };
-            modern::Pipeline {
-                software: Some(modern::SoftwareStages::new(vertex, pixel.cloned())),
-                ..raster
-            }
-        };
-        let program = Program {
-            raster: Rc::new(raster),
-            geometry: geometry_plan,
-            tessellation,
-        };
+        .link(inputs, topology, instance_steps)
+        .map_err(|e| match e {
+            LinkError::Topology => Error::INVALID_CALL,
+            LinkError::Signature => Error::INVALID_ARGUMENT,
+            LinkError::Unsupported => Error::UNSUPPORTED,
+        })?;
         if programs.len() == 16 {
             programs.remove(0);
         }

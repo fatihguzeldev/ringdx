@@ -6,6 +6,12 @@ pub mod dxcore;
 pub mod dxgi;
 pub mod graphics;
 pub mod shaders;
+
+#[cfg(test)]
+#[allow(dead_code)]
+#[path = "../tests/support/dxbc.rs"]
+pub(crate) mod test_dxbc;
+
 #[cfg(target_arch = "wasm32")]
 pub mod webgpu;
 #[cfg(all(test, not(target_arch = "wasm32")))]

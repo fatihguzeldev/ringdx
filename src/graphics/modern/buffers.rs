@@ -418,13 +418,9 @@ impl BufferMemory {
 }
 
 #[cfg(test)]
-#[allow(dead_code)]
-#[path = "../../../tests/support/dxbc.rs"]
-mod dxbc_fixture;
-
-#[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_dxbc as dxbc_fixture;
 
     #[test]
     fn readback_cannot_replace_a_newer_buffer_version() {

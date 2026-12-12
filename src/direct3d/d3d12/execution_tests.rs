@@ -7,6 +7,7 @@ use crate::{
         modern::{self, VertexAttribute, VertexFormat},
         programmable::{Assembly, IndexWidth},
     },
+    test_dxbc as dxbc,
 };
 
 #[derive(Default)]
@@ -17,10 +18,6 @@ struct Gpu {
     dispatches: Vec<(u64, u32, u32)>,
     draws: Vec<(bool, i32, u32, u32)>,
 }
-
-#[allow(dead_code)]
-#[path = "../../../tests/support/dxbc.rs"]
-mod dxbc;
 
 impl Renderer for Gpu {
     fn draw_modern(&mut self, draw: &modern::Draw<'_>) -> std::result::Result<(), RenderError> {

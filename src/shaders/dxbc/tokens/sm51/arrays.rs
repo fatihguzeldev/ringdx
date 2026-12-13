@@ -14,7 +14,10 @@ impl Registers {
         if mask == 0 {
             BindingModel::Linked
         } else {
-            BindingModel::Indexed(mask)
+            BindingModel::Indexed {
+                buffers: mask,
+                samplers: 0,
+            }
         }
     }
 }

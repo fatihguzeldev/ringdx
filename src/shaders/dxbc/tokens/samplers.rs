@@ -120,19 +120,23 @@ impl Samplers {
                         sampler_slot: first + slot,
                         comparison: entries.declared[slot as usize].unwrap(),
                         gather: entries.gathers[texture] & bit != 0,
-                        filters: bank == 0 && entries.filters[texture] & bit != 0,
+                        filters: bank == 0
+                            && entries.filters[texture] & bit != 0
+                            && !program.indexed_sampler(first + slot),
                     });
                     used &= used - 1;
                 }
             }
             while live != 0 {
                 let slot = live.trailing_zeros();
+                let indexed = program.indexed_sampler(first + slot);
                 program.samplers.push(SamplerUse {
                     stage,
                     slot: first + slot,
                     comparison: entries.declared[slot as usize].unwrap(),
-                    native: native & (1 << slot) != 0,
-                    manual: manual & (1 << slot) != 0,
+                    native: !indexed && native & (1 << slot) != 0,
+                    manual: indexed || manual & (1 << slot) != 0,
+                    indexed,
                 });
                 live &= live - 1;
             }

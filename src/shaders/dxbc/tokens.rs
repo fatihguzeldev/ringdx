@@ -852,6 +852,7 @@ pub(super) struct Program {
     pub workgroup_size: Option<[u32; 3]>,
     pub storage: Vec<StorageUse>,
     pub indexed_buffers: u128,
+    indexed_samplers: u128,
     pub buffer_uav_data_mask: u64,
     pub storage_textures: Vec<StorageTextureUse>,
     pub globally_coherent_uavs: u64,
@@ -868,6 +869,10 @@ pub(super) struct Program {
 }
 
 impl Program {
+    pub(super) fn indexed_sampler(&self, slot: u32) -> bool {
+        self.indexed_samplers.checked_shr(slot).unwrap_or(0) & 1 != 0
+    }
+
     fn uav_access_flags(&mut self, stage: Stage, slot: u32, controls: u32) -> u32 {
         if controls & GLOBALLY_COHERENT != 0 {
             self.globally_coherent_uavs |= 1 << slot;
@@ -1870,8 +1875,9 @@ impl Program {
         mut program: Self,
     ) -> Result<Self, ShaderError> {
         use HullPhaseKind::{Fork, Join};
-        if let BindingModel::Indexed(slots) = model {
-            program.indexed_buffers = slots;
+        if let BindingModel::Indexed { buffers, samplers } = model {
+            program.indexed_buffers = buffers;
+            program.indexed_samplers = samplers;
         }
         let version = program.version;
         let lowered = if version.0 == 5 {
@@ -4004,7 +4010,10 @@ impl Program {
                                     TextureDimension::Cube | TextureDimension::CubeArray
                                 );
                             }
-                            if min_lod.is_some() || sampler as usize >= SamplerUse::SLOTS {
+                            if min_lod.is_some()
+                                || sampler as usize >= SamplerUse::SLOTS
+                                || program.indexed_sampler(sampler)
+                            {
                                 addressed_cubes[texture as usize] |= matches!(
                                     dimension,
                                     TextureDimension::Cube | TextureDimension::CubeArray
@@ -4260,6 +4269,12 @@ impl Program {
                     "inconsistent DXBC domain declarations",
                 ));
             }
+        }
+        if program.indexed_samplers != 0 && program.temporaries < 3 {
+            return Err(ShaderError::invalid(
+                offset,
+                "missing indexed sampler state",
+            ));
         }
         let temp_registers = program
             .temp_arrays

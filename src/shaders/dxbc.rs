@@ -977,6 +977,7 @@ pub struct SamplerUse {
     pub comparison: bool,
     pub(crate) native: bool,
     pub(crate) manual: bool,
+    pub(crate) indexed: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -984,8 +985,8 @@ pub(crate) enum BindingModel {
     Registers,
     Linked,
     // The linker owns these internal slots. Guest register declarations
-    // alone cannot opt into the indexed buffer metadata convention.
-    Indexed(u128),
+    // alone cannot opt into indexed buffer or sampler metadata.
+    Indexed { buffers: u128, samplers: u128 },
 }
 
 impl SamplerUse {

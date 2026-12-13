@@ -3,7 +3,8 @@
 async fn verify_typeless_checkout(renderer: &mut Renderer) -> Result<(), JsValue> {
     use ringdx::direct3d11::abi::{Interface, Process};
     let before = renderer.statistics().readbacks;
-    let mut h = mapped_guest::Guest::new(&[], 1536);
+    let vertices = [[-1f32, -1., 0., 1.], [-1., 3., 0., 1.], [3., -1., 0., 1.]];
+    let mut h = mapped_guest::Guest::new(bytemuck::cast_slice(&vertices), 2048);
     let mut p = Process::new(Factory::new(vec![AdapterDesc::new(1113)]).map_err(js)?);
     p.bind_d3d12_device(&mut h, renderer, 0, 64).map_err(js)?;
     let dev = h.host.pointer(64).map_err(js)?;
@@ -43,7 +44,7 @@ async fn verify_typeless_checkout(renderer: &mut Renderer) -> Result<(), JsValue
     let list = create!(GraphicsCommandList12_1, 12, 0, 0, alloc, 0);
     h.host.words(160, &[3, 0, 0, 0, 0]);
     h.host
-        .words(192, &[1, 0, 0, 0, 1536, 0, 1, 0x10001, 0, 1, 0, 1, 0, 0]);
+        .words(192, &[1, 0, 0, 0, 2048, 0, 1, 0x10001, 0, 1, 0, 1, 0, 0]);
     let readback = create!(Resource12, 27, 160, 0, 192, 0x400, 0);
     macro_rules! heap {
         ($kind:expr,$visible:expr) => {{
@@ -134,6 +135,69 @@ async fn verify_typeless_checkout(renderer: &mut Renderer) -> Result<(), JsValue
     transition!(0x1000, 0x800);
     h.host.words(448, &[512]);
     call!(list, 16, &[432, 0, 0, 0, 480, 0]);
+    // Resolve the same two black and two white samples through both views.
+    // The sRGB result encodes 0.5 in linear light, the UNORM result stores it.
+    #[rustfmt::skip]
+    let signature = [
+        u32::from_le_bytes(*b"DXBC"), 0,0,0,0, 1,68,1,36,
+        u32::from_le_bytes(*b"RTS0"), 24, 1,0,0,0,0,1,
+    ];
+    h.host.words(128, &signature);
+    let root = create!(RootSignature12, 16, 0, 128, 68);
+    let vs = modern_shader_bytes::position_only_vertex_shader();
+    let ps = modern_shader_bytes::color_target_pixel_shader([1.; 4]);
+    let programs = [
+        root,
+        h.map_shader(&vs),
+        vs.len() as u64,
+        h.map_shader(&ps),
+        ps.len() as u64,
+    ];
+    h.host.memory[768..808].copy_from_slice(bytemuck::cast_slice(&programs));
+    h.host.memory[688..697].copy_from_slice(b"POSITION\0");
+    h.host.words(704, &[688, 0, 0, 2, 0, 0, 0, 0]);
+    h.host.words(768 + 164, &[15]);
+    h.host.words(768 + 448, &[0b0101, 3, 1]);
+    h.host.words(768 + 476, &[1]);
+    h.host.words(768 + 552, &[704, 0, 1]);
+    h.host.words(768 + 572, &[3, 1, 29]);
+    h.host.words(768 + 616, &[4]);
+    let pipeline = create!(PipelineState12, 10, 768);
+    h.host.words(160, &[2, 0, 0, 0, 0]);
+    h.host
+        .words(192, &[1, 0, 0, 0, 48, 0, 1, 0x10001, 0, 1, 0, 1, 0, 0]);
+    let vb = create!(Resource12, 27, 160, 0, 192, 0xac3, 0);
+    // Empty read range keeps the guest's prefilled upload lease intact.
+    call!(vb, 8, &[0, 32, 64]);
+    call!(vb, 9, &[0, 0]);
+    let address = call!(vb, 11, &[]);
+    h.host.memory[640..648].copy_from_slice(&address.to_le_bytes());
+    h.host.words(648, &[48, 16]);
+    h.host.memory[656..664].copy_from_slice(&rtv.to_le_bytes());
+    h.host
+        .words(256, &[0., 0., 2., 1., 0., 1.].map(f32::to_bits));
+    h.host.words(288, &[0, 0, 2, 1]);
+    transition!(0x800, 0x1000);
+    h.host.memory[344..352].copy_from_slice(&msaa.to_le_bytes());
+    transition!(0x2000, 4);
+    h.host.words(384, &[0, 0, 0, 1f32.to_bits()]);
+    call!(list, 48, &[rtv, 384, 0, 0]);
+    call!(list, 25, &[pipeline]);
+    call!(list, 30, &[root]);
+    call!(list, 20, &[4]);
+    call!(list, 21, &[1, 256]);
+    call!(list, 22, &[1, 288]);
+    call!(list, 44, &[0, 1, 640]);
+    call!(list, 46, &[1, 656, 1, 0]);
+    call!(list, 12, &[3, 1, 0, 0]);
+    transition!(4, 0x2000);
+    call!(list, 19, &[copied, 0, msaa, 0, 29]);
+    h.host.words(384, &[0, 0, 1, 1]);
+    call!(list, 64, &[copied, 0, 1, 0, msaa, 0, 384, 28, 3]);
+    h.host.memory[344..352].copy_from_slice(&copied.to_le_bytes());
+    transition!(0x1000, 0x800);
+    h.host.words(448, &[1536]);
+    call!(list, 16, &[432, 0, 0, 0, 480, 0]);
     call!(list, 9, &[]);
     h.host.memory[544..552].copy_from_slice(&list.to_le_bytes());
     call!(queue, 10, &[1, 544]);
@@ -159,6 +223,8 @@ async fn verify_typeless_checkout(renderer: &mut Renderer) -> Result<(), JsValue
             &h.bytes()[1024..1032]
         )));
     }
+    check_sample_pixel(&h.bytes(), 1536, [188, 188, 188, 255])?;
+    check_sample_pixel(&h.bytes(), 1540, [128, 128, 128, 255])?;
     call!(readback, 9, &[0, 0]);
     call!(bridge, 8, &[original, 0, 0, 0]);
     Ok(())

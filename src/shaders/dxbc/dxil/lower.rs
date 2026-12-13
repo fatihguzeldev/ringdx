@@ -1058,7 +1058,7 @@ fn function(
         words.extend([0x0200_0068, body.temps]);
     }
     for (bank, local) in body.locals.iter().enumerate() {
-        words.extend([0x0400_0069, bank as u32, local.len, 1]);
+        words.extend([0x0400_0069, bank as u32, local.len, local.components]);
     }
     body.finish_loads()?;
     words.extend(body.code);

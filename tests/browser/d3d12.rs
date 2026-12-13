@@ -282,6 +282,7 @@ const DXIL_COMPUTE: &[&[u8]] = &[
     include_bytes!("../support/dxil/wave64_bits.cs.dxil"),
     include_bytes!("../support/dxil/transcendentals.cs.dxil"),
     include_bytes!("../support/dxil/local.cs.dxil"),
+    include_bytes!("../support/dxil/local64.cs.dxil"),
 ];
 const DXIL_TYPED_BUFFER: &[u8] = include_bytes!("../support/dxil/typed_buffer.cs.dxil");
 const DXIL_BUFFER_TESTS: usize = DXIL_COMPUTE.len() + 1;
@@ -582,6 +583,14 @@ async fn verify_dxil_control_flow(
         let b = (i + 1) & 7;
         expected
             .push(x + a * 7 + 31 * u32::from(a == i) + x * b + 10 * u32::from(b == ((x + i) & 7)));
+    }
+    for (i, x) in input.into_iter().enumerate() {
+        let j = (x + 2) & 7;
+        let mut v = (u64::from(x + j) << 32) | u64::from(u32::MAX - j);
+        if i as u32 == j {
+            v += u64::from(x);
+        }
+        expected.push(v as u32 ^ ((v >> 32) as u32 * 31));
     }
     for (i, pair) in input.chunks_exact(2).rev().enumerate() {
         expected.extend([pair[1] + 4, pair[0] + 2 * i as u32]);

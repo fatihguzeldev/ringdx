@@ -6,6 +6,8 @@ use super::{Body, Record, Result, Value, Values, invalid};
 pub(super) struct Array {
     ty: u64,
     pub len: u32,
+    element: u64,
+    pub components: u32,
     float: bool,
 }
 
@@ -14,7 +16,7 @@ impl Body {
         let bad = || invalid(r.offset);
         // LLVM ALLOCA encodes an absolute element-count ID, unlike the
         // relative operands of subsequent load, store and GEP instructions.
-        let &[ty, count_ty, count, 64..=67] = r.args.as_slice() else {
+        let &[ty, count_ty, count, flags @ 64..=68] = r.args.as_slice() else {
             return Err(bad());
         };
         if values.scalar_float(count_ty, r.offset)?
@@ -28,9 +30,20 @@ impl Body {
             return Err(bad());
         }
         let (element, len) = values.array_layout(ty, r.offset)?;
-        let float = values.scalar_float(element, r.offset)?;
+        let wide = values.is_i64(element);
+        if flags == 68 && !wide {
+            return Err(bad());
+        }
+        let components = if wide { 2 } else { 1 };
+        let float = !wide && values.scalar_float(element, r.offset)?;
         let bank = self.locals.len() as u32;
-        self.locals.push(Array { ty, len, float });
+        self.locals.push(Array {
+            ty,
+            len,
+            element,
+            components,
+            float,
+        });
         Ok(Value::Local {
             bank,
             address: Address::Array,
@@ -55,11 +68,17 @@ impl Body {
         r: &Record,
         bank: u32,
         address: Address,
-        values: &Values,
         get: impl Fn(u64) -> Result<Value>,
     ) -> Result<Option<Value>> {
         let at = r.offset;
-        let float = self.locals[bank as usize].float;
+        let Array {
+            element,
+            components,
+            float,
+            ..
+        } = self.locals[bank as usize];
+        let wide = components == 2;
+        let alignment = if wide { 4 } else { 3 };
         let operand = |out: &mut Vec<u32>, token| {
             match address {
                 Address::Fixed(i) => out.extend([token, bank, i]),
@@ -69,23 +88,43 @@ impl Body {
             Ok(())
         };
         match (r.code, r.args.as_slice()) {
-            (20, &[_, ty, 0..=3, 0]) if values.scalar_float(ty, at)? == float => {
-                let dst = self.temp()?;
-                self.packet(54, |out| {
-                    out.extend([0x0010_0012, dst]);
-                    operand(out, 0x0020_300a)
-                })?;
-                Ok(Some(Self::result(dst, float)))
+            (20, &[_, ty, align, 0]) if ty == element && align <= alignment => {
+                let mut load = |token| -> Result<u32> {
+                    let dst = self.temp()?;
+                    self.packet(54, |out| {
+                        out.extend([0x0010_0012, dst]);
+                        operand(out, token)
+                    })?;
+                    Ok(dst)
+                };
+                let lo = load(0x0020_300a)?;
+                Ok(Some(if wide {
+                    Value::Wide {
+                        lo,
+                        hi: load(0x0020_301a)?,
+                    }
+                } else {
+                    Self::result(lo, float)
+                }))
             }
-            (44, &[_, src, 0..=3, 0]) => {
+            (44, &[_, src, align, 0]) if align <= alignment => {
                 let src = get(src)?;
-                if src.float(at)? != float || src.is_boolean() {
-                    return Err(invalid(at));
+                let mut store = |token, value: Value| {
+                    self.packet(54, |out| {
+                        operand(out, token)?;
+                        value.source(out, at)
+                    })
+                };
+                if wide {
+                    let [lo, hi] = src.halves(at)?;
+                    store(0x0020_3012, lo)?;
+                    store(0x0020_3022, hi)?;
+                } else {
+                    if src.float(at)? != float || src.is_boolean() {
+                        return Err(invalid(at));
+                    }
+                    store(0x0020_3012, src)?;
                 }
-                self.packet(54, |out| {
-                    operand(out, 0x0020_3012)?;
-                    src.source(out, at)
-                })?;
                 Ok(None)
             }
             _ => Err(invalid(at)),

@@ -76,7 +76,7 @@ impl Body {
             }));
         }
         if let Value::Local { bank, address } = get(first)? {
-            return self.local_access(r, bank, address, values, get);
+            return self.local_access(r, bank, address, get);
         }
         if let Value::Payload {
             ty,

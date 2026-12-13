@@ -1059,6 +1059,13 @@ impl Render for Renderer {
         true
     }
 
+    fn supports_render_pass_emulation(&self) -> bool {
+        // The software rasterizer shares attachment storage with compute.
+        // Keep the full raster binding budget plus writable texture access.
+        self.supports_counted_draws_without_uavs()
+            && self.limits.max_storage_textures_per_shader_stage != 0
+    }
+
     fn supports_versioned_transfers(&self) -> bool {
         self.limits.max_storage_buffers_per_shader_stage >= 2
     }

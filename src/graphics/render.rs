@@ -1070,6 +1070,11 @@ pub trait Renderer {
     fn supports_modern_draw(&self) -> bool {
         false
     }
+    /// The renderer can preserve attachment contents across raster and
+    /// compute work and resolve color, depth and stencil regions on the GPU.
+    fn supports_render_pass_emulation(&self) -> bool {
+        false
+    }
     fn supports_versioned_transfers(&self) -> bool {
         false
     }

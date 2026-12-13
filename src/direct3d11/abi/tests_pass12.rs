@@ -149,6 +149,21 @@ impl Fixture {
 }
 
 #[test]
+fn partial_renderer_does_not_advertise_render_passes() {
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let mut f = Fixture::new(width);
+        let output = f.words(288, &[u32::MAX; 2]);
+        assert_eq!(
+            f.call(f.device, 13, &[47, output, 8]),
+            Err(Error::INVALID_ARGUMENT)
+        );
+        assert_eq!(&f.host.memory[288..296], &[255; 8]);
+        f.call(f.device, 13, &[47, output, 4]).unwrap();
+        assert_eq!(&f.host.memory[288..296], &[0, 0, 0, 0, 255, 255, 255, 255]);
+    }
+}
+
+#[test]
 fn render_pass_captures_descriptors_and_clears_each_selected_aspect() {
     for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
         let mut f = Fixture::new(width);

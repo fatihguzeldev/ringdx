@@ -29,6 +29,7 @@ pub struct Qualification {
     pub stages: bool,
     pub queries: bool,
     pub predication: bool,
+    pub render_passes: bool,
     pub formats: bool,
     pub missing_multisample_format: Option<u32>,
     pub output_logic: bool,
@@ -193,6 +194,16 @@ impl Capabilities {
                 && limits.stride >= 2048,
             stages,
             predication: modern && renderer.supports_occlusion_predicates(),
+            render_passes: modern
+                && renderer.supports_render_pass_emulation()
+                && limits.render_targets >= 8
+                && depth_views
+                && supported(45).depth_stencil
+                && supported(45).sample_count_four
+                && supported(28).render_target
+                && supported(28).multisample_resolve
+                && supported(28).shader_load
+                && supported(28).typed_uav_store,
             queries: renderer.supports_queue_completion()
                 && renderer.supports_counted_occlusion()
                 && renderer.supports_pipeline_statistics()

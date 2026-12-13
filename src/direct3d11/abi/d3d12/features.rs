@@ -145,6 +145,9 @@ pub(super) fn check(h: &mut impl Host, device: &api::Device, args: Arguments<'_>
             data.fill(0);
             write(data, 0, device.supports_mesh_statistics().into());
         }
+        // OPTIONS18 validates the runtime API. OPTIONS5 stays at Tier 0
+        // because the command list emulates the pass on ordinary GPU work.
+        47 => write(data, 0, device.qualification().render_passes.into()),
         50 => write(data, 0, device.qualification().predication.into()),
         51 => {
             let dimension = memory::at_u32(data, 4);

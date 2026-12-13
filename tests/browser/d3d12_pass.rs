@@ -68,6 +68,12 @@ async fn record_pass(
             h.host.pointer(64).map_err(js)?
         }}
     }
+    h.host.words(96, &[u32::MAX; 4]);
+    call!(device, 13, &[47, 96, 4]);
+    call!(device, 13, &[27, 100, 12]);
+    if h.host.memory[96..100] != 1u32.to_le_bytes() || h.host.memory[104..108] != [0; 4] {
+        return Err(js("Expected RenderPassesValid with emulated Tier 0"));
+    }
     let queue = create!(CommandQueue12, 8, 128);
     let allocator = create!(CommandAllocator12, 9, 0);
     let list = create!(GraphicsCommandList12_4, 12, 0, 0, allocator, 0);

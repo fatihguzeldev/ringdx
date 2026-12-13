@@ -1,6 +1,10 @@
 //! SVG documents hold inert markup. The drawing pass resolves fragment names
 //! inside this document only, and emits the same commands as ordinary geometry.
 use super::*;
+mod geometry;
+mod paint;
+mod scene;
+use scene::Scene;
 use std::{collections::HashMap, io::Read};
 
 const MAX_BYTES: usize = 2 << 20;

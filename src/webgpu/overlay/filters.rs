@@ -32,7 +32,7 @@ pub(super) fn pipeline(device: &wgpu::Device, format: wgpu::TextureFormat) -> wg
 pub(super) fn bind(
     device: &wgpu::Device,
     pipeline: &wgpu::RenderPipeline,
-    inputs: [&wgpu::TextureView; 2],
+    inputs: [&wgpu::TextureView; 3],
     sampler: &wgpu::Sampler,
     params: &[f32],
 ) -> wgpu::BindGroup {
@@ -56,6 +56,10 @@ pub(super) fn bind(
             wgpu::BindGroupEntry {
                 binding: 2,
                 resource: wgpu::BindingResource::TextureView(inputs[1]),
+            },
+            wgpu::BindGroupEntry {
+                binding: 4,
+                resource: wgpu::BindingResource::TextureView(inputs[2]),
             },
             wgpu::BindGroupEntry {
                 binding: 3,

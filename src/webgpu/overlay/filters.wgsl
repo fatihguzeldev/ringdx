@@ -4,6 +4,7 @@
 @group(0) @binding(1) var first: texture_2d<f32>;
 @group(0) @binding(2) var second: texture_2d<f32>;
 @group(0) @binding(3) var bilinear: sampler;
+@group(0) @binding(4) var lookup: texture_3d<u32>;
 @vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
     let p = vec2f(f32((i << 1) & 2u), f32(i & 2u));
     return vec4f(p * 2. - 1., 0., 1.);
@@ -177,16 +178,30 @@ fn curves(base:u32,c:vec4f)->vec4f {
     }
     return select(out,saturate(out),d[base]>0.);
 }
-fn cube(base:u32,c:vec4f)->vec4f {
+fn cube(base:u32,c:vec4f,external_table:bool)->vec4f {
     let alpha=d[base]>0.;
-    let n=u32(d[base+1]);
-    let q=saturate(select(c,straight(c),alpha).rgb)*f32(n-1);
+    var rgb=saturate(select(c,straight(c),alpha).rgb);
+    var size:vec3u;
+    if external_table {
+        // Direct2D tables vary blue first. ICC cubes vary red first.
+        size=textureDimensions(lookup);
+        rgb=rgb.bgr;
+    } else {
+        size=vec3u(u32(d[base+1]));
+    }
+    let q=rgb*vec3f(size-vec3u(1));
     var result=vec3f(0.);
     for(var k=0u;k<8;k++){
         let bit=vec3u(k,k>>1,k>>2)&vec3u(1);
         let w=select(1.-fract(q),fract(q),bit!=vec3u(0));
-        let a=min(vec3u(q)+bit,vec3u(n-1));
-        result+=w.x*w.y*w.z*four(base+2+4*(a.x+n*(a.y+n*a.z))).rgb;
+        let a=min(vec3u(q)+bit,size-vec3u(1));
+        var color:vec4f;
+        if external_table {
+            color=bitcast<vec4f>(textureLoad(lookup,vec3i(a),0));
+        } else {
+            color=four(base+2+4*(a.x+size.x*(a.y+size.y*a.z)));
+        }
+        result+=w.x*w.y*w.z*color.rgb;
     }
     return vec4f(result*select(1.,c.a,alpha),c.a);
 }
@@ -245,7 +260,7 @@ fn convolve(p:vec2f,base:u32)->vec4f {
                 if d[b]>0. {c=premul(c);}
             }
             case 6: {c=curves(b,c);}
-            case 7: {c=cube(b,c);}
+            case 7,17: {c=cube(b,c,op==17u);}
             case 8: {
                 let y=other(p);
                 c=d[b]*c*y+d[b+1]*c+d[b+2]*y+d[b+3];

@@ -1,4 +1,5 @@
 mod filters;
+mod lookup;
 mod packing;
 use super::stream::{Stream, UploadContext};
 use super::{Renderer, Result, image};
@@ -11,6 +12,7 @@ use std::collections::HashMap;
 #[derive(Default)]
 pub(super) struct Cache {
     instances: Stream,
+    tables: lookup::Tables,
     filters: HashMap<wgpu::TextureFormat, wgpu::RenderPipeline>,
     pipelines: HashMap<(Composite, wgpu::ColorWrites), wgpu::RenderPipeline>,
     fixed: Option<(wgpu::TextureView, wgpu::Sampler)>,
@@ -110,6 +112,7 @@ impl Renderer {
         let color = |f| rgba(f) || f == PixelFormat::A8Unorm;
         let float = PixelFormat::Typed(TypedFormat::Rgba16Float);
         let mut params = Vec::new();
+        self.overlay.tables.collect();
         for span in &frame.spans {
             if let Some(filter) = &span.filter {
                 let valid_extent = |[w, h]: [u32; 2], image: &crate::graphics::Image| {
@@ -136,7 +139,7 @@ impl Renderer {
                 {
                     return Err(RenderError::Unsupported);
                 }
-                params.push(data);
+                params.push((data, self.lookup_view(&filter.stages)?));
             }
             if span.instances.end as usize > frame.quads.len()
                 || span.instances.is_empty() != span.filter.is_some()
@@ -242,12 +245,13 @@ impl Renderer {
                         .second
                         .as_ref()
                         .map_or(&empty, |s| &self.images[&s.id()].gpu.view);
+                    let (params, table) = params.next().unwrap();
                     let group = filters::bind(
                         &self.device,
                         pipeline,
-                        [view, other],
+                        [view, other, &table],
                         &sampler,
-                        &params.next().unwrap(),
+                        &params,
                     );
                     bindings.push((pipeline.clone(), group));
                     continue;

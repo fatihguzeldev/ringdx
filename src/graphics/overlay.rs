@@ -3,7 +3,7 @@
 use super::Image;
 use std::ops::Range;
 mod filter;
-pub use filter::{Curve, Filter, FilterPass};
+pub use filter::{ColorLut, Curve, Filter, FilterPass};
 
 /// For colored triangles (params.z = -1), rect and inverse.xy hold screen
 /// points A, B and C. offset_radii, color and source hold their straight

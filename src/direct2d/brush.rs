@@ -97,7 +97,7 @@ impl GradientStops {
     }
 }
 
-fn linear(v: f32) -> f32 {
+pub(super) fn linear(v: f32) -> f32 {
     if v <= 0.04045 {
         v / 12.92
     } else {

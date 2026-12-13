@@ -23,8 +23,27 @@ pub enum Curve {
     },
 }
 
+/// Immutable 3D RGB mapping with X=blue, Y=green, Z=red.
+#[derive(Debug)]
+pub struct ColorLut {
+    pub(crate) extents: [u32; 3],
+    pub(crate) pixels: Box<[Pixel]>,
+}
+impl ColorLut {
+    pub fn extents(&self) -> [u32; 3] {
+        self.extents
+    }
+    pub fn pixels(&self) -> &[Pixel] {
+        &self.pixels
+    }
+}
+
 #[derive(Debug, Clone)]
 pub enum Filter {
+    LookupTable3D {
+        table: Rc<ColorLut>,
+        premultiplied: bool,
+    },
     Opacity(f32),
     Saturation(f32),
     Premultiply,

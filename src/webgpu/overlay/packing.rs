@@ -18,6 +18,10 @@ pub(super) fn pack(pass: &FilterPass) -> Result<Vec<f32>, RenderError> {
         let start = out.len();
         out.extend([0., 0.]);
         let opcode = match stage {
+            Filter::LookupTable3D { premultiplied, .. } => {
+                out.push(flag(*premultiplied));
+                17
+            }
             Filter::Opacity(v) => {
                 out.push(*v);
                 1

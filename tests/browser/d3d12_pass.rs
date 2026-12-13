@@ -60,6 +60,12 @@ async fn render_pass_case(
             check_sample_pixel(&h.bytes(), y * 256 + x * 4, expected)?;
         }
     }
+    if batch && h.bytes()[16..20] != INTEGER_CLEAR.to_le_bytes() {
+        return Err(js(format!(
+            "R32_UINT clear and resolve mismatch {:?}",
+            &h.bytes()[16..20]
+        )));
+    }
     p.invoke(&mut h, renderer, result, 9, &[0, 0])
         .await
         .map_err(js)?;
@@ -212,6 +218,9 @@ async fn record_pass(
         call!(list, 16, &[560, 0, 0, 0, 560, 768]);
         barrier!([0x200, 0x200, 0xc00, 0x800, 0, 7]);
         record_buffer_self_copy(renderer, p, h, device, list, result, batch).await?;
+    }
+    if batch {
+        integer_clear(renderer, p, h, device, list, result, rtv).await?;
     }
     let completion = if split {
         None
@@ -392,4 +401,54 @@ async fn record_local_swap(
     call!(list, 14, &[4, 4, 1]);
     call!(list, 69, &[]);
     Ok(output)
+}
+
+// A float intermediate would round away the low bits. Resolve all four
+// samples and store the word in the first row's unused pitch padding.
+const INTEGER_CLEAR: u32 = 0xff80_00ff;
+
+async fn integer_clear(
+    renderer: &mut Renderer,
+    p: &mut ringdx::direct3d11::abi::Process,
+    h: &mut mapped_guest::Guest,
+    device: u64,
+    list: u64,
+    result: u64,
+    rtv: u64,
+) -> Result<(), JsValue> {
+    use ringdx::direct3d11::abi::Interface;
+    macro_rules! call {
+        ($obj:expr,$slot:expr,$args:expr) => {
+            p.invoke(h, renderer, $obj, $slot, $args)
+                .await
+                .map_err(stage(concat!("integer clear line ", line!())))?
+        };
+    }
+    h.host.memory[80..96].copy_from_slice(&Interface::Resource12.iid());
+    h.host
+        .words(192, &[3, 0, 0, 0, 1, 0, 1, 0x10001, 42, 4, 0, 0, 1]);
+    call!(device, 27, &[160, 0, 192, 4, 0, 80, 64]);
+    let source = h.host.pointer(64).map_err(js)?;
+    h.host.words(228, &[1]);
+    call!(device, 27, &[160, 0, 192, 0x1000, 0, 80, 64]);
+    let dest = h.host.pointer(64).map_err(js)?;
+    call!(device, 20, &[source, 0, rtv]);
+    h.host.memory[320..328].copy_from_slice(&rtv.to_le_bytes());
+    call!(list, 46, &[1, 320, 0, 0]);
+    h.host.words(352, &[INTEGER_CLEAR, 0, 0, 0]);
+    call!(list, 95, &[1, 352, 0, 0]);
+    h.host.words(448, &[0, 0]);
+    h.host.memory[456..464].copy_from_slice(&source.to_le_bytes());
+    h.host.words(464, &[u32::MAX, 4, 0x2000]);
+    call!(list, 26, &[1, 448]);
+    call!(list, 92, &[dest, 0, 0, 0, source, 0, 0, 42, 1]);
+    h.host.memory[456..464].copy_from_slice(&dest.to_le_bytes());
+    h.host.words(464, &[u32::MAX, 0x1000, 0x800]);
+    call!(list, 26, &[1, 448]);
+    h.host.memory[512..520].copy_from_slice(&result.to_le_bytes());
+    h.host.words(520, &[1, 0, 0, 0, 42, 5, 1, 1, 256]);
+    h.host.memory[560..568].copy_from_slice(&dest.to_le_bytes());
+    h.host.words(568, &[0, 0, 0]);
+    call!(list, 16, &[512, 4, 0, 0, 560, 0]);
+    Ok(())
 }

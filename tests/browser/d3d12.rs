@@ -11,6 +11,7 @@ use wasm_bindgen::JsValue;
 include!("nonuniform.rs");
 include!("d3d12_handles.rs");
 include!("d3d12_feedback.rs");
+include!("d3d12_mesh.rs");
 include!("d3d12_guest.rs");
 include!("d3d12_arrays.rs");
 include!("d3d12_texture_arrays.rs");
@@ -43,6 +44,7 @@ pub async fn run(renderer: &mut Renderer) -> Result<(), JsValue> {
     verify_dxil_handles(renderer, &device).await?;
     verify_pixel_waves(renderer, &device).await?;
     verify_sampler_feedback(renderer).await?;
+    verify_mesh_dispatch(renderer).await?;
     verify_dxil_control_flow(renderer, &device)
         .await
         .map_err(stage("DXIL control flow"))?;

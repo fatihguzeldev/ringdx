@@ -74,6 +74,7 @@ impl DrawingProfile {
 pub(super) enum Canvas {
     Drawing(d2::Factory, DrawingProfile),
     SvgDocument(Rc<svg::Document>),
+    SvgAttribute(Rc<svg::Attribute>),
     SvgElement(Rc<svg::Document>, usize, Rc<()>),
     State {
         factory: Rc<Canvas>,
@@ -230,6 +231,7 @@ pub(super) enum Canvas {
 impl Canvas {
     pub(super) fn native_owner(self: &Rc<Self>) -> super::WeakNative {
         match self.as_ref() {
+            Self::SvgAttribute(attr) => super::weak_native(attr),
             Self::SvgDocument(doc) => super::weak_native(doc),
             Self::SvgElement(_, _, token) => super::weak_native(token),
             Self::Fallback(f) => f.weak_native(),
@@ -252,6 +254,7 @@ impl Canvas {
 
     pub(super) fn primary(&self) -> I {
         match self {
+            Self::SvgAttribute(attr) => attr.interface(),
             Self::SvgDocument(_) => I::D2dSvgDocument,
             Self::SvgElement(..) => I::D2dSvgElement,
             Self::Numbers(..) => I::WriteNumberSubstitution,
@@ -479,6 +482,7 @@ impl Process {
         let signature = value.primary().signature(slot).ok_or(NO_INTERFACE)?;
         args.count(usize::from(signature.args) - 1)?;
         match value.as_ref() {
+            Canvas::SvgAttribute(attr) => self.svg_attribute_call(host, attr, slot, args),
             Canvas::SvgDocument(doc) => self.svg_document_call(host, doc, slot, args),
             Canvas::SvgElement(doc, index, _) => {
                 self.svg_element_call(host, doc, *index, slot, args)

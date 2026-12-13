@@ -24,7 +24,7 @@ impl Shape {
         }
     }
 }
-fn fill_mode(code: u32) -> Result<FillMode> {
+pub(super) fn fill_mode(code: u32) -> Result<FillMode> {
     match code {
         0 => Ok(FillMode::Alternate),
         1 => Ok(FillMode::Winding),

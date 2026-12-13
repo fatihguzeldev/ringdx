@@ -47,9 +47,7 @@ pub(super) fn property(
                 Pod::Length(f32::from_bits(number), unit != 0)
             }
         };
-        doc.tree
-            .borrow_mut()
-            .set_presentation_attribute(i, &name, &kind.format(pod)?)?;
+        doc.edit(i, &name, Some(&kind.format(pod)?))?;
         Ok(0)
     } else {
         let tree = doc.tree.borrow();

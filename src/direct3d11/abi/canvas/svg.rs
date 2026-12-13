@@ -1,13 +1,17 @@
 //! Host-owned streams cross the guest boundary once per operation. A document
 //! owns the tree and identity tokens. Guest element views pin the document.
+mod arrays;
+mod attribute;
 mod pod;
 use super::*;
+pub(in super::super) use attribute::Attribute;
 use std::collections::HashMap;
 
 pub(in super::super) struct Document {
     factory: Rc<Canvas>,
     tree: RefCell<d2::SvgDocument>,
     tokens: RefCell<HashMap<usize, Rc<()>>>,
+    attributes: RefCell<HashMap<(usize, String), Rc<Attribute>>>,
 }
 
 impl Document {
@@ -57,6 +61,7 @@ impl Process {
                 factory: target.device.factory()?.clone(),
                 tree: RefCell::new(tree),
                 tokens: RefCell::default(),
+                attributes: RefCell::default(),
             })),
         )
     }
@@ -106,6 +111,7 @@ impl Process {
         match slot {
             3 => return self.canvas_reference(host, a[0], &doc.factory),
             4 => doc.tree.borrow_mut().set_viewport_size(point(a[0]))?,
+            11..=14 => return self.svg_create_attribute(host, doc, slot, a),
             5 => {
                 return drawing::structure(
                     host,
@@ -302,11 +308,12 @@ impl Process {
             }
             23 => {
                 let name = property_name(host, a[0])?;
-                doc.tree.borrow_mut().remove_attribute(i, &name)?;
+                doc.edit(i, &name, None)?;
                 Ok(0)
             }
-            30 | 31 => pod::property(host, doc, i, slot == 30, a),
-            27..=29 => {
+            28 | 31 => pod::property(host, doc, i, slot == 28, a),
+            27 | 30 => self.svg_attribute_property(host, doc, i, slot == 27, a),
+            29 | 32 | 33 => {
                 let name = property_name(host, a[0])?;
                 let name = name.as_str();
                 let id = match a.u32(1) {
@@ -314,14 +321,12 @@ impl Process {
                     1 if matches!(name, "id" | "href") => true,
                     _ => return Err(Error::INVALID_ARGUMENT),
                 };
-                if slot == 27 {
+                if slot == 29 {
                     let mut text = fonts::name(host, a[2])?;
                     if id && name == "href" {
                         text.insert(0, '#');
                     }
-                    doc.tree
-                        .borrow_mut()
-                        .set_presentation_attribute(i, name, &text)?;
+                    doc.edit(i, name, Some(&text))?;
                     return Ok(0);
                 }
                 let tree = doc.tree.borrow();
@@ -331,7 +336,7 @@ impl Process {
                 if id && name == "href" {
                     value = value.strip_prefix('#').ok_or(Error::INVALID_ARGUMENT)?;
                 }
-                if slot == 28 {
+                if slot == 32 {
                     fonts::string(host, a[2], a.u32(3), value)
                 } else {
                     memory::bytes(

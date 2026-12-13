@@ -241,13 +241,14 @@ impl Interface {
                         h(3),
                         h(3),
                         u(1), // 24..26 text
-                        h(4),
-                        h(5),
-                        h(4),
-                        h(5),
-                        h(5),
-                        h(3),
-                        h(4), // 27..33 string, POD, object
+                        // COM groups overloads in reverse declaration order.
+                        h(3), // 27 set object
+                        h(5), // 28 set POD
+                        h(4), // 29 set string
+                        h(4), // 30 get object
+                        h(5), // 31 get POD
+                        h(5), // 32 get string
+                        h(4), // 33 get string length
                     ]
                 }
             }

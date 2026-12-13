@@ -112,6 +112,7 @@ pub use layout::TextEffects;
 mod svg;
 pub(crate) use svg::pod as svg_pod;
 pub use svg::value::{Attribute as SvgAttribute, Paint as SvgPaint, PathData as SvgPathData};
+pub(crate) use svg::value::{MAX_DASHES as SVG_MAX_DASHES, MAX_ITEMS as SVG_MAX_ITEMS};
 pub use svg::{SvgDocument, SvgGlyphStyle};
 mod realization;
 pub use realization::GeometryRealization;

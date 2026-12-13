@@ -58,7 +58,7 @@ impl Renderer {
                 .device
                 .create_shader_module(wgpu::ShaderModuleDescriptor {
                     label: Some("Mesh child scan"),
-                    source: wgpu::ShaderSource::Wgsl(include_str!("mesh_children.wgsl").into()),
+                    source: wgpu::ShaderSource::Wgsl(super::grid::MESH_CHILDREN.into()),
                 });
             self.device
                 .create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
@@ -183,7 +183,7 @@ impl Renderer {
                 .device
                 .create_shader_module(wgpu::ShaderModuleDescriptor {
                     label: Some("Indirect count"),
-                    source: wgpu::ShaderSource::Wgsl(include_str!("indirect.wgsl").into()),
+                    source: wgpu::ShaderSource::Wgsl(super::grid::INDIRECT.into()),
                 });
             self.device
                 .create_compute_pipeline(&wgpu::ComputePipelineDescriptor {

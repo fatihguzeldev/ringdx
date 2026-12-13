@@ -14,11 +14,12 @@ fn assign(@builtin(local_invocation_index) lane: u32) {
     for (var base = 0u; base < parent_grid.w; base += 64u) {
         let parent = base + lane;
         let address = parent * window.x;
-        var dims = vec4u(0u);
+        var dims = vec3u(0u);
         if parent < parent_grid.w {
-            dims = parents[address];
+            dims = parents[address].xyz;
         }
-        ends[lane] = dims.w;
+        let count = mesh_group_count(dims);
+        ends[lane] = count;
         workgroupBarrier();
         for (var shift = 1u; shift < 64u; shift *= 2u) {
             let left = ends[lane - min(lane, shift)];
@@ -26,11 +27,11 @@ fn assign(@builtin(local_invocation_index) lane: u32) {
             ends[lane] += select(0u, left, lane >= shift);
             workgroupBarrier();
         }
-        let start = cursor + ends[lane] - dims.w;
+        let start = cursor + ends[lane] - count;
         cursor += ends[63];
         workgroupBarrier();
         let first = max(start, window.y);
-        let stop = min(start + dims.w, window.y + capacity);
+        let stop = min(start + count, window.y + capacity);
         for (var i = first; i < stop; i++) {
             let index = i - start;
             let row = index / dims.x;

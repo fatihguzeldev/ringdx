@@ -23,9 +23,8 @@ fn pack(@builtin(global_invocation_id) id: vec3u, @builtin(num_workgroups) group
         let y = source[window.source_word + 1u];
         let z = source[window.source_word + 2u];
         var total = 0u;
-        if window.first < counts[window.count_word] && max(max(x, y), z) <= 65535u &&
-           z != 0u && x * y <= (1u << 22u) / z {
-            total = x * y * z;
+        if window.first < counts[window.count_word] {
+            total = mesh_group_count(vec3u(x, y, z));
         }
         let first = record * window.mesh_capacity;
         let live = min(window.mesh_capacity, total - min(total, first));

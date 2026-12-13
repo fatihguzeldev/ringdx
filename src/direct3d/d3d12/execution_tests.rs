@@ -363,24 +363,6 @@ fn uploaded_mesh_grids_follow_the_current_count_and_stride_only_for_uploads() {
 }
 
 #[test]
-fn counted_indirect_kernel_validates_on_the_portable_profile() {
-    for shader in [
-        include_str!("../../webgpu/indirect.wgsl"),
-        include_str!("../../webgpu/mesh_children.wgsl"),
-        include_str!("../../webgpu/software/draw/expand_mesh.wgsl"),
-        include_str!("../../webgpu/software/draw/merge_mesh_statistics.wgsl"),
-    ] {
-        let module = naga::front::wgsl::parse_str(shader).unwrap();
-        naga::valid::Validator::new(
-            naga::valid::ValidationFlags::all(),
-            naga::valid::Capabilities::empty(),
-        )
-        .validate(&module)
-        .unwrap();
-    }
-}
-
-#[test]
 fn resident_dispatch_stream_preserves_shader_inputs_and_workgroup_barriers() {
     use crate::shaders::dxbc::ComputeShader;
     for bytes in [

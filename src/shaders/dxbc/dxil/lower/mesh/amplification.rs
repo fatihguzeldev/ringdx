@@ -209,8 +209,6 @@ impl Body {
                 uint(16 + self.sig.payload_bytes.next_multiple_of(16)),
             ],
         )?;
-        let xy = self.binary(2, [dims[0], dims[1]])?;
-        let n = self.binary(2, [xy, dims[2]])?;
         self.code.push(0x0100_18be);
         let lane = Value::Scalar {
             file: 36,
@@ -219,7 +217,7 @@ impl Body {
             float: false,
         };
         self.instruction(31, &[], &[lane])?;
-        for (i, v) in dims.into_iter().chain([n]).enumerate() {
+        for (i, v) in dims.into_iter().enumerate() {
             let address = self.binary(0, [base, uint(4 * i as u32)])?;
             self.mesh_store(0, address, v)?;
         }

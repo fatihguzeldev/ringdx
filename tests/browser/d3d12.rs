@@ -14,6 +14,7 @@ include!("d3d12_arrays.rs");
 include!("d3d12_preraster.rs");
 include!("d3d12_ordered.rs");
 include!("d3d12_buffer_target.rs");
+include!("d3d12_positions.rs");
 include!("d3d12_tiled.rs");
 include!("d3d12_volume.rs");
 
@@ -44,6 +45,7 @@ pub async fn run(renderer: &mut Renderer) -> Result<(), JsValue> {
         .await
         .map_err(stage("ordered views"))?;
     verify_buffer_target(renderer, &device).await?;
+    verify_sample_positions(renderer, &device).await?;
     verify_tiles(renderer, &device)
         .await
         .map_err(stage("reserved resources"))?;

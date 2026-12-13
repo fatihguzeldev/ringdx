@@ -3,7 +3,7 @@
 async fn verify_typeless_checkout(renderer: &mut Renderer) -> Result<(), JsValue> {
     use ringdx::direct3d11::abi::{Interface, Process};
     let before = renderer.statistics().readbacks;
-    let mut h = mapped_guest::Guest::new(&[], 256);
+    let mut h = mapped_guest::Guest::new(&[], 1024);
     let mut p = Process::new(Factory::new(vec![AdapterDesc::new(1113)]).map_err(js)?);
     p.bind_d3d12_device(&mut h, renderer, 0, 64).map_err(js)?;
     let dev = h.host.pointer(64).map_err(js)?;
@@ -40,10 +40,10 @@ async fn verify_typeless_checkout(renderer: &mut Renderer) -> Result<(), JsValue
     call!(bridge, 7, &[original, queue, 80, 64]);
     let texture = h.host.pointer(64).map_err(js)?;
     let alloc = create!(CommandAllocator12, 9, 0);
-    let list = create!(GraphicsCommandList12, 12, 0, 0, alloc, 0);
+    let list = create!(GraphicsCommandList12_1, 12, 0, 0, alloc, 0);
     h.host.words(160, &[3, 0, 0, 0, 0]);
     h.host
-        .words(192, &[1, 0, 0, 0, 256, 0, 1, 0x10001, 0, 1, 0, 1, 0, 0]);
+        .words(192, &[1, 0, 0, 0, 1024, 0, 1, 0x10001, 0, 1, 0, 1, 0, 0]);
     let readback = create!(Resource12, 27, 160, 0, 192, 0x400, 0);
     macro_rules! heap {
         ($kind:expr,$visible:expr) => {{
@@ -96,6 +96,29 @@ async fn verify_typeless_checkout(renderer: &mut Renderer) -> Result<(), JsValue
     call!(dev, 38, &[192, 0, 1, 0, 448, 0, 0, 0]);
     h.host.memory[480..488].copy_from_slice(&copied.to_le_bytes());
     call!(list, 16, &[432, 0, 0, 0, 480, 0]);
+    // A full resolve and a one-texel overwrite both select an explicit
+    // sRGB member of the typeless family, even across a later RTV rebind.
+    transition!(0x800, 0x1000);
+    h.host.words(228, &[4]);
+    let msaa = create!(Resource12, 27, 160, 0, 192, 4, 576);
+    h.host.words(288, &[29, 6, 0, 0, 0, 0]);
+    call!(dev, 20, &[msaa, 288, rtv]);
+    h.host
+        .words(384, &[0.2158605f32, 0.05126946, 1., 0.].map(f32::to_bits));
+    call!(list, 48, &[rtv, 384, 0, 0]);
+    h.host.memory[344..352].copy_from_slice(&msaa.to_le_bytes());
+    transition!(4, 0x2000);
+    call!(list, 19, &[copied, 0, msaa, 0, 29]);
+    transition!(0x2000, 4);
+    h.host.words(384, &[0f32, 1., 0., 1.].map(f32::to_bits));
+    call!(list, 48, &[rtv, 384, 0, 0]);
+    transition!(4, 0x2000);
+    h.host.words(384, &[0, 0, 1, 1]);
+    call!(list, 64, &[copied, 0, 1, 0, msaa, 0, 384, 29, 3]);
+    h.host.memory[344..352].copy_from_slice(&copied.to_le_bytes());
+    transition!(0x1000, 0x800);
+    h.host.words(448, &[512]);
+    call!(list, 16, &[432, 0, 0, 0, 480, 0]);
     call!(list, 9, &[]);
     h.host.memory[544..552].copy_from_slice(&list.to_le_bytes());
     call!(queue, 10, &[1, 544]);
@@ -107,6 +130,12 @@ async fn verify_typeless_checkout(renderer: &mut Renderer) -> Result<(), JsValue
         return Err(js(format!(
             "Typeless RTV and UAV bytes {:?}",
             &h.bytes()[..8]
+        )));
+    }
+    if h.bytes()[512..520] != [128, 64, 255, 0, 0, 255, 0, 255] {
+        return Err(js(format!(
+            "Typeless MSAA resolve bytes {:?}",
+            &h.bytes()[512..520]
         )));
     }
     call!(readback, 9, &[0, 0]);

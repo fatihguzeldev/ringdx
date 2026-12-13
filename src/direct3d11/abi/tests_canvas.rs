@@ -1905,36 +1905,47 @@ impl crate::direct2d::CommandSink for Sink<'_> {
     }
 }
 
+fn drawable(width: PointerWidth) -> (Guest, Process, OverlayBackend, u64, u64) {
+    let mut h = Guest::new(width);
+    let mut gpu = OverlayBackend::default();
+    let factory = factory();
+    let mut p = Process::new(factory.clone());
+    let out = h.base + 64;
+    let device = Device::new(factory.enum_adapter(0).unwrap(), &gpu);
+    p.output(&mut h, out, Object::Device(device), Interface::DxgiDevice)
+        .unwrap();
+    let dxgi = memory::pointer(&h, out).unwrap();
+    let create = frame(&mut h, 512, &[dxgi, 0, out], None);
+    ready(p.invoke_export(&mut h, &mut gpu, Export::D2D1CreateDevice, create)).unwrap();
+    let device = memory::pointer(&h, out).unwrap();
+    macro_rules! call {
+        ($o:expr,$s:expr,$a:expr) => {
+            ready(p.invoke(&mut h, &mut gpu, $o, $s, $a))
+        };
+    }
+    call!(device, 4, &[0, out]).unwrap();
+    let ctx = memory::pointer(&h, out).unwrap();
+    let props = h.store(
+        192,
+        [87u32, 1, 0, 0, 1, 0, 0, 0]
+            .map(u32::to_le_bytes)
+            .as_flattened(),
+    );
+    call!(ctx, 57, &[16 | 12u64 << 32, 0, 0, props, out]).unwrap();
+    let bitmap = memory::pointer(&h, out).unwrap();
+    (h, p, gpu, ctx, bitmap)
+}
+
 #[test]
 fn command_list_stream_is_scoped_and_replay_uses_the_frozen_brush() {
     for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
-        let mut h = Guest::new(width);
-        let mut gpu = OverlayBackend::default();
-        let factory = factory();
-        let mut p = Process::new(factory.clone());
+        let (mut h, mut p, mut gpu, ctx, bitmap) = drawable(width);
         let out = h.base + 64;
-        let device = Device::new(factory.enum_adapter(0).unwrap(), &gpu);
-        p.output(&mut h, out, Object::Device(device), Interface::DxgiDevice)
-            .unwrap();
-        let dxgi = memory::pointer(&h, out).unwrap();
-        let create = frame(&mut h, 512, &[dxgi, 0, out], None);
-        ready(p.invoke_export(&mut h, &mut gpu, Export::D2D1CreateDevice, create)).unwrap();
-        let device = memory::pointer(&h, out).unwrap();
         macro_rules! call {
             ($o:expr,$s:expr,$a:expr) => {
                 ready(p.invoke(&mut h, &mut gpu, $o, $s, $a))
             };
         }
-        call!(device, 4, &[0, out]).unwrap();
-        let ctx = memory::pointer(&h, out).unwrap();
-        let props = h.store(
-            192,
-            [87u32, 1, 0, 0, 1, 0, 0, 0]
-                .map(u32::to_le_bytes)
-                .as_flattened(),
-        );
-        call!(ctx, 57, &[16 | 12u64 << 32, 0, 0, props, out]).unwrap();
-        let bitmap = memory::pointer(&h, out).unwrap();
         call!(ctx, 67, &[out]).unwrap();
         let list = memory::pointer(&h, out).unwrap();
         let wrong: Error = crate::direct2d::Error::WRONG_STATE.into();
@@ -1981,5 +1992,77 @@ fn command_list_stream_is_scoped_and_replay_uses_the_frozen_brush() {
             call!(ctx, 49, &[0, 0]),
             Err(crate::direct2d::Error::INVALID_TARGET.into())
         );
+    }
+}
+
+#[test]
+fn both_layer_revisions_read_aligned_masks_and_report_deferred_errors() {
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let (mut h, mut p, mut gpu, ctx, bitmap) = drawable(width);
+        let out = h.base + 64;
+        macro_rules! call {
+            ($o:expr,$s:expr,$a:expr) => {
+                ready(p.invoke(&mut h, &mut gpu, $o, $s, $a))
+            };
+        }
+
+        call!(ctx, 74, &[bitmap]).unwrap();
+        call!(ctx, 13, &[0, out]).unwrap();
+        let layer = memory::pointer(&h, out).unwrap();
+        call!(layer, 3, &[out]).unwrap();
+        let factory = memory::pointer(&h, out).unwrap();
+        let rect = h.store(224, [1f32, 1., 6., 8.].map(f32::to_le_bytes).as_flattened());
+        call!(factory, 5, &[rect, out]).unwrap();
+        let geometry = memory::pointer(&h, out).unwrap();
+        let color = h.store(
+            248,
+            [1f32, 1., 0., 0.5].map(f32::to_le_bytes).as_flattened(),
+        );
+        call!(ctx, 8, &[color, 0, out]).unwrap();
+        let brush = memory::pointer(&h, out).unwrap();
+        let n = memory::pointer_bytes(&h);
+        let params = h.store(
+            320,
+            [0f32, 0., 16., 12.].map(f32::to_le_bytes).as_flattened(),
+        );
+        h.store(336, &geometry.to_le_bytes()[..n]);
+        h.store(336 + n, &1u32.to_le_bytes());
+        h.store(
+            340 + n,
+            [1f32, 0., 0., 1., 2., 3., 0.5]
+                .map(f32::to_le_bytes)
+                .as_flattened(),
+        );
+        h.store(368 + n, &brush.to_le_bytes()[..n]);
+        h.store(368 + n * 2, &0u32.to_le_bytes());
+        call!(ctx, 48, &[]).unwrap();
+        for (slot, handle) in [(40, layer), (86, 0)] {
+            call!(ctx, slot, &[params, handle]).unwrap();
+            call!(ctx, 47, &[color]).unwrap();
+            call!(ctx, 41, &[]).unwrap();
+        }
+        call!(ctx, 49, &[0, 0]).unwrap();
+        assert_eq!(gpu.0.len(), 6);
+        for q in [&gpu.0[2], &gpu.0[5]] {
+            assert_eq!(q.bounds, [3., 4., 8., 11.]);
+            assert_eq!(q.params[2], 65.);
+            assert_eq!(q.color, [0.25; 4]);
+        }
+        call!(layer, 4, &[out]).unwrap();
+        assert_eq!(
+            memory::read::<8>(&h, out).unwrap().as_slice(),
+            [5f32, 7.].map(f32::to_le_bytes).as_flattened()
+        );
+        call!(ctx, 48, &[]).unwrap();
+        call!(ctx, 38, &[13, 17]).unwrap();
+        call!(ctx, 40, &[params, layer]).unwrap();
+        call!(ctx, 86, &[params, layer]).unwrap();
+        call!(ctx, 38, &[1, 1]).unwrap();
+        assert_eq!(
+            call!(ctx, 49, &[out, out + 8]),
+            Err(crate::direct2d::Error::LAYER_ALREADY_IN_USE.into())
+        );
+        assert_eq!(u64::from_le_bytes(memory::read(&h, out).unwrap()), 13);
+        assert_eq!(u64::from_le_bytes(memory::read(&h, out + 8).unwrap()), 17);
     }
 }

@@ -114,6 +114,7 @@ impl Canvas {
     pub(super) fn factory(&self) -> Result<&Rc<Self>> {
         match self {
             Self::DrawingDevice { factory, .. }
+            | Self::Layer { factory, .. }
             | Self::Commands { factory, .. }
             | Self::Bitmap { factory, .. }
             | Self::Stops { factory, .. }
@@ -289,6 +290,9 @@ impl Process {
             return self.canvas_reference(host, a[0], &factory);
         }
         match value.as_ref() {
+            Canvas::Layer { layer, .. } if slot == 4 => {
+                structure(host, a[0], layer.size().map(f32::to_bits))
+            }
             Canvas::Commands { list, .. } => {
                 match slot {
                     4 => {
@@ -522,6 +526,51 @@ fn tags(host: &mut impl Host, a: Arguments<'_>, tags: [u64; 2]) -> Result<u64> {
 }
 
 impl Process {
+    fn push_layer(
+        &self,
+        host: &impl Host,
+        ctx: &mut d2::RenderTarget,
+        a: Arguments<'_>,
+    ) -> Result<u64> {
+        // Both parameter revisions have the same layout up to the options.
+        let ptr = memory::pointer_bytes(host);
+        let options = 48 + 2 * ptr;
+        let mut bytes = [0; 68];
+        memory::span(host, a[0], options + 4)?;
+        host.read(a[0], &mut bytes[..options + 4])?;
+        let float = |i| f32::from_bits(memory::at_u32(&bytes, i));
+        let geometry = memory::at_pointer(host, &bytes, 16);
+        let brush = memory::at_pointer(host, &bytes, 48 + ptr);
+        if memory::at_u32(&bytes, options) != 0 {
+            ctx.fail(d2::Error::UNSUPPORTED);
+            return Ok(0);
+        }
+        let Ok(mask_antialias) = antialias(memory::at_u32(&bytes, 16 + ptr)) else {
+            ctx.fail(d2::Error::INVALID_ARGUMENT);
+            return Ok(0);
+        };
+        let params = d2::LayerParameters {
+            bounds: std::array::from_fn(|i| float(i * 4)),
+            geometry: (geometry != 0)
+                .then(|| self.geometry(host, geometry))
+                .transpose()?,
+            mask_antialias,
+            mask_transform: Matrix(std::array::from_fn(|i| float(20 + ptr + i * 4))),
+            opacity: float(44 + ptr),
+            opacity_brush: (brush != 0).then(|| self.brush(host, brush)).transpose()?,
+        };
+        let object = (a[1] != 0)
+            .then(|| self.canvas_value(host, a[1], I::D2dLayer))
+            .transpose()?;
+        let layer = match object.as_deref() {
+            Some(Canvas::Layer { layer, .. }) => Some(layer),
+            Some(_) => return Err(Error::INVALID_ARGUMENT),
+            None => None,
+        };
+        ctx.push_layer_with(&params, layer);
+        Ok(0)
+    }
+
     fn target_call(
         &mut self,
         host: &mut impl Host,
@@ -580,6 +629,17 @@ impl Process {
                 );
             }
             9..=11 => return self.create_gradient(host, target, slot, a),
+            13 => {
+                let size = (a[0] != 0).then(|| floats(host, a[0])).transpose()?;
+                return self.canvas_output(
+                    host,
+                    a[1],
+                    Canvas::Layer {
+                        factory: target.device.factory()?.clone(),
+                        layer: ctx.device().create_layer(size)?,
+                    },
+                );
+            }
             15 => ctx.draw_line(
                 point(a[0]),
                 point(a[1]),
@@ -743,6 +803,8 @@ impl Process {
             }
             38 => ctx.set_tags([a[0], a[1]]),
             39 => return tags(host, a, ctx.state().tags),
+            40 | 86 => return self.push_layer(host, ctx, a),
+            41 => ctx.pop_layer(),
             42 | 49 => {
                 for address in [a[0], a[1]] {
                     if address != 0 {

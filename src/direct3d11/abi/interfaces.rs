@@ -66,6 +66,7 @@ interfaces! {
     D2dResource = ("ID2D1Resource", 0x2cd90691_12e2_11dc_9fed_001143a055f9, 4, Unknown),
     D2dFactory = ("ID2D1Factory", 0x06152247_6f50_465a_9245_118bfd3b6007, 17, Unknown),
     D2dFactory1 = ("ID2D1Factory1", 0xbb12d362_daee_4b9a_aa1d_14ba401cfa1f, 27, D2dFactory),
+    D2dLayer = ("ID2D1Layer", 0x2cd9069b_12e2_11dc_9fed_001143a055f9, 5, D2dResource),
     D2dCommandList = ("ID2D1CommandList", 0xb4f34a19_2383_4d76_94f6_ec343657c3dc, 6, D2dImage),
     D2dImage = ("ID2D1Image", 0x65019f75_8da2_497c_b32c_dfa34e48ede6, 4, D2dResource),
     D2dBitmap = ("ID2D1Bitmap", 0xa2296057_ea42_4099_983b_539fb6505426, 11, D2dImage),

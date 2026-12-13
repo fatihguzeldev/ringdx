@@ -9,6 +9,11 @@ pub(super) enum Value {
         external: bool,
     },
     Constant(u32, bool),
+    Int64(u64),
+    Wide {
+        lo: u32,
+        hi: u32,
+    },
     Undef,
     Other,
     Scalar {
@@ -147,6 +152,7 @@ impl Values {
                         .get(usize::try_from(*t).map_err(|_| bad())?)
                         .ok_or_else(bad)?
                 }
+                (11, 2, []) if ty == (7, 64) => values.push(Value::Int64(0)),
                 (11, 2, []) => values.push(Value::Constant(0, ty.0 == 3)),
                 (11, 3, []) => values.push(Value::Undef),
                 (11, 4, [n]) if ty.0 == 7 => {
@@ -162,10 +168,10 @@ impl Values {
                     // Constants carry the bit pattern of the declared LLVM integer.
                     // In particular i1 true is encoded as sign-rotated -1.
                     let v = v & (u64::MAX >> (64 - ty.1));
-                    values.push(if v <= u32::MAX as u64 || v >= i32::MIN as u64 {
-                        Value::Constant(v as u32, false)
+                    values.push(if ty.1 == 64 {
+                        Value::Int64(v)
                     } else {
-                        Value::Other
+                        Value::Constant(v as u32, false)
                     });
                 }
                 (11, 6, [bits]) if ty.0 == 3 => values.push(Value::Constant(
@@ -190,6 +196,9 @@ impl Values {
             names,
             values,
         })
+    }
+    pub fn is_i64(&self, ty: u64) -> bool {
+        usize::try_from(ty).ok().and_then(|n| self.types.get(n)) == Some(&(7, 64))
     }
     pub fn scalar_float(&self, ty: u64, at: usize) -> Result<bool> {
         match self

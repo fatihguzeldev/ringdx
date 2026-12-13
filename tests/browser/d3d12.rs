@@ -238,6 +238,21 @@ async fn verify_dxil_control_flow(
     for v in input.chunks_exact(4) {
         expected.extend([v[3], v[1], v[3], v[1]]);
     }
+    for i in 0..4 {
+        let x = (u64::from(input[i]) << 32) | u64::from(!input[i + 4]);
+        let offset = i64::from(input[i]) - 10;
+        let y = x
+            .wrapping_add_signed(offset)
+            .wrapping_mul(0x1234_5678_abcd_ef01);
+        let shift = (input[i] * 7 + 8 + i as u32 * 32) & 63;
+        let z = (y >> shift) ^ (x << shift) ^ ((y as i64) >> shift) as u64;
+        let r = if (y as i64) < offset {
+            z.wrapping_sub(x)
+        } else {
+            z.wrapping_add(x)
+        };
+        expected.extend([r as u32, (r >> 32) as u32]);
+    }
     let (scalars, texture) = bytes.split_at(512);
     let typed = std::array::from_fn::<_, 8, _>(|i| input[i] + i as u32);
     if &scalars[..expected.len() * 4] != bytemuck::cast_slice::<u32, u8>(&expected)
@@ -280,6 +295,7 @@ async fn dispatch_dxil_control_flow(
         include_bytes!("../support/dxil/vector.cs.dxil"),
         include_bytes!("../support/dxil/pairs.cs.dxil"),
         include_bytes!("../support/dxil/swizzle.cs.dxil"),
+        include_bytes!("../support/dxil/wide.cs.dxil"),
     ]
     .into_iter()
     .enumerate()

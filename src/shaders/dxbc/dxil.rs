@@ -136,6 +136,7 @@ mod tests {
             fixture!("math.cs"),
             fixture!("bits.cs"),
             fixture!("division.cs"),
+            fixture!("wide.cs"),
             fixture!("atomic.cs"),
             fixture!("vector.cs"),
             fixture!("pairs.cs"),

@@ -4,6 +4,7 @@
 mod buffers;
 mod flow;
 mod math;
+mod wide;
 use super::{
     Result, ShaderError, Value,
     bitcode::Record,
@@ -474,6 +475,9 @@ impl Body {
         match (r.code, r.args.as_slice()) {
             (2, &[lhs, rhs, op, ..]) => {
                 let args = [get(lhs)?, get(rhs)?];
+                if args[0].is_wide() {
+                    return self.binary64(op, args[0], args[1]).map(Some);
+                }
                 let float = args[0].float(at)?;
                 if float != args[1].float(at)? {
                     return Err(invalid(at));
@@ -514,7 +518,13 @@ impl Body {
             }
             (3, &[src, ty, kind]) => {
                 let src = get(src)?;
+                if values.is_i64(ty) && matches!(kind, 1 | 2) {
+                    return self.extend(src, kind == 2).map(Some);
+                }
                 let float = values.scalar_float(ty, at)?;
+                if kind == 0 && !float && src.is_wide() {
+                    return Ok(Some(src.halves(at)?[0]));
+                }
                 let op = match (kind, src.float(at)?, float) {
                     (3, true, false) => 28,
                     (4, true, false) => 27,
@@ -527,6 +537,9 @@ impl Body {
             }
             (28, &[lhs, rhs, predicate, ..]) => {
                 let mut pair = [get(lhs)?, get(rhs)?];
+                if pair[0].is_wide() {
+                    return self.compare64(predicate, pair[0], pair[1]).map(Some);
+                }
                 let float = pair[0].float(at)?;
                 if float != pair[1].float(at)? {
                     return Err(invalid(at));
@@ -553,6 +566,9 @@ impl Body {
             }
             (29, &[yes, no, condition]) => {
                 let args = [get(condition)?, get(yes)?, get(no)?];
+                if args[1].is_wide() {
+                    return self.select64(args[0], args[1], args[2]).map(Some);
+                }
                 let float = args[1].float(at)?;
                 if args[0].float(at)? || args[2].float(at)? != float {
                     return Err(invalid(at));

@@ -164,10 +164,26 @@ fn mesh_stream_records_dispatch_through_both_native_guest_frames() {
                 .collect::<Vec<_>>(),
         );
         let buffer = create!(27, &[heap, 0, resource, 0x200, 0, buffer_iid, out]);
+        h.store(384, &10u32.to_le_bytes());
+        h.store(352, &12u32.to_le_bytes());
+        let dispatch_mesh = create!(41, &[signature_desc, 0, signature_iid, out]);
+        let indirect = create!(12, &[0, 0, allocator, pipeline, list_iid, out]);
+        ready(p.invoke(&mut h, &mut Backend, indirect, 30, &[root])).unwrap();
+        ready(p.invoke(
+            &mut h,
+            &mut Backend,
+            indirect,
+            59,
+            &[dispatch_mesh, 1, buffer, 4, buffer, 0],
+        ))
+        .unwrap();
+        ready(p.invoke(&mut h, &mut Backend, indirect, 9, &[])).unwrap();
+
         for (slot, args) in [
             (12, &[3, 1, 0, 0][..]),
             (13, &[3, 1, 0, 0, 0]),
             (59, &[signature, 1, buffer, 0, 0, 0]),
+            (59, &[dispatch_mesh, 1, buffer, 8, 0, 0]),
             (79, &[65536, 0, 1]),
             (79, &[4096, 1025, 1]),
         ] {

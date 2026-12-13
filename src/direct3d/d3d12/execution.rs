@@ -195,6 +195,12 @@ impl Command {
                     return Err(Error::UNSUPPORTED);
                 }
                 match cmd.operation {
+                    IndirectOperation::DispatchMesh => bindings.graphics.validate_indirect_mesh(
+                        states,
+                        renderer,
+                        cmd.max == 0,
+                        &bindings.queries,
+                    ),
                     IndirectOperation::Dispatch => {
                         let compute = bindings.compute()?;
                         if let Some(span) = cmd.counted().filter(|s| s.records > 1) {
@@ -306,41 +312,47 @@ impl Command {
             Self::Query(operation) => operation.encode(renderer, &mut bindings.queries, deliver)?,
             // Each WebGPU dispatch is a separate storage usage scope.
             Self::Barrier(..) | Self::UavBarrier(_) | Self::Alias(..) => {}
-            Self::Indirect(cmd) => {
-                if let Some(span) = cmd.counted().filter(|s| s.records > 1) {
-                    match cmd.operation {
-                        IndirectOperation::Dispatch => bindings.compute()?.dispatch_stream(
-                            renderer,
-                            span,
-                            &bindings.queries,
-                        )?,
-                        IndirectOperation::Draw | IndirectOperation::DrawIndexed => {
-                            bindings.graphics.indirect(
+            Self::Indirect(cmd) => match cmd.operation {
+                IndirectOperation::DispatchMesh => {
+                    bindings
+                        .graphics
+                        .indirect_mesh(renderer, cmd, &bindings.queries)?
+                }
+                IndirectOperation::Dispatch => {
+                    let compute = bindings.compute()?;
+                    if let Some(span) = cmd.counted().filter(|s| s.records > 1) {
+                        compute.dispatch_stream(renderer, span, &bindings.queries)?;
+                    } else {
+                        cmd.encode(renderer, |renderer, buffer, offset| {
+                            compute.dispatch(
                                 renderer,
-                                cmd.operation == IndirectOperation::DrawIndexed,
-                                IndirectDraw::Stream(span),
+                                DispatchGroups::Indirect { buffer, offset },
                                 &bindings.queries,
-                            )?
-                        }
+                            )
+                        })?;
                     }
-                } else {
-                    cmd.encode(renderer, |renderer, buffer, offset| match cmd.operation {
-                        IndirectOperation::Draw | IndirectOperation::DrawIndexed => {
+                }
+                IndirectOperation::Draw | IndirectOperation::DrawIndexed => {
+                    let indexed = cmd.operation == IndirectOperation::DrawIndexed;
+                    if let Some(span) = cmd.counted().filter(|s| s.records > 1) {
+                        bindings.graphics.indirect(
+                            renderer,
+                            indexed,
+                            IndirectDraw::Stream(span),
+                            &bindings.queries,
+                        )?;
+                    } else {
+                        cmd.encode(renderer, |renderer, buffer, offset| {
                             bindings.graphics.indirect(
                                 renderer,
-                                cmd.operation == IndirectOperation::DrawIndexed,
+                                indexed,
                                 IndirectDraw::Packet(buffer, offset),
                                 &bindings.queries,
                             )
-                        }
-                        IndirectOperation::Dispatch => bindings.compute()?.dispatch(
-                            renderer,
-                            DispatchGroups::Indirect { buffer, offset },
-                            &bindings.queries,
-                        ),
-                    })?
+                        })?;
+                    }
                 }
-            }
+            },
             Self::Draw(args) => {
                 bindings
                     .graphics

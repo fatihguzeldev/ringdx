@@ -1,6 +1,8 @@
-//! A direct mesh dispatch writes ordinary indexed indirect records. The
+//! A mesh dispatch writes ordinary indexed indirect records. The
 //! guest IA bindings stay untouched across the internal compute and draw.
 use super::*;
+
+mod indirect;
 
 pub(super) struct Producer {
     pub parent: Option<dxbc::Amplification>,

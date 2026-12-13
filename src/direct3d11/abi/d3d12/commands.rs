@@ -110,6 +110,7 @@ impl Process {
                     0 => IndirectOperation::Draw,
                     1 => IndirectOperation::DrawIndexed,
                     2 => IndirectOperation::Dispatch,
+                    10 => IndirectOperation::DispatchMesh,
                     _ => return Err(Error::UNSUPPORTED),
                 };
                 let signature = d.create_command_signature(
@@ -290,7 +291,8 @@ impl Process {
                 } else {
                     Some((self.buffer12(h, a[4])?, narrow(a[5])?))
                 };
-                if state.mesh_stage() {
+                if state.mesh_stage() != (sig.value.operation() == IndirectOperation::DispatchMesh)
+                {
                     list.defer_error(api::Error::INVALID_ARGUMENT);
                 } else if let Err(error) =
                     state.bind(list, sig.value.operation() != IndirectOperation::Dispatch)

@@ -7,6 +7,7 @@ use crate::graphics::{CountedIndirect, Renderer, modern::BufferMemory};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum IndirectOperation {
     Dispatch,
+    DispatchMesh,
     Draw,
     DrawIndexed,
 }
@@ -14,7 +15,7 @@ pub enum IndirectOperation {
 impl IndirectOperation {
     fn width(self) -> u32 {
         match self {
-            Self::Dispatch => 12,
+            Self::Dispatch | Self::DispatchMesh => 12,
             Self::Draw => 16,
             Self::DrawIndexed => 20,
         }
@@ -23,7 +24,9 @@ impl IndirectOperation {
     fn supports(self, kind: QueueType) -> bool {
         match self {
             Self::Dispatch => matches!(kind, QueueType::Compute | QueueType::Direct),
-            Self::Draw | Self::DrawIndexed => matches!(kind, QueueType::Direct | QueueType::Bundle),
+            Self::Draw | Self::DrawIndexed | Self::DispatchMesh => {
+                matches!(kind, QueueType::Direct | QueueType::Bundle)
+            }
         }
     }
 }
@@ -63,7 +66,7 @@ impl Device {
 pub(super) struct Indirect {
     pub operation: IndirectOperation,
     stride: u32,
-    max: u32,
+    pub(super) max: u32,
     args: Buffer,
     offset: u32,
     count: Option<(Buffer, u32)>,
@@ -129,16 +132,24 @@ impl Indirect {
 
     pub(super) fn counted(&self) -> Option<CountedIndirect<'_>> {
         let (counter, offset) = self.count.as_ref()?;
-        (self.max != 0).then_some(CountedIndirect {
+        (self.max != 0).then(|| self.span(counter.memory(), *offset))
+    }
+
+    pub(super) fn span<'a>(
+        &'a self,
+        count: &'a BufferMemory,
+        count_offset: u32,
+    ) -> CountedIndirect<'a> {
+        CountedIndirect {
             source: self.args.memory(),
             offset: self.offset,
             stride: self.stride,
-            count: counter.memory(),
-            count_offset: *offset,
+            count,
+            count_offset,
             first: 0,
             records: self.max,
             width: self.operation.width(),
-        })
+        }
     }
 
     pub(super) fn encode<R: Renderer>(

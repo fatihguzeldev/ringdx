@@ -6,6 +6,18 @@ use crate::direct3d::d3d12::{indirect::Indirect, queries::Active};
 
 const RECORD_BYTES: u32 = 32;
 
+fn grid_size(grid: [u32; 3]) -> u32 {
+    if valid_grid(grid) {
+        grid.into_iter().product()
+    } else {
+        0
+    }
+}
+
+fn record_windows(grid: Option<[u32; 3]>, capacity: u32) -> u32 {
+    grid.map_or(GROUP_LIMIT, grid_size).div_ceil(capacity)
+}
+
 impl GraphicsPipeline {
     fn indirect_shape(
         &self,
@@ -80,19 +92,13 @@ impl<'a> Graphics<'a> {
             // Stop at the first unproved word. A fully known copy can use
             // scratch sized for its largest record instead of the profile limit.
             let groups = (0..records).try_fold(0, |max, i| {
-                let grid = cmd.known_mesh_grid(i)?;
-                Some(if valid_grid(grid) {
-                    max.max(grid.into_iter().product())
-                } else {
-                    max
-                })
+                Some(max.max(grid_size(cmd.known_mesh_grid(i)?)))
             })?;
             let mut bounds = mesh.upload_bounds();
             bounds.groups = groups;
             Some(bounds)
         });
-        let max_groups = bounds.as_ref().map_or(GROUP_LIMIT, |b| b.groups);
-        if max_groups == 0 {
+        if bounds.as_ref().is_some_and(|b| b.groups == 0) {
             return Ok(());
         }
         let shape = pipeline.indirect_shape(renderer, bounds)?;
@@ -102,22 +108,21 @@ impl<'a> Graphics<'a> {
         let implicit = BufferMemory::new(cmd.max.to_le_bytes().into());
         let stream = cmd.counted().unwrap_or_else(|| cmd.span(&implicit, 0));
         for first in 0..records {
-            let total = if let Some(grids) = grids.as_mut() {
-                let grid = grids.next().ok_or(Error::INVALID_ARGUMENT)?;
-                if !valid_grid(grid) || grid.contains(&0) {
-                    continue;
-                }
-                grid.into_iter().product::<u32>()
-            } else {
-                max_groups
-            };
+            // Scratch covers the largest record, but a copied grid may need
+            // fewer windows even when another record is completely opaque.
+            let grid = grids.as_mut().and_then(Iterator::next);
+            #[cfg(any(test, target_arch = "wasm32"))]
+            let grid = grid.or_else(|| cmd.known_mesh_grid(first));
+            let windows = record_windows(grid, capacity);
+            if windows == 0 {
+                continue;
+            }
             let record = CountedIndirect {
                 offset: stream.offset + first * stream.stride,
                 first,
                 records: 1,
                 ..stream
             };
-            let windows = total.div_ceil(capacity);
             let plan = renderer.plan_indirect_mesh(record, capacity, windows)?;
             for window in 0..windows {
                 renderer.copy_modern_buffer(
@@ -140,5 +145,26 @@ impl<'a> Graphics<'a> {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn one_unknown_mesh_record_does_not_expand_its_neighbors() {
+        let records = [
+            Some([2, 3, 4]),
+            None,
+            Some([0, 5, 4]),
+            Some([65536, 1, 1]),
+            Some([65535, 65, 1]),
+            Some([65, 1, 1]),
+        ];
+        assert_eq!(
+            records.map(|g| record_windows(g, 64)),
+            [1, 65536, 0, 0, 0, 2]
+        );
     }
 }

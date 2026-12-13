@@ -228,7 +228,7 @@ async fn record_typeless_checkout(renderer: &mut Renderer) -> Result<Checkout, J
     let compute = create!(PipelineState12, 11, 768);
     h.host.words(160, &[1, 0, 0, 0, 0]);
     h.host
-        .words(192, &[1, 0, 0, 0, 64, 0, 1, 0x10001, 0, 1, 0, 1, 4, 0]);
+        .words(192, &[1, 0, 0, 0, 128, 0, 1, 0x10001, 0, 1, 0, 1, 4, 0]);
     let samples = create!(Resource12, 27, 160, 0, 192, 8, 0);
     let address = call!(samples, 11, &[]);
     let step = call!(dev, 15, &[0]);
@@ -258,7 +258,7 @@ async fn record_typeless_checkout(renderer: &mut Renderer) -> Result<Checkout, J
     call!(list, 14, &[1, 1, 1]);
     h.host.memory[344..352].copy_from_slice(&samples.to_le_bytes());
     transition!(8, 0x800);
-    call!(list, 15, &[readback, 256, samples, 0, 64]);
+    call!(list, 15, &[readback, 256, samples, 0, 128]);
     call!(list, 9, &[]);
     h.host.memory[544..552].copy_from_slice(&list.to_le_bytes());
     Ok(Checkout {
@@ -313,6 +313,21 @@ async fn verify_typeless_checkout(renderer: &mut Renderer) -> Result<(), JsValue
         if h.bytes()[at..at + 16] != bytemuck::cast_slice::<f32, u8>(&[value, value, 3., 4.])[..] {
             return Err(js(format!(
                 "DXIL sample {i} returned {:?}",
+                &h.bytes()[at..at + 16]
+            )));
+        }
+    }
+    // Standard 4x positions in sixteenths of a pixel. The first texture
+    // leaves its sample count unspecified in HLSL.
+    for (i, [x, y]) in [[-2f32, -6.], [6., -2.], [-6., 2.], [2., 6.]]
+        .into_iter()
+        .enumerate()
+    {
+        let at = 320 + i * 16;
+        let expected = [x, y, x, y].map(|v| v / 16.);
+        if h.bytes()[at..at + 16] != bytemuck::cast_slice::<f32, u8>(&expected)[..] {
+            return Err(js(format!(
+                "DXIL position {i} returned {:?}",
                 &h.bytes()[at..at + 16]
             )));
         }

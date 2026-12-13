@@ -417,6 +417,22 @@ impl Body {
             (71, "checkAccessFullyMapped.i32", &[value]) if !value.float(at)? => {
                 self.scalar(234, args, false)?
             }
+            (75, "texture2DMSGetSamplePosition", &[Handle { class: 0, index }, sample])
+                if self.texture(0, index)?.is_multisampled() && !sample.float(at)? =>
+            {
+                let dst = self.temp()?;
+                self.packet(110, |words| {
+                    words.extend([0x0010_0032, dst]);
+                    index.emit(words, 0x0020_7e46);
+                    sample.source(words, at)
+                })?;
+                Vector {
+                    status: None,
+                    index: dst,
+                    mask: 3,
+                    float: true,
+                }
+            }
             (
                 66,
                 "textureLoad.i32" | "textureLoad.f32",

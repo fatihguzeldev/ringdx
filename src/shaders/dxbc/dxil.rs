@@ -296,7 +296,7 @@ mod tests {
         assert_eq!(
             shapes,
             [
-                Some((TextureDimension::D2Ms, 4)),
+                Some((TextureDimension::D2Ms, 0)),
                 Some((TextureDimension::D2MsArray, 4))
             ]
         );

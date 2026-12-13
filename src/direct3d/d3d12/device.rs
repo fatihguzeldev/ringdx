@@ -27,6 +27,7 @@ struct State {
     registry: Weak<Registry>,
     next_address: Cell<u64>,
     addresses: AddressSpace,
+    static_samplers: super::root::StaticSamplers,
     device: dxgi::Device,
     caps: Capabilities,
 }
@@ -145,6 +146,7 @@ impl Devices {
             registry: Rc::downgrade(&self.0),
             next_address: Cell::new(65536),
             addresses: AddressSpace::default(),
+            static_samplers: Default::default(),
             device,
             caps,
         });
@@ -167,6 +169,10 @@ impl Device {
     pub fn qualification(&self) -> &super::Qualification {
         &self.0.caps.qualification
     }
+    pub(super) fn static_samplers(&self) -> &super::root::StaticSamplers {
+        &self.0.static_samplers
+    }
+
     pub(super) fn capabilities(&self) -> &Capabilities {
         &self.0.caps
     }

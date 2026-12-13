@@ -44,7 +44,7 @@ impl Process {
             if a.u32(0) > 1 {
                 return Err(Error::INVALID_ARGUMENT);
             }
-            let root = Signature::parse(&bytecode(h, a[1], a[2])?)?;
+            let root = Signature::parse(&d, &bytecode(h, a[1], a[2])?)?;
             return self.publish12(h, a[3], a[4], Object::Root(Child::new(d, root)));
         }
         let width = memory::pointer_bytes(h);
@@ -58,7 +58,7 @@ impl Process {
         }
         let code = bytecode(h, field(1), field(2))?;
         let root = if field(0) == 0 {
-            Signature::parse(&code)?
+            Signature::parse(&d, &code)?
         } else {
             self.root12(h, &d, field(0))?
         };

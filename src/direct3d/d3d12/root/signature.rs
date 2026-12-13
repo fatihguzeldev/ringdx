@@ -115,7 +115,12 @@ impl<'a> Decoder<'a> {
 }
 
 impl Signature {
+    #[cfg(test)]
     pub(super) fn decode(part: &[u8]) -> Result<Self> {
+        Self::decode_with(&super::StaticSamplers::default(), part)
+    }
+
+    pub(super) fn decode_with(pool: &super::StaticSamplers, part: &[u8]) -> Result<Self> {
         let mut decoder = Decoder {
             part,
             spans: BTreeMap::new(),
@@ -253,7 +258,7 @@ impl Signature {
             if visibility > 5 {
                 return Err(Error::UNSUPPORTED);
             }
-            samplers.push(sampler(s, true)?);
+            samplers.push(pool.intern(s)?);
             regions.push(Region {
                 file: File::Sampler,
                 visibility,
@@ -350,7 +355,7 @@ mod tests {
             0x15,1,2,3,0,1,8,0,0,f32::MAX.to_bits(),7,3,5
         ];
         let sig = decode(&words).unwrap();
-        assert_eq!(sig.samplers[0].desc().mag, Filter::Linear);
+        assert_eq!(sig.samplers[0].state.desc().mag, Filter::Linear);
         words[27] = 2;
         assert_eq!(decode(&words), Err(Error::INVALID_ARGUMENT));
         words[28] = 1;

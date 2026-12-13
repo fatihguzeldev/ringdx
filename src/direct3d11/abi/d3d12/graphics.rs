@@ -100,7 +100,7 @@ impl Process {
         let hs = optional(7)?;
         let ds = optional(5)?;
         let root = if field(0) == 0 {
-            api::root::Signature::parse(&vs)?
+            api::root::Signature::parse(&device, &vs)?
         } else {
             self.root12(h, &device, field(0))?
         };

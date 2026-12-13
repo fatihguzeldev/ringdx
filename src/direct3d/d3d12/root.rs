@@ -4,7 +4,7 @@ use super::{
     Buffer, CommandList, ComputePipeline, Device, Error, GraphicsPipeline, HeapType, QueueType,
     Result, ShaderTable,
 };
-use crate::graphics::modern::{InputTopology, SamplerBinding};
+use crate::graphics::modern::InputTopology;
 use crate::shaders::dxbc::{
     self, BindingFile as File, Registers, ResourceStage as Stage, StorageAccess, StorageKind,
 };
@@ -12,8 +12,10 @@ use std::{borrow::Cow, rc::Rc};
 
 pub(super) mod heap;
 mod signature;
+mod static_samplers;
 pub(crate) use heap::{Descriptor, Heap, UavResource};
 pub(crate) use signature::sampler;
+pub(super) use static_samplers::StaticSamplers;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Kind {
@@ -46,7 +48,7 @@ pub(crate) struct Signature {
     flags: u32,
     parameters: Vec<Parameter>,
     regions: Vec<Region>,
-    samplers: Vec<SamplerBinding>,
+    samplers: Vec<Rc<static_samplers::Sampler>>,
 }
 
 pub(crate) fn shader(code: &[u8]) -> Result<(Cow<'_, [u8]>, Registers)> {
@@ -108,9 +110,9 @@ impl Signature {
         })?)
     }
 
-    pub(crate) fn parse(bytes: &[u8]) -> Result<Rc<Self>> {
+    pub(crate) fn parse(device: &Device, bytes: &[u8]) -> Result<Rc<Self>> {
         let part = dxbc::root_signature(bytes)?.ok_or(Error::INVALID_ARGUMENT)?;
-        Self::decode(part).map(Rc::new)
+        Self::decode_with(device.static_samplers(), part).map(Rc::new)
     }
 }
 
@@ -427,7 +429,10 @@ impl Arguments {
         let region = &root.regions[input.region];
         let index = region.index;
         if index >= root.parameters.len() {
-            return table.write_sampler(slot, Some(root.samplers[index - root.parameters.len()]));
+            return table.write_sampler(
+                slot,
+                Some(root.samplers[index - root.parameters.len()].state),
+            );
         }
         match (root.parameters[index].kind, &self.values[index]) {
             (Kind::Table(_), Value::Table(binding)) => {

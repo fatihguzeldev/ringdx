@@ -57,6 +57,7 @@ enum Target {
 
 pub(in crate::direct3d::d3d12) struct Clear {
     target: Target,
+    heap: Rc<crate::graphics::AllocationCharge>,
     pattern: [u32; 4],
     words: usize,
     rects: Vec<Rect>,
@@ -66,6 +67,7 @@ impl CommandList {
     pub(crate) fn clear_uav(
         &mut self,
         descriptors: [&Descriptor; 2],
+        heap: Rc<crate::graphics::AllocationCharge>,
         resource: UavResource<'_>,
         mut values: [u32; 4],
         float: bool,
@@ -135,6 +137,7 @@ impl CommandList {
         }
         self.record(Ok(Command::ClearUav(Clear {
             target,
+            heap,
             pattern,
             words,
             rects,
@@ -148,6 +151,9 @@ impl Clear {
         &'a self,
         states: &mut GroupStates<'a>,
     ) -> Result<()> {
+        if !self.heap.resident() {
+            return Err(Error::INVALID_CALL);
+        }
         match &self.target {
             Target::Buffer(b, ..) => states.access_buffer(b, ResourceState::UNORDERED_ACCESS),
             Target::Texture(planes, _) => planes.iter().try_for_each(|plane| {

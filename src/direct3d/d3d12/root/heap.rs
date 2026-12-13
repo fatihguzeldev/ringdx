@@ -389,48 +389,104 @@ impl Link {
             .base
             .checked_add(self.offset)
             .ok_or(Error::INVALID_ARGUMENT)?;
-        if self
-            .table
-            .heap
-            .charge
-            .as_ref()
-            .is_some_and(|c| !c.resident())
-        {
-            return Err(Error::INVALID_CALL);
-        }
         let view = self.table.heap.read(index)?;
         if view.file() != self.file {
             return Err(Error::INVALID_ARGUMENT);
         }
-        view.bind(table, self.slot)
+        view.bind(table, self.slot)?;
+        // Entries are captured on acceptance, but a queue wait may order
+        // MakeResident or Evict before the first command accesses this heap.
+        if let Some(charge) = &self.table.heap.charge {
+            table.retain_heap(self.table.heap.sampler, charge)?;
+        }
+        Ok(())
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn null_textures_check_dimension_and_component_at_bind_time() {
-        use crate::{
-            direct3d::d3d12::Devices,
-            dxgi,
-            graphics::{Clear, Draw, RenderError, Renderer},
-        };
-        use TextureDimension::{D2, D2Array, D2Ms};
-        struct Gpu;
-        impl Renderer for Gpu {
-            fn draw(&mut self, _: Draw<'_>) -> std::result::Result<(), RenderError> {
-                unreachable!()
-            }
-            fn clear(&mut self, _: Clear<'_>) -> std::result::Result<(), RenderError> {
-                unreachable!()
-            }
+    use crate::{
+        direct3d::d3d12::{Device, Devices, QueueType, ResourceState},
+        dxgi,
+        graphics::{Clear, Draw, RenderError, Renderer, ResidencyBatch, modern::Dispatch},
+    };
+
+    #[derive(Default)]
+    struct Gpu(usize);
+    impl Renderer for Gpu {
+        fn draw(&mut self, _: Draw<'_>) -> std::result::Result<(), RenderError> {
+            unreachable!()
         }
+        fn clear(&mut self, _: Clear<'_>) -> std::result::Result<(), RenderError> {
+            unreachable!()
+        }
+        fn dispatch_modern(&mut self, _: &Dispatch<'_>) -> std::result::Result<(), RenderError> {
+            self.0 += 1;
+            Ok(())
+        }
+    }
+
+    fn device(gpu: &Gpu) -> Device {
         let adapter = dxgi::Factory::new(vec![dxgi::AdapterDesc::new(1)])
             .unwrap()
             .enum_adapter(0)
             .unwrap();
-        let device = Devices::default().create(1, adapter, &Gpu).unwrap();
+        Devices::default().create(1, adapter, gpu).unwrap()
+    }
+
+    #[test]
+    fn descriptor_heap_residency_is_checked_after_the_queue_wait() {
+        let mut gpu = Gpu::default();
+        let device = device(&gpu);
+        let charge = Rc::new(device.dxgi_device().adapter().charge(1, 32).unwrap());
+        let heap = Heap::new(false, 1, Some(charge.clone())).unwrap();
+        let data = device
+            .create_buffer(HeapType::Default, 16, ResourceState::COMMON)
+            .unwrap();
+        let view = Descriptor::buffer(Some(&data), None, 0, 4, 4, 0, false).unwrap();
+        heap.write(0, Rc::new(view)).unwrap();
+        let table = device
+            .create_compute_pipeline(&crate::test_dxbc::compute_fill_shader())
+            .unwrap()
+            .create_table()
+            .unwrap();
+        table.link(Link {
+            table: Bound::new(heap, 0, std::iter::empty()).unwrap(),
+            offset: 0,
+            file: File::Uav,
+            slot: 0,
+        });
+        let allocator = device.create_command_allocator(QueueType::Direct).unwrap();
+        let mut list = device.create_command_list(0, &allocator).unwrap();
+        list.set_compute_table(&table);
+        list.dispatch([1; 3]);
+        list.close().unwrap();
+        let gate = device.create_fence(0, 0).unwrap();
+        let queue = device
+            .create_command_queue(QueueType::Direct, 0, 0)
+            .unwrap();
+        let set_resident = |acquire| {
+            let mut batch = ResidencyBatch::default();
+            batch.add(&charge).unwrap();
+            batch.apply(acquire).unwrap();
+        };
+        set_resident(false);
+        for (value, expected) in [(1, Ok(())), (2, Err(Error::INVALID_CALL))] {
+            queue.wait(&gate, value).unwrap();
+            queue.execute_command_lists(&[&list]).unwrap();
+            device.submit(&mut gpu).unwrap();
+            set_resident(value == 1);
+            gate.signal(value).unwrap();
+            assert_eq!(device.submit(&mut gpu), expected);
+            assert_eq!(gpu.0, 1);
+        }
+    }
+
+    #[test]
+    fn null_textures_check_dimension_and_component_at_bind_time() {
+        use TextureDimension::{D2, D2Array, D2Ms};
+        let device = device(&Gpu::default());
         for (write, shader, slot, format, incompatible) in [
             (
                 false,

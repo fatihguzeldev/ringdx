@@ -41,6 +41,8 @@ pub(super) struct Bindings {
     pub graphics_storage_textures: Vec<Option<StorageTextureView>>,
     pub textures: Vec<Option<TextureView>>,
     pub samplers: Vec<Option<SamplerBinding>>,
+    // A draw or dispatch binds at most one resource and one sampler heap.
+    heaps: [Option<Rc<crate::graphics::AllocationCharge>>; 2],
     resources: BTreeMap<(Register, u32), Retained>,
 }
 
@@ -58,6 +60,9 @@ impl Buffer {
 
 impl Bindings {
     pub(super) fn validate<'a>(&'a self, states: &mut GroupStates<'a>, read: S) -> Result<()> {
+        if self.heaps.iter().flatten().any(|heap| !heap.resident()) {
+            return Err(Error::INVALID_CALL);
+        }
         // Writable storage is exclusive across one dispatch, including disjoint
         // placed buffers backed by one WebGPU allocation.
         for (slot, write) in self.writes.iter().enumerate() {
@@ -361,6 +366,21 @@ impl ShaderTable {
 
     pub(super) fn link(&self, link: super::root::heap::Link) {
         self.0.links.borrow_mut().push(link);
+    }
+
+    pub(super) fn retain_heap(
+        &self,
+        sampler: bool,
+        charge: &Rc<crate::graphics::AllocationCharge>,
+    ) -> Result<()> {
+        let mut views = self.0.views.borrow_mut();
+        let heap = &mut Rc::make_mut(&mut views).heaps[usize::from(sampler)];
+        match heap {
+            None => *heap = Some(charge.clone()),
+            Some(current) if !Rc::ptr_eq(current, charge) => return Err(Error::INVALID_ARGUMENT),
+            Some(_) => {}
+        }
+        Ok(())
     }
 
     pub(super) fn bind_buffer_descriptor(

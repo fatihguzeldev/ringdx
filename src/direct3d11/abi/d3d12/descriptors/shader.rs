@@ -264,6 +264,7 @@ impl Process {
         if cpu.value.visible() || !gpu.value.visible() || !gpu.device.same_object(&cpu.device) {
             return Err(Error::INVALID_ARGUMENT);
         }
+        let heap = gpu.value.charge.clone();
         let gpu = state.current_uav(gpu.value.shader()?, index)?;
         let cpu = cpu.value.shader()?.read(source)?;
         let resource = self.explicit_object(h, a[2], Interface::Resource12)?;
@@ -292,6 +293,7 @@ impl Process {
         }
         Ok(list.clear_uav(
             [&cpu, &gpu],
+            heap,
             target,
             std::array::from_fn(|i| memory::at_u32(&values, i * 4)),
             float,

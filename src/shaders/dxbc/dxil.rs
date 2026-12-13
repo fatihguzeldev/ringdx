@@ -215,6 +215,15 @@ mod tests {
     }
 
     #[test]
+    fn divergent_wave_does_not_issue_a_workgroup_barrier() {
+        use crate::shaders::{ShaderFault, dxbc::container::Parts};
+        let parts = Parts::parse(fixture!("divergent.cs")).unwrap();
+        let err = translate(&parts, parts.program.unwrap().0).unwrap_err();
+        assert_eq!(err.fault, ShaderFault::Unsupported);
+        assert_eq!(err.reason, "DXIL wave participation after control flow");
+    }
+
+    #[test]
     fn loop_phi_cannot_use_a_result_from_the_exit_block() {
         use crate::shaders::dxbc::container::Parts;
         let parts = Parts::parse(fixture!("loop.cs")).unwrap();

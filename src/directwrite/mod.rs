@@ -46,7 +46,9 @@ pub use face::{
     DesignMetrics, ExtendedMetrics, FontAxis, FontAxisValue, FontFace, FontFile, FontFragment,
     FontResource, MetricGrid,
 };
-pub use raster::{GlyphMask, GlyphRunAnalysis, RasterSettings, RenderingParams, TextureType};
+pub use raster::{
+    GlyphMask, GlyphRunAnalysis, OutlineSegment, RasterSettings, RenderingParams, TextureType,
+};
 pub use remote::{FontDownloads, RemoteFont, RemoteMetadata, RemoteSource};
 pub use skrifa::outline::OutlineGlyphFormat;
 

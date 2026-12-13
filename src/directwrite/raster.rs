@@ -1,5 +1,6 @@
 //! DirectWrite computes coverage in device pixels. The target chooses the
 //! color geometry, blend mode, and how long to keep each glyph in an atlas.
+mod outline;
 use super::{Error, FontFace, Glyph, GlyphRun, Result};
 use crate::graphics::coverage;
 use lyon_tessellation::{
@@ -7,6 +8,7 @@ use lyon_tessellation::{
     StrokeTessellator, StrokeVertex, VertexBuffers,
     path::{Path, math::point, path::Builder},
 };
+pub use outline::OutlineSegment;
 use skrifa::{
     GlyphId, MetadataProvider,
     instance::Size,
@@ -122,6 +124,21 @@ struct Pen {
     open: bool,
 }
 impl Pen {
+    fn draw(
+        outline: skrifa::outline::OutlineGlyph<'_>,
+        settings: DrawSettings<'_>,
+    ) -> Result<Path> {
+        let mut pen = Self {
+            path: Path::builder(),
+            open: false,
+        };
+        outline
+            .draw(settings, &mut pen)
+            .map_err(|_| Error::FILE_FORMAT)?;
+        pen.finish();
+        Ok(pen.path.build())
+    }
+
     fn finish(&mut self) {
         if self.open {
             self.close()
@@ -242,6 +259,15 @@ impl FontFace {
         .mask()
     }
 }
+fn position([x, y]: [f32; 2], [gx, gy]: [f32; 2], shear: f32, sideways: bool) -> [f32; 2] {
+    let x = x - shear * y;
+    if sideways {
+        [y + gx, -x + gy]
+    } else {
+        [x + gx, y + gy]
+    }
+}
+
 impl GlyphRun {
     pub fn analyze(&self, origin: [f32; 2], settings: RasterSettings) -> Result<GlyphRunAnalysis> {
         GlyphRunAnalysis::build(
@@ -312,30 +338,17 @@ impl GlyphRunAnalysis {
             let outline = outlines
                 .get(GlyphId::new(glyph.id as u32))
                 .ok_or(Error::INVALID_ARGUMENT)?;
-            let mut pen = Pen {
-                path: Path::builder(),
-                open: false,
-            };
             let draw = hint.as_ref().map_or_else(
                 || DrawSettings::unhinted(size, location),
                 |h| DrawSettings::hinted(h, false),
             );
-            outline
-                .draw(draw, &mut pen)
-                .map_err(|_| Error::FILE_FORMAT)?;
-            pen.finish();
-            let path = pen.path.build();
+            let path = Pen::draw(outline, draw)?;
             let [gx, gy] = glyph.origin(&mut x, y, rtl)?.map(|v| v * dpi);
             if !gx.is_finite() || !gy.is_finite() {
                 return Err(Error::INVALID_ARGUMENT);
             }
             let transform = |[px, py]: [f32; 2]| {
-                let px = px - shear * py;
-                let (u, v) = if sideways {
-                    (py + gx, -px + gy)
-                } else {
-                    (px + gx, py + gy)
-                };
+                let [u, v] = position([px, py], [gx, gy], shear, sideways);
                 [
                     (a * u + c * v + tx * dpi) * channels,
                     b * u + d * v + ty * dpi,

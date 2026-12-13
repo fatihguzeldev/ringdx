@@ -5,6 +5,7 @@ pub(super) struct Signatures {
     pub threads: u32,
     pub input: Vec<Input>,
     pub output: Vec<Input>,
+    pub typed_buffers: std::collections::BTreeMap<(u32, u32), bool>,
 }
 
 fn texture_component(md: &Metadata<'_>, node: u64, at: usize) -> Result<u32> {
@@ -142,6 +143,7 @@ pub(super) fn declarations(
             }
         }
     }
+    let mut typed_buffers = std::collections::BTreeMap::new();
     if resources != 0 {
         let classes = md.node(resources)?;
         if classes.len() != 4 {
@@ -165,12 +167,12 @@ pub(super) fn declarations(
                         .ok_or_else(invalid)?
                 };
                 let (opcode, reg, param) = match (class, kind, extra) {
-                    (0, 2, [samples, component]) if md.number(*samples)? == 0 => (
-                        88 | 3 << 11,
+                    (0, 2 | 10, [samples, component]) if md.number(*samples)? == 0 => (
+                        88 | (if kind == 10 { 1 } else { 3 }) << 11,
                         0x7000,
                         Some(texture_component(md, *component, at)?),
                     ),
-                    (1, 2, [coherent, counter, rov, component])
+                    (1, 2 | 10, [coherent, counter, rov, component])
                         if [
                             md.number(*coherent)?,
                             md.number(*counter)?,
@@ -178,7 +180,7 @@ pub(super) fn declarations(
                         ] == [0; 3] =>
                     {
                         (
-                            156 | 3 << 11,
+                            156 | (if kind == 10 { 1 } else { 3 }) << 11,
                             0x1e000,
                             Some(texture_component(md, *component, at)?),
                         )
@@ -211,20 +213,19 @@ pub(super) fn declarations(
                     (3, 0, _) => (90, 0x6000, None),
                     _ => return Err(ShaderError::unsupported(at, "DXIL resource kind")),
                 };
+                let id = md.number(id)?;
+                if class < 2 && kind == 10 {
+                    typed_buffers.insert((class as u32, id), param == Some(0x5555));
+                }
                 let length = 6 + u32::from(param.is_some());
-                words.extend([
-                    opcode | length << 24,
-                    reg | 3 << 20,
-                    md.number(id)?,
-                    first,
-                    last,
-                ]);
+                words.extend([opcode | length << 24, reg | 3 << 20, id, first, last]);
                 words.extend(param);
                 words.push(md.number(space)?);
             }
         }
     }
     Ok(Signatures {
+        typed_buffers,
         input,
         output,
         threads,

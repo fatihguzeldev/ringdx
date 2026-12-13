@@ -27,9 +27,10 @@ impl Body {
                 return Err(invalid(at));
             }
         }
-        let op = match byte {
-            Value::Undef => 166,
-            _ if !byte.float(at)? => 168,
+        let op = match (byte, self.sig.typed_buffers.get(&(1, index.id()))) {
+            (Value::Undef, Some(&component)) if n == 4 && component == float => 164,
+            (Value::Undef, None) => 166,
+            (_, None) if !byte.float(at)? => 168,
             _ => return Err(invalid(at)),
         };
         // A store from one load can swizzle its original register directly.

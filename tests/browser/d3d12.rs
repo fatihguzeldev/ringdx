@@ -220,7 +220,9 @@ const DXIL_COMPUTE: &[&[u8]] = &[
     include_bytes!("../support/dxil/wave_exit.cs.dxil"),
     include_bytes!("../support/dxil/dimensions.cs.dxil"),
 ];
-const DXIL_TEXTURE_OFFSET: u32 = (DXIL_COMPUTE.len() as u32 * 32).next_multiple_of(256);
+const DXIL_TYPED_BUFFER: &[u8] = include_bytes!("../support/dxil/typed_buffer.cs.dxil");
+const DXIL_BUFFER_TESTS: usize = DXIL_COMPUTE.len() + 1;
+const DXIL_TEXTURE_OFFSET: u32 = (DXIL_BUFFER_TESTS as u32 * 32).next_multiple_of(256);
 const DXIL_RESULT_SIZE: u32 = DXIL_TEXTURE_OFFSET + 32;
 
 async fn verify_dxil_control_flow(
@@ -401,11 +403,14 @@ async fn verify_dxil_control_flow(
     expected.extend(last.map(|x| x + (total << 12)));
     let dimensions = u32::from_le_bytes([8, 4, 8, 4]);
     expected.extend(input.iter().rev().map(|x| dimensions ^ x));
+    for (i, pair) in input.chunks_exact(2).rev().enumerate() {
+        expected.extend([pair[1] + 4, pair[0] + 2 * i as u32]);
+    }
     let (scalars, texture) = bytes.split_at(DXIL_TEXTURE_OFFSET as usize);
     // SRV width, height and mip count, followed by the UAV dimensions.
     let shape = 8 + (1 << 4) + (1 << 8) + (8 << 12) + (1 << 16);
     let typed = std::array::from_fn::<_, 8, _>(|i| input[i] + i as u32 + shape);
-    if expected.len() != DXIL_COMPUTE.len() * 8
+    if expected.len() != DXIL_BUFFER_TESTS * 8
         || &scalars[..expected.len() * 4] != bytemuck::cast_slice::<u32, u8>(&expected)
         || texture != bytemuck::cast_slice::<u32, u8>(&typed)
         || renderer.statistics().readbacks != before + 1
@@ -435,11 +440,20 @@ async fn dispatch_dxil_control_flow(
         S::NON_PIXEL_SHADER_RESOURCE,
         Transition::Full,
     );
-    for (i, &shader) in DXIL_COMPUTE.iter().enumerate() {
+    let shaders = DXIL_COMPUTE.iter().map(|&code| (code, None)).chain([(
+        DXIL_TYPED_BUFFER,
+        Some(ringdx::graphics::TypedFormat::Rg32Uint),
+    )]);
+    for (i, (shader, format)) in shaders.enumerate() {
         let output = device.create_buffer(HeapType::Default, 32, S::UNORDERED_ACCESS)?;
         let table = device.create_compute_pipeline(shader)?.create_table()?;
-        table.write_srv(0, Some((&source, 0..32)))?;
-        table.write_uav(0, Some((&output, 0..32)))?;
+        if let Some(format) = format {
+            table.write_typed_srv(0, format, Some((&source, 0..32)))?;
+            table.write_typed_uav(0, format, Some((&output, 0..32)))?;
+        } else {
+            table.write_srv(0, Some((&source, 0..32)))?;
+            table.write_uav(0, Some((&output, 0..32)))?;
+        }
         list.set_compute_table(&table);
         list.dispatch([1; 3]);
         list.transition_buffer(

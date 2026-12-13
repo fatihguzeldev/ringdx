@@ -386,11 +386,27 @@ impl Body {
                     return Err(bad());
                 }
                 let dst = self.temp()?;
-                self.buffer_masks.resize(dst as usize + 1, 0);
-                let mut operands = vec![0x0010_0012, dst];
+                let typed = self.sig.typed_buffers.get(&(class, index.id())).copied();
+                if let Some(float) = typed {
+                    if !matches!(byte, Undef) || float != name.ends_with("f32") {
+                        return Err(bad());
+                    }
+                } else {
+                    self.buffer_masks.resize(dst as usize + 1, 0);
+                }
+                let mut operands = vec![
+                    if typed.is_some() {
+                        0x0010_00f2
+                    } else {
+                        0x0010_0012
+                    },
+                    dst,
+                ];
                 let status = self.feedback(&mut operands, reads_status)?;
                 address.source(&mut operands, at)?;
                 let op = match byte {
+                    Undef if typed.is_some() && class == 0 => 45,
+                    Undef if typed.is_some() => 163,
                     Undef => 165,
                     _ if !byte.float(at)? => {
                         byte.source(&mut operands, at)?;
@@ -403,10 +419,10 @@ impl Body {
                     if class == 0 { 0x0020_7e46 } else { 0x0021_ee46 },
                 );
                 self.instruction(
-                    if status.is_some() {
-                        226 + (op - 165) / 2
-                    } else {
-                        op
+                    match (status, op) {
+                        (None, _) => op,
+                        (Some(_), 45) => 223,
+                        (Some(_), _) => 225 + (op - 163) / 2,
                     },
                     &operands,
                     &[],

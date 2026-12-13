@@ -56,6 +56,12 @@ pub(super) enum HandleIndex {
 }
 
 impl HandleIndex {
+    pub(super) fn id(self) -> u32 {
+        match self {
+            Self::Fixed { id, .. } | Self::Relative { id, .. } => id,
+        }
+    }
+
     pub(super) fn emit(self, words: &mut Vec<u32>, operand: u32) {
         match self {
             Self::Fixed { id, register } => words.extend([operand, id, register]),

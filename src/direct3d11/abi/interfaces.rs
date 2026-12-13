@@ -57,6 +57,10 @@ macro_rules! interfaces {
 interfaces! {
     WriteFactory1 = ("IDWriteFactory1", 0x30572f99_dac6_41db_a16e_0486307e606a, 26, WriteFactory),
     WriteFactory3 = ("IDWriteFactory3", 0x9a1b41c3_d3bb_466a_87fc_fe67556a3b65, 40, WriteFactory2),
+    WriteFactory5 = ("IDWriteFactory5", 0x958db99a_be2a_4f09_af7d_65189803d1d3, 48, WriteFactory4),
+    WriteInMemoryFontFileLoader = ("IDWriteInMemoryFontFileLoader", 0xdc102f47_a12d_4b1c_822d_9e117e33043f, 6, WriteFontFileLoader),
+    WriteRemoteFontFileLoader = ("IDWriteRemoteFontFileLoader", 0x68648c83_6ede_46c0_ab46_20083a887fde, 7, WriteFontFileLoader),
+    WriteRemoteFontFileStream = ("IDWriteRemoteFontFileStream", 0x4db3757a_2c72_4ed9_b2b6_1ababe1aff9c, 11, WriteFontFileStream),
     WriteFactory4 = ("IDWriteFactory4", 0x4b0b5bd3_0797_4549_8ac5_fe915cc53856, 43, WriteFactory3),
     WriteFontSet = ("IDWriteFontSet", 0x53585141_d9f8_4095_8321_d73cf6bd116b, 13, Unknown),
     WriteFontSetBuilder = ("IDWriteFontSetBuilder", 0x2f642afe_9c68_4f40_b8be_457401afcb3d, 7, Unknown),

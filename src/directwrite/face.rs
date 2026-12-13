@@ -17,6 +17,14 @@ use std::{
 #[derive(Clone)]
 pub struct FontFile(Rc<File>);
 
+#[derive(Default)]
+pub(crate) struct WeakFontFile(Weak<File>);
+impl WeakFontFile {
+    pub(crate) fn get(&self) -> Option<FontFile> {
+        self.0.upgrade().map(FontFile)
+    }
+}
+
 struct File {
     bytes: Blob,
     revision: u64,
@@ -39,8 +47,12 @@ impl FontFile {
         }))
     }
 
-    pub(super) fn custom(
-        bytes: Vec<u8>,
+    pub(crate) fn downgrade(&self) -> WeakFontFile {
+        WeakFontFile(Rc::downgrade(&self.0))
+    }
+
+    pub(crate) fn custom(
+        bytes: impl Into<Blob>,
         revision: u64,
         loader: Rc<dyn super::FileLoader>,
         key: Vec<u8>,

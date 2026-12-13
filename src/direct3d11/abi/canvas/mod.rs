@@ -17,6 +17,7 @@ mod fonts;
 mod geometry;
 mod gradient;
 mod layout;
+mod owned;
 mod sets;
 mod stroke;
 mod tables;
@@ -124,6 +125,7 @@ pub(super) enum Canvas {
     },
     Strings(dw::LocalizedStrings),
     File(dw::FontFile),
+    Memory(Rc<owned::Loader>),
     Loader(dw::FontFile),
     Stream(dw::FontFile),
     Face(dw::FontFace),
@@ -135,6 +137,7 @@ impl Canvas {
             Self::Fallback(f) => f.weak_native(),
             Self::Set(set) => set.weak_native(),
             Self::Collection(c) => c.weak_native(),
+            Self::Memory(loader) => super::weak_native(loader),
             Self::File(f) | Self::Loader(f) => f.weak_native(),
             Self::Bitmap { bitmap, .. } => bitmap.weak_native(),
             Self::Stops { stops, .. } => stops.weak_native(),
@@ -177,7 +180,7 @@ impl Canvas {
             Self::Sink(_) => I::D2dGeometrySink,
             Self::Drawing(_) => I::D2dFactory1,
             Self::Layers(_) => I::WriteColorGlyphRunEnumerator1,
-            Self::Writing(..) => I::WriteFactory4,
+            Self::Writing(..) => I::WriteFactory5,
             Self::Downloads(_) => I::WriteFontDownloadQueue,
             Self::Reference(_) => I::WriteFontFaceReference,
             Self::Set(_) => I::WriteFontSet,
@@ -190,6 +193,7 @@ impl Canvas {
             Self::List { .. } => I::WriteFontList1,
             Self::Font { .. } => I::WriteFont3,
             Self::Strings(_) => I::WriteLocalizedStrings,
+            Self::Memory(_) => I::WriteInMemoryFontFileLoader,
             Self::File(_) => I::WriteFontFile,
             Self::Loader(_) => I::WriteFontFileLoader,
             Self::Stream(_) => I::WriteFontFileStream,
@@ -267,7 +271,7 @@ impl Process {
         memory::validate_output(host, out, memory::pointer_bytes(host))?;
         let requested = I::from_iid(&memory::read(host, iid)?);
         let primary = if writing {
-            I::WriteFactory4
+            I::WriteFactory5
         } else {
             I::D2dFactory1
         };
@@ -365,6 +369,9 @@ impl Process {
             Canvas::Writing(factory, queue) => match slot {
                 31 => self.run_analysis(host, slot, args),
                 32 => self.rendering_params(host, slot, args),
+                43 => self.create_set(host, factory, 36, args),
+                44 => self.canvas_output(host, args[0], Canvas::Memory(Rc::default())),
+                46 | 47 => self.container_call(host, slot, args),
                 33..=37 => self.create_set(host, factory, slot, args),
                 39 => self.canvas_reference(host, args[0], queue),
                 3 | 38 => {
@@ -396,6 +403,7 @@ impl Process {
             },
             Canvas::Fallback(f) => self.map_characters(host, f, args),
             Canvas::Builder(b) => self.builder_call(host, b, slot, args),
+            Canvas::Memory(loader) => self.memory_call(host, loader, slot, args),
             Canvas::File(_) | Canvas::Loader(_) | Canvas::Stream(_) => {
                 self.file_call(host, id, value.as_ref(), slot, args)
             }

@@ -395,6 +395,19 @@ impl Interface {
             Self::WriteStringList => const { &[u(1), h(3), h(4), h(3), h(4)] },
             Self::WriteColorGlyphRunEnumerator1 => const { &[h(2)] },
             Self::WriteFontFace4 => const { &[h(5), u(1), h(6), v(2)] },
+            Self::WriteFactory5 => const { &[h(2), h(2), h(4), u(3), h(5)] },
+            Self::WriteInMemoryFontFileLoader => const { &[h(6), u(1)] },
+            Self::WriteRemoteFontFileLoader => const { &[h(4), h(4), h(5)] },
+            Self::WriteRemoteFontFileStream => {
+                const {
+                    &[
+                        h(2),
+                        h(5).with_wide_argument(1).with_wide_argument(2),
+                        u(1),
+                        h(5),
+                    ]
+                }
+            }
             Self::WriteFactory4 => {
                 const {
                     &[

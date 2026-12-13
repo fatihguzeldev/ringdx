@@ -33,6 +33,31 @@ fn analyze(host: &mut impl Host, file: &dw::FontFile, a: Arguments<'_>) -> Resul
 }
 
 impl Process {
+    pub(super) fn container_call(
+        &mut self,
+        host: &mut impl Host,
+        slot: u32,
+        a: Arguments<'_>,
+    ) -> Result<u64> {
+        if slot == 46 {
+            if a.u32(1) < 4 {
+                return Ok(0);
+            }
+            return Ok(dw::FontFile::container_type(&memory::read::<4>(host, a[0])?).into());
+        }
+        memory::validate_output(host, a[3], memory::pointer_bytes(host))?;
+        if !matches!(a.u32(0), 1 | 2) {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        let size = a.u32(2) as usize;
+        if size > dw::MAX_FILE_BYTES {
+            return Err(dw::Error::FILE_FORMAT.into());
+        }
+        let bytes = memory::read_vec(host, a[1], size)?;
+        let file = dw::FontFile::unpack(a.u32(0), &bytes)?;
+        self.canvas_output(host, a[3], Canvas::Stream(file))
+    }
+
     pub(super) fn font_file(&self, host: &impl Host, address: u64) -> Result<dw::FontFile> {
         let value = self.canvas_value(host, address, I::WriteFontFile)?;
         let Canvas::File(file) = value.as_ref() else {
@@ -87,6 +112,11 @@ impl Process {
                 let key = memory::read_vec(host, a[0], a.u32(1) as usize)?;
                 let file = match self.canvas_value(host, a[2], I::WriteFontFileLoader) {
                     Ok(value) => match value.as_ref() {
+                        Canvas::Memory(loader) => {
+                            factory
+                                .check_file_loader(&(loader.clone() as Rc<dyn dw::FileLoader>))?;
+                            loader.file(&key)?
+                        }
                         Canvas::Loader(file) if key == file.reference_key() => file.clone(),
                         _ => return Err(Error::INVALID_ARGUMENT),
                     },
@@ -117,7 +147,15 @@ impl Process {
                 self.canvas_output(host, a[5], Canvas::Face(face))
             }
             13 | 14 => {
-                let loader = host.dwrite_file_loader(a[0])?;
+                let loader: Rc<dyn dw::FileLoader> =
+                    match self.canvas_value(host, a[0], I::WriteFontFileLoader) {
+                        Ok(value) => match value.as_ref() {
+                            Canvas::Memory(loader) => loader.clone(),
+                            _ => return Err(Error::INVALID_ARGUMENT),
+                        },
+                        Err(POINTER) => host.dwrite_file_loader(a[0])?,
+                        Err(e) => return Err(e),
+                    };
                 if slot == 13 {
                     factory.register_file_loader(loader)?;
                 } else {
@@ -176,6 +214,9 @@ impl Process {
             (Canvas::File(f), 4) => {
                 if let Some(loader) = f.loader() {
                     memory::validate_output(host, a[0], memory::pointer_bytes(host))?;
+                    if let Some(loader) = owned::Loader::from_loader(loader) {
+                        return self.canvas_output(host, a[0], Canvas::Memory(loader));
+                    }
                     host.dwrite_publish_file_loader(loader, a[0])?;
                     Ok(0)
                 } else {

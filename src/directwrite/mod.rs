@@ -37,6 +37,7 @@ pub use fallback::{FontFallback, FontFallbackBuilder, FontMapping, MappedCharact
 mod gdi;
 pub use gdi::{BitmapRenderTarget, GdiHost};
 mod face;
+pub(crate) use face::WeakFontFile;
 mod raster;
 pub use face::{
     DesignMetrics, ExtendedMetrics, FontAxis, FontFace, FontFile, FontFragment, MetricGrid,

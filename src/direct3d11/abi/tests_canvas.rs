@@ -2294,3 +2294,61 @@ fn factory4_selects_bitmap_runs_and_releases_only_matching_image_cookies() {
         assert!(!h.mapped);
     }
 }
+
+#[test]
+fn factory5_memory_loader_retains_owner_across_file_stream_and_registration_lifetimes() {
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let (mut h, mut p, f) = writing(width);
+        let out = h.base + 32;
+        let bytes = h.store(128, b"wOFFabcdefgh");
+        let owner = h.base + 740;
+        let iid = h.store(96, &Interface::WriteFactory5.iid());
+        macro_rules! call {
+            ($o:expr,$s:expr,$a:expr) => {
+                ready(p.invoke(&mut h, &mut Backend, $o, $s, $a))
+            };
+        }
+        call!(f, 0, &[iid, out]).unwrap();
+        let f = memory::pointer(&h, out).unwrap();
+        assert_eq!(call!(f, 46, &[bytes, 12]), Ok(1));
+        assert_eq!(
+            call!(f, 47, &[0, bytes, 12, out]),
+            Err(Error::INVALID_ARGUMENT)
+        );
+        assert_eq!(
+            call!(f, 47, &[1, bytes, 12, out]),
+            Err(crate::directwrite::Error::FILE_FORMAT.into())
+        );
+        call!(f, 44, &[out]).unwrap();
+        let loader = memory::pointer(&h, out).unwrap();
+        let create = [f, bytes, 12, owner, out];
+        assert_eq!(call!(loader, 4, &create), Err(Error::INVALID_ARGUMENT));
+        call!(f, 13, &[loader]).unwrap();
+        assert_eq!(call!(loader, 5, &[]), Ok(0));
+        call!(loader, 4, &create).unwrap();
+        let file = memory::pointer(&h, out).unwrap();
+        assert_eq!(call!(loader, 5, &[]), Ok(1));
+        assert_eq!(h.text_refs.get(), 1);
+        call!(file, 4, &[out]).unwrap();
+        assert_eq!(memory::pointer(&h, out).unwrap(), loader);
+        call!(loader, 2, &[]).unwrap();
+        call!(file, 3, &[out, out + 8]).unwrap();
+        let key = memory::pointer(&h, out).unwrap();
+        call!(f, 8, &[key, 4, loader, out]).unwrap();
+        assert_eq!(memory::pointer(&h, out).unwrap(), file);
+        call!(file, 2, &[]).unwrap();
+        call!(loader, 3, &[key, 4, out]).unwrap();
+        let stream = memory::pointer(&h, out).unwrap();
+        call!(f, 14, &[loader]).unwrap();
+        assert_eq!(call!(loader, 4, &create), Err(Error::INVALID_ARGUMENT));
+        call!(loader, 2, &[]).unwrap();
+        call!(file, 2, &[]).unwrap();
+        assert_eq!(h.text_refs.get(), 1);
+        call!(stream, 3, &[out, 4, 4, out + 8]).unwrap();
+        let region = memory::pointer(&h, out).unwrap();
+        assert_eq!(&memory::read::<4>(&h, region).unwrap(), b"abcd");
+        call!(stream, 2, &[]).unwrap();
+        assert_eq!(h.text_refs.get(), 0);
+        assert!(!h.mapped);
+    }
+}

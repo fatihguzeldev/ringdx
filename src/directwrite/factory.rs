@@ -18,7 +18,7 @@ pub trait FontStream {
     fn revision(&self) -> Result<u64>;
     fn read_fragment(&self, offset: u64, len: usize) -> Result<Box<dyn AsRef<[u8]> + '_>>;
 }
-pub trait FileLoader {
+pub trait FileLoader: std::any::Any {
     fn open(&self, key: &[u8]) -> Result<Rc<dyn FontStream>>;
 }
 pub trait CollectionLoader {
@@ -106,10 +106,17 @@ impl Factory {
         unregister(&self.0.collections, loader)
     }
 
+    pub(crate) fn check_file_loader(&self, loader: &Rc<dyn FileLoader>) -> Result<()> {
+        self.0
+            .files
+            .borrow()
+            .iter()
+            .any(|e| Rc::ptr_eq(e, loader))
+            .then_some(())
+            .ok_or(Error::INVALID_ARGUMENT)
+    }
     pub fn custom_font_file(&self, loader: &Rc<dyn FileLoader>, key: &[u8]) -> Result<FontFile> {
-        if !self.0.files.borrow().iter().any(|e| Rc::ptr_eq(e, loader)) {
-            return Err(Error::INVALID_ARGUMENT);
-        }
+        self.check_file_loader(loader)?;
         let mut owned_key = Vec::new();
         owned_key
             .try_reserve_exact(key.len())

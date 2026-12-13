@@ -1,6 +1,5 @@
 use super::super::texture::SampleRange;
 use super::*;
-use crate::graphics::modern::TextureDimension;
 
 impl ShaderTable {
     pub(super) fn validate_sampled(
@@ -52,9 +51,7 @@ impl ShaderTable {
         let (stage, textures, _) = self.0.shader.sampled();
         textures
             .iter()
-            .find(|v| {
-                v.stage == stage && v.slot == slot && v.dimension == TextureDimension::D2Array
-            })
+            .find(|v| v.stage == stage && v.slot == slot)
             .copied()
             .ok_or(Error::INVALID_ARGUMENT)
     }
@@ -67,12 +64,13 @@ impl ShaderTable {
         &self,
         slot: u32,
         layers: &[(Texture, SampleRange)],
+        mut declared: TextureUse,
     ) -> Result<()> {
         let Some((first, range)) = layers.first() else {
             return self.write_sampled_view(slot, None);
         };
-        let mut declared = self.layer_declaration(slot)?;
-        declared.dimension = TextureDimension::D2;
+        let array = declared.dimension;
+        declared.dimension = range.dimension;
         let mut base = self.validate_sampled(&declared, first, *range)?;
         // Validate normalized ranges before allocating any layer storage.
         let min_lod = |view: SampleRange| (view.min_lod - view.mip as f32).max(0.);
@@ -82,6 +80,9 @@ impl ShaderTable {
                 || next.aspect != base.aspect
                 || min_lod(next) != min_lod(base)
                 || next.levels != base.levels
+                || next.layers != base.layers
+                || texture.sample_count() != first.sample_count()
+                || texture.sample_pattern() != first.sample_pattern()
                 || texture.format() != first.format()
             {
                 return Err(Error::UNSUPPORTED);
@@ -89,22 +90,29 @@ impl ShaderTable {
         }
         // Capture the planes directly in mip-major order. Layered views
         // should not require two temporary allocations per descriptor.
+        let total_layers = base.layers * layers.len() as u32;
         let mut planes = Vec::new();
         planes
-            .try_reserve_exact(base.levels as usize * layers.len())
+            .try_reserve_exact(base.levels as usize * total_layers as usize)
             .map_err(|_| Error::OUT_OF_MEMORY)?;
         for mip in 0..base.levels {
             let mut extent = None;
             for (texture, range) in layers {
-                let plane = texture.subresource(range.mip + mip)?;
-                if *extent.get_or_insert(plane.extent()) != plane.extent() {
-                    return Err(Error::UNSUPPORTED);
+                // A cube contributes six consecutive faces at every mip.
+                let stride = texture.layout().mips;
+                let first = range.layer * stride + range.mip + mip;
+                for face in 0..range.layers {
+                    let plane = texture.subresource(first + face * stride)?;
+                    if *extent.get_or_insert(plane.extent()) != plane.extent() {
+                        return Err(Error::UNSUPPORTED);
+                    }
+                    planes.push(plane.color);
                 }
-                planes.push(plane.color);
             }
         }
-        base.dimension = TextureDimension::D2Array;
-        base.layers = layers.len() as u32;
+        base.dimension = array;
+        base.layer = 0;
+        base.layers = total_layers;
         self.bind_sampled(slot, first, base, planes.into(), declared.feedback_uavs)
     }
 }

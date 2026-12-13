@@ -11,6 +11,17 @@ use crate::{
 #[derive(Default)]
 struct Gpu(usize, Vec<Vec<BufferMemory>>);
 impl Renderer for Gpu {
+    fn modern_texture_support(
+        &self,
+        format: PixelFormat,
+    ) -> crate::graphics::modern::TextureSupport {
+        crate::graphics::modern::TextureSupport {
+            texture_1d: format == PixelFormat::Abgr8888,
+            sample_count_four: format == PixelFormat::Abgr8888,
+            ..Default::default()
+        }
+    }
+
     fn draw(&mut self, _: Draw<'_>) -> std::result::Result<(), RenderError> {
         unreachable!()
     }
@@ -660,6 +671,106 @@ fn static_descriptor_ranges_exclude_writes_only_while_recorded() {
     let _pin = Bound::new(heap.clone(), 2, std::iter::once(&region)).unwrap();
     assert!(heap.write(3, view).is_ok());
     assert!(Bound::new(heap, 5, std::iter::once(&region)).is_err());
+}
+
+#[test]
+fn indexed_texture_shapes_preserve_sample_indices_faces_and_view_types() {
+    use crate::{
+        direct3d::d3d12::texture::layout::Layout,
+        graphics::programmable::Assembly,
+        shaders::dxbc::{BindingRange, RegisterLink, enable_extended_sampler_source},
+    };
+    use TextureDimension::*;
+    let device = device(&Gpu::default());
+    let heap = Heap::new(false, 129, None).unwrap();
+    for (shape, input, array, samples, faces) in [
+        (2, D1, D1Array, 1, 1),
+        (3, D2, D2Array, 1, 1),
+        (4, D2Ms, D2MsArray, 4, 1),
+        (6, Cube, CubeArray, 1, 6),
+    ] {
+        let (vs, ps) = crate::test_dxbc::graphics_indexed_textures(shape);
+        let lookup = |_, _, _| BindingRange::Root {
+            visibility: 0,
+            table_end: Some(u32::MAX),
+        };
+        let mut link = RegisterLink::layered();
+        let (vs, _) = link.shader(&vs, &lookup).unwrap();
+        let (ps, regs) = link.shader(&ps, &lookup).unwrap();
+        assert_eq!(regs.texture_array(1), Some((0, u32::MAX)));
+        let pipeline = device
+            .create_graphics_pipeline(&vs, &ps, Assembly::Triangles, &[])
+            .unwrap();
+        let source =
+            enable_extended_sampler_source(std::borrow::Cow::Borrowed(pipeline.pipeline.source()));
+        let module = naga::front::wgsl::parse_str(&source)
+            .unwrap_or_else(|err| panic!("{}", err.emit_to_string(&source)));
+        naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::all(),
+        )
+        .validate(&module)
+        .unwrap();
+        let table = pipeline.create_table().unwrap();
+        table.pixel().link(Link {
+            table: Bound::new(heap.clone(), 0, std::iter::empty()).unwrap(),
+            file: File::Srv,
+            offset: 0,
+            slot: 0,
+            projection: Some(Projection::Layers(u32::MAX)),
+            array: None,
+        });
+        let images = [(); 2].map(|_| {
+            device
+                .create_texture_layout(
+                    Layout {
+                        dimension: if input == D1 { 2 } else { 3 },
+                        width: 1,
+                        height: 1,
+                        layers: faces,
+                        mips: 1,
+                        format: 28,
+                    },
+                    samples,
+                    1,
+                    ResourceState::COMMON,
+                )
+                .unwrap()
+        });
+        for (slot, image) in [0, 128].into_iter().zip(&images) {
+            let range = SampleRange {
+                dimension: input,
+                ..image.full_range()
+            };
+            heap.write(
+                slot,
+                Rc::new(Descriptor::texture_view(image, false, range).unwrap()),
+            )
+            .unwrap();
+        }
+        heap.write(
+            1,
+            Rc::new(Descriptor::null_texture(false, input, 28).unwrap()),
+        )
+        .unwrap();
+        let snapshot = table.pixel().snapshot().unwrap();
+        let view = snapshot.textures[1].as_ref().unwrap();
+        assert_eq!(view.dimension, array);
+        assert_eq!(view.depth_or_array_layers, faces * 2);
+        for (i, plane) in view.levels.iter().enumerate() {
+            let image = &images[i / faces as usize];
+            assert_eq!(plane.sample_count(), samples);
+            assert_eq!(
+                plane.id(),
+                image
+                    .subresource(i as u32 % faces)
+                    .unwrap()
+                    .color
+                    .image
+                    .id()
+            );
+        }
+    }
 }
 
 #[test]

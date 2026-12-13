@@ -1,11 +1,12 @@
-//! Project large Texture2D ranges onto a 1-based layer map and a
-//! Texture2DArray. Zero means null, including reads past the captured map.
+//! Project non-array views onto the matching array dimension. A 1-based
+//! selector map leaves zero for nulls and reads past the captured map.
 use super::*;
 
 #[derive(Clone, Copy)]
 pub(super) struct TextureArray {
     pub slot: u32,
     pub count: u32,
+    pub shape: Shape,
 }
 
 impl Registers {
@@ -17,30 +18,75 @@ impl Registers {
     }
 }
 
-pub(super) fn is_2d(token: u32) -> bool {
-    token & 0x00ff_ffff == 0x1858
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Shape {
+    D1 = 2,
+    D2 = 3,
+    D2Ms = 4,
+    Cube = 6,
+}
+
+pub(super) fn shape(token: u32) -> Option<Shape> {
+    match token & 0x00ff_ffff {
+        0x1058 => Some(Shape::D1),
+        0x1858 => Some(Shape::D2),
+        0x3058 => Some(Shape::Cube),
+        control if control & 0x0080_ffff == 0x2058 => Some(Shape::D2Ms),
+        _ => None,
+    }
+}
+
+impl Shape {
+    fn array(self) -> u32 {
+        match self {
+            Self::D1 => 7,
+            Self::D2 => 8,
+            Self::D2Ms => 9,
+            Self::Cube => 10,
+        }
+    }
+
+    fn axis(self) -> u32 {
+        match self {
+            Self::D1 => 1,
+            Self::D2 | Self::D2Ms => 2,
+            Self::Cube => 3,
+        }
+    }
 }
 
 impl TextureArray {
-    pub(super) fn declare(self, result: &mut Vec<u32>, layout: u32) {
+    pub(super) fn declare(self, result: &mut Vec<u32>, declaration: &[u32]) {
+        let samples = declaration[0] & 0x007f_0000;
+        let token = 0x0400_0058 | self.shape.array() << 11 | samples;
         result.extend([0x0400_00a2, 0x0010_7000, self.slot, 4]);
-        result.extend([0x0400_4058, 0x0010_7000, self.slot + 1, layout]);
+        result.extend([token, 0x0010_7000, self.slot + 1, declaration[5]]);
     }
+}
+
+struct Query {
+    shape: Shape,
+    swizzle: u32,
+    reciprocal: bool,
 }
 
 pub(super) struct Access {
     pub start: usize,
     layer: u32,
     dst: [u32; 2],
-    query: Option<(u32, bool)>,
+    query: Option<Query>,
 }
 
 impl Access {
     // A null SRV always reads zero, even when a sampler uses border color.
     pub(super) fn finish(self, body: &mut Vec<u32>) {
-        if let Some((swizzle, reciprocal)) = self.query {
-            // The backing D2Array reports its physical layer count in z.
-            // A D2 query always returns zero there, before the user swizzle.
+        if let Some(Query {
+            shape,
+            swizzle,
+            reciprocal,
+        }) = self.query
+        {
+            // Hide the backing layer count before the original swizzle.
             // Match dx_dimensions_bits for a null reciprocal query.
             let value = self.layer + 2;
             let zero = if reciprocal {
@@ -50,7 +96,11 @@ impl Access {
             };
             body.extend([
                 0x0500_0036,
-                0x0010_0042,
+                if shape == Shape::D1 {
+                    0x0010_0022
+                } else {
+                    0x0010_0042
+                },
                 value,
                 0x4001,
                 0,
@@ -63,7 +113,7 @@ impl Access {
                 value,
                 0x4002,
                 zero,
-                zero,
+                if shape == Shape::D1 { 0 } else { zero },
                 0,
                 0,
                 0x0500_0036,
@@ -94,6 +144,7 @@ pub(super) fn prepare(
     body: &mut Vec<u32>,
     start: usize,
     selector: arrays::Selector<'_>,
+    shape: Shape,
 ) -> Result<Access, ShaderError> {
     let invalid = || ShaderError::invalid(selector.at, "invalid SM5.1 texture array load");
     let prefix = body.split_off(start);
@@ -112,7 +163,7 @@ pub(super) fn prepare(
     let dst = &prefix[header..d];
     let mask = dst[0] & 0xf0;
     let query = opcode & 2047 == 61;
-    if !(query || opcode == 45 || samplers::supports(opcode))
+    if !(query || matches!(opcode, 45 | 46) || samplers::supports(opcode))
         || mask == 0
         || dst.len() != 2
         || !matches!(dst[0] & !0xf0, 0x0010_0002 | 0x0010_2002)
@@ -126,7 +177,9 @@ pub(super) fn prepare(
     for ext in &mut extensions {
         match *ext & 63 {
             1 if *ext & (15 << 17) == 0 => {}
-            2 if (*ext & 0x7fff_ffff) >> 6 == 3 => *ext = (*ext & 0x8000_0000) | (8 << 6) | 2,
+            2 if (*ext & 0x7fff_ffff) >> 6 == shape as u32 => {
+                *ext = (*ext & 0x8000_0000) | (shape.array() << 6) | 2
+            }
             3 => {}
             _ => {
                 return Err(ShaderError::unsupported(
@@ -160,33 +213,45 @@ pub(super) fn prepare(
             start,
             layer,
             dst: [dst[0], dst[1]],
-            query: Some((swizzle, opcode >> 11 == 1)),
+            query: Some(Query {
+                shape,
+                swizzle,
+                reciprocal: opcode >> 11 == 1,
+            }),
         });
     }
-    // Load uses an integer slice and a mip in w. Sample uses a float
-    // slice and only xy contributes to its spatial gradients.
-    let lanes = if opcode == 45 { 0xb0 } else { 0x30 };
+    // Append the layer after the spatial coordinates. Ordinary loads use
+    // a mip in w, while multisample loads keep a separate sample operand.
+    let axis = shape.axis();
+    let write_layer = 0x0010_0002 | (0x10 << axis);
+    let read_layer = 0x0010_000a | (axis << 4);
+    let spatial = (0x10 << axis) - 0x10;
+    let lanes = if opcode == 45 {
+        spatial | 0x80
+    } else {
+        spatial
+    };
     op(54, &[&[0x0010_0002 | lanes, coord], &prefix[d..coord_end]]);
     op(
         30,
-        &[&[0x0010_0042, coord, 0x0010_000a, layer, 0x4001, u32::MAX]],
+        &[&[write_layer, coord, 0x0010_000a, layer, 0x4001, u32::MAX]],
     );
-    if opcode != 45 {
+    if !matches!(opcode, 45 | 46) {
         // Null descriptors sample a safe slice before masking their result.
         op(
             55,
             &[&[
-                0x0010_0042,
+                write_layer,
                 coord,
                 0x0010_000a,
                 layer,
-                0x0010_002a,
+                read_layer,
                 coord,
                 0x4001,
                 0,
             ]],
         );
-        op(86, &[&[0x0010_0042, coord, 0x0010_002a, coord]]);
+        op(86, &[&[write_layer, coord, read_layer, coord]]);
     }
     let start = body.len();
     body.push(prefix[0] & 0x80ff_ffff);

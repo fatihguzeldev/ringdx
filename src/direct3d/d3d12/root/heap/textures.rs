@@ -12,6 +12,15 @@ impl Heap {
         slot: u32,
         live: u32,
     ) -> Result<()> {
+        use TextureDimension::*;
+        let declared = table.layer_declaration(slot + 1)?;
+        let (dimension, faces) = match declared.dimension {
+            D1Array => (D1, 1),
+            D2Array => (D2, 1),
+            D2MsArray => (D2Ms, 1),
+            CubeArray => (Cube, 6),
+            _ => return Err(Error::INVALID_ARGUMENT),
+        };
         let entries = self.entries.borrow();
         let span = entries
             .get(start as usize..(start + live) as usize)
@@ -31,25 +40,20 @@ impl Heap {
             }
             match &entry.0 {
                 View::NullTexture {
-                    dimension: TextureDimension::D2,
+                    dimension: view,
                     format,
                     ..
-                } => {
+                } if *view == dimension => {
                     if null_format != Some(*format) {
-                        table.write_null_texture(
-                            slot + 1,
-                            false,
-                            TextureDimension::D2Array,
-                            *format,
-                        )?;
+                        table.write_null_texture(slot + 1, false, declared.dimension, *format)?;
                         null_format = Some(*format);
                     }
                 }
                 View::Texture {
                     resource, range, ..
-                } if range.dimension == TextureDimension::D2 => {
+                } if range.dimension == dimension && range.layers == faces => {
                     let texture = resource.upgrade()?;
-                    let key = (Rc::as_ptr(&texture.color), range.mip);
+                    let key = (Rc::as_ptr(&texture.color), range.mip, range.layer);
                     let index = if let Some(&index) = indices.get(&key) {
                         let (_, previous): &(Texture, SampleRange) = &layers[index];
                         if previous != range {
@@ -58,7 +62,9 @@ impl Heap {
                         index
                     } else {
                         let next = layers.len();
-                        if next >= table.layer_limit() as usize {
+                        // Multisample array views occupy one plane per sample.
+                        let capacity = table.layer_limit() / range.layers / texture.sample_count();
+                        if next >= capacity as usize {
                             return Err(Error::UNSUPPORTED);
                         }
                         indices.insert(key, next);
@@ -70,7 +76,7 @@ impl Heap {
                 _ => return Err(Error::INVALID_ARGUMENT),
             }
         }
-        table.bind_texture_layers(slot + 1, &layers)?;
+        table.bind_texture_layers(slot + 1, &layers, declared)?;
         table.bind_synthetic_srv(
             slot,
             BufferMemory::new(rows.into()),

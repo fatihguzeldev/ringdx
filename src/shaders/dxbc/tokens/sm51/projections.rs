@@ -125,7 +125,7 @@ impl Usage {
                 ));
             } else if end == u32::MAX {
                 dynamic.open_textures |=
-                    textures::is_2d(token) && !dynamic.native_srvs.contains(&id);
+                    textures::shape(token).is_some() && !dynamic.native_srvs.contains(&id);
                 tails[i] += 1;
             } else {
                 reserved[i] = reserved[i].saturating_add(end.saturating_sub(low) + 1);

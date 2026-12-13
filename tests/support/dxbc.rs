@@ -3462,6 +3462,11 @@ pub fn graphics_large_srv_arrays() -> (Vec<u8>, Vec<u8>) {
 // Six nonuniform Texture2D.Load and GetDimensions selections.
 #[allow(dead_code)]
 pub fn graphics_open_textures() -> (Vec<u8>, Vec<u8>) {
+    graphics_indexed_textures(3)
+}
+
+#[allow(dead_code)]
+pub fn graphics_indexed_textures(shape: u32) -> (Vec<u8>, Vec<u8>) {
     #[rustfmt::skip]
     let vertex = [
         0x0400_0060, 0x0010_1012, 0, 6,
@@ -3475,24 +3480,56 @@ pub fn graphics_open_textures() -> (Vec<u8>, Vec<u8>) {
         0x0600_0036, 0x0010_20f2, 0, 0x0090_9e46, 0x0010_000a, 0,
         0x0100_003e,
     ];
+    let [null, last] = if shape == 3 {
+        [999_998, 999_999]
+    } else {
+        [1, 2]
+    };
+    let (op, x) = match shape {
+        2 | 3 => (0x0e00_002d, 0),
+        4 => (0x1000_002e, 0),
+        6 => (0x1300_0048, 1f32.to_bits()),
+        _ => unreachable!(),
+    };
+    let samples = if shape == 4 { 4 << 16 } else { 0 };
+    let mut pixel = vec![
+        0x0700_0058 | shape << 11 | samples,
+        0x0030_7000,
+        7,
+        17,
+        u32::MAX,
+        0x5555,
+        5,
+    ];
+    if shape == 6 {
+        pixel.extend([0x0600_005a, 0x0030_6000, 8, 3, 3, 6]);
+    }
     #[rustfmt::skip]
-    let pixel = [
-        0x0700_1858, 0x0030_7000, 7, 17, u32::MAX, 0x5555, 5,
+    pixel.extend([
         0x0400_2064, 0x0010_1012, 0, 1,
         0x0300_0065, 0x0010_20f2, 0,
         0x0200_0068, 1,
         0x0000_1835, 26,
         0, 0, 0, 0, 127, 0, 0, 0, 128, 0, 0, 0,
-        999_998, 0, 0, 0, 999_999, 0, 0, 0, 9, 0, 0, 0,
+        null, 0, 0, 0, last, 0, 0, 0, 9, 0, 0, 0,
         0x0500_001c, 0x0010_0012, 0, 0x0010_100a, 0,
         0x0600_0036, 0x0010_0012, 0, 0x0090_900a, 0x0010_000a, 0,
-        0x0e00_002d, 0x0010_2012, 0, 0x4002, 0, 0, 0, 0,
+        op, 0x0010_2012, 0, 0x4002, x, 0, 0, 0,
         0x8620_7e46, 0x20001, 7, 17, 0x0010_000a, 0,
-        // resinfo o0.yzw, l(0), t7[r0.x + 17].ywzx (levels, zero, width)
+    ]);
+    if shape == 4 {
+        pixel.extend([0x4001, 1]); // Sample index, independent of the layer.
+    } else if shape == 6 {
+        pixel.extend([0x0020_6000, 8, 3, 0x4001, 0]); // SampleLevel, +X face
+    }
+    let swizzle = if shape == 2 { 0x1d6 } else { 0x2d6 };
+    #[rustfmt::skip]
+    pixel.extend([
+        // resinfo o0.yzw, l(0), t7[r0.x + 17] (levels, zero, width)
         0x0b00_003d, 0x0010_20e2, 0, 0x4001, 0,
-        0x8620_72d6, 0x20001, 7, 17, 0x0010_000a, 0,
+        0x8620_7000 | swizzle, 0x20001, 7, 17, 0x0010_000a, 0,
         0x0100_003e,
-    ];
+    ]);
     (
         shader(
             0x0001_0051,

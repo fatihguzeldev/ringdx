@@ -328,7 +328,7 @@ impl Dynamic {
         // table can still be a small set of unrelated textures. Preserve its
         // per-view bindings. Only a known large range needs a layered view.
         if !(arrays::is_buffer(token)
-            || textures::is_2d(token) && (high != u32::MAX || self.layer_open_textures))
+            || textures::shape(token).is_some() && (high != u32::MAX || self.layer_open_textures))
         {
             return false;
         }
@@ -366,7 +366,7 @@ fn dynamic_ids(words: &[u32], offset: usize, link: &StageLink<'_>) -> Result<Dyn
                     let id = *packet.get(start).ok_or_else(invalid)?;
                     // Residency feedback needs the original per-view mapping.
                     if file == File::Srv
-                        && !matches!(opcode, 45 | 61 | 121 | 165 | 167)
+                        && !matches!(opcode, 45 | 46 | 61 | 121 | 165 | 167)
                         && !samplers::supports(opcode)
                     {
                         dynamic.native_srvs.insert(id);
@@ -526,8 +526,8 @@ fn lower_linked(
                     let count = if projected { u32::MAX } else { high - low + 1 };
                     registers.set(file, slot, low, space);
                     registers.set(file, slot + 1, low, space);
-                    if textures::is_2d(packet[0]) {
-                        let array = TextureArray { slot, count };
+                    if let Some(shape) = textures::shape(packet[0]) {
+                        let array = TextureArray { slot, count, shape };
                         registers.textures.push(array);
                         range.array = Some(Indexed::Texture(array));
                         ranges.push(range);
@@ -647,7 +647,7 @@ fn lower_linked(
                         temps: temps.ok_or_else(invalid)?,
                         at,
                     };
-                    let access = textures::prepare(&mut body, start, selector)?;
+                    let access = textures::prepare(&mut body, start, selector, array.shape)?;
                     start = access.start;
                     texture = Some(access);
                     pos = end;
@@ -766,7 +766,7 @@ fn lower_linked(
             let layout = range.declaration[5];
             match array {
                 Indexed::Buffer(index) => registers.buffers[index].declare(&mut result, layout),
-                Indexed::Texture(texture) => texture.declare(&mut result, layout),
+                Indexed::Texture(texture) => texture.declare(&mut result, range.declaration),
                 Indexed::Sampler(sampler) => sampler.declare(&mut result, range),
             }
             continue;

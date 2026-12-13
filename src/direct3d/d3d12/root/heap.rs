@@ -469,7 +469,7 @@ pub(in crate::direct3d::d3d12) struct Link {
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum ArrayKind {
     Buffer(crate::shaders::dxbc::StorageKind, bool),
-    Texture(crate::shaders::dxbc::ComponentType),
+    Texture(TextureDimension, crate::shaders::dxbc::ComponentType, u32),
     Sampler { comparison: bool },
 }
 type ArrayKey = (*const Heap, u32, u32, ArrayKind);
@@ -514,7 +514,11 @@ impl Link {
             ))
         } else if let Some(Projection::Layers(count)) = self.projection {
             let declared = table.layer_declaration(self.slot + 1)?;
-            Some((count, self.slot, ArrayKind::Texture(declared.component)))
+            Some((
+                count,
+                self.slot,
+                ArrayKind::Texture(declared.dimension, declared.component, declared.samples),
+            ))
         } else if let Some(Projection::Samplers { srv, count }) = self.projection {
             let comparison = table.indexed_sampler_comparison(self.slot)?;
             Some((count, srv, ArrayKind::Sampler { comparison }))

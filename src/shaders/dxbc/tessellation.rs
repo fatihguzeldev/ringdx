@@ -637,10 +637,23 @@ impl HullShader {
                 }
             }
             for &sampler in resources.samplers {
-                samplers.insert(sampler.slot, sampler);
+                let previous = samplers.entry(sampler.slot).or_insert(sampler);
+                if previous.comparison != sampler.comparison || previous.indexed != sampler.indexed
+                {
+                    return Err(ShaderError::invalid(
+                        program.offset,
+                        "inconsistent DXBC hull phase sampler",
+                    ));
+                }
+                previous.native |= sampler.native;
+                previous.manual |= sampler.manual;
             }
             for &pair in resources.pairs {
-                pairs.insert((pair.texture_slot, pair.sampler_slot), pair);
+                let previous = pairs
+                    .entry((pair.texture_slot, pair.sampler_slot))
+                    .or_insert(pair);
+                previous.filters |= pair.filters;
+                previous.gather |= pair.gather;
             }
             uses_texture_load |= resources.uses_texture_load;
         }

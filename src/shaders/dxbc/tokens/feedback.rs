@@ -184,6 +184,30 @@ mod tests {
     }
 
     #[test]
+    fn feedback_hull_phases_share_the_image_and_sampler_in_both_orders() {
+        use crate::shaders::dxbc::HullShader;
+
+        for shader in [
+            include_bytes!("../../../../tests/support/dxil/feedback_control.hs.dxil").as_slice(),
+            include_bytes!("../../../../tests/support/dxil/feedback_patch.hs.dxil").as_slice(),
+        ] {
+            let (tokens, _) = registers(shader).unwrap();
+            let hull = HullShader::parse_with_bindings(&tokens, BindingModel::Linked).unwrap();
+            let resources = hull.sampled_resources();
+            assert_eq!(resources.textures.len(), 1);
+            assert!(!resources.textures[0].feedback_only);
+            assert_eq!(resources.textures[0].feedback_uavs, 1);
+            assert_eq!(resources.samplers.len(), 1);
+            let sampler = resources.samplers[0];
+            assert!(sampler.native && sampler.manual);
+            assert_eq!(resources.pairs.len(), 1);
+            assert!(resources.pairs[0].filters);
+            let declaration = format!("var dx_samp{}: sampler;", sampler.binding());
+            assert_eq!(hull.source().matches(&declaration).count(), 1);
+        }
+    }
+
+    #[test]
     fn feedback_linked_pixel_implicit_bias_and_discard() {
         let (vs, _) = registers(include_bytes!(
             "../../../../tests/support/dxil/passthrough.vs.dxil"

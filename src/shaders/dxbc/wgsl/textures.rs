@@ -6,7 +6,10 @@ use crate::shaders::dxbc::{
     TextureUse, texture_metadata_vectors,
     tokens::{Instruction, Op, Register, Source, Step},
 };
-use std::{collections::HashSet, fmt::Write};
+use std::{
+    collections::{HashMap, HashSet},
+    fmt::Write,
+};
 
 pub(super) mod atlas;
 mod gather;
@@ -1002,7 +1005,7 @@ pub(super) fn emit_group(
         }
     }
     let mut textures = HashSet::new();
-    let mut samplers = HashSet::new();
+    let mut samplers = HashMap::new();
     let mut sample_helpers = HashSet::new();
     let mut mirror_dimensions = [HashSet::new(), HashSet::new()];
     let software_quads = group != SAMPLED_RESOURCE_GROUP;
@@ -1027,15 +1030,18 @@ pub(super) fn emit_group(
         }
         for sampler in &shader.program.samplers {
             let binding = sampler.binding();
-            if !samplers.insert(binding) {
-                continue;
-            }
-            writeln!(
-                result,
-                "const dx_sampler_settings{binding} = vec4<u32>(0u);\nconst dx_sampler_bias{binding} = 0.0f;"
-            )
-            .unwrap();
-            if sampler.native {
+            // Hull phases share settings. A later phase may be the first
+            // to require a native sampler after a metadata-only operation.
+            let native = samplers.entry(binding).or_insert_with(|| {
+                writeln!(
+                    result,
+                    "const dx_sampler_settings{binding} = vec4<u32>(0u);\nconst dx_sampler_bias{binding} = 0.0f;"
+                )
+                .unwrap();
+                false
+            });
+            if sampler.native && !*native {
+                *native = true;
                 let physical = sampled_binding(group, binding);
                 atlas::sampler_variant(result, |output| {
                     writeln!(

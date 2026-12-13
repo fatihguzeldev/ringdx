@@ -1,7 +1,9 @@
 mod metrics;
+mod resource;
 use super::{Error, OutlineGlyphFormat, Result};
 pub use metrics::{DesignMetrics, ExtendedMetrics, MetricGrid};
 use read_fonts::{FileRef, TableProvider, model::Blob, types::Tag};
+pub use resource::FontResource;
 use skrifa::{
     FontRef, MetadataProvider,
     instance::{LocationRef, Size},
@@ -139,6 +141,7 @@ impl FontFile {
             format,
             metrics,
             axes: Default::default(),
+            resource: Default::default(),
             coordinates: Vec::new(),
             colors: Default::default(),
             latin: Default::default(),
@@ -190,6 +193,7 @@ struct Face {
     format: OutlineGlyphFormat,
     metrics: Metrics,
     axes: Rc<std::cell::OnceCell<Vec<FontAxis>>>,
+    resource: Rc<std::cell::OnceCell<Result<Rc<resource::Metadata>>>>,
     coordinates: Vec<([u8; 4], f32)>,
     colors: std::cell::OnceCell<Result<super::color::Colors>>,
     extended: std::cell::OnceCell<ExtendedMetrics>,
@@ -350,6 +354,7 @@ impl FontFace {
             format: self.format(),
             metrics,
             axes: self.0.axes.clone(),
+            resource: self.0.resource.clone(),
             coordinates,
             colors: Default::default(),
             shaper,

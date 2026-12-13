@@ -3,7 +3,7 @@
 use super::{Error, FontFace, FontFile, Result};
 use std::{collections::HashMap, rc::Rc};
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct LocalizedStrings(Rc<[(String, String)]>);
 impl LocalizedStrings {
     pub fn new(values: Vec<(String, String)>) -> Result<Self> {

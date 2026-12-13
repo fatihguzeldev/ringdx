@@ -42,7 +42,8 @@ pub(crate) use face::WeakFontFile;
 mod raster;
 mod remote;
 pub use face::{
-    DesignMetrics, ExtendedMetrics, FontAxis, FontFace, FontFile, FontFragment, MetricGrid,
+    DesignMetrics, ExtendedMetrics, FontAxis, FontFace, FontFile, FontFragment, FontResource,
+    MetricGrid,
 };
 pub use raster::{GlyphMask, GlyphRunAnalysis, RasterSettings, RenderingParams, TextureType};
 pub use remote::{FontDownloads, RemoteFont, RemoteMetadata, RemoteSource};

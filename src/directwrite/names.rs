@@ -46,7 +46,7 @@ impl FontFace {
         Err(Error::NO_FONT)
     }
 
-    fn names(&self, kind: StringId) -> Result<Option<LocalizedStrings>> {
+    pub(super) fn names(&self, kind: StringId) -> Result<Option<LocalizedStrings>> {
         let font = self.font_ref();
         let mut entries = Vec::new();
         let mut seen = HashSet::new();

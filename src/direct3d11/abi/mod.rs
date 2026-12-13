@@ -1043,7 +1043,7 @@ impl Process {
             }
         }
         self.entries.remove(&reference.id);
-        if identity.interface == Interface::Resource12 {
+        if identity.interface.derives(Interface::Resource12) {
             self.explicit.release_resource(reference.id);
         }
         if self.identities[&identity]

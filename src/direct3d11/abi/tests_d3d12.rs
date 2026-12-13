@@ -1,4 +1,35 @@
 use super::*;
+
+#[test]
+fn device8_and_resource2_preserve_inherited_call_frames() {
+    use Interface::{Device12_3, Device12_8, Resource12, Resource12_2};
+    assert!(Device12_8.derives(Device12_3));
+    assert!(Resource12_2.derives(Resource12));
+    for (interface, slot, words, result) in [
+        (Device12_8, 50, 7, ReturnValue::HResult(0)),
+        (Device12_8, 51, 6, ReturnValue::HResult(0)),
+        (Device12_8, 56, 6, ReturnValue::Pointer(0)),
+        (Device12_8, 58, 1, ReturnValue::Void),
+        (Device12_8, 68, 6, ReturnValue::Pointer(0)),
+        (Device12_8, 69, 9, ReturnValue::HResult(0)),
+        (Device12_8, 70, 9, ReturnValue::HResult(0)),
+        (Device12_8, 71, 4, ReturnValue::Void),
+        (Device12_8, 72, 10, ReturnValue::Void),
+        (Resource12_2, 10, 2, ReturnValue::Pointer(0)),
+        (Resource12_2, 15, 3, ReturnValue::HResult(0)),
+        (Resource12_2, 16, 2, ReturnValue::Pointer(0)),
+    ] {
+        let sig = interface.signature(slot).unwrap();
+        let done = sig
+            .complete(Frame::X86 { stack_pointer: 0 }, Ok(0))
+            .unwrap();
+        assert_eq!(done.x86_stack_argument_bytes, words * 4);
+        assert_eq!(done.value, result);
+    }
+    assert!(Device12_8.signature(73).is_none());
+    assert!(Resource12_2.signature(17).is_none());
+}
+
 #[test]
 fn explicit_queue_and_fence_keep_parent_identity_and_full_width() {
     for width in [PointerWidth::Bits32, PointerWidth::Bits64] {

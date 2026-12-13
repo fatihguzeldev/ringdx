@@ -771,6 +771,52 @@ impl Interface {
                     ]
                 }
             }
+            Self::Device12_4 => {
+                const {
+                    &[
+                        h(6),                                   // 51 CreateCommandList1
+                        h(4),                                   // 52 CreateProtectedResourceSession
+                        h(9),                                   // 53 CreateCommittedResource1
+                        h(5),                                   // 54 CreateHeap1
+                        h(7),                                   // 55 CreateReservedResource1
+                        Signature::new(6, ReturnKind::Pointer), // 56 GetResourceAllocationInfo1
+                    ]
+                }
+            }
+            Self::Device12_5 => {
+                const {
+                    &[
+                        h(4), // 57 CreateLifetimeTracker
+                        v(1), // 58 RemoveDevice
+                        h(3), // 59 EnumerateMetaCommands
+                        h(6), // 60 EnumerateMetaCommandParameters
+                        h(7), // 61 CreateMetaCommand
+                        h(4), // 62 CreateStateObject
+                        v(3), // 63 GetRaytracingAccelerationStructurePrebuildInfo
+                        u(3), // 64 CheckDriverMatchingIdentifier
+                    ]
+                }
+            }
+            Self::Device12_6 => const { &[h(5)] }, // 65 SetBackgroundProcessingMode
+            Self::Device12_7 => {
+                const {
+                    &[
+                        h(5), // 66 AddToStateObject
+                        h(4), // 67 CreateProtectedResourceSession1
+                    ]
+                }
+            }
+            Self::Device12_8 => {
+                const {
+                    &[
+                        Signature::new(6, ReturnKind::Pointer), // 68 GetResourceAllocationInfo2
+                        h(9),                                   // 69 CreateCommittedResource2
+                        h(8).with_wide_argument(2),             // 70 CreatePlacedResource1
+                        v(4), // 71 CreateSamplerFeedbackUnorderedAccessView
+                        v(9).with_wide_argument(4), // 72 GetCopyableFootprints1
+                    ]
+                }
+            }
             Self::CommandQueue12 => {
                 const {
                     &[
@@ -817,6 +863,8 @@ impl Interface {
                     ]
                 }
             }
+            Self::Resource12_1 => const { &[h(3)] }, // 15 GetProtectedResourceSession
+            Self::Resource12_2 => const { &[Signature::new(2, ReturnKind::Pointer)] }, // 16 GetDesc1
             Self::CommandAllocator12 => {
                 const {
                     &[

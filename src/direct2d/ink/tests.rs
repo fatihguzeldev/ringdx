@@ -83,3 +83,59 @@ fn nib_translation_does_not_move_the_stroke_and_expanded_work_is_bounded() {
         Err(Error::OUT_OF_MEMORY)
     );
 }
+
+#[test]
+fn command_sink2_receives_frozen_ink_properties_and_cannot_change_replay() {
+    struct Sink(u32, bool);
+    impl CommandSink for Sink {
+        fn revision(&self) -> u32 {
+            self.0
+        }
+        fn command(&mut self, command: &Command) -> Result<()> {
+            if let Command::Ink(ink, brush, Some(style)) = command {
+                self.1 = true;
+                assert_eq!(ink.segment_count(), 1);
+                assert_eq!(style.desc().nib, Nib::Square);
+                assert_eq!(brush.opacity(), 1.);
+                ink.remove_segments_at_end(1)?;
+                style.set_nib(Nib::Round);
+                brush.set_opacity(0.);
+            }
+            Ok(())
+        }
+    }
+    let (mut gpu, device, mut target) = setup();
+    let bitmap = target.target().unwrap();
+    let ink = device.create_ink(point(4., 1.)).unwrap();
+    ink.add_segments(&[[point(6., 1.), point(8., 1.), point(10., 1.)]])
+        .unwrap();
+    let style = device
+        .create_ink_style(InkStyleDesc {
+            nib: Nib::Square,
+            ..Default::default()
+        })
+        .unwrap();
+    let brush = device.create_solid_color_brush([1.; 4]);
+    let list = std::rc::Rc::new(device.create_command_list());
+    target.set_command_target(&list).unwrap();
+    target.begin_draw();
+    target.draw_ink(&ink, &brush, Some(&style));
+    target.end_draw(&mut gpu).unwrap();
+    list.close().unwrap();
+    ink.remove_segments_at_end(1).unwrap();
+    style.set_nib(Nib::Round);
+    brush.set_opacity(0.);
+    let error = list.stream(&mut Sink(1, false)).unwrap_err();
+    assert_eq!(error.error, Error::UNSUPPORTED);
+    for _ in 0..2 {
+        let mut sink = Sink(2, false);
+        list.stream(&mut sink).unwrap();
+        assert!(sink.1);
+    }
+    target.set_target(Some(&bitmap));
+    target.begin_draw();
+    target.draw_command_list(&list);
+    target.end_draw(&mut gpu).unwrap();
+    assert_eq!(gpu.frames[0].quads[0].bounds, [3., 7., 11., 9.]);
+    assert_eq!(gpu.frames[0].quads[0].color, [1.; 4]);
+}

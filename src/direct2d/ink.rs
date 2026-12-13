@@ -102,6 +102,14 @@ impl Ink {
     pub fn device(&self) -> &Device {
         &self.0
     }
+    pub(super) fn snapshot(&self) -> Result<Self> {
+        let stroke = Stroke {
+            start: self.start_point(),
+            segments: self.segments(0, self.segment_count())?,
+            envelope: None,
+        };
+        Ok(Self(self.0.clone(), Rc::new(RefCell::new(stroke))))
+    }
     pub fn start_point(&self) -> InkPoint {
         self.1.borrow().start
     }
@@ -382,7 +390,9 @@ impl Stroke {
 
 impl RenderTarget {
     pub fn draw_ink(&mut self, ink: &Ink, brush: &Brush, style: Option<&InkStyle>) {
-        if !self.active() {
+        if self.capture(|| super::Command::Ink(ink.clone(), brush.clone(), style.cloned()))
+            || !self.active()
+        {
             return;
         }
         if let Err(error) = self.device().validate(ink.device()) {

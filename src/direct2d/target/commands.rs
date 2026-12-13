@@ -22,6 +22,7 @@ pub enum Command {
     Fill(Rect, Point, Brush),
     Geometry(geometry::Geometry, Brush),
     Mesh(geometry::DeviceMesh, Brush),
+    Ink(ink::Ink, Brush, Option<ink::InkStyle>),
     OpacityGeometry(geometry::Geometry, Brush, Brush),
     Stroke(
         geometry::Geometry,
@@ -48,6 +49,16 @@ impl Command {
             | Self::Realization(_, brush)
             | Self::Glyphs(_, _, brush) => {
                 device.validate(brush.device())?;
+                *brush = brush.snapshot();
+            }
+            Self::Ink(ink, brush, style) => {
+                device.validate(ink.device())?;
+                device.validate(brush.device())?;
+                if let Some(style) = style {
+                    device.validate(style.device())?;
+                    *style = device.create_ink_style(style.desc())?;
+                }
+                *ink = ink.snapshot()?;
                 *brush = brush.snapshot();
             }
             Self::OpacityGeometry(_, brush, opacity) => {
@@ -79,6 +90,10 @@ pub trait CommandSink {
     }
     fn extended_blend(&self) -> bool {
         false
+    }
+    /// Highest ID2D1CommandSink revision implemented by this sink.
+    fn revision(&self) -> u32 {
+        u32::from(self.extended_blend())
     }
     fn command(&mut self, command: &Command) -> Result<()>;
     fn end_draw(&mut self) -> Result<()> {
@@ -221,11 +236,12 @@ impl CommandList {
             .map_err(|error| StreamError { index: 0, error })?;
         let packets = self.packets.borrow();
         for (index, command) in packets.commands.iter().enumerate() {
-            if matches!(
-                command,
-                Command::Blend(PrimitiveBlend::Min | PrimitiveBlend::Add)
-            ) && !sink.extended_blend()
-            {
+            let required = match command {
+                Command::Ink(..) => 2,
+                Command::Blend(PrimitiveBlend::Min | PrimitiveBlend::Add) => 1,
+                _ => 0,
+            };
+            if required > sink.revision() {
                 return Err(StreamError {
                     index,
                     error: Error::UNSUPPORTED,
@@ -383,6 +399,7 @@ impl RenderTarget {
                 Command::Fill(r, radii, b) => self.fill_rounded_rectangle(*r, *radii, b),
                 Command::Geometry(g, b) => self.fill_geometry(g, b),
                 Command::Mesh(mesh, b) => self.fill_device_mesh(mesh, b),
+                Command::Ink(ink, b, style) => self.draw_ink(ink, b, style.as_ref()),
                 Command::OpacityGeometry(g, b, opacity) => {
                     self.fill_geometry_with_opacity(g, b, opacity)
                 }

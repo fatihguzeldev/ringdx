@@ -92,11 +92,8 @@ impl BufferRenderTarget {
     }
 
     pub(super) fn overlaps(&self, other: &Self) -> bool {
-        if self.output().buffer.id() != other.output().buffer.id() {
-            return false;
-        }
-        let (a, b) = (self.bytes(), other.bytes());
-        a.start < b.end && b.start < a.end
+        self.output()
+            .overlaps(self.image(), &other.output().buffer, other.bytes())
     }
 
     pub(in crate::direct3d::d3d12) fn validate<'a>(

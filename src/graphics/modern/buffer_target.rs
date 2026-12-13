@@ -1,4 +1,4 @@
-use super::{BufferColorTarget, Predicate, Rect};
+use super::{BufferColorTarget, BufferMemory, Image, Predicate, Rect};
 use crate::graphics::{RenderError, Renderer, TypedFormat};
 use std::ops::Range;
 
@@ -18,6 +18,17 @@ impl TypedFormat {
 }
 
 impl BufferColorTarget {
+    // Render targets are staged in separate images. Two placed views of one
+    // allocation can therefore share a pass when their byte spans are disjoint.
+    pub(crate) fn overlaps(&self, image: &Image, memory: &BufferMemory, range: Range<u32>) -> bool {
+        self.buffer.id() == memory.id()
+            && self.offset < range.end
+            && self
+                .offset
+                .checked_add(image.width() * image.format().bytes_per_pixel())
+                .is_none_or(|end| range.start < end)
+    }
+
     pub(crate) fn clear(
         &self,
         renderer: &mut impl Renderer,
@@ -58,4 +69,20 @@ pub(crate) fn buffer_clear_ranges(
             .filter(|rect| rect.left < rect.right && rect.top < rect.bottom)
             .map(move |rect| start + rect.left * stride..start + rect.right * stride),
     )
+}
+
+#[test]
+fn buffer_target_overlap_uses_physical_byte_spans_not_heap_identity() {
+    use crate::graphics::PixelFormat;
+    let memory = BufferMemory::zeroed(131072);
+    let target = BufferColorTarget {
+        buffer: memory.clone(),
+        offset: 65536,
+    };
+    let image = Image::gpu_surface(4, 1, PixelFormat::Abgr8888).unwrap();
+    assert!(!target.overlaps(&image, &memory, 0..65536));
+    assert!(target.overlaps(&image, &memory, 65532..65540));
+    assert!(target.overlaps(&image, &memory, 65548..65552));
+    assert!(!target.overlaps(&image, &memory, 65552..131072));
+    assert!(!target.overlaps(&image, &BufferMemory::zeroed(131072), 0..131072));
 }

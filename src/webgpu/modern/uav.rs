@@ -201,8 +201,16 @@ impl Renderer {
                 || draw
                     .buffer_targets
                     .iter()
-                    .flatten()
-                    .any(|target| target.buffer.id() == id)
+                    .zip(&draw.targets)
+                    .any(|(target, image)| match (target, image) {
+                        (Some(target), Some(image)) => target.overlaps(
+                            image,
+                            &view.buffer,
+                            view.offset..view.offset + view.size,
+                        ),
+                        (Some(_), None) => true,
+                        (None, _) => false,
+                    })
                 || draw.indices.is_some_and(|indices| aliased(&indices.data))
                 || draw
                     .constants

@@ -118,7 +118,7 @@ impl Factory {
         // Application code runs after the registry borrow has ended.
         let stream = loader.open(&owned_key)?;
         let size = stream.file_size()?;
-        if size > 128 * 1024 * 1024 {
+        if size > super::MAX_FILE_BYTES as u64 {
             return Err(Error::FILE_FORMAT);
         }
         let size = size as usize;

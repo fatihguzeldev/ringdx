@@ -24,12 +24,14 @@ i_overlay = { version = "9.3", default-features = false }
 icu_properties = { version = "2.4", default-features = false, features = ["compiled_data"] }
 icu_segmenter = "2.4"
 lyon_tessellation = "1.0.23"
+miniz_oxide = "0.9"
 moxcms = { version = "0.9.3", default-features = false, features = ["lut"] }
 png = { version = "0.18", default-features = false }
 read-fonts = "0.47"
 skrifa = "0.50"
 unicode-bidi = "0.3.18"
 unicode-script = "0.5.9"
+wuff = { version = "0.2.10", default-features = false, features = ["brotli"] }
 
 [dev-dependencies]
 font-test-data = "0.10.2"

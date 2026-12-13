@@ -307,9 +307,6 @@ impl CommandList {
             .flatten()
             .all(|r| self.device().same_device(r.device()) && r.tracking().placement.is_some());
         let overlaps = match (&before, &after) {
-            (Some(Resource::Buffer(a)), Some(Resource::Buffer(b))) => {
-                !a.same_object(b) && a.overlaps(b)
-            }
             (Some(a), Some(b)) => a
                 .tracking()
                 .placement

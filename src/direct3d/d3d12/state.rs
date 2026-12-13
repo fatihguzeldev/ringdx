@@ -375,7 +375,7 @@ impl<'a> GroupStates<'a> {
         if transition != Transition::Full
             && let Some(p) = &resource.placement
         {
-            self.aliases.split(p, transition == Transition::Begin)?;
+            self.aliases.split(p, transition == Transition::Begin);
         }
         Ok(())
     }

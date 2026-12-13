@@ -42,13 +42,18 @@ impl Placement {
         Rc::ptr_eq(&self.heap, &other.heap) && self.start < other.end && other.start < self.end
     }
 
-    fn available(&self, intervals: &Intervals) -> bool {
+    fn conflict<'a>(&self, intervals: &'a Intervals) -> Option<&'a Active> {
         // Active intervals are disjoint. Only the last interval starting
-        // before our end can overlap an ordinary activation.
+        // before our end needs to be checked for an ordinary activation.
         intervals
             .range(..self.end)
             .next_back()
-            .is_none_or(|(_, v)| v.end <= self.start || std::ptr::eq(v.owner, self))
+            .map(|(_, v)| v)
+            .filter(|v| v.end > self.start)
+    }
+    fn available(&self, intervals: &Intervals) -> bool {
+        self.conflict(intervals)
+            .is_none_or(|v| std::ptr::eq(v.owner, self))
     }
     fn entry(&self) -> Active {
         Active {
@@ -61,9 +66,11 @@ impl Placement {
         self.available(&self.heap.held.borrow())
     }
     pub(super) fn hold(&self, acquire: bool) {
-        let mut intervals = self.heap.held.borrow_mut();
+        self.update_hold(&mut self.heap.held.borrow_mut(), acquire);
+    }
+    fn update_hold(&self, intervals: &mut Intervals, acquire: bool) {
         if acquire {
-            debug_assert!(self.available(&intervals));
+            debug_assert!(self.available(intervals));
             intervals
                 .entry(self.start)
                 .or_insert_with(|| self.entry())
@@ -91,43 +98,58 @@ impl Drop for Placement {
     }
 }
 
+struct Batch<'a> {
+    heap: &'a Heap,
+    active: Intervals,
+    // Ordinary accesses query held ranges in place. Only a split barrier
+    // needs a speculative copy to make its changes visible to later commands.
+    splits: Option<Intervals>,
+}
+
+impl Batch<'_> {
+    fn held(&self, p: &Placement) -> Option<Active> {
+        match &self.splits {
+            Some(pins) => p.conflict(pins).copied(),
+            None => p.conflict(&self.heap.held.borrow()).copied(),
+        }
+    }
+}
+
 #[derive(Default)]
-pub(in crate::direct3d::d3d12) struct AliasChanges<'a>(
-    BTreeMap<*const Heap, (&'a Heap, Intervals)>,
-);
+pub(in crate::direct3d::d3d12) struct AliasChanges<'a>(BTreeMap<*const Heap, Batch<'a>>);
 
 impl<'a> AliasChanges<'a> {
-    fn intervals(&mut self, placement: &'a Placement) -> &mut Intervals {
+    fn batch(&mut self, placement: &'a Placement) -> &mut Batch<'a> {
         let heap = &*placement.heap;
-        &mut self
-            .0
-            .entry(heap)
-            .or_insert_with(|| (heap, heap.held.borrow().clone()))
-            .1
+        self.0.entry(heap).or_insert_with(|| Batch {
+            heap,
+            active: Intervals::new(),
+            splits: None,
+        })
     }
 
     pub(in crate::direct3d::d3d12) fn access(&mut self, placement: &'a Placement) -> Result<()> {
-        let intervals = self.intervals(placement);
-        if !placement.available(intervals) {
+        let batch = self.batch(placement);
+        if !placement.available(&batch.active)
+            || batch
+                .held(placement)
+                .is_some_and(|a| !std::ptr::eq(a.owner, placement))
+        {
             return Err(Error::INVALID_ARGUMENT);
         }
-        intervals
+        batch
+            .active
             .entry(placement.start)
             .or_insert_with(|| placement.entry());
         Ok(())
     }
 
-    pub(super) fn split(&mut self, placement: &'a Placement, begin: bool) -> Result<()> {
-        let interval = self.intervals(placement).get_mut(&placement.start).unwrap();
-        if begin {
-            interval.holds += 1;
-        } else {
-            interval.holds = interval
-                .holds
-                .checked_sub(1)
-                .ok_or(Error::INVALID_ARGUMENT)?;
-        }
-        Ok(())
+    pub(super) fn split(&mut self, placement: &'a Placement, begin: bool) {
+        let batch = self.batch(placement);
+        let pins = batch
+            .splits
+            .get_or_insert_with(|| batch.heap.held.borrow().clone());
+        placement.update_hold(pins, begin);
     }
 
     pub(super) fn barrier(
@@ -136,27 +158,28 @@ impl<'a> AliasChanges<'a> {
         after: Option<&'a Placement>,
     ) -> Result<()> {
         if before.is_none() && after.is_none() {
-            for (_, ranges) in self.0.values_mut() {
-                ranges.retain(|_, a| a.holds != 0);
+            for batch in self.0.values_mut() {
+                batch.active.clear();
             }
             return Ok(());
         }
         if let Some(old) = before {
-            let ranges = self.intervals(old);
-            if !old.available(ranges) || ranges.get(&old.start).is_some_and(|r| r.holds != 0) {
+            let batch = self.batch(old);
+            if !old.available(&batch.active) || batch.held(old).is_some() {
                 return Err(Error::INVALID_ARGUMENT);
             }
-            ranges.remove(&old.start);
+            batch.active.remove(&old.start);
         }
         if let Some(new) = after {
-            let ranges = self.intervals(new);
+            let batch = self.batch(new);
+            if batch.held(new).is_some() {
+                return Err(Error::INVALID_ARGUMENT);
+            }
+            let ranges = &mut batch.active;
             // A large destination can overlap several smaller resources.
             while let Some((&start, entry)) = ranges.range(..new.end).next_back() {
                 if entry.end <= new.start {
                     break;
-                }
-                if entry.holds != 0 {
-                    return Err(Error::INVALID_ARGUMENT);
                 }
                 ranges.remove(&start);
             }
@@ -165,11 +188,28 @@ impl<'a> AliasChanges<'a> {
         Ok(())
     }
     pub(super) fn publish(self) {
-        for (heap, mut ranges) in self.0.into_values() {
-            ranges.retain(|_, a| a.holds != 0);
-            if !ranges.is_empty() || !heap.held.borrow().is_empty() {
-                heap.held.replace(ranges);
+        for batch in self.0.into_values() {
+            if let Some(pins) = batch.splits {
+                batch.heap.held.replace(pins);
             }
         }
     }
+}
+
+#[test]
+fn ordinary_groups_borrow_live_ranges_even_across_wildcards() {
+    let heap = Rc::new(Heap::default());
+    let leased = heap.place(0, 32);
+    let other = heap.place(32, 32);
+    let span = heap.place(0, 64);
+    leased.hold(true);
+    let mut changes = AliasChanges::default();
+    changes.access(&other).unwrap();
+    changes.barrier(None, None).unwrap();
+    assert!(changes.barrier(None, Some(&span)).is_err());
+    assert!(changes.batch(&leased).splits.is_none());
+    changes.publish();
+    assert!(!span.can_acquire());
+    leased.hold(false);
+    assert!(span.can_acquire());
 }

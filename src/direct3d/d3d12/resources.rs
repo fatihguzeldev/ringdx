@@ -385,12 +385,6 @@ impl Buffer {
         Rc::ptr_eq(&self.0, &other.0)
     }
 
-    pub(super) fn overlaps(&self, other: &Self) -> bool {
-        Rc::ptr_eq(&self.0.heap.0, &other.0.heap.0)
-            && self.0.offset < other.0.offset + other.size()
-            && other.0.offset < self.0.offset + self.size()
-    }
-
     pub(super) fn weak_view(&self) -> WeakBuffer {
         WeakBuffer(Rc::downgrade(&self.0))
     }

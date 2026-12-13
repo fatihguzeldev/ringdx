@@ -30,11 +30,19 @@ pub(super) fn publish<const N: usize>(
             }
         }
     }
+    let mut items = items;
+    let mut count = 0;
+    for i in 0..N {
+        if !items[i].1.is_empty() {
+            items[count] = items[i];
+            count += 1;
+        }
+    }
     let writes = items.map(|(address, data)| Write {
         address,
         value: Value::Bytes(data),
     });
-    host.publish(&writes)?;
+    host.publish(&writes[..count])?;
     Ok(0)
 }
 

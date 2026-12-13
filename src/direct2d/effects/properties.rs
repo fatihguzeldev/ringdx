@@ -2,6 +2,9 @@ use super::*;
 
 #[derive(Clone, PartialEq)]
 pub enum Value {
+    Clsid([u8; 16]),
+    Text(String),
+    Array(u32),
     Bool(bool),
     Uint(u32),
     Float(f32),
@@ -17,6 +20,9 @@ pub enum Value {
 impl Value {
     pub fn property_type(&self) -> u32 {
         match self {
+            Self::Clsid(_) => 13,
+            Self::Text(_) => 1,
+            Self::Array(_) => 12,
             Self::Bool(_) => 2,
             Self::Uint(_) => 3,
             Self::Float(_) => 5,
@@ -39,7 +45,7 @@ pub(super) struct Property {
 }
 
 impl Property {
-    fn new(name: &str, value: Value) -> Self {
+    pub(super) fn new(name: &str, value: Value) -> Self {
         Self {
             name: name.into(),
             value,
@@ -52,6 +58,18 @@ impl Property {
         self.max = max;
         self
     }
+    pub(super) fn bounds(&self) -> (Value, Value) {
+        let bound = |v| match self.value {
+            Value::Enum(_) => Value::Enum(v as u32),
+            Value::Uint(_) => Value::Uint(v as u32),
+            Value::Bool(_) => Value::Bool(v > 0.),
+            Value::Vector(_) => Value::Vector([v; 2]),
+            Value::Color(_) => Value::Color([v; 4]),
+            Value::Float(_) => Value::Float(v),
+            _ => self.value.clone(),
+        };
+        (bound(self.min), bound(self.max))
+    }
     pub fn check(&self, device: &Device, value: &Value) -> Result<()> {
         use Value::*;
         let valid = |x: &f32| (self.min..=self.max).contains(x);
@@ -59,6 +77,7 @@ impl Property {
             || !match value {
                 Float(f) => valid(f),
                 Bool(_) => true,
+                Text(_) | Array(_) | Clsid(_) => false,
                 Enum(e) | Uint(e) => valid(&(*e as f32)),
                 Vector(a) => a.iter().all(valid),
                 Color(a) => a.iter().all(valid),

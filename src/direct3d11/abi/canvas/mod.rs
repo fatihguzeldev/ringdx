@@ -56,6 +56,10 @@ pub(super) enum Canvas {
         factory: Rc<Canvas>,
         context: d2::ColorContext,
     },
+    Properties {
+        factory: Rc<Canvas>,
+        properties: d2::effects::Metadata,
+    },
     Effect {
         factory: Rc<Canvas>,
         effect: d2::effects::Effect,
@@ -109,6 +113,7 @@ impl Canvas {
             Self::DrawingDevice { .. } => I::D2dDevice,
             Self::Target(_) => I::D2dDeviceContext,
             Self::Color { .. } => I::D2dColorContext,
+            Self::Properties { .. } => I::D2dProperties,
             Self::Effect { .. } => I::D2dEffect,
             Self::Output { .. } => I::D2dImage,
             Self::Bitmap { .. } => I::D2dBitmap1,
@@ -279,6 +284,7 @@ impl Process {
                         args[2],
                     )
                 }
+                25 | 26 => self.effect_registry(host, &value, slot, args),
                 17 => self.drawing_device(host, renderer, &value, args[0], None, args[1]),
                 _ => Err(NOT_IMPLEMENTED),
             },
@@ -308,9 +314,10 @@ impl Process {
             Canvas::Format(_) | Canvas::Layout(_) | Canvas::Typography(_) => {
                 self.layout_call(host, &value, slot, args)
             }
-            Canvas::Effect { .. } | Canvas::Output { .. } | Canvas::Color { .. } => {
-                self.effect_call(host, &value, slot, args)
-            }
+            Canvas::Properties { .. }
+            | Canvas::Effect { .. }
+            | Canvas::Output { .. }
+            | Canvas::Color { .. } => self.effect_call(host, &value, slot, args),
             Canvas::DrawingDevice { .. }
             | Canvas::Target(_)
             | Canvas::Bitmap { .. }

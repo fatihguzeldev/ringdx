@@ -7,6 +7,8 @@ use std::{
     collections::{HashMap, HashSet},
     rc::Weak,
 };
+mod metadata;
+pub use metadata::{Metadata, Properties};
 mod plan;
 mod properties;
 mod registry;
@@ -142,13 +144,7 @@ impl Device {
                 kind,
                 properties: kind.defaults(),
                 invalid: Cell::new(None),
-                inputs: (0..if kind == Kind::Composite {
-                    2
-                } else {
-                    *kind.input_range().start()
-                })
-                    .map(|_| None)
-                    .collect(),
+                inputs: (0..kind.initial_inputs()).map(|_| None).collect(),
                 generation: root.id,
                 cached: false,
                 precision: 0,
@@ -257,6 +253,9 @@ impl Effect {
         self.node().properties.len() as u32
     }
     pub fn property_name(&self, index: u32) -> Result<String> {
+        if let Some(name) = metadata::builtin_name(index) {
+            return Ok(name.into());
+        }
         self.node()
             .properties
             .get(index as usize)
@@ -264,6 +263,9 @@ impl Effect {
             .ok_or(Error::INVALID_PROPERTY)
     }
     pub fn property_index(&self, name: &str) -> Option<u32> {
+        if let Some(index) = metadata::builtin_index(name) {
+            return Some(index);
+        }
         self.node()
             .properties
             .iter()
@@ -275,8 +277,10 @@ impl Effect {
         Ok(match index {
             CACHED => Value::Bool(n.cached),
             PRECISION => Value::Enum(n.precision),
-            MIN_INPUTS => Value::Uint(*n.kind.input_range().start()),
-            MAX_INPUTS => Value::Uint(*n.kind.input_range().end()),
+            i if i >= 0x80000000 => n
+                .kind
+                .builtin(i, n.inputs.len() as u32)
+                .ok_or(Error::INVALID_PROPERTY)?,
             _ => n
                 .properties
                 .get(index as usize)

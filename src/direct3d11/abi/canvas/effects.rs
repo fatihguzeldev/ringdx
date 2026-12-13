@@ -2,6 +2,47 @@ use super::*;
 use d2::effects::{Effect, Input, Kind, Value as Property};
 
 impl Process {
+    pub(super) fn effect_registry(
+        &mut self,
+        host: &mut impl Host,
+        factory: &Rc<Canvas>,
+        slot: u32,
+        a: Arguments<'_>,
+    ) -> Result<u64> {
+        if slot == 26 {
+            let kind = match Kind::from_clsid(memory::read(host, a[0])?) {
+                Ok(kind) => kind,
+                Err(error) => {
+                    self.output_optional(host, a[1], None, I::D2dProperties)?;
+                    return Err(error.into());
+                }
+            };
+            return self.canvas_output(
+                host,
+                a[1],
+                Canvas::Properties {
+                    factory: factory.clone(),
+                    properties: kind.metadata(),
+                },
+            );
+        }
+        let total = Kind::REGISTERED.len() as u32;
+        let count = if a[0] == 0 { 0 } else { a.u32(1).min(total) };
+        let data = Kind::REGISTERED[..count as usize]
+            .iter()
+            .map(|&(_, id)| id.to_be_bytes())
+            .collect::<Vec<_>>();
+        let (returned, registered) = (count.to_le_bytes(), total.to_le_bytes());
+        let optional = |address: u64| usize::from(address != 0) * 4;
+        analysis::publish(
+            host,
+            [
+                (a[0], data.as_flattened()),
+                (a[2], &returned[..optional(a[2])]),
+                (a[3], &registered[..optional(a[3])]),
+            ],
+        )
+    }
     pub(super) fn color_context(
         &self,
         host: &impl Host,
@@ -68,21 +109,12 @@ impl Process {
                 }
                 _ => Err(Error::INVALID_ARGUMENT),
             },
+            Canvas::Properties {
+                factory,
+                properties,
+            } => self.property_call(host, properties, factory, slot, a),
             Canvas::Effect { effect, factory } => match slot {
-                3 => Ok(effect.property_count().into()),
-                4 => fonts::string(host, a[1], a.u32(2), &effect.property_name(a.u32(0))?),
-                5 => Ok(effect
-                    .property_name(a.u32(0))
-                    .map_or(0, |s| s.encode_utf16().count() as u64)),
-                6 => Ok(effect
-                    .value(a.u32(0))
-                    .map_or(0, |v| v.property_type() as u64)),
-                7 => Ok(effect
-                    .property_index(&fonts::name(host, a[0])?)
-                    .unwrap_or(u32::MAX)
-                    .into()),
-                8..=12 => self.property_call(host, effect, factory, slot, a),
-                13 => self.output_optional(host, a[1], None, I::D2dProperties),
+                3..=13 => self.property_call(host, effect, factory, slot, a),
                 14 => {
                     let input = (a[1] != 0)
                         .then(|| self.effect_input(host, a[1]))
@@ -127,11 +159,42 @@ impl Process {
     fn property_call(
         &mut self,
         host: &mut impl Host,
-        effect: &Effect,
+        effect: &dyn d2::effects::Properties,
         factory: &Rc<Canvas>,
         slot: u32,
         a: Arguments<'_>,
     ) -> Result<u64> {
+        if !(8..=12).contains(&slot) {
+            return match slot {
+                3 => Ok(effect.property_count().into()),
+                4 => fonts::string(host, a[1], a.u32(2), &effect.property_name(a.u32(0))?),
+                5 => Ok(effect
+                    .property_name(a.u32(0))
+                    .map_or(0, |s| s.encode_utf16().count() as u64)),
+                6 => Ok(effect
+                    .value(a.u32(0))
+                    .map_or(0, |v| v.property_type() as u64)),
+                7 => Ok(effect
+                    .property_index(&fonts::name(host, a[0])?)
+                    .unwrap_or(u32::MAX)
+                    .into()),
+                13 => {
+                    let metadata = effect.subproperties(a.u32(0))?;
+                    self.output_optional(
+                        host,
+                        a[1],
+                        metadata.map(|properties| {
+                            Object::Canvas(Rc::new(Canvas::Properties {
+                                factory: factory.clone(),
+                                properties,
+                            }))
+                        }),
+                        I::D2dProperties,
+                    )
+                }
+                _ => Err(NOT_IMPLEMENTED),
+            };
+        }
         let index = if matches!(slot, 8 | 10) {
             effect
                 .property_index(&fonts::name(host, a[0])?)
@@ -142,6 +205,8 @@ impl Process {
         let value = effect.value(index)?;
         let size = match &value {
             Property::ColorContext(_) => memory::pointer_bytes(host),
+            Property::Text(text) => (text.encode_utf16().count() + 1) * 2,
+            Property::Clsid(_) => 16,
             Property::Vector(_) => 8,
             Property::Color(_) => 16,
             Property::Matrix(_) => 24,
@@ -163,6 +228,9 @@ impl Process {
         if set {
             let word = || memory::read(host, address).map(u32::from_le_bytes);
             let value = match value {
+                Property::Text(_) | Property::Clsid(_) | Property::Array(_) => {
+                    return Err(d2::Error::INVALID_PROPERTY.into());
+                }
                 Property::Bool(_) => Property::Bool(word()? != 0),
                 Property::Uint(_) => Property::Uint(word()?),
                 Property::Enum(_) => Property::Enum(word()?),
@@ -198,7 +266,15 @@ impl Process {
             };
             let bytes = match value {
                 Property::Bool(b) => u32::from(b).to_le_bytes().to_vec(),
-                Property::Uint(u) | Property::Enum(u) => u.to_le_bytes().to_vec(),
+                Property::Text(text) => text
+                    .encode_utf16()
+                    .chain([0])
+                    .flat_map(u16::to_le_bytes)
+                    .collect(),
+                Property::Clsid(id) => id.to_vec(),
+                Property::Uint(u) | Property::Enum(u) | Property::Array(u) => {
+                    u.to_le_bytes().to_vec()
+                }
                 Property::Float(f) => f.to_le_bytes().to_vec(),
                 Property::Vector(v) => floats(&v),
                 Property::Color(v) => floats(&v),

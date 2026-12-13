@@ -707,3 +707,61 @@ fn text_direction_and_flow_round_trip_in_both_layout_axes() {
         assert_eq!(call!(format, 14, &[]), Ok(3));
     }
 }
+
+#[test]
+fn factory_effect_metadata_matches_the_graph_and_checks_optional_output_spans() {
+    use crate::direct2d::{self as d2, effects::Kind};
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let mut h = Guest::new(width);
+        let mut p = Process::new(factory());
+        let out = h.base + 64;
+        let iid = h.store(160, &Interface::D2dFactory1.iid());
+        let create = frame(&mut h, 512, &[0, iid, 0, out], None);
+        let result =
+            ready(p.invoke_export(&mut h, &mut Backend, Export::D2D1CreateFactory, create))
+                .unwrap();
+        assert_eq!(result.value, ReturnValue::HResult(0));
+        let factory = memory::pointer(&h, out).unwrap();
+        macro_rules! call {
+            ($o:expr,$s:expr,$a:expr) => {
+                ready(p.invoke(&mut h, &mut Backend, $o, $s, $a))
+            };
+        }
+        call!(factory, 25, &[0, 0, 0, out]).unwrap();
+        assert_eq!(
+            u32::from_le_bytes(memory::read(&h, out).unwrap()),
+            Kind::REGISTERED.len() as u32
+        );
+        let saved = memory::read::<24>(&h, out).unwrap();
+        assert_eq!(
+            call!(factory, 25, &[out, 1, out + 4, out + 16]),
+            Err(Error::INVALID_ARGUMENT)
+        );
+        assert_eq!(memory::read::<24>(&h, out).unwrap(), saved);
+        call!(factory, 25, &[out, 1, out + 16, 0]).unwrap();
+        assert_eq!(
+            memory::read::<16>(&h, out).unwrap(),
+            Kind::REGISTERED[0].0.clsid()
+        );
+        assert_eq!(u32::from_le_bytes(memory::read(&h, out + 16).unwrap()), 1);
+        let blur = h.store(256, &Kind::GaussianBlur.clsid());
+        call!(factory, 26, &[blur, out]).unwrap();
+        let metadata = memory::pointer(&h, out).unwrap();
+        assert_eq!(call!(metadata, 3, &[]), Ok(3));
+        call!(metadata, 11, &[0x80000000, 13, out, 16]).unwrap();
+        assert_eq!(
+            memory::read::<16>(&h, out).unwrap(),
+            Kind::GaussianBlur.clsid()
+        );
+        call!(metadata, 11, &[0, 5, out, 4]).unwrap();
+        assert_eq!(f32::from_le_bytes(memory::read(&h, out).unwrap()), 3.);
+        assert_eq!(
+            call!(metadata, 9, &[0, 5, out, 4]),
+            Err(d2::Error::INVALID_PROPERTY.into())
+        );
+        call!(metadata, 13, &[0, out]).unwrap();
+        let sub = memory::pointer(&h, out).unwrap();
+        call!(sub, 11, &[0x80000003, 5, out, 4]).unwrap();
+        assert_eq!(f32::from_le_bytes(memory::read(&h, out).unwrap()), 250.);
+    }
+}

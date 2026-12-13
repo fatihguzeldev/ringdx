@@ -51,6 +51,7 @@ pub(super) struct State {
     clear: Option<wgpu::ComputePipeline>,
     clear_color: Option<wgpu::ComputePipeline>,
     depth_region: Option<wgpu::ComputePipeline>,
+    depth_plane: Option<wgpu::ComputePipeline>,
     mip: Option<wgpu::ComputePipeline>,
     resolve: Option<wgpu::ComputePipeline>,
     resolve_packed: Option<wgpu::ComputePipeline>,

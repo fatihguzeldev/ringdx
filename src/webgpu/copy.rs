@@ -651,7 +651,13 @@ impl Renderer {
             return Err(RenderError::InvalidCall);
         }
         if memory.tiled_resource().is_some() || image.tiled_resource().is_some() {
-            return self.transfer_reserved(memory, image, layout, size);
+            return self.transfer_reserved(
+                memory,
+                image,
+                layout,
+                size,
+                crate::graphics::modern::TextureAspect::Color,
+            );
         }
         let Rect {
             left,

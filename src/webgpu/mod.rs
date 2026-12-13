@@ -1399,6 +1399,20 @@ impl Render for Renderer {
         self.clear_texture_words(images, pattern, predicate, rects)
     }
 
+    fn supports_depth_plane_copy(&self) -> bool {
+        self.limits.max_storage_buffers_per_shader_stage >= 2
+    }
+
+    fn copy_depth_plane(
+        &mut self,
+        memory: &crate::graphics::modern::BufferMemory,
+        image: &Image,
+        layout: crate::graphics::BufferImageCopy,
+        aspect: crate::graphics::modern::TextureAspect,
+    ) -> Result<()> {
+        self.transfer_depth_bytes(memory, image, layout, aspect)
+    }
+
     fn copy_buffer_image(
         &mut self,
         memory: &crate::graphics::modern::BufferMemory,

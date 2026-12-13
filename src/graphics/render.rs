@@ -11,21 +11,46 @@ pub struct BufferImageCopy {
 
 impl BufferImageCopy {
     pub fn byte_len(self, image: &Image) -> Option<u32> {
-        let region = image.region_layout(self.region).ok()?;
-        let block = image.format().block_bytes();
-        let row = u32::try_from(region.row_bytes).ok()?;
+        self.plane_byte_len(image, super::modern::TextureAspect::Color)
+    }
+
+    pub(crate) fn plane_byte_len(
+        self,
+        image: &Image,
+        aspect: super::modern::TextureAspect,
+    ) -> Option<u32> {
+        use super::modern::TextureAspect::*;
+        let format = image.format();
+        let (row, rows, alignment) = if aspect == Color {
+            let region = image.region_layout(self.region).ok()?;
+            if format.is_depth() || format.block_bytes() == 0 {
+                return None;
+            }
+            (
+                u32::try_from(region.row_bytes).ok()?,
+                region.rows as u32,
+                format.block_bytes(),
+            )
+        } else {
+            if self.region != image.bounds() {
+                return None;
+            }
+            let bytes = match (format, aspect) {
+                (PixelFormat::Z16, Depth) => 2,
+                (PixelFormat::Z24S8 | PixelFormat::Z32FloatS8, Stencil) => 1,
+                (PixelFormat::Z24S8 | PixelFormat::Z32Float | PixelFormat::Z32FloatS8, Depth) => 4,
+                _ => return None,
+            };
+            (image.width().checked_mul(bytes)?, image.height(), 4)
+        };
         if image.sample_count() != 1
-            || image.format().is_depth()
-            || block == 0
-            || !self.offset.is_multiple_of(block)
+            || !self.offset.is_multiple_of(alignment)
             || !self.pitch.is_multiple_of(256)
             || self.pitch < row
         {
             return None;
         }
-        (region.rows as u32 - 1)
-            .checked_mul(self.pitch)?
-            .checked_add(row)
+        (rows - 1).checked_mul(self.pitch)?.checked_add(row)
     }
 }
 
@@ -1300,6 +1325,20 @@ pub trait Renderer {
         } else {
             Err(RenderError::Unsupported)
         }
+    }
+
+    fn supports_depth_plane_copy(&self) -> bool {
+        false
+    }
+
+    fn copy_depth_plane(
+        &mut self,
+        _memory: &super::modern::BufferMemory,
+        _image: &Image,
+        _layout: BufferImageCopy,
+        _aspect: super::modern::TextureAspect,
+    ) -> Result<(), RenderError> {
+        Err(RenderError::Unsupported)
     }
 
     /// Copy native texel bytes with a padded row stride in device memory.

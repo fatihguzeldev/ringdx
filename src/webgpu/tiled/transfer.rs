@@ -1,7 +1,7 @@
 //! Page transfers in native byte order. Texture rows can cross both image
 //! tile boundaries and 64 KiB boundaries in a reserved linear buffer.
 use super::*;
-use crate::graphics::BufferImageCopy;
+use crate::graphics::{BufferImageCopy, modern::TextureAspect};
 
 pub(in crate::webgpu) fn buffer_stripe(
     memory: &BufferMemory,
@@ -57,8 +57,12 @@ impl Renderer {
         image: &Image,
         layout: BufferImageCopy,
         size: u32,
+        aspect: TextureAspect,
     ) -> Result<()> {
-        let tile = image.tiled_resource();
+        // The depth bridge gathers/scatters its own packed surface. Only the
+        // linear buffer pages are addressed here for depth/stencil copies.
+        let color = aspect == TextureAspect::Color;
+        let tile = image.tiled_resource().filter(|_| color);
         // Dense texture copies still use the format-specific transfer path.
         // Limit staging to the requested footprint, and scatter only actual
         // row bytes so padding and aliased buffer pages remain untouched.
@@ -68,10 +72,10 @@ impl Renderer {
             ..layout
         };
         let block = image.format().block_extent();
-        let stride = image.format().block_bytes();
         let region = layout.region;
-        let row_bytes = (region.right - region.left).div_ceil(block) * stride;
-        let rows = (region.bottom - region.top).div_ceil(block);
+        let stride = image.format().block_bytes();
+        let rows = image.format().rows(region.bottom - region.top);
+        let row_bytes = size - (rows - 1) * layout.pitch;
         let zero = BufferMemory::zeroed(TILE_BYTES);
         let mut copies = Vec::new();
         for row in 0..rows {
@@ -102,16 +106,23 @@ impl Renderer {
                 column += bytes;
             }
         }
+        let transfer = |renderer: &mut Self, buffer: &BufferMemory| {
+            if color {
+                renderer.transfer_image_bytes(buffer, image, dense)
+            } else {
+                renderer.transfer_depth_bytes(buffer, image, dense, aspect)
+            }
+        };
         if let Some(buffer) = &scratch
             && !layout.to_image
         {
-            self.transfer_image_bytes(buffer, image, dense)?;
+            transfer(self, buffer)?;
         }
         self.copy_backing_page_buffers(&copies, None)?;
         if let Some(buffer) = &scratch
             && layout.to_image
         {
-            self.transfer_image_bytes(buffer, image, dense)?;
+            transfer(self, buffer)?;
         }
         Ok(())
     }

@@ -1,5 +1,6 @@
 //! Each dispatch spans the intersection of two physical slabs. Reading and
 //! masking the destination preserves the other aspect even when both share D24S8.
+mod linear;
 use super::{
     PackedSurface, Renderer, Result, depth_words, encode, kernel, native_depth,
     tiled_attachment::AttachmentTransfers, uniform,
@@ -9,6 +10,19 @@ use crate::graphics::{
     modern::{Predicate, ResolveMode, ResolveRegion, TextureAspect},
 };
 use std::rc::Rc;
+
+fn plane(format: PixelFormat, aspect: TextureAspect) -> Result<[u32; 4]> {
+    Ok(match (format, aspect) {
+        (PixelFormat::Z16, TextureAspect::Depth) => [0, 0xffff, 0, 0],
+        (PixelFormat::Z24S8, TextureAspect::Depth) => [0, 0x00ff_ffff, 0, 0],
+        (PixelFormat::Z24S8, TextureAspect::Stencil) => [0, 0xff, 24, 0],
+        (PixelFormat::Z32FloatS8, TextureAspect::Stencil) => [1, 0xff, 0, 0],
+        (PixelFormat::Z32Float | PixelFormat::Z32FloatS8, TextureAspect::Depth) => {
+            [0, u32::MAX, 0, 1]
+        }
+        _ => return Err(RenderError::InvalidCall),
+    })
+}
 
 struct Surface<'a> {
     native: Option<native_depth::Depth<'a>>,
@@ -54,6 +68,33 @@ impl<'a> Surface<'a> {
         }
         self.transfers.gather(renderer, encoder)
     }
+    fn write(
+        mut self,
+        renderer: &mut Renderer,
+        mut encoder: wgpu::CommandEncoder,
+        dest: &Image,
+        aspect: TextureAspect,
+        predicate: Option<&Predicate>,
+    ) -> Result<()> {
+        if let Some(native) = &self.native {
+            native.write(
+                &mut renderer.software.native_depth,
+                &renderer.device,
+                &mut encoder,
+                aspect == TextureAspect::Depth,
+                aspect == TextureAspect::Stencil,
+            );
+        }
+        self.transfers.scatter(renderer, &mut encoder, predicate)?;
+        renderer.queue.submit([encoder.finish()]);
+        self.transfers.publish(renderer);
+        if self.native.is_some() {
+            renderer.mark(dest);
+        } else {
+            dest.mark_gpu_write();
+        }
+        Ok(())
+    }
 }
 
 impl Renderer {
@@ -75,16 +116,7 @@ impl Renderer {
             return Ok(());
         }
         let format = source.format();
-        let plane = match (format, aspect) {
-            (PixelFormat::Z16, TextureAspect::Depth) => [0, 0xffff, 0, 0],
-            (PixelFormat::Z24S8, TextureAspect::Depth) => [0, 0x00ff_ffff, 0, 0],
-            (PixelFormat::Z24S8, TextureAspect::Stencil) => [0, 0xff, 24, 0],
-            (PixelFormat::Z32FloatS8, TextureAspect::Stencil) => [1, 0xff, 0, 0],
-            (PixelFormat::Z32Float | PixelFormat::Z32FloatS8, TextureAspect::Depth) => {
-                [0, u32::MAX, 0, 1]
-            }
-            _ => return Err(RenderError::InvalidCall),
-        };
+        let plane = plane(format, aspect)?;
         let mode = match mode {
             ResolveMode::Decompress => 0,
             ResolveMode::Min => 1,
@@ -162,23 +194,6 @@ impl Renderer {
             );
             row += rows;
         }
-        if let Some(native) = &to.native {
-            native.write(
-                &mut self.software.native_depth,
-                &self.device,
-                &mut encoder,
-                aspect == TextureAspect::Depth,
-                aspect == TextureAspect::Stencil,
-            );
-        }
-        to.transfers.scatter(self, &mut encoder, predicate)?;
-        self.queue.submit([encoder.finish()]);
-        to.transfers.publish(self);
-        if to.native.is_some() {
-            self.mark(dest);
-        } else {
-            dest.mark_gpu_write();
-        }
-        Ok(())
+        to.write(self, encoder, dest, aspect, predicate)
     }
 }

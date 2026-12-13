@@ -73,6 +73,7 @@ pub(super) enum Canvas {
     Sink(RefCell<d2::geometry::GeometrySink>),
     DrawingDevice {
         factory: Rc<Canvas>,
+        d3d: super::Device,
         device: d2::Device,
     },
     Realization {

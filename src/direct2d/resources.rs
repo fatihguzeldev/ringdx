@@ -223,6 +223,9 @@ impl AlphaMode {
 pub(crate) trait BitmapSurface: std::any::Any {
     fn device(&self) -> &dxgi::Device;
     fn image(&self) -> &Image;
+    fn cpu_readable(&self) -> bool {
+        false
+    }
 }
 impl BitmapSurface for dxgi::BackBuffer {
     fn device(&self) -> &dxgi::Device {
@@ -267,7 +270,8 @@ impl Bitmap {
         color: Option<ColorContext>,
     ) -> Result<Self> {
         if options & Self::CPU_READ != 0
-            && (options != Self::READBACK || !matches!(self.0.backing, Backing::Image(_)))
+            && (options != Self::READBACK
+                || matches!(&self.0.backing, Backing::Surface(s) if !s.cpu_readable()))
         {
             return Err(Error::INVALID_ARGUMENT);
         }
@@ -310,6 +314,24 @@ impl Bitmap {
     pub fn size(&self) -> Point {
         let size = self.pixel_size();
         std::array::from_fn(|i| size[i] as f32 * 96. / self.dpi()[i])
+    }
+    /// Give a freshly created bitmap a native texture identity before publication.
+    pub(crate) fn with_surface(
+        mut self,
+        wrap: impl FnOnce(Image) -> Box<dyn BitmapSurface>,
+    ) -> Result<Self> {
+        let storage = Rc::get_mut(&mut self.0).ok_or(Error::WRONG_STATE)?;
+        let Backing::Image(image) = &storage.backing else {
+            return Err(Error::WRONG_STATE);
+        };
+        let surface = wrap(image.clone());
+        if image.id() != surface.image().id()
+            || !storage.device.dxgi_device().same_device(surface.device())
+        {
+            return Err(Error::WRONG_RESOURCE_DOMAIN);
+        }
+        storage.backing = Backing::Surface(surface);
+        Ok(self)
     }
     pub(crate) fn surface(&self) -> Option<&dyn std::any::Any> {
         match &self.0.backing {

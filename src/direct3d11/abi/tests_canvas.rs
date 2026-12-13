@@ -3150,6 +3150,17 @@ fn compatible_bitmap_target_owns_one_view_with_its_creation_dpi() {
         call!(target, 49, &[0, 0]).unwrap();
         call!(target, 2, &[]).unwrap();
         assert_eq!(call!(view, 12, &[]).unwrap(), 1);
+        call!(view, 13, &[out]).unwrap();
+        let surface = memory::pointer(&h, out).unwrap();
+        call!(ctx, 62, &[surface, 0, out]).unwrap();
+        let imported = memory::pointer(&h, out).unwrap();
+        assert_eq!(call!(imported, 12, &[]), Ok(1));
+        assert_ne!(
+            h.interface(view).unwrap().id,
+            h.interface(imported).unwrap().id
+        );
+        call!(imported, 13, &[out]).unwrap();
+        assert_eq!(memory::pointer(&h, out).unwrap(), surface);
         call!(view, 6, &[out]).unwrap();
         assert_eq!(
             u64::from_le_bytes(memory::read(&h, out).unwrap()),

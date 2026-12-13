@@ -179,16 +179,17 @@ impl Process {
         } else {
             words(host, a[2])?
         };
-        let context = target.context.create_compatible_render_target_with_format(
+        let bitmap = target.context.compatible_bitmap(
             logical,
             pixels,
             (fmt != 0).then(|| format(fmt)).transpose()?,
             Some(alpha(mode)?),
         )?;
-        let view = Rc::new(Canvas::Bitmap {
-            factory: target.device.factory()?.clone(),
-            bitmap: context.target().ok_or(d2::Error::INVALID_TARGET)?,
-        });
+        let view = Rc::new(target.device.bitmap_view(bitmap)?);
+        let context = target
+            .context
+            .device()
+            .create_render_target(view.bitmap()?)?;
         self.canvas_output(
             host,
             a[4],
@@ -285,6 +286,7 @@ impl Process {
         let device = Rc::new(Canvas::DrawingDevice {
             factory: factory.clone(),
             device: f.create_device(d3d.dxgi_device(), renderer)?,
+            d3d,
         });
         if let Some(properties) = surface {
             let view = self.surface_bitmap(host, source, &device, properties, None)?;
@@ -685,10 +687,9 @@ impl Process {
                 return self.canvas_output(
                     host,
                     a[4],
-                    Canvas::Bitmap {
-                        factory: target.device.factory()?.clone(),
-                        bitmap: bitmap.with_properties(options, color)?,
-                    },
+                    target
+                        .device
+                        .bitmap_view(bitmap.with_properties(options, color)?)?,
                 );
             }
             7 | 66 => return self.create_bitmap_brush(host, target, slot, a),

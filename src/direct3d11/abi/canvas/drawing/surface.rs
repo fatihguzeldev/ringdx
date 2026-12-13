@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     direct3d11::{
-        Texture2D, TextureBind, TextureStorage, TextureUsage,
+        CpuAccess, SharedResourceAccess, Texture2D, TextureBind, TextureStorage, TextureUsage,
         abi::dxgi_resource12::{SubresourceSurface, surface_image},
     },
     dxgi,
@@ -31,6 +31,12 @@ impl d2::BitmapSurface for Surface {
     fn device(&self) -> &dxgi::Device {
         self.texture().device.dxgi_device()
     }
+    fn cpu_readable(&self) -> bool {
+        matches!(
+            self.texture().desc().usage,
+            TextureUsage::Staging(CpuAccess::Read | CpuAccess::ReadWrite)
+        )
+    }
     fn image(&self) -> &Image {
         match self {
             Self::Texture(texture) => texture.image(),
@@ -40,6 +46,38 @@ impl d2::BitmapSurface for Surface {
                     .0
             }
         }
+    }
+}
+
+impl Canvas {
+    pub(super) fn bitmap_view(&self, bitmap: Bitmap) -> Result<Self> {
+        let Self::DrawingDevice { factory, d3d, .. } = self else {
+            return Err(Error::INVALID_ARGUMENT);
+        };
+        let options = bitmap.options();
+        let mut bind = TextureBind(0);
+        if options & Bitmap::TARGET != 0 {
+            bind = bind | TextureBind::RENDER_TARGET;
+        }
+        if options & Bitmap::CANNOT_DRAW == 0 {
+            bind = bind | TextureBind::SHADER_RESOURCE;
+        }
+        let usage = if options & Bitmap::CPU_READ != 0 {
+            TextureUsage::Staging(CpuAccess::Read)
+        } else {
+            TextureUsage::Default
+        };
+        Ok(Self::Bitmap {
+            factory: factory.clone(),
+            bitmap: bitmap.with_surface(|image| {
+                Box::new(Surface::Texture(d3d.texture_from_image(
+                    image,
+                    bind,
+                    usage,
+                    SharedResourceAccess::READ_WRITE,
+                )))
+            })?,
+        })
     }
 }
 
@@ -61,6 +99,7 @@ impl Process {
     ) -> Result<Rc<Canvas>> {
         let surface = self.bitmap_surface(host, surface)?;
         let texture = surface.texture();
+        let readback = d2::BitmapSurface::cpu_readable(&surface);
         let [fmt, mode, x, y] = properties;
         if fmt != 0 && format(fmt)? != texture.format() {
             return Err(d2::Error::UNSUPPORTED_PIXEL_FORMAT.into());
@@ -74,14 +113,19 @@ impl Process {
                     && storage.shared.is_none()
                     && !texture.is_shared_read_only()
                     && storage.typeless_color.is_none()
-                    && storage.desc.usage == TextureUsage::Default => {}
+                    && (storage.desc.usage == TextureUsage::Default || readback) => {}
             _ => return Err(Error::UNSUPPORTED),
         }
         let bind = texture.desc().bind;
         let target = bind.contains(TextureBind::RENDER_TARGET);
         let sample = bind.contains(TextureBind::SHADER_RESOURCE);
-        let inferred =
-            if target { Bitmap::TARGET } else { 0 } | if sample { 0 } else { Bitmap::CANNOT_DRAW };
+        let mut inferred = if target { Bitmap::TARGET } else { 0 };
+        if !sample {
+            inferred |= Bitmap::CANNOT_DRAW;
+        }
+        if readback {
+            inferred |= Bitmap::CPU_READ;
+        }
         let (options, color) = options.unwrap_or((inferred, None));
         if options & Bitmap::TARGET != 0 && !target || options & Bitmap::CANNOT_DRAW == 0 && !sample
         {

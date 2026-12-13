@@ -41,6 +41,15 @@ fn bitmap_map_layout_permissions_and_lifetime_are_shared_across_interface_views(
         call!(ctx, 57, &[dims, pixels, 12, props, out]).unwrap();
         let bitmap = memory::pointer(&h, out).unwrap();
         assert_eq!(call!(bitmap, 12, &[]), Ok(6));
+        call!(bitmap, 13, &[out]).unwrap();
+        let surface = memory::pointer(&h, out).unwrap();
+        call!(ctx, 62, &[surface, 0, out]).unwrap();
+        let second = memory::pointer(&h, out).unwrap();
+        assert_eq!(call!(second, 12, &[]), Ok(6));
+        assert_ne!(
+            h.interface(second).unwrap().id,
+            h.interface(bitmap).unwrap().id
+        );
         let iid = h.store(128, &Interface::D2dBitmap.iid());
         call!(bitmap, 0, &[iid, out]).unwrap();
         let alias = memory::pointer(&h, out).unwrap();
@@ -83,6 +92,7 @@ fn bitmap_map_layout_permissions_and_lifetime_are_shared_across_interface_views(
         );
         let wrong: Error = D2::WRONG_STATE.into();
         assert_eq!(call!(bitmap, 14, &[1, out]), Err(wrong));
+        assert_eq!(call!(second, 14, &[1, out]), Err(wrong));
         assert_eq!(call!(target, 8, &[0, alias, 0]), Err(wrong));
         assert_eq!(call!(alias, 10, &[0, pixels, 12]), Err(wrong));
         call!(bitmap, 15, &[]).unwrap();
@@ -94,6 +104,13 @@ fn bitmap_map_layout_permissions_and_lifetime_are_shared_across_interface_views(
         assert!(h.mapped);
         assert_eq!(call!(alias, 2, &[]), Ok(0));
         assert!(!h.mapped);
+        call!(second, 14, &[1, out]).unwrap();
+        let data = memory::pointer(&h, out + pointer).unwrap();
+        assert_eq!(
+            memory::read::<16>(&h, data).unwrap(),
+            std::array::from_fn(|i| (i + 1) as u8)
+        );
+        call!(second, 15, &[]).unwrap();
     }
 }
 

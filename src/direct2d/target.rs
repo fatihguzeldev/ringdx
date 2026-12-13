@@ -285,6 +285,16 @@ impl RenderTarget {
         format: Option<crate::graphics::PixelFormat>,
         alpha: Option<AlphaMode>,
     ) -> Result<Self> {
+        self.device()
+            .create_render_target(&self.compatible_bitmap(logical, pixels, format, alpha)?)
+    }
+    pub(crate) fn compatible_bitmap(
+        &self,
+        logical: Option<Point>,
+        pixels: Option<[u32; 2]>,
+        format: Option<crate::graphics::PixelFormat>,
+        alpha: Option<AlphaMode>,
+    ) -> Result<Bitmap> {
         if logical.is_some_and(|v| !valid_dpi(v)) {
             return Err(Error::INVALID_ARGUMENT);
         }
@@ -306,8 +316,7 @@ impl RenderTarget {
             dpi,
             None,
         )?;
-        self.device()
-            .create_render_target(&bitmap.with_properties(Bitmap::TARGET, None)?)
+        bitmap.with_properties(Bitmap::TARGET, None)
     }
     pub(super) fn unit_scale(&self) -> Matrix {
         match self.state.units {

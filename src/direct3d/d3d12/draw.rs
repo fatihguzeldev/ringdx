@@ -101,7 +101,12 @@ impl GraphicsPipeline {
     }
 }
 
-pub(super) type TableSnapshot = [Option<Rc<Bindings>>; 5];
+type StageViews = [Option<Rc<Bindings>>; 5];
+
+pub(super) struct TableSnapshot {
+    views: StageViews,
+    selected: Option<Box<GraphicsPipeline>>,
+}
 
 impl GraphicsTable {
     pub fn geometry(&self) -> Result<&ShaderTable> {
@@ -119,8 +124,18 @@ impl GraphicsTable {
     pub fn pixel(&self) -> &ShaderTable {
         &self.pixel
     }
-    pub(super) fn snapshot(&self) -> Result<TableSnapshot> {
-        let mut result: TableSnapshot = Default::default();
+    pub(super) fn capture(&self, device: &Device) -> Result<TableSnapshot> {
+        if !device.dxgi_device().same_device(&self.pipeline.device) {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        Ok(TableSnapshot {
+            views: self.snapshot()?,
+            selected: None,
+        })
+    }
+
+    pub(super) fn snapshot(&self) -> Result<StageViews> {
+        let mut result: StageViews = Default::default();
         let mut shared = Default::default();
         let mut bind = |table: &ShaderTable| table.snapshot_with_arrays(Some(&mut shared));
         result[0] = Some(bind(&self.vertex)?);
@@ -283,7 +298,7 @@ pub(super) struct Graphics<'a> {
     viewports: &'a [Viewport],
     scissors: &'a [SignedRect],
     pub(super) positions: Option<&'a modern::SamplePositions>,
-    views: Option<&'a TableSnapshot>,
+    views: Option<&'a StageViews>,
     targets: &'a [Attachment],
     depth: Option<&'a Attachment>,
     blend: Option<[f32; 4]>,
@@ -305,8 +320,11 @@ impl<'a> Graphics<'a> {
                 self.views = None;
             }
             Binding::Table(table) => {
-                self.pipeline = Some(&table.pipeline);
-                self.views = snapshots.next();
+                let snapshot = snapshots
+                    .next()
+                    .expect("every recorded graphics table was captured");
+                self.pipeline = Some(snapshot.selected.as_deref().unwrap_or(&table.pipeline));
+                self.views = Some(&snapshot.views);
             }
             Binding::Topology(t) => self.topology = *t,
             Binding::Viewports(v) => self.viewports = v,

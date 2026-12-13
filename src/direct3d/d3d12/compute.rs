@@ -113,7 +113,10 @@ impl ComputePipeline {
 }
 
 impl ComputeTable {
-    pub(super) fn snapshot(&self) -> Result<ComputeBindings> {
+    pub(super) fn capture(&self, device: &Device) -> Result<ComputeBindings> {
+        if !device.dxgi_device().same_device(&self.pipeline.device) {
+            return Err(Error::INVALID_ARGUMENT);
+        }
         Ok(ComputeBindings {
             pipeline: self.pipeline.clone(),
             views: self.table.snapshot()?,

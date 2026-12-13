@@ -227,10 +227,20 @@ fn guest_depth_planes_obey_footprint_formats_and_final_row_lengths() {
         let texture = words(&mut h, 304, &[3, 0, 0, 0, 3, 0, 2, 0x10001, 44, 1, 0, 0, 2]);
         let input = make!(Resource12, 27, upload, 0, buffer, 0xac3, 0);
         let output = make!(Resource12, 27, readback, 0, buffer, 0x400, 0);
-        let target = make!(Resource12, 27, default, 0, texture, 0x400, 0);
+        let target = make!(Resource12, 27, default, 0, texture, 0x10, 0);
         let surface = h.store(368, &target.to_le_bytes()[..n]);
         let barrier = h.base + 520;
         h.store(528, &target.to_le_bytes()[..n]);
+        // Validate both nullable whole-resource discard and the pointer-width
+        // dependent rectangle/subresource structure before either upload.
+        call!(list, 51, &[target, 0]).unwrap();
+        let rect = words(&mut h, 688, &[0, 0, 2, 2]);
+        let discard = words(&mut h, 640, &[1]);
+        h.store(640 + n, &rect.to_le_bytes()[..n]);
+        words(&mut h, 640 + 2 * n, &[1, 1]);
+        call!(list, 51, &[target, discard]).unwrap();
+        words(&mut h, 528 + n, &[u32::MAX, 0x10, 0x400]);
+        call!(list, 26, &[1, barrier]).unwrap();
         // The depth plane becomes a source before stencil has been uploaded.
         for (handle, upload) in [(input, true), (output, false)] {
             let linear = h.store(416, &handle.to_le_bytes()[..n]);
@@ -267,6 +277,13 @@ fn guest_depth_planes_obey_footprint_formats_and_final_row_lengths() {
             ]
         );
         let linear = h.base + 416;
+        for (first, right) in [(2, 2), (1, 4)] {
+            let bad = make!(GraphicsCommandList12, 12, 0, 0, allocator, 0);
+            words(&mut h, 640 + 2 * n, &[first, 1]);
+            words(&mut h, 696, &[right]);
+            call!(bad, 51, &[target, discard]).unwrap();
+            assert_eq!(call!(bad, 9, &[]), Err(Error::INVALID_ARGUMENT));
+        }
         let full = words(&mut h, 592, &[0, 0, 0, 3, 2, 1]);
         for (format, offset, src_box) in [(39, 0, 0), (60, 0, full), (60, 1024, 0)] {
             let bad = make!(GraphicsCommandList12, 12, 0, 0, allocator, 0);

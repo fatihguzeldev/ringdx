@@ -265,6 +265,13 @@ impl Command {
                 before.as_ref().map(|r| r.tracking()),
                 after.as_ref().map(|r| r.tracking()),
             ),
+            Self::Discard(resource, required, whole) => {
+                states.access(resource.tracking(), *required)?;
+                if *whole && let super::commands::Resource::Color(image) = resource {
+                    states.discard_depth(image)?;
+                }
+                Ok(())
+            }
             Self::Barrier(resource, before, after, transition) => {
                 if let super::commands::Resource::Color(color) = resource {
                     states.check_depth(color, bindings.graphics.positions)?;
@@ -333,7 +340,9 @@ impl Command {
             }
             Self::Query(operation) => operation.encode(renderer, &mut bindings.queries, deliver)?,
             // Each WebGPU dispatch is a separate storage usage scope.
-            Self::Barrier(..) | Self::UavBarrier(_) | Self::Alias(..) => {}
+            // Discard invalidates defined contents. The physical allocation can
+            // retain its bytes, including untouched rectangles and aliased data.
+            Self::Barrier(..) | Self::UavBarrier(_) | Self::Alias(..) | Self::Discard(..) => {}
             Self::Indirect(cmd) => match cmd.operation {
                 IndirectOperation::DispatchMesh => {
                     bindings

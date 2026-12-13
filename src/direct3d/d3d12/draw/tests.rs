@@ -1289,3 +1289,88 @@ fn partial_stencil_copy_ignores_depth_pattern_and_requires_copy_states() {
     bad.copy_depth_stencil_plane(&dest, [2, 1], &source, rect, Depth);
     assert_eq!(bad.close(), Err(Error::INVALID_ARGUMENT));
 }
+
+#[test]
+fn discard_only_releases_a_fully_covered_depth_plane_and_stages_the_change() {
+    use crate::direct3d::d3d12::ResourceHandle;
+    use modern::TextureAspect;
+    for (plane, right, valid) in [(0, 4, true), (0, 3, false), (1, 4, false)] {
+        let (mut gpu, d, mut list) = setup();
+        let depth = d
+            .create_texture_2d([4, 4], PixelFormat::Z24S8, 4, 2, S::DEPTH_WRITE)
+            .unwrap();
+        list.set_sample_positions(4, 1, &[[-8, 7], [7, -8], [0, 0], [-1, -1]]);
+        list.clear_depth_stencil(&depth, Some(0.75), Some(7));
+        list.set_sample_positions(0, 0, &[]);
+        let full = depth.color.image.bounds();
+        let mut rects = [
+            Rect {
+                left: 2,
+                right,
+                ..full
+            },
+            Rect { right: 2, ..full },
+        ];
+        list.discard_resource(
+            ResourceHandle::Texture(depth.clone()),
+            Some((plane, 1)),
+            &mut rects,
+        )
+        .unwrap();
+        list.transition_texture_plane(
+            depth.clone(),
+            TextureAspect::Depth,
+            S::DEPTH_WRITE,
+            S::COPY_SOURCE,
+            Transition::Full,
+        );
+        list.close().unwrap();
+        let result = Group::accept(&d, QueueType::Direct, 1, &[&list])
+            .unwrap()
+            .execute(&mut gpu);
+        if valid {
+            result.unwrap();
+            assert_eq!(gpu.events, ["depth"]);
+            assert_eq!(depth.state(), S::COPY_SOURCE);
+        } else {
+            assert_eq!(result, Err(Error::INVALID_ARGUMENT));
+            assert!(gpu.events.is_empty());
+            assert_eq!(depth.state(), S::DEPTH_WRITE);
+        }
+        assert_eq!(
+            depth.color.depth_positions.as_ref().unwrap().get(),
+            DepthHistory::Unwritten
+        );
+    }
+}
+
+#[test]
+fn discard_respects_queue_classes_and_uav_state() {
+    use crate::direct3d::d3d12::{HeapType, ResourceHandle};
+    let (mut gpu, d, _) = setup();
+    for (kind, flags, state, expected) in [
+        (QueueType::Compute, 4, S::UNORDERED_ACCESS, true),
+        (QueueType::Compute, 4, S::COPY_SOURCE, false),
+        (QueueType::Compute, 0, S::COPY_DEST, false),
+        (QueueType::Copy, 4, S::COPY_DEST, false),
+        (QueueType::Bundle, 4, S::UNORDERED_ACCESS, false),
+    ] {
+        let buffer = d
+            .create_buffer_with_flags(HeapType::Default, 64, state, flags)
+            .unwrap();
+        let mut list = d
+            .create_command_list(0, &d.create_command_allocator(kind).unwrap())
+            .unwrap();
+        let recorded = list.discard_resource(ResourceHandle::Buffer(buffer), None, &mut []);
+        if flags == 0 || kind != QueueType::Compute {
+            assert_eq!(recorded, Err(Error::INVALID_ARGUMENT));
+            continue;
+        }
+        recorded.unwrap();
+        list.close().unwrap();
+        let result = Group::accept(&d, kind, 1, &[&list])
+            .unwrap()
+            .execute(&mut gpu);
+        assert_eq!(result.is_ok(), expected);
+    }
+}

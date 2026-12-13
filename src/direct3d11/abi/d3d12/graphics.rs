@@ -2,6 +2,7 @@
 //! The two guest layouts share every field after each alignment boundary.
 use super::{pipeline::bytecode, *};
 mod attachments;
+pub(super) use attachments::read_rectangles;
 mod output;
 use crate::graphics::{
     Cull, SignedRect,

@@ -1,3 +1,4 @@
+mod discard;
 mod feedback;
 pub(crate) use feedback::{Decoded, Region as FeedbackRegion};
 mod resolve;
@@ -89,7 +90,7 @@ impl CommandAllocator {
     }
 }
 
-pub(crate) enum AliasResource {
+pub(crate) enum ResourceHandle {
     Buffer(Buffer),
     Texture(Texture),
     Feedback(super::feedback::Map),
@@ -135,6 +136,7 @@ pub(super) enum Command {
     ClearUav(super::root::heap::Clear),
     ClearBufferTarget(super::BufferRenderTarget, [f32; 4], Rc<[Rect]>),
     Alias(Option<Resource>, Option<Resource>),
+    Discard(Resource, ResourceState, bool),
     Barrier(Resource, ResourceState, ResourceState, Transition),
     TextureCopy(texture_copy::Copy),
     FeedbackCopy(super::feedback::Map, super::feedback::Map),
@@ -322,13 +324,13 @@ impl CommandList {
 
     pub(crate) fn resource_aliasing_barrier(
         &mut self,
-        before: Option<AliasResource>,
-        after: Option<AliasResource>,
+        before: Option<ResourceHandle>,
+        after: Option<ResourceHandle>,
     ) {
         let record = |resource| match resource {
-            AliasResource::Feedback(map) => Resource::Feedback(map, 0),
-            AliasResource::Texture(t) => Resource::Color(t.color),
-            AliasResource::Buffer(b) => Resource::Buffer(b),
+            ResourceHandle::Feedback(map) => Resource::Feedback(map, 0),
+            ResourceHandle::Texture(t) => Resource::Color(t.color),
+            ResourceHandle::Buffer(b) => Resource::Buffer(b),
         };
         self.alias_barrier(before.map(record), after.map(record));
     }

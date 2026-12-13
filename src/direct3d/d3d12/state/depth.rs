@@ -45,7 +45,7 @@ impl Pending {
     pub(super) fn set(
         &mut self,
         image: &TileImage,
-        pattern: Option<SamplePositions>,
+        history: DepthHistory,
         predicated: bool,
     ) -> Result<()> {
         image.visit_reserved_pages(|page, bytes| {
@@ -53,7 +53,7 @@ impl Pending {
                 .0
                 .entry(page.id())
                 .or_insert_with(|| (page.clone(), page.depth_regions().borrow().clone()));
-            update(regions, bytes, pattern, predicated)
+            update(regions, bytes, history, predicated)
         })
     }
 
@@ -69,13 +69,17 @@ impl Pending {
 fn update(
     regions: &mut DepthRegions,
     bytes: Range<u32>,
-    pattern: Option<SamplePositions>,
+    history: DepthHistory,
     predicated: bool,
 ) -> Result<()> {
     let lo = regions.partition_point(|(span, _)| span.end <= bytes.start);
     let hi = regions.partition_point(|(span, _)| span.start < bytes.end);
     let touched = &regions[lo..hi];
-    if predicated && touched.iter().any(|(_, p)| *p != pattern) {
+    if predicated
+        && touched
+            .iter()
+            .any(|(_, p)| DepthHistory::Written(*p) != history)
+    {
         return Err(Error::UNSUPPORTED);
     }
     let left = touched
@@ -86,26 +90,30 @@ fn update(
         .last()
         .filter(|(s, _)| s.end > bytes.end)
         .map(|(s, p)| (bytes.end..s.end, *p));
-    regions.splice(
-        lo..hi,
-        left.into_iter().chain([(bytes, pattern)]).chain(right),
-    );
+    let replacement = match history {
+        DepthHistory::Unwritten => None,
+        DepthHistory::Written(pattern) => Some((bytes, pattern)),
+    };
+    regions.splice(lo..hi, left.into_iter().chain(replacement).chain(right));
     Ok(())
 }
 
 #[test]
 fn packed_mips_keep_independent_tags() {
+    use DepthHistory::*;
     let mut spans = vec![(0..65536, None)];
     let custom = SamplePositions::new(1, 1, &[[-2, 1]]);
-    update(&mut spans, 1024..2048, custom, false).unwrap();
+    update(&mut spans, 1024..2048, Written(custom), false).unwrap();
     assert_eq!(
         spans,
         [(0..1024, None), (1024..2048, custom), (2048..65536, None)]
     );
     assert_eq!(
-        update(&mut spans, 1024..4096, None, true),
+        update(&mut spans, 1024..4096, Written(None), true),
         Err(Error::UNSUPPORTED)
     );
-    update(&mut spans, 0..65536, None, false).unwrap();
+    update(&mut spans, 1024..2048, Unwritten, false).unwrap();
+    assert_eq!(spans, [(0..1024, None), (2048..65536, None)]);
+    update(&mut spans, 0..65536, Written(None), false).unwrap();
     assert_eq!(spans, [(0..65536, None)]);
 }

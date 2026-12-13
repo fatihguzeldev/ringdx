@@ -31,11 +31,40 @@ enum Barrier {
         ResourceState,
         Transition,
     ),
-    Alias(Option<api::AliasResource>, Option<api::AliasResource>),
+    Alias(Option<api::ResourceHandle>, Option<api::ResourceHandle>),
     Uav(Option<Object>),
 }
 
 impl Process {
+    fn resource_handle12(&self, h: &impl Host, p: u64) -> Result<api::ResourceHandle> {
+        use api::ResourceHandle as Resource;
+        Ok(match self.explicit_object(h, p, Interface::Resource12)? {
+            Object::Texture(t) => Resource::Texture(t),
+            Object::Feedback(m) => Resource::Feedback(m),
+            Object::Buffer(b) => Resource::Buffer(b),
+            _ => return Err(Error::INVALID_ARGUMENT),
+        })
+    }
+
+    fn discard12(
+        &self,
+        h: &impl Host,
+        list: &mut api::CommandList,
+        a: Arguments<'_>,
+    ) -> Result<()> {
+        let resource = self.resource_handle12(h, a[0])?;
+        let (range, mut rects) = if a[1] != 0 {
+            let width = memory::pointer_bytes(h);
+            let data = memory::read_vec(h, a[1], width * 2 + 8)?;
+            let word = |i| memory::at_u32(&data, i);
+            let rects = graphics::read_rectangles(h, word(0), memory::at_pointer(h, &data, width))?;
+            (Some((word(width * 2), word(width * 2 + 4))), rects)
+        } else {
+            (None, Vec::new())
+        };
+        Ok(list.discard_resource(resource, range, &mut rects)?)
+    }
+
     fn buffer12(&self, h: &impl Host, p: u64) -> Result<api::Buffer> {
         match self.explicit_object(h, p, Interface::Resource12)? {
             Object::Buffer(b) => Ok(b),
@@ -285,6 +314,14 @@ impl Process {
                     list.defer_error(api::Error(error.0));
                 }
             }
+            51 => {
+                if let Err(error) = self.discard12(h, list, a) {
+                    if error == super::super::POINTER {
+                        return Err(error);
+                    }
+                    list.defer_error(api::Error(error.0));
+                }
+            }
             52..=55 => {
                 if let Err(error) = self.query12(h, list, slot, a) {
                     if error == super::super::POINTER {
@@ -430,19 +467,10 @@ impl Process {
                     }
                 }
                 1 if transition == Transition::Full => {
-                    let resource = |address| -> Result<_> {
-                        use api::AliasResource as Resource;
-                        if address == 0 {
-                            return Ok(None);
-                        }
-                        Ok(Some(
-                            match self.explicit_object(h, address, Interface::Resource12)? {
-                                Object::Texture(t) => Resource::Texture(t),
-                                Object::Feedback(m) => Resource::Feedback(m),
-                                Object::Buffer(b) => Resource::Buffer(b),
-                                _ => return Err(Error::INVALID_ARGUMENT),
-                            },
-                        ))
+                    let resource = |address| {
+                        (address != 0)
+                            .then(|| self.resource_handle12(h, address))
+                            .transpose()
                     };
                     Barrier::Alias(resource(ptr(8))?, resource(ptr(8 + width))?)
                 }

@@ -345,6 +345,17 @@ impl<'a> GroupStates<'a> {
         Ok(history)
     }
 
+    pub(super) fn discard_depth(&mut self, dest: &'a Color) -> Result<()> {
+        if let Some(cell) = dest.depth_positions.as_deref() {
+            if let Some(tiles) = dest.image.tiled_resource() {
+                return self.tiled_depths.set(tiles, DepthHistory::Unwritten, false);
+            }
+            self.depths
+                .insert(std::ptr::from_ref(cell), (cell, DepthHistory::Unwritten));
+        }
+        Ok(())
+    }
+
     // Only changes of pattern need staging. A new depth clear or depth
     // copy makes the uncovered area undefined if its old pattern differs.
     pub(super) fn set_depth(
@@ -361,7 +372,11 @@ impl<'a> GroupStates<'a> {
             return Err(Error::INVALID_ARGUMENT);
         }
         if let Some(tiles) = dest.image.tiled_resource() {
-            return self.tiled_depths.set(tiles, pattern.copied(), predicated);
+            return self.tiled_depths.set(
+                tiles,
+                DepthHistory::Written(pattern.copied()),
+                predicated,
+            );
         }
         let previous = self.previous_depth(cell);
         let next = DepthHistory::Written(pattern.copied());

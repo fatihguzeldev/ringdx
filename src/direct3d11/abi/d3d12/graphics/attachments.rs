@@ -2,8 +2,21 @@ use super::*;
 use crate::graphics::Rect;
 
 fn rectangles(h: &impl Host, image: &api::Attachment, count: u32, base: u64) -> Result<Rc<[Rect]>> {
+    let rects = read_rectangles(h, count, base)?;
+    let [width, height] = image.extent();
+    if rects.iter().any(|r| r.right > width || r.bottom > height) {
+        return Err(Error::INVALID_ARGUMENT);
+    }
+    Ok(rects.into())
+}
+
+pub(in crate::direct3d11::abi::d3d12) fn read_rectangles(
+    h: &impl Host,
+    count: u32,
+    base: u64,
+) -> Result<Vec<Rect>> {
     if count == 0 {
-        return Ok(Rc::default());
+        return Ok(Vec::new());
     }
     let size = (count as usize)
         .checked_mul(16)
@@ -13,7 +26,6 @@ fn rectangles(h: &impl Host, image: &api::Attachment, count: u32, base: u64) -> 
     rects
         .try_reserve_exact(count as usize)
         .map_err(|_| Error::OUT_OF_MEMORY)?;
-    let [width, height] = image.extent();
     for chunk in raw.chunks_exact(16) {
         let edge = |off| memory::at_u32(chunk, off);
         let rect = Rect {
@@ -22,16 +34,12 @@ fn rectangles(h: &impl Host, image: &api::Attachment, count: u32, base: u64) -> 
             right: edge(8),
             bottom: edge(12),
         };
-        if rect.left > rect.right
-            || rect.top > rect.bottom
-            || rect.right > width
-            || rect.bottom > height
-        {
+        if rect.left > rect.right || rect.top > rect.bottom {
             return Err(Error::INVALID_ARGUMENT);
         }
         rects.push(rect);
     }
-    Ok(rects.into())
+    Ok(rects)
 }
 
 impl Process {

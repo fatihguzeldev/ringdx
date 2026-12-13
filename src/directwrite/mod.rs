@@ -33,7 +33,9 @@ mod gdi;
 pub use gdi::{BitmapRenderTarget, GdiHost};
 mod face;
 mod raster;
-pub use face::{FontAxis, FontFace, FontFile, FontFragment};
+pub use face::{
+    DesignMetrics, ExtendedMetrics, FontAxis, FontFace, FontFile, FontFragment, MetricGrid,
+};
 pub use raster::{GlyphMask, GlyphRunAnalysis, RasterSettings, RenderingParams, TextureType};
 pub use skrifa::outline::OutlineGlyphFormat;
 

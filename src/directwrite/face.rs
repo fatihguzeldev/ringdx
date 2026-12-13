@@ -1,4 +1,6 @@
+mod metrics;
 use super::{Error, OutlineGlyphFormat, Result};
+pub use metrics::{DesignMetrics, ExtendedMetrics, MetricGrid};
 use read_fonts::{FileRef, TableProvider, model::Blob, types::Tag};
 use skrifa::{
     FontRef, MetadataProvider,
@@ -78,6 +80,7 @@ impl FontFile {
             metrics,
             colors: Default::default(),
             latin: Default::default(),
+            extended: Default::default(),
             shaper,
         });
         self.faces.borrow_mut().insert(index, Rc::downgrade(&inner));
@@ -116,6 +119,7 @@ struct Face {
     format: OutlineGlyphFormat,
     metrics: Metrics,
     colors: std::cell::OnceCell<Result<super::color::Colors>>,
+    extended: std::cell::OnceCell<ExtendedMetrics>,
     latin: std::cell::OnceCell<Result<Box<[u16; 256]>>>,
     shaper: harfrust::Font,
 }
@@ -212,6 +216,7 @@ impl FontFace {
             colors: Default::default(),
             shaper,
             latin: Default::default(),
+            extended: Default::default(),
         })))
     }
     pub fn unicode_ranges(&self) -> Vec<std::ops::RangeInclusive<u32>> {
@@ -233,33 +238,8 @@ impl FontFace {
     pub(super) fn location(&self) -> LocationRef<'_> {
         LocationRef::new(self.shaper().normalized_coords())
     }
-    pub fn vertical_advances(&self, ids: &[u16], out: &mut [f32]) -> Result<()> {
-        if out.len() < ids.len() {
-            return Err(Error::INSUFFICIENT_BUFFER);
-        }
-        let metrics = self.metrics();
-        if ids.iter().any(|&id| id as u32 >= metrics.glyph_count) {
-            return Err(Error::INVALID_ARGUMENT);
-        }
-        let vertical = self.font_ref().vmtx().ok();
-        for (&id, dst) in ids.iter().zip(out) {
-            *dst = vertical
-                .as_ref()
-                .and_then(|v| v.advance(skrifa::GlyphId::new(id as u32)))
-                .map_or(metrics.ascent - metrics.descent, f32::from);
-        }
-        Ok(())
-    }
     pub fn design_advances(&self, ids: &[u16], out: &mut [f32]) -> Result<()> {
-        if out.len() < ids.len() {
-            return Err(Error::INSUFFICIENT_BUFFER);
-        }
-        if ids
-            .iter()
-            .any(|&id| u32::from(id) >= self.metrics().glyph_count)
-        {
-            return Err(Error::INVALID_ARGUMENT);
-        }
+        self.validate_glyphs(ids, out.len())?;
         let metrics = self
             .font_ref()
             .glyph_metrics(Size::unscaled(), self.location());

@@ -547,6 +547,87 @@ impl Probe {
                 )));
             }
         }
-        Ok(())
+        verify_bitmap_maps(renderer).await
     }
+}
+
+async fn verify_bitmap_maps(renderer: &mut Renderer) -> Result<(), JsValue> {
+    use ringdx::{
+        direct3d11::{
+            abi::{Export, Interface, Process, ReturnValue},
+            creation::{DRIVER_HARDWARE, SDK_VERSION},
+        },
+        dxgi::{AdapterDesc, Factory},
+        graphics::PointerWidth,
+    };
+    let mut host = FeatureLevelGuest {
+        width: PointerWidth::Bits64,
+        memory: [0; 2048],
+        interfaces: Vec::new(),
+        window: None,
+    };
+    let mut process = Process::new(Factory::new(vec![AdapterDesc::new(204)]).map_err(js)?);
+    macro_rules! call {
+        ($o:expr, $s:expr, $a:expr) => {
+            process
+                .invoke(&mut host, renderer, $o, $s, $a)
+                .await
+                .map_err(js)?
+        };
+    }
+    host.words(8, &[0xb000]);
+    let create = host.export_frame(&[0, DRIVER_HARDWARE, 0, 0, 8, 1, SDK_VERSION, 24, 0, 0]);
+    let result = process
+        .invoke_export(&mut host, renderer, Export::D3D11CreateDevice, create)
+        .await
+        .map_err(js)?;
+    if result.value != ReturnValue::HResult(0) {
+        return Err(js(format!("Readback D3D11 device returned {result:?}")));
+    }
+    let d3d = host.pointer(24).map_err(js)?;
+    host.memory[256..272].copy_from_slice(&Interface::DxgiDevice.iid());
+    call!(d3d, 0, &[256, 32]);
+    let dxgi = host.pointer(32).map_err(js)?;
+    let create = host.export_frame(&[dxgi as u32, 0, 40, 0]);
+    let result = process
+        .invoke_export(&mut host, renderer, Export::D2D1CreateDevice, create)
+        .await
+        .map_err(js)?;
+    if result.value != ReturnValue::HResult(0) {
+        return Err(js(format!("Readback D2D device returned {result:?}")));
+    }
+    let device = host.pointer(40).map_err(js)?;
+    call!(device, 4, &[0, 48]);
+    let ctx = host.pointer(48).map_err(js)?;
+    for (flags, out) in [(1, 56), (6, 64)] {
+        host.words(320, &[28, 1, 0, 0, flags, 0, 0, 0]);
+        call!(ctx, 57, &[3 | 2u64 << 32, 0, 0, 320, out]);
+    }
+    let target = host.pointer(56).map_err(js)?;
+    let staging = host.pointer(64).map_err(js)?;
+    call!(ctx, 74, &[target]);
+    for color in [[255u8, 0, 0, 255], [0, 0, 255, 255]] {
+        let reads = renderer.statistics().readbacks;
+        host.words(360, &color.map(|v| (f32::from(v) / 255.).to_bits()));
+        call!(ctx, 48, &[]);
+        call!(ctx, 47, &[360]);
+        call!(staging, 9, &[0, ctx, 0]);
+        call!(ctx, 49, &[0, 0]);
+        for _ in 0..2 {
+            call!(staging, 14, &[1, 72]);
+            let address = host.pointer(80).map_err(js)?;
+            let span = host.span(address, 24).map_err(js)?;
+            if host.memory[72..76] != 12u32.to_le_bytes()
+                || host.memory[span] != color.repeat(6)
+                || renderer.statistics().readbacks != reads + 1
+            {
+                return Err(js(format!(
+                    "Guest bitmap map expected six {color:?} pixels and one transfer"
+                )));
+            }
+            call!(staging, 15, &[]);
+        }
+    }
+    process.retire(&mut host);
+    Ok(())
 }

@@ -13,6 +13,7 @@ struct Allocator {
     device: super::device::Owner,
     kind: QueueType,
     recording: Cell<bool>,
+    color_positions: bool,
     generation: Cell<u64>,
     spare: RefCell<Vec<Command>>,
 }
@@ -27,6 +28,7 @@ impl Device {
             device: self.owner(),
             kind,
             recording: Cell::new(false),
+            color_positions: self.capabilities().color_positions,
             generation: Cell::new(0),
             spare: RefCell::default(),
         })))
@@ -370,6 +372,29 @@ impl CommandList {
                 size,
             })
         })());
+    }
+
+    /// A zero sample and pixel count with an empty table restores the PSO
+    /// pattern. A bundle inherits the calling direct list's table unchanged.
+    /// D3D12 leaves SamplePos and EvaluateAttributeAtSample undefined with
+    /// programmed locations. Shader queries still see the standard pattern.
+    pub fn set_sample_positions(&mut self, samples: u32, pixels: u32, positions: &[[i8; 2]]) {
+        use super::draw::Binding;
+        use crate::graphics::modern::SamplePositions;
+        let state = if self.kind() != QueueType::Direct {
+            Err(Error::INVALID_ARGUMENT)
+        } else if samples == 0 && pixels == 0 && positions.is_empty() {
+            Ok(None)
+        } else if let Some(pattern) = SamplePositions::new(samples, pixels, positions) {
+            if self.allocator.0.color_positions {
+                Ok(Some(pattern))
+            } else {
+                Err(Error::UNSUPPORTED)
+            }
+        } else {
+            Err(Error::INVALID_ARGUMENT)
+        };
+        self.record(state.map(|p| Command::Graphics(Binding::SamplePositions(p))));
     }
 
     pub fn clear_render_target(&mut self, target: &Texture, color: [f32; 4]) {

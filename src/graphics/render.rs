@@ -1060,6 +1060,11 @@ pub trait Renderer {
     fn supports_min_max_filtering(&self) -> bool {
         false
     }
+    /// Custom coverage positions for color draws, independent of depth and
+    /// resolve support required to publish a D3D12 feature tier.
+    fn supports_color_sample_positions(&self) -> bool {
+        false
+    }
     fn supports_forced_sampling(&self) -> bool {
         false
     }

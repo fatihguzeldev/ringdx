@@ -30,6 +30,9 @@ impl Renderer for Gpu {
     fn supports_modern_draw(&self) -> bool {
         true
     }
+    fn supports_color_sample_positions(&self) -> bool {
+        true
+    }
     fn supports_forced_sampling(&self) -> bool {
         true
     }
@@ -85,6 +88,11 @@ impl Renderer for Gpu {
     }
 
     fn draw_modern(&mut self, draw: &crate::graphics::modern::Draw<'_>) -> RenderResult {
+        if let Some(positions) = draw.raster_regions.sample_positions() {
+            assert_eq!(positions.packed(), [0xff008778, 0, 0, 0]);
+            self.events.push("custom");
+            return Ok(());
+        }
         if let Some(buffer) = draw.buffer_targets[0] {
             assert_eq!(buffer.offset, 65544);
             assert_eq!(buffer.buffer.size(), 131072);
@@ -786,4 +794,79 @@ fn buffer_targets_check_placed_ranges_before_draw_and_pin_only_the_recorded_view
             assert_eq!(gpu.events, ["buffer"]);
         }
     }
+}
+
+#[test]
+fn sample_positions_are_copied_inherited_by_bundles_and_checked_before_gpu_work() {
+    use crate::{
+        direct3d::d3d12::HeapType,
+        graphics::{
+            modern::{VertexAttribute, VertexFormat},
+            programmable::Assembly,
+        },
+        test_dxbc as dxbc,
+    };
+    let (mut gpu, d, mut list) = setup();
+    let new_list = |kind| {
+        d.create_command_list(0, &d.create_command_allocator(kind).unwrap())
+            .unwrap()
+    };
+    for kind in [QueueType::Compute, QueueType::Copy, QueueType::Bundle] {
+        let mut bad = new_list(kind);
+        bad.set_sample_positions(1, 1, &[[0, 0]]);
+        assert_eq!(bad.close(), Err(Error::INVALID_ARGUMENT));
+    }
+    let mut bad = new_list(QueueType::Direct);
+    bad.set_sample_positions(4, 1, &[[8, 0]; 4]);
+    assert_eq!(bad.close(), Err(Error::INVALID_ARGUMENT));
+    let color = d
+        .create_texture_2d([4, 4], PixelFormat::Abgr8888, 4, 1, S::RENDER_TARGET)
+        .unwrap();
+    let pipeline = d
+        .create_graphics_pipeline(
+            &dxbc::position_only_vertex_shader(),
+            &dxbc::color_target_pixel_shader([0., 1., 0., 1.]),
+            Assembly::Triangles,
+            &[VertexAttribute {
+                location: 0,
+                offset: 0,
+                format: VertexFormat::Float4,
+            }],
+        )
+        .unwrap();
+    let vertices = d
+        .create_buffer(HeapType::Upload, 48, S::GENERIC_READ)
+        .unwrap();
+    let mut bundle = new_list(QueueType::Bundle);
+    bundle.set_graphics_pipeline(&pipeline);
+    bundle.draw_instanced(0..3, 0..1);
+    bundle.close().unwrap();
+    let mut bad = new_list(QueueType::Direct);
+    bad.set_render_target(&color);
+    bad.clear_render_target(&color, [0.; 4]);
+    bad.set_sample_positions(1, 4, &[[0, 0]; 4]);
+    bad.execute_bundle(&bundle);
+    bad.close().unwrap();
+    assert_eq!(
+        Group::accept(&d, QueueType::Direct, 1, &[&bad])
+            .unwrap()
+            .execute(&mut gpu),
+        Err(Error::INVALID_ARGUMENT)
+    );
+    assert!(gpu.events.is_empty());
+    let mut values = [[-8, 7], [7, -8], [0, 0], [-1, -1]];
+    list.set_render_target(&color);
+    list.set_vertex_buffer(&vertices, 0, 16);
+    list.set_sample_positions(4, 1, &values);
+    values.fill([0, 0]);
+    list.execute_bundle(&bundle);
+    list.draw_instanced(0..3, 0..1);
+    list.set_sample_positions(1, 4, &values);
+    list.set_sample_positions(0, 0, &[]);
+    list.close().unwrap();
+    Group::accept(&d, QueueType::Direct, 1, &[&list])
+        .unwrap()
+        .execute(&mut gpu)
+        .unwrap();
+    assert_eq!(gpu.events, ["custom", "custom"]);
 }

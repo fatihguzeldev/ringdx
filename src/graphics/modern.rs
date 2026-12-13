@@ -13,6 +13,7 @@ mod buffer_target;
 mod buffers;
 mod formats;
 pub(crate) mod multisample;
+pub use multisample::SamplePositions;
 pub(crate) mod stages;
 pub(crate) use formats::{TEXTURE_FORMATS, dxgi_format, gather_format, pixel_format};
 mod vertex_format;
@@ -931,6 +932,7 @@ pub const RASTER_REGION_SLOTS: usize = 16;
 pub struct RasterRegions<'a> {
     viewports: &'a [Viewport],
     scissors: Option<&'a [SignedRect]>,
+    pub(crate) positions: Option<&'a SamplePositions>,
 }
 
 impl<'a> RasterRegions<'a> {
@@ -938,7 +940,12 @@ impl<'a> RasterRegions<'a> {
         Self {
             viewports,
             scissors,
+            positions: None,
         }
+    }
+
+    pub fn sample_positions(self) -> Option<&'a SamplePositions> {
+        self.positions
     }
 
     pub fn viewport_count(self) -> usize {

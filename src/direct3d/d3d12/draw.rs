@@ -140,6 +140,7 @@ pub(super) enum Binding {
     Stream(u32, Option<streams::Target>),
     Viewports(Box<[Viewport]>),
     Scissors(Box<[SignedRect]>),
+    SamplePositions(Option<modern::SamplePositions>),
     Vertex(u32, Option<(input::View, u32)>),
     Index(Option<(input::View, IndexWidth)>),
 }
@@ -273,6 +274,7 @@ pub(super) struct Graphics<'a> {
     topology: Option<modern::InputTopology>,
     viewports: &'a [Viewport],
     scissors: &'a [SignedRect],
+    positions: Option<&'a modern::SamplePositions>,
     views: Option<&'a TableSnapshot>,
     targets: &'a [Attachment],
     depth: Option<&'a Attachment>,
@@ -301,6 +303,7 @@ impl<'a> Graphics<'a> {
             Binding::Topology(t) => self.topology = *t,
             Binding::Viewports(v) => self.viewports = v,
             Binding::Scissors(s) => self.scissors = s,
+            Binding::SamplePositions(p) => self.positions = p.as_ref(),
             Binding::Attachments(colors, depth) => {
                 self.targets = colors;
                 self.depth = depth.as_ref();
@@ -325,6 +328,27 @@ impl<'a> Graphics<'a> {
             .is_some_and(|s| !s.matches(self.targets, self.depth))
         {
             return Err(Error::INVALID_ARGUMENT);
+        }
+        if let Some(pattern) = self.positions {
+            let forced = pipeline
+                .output
+                .as_ref()
+                .map_or(0, |o| o.raster.forced_sample_count);
+            // UAV-only draws use a single sample unless the PSO forces coverage.
+            let count = if forced != 0 {
+                forced
+            } else {
+                self.targets
+                    .first()
+                    .or(self.depth)
+                    .map_or(1, |target| target.image().sample_count())
+            };
+            if pattern.sample_count() != count {
+                return Err(Error::INVALID_ARGUMENT);
+            }
+            if self.depth.is_some() {
+                return Err(Error::UNSUPPORTED);
+            }
         }
         for target in self.targets {
             target.validate_color(states)?;
@@ -406,7 +430,8 @@ impl<'a> Graphics<'a> {
         {
             return Ok(());
         }
-        let regions = modern::RasterRegions::new(viewports, scissors);
+        let mut regions = modern::RasterRegions::new(viewports, scissors);
+        regions.positions = self.positions;
         let output = state.output.as_deref();
         let raster = output.map(|o| o.raster.clone()).unwrap_or_default();
         let outputs = output.map(|o| o.outputs).unwrap_or_default();

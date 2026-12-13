@@ -704,6 +704,10 @@ impl Interface {
             }
             Self::WriteTextLayout3 => const { &[h(1), h(2), h(2), h(4)] },
             Self::WriteTextFormat2 => const { &[h(2), h(2)] },
+            Self::WriteTextLayout4 => {
+                const { &[h(4).with_wide_argument(3), u(2), h(5), u(1), h(2)] }
+            }
+            Self::WriteTextFormat3 => const { &[h(3), u(1), h(3), u(1), h(2)] },
             Self::WriteTextFormat1 => {
                 const {
                     &[

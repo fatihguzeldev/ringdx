@@ -22,7 +22,7 @@ pub(super) fn utf16(host: &impl Host, address: u64, count: u32) -> Result<Vec<u1
         .collect())
 }
 
-fn range(value: u64) -> Result<Range<usize>> {
+pub(super) fn range(value: u64) -> Result<Range<usize>> {
     let first = value as u32;
     let end = first
         .checked_add((value >> 32) as u32)
@@ -159,7 +159,7 @@ fn counted<const N: usize>(
 }
 
 impl Canvas {
-    fn replace_format(&self, f: TextFormat) -> Result<()> {
+    pub(super) fn replace_format(&self, f: TextFormat) -> Result<()> {
         match self {
             Self::Format(state, _) => *state.borrow_mut() = f,
             Self::Layout(state, _) => {
@@ -405,6 +405,9 @@ impl Process {
                 }
                 _ => Err(NOT_IMPLEMENTED),
             };
+        }
+        if slot >= 84 || (slot >= 38 && matches!(value, Canvas::Format(..))) {
+            return axes::text(host, value, slot, a);
         }
         if matches!(slot, 9 | 17) {
             return self.trimming(host, value, slot, a);

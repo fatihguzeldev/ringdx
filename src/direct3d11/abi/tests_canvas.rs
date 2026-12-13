@@ -2572,3 +2572,86 @@ fn matrix_exports_read_packed_pivots_and_leave_singular_inputs_untouched() {
         assert_eq!(memory::read::<24>(&h, out).unwrap(), before);
     }
 }
+
+#[test]
+fn format3_axis_order_and_layout4_range_outputs_are_independent_snapshots() {
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let (mut h, mut p, f) = writing(width);
+        let out = h.base + 64;
+        let name = wide(&mut h, 128, "Sample");
+        let locale = wide(&mut h, 160, "en-US");
+        let text = wide(&mut h, 192, "Test");
+        let bits = |v: f32| u64::from(v.to_bits());
+        macro_rules! call {
+            ($o:expr,$s:expr,$a:expr) => {
+                ready(p.invoke(&mut h, &mut Backend, $o, $s, $a))
+            };
+        }
+        call!(f, 15, &[name, 0, 400, 0, 5, bits(12.), locale, out]).unwrap();
+        let format = memory::pointer(&h, out).unwrap();
+        let requested = [
+            *b"wght",
+            600f32.to_le_bytes(),
+            *b"opsz",
+            25f32.to_le_bytes(),
+        ];
+        let values = h.store(240, requested.as_flattened());
+        call!(format, 38, &[values, 2]).unwrap();
+        assert_eq!(call!(format, 39, &[]), Ok(2));
+        call!(format, 40, &[out, 2]).unwrap();
+        assert_eq!(
+            memory::read::<16>(&h, out).unwrap(),
+            requested.as_flattened()
+        );
+        call!(format, 42, &[1]).unwrap();
+        call!(f, 18, &[text, 4, format, bits(120.), bits(200.), out]).unwrap();
+        let layout = memory::pointer(&h, out).unwrap();
+        call!(format, 38, &[0, 0]).unwrap();
+        assert_eq!(call!(layout, 87, &[]), Ok(1));
+        call!(layout, 88, &[0]).unwrap();
+        assert_eq!(call!(format, 41, &[]), Ok(1));
+        assert_eq!(call!(layout, 85, &[0]), Ok(2));
+        let args = if width == PointerWidth::Bits32 {
+            vec![layout, values, 1, 1, 2]
+        } else {
+            vec![layout, values, 1, 1 | (2u64 << 32)]
+        };
+        let set = frame(&mut h, 512, &args, None);
+        let result = ready(p.invoke_frame(&mut h, &mut Backend, 84, set)).unwrap();
+        assert_eq!(result.value, ReturnValue::HResult(0));
+        assert_eq!(
+            result.x86_stack_argument_bytes,
+            if width == PointerWidth::Bits32 { 20 } else { 0 }
+        );
+        assert_eq!(call!(layout, 85, &[2]), Ok(1));
+        let before = memory::read::<16>(&h, out).unwrap();
+        assert_eq!(
+            call!(layout, 86, &[1, out, 2, out + 8]),
+            Err(Error::INVALID_ARGUMENT)
+        );
+        assert_eq!(
+            call!(layout, 86, &[1, out, 1, out + 4]),
+            Err(Error::INVALID_ARGUMENT)
+        );
+        assert_eq!(memory::read::<16>(&h, out).unwrap(), before);
+        call!(layout, 86, &[1, out, 1, out + 8]).unwrap();
+        assert_eq!(
+            memory::read::<8>(&h, out).unwrap(),
+            requested[..2].as_flattened()
+        );
+        assert_eq!(
+            memory::read::<8>(&h, out + 8).unwrap(),
+            [1u32, 2].map(u32::to_le_bytes).as_flattened()
+        );
+        h.store(244, &f32::NAN.to_le_bytes());
+        assert_eq!(
+            call!(layout, 84, &[values, 1, 4u64 << 32]),
+            Err(Error::INVALID_ARGUMENT)
+        );
+        call!(layout, 86, &[3, out, 2, 0]).unwrap();
+        assert_eq!(
+            memory::read::<16>(&h, out).unwrap(),
+            requested.as_flattened()
+        );
+    }
+}

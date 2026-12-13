@@ -85,6 +85,8 @@ interfaces! {
     WriteTextLayout2 = ("IDWriteTextLayout2", 0x1093c18f_8d5e_43f0_b064_0917311b525e, 80, WriteTextLayout1),
     WriteTextLayout3 = ("IDWriteTextLayout3", 0x07ddcd52_020e_4de8_ac33_6c953d83f92d, 84, WriteTextLayout2),
     WriteTextFormat2 = ("IDWriteTextFormat2", 0xf67e0edd_9e3d_4ecc_8c32_4183253dfe70, 38, WriteTextFormat1),
+    WriteTextLayout4 = ("IDWriteTextLayout4", 0x05a9bf42_223f_4441_b5fb_8263685f55e9, 89, WriteTextLayout3),
+    WriteTextFormat3 = ("IDWriteTextFormat3", 0x6d3b5641_e550_430d_a85b_b7bf48a93427, 43, WriteTextFormat2),
     WriteTextFormat1 = ("IDWriteTextFormat1", 0x5f174b49_0d8b_4cfb_8bca_f1cce9d06c67, 36, WriteTextFormat),
     WriteColorGlyphRunEnumerator = ("IDWriteColorGlyphRunEnumerator", 0xd31fbe17_f157_41a2_8d24_cb779e0560e8, 5, Unknown),
     WriteColorGlyphRunEnumerator1 = ("IDWriteColorGlyphRunEnumerator1", 0x7c5f86da_c7a1_4f05_b8e1_55a179fe5a35, 6, WriteColorGlyphRunEnumerator),

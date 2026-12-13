@@ -8,6 +8,7 @@ use super::{
 use crate::{direct2d as d2, directwrite as dw, graphics::Renderer};
 use std::{cell::RefCell, rc::Rc};
 mod analysis;
+mod axes;
 mod color;
 mod drawing;
 mod effects;
@@ -166,8 +167,8 @@ impl Canvas {
             Self::Params(_) => I::WriteRenderingParams3,
             Self::Analysis(..) => I::WriteGlyphRunAnalysis,
             Self::Ellipsis(_) => I::WriteInlineObject,
-            Self::Format(..) => I::WriteTextFormat2,
-            Self::Layout(..) => I::WriteTextLayout3,
+            Self::Format(..) => I::WriteTextFormat3,
+            Self::Layout(..) => I::WriteTextLayout4,
             Self::Typography(_) => I::WriteTypography,
             Self::DrawingDevice { .. } => I::D2dDevice1,
             Self::Realization { .. } => I::D2dGeometryRealization,

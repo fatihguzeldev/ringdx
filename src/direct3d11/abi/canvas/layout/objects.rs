@@ -73,7 +73,7 @@ impl Process {
             RefCell::new(Rc::new(layout)),
             Default::default(),
         ));
-        let r = self.export(Object::Canvas(value.clone()), I::WriteTextLayout3)?;
+        let r = self.export(Object::Canvas(value.clone()), I::WriteTextLayout4)?;
         if let Some(pin) = objects.references().next()
             && let Err(e) = self.retain_reference(pin)
         {

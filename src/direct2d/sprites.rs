@@ -9,6 +9,9 @@ use crate::graphics::overlay::Quad;
 use std::{cell::RefCell, rc::Rc};
 
 const PAGE: usize = 256;
+// A broadcast source can describe billions of rows in 16 bytes. Even the
+// packed draw alone must fit one addressable Wasm allocation.
+pub(crate) const MAX_SPRITES: usize = i32::MAX as usize / size_of::<Quad>();
 const UNCLAMPED: u32 = 8;
 pub const FULL_SOURCE: [u32; 4] = [0, 0, u32::MAX, u32::MAX];
 
@@ -190,6 +193,9 @@ impl Storage {
         }
         if n == 0 {
             return Ok(());
+        }
+        if end > MAX_SPRITES {
+            return Err(Error::OUT_OF_MEMORY);
         }
         let dest = read(columns.destinations, n)?;
         let src = read(columns.sources, n)?;

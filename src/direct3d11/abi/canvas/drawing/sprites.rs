@@ -61,6 +61,9 @@ pub(super) fn call(
         4 | 5 => {
             let i = usize::from(slot == 5);
             let count = a.u32(i);
+            if count as usize > d2::sprites::MAX_SPRITES {
+                return Err(Error::OUT_OF_MEMORY);
+            }
             let input = |index: usize, size| {
                 read_column(host, a[i + 1 + index], count, a.u32(i + 5 + index), size)
             };

@@ -212,6 +212,10 @@ fn sprite_batch_gathers_strided_columns_and_snapshots_edits_between_draws() {
         );
         assert_eq!(call!(batch, 7, &[]), Ok(2));
         assert_eq!(
+            call!(batch, 4, &[u32::MAX as u64, rects, 0, 0, 0, 0, 0, 0, 0]),
+            Err(Error::OUT_OF_MEMORY)
+        );
+        assert_eq!(
             call!(batch, 4, &[2, rects, 0, 0, 0, u32::MAX as u64, 0, 0, 0]),
             Err(POINTER)
         );

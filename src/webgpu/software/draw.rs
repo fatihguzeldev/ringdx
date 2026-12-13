@@ -388,21 +388,40 @@ fn has_color_attachment(draw: &Draw<'_>) -> bool {
         .any(|(slot, target)| target.is_some() && color_write_mask(draw, slot) != 0)
 }
 
+struct FragmentBindings {
+    constant_storage: ConstantStorage,
+    buffer_arena: [PixelBufferArena; 5],
+    packed_uavs: Option<WritablePlan>,
+    ordered_stream: Option<ordered_stream::Layout>,
+}
+
 fn fragment_binding_plan(
     limits: &wgpu::Limits,
     draw: &Draw<'_>,
     storage_textures: Option<&typed::Inputs<'_>>,
     inline: Option<inline::Mode>,
-) -> Result<(ConstantStorage, [PixelBufferArena; 5], Option<WritablePlan>)> {
+) -> Result<FragmentBindings> {
+    let attempt = |stream| fragment_bindings(limits, draw, storage_textures, inline, stream);
+    if !requires_primitive_order(draw) {
+        return attempt(None);
+    }
+    let spare = limits
+        .max_storage_textures_per_shader_stage
+        .saturating_sub(storage_textures.map_or(0, typed::Inputs::storage_texture_count));
+    ordered_stream::Layout::fit(limits, draw, spare, attempt)
+}
+
+fn fragment_bindings(
+    limits: &wgpu::Limits,
+    draw: &Draw<'_>,
+    storage_textures: Option<&typed::Inputs<'_>>,
+    inline: Option<inline::Mode>,
+    stream: Option<ordered_stream::Layout>,
+) -> Result<FragmentBindings> {
     let uavs = draw.pipeline.buffer_uav_data_mask.count_ones();
     let metadata_only = uavs < draw.pipeline.pixel_uavs.len() as u32;
     let srvs = draw.pipeline.buffer_srvs[1].len() as u32;
     let counters = u32::from(draw.pipeline.pixel_uav_counter_mask() != 0);
-    let stream = if requires_primitive_order(draw) {
-        ordered_stream::Layout::for_draw(limits, draw)?
-    } else {
-        None
-    };
     let storage_texture_count = stream.map_or(0, ordered_stream::Layout::storage_textures)
         + storage_textures.map_or(0, typed::Inputs::storage_texture_count);
     if storage_texture_count > limits.max_storage_textures_per_shader_stage {
@@ -545,9 +564,9 @@ fn fragment_binding_plan(
         if pages > limits.max_sampled_textures_per_shader_stage || requires_atlas && available < 2 {
             return Err(RenderError::Unsupported);
         }
-        Ok((
-            constants,
-            [
+        Ok(FragmentBindings {
+            constant_storage: constants,
+            buffer_arena: [
                 vertex_buffers,
                 pixel_buffers,
                 stage_buffers[0],
@@ -555,7 +574,8 @@ fn fragment_binding_plan(
                 stage_buffers[2],
             ],
             packed_uavs,
-        ))
+            ordered_stream: stream,
+        })
     };
     if matches!(
         inline,
@@ -2409,11 +2429,6 @@ impl Renderer {
         let first_layer = output_layer[1] == 0;
         let inline_vertex = inline_mode.is_some();
         let ordered_vertices = requires_primitive_order(draw);
-        let ordered_stream = if ordered_vertices {
-            ordered_stream::Layout::for_draw(&self.limits, draw)?
-        } else {
-            None
-        };
         if ordered_vertices && (inline_mode.is_none() || output_layer != [0; 2]) {
             return Err(RenderError::Unsupported);
         }
@@ -2423,12 +2438,12 @@ impl Renderer {
                 crate::graphics::modern::InputTopology::Adjacency(adjacency) => adjacency.raster(),
                 crate::graphics::modern::InputTopology::Patch(_) => draw.pipeline.topology,
             }
-        } else if ordered_stream.is_some()
+        } else if ordered_vertices
             && !draw.raster_enabled
             && let Some(tessellation) = draw.tessellation
-            && draw
-                .geometry
-                .is_some_and(|geometry| geometry.pipeline.stage.shader().is_none())
+            && draw.geometry.is_some_and(|geometry| {
+                geometry.captures_stream_output() && geometry.pipeline.stage.shader().is_none()
+            })
         {
             use crate::shaders::dxbc::TessellationOutput;
             match tessellation.pipeline.hull.layout().output {
@@ -2539,7 +2554,7 @@ impl Renderer {
             storage_textures.as_ref(),
             inline_mode,
         )?;
-        let shared_depth = binding_plan.0.shared_depth;
+        let shared_depth = binding_plan.constant_storage.shared_depth;
         let ordered_layers =
             if ordered_vertices && draw.raster_enabled && draw.pipeline.selects_target_layer() {
                 draw.render_layers.layer_count().max(1)
@@ -2573,21 +2588,32 @@ impl Renderer {
                 return Err(RenderError::Unsupported);
             }
             let limit = self.limits.max_storage_textures_per_shader_stage
-                - ordered_stream.map_or(0, ordered_stream::Layout::storage_textures);
+                - binding_plan
+                    .ordered_stream
+                    .map_or(0, ordered_stream::Layout::storage_textures);
             if storage_textures
                 .as_ref()
                 .map_or(0, typed::Inputs::storage_texture_count)
                 >= limit
             {
+                let mut limits = binding_limits.clone();
+                limits.max_storage_textures_per_shader_stage = limits
+                    .max_storage_textures_per_shader_stage
+                    .checked_sub(1)
+                    .ok_or(RenderError::Unsupported)?;
                 let inputs = typed::Inputs::for_pixel_fallback(self, draw, 1, 1, |inputs| {
-                    fragment_binding_plan(&self.limits, draw, Some(inputs), inline_mode).is_ok()
+                    fragment_binding_plan(&limits, draw, Some(inputs), inline_mode).is_ok()
                 })?;
-                binding_plan =
-                    fragment_binding_plan(&self.limits, draw, Some(&inputs), inline_mode)?;
+                binding_plan = fragment_binding_plan(&limits, draw, Some(&inputs), inline_mode)?;
                 storage_textures = Some(inputs);
             }
         }
-        let (constant_storage, buffer_arena, packed_uavs) = binding_plan;
+        let FragmentBindings {
+            constant_storage,
+            buffer_arena,
+            packed_uavs,
+            ordered_stream,
+        } = binding_plan;
         self.realize_pixel_textures(storage_textures.as_ref())?;
         let arena = (buffer_arena[1] != PixelBufferArena::Direct)
             .then(|| {

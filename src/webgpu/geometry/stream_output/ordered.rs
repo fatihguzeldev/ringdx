@@ -14,35 +14,43 @@ pub(in crate::webgpu) const GROUP: u32 = 2;
 pub(in crate::webgpu) struct Layout(u32);
 
 impl Layout {
-    pub(in crate::webgpu) fn for_draw(
+    pub(in crate::webgpu) fn fit<T>(
         limits: &wgpu::Limits,
         draw: &Draw<'_>,
-    ) -> Result<Option<Self>> {
+        texture_slots: u32,
+        mut attempt: impl FnMut(Option<Self>) -> Result<T>,
+    ) -> Result<T> {
         let Some(geometry) = draw.geometry.filter(GeometryDraw::captures_stream_output) else {
-            return Ok(None);
+            return attempt(None);
         };
         if limits.max_bind_groups <= GROUP {
             return Err(RenderError::Unsupported);
         }
         let layout = geometry.pipeline.stream_output().unwrap();
         let mut pages = 0;
+        let mut targets = [0; 4];
         for (slot, (field, target)) in layout.slots.iter().zip(geometry.stream_outputs).enumerate()
         {
             if field.is_some()
                 && let Some(target) = target
             {
                 let bytes = target.memory.size();
+                if limits.max_texture_dimension_2d >= paged::EDGE
+                    && paged::layers(bytes) <= limits.max_texture_array_layers
+                {
+                    targets[slot] = bytes;
+                }
                 if u64::from(bytes).next_multiple_of(4) > limits.max_storage_buffer_binding_size {
-                    if limits.max_texture_dimension_2d < paged::EDGE
-                        || paged::layers(bytes) > limits.max_texture_array_layers
-                    {
+                    if targets[slot] == 0 {
                         return Err(RenderError::Unsupported);
                     }
                     pages |= 1 << slot;
                 }
             }
         }
-        Ok(Some(Self(pages)))
+        crate::webgpu::uav_budget::fit_stream(pages, targets, texture_slots, |mask| {
+            attempt(Some(Self(mask)))
+        })
     }
 
     pub(in crate::webgpu) fn storage_textures(self) -> u32 {

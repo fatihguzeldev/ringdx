@@ -100,6 +100,22 @@ impl StorageTextureView {
     }
 }
 
+/// A rectangular transcode between one opaque feedback plane and a pitched
+/// byte buffer. Offsets are in storage words for the map and bytes for R8.
+#[derive(Clone, Copy)]
+pub struct FeedbackTranscode<'a> {
+    pub map: &'a BufferMemory,
+    pub decoded: &'a BufferMemory,
+    pub map_word: u32,
+    pub map_pitch: u32,
+    pub map_origin: [u32; 2],
+    pub byte_offset: u32,
+    pub byte_pitch: u32,
+    pub extent: [u32; 2],
+    pub min_mip: bool,
+    pub encode: bool,
+}
+
 pub struct Dispatch<'a> {
     pub shader: &'a Rc<crate::shaders::dxbc::ComputeShader>,
     pub predicate: Option<&'a Predicate>,

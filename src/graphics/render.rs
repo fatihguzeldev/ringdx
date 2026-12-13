@@ -1196,6 +1196,16 @@ pub trait Renderer {
     ) -> Result<(), RenderError> {
         Err(RenderError::Unsupported)
     }
+    fn supports_feedback_transcode(&self) -> bool {
+        false
+    }
+    fn transcode_feedback(
+        &mut self,
+        _request: super::modern::FeedbackTranscode<'_>,
+        _predicate: Option<&super::modern::Predicate>,
+    ) -> Result<(), RenderError> {
+        Err(RenderError::Unsupported)
+    }
     fn clear_modern_buffer(
         &mut self,
         _buffer: &super::modern::BufferMemory,

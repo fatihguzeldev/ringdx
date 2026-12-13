@@ -19,6 +19,7 @@ pub(super) struct Buffers {
     copy: Option<wgpu::ComputePipeline>,
     clear: Option<wgpu::ComputePipeline>,
     clear_edges: Option<wgpu::ComputePipeline>,
+    pub(super) feedback: Option<wgpu::ComputePipeline>,
     zero_tile: Option<BufferMemory>,
 }
 

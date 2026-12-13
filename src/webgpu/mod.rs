@@ -8,6 +8,7 @@ mod cast;
 mod composite;
 mod compressed;
 mod compute;
+mod feedback;
 mod geometry;
 mod mip;
 mod modern;
@@ -1284,6 +1285,18 @@ impl Render for Renderer {
 
     fn dispatch_modern(&mut self, dispatch: &crate::graphics::modern::Dispatch<'_>) -> Result<()> {
         self.run_compute(dispatch)
+    }
+
+    fn supports_feedback_transcode(&self) -> bool {
+        true
+    }
+
+    fn transcode_feedback(
+        &mut self,
+        request: crate::graphics::modern::FeedbackTranscode<'_>,
+        predicate: Option<&crate::graphics::modern::Predicate>,
+    ) -> Result<()> {
+        self.encode_feedback(request, predicate)
     }
 
     fn clear_modern_buffer(

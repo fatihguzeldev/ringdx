@@ -11,7 +11,10 @@ use super::{
 };
 use crate::{
     dxgi,
-    graphics::{Image, PixelFormat, Renderer},
+    graphics::{
+        Image, PixelFormat, Renderer,
+        modern::{SamplePattern, Sampling},
+    },
 };
 use std::rc::Rc;
 
@@ -25,7 +28,7 @@ enum Allocation<'a> {
 pub(super) struct Color {
     pub device: super::device::Owner,
     pub image: Image,
-    pub sample_pattern: crate::graphics::modern::SamplePattern,
+    pub sample_pattern: SamplePattern,
     pub tracking: Tracking,
     pub(super) committed_heap_flags: u32,
     pub planes: Option<Rc<placement::Planes>>,
@@ -84,7 +87,10 @@ impl Device {
         self.create_plane(
             size,
             format,
-            samples,
+            Sampling {
+                count: samples,
+                pattern: SamplePattern::Default,
+            },
             flags,
             initial,
             Allocation::Committed(0),
@@ -95,12 +101,13 @@ impl Device {
         &self,
         [width, height]: [u32; 2],
         format: PixelFormat,
-        samples: u32,
+        sampling: Sampling,
         flags: u32,
         initial: ResourceState,
         allocation: Allocation,
     ) -> Result<Texture> {
         self.check_live()?;
+        let samples = sampling.count;
         if width == 0
             || height == 0
             || width.max(height) > self.texture_limit()
@@ -177,7 +184,7 @@ impl Device {
         Ok(Texture {
             storage: None,
             color: Rc::new(Color {
-                sample_pattern: Default::default(),
+                sample_pattern: sampling.pattern,
                 device: self.owner(),
                 image,
                 tracking,
@@ -215,7 +222,7 @@ impl Texture {
         self.color.tracking.texture_flags()
     }
 
-    pub fn sample_pattern(&self) -> crate::graphics::modern::SamplePattern {
+    pub(crate) fn sample_pattern(&self) -> SamplePattern {
         self.color.sample_pattern
     }
 

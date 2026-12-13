@@ -2,7 +2,7 @@
 //! at the same offset inherit the same physical planes, including queued writes.
 use super::super::state::alias;
 use super::{Device, Error, ResourceState, Result, Texture, layout::Layout};
-use crate::graphics::{AllocationCharge, Image};
+use crate::graphics::{AllocationCharge, Image, modern::Sampling};
 use std::{
     cell::{Cell, RefCell},
     collections::BTreeMap,
@@ -13,7 +13,7 @@ use std::{
 struct Key {
     offset: u64,
     shape: Layout,
-    samples: u32,
+    sampling: Sampling,
     flags: u32,
 }
 
@@ -133,7 +133,7 @@ impl TextureHeap {
             mips: 1,
             format: crate::graphics::modern::dxgi_format(format).ok_or(Error::UNSUPPORTED)?,
         };
-        self.place(d, offset, shape, 1, flags, initial)
+        self.place(d, offset, shape, Sampling::SINGLE, flags, initial)
     }
 
     pub(crate) fn place(
@@ -141,12 +141,12 @@ impl TextureHeap {
         d: &Device,
         offset: u64,
         shape: Layout,
-        samples: u32,
+        sampling: Sampling,
         flags: u32,
         initial: ResourceState,
     ) -> Result<Texture> {
         let (size, alignment) = shape
-            .allocation(samples, 0)
+            .allocation(sampling.count, 0)
             .ok_or(Error::INVALID_ARGUMENT)?;
         let denied = if flags & 3 != 0 { 0x40 } else { 0x80 };
         if !self.device.same_device(d.dxgi_device())
@@ -162,7 +162,7 @@ impl TextureHeap {
         let key = Key {
             offset,
             shape,
-            samples,
+            sampling,
             flags,
         };
         let mut registry = self.registry.borrow_mut();
@@ -186,7 +186,7 @@ impl TextureHeap {
         };
         d.allocate_texture(
             shape,
-            samples,
+            sampling,
             flags,
             initial,
             super::Allocation::Placed(&placement),

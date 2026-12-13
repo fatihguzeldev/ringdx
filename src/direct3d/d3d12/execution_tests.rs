@@ -957,7 +957,7 @@ fn nonresident_mips_and_buffer_reenter_the_budget_together_before_execution() {
                 mips: 2,
                 format: 28,
             },
-            1,
+            crate::graphics::modern::Sampling::SINGLE,
             0,
             S::COPY_DEST,
             CREATE_NOT_RESIDENT,

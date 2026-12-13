@@ -44,7 +44,7 @@ pub(super) fn properties(raw: &[u8]) -> Result<HeapType> {
 fn size(desc: &[u8]) -> Option<(u64, u64)> {
     let at = |i| memory::at_u32(desc, i);
     let shape = resource::layout(desc);
-    if at(12) != 0 || at(20) != 0 || at(40) != 0 {
+    if at(12) != 0 || at(20) != 0 {
         return None;
     }
     if shape.dimension == 1 {
@@ -54,7 +54,7 @@ fn size(desc: &[u8]) -> Option<(u64, u64)> {
     } else if at(44) != 0 || at(48) & !15 != 0 || at(48) & 3 == 3 {
         return None;
     }
-    shape.allocation(at(36), u64::from(at(8)))
+    shape.allocation(resource::sampling(desc).ok()?.count, u64::from(at(8)))
 }
 
 pub(super) fn buffer(desc: &[u8]) -> bool {
@@ -64,6 +64,7 @@ pub(super) fn buffer(desc: &[u8]) -> bool {
         && at(28) == 0x10001
         && at(32) == 0
         && at(36) == 1
+        && at(40) == 0
         && at(44) == 1
         && matches!(at(48), 0 | 4)
 }
@@ -317,7 +318,7 @@ impl Process {
                     d,
                     a[1],
                     resource::layout(&desc),
-                    at(36),
+                    resource::sampling(&desc)?,
                     at(48),
                     initial,
                 )?)

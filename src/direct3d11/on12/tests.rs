@@ -212,7 +212,7 @@ fn placed_texture_aliases_have_distinct_leases_and_acquire_atomically() {
                 mips: 1,
                 format: 28,
             },
-            1,
+            crate::graphics::modern::Sampling::SINGLE,
             1,
             S::COMMON,
         )

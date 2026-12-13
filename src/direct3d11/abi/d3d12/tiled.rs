@@ -29,7 +29,6 @@ impl Process {
         let at = |i| memory::at_u32(&desc, i);
         if at(12) != 0
             || at(20) != 0
-            || at(40) != 0
             || !matches!((at(8), at(36)), (0, _) | (65536, 1) | (4194304, 2..))
         {
             return Err(Error::INVALID_ARGUMENT);
@@ -43,7 +42,12 @@ impl Process {
             }
             3 | 4 if at(44) == 2 => {
                 resource::validate_clear(host, &desc, a[2])?;
-                Object::Texture(device.create_reserved_texture(layout, at(36), at(48), initial)?)
+                Object::Texture(device.create_reserved_texture(
+                    layout,
+                    resource::sampling(&desc)?,
+                    at(48),
+                    initial,
+                )?)
             }
             3 | 4 if at(44) == 3 => return Err(Error::UNSUPPORTED),
             _ => return Err(Error::INVALID_ARGUMENT),

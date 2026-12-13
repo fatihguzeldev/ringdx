@@ -128,6 +128,7 @@ impl Renderer for Gpu {
             return Ok(());
         }
         assert_eq!(draw.targets.iter().flatten().count(), 3);
+        assert_eq!(draw.sample_pattern, modern::SamplePattern::Center);
         assert!(draw.attachments().all(|image| image.sample_count() == 4));
         assert_eq!(draw.depth.unwrap().format(), PixelFormat::Z24S8);
         assert!(draw.pipeline.writes_depth() && draw.raster.depth_write);
@@ -310,11 +311,15 @@ fn sparse_pixel_outputs_preserve_the_attachment_indices_and_dynamic_state() {
         test_dxbc as dxbc,
     };
     let (mut gpu, d, mut list) = setup();
+    let sampling = modern::Sampling {
+        count: 4,
+        pattern: modern::SamplePattern::Center,
+    };
     let mut output = OutputState {
         strip_cut: None,
         formats: vec![PixelFormat::Abgr8888; 3],
         depth: Some(PixelFormat::Z24S8),
-        samples: 4,
+        sampling,
         raster: Raster {
             depth_write: true,
             sample_mask: 5,
@@ -348,15 +353,34 @@ fn sparse_pixel_outputs_preserve_the_attachment_indices_and_dynamic_state() {
             output,
         )
         .unwrap();
+    let create = |format, flags, state| {
+        d.committed_texture_with_flags(
+            crate::direct3d::d3d12::texture::layout::Layout {
+                width: 16,
+                height: 16,
+                dimension: 3,
+                layers: 1,
+                mips: 1,
+                format,
+            },
+            sampling,
+            flags,
+            state,
+            0,
+        )
+        .unwrap()
+    };
     let colors = (0..3)
-        .map(|_| {
-            d.create_texture_2d([16, 16], PixelFormat::Abgr8888, 4, 1, S::RENDER_TARGET)
-                .unwrap()
-        })
+        .map(|_| create(28, 1, S::RENDER_TARGET))
         .collect::<Vec<_>>();
-    let depth = d
+    let depth = create(45, 2, S::DEPTH_WRITE);
+    let mismatch = d
         .create_texture_2d([16, 16], PixelFormat::Z24S8, 4, 2, S::DEPTH_WRITE)
         .unwrap();
+    let alloc = d.create_command_allocator(QueueType::Direct).unwrap();
+    let mut invalid = d.create_command_list(0, &alloc).unwrap();
+    invalid.set_render_targets(&colors, Some(&mismatch));
+    assert_eq!(invalid.close(), Err(Error::INVALID_ARGUMENT));
     let vb = d
         .create_buffer(HeapType::Upload, 48, S::GENERIC_READ)
         .unwrap();
@@ -430,7 +454,7 @@ fn tessellated_geometry_capture_preserves_adjacent_gpu_words_without_rasterizing
                     strip_cut: None,
                     formats: Vec::new(),
                     depth: None,
-                    samples: 1,
+                    sampling: modern::Sampling::SINGLE,
                     raster: Default::default(),
                     outputs: Default::default(),
                     alpha_to_coverage: false,
@@ -585,13 +609,24 @@ fn placed_texture_ranges_follow_the_last_image_and_charge_the_heap_once() {
         mips: 2,
         format: 28,
     };
-    let place = |offset, mips| heap.place(&d, offset, Layout { mips, ..shape }, 1, 0, S::COMMON);
+    let place = |offset, mips| {
+        heap.place(
+            &d,
+            offset,
+            Layout { mips, ..shape },
+            modern::Sampling::SINGLE,
+            0,
+            S::COMMON,
+        )
+    };
     // The second mip spills into the next allocation page.
     let first = place(0, 2).unwrap();
     let mip = first.subresource(1).unwrap().interop_image().clone();
     let other = place(131072, 1).unwrap();
     assert_eq!(usage(), 196608);
-    let alias = heap.place(&d, 0, shape, 1, 0, S::COPY_SOURCE).unwrap();
+    let alias = heap
+        .place(&d, 0, shape, modern::Sampling::SINGLE, 0, S::COPY_SOURCE)
+        .unwrap();
     assert!(!alias.same_object(&first));
     assert_eq!(alias.state(), S::COPY_SOURCE);
     assert_eq!(first.state(), S::COMMON);
@@ -643,7 +678,10 @@ fn forced_samples_and_inner_coverage_follow_pixel_frequency_and_raster_mode() {
                     strip_cut: None,
                     formats: vec![PixelFormat::Abgr8888],
                     depth: None,
-                    samples,
+                    sampling: modern::Sampling {
+                        count: samples,
+                        ..modern::Sampling::SINGLE
+                    },
                     raster: Raster {
                         forced_sample_count: forced,
                         conservative,

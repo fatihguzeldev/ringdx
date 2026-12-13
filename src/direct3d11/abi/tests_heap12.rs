@@ -199,3 +199,73 @@ fn dedicated_texture_heaps_validate_category_clear_hints_and_live_overlap() {
         assert_eq!(call!(second, 2, &[]), Ok(0));
     }
 }
+
+#[test]
+fn fixed_texture_patterns_round_trip_through_all_three_guest_allocations() {
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let mut h = Guest::new(width);
+        let mut process = Process::new(factory());
+        let out = h.base + 64;
+        process.bind_d3d12_device(&mut h, &Backend, 0, out).unwrap();
+        let dev = memory::pointer(&h, out).unwrap();
+        let heap_iid = h.store(96, &Interface::Heap12.iid());
+        let riid = h.store(112, &Interface::Resource12.iid());
+        let heap = h.store(128, &4194304u64.to_le_bytes());
+        h.store(136, &1u32.to_le_bytes());
+        h.store(160, &4194304u64.to_le_bytes());
+        h.store(168, &0x84u32.to_le_bytes());
+        let info = h.base + 176;
+        let desc = h.base + 240;
+        for (offset, word) in [
+            (0, 3u32),
+            (16, 128),
+            (24, 128),
+            (28, 0x10001),
+            (32, 28),
+            (36, 4),
+            (48, 1),
+        ] {
+            h.store(240 + offset, &word.to_le_bytes());
+        }
+        macro_rules! call {
+            ($o:expr,$s:expr,$a:expr) => {
+                ready(process.invoke(&mut h, &mut Backend, $o, $s, $a))
+            };
+        }
+        call!(dev, 28, &[heap, heap_iid, out]).unwrap();
+        let owner = memory::pointer(&h, out).unwrap();
+        for quality in [u32::MAX, u32::MAX - 1] {
+            h.store(280, &quality.to_le_bytes());
+            h.store(284, &0u32.to_le_bytes());
+            call!(dev, 25, &[info, 0, 1, desc]).unwrap();
+            assert_eq!(u64::from_le_bytes(memory::read(&h, info).unwrap()), 4194304);
+            for slot in [27, 29, 30] {
+                if slot == 30 {
+                    h.store(284, &2u32.to_le_bytes());
+                    call!(dev, 30, &[desc, 0, 0, riid, out]).unwrap();
+                } else {
+                    let alloc = if slot == 27 { heap + 8 } else { owner };
+                    call!(dev, slot, &[alloc, 0, desc, 0, 0, riid, out]).unwrap();
+                }
+                let texture = memory::pointer(&h, out).unwrap();
+                call!(texture, 10, &[info]).unwrap();
+                assert_eq!(
+                    memory::read::<56>(&h, info).unwrap(),
+                    memory::read::<56>(&h, desc).unwrap()
+                );
+                call!(texture, 2, &[]).unwrap();
+            }
+        }
+        h.store(280, &1u32.to_le_bytes());
+        h.store(284, &0u32.to_le_bytes());
+        assert_eq!(
+            call!(dev, 27, &[heap + 8, 0, desc, 0, 0, riid, out]),
+            Err(Error::UNSUPPORTED)
+        );
+        call!(dev, 25, &[info, 0, 1, desc]).unwrap();
+        assert_eq!(
+            u64::from_le_bytes(memory::read(&h, info).unwrap()),
+            u64::MAX
+        );
+    }
+}

@@ -185,7 +185,7 @@ fn texture_arrays_share_one_virtual_space_and_reject_incompatible_heaps() {
                 mips: 2,
                 format: 28,
             },
-            1,
+            crate::graphics::modern::Sampling::SINGLE,
             0,
             S::COMMON,
         )

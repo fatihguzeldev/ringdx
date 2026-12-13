@@ -9,7 +9,7 @@ pub(crate) struct OutputState {
     pub strip_cut: Option<IndexWidth>,
     pub formats: Vec<PixelFormat>,
     pub depth: Option<PixelFormat>,
-    pub samples: u32,
+    pub sampling: modern::Sampling,
     pub raster: Raster,
     pub outputs: [ColorOutput; COLOR_TARGET_SLOTS],
     pub alpha_to_coverage: bool,
@@ -28,15 +28,15 @@ impl OutputState {
         pixel: Option<&dxbc::Shader>,
     ) -> Result<()> {
         if self.formats.len() > COLOR_TARGET_SLOTS
-            || self.samples == 0
-            || !self.samples.is_power_of_two()
+            || self.sampling.count == 0
+            || !self.sampling.count.is_power_of_two()
             || !self.bias_clamp.is_finite()
             || !self.bias_slope.is_finite()
         {
             return Err(Error::INVALID_ARGUMENT);
         }
         if self.formats.len() > device.limits().render_targets as usize
-            || !matches!(self.samples, 1 | 4 | 8)
+            || !matches!(self.sampling.count, 1 | 4 | 8)
         {
             return Err(Error::UNSUPPORTED);
         }
@@ -66,7 +66,7 @@ impl OutputState {
             && (!matches!(forced, 1 | 4 | 8 | 16)
                 // A single forced center can broadcast to an MSAA target.
                 // SV_Coverage alone does not request sample-frequency shading.
-                || forced > 1 && self.samples != 1 && !self.formats.is_empty()
+                || forced > 1 && self.sampling.count != 1 && !self.formats.is_empty()
                 || self.depth.is_some()
                 || pipeline.writes_depth
                 || pixel.is_some_and(dxbc::Shader::sample_frequency))
@@ -135,8 +135,8 @@ impl OutputState {
         }
         for &format in self.formats.iter().chain(&self.depth) {
             let support = device.texture_support(format);
-            if self.samples == 4 && !support.sample_count_four
-                || self.samples == 8 && !support.sample_count_eight
+            if self.sampling.count == 4 && !support.sample_count_four
+                || self.sampling.count == 8 && !support.sample_count_eight
             {
                 return Err(Error::UNSUPPORTED);
             }
@@ -145,12 +145,16 @@ impl OutputState {
     }
 
     pub(super) fn matches(&self, colors: &[Attachment], depth: Option<&Attachment>) -> bool {
+        let matches = |v: &Attachment| {
+            v.image().sample_count() == self.sampling.count
+                && v.sample_pattern() == self.sampling.pattern
+        };
         colors.len() == self.formats.len()
             && colors
                 .iter()
                 .zip(&self.formats)
-                .all(|(v, f)| v.image().format() == *f && v.image().sample_count() == self.samples)
+                .all(|(v, f)| v.image().format() == *f && matches(v))
             && depth.map(|v| v.image().format()) == self.depth
-            && depth.is_none_or(|d| d.image().sample_count() == self.samples)
+            && depth.is_none_or(matches)
     }
 }

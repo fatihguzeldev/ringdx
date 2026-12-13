@@ -3,7 +3,7 @@ use crate::{
     direct3d11::abi::states::{compare, parse_blend, stencil},
     graphics::{
         StencilState,
-        modern::{LineRasterization, pixel_format},
+        modern::{LineRasterization, SamplePattern, Sampling, pixel_format},
         programmable::{ConservativeRasterizationMode, FillMode, Raster},
     },
 };
@@ -19,7 +19,10 @@ pub(super) fn output(
 ) -> Result<api::OutputState> {
     let word = |at| memory::at_u32(raw, at);
     let (blend, logic_op) = parse_blend(&raw[blend..blend + 328], true)?;
-    let samples = word(strip + 48);
+    let sampling = Sampling {
+        count: word(strip + 48),
+        pattern: SamplePattern::from_quality(word(strip + 52)).ok_or(Error::UNSUPPORTED)?,
+    };
     let format = |code| pixel_format(code).ok_or(Error::UNSUPPORTED);
     let formats = (0..word(strip + 8))
         .map(|slot| format(word(strip + 12 + 4 * slot as usize)))
@@ -94,7 +97,7 @@ pub(super) fn output(
         },
         formats,
         depth: depth_format,
-        samples,
+        sampling,
         raster: state,
         outputs,
         alpha_to_coverage: blend.alpha_to_coverage,
@@ -152,11 +155,13 @@ fn pso_keeps_per_target_blending_depth_faces_and_sample_mask() {
             (strip + 16, 87),
             (strip + 44, 45),
             (strip + 48, 4),
+            (strip + 52, u32::MAX - 1),
         ] {
             raw[at..at + 4].copy_from_slice(&value.to_le_bytes());
         }
         let s = output(&raw, blend, raster, depth, strip).unwrap();
         assert_eq!(s.strip_cut, None);
+        assert_eq!(s.sampling.pattern, SamplePattern::Center);
         for (mode, expected) in [(1u32, IndexWidth::U16), (2, IndexWidth::U32)] {
             raw[strip..strip + 4].copy_from_slice(&mode.to_le_bytes());
             assert_eq!(
@@ -175,7 +180,7 @@ fn pso_keeps_per_target_blending_depth_faces_and_sample_mask() {
             s.alpha_to_coverage && s.outputs[0].blend.is_some() && s.outputs[1].blend.is_none()
         );
         assert_eq!(s.outputs[1].write_mask, 7);
-        assert_eq!((s.samples, s.raster.sample_mask), (4, 5));
+        assert_eq!((s.sampling.count, s.raster.sample_mask), (4, 5));
         assert_eq!(s.raster.depth_test, Compare::LessEqual);
         let cw = s.raster.stencil.unwrap();
         assert_eq!(

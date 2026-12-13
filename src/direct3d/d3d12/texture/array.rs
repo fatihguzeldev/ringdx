@@ -1,7 +1,7 @@
 //! One state per D3D12 subresource. A volume mip has several image planes,
 //! all sharing the same state, while array layers transition independently.
 use super::{Allocation, Color, Device, Error, ResourceState, Result, Texture, layout::Layout};
-use crate::graphics::modern::pixel_format;
+use crate::graphics::modern::{Sampling, pixel_format};
 use std::rc::{Rc, Weak};
 
 pub(in crate::direct3d::d3d12) struct Storage {
@@ -55,20 +55,29 @@ impl Device {
         flags: u32,
         initial: ResourceState,
     ) -> Result<Texture> {
-        self.committed_texture_with_flags(layout, samples, flags, initial, 0)
+        self.committed_texture_with_flags(
+            layout,
+            Sampling {
+                count: samples,
+                ..Sampling::SINGLE
+            },
+            flags,
+            initial,
+            0,
+        )
     }
 
     pub(crate) fn committed_texture_with_flags(
         &self,
         layout: Layout,
-        samples: u32,
+        sampling: Sampling,
         flags: u32,
         initial: ResourceState,
         heap_flags: u32,
     ) -> Result<Texture> {
         self.allocate_texture(
             layout,
-            samples,
+            sampling,
             flags,
             initial,
             Allocation::Committed(heap_flags),
@@ -91,7 +100,7 @@ impl Device {
                 mips: 1,
                 format: crate::graphics::modern::dxgi_format(format).ok_or(Error::UNSUPPORTED)?,
             },
-            1,
+            Sampling::SINGLE,
             flags,
             initial,
         )
@@ -114,7 +123,7 @@ impl Device {
                 mips,
                 format: crate::graphics::modern::dxgi_format(format).ok_or(Error::UNSUPPORTED)?,
             },
-            1,
+            Sampling::SINGLE,
             flags,
             initial,
         )
@@ -123,7 +132,7 @@ impl Device {
     pub(crate) fn create_reserved_texture(
         &self,
         layout: Layout,
-        samples: u32,
+        sampling: Sampling,
         flags: u32,
         initial: ResourceState,
     ) -> Result<Texture> {
@@ -150,7 +159,7 @@ impl Device {
             layers,
             dimension,
             format,
-            samples,
+            sampling.count,
         )
         .ok_or(Error::UNSUPPORTED)?;
         let class = if flags & 3 == 0 {
@@ -161,7 +170,7 @@ impl Device {
         let memory = TileMemory::reserved(layout, class);
         self.allocate_texture(
             shape,
-            samples,
+            sampling,
             flags,
             initial,
             Allocation::Reserved(&memory, 0, 0),
@@ -171,7 +180,7 @@ impl Device {
     pub(super) fn allocate_texture(
         &self,
         layout: Layout,
-        samples: u32,
+        sampling: Sampling,
         flags: u32,
         initial: ResourceState,
         allocation: Allocation,
@@ -184,7 +193,7 @@ impl Device {
         };
         let format = pixel_format(storage_format).ok_or(Error::UNSUPPORTED)?;
         if shape.dimension == 1
-            || samples > 1 && (shape.dimension != 3 || shape.mips != 1)
+            || sampling.count > 1 && (shape.dimension != 3 || shape.mips != 1)
             || shape.dimension == 4 && format.is_depth()
         {
             return Err(Error::INVALID_ARGUMENT);
@@ -195,7 +204,7 @@ impl Device {
             return self.create_plane(
                 [shape.width, shape.height],
                 format,
-                samples,
+                sampling,
                 flags,
                 initial,
                 allocation,
@@ -227,7 +236,14 @@ impl Device {
                     other => other,
                 };
                 let mut plane = self
-                    .create_plane([width, height], format, samples, flags, initial, allocation)?
+                    .create_plane(
+                        [width, height],
+                        format,
+                        sampling,
+                        flags,
+                        initial,
+                        allocation,
+                    )?
                     .color;
                 if shape.dimension == 4 && z != 0 {
                     Rc::get_mut(&mut plane)

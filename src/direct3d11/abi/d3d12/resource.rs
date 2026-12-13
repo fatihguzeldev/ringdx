@@ -31,6 +31,18 @@ fn range(host: &impl Host, address: u64, size: u32) -> Result<Option<Range<u32>>
     Ok(Some(start as u32..end as u32))
 }
 
+pub(super) fn sampling(desc: &[u8]) -> Result<crate::graphics::modern::Sampling> {
+    use crate::graphics::modern::{SamplePattern, Sampling};
+    let quality = memory::at_u32(desc, 40);
+    if quality != 0 && memory::at_u32(desc, 0) != 3 {
+        return Err(Error::INVALID_ARGUMENT);
+    }
+    Ok(Sampling {
+        count: memory::at_u32(desc, 36),
+        pattern: SamplePattern::from_quality(quality).ok_or(Error::UNSUPPORTED)?,
+    })
+}
+
 fn heap_type(kind: HeapType) -> u32 {
     match kind {
         HeapType::Default => 1,
@@ -46,6 +58,7 @@ fn description(obj: &Object) -> Result<[u8; 56]> {
             Object::Buffer(b) => (1, b.size(), 1, 0, 1, if b.allows_uav() { 4 } else { 0 }),
             Object::Texture(t) => {
                 let [w, h] = t.extent();
+                desc[40..44].copy_from_slice(&(t.sample_pattern() as u32).to_le_bytes());
                 let layout = if api::Reserved::Texture(t).layout().is_ok() {
                     2
                 } else {
@@ -129,7 +142,7 @@ impl Process {
         if at(20) != 0 || at(16) == 0 || at(24) == 0 {
             return Err(Error::INVALID_ARGUMENT);
         }
-        if at(0) == 1 && at(28) != 0x10001 || at(40) != 0 {
+        if at(0) == 1 && at(28) != 0x10001 {
             return Err(Error::UNSUPPORTED);
         }
         let initial = ResourceState(a.u32(3));
@@ -147,7 +160,7 @@ impl Process {
                 validate_clear(host, &desc, a[4])?;
                 Object::Texture(device.committed_texture_with_flags(
                     layout(&desc),
-                    at(36),
+                    sampling(&desc)?,
                     at(48),
                     initial,
                     a.u32(1),

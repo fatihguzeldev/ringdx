@@ -119,7 +119,7 @@ impl Process {
         if word(strip_cut + 56) > 1 || word(strip_cut + 8) > 8 {
             return Err(Error::INVALID_ARGUMENT);
         }
-        if word(strip_cut + 52) != 0 || ptr(cache + width) != 0 || word(cache + width * 2) != 0 {
+        if ptr(cache + width) != 0 || word(cache + width * 2) != 0 {
             return Err(Error::UNSUPPORTED);
         }
         let topology = match word(strip_cut + 4) {

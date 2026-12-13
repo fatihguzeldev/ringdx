@@ -34,6 +34,35 @@ impl Pipeline {
         Ok(Rc::new(pipeline))
     }
 
+    pub(crate) fn link_mesh(
+        device: &Device,
+        root: Rc<Signature>,
+        amplification: &[u8],
+        mesh: &[u8],
+        pixel: &[u8],
+        output: OutputState,
+    ) -> Result<Rc<Self>> {
+        device.check_live()?;
+        if root.flags & 0x41 != 0 {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        dxbc::MeshShader::validate_pixel(pixel)?;
+        if !amplification.is_empty() {
+            return Err(Error::UNSUPPORTED);
+        }
+        let output = Rc::new(output);
+        Self::variants(|mut link| {
+            let (ps, pixel_regs) = root.shader(&mut link, Stage::Pixel, pixel)?;
+            let mesh = dxbc::MeshShader::parse(mesh)?;
+            let pso =
+                device.mesh_pipeline(mesh, &ps, output.clone(), pixel_regs.binding_model())?;
+            let open = pixel_regs.open_textures;
+            let mut registers = std::array::from_fn(|_| Registers::default());
+            registers[1] = pixel_regs;
+            Ok((Self::graphics(root.clone(), pso, registers)?, open))
+        })
+    }
+
     pub(crate) fn link_graphics(
         device: &Device,
         root: Rc<Signature>,

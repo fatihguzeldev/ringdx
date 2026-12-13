@@ -228,7 +228,7 @@ impl Pipeline {
         registers: [Registers; 5],
     ) -> Result<Self> {
         let shader = &graphics.pipeline;
-        if !graphics.inputs().is_empty() && root.flags & 1 == 0
+        if !graphics.is_mesh() && !graphics.inputs().is_empty() && root.flags & 1 == 0
             || graphics
                 .geometry
                 .as_ref()
@@ -318,6 +318,10 @@ impl Pipeline {
             root,
             inputs,
         })
+    }
+
+    pub(crate) fn mesh_stage(&self) -> bool {
+        matches!(&self.program, Program::Graphics(pso) if pso.is_mesh())
     }
 
     pub(crate) fn graphics_stage(&self) -> bool {
@@ -557,6 +561,10 @@ pub(crate) struct State {
 }
 
 impl State {
+    pub(crate) fn mesh_stage(&self) -> bool {
+        self.pipeline.as_ref().is_some_and(|p| p.mesh_stage())
+    }
+
     fn same_heaps(&self, heaps: &[Option<Rc<Heap>>; 2]) -> bool {
         self.heaps.iter().zip(heaps).all(|(a, b)| match (a, b) {
             (Some(a), Some(b)) => Rc::ptr_eq(a, b),

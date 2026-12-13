@@ -217,6 +217,11 @@ impl Command {
                     .graphics
                     .validate(states, args.indexed, args.is_empty(), &bindings.queries)
             }
+            Self::DispatchMesh(groups) => {
+                bindings
+                    .graphics
+                    .validate_mesh(states, *groups, &bindings.queries)
+            }
             Self::Dispatch(_) => bindings.compute()?.validate(states),
             Self::Transcode(request) => request.preflight(renderer, states),
             Self::FeedbackCopy(dst, src) => {
@@ -340,6 +345,11 @@ impl Command {
                 bindings
                     .graphics
                     .encode(renderer, args, None, &bindings.queries)?
+            }
+            Self::DispatchMesh(groups) => {
+                bindings
+                    .graphics
+                    .mesh(renderer, *groups, &bindings.queries)?
             }
             Self::Dispatch(groups) => bindings.compute()?.dispatch(
                 renderer,

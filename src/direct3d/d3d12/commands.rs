@@ -124,6 +124,7 @@ pub(super) enum Command {
     Indirect(super::indirect::Indirect),
     Compute(ComputeTable),
     Dispatch([u32; 3]),
+    DispatchMesh([u32; 3]),
     UavBarrier(Option<Buffer>),
     ClearUav(super::root::heap::Clear),
     ClearBufferTarget(super::BufferRenderTarget, [f32; 4], Rc<[Rect]>),

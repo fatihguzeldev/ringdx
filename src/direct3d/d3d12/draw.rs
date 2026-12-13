@@ -27,6 +27,7 @@ pub(crate) use attachments::{Attachment, AttachmentRange};
 pub use buffer_target::BufferRenderTarget;
 pub(crate) use buffer_target::BufferTargetRange;
 mod input;
+mod mesh;
 mod pipeline;
 mod streams;
 pub(crate) use pipeline::Element;
@@ -36,6 +37,7 @@ pub(crate) use output::OutputState;
 
 #[derive(Clone)]
 pub struct GraphicsPipeline {
+    mesh: Option<Rc<mesh::Producer>>,
     device: super::device::Owner,
     pub(super) pipeline: Rc<modern::Pipeline>,
     pub(super) geometry: Option<Rc<modern::GeometryPipeline>>,
@@ -375,6 +377,20 @@ impl<'a> Graphics<'a> {
         queries: &super::queries::Active,
     ) -> Result<()> {
         let pipeline = self.pipeline.ok_or(Error::INVALID_ARGUMENT)?;
+        if pipeline.mesh.is_some() {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        self.validate_outputs(pipeline, states, empty, queries)?;
+        self.validate_inputs(pipeline, states, indexed)
+    }
+
+    fn validate_outputs(
+        &self,
+        pipeline: &GraphicsPipeline,
+        states: &mut GroupStates<'a>,
+        empty: bool,
+        queries: &super::queries::Active,
+    ) -> Result<()> {
         let capture = pipeline.geometry.as_ref().and_then(|g| g.stream_output());
         if let Some(layout) = capture {
             self.validate_output(layout, states)?;
@@ -441,7 +457,7 @@ impl<'a> Graphics<'a> {
                 }
             }
         }
-        self.validate_inputs(pipeline, states, indexed)
+        Ok(())
     }
 
     pub fn encode(
@@ -450,6 +466,17 @@ impl<'a> Graphics<'a> {
         args: &Draw,
         indirect: Option<IndirectDraw<'_>>,
         queries: &super::queries::Active,
+    ) -> Result<()> {
+        self.encode_draw(renderer, args, indirect, queries, None)
+    }
+
+    fn encode_draw(
+        &self,
+        renderer: &mut impl Renderer,
+        args: &Draw,
+        indirect: Option<IndirectDraw<'_>>,
+        queries: &super::queries::Active,
+        generated: Option<&mesh::Output>,
     ) -> Result<()> {
         if indirect.is_none() && args.is_empty() {
             return Ok(());
@@ -511,11 +538,16 @@ impl<'a> Graphics<'a> {
             buffer_targets[slot] = color.buffer().map(BufferRenderTarget::output);
             layers[slot] = color.layers();
         }
-        let streams = self.vertex_streams(state, renderer)?;
-        let indices = args
-            .indexed
-            .then(|| self.index_stream(renderer))
-            .transpose()?;
+        let (streams, indices) = if let Some(generated) = generated {
+            generated.streams()
+        } else {
+            (
+                self.vertex_streams(state, renderer)?,
+                args.indexed
+                    .then(|| self.index_stream(renderer))
+                    .transpose()?,
+            )
+        };
         let stages = self
             .views
             .map_or([None; 5], |views| views.each_ref().map(Option::as_deref));
@@ -531,7 +563,7 @@ impl<'a> Graphics<'a> {
         let strip = state
             .strip
             .as_ref()
-            .filter(|_| self.topology.is_some_and(|t| t != state.topology));
+            .filter(|_| generated.is_none() && self.topology.is_some_and(|t| t != state.topology));
         let geometry = strip.map_or(&state.geometry, |p| &p.geometry);
         let stages = [vertex, stages[1]];
         let stream_outputs = self.prepare_output(renderer, capture)?;

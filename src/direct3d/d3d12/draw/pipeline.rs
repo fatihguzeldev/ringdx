@@ -109,7 +109,9 @@ impl GraphicsPipeline {
         &self,
         topology: Option<InputTopology>,
     ) -> bool {
-        topology == Some(self.topology) || self.strip.is_some() && topology == strip(self.topology)
+        self.mesh.is_some()
+            || topology == Some(self.topology)
+            || self.strip.is_some() && topology == strip(self.topology)
     }
 }
 
@@ -221,6 +223,54 @@ impl Device {
         }
         self.compile_graphics(vertex, shaders, topology, layout, Some(output), models)
     }
+    pub(in crate::direct3d::d3d12) fn mesh_pipeline(
+        &self,
+        mesh: dxbc::MeshShader,
+        pixel: &[u8],
+        output: Rc<OutputState>,
+        model: dxbc::BindingModel,
+    ) -> Result<GraphicsPipeline> {
+        let mut inputs = Layout::default();
+        for input in mesh.vertex.inputs() {
+            inputs.push(
+                VertexAttribute {
+                    location: input.location,
+                    offset: input.location * 16,
+                    format: VertexFormat::Uint4,
+                },
+                0,
+                None,
+            )?;
+        }
+        let l = mesh.layout;
+        let topology = if l.corners == 2 {
+            Assembly::Lines
+        } else {
+            Assembly::Triangles
+        };
+        let mut models = [Linked; 5];
+        models[1] = model;
+        let mut pso = self.compile_graphics(
+            mesh.vertex,
+            ShaderSet {
+                pixel,
+                ..Default::default()
+            },
+            InputTopology::Regular(topology),
+            inputs,
+            Some(output),
+            models,
+        )?;
+        pso.strip = None;
+        pso.mesh = Some(Rc::new(mesh::Producer {
+            shader: Rc::new(mesh.compute),
+            vertex_bytes: l.vertices * l.stride,
+            index_bytes: l.primitives * l.corners * 4,
+            stride: l.stride,
+        }));
+        Ok(pso)
+    }
+
     fn compile_graphics(
         &self,
         vertex: dxbc::Shader,
@@ -396,6 +446,7 @@ impl Device {
             return Err(Error::INVALID_ARGUMENT);
         }
         Ok(GraphicsPipeline {
+            mesh: None,
             device: self.owner(),
             uav_stages,
             pipeline,

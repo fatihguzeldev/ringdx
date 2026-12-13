@@ -104,6 +104,7 @@ async fn verify_large_srvs(renderer: &mut Renderer) -> Result<(), JsValue> {
             ],
         );
         let root = create!(RootSignature12, 16, 0, 128, 128);
+        let feedback = !raster && (input == Raw || multiple && (input == Structured || mixed));
         let pso = if raster {
             let (vs, ps) = modern_shader_bytes::graphics_large_srv_arrays();
             h.host.memory[960..960 + vs.len()].copy_from_slice(&vs);
@@ -125,7 +126,11 @@ async fn verify_large_srvs(renderer: &mut Renderer) -> Result<(), JsValue> {
             h.host.memory[256..960].fill(0);
             pso
         } else {
-            let shader = modern_shader_bytes::compute_large_srv_array(input, n);
+            let shader = if feedback {
+                modern_shader_bytes::compute_large_srv_array_status(input, n)
+            } else {
+                modern_shader_bytes::compute_large_srv_array(input, n)
+            };
             h.host.memory[768..768 + shader.len()].copy_from_slice(&shader);
             h.host.memory[256..280].copy_from_slice(bytemuck::cast_slice::<u64, u8>(&[
                 root,
@@ -292,6 +297,12 @@ async fn verify_large_srvs(renderer: &mut Renderer) -> Result<(), JsValue> {
             // otherwise, and zero for the null view selected by thread 3.
             for lane in [0, 1, 2, 4, 5] {
                 expected[lane * 4 + 2] = if input == Raw { 8 } else { 1 };
+            }
+        }
+        if feedback {
+            // Dense, out-of-range and null reads never touch a missing tile.
+            for lane in expected.chunks_exact_mut(4) {
+                lane[3] |= 128;
             }
         }
         let pixels = expected.map(|x| x as u8);

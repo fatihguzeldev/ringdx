@@ -389,6 +389,7 @@ impl StorageTextureUse {
 
 #[derive(Debug)]
 pub struct ComputeShader {
+    uav_write_mask: u64,
     source: String,
     #[cfg(target_arch = "wasm32")]
     dispatch_stream: Option<[u32; 2]>,
@@ -429,6 +430,14 @@ struct ComputeBufferSrvs {
 }
 
 impl ComputeShader {
+    // AS and MS lowering also writes internal payloads, vertices and counts.
+    // Only writes to relocated guest descriptors need ALLOW_UAV_WRITES.
+    pub(crate) fn writes_mesh_uavs(&self, resources: &[MeshResource]) -> bool {
+        resources
+            .iter()
+            .any(|r| r.file == BindingFile::Uav && self.uav_write_mask & (1u64 << r.slot) != 0)
+    }
+
     #[cfg(target_arch = "wasm32")]
     pub(crate) fn uses_texture_metadata(&self) -> bool {
         self.uses_texture_load || !self.textures.is_empty()
@@ -592,6 +601,7 @@ impl ComputeShader {
                 .is_none()
                 .then(|| tokens::indirect_writes::IndirectWrite::analyze(&shader.program))
                 .flatten(),
+            uav_write_mask: shader.uav_write_mask(),
             storage_textures: shader.program.storage_textures,
             constants: shader.program.constants,
             storage: shader.program.storage,
@@ -1258,6 +1268,7 @@ impl Shader {
             wgsl::emit_vertex_capture(shader, input_registers, output_registers, input);
         Ok(VertexCapture {
             program: ComputeShader {
+                uav_write_mask: self.uav_write_mask(),
                 source,
                 #[cfg(target_arch = "wasm32")]
                 dispatch_stream: None,
@@ -1534,6 +1545,32 @@ impl Shader {
 
     pub(crate) fn unordered_access_counters(&self) -> &[CounterUse] {
         &self.program.counters
+    }
+
+    // RW descriptors can be used exclusively for loads. Inspect all instruction
+    // bodies, including subroutines, and exclude group-shared stores.
+    pub(crate) fn uav_write_mask(&self) -> u64 {
+        use tokens::{AtomicTarget, Step, Storage};
+        if !self.has_unordered_access() {
+            return 0;
+        }
+        self.program.instructions.iter().fold(0, |mask, op| {
+            let slot = match op {
+                Step::Store {
+                    storage: Storage::External(view),
+                    ..
+                } => view.slot,
+                Step::StoreTyped { slot, .. } | Step::Counter { slot, .. } => *slot,
+                Step::Atomic(a) => match a.target {
+                    AtomicTarget::Buffer(Storage::External(view)) => view.slot,
+                    AtomicTarget::Texture(slot) => slot,
+                    AtomicTarget::Buffer(Storage::Shared(_)) => return mask,
+                },
+                Step::Feedback(write) => write.storage.slot,
+                _ => return mask,
+            };
+            mask | (1u64 << slot)
+        })
     }
 
     pub(crate) fn buffer_uav_data_mask(&self) -> u64 {
@@ -2153,6 +2190,7 @@ mod extended_uav_tests {
         )
         .unwrap();
         assert_eq!(producer.buffer_uav_data_mask(), 0);
+        assert_eq!(producer.uav_write_mask(), 2);
         assert_eq!(producer.buffer_uavs().next().unwrap().slot, 1);
         let shader = Shader::empty_pixel();
         let source = shader

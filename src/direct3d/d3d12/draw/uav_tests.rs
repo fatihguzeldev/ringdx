@@ -166,3 +166,68 @@ fn producer_uav_state_and_counter_aliasing_are_checked_before_any_draw() {
         }
     }
 }
+
+#[test]
+fn render_pass_permits_uav_loads_but_requires_opt_in_for_shader_writes() {
+    use crate::direct3d::d3d12::pass::{Access, Begin, End};
+    for (write, flags) in [(false, 0), (true, 0), (true, 1)] {
+        let (mut gpu, d, mut list) = setup();
+        let ps = if write {
+            dxbc::pixel_raw_uav_shader()
+        } else {
+            dxbc::pixel_raw_uav_read_shader()
+        };
+        let table = d
+            .create_graphics_pipeline(
+                &dxbc::vertex_shader(),
+                &ps,
+                Assembly::Triangles,
+                &[0, 1].map(|location| VertexAttribute {
+                    location,
+                    offset: location * 16,
+                    format: VertexFormat::Float4,
+                }),
+            )
+            .unwrap()
+            .create_table()
+            .unwrap();
+        let vb = d
+            .create_buffer(HeapType::Upload, 96, S::GENERIC_READ)
+            .unwrap();
+        let storage = d
+            .create_buffer(HeapType::Default, 16, S::UNORDERED_ACCESS)
+            .unwrap();
+        table.pixel().write_uav(1, Some((&storage, 0..16))).unwrap();
+        let color = d
+            .create_texture_2d([4, 4], PixelFormat::Abgr8888, 1, 1, S::RENDER_TARGET)
+            .unwrap();
+        let view = color
+            .attachment(color.attachment_range(0, 0, 1, 0).unwrap())
+            .unwrap();
+        list.begin_pass(
+            flags,
+            vec![(
+                view,
+                Access {
+                    begin: Begin::Preserve,
+                    end: End::Preserve,
+                },
+            )],
+            None,
+        )
+        .unwrap();
+        list.set_vertex_buffer(&vb, 0, 32);
+        list.set_graphics_table(&table);
+        list.draw_instanced(0..3, 0..1);
+        list.end_pass().unwrap();
+        list.close().unwrap();
+        let group = Group::accept(&d, QueueType::Direct, 1, &[&list]).unwrap();
+        if write && flags == 0 {
+            assert_eq!(group.execute(&mut gpu), Err(Error::INVALID_ARGUMENT));
+            assert!(gpu.events.is_empty());
+        } else {
+            group.execute(&mut gpu).unwrap();
+            assert_eq!(gpu.events, ["pixel-uav"]);
+        }
+    }
+}

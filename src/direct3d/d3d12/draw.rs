@@ -47,6 +47,7 @@ pub struct GraphicsPipeline {
     // The renderer has one physical graphics UAV file. Stage visibility
     // remains a PSO property even when several stages use the same location.
     pub(super) uav_stages: Option<Rc<[u64; 5]>>,
+    writes_uavs: bool,
     topology: modern::InputTopology,
     strip: Option<Rc<modern::stages::Program>>,
     output: Option<Rc<OutputState>>,
@@ -420,15 +421,7 @@ impl<'a> Graphics<'a> {
         empty: bool,
         predicated: bool,
     ) -> Result<()> {
-        if self.forbid_uav_writes
-            && pipeline.uav_stages.as_ref().map_or_else(
-                || {
-                    !pipeline.pipeline.pixel_uavs.is_empty()
-                        || !pipeline.pipeline.pixel_storage_textures.is_empty()
-                },
-                |masks| masks.iter().any(|&m| m != 0),
-            )
-        {
+        if self.forbid_uav_writes && pipeline.writes_uavs {
             return Err(Error::INVALID_ARGUMENT);
         }
         let capture = pipeline.geometry.as_ref().and_then(|g| g.stream_output());

@@ -113,6 +113,10 @@ impl Renderer for Gpu {
             self.events.push("buffer");
             return Ok(());
         }
+        if draw.raster_enabled && draw.pixel_uavs.get(1).is_some_and(Option::is_some) {
+            self.events.push("pixel-uav");
+            return Ok(());
+        }
         if !draw.pixel_uavs.is_empty() || !draw.pixel_storage_textures.is_empty() {
             assert!(!draw.raster_enabled);
             if let Some(view) = draw.pixel_uavs.get(1).and_then(Option::as_ref) {

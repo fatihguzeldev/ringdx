@@ -274,6 +274,10 @@ impl Device {
                 mesh.payload_bytes,
             )?)
         };
+        pso.writes_uavs |= mesh.compute.writes_mesh_uavs(&mesh.resources)
+            || parent
+                .as_ref()
+                .is_some_and(|p| p.compute.writes_mesh_uavs(&p.resources));
         pso.mesh = Some(Rc::new(mesh::Producer {
             parent,
             shader: Rc::new(mesh.compute),
@@ -401,6 +405,11 @@ impl Device {
             .and_then(|s| s.uav_shader());
         let ds = domain.as_ref().and_then(|s| s.uav_shader());
         let hs = hull.as_ref().filter(|h| h.has_unordered_access());
+        let writes_uavs = [Some(vertex.as_ref()), pixel.as_deref(), gs, ds]
+            .into_iter()
+            .flatten()
+            .any(|s| s.uav_write_mask() != 0)
+            || hs.is_some_and(|h| h.writes_uavs);
         let uav_stages =
             if vertex.has_unordered_access() || gs.is_some() || ds.is_some() || hs.is_some() {
                 let mask = |s: &dxbc::Shader| {
@@ -471,6 +480,7 @@ impl Device {
             mesh: None,
             device: self.owner(),
             uav_stages,
+            writes_uavs,
             pipeline,
             vertex,
             geometry,

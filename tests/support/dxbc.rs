@@ -6778,6 +6778,18 @@ pub fn pixel_buffer_arena_shader() -> Vec<u8> {
 }
 
 #[allow(dead_code)]
+pub fn pixel_raw_uav_read_shader() -> Vec<u8> {
+    #[rustfmt::skip]
+    let instructions = [
+        0x0300_009d, 0x0011_e000, 1,
+        0x0300_0065, 0x0010_20f2, 0,
+        0x0700_00a5, 0x0010_20f2, 0, 0x4001, 0, 0x0011_ee46, 1,
+        0x0100_003e,
+    ];
+    shader(0x50, &[], &[("SV_Target", 64, 0)], &instructions)
+}
+
+#[allow(dead_code)]
 pub fn pixel_raw_uav_shader() -> Vec<u8> {
     #[rustfmt::skip]
     let instructions = [

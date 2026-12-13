@@ -135,6 +135,7 @@ pub struct RenderTarget {
     pub(super) effects: Vec<effects::Publication>,
     pub(super) masks: super::shapes::Masks,
     pub(super) glyphs: super::text::Atlas,
+    pub(super) strikes: Rc<std::cell::RefCell<text::Strikes>>,
 }
 
 impl Device {
@@ -167,6 +168,7 @@ impl Device {
             effects: vec![],
             masks: Default::default(),
             glyphs: Default::default(),
+            strikes: self.color_glyph_cache(),
         }
     }
     pub fn create_surface_render_target(

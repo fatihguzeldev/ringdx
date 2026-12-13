@@ -3,6 +3,7 @@ use crate::{
     dxgi,
     graphics::{self, Image, ImageError, PixelFormat, RenderError, Renderer},
 };
+use std::{cell::RefCell, rc::Weak};
 
 impl From<ImageError> for Error {
     fn from(e: ImageError) -> Self {
@@ -34,7 +35,11 @@ pub enum RenderingPriority {
 
 struct Resources {
     budget: Cell<u64>,
-    effects: std::cell::RefCell<std::rc::Weak<effects::Graph>>,
+    glyph_budget: Cell<u64>,
+    // Cached SVG command lists own their device. Keep the cache alive
+    // through its contexts to avoid a Device -> CommandList -> Device cycle.
+    glyphs: RefCell<Weak<RefCell<text::Strikes>>>,
+    effects: RefCell<Weak<effects::Graph>>,
     priority: Cell<RenderingPriority>,
     factory: Factory,
     device: dxgi::Device,
@@ -49,6 +54,8 @@ impl Factory {
         device.check_renderer(renderer).map_err(device_error)?;
         Ok(Device(Rc::new(Resources {
             budget: Cell::new(256 * 1024 * 1024),
+            glyph_budget: Cell::new(24 << 20),
+            glyphs: Default::default(),
             effects: Default::default(),
             priority: Cell::default(),
             factory: self.clone(),
@@ -58,6 +65,31 @@ impl Factory {
     }
 }
 impl Device {
+    pub fn maximum_color_glyph_cache_memory(&self) -> u64 {
+        self.0.glyph_budget.get()
+    }
+    pub fn set_maximum_color_glyph_cache_memory(&self, bytes: u64) {
+        self.0.glyph_budget.set(bytes);
+        if let Some(cache) = self.0.glyphs.borrow().upgrade() {
+            cache.borrow_mut().set_budget(bytes);
+        }
+    }
+    pub fn clear_color_glyph_cache(&self) {
+        if let Some(cache) = self.0.glyphs.borrow().upgrade() {
+            cache.borrow_mut().clear();
+        }
+    }
+    pub(super) fn color_glyph_cache(&self) -> Rc<RefCell<text::Strikes>> {
+        let mut slot = self.0.glyphs.borrow_mut();
+        if let Some(cache) = slot.upgrade() {
+            return cache;
+        }
+        let mut cache = text::Strikes::default();
+        cache.set_budget(self.maximum_color_glyph_cache_memory());
+        let cache = Rc::new(RefCell::new(cache));
+        *slot = Rc::downgrade(&cache);
+        cache
+    }
     pub(super) fn effect_budget(&self) -> &Cell<u64> {
         &self.0.budget
     }
@@ -326,7 +358,7 @@ impl Bitmap {
     pub fn options(&self) -> u32 {
         self.0.options
     }
-    pub(crate) fn weak_native(&self) -> std::rc::Weak<dyn std::any::Any> {
+    pub(crate) fn weak_native(&self) -> Weak<dyn std::any::Any> {
         Rc::<Storage>::downgrade(&self.0)
     }
 

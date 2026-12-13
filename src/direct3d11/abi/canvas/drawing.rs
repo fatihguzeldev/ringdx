@@ -420,6 +420,7 @@ impl Process {
                 7 => Ok(device.maximum_texture_memory()),
                 8 => {
                     device.clear_effect_cache();
+                    device.clear_color_glyph_cache();
                     Ok(0)
                 }
                 9 => Ok(u64::from(

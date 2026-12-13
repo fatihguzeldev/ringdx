@@ -18,13 +18,42 @@ struct Key {
 }
 
 #[derive(Default)]
-pub(super) struct Strikes {
+pub(in crate::direct2d) struct Strikes {
     lookup: HashMap<Key, Option<Strike>>,
-    bytes: usize,
+    budget: u64,
+    bytes: u64,
+    entries: usize,
     svg: svg::Cache,
 }
 
 impl Strikes {
+    pub(in crate::direct2d) fn clear(&mut self) {
+        *self = Self {
+            budget: self.budget,
+            ..Self::default()
+        };
+    }
+    pub(in crate::direct2d) fn set_budget(&mut self, budget: u64) {
+        self.budget = budget;
+        if budget == 0 || self.bytes > budget {
+            self.clear();
+        }
+    }
+
+    // Both representations draw from one device budget. An oversized
+    // uncached glyph must not evict the entire working set.
+    fn admit(&mut self, bytes: u64) -> bool {
+        if self.budget == 0 || bytes > self.budget {
+            return false;
+        }
+        if self.entries >= 4096 || self.bytes > self.budget - bytes {
+            self.clear();
+        }
+        self.bytes += bytes;
+        self.entries += 1;
+        true
+    }
+
     fn glyph(
         &mut self,
         face: &FontFace,
@@ -83,16 +112,10 @@ impl Strikes {
             }
         };
         let bytes = strike.as_ref().map_or(0, |s| {
-            s.image.width() as usize * s.image.height() as usize * 4
+            u64::from(s.image.pitch()) * u64::from(s.image.height())
         });
-        const LIMIT: usize = 16 * 1024 * 1024;
-        if self.lookup.len() >= 4096 || self.bytes + bytes > LIMIT {
-            self.lookup.clear();
-            self.bytes = 0;
-        }
-        if bytes <= LIMIT {
+        if self.admit(bytes) {
             self.lookup.insert(key, strike.clone());
-            self.bytes += bytes;
         }
         Ok(strike)
     }
@@ -192,11 +215,10 @@ impl RenderTarget {
                     self.svg_glyph_image(face, glyph.id, run.em_size, local, brush, palette)?
             {
                 self.svg_glyph(&commands, transform, brush.opacity());
-            } else if let Some(strike) = self
-                .glyphs
-                .strikes
-                .glyph(face, glyph.id, ppem, limit, paint)?
-            {
+            } else if let Some(strike) = {
+                let mut strikes = self.strikes.borrow_mut();
+                strikes.glyph(face, glyph.id, ppem, limit, paint)?
+            } {
                 let factor = run.em_size / strike.ppem;
                 let left = strike.offset[0] * factor;
                 let top = strike.offset[1] * factor;
@@ -291,4 +313,35 @@ fn painted_gradients_use_the_same_cached_image_until_foreground_or_scale_changes
     assert_ne!(first, tinted);
     run.em_size = 20.;
     assert_ne!(tinted, draw(&run));
+}
+
+#[test]
+fn bitmap_budget_is_shared_and_eviction_keeps_application_images_alive() {
+    let (_, device, first) = super::super::tests::setup();
+    let second = device.create_device_context();
+    let face = FontFace::from_bytes(font_test_data::NOTO_HANDWRITING_SBIX, 0).unwrap();
+    let load = |target: &RenderTarget| {
+        target
+            .strikes
+            .borrow_mut()
+            .glyph(&face, 7, 16, device.maximum_bitmap_size(), None)
+            .unwrap()
+            .unwrap()
+            .image
+    };
+    let original = load(&first);
+    let bytes = u64::from(original.pitch()) * u64::from(original.height());
+    device.set_maximum_color_glyph_cache_memory(bytes);
+    assert_eq!(original.id(), load(&second).id());
+    device.set_maximum_color_glyph_cache_memory(bytes - 1);
+    assert_ne!(original.id(), load(&first).id());
+    assert_ne!(load(&first).id(), load(&second).id());
+    assert_eq!(first.strikes.borrow().bytes, 0);
+    device.set_maximum_color_glyph_cache_memory(u64::MAX);
+    assert_eq!(device.maximum_color_glyph_cache_memory(), u64::MAX);
+    let stored = load(&second);
+    assert_eq!(load(&first).id(), stored.id());
+    device.clear_color_glyph_cache();
+    assert_ne!(load(&first).id(), stored.id());
+    assert_eq!(original.width(), stored.width());
 }

@@ -2,6 +2,7 @@
 //! A retired page stays alive through the last queued span that samples it.
 use super::{brush::Ink, *};
 mod color;
+pub(super) use color::Strikes;
 mod paint;
 use crate::{
     directwrite::{self, Glyph, GlyphMask, GlyphRun, RasterSettings, TextureType},
@@ -30,7 +31,6 @@ struct Entry {
 
 #[derive(Default)]
 pub(super) struct Atlas {
-    strikes: color::Strikes,
     page: Option<Image>,
     x: u32,
     y: u32,

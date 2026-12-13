@@ -11,7 +11,6 @@ struct Key {
 #[derive(Default)]
 pub(super) struct Cache {
     entries: HashMap<Key, Option<Rc<CommandList>>>,
-    bytes: usize,
 }
 
 impl RenderTarget {
@@ -40,7 +39,9 @@ impl RenderTarget {
             palette,
             foreground: color.map(f32::to_bits),
         });
-        if let Some(entry) = key.and_then(|key| self.glyphs.strikes.svg.entries.get(&key)) {
+        if let Some(key) = key
+            && let Some(entry) = self.strikes.borrow().svg.entries.get(&key)
+        {
             return Ok(entry.clone().map(|commands| (commands, matrix)));
         }
         let (commands, bytes) = match face.glyph_image(glyph, units as u32, Format::Svg as u32) {
@@ -61,17 +62,11 @@ impl RenderTarget {
                 (Some(Rc::new(commands)), cost)
             }
         };
-        const LIMIT: usize = 8 << 20;
-        if let Some(key) = key
-            && bytes <= LIMIT
-        {
-            let cache = &mut self.glyphs.strikes.svg;
-            if cache.entries.len() >= 2048 || cache.bytes + bytes > LIMIT {
-                cache.entries.clear();
-                cache.bytes = 0;
+        if let Some(key) = key {
+            let mut cache = self.strikes.borrow_mut();
+            if cache.admit(bytes as u64) {
+                cache.svg.entries.insert(key, commands.clone());
             }
-            cache.entries.insert(key, commands.clone());
-            cache.bytes += bytes;
         }
         Ok(commands.map(|commands| (commands, matrix)))
     }
@@ -160,6 +155,24 @@ fn svg_glyphs_select_the_requested_element_and_reuse_design_commands_at_new_size
     let (larger, m2) = lookup(32.);
     assert!(Rc::ptr_eq(&first, &larger));
     assert_eq!(m.0[0] * 2., m2.0[0]);
+    let mut second = device.create_device_context();
+    let (shared, _) = second
+        .svg_glyph_image(&run.face, 2, 24., Matrix::IDENTITY, &brush, 0)
+        .unwrap()
+        .unwrap();
+    assert!(Rc::ptr_eq(&shared, &first));
+    device.set_maximum_color_glyph_cache_memory(0);
+    assert!(!Rc::ptr_eq(&shared, &lookup(24.).0));
+    device.set_maximum_color_glyph_cache_memory(24 << 20);
+    let recached = lookup(24.).0;
+    assert!(!Rc::ptr_eq(&recached, &first));
+    assert!(Rc::ptr_eq(&recached, &lookup(32.).0));
     brush.set_color([0., 1., 0., 1.]).unwrap();
-    assert!(!Rc::ptr_eq(&first, &lookup(16.).0));
+    assert!(!Rc::ptr_eq(&recached, &lookup(16.).0));
+    let weak = Rc::downgrade(&recached);
+    drop(recached);
+    drop(target);
+    drop(second);
+    assert!(weak.upgrade().is_none());
+    assert_eq!(first.close(), Err(Error::WRONG_STATE));
 }

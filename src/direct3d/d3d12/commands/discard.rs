@@ -1,43 +1,8 @@
 //! Discard only invalidates defined contents. Preserve backing identity and
 //! versioned state for aliases, outstanding work, and untouched rectangles.
 use super::{
-    Command, CommandList, Error, QueueType, Rect, Resource, ResourceHandle, ResourceState as S,
-    Result,
+    Command, CommandList, Error, QueueType, Rect, ResourceHandle, ResourceState as S, Result,
 };
-use crate::graphics::modern::TextureAspect;
-
-impl ResourceHandle {
-    fn count(&self) -> u32 {
-        match self {
-            Self::Buffer(_) => 1,
-            Self::Texture(t) => t.subresource_count() * (1 + u32::from(t.format().has_stencil())),
-            Self::Feedback(m) => m.description().shape.count(),
-        }
-    }
-
-    fn part(&self, index: u32) -> Result<(Resource, Option<[u32; 2]>)> {
-        Ok(match self {
-            Self::Buffer(b) => (Resource::Buffer(b.clone()), None),
-            Self::Feedback(m) => {
-                let shape = m.description().shape;
-                let [w, h, _] = shape.extent(index);
-                (Resource::Feedback(m.clone(), index as usize), Some([w, h]))
-            }
-            Self::Texture(t) => {
-                let (index, aspect) = t.plane_index(index)?;
-                let part = t.subresource(index)?;
-                let extent = (t.layout().dimension == 3).then(|| part.extent());
-                let resource = if aspect == TextureAspect::Stencil {
-                    Resource::Stencil(part.color)
-                } else {
-                    Resource::Color(part.color)
-                };
-                (resource, extent)
-            }
-        })
-    }
-}
-
 impl CommandList {
     pub(crate) fn discard_resource(
         &mut self,

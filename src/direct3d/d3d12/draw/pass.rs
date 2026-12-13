@@ -81,6 +81,7 @@ impl Pending {
                 self.local_compute || op.operation != IndirectOperation::Dispatch
             }
             Command::Barrier(resource, ..) => !self.bound(resource),
+            Command::Enhanced(batch) => batch.unbound(|resource| self.bound(resource)),
             Command::Bundle(bundle) => bundle.commands.iter().all(|op| self.permits(op)),
             _ => false,
         }

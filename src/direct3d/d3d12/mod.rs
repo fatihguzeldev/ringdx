@@ -19,8 +19,8 @@ pub(crate) mod texture;
 mod tiled;
 
 use crate::{dxgi, graphics::RenderError};
+pub(crate) use commands::{Barriers, Decoded, FeedbackRegion, ResourceHandle};
 pub use commands::{CommandAllocator, CommandList};
-pub(crate) use commands::{Decoded, FeedbackRegion, ResourceHandle};
 pub use compute::{ComputePipeline, ComputeTable};
 pub use descriptors::ShaderTable;
 pub use device::{Device, Devices};
@@ -33,7 +33,7 @@ pub use indirect::{CommandSignature, IndirectOperation};
 pub use queries::{QueryHeap, QueryHeapType, QueryType};
 pub use queue::CommandQueue;
 pub use resources::{Buffer, BufferHeap, BufferLease, HeapType, MappedBuffer};
-pub(crate) use state::BackBufferState;
+pub(crate) use state::{BackBufferState, enhanced};
 pub use state::{ResourceState, Transition};
 pub use texture::{Texture, TextureHeap};
 pub use tiled::{Reserved, TileHeap};

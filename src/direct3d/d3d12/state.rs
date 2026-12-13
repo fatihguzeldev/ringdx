@@ -1,5 +1,6 @@
 pub(super) mod alias;
 mod depth;
+pub(crate) mod enhanced;
 use super::texture::Color;
 use super::{Buffer, Error, QueueType, Result, resources::Uploads};
 use crate::graphics::modern::SamplePositions;
@@ -162,7 +163,8 @@ impl Ownership {
 struct Usage {
     ownership: Ownership,
     state: ResourceState,
-    target: Option<(ResourceState, u64)>,
+    layout: u32,
+    target: Option<(enhanced::Split, u64)>,
     promoted: bool,
 }
 
@@ -174,6 +176,7 @@ impl BackBufferState {
     pub(crate) fn is_presentable(&self) -> bool {
         let usage = self.0.get();
         usage.state == ResourceState::PRESENT
+            && usage.layout == 0
             && usage.target.is_none()
             && usage.ownership.checkout.is_none()
             && !usage.ownership.exclusive()
@@ -261,6 +264,7 @@ impl Tracking {
 
     pub(super) fn can_transfer(&self, state: ResourceState) -> bool {
         self.usage.get().target.is_none()
+            && self.usage.get().layout == 0
             && self.allows(state)
             && self.placement.as_ref().is_none_or(|p| p.can_acquire())
     }
@@ -313,7 +317,8 @@ pub(super) struct GroupStates<'a> {
     has_tiles: bool,
     tiled_depths: depth::Pending,
     depths: BTreeMap<*const DepthCell, (&'a DepthCell, DepthHistory)>,
-    touched: BTreeMap<*const Cell<Usage>, (&'a Tracking, Usage)>,
+    queue: Option<QueueType>,
+    touched: BTreeMap<*const Cell<Usage>, (&'a Tracking, Usage, enhanced::History)>,
 }
 
 impl<'a> GroupStates<'a> {
@@ -395,7 +400,7 @@ impl<'a> GroupStates<'a> {
     pub(super) fn tile_leases(&self) -> Result<Vec<crate::graphics::tiled::TileBindings>> {
         let mut leases = Vec::new();
         if self.has_tiles {
-            for (resource, _) in self.touched.values() {
+            for (resource, _, _) in self.touched.values() {
                 if let Some(tiles) = &resource.tiles
                     && let Some(binding) = tiles.pin()?
                 {
@@ -407,13 +412,22 @@ impl<'a> GroupStates<'a> {
         Ok(leases)
     }
 
+    pub(super) fn new(queue: QueueType) -> Self {
+        Self {
+            queue: Some(queue),
+            ..Self::default()
+        }
+    }
+
     fn usage(&mut self, resource: &'a Tracking) -> &mut Usage {
+        &mut self.entry(resource).1
+    }
+
+    fn entry(&mut self, resource: &'a Tracking) -> &mut (&'a Tracking, Usage, enhanced::History) {
         self.has_tiles |= resource.tiles.is_some();
-        &mut self
-            .touched
+        self.touched
             .entry(Rc::as_ptr(&resource.usage))
-            .or_insert_with(|| (resource, resource.usage.get()))
-            .1
+            .or_insert_with(|| (resource, resource.usage.get(), Default::default()))
     }
 
     pub(super) fn access_buffer(
@@ -475,11 +489,14 @@ impl<'a> GroupStates<'a> {
         if let Some(placement) = &resource.placement {
             self.aliases.access(placement)?;
         }
-        let usage = self.usage(resource);
+        let queue = self.queue.unwrap_or(QueueType::Direct);
+        let (_, usage, history) = self.entry(resource);
         if usage.target.is_some() || usage.ownership.exclusive() {
             return Err(Error::INVALID_ARGUMENT);
         }
-        if usage.state.includes(required) {
+        if history.access(resource.class, usage.layout, queue, required)?
+            || usage.state.includes(required)
+        {
             return Ok(());
         }
         if !resource.class.promotes(required) {
@@ -508,7 +525,8 @@ impl<'a> GroupStates<'a> {
         if let Some(placement) = &resource.placement {
             self.aliases.access(placement)?;
         }
-        let usage = self.usage(resource);
+        let (_, usage, history) = self.entry(resource);
+        history.legacy(usage.layout)?;
         if usage.ownership.exclusive() {
             return Err(Error::INVALID_ARGUMENT);
         }
@@ -521,7 +539,7 @@ impl<'a> GroupStates<'a> {
             }
             usage.state = before;
         }
-        let target = (after, lane);
+        let target = (enhanced::Split::Legacy(after), lane);
         match (transition, usage.target) {
             (Transition::Begin, None) => usage.target = Some(target),
             (Transition::End, Some(open)) if open == target => usage.target = None,
@@ -546,7 +564,7 @@ impl<'a> GroupStates<'a> {
         for (cell, pattern) in self.depths.into_values() {
             cell.set(pattern);
         }
-        for (resource, mut usage) in self.touched.into_values() {
+        for (resource, mut usage, _) in self.touched.into_values() {
             if usage.target.is_none()
                 && match resource.class {
                     Class::Buffer { .. } => true,

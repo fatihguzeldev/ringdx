@@ -652,3 +652,61 @@ fn no_access_can_bridge_passes_but_used_planes_must_leave_it_before_chain_end() 
         }
     }
 }
+
+#[test]
+fn enhanced_barrier_batches_capture_inputs_and_preflight_before_any_clear() {
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let mut f = Fixture::new(width);
+        let target = f.texture(28, 1, 1, 0);
+        let rtv = f.descriptor(target, 2);
+        let heap = f.words(160, &[1]);
+        let desc = f.words(192, &[1, 0, 0, 0, 16, 0, 1, 0x10001, 0, 1, 0, 1, 0]);
+        let buffer = f.make(Interface::Resource12, 27, &[heap, 0, desc, 0, 0]);
+        let groups = f.words(320, &[0, 1]);
+        let stride = 8 + f.width;
+        let global = f.words(400, &[1, 1, 0, 0]);
+        f.ptr(328, global);
+        let texture = f.words(416, &[1, 0x40, 0, 8, 0, 2]);
+        f.ptr(440, target);
+        f.words(440 + f.width, &[0, 1, 0, 1, 0, 1, 0]);
+        f.words(320 + stride, &[1, 1]);
+        f.ptr(328 + stride, texture);
+        let data = f.words(480, &[1, 0x200, 0, 0x400]);
+        f.ptr(496, buffer);
+        f.words(504, &[0, 0, 16, 0]);
+        f.words(320 + stride * 2, &[2, 1]);
+        f.ptr(328 + stride * 2, data);
+        let colors = f.ptr(544, rtv);
+        f.words(
+            544 + f.width,
+            &[2, 28, 1f32.to_bits(), 0, 0, 1f32.to_bits(), 1],
+        );
+        let list = |f: &mut Fixture| {
+            let alloc = f.make(Interface::CommandAllocator12, 9, &[0]);
+            f.make(Interface::GraphicsCommandList12_7, 12, &[0, 0, alloc, 0])
+        };
+        let bad = list(&mut f);
+        f.words(508, &[1]);
+        f.call(bad, 80, &[3, groups]).unwrap();
+        assert_eq!(f.call(bad, 9, &[]), Err(Error::INVALID_ARGUMENT));
+        f.words(508, &[0]);
+        let valid = list(&mut f);
+        let frame = frame(&mut f.host, 800, &[valid, 3, groups], None);
+        let done = ready(f.process.invoke_frame(&mut f.host, &mut f.gpu, 80, frame)).unwrap();
+        assert_eq!(
+            done.x86_stack_argument_bytes,
+            if f.width == 4 { 12 } else { 0 }
+        );
+        f.call(valid, 68, &[1, colors, 0, 0]).unwrap();
+        f.call(valid, 69, &[]).unwrap();
+        f.call(valid, 9, &[]).unwrap();
+        let wrong = list(&mut f);
+        f.words(416, &[0x40, 1, 0, 0, 7, 0]);
+        f.call(wrong, 80, &[1, groups + stride as u64]).unwrap();
+        f.call(wrong, 9, &[]).unwrap();
+        assert_eq!(f.execute(&[valid, wrong]), Err(Error::INVALID_ARGUMENT));
+        assert!(f.gpu.colors.is_empty());
+        f.execute(&[valid]).unwrap();
+        assert_eq!(f.gpu.colors.len(), 1);
+    }
+}

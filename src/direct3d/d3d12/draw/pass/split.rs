@@ -124,6 +124,7 @@ pub(in crate::direct3d::d3d12) fn state_only(command: &Command) -> bool {
         Command::Graphics(Binding::Attachments(..)) => false,
         Command::Graphics(_)
         | Command::Barrier(..)
+        | Command::Enhanced(_)
         | Command::Compute(_)
         | Command::ClearState
         | Command::Query(Operation::Predication(_)) => true,

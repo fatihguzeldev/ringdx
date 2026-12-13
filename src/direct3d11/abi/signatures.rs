@@ -1137,6 +1137,7 @@ impl Interface {
                 }
             }
             Self::GraphicsCommandList12_6 => const { &[v(4)] }, // 79 DispatchMesh
+            Self::GraphicsCommandList12_7 => const { &[v(3)] }, // 80 Barrier
             Self::CommandSignature12 | Self::QueryHeap12 => &[],
             Self::DescriptorHeap12 => {
                 const {

@@ -221,6 +221,7 @@ interfaces! {
     GraphicsCommandList12_4 = ("ID3D12GraphicsCommandList4", 0x8754318e_d3a9_4541_98cf_645b50dc4874, 77, GraphicsCommandList12_3),
     GraphicsCommandList12_5 = ("ID3D12GraphicsCommandList5", 0x55050859_4024_474c_87f5_6472eaee44ea, 79, GraphicsCommandList12_4),
     GraphicsCommandList12_6 = ("ID3D12GraphicsCommandList6", 0xc3827890_e548_4cfa_96cf_5689a9370f80, 80, GraphicsCommandList12_5),
+    GraphicsCommandList12_7 = ("ID3D12GraphicsCommandList7", 0xdd171223_8b61_4769_90e3_160ccde4e2c1, 81, GraphicsCommandList12_6),
     QueryHeap12 = ("ID3D12QueryHeap", 0x0d9658ae_ed45_469e_a61d_970ec583cab4, 8, Pageable12),
     CommandSignature12 = ("ID3D12CommandSignature", 0xc36a797c_ec80_4f0a_8985_a7b2475082d1, 8, Pageable12),
     DescriptorHeap12 = ("ID3D12DescriptorHeap", 0x8efb471d_616c_4f49_90f7_127bb763fa51, 11, Pageable12),

@@ -1,4 +1,5 @@
 mod copy;
+mod enhanced;
 mod pass;
 use super::*;
 use api::{IndirectOperation, ResourceState, Transition};
@@ -243,8 +244,13 @@ impl Process {
                 a.u32(3) as i32,
             ),
             14 => list.dispatch([a.u32(0), a.u32(1), a.u32(2)]),
-            68 => {
-                if let Err(error) = self.begin_pass12(h, list, a) {
+            68 | 80 => {
+                let result = if slot == 68 {
+                    self.begin_pass12(h, list, a)
+                } else {
+                    self.enhanced_barriers12(h, list, a)
+                };
+                if let Err(error) = result {
                     if error == super::super::POINTER {
                         return Err(error);
                     }

@@ -100,7 +100,7 @@ impl Group {
         renderer: &mut impl Renderer,
         mut deliver: impl FnMut(BlitCompletion),
     ) -> Result<Vec<crate::graphics::tiled::TileBindings>> {
-        let mut states = GroupStates::default();
+        let mut states = GroupStates::new(self.kind);
         let mut pending = super::queries::Pending::default();
         self.visit(|command, bindings| {
             command.validate(&mut states, self.lane, bindings, renderer, &mut pending)
@@ -283,6 +283,7 @@ impl Command {
                 }
                 Ok(())
             }
+            Self::Enhanced(batch) => batch.validate(states, bindings.graphics.positions, lane),
             Self::Barrier(resource, before, after, transition) => {
                 if let super::commands::Resource::Color(color) = resource {
                     states.check_depth(color, bindings.graphics.positions)?;
@@ -353,7 +354,11 @@ impl Command {
             // Each WebGPU dispatch is a separate storage usage scope.
             // Discard invalidates defined contents. The physical allocation can
             // retain its bytes, including untouched rectangles and aliased data.
-            Self::Barrier(..) | Self::UavBarrier(_) | Self::Alias(..) | Self::Access(..) => {}
+            Self::Enhanced(_)
+            | Self::Barrier(..)
+            | Self::UavBarrier(_)
+            | Self::Alias(..)
+            | Self::Access(..) => {}
             Self::Indirect(cmd) => match cmd.operation {
                 IndirectOperation::DispatchMesh => {
                     bindings

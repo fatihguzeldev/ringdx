@@ -307,6 +307,7 @@ impl Signature {
             parameters,
             regions,
             samplers,
+            serialized: Vec::new(),
         })
     }
 }

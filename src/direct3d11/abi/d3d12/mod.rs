@@ -50,8 +50,8 @@ impl Object {
     pub(super) fn primary(&self) -> Interface {
         match self {
             Self::Allocator(_) => Interface::CommandAllocator12,
-            Self::Root(_) => Interface::RootSignature12,
-            Self::Pipeline(_) => Interface::PipelineState12,
+            Self::Root(_) => Interface::RootSignature12_1,
+            Self::Pipeline(_) => Interface::PipelineState12_1,
             Self::List(_) => Interface::GraphicsCommandList12_6,
             Self::Signature(_) => Interface::CommandSignature12,
             Self::Descriptors(_) => Interface::DescriptorHeap12,
@@ -73,7 +73,7 @@ impl Object {
             Self::Queue(q) => (0, q.weak_native()),
             Self::Fence(f) => (0, super::weak_native(f)),
             Self::Allocator(a) => (0, super::weak_native(a)),
-            Self::Root(r) => (0, super::weak_native(r)),
+            Self::Root(r) => (0, super::weak_native(&r.value)),
             Self::Pipeline(p) => (0, super::weak_native(p)),
             Self::List(l) => (0, super::weak_native(l)),
             Self::Signature(s) => (0, super::weak_native(s)),
@@ -247,6 +247,21 @@ impl Process {
             Object::Heap(h) if slot == 8 => h.value.description(host, args[0]),
             Object::Heap(_) => Err(Error::UNSUPPORTED),
             Object::Allocator(a) if slot == 8 => a.value.reset().map(|()| 0).map_err(Into::into),
+            Object::Root(root) if slot == 8 => Ok(root.value.serialized().len() as u64),
+            Object::Root(root) if slot == 9 => {
+                let data = root.value.serialized();
+                if args[1] < data.len() as u64 {
+                    return Err(Error::INVALID_ARGUMENT);
+                }
+                memory::bytes(host, args[0], data)
+            }
+            Object::Pipeline(pso) if slot == 9 => {
+                if args[1] == 0 {
+                    return Err(super::POINTER);
+                }
+                let root = Child::new(pso.device.clone(), pso.value.root_signature());
+                self.publish12(host, args[0], args[1], Object::Root(root))
+            }
             Object::Allocator(_)
             | Object::Signature(_)
             | Object::Root(_)

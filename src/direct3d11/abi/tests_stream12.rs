@@ -86,7 +86,7 @@ fn mesh_stream_records_dispatch_through_both_native_guest_frames() {
         let mut p = Process::new(factory());
         let out = h.base + 64;
         let root_iid = h.store(96, &Interface::RootSignature12.iid());
-        let pso_iid = h.store(112, &Interface::PipelineState12.iid());
+        let pso_iid = h.store(112, &Interface::PipelineState12_1.iid());
         let allocator_iid = h.store(128, &Interface::CommandAllocator12.iid());
         let list_iid = h.store(144, &Interface::GraphicsCommandList12_6.iid());
         let code = h.store(
@@ -136,6 +136,34 @@ fn mesh_stream_records_dispatch_through_both_native_guest_frames() {
             ],
         );
         let pipeline = create!(47, &[desc, pso_iid, out]);
+        // The pipeline exposes its original root identity. Retrieve a
+        // complete, independently reusable container after dropping the
+        // caller's first reference and overwriting the creation bytes.
+        let expected = crate::shaders::dxbc::root_container(&h.memory[236..260]).unwrap();
+        h.memory[192..260].fill(0xcc);
+        let iid = h.store(288, &Interface::RootSignature12_1.iid());
+        assert_eq!(
+            ready(p.invoke(&mut h, &mut Backend, pipeline, 9, &[pso_iid, out])),
+            Err(NO_INTERFACE)
+        );
+        ready(p.invoke(&mut h, &mut Backend, pipeline, 9, &[iid, out])).unwrap();
+        let retrieved = memory::pointer(&h, out).unwrap();
+        assert_eq!(
+            h.interface(root).unwrap().id,
+            h.interface(retrieved).unwrap().id
+        );
+        ready(p.invoke(&mut h, &mut Backend, root, 2, &[])).unwrap();
+        let size = ready(p.invoke(&mut h, &mut Backend, retrieved, 8, &[])).unwrap();
+        assert_eq!(size, 68);
+        assert_eq!(
+            ready(p.invoke(&mut h, &mut Backend, retrieved, 9, &[code, size - 1])),
+            Err(Error::INVALID_ARGUMENT)
+        );
+        assert_eq!(h.memory[192..260], [0xcc; 68]);
+        ready(p.invoke(&mut h, &mut Backend, retrieved, 9, &[code, size])).unwrap();
+        assert_eq!(&h.memory[192..260], expected.as_slice());
+        ready(p.invoke(&mut h, &mut Backend, retrieved, 2, &[])).unwrap();
+        let root = create!(16, &[0, code, size, root_iid, out]);
         let allocator = create!(9, &[0, allocator_iid, out]);
         let list = create!(12, &[0, 0, allocator, pipeline, list_iid, out]);
         ready(p.invoke(&mut h, &mut Backend, list, 30, &[root])).unwrap();

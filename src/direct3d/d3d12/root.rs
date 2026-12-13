@@ -58,12 +58,23 @@ impl Region {
     }
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug)]
 pub(crate) struct Signature {
     flags: u32,
     parameters: Vec<Parameter>,
     regions: Vec<Region>,
     samplers: Vec<Rc<static_samplers::Sampler>>,
+    serialized: Vec<u8>,
+}
+
+// Different RTS0 versions or offsets can describe the same binding layout.
+impl PartialEq for Signature {
+    fn eq(&self, other: &Self) -> bool {
+        self.flags == other.flags
+            && self.parameters == other.parameters
+            && self.regions == other.regions
+            && self.samplers == other.samplers
+    }
 }
 
 pub(crate) fn shader(code: &[u8]) -> Result<(Cow<'_, [u8]>, Registers)> {
@@ -146,7 +157,14 @@ impl Signature {
 
     pub(crate) fn parse(device: &Device, bytes: &[u8]) -> Result<Rc<Self>> {
         let part = dxbc::root_signature(bytes)?.ok_or(Error::INVALID_ARGUMENT)?;
-        Self::decode_with(device.static_samplers(), part).map(Rc::new)
+        let mut root = Self::decode_with(device.static_samplers(), part)?;
+        // Embedded signatures must not retain or return the containing shader.
+        root.serialized = dxbc::root_container(part)?;
+        Ok(Rc::new(root))
+    }
+
+    pub(crate) fn serialized(&self) -> &[u8] {
+        &self.serialized
     }
 }
 
@@ -211,6 +229,10 @@ pub(crate) struct Pipeline {
 }
 
 impl Pipeline {
+    pub(crate) fn root_signature(&self) -> Rc<Signature> {
+        self.root.clone()
+    }
+
     pub(crate) fn new(device: &Device, root: Rc<Signature>, code: &[u8]) -> Result<Rc<Self>> {
         Self::variants(|link| Self::compile_compute(device, root.clone(), code, link))
     }

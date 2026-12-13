@@ -265,3 +265,15 @@ fn opaque_vertex_producer_source_validates_with_core_wgsl() {
     .validate(&module)
     .unwrap();
 }
+
+#[test]
+fn depth_region_resolve_validates_with_core_wgsl() {
+    let source = include_str!("../src/webgpu/software/depth_region.wgsl");
+    let module = naga::front::wgsl::parse_str(source).unwrap();
+    naga::valid::Validator::new(
+        naga::valid::ValidationFlags::all(),
+        naga::valid::Capabilities::empty(),
+    )
+    .validate(&module)
+    .unwrap();
+}

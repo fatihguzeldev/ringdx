@@ -1,8 +1,17 @@
 // An On12 texture keeps its typeless descriptor. The color clear encodes
 // linear values through an sRGB RTV, then a UINT UAV replaces one texel.
-async fn verify_typeless_checkout(renderer: &mut Renderer) -> Result<(), JsValue> {
+struct Checkout {
+    p: ringdx::direct3d11::abi::Process,
+    h: mapped_guest::Guest,
+    queue: u64,
+    readback: u64,
+    bridge: u64,
+    original: u64,
+}
+
+// Drop recording temporaries before entering the software rasterizer on Wasm.
+async fn record_typeless_checkout(renderer: &mut Renderer) -> Result<Checkout, JsValue> {
     use ringdx::direct3d11::abi::{Interface, Process};
-    let before = renderer.statistics().readbacks;
     let vertices = [[-1f32, -1., 0., 1.], [-1., 3., 0., 1.], [3., -1., 0., 1.]];
     let mut h = mapped_guest::Guest::new(bytemuck::cast_slice(&vertices), 2048);
     let mut p = Process::new(Factory::new(vec![AdapterDesc::new(1113)]).map_err(js)?);
@@ -47,16 +56,16 @@ async fn verify_typeless_checkout(renderer: &mut Renderer) -> Result<(), JsValue
         .words(192, &[1, 0, 0, 0, 2048, 0, 1, 0x10001, 0, 1, 0, 1, 0, 0]);
     let readback = create!(Resource12, 27, 160, 0, 192, 0x400, 0);
     macro_rules! heap {
-        ($kind:expr,$visible:expr) => {{
-            h.host.words(128, &[$kind, 1, $visible, 0]);
+        ($kind:expr,$count:expr,$visible:expr) => {{
+            h.host.words(128, &[$kind, $count, $visible, 0]);
             let heap = create!(DescriptorHeap12, 14, 128);
             call!(heap, 9, &[64]);
             (heap, h.host.pointer(64).map_err(js)?)
         }};
     }
-    let (_, rtv) = heap!(2, 0);
-    let (_, cpu) = heap!(0, 0);
-    let (heap, visible) = heap!(0, 1);
+    let (_, rtv) = heap!(2, 1, 0);
+    let (_, cpu) = heap!(0, 1, 0);
+    let (heap, visible) = heap!(0, 3, 1);
     call!(heap, 10, &[64]);
     let gpu = h.host.pointer(64).map_err(js)?;
     h.host.memory[272..280].copy_from_slice(&heap.to_le_bytes());
@@ -198,13 +207,89 @@ async fn verify_typeless_checkout(renderer: &mut Renderer) -> Result<(), JsValue
     transition!(0x1000, 0x800);
     h.host.words(448, &[1536]);
     call!(list, 16, &[432, 0, 0, 0, 480, 0]);
+    // Read each sample of the same target through both Texture2DMS and
+    // Texture2DMSArray. The two SRVs follow the original UAV in this heap.
+    const LOADS: &[u8] = include_bytes!("../support/dxil/multisampled.cs.dxil");
+    #[rustfmt::skip]
+    let signature = [
+        u32::from_le_bytes(*b"DXBC"), 0,0,0,0, 1,128,1,36,
+        u32::from_le_bytes(*b"RTS0"), 84, 1,2,24,0,0,0,
+        0,0,48, 4,0,56, 1,64, 0,0, 0,2,0,0,0,
+    ];
+    h.host.words(128, &signature);
+    let root = create!(RootSignature12, 16, 0, 128, 128);
+    let shader = h.map_shader(LOADS);
+    h.host.memory[768..824].fill(0);
+    h.host.memory[768..792].copy_from_slice(bytemuck::cast_slice(&[
+        root,
+        shader,
+        LOADS.len() as u64,
+    ]));
+    let compute = create!(PipelineState12, 11, 768);
+    h.host.words(160, &[1, 0, 0, 0, 0]);
+    h.host
+        .words(192, &[1, 0, 0, 0, 64, 0, 1, 0x10001, 0, 1, 0, 1, 4, 0]);
+    let samples = create!(Resource12, 27, 160, 0, 192, 8, 0);
+    let address = call!(samples, 11, &[]);
+    let step = call!(dev, 15, &[0]);
+    // Only layer one receives the mask, so a lost array coordinate is visible.
+    h.host
+        .words(192, &[3, 0, 0, 0, 2, 0, 1, 0x10002, 27, 4, 0, 0, 1, 0]);
+    let array = create!(Resource12, 27, 160, 0, 192, 0x400, 0);
+    h.host.memory[344..352].copy_from_slice(&msaa.to_le_bytes());
+    transition!(0x2000, 0x800);
+    h.host.memory[432..440].copy_from_slice(&msaa.to_le_bytes());
+    h.host.words(440, &[0; 10]);
+    h.host.memory[480..488].copy_from_slice(&array.to_le_bytes());
+    h.host.words(488, &[0, 0, 1]);
+    call!(list, 16, &[480, 0, 0, 0, 432, 0]);
+    transition!(0x800, 0x40);
+    h.host.memory[344..352].copy_from_slice(&array.to_le_bytes());
+    transition!(0x400, 0x40);
+    // Force green to zero on t0 and red to zero on t1 to expose swapped bindings.
+    h.host.words(288, &[28, 6, 0x16a0, 0, 0, 0, 0, 0, 0]);
+    call!(dev, 18, &[msaa, 288, visible + step]);
+    h.host.words(288, &[28, 7, 0x168c, 0, 0, 2, 0, 0, 0]);
+    call!(dev, 18, &[array, 288, visible + 2 * step]);
+    call!(list, 25, &[compute]);
+    call!(list, 29, &[root]);
+    call!(list, 31, &[0, gpu + step]);
+    call!(list, 41, &[1, address]);
+    call!(list, 14, &[1, 1, 1]);
+    h.host.memory[344..352].copy_from_slice(&samples.to_le_bytes());
+    transition!(8, 0x800);
+    call!(list, 15, &[readback, 256, samples, 0, 64]);
     call!(list, 9, &[]);
     h.host.memory[544..552].copy_from_slice(&list.to_le_bytes());
-    call!(queue, 10, &[1, 544]);
+    Ok(Checkout {
+        p,
+        h,
+        queue,
+        readback,
+        bridge,
+        original,
+    })
+}
+
+async fn verify_typeless_checkout(renderer: &mut Renderer) -> Result<(), JsValue> {
+    let before = renderer.statistics().readbacks;
+    let Checkout {
+        mut p,
+        mut h,
+        queue,
+        readback,
+        bridge,
+        original,
+    } = record_typeless_checkout(renderer).await?;
+    p.invoke(&mut h, renderer, queue, 10, &[1, 544])
+        .await
+        .map_err(stage("typeless queue execution"))?;
     if renderer.statistics().readbacks != before {
         return Err(js("Typeless checkout required an internal readback"));
     }
-    call!(readback, 8, &[0, 0, 64]);
+    p.invoke(&mut h, renderer, readback, 8, &[0, 0, 64])
+        .await
+        .map_err(stage("typeless map"))?;
     if h.bytes()[..8] != [128, 64, 255, 0, 17, 133, 245, 63] {
         return Err(js(format!(
             "Typeless RTV and UAV bytes {:?}",
@@ -223,9 +308,22 @@ async fn verify_typeless_checkout(renderer: &mut Renderer) -> Result<(), JsValue
             &h.bytes()[1024..1032]
         )));
     }
+    for (i, value) in [1f32, 0., 1., 0.].into_iter().enumerate() {
+        let at = 256 + i * 16;
+        if h.bytes()[at..at + 16] != bytemuck::cast_slice::<f32, u8>(&[value, value, 3., 4.])[..] {
+            return Err(js(format!(
+                "DXIL sample {i} returned {:?}",
+                &h.bytes()[at..at + 16]
+            )));
+        }
+    }
     check_sample_pixel(&h.bytes(), 1536, [188, 188, 188, 255])?;
     check_sample_pixel(&h.bytes(), 1540, [128, 128, 128, 255])?;
-    call!(readback, 9, &[0, 0]);
-    call!(bridge, 8, &[original, 0, 0, 0]);
+    p.invoke(&mut h, renderer, readback, 9, &[0, 0])
+        .await
+        .map_err(stage("typeless unmap"))?;
+    p.invoke(&mut h, renderer, bridge, 8, &[original, 0, 0, 0])
+        .await
+        .map_err(stage("typeless return resource"))?;
     Ok(())
 }

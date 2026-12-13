@@ -32,6 +32,17 @@ fn pipeline(device: &wgpu::Device, op: Composite, opaque: bool) -> wgpu::RenderP
     let blend = match op {
         Composite::SourceOver => Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
         Composite::Copy => None,
+        Composite::DestinationIn => {
+            let component = wgpu::BlendComponent {
+                src_factor: wgpu::BlendFactor::Zero,
+                dst_factor: wgpu::BlendFactor::SrcAlpha,
+                operation: wgpu::BlendOperation::Add,
+            };
+            Some(wgpu::BlendState {
+                color: component,
+                alpha: component,
+            })
+        }
         Composite::Min => {
             let component = wgpu::BlendComponent {
                 operation: wgpu::BlendOperation::Min,

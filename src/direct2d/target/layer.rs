@@ -56,6 +56,9 @@ impl LayerParameters {
         }
         if let Some(brush) = &self.opacity_brush {
             device.validate(brush.device())?;
+            if brush.image_properties().is_some() {
+                return Err(Error::UNSUPPORTED);
+            }
         }
         let Some(layer) = layer else {
             return Ok(None);
@@ -74,6 +77,7 @@ pub(super) struct Active {
     clip: Rect,
     pub depth: usize,
     opacity: f32,
+    opacity_paint: Option<Ink>,
     mask: Option<Image>,
     _lease: Option<Lease>,
 }
@@ -106,11 +110,16 @@ impl RenderTarget {
     fn begin_layer(&mut self, params: &LayerParameters, layer: Option<&Layer>) -> Result<()> {
         let lease = params.acquire(self.device(), layer)?;
         let mut opacity = params.opacity.clamp(0., 1.);
-        if let Some(brush) = &params.opacity_brush {
-            let color = brush.color().ok_or(Error::UNSUPPORTED)?;
-            opacity *= color[3].clamp(0., 1.) * brush.opacity().clamp(0., 1.);
-        }
         let world = self.transform();
+        let mut opacity_paint = None;
+        if let Some(brush) = &params.opacity_brush {
+            let paint = brush.ink_in(self.device(), world)?;
+            if paint.source.is_some() {
+                opacity_paint = Some(paint);
+            } else {
+                opacity *= paint.color[3];
+            }
+        }
         let mut clip = intersection(self.clip, world.bounds(params.bounds));
         let mut mask = None;
         if !empty(clip)
@@ -156,6 +165,7 @@ impl RenderTarget {
             clip: self.clip,
             depth: self.clips.len(),
             opacity,
+            opacity_paint,
             mask,
             _lease: lease,
         });
@@ -183,12 +193,31 @@ impl RenderTarget {
         if self.capture(|| Command::PopLayer) || !self.active() {
             return;
         }
-        if self
+        let Some(layer) = self
             .layers
-            .last()
-            .is_none_or(|layer| layer.depth != self.clips.len())
-        {
+            .last_mut()
+            .filter(|l| l.depth == self.clips.len())
+        else {
             return self.fail(Error::PUSH_POP_UNBALANCED);
+        };
+        let visible = !empty(self.clip);
+        if visible && let Some(paint) = layer.opacity_paint.take() {
+            // Multiply the whole isolated group once. Its subpixel clip
+            // already affected the content and must not attenuate it twice.
+            let [x, y] = layer.origin;
+            self.clip = [
+                x,
+                y,
+                x + layer.image.width() as f32,
+                y + layer.image.height() as f32,
+            ];
+            self.emit(
+                self.clip,
+                [0.; 2],
+                Matrix::IDENTITY,
+                paint,
+                PrimitiveBlend::DestinationIn,
+            );
         }
         let Active {
             image,
@@ -198,7 +227,6 @@ impl RenderTarget {
             mask,
             ..
         } = self.layers.pop().unwrap();
-        let visible = !empty(self.clip);
         self.clip = clip;
         if visible {
             let w = image.width() as f32;
@@ -321,4 +349,75 @@ fn named_layers_release_on_pop_end_and_drop_including_invalid_recordings() {
         c.end_draw(&mut gpu).unwrap_err().error,
         Error::WRONG_RESOURCE_DOMAIN
     );
+}
+
+#[test]
+fn gradient_opacity_uses_the_push_transform_and_only_the_active_layer() {
+    let (mut gpu, d, mut c) = crate::direct2d::tests::setup();
+    let stops = d
+        .create_gradient_stops(&[
+            GradientStop {
+                position: 0.,
+                color: [0.; 4],
+            },
+            GradientStop {
+                position: 1.,
+                color: [1.; 4],
+            },
+        ])
+        .unwrap();
+    let ramp = d
+        .create_linear_gradient_brush([0.; 2], [8., 0.], &stops)
+        .unwrap();
+    let mut params = LayerParameters {
+        bounds: [0., 0., 8., 8.],
+        mask_antialias: Antialias::Aliased,
+        geometry: None,
+        opacity: 0.5,
+        mask_transform: Matrix::IDENTITY,
+        opacity_brush: Some(ramp.clone()),
+    };
+    c.begin_draw();
+    c.set_transform(Matrix::translation([1., 2.]));
+    c.push_layer_with(&params, None);
+    ramp.set_opacity(0.);
+    c.set_transform(Matrix::IDENTITY);
+    c.clear([1.; 4]);
+    c.pop_layer();
+    c.end_draw(&mut gpu).unwrap();
+    let frame = &gpu.frames[0];
+    let mask = &frame.spans[1];
+    assert_eq!(mask.composite, PrimitiveBlend::DestinationIn);
+    assert_eq!(mask.target.id(), frame.spans[0].target.id());
+    assert_eq!(
+        frame.spans[2].source.as_ref().unwrap().id(),
+        mask.target.id()
+    );
+    assert_eq!(frame.quads[2].color, [1.; 4]);
+    assert_eq!(frame.quads[2].source, [1., 2., 9., 2.]);
+    assert_eq!(frame.quads[3].color, [0.5; 4]);
+    params.opacity_brush = Some(
+        d.create_image_brush(
+            None,
+            ImageBrushProperties {
+                source: params.bounds,
+                extend: [0; 2],
+                interpolation: 0,
+            },
+        )
+        .unwrap(),
+    );
+    let list = Rc::new(d.create_command_list());
+    c.set_command_target(&list).unwrap();
+    c.begin_draw();
+    c.set_tags([19, 3]);
+    c.push_layer_with(&params, None);
+    assert_eq!(
+        c.end_draw(&mut gpu),
+        Err(DrawError {
+            error: Error::UNSUPPORTED,
+            tags: [19, 3]
+        })
+    );
+    list.close().unwrap();
 }

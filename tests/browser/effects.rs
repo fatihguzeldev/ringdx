@@ -298,6 +298,85 @@ impl Probe {
                 )));
             }
         }
+        // A clipped L-shaped group uses a black opacity ramp, so only the
+        // alpha channel of the brush can account for red in the output.
+        let mask = factory.create_path_geometry();
+        let mut path = mask.open().map_err(js)?;
+        path.begin_figure([3., 3.], true);
+        for p in [[13., 3.], [13., 7.], [9., 7.], [9., 11.], [3., 11.]] {
+            path.add_line(p);
+        }
+        path.end_figure(true);
+        path.close().map_err(js)?;
+        let stops = d
+            .create_gradient_stops(&[
+                d2::GradientStop {
+                    position: 0.,
+                    color: [0.; 4],
+                },
+                d2::GradientStop {
+                    position: 1.,
+                    color: [0., 0., 0., 1.],
+                },
+            ])
+            .map_err(js)?;
+        let ramp = d
+            .create_linear_gradient_brush([0.; 2], [16., 0.], &stops)
+            .map_err(js)?;
+        let list = std::rc::Rc::new(d.create_command_list());
+        target.set_command_target(&list).map_err(js)?;
+        target.begin_draw();
+        target.set_transform(d2::Matrix::translation([1., 2.]));
+        target.push_layer_with(
+            &d2::LayerParameters {
+                bounds: [0., 0., 16., 16.],
+                mask_transform: d2::Matrix::IDENTITY,
+                mask_antialias: d2::Antialias::Aliased,
+                geometry: Some(mask),
+                opacity: 0.5,
+                opacity_brush: Some(ramp.clone()),
+            },
+            None,
+        );
+        target.set_transform(d2::Matrix::IDENTITY);
+        target.clear([0., 1., 0., 1.]);
+        target.clear([1., 0., 0., 1.]);
+        target.set_primitive_blend(d2::PrimitiveBlend::Copy);
+        target.pop_layer();
+        target.end_draw(renderer).map_err(js)?;
+        list.close().map_err(js)?;
+        ramp.set_opacity(0.);
+        target.set_target(Some(&output));
+        target.set_primitive_blend(d2::PrimitiveBlend::SourceOver);
+        target.begin_draw();
+        target.clear([0., 0., 1., 1.]);
+        target.draw_command_list(&list);
+        target.end_draw(renderer).map_err(js)?;
+        staging
+            .copy_from_bitmap(renderer, [0, 0], &output, [0, 0, 16, 16])
+            .map_err(js)?;
+        let mapped = staging.map_read(renderer).await.map_err(js)?;
+        let pixels = mapped.read(<[u8]>::to_vec).map_err(js)?;
+        mapped.unmap();
+        for (i, rgba) in pixels.chunks_exact(4).enumerate() {
+            let (x, y) = (i % 16, i / 16);
+            let red = if (4..14).contains(&x) && (5..13).contains(&y) && (x < 10 || y < 9) {
+                ((x as f32 - 0.5) / 16. * 127.5).round() as u8
+            } else {
+                0
+            };
+            // COPY inside the group must not disturb the hole or surroundings.
+            let expected = if red == 0 {
+                [0, 0, 255, 255]
+            } else {
+                [red, 0, 0, red]
+            };
+            if rgba.iter().zip(expected).any(|(a, b)| a.abs_diff(b) > 1) {
+                return Err(js(format!(
+                    "layer pixel {x},{y} expected {expected:?}, got {rgba:?}"
+                )));
+            }
+        }
         Ok(())
     }
 }

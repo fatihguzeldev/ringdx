@@ -29,7 +29,8 @@ async fn render_pass_case(renderer: &mut Renderer, split: bool) -> Result<(), Js
     for y in 0..4 {
         for x in 0..4 {
             let center = (1..=2).contains(&x) && (1..=2).contains(&y);
-            let expected = if center != split {
+            let copied = !split && y == 0 && matches!(x, 0 | 3);
+            let expected = if copied || center != split {
                 [255, 0, 0, 255]
             } else {
                 [0, 255, 0, 255]
@@ -139,21 +140,61 @@ async fn record_pass(
     call!(list, 69, &[]);
     h.host.words(416, &[0; 8]);
 
-    let dest = if split {
+    h.host.words(520, &[1, 0, 0, 0, 28, 4, 4, 1, 256]);
+    if split {
         let output = record_local_swap(renderer, p, h, device, list, dest).await?;
         h.host.words(464, &[u32::MAX, 8, 0x800]);
         call!(list, 26, &[1, 448]);
-        output
+        h.host.memory[512..520].copy_from_slice(&result.to_le_bytes());
+        h.host.memory[560..568].copy_from_slice(&output.to_le_bytes());
+        call!(list, 16, &[512, 0, 0, 0, 560, 0]);
     } else {
-        barrier!([0x400, 0x200, 0x1000, 0x800, 10, 7]);
-        dest
-    };
-    h.host.memory[512..520].copy_from_slice(&result.to_le_bytes());
-    h.host.words(520, &[1, 0, 0, 0, 28, 4, 4, 1, 256]);
-    h.host.memory[560..568].copy_from_slice(&dest.to_le_bytes());
-    call!(list, 16, &[512, 0, 0, 0, 560, 0]);
+        barrier!([0x400, 0x200, 0x1000, 0xc00, 10, 0]);
+        h.host.memory[560..568].copy_from_slice(&dest.to_le_bytes());
+        h.host.words(768, &[1, 1, 0, 2, 2, 1]);
+        call!(list, 16, &[560, 0, 0, 0, 560, 768]);
+        barrier!([0x200, 0x200, 0xc00, 0x800, 0, 7]);
+        record_buffer_self_copy(renderer, p, h, device, list, result).await?;
+    }
     call!(list, 9, &[]);
     Ok((queue, result))
+}
+
+// The texture copy put a center pixel in the top-left corner. Copy its bytes
+// into the top-right corner of an intermediate buffer, all before Map.
+async fn record_buffer_self_copy(
+    renderer: &mut Renderer,
+    p: &mut ringdx::direct3d11::abi::Process,
+    h: &mut mapped_guest::Guest,
+    device: u64,
+    list: u64,
+    result: u64,
+) -> Result<(), JsValue> {
+    use ringdx::direct3d11::abi::Interface;
+    macro_rules! call {
+        ($obj:expr,$slot:expr,$args:expr) => {
+            p.invoke(h, renderer, $obj, $slot, $args)
+                .await
+                .map_err(stage(concat!("self copy line ", line!())))?
+        };
+    }
+    h.host
+        .words(192, &[1, 0, 0, 0, 1024, 0, 1, 0x10001, 0, 1, 0, 1, 0]);
+    h.host.memory[80..96].copy_from_slice(&Interface::Resource12.iid());
+    call!(device, 27, &[160, 0, 192, 0, 0, 80, 64]);
+    let buffer = h.host.pointer(64).map_err(js)?;
+    h.host.memory[512..520].copy_from_slice(&buffer.to_le_bytes());
+    call!(list, 16, &[512, 0, 0, 0, 560, 0]);
+    h.host.words(680, &[2, 1, 704, 0]);
+    h.host.words(704, &[0x200, 0x200, 0x400, 0xc00]);
+    h.host.memory[720..728].copy_from_slice(&buffer.to_le_bytes());
+    h.host.words(728, &[0, 0, 1024, 0]);
+    call!(list, 80, &[1, 680]);
+    call!(list, 15, &[buffer, 12, buffer, 0, 4]);
+    h.host.words(712, &[0xc00, 0x800]);
+    call!(list, 80, &[1, 680]);
+    call!(list, 15, &[result, 0, buffer, 0, 1024]);
+    Ok(())
 }
 
 // Keep the two logical surfaces local to adjacent passes. The GPU reads

@@ -126,6 +126,42 @@ impl Body {
         Ok([token, self.vector(&coords[..n], sample)?])
     }
 
+    // DXBC encodes signed four-bit texel offsets in an extended opcode.
+    // Array slices, sample indices and mip levels are never offset axes.
+    fn texture_instruction(
+        &mut self,
+        opcode: u32,
+        operands: &[u32],
+        args: &[Value],
+        srv: Option<TextureDimension>,
+        offsets: [Value; 3],
+    ) -> Result<()> {
+        use TextureDimension::*;
+        let axes = match srv {
+            Some(D1 | D1Array) => 1,
+            Some(D2 | D2Array | D2Ms | D2MsArray) => 2,
+            Some(D3) => 3,
+            Some(Cube | CubeArray) | None => 0,
+        };
+        let mut extension = 0;
+        for (axis, value) in offsets.into_iter().enumerate() {
+            match value {
+                Value::Undef | Value::Constant(0, false) => {}
+                Value::Constant(n, false) if axis < axes && (-8..=7).contains(&(n as i32)) => {
+                    extension |= (n & 15) << (9 + axis * 4);
+                }
+                _ => return Err(ShaderError::unsupported(self.at, "DXIL texture offset")),
+            }
+        }
+        if extension == 0 {
+            return self.instruction(opcode, operands, args);
+        }
+        self.emit(opcode | 0x8000_0000, args, |words| {
+            words.push(extension | 1);
+            words.extend_from_slice(operands);
+        })
+    }
+
     fn feedback(&mut self, operands: &mut Vec<u32>, enabled: bool) -> Result<Option<u32>> {
         if !enabled {
             return Ok(None);
@@ -382,9 +418,9 @@ impl Body {
                     v,
                     z,
                     w,
-                    Undef | Constant(0, false),
-                    Undef | Constant(0, false),
-                    Undef | Constant(0, false),
+                    ox,
+                    oy,
+                    oz,
                     lod,
                 ],
             ) => {
@@ -399,14 +435,15 @@ impl Body {
                     }
                     _ => return Err(bad()),
                 };
-                let coords = self.texture_coords(self.texture(0, index)?, &[u, v, z, w], true)?;
+                let dim = self.texture(0, index)?;
+                let coords = self.texture_coords(dim, &[u, v, z, w], true)?;
                 let dst = self.temp()?;
                 let mut operands = vec![0x0010_00f2, dst];
                 let status = self.feedback(&mut operands, feedback)?;
                 operands.extend(coords);
                 index.emit(&mut operands, 0x0020_7e46);
                 s.emit(&mut operands, 0x0020_6000);
-                self.instruction(opcode, &operands, level)?;
+                self.texture_instruction(opcode, &operands, level, Some(dim), [ox, oy, oz])?;
                 Vector {
                     status,
                     index: dst,
@@ -445,9 +482,9 @@ impl Body {
                     x,
                     y,
                     layer,
-                    Undef | Constant(0, false),
-                    Undef | Constant(0, false),
-                    Undef | Constant(0, false),
+                    ox,
+                    oy,
+                    oz,
                 ],
             ) => {
                 let zero = Constant(0, false);
@@ -483,7 +520,13 @@ impl Body {
                     (_, 46) => 224,
                     _ => 225,
                 };
-                self.instruction(opcode, &operands, sample)?;
+                self.texture_instruction(
+                    opcode,
+                    &operands,
+                    sample,
+                    (class == 0).then_some(dim),
+                    [ox, oy, oz],
+                )?;
                 Vector {
                     status,
                     index: dst,

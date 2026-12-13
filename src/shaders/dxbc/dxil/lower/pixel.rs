@@ -3,6 +3,39 @@ use super::{Body, Result, Value, invalid};
 impl Body {
     pub(super) fn pixel(&mut self, op: u32, name: &str, args: &[Value]) -> Result<Value> {
         let at = self.at;
+        match (op, name, args) {
+            (76, "renderTargetGetSamplePosition", &[sample]) if !sample.float(at)? => {
+                let index = self.temp()?;
+                self.instruction(110, &[0x0010_0032, index, 0x0000_ee46], args)?;
+                return Ok(Value::Vector {
+                    index,
+                    status: None,
+                    mask: 3,
+                    float: true,
+                });
+            }
+            (77, "renderTargetGetSampleCount", []) => {
+                let index = self.temp()?;
+                self.instruction(111 | 0x800, &[0x0010_0012, index, 0x0000_e006], &[])?;
+                return Ok(Self::result(index, false));
+            }
+            (90, "sampleIndex.i32", []) => {
+                let (_, index) = self.sig.sample_index.ok_or_else(|| invalid(at))?;
+                return Ok(Value::Scalar {
+                    file: 1,
+                    index,
+                    lane: 0,
+                    float: false,
+                });
+            }
+            (91, "coverage.i32", []) => {
+                self.coverage = true;
+                let index = self.temp()?;
+                self.instruction(54, &[0x0010_0012, index, 0x0002_3001], &[])?;
+                return Ok(Self::result(index, false));
+            }
+            _ => {}
+        }
         if let (83..=86, "unary.f32", &[value]) = (op, name, args)
             && value.float(at)?
         {

@@ -60,14 +60,16 @@ impl Signature {
                 md.number(first)?,
                 md.number(col)?,
             );
-            // Geometry primitive IDs and mesh cull bits have no register.
+            // Some system values have no register in the DXIL signature.
             let col = if first == u32::MAX
                 && col == 255
                 && rows == 1
                 && cols == 1
                 && slots.first().is_some_and(|s| {
-                    s.system_value == SystemValue::PrimitiveId
-                        || s.semantic.eq_ignore_ascii_case("SV_CullPrimitive")
+                    matches!(
+                        s.system_value,
+                        SystemValue::PrimitiveId | SystemValue::SampleIndex
+                    ) || s.semantic.eq_ignore_ascii_case("SV_CullPrimitive")
                 }) {
                 0
             } else {

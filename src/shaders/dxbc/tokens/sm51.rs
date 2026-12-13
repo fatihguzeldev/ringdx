@@ -282,10 +282,10 @@ impl RegisterLink {
             return Err(ShaderError::unsupported(0, "no tokenized DXBC program"));
         };
         if tag == b"DXIL" {
-            let words = super::super::dxil::translate(&parts, chunk)?;
-            let (lowered, registers) = lower_linked(&words, chunk.offset, &mut link)?;
+            let program = super::super::dxil::translate(&parts, chunk)?;
+            let (lowered, registers) = lower_linked(&program.words, chunk.offset, &mut link)?;
             return Ok((
-                Cow::Owned(parts.with_specialized_program(bytes, &lowered)?),
+                Cow::Owned(parts.with_program_and_sample(bytes, &lowered, program.sample_index)?),
                 registers,
             ));
         }

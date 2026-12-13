@@ -222,6 +222,15 @@ impl<'a> Parts<'a> {
         bytes: &[u8],
         program: &[u32],
     ) -> Result<Vec<u8>, ShaderError> {
+        self.with_program_and_sample(bytes, program, None)
+    }
+
+    pub(super) fn with_program_and_sample(
+        &self,
+        bytes: &[u8],
+        program: &[u32],
+        sample: Option<(usize, u32)>,
+    ) -> Result<Vec<u8>, ShaderError> {
         let count = self.interfaces.is_some() as usize;
         let container = Chunk { bytes, offset: 0 };
         let parts = container.word(28)? as usize;
@@ -247,6 +256,18 @@ impl<'a> Parts<'a> {
             } else {
                 let end = start + 8 + container.word(start + 4)? as usize;
                 output.extend_from_slice(&bytes[start + 4..end]);
+                // DXIL addresses SV_SampleIndex by intrinsic. The lowered SHEX
+                // input declaration and its ISG1 row must agree on a register.
+                if tag == b"ISG1"
+                    && let Some((row, register)) = sample
+                {
+                    let entries = container.word(start + 12)? as usize;
+                    let field = offset + 8 + entries + row * 32 + 20;
+                    output
+                        .get_mut(field..field + 4)
+                        .ok_or_else(|| ShaderError::invalid(start, "DXIL sample index row"))?
+                        .copy_from_slice(&register.to_le_bytes());
+                }
             }
         }
         if output.len() > MAX_CONTAINER_BYTES {
@@ -277,6 +298,13 @@ impl<'a> Parts<'a> {
         let (input, tag) = self
             .input
             .ok_or_else(|| ShaderError::invalid(0, "missing DXBC input signature"))?;
+        if tag == b"ISG1"
+            && let Some((program, b"DXIL")) = self.program
+            && program.word(0)? >> 16 == 0
+        {
+            let [entries, ..] = signatures(input, tag, SignatureKind::DxilPixel)?;
+            return Ok(entries);
+        }
         signature(input, tag)
     }
 
@@ -307,6 +335,7 @@ fn signature(part: Chunk<'_>, tag: &[u8]) -> Result<Vec<Input>, ShaderError> {
 }
 
 enum SignatureKind {
+    DxilPixel,
     Stage,
     Geometry,
     MeshPrimitives,
@@ -436,6 +465,13 @@ fn signatures(
             | SystemValue::DepthGreaterEqual
             | SystemValue::DepthLessEqual
             | SystemValue::StencilRef => tag.starts_with(b"OS") && location == u32::MAX,
+            SystemValue::SampleIndex if matches!(kind, SignatureKind::DxilPixel) => {
+                location == u32::MAX
+                    && mask == 1
+                    && component_type == ComponentType::Uint
+                    && semantic_index == 0
+                    && semantic.eq_ignore_ascii_case("SV_SampleIndex")
+            }
             SystemValue::Coverage => location == u32::MAX,
             SystemValue::InnerCoverage => tag.starts_with(b"IS") && location == u32::MAX,
             SystemValue::PrimitiveId | SystemValue::GeometryInstanceId => {

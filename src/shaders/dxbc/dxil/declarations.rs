@@ -1,6 +1,8 @@
 use super::signature::{Signature, declare_register};
 use super::{Result, ShaderError, Value, metadata::Metadata};
-use crate::shaders::dxbc::{GeometryInput, TessellationDomain, TextureDimension, container::Parts};
+use crate::shaders::dxbc::{
+    GeometryInput, SystemValue, TessellationDomain, TextureDimension, container::Parts,
+};
 
 #[derive(Clone, Copy, Debug)]
 pub(super) struct FeedbackMap {
@@ -22,6 +24,7 @@ pub(super) struct Signatures {
     pub amplification: Option<super::lower::mesh::Fanout>,
     pub hull: Option<Hull>,
     pub stage: u32,
+    pub sample_index: Option<(usize, u32)>,
     pub width: Option<u32>,
     pub output_points: Option<u32>,
     pub domain: Option<TessellationDomain>,
@@ -248,6 +251,7 @@ pub(super) fn declarations(
         None
     };
     let mut threads = 0;
+    let mut sample_index = None;
     let (input, output, patch) = if stage == 5 {
         if !input.is_empty() || !output.is_empty() || signature != 0 {
             return Err(invalid());
@@ -280,6 +284,21 @@ pub(super) fn declarations(
         let input = Signature::declare(md, ins, &input, at, |slot, mode| {
             if stage == 2 && slot.location == u32::MAX {
                 return Ok(());
+            }
+            if stage == 0 && slot.system_value == SystemValue::SampleIndex {
+                if mode != 1 || slot.location != u32::MAX {
+                    return Err(invalid());
+                }
+                let row = input.iter().position(|i| i == slot).ok_or_else(invalid)?;
+                let location = (0..32)
+                    .find(|&reg| input.iter().all(|i| i.location != reg))
+                    .ok_or_else(|| {
+                        ShaderError::unsupported(at, "DXIL sample input register limit")
+                    })?;
+                sample_index = Some((row, location));
+                let mut assigned = slot.clone();
+                assigned.location = location;
+                return declare_register(io, &assigned, 98 | mode << 11, 1, None, None, at);
             }
             let code = if stage == 0 {
                 if mode > 7 {
@@ -419,6 +438,7 @@ pub(super) fn declarations(
         }
     }
     Ok(Signatures {
+        sample_index,
         output_points,
         hull,
         stage,

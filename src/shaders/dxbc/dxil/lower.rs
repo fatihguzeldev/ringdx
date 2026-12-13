@@ -30,6 +30,7 @@ struct Body {
     buffer_masks: Vec<u8>,
     thread_mask: [u32; 4],
     geometry_ids: [bool; 2],
+    coverage: bool,
     waves: Option<Vec<wave::Call>>,
     wave_address: Option<Value>,
     group_bounds: std::collections::BTreeMap<u32, mesh::Bound>,
@@ -380,7 +381,7 @@ impl Body {
                     Handle { class, index }
                 }
             }
-            (83..=89, _, _) if self.sig.stage == 0 => self.pixel(op, name, args)?,
+            (76 | 77 | 83..=91, _, _) if self.sig.stage == 0 => self.pixel(op, name, args)?,
             (82, "discard", &[condition]) if self.sig.stage == 0 => {
                 self.instruction(13 | 1 << 18, &[], &[condition.mask(at)?])?;
                 return Ok(None);
@@ -924,12 +925,13 @@ pub(super) fn program(
     profile: super::Profile,
     records: &[Record],
     at: usize,
-) -> Result<Vec<u32>> {
+) -> Result<super::Program> {
     let count = if profile.stage == 3 { 2 } else { 1 };
     let first = Values::parse(records, at, 0, count)?;
     let md = Metadata::new(records, &first.values, at)?;
     let mut words = vec![profile.stage << 16 | 0x51, 0];
     let mut sig = declarations::declarations(&mut words, parts, &md, profile, at)?;
+    let sample_index = sig.sample_index;
     if let Some(hull) = sig.hull.take() {
         let second = Values::parse(records, at, 1, count)?;
         let (control, patch) = if hull.entry == 0 {
@@ -945,7 +947,10 @@ pub(super) fn program(
         function(&mut words, sig, first, records, 0, false, at)?;
     }
     words[1] = words.len() as u32;
-    Ok(words)
+    Ok(super::Program {
+        words,
+        sample_index,
+    })
 }
 
 fn function(
@@ -965,6 +970,7 @@ fn function(
         buffer_masks: Vec::new(),
         thread_mask: [0; 4],
         geometry_ids: [false; 2],
+        coverage: false,
         waves: None,
         wave_address: None,
         group_bounds: Default::default(),
@@ -1005,6 +1011,9 @@ fn function(
             let file = [32, 33, 34, 36][i];
             words.extend([0x0200_005f, (file << 12) | mask | 2]);
         }
+    }
+    if body.coverage {
+        words.extend([0x0200_005f, 0x0002_3001]);
     }
     for (used, file) in body.geometry_ids.into_iter().zip([11, 37]) {
         if used {

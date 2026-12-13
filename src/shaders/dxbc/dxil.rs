@@ -9,7 +9,13 @@ mod signature;
 mod values;
 use values::Value;
 
-pub(super) fn translate(parts: &super::container::Parts<'_>, chunk: Chunk<'_>) -> Result<Vec<u32>> {
+#[derive(Debug)]
+pub(super) struct Program {
+    pub words: Vec<u32>,
+    pub sample_index: Option<(usize, u32)>,
+}
+
+pub(super) fn translate(parts: &super::container::Parts<'_>, chunk: Chunk<'_>) -> Result<Program> {
     let (stage, records) = decode(chunk)?;
     if stage.stage > 5 {
         return Err(ShaderError::unsupported(
@@ -210,6 +216,28 @@ mod tests {
             }
             assert_eq!(found, [expected]);
         }
+    }
+
+    #[test]
+    fn raster_queries_preserve_sample_frequency_and_coverage() {
+        use crate::shaders::{
+            ShaderStage,
+            dxbc::{Pipeline, Shader, registers},
+        };
+        let (tokens, _) = registers(fixture!("raster.ps")).unwrap();
+        let pixel = Shader::parse(&tokens, ShaderStage::Pixel).unwrap();
+        assert!(pixel.sample_frequency());
+        let (tokens, _) = registers(fixture!("passthrough.vs")).unwrap();
+        let vertex = Shader::parse(&tokens, ShaderStage::Vertex).unwrap();
+        let pipeline = Pipeline::link(&vertex, &pixel).unwrap();
+        assert!(pipeline.reads_coverage());
+        assert!(pipeline.source().contains("@builtin(sample_index)"));
+        assert!(
+            pipeline
+                .source()
+                .contains("dx_sample_position(dx_load_alpha[")
+        );
+        validate(pipeline.source());
     }
 
     #[test]

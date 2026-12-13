@@ -142,6 +142,13 @@ impl Device {
     ) -> Result<GraphicsPipeline> {
         self.check_live()?;
         let mut link = dxbc::RegisterLink::default();
+        link.reserve_legacy([
+            shaders.vertex,
+            shaders.pixel,
+            shaders.geometry,
+            shaders.hull,
+            shaders.domain,
+        ])?;
         let range = |_, _, _| dxbc::BindingRange {
             visibility: 0,
             table_end: Some(u32::MAX),

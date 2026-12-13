@@ -1,5 +1,6 @@
 //! SM5.1 IDs name a range, not a register. Allocate compact backend slots
 //! independently per stage/file and retain the native location for PSO linking.
+mod legacy;
 use super::{
     CUSTOM_DATA, MAX_CONSTANT_SLOTS, MAX_INSTRUCTIONS, ShaderError, instruction_length,
     raw::{extended_end, operand_end},
@@ -43,6 +44,14 @@ impl File {
 pub(crate) struct Registers([Vec<(u32, u32)>; 4]);
 
 impl Registers {
+    fn set(&mut self, file: File, slot: u32, index: u32, space: u32) {
+        let slots = &mut self.0[file as usize];
+        if slot as usize >= slots.len() {
+            slots.resize(slot as usize + 1, (0, 0));
+        }
+        slots[slot as usize] = (index, space);
+    }
+
     pub(crate) fn location(&self, file: File, slot: u32) -> (u32, u32) {
         self.0[file as usize]
             .get(slot as usize)
@@ -54,7 +63,11 @@ impl Registers {
 /// One physical UAV register namespace is shared by all linked stages.
 /// The same register in a stage-specific root range has distinct storage.
 #[derive(Default)]
-pub(crate) struct RegisterLink(BTreeMap<(u32, u32, u32), u32>);
+pub(crate) struct RegisterLink {
+    uavs: BTreeMap<(u32, u32, u32), u32>,
+    occupied: u64,
+    fixed_legacy: bool,
+}
 
 pub(crate) struct BindingRange {
     pub visibility: u32,
@@ -118,29 +131,56 @@ impl Range<'_> {
         let slots = &mut registers.0[self.file as usize];
         let slot = if self.file == File::Uav {
             let visibility = (link.lookup)(self.file, self.space, index).visibility;
-            let uavs = &mut link.shared.0;
-            let next = uavs.len() as u32;
-            *uavs.entry((self.space, index, visibility)).or_insert(next)
+            link.shared.uav(index, self.space, visibility, false, at)?
         } else {
             slots.len() as u32
         };
         if slot as usize >= self.file.limit() {
             return Err(ShaderError::unsupported(at, "DXBC register file capacity"));
         }
-        if slot as usize >= slots.len() {
-            slots.resize(slot as usize + 1, (0, 0));
-        }
-        slots[slot as usize] = (index, self.space);
+        registers.set(self.file, slot, index, self.space);
         self.used.insert(index, slot);
         Ok(slot)
     }
 }
 
 pub(crate) fn registers(bytes: &[u8]) -> Result<(Cow<'_, [u8]>, Registers), ShaderError> {
-    RegisterLink::default().shader(bytes, &standalone)
+    RegisterLink {
+        fixed_legacy: true,
+        ..Default::default()
+    }
+    .shader(bytes, &standalone)
 }
 
 impl RegisterLink {
+    fn uav(
+        &mut self,
+        register: u32,
+        space: u32,
+        visibility: u32,
+        fixed: bool,
+        at: usize,
+    ) -> Result<u32, ShaderError> {
+        let key = (space, register, visibility);
+        if let Some(&slot) = self.uavs.get(&key) {
+            return Ok(slot);
+        }
+        let slot = if fixed && self.occupied & (1u64 << register) == 0 {
+            register
+        } else {
+            self.occupied.trailing_ones()
+        };
+        if slot as usize >= UAV_SLOTS {
+            return Err(ShaderError::unsupported(
+                at,
+                "combined UAV register file capacity",
+            ));
+        }
+        self.occupied |= 1u64 << slot;
+        self.uavs.insert(key, slot);
+        Ok(slot)
+    }
+
     pub(crate) fn shader<'a>(
         &mut self,
         bytes: &'a [u8],
@@ -166,6 +206,9 @@ impl RegisterLink {
             ));
         }
         let version = chunk.word(0)?;
+        if version & 0xffff == 0x50 && !link.shared.fixed_legacy {
+            return legacy::remap(chunk, &parts, bytes, &mut link);
+        }
         if version & 0xffff != 0x51 {
             return Ok((Cow::Borrowed(bytes), Registers::default()));
         }

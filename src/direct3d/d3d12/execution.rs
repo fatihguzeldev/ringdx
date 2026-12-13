@@ -36,9 +36,13 @@ impl Group {
         streams
             .try_reserve_exact(lists.len())
             .map_err(|_| Error::OUT_OF_MEMORY)?;
+        let mut pass_history = Default::default();
         for list in lists {
             let stream = list.stream(device.dxgi_device(), kind)?;
-            if !stream.edges.follows(streams.last().map(|s| &s.edges)) {
+            if !stream
+                .edges
+                .follows(streams.last().map(|s| &s.edges), &mut pass_history)
+            {
                 return Err(Error::INVALID_ARGUMENT);
             }
             streams.push(stream);

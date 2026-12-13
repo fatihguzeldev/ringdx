@@ -5,7 +5,9 @@ use super::super::{IndirectOperation, commands::Resource, queries::Operation};
 use super::*;
 use crate::graphics::modern::{DepthReadOnly, TextureAspect};
 
+mod history;
 mod split;
+use history::History;
 pub(crate) use split::Local;
 use split::Locals;
 pub(in crate::direct3d::d3d12) use split::{Edges, state_only};
@@ -89,18 +91,19 @@ impl Pending {
 struct Plan {
     begin: Vec<Command>,
     incoming: Locals,
+    history: History,
     end: Pending,
 }
 
 impl Plan {
     fn add(&mut self, view: &Attachment, aspect: TextureAspect, access: Access) -> Result<bool> {
-        let active = !matches!(access.begin, Begin::NoAccess);
-        if !active || matches!(access.end, End::NoAccess) {
-            return if !active && matches!(access.end, End::NoAccess) {
-                Ok(false)
-            } else {
-                Err(Error::INVALID_ARGUMENT)
-            };
+        let absent = aspect == TextureAspect::Stencil && !view.image().format().has_stencil();
+        if !absent {
+            self.history.add(view, aspect, &access);
+        }
+        let inactive = matches!(access.begin, Begin::NoAccess);
+        if inactive && matches!(access.end, End::NoAccess) {
+            return Ok(false);
         }
         let bit = match aspect {
             TextureAspect::Depth => 1,
@@ -108,7 +111,7 @@ impl Plan {
             TextureAspect::Color => 0,
         };
         let read_only = view.read_only.bits() & bit != 0;
-        if aspect == TextureAspect::Stencil && !view.image().format().has_stencil()
+        if absent
             || read_only
                 && (matches!(access.begin, Begin::Clear(..) | Begin::Discard)
                     || matches!(access.end, End::Discard))
@@ -123,14 +126,17 @@ impl Plan {
             self.end.outgoing.add(view, aspect, local)?;
             self.end.local_compute = true;
         }
+        if inactive && matches!(access.end, End::Preserve) {
+            return Ok(false);
+        }
         let raster = match access.begin {
-            Begin::Local(Local::Uav(_)) => false,
+            Begin::NoAccess | Begin::Local(Local::Uav(_)) => false,
             Begin::Local(Local::Srv(_)) => read_only,
             _ => true,
         };
         let state = if matches!(access.begin, Begin::Local(Local::Uav(_))) {
             S::UNORDERED_ACCESS
-        } else if !raster {
+        } else if !raster && !inactive {
             S::PIXEL_SHADER_RESOURCE
         } else if bit == 0 {
             S::RENDER_TARGET
@@ -153,7 +159,7 @@ impl Plan {
         let mut use_plane = |target: Resource, clear: Option<Command>| {
             if let Some(op) = clear {
                 self.begin.push(op);
-            } else {
+            } else if !inactive {
                 self.begin.push(Command::Access(
                     target.clone(),
                     state,
@@ -262,7 +268,7 @@ impl CommandList {
         };
         let local = plan.incoming.active() || plan.end.outgoing.active();
         let attachments = self.attachment_command(bound, depth, flags & 1 == 0 && !local)?;
-        self.edges.begin(resuming, plan.incoming)?;
+        self.edges.begin(resuming, plan.incoming, plan.history)?;
         self.record(Ok(attachments));
         for action in plan.begin {
             self.record(Ok(action));

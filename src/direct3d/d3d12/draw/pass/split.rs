@@ -54,19 +54,26 @@ impl Locals {
 #[derive(Default)]
 pub(in crate::direct3d::d3d12) struct Edges {
     resume: bool,
+    history: History,
     incoming: Locals,
     pub(super) suspend: bool,
     pub(super) outgoing: Locals,
 }
 
 impl Edges {
-    pub(super) fn begin(&mut self, resuming: bool, incoming: Locals) -> Result<()> {
+    pub(super) fn begin(
+        &mut self,
+        resuming: bool,
+        incoming: Locals,
+        history: History,
+    ) -> Result<()> {
         if resuming {
             self.resume = true;
             self.incoming = incoming;
         } else if incoming != self.outgoing {
             return Err(Error::INVALID_ARGUMENT);
         }
+        self.history.append(&history);
         self.outgoing = Locals::default();
         Ok(())
     }
@@ -79,11 +86,36 @@ impl Edges {
         self.suspend || self.outgoing.active()
     }
 
-    pub(in crate::direct3d::d3d12) fn follows(&self, previous: Option<&Self>) -> bool {
-        match previous.filter(|p| p.suspend) {
-            Some(p) => self.resume && self.incoming == p.outgoing,
-            None => !self.resume,
+    pub(in crate::direct3d::d3d12) fn finish(&mut self) -> bool {
+        if self.suspend {
+            return true;
         }
+        if self.outgoing.active() || !self.history.finished() {
+            return false;
+        }
+        if !self.resume {
+            self.history = History::default();
+        }
+        true
+    }
+
+    pub(in crate::direct3d::d3d12) fn follows(
+        &self,
+        previous: Option<&Self>,
+        chain: &mut History,
+    ) -> bool {
+        if self.resume != previous.is_some_and(Self::suspended)
+            || self.resume && previous.is_none_or(|p| self.incoming != p.outgoing)
+        {
+            return false;
+        }
+        if self.suspend || self.resume {
+            chain.append(&self.history);
+            if !self.suspend {
+                return std::mem::take(chain).finished();
+            }
+        }
+        true
     }
 }
 

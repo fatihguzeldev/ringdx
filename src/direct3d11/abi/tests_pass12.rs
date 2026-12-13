@@ -221,7 +221,7 @@ fn render_pass_scope_errors_never_reach_submission() {
             f.words(
                 320 + f.width,
                 &[
-                    if case == 8 { 3 } else { 2 },
+                    if case == 8 { 7 } else { 2 },
                     28,
                     0,
                     0,
@@ -533,6 +533,55 @@ fn unmatched_local_passes_never_publish_the_first_clear() {
             };
             assert_eq!(result, Err(Error::INVALID_ARGUMENT));
             assert!(f.gpu.colors.is_empty());
+        }
+    }
+}
+
+#[test]
+fn no_access_can_bridge_passes_but_used_planes_must_leave_it_before_chain_end() {
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        for (split, restore) in [(false, false), (false, true), (true, false), (true, true)] {
+            let mut f = Fixture::new(width);
+            let target = f.texture(28, 1, 1, 4);
+            let rtv = f.descriptor(target, 2);
+            let desc = f.ptr(320, rtv);
+            let n = f.width;
+            let first = f.list();
+            f.words(320 + n, &[2, 28, 0, 0, 0, 1f32.to_bits(), 1]);
+            let placeholder = 320 + if n == 4 { 60 } else { 88 };
+            f.ptr(placeholder, rtv);
+            f.words(placeholder + n, &[3, 0, 0, 0, 0, 0, 3]);
+            f.call(first, 68, &[2, desc, 0, if split { 2 } else { 0 }])
+                .unwrap();
+            f.call(first, 69, &[]).unwrap();
+            let last = if split {
+                f.call(first, 9, &[]).unwrap();
+                f.list()
+            } else {
+                first
+            };
+            f.words(320 + n, &[3, 0, 0, 0, 0, 0, 3]);
+            f.call(last, 68, &[1, desc, 0, if split { 4 } else { 0 }])
+                .unwrap();
+            f.call(last, 69, &[]).unwrap();
+            if restore {
+                f.words(320 + n + 24, &[1]);
+                f.call(last, 68, &[1, desc, 0, 0]).unwrap();
+                f.call(last, 69, &[]).unwrap();
+            }
+            let result = if split {
+                f.call(last, 9, &[]).unwrap();
+                f.execute(&[first, last])
+            } else {
+                f.submit(last)
+            };
+            if restore {
+                result.unwrap();
+                assert_eq!(f.gpu.colors.len(), 1);
+            } else {
+                assert_eq!(result, Err(Error::INVALID_ARGUMENT));
+                assert!(f.gpu.colors.is_empty());
+            }
         }
     }
 }

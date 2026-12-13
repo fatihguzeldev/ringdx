@@ -218,8 +218,8 @@ impl CommandList {
         if self.pass.take().is_some() || !self.open_queries.finished() {
             error.get_or_insert(Error::INVALID_ARGUMENT);
         }
-        let edges = std::mem::take(&mut self.edges);
-        if edges.waiting() && !edges.suspended() {
+        let mut edges = std::mem::take(&mut self.edges);
+        if !edges.finish() {
             error.get_or_insert(Error::INVALID_ARGUMENT);
         }
         if let Some(error) = *error {

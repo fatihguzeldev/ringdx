@@ -83,6 +83,8 @@ interfaces! {
     WriteFontFace3 = ("IDWriteFontFace3", 0xd37d7598_09be_4222_a236_2081341cc1f2, 49, WriteFontFace2),
     WriteFontFaceReference1 = ("IDWriteFontFaceReference1", 0xc081fe77_2fd1_41ac_a5a3_34983c4ba61a, 20, WriteFontFaceReference),
     WriteFontResource = ("IDWriteFontResource", 0x1f803a76_6871_48e8_987f_b975551c50f2, 15, Unknown),
+    WritePaintReader = ("IDWritePaintReader", 0x8128e912_3b97_42a5_ab6c_24aad3a86e54, 12, Unknown),
+    WriteFontFace7 = ("IDWriteFontFace7", 0x3945b85b_bc95_40f7_b72c_8b73bfc7e13b, 62, WriteFontFace6),
     WriteFontFace6 = ("IDWriteFontFace6", 0xc4b1fe1b_6e84_47d5_b54c_a597981b06ad, 60, WriteFontFace5),
     WriteFontFace5 = ("IDWriteFontFace5", 0x98eff3a5_b667_479a_b145_e2fa5b9fdc29, 58, WriteFontFace4),
     WriteFontFace4 = ("IDWriteFontFace4", 0x27f2a904_4eb8_441d_9678_0563f53e3e2f, 53, WriteFontFace3),

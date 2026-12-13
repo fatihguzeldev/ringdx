@@ -3362,3 +3362,6 @@ fn gradient_stop_collection1_retains_the_supplied_color_space_and_straight_stops
 
 #[path = "tests_canvas_surface.rs"]
 mod surface;
+
+#[path = "tests_canvas_paint.rs"]
+mod paint;

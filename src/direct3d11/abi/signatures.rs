@@ -488,6 +488,10 @@ impl Interface {
             Self::WriteFontFamily2 => const { &[h(4), h(2)] },
             Self::WriteFontList2 => const { &[h(2)] },
             Self::WriteFontCollection2 => const { &[h(3), h(5), u(1), h(2)] },
+            Self::WritePaintReader => {
+                const { &[h(6), h(2), h(2), h(3), h(3), h(3), h(1), h(4), h(4)] }
+            }
+            Self::WriteFontFace7 => const { &[u(2), h(4)] },
             Self::WriteFontFace6 => const { &[h(3), h(3)] },
             Self::WriteFactory5 => const { &[h(2), h(2), h(4), u(3), h(5)] },
             Self::WriteInMemoryFontFileLoader => const { &[h(6), u(1)] },

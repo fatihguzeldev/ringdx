@@ -20,6 +20,7 @@ mod geometry;
 mod gradient;
 mod layout;
 mod owned;
+mod paint;
 mod remote;
 mod sets;
 mod stroke;
@@ -157,6 +158,7 @@ pub(super) enum Canvas {
     Loader(dw::FontFile),
     Stream(dw::FontFile),
     Face(dw::FontFace),
+    PaintReader(RefCell<dw::paint::Reader>),
 }
 
 impl Canvas {
@@ -241,7 +243,8 @@ impl Canvas {
             Self::File(_) => I::WriteFontFile,
             Self::Loader(_) => I::WriteFontFileLoader,
             Self::Stream(_) => I::WriteFontFileStream,
-            Self::Face(_) => I::WriteFontFace6,
+            Self::Face(_) => I::WriteFontFace7,
+            Self::PaintReader(_) => I::WritePaintReader,
         }
     }
 }
@@ -485,6 +488,12 @@ impl Process {
                 self.file_call(host, id, value.as_ref(), slot, args)
             }
             Canvas::FontResource(resource) => self.resource_call(host, resource, slot, args),
+            Canvas::PaintReader(reader) => paint::reader_call(host, reader, slot, args),
+            Canvas::Face(face) if slot == 60 => Ok(face.paint_feature_level(args.u32(0)) as u64),
+            Canvas::Face(face) if slot == 61 => {
+                let reader = face.create_paint_reader(args.u32(0), paint::level(args.u32(1))?)?;
+                self.canvas_output(host, args[2], Canvas::PaintReader(RefCell::new(reader)))
+            }
             Canvas::Face(face) if slot >= 53 => self.face_axes_call(host, face, slot, args),
             Canvas::Face(face) if slot == 4 => self.face_files(host, face, args),
             Canvas::Face(face) if slot == 12 => self.canvas.tables.borrow(host, id, face, args),

@@ -721,13 +721,6 @@ pub(super) enum IntegerPair {
 }
 
 #[derive(Clone, Debug)]
-#[cfg_attr(
-    target_pointer_width = "64",
-    expect(
-        clippy::large_enum_variant,
-        reason = "keep DXBC operands inline to avoid a heap allocation per decoded write"
-    )
-)]
 pub(super) enum Step {
     Write(Instruction),
     SinCos {

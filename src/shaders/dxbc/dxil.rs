@@ -198,6 +198,11 @@ mod tests {
             Shader::parse_with_bindings(&tokens, ShaderStage::Pixel, BindingModel::Linked).unwrap();
         let pipeline = Pipeline::link(&vertex, &branch).unwrap();
         assert!(pipeline.source().contains("(input_coverage & ("));
+        let (tokens, _) = registers(fixture!("wave64.ps")).unwrap();
+        let wide =
+            Shader::parse_with_bindings(&tokens, ShaderStage::Pixel, BindingModel::Linked).unwrap();
+        let pipeline = Pipeline::link(&vertex, &wide).unwrap();
+        assert!(pipeline.source().contains("fn dx_wave_product("));
     }
 
     #[test]

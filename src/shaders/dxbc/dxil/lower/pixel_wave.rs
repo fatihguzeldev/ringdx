@@ -8,6 +8,7 @@ impl Body {
         let index = self.temp()?;
         let mask = match wave {
             Wave::Ballot => 15,
+            Wave::WideMul | Wave::WidePrefixMul => 3,
             _ => 1,
         };
         let at = self.at;
@@ -30,6 +31,11 @@ impl Body {
     ) -> Result<Value> {
         use Wave::*;
         let at = self.at;
+        if let Some((value, rest)) = args.split_first()
+            && value.is_wide()
+        {
+            return self.pixel_wave64(op, name, value.halves(at)?, rest, active);
+        }
         let wave = match (op, name, args) {
             (110, "waveIsFirstLane", []) => Elect,
             (111, "waveGetLaneIndex", []) => Lane,
@@ -83,5 +89,102 @@ impl Body {
             },
             _ => Self::result(index, name.ends_with("f32")),
         })
+    }
+
+    fn pixel_wave64(
+        &mut self,
+        op: u32,
+        name: &str,
+        [lo, hi]: [Value; 2],
+        rest: &[Value],
+        active: Option<Value>,
+    ) -> Result<Value> {
+        use Wave::*;
+        let at = self.at;
+        let uint = |n| Value::Constant(n, false);
+        let reduce = |body: &mut Self, wave, args: &[Value]| {
+            body.collective(wave, args, active)
+                .map(|i| Self::result(i, false))
+        };
+        match (op, name, rest) {
+            (115, "waveActiveAllEqual.i64", []) => {
+                let a = reduce(self, Equal, &[lo])?;
+                let b = reduce(self, Equal, &[hi])?;
+                self.scalar(1, &[a, b], false)
+            }
+            (117, "waveReadLaneAt.i64", [index]) if !index.float(at)? => {
+                let low = reduce(self, Read, &[lo, *index])?;
+                let high = reduce(self, Read, &[hi, *index])?;
+                self.wide([low, high])
+            }
+            (118, "waveReadLaneFirst.i64", []) | (120, "waveActiveBit.i64", [_]) => {
+                let wave = if let [kind] = rest {
+                    *[And, Or, Xor]
+                        .get(kind.number(at)? as usize)
+                        .ok_or_else(|| invalid(at))?
+                } else {
+                    First
+                };
+                let low = reduce(self, wave, &[lo])?;
+                let high = reduce(self, wave, &[hi])?;
+                self.wide([low, high])
+            }
+            (119, "waveActiveOp.i64", [kind, sign]) | (121, "wavePrefixOp.i64", [kind, sign]) => {
+                let unsigned = sign.number(at)?;
+                let kind = kind.number(at)?;
+                if unsigned > 1 || op == 121 && kind > 1 {
+                    return Err(invalid(at));
+                }
+                match kind {
+                    0 => {
+                        // Each 16-bit limb can be summed across all 128 lanes
+                        // before propagating carries into the next limb.
+                        let add = if op == 121 { PrefixAdd } else { Add };
+                        let a = self.scalar(1, &[lo, uint(65535)], false)?;
+                        let b = self.scalar(85, &[lo, uint(16)], false)?;
+                        let a = reduce(self, add, &[a])?;
+                        let b = reduce(self, add, &[b])?;
+                        let high = reduce(self, add, &[hi])?;
+                        let carry = self.scalar(85, &[a, uint(16)], false)?;
+                        let mid = self.scalar(30, &[b, carry], false)?;
+                        let carry = self.scalar(85, &[mid, uint(16)], false)?;
+                        let high = self.scalar(30, &[high, carry], false)?;
+                        let shifted = self.scalar(41, &[b, uint(16)], false)?;
+                        let low = self.scalar(30, &[a, shifted], false)?;
+                        self.wide([low, high])
+                    }
+                    1 => {
+                        let product = if op == 121 { WidePrefixMul } else { WideMul };
+                        let index = self.collective(product, &[lo, hi], active)?;
+                        self.wide([
+                            Self::result(index, false),
+                            Value::Scalar {
+                                file: 0,
+                                index,
+                                lane: 1,
+                                float: false,
+                            },
+                        ])
+                    }
+                    2 | 3 => {
+                        let min = kind == 2;
+                        let upper = match (min, unsigned != 0) {
+                            (true, true) => Min,
+                            (true, false) => SignedMin,
+                            (false, true) => Max,
+                            (false, false) => SignedMax,
+                        };
+                        let high = reduce(self, upper, &[hi])?;
+                        let tie = self.scalar(32, &[hi, high], false)?;
+                        let (lower, neutral) = if min { (Min, u32::MAX) } else { (Max, 0) };
+                        let candidate = self.scalar(55, &[tie, lo, uint(neutral)], false)?;
+                        let low = reduce(self, lower, &[candidate])?;
+                        self.wide([low, high])
+                    }
+                    _ => Err(invalid(at)),
+                }
+            }
+            _ => Err(invalid(at)),
+        }
     }
 }

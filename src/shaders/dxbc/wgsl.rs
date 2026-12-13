@@ -1613,18 +1613,30 @@ fn emit_numeric_helpers(result: &mut String, shaders: &[&Shader]) {
         }\n",
         );
     }
-    if shaders.iter().any(|shader| {
-        shader.program.instructions.iter().any(|step| {
-            matches!(
-                step,
-                Step::IntegerPair {
-                    operation: IntegerPair::Multiply { .. },
-                    destinations: [Some(_), _],
-                    ..
-                }
-            )
+    use super::wave::Wave;
+    let wide_product = shaders.iter().any(|shader| {
+        shader.uses_pixel_waves()
+            && shader
+                .program
+                .instructions
+                .iter()
+                .filter_map(Step::write)
+                .any(|i| matches!(i.operation, Op::Wave(Wave::WideMul | Wave::WidePrefixMul)))
+    });
+    if wide_product
+        || shaders.iter().any(|shader| {
+            shader.program.instructions.iter().any(|step| {
+                matches!(
+                    step,
+                    Step::IntegerPair {
+                        operation: IntegerPair::Multiply { .. },
+                        destinations: [Some(_), _],
+                        ..
+                    }
+                )
+            })
         })
-    }) {
+    {
         result.push_str(
             "fn dx_mul_high(a: vec4<u32>, b: vec4<u32>, signed: bool) -> vec4<u32> {
             let half_mask = vec4<u32>(65535u);
@@ -1643,6 +1655,9 @@ fn emit_numeric_helpers(result: &mut String, shaders: &[&Shader]) {
             return high;
         }\n",
         );
+    }
+    if wide_product {
+        result.push_str(pixel_wave::WIDE_PRODUCT);
     }
     if shaders.iter().any(|shader| {
         shader

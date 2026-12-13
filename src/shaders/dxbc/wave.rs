@@ -41,6 +41,8 @@ wave_ops! {
     PrefixMul,
     FloatPrefixAdd,
     FloatPrefixMul,
+    WideMul,
+    WidePrefixMul,
 }
 impl Wave {
     const FIRST: u32 = 0x710;
@@ -53,7 +55,7 @@ impl Wave {
     pub fn arity(self) -> usize {
         match self {
             Self::Lane | Self::Size | Self::Elect => 0,
-            Self::Read => 2,
+            Self::Read | Self::WideMul | Self::WidePrefixMul => 2,
             _ => 1,
         }
     }

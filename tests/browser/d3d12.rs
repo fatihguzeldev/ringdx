@@ -48,6 +48,7 @@ pub async fn run(renderer: &mut Renderer) -> Result<(), JsValue> {
     for exchange in [
         PixelExchange::Wave,
         PixelExchange::Branch,
+        PixelExchange::Wide,
         PixelExchange::Quad,
         PixelExchange::Mixed,
     ] {
@@ -815,6 +816,7 @@ async fn compute(
 enum PixelExchange {
     Wave,
     Branch,
+    Wide,
     Quad,
     Mixed,
 }
@@ -825,6 +827,7 @@ async fn verify_pixel_exchange(
     exchange: PixelExchange,
 ) -> Result<(), JsValue> {
     let shader: &[u8] = match exchange {
+        PixelExchange::Wide => include_bytes!("../support/dxil/wave64.ps.dxil"),
         PixelExchange::Branch => include_bytes!("../support/dxil/wave_branch.ps.dxil"),
         PixelExchange::Wave => include_bytes!("../support/dxil/wave.ps.dxil"),
         PixelExchange::Quad => include_bytes!("../support/dxil/quad.ps.dxil"),

@@ -32,6 +32,16 @@ pub(super) fn emit(op: Wave, a: &str, b: &str, active: Option<&str>) -> String {
         "min(subgroupMin(select(0xffffffffu, dx_wave_lane, {coverage} != 0u)), dx_wave_size - 1u)"
     );
     let scalar = match op {
+        WideMul | WidePrefixMul => {
+            let end = if op == WideMul {
+                "dx_wave_size"
+            } else {
+                "dx_wave_lane"
+            };
+            return format!(
+                "dx_wave_product(vec2u({bits}, ({b}).x), {coverage}, dx_wave_size, {end})"
+            );
+        }
         Lane => "dx_wave_lane".into(),
         Size => "dx_wave_size".into(),
         Elect => return predicate(format!("dx_wave_lane == {first}")),
@@ -91,3 +101,22 @@ pub(super) fn emit(op: Wave, a: &str, b: &str, active: Option<&str>) -> String {
     };
     format!("vec4u({scalar})")
 }
+
+// The product of two limbs includes cross terms and the carry from the
+// low word. A native subgroupMul of the halves cannot preserve those bits.
+pub(super) const WIDE_PRODUCT: &str = "
+fn dx_wave_product(v: vec2u, coverage: u32, width: u32, end: u32) -> vec4u {
+    let active_lanes = subgroupBallot(coverage != 0u);
+    var product = vec2u(1u, 0u);
+    // WGSL does not prove subgroup_size uniform. The ballot is four
+    // 32-bit words. Bits above the physical width are always clear.
+    for (var i = 0u; i < 128u; i++) {
+        let peer = subgroupShuffle(v, min(i, width - 1u));
+        let live = (active_lanes[i >> 5u] & (1u << (i & 31u))) != 0u;
+        let factor = select(vec2u(1u, 0u), peer, live && i < end);
+        let carry = dx_mul_high(vec4u(product.x), vec4u(factor.x), false).x;
+        product = vec2u(product.x * factor.x, product.x * factor.y + product.y * factor.x + carry);
+    }
+    return vec4u(product, 0u, 0u);
+}
+";

@@ -99,11 +99,24 @@ pub(super) struct BufferStorage {
     pub(super) layout: Option<BufferLayout>,
     pub(super) indirect: bool,
     pub(super) memory: BufferMemory,
+    // Placed D3D12 buffers use a bounded projection for whole-buffer reads.
+    read_view: Option<BufferMemory>,
     pub(super) stream_cursor: Option<BufferMemory>,
     mapped: Cell<bool>,
 }
 
 impl BufferStorage {
+    pub(super) fn binding(&self) -> &BufferMemory {
+        self.read_view.as_ref().unwrap_or(&self.memory)
+    }
+
+    pub(super) fn base(&self) -> u32 {
+        self.read_view
+            .as_ref()
+            .and_then(BufferMemory::view_source)
+            .map_or(0, |(_, base)| base)
+    }
+
     pub(super) fn is_mapped(&self) -> bool {
         self.mapped.get() || self.is_offered()
     }
@@ -116,7 +129,7 @@ impl BufferStorage {
         if self.is_mapped() {
             return Err(Error::INVALID_CALL);
         }
-        if let Some(contents) = self.memory.cpu_contents() {
+        if let Some(contents) = self.binding().cpu_contents() {
             Ok(contents)
         } else if self.memory.is_initial_zero() {
             copy_contents(self.desc.byte_width, None)
@@ -128,6 +141,9 @@ impl BufferStorage {
     pub(super) fn draw_data(&self) -> Result<BufferData> {
         if self.is_mapped() {
             return Err(Error::INVALID_CALL);
+        }
+        if self.on12.is_some() {
+            return Ok(BufferData::Device(self.binding().clone()));
         }
         Ok(match self.memory.cpu_contents() {
             Some(bytes) => BufferData::Host(bytes),
@@ -219,6 +235,7 @@ impl Device {
             self.clone(),
             Rc::new(BufferStorage {
                 on12: None,
+                read_view: None,
                 desc,
                 default_cpu_access: None,
                 layout: None,
@@ -403,7 +420,7 @@ impl Device {
         desc: BufferDesc,
         layout: Option<BufferLayout>,
         indirect: bool,
-        memory: BufferMemory,
+        (memory, offset): (&BufferMemory, u32),
         lease: Rc<super::on12::Wrapped>,
     ) -> Result<Buffer> {
         let tiled = memory.tiled_resource().is_some();
@@ -418,7 +435,9 @@ impl Device {
                 desc,
                 layout,
                 indirect,
-                memory,
+                read_view: (desc.byte_width != memory.size())
+                    .then(|| memory.range_view(offset, desc.byte_width)),
+                memory: memory.clone(),
                 default_cpu_access: None,
                 stream_cursor: None,
                 mapped: Cell::new(false),
@@ -471,6 +490,7 @@ impl Device {
             self.clone(),
             Rc::new(BufferStorage {
                 on12: None,
+                read_view: None,
                 desc,
                 default_cpu_access: default_access,
                 layout,
@@ -540,6 +560,7 @@ impl ImmediateContext {
         if snapshot.is_empty() {
             return Ok(());
         }
+        let offset = buffer.1.base() + offset;
         let source = BufferMemory::new(snapshot);
         let result = if let Some(predicate) = self.active_predication()? {
             renderer.copy_modern_buffer_predicated(
@@ -568,7 +589,7 @@ impl ImmediateContext {
         if buffer.1.is_mapped() {
             return Err(Error::INVALID_CALL);
         }
-        if buffer.1.memory.tiled_resource().is_some() {
+        if buffer.1.read_view.is_some() || buffer.1.memory.tiled_resource().is_some() {
             return self.apply_update_region(renderer, buffer, 0, replacement);
         }
         let Some(predicate) = self.active_predication()? else {
@@ -596,8 +617,7 @@ impl ImmediateContext {
         if buffer.1.memory.tiled_resource().is_some() || buffer.1.memory.tile_pool().is_some() {
             return Err(Error::INVALID_ARGUMENT);
         }
-        self.replace_buffer_bytes(buffer, replacement);
-        Ok(())
+        self.replace_buffer_bytes(buffer, replacement)
     }
 
     pub fn map_buffer(&self, buffer: &Buffer, mode: MapMode) -> Result<BufferMapping> {
@@ -699,7 +719,7 @@ impl ImmediateContext {
             return Err(Error::INVALID_ARGUMENT);
         }
         if self.host_predication_passes()? {
-            self.replace_buffer_bytes(dst, src.1.snapshot()?);
+            self.replace_buffer_bytes(dst, src.1.snapshot()?)?;
         }
         Ok(())
     }
@@ -759,33 +779,34 @@ impl ImmediateContext {
                 return Ok(());
             }
             if predicate.is_none()
-                && let Some(previous) = src.1.memory.cpu_contents()
+                && let Some(previous) = src.1.binding().cpu_contents()
             {
                 let mut replacement = copy_bytes(dst.desc().byte_width, Some(&previous))?;
                 replacement.copy_within(
                     region.start as usize..region.end as usize,
                     dst_offset as usize,
                 );
-                self.replace_buffer_bytes(dst, replacement.into());
-                return Ok(());
+                return self.replace_buffer_bytes(dst, replacement.into());
             }
         }
         if predicate.is_none()
+            && dst.1.read_view.is_none()
             && dst.1.memory.tiled_resource().is_none()
-            && let Some(source) = src.1.memory.cpu_contents()
+            && let Some(source) = src.1.binding().cpu_contents()
         {
             if dst_offset == 0 && size == dst.desc().byte_width && size == src.desc().byte_width {
-                self.replace_buffer_bytes(dst, source);
-                return Ok(());
+                return self.replace_buffer_bytes(dst, source);
             }
             if dst.1.memory.cpu_contents().is_some() {
                 return self.copy_buffer_region(dst, dst_offset, src, region);
             }
         }
-        let scratch = if src.same_object(dst) {
+        let source_offset = src.1.base() + region.start;
+        let dst_offset = dst.1.base() + dst_offset;
+        let scratch = if src.1.memory.id() == dst.1.memory.id() {
             let scratch = BufferMemory::zeroed(size);
             renderer
-                .copy_modern_buffer(&src.1.memory, region.start, &scratch, 0, size)
+                .copy_modern_buffer(&src.1.memory, source_offset, &scratch, 0, size)
                 .map_err(|error| self.0.render_error(error))?;
             Some(scratch)
         } else {
@@ -793,7 +814,7 @@ impl ImmediateContext {
         };
         let (source, offset) = scratch
             .as_ref()
-            .map_or((&src.1.memory, region.start), |memory| (memory, 0));
+            .map_or((&src.1.memory, source_offset), |memory| (memory, 0));
         let result = match predicate {
             Some(predicate) => renderer.copy_modern_buffer_predicated(
                 source,
@@ -837,7 +858,7 @@ impl ImmediateContext {
         if !source.is_empty() {
             let mut replacement = copy_bytes(dst.desc().byte_width, Some(&previous))?;
             replacement[start..end].copy_from_slice(source);
-            self.replace_buffer_bytes(dst, replacement.into());
+            self.replace_buffer_bytes(dst, replacement.into())?;
         }
         Ok(())
     }
@@ -868,9 +889,18 @@ impl ImmediateContext {
         Ok(())
     }
 
-    fn replace_buffer_bytes(&self, buffer: &Buffer, replacement: Rc<[u8]>) {
-        buffer.1.memory.replace_cpu_contents(replacement);
+    fn replace_buffer_bytes(&self, buffer: &Buffer, replacement: Rc<[u8]>) -> Result<()> {
+        if buffer.1.read_view.is_some() {
+            buffer
+                .1
+                .memory
+                .write_upload(buffer.1.base() as usize, &replacement)
+                .map_err(|e| self.0.render_error(e))?;
+        } else {
+            buffer.1.memory.replace_cpu_contents(replacement);
+        }
         self.context_state().buffer_updated(&buffer.1);
+        Ok(())
     }
 }
 

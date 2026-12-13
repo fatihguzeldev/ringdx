@@ -252,14 +252,10 @@ impl Bridge {
                 if !self.queues.iter().any(|q| q.same_object(queue)) {
                     return Err(Error::INVALID_ARGUMENT);
                 }
-                (
-                    texture
-                        .placed_identity()
-                        .map_or_else(|| Key::Image(texture.interop_image().id()), Key::Placed),
-                    queue,
-                )
+                (Key::Image(texture.interop_image().id()), queue)
             }
         };
+        let key = resource.placed_identity().map_or(key, Key::Placed);
         let previous = self.leases.borrow().get(&key).and_then(Weak::upgrade);
         if let Some(lease) = previous {
             // A stand-alone subresource may share the first image of a
@@ -455,7 +451,7 @@ impl Device {
             desc,
             layout,
             indirect,
-            buffer.interop_memory()?.clone(),
+            buffer.interop_range()?,
             lease.clone(),
         )?;
         Ok((wrapper, lease))

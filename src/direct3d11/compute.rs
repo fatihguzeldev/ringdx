@@ -264,7 +264,7 @@ impl View {
             counter: self.counter.as_ref().map(|(_, memory)| memory.clone()),
             components: Default::default(),
             typed_format: self.format(),
-            offset: self.elements.start * stride,
+            offset: self.storage.base() + self.elements.start * stride,
             size: (self.elements.end - self.elements.start) * stride,
         })
     }
@@ -862,7 +862,8 @@ impl ImmediateContext {
             return Err(Error::INVALID_CALL);
         }
         let stride = view.1.layout.stride();
-        let range = view.1.elements.start * stride..view.1.elements.end * stride;
+        let base = view.1.storage.base();
+        let range = base + view.1.elements.start * stride..base + view.1.elements.end * stride;
         let predicate = self.active_predication()?;
         let values = clear.words();
         let (words, pattern_words) = view
@@ -928,6 +929,7 @@ impl ImmediateContext {
     ) -> Result<()> {
         self.check_submission(renderer)?;
         let source = self.check_structure_count(destination, byte_offset, view)?;
+        let byte_offset = destination.1.base() + byte_offset;
         let result = if let Some(predicate) = self.active_predication()? {
             renderer.copy_modern_buffer_predicated(
                 source,
@@ -970,7 +972,7 @@ impl ImmediateContext {
             renderer,
             DispatchGroups::Indirect {
                 buffer: &arguments.1.memory,
-                offset: byte_offset,
+                offset: arguments.1.base() + byte_offset,
             },
         )
     }

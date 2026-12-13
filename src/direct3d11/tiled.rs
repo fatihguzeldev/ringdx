@@ -537,7 +537,7 @@ impl ImmediateContext {
                     .copies(
                         tiles,
                         &buffer.1.memory,
-                        *buffer_offset,
+                        u64::from(buffer.1.base()) + *buffer_offset,
                         *direction == TileCopyDirection::BufferToTiles,
                     )
                     .map_err(|e| self.0.render_error(e))?;

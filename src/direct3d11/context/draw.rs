@@ -849,7 +849,7 @@ impl ImmediateContext {
             .draw_modern_indirect(
                 &draw.packet()?,
                 &arguments.1.memory,
-                offset,
+                arguments.1.base() + offset,
                 &draw.occlusion,
             )
             .map_err(|error| self.0.render_error(error))
@@ -889,7 +889,7 @@ impl ImmediateContext {
             .draw_modern_indirect_with_readback(
                 &draw.packet()?,
                 &arguments.1.memory,
-                offset,
+                arguments.1.base() + offset,
                 &draw.occlusion,
             )
             .await

@@ -417,7 +417,11 @@ impl ConstantBinding {
         if self.resource.is_mapped() {
             return Err(Error::INVALID_CALL);
         }
-        Ok(self.view.as_ref().unwrap_or(&self.resource.memory).clone())
+        Ok(self
+            .view
+            .as_ref()
+            .unwrap_or_else(|| self.resource.binding())
+            .clone())
     }
 }
 
@@ -693,7 +697,7 @@ impl ImmediateContext {
                 view: range.map(|[first, count]| {
                     buffer
                         .1
-                        .memory
+                        .binding()
                         .range_view(first.saturating_mul(16), count * 16)
                 }),
             });

@@ -1050,3 +1050,55 @@ fn wrapped_typeless_depth_keeps_both_shader_aspects_and_the_native_attachment() 
     );
     wrapper.return_underlying_resource(&wrapped, &[]).unwrap();
 }
+
+#[test]
+fn placed_buffers_keep_distinct_bounds_and_transfer_aliases_atomically() {
+    let mut backend = Backend::default();
+    let native = explicit(&backend);
+    let wrapper = Device::bind_on12(&native, &backend, &[], 0).unwrap();
+    let heap = native
+        .create_buffer_heap(d3d12::HeapType::Default, 131072)
+        .unwrap();
+    let place = |at| {
+        native
+            .create_placed_buffer(&heap, at, 16, S::COMMON)
+            .unwrap()
+    };
+    let (left, right, alias) = (place(0), place(65536), place(65536));
+    let wrap = |buffer| {
+        wrapper.create_wrapped_buffer(
+            buffer,
+            ResourceFlags {
+                bind: BufferBind::CONSTANT.0,
+                ..Default::default()
+            },
+            S::VERTEX_AND_CONSTANT_BUFFER,
+            S::COMMON,
+        )
+    };
+    let first = wrap(&left).unwrap();
+    let second = wrap(&right).unwrap();
+    assert_eq!(first.1.memory.id(), second.1.memory.id());
+    assert!(matches!(wrap(&alias), Err(Error::INVALID_ARGUMENT)));
+    let context = wrapper.immediate_context();
+    context.update_buffer(&first, &[1; 16]).unwrap();
+    context.update_buffer(&second, &[2; 16]).unwrap();
+    assert_eq!(&*first.1.snapshot().unwrap(), &[1; 16]);
+    assert_eq!(&*second.1.snapshot().unwrap(), &[2; 16]);
+    let release = |backend: &mut Backend| {
+        wrapper.release_wrapped_resources(None).unwrap();
+        context.flush(backend).unwrap();
+    };
+    release(&mut backend);
+    let third = wrap(&alias).unwrap();
+    assert_eq!(&*third.1.snapshot().unwrap(), &[2; 16]);
+    release(&mut backend);
+    let batch = [first, second, third].map(TextureResource::Buffer);
+    assert_eq!(
+        wrapper.acquire_wrapped_resources(&batch),
+        Err(Error::INVALID_ARGUMENT)
+    );
+    assert_eq!([left.state(), right.state(), alias.state()], [S::COMMON; 3]);
+    wrapper.acquire_wrapped_resources(&batch[..2]).unwrap();
+    assert_eq!(alias.state(), S::COMMON);
+}

@@ -104,18 +104,18 @@ impl Resource {
         };
         std::iter::once(self.tracking()).chain(rest.iter().map(|plane| &plane.tracking))
     }
+
+    // Placed resources share backing bytes, but have distinct ownership.
+    pub(crate) fn placed_identity(&self) -> Option<usize> {
+        let tracker = self.tracking();
+        tracker
+            .placement
+            .as_ref()
+            .map(|_| std::ptr::from_ref(tracker) as usize)
+    }
 }
 
 impl Texture {
-    // Placed resources can inherit pixels without sharing ownership or barriers.
-    pub(crate) fn placed_identity(&self) -> Option<usize> {
-        self.color
-            .tracking
-            .placement
-            .as_ref()
-            .map(|_| Rc::as_ptr(&self.color) as usize)
-    }
-
     pub(crate) fn interop_image(&self) -> &Image {
         &self.color.image
     }
@@ -132,10 +132,14 @@ impl Texture {
 
 impl Buffer {
     pub(crate) fn interop_memory(&self) -> Result<&BufferMemory> {
-        if self.heap_type() != HeapType::Default || self.is_placed() {
+        if self.heap_type() != HeapType::Default {
             return Err(Error::UNSUPPORTED);
         }
         Ok(self.memory())
+    }
+
+    pub(crate) fn interop_range(&self) -> Result<(&BufferMemory, u32)> {
+        Ok((self.interop_memory()?, self.offset(0, self.size())?))
     }
 }
 

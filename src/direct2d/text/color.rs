@@ -1,10 +1,11 @@
 use super::*;
+mod bitmap;
 mod svg;
 use directwrite::{FontFace, GlyphImageFormat as Format};
 
 #[derive(Clone)]
 struct Strike {
-    image: Image,
+    bitmap: Bitmap,
     offset: Point,
     ppem: f32,
 }
@@ -14,6 +15,7 @@ struct Key {
     face: u64,
     glyph: u16,
     ppem: u32,
+    format: Option<Format>,
     paint: Option<(u32, [u32; 4])>,
 }
 
@@ -59,10 +61,13 @@ impl Strikes {
         face: &FontFace,
         glyph: u16,
         ppem: u32,
-        limit: u32,
+        device: &Device,
+        format: Option<Format>,
         paint: Option<(&[directwrite::paint::Paint], u32, Color)>,
     ) -> Result<Option<Strike>> {
+        let limit = device.maximum_bitmap_size();
         let key = Key {
+            format,
             face: face.identity(),
             glyph,
             ppem,
@@ -79,12 +84,12 @@ impl Strikes {
         let strike = if let Some((tree, index, color)) = paint {
             let palette = face.palette_entries(index, 0, face.palette_entry_count())?;
             paint::render(face, tree, palette, color, ppem, limit)?.map(|(offset, image)| Strike {
-                image,
+                bitmap: device.glyph_bitmap(image),
                 offset,
                 ppem: ppem as f32,
             })
         } else {
-            match face.glyph_image(glyph, ppem, formats) {
+            match face.glyph_image(glyph, ppem, format.map_or(formats, |f| f as u32)) {
                 Err(directwrite::Error::NO_COLOR) => None,
                 Err(e) => return Err(e.into()),
                 Ok(data) => {
@@ -104,7 +109,7 @@ impl Strikes {
                         |dst| dst.copy_from_slice(&pixels),
                     )?;
                     Some(Strike {
-                        image,
+                        bitmap: device.glyph_bitmap(image),
                         offset: data.offset,
                         ppem: data.id.ppem as f32,
                     })
@@ -112,13 +117,31 @@ impl Strikes {
             }
         };
         let bytes = strike.as_ref().map_or(0, |s| {
-            u64::from(s.image.pitch()) * u64::from(s.image.height())
+            let image = s.bitmap.image();
+            u64::from(image.pitch()) * u64::from(image.height())
         });
         if self.admit(bytes) {
             self.lookup.insert(key, strike.clone());
         }
         Ok(strike)
     }
+}
+
+fn placement([x, y]: Point, glyph: &Glyph, rtl: bool, sideways: bool) -> Matrix {
+    let origin = [
+        x + if rtl {
+            -glyph.advance - glyph.offset.advance_offset
+        } else {
+            glyph.offset.advance_offset
+        },
+        y - glyph.offset.ascender_offset,
+    ];
+    let orientation = if sideways {
+        Matrix([0., -1., 1., 0., 0., 0.])
+    } else {
+        Matrix::IDENTITY
+    };
+    orientation.then(Matrix::translation(origin))
 }
 
 impl RenderTarget {
@@ -167,7 +190,6 @@ impl RenderTarget {
         let ppem = (matrix.maximum_scale_factor() * run.em_size)
             .round()
             .max(1.) as u32;
-        let limit = self.device().maximum_bitmap_size();
         let rtl = run.bidi_level & 1 != 0;
         let mut tint = None;
         for glyph in &run.glyphs {
@@ -178,20 +200,7 @@ impl RenderTarget {
                 .zip(brush.color())
                 .map(|(tree, color)| (tree, palette, color));
             let layers = face.color_layers(glyph.id)?;
-            let origin = [
-                x + if rtl {
-                    -glyph.advance - glyph.offset.advance_offset
-                } else {
-                    glyph.offset.advance_offset
-                },
-                y - glyph.offset.ascender_offset,
-            ];
-            let orientation = if run.sideways {
-                Matrix([0., -1., 1., 0., 0., 0.])
-            } else {
-                Matrix::IDENTITY
-            };
-            let local = orientation.then(Matrix::translation(origin));
+            let local = placement([x, y], glyph, rtl, run.sideways);
             if paint.is_none() && !layers.is_empty() {
                 for layer in layers {
                     single.glyphs[0].id = layer.glyph;
@@ -217,27 +226,10 @@ impl RenderTarget {
                 self.svg_glyph(&commands, transform, brush.opacity());
             } else if let Some(strike) = {
                 let mut strikes = self.strikes.borrow_mut();
-                strikes.glyph(face, glyph.id, ppem, limit, paint)?
+                strikes.glyph(face, glyph.id, ppem, self.device(), None, paint)?
             } {
-                let factor = run.em_size / strike.ppem;
-                let left = strike.offset[0] * factor;
-                let top = strike.offset[1] * factor;
-                let matrix = local.then(matrix);
-                let w = strike.image.width() as f32;
-                let h = strike.image.height() as f32;
-                let ink = Ink {
-                    source: Some(strike.image),
-                    mode: 2,
-                    coords: [0., 0., w, h],
-                    color: [brush.opacity(); 4],
-                };
-                self.emit(
-                    [left, top, left + w * factor, top + h * factor],
-                    [0.; 2],
-                    matrix,
-                    ink,
-                    self.state.blend,
-                );
+                let matrix = strike.transform(run.em_size, local.then(matrix));
+                self.emit_strike(&strike.bitmap, matrix, brush.opacity());
             } else {
                 self.draw_glyph_run([x, y], &single, brush);
             }
@@ -324,10 +316,12 @@ fn bitmap_budget_is_shared_and_eviction_keeps_application_images_alive() {
         target
             .strikes
             .borrow_mut()
-            .glyph(&face, 7, 16, device.maximum_bitmap_size(), None)
+            .glyph(&face, 7, 16, &device, None, None)
             .unwrap()
             .unwrap()
-            .image
+            .bitmap
+            .image()
+            .clone()
     };
     let original = load(&first);
     let bytes = u64::from(original.pitch()) * u64::from(original.height());

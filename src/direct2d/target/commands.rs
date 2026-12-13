@@ -36,6 +36,12 @@ pub enum Command {
     ImageSource(ImageView, Point, Option<Rect>, Interpolation),
     Effect(effects::Effect, Point, Option<Rect>, Interpolation),
     ColorGlyphs(Point, Rc<GlyphRun>, Brush, u32),
+    BitmapGlyphs(
+        Point,
+        Rc<GlyphRun>,
+        crate::directwrite::GlyphImageFormat,
+        bool,
+    ),
     Realization(GeometryRealization, Brush),
     Bitmap(Bitmap, Rect, Option<Rect>, f32, Interpolation),
     OpacityMask(Bitmap, Brush, Option<Rect>, Option<Rect>),
@@ -449,6 +455,9 @@ impl RenderTarget {
                     self.draw_image_source(image, *p, *r, *mode)
                 }
                 Command::Effect(e, p, r, mode) => self.draw_effect(e, *p, *r, *mode),
+                Command::BitmapGlyphs(p, g, format, snap) => {
+                    self.draw_color_bitmap_glyph_run(*p, g, *format, *snap)
+                }
                 Command::ColorGlyphs(p, g, b, palette) => {
                     self.draw_color_glyph_run(*p, g, b, *palette)
                 }

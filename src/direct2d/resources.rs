@@ -179,6 +179,17 @@ impl Device {
         }
         Ok(bitmap)
     }
+    pub(super) fn glyph_bitmap(&self, image: Image) -> Bitmap {
+        Bitmap(Rc::new(Storage {
+            device: self.clone(),
+            options: 0,
+            color: None,
+            backing: Backing::Glyph(image),
+            alpha: AlphaMode::Premultiplied,
+            dpi: [96.; 2],
+        }))
+    }
+
     pub fn from_surface(
         &self,
         surface: dxgi::BackBuffer,
@@ -307,6 +318,7 @@ impl BitmapSurface for dxgi::BackBuffer {
 
 enum Backing {
     Image(Image),
+    Glyph(Image),
     // Resolve the current storage every draw. Sequential swap chains can rotate it.
     Surface(Box<dyn BitmapSurface>),
 }
@@ -405,13 +417,13 @@ impl Bitmap {
     pub(super) fn video_format(&self) -> Option<graphics::VideoFormat> {
         match &self.0.backing {
             Backing::Surface(surface) => surface.video_format(),
-            Backing::Image(_) => None,
+            Backing::Image(_) | Backing::Glyph(_) => None,
         }
     }
     pub(crate) fn surface(&self) -> Option<&dyn std::any::Any> {
         match &self.0.backing {
             Backing::Surface(surface) => Some(surface.as_ref()),
-            Backing::Image(_) => None,
+            Backing::Image(_) | Backing::Glyph(_) => None,
         }
     }
     pub fn storage_id(&self) -> u64 {
@@ -419,7 +431,7 @@ impl Bitmap {
     }
     pub(super) fn image(&self) -> &Image {
         match &self.0.backing {
-            Backing::Image(i) => i,
+            Backing::Image(i) | Backing::Glyph(i) => i,
             Backing::Surface(d) => d.image(),
         }
     }
@@ -453,7 +465,14 @@ impl Bitmap {
             _lease: self.image().reserve_overlay(false)?,
         })
     }
+    pub(crate) fn is_glyph_image(&self) -> bool {
+        matches!(self.0.backing, Backing::Glyph(_))
+    }
+
     fn writable(&self) -> Result<()> {
+        if self.is_glyph_image() {
+            return Err(Error::INVALID_TARGET);
+        }
         self.check_surface(true)?;
         match self.image().overlay_readers() {
             Some(0) => Ok(()),

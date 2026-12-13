@@ -18,6 +18,18 @@ pub enum GeometryInput {
 }
 
 impl GeometryInput {
+    pub(super) fn decode(primitive: u32, major: u8, at: usize) -> Result<Self, ShaderError> {
+        Ok(match primitive {
+            1 => Self::Point,
+            2 => Self::Line,
+            3 => Self::Triangle,
+            6 => Self::LineAdjacency,
+            7 => Self::TriangleAdjacency,
+            patch @ 8..=39 if major >= 5 => Self::Patch((patch - 7) as u8),
+            _ => return Err(ShaderError::invalid(at, "DXBC geometry input primitive")),
+        })
+    }
+
     pub const fn vertices(self) -> u32 {
         match self {
             Self::Point => 1,

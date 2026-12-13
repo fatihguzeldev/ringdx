@@ -2095,15 +2095,7 @@ impl Program {
                     }
                 }
                 93 if stage == Stage::Geometry => {
-                    let primitive = match controls >> 11 {
-                        1 => GeometryInput::Point,
-                        2 => GeometryInput::Line,
-                        3 => GeometryInput::Triangle,
-                        6 => GeometryInput::LineAdjacency,
-                        7 => GeometryInput::TriangleAdjacency,
-                        patch @ 8..=39 if version.0 >= 5 => GeometryInput::Patch((patch - 7) as u8),
-                        _ => return Err(ShaderError::invalid(at, "DXBC geometry input primitive")),
-                    };
+                    let primitive = GeometryInput::decode(controls >> 11, version.0, at)?;
                     if program.geometry.input.replace(primitive).is_some() {
                         return Err(ShaderError::invalid(
                             at,

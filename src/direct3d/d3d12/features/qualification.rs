@@ -153,6 +153,19 @@ impl Capabilities {
                     let t = supported(code);
                     t.texture_2d && t.texture_cube && t.shader_sample && t.mip
                 });
+        // The explicit queue implements 2D mappings, null tiles and feedback.
+        // The renderer's volume tier alone does not qualify 3D queue operations.
+        let min_max_filter = renderer.supports_min_max_filtering();
+        let tiled = binding
+            && stages
+            && formats
+            && min_max_filter
+            && renderer.tiled_resources_tier() >= 2
+            && TEXTURE_FORMATS.iter().enumerate().all(|(i, &(_, fmt))| {
+                !caps.formats[i].texture_2d
+                    || crate::graphics::tiled::tile_shape(fmt, 1, false).is_none()
+                    || caps.tiled[i]
+            });
         caps.qualification = Qualification {
             dimensions: limits.texture_2d >= 16384
                 && limits.texture_3d >= 2048
@@ -175,7 +188,7 @@ impl Capabilities {
                 && [2, 3, 4, 10, 12, 14, 28, 30, 32, 54, 57, 59, 61, 62, 64]
                     .into_iter()
                     .all(typed),
-            min_max_filter: renderer.supports_min_max_filtering(),
+            min_max_filter,
             rasterizer_ordered_views: raster.rasterizer_ordered_views,
             conservative_rasterization_tier: raster.conservative_rasterization_tier,
             // Separate heap categories and per-stage descriptor files are
@@ -186,8 +199,7 @@ impl Capabilities {
             resource_binding_tier: u32::from(binding),
             shader_model: if binding && stages { 0x51 } else { 0 },
             uav_all_stages: binding && renderer.supports_d3d11_1_unordered_access(),
-            // A tiled tier on the immediate device cannot qualify explicit queue mappings.
-            tiled_resources_tier: 0,
+            tiled_resources_tier: if tiled { 2 } else { 0 },
         };
         caps
     }

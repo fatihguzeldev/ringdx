@@ -130,11 +130,13 @@ async fn verify_large_texture_srvs(renderer: &mut Renderer) -> Result<(), JsValu
     h.host
         .words(416, &[3, 0, 0, 0, 1, 0, 1, 0x10001, 28, 1, 0, 0, 1, 0]);
     h.host.words(560, &[28, 4, 0x1688, 0, 0, 1, 0, 0, 0]);
+    call!(dev, 13, &[0, 744, 60]);
+    let tiled = h.host.memory[756] != 0; // D3D12_OPTIONS.TiledResourcesTier
     let mut late = [0; 2];
     for i in 0..130u32 {
         // A reserved plane behind dense descriptors must still resolve
         // through its mapped tile when the SRVs share one backing array.
-        let image = if i == 127 {
+        let image = if tiled && i == 127 {
             h.host
                 .words(744, &[65536, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0x84, 0]);
             let tiles = create!(Heap12, 28, 744);

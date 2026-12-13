@@ -202,6 +202,11 @@ async fn verify_mesh_dispatch(renderer: &mut Renderer) -> Result<(), JsValue> {
         h.host.words(336, &[u32::MAX, 0x800, 4]);
         call!(list, 26, &[1, 320]);
     }
+    // Crossing the scan's 64-parent block boundary produces 1 + 64*2 children.
+    call!(list, 52, &[extended, 10, 0]);
+    call!(list, 79, &[65, 1, 1]);
+    call!(list, 53, &[extended, 10, 0]);
+    call!(list, 54, &[extended, 10, 0, 1, result, 560]);
     call!(list, 9, &[]);
     h.host.memory[488..496].copy_from_slice(&list.to_le_bytes());
     call!(queue, 10, &[1, 488]);
@@ -216,6 +221,10 @@ async fn verify_mesh_dispatch(renderer: &mut Renderer) -> Result<(), JsValue> {
             word(32),
             word(40)
         )));
+    }
+    let scanned: [u64; 3] = std::array::from_fn(|i| word(560 + (11 + i) * 8));
+    if scanned != [65, 387, 129] {
+        return Err(js(format!("Amplification scan counters {scanned:?}")));
     }
     let indirect: [u64; 14] = std::array::from_fn(|i| word(360 + i * 8));
     if indirect[8..] != [0, 0, 0, 0, 6, 2] {

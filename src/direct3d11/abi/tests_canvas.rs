@@ -1067,6 +1067,18 @@ fn analyzer_callbacks_join_fragmented_utf16_and_propagate_the_first_sink_error()
                 _ => unreachable!(),
             }
         }
+        h.substitution = Some(h.interface(analyzer).unwrap());
+        assert_eq!(call!(analyzer, 5, &[57, 5, 3, 71]), Err(NO_INTERFACE));
+        assert!(h.analysis_ranges.is_empty());
+        let locale = wide(&mut h, 128, "ar");
+        call!(f, 22, &[3, locale, 1, out]).unwrap();
+        let object = memory::pointer(&h, out).unwrap();
+        h.substitution = Some(h.interface(object).unwrap());
+        call!(analyzer, 5, &[57, 5, 3, 71]).unwrap();
+        assert_eq!(std::mem::take(&mut h.analysis_ranges), [(5..8, 5)]);
+        assert_eq!(call!(object, 2, &[]), Ok(0));
+        assert_eq!(call!(analyzer, 5, &[57, 5, 3, 71]), Err(POINTER));
+        assert!(h.analysis_ranges.is_empty());
     }
 }
 

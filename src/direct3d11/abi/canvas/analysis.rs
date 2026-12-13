@@ -113,7 +113,7 @@ impl Process {
         a: Arguments<'_>,
     ) -> Result<u64> {
         if matches!(slot, 3..=6 | 12) {
-            return source::analyze(host, slot, a);
+            return source::analyze(self, host, slot, a);
         }
         if slot >= 10 {
             return self.extended_analysis(host, slot, a);

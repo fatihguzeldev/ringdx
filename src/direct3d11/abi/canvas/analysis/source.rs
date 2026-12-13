@@ -47,7 +47,12 @@ fn breaks(text: &[u16], clusters: &[dw::TextCluster]) -> Result<Vec<u8>> {
     Ok(flags)
 }
 
-pub(super) fn analyze(host: &mut impl Host, slot: u32, a: Arguments<'_>) -> Result<u64> {
+pub(super) fn analyze(
+    process: &Process,
+    host: &mut impl Host,
+    slot: u32,
+    a: Arguments<'_>,
+) -> Result<u64> {
     let (source, start, len, sink) = (a[0], a.u32(1), a.u32(2), a[3]);
     let end = start.checked_add(len).ok_or(Error::INVALID_ARGUMENT)?;
     if source == 0 || sink == 0 {
@@ -61,6 +66,7 @@ pub(super) fn analyze(host: &mut impl Host, slot: u32, a: Arguments<'_>) -> Resu
     }
     let mut text = Vec::new();
     let mut sections = Vec::new();
+    let mut rtl = false;
     let mut pos = start;
     while pos < end {
         let span = host.dwrite_text_span(source, pos..end)?;
@@ -73,6 +79,14 @@ pub(super) fn analyze(host: &mut impl Host, slot: u32, a: Arguments<'_>) -> Resu
             return Err(Error::INVALID_ARGUMENT);
         }
         if slot == 5 {
+            // The host's reference is borrowed for this synchronous callback.
+            // Never cache it across subsequent source calls.
+            if let Some(reference) = state.substitution {
+                if reference.interface() != I::WriteNumberSubstitution {
+                    return Err(NO_INTERFACE);
+                }
+                process.object(reference)?;
+            }
             host.dwrite_analysis_sink(
                 sink,
                 pos..stop,
@@ -82,9 +96,12 @@ pub(super) fn analyze(host: &mut impl Host, slot: u32, a: Arguments<'_>) -> Resu
             text.try_reserve(span.text.len())
                 .map_err(|_| Error::OUT_OF_MEMORY)?;
             text.extend(span.text);
-            if sections.is_empty() || slot == 12 {
+            if pos == start {
+                rtl = state.right_to_left;
+            }
+            if slot == 12 {
                 sections.try_reserve(1).map_err(|_| Error::OUT_OF_MEMORY)?;
-                sections.push((text.len(), state));
+                sections.push((text.len(), state.stacked, state.bidi_level));
             }
         }
         pos = stop;
@@ -92,7 +109,6 @@ pub(super) fn analyze(host: &mut impl Host, slot: u32, a: Arguments<'_>) -> Resu
     if slot == 5 {
         return Ok(0);
     }
-    let rtl = sections[0].1.right_to_left;
     if slot == 4 {
         let mut at = start;
         for group in dw::bidi_levels(&text, rtl).chunk_by(|a, b| a == b) {
@@ -126,9 +142,9 @@ pub(super) fn analyze(host: &mut impl Host, slot: u32, a: Arguments<'_>) -> Resu
             while sections[section].0 <= group.range.start {
                 section += 1;
             }
-            let attrs = sections[section].1;
-            let sideways = dw::TextAnalyzer::upright(units, attrs.stacked);
-            let level = attrs.bidi_level.unwrap_or(group.bidi_level);
+            let (_, stacked, bidi_level) = sections[section];
+            let sideways = dw::TextAnalyzer::upright(units, stacked);
+            let level = bidi_level.unwrap_or(group.bidi_level);
             TextAnalysis::Orientation {
                 angle: if sideways {
                     0

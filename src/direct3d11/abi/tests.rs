@@ -152,6 +152,7 @@ struct Guest {
     dxgi13: dxgi13::Broker,
     core_events: Rc<RefCell<Vec<u32>>>,
     text_runs: Vec<(u64, Vec<u16>)>,
+    substitution: Option<InterfaceRef>,
     analysis_ranges: Vec<(std::ops::Range<u32>, u8)>,
 }
 
@@ -163,6 +164,7 @@ impl Guest {
             core_events: Default::default(),
             text_runs: Vec::new(),
             analysis_ranges: Vec::new(),
+            substitution: None,
             base: if width == PointerWidth::Bits32 {
                 0x1000
             } else {
@@ -206,6 +208,16 @@ impl Guest {
 }
 
 impl Host for Guest {
+    fn dwrite_analysis_attributes(
+        &mut self,
+        _source: u64,
+        _positions: std::ops::Range<u32>,
+    ) -> Result<AnalysisAttributes> {
+        Ok(AnalysisAttributes {
+            substitution: self.substitution,
+            ..Default::default()
+        })
+    }
     fn dwrite_analysis_sink(
         &mut self,
         sink: u64,
@@ -224,7 +236,10 @@ impl Host for Guest {
             }
             TextAnalysis::Bidi { resolved, .. } => resolved,
             TextAnalysis::Script { no_visual, .. } => u8::from(no_visual),
-            TextAnalysis::NumberSubstitution(_) => 5,
+            TextAnalysis::NumberSubstitution(reference) => {
+                assert_eq!(reference, self.substitution);
+                5
+            }
             TextAnalysis::Orientation { angle, .. } => angle as u8,
         };
         self.analysis_ranges.push((positions, marker));

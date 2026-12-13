@@ -1615,7 +1615,7 @@ fn indexed_texture_snapshots_share_repeated_layers_and_keep_nulls_zero() {
 }
 
 #[test]
-fn oversized_layers_require_a_sufficient_virtual_texture_extent() {
+fn oversized_layers_share_atlas_sheets_and_each_plane_must_fit() {
     use crate::shaders::dxbc::{BindingRange, RegisterLink};
     let device = device(&Gpu::default());
     let (code, registers) = RegisterLink::layered()
@@ -1652,6 +1652,7 @@ fn oversized_layers_require_a_sufficient_virtual_texture_extent() {
     };
     let small = (1, PixelFormat::Abgr8888);
     let large = (8, PixelFormat::Abgr8888);
+    let too_wide = (65, PixelFormat::Abgr8888);
     let block = (
         1,
         PixelFormat::Compressed(crate::graphics::CompressedFormat::Bc1Unorm),
@@ -1661,6 +1662,7 @@ fn oversized_layers_require_a_sufficient_virtual_texture_extent() {
         (large, small),
         (small, block),
         (block, small),
+        (small, too_wide),
     ] {
         let images: Vec<_> = (0..count).map(|_| create(common)).collect();
         let write = |i, tex: &Texture| {
@@ -1670,8 +1672,9 @@ fn oversized_layers_require_a_sufficient_virtual_texture_extent() {
         for (i, image) in images.iter().enumerate() {
             write(i as u32, image);
         }
-        // 256 BC1 1x1 views consume all 64x64 texels after block alignment.
-        // 256 RGBA 1x1 views still leave space for either outlier.
+        // 257 BC1 blocks and 257 RGBA 8x8 planes both exceed one 64x64
+        // sheet. An individual 65x65 plane still exceeds the atlas edge.
+        let fits = other != too_wide;
         let other = create(other);
         for outlier in [None, Some(0), Some(count - 1)] {
             if let Some(i) = outlier {
@@ -1679,7 +1682,7 @@ fn oversized_layers_require_a_sufficient_virtual_texture_extent() {
                 write(i, &other);
             }
             let snapshot = ShaderTable::snapshot(&table);
-            if common == small {
+            if fits || outlier.is_none() {
                 let rows = snapshot.unwrap();
                 assert_eq!(
                     rows.textures[1].as_ref().unwrap().depth_or_array_layers,

@@ -435,7 +435,9 @@ async fn verify_large_texture_srvs(renderer: &mut Renderer) -> Result<(), JsValu
                 h.host.words(760, &[base, levels]);
                 h.host.words(784, &[format, 8, mip, 1, 1, 0]);
             } else if oversized {
-                h.host.words(444, &[0x10000 | 680]);
+                // Overlapping views cover more than 16,384² logical texels,
+                // while only 680 distinct planes need atlas storage.
+                h.host.words(432, &[64, 0, 64, 0x10000 | 680]);
             }
             let initial = if dsv_format != 0 {
                 0x10

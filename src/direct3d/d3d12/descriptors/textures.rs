@@ -82,14 +82,12 @@ impl ShaderTable {
         let [width, height, _] = first.layout().extent(base.mip);
         let (native, atlas) = self.0.device.sampled_layer_limits();
         let samples = first.sample_count();
-        let oversized = total_layers > native / samples;
-        let block = base.format.block_extent();
-        let footprint = |w: u32, h: u32, range: SampleRange| {
-            let block = range.format.block_extent();
-            u64::from(w.next_multiple_of(block))
-                * u64::from(h.next_multiple_of(block))
-                * u64::from(range.layers)
-        };
+        // The renderer deduplicates overlapping views and mapped tiles
+        // before packing each format bank across its physical array layers.
+        // Logical layer count alone cannot predict that storage footprint.
+        if total_layers > native / samples && width.max(height) > atlas {
+            return Err(Error::UNSUPPORTED);
+        }
         let volume = array == TextureDimension::D3;
         let plane_count = |range: SampleRange| {
             if volume {
@@ -100,30 +98,24 @@ impl ShaderTable {
                 range.levels * range.layers
             }
         };
-        let mut mixed = false;
         let mut mixed_aspect = false;
         let mut variable_mips = false;
         let mut max_mips = base.levels;
         let mut count = plane_count(base);
-        let mut texels = footprint(width, height, base);
         // Validate normalized ranges before allocating any layer storage.
         for (texture, range) in &layers[1..] {
             let next = self.validate_sampled(&declared, texture, *range)?;
             let [w, h, _] = texture.layout().extent(next.mip);
-            mixed |= [w, h] != [width, height] || block != next.format.block_extent();
             variable_mips |= next.levels != base.levels;
             max_mips = max_mips.max(next.levels);
             count += plane_count(next);
             mixed_aspect |= next.aspect != base.aspect;
             if texture.sample_count() != samples
                 || texture.sample_pattern() != first.sample_pattern()
-                || ((mixed || variable_mips || next.format != base.format)
+                || (([w, h] != [width, height] || variable_mips || next.format != base.format)
                     && (!declared.indexed || width.max(height).max(w).max(h) > atlas))
             {
                 return Err(Error::UNSUPPORTED);
-            }
-            if oversized {
-                texels += footprint(w, h, next);
             }
         }
         if mixed_aspect {
@@ -139,18 +131,6 @@ impl ShaderTable {
                 return Err(Error::UNSUPPORTED);
             }
             base.aspect = TextureAspect::Depth;
-        }
-        // Budget a single atlas sheet for views beyond the native layer limit.
-        // Equal rectangles must fit whole rows. Mixed placement is determined
-        // by the renderer, which sorts the actual planes independently.
-        if oversized {
-            let capacity = (atlas / width.next_multiple_of(block))
-                .saturating_mul(atlas / height.next_multiple_of(block));
-            if texels * u64::from(samples) > u64::from(atlas).pow(2)
-                || !mixed && total_layers > capacity / samples
-            {
-                return Err(Error::UNSUPPORTED);
-            }
         }
         // Capture the planes directly in mip-major order. Layered views
         // should not require two temporary allocations per descriptor.

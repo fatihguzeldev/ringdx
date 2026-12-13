@@ -1,3 +1,4 @@
+mod arrays;
 use super::{
     Buffer, Error, GraphicsPipeline, HeapType, ResourceState as S, Result, Texture, device::Owner,
     state::GroupStates, texture::Color,
@@ -44,6 +45,7 @@ pub(super) struct Bindings {
     // A draw or dispatch binds at most one resource and one sampler heap.
     heaps: [Option<Rc<crate::graphics::AllocationCharge>>; 2],
     resources: BTreeMap<(Register, u32), Retained>,
+    arrays: Vec<Rc<arrays::Gather>>,
 }
 
 impl Buffer {
@@ -76,6 +78,9 @@ impl Bindings {
             {
                 return Err(Error::UNSUPPORTED);
             }
+        }
+        for array in &self.arrays {
+            array.validate(self, states, read)?;
         }
         for (&(register, slot), view) in &self.resources {
             let usage = match register {
@@ -384,6 +389,9 @@ impl ShaderTable {
     }
 
     pub(super) fn bind_synthetic_srv(&self, slot: u32, memory: BufferMemory) -> Result<()> {
+        if u64::from(memory.size()) > self.0.device.buffer_limit() {
+            return Err(Error::UNSUPPORTED);
+        }
         let charge = self
             .0
             .device

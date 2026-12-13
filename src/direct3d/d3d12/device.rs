@@ -41,6 +41,10 @@ pub struct Device(Rc<State>, Rc<Scheduler>);
 pub(super) struct Owner(Rc<State>);
 
 impl Owner {
+    pub(super) fn buffer_limit(&self) -> u64 {
+        self.0.caps.limits.buffer_bytes
+    }
+
     pub(super) fn addresses(&self) -> &AddressSpace {
         &self.0.addresses
     }

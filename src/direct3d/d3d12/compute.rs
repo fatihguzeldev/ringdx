@@ -208,6 +208,7 @@ impl ComputeBindings {
             });
         }
         let storage = self.views.storage_textures(shader.storage_textures())?;
+        self.views.gather_arrays(renderer)?;
         renderer.dispatch_modern(&Dispatch {
             shader: &shader,
             shader_resources: &reads,
@@ -225,6 +226,7 @@ impl ComputeBindings {
         let storage = self
             .views
             .storage_textures(self.pipeline.shader.storage_textures())?;
+        self.views.gather_arrays(renderer)?;
         renderer.dispatch_modern(&self.packet(groups, queries, &storage))?;
         Ok(())
     }

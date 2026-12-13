@@ -976,6 +976,32 @@ impl Interface {
                     ]
                 }
             }
+            Self::GraphicsCommandList12_2 => const { &[v(4)] }, // 66 WriteBufferImmediate
+            Self::GraphicsCommandList12_3 => const { &[v(2)] }, // 67 SetProtectedResourceSession
+            Self::GraphicsCommandList12_4 => {
+                const {
+                    &[
+                        v(5),                                             // 68 BeginRenderPass
+                        v(1),                                             // 69 EndRenderPass
+                        v(4), // 70 InitializeMetaCommand
+                        v(4), // 71 ExecuteMetaCommand
+                        v(4), // 72 BuildRaytracingAccelerationStructure
+                        v(4), // 73 EmitRaytracingAccelerationStructurePostbuildInfo
+                        v(4).with_wide_argument(1).with_wide_argument(2), // 74 CopyRaytracingAccelerationStructure
+                        v(2),                                             // 75 SetPipelineState1
+                        v(2),                                             // 76 DispatchRays
+                    ]
+                }
+            }
+            Self::GraphicsCommandList12_5 => {
+                const {
+                    &[
+                        v(3), // 77 RSSetShadingRate
+                        v(2), // 78 RSSetShadingRateImage
+                    ]
+                }
+            }
+            Self::GraphicsCommandList12_6 => const { &[v(4)] }, // 79 DispatchMesh
             Self::CommandSignature12 | Self::QueryHeap12 => &[],
             Self::DescriptorHeap12 => {
                 const {

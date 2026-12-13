@@ -408,7 +408,7 @@ impl Iterator for TileIndices {
 
 impl ExactSizeIterator for TileIndices {}
 
-fn tile_shape(format: PixelFormat, samples: u32, volume: bool) -> Option<[u32; 3]> {
+pub(crate) fn tile_shape(format: PixelFormat, samples: u32, volume: bool) -> Option<[u32; 3]> {
     if samples != 1 && (samples != 4 || volume || format.block_extent() != 1) {
         return None;
     }

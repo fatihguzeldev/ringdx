@@ -12,6 +12,12 @@ pub(crate) fn valid_format(format: u32) -> bool {
     matches!(format, 0..=115 | 130..=132 | 189..=191)
 }
 
+const FORMAT_SUPPORT2_TILED: u32 = 0x200;
+
+fn tiled_flag(caps: &Capabilities, pixel: PixelFormat) -> u32 {
+    u32::from(caps.supports_tiled(pixel, 1)) * FORMAT_SUPPORT2_TILED
+}
+
 impl Device {
     pub fn format_support(&self, format: u32) -> Result<[u32; 2]> {
         self.check_live()?;
@@ -37,10 +43,9 @@ impl Device {
                 44 | 46 | 47 => 45,
                 _ => 55,
             };
-            if let Some(t) = pixel_format(physical)
-                .map(|p| self.texture_support(p))
-                .filter(|t| t.texture_2d && t.depth_stencil)
-            {
+            let pixel = pixel_format(physical).ok_or(Error::INVALID_ARGUMENT)?;
+            let t = self.texture_support(pixel);
+            if t.texture_2d && t.depth_stencil {
                 roles |= 0x100020;
                 if t.texture_1d {
                     roles |= 0x10;
@@ -58,6 +63,7 @@ impl Device {
                     }
                     roles |= self.sampler_roles(format, roles);
                 }
+                return Ok([roles, tiled_flag(caps, pixel)]);
             }
             return Ok([roles, 0]);
         }
@@ -104,7 +110,7 @@ impl Device {
             _ => 0,
         };
         let storage = atomic | u32::from(t.typed_uav_load) << 6 | u32::from(t.typed_uav_store) << 7;
-        Ok([roles, storage])
+        Ok([roles, storage | tiled_flag(caps, pixel)])
     }
 
     fn sampler_roles(&self, format: u32, available: u32) -> u32 {
@@ -135,7 +141,53 @@ impl Device {
             8 => support.sample_count_eight,
             _ => false,
         };
-        // Tiled support has a separate capability contract.
-        Ok(u32::from(flags == 0 && support.texture_2d && enabled))
+        let tiled = flags == 1;
+        Ok(u32::from(
+            enabled
+                && support.texture_2d
+                && (!tiled || self.capabilities().supports_tiled(pixel, samples)),
+        ))
     }
+}
+
+#[cfg(test)]
+#[test]
+fn tiled_format_support_requires_a_tier_a_renderer_grant_and_a_real_tile_shape() {
+    use crate::graphics::{Clear, Draw, RenderError, Renderer, modern::TextureSupport};
+
+    struct Profile;
+    impl Renderer for Profile {
+        fn clear(&mut self, _: Clear<'_>) -> std::result::Result<(), RenderError> {
+            unreachable!()
+        }
+        fn draw(&mut self, _: Draw<'_>) -> std::result::Result<(), RenderError> {
+            unreachable!()
+        }
+        fn supports_tiled_format(&self, format: PixelFormat) -> bool {
+            format != PixelFormat::R8Unorm
+        }
+        fn modern_texture_support(&self, _: PixelFormat) -> TextureSupport {
+            TextureSupport {
+                texture_2d: true,
+                sample_count_four: true,
+                sample_count_eight: true,
+                ..Default::default()
+            }
+        }
+    }
+    let mut caps = Capabilities::query(&Profile);
+    caps.qualification.tiled_resources_tier = 0;
+    assert_eq!(tiled_flag(&caps, PixelFormat::Abgr8888), 0);
+    caps.qualification.tiled_resources_tier = 2;
+    assert_eq!(tiled_flag(&caps, PixelFormat::Abgr8888), 0x200);
+    assert_eq!(tiled_flag(&caps, PixelFormat::R8Unorm), 0);
+    assert_eq!(
+        tiled_flag(&caps, PixelFormat::Typed(TypedFormat::Rgb32Float)),
+        0
+    );
+    assert!(caps.supports_tiled(PixelFormat::Abgr8888, 4));
+    assert!(!caps.supports_tiled(PixelFormat::Abgr8888, 8));
+    let wide = PixelFormat::Typed(TypedFormat::Rgba32Float);
+    assert!(caps.supports_tiled(wide, 1));
+    assert!(!caps.supports_tiled(wide, 4));
 }

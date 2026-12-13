@@ -9,6 +9,8 @@ use crate::shaders::dxbc::{
 };
 use std::fmt::Write;
 
+mod packing;
+
 struct Block {
     index: usize,
     iteration: bool,
@@ -53,7 +55,12 @@ pub(super) fn emit(result: &mut String, shader: &Shader) {
     if shader.program.output_stencil_ref {
         writeln!(result, "var o_stencil_ref: array<{BITS}, 4>;").unwrap();
     }
-    for temp in 0..shader.program.temporaries {
+    let packed = packing::pack(&shader.program);
+    let (instructions, temporaries) = packed.as_ref().map_or(
+        (&shader.program.instructions, shader.program.temporaries),
+        |(code, count)| (code, *count),
+    );
+    for temp in 0..temporaries {
         writeln!(result, "var r{temp}: array<{BITS}, 4>;").unwrap();
     }
     for array in &shader.program.temp_arrays {
@@ -77,7 +84,7 @@ pub(super) fn emit(result: &mut String, shader: &Shader) {
     // Keep all four register files through reconvergence. A discarded or
     // uncovered lane can contribute derivatives, while only the owner can
     // modify a UAV.
-    for (i, step) in shader.program.instructions.iter().enumerate() {
+    for (i, step) in instructions.iter().enumerate() {
         match step {
             Step::If { condition, nonzero } => {
                 result.push_str("{\n");

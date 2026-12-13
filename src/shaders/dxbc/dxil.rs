@@ -223,6 +223,10 @@ mod tests {
         for shader in [mixed, branch, looping, wide, coverage] {
             let source = shader.software_fragment_source().unwrap();
             assert!(!source.contains("subgroup"));
+            assert!(
+                source.matches("var r").count() < 64,
+                "too many quad registers"
+            );
             validate(&source);
         }
     }

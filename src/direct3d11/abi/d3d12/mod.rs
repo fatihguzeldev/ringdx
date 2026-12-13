@@ -43,6 +43,7 @@ pub(super) enum Object {
     Signature(Rc<Child<api::CommandSignature>>),
     Buffer(api::Buffer),
     Texture(api::Texture),
+    Feedback(api::feedback::Map),
 }
 
 impl Object {
@@ -59,7 +60,7 @@ impl Object {
             Self::Device(_) => Interface::Device12_8,
             Self::Queue(_) => Interface::CommandQueue12,
             Self::Fence(_) => Interface::Fence12_1,
-            Self::Texture(_) | Self::Buffer(_) => Interface::Resource12_2,
+            Self::Texture(_) | Self::Buffer(_) | Self::Feedback(_) => Interface::Resource12_2,
         }
     }
 
@@ -78,6 +79,7 @@ impl Object {
             Self::Signature(s) => (0, super::weak_native(s)),
             Self::Buffer(b) => (0, b.weak_native()),
             Self::Texture(t) => t.native_owner(),
+            Self::Feedback(m) => (0, m.weak_native()),
         }
     }
 
@@ -96,6 +98,7 @@ impl Object {
             Self::Fence(f) => f.device().clone(),
             Self::Buffer(b) => devices.bound(b.device())?,
             Self::Texture(t) => devices.bound(t.dxgi_device())?,
+            Self::Feedback(m) => devices.bound(m.device())?,
         })
     }
 }
@@ -236,7 +239,7 @@ impl Process {
             return self.publish12(host, args[0], args[1], Object::Device(parent));
         }
         match object {
-            Object::Buffer(_) | Object::Texture(_) => {
+            Object::Buffer(_) | Object::Texture(_) | Object::Feedback(_) => {
                 self.resource12(host, renderer, id, object, slot, args)
                     .await
             }
@@ -350,11 +353,11 @@ impl Process {
             9 | 12 | 39 | 41 | 51 => self.create_commands(host, d, slot, args),
             13 => features::check(host, &d, args),
             14 | 15 | 17..=24 => self.descriptors12(host, d, slot, args),
-            25 => heap::allocation(host, args),
+            25 | 56 | 68 => heap::allocation(host, slot, args),
             26 => heap::custom(host, args),
-            27 => self.committed_resource(host, &d, args),
+            27 => self.committed_resource(host, &d, args, false),
             28 => self.create_heap12(host, d, args),
-            29 => self.placed_resource12(host, &d, args),
+            29 | 70 => self.placed_resource12(host, &d, args, slot == 70),
             30 => self.create_reserved12(host, &d, args),
             31 => {
                 if args[1] != 0 || args[3] != 0 {
@@ -389,16 +392,17 @@ impl Process {
                 self.publish12(host, args[2], args[3], Object::Fence(Rc::new(f)))
             }
             37 => d.removal_reason().map(|()| 0).map_err(Into::into),
-            38 => resource::footprints(host, args),
+            38 | 72 => resource::footprints(host, args, slot == 72),
             42 => self.tiling12(host, &d, args),
             47 => self.pipeline_stream12(host, d, args),
             // Device4 adds an optional protected session before the IID.
-            53 if args[5] == 0 => self.committed_resource(
+            53 | 69 if args[5] == 0 => self.committed_resource(
                 host,
                 &d,
                 Arguments::new(&[
                     args[0], args[1], args[2], args[3], args[4], args[6], args[7],
                 ]),
+                slot == 69,
             ),
             54 if args[1] == 0 => {
                 self.create_heap12(host, d, Arguments::new(&[args[0], args[2], args[3]]))

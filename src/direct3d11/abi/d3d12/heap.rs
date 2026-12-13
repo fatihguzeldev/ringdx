@@ -47,6 +47,9 @@ fn size(desc: &[u8]) -> Option<(u64, u64)> {
     if at(12) != 0 || at(20) != 0 {
         return None;
     }
+    if let Some(map) = resource::feedback(desc).ok()? {
+        return Some(map.allocation());
+    }
     if shape.dimension == 1 {
         if !buffer(desc) {
             return None;
@@ -69,11 +72,14 @@ pub(super) fn buffer(desc: &[u8]) -> bool {
         && at(48) & !5 == 0
 }
 
-pub(super) fn allocation(h: &mut impl Host, a: Arguments<'_>) -> Result<u64> {
+pub(super) fn allocation(h: &mut impl Host, slot: u32, a: Arguments<'_>) -> Result<u64> {
     memory::validate_output(h, a[0], 16)?;
     let mut count = a.u32(2) as usize;
     let mut ptr = a[3];
-    let span = count.checked_mul(56).ok_or(Error::INVALID_ARGUMENT)?;
+    let stride = if slot == 68 { 64 } else { 56 };
+    let details = if slot == 25 { 0 } else { a[4] };
+    let mut records = Vec::new();
+    let span = count.checked_mul(stride).ok_or(Error::INVALID_ARGUMENT)?;
     let mut total = 0u64;
     let mut alignment = 65536u64;
     if count == 0 || a.u32(1) > 1 {
@@ -81,12 +87,19 @@ pub(super) fn allocation(h: &mut impl Host, a: Arguments<'_>) -> Result<u64> {
     } else {
         memory::span(h, ptr, span)?;
         h.validate_read(ptr, span)?;
-        let mut block = [0; 56 * 16];
+        if details != 0 {
+            let len = count.checked_mul(24).ok_or(Error::INVALID_ARGUMENT)?;
+            memory::validate_output(h, details, len)?;
+            records
+                .try_reserve_exact(len)
+                .map_err(|_| Error::OUT_OF_MEMORY)?;
+        }
+        let mut block = [0; 64 * 16];
         'batch: while count > 0 {
             let n = count.min(16);
-            let chunk = &mut block[..n * 56];
+            let chunk = &mut block[..n * stride];
             h.read(ptr, chunk)?;
-            for desc in chunk.chunks_exact(56) {
+            for desc in chunk.chunks_exact(stride) {
                 let Some((bytes, align)) = size(desc) else {
                     total = u64::MAX;
                     break 'batch;
@@ -99,6 +112,11 @@ pub(super) fn allocation(h: &mut impl Host, a: Arguments<'_>) -> Result<u64> {
                     total = u64::MAX;
                     break 'batch;
                 };
+                if details != 0 {
+                    for value in [end - bytes, align, bytes] {
+                        records.extend_from_slice(&value.to_le_bytes());
+                    }
+                }
                 total = end;
             }
             count -= n;
@@ -113,7 +131,21 @@ pub(super) fn allocation(h: &mut impl Host, a: Arguments<'_>) -> Result<u64> {
     let mut bytes = [0; 16];
     bytes[..8].copy_from_slice(&size.to_le_bytes());
     bytes[8..].copy_from_slice(&alignment.to_le_bytes());
-    memory::bytes(h, a[0], &bytes)?;
+    if details != 0 && size != u64::MAX {
+        use super::super::{Value, Write};
+        h.publish(&[
+            Write {
+                address: details,
+                value: Value::Bytes(&records),
+            },
+            Write {
+                address: a[0],
+                value: Value::Bytes(&bytes),
+            },
+        ])?;
+    } else {
+        memory::bytes(h, a[0], &bytes)?;
+    }
     Ok(a[0])
 }
 
@@ -186,6 +218,7 @@ impl Process {
             }
             let charge = match &object {
                 Object::Buffer(buffer) => buffer.committed_charge()?,
+                Object::Feedback(map) => map.residency()?,
                 Object::Texture(texture) => {
                     texture.visit_charges(collect)?;
                     continue;
@@ -278,6 +311,7 @@ impl Process {
         h: &mut impl Host,
         d: &api::Device,
         a: Arguments<'_>,
+        extended: bool,
     ) -> Result<u64> {
         let Object::Heap(heap) = self.explicit_object(h, a[0], Interface::Heap12)? else {
             return Err(Error::INVALID_ARGUMENT);
@@ -285,10 +319,10 @@ impl Process {
         if !heap.device.same_object(d) {
             return Err(Error::INVALID_ARGUMENT);
         }
-        let desc = memory::read::<56>(h, a[2])?;
+        let desc = resource::read_desc(h, a[2], extended)?;
         let at = |i| memory::at_u32(&desc, i);
         let (bytes, alignment) = size(&desc).ok_or(Error::INVALID_ARGUMENT)?;
-        if !Interface::Resource12.derives(memory::iid(h, a[5])?) {
+        if !Interface::Resource12_2.derives(memory::iid(h, a[5])?) {
             return Err(NO_INTERFACE);
         }
         if a[6] != 0 {
@@ -314,14 +348,18 @@ impl Process {
             }
             (Backing::Textures(backing), 2..=4) => {
                 resource::validate_clear(h, &desc, a[4])?;
-                Object::Texture(backing.place(
-                    d,
-                    a[1],
-                    resource::layout(&desc),
-                    resource::sampling(&desc)?,
-                    at(48),
-                    initial,
-                )?)
+                if let Some(map) = resource::feedback(&desc)? {
+                    Object::Feedback(backing.place_feedback(d, a[1], map, initial)?)
+                } else {
+                    Object::Texture(backing.place(
+                        d,
+                        a[1],
+                        resource::layout(&desc),
+                        resource::sampling(&desc)?,
+                        at(48),
+                        initial,
+                    )?)
+                }
             }
             (Backing::Buffers(_), 2..=4) => return Err(Error::UNSUPPORTED),
             _ => return Err(Error::INVALID_ARGUMENT),

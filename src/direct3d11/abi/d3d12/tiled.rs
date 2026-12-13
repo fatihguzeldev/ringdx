@@ -19,7 +19,7 @@ impl Process {
         device: &api::Device,
         a: Arguments<'_>,
     ) -> Result<u64> {
-        if !Interface::Resource12.derives(memory::iid(host, a[3])?) {
+        if !Interface::Resource12_2.derives(memory::iid(host, a[3])?) {
             return Err(NO_INTERFACE);
         }
         if a[4] != 0 {

@@ -51,11 +51,53 @@ fn heap_type(kind: HeapType) -> u32 {
     }
 }
 
-fn description(obj: &Object) -> Result<[u8; 56]> {
-    let mut desc = [0; 56];
+pub(super) fn read_desc(h: &impl Host, address: u64, extended: bool) -> Result<[u8; 64]> {
+    if extended {
+        return memory::read(h, address);
+    }
+    let mut desc = [0; 64];
+    desc[..52].copy_from_slice(&memory::read::<52>(h, address)?);
+    Ok(desc)
+}
+
+pub(super) fn feedback(desc: &[u8]) -> Result<Option<api::feedback::Description>> {
+    let at = |i| memory::at_u32(desc, i);
+    let region = if desc.len() == 64 {
+        [at(52), at(56), at(60)]
+    } else {
+        [0; 3]
+    };
+    if !matches!(at(32), api::feedback::MIN_MIP | api::feedback::REGION_USED) {
+        return if region == [0; 3] {
+            Ok(None)
+        } else {
+            Err(Error::INVALID_ARGUMENT)
+        };
+    }
+    if at(12) != 0 || at(20) != 0 || at(36) != 1 || at(40) != 0 || at(44) != 0 {
+        return Err(Error::INVALID_ARGUMENT);
+    }
+    Ok(Some(api::feedback::Description::new(
+        layout(desc),
+        region,
+        at(48),
+        u64::from(at(8)),
+    )?))
+}
+
+fn description(obj: &Object) -> Result<[u8; 64]> {
+    let mut desc = [0; 64];
     let (dimension, width, height, format, layout, flags): (u32, u32, u32, u32, u32, u32) =
         match obj {
             Object::Buffer(b) => (1, b.size(), 1, 0, 1, b.flags()),
+            Object::Feedback(map) => {
+                let d = map.description();
+                desc[8..16].copy_from_slice(&d.alignment.to_le_bytes());
+                for (part, n) in desc[52..].chunks_exact_mut(4).zip(d.region) {
+                    part.copy_from_slice(&n.to_le_bytes());
+                }
+                (3, d.shape.width, d.shape.height, d.shape.format, 0, d.flags)
+            }
             Object::Texture(t) => {
                 let [w, h] = t.extent();
                 desc[40..44].copy_from_slice(&(t.sample_pattern() as u32).to_le_bytes());
@@ -81,11 +123,12 @@ fn description(obj: &Object) -> Result<[u8; 56]> {
         (24, height),
         (
             28,
-            if let Object::Texture(t) = obj {
-                let shape = t.layout();
-                shape.layers | (shape.mips << 16)
-            } else {
-                0x10001
+            match obj {
+                Object::Texture(t) => t.layout().layers | t.layout().mips << 16,
+                Object::Feedback(m) => {
+                    m.description().shape.layers | m.description().shape.mips << 16
+                }
+                _ => 0x10001,
             },
         ),
         (32, format),
@@ -128,12 +171,14 @@ impl Process {
         host: &mut impl Host,
         device: &api::Device,
         a: Arguments<'_>,
+        extended: bool,
     ) -> Result<u64> {
         let heap = memory::read::<20>(host, a[0])?;
-        let desc = memory::read::<56>(host, a[2])?;
+        let desc = read_desc(host, a[2], extended)?;
+        let map = feedback(&desc)?;
         let at = |offset| memory::at_u32(&desc, offset);
         let kind = heap::properties(&heap)?;
-        if a.u32(1) & !api::CREATE_NOT_RESIDENT != 0
+        if map.is_none() && a.u32(1) & !api::CREATE_NOT_RESIDENT != 0
             || !matches!((at(8), at(36)), (0, _) | (65536, 1) | (4194304, 2..))
             || at(12) != 0
         {
@@ -146,24 +191,31 @@ impl Process {
         if a[6] != 0 {
             memory::validate_output(host, a[6], memory::pointer_bytes(host))?;
         }
-        if !Interface::Resource12.derives(memory::iid(host, a[5])?) {
+        if !Interface::Resource12_2.derives(memory::iid(host, a[5])?) {
             return Err(NO_INTERFACE);
         }
-        let obj = match at(0) {
-            1 if a[4] == 0 && heap::buffer(&desc) => Object::Buffer(
-                device.committed_buffer_with_flags(kind, at(16), initial, at(48), a.u32(1))?,
-            ),
-            2..=4 if kind == HeapType::Default && at(44) == 0 => {
-                validate_clear(host, &desc, a[4])?;
-                Object::Texture(device.committed_texture_with_flags(
-                    layout(&desc),
-                    sampling(&desc)?,
-                    at(48),
-                    initial,
-                    a.u32(1),
-                )?)
+        let obj = if let Some(map) = map {
+            if kind != HeapType::Default || a[4] != 0 {
+                return Err(Error::INVALID_ARGUMENT);
             }
-            _ => return Err(Error::UNSUPPORTED),
+            Object::Feedback(device.create_feedback(map, a.u32(1), initial)?)
+        } else {
+            match at(0) {
+                1 if a[4] == 0 && heap::buffer(&desc) => Object::Buffer(
+                    device.committed_buffer_with_flags(kind, at(16), initial, at(48), a.u32(1))?,
+                ),
+                2..=4 if kind == HeapType::Default && at(44) == 0 => {
+                    validate_clear(host, &desc, a[4])?;
+                    Object::Texture(device.committed_texture_with_flags(
+                        layout(&desc),
+                        sampling(&desc)?,
+                        at(48),
+                        initial,
+                        a.u32(1),
+                    )?)
+                }
+                _ => return Err(Error::UNSUPPORTED),
+            }
         };
         self.publish12(host, a[5], a[6], obj)
     }
@@ -234,8 +286,15 @@ impl Process {
                 }
                 Ok(0)
             }
-            10 => {
-                memory::bytes(host, a[0], &description(&obj)?)?;
+            10 | 16 => {
+                let mut desc = description(&obj)?;
+                let length = if slot == 10 {
+                    desc[52..56].fill(0);
+                    56
+                } else {
+                    64
+                };
+                memory::bytes(host, a[0], &desc[..length])?;
                 Ok(a[0])
             }
             11 => Ok(match obj {
@@ -243,12 +302,13 @@ impl Process {
                 _ => 0,
             }),
             14 => {
-                if obj.tile_resource()?.layout().is_ok() {
+                if !matches!(obj, Object::Feedback(_)) && obj.tile_resource()?.layout().is_ok() {
                     return Err(Error::INVALID_ARGUMENT);
                 }
                 let (kind, flags) = match obj {
                     Object::Buffer(b) => (b.heap_type(), b.heap_flags()),
                     Object::Texture(t) => (HeapType::Default, t.heap_flags()),
+                    Object::Feedback(m) => (HeapType::Default, m.heap_flags()),
                     _ => (HeapType::Default, 0),
                 };
                 let mut props = [0u8; 20];
@@ -285,9 +345,12 @@ pub(super) fn layout(desc: &[u8]) -> api::texture::layout::Layout {
     }
 }
 
-pub(super) fn footprints(h: &mut impl Host, a: Arguments<'_>) -> Result<u64> {
-    let desc = memory::read::<56>(h, a[0])?;
-    let result = if memory::at_u32(&desc, 20) == 0 && memory::at_u32(&desc, 36) == 1 {
+pub(super) fn footprints(h: &mut impl Host, a: Arguments<'_>, extended: bool) -> Result<u64> {
+    let desc = read_desc(h, a[0], extended)?;
+    let result = if matches!(feedback(&desc), Ok(None))
+        && memory::at_u32(&desc, 20) == 0
+        && memory::at_u32(&desc, 36) == 1
+    {
         layout(&desc).footprints(a.u32(1), a.u32(2), a[3])
     } else {
         None

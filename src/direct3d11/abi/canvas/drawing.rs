@@ -355,6 +355,30 @@ impl Process {
                 _ => Err(NOT_IMPLEMENTED),
             },
             Canvas::Stops { stops, .. } => gradient::stops_call(host, stops, slot, a),
+            Canvas::Brush { brush, factory } if slot >= 8 && brush.radial_gradient().is_some() => {
+                let (stops, mut props) = brush.radial_gradient().unwrap();
+                match slot {
+                    8 => props.center = point(a[0]),
+                    9 => props.origin_offset = point(a[0]),
+                    10 | 11 => props.radii[(slot - 10) as usize] = f32::from_bits(a.u32(0)),
+                    12 => return structure(host, a[0], props.center.map(f32::to_bits)),
+                    13 => return structure(host, a[0], props.origin_offset.map(f32::to_bits)),
+                    14 | 15 => return Ok(props.radii[(slot - 14) as usize].to_bits().into()),
+                    16 => {
+                        return self.canvas_output(
+                            host,
+                            a[0],
+                            Canvas::Stops {
+                                factory: factory.clone(),
+                                stops: stops.clone(),
+                            },
+                        );
+                    }
+                    _ => return Err(NOT_IMPLEMENTED),
+                }
+                brush.set_radial_gradient(props)?;
+                Ok(0)
+            }
             Canvas::Brush { brush, factory } if slot >= 8 && brush.linear_gradient().is_some() => {
                 let (stops, mut points) = brush.linear_gradient().unwrap();
                 match slot {
@@ -540,7 +564,7 @@ impl Process {
                     },
                 );
             }
-            9 | 10 => return self.create_gradient(host, target, slot, a),
+            9..=11 => return self.create_gradient(host, target, slot, a),
             15 => ctx.draw_line(
                 point(a[0]),
                 point(a[1]),

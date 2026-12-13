@@ -112,6 +112,21 @@ impl Interface {
                     ]
                 }
             }
+            Self::D2dRadialGradientBrush => {
+                const {
+                    &[
+                        v(2).with_wide_argument(1),
+                        v(2).with_wide_argument(1),
+                        with_float(v(2), 1),
+                        with_float(v(2), 1),
+                        Signature::new(2, ReturnKind::Pointer),
+                        Signature::new(2, ReturnKind::Pointer),
+                        f(1),
+                        f(1),
+                        v(2),
+                    ]
+                }
+            }
             Self::D2dStrokeStyle => {
                 const { &[u(1), u(1), u(1), f(1), u(1), f(1), u(1), u(1), v(3)] }
             }

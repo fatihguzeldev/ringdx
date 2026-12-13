@@ -48,12 +48,24 @@ impl Process {
             let stops = device.create_gradient_stops_with(&stops, gamma, extend)?;
             return self.canvas_output(host, a[4], Canvas::Stops { factory, stops });
         }
-        let [x, y, u, v] = floats(host, a[0])?;
         let value = self.canvas_value(host, a[2], I::D2dGradientStopCollection)?;
         let Canvas::Stops { stops, .. } = value.as_ref() else {
             return Err(NO_INTERFACE);
         };
-        let brush = device.create_linear_gradient_brush([x, y], [u, v], stops)?;
+        let brush = if slot == 10 {
+            let [x, y, u, v] = floats(host, a[0])?;
+            device.create_linear_gradient_brush([x, y], [u, v], stops)?
+        } else {
+            let [x, y, dx, dy, rx, ry] = floats(host, a[0])?;
+            device.create_radial_gradient_brush(
+                d2::RadialGradient {
+                    center: [x, y],
+                    origin_offset: [dx, dy],
+                    radii: [rx, ry],
+                },
+                stops,
+            )?
+        };
         drawing::brush_properties(host, a[1], &brush)?;
         self.canvas_output(host, a[3], Canvas::Brush { factory, brush })
     }

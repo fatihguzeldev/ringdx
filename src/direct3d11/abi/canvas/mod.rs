@@ -145,6 +145,9 @@ impl Canvas {
             Self::Brush { brush, .. } if brush.linear_gradient().is_some() => {
                 I::D2dLinearGradientBrush
             }
+            Self::Brush { brush, .. } if brush.radial_gradient().is_some() => {
+                I::D2dRadialGradientBrush
+            }
             Self::Brush { brush, .. } if brush.image_properties().is_some() => I::D2dImageBrush,
             Self::Brush { .. } => I::D2dSolidColorBrush,
             Self::Geometry { shape, .. } => shape.interface(),

@@ -1796,7 +1796,7 @@ fn stroke_properties_round_trip_and_fixed_nibs_ignore_geometry_scale() {
 }
 
 #[test]
-fn linear_brush_republishes_the_same_gradient_and_mutates_endpoints() {
+fn gradient_brush_properties_round_trip_and_republish_the_same_stops() {
     for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
         let mut h = Guest::new(width);
         let mut gpu = OverlayBackend::default();
@@ -1842,6 +1842,39 @@ fn linear_brush_republishes_the_same_gradient_and_mutates_endpoints() {
         call!(brush, 9, &[end]).unwrap();
         call!(brush, 11, &[out]).unwrap();
         assert_eq!(u64::from_le_bytes(memory::read(&h, out).unwrap()), end);
+        let props = h.store(
+            256,
+            [3f32, 4., -2., 1., 8., 7.]
+                .map(f32::to_le_bytes)
+                .as_flattened(),
+        );
+        call!(ctx, 11, &[props, 0, stops, out]).unwrap();
+        let radial = memory::pointer(&h, out).unwrap();
+        for i in 0..2 {
+            call!(radial, 12 + i, &[out]).unwrap();
+            assert_eq!(
+                memory::read::<8>(&h, out).unwrap(),
+                memory::read::<8>(&h, props + 8 * u64::from(i)).unwrap()
+            );
+            let point = end + u64::from(i);
+            call!(radial, 8 + i, &[point]).unwrap();
+            call!(radial, 12 + i, &[out]).unwrap();
+            assert_eq!(u64::from_le_bytes(memory::read(&h, out).unwrap()), point);
+            assert_eq!(
+                call!(radial, 14 + i, &[]),
+                Ok((8. - i as f32).to_bits().into())
+            );
+            let radius = (5.25 + i as f32).to_bits().into();
+            call!(radial, 10 + i, &[radius]).unwrap();
+            assert_eq!(call!(radial, 14 + i, &[]), Ok(radius));
+        }
+        call!(radial, 16, &[out]).unwrap();
+        assert_eq!(memory::pointer(&h, out).unwrap(), stops);
+        h.store(272, &(-1f32).to_le_bytes());
+        assert_eq!(
+            call!(ctx, 11, &[props, 0, stops, out]),
+            Err(Error::INVALID_ARGUMENT)
+        );
         assert_eq!(
             call!(ctx, 9, &[data, 2, 2, 2, out]),
             Err(Error::INVALID_ARGUMENT)

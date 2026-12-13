@@ -40,6 +40,7 @@ pub async fn run(renderer: &mut Renderer) -> Result<(), JsValue> {
     verify_large_srvs(renderer).await?;
     verify_large_texture_srvs(renderer).await?;
     verify_dxil_handles(renderer, &device).await?;
+    verify_pixel_waves(renderer, &device).await?;
     verify_dxil_control_flow(renderer, &device)
         .await
         .map_err(stage("DXIL control flow"))?;
@@ -667,6 +668,70 @@ async fn compute(
     delivered.wait(1)?.wait().await?;
     mapping.unmap(None)?;
     Ok(std::rc::Rc::from(&bytes.0.borrow()[..]))
+}
+
+async fn verify_pixel_waves(
+    renderer: &mut Renderer,
+    device: &d3d12::Device,
+) -> Result<(), JsValue> {
+    use ringdx::graphics::{
+        PixelFormat,
+        modern::{VertexAttribute, VertexFormat},
+        programmable::Assembly,
+    };
+    let pipeline = device.create_graphics_pipeline(
+        &modern_shader_bytes::position_only_vertex_shader(),
+        include_bytes!("../support/dxil/wave.ps.dxil"),
+        Assembly::Triangles,
+        &[VertexAttribute {
+            location: 0,
+            offset: 0,
+            format: VertexFormat::Float4,
+        }],
+    );
+    if !device.supports_pixel_waves() {
+        return match pipeline {
+            Err(d3d12::Error::UNSUPPORTED) => Ok(()),
+            _ => Err(js("D3D12 pixel wave capability mismatch")),
+        };
+    }
+    let pipeline = pipeline.map_err(stage("pixel wave pipeline"))?;
+    let before = renderer.statistics().readbacks;
+    // The partial tile at the edge must count only participating fragments.
+    let target = device
+        .create_render_target(13, 7, PixelFormat::Abgr8888, S::COMMON)
+        .map_err(js)?;
+    let vertices = device
+        .create_buffer(HeapType::Upload, 48, S::GENERIC_READ)
+        .map_err(js)?;
+    vertices
+        .write(
+            0,
+            bytemuck::cast_slice(&[[-1f32, 1., 0., 1.], [3., 1., 0., 1.], [-1., -3., 0., 1.]]),
+        )
+        .map_err(js)?;
+    let allocator = device
+        .create_command_allocator(QueueType::Direct)
+        .map_err(js)?;
+    let mut list = device.create_command_list(0, &allocator).map_err(js)?;
+    list.transition_texture(&target, S::COMMON, S::RENDER_TARGET, Transition::Full);
+    list.clear_render_target(&target, [0.; 4]);
+    list.set_render_target(&target);
+    list.set_vertex_buffer(&vertices, 0, 16);
+    list.set_graphics_pipeline(&pipeline);
+    list.draw_instanced(0..3, 0..1);
+    list.transition_texture(&target, S::RENDER_TARGET, S::COPY_SOURCE, Transition::Full);
+    list.close().map_err(js)?;
+    let queue = device
+        .create_command_queue(QueueType::Direct, 0, 0)
+        .map_err(js)?;
+    queue.execute_command_lists(&[&list]).map_err(js)?;
+    device.submit(renderer).map_err(stage("pixel waves"))?;
+    let pixels = target.read_pixels(renderer).await.map_err(js)?;
+    if pixels != [255; 13 * 7 * 4] || renderer.statistics().readbacks != before + 1 {
+        return Err(js(format!("D3D12 pixel wave result {pixels:?}")));
+    }
+    Ok(())
 }
 
 #[derive(Clone, Copy, Debug)]

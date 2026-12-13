@@ -53,6 +53,17 @@ impl Body {
         let [value, lane] = args else {
             return Err(invalid(at));
         };
+        if value.is_wide() {
+            let scalar_name = match name {
+                "quadOp.i64" => "quadOp.i32",
+                "quadReadLaneAt.i64" => "quadReadLaneAt.i32",
+                _ => return Err(invalid(at)),
+            };
+            let [lo, hi] = value.halves(at)?;
+            let low = self.quad(op, scalar_name, &[lo, *lane])?;
+            let high = self.quad(op, scalar_name, &[hi, *lane])?;
+            return self.wide([low, high]);
+        }
         let float = value.float(at)?;
         if float != name.ends_with("f32") || lane.float(at)? {
             return Err(invalid(at));
@@ -88,6 +99,13 @@ impl Body {
     }
 
     fn exchange(&mut self, id: Value, source: Value, value: Value) -> Result<Value> {
+        if value.is_wide() {
+            // Read both words in separate phases to keep scratch at one word per lane.
+            let [lo, hi] = value.halves(self.at)?;
+            let low = self.exchange(id, source, lo)?;
+            let high = self.exchange(id, source, hi)?;
+            return self.wide([low, high]);
+        }
         let float = value.float(self.at)?;
         let byte = if let Some(byte) = self.wave_address {
             self.code.push(0x0100_18be);
@@ -103,6 +121,22 @@ impl Body {
         self.shared_load(0, other, float)
     }
 
+    fn combine64(&mut self, op: u32, a: Value, b: Value) -> Result<Value> {
+        match op {
+            30 => self.binary64(0, a, b),
+            35 => self.binary64(2, a, b),
+            37 | 36 | 84 | 83 => {
+                let lt = self.compare64(if matches!(op, 37 | 36) { 40 } else { 36 }, a, b)?;
+                if matches!(op, 37 | 84) {
+                    self.select64(lt, a, b)
+                } else {
+                    self.select64(lt, b, a)
+                }
+            }
+            _ => Err(invalid(self.at)),
+        }
+    }
+
     fn reduce(
         &mut self,
         id: Value,
@@ -112,22 +146,42 @@ impl Body {
         prefix: bool,
         active: Option<Value>,
     ) -> Result<Value> {
-        let float = value.float(self.at)?;
-        let identity = Value::Constant(
-            match (op, float) {
-                (35, false) => 1,
-                (56, true) => 1f32.to_bits(),
-                (1 | 84, false) => u32::MAX,
-                (37, false) => i32::MAX as u32,
-                (36, false) => i32::MIN as u32,
-                (51, true) => f32::INFINITY.to_bits(),
-                (52, true) => f32::NEG_INFINITY.to_bits(),
-                _ => 0,
-            },
-            float,
-        );
+        let wide = value.is_wide();
+        let float = !wide && value.float(self.at)?;
+        let identity = if wide {
+            Value::Int64(match op {
+                30 => 0,
+                35 => 1,
+                37 => i64::MAX as u64,
+                36 => i64::MIN as u64,
+                84 => u64::MAX,
+                83 => 0,
+                _ => return Err(invalid(self.at)),
+            })
+        } else {
+            Value::Constant(
+                match (op, float) {
+                    (35, false) => 1,
+                    (56, true) => 1f32.to_bits(),
+                    (1 | 84, false) => u32::MAX,
+                    (37, false) => i32::MAX as u32,
+                    (36, false) => i32::MIN as u32,
+                    (51, true) => f32::INFINITY.to_bits(),
+                    (52, true) => f32::NEG_INFINITY.to_bits(),
+                    _ => 0,
+                },
+                float,
+            )
+        };
+        let choose = |body: &mut Self, condition, yes, no| {
+            if wide {
+                body.select64(condition, yes, no)
+            } else {
+                body.scalar(55, &[condition, yes, no], float)
+            }
+        };
         if let Some(mask) = active {
-            value = self.scalar(55, &[mask, value, identity], float)?;
+            value = choose(self, mask, value, identity)?;
         }
         if prefix {
             // Turn an inclusive scan into an exclusive one. Clamp the
@@ -135,7 +189,7 @@ impl Body {
             let prev = self.scalar(30, &[id, uint(u32::MAX)], false)?;
             let prev = self.scalar(55, &[lane, prev, id], false)?;
             let before = self.exchange(id, prev, value)?;
-            value = self.scalar(55, &[lane, before, identity], float)?;
+            value = choose(self, lane, before, identity)?;
         }
         for stride in [1, 2, 4, 8, 16] {
             if stride >= self.sig.threads {
@@ -156,13 +210,15 @@ impl Body {
                 (self.scalar(55, &[ok, first, id], false)?, Some(ok))
             };
             let rhs = self.exchange(id, peer, value)?;
-            let combined = if op == 35 {
+            let combined = if wide {
+                self.combine64(op, value, rhs)?
+            } else if op == 35 {
                 self.scalar(op, &[value, rhs, uint(0)], false)?
             } else {
                 self.scalar(op, &[value, rhs], float)?
             };
             value = if let Some(ok) = active {
-                self.scalar(55, &[ok, combined, value], float)?
+                choose(self, ok, combined, value)?
             } else {
                 combined
             };
@@ -213,9 +269,15 @@ impl Body {
                 let first = self.first_active(id, lane, active)?;
                 self.scalar(32, &[id, first], false)
             }
-            (117, "waveReadLaneAt.i32" | "waveReadLaneAt.f32", &[v, _])
-            | (118, "waveReadLaneFirst.i32" | "waveReadLaneFirst.f32", &[v]) => {
-                if v.float(at)? != name.ends_with("f32") {
+            (117, "waveReadLaneAt.i32" | "waveReadLaneAt.f32" | "waveReadLaneAt.i64", &[v, _])
+            | (
+                118,
+                "waveReadLaneFirst.i32" | "waveReadLaneFirst.f32" | "waveReadLaneFirst.i64",
+                &[v],
+            ) => {
+                if v.is_wide() != name.ends_with("i64")
+                    || !v.is_wide() && v.float(at)? != name.ends_with("f32")
+                {
                     return Err(invalid(at));
                 }
                 let address = if let Some(index) = args.get(1) {
@@ -284,9 +346,20 @@ impl Body {
                 };
                 self.reduce(id, lane, v, token, false, active)
             }
-            (119, "waveActiveOp.i32" | "waveActiveOp.f32", &[v, kind, signed])
-            | (121, "wavePrefixOp.i32" | "wavePrefixOp.f32", &[v, kind, signed]) => {
-                let float = v.float(at)?;
+            (
+                119,
+                "waveActiveOp.i32" | "waveActiveOp.f32" | "waveActiveOp.i64",
+                &[v, kind, signed],
+            )
+            | (
+                121,
+                "wavePrefixOp.i32" | "wavePrefixOp.f32" | "wavePrefixOp.i64",
+                &[v, kind, signed],
+            ) => {
+                if v.is_wide() != name.ends_with("i64") {
+                    return Err(invalid(at));
+                }
+                let float = !v.is_wide() && v.float(at)?;
                 let kind = kind.number(at)?;
                 let unsigned = signed.number(at)?;
                 if name.ends_with("f32") != float || unsigned > 1 || op == 121 && kind > 1 {

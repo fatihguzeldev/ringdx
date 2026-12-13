@@ -8,6 +8,7 @@ pub(in super::super) struct Call {
     offset: usize,
     at: usize,
     dst: u32,
+    high: Option<u32>,
     op: u32,
     function: usize,
     args: Box<[Value]>,
@@ -22,15 +23,23 @@ impl Body {
         args: &[Value],
     ) -> Result<Value> {
         let dst = self.temp()?;
+        let high = if matches!(op, 117..=123) && args.first().is_some_and(|v| v.is_wide()) {
+            Some(self.temp()?)
+        } else {
+            None
+        };
         self.waves.as_mut().unwrap().push(Call {
             offset: self.code.len(),
             at: self.at,
             dst,
+            high,
             op,
             function,
             args: args.into(),
         });
-        Ok(if op == 116 {
+        Ok(if let Some(hi) = high {
+            Value::Wide { lo: dst, hi }
+        } else if op == 116 {
             Value::Vector {
                 status: None,
                 index: dst,
@@ -71,7 +80,11 @@ impl Body {
                 if let Some(live) = loop_mask {
                     self.instruction(31 | 1 << 18, &[], &[live])?;
                 }
-                if let Value::Vector { index, .. } = v {
+                if let Some(hi) = c.high {
+                    let [low, high] = v.halves(c.at)?;
+                    self.instruction(54, &[0x0010_0012, c.dst], &[low])?;
+                    self.instruction(54, &[0x0010_0012, hi], &[high])?;
+                } else if let Value::Vector { index, .. } = v {
                     self.instruction(54, &[0x0010_00f2, c.dst, 0x0010_0e46, index], &[])?;
                 } else {
                     self.instruction(54, &[0x0010_0012, c.dst], &[v])?;

@@ -408,6 +408,8 @@ mod tests {
             fixture!("wide_div.cs"),
             fixture!("wide_loop.cs"),
             fixture!("wave.cs"),
+            fixture!("wave64.cs"),
+            fixture!("wave64_masked.cs"),
             fixture!("quad.cs"),
             fixture!("quad_grid.cs"),
             fixture!("predicate.cs"),

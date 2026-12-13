@@ -44,7 +44,7 @@ impl Body {
         Ok(dst)
     }
 
-    fn wide(&mut self, [low, high]: Pair) -> Result<Value> {
+    pub(super) fn wide(&mut self, [low, high]: Pair) -> Result<Value> {
         Ok(Value::Wide {
             lo: self.register(low)?,
             hi: self.register(high)?,

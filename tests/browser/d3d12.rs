@@ -273,6 +273,8 @@ const DXIL_COMPUTE: &[&[u8]] = &[
     include_bytes!("../support/dxil/wide_convert.cs.dxil"),
     include_bytes!("../support/dxil/quad.cs.dxil"),
     include_bytes!("../support/dxil/quad_grid.cs.dxil"),
+    include_bytes!("../support/dxil/wave64.cs.dxil"),
+    include_bytes!("../support/dxil/wave64_masked.cs.dxil"),
 ];
 const DXIL_TYPED_BUFFER: &[u8] = include_bytes!("../support/dxil/typed_buffer.cs.dxil");
 const DXIL_BUFFER_TESTS: usize = DXIL_COMPUTE.len() + 1;
@@ -512,6 +514,37 @@ async fn verify_dxil_control_flow(
                     ^ (lane << 20),
             );
         }
+    }
+    let wide: [u64; 8] =
+        std::array::from_fn(|i| (u64::from(input[i]) << 32) | u64::from(u32::MAX - i as u32));
+    let total = wide.iter().copied().fold(0u64, u64::wrapping_add);
+    let mut prefix = 0u64;
+    for i in 0..8 {
+        let result = wide[7 - i] ^ wide[i ^ 1] ^ total ^ prefix;
+        expected.push((result ^ (result >> 32)) as u32);
+        prefix = prefix.wrapping_add(wide[i]);
+    }
+    let signed = wide.map(|v| (v as i64).wrapping_sub(10i64 << 32));
+    let negatives = signed.into_iter().filter(|v| *v < 0);
+    let low = negatives.clone().max().unwrap()
+        ^ negatives.clone().min().unwrap()
+        ^ negatives.fold(1, i64::wrapping_mul);
+    let positives = signed.into_iter().filter(|v| *v >= 0);
+    let high = positives.clone().next().unwrap() ^ positives.fold(0, i64::wrapping_add);
+    let mut product = 1i64;
+    for value in signed {
+        let result = if value < 0 {
+            low
+        } else {
+            let result = high ^ product;
+            product = product.wrapping_mul(value);
+            result
+        };
+        expected.push(
+            (result as u32)
+                .wrapping_mul(31)
+                .wrapping_add((result >> 32) as u32),
+        );
     }
     for (i, pair) in input.chunks_exact(2).rev().enumerate() {
         expected.extend([pair[1] + 4, pair[0] + 2 * i as u32]);

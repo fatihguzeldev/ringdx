@@ -2,7 +2,7 @@
 // resident and observe both the counter word and typed texture in one read.
 async fn verify_preraster(renderer: &mut Renderer, device: &d3d12::Device) -> Result<(), JsValue> {
     let before = renderer.statistics().readbacks;
-    let words = preraster_words(renderer, device).await.map_err(js)?;
+    let (words, wide) = preraster_words(renderer, device).await.map_err(js)?;
     // 3 vertex + 1 geometry + 3 vertex + 1 hull + 7 domain invocations.
     // Domain writes the second texel. All four stages share one counter.
     if words != [15, 8, 7] || renderer.statistics().readbacks != before + 1 {
@@ -11,13 +11,18 @@ async fn verify_preraster(renderer: &mut Renderer, device: &d3d12::Device) -> Re
             renderer.statistics().readbacks - before
         )));
     }
+    for (index, value) in wide.into_iter().enumerate() {
+        if value != 3 * (index as u32 + 1) {
+            return Err(js(format!("D3D12 vertex UAV {index} had {value}")));
+        }
+    }
     Ok(())
 }
 
 async fn preraster_words(
     renderer: &mut Renderer,
     device: &d3d12::Device,
-) -> d3d12::Result<[u32; 3]> {
+) -> d3d12::Result<([u32; 3], [u32; 64])> {
     use ringdx::graphics::{
         BufferImageCopy, PixelFormat, Rect, TypedFormat,
         modern::{InputTopology, VertexAttribute, VertexFormat},
@@ -124,10 +129,45 @@ async fn preraster_words(
             to_image: false,
         },
     );
+    // Keep all 64 distinct UAVs live across a single draw, then copy the
+    // results to the unused gap before the typed texture's 512-byte offset.
+    let wide = device
+        .create_graphics_pipeline(
+            &modern_shader_bytes::wide_atomic_vertex_shader(),
+            &[],
+            Assembly::Triangles,
+            &[VertexAttribute {
+                location: 0,
+                offset: 0,
+                format: VertexFormat::Float4,
+            }],
+        )?
+        .create_table()?;
+    let mut outputs = Vec::new();
+    for slot in 0..64 {
+        let output = device.create_buffer(HeapType::Default, 4, S::UNORDERED_ACCESS)?;
+        wide.vertex().write_uav(slot, Some((&output, 0..4)))?;
+        outputs.push(output);
+    }
+    list.set_graphics_table(&wide);
+    list.draw_instanced(0..3, 0..1);
+    for (slot, output) in outputs.iter().enumerate() {
+        list.transition_buffer(
+            output,
+            S::UNORDERED_ACCESS,
+            S::COPY_SOURCE,
+            Transition::Full,
+        );
+        list.copy_buffer_region(&result, 4 + 4 * slot as u32, output, 0, 4);
+    }
     list.close()?;
     let queue = device.create_command_queue(QueueType::Direct, 0, 0)?;
     queue.execute_command_lists(&[&list])?;
     device.submit(renderer)?;
     let data = result.readback(renderer, 0, 520).await?;
-    Ok([0, 512, 516].map(|at| u32::from_le_bytes(data[at..at + 4].try_into().unwrap())))
+    let read = |at: usize| u32::from_le_bytes(data[at..at + 4].try_into().unwrap());
+    Ok((
+        [0, 512, 516].map(read),
+        std::array::from_fn(|i| read(4 + 4 * i)),
+    ))
 }

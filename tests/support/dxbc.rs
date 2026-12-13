@@ -6882,6 +6882,32 @@ pub fn atomic_vertex_shader() -> Vec<u8> {
 }
 
 #[allow(dead_code)]
+pub fn wide_atomic_vertex_shader() -> Vec<u8> {
+    let mut words = vec![
+        0x0300_005f, 0x0010_10f2, 0, // dcl_input v0.xyzw
+        0x0400_0067, 0x0010_20f2, 0, 1, // dcl_output_siv o0, position
+    ];
+    for slot in 0..64 {
+        words.extend([0x0300_009d, 0x0011_e000, slot]); // dcl_uav_raw
+    }
+    words.extend([0x0200_0068, 1]); // dcl_temps
+    words.extend([0x0500_0036, 0x0010_20f2, 0, 0x0010_1e46, 0]); // mov o0, v0
+    for slot in 0..64 {
+        // imm_atomic_iadd r0.x, u[slot], 0, slot + 1
+        words.extend([
+            0x0900_00b4, 0x0010_0012, 0, 0x0011_e000, slot, 0x4001, 0, 0x4001, slot + 1,
+        ]);
+    }
+    words.push(0x0100_003e);
+    shader(
+        0x0001_0050,
+        &[("POSITION", 0, 0)],
+        &[("SV_Position", 1, 0)],
+        &words,
+    )
+}
+
+#[allow(dead_code)]
 pub fn counted_vertex_shader() -> Vec<u8> {
     vertex_uav_program(PreRasterEffect::Counted)
 }

@@ -10,11 +10,18 @@ fn put(out: &mut [u8], at: usize, value: u32) {
 }
 
 fn append(out: &mut Vec<u8>, size: usize) -> Result<usize> {
+    if size > dxbc::MAX_CONTAINER_BYTES - out.len() {
+        return Err(Error::OUT_OF_MEMORY);
+    }
+    extend(out, size)
+}
+
+// Native projections can exceed the input limit. Signature::decode validates
+// non-overlapping records, so each 20-byte range costs at most 20 + 24 bytes
+// across both projections, plus two bounded headers and parameter arrays.
+fn extend(out: &mut Vec<u8>, size: usize) -> Result<usize> {
     let start = out.len();
-    let end = start
-        .checked_add(size)
-        .filter(|&n| n <= dxbc::MAX_CONTAINER_BYTES)
-        .ok_or(Error::OUT_OF_MEMORY)?;
+    let end = start.checked_add(size).ok_or(Error::OUT_OF_MEMORY)?;
     out.try_reserve(size).map_err(|_| Error::OUT_OF_MEMORY)?;
     out.resize(end, 0);
     Ok(start)
@@ -40,7 +47,6 @@ fn range_size(version: u32) -> usize {
 fn count(n: u32, stride: usize) -> Result<usize> {
     (n as usize)
         .checked_mul(stride)
-        .filter(|&v| v <= dxbc::MAX_CONTAINER_BYTES)
         .ok_or(Error::INVALID_ARGUMENT)
 }
 
@@ -127,12 +133,14 @@ impl Image {
             .map_err(|_| Error::INVALID_ARGUMENT)?
             .ok_or(Error::INVALID_ARGUMENT)?;
         Signature::decode(raw)?;
-        let mut image = Self::default();
         let p = memory::pointer_bytes(h);
-        image.original = if versioned {
-            (word(raw, 0) - 1) as usize
-        } else {
-            0
+        let mut image = Self {
+            original: if versioned {
+                (word(raw, 0) - 1) as usize
+            } else {
+                0
+            },
+            ..Default::default()
         };
         for version in 1..=if versioned { 2 } else { 1 } {
             image.project(raw, p, versioned, version)?;
@@ -142,8 +150,8 @@ impl Image {
     fn project(&mut self, raw: &[u8], p: usize, versioned: bool, version: u32) -> Result<()> {
         let out = &mut self.bytes;
         let pad = out.len().next_multiple_of(p) - out.len();
-        append(out, pad)?;
-        let base = append(out, p * (5 + usize::from(versioned)))?;
+        extend(out, pad)?;
+        let base = extend(out, p * (5 + usize::from(versioned)))?;
         self.versions[version as usize - 1] = base;
         let desc = if versioned {
             put(out, base, version);
@@ -157,7 +165,7 @@ impl Image {
         put(out, desc + 2 * p, fixed);
         put(out, desc + 4 * p, word(raw, 20));
         let (stride, visibility) = parameter_layout(p);
-        let params = append(out, count(n, stride)?)?;
+        let params = extend(out, count(n, stride)?)?;
         if n != 0 {
             self.pointers.push((desc + p, params));
         }
@@ -173,7 +181,7 @@ impl Image {
                 put(out, to + p, count_ranges);
                 let size = range_size(version);
                 let old = range_size(word(raw, 0));
-                let start = append(out, count(count_ranges, size)?)?;
+                let start = extend(out, count(count_ranges, size)?)?;
                 self.pointers.push((to + 2 * p, start));
                 for j in 0..count_ranges as usize {
                     let from = word(raw, payload + 4) as usize + j * old;
@@ -202,7 +210,7 @@ impl Image {
             }
         }
         if fixed != 0 {
-            let start = append(out, count(fixed, 52)?)?;
+            let start = extend(out, count(fixed, 52)?)?;
             let from = word(raw, 16) as usize;
             self.pointers.push((desc + 3 * p, start));
             out[start..].copy_from_slice(&raw[from..from + fixed as usize * 52]);

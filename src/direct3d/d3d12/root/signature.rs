@@ -156,6 +156,9 @@ impl Signature {
                 let n = word(data, 0);
                 let stride = if version == 1 { 20 } else { 24 };
                 let ranges = decoder.take(word(data, 4), n, stride)?;
+                regions
+                    .try_reserve(n as usize)
+                    .map_err(|_| Error::OUT_OF_MEMORY)?;
                 let mut next = Some(0);
                 let mut sampler_table = None;
                 for range in ranges.chunks_exact(stride) {

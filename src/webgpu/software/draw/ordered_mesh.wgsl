@@ -21,7 +21,6 @@ fn software_draw(@builtin(local_invocation_index) lane: u32) {
             let row = child / dims.x;
             mesh_child = vec4u(child % dims.x, row % dims.y, row / dims.y, base * 4u + 16u);
             if lane == 0u { mesh_arguments[0] = 0u; }
-            workgroupBarrier();
             mesh_group(lane);
             workgroupBarrier();
             let primitives = workgroupUniformLoad(&mesh_arguments[0]) / SOFTWARE_CORNERS;

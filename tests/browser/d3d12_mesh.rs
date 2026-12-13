@@ -31,6 +31,7 @@ async fn record_mesh_dispatch(
     const CHILD: &[u8] = include_bytes!("../support/dxil/payload.ms.dxil");
     const PARENT_BUFFERS: &[u8] = include_bytes!("../support/dxil/buffers.as.dxil");
     const BOUNDED: &[u8] = include_bytes!("../support/dxil/payload_select.as.dxil");
+    const FANOUT_CHILD: &[u8] = include_bytes!("../support/dxil/fanout.ms.dxil");
     const FANOUT: &[u8] = include_bytes!("../support/dxil/fanout.as.dxil");
     const RESULT_BYTES: u32 = 18944 + 256;
     // Count one of two records. With [1,2,1] both groups see x=0.
@@ -149,9 +150,15 @@ async fn record_mesh_dispatch(
         PARENT_BUFFERS.len() as u64,
     ]));
     let parent_buffers = create!(PipelineState12, 47, 96);
+    let fanout_child = h.map_shader(FANOUT_CHILD);
+    h.host.memory[136..152].copy_from_slice(bytemuck::cast_slice(&[
+        fanout_child,
+        FANOUT_CHILD.len() as u64,
+    ]));
     let fanout = h.map_shader(FANOUT);
     h.host.memory[272..288].copy_from_slice(bytemuck::cast_slice(&[fanout, FANOUT.len() as u64]));
     let fanout = create!(PipelineState12, 47, 96);
+    h.host.memory[136..152].copy_from_slice(bytemuck::cast_slice(&[child, CHILD.len() as u64]));
     let bounded = h.map_shader(BOUNDED);
     h.host.memory[272..288].copy_from_slice(bytemuck::cast_slice(&[bounded, BOUNDED.len() as u64]));
     let bounded = create!(PipelineState12, 47, 96);

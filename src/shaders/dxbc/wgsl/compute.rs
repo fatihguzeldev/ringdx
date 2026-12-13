@@ -1249,6 +1249,39 @@ fn cs_decrement(slot: u32) -> u32 {{
     .unwrap();
 }
 
+fn emit_shared(result: &mut String, shader: &Shader, atomics: &atomic::Uses, ordered_images: bool) {
+    let program = &shader.program;
+    if program.shared_memory.is_empty() {
+        return;
+    }
+    let operations = atomics.get(&None);
+    let atomic_words =
+        operations.is_some() || fence_schedule::borrows_shared(program, ordered_images);
+    let word = if atomic_words { "atomic<u32>" } else { "u32" };
+    writeln!(
+        result,
+        "var<workgroup> cs_shared: array<{word}, {}>;",
+        program.shared_words
+    )
+    .unwrap();
+    for &shared in program.shared_memory.values() {
+        let binding = storage_label(Storage::Shared(shared));
+        let bounds = format!("vec2<u32>({}u, {}u)", shared.base, shared.words);
+        emit_access(
+            result,
+            &binding,
+            ("cs_shared", false),
+            &bounds,
+            shared.kind,
+            true,
+            atomic_words,
+        );
+    }
+    if let Some(operations) = operations {
+        atomic::emit(result, "_shared", "cs_shared", operations.iter().copied());
+    }
+}
+
 pub(in crate::shaders::dxbc) fn emit_compute(
     shader: &Shader,
     ordered_images: bool,
@@ -1269,39 +1302,7 @@ pub(in crate::shaders::dxbc) fn emit_compute(
     if uses_counters(shader) {
         emit_counter_bindings(&mut result, 0, STORAGE_COUNTERS_BINDING, 128);
     }
-    if !program.shared_memory.is_empty() {
-        let operations = atomics.get(&None);
-        let atomic_words =
-            operations.is_some() || fence_schedule::borrows_shared(program, ordered_images);
-        let word = if atomic_words { "atomic<u32>" } else { "u32" };
-        writeln!(
-            result,
-            "var<workgroup> cs_shared: array<{word}, {}>;",
-            program.shared_words
-        )
-        .unwrap();
-        for &shared in program.shared_memory.values() {
-            let binding = storage_label(Storage::Shared(shared));
-            let bounds = format!("vec2<u32>({}u, {}u)", shared.base, shared.words);
-            emit_access(
-                &mut result,
-                &binding,
-                ("cs_shared", false),
-                &bounds,
-                shared.kind,
-                true,
-                atomic_words,
-            );
-        }
-        if let Some(operations) = operations {
-            atomic::emit(
-                &mut result,
-                "_shared",
-                "cs_shared",
-                operations.iter().copied(),
-            );
-        }
-    }
+    emit_shared(&mut result, shader, &atomics, ordered_images);
     let scratch = fence_schedule::scratch_words(program, ordered_images);
     if scratch != 0 {
         writeln!(

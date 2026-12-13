@@ -22,7 +22,6 @@ impl ResidentMesh {
         // Three private output buffers and at most two raw inputs (the
         // parent payload and the child ID). Guest descriptors are separate.
         if !program.constants.is_empty()
-            || !program.shared_memory.is_empty()
             || !program.textures.is_empty()
             || !program.storage_textures.is_empty()
             || program.schedule_fences
@@ -38,7 +37,7 @@ impl ResidentMesh {
             return None;
         }
         let words = [vertex_bytes / 4, index_bytes / 4, 5];
-        if words.contains(&0) || words.into_iter().sum::<u32>() > 2048 {
+        if words.contains(&0) || words.into_iter().sum::<u32>() + program.shared_words > 2048 {
             return None;
         }
         Some(Self {
@@ -74,6 +73,8 @@ impl ResidentMesh {
 
     fn emit_group(&self, source: &mut String) {
         let shader = self.compute.variant_program.as_ref().unwrap();
+        let atomics = super::atomic::uses(shader);
+        super::emit_shared(source, shader, &atomics, false);
         let names = ["mesh_vertices", "mesh_indices", "mesh_arguments"];
         for (name, words) in names.into_iter().zip(self.words) {
             writeln!(source, "var<workgroup> {name}: array<u32, {words}>;").unwrap();
@@ -113,6 +114,23 @@ impl ResidentMesh {
             x * y
         )
         .unwrap();
+        // Logical child groups reuse this workgroup. Reset shared storage
+        // cooperatively before the barrier that publishes the child arguments.
+        let words = shader.program.shared_words;
+        if words != 0 {
+            let store = if atomics.contains_key(&None) {
+                "atomicStore(&cs_shared[i], 0u);"
+            } else {
+                "cs_shared[i] = 0u;"
+            };
+            writeln!(
+                source,
+                "for (var i = cs_index; i < {words}u; i += {}u) {{ {store} }}",
+                self.lanes()
+            )
+            .unwrap();
+        }
+        source.push_str("workgroupBarrier();\n");
         emit_compute_body(source, shader);
         source.push_str("}\n");
     }
@@ -123,7 +141,7 @@ fn child_invocations_share_one_workgroup_window() {
     use crate::shaders::dxbc::{MeshShader, ResidentMesh};
     let mesh = MeshShader::parse(include_bytes!(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/tests/support/dxil/payload.ms.dxil"
+        "/tests/support/dxil/fanout.ms.dxil"
     )))
     .unwrap();
     let compute = Rc::new(mesh.compute);
@@ -136,6 +154,7 @@ fn child_invocations_share_one_workgroup_window() {
     )
     .unwrap();
     assert_eq!(resident.lanes(), 3);
+    assert!(ResidentMesh::new(&compute, (2048 - 8) * 4, l.stride, 12).is_none());
     assert!(ResidentMesh::new(&compute, 16384, l.stride, 12).is_none());
     let mut source = resident.fragment(
         &Shader::empty_pixel(),

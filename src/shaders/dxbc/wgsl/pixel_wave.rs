@@ -39,7 +39,7 @@ pub(super) fn emit(op: Wave, a: &str, b: &str, active: Option<&str>) -> String {
                 "dx_wave_lane"
             };
             return format!(
-                "dx_wave_product(vec2u({bits}, ({b}).x), {coverage}, dx_wave_size, {end})"
+                "dx_wave_product(vec2u({bits}, ({b}).x), {coverage}, dx_wave_lane, {end})"
             );
         }
         Lane => "dx_wave_lane".into(),
@@ -105,18 +105,32 @@ pub(super) fn emit(op: Wave, a: &str, b: &str, active: Option<&str>) -> String {
 // The product of two limbs includes cross terms and the carry from the
 // low word. A native subgroupMul of the halves cannot preserve those bits.
 pub(super) const WIDE_PRODUCT: &str = "
-fn dx_wave_product(v: vec2u, coverage: u32, width: u32, end: u32) -> vec4u {
-    let active_lanes = subgroupBallot(coverage != 0u);
-    var product = vec2u(1u, 0u);
-    // WGSL does not prove subgroup_size uniform. The ballot is four
-    // 32-bit words. Bits above the physical width are always clear.
-    for (var i = 0u; i < 128u; i++) {
-        let peer = subgroupShuffle(v, min(i, width - 1u));
-        let live = (active_lanes[i >> 5u] & (1u << (i & 31u))) != 0u;
-        let factor = select(vec2u(1u, 0u), peer, live && i < end);
-        let carry = dx_mul_high(vec4u(product.x), vec4u(factor.x), false).x;
-        product = vec2u(product.x * factor.x, product.x * factor.y + product.y * factor.x + carry);
+// One past the last participating lane below end, or zero for an empty prefix.
+fn dx_wave_end(ballot: vec4u, end: u32) -> u32 {
+    let base = vec4u(0u, 32u, 64u, 96u);
+    let count = clamp(vec4u(end), base, base + 32u) - base;
+    let mask = select((vec4u(1u) << (count & vec4u(31u))) - 1u, vec4u(0xffffffffu), count == vec4u(32u));
+    let words = ballot & mask;
+    let last = select(vec4u(0u), base + firstLeadingBit(words) + 1u, words != vec4u(0u));
+    return max(max(last.x, last.y), max(last.z, last.w));
+}
+
+fn dx_wave_product(v: vec2u, coverage: u32, lane: u32, end: u32) -> vec4u {
+    let ballot = subgroupBallot(coverage != 0u);
+    var product = v;
+    // Each active lane builds an inclusive prefix. At every level the last
+    // live lane on the left owns its complete product, even across holes.
+    for (var stride = 1u; stride < 128u; stride *= 2u) {
+        let base = lane & ~(stride * 2u - 1u);
+        let left = dx_wave_end(ballot, base + stride);
+        let use_left = lane >= base + stride && left > base;
+        let peer = subgroupShuffle(product, select(lane, left - 1u, use_left));
+        let carry = dx_mul_high(vec4u(product.x), vec4u(peer.x), false).x;
+        let both = vec2u(product.x * peer.x, product.x * peer.y + product.y * peer.x + carry);
+        product = select(product, both, use_left);
     }
-    return vec4u(product, 0u, 0u);
+    let last = dx_wave_end(ballot, end);
+    let value = subgroupShuffle(product, select(lane, last - 1u, last != 0u));
+    return vec4u(select(vec2u(1u, 0u), value, last != 0u), 0u, 0u);
 }
 ";

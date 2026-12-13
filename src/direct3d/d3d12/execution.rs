@@ -289,9 +289,12 @@ impl Command {
                 bindings.graphics.positions,
                 bindings.predicated,
             ),
-            Self::TextureCopy(copy) => {
-                copy.preflight(states, bindings.graphics.positions, bindings.predicated)
-            }
+            Self::TextureCopy(copy) => copy.preflight(
+                renderer,
+                states,
+                bindings.graphics.positions,
+                bindings.predicated,
+            ),
             Self::CopyTiles(copy) => copy.preflight(states),
             Self::Copy {
                 source,

@@ -6,7 +6,7 @@ use crate::{
     direct3d::d3d12::state::GroupStates,
     graphics::{
         BlitCompletion, BufferImageCopy, Image, Renderer,
-        modern::{BufferMemory, ColorFamily, Predicate, TextureMutation},
+        modern::{BufferMemory, ColorFamily, Predicate, TextureAspect, TextureMutation},
     },
 };
 
@@ -16,6 +16,7 @@ pub(in crate::direct3d::d3d12) enum Copy {
         texture: Rc<Color>,
         layout: BufferImageCopy,
         length: u32,
+        aspect: TextureAspect,
     },
     Region {
         src: Rc<Color>,
@@ -96,7 +97,17 @@ impl CommandList {
         &mut self,
         buffer: &Buffer,
         texture: &Texture,
+        layout: BufferImageCopy,
+    ) {
+        self.copy_buffer_plane(buffer, texture, layout, TextureAspect::Color)
+    }
+
+    pub(crate) fn copy_buffer_plane(
+        &mut self,
+        buffer: &Buffer,
+        texture: &Texture,
         mut layout: BufferImageCopy,
+        aspect: TextureAspect,
     ) {
         self.record((|| {
             if self.kind() == QueueType::Bundle
@@ -106,7 +117,7 @@ impl CommandList {
                 return Err(Error::INVALID_ARGUMENT);
             }
             let length = layout
-                .byte_len(&texture.color.image)
+                .plane_byte_len(&texture.color.image, aspect)
                 .ok_or(Error::INVALID_ARGUMENT)?;
             layout.offset = buffer.offset(layout.offset, length)?;
             Ok(Command::TextureCopy(Copy::Linear {
@@ -114,6 +125,7 @@ impl CommandList {
                 texture: texture.color.clone(),
                 layout,
                 length,
+                aspect,
             }))
         })())
     }
@@ -122,6 +134,7 @@ impl CommandList {
 impl Copy {
     pub(in crate::direct3d::d3d12) fn preflight<'a>(
         &'a self,
+        renderer: &impl Renderer,
         states: &mut GroupStates<'a>,
         positions: Option<&crate::graphics::modern::SamplePositions>,
         predicated: bool,
@@ -132,6 +145,7 @@ impl Copy {
                 texture,
                 layout,
                 length,
+                aspect,
             } => {
                 let (b, t) = if layout.to_image {
                     (S::COPY_SOURCE, S::COPY_DEST)
@@ -139,7 +153,18 @@ impl Copy {
                     (S::COPY_DEST, S::COPY_SOURCE)
                 };
                 states.access_buffer_range(buffer, b, layout.offset..layout.offset + length)?;
-                states.access(&texture.tracking, t)
+                states.access(&texture.tracking, t)?;
+                if *aspect != TextureAspect::Color && !renderer.supports_depth_plane_copy() {
+                    return Err(Error::UNSUPPORTED);
+                }
+                if *aspect == TextureAspect::Depth {
+                    if layout.to_image {
+                        states.set_depth(texture, positions, predicated)?;
+                    } else {
+                        states.check_depth(texture, positions)?;
+                    }
+                }
+                Ok(())
             }
             Self::Region { src, dst, .. } => {
                 states.access(&src.tracking, S::COPY_SOURCE)?;
@@ -152,9 +177,9 @@ impl Copy {
             }
         }
     }
-    pub(in crate::direct3d::d3d12) fn encode(
+    pub(in crate::direct3d::d3d12) fn encode<R: Renderer>(
         &self,
-        renderer: &mut impl Renderer,
+        renderer: &mut R,
         predicate: Option<&Predicate>,
         deliver: &mut impl FnMut(BlitCompletion),
     ) -> Result<()> {
@@ -164,8 +189,15 @@ impl Copy {
                 texture,
                 layout,
                 length,
+                aspect,
             } => {
-                let image = &texture.image;
+                let transfer = |gpu: &mut R, memory: &BufferMemory, copy| {
+                    if *aspect == TextureAspect::Color {
+                        gpu.copy_buffer_image(memory, &texture.image, copy)
+                    } else {
+                        gpu.copy_depth_plane(memory, &texture.image, copy, *aspect)
+                    }
+                };
                 if let Some(test) = predicate {
                     // Preserve the original destination and row padding while the
                     // predicate is still GPU-owned.
@@ -182,7 +214,7 @@ impl Copy {
                             *length,
                         )?;
                     }
-                    renderer.copy_buffer_image(&scratch, image, copy)?;
+                    transfer(renderer, &scratch, copy)?;
                     if layout.to_image {
                         renderer.copy_modern_buffer_predicated(
                             buffer.memory(),
@@ -193,7 +225,7 @@ impl Copy {
                             test,
                         )?;
                         copy.to_image = true;
-                        renderer.copy_buffer_image(&scratch, image, copy)?;
+                        transfer(renderer, &scratch, copy)?;
                     } else {
                         renderer.copy_modern_buffer_predicated(
                             &scratch,
@@ -205,7 +237,7 @@ impl Copy {
                         )?;
                     }
                 } else {
-                    renderer.copy_buffer_image(buffer.memory(), image, *layout)?;
+                    transfer(renderer, buffer.memory(), *layout)?;
                 }
                 if !layout.to_image {
                     buffer.publish_mapped(

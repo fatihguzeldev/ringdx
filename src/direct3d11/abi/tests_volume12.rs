@@ -1,10 +1,14 @@
 use super::*;
-use crate::graphics::{BufferImageCopy, Image, PixelFormat, Rect, modern::TextureSupport};
+use crate::graphics::{
+    BufferImageCopy, Image, PixelFormat, Rect,
+    modern::{TextureAspect, TextureSupport},
+};
 
 #[derive(Default)]
 struct Transfers {
     rows: Vec<(u64, BufferImageCopy)>,
     copies: Vec<(u64, u64)>,
+    planes: Vec<(TextureAspect, u32, bool)>,
 }
 
 impl Renderer for Transfers {
@@ -18,9 +22,27 @@ impl Renderer for Transfers {
         TextureSupport {
             texture_2d: true,
             texture_3d: true,
+            depth_stencil: true,
             mip: true,
             ..Default::default()
         }
+    }
+    fn supports_depth_plane_copy(&self) -> bool {
+        true
+    }
+    fn copy_depth_plane(
+        &mut self,
+        _: &BufferMemory,
+        image: &Image,
+        layout: BufferImageCopy,
+        aspect: TextureAspect,
+    ) -> std::result::Result<(), RenderError> {
+        self.planes.push((
+            aspect,
+            layout.plane_byte_len(image, aspect).unwrap(),
+            layout.to_image,
+        ));
+        Ok(())
     }
     fn copy_buffer_image(
         &mut self,
@@ -168,5 +190,100 @@ fn guest_volume_copies_select_mip_and_slices_with_full_footprint_pitch() {
         let invalid = make!(12, &[0, 0, allocator, 0, liid, out]);
         call!(invalid, 16, &[a, 2, 3, 3, from, src_box]).unwrap();
         assert_eq!(call!(invalid, 9, &[]), Err(Error::INVALID_ARGUMENT));
+    }
+}
+
+#[test]
+fn guest_depth_planes_obey_footprint_formats_and_final_row_lengths() {
+    use TextureAspect::{Depth, Stencil};
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let mut h = Guest::new(width);
+        let mut p = Process::new(factory());
+        let mut gpu = Transfers::default();
+        let out = h.base + 64;
+        p.bind_d3d12_device(&mut h, &gpu, 0, out).unwrap();
+        let d = memory::pointer(&h, out).unwrap();
+        let n = memory::pointer_bytes(&h);
+        macro_rules! call {
+            ($o:expr,$s:expr,$a:expr) => {
+                ready(p.invoke(&mut h, &mut gpu, $o, $s, $a))
+            };
+        }
+        macro_rules! make {
+            ($iid:ident,$s:expr,$($arg:expr),*) => {{
+                let iid = h.store(96, &Interface::$iid.iid());
+                call!(d, $s, &[$($arg,)*iid,out]).unwrap();
+                memory::pointer(&h, out).unwrap()
+            }};
+        }
+        let queue_desc = h.base + 160;
+        let queue = make!(CommandQueue12, 8, queue_desc);
+        let allocator = make!(CommandAllocator12, 9, 0);
+        let list = make!(GraphicsCommandList12, 12, 0, 0, allocator, 0);
+        let default = words(&mut h, 176, &[1]);
+        let upload = words(&mut h, 200, &[2]);
+        let readback = words(&mut h, 224, &[3]);
+        let buffer = words(&mut h, 248, &[1, 0, 0, 0, 1539, 0, 1, 0x10001, 0, 1, 0, 1]);
+        let texture = words(&mut h, 304, &[3, 0, 0, 0, 3, 0, 2, 0x10001, 44, 1, 0, 0, 2]);
+        let input = make!(Resource12, 27, upload, 0, buffer, 0xac3, 0);
+        let output = make!(Resource12, 27, readback, 0, buffer, 0x400, 0);
+        let target = make!(Resource12, 27, default, 0, texture, 0x400, 0);
+        let surface = h.store(368, &target.to_le_bytes()[..n]);
+        let barrier = h.base + 520;
+        h.store(528, &target.to_le_bytes()[..n]);
+        words(&mut h, 528 + n, &[u32::MAX, 0x400, 0x800]);
+        for (handle, upload) in [(input, true), (output, false)] {
+            let linear = h.store(416, &handle.to_le_bytes()[..n]);
+            words(&mut h, 416 + n, &[1]);
+            for (plane, format) in [(0, 39), (1, 60)] {
+                words(&mut h, 368 + 2 * n, &[plane]);
+                words(
+                    &mut h,
+                    416 + 2 * n,
+                    &[1024 * plane, 0, format, 3, 2, 1, 512],
+                );
+                let (dst, src) = if upload {
+                    (surface, linear)
+                } else {
+                    (linear, surface)
+                };
+                call!(list, 16, &[dst, 0, 0, 0, src, 0]).unwrap();
+            }
+            if upload {
+                call!(list, 26, &[1, barrier]).unwrap();
+            }
+        }
+        call!(list, 9, &[]).unwrap();
+        let lists = h.store(576, &list.to_le_bytes()[..n]);
+        call!(queue, 10, &[1, lists]).unwrap();
+        assert_eq!(
+            gpu.planes,
+            [
+                (Depth, 524, true),
+                (Stencil, 515, true),
+                (Depth, 524, false),
+                (Stencil, 515, false)
+            ]
+        );
+        let linear = h.base + 416;
+        let full = words(&mut h, 592, &[0, 0, 0, 3, 2, 1]);
+        for (format, offset, src_box) in [(39, 0, 0), (60, 0, full), (60, 1024, 0)] {
+            let bad = make!(GraphicsCommandList12, 12, 0, 0, allocator, 0);
+            words(
+                &mut h,
+                416 + 2 * n,
+                &[
+                    offset,
+                    0,
+                    format,
+                    3,
+                    2,
+                    1,
+                    if offset == 0 { 512 } else { 768 },
+                ],
+            );
+            call!(bad, 16, &[linear, 0, 0, 0, surface, src_box]).unwrap();
+            assert_eq!(call!(bad, 9, &[]), Err(Error::INVALID_ARGUMENT));
+        }
     }
 }

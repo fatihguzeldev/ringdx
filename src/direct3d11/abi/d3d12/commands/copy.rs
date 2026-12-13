@@ -12,6 +12,7 @@ enum Location {
         pitch: u32,
         extent: [u32; 3],
         format: PixelFormat,
+        dxgi: u32,
     },
 }
 impl Location {
@@ -72,6 +73,7 @@ impl Process {
                     pitch,
                     extent: [w, height, depth],
                     format: pixel,
+                    dxgi: format,
                 })
             }
             _ => Err(Error::INVALID_ARGUMENT),
@@ -181,13 +183,14 @@ impl Process {
                 }
             }
             (
-                Location::Texture(texture, index, TextureAspect::Color),
+                Location::Texture(texture, index, aspect),
                 Location::Linear {
                     buffer,
                     offset,
                     pitch,
                     extent,
                     format,
+                    dxgi,
                 },
             )
             | (
@@ -197,9 +200,42 @@ impl Process {
                     pitch,
                     extent,
                     format,
+                    dxgi,
                 },
-                Location::Texture(texture, index, TextureAspect::Color),
+                Location::Texture(texture, index, aspect),
             ) => {
+                if aspect != TextureAspect::Color {
+                    let valid = matches!(
+                        (texture.format(), aspect, dxgi),
+                        (PixelFormat::Z16, TextureAspect::Depth, 53 | 55)
+                            | (PixelFormat::Z32Float, TextureAspect::Depth, 39 | 40)
+                            | (
+                                PixelFormat::Z24S8 | PixelFormat::Z32FloatS8,
+                                TextureAspect::Depth,
+                                39
+                            )
+                            | (
+                                PixelFormat::Z24S8 | PixelFormat::Z32FloatS8,
+                                TextureAspect::Stencil,
+                                60
+                            )
+                    );
+                    if !valid || [x, y, z] != [0; 3] || a[5] != 0 || [sw, sh, sd] != [dw, dh, dd] {
+                        return Err(Error::INVALID_ARGUMENT);
+                    }
+                    list.copy_buffer_plane(
+                        &buffer,
+                        &texture.subresource(index)?,
+                        BufferImageCopy {
+                            offset,
+                            pitch,
+                            region,
+                            to_image,
+                        },
+                        aspect,
+                    );
+                    return Ok(());
+                }
                 let ([bx, by, bz], image_z) = if to_image {
                     ([region.left, region.top, front], z)
                 } else {

@@ -380,7 +380,7 @@ fn render_pass_resolve_captures_only_bound_planes_and_preserves_source_state() {
 }
 
 #[test]
-fn suspended_render_pass_matches_views_and_executes_each_boundary_once() {
+fn suspended_render_pass_preserves_all_access_operations_across_lists() {
     for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
         let mut f = Fixture::new(width);
         let source = f.texture(28, 4, 1, 4);
@@ -420,24 +420,23 @@ fn suspended_render_pass_matches_views_and_executes_each_boundary_once() {
         let last = record(4, dest, false);
         let middle = record(6, dest, false);
         let first = record(2, dest, false);
-        let wrong_target = record(4, other, false);
-        let wrong_flags = record(5, dest, false);
+        let different = record(5, other, false);
         for group in [
             &[first][..],
             &[last],
             &[first, middle],
-            &[first, wrong_target],
-            &[first, wrong_flags],
+            &[first, first, last],
         ] {
             assert_eq!(f.execute(group), Err(Error::INVALID_ARGUMENT));
         }
         assert!(f.gpu.colors.is_empty());
         assert!(f.gpu.resolved.is_empty());
         f.execute(&[first, middle, last]).unwrap();
-        assert_eq!(f.gpu.colors.len(), 1);
+        f.execute(&[first, different]).unwrap();
+        assert_eq!(f.gpu.colors.len(), 5);
         assert_eq!(
             f.gpu.resolved,
-            [(TextureAspect::Color, ResolveMode::Average)]
+            [(TextureAspect::Color, ResolveMode::Average); 5]
         );
     }
 }

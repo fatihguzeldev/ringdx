@@ -43,6 +43,20 @@ struct Region {
     flags: u32,
 }
 
+impl Region {
+    fn key(&self) -> (File, u32, u32, u32) {
+        (self.file, self.space, self.visibility, self.first)
+    }
+
+    fn end(&self) -> u64 {
+        if self.count == u32::MAX {
+            1u64 << 32
+        } else {
+            u64::from(self.first) + u64::from(self.count)
+        }
+    }
+}
+
 #[derive(Debug, PartialEq)]
 pub(crate) struct Signature {
     flags: u32,
@@ -76,13 +90,23 @@ impl Signature {
         space: u32,
         register: u32,
     ) -> Option<(usize, &Region)> {
-        self.regions.iter().enumerate().find(|(_, r)| {
-            r.file == file
-                && r.space == space
-                && (r.visibility == 0 || visibility(stage) == r.visibility)
-                && register >= r.first
-                && (r.count == u32::MAX || register - r.first < r.count)
-        })
+        // Each namespace is disjoint within one visibility. A binding is
+        // either all-visible or local to this stage, never both.
+        let find = |scope| {
+            let key = (file, space, scope, register);
+            let index = self
+                .regions
+                .partition_point(|r| r.key() <= key)
+                .checked_sub(1)?;
+            let region = &self.regions[index];
+            (region.file == file
+                && region.space == space
+                && region.visibility == scope
+                && u64::from(register) < region.end())
+            .then_some((index, region))
+        };
+        let scope = visibility(stage);
+        find(0).or_else(|| if scope == 0 { None } else { find(scope) })
     }
 
     pub(crate) fn shader<'a>(

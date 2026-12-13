@@ -272,32 +272,35 @@ impl Signature {
                 flags: 0,
             });
         }
-        regions.sort_unstable_by_key(|r| (r.file, r.space, r.first, r.visibility));
-        let mut previous = None;
-        let mut ends = [0u64; 6];
-        for region in &regions {
-            let key = (region.file, region.space);
-            if previous != Some(key) {
-                ends.fill(0);
-                previous = Some(key);
+        regions.sort_unstable_by_key(Region::key);
+        for namespace in regions.chunk_by(|a, b| (a.file, a.space) == (b.file, b.space)) {
+            let shared = &namespace[..namespace.partition_point(|r| r.visibility == 0)];
+            for scope in namespace.chunk_by(|a, b| a.visibility == b.visibility) {
+                let mut previous_end = 0;
+                let mut globals = shared;
+                for region in scope {
+                    let start = u64::from(region.first);
+                    let end = region.end();
+                    if region.count == 0
+                        || region.space >= 0xffff_fff0
+                        || end > 1u64 << 32
+                        || previous_end > start
+                    {
+                        return Err(Error::INVALID_ARGUMENT);
+                    }
+                    previous_end = end;
+                    // The all-visible prefix is itself sorted and disjoint.
+                    // Advance its cursor at most once per range per stage.
+                    if region.visibility != 0 {
+                        while globals.first().is_some_and(|r| r.end() <= start) {
+                            globals = &globals[1..];
+                        }
+                        if globals.first().is_some_and(|r| u64::from(r.first) < end) {
+                            return Err(Error::INVALID_ARGUMENT);
+                        }
+                    }
+                }
             }
-            let start = u64::from(region.first);
-            let end = if region.count == u32::MAX {
-                1u64 << 32
-            } else {
-                start + u64::from(region.count)
-            };
-            let visibility = region.visibility as usize;
-            if region.count == 0
-                || region.space >= 0xffff_fff0
-                || end > 1u64 << 32
-                || ends[0] > start
-                || ends[visibility] > start
-                || visibility == 0 && ends.iter().any(|&e| e > start)
-            {
-                return Err(Error::INVALID_ARGUMENT);
-            }
-            ends[visibility] = end;
         }
         Ok(Self {
             flags,
@@ -346,6 +349,39 @@ mod tests {
             assert!(decode(&words).is_err(), "{i}");
             words[i] = old;
         }
+    }
+
+    #[test]
+    fn indexed_ranges_resolve_each_stage_without_hiding_shared_or_overlapping_bindings() {
+        use super::super::Stage;
+        #[rustfmt::skip]
+        let mut words=[
+            1,3,24,0,0,0,
+            0,1,60, 0,5,68, 0,0,76,
+            1,84, 1,104, 1,124,
+            0,5,9,2,0,
+            0,2,10,2,0,
+            0,3,6,2,0,
+        ];
+        let sig = decode(&words).unwrap();
+        let lookup = |stage, reg| sig.region(stage, File::Srv, 2, reg).map(|(_, v)| v.index);
+        for stage in [Stage::Compute, Stage::Vertex, Stage::Pixel] {
+            assert_eq!(lookup(stage, 5), None);
+            assert_eq!(lookup(stage, 8), Some(2));
+        }
+        assert_eq!(lookup(Stage::Compute, 10), None);
+        assert_eq!(lookup(Stage::Vertex, 10), Some(0));
+        assert_eq!(lookup(Stage::Pixel, 10), Some(1));
+        assert_eq!(lookup(Stage::Pixel, 13), None);
+        assert_eq!(lookup(Stage::Vertex, 13), Some(0));
+        assert!(sig.region(Stage::Vertex, File::Srv, 3, 8).is_none());
+        words[32] = 4;
+        assert_eq!(decode(&words), Err(Error::INVALID_ARGUMENT));
+        words[32] = 1;
+        words[33] = 13;
+        assert_eq!(decode(&words), Err(Error::INVALID_ARGUMENT));
+        words[33] = 14;
+        assert!(decode(&words).is_ok());
     }
 
     #[test]

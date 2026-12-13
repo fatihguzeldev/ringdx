@@ -235,3 +235,73 @@ fn an_idle_host_can_retire_completed_charges_without_another_submission() {
     assert_eq!(usage(), 0);
     assert_eq!(gpu.markers.len(), 1);
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn remapping_does_not_retire_the_previous_heap_before_gpu_completion() {
+    use crate::{
+        direct3d::d3d12::{Reserved, TextureHeap, TileHeap},
+        graphics::tiled::{TILE_BYTES, TileCoordinate, TileRange, TileRangeKind, TileRegion},
+    };
+    let (mut gpu, device, queue) = setup();
+    let texture = device
+        .create_reserved_texture_2d(
+            [128, 128],
+            PixelFormat::Abgr8888,
+            1,
+            ResourceState::RENDER_TARGET,
+        )
+        .unwrap();
+    let resource = Reserved::Texture(&texture);
+    let bytes = u64::from(TILE_BYTES);
+    let usage = || {
+        device
+            .dxgi_device()
+            .adapter()
+            .query_video_memory_info(device.process(), 0, 0)
+            .unwrap()
+            .current_usage
+    };
+    let region = [(
+        TileCoordinate::default(),
+        TileRegion {
+            tiles: 1,
+            box_size: None,
+        },
+    )];
+    let heap = TextureHeap::new(&device, bytes, bytes, 0x84).unwrap();
+    queue
+        .update_tile_mappings(
+            resource,
+            &region,
+            Some(TileHeap::Textures(&heap)),
+            vec![TileRange {
+                count: 1,
+                kind: TileRangeKind::Sequential { first_tile: 0 },
+            }],
+        )
+        .unwrap();
+    let allocator = device.create_command_allocator(QueueType::Direct).unwrap();
+    let mut list = device.create_command_list(0, &allocator).unwrap();
+    list.clear_render_target(&texture, [1., 0., 0., 1.]);
+    list.close().unwrap();
+    queue.execute_command_lists(&[&list]).unwrap();
+    queue
+        .update_tile_mappings(
+            resource,
+            &region,
+            None,
+            vec![TileRange {
+                count: 1,
+                kind: TileRangeKind::Null,
+            }],
+        )
+        .unwrap();
+    drop(heap);
+    device.submit(&mut gpu).unwrap();
+    assert_eq!(gpu.colors, [1.]);
+    assert_eq!(usage(), bytes);
+    gpu.markers[0].complete();
+    device.retire_completed();
+    assert_eq!(usage(), 0);
+}

@@ -263,3 +263,48 @@ fn copy_tiles_uses_mappings_at_execution_and_validates_before_the_first_transfer
     assert_eq!(device.submit(&mut gpu), Err(Error::INVALID_ARGUMENT));
     assert_eq!(gpu.copies.len(), 3);
 }
+
+#[test]
+fn cached_mapping_lease_rechecks_eviction_and_preserves_page_identity() {
+    let (mut gpu, device, allocator) = setup();
+    let queue = device
+        .create_command_queue(QueueType::Direct, 0, 0)
+        .unwrap();
+    let buffer = device
+        .create_reserved_buffer(PAGE, S::COMMON, false)
+        .unwrap();
+    let heap = device.create_buffer_heap(HeapType::Default, PAGE).unwrap();
+    let upload = device
+        .create_buffer(HeapType::Upload, PAGE, S::GENERIC_READ)
+        .unwrap();
+    queue
+        .update_tile_mappings(
+            Reserved::Buffer(&buffer),
+            &[(at(0), span(1))],
+            Some(TileHeap::Buffers(&heap)),
+            vec![TileRange {
+                count: 1,
+                kind: Kind::Sequential { first_tile: 0 },
+            }],
+        )
+        .unwrap();
+    let mut list = device.create_command_list(0, &allocator).unwrap();
+    list.copy_tiles(Reserved::Buffer(&buffer), at(0), span(1), &upload, 0, true);
+    list.close().unwrap();
+    let change = |acquire| {
+        let mut batch = crate::graphics::ResidencyBatch::default();
+        batch.add(heap.residency().unwrap()).unwrap();
+        batch.apply(acquire).unwrap();
+    };
+    let submit = |gpu: &mut Gpu| {
+        queue.execute_command_lists(&[&list]).unwrap();
+        device.submit(gpu)
+    };
+    submit(&mut gpu).unwrap();
+    change(false);
+    assert_eq!(submit(&mut gpu), Err(Error::INVALID_CALL));
+    change(true);
+    submit(&mut gpu).unwrap();
+    assert_eq!(gpu.copies.len(), 2);
+    assert_eq!(gpu.copies[0], gpu.copies[1]);
+}

@@ -31,18 +31,13 @@ impl Device {
         Ok(Texture {
             storage: None,
             color: Rc::new(Color {
+                depth_positions: None,
                 sample_pattern: Default::default(),
                 device: self.owner(),
                 planes: None,
                 committed_heap_flags: 0,
                 image,
-                tracking: Tracking::new(
-                    Class::Texture {
-                        flags: 1,
-                        multisampled: false,
-                    },
-                    ResourceState::COMMON,
-                )?,
+                tracking: Tracking::new(Class::Texture { flags: 1 }, ResourceState::COMMON)?,
             }),
             lease: None,
         })

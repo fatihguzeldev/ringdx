@@ -111,6 +111,8 @@ impl Copy {
     pub(in crate::direct3d::d3d12) fn preflight<'a>(
         &'a self,
         states: &mut GroupStates<'a>,
+        positions: Option<&crate::graphics::modern::SamplePositions>,
+        predicated: bool,
     ) -> Result<()> {
         match self {
             Self::Linear {
@@ -129,7 +131,12 @@ impl Copy {
             }
             Self::Region { src, dst, .. } => {
                 states.access(&src.tracking, S::COPY_SOURCE)?;
-                states.access(&dst.tracking, S::COPY_DEST)
+                states.access(&dst.tracking, S::COPY_DEST)?;
+                if src.depth_positions.is_some() {
+                    states.check_depth(src, positions)?;
+                    states.set_depth(dst, positions, predicated)?;
+                }
+                Ok(())
             }
         }
     }

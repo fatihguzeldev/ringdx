@@ -25,7 +25,13 @@ enum Allocation<'a> {
     Reserved(&'a crate::graphics::tiled::TileMemory, u32, u32),
 }
 
+// Identically placed depth views must agree on the last sample pattern
+// even when each alias has an independent resource state.
+pub(super) type DepthPositions =
+    Rc<std::cell::Cell<Option<crate::graphics::modern::SamplePositions>>>;
+
 pub(super) struct Color {
+    pub depth_positions: Option<DepthPositions>,
     pub device: super::device::Owner,
     pub image: Image,
     pub sample_pattern: SamplePattern,
@@ -53,6 +59,7 @@ impl Device {
         Ok(Texture {
             storage: None,
             color: Rc::new(Color {
+                depth_positions: None,
                 sample_pattern: Default::default(),
                 device: self.owner(),
                 image: buffer.image().clone(),
@@ -134,13 +141,7 @@ impl Device {
         {
             return Err(Error::UNSUPPORTED);
         }
-        let mut tracking = Tracking::new(
-            Class::Texture {
-                flags,
-                multisampled: samples > 1,
-            },
-            initial,
-        )?;
+        let mut tracking = Tracking::new(Class::Texture { flags }, initial)?;
         let row = format.row_bytes(width).ok_or(Error::OUT_OF_MEMORY)?;
         let bytes = u64::from(row) * u64::from(format.rows(height)) * u64::from(samples);
 
@@ -150,18 +151,20 @@ impl Device {
                     .map_err(dxgi::Error::from)?,
             )
         };
-        let (image, planes) = match allocation {
+        let depth = || format.is_depth().then(DepthPositions::default);
+        let (image, depth_positions, planes) = match allocation {
             Allocation::Placed(p) => {
                 tracking.charge = Some(p.charge.clone());
                 tracking.placement = Some(p.range.clone());
-                (p.image(allocate)?, Some(p.planes.clone()))
+                let (image, positions) = p.image(|| Ok((allocate()?, depth())))?;
+                (image, positions, Some(p.planes.clone()))
             }
             Allocation::Committed(flags) => {
                 let image = allocate()?;
                 let charge = self.heap_charge(bytes, flags)?;
                 image.set_shared_charge(&charge);
                 tracking.charge = Some(charge);
-                (image, None)
+                (image, depth(), None)
             }
             Allocation::Reserved(memory, subresource, z) => {
                 tracking.tiles = Some(memory.clone());
@@ -173,12 +176,13 @@ impl Device {
                         z,
                     })
                     .map_err(dxgi::Error::from)?;
-                (image, None)
+                (image, depth(), None)
             }
         };
         Ok(Texture {
             storage: None,
             color: Rc::new(Color {
+                depth_positions,
                 sample_pattern: sampling.pattern,
                 device: self.owner(),
                 image,

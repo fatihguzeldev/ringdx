@@ -33,7 +33,7 @@ pub struct TextureHeap {
 pub(in crate::direct3d::d3d12) struct Planes {
     key: Key,
     registry: Rc<Registry>,
-    images: RefCell<Vec<Image>>,
+    images: RefCell<Vec<(Image, Option<super::DepthPositions>)>>,
     pub(super) heap_flags: u32,
 }
 
@@ -51,7 +51,10 @@ pub(super) struct Placement<'a> {
 }
 
 impl Placement<'_> {
-    pub(super) fn image(&self, allocate: impl FnOnce() -> Result<Image>) -> Result<Image> {
+    pub(super) fn image(
+        &self,
+        allocate: impl FnOnce() -> Result<(Image, Option<super::DepthPositions>)>,
+    ) -> Result<(Image, Option<super::DepthPositions>)> {
         let index = self.next.get();
         self.next.set(index + 1);
         let mut images = self.planes.images.borrow_mut();
@@ -60,7 +63,7 @@ impl Placement<'_> {
         }
         images.try_reserve(1).map_err(|_| Error::OUT_OF_MEMORY)?;
         let image = allocate()?;
-        image.set_shared_charge(self.charge);
+        image.0.set_shared_charge(self.charge);
         images.push(image.clone());
         Ok(image)
     }

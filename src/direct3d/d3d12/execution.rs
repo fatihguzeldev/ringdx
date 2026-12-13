@@ -217,16 +217,33 @@ impl Command {
                 after.as_ref().map(|r| r.tracking()),
             ),
             Self::Barrier(resource, before, after, transition) => {
+                if let super::commands::Resource::Color(color) = resource {
+                    states.check_depth(color, bindings.graphics.positions)?;
+                }
                 states.transition(resource.tracking(), *before, *after, *transition, lane)
             }
             Self::ClearBufferTarget(target, ..) => target.validate(states),
             Self::Clear(target, ..) => states.access(&target.tracking, S::RENDER_TARGET),
-            Self::ClearDepth(target, ..) => states.access(&target.tracking, S::DEPTH_WRITE),
+            Self::ClearDepth(target, depth, ..) => {
+                states.access(&target.tracking, S::DEPTH_WRITE)?;
+                if depth.is_some() {
+                    states.set_depth(
+                        target,
+                        bindings.graphics.positions,
+                        bindings.queries.predicate.is_some(),
+                    )?;
+                }
+                Ok(())
+            }
             Self::Resolve(dst, src) => {
                 states.access(&src.tracking, S::RESOLVE_SOURCE)?;
                 states.access(&dst.tracking, S::RESOLVE_DEST)
             }
-            Self::TextureCopy(copy) => copy.preflight(states),
+            Self::TextureCopy(copy) => copy.preflight(
+                states,
+                bindings.graphics.positions,
+                bindings.queries.predicate.is_some(),
+            ),
             Self::CopyTiles(copy) => copy.preflight(states),
             Self::Copy {
                 source,

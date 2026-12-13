@@ -276,7 +276,7 @@ pub(super) struct Graphics<'a> {
     topology: Option<modern::InputTopology>,
     viewports: &'a [Viewport],
     scissors: &'a [SignedRect],
-    positions: Option<&'a modern::SamplePositions>,
+    pub(super) positions: Option<&'a modern::SamplePositions>,
     views: Option<&'a TableSnapshot>,
     targets: &'a [Attachment],
     depth: Option<&'a Attachment>,
@@ -348,15 +348,12 @@ impl<'a> Graphics<'a> {
             if pattern.sample_count() != count {
                 return Err(Error::INVALID_ARGUMENT);
             }
-            if self.depth.is_some() {
-                return Err(Error::UNSUPPORTED);
-            }
         }
         for target in self.targets {
             target.validate_color(states)?;
         }
         if let Some(depth) = self.depth {
-            depth.validate_depth(states, pipeline.output.as_deref())?;
+            depth.validate_depth(states, pipeline.output.as_deref(), self.positions)?;
         }
         if let Some(views) = self.views {
             // The pixel table owns the UAV slots shared by all five stages.

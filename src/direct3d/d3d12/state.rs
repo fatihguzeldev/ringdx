@@ -1,5 +1,7 @@
 pub(super) mod alias;
+use super::texture::Color;
 use super::{Buffer, Error, QueueType, Result, resources::Uploads};
+use crate::graphics::modern::SamplePositions;
 use alias::AliasChanges;
 use std::{cell::Cell, collections::BTreeMap, ops::BitOr, rc::Rc};
 
@@ -76,7 +78,7 @@ pub(super) enum Class {
     Buffer { flags: u32 },
     Upload,
     Readback,
-    Texture { flags: u32, multisampled: bool },
+    Texture { flags: u32 },
 }
 
 impl Class {
@@ -90,26 +92,22 @@ impl Class {
             },
             Self::Upload => state == S::GENERIC_READ,
             Self::Readback => state == S::COPY_DEST,
-            Self::Texture {
-                flags,
-                multisampled,
-            } => {
+            Self::Texture { flags } => {
                 let depth = flags & 2 != 0;
                 match state {
                     S::COPY_DEST => true,
                     S::RENDER_TARGET => flags & 1 != 0,
                     S::UNORDERED_ACCESS => flags & 4 != 0,
                     S::DEPTH_WRITE => depth,
-                    S::RESOLVE_DEST => !depth && !multisampled,
+                    // DECOMPRESS permits equal sample counts, including 1×.
+                    S::RESOLVE_DEST => true,
                     _ => {
-                        let mut reads = S::COPY_SOURCE;
+                        let mut reads = S::COPY_SOURCE | S::RESOLVE_SOURCE;
                         if flags & 8 == 0 {
                             reads = reads | S::PIXEL_SHADER_RESOURCE | S::NON_PIXEL_SHADER_RESOURCE;
                         }
                         if depth {
                             reads = reads | S::DEPTH_READ;
-                        } else if multisampled {
-                            reads = reads | S::RESOLVE_SOURCE;
                         }
                         reads.includes(state)
                     }
@@ -200,7 +198,6 @@ impl Tracking {
         Self {
             class: Class::Texture {
                 flags: if shader_input { 1 } else { 9 },
-                multisampled: false,
             },
             usage: state.0.clone(),
             placement: None,
@@ -274,16 +271,65 @@ impl Tracking {
     }
 }
 
+type DepthCell = Cell<Option<SamplePositions>>;
+
 /// One speculative state per touched allocation. A failed group publishes nothing.
 #[derive(Default)]
 pub(super) struct GroupStates<'a> {
     pub(super) uploads: Uploads,
     aliases: AliasChanges<'a>,
     has_tiles: bool,
+    depths: BTreeMap<*const DepthCell, (&'a DepthCell, Option<SamplePositions>)>,
     touched: BTreeMap<*const Cell<Usage>, (&'a Tracking, Usage)>,
 }
 
 impl<'a> GroupStates<'a> {
+    fn previous_depth(&self, cell: &DepthCell) -> Option<SamplePositions> {
+        self.depths
+            .get(&std::ptr::from_ref(cell))
+            .map_or_else(|| cell.get(), |v| v.1)
+    }
+
+    pub(super) fn check_depth(
+        &self,
+        source: &Color,
+        pattern: Option<&SamplePositions>,
+    ) -> Result<()> {
+        if let Some(cell) = &source.depth_positions
+            && self.previous_depth(cell).as_ref() != pattern
+        {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        Ok(())
+    }
+
+    // Only changes of pattern need staging. A new depth clear or depth
+    // copy makes the uncovered area undefined if its old pattern differs.
+    pub(super) fn set_depth(
+        &mut self,
+        dest: &'a Color,
+        pattern: Option<&SamplePositions>,
+        predicated: bool,
+    ) -> Result<()> {
+        let cell = dest
+            .depth_positions
+            .as_deref()
+            .ok_or(Error::INVALID_ARGUMENT)?;
+        if pattern.is_some_and(|p| p.sample_count() != dest.image.sample_count()) {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        if self.previous_depth(cell).as_ref() != pattern {
+            // A GPU predicate can choose either previous or new content.
+            // Remapping tiled depth would also lose per-tile provenance.
+            if predicated || dest.tracking.tiles.is_some() {
+                return Err(Error::UNSUPPORTED);
+            }
+            self.depths
+                .insert(std::ptr::from_ref(cell), (cell, pattern.copied()));
+        }
+        Ok(())
+    }
+
     pub(super) fn tile_leases(&self) -> Result<Vec<crate::graphics::tiled::TileBindings>> {
         let mut leases = Vec::new();
         if self.has_tiles {
@@ -416,6 +462,9 @@ impl<'a> GroupStates<'a> {
 
     pub(super) fn publish(self, queue: QueueType) {
         self.aliases.publish();
+        for (cell, pattern) in self.depths.into_values() {
+            cell.set(pattern);
+        }
         for (resource, mut usage) in self.touched.into_values() {
             if usage.target.is_none()
                 && match resource.class {
@@ -519,21 +568,17 @@ mod tests {
 
     #[test]
     fn texture_flags_limit_transitions_and_depth_never_promotes() {
-        let depth = Class::Texture {
-            flags: 2,
-            multisampled: false,
-        };
+        let depth = Class::Texture { flags: 2 };
         assert!(depth.allows(S::DEPTH_READ | S::PIXEL_SHADER_RESOURCE));
         assert!(!depth.allows(S::DEPTH_WRITE | S::PIXEL_SHADER_RESOURCE));
         assert!(!depth.promotes(S::COPY_SOURCE));
         assert!(!depth.allows(S::RENDER_TARGET));
-        let msaa = Class::Texture {
-            flags: 9,
-            multisampled: true,
-        };
+        let msaa = Class::Texture { flags: 9 };
         assert!(msaa.allows(S::RENDER_TARGET));
         assert!(msaa.allows(S::RESOLVE_SOURCE));
-        assert!(!msaa.allows(S::RESOLVE_DEST));
+        assert!(msaa.allows(S::RESOLVE_DEST));
+        assert!(depth.allows(S::RESOLVE_SOURCE));
+        assert!(depth.allows(S::RESOLVE_DEST));
         assert!(!msaa.promotes(S::RESOLVE_SOURCE));
         assert!(!msaa.allows(S::PIXEL_SHADER_RESOURCE));
         assert!(!msaa.allows(S::UNORDERED_ACCESS));

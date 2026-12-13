@@ -64,7 +64,12 @@ impl Usage {
         if declaration.fixed <= file.limit() as u32 && self.references.insert((file, id, index)) {
             declaration.fixed += 1;
         }
-        if self.references.len() > 256 + SamplerUse::LINKED_SLOTS {
+        // Each packed SRV range costs two slots. Allow every pair to
+        // reach its saturation point alongside the other register files.
+        let srvs = File::Srv.limit();
+        let budget =
+            srvs / 2 * (srvs + 1) + File::Cbv.limit() + File::Uav.limit() + File::Sampler.limit();
+        if self.references.len() > budget {
             return Err(ShaderError::unsupported(at, "SM5.1 descriptor references"));
         }
         Ok(())
@@ -216,37 +221,42 @@ impl Usage {
 
 #[test]
 fn large_fixed_ranges_still_validate_every_operand_after_the_bank_fills() {
-    let count = 256 + SamplerUse::LINKED_SLOTS as u32 + 1;
-    let last = 17 + count - 1;
-    #[rustfmt::skip]
-    let mut words = vec![
-        0x0005_0051, 0,
-        0x0600_00a1, 0x0030_7000, 7, 17, last, 5,
-        0x0200_0068, 1,
-        0x0400_009b, 1, 1, 1,
-    ];
-    for index in 17..=last {
-        // bufinfo r0.x, t7[index]
-        words.extend([0x0600_0079, 0x0010_0012, 0, 0x0020_7e46, 7, index]);
-    }
-    let final_index = words.len() - 1;
-    words.push(0x0100_003e);
-    words[1] = words.len() as u32;
-    let lower = |words: &[u32]| {
-        lower_linked(
-            words,
-            0,
-            &mut StageLink {
-                shared: &mut RegisterLink::layered(),
-                lookup: &|_, _, _| BindingRange::Root {
-                    visibility: 0,
-                    table_end: Some(last),
+    let previous_limit = 256 + SamplerUse::LINKED_SLOTS as u32;
+    for (ranges, count) in [(1, previous_limit + 1), (18, 129)] {
+        let last = 17 + count - 1;
+        let mut words = vec![0x0005_0051, 0];
+        for id in 0..ranges {
+            // Distinct spaces and declarations, all sharing the same bounds.
+            words.extend([0x0600_00a1, 0x0030_7000, id, 17, last, id]);
+        }
+        words.extend([0x0200_0068, 1, 0x0400_009b, 1, 1, 1]);
+        for id in 0..ranges {
+            for index in 17..=last {
+                // bufinfo r0.x, t[id][index]
+                words.extend([0x0600_0079, 0x0010_0012, 0, 0x0020_7e46, id, index]);
+            }
+        }
+        let final_index = words.len() - 1;
+        words.push(0x0100_003e);
+        words[1] = words.len() as u32;
+        let lower = |words: &[u32]| {
+            lower_linked(
+                words,
+                0,
+                &mut StageLink {
+                    shared: &mut RegisterLink::layered(),
+                    lookup: &|_, _, _| BindingRange::Root {
+                        visibility: 0,
+                        table_end: Some(last),
+                    },
                 },
-            },
-        )
-    };
-    let (_, regs) = lower(&words).unwrap();
-    assert_eq!(regs.buffer_array(0).unwrap().count, count);
-    words[final_index] = last + 1;
-    assert!(lower(&words).is_err());
+            )
+        };
+        let (_, regs) = lower(&words).unwrap();
+        for id in 0..ranges {
+            assert_eq!(regs.buffer_array(id * 2).unwrap().count, count);
+        }
+        words[final_index] = last + 1;
+        assert!(lower(&words).is_err());
+    }
 }

@@ -1,10 +1,13 @@
 //! Agility 620 pattern writes are copy destinations. Raw values repeat in
 //! address order. Formatted values use the corresponding component encoding.
+mod texture;
 use super::{Buffer, Command, CommandList, Error, QueueType, ResourceState, Result};
 use crate::{
     direct3d::d3d12::state::GroupStates,
     graphics::{BlitCompletion, Renderer, TypedFormat, modern::Predicate},
 };
+pub(crate) use texture::TextureClear;
+pub(super) use texture::TextureFill;
 
 pub(crate) struct Fill {
     pub buffer: Buffer,

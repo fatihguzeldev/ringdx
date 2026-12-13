@@ -244,7 +244,7 @@ impl Process {
                 a.u32(3) as i32,
             ),
             14 => list.dispatch([a.u32(0), a.u32(1), a.u32(2)]),
-            81..=85 | 94..=96 => list.defer_error(api::Error::UNSUPPORTED),
+            81..=85 | 94 | 95 => list.defer_error(api::Error::UNSUPPORTED),
             68 | 80 | 86 | 87 => {
                 let result = if slot == 68 {
                     self.begin_pass12(h, list, a)
@@ -271,10 +271,10 @@ impl Process {
                 narrow(a[3])?,
                 narrow(a[4])?,
             ),
-            16..=18 | 88..=91 | 97 => {
+            16..=18 | 88..=91 | 96 | 97 => {
                 let result = match slot {
                     18 | 91 => self.copy_tiles12(h, list, a),
-                    88..=90 | 97 => self.batch_copy12(h, list, slot, a),
+                    88..=90 | 96 | 97 => self.batch_copy12(h, list, slot, a),
                     _ => self.copy12(h, list, slot, a),
                 };
                 if let Err(error) = result {

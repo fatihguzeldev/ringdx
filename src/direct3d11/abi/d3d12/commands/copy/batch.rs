@@ -61,6 +61,31 @@ impl Process {
                     copy_resource(list, d, s)?;
                 }
             }
+            96 => {
+                let width = memory::pointer_bytes(h);
+                let stride = 2 * width + 24;
+                let data = array(h, a[1], n, stride)?;
+                let mut clears = storage(n)?;
+                for desc in data.chunks_exact(stride) {
+                    let Object::Texture(texture) = self.explicit_object(
+                        h,
+                        memory::at_pointer(h, desc, 0),
+                        Interface::Resource12,
+                    )?
+                    else {
+                        return Err(Error::INVALID_ARGUMENT);
+                    };
+                    let word = |at| memory::at_u32(desc, width + at);
+                    clears.push(api::TextureClear {
+                        texture,
+                        index: word(0),
+                        value: std::array::from_fn(|i| word(4 + 4 * i)),
+                        format: word(20),
+                        region: source_box(h, memory::at_pointer(h, desc, width + 24))?,
+                    });
+                }
+                list.clear_texture_subresources(clears)?;
+            }
             97 => {
                 // UINT64 Offset aligns the descriptor to eight bytes in both ABIs.
                 let data = array(h, a[1], n, 48)?;

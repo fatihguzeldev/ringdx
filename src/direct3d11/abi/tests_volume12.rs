@@ -242,6 +242,38 @@ fn guest_volume_copies_select_mip_and_slices_with_full_footprint_pitch() {
             ]
         );
         assert_ne!(gpu.rows[0].0, gpu.rows[1].0);
+        if batch {
+            let image = make!(27, &[default, 0, texture, 0x400, 0, riid, out]);
+            let clear = h.store(720, &image.to_le_bytes()[..n]);
+            words(&mut h, 720 + n, &[u32::MAX, 255, 0, 0, 255, 0]);
+            h.store(744 + n, &middle_box.to_le_bytes()[..n]);
+            let invalid = make!(12, &[0, 0, allocator, 0, liid, out]);
+            call!(invalid, 96, &[1, clear]).unwrap();
+            assert_eq!(call!(invalid, 9, &[]), Err(Error::INVALID_ARGUMENT));
+            words(&mut h, 720 + n, &[1]);
+            let clear_list = make!(12, &[0, 0, allocator, 0, liid, out]);
+            call!(clear_list, 96, &[1, clear]).unwrap();
+            call!(clear_list, 9, &[]).unwrap();
+            h.store(720, &[0; 48]);
+            h.store(680, &clear_list.to_le_bytes()[..n]);
+            call!(queue, 10, &[1, lists]).unwrap();
+            assert_eq!(
+                gpu.fills,
+                [(0..768, vec![0xff0000ff]), (0..768, vec![0xff0000ff])]
+            );
+            assert_eq!(gpu.rows.len(), 6);
+            for (_, row) in &gpu.rows[4..] {
+                assert_eq!(
+                    row.region,
+                    Rect {
+                        left: 2,
+                        top: 3,
+                        right: 6,
+                        bottom: 6
+                    }
+                );
+            }
+        }
         let unrelated = make!(12, &[0, 0, allocator, 0, liid, out]);
         words(&mut h, 368 + 2 * n + 8, &[87]);
         call!(unrelated, 16, &[a, 2, 3, 2, from, src_box]).unwrap();

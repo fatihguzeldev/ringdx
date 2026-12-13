@@ -273,6 +273,12 @@ impl Command {
                 }
                 Ok(())
             }
+            Self::TextureFill(fill) => fill.validate(
+                states,
+                renderer,
+                bindings.graphics.positions,
+                bindings.predicated,
+            ),
             Self::Fill(fill) => fill.validate(states, renderer),
             Self::ClearUav(clear) => clear.validate(states),
             Self::UavBarrier(Some(buffer)) => states.access_buffer(buffer, S::UNORDERED_ACCESS),
@@ -440,6 +446,9 @@ impl Command {
                 } else {
                     renderer.copy_modern_buffer(src.memory(), 0, dst.memory(), 0, size)?;
                 }
+            }
+            Self::TextureFill(fill) => {
+                fill.encode(renderer, bindings.queries.predicate.as_ref())?
             }
             Self::Fill(fill) => {
                 fill.encode(renderer, bindings.queries.predicate.as_ref(), deliver)?

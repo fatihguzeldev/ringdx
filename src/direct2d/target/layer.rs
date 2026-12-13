@@ -56,9 +56,6 @@ impl LayerParameters {
         }
         if let Some(brush) = &self.opacity_brush {
             device.validate(brush.device())?;
-            if brush.image_properties().is_some() {
-                return Err(Error::UNSUPPORTED);
-            }
         }
         let Some(layer) = layer else {
             return Ok(None);
@@ -77,7 +74,7 @@ pub(super) struct Active {
     clip: Rect,
     pub depth: usize,
     opacity: f32,
-    opacity_paint: Option<Ink>,
+    opacity_paint: Option<(Rect, Matrix, Ink)>,
     mask: Option<Image>,
     _lease: Option<Lease>,
 }
@@ -111,15 +108,6 @@ impl RenderTarget {
         let lease = params.acquire(self.device(), layer)?;
         let mut opacity = params.opacity.clamp(0., 1.);
         let world = self.transform();
-        let mut opacity_paint = None;
-        if let Some(brush) = &params.opacity_brush {
-            let paint = brush.ink_in(self.device(), world)?;
-            if paint.source.is_some() {
-                opacity_paint = Some(paint);
-            } else {
-                opacity *= paint.color[3];
-            }
-        }
         let mut clip = intersection(self.clip, world.bounds(params.bounds));
         let mut mask = None;
         if !empty(clip)
@@ -144,6 +132,36 @@ impl RenderTarget {
         let origin = [l.floor(), t.floor()];
         let w = (r.ceil() - origin[0]).max(1.) as u32;
         let h = (b.ceil() - origin[1]).max(1.) as u32;
+        let bounds = [
+            origin[0],
+            origin[1],
+            origin[0] + w as f32,
+            origin[1] + h as f32,
+        ];
+        let mut opacity_paint = None;
+        if !empty(clip)
+            && let Some(brush) = &params.opacity_brush
+        {
+            if brush.image_properties().is_some() {
+                // Resolve against the push-time graph and transform before
+                // any content drawn inside the layer can change either.
+                if let Some(inv) = world.inverse()
+                    && let rect = inv.bounds(bounds)
+                    && let Some(paint) = self.image_ink(rect, brush)?
+                {
+                    opacity_paint = Some((rect, world, paint));
+                } else {
+                    opacity = 0.;
+                }
+            } else {
+                let paint = brush.ink_in(self.device(), world)?;
+                if paint.source.is_some() {
+                    opacity_paint = Some((bounds, Matrix::IDENTITY, paint));
+                } else {
+                    opacity *= paint.color[3];
+                }
+            }
+        }
         let image = if let Some(i) = self.pool.iter().position(|i| {
             i.width() == w && i.height() == h && i.format() == self.bound().pixel_format()
         }) {
@@ -171,12 +189,7 @@ impl RenderTarget {
         });
         if !empty(clip) {
             // Clear the entire allocation before reusing its edge pixels.
-            self.clip = [
-                origin[0],
-                origin[1],
-                origin[0] + w as f32,
-                origin[1] + h as f32,
-            ];
+            self.clip = bounds;
             self.emit(
                 self.clip,
                 [0.; 2],
@@ -201,7 +214,7 @@ impl RenderTarget {
             return self.fail(Error::PUSH_POP_UNBALANCED);
         };
         let visible = !empty(self.clip);
-        if visible && let Some(paint) = layer.opacity_paint.take() {
+        if visible && let Some((rect, matrix, paint)) = layer.opacity_paint.take() {
             // Multiply the whole isolated group once. Its subpixel clip
             // already affected the content and must not attenuate it twice.
             let [x, y] = layer.origin;
@@ -211,13 +224,7 @@ impl RenderTarget {
                 x + layer.image.width() as f32,
                 y + layer.image.height() as f32,
             ];
-            self.emit(
-                self.clip,
-                [0.; 2],
-                Matrix::IDENTITY,
-                paint,
-                PrimitiveBlend::DestinationIn,
-            );
+            self.emit(rect, [0.; 2], matrix, paint, PrimitiveBlend::DestinationIn);
         }
         let Active {
             image,
@@ -410,15 +417,9 @@ fn gradient_opacity_uses_the_push_transform_and_only_the_active_layer() {
     let list = Rc::new(d.create_command_list());
     c.set_command_target(&list).unwrap();
     c.begin_draw();
-    c.set_tags([19, 3]);
     c.push_layer_with(&params, None);
-    assert_eq!(
-        c.end_draw(&mut gpu),
-        Err(DrawError {
-            error: Error::UNSUPPORTED,
-            tags: [19, 3]
-        })
-    );
+    c.pop_layer();
+    c.end_draw(&mut gpu).unwrap();
     list.close().unwrap();
 }
 

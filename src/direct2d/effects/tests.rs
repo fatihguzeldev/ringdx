@@ -223,3 +223,64 @@ fn image_brush_uses_the_live_graph_but_snapshots_recorded_brush_properties() {
             )))
     );
 }
+
+#[test]
+fn layer_opacity_resolves_the_image_at_push_and_rejects_target_aliases() {
+    let (mut gpu, d, mut target) = setup();
+    let texture = bitmap(&d);
+    let brush = d
+        .create_image_brush(
+            Some(Input::Bitmap(texture.clone())),
+            ImageBrushProperties {
+                source: [0., 0., 8., 8.],
+                extend: [1, 2],
+                interpolation: 1,
+            },
+        )
+        .unwrap();
+    brush.set_opacity(0.25);
+    let params = LayerParameters {
+        bounds: [1., 1., 9., 9.],
+        opacity: 0.5,
+        geometry: None,
+        mask_transform: Matrix::IDENTITY,
+        mask_antialias: Antialias::Aliased,
+        opacity_brush: Some(brush.clone()),
+    };
+    target.begin_draw();
+    target.set_transform(Matrix::translation([4., 3.]));
+    target.push_layer_with(&params, None);
+    target.set_transform(Matrix::IDENTITY);
+    brush.set_opacity(1.);
+    brush.set_image(target.target().map(Input::Bitmap)).unwrap();
+    target.clear([1.; 4]);
+    target.pop_layer();
+    target.end_draw(&mut gpu).unwrap();
+    let frame = gpu.frames.pop().unwrap();
+    let pass = frame
+        .spans
+        .iter()
+        .find(|s| s.composite == PrimitiveBlend::DestinationIn)
+        .unwrap();
+    assert_eq!(
+        pass.source.as_ref().unwrap().id(),
+        frame
+            .spans
+            .iter()
+            .rfind(|s| s.filter.is_some())
+            .unwrap()
+            .target
+            .id()
+    );
+    let q = frame.quads[pass.instances.start as usize];
+    assert_eq!(q.color, [0.25; 4]);
+    assert_eq!(q.rect, [1., 1., 9., 9.]);
+    assert_eq!(q.bounds, [0., 0., 8., 8.]);
+    assert_eq!(frame.quads.last().unwrap().color, [0.5; 4]);
+    target.begin_draw();
+    target.push_layer_with(&params, None);
+    assert_eq!(
+        target.end_draw(&mut gpu).unwrap_err().error,
+        Error::BITMAP_BOUND_AS_TARGET
+    );
+}

@@ -295,8 +295,8 @@ impl Effect {
         offset: Point,
         source: Option<Rect>,
         interpolation: Interpolation,
-        shape: Option<(Rect, Point, f32)>,
-    ) -> Result<()> {
+        shape: Option<(Rect, f32)>,
+    ) -> Result<Option<(Rect, Matrix, Ink)>> {
         target.device().validate(self.device())?;
         let graph = &self.0.graph;
         let order = graph.order(self.0.id)?;
@@ -311,11 +311,11 @@ impl Effect {
         };
         let matrix = Matrix::translation(shift).then(target.transform());
         let Some(inverse) = matrix.inverse() else {
-            return Ok(());
+            return Ok(None);
         };
         let visible = intersection(local, inverse.bounds(target.clip));
         if empty(visible) || empty(intersection(matrix.bounds(visible), target.clip)) {
-            return Ok(());
+            return Ok(None);
         }
         graph.request(&order, &mut areas, visible);
         let mut stamps = Vec::with_capacity(order.len());
@@ -378,11 +378,10 @@ impl Effect {
             }
             output
         };
-        let (rect, radii, opacity) = shape.unwrap_or((visible, [0.; 2], 1.));
+        let (rect, opacity) = shape.unwrap_or((visible, 1.));
         let coords = std::array::from_fn(|i| rect[i] - output.bounds[i % 2]);
-        target.emit(
+        Ok(Some((
             rect,
-            radii,
             matrix,
             Ink {
                 source: Some(output.image),
@@ -390,28 +389,35 @@ impl Effect {
                 color: [opacity.clamp(0., 1.); 4],
                 coords,
             },
-            target.state.blend,
-        );
-        Ok(())
+        )))
     }
 }
 
 impl RenderTarget {
+    pub(in super::super) fn image_ink(&mut self, rect: Rect, brush: &Brush) -> Result<Option<Ink>> {
+        self.device().validate(brush.device())?;
+        let Some(effect) = brush.image_graph()? else {
+            return Ok(None);
+        };
+        Ok(effect
+            .schedule(
+                self,
+                [0.; 2],
+                None,
+                Interpolation::Linear,
+                Some((rect, brush.opacity())),
+            )?
+            .map(|(_, _, ink)| ink))
+    }
+
     pub(in super::super) fn fill_image_brush(
         &mut self,
         rect: Rect,
         radii: Point,
         brush: &Brush,
     ) -> Result<()> {
-        self.device().validate(brush.device())?;
-        if let Some(effect) = brush.image_graph()? {
-            effect.schedule(
-                self,
-                [0.; 2],
-                None,
-                Interpolation::Linear,
-                Some((rect, radii, brush.opacity())),
-            )?;
+        if let Some(ink) = self.image_ink(rect, brush)? {
+            self.emit(rect, radii, self.transform(), ink, self.state.blend);
         }
         Ok(())
     }
@@ -426,9 +432,14 @@ impl RenderTarget {
         if !self.capture(|| {
             crate::direct2d::Command::Effect(effect.clone(), offset, source, interpolation)
         }) && self.active()
-            && let Err(e) = effect.schedule(self, offset, source, interpolation, None)
         {
-            self.fail(e);
+            match effect.schedule(self, offset, source, interpolation, None) {
+                Ok(Some((rect, matrix, ink))) => {
+                    self.emit(rect, [0.; 2], matrix, ink, self.state.blend)
+                }
+                Ok(None) => {}
+                Err(e) => self.fail(e),
+            }
         }
     }
 }

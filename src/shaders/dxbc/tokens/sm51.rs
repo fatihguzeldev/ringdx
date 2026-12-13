@@ -278,7 +278,15 @@ impl RegisterLink {
 #[derive(Default)]
 struct Dynamic {
     ids: BTreeSet<(File, u32)>,
+    native_srvs: BTreeSet<u32>,
     widths: [u32; 4],
+}
+
+impl Dynamic {
+    fn pack_buffer(&self, id: u32, low: u32, high: u32) -> bool {
+        (high == u32::MAX || high.saturating_sub(low) >= File::Srv.limit() as u32)
+            && !self.native_srvs.contains(&id)
+    }
 }
 
 fn dynamic_ids(words: &[u32], offset: usize, link: &StageLink<'_>) -> Result<Dynamic, ShaderError> {
@@ -307,6 +315,15 @@ fn dynamic_ids(words: &[u32], offset: usize, link: &StageLink<'_>) -> Result<Dyn
                 if let Some(file) = File::operand(packet[pos]) {
                     let start = extended_end(packet, pos).ok_or_else(invalid)?;
                     let id = *packet.get(start).ok_or_else(invalid)?;
+                    // Queries and residency feedback need their original
+                    // views. Keep their projected switch path even when
+                    // another instruction loads from the same array.
+                    if file == File::Srv && usage.is_some() && !matches!(opcode, 165 | 167) {
+                        dynamic.native_srvs.insert(id);
+                        if dynamic.native_srvs.len() > file.limit() {
+                            return Err(invalid());
+                        }
+                    }
                     if matches!((packet[pos] >> 25) & 7, 2 | 3) {
                         dynamic.ids.insert((file, id));
                         if dynamic.ids.len() > 256 {
@@ -327,7 +344,7 @@ fn dynamic_ids(words: &[u32], offset: usize, link: &StageLink<'_>) -> Result<Dyn
         cursor += length;
     }
     if let Some(usage) = usage {
-        dynamic.widths = usage.widths(&dynamic.ids, link);
+        dynamic.widths = usage.widths(&dynamic, link, words[0] >> 16 == 5);
     }
     Ok(dynamic)
 }
@@ -426,7 +443,7 @@ fn lower_linked(
                     && matches!(binding, BindingRange::Root { .. })
                     && high <= end
                     && high >= low
-                    && (projected || high - low >= file.limit() as u32)
+                    && dynamic.pack_buffer(id, low, high)
                 {
                     let slot = registers.0[File::Srv as usize].len() as u32;
                     let stride = if opcode == 161 { 0 } else { packet[5] };

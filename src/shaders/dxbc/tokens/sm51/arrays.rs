@@ -164,6 +164,49 @@ impl Load<'_> {
 }
 
 #[test]
+fn projected_queries_and_feedback_leave_two_slots_for_a_large_table() {
+    use crate::shaders::dxbc::ComputeShader;
+    for feedback in [false, true] {
+        #[rustfmt::skip]
+        let mut words = vec![
+            0x0005_0051, 0,
+            0x0600_00a1, 0x0030_7000, 7, 17, u32::MAX, 5,
+            0x0600_00a1, 0x0030_7000, 8, 0, 999_999, 6,
+            0x0200_005f, 0x0002_0012,
+            0x0200_0068, 3,
+            0x0400_009b, 1, 1, 1,
+            0x0400_0036, 0x0010_0012, 0, 0x0002_000a,
+        ];
+        if feedback {
+            words.extend([0x0d00_00e2, 0x0010_0012, 1, 0x0010_0012, 2, IMM, 0]);
+        } else {
+            words.extend([0x0900_0079, 0x0010_0012, 1]);
+        }
+        words.extend([0x8620_7e46, 0x20001, 7, 17, X, 0]);
+        words.extend([0x0b00_00a5, 0x0010_00f2, 1, IMM, 0]);
+        words.extend([0x8620_7e46, 0x20001, 8, 0, X, 0, 0x0100_003e]);
+        words[1] = words.len() as u32;
+        let base = crate::test_dxbc::compute_fill_shader();
+        let shader = Parts::parse(&base)
+            .unwrap()
+            .with_specialized_program(&base, &words)
+            .unwrap();
+        let (code, regs) = RegisterLink::default()
+            .shader(&shader, &|_, _, _| BindingRange::Root {
+                visibility: 0,
+                table_end: Some(u32::MAX),
+            })
+            .unwrap();
+        assert_eq!(regs.projection(File::Srv, 0), Some(126));
+        assert_eq!(regs.buffer_array(126).unwrap().count, 1_000_000);
+        assert_eq!(
+            ComputeShader::parse(&code).unwrap().storage_buffers().len(),
+            128
+        );
+    }
+}
+
+#[test]
 fn shader_size_is_independent_of_array_extent() {
     use crate::shaders::dxbc::ComputeShader;
     for raw in [false, true] {

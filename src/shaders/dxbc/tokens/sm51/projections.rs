@@ -13,6 +13,7 @@ struct Declaration {
     low: u32,
     high: u32,
     space: u32,
+    buffer: bool,
 }
 
 impl Usage {
@@ -32,6 +33,7 @@ impl Usage {
                 low: packet[3],
                 high: packet[4],
                 space: packet[packet.len() - 1],
+                buffer: matches!(packet[0] & 2047, 161 | 162),
             },
         );
         Ok(())
@@ -51,11 +53,25 @@ impl Usage {
         Ok(())
     }
 
-    pub(super) fn widths(&self, dynamic: &BTreeSet<(File, u32)>, link: &StageLink<'_>) -> [u32; 4] {
+    pub(super) fn widths(
+        &self,
+        dynamic: &Dynamic,
+        link: &StageLink<'_>,
+        compute: bool,
+    ) -> [u32; 4] {
         let mut reserved = [0u32; 4];
         let mut tails = [0u32; 4];
         let mut occupied = link.shared.occupied;
-        for (&(file, id), &Declaration { low, high, space }) in &self.declarations {
+        for (
+            &(file, id),
+            &Declaration {
+                low,
+                high,
+                space,
+                buffer,
+            },
+        ) in &self.declarations
+        {
             let i = file as usize;
             let binding = (link.lookup)(file, space, low);
             let end = match (high, &binding) {
@@ -81,12 +97,18 @@ impl Usage {
                     }
                 }
             }
-            if !dynamic.contains(&(file, id)) {
+            if !dynamic.ids.contains(&(file, id)) {
                 let refs = self
                     .references
                     .range((file, id, 0)..=(file, id, u32::MAX))
                     .count();
                 reserved[i] = reserved[i].saturating_add(refs.max(1) as u32);
+            } else if compute
+                && buffer
+                && matches!(binding, BindingRange::Root { .. })
+                && dynamic.pack_buffer(id, low, end)
+            {
+                reserved[i] = reserved[i].saturating_add(2);
             } else if end == u32::MAX {
                 tails[i] += 1;
             } else {
@@ -101,7 +123,7 @@ impl Usage {
             let mut available = (file.limit() as u32).saturating_sub(reserved[i]);
             // An unconstrained sampler crossed with an independent texture
             // selector must fit the bounded switch expansion as a pair.
-            if file == File::Sampler && dynamic.iter().any(|&(f, _)| f == File::Srv) {
+            if file == File::Sampler && dynamic.ids.iter().any(|&(f, _)| f == File::Srv) {
                 available = available.min(SamplerUse::SLOTS as u32);
             }
             widths[i] = available.checked_div(tails[i]).unwrap_or(0);

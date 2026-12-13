@@ -66,14 +66,23 @@ impl Probe {
         let result = async {
             for &revision1 in revisions {
                 for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
-                    verify_d3d10_draw(&mut self.renderer, window, width, revision1, None)
-                        .await
-                        .map_err(|error| {
-                            js(format!(
-                                "D3D10.{} {width:?}: {error:?}",
-                                u8::from(revision1)
-                            ))
-                        })?;
+                    // Keep the guest fixture's state out of each enclosing Wasm
+                    // future. Unoptimized builds otherwise exhaust the stack
+                    // inside the multisample software rasterizer.
+                    Box::pin(verify_d3d10_draw(
+                        &mut self.renderer,
+                        window,
+                        width,
+                        revision1,
+                        None,
+                    ))
+                    .await
+                    .map_err(|error| {
+                        js(format!(
+                            "D3D10.{} {width:?}: {error:?}",
+                            u8::from(revision1)
+                        ))
+                    })?;
                 }
             }
             Ok(())
@@ -101,13 +110,13 @@ impl Probe {
         self.renderer
             .register_present_window(window, canvas)
             .map_err(js)?;
-        let result = verify_d3d10_draw(
+        let result = Box::pin(verify_d3d10_draw(
             &mut self.renderer,
             window,
             ringdx::graphics::PointerWidth::Bits64,
             revision1,
             Some(&mut workload),
-        )
+        ))
         .await;
         let retired = self.renderer.unregister_present_window(window).map_err(js);
         result.and(retired)?;

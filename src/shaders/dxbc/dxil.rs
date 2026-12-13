@@ -253,6 +253,38 @@ mod tests {
     }
 
     #[test]
+    fn texture_load_and_store_reject_typed_buffer_handles() {
+        use crate::shaders::{ShaderFault, dxbc::container::Parts};
+        let parts = Parts::parse(fixture!("typed.cs")).unwrap();
+        let chunk = parts.program.unwrap().0;
+        // Change just the kind field of t0 or u0 in a real Texture2D
+        // program. Both handles use range ID 0, in different classes.
+        for (fields, call_args) in [(9, 13), (11, 14)] {
+            let (stage, mut records) = decode(chunk).unwrap();
+            let values = values::Values::parse(&records, chunk.offset).unwrap();
+            let md = metadata::Metadata::new(&records, &values.values, chunk.offset).unwrap();
+            // The validator version already supplies an i32 10 metadata node.
+            let typed_buffer = (1..=records.len() as u64)
+                .find(|&id| md.number(id).ok() == Some(10))
+                .unwrap();
+            let declaration = records
+                .iter_mut()
+                .find(|r| r.block == 15 && r.code == 3 && r.args.len() == fields)
+                .unwrap();
+            declaration.args[6] = typed_buffer;
+            let call = records
+                .iter()
+                .find(|r| r.block == 12 && r.code == 34 && r.args.len() == call_args)
+                .unwrap();
+            let error = lower::program(&parts, stage, &records, chunk.offset).unwrap_err();
+            assert_eq!(
+                (error.fault, error.byte_offset),
+                (ShaderFault::Invalid, call.offset)
+            );
+        }
+    }
+
+    #[test]
     fn dimension_queries_reject_undefined_components() {
         use crate::shaders::dxbc::container::Parts;
         for (bytes, lane) in [

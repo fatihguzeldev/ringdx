@@ -249,6 +249,14 @@ impl Body {
             (71, "checkAccessFullyMapped.i32", &[value]) if !value.float(at)? => {
                 self.scalar(234, args, false)?
             }
+            // DXBC shares its load/store opcodes between textures and
+            // typed buffers. Reject a mismatched DXIL handle before those
+            // opcodes lose the distinction and discard the Y coordinate.
+            (66 | 67, _, &[Handle { class, index }, ..])
+                if self.sig.typed_buffers.contains_key(&(class, index.id())) =>
+            {
+                return Err(bad());
+            }
             (
                 66,
                 "textureLoad.i32" | "textureLoad.f32",

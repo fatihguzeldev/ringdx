@@ -21,6 +21,7 @@ impl Renderer for Gpu {
     ) -> crate::graphics::modern::TextureSupport {
         crate::graphics::modern::TextureSupport {
             texture_1d: format == PixelFormat::Abgr8888,
+            texture_3d: format == PixelFormat::Abgr8888,
             texture_2d: format.rgba8_target()
                 || matches!(format, PixelFormat::Compressed(_) | PixelFormat::Typed(_)),
             mip: format == PixelFormat::Abgr8888,
@@ -680,40 +681,79 @@ fn static_descriptor_ranges_exclude_writes_only_while_recorded() {
     assert!(Bound::new(heap, 5, std::iter::once(&region)).is_err());
 }
 
+fn texture_output() -> crate::direct3d::d3d12::OutputState {
+    use crate::{
+        direct3d::d3d12::OutputState,
+        graphics::modern::{LineRasterization, Sampling},
+    };
+    OutputState {
+        strip_cut: None,
+        formats: vec![PixelFormat::Abgr8888],
+        depth: None,
+        sampling: Sampling::SINGLE,
+        raster: Default::default(),
+        outputs: Default::default(),
+        alpha_to_coverage: false,
+        bias_slope: 0.,
+        bias_clamp: 0.,
+        depth_clip: true,
+        front_ccw: false,
+        lines: LineRasterization::Aliased,
+    }
+}
+
 #[test]
 fn indexed_texture_shapes_preserve_sample_indices_faces_and_view_types() {
     use crate::{
-        direct3d::d3d12::texture::layout::Layout,
-        graphics::programmable::Assembly,
-        shaders::dxbc::{BindingRange, RegisterLink, enable_extended_sampler_source},
+        direct3d::d3d12::{ShaderSet, texture::layout::Layout},
+        graphics::{modern::InputTopology, programmable::Assembly},
+        shaders::dxbc::{
+            BindingModel::Linked, BindingRange, RegisterLink, enable_extended_sampler_source,
+        },
     };
     use TextureDimension::*;
     let device = device(&Gpu::default());
-    let heap = Heap::new(false, 129, None).unwrap();
     for (shape, input, array, samples, faces) in [
         (2, D1, D1Array, 1, 1),
         (3, D2, D2Array, 1, 1),
         (4, D2Ms, D2MsArray, 4, 1),
+        (5, D3, D3, 1, 3),
         (6, Cube, CubeArray, 1, 6),
         (7, D1Array, D1Array, 1, 2),
         (8, D2Array, D2Array, 1, 2),
         (9, D2MsArray, D2MsArray, 4, 2),
         (10, CubeArray, CubeArray, 1, 12),
     ] {
+        let heap = Heap::new(false, 129, None).unwrap();
         let (vs, ps) = crate::test_dxbc::graphics_indexed_textures(shape);
         let lookup = |_, _, _| BindingRange::Root {
             visibility: 0,
             table_end: Some(u32::MAX),
         };
         let mut link = RegisterLink::layered();
-        let (vs, _) = link.shader(&vs, &lookup).unwrap();
+        let (vs, vs_regs) = link.shader(&vs, &lookup).unwrap();
         let (ps, regs) = link.shader(&ps, &lookup).unwrap();
         assert_eq!(regs.texture_array(1), Some((0, u32::MAX, input)));
         let pipeline = device
-            .create_graphics_pipeline(&vs, &ps, Assembly::Triangles, &[])
+            .linked_graphics_pipeline(
+                ShaderSet {
+                    vertex: &vs,
+                    pixel: &ps,
+                    ..Default::default()
+                },
+                InputTopology::Regular(Assembly::Triangles),
+                &[],
+                Rc::new(texture_output()),
+                [
+                    vs_regs.binding_model(),
+                    regs.binding_model(),
+                    Linked,
+                    Linked,
+                    Linked,
+                ],
+            )
             .unwrap();
-        let source =
-            enable_extended_sampler_source(std::borrow::Cow::Borrowed(pipeline.pipeline.source()));
+        let source = enable_extended_sampler_source(pipeline.pipeline.source().into());
         let module = naga::front::wgsl::parse_str(&source)
             .unwrap_or_else(|err| panic!("{}", err.emit_to_string(&source)));
         naga::valid::Validator::new(
@@ -722,8 +762,9 @@ fn indexed_texture_shapes_preserve_sample_indices_faces_and_view_types() {
         )
         .validate(&module)
         .unwrap();
-        let table = pipeline.create_table().unwrap();
-        table.pixel().link(Link {
+        let graphics = pipeline.create_table().unwrap();
+        let table = graphics.pixel();
+        table.link(Link {
             table: Bound::new(heap.clone(), 0, std::iter::empty()).unwrap(),
             file: File::Srv,
             offset: 0,
@@ -734,6 +775,10 @@ fn indexed_texture_shapes_preserve_sample_indices_faces_and_view_types() {
             }),
             array: None,
         });
+        if input == D3 {
+            check_indexed_volumes(&device, &heap, table);
+            continue;
+        }
         let images = [(); 2].map(|_| {
             device
                 .create_texture_layout(
@@ -769,7 +814,7 @@ fn indexed_texture_shapes_preserve_sample_indices_faces_and_view_types() {
             Rc::new(Descriptor::null_texture(false, input, 28).unwrap()),
         )
         .unwrap();
-        let snapshot = table.pixel().snapshot().unwrap();
+        let snapshot = table.snapshot().unwrap();
         let view = snapshot.textures[1].as_ref().unwrap();
         assert_eq!(view.dimension, array);
         assert_eq!(view.depth_or_array_layers, first + faces);
@@ -802,6 +847,116 @@ fn indexed_texture_shapes_preserve_sample_indices_faces_and_view_types() {
             );
         }
     }
+}
+
+fn check_indexed_volumes(device: &Device, heap: &Heap, table: &ShaderTable) {
+    use crate::direct3d::d3d12::texture::layout::Layout;
+    use TextureDimension::D3;
+    heap.write(1, Rc::new(Descriptor::null_texture(false, D3, 28).unwrap()))
+        .unwrap();
+    let empty = table.snapshot().unwrap();
+    assert!(empty.textures.iter().all(Option::is_none));
+    assert!(
+        empty.reads[0]
+            .as_ref()
+            .unwrap()
+            .buffer
+            .cpu_contents()
+            .unwrap()
+            .iter()
+            .all(|&b| b == 0)
+    );
+    let images = [2, 3].map(|layers| {
+        device
+            .create_texture_layout(
+                Layout {
+                    dimension: 4,
+                    width: 1,
+                    height: 1,
+                    layers,
+                    mips: 2,
+                    format: 28,
+                },
+                1,
+                1,
+                ResourceState::COMMON,
+            )
+            .unwrap()
+    });
+    for (slot, image) in [(0, &images[0]), (9, &images[0]), (128, &images[1])] {
+        heap.write(
+            slot,
+            Rc::new(Descriptor::texture_view(image, false, image.full_range()).unwrap()),
+        )
+        .unwrap();
+    }
+    let snapshot = table.snapshot().unwrap();
+    let view = snapshot.textures[1].as_ref().unwrap();
+    assert_eq!(view.dimension, D3);
+    assert_eq!(view.depth_or_array_layers, 5);
+    assert_eq!(view.layer_mips.as_deref(), Some(&[0, 2, 0, 0, 2][..]));
+    let expected: Vec<_> = images
+        .iter()
+        .flat_map(|texture| texture.planes().iter())
+        .map(|p| p.image.id())
+        .collect();
+    assert_eq!(
+        view.levels.iter().map(|p| p.id()).collect::<Vec<_>>(),
+        expected
+    );
+    let bytes = snapshot.reads[0]
+        .as_ref()
+        .unwrap()
+        .buffer
+        .cpu_contents()
+        .unwrap();
+    for (slot, base) in [(0, 1u32), (1, 0), (9, 1), (128, 2)] {
+        assert_eq!(bytes[slot * 4..slot * 4 + 4], base.to_le_bytes());
+    }
+
+    assert_eq!(bytes.len(), 129 * 4);
+
+    // A previously shared volume now starts at mip 1. Its local depth is
+    // one, and a nonzero relative LOD clamp requires a second word.
+    let range = SampleRange {
+        mip: 1,
+        levels: u32::MAX,
+        layers: u32::MAX,
+        min_lod: 1.5,
+        ..images[0].full_range()
+    };
+    heap.write(
+        9,
+        Rc::new(Descriptor::texture_view(&images[0], false, range).unwrap()),
+    )
+    .unwrap();
+    let updated = table.snapshot().unwrap();
+    let selected = updated.textures[1].as_ref().unwrap();
+    assert_eq!(
+        selected.layer_mips.as_deref(),
+        Some(&[0, 2, 1, 0, 0, 2][..])
+    );
+    assert_eq!(
+        selected.levels[3].id(),
+        images[0].slice(1, 0).unwrap().color.image.id()
+    );
+    let rows = updated.reads[0]
+        .as_ref()
+        .unwrap()
+        .buffer
+        .cpu_contents()
+        .unwrap();
+    assert_eq!(rows.len(), 129 * 8);
+    assert_eq!(
+        &rows[9 * 8..10 * 8],
+        [2u32, 0.5f32.to_bits()]
+            .map(u32::to_le_bytes)
+            .as_flattened()
+    );
+    assert_eq!(
+        &rows[128 * 8..],
+        [3u32, 0].map(u32::to_le_bytes).as_flattened()
+    );
 }
 
 #[test]
@@ -1333,11 +1488,8 @@ fn indexed_samplers_capture_live_slots_at_submission_and_reject_incompatible_sta
 fn open_textures_reselect_after_volatile_growth_and_shrink() {
     use super::super::{Kind, Pipeline, Signature, State};
     use crate::{
-        direct3d::d3d12::{OutputState, ShaderSet},
-        graphics::{
-            modern::{InputTopology, LineRasterization, Sampling},
-            programmable::Assembly,
-        },
+        direct3d::d3d12::ShaderSet,
+        graphics::{modern::InputTopology, programmable::Assembly},
     };
     let device = device(&Gpu::default());
     #[rustfmt::skip]
@@ -1362,20 +1514,7 @@ fn open_textures_reselect_after_volatile_growth_and_shrink() {
         },
         InputTopology::Regular(Assembly::Triangles),
         &[],
-        OutputState {
-            strip_cut: None,
-            formats: vec![PixelFormat::Abgr8888],
-            depth: None,
-            sampling: Sampling::SINGLE,
-            raster: Default::default(),
-            outputs: Default::default(),
-            alpha_to_coverage: false,
-            bias_slope: 0.,
-            bias_clamp: 0.,
-            depth_clip: true,
-            front_ccw: false,
-            lines: LineRasterization::Aliased,
-        },
+        texture_output(),
     )
     .unwrap();
     let super::super::Program::Graphics(wide) = &graphics.next_layout.as_ref().unwrap().program

@@ -1204,8 +1204,10 @@ pub struct TextureView {
     pub first_layer: u32,
     pub components: ComponentMapping,
     pub levels: Rc<[Image]>,
-    /// Only indexed arrays with different mip counts supply one count per
-    /// layer. Planes stay mip-major, omitting layers that ended earlier.
+    /// Indexed arrays with mixed mip counts store one count per layer and
+    /// omit missing planes in mip-major order. Indexed 3D views store each
+    /// volume's mip-major chain consecutively. Only its last base Z slice
+    /// carries the mip count, so each nonzero byte ends one volume.
     pub layer_mips: Option<Rc<[u8]>>,
     pub aspect: TextureAspect,
     pub dimension: TextureDimension,

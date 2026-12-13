@@ -64,11 +64,16 @@ fn bank_binding(bank: usize) -> u32 {
 }
 
 fn tiled_layers(view: &TextureView) -> impl Iterator<Item = &TileMemory> {
-    // Packed SRVs can mix dense and reserved resources. Their planes are
-    // mip-major, so the first mip covers every independently backed layer.
+    // Volumes are consecutive chains. Every other indexed view places
+    // the base planes for all resources before their lower mips.
+    let count = if view.dimension == TextureDimension::D3 && view.layer_mips.is_some() {
+        view.levels.len()
+    } else {
+        view.depth_or_array_layers as usize
+    };
     view.levels
         .iter()
-        .take(view.depth_or_array_layers as usize)
+        .take(count)
         .filter_map(|image| image.tiled_resource().map(|tile| &tile.memory))
 }
 
@@ -738,16 +743,18 @@ impl<'a> Plan<'a> {
             let Some(view) = view(binding) else { continue };
             let first = view.levels.first().ok_or(RenderError::InvalidCall)?;
             let depth = view.depth_or_array_layers;
-            let mips = mip_count(
-                first,
-                view,
-                binding.indexed,
-                limits.max_texture_dimension_2d,
-            )?;
+            let max = limits.max_texture_dimension_2d;
+            let volume = binding.indexed && view.dimension == TextureDimension::D3;
+            let mips = if volume {
+                // Each volume header supplies the actual level count.
+                1
+            } else {
+                mip_count(first, view, binding.indexed, max)?
+            };
             let first_row = rows.len();
             // Keep the shader's fixed mip stride. Only metadata rows
             // need holes where a shorter view has no further planes.
-            let layer_mips = view.layer_mips.as_deref();
+            let layer_mips = view.layer_mips.as_deref().filter(|_| !volume);
             let slots = if layer_mips.is_some() {
                 depth as usize * mips as usize
             } else {
@@ -773,19 +780,22 @@ impl<'a> Plan<'a> {
                 0
             };
             rows[slot + 1] = [mips, samples, alpha, 0];
-            if layer_mips.is_some() || mixed_layers(binding, view, Image::bounds) {
-                // Only mixed tables need per-layer headers. Share all plane
-                // indices so repeated slices can still alias their placements.
+            if volume || layer_mips.is_some() || mixed_layers(binding, view, Image::bounds) {
+                // Each local header addresses the original shared plane rows.
                 rows.try_reserve(2 * depth as usize + 1)
                     .map_err(|_| RenderError::OutOfMemory)?;
                 if !rows.len().is_multiple_of(2) {
                     rows.push([0; 4]);
                 }
                 rows[slot + 1][3] = (rows.len() / 2) as u32;
-                for (layer, image) in view.levels[..depth as usize].iter().enumerate() {
-                    let mips = layer_mips.map_or(mips, |counts| u32::from(counts[layer]));
-                    rows.push([first_row as u32, image.width(), image.height(), depth]);
-                    rows.push([mips, samples, alpha, 0]);
+                if volume {
+                    volume_headers(view, first_row, alpha, max, &mut rows)?;
+                } else {
+                    for (layer, image) in view.levels[..depth as usize].iter().enumerate() {
+                        let mips = layer_mips.map_or(mips, |counts| u32::from(counts[layer]));
+                        rows.push([first_row as u32, image.width(), image.height(), depth]);
+                        rows.push([mips, samples, alpha, 0]);
+                    }
                 }
             }
             let visible = (0..slots).filter(|&slot| {
@@ -908,6 +918,58 @@ impl<'a> Plan<'a> {
             extents,
         })
     }
+}
+
+// Texture3D chains are contiguous and shrink in Z at each mip. Validate
+// their exact spans before allowing shader reads across adjacent volumes.
+fn volume_headers(
+    view: &TextureView,
+    first_row: usize,
+    alpha: u32,
+    max: u32,
+    rows: &mut Vec<[u32; 4]>,
+) -> Result<()> {
+    let ends = view.layer_mips.as_deref().ok_or(RenderError::InvalidCall)?;
+    if ends.len() != view.depth_or_array_layers as usize {
+        return Err(RenderError::InvalidCall);
+    }
+    let mut offset = 0;
+    for span in ends.split_inclusive(|&levels| levels != 0) {
+        let base = view.levels.get(offset).ok_or(RenderError::InvalidCall)?;
+        let depth = span.len() as u32;
+        let levels = u32::from(span[span.len() - 1]);
+        let extent = base.width().max(base.height()).max(depth);
+        if levels == 0 || levels > u32::BITS - extent.leading_zeros() || extent > max {
+            return Err(RenderError::InvalidCall);
+        }
+        rows.push([
+            (first_row + offset) as u32,
+            base.width(),
+            base.height(),
+            depth,
+        ]);
+        rows.push([levels, 1, alpha, 0]);
+        for mip in 0..levels {
+            let end = offset + (depth >> mip).max(1) as usize;
+            let planes = view
+                .levels
+                .get(offset..end)
+                .ok_or(RenderError::InvalidCall)?;
+            if planes.iter().any(|image| {
+                image.width() != (base.width() >> mip).max(1)
+                    || image.height() != (base.height() >> mip).max(1)
+                    || image.format() != base.format()
+                    || image.sample_count() != 1
+            }) {
+                return Err(RenderError::InvalidCall);
+            }
+            offset = end;
+        }
+    }
+    if offset != view.levels.len() {
+        return Err(RenderError::InvalidCall);
+    }
+    Ok(())
 }
 
 fn mip_count(first: &Image, view: &TextureView, indexed: bool, max_size: u32) -> Result<u32> {

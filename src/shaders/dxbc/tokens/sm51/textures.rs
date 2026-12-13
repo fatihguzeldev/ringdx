@@ -35,7 +35,7 @@ pub(super) fn shape(token: u32) -> Option<Shape> {
     } else {
         0
     };
-    if dimension == TextureDimension::D3 || control & !allowed != (88 | token << 11) {
+    if control & !allowed != (88 | token << 11) {
         return None;
     }
     Some(Shape { dimension, token })
@@ -54,7 +54,7 @@ impl Shape {
     }
 
     fn has_slices(self) -> bool {
-        self.array() == self.token
+        self.dimension != TextureDimension::D3 && self.array() == self.token
     }
 
     fn axis(self) -> u32 {
@@ -107,7 +107,8 @@ impl Access {
             } else {
                 0
             };
-            let one_dimensional = shape.axis() == 1;
+            let volume = shape.dimension == TextureDimension::D3;
+            let one_dimensional = shape.array() == 7;
             let component = if one_dimensional {
                 0x0010_0022
             } else {
@@ -139,7 +140,7 @@ impl Access {
                     0x4001,
                     0,
                 ]);
-            } else {
+            } else if !volume {
                 body.extend([0x0500_0036, component, value, 0x4001, 0]);
             }
             body.extend([
@@ -153,7 +154,7 @@ impl Access {
                 0x4002,
                 zero,
                 if one_dimensional { 0 } else { zero },
-                0,
+                if volume { zero } else { 0 },
                 0,
                 0x0500_0036,
                 self.dst[0],
@@ -218,10 +219,11 @@ pub(super) fn prepare(
             "SM5.1 texture array operation",
         ));
     }
+    let volume = shape.dimension == TextureDimension::D3;
     let mut extensions = prefix[1..header].to_vec();
     for ext in &mut extensions {
         match *ext & 63 {
-            1 if *ext & (15 << 17) == 0 => {}
+            1 if volume || *ext & (15 << 17) == 0 => {}
             2 if (*ext & 0x7fff_ffff) >> 6 == shape.token => {
                 *ext = (*ext & 0x8000_0000) | (shape.array() << 6) | 2
             }
@@ -254,11 +256,14 @@ pub(super) fn prepare(
     let coord = layer + 1;
     let value = layer + 2;
     let swizzle = selector.operand[0] & 0xfff;
-    if query {
+    // A volume selector picks a complete mip chain in the atlas. Leave
+    // all three spatial coordinates and the load's mip untouched.
+    if query || volume {
         let start = body.len();
         body.push(prefix[0] & 0x80ff_ffff);
         body.extend(extensions);
-        body.extend([0x0010_00f2, value]);
+        let lanes = if query { 0xf0 } else { mask };
+        body.extend([0x0010_0002 | lanes, value]);
         body.extend_from_slice(&prefix[d..]);
         // Sample queries already see the original count and sample pattern.
         // Dimensions need the descriptor-local count before swizzling.

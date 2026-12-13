@@ -49,7 +49,8 @@ impl Heap {
     ) -> Result<()> {
         use TextureDimension::*;
         let declared = table.layer_declaration(slot + 1)?;
-        let array = declared.dimension == dimension;
+        let volume = dimension == D3;
+        let array = !volume && declared.dimension == dimension;
         let faces = if matches!(dimension, Cube | CubeArray) {
             6
         } else {
@@ -88,7 +89,7 @@ impl Heap {
                 }
                 View::Texture {
                     resource, range, ..
-                } if range.dimension == dimension && (array || range.layers == faces) => {
+                } if range.dimension == dimension && (array || volume || range.layers == faces) => {
                     let texture = resource.upgrade()?;
                     // Map channels per selector. The backing view can then
                     // share planes across differently swizzled descriptors.
@@ -127,6 +128,12 @@ impl Heap {
                         base
                     } else {
                         let base = reserve_layers(&mut planes, range.layers, faces)?;
+                        // Volume headers are dense even when depths differ.
+                        let base = if volume {
+                            layers.len() as u32 + 1
+                        } else {
+                            base
+                        };
                         indices.insert(key, (layers.len(), base));
                         layers.push((texture, range));
                         base

@@ -1,5 +1,6 @@
 use super::super::texture::SampleRange;
 use super::*;
+use crate::graphics::modern::TextureDimension;
 
 impl SampleRange {
     pub(super) fn sampled_view(
@@ -89,10 +90,20 @@ impl ShaderTable {
                 * u64::from(h.next_multiple_of(block))
                 * u64::from(range.layers)
         };
+        let volume = array == TextureDimension::D3;
+        let plane_count = |range: SampleRange| {
+            if volume {
+                (0..range.levels)
+                    .map(|mip| (range.layers >> mip).max(1))
+                    .sum()
+            } else {
+                range.levels * range.layers
+            }
+        };
         let mut mixed = false;
         let mut variable_mips = false;
         let mut max_mips = base.levels;
-        let mut count = base.levels * base.layers;
+        let mut count = plane_count(base);
         let mut texels = footprint(width, height, base);
         // Validate normalized ranges before allocating any layer storage.
         for (texture, range) in &layers[1..] {
@@ -101,7 +112,7 @@ impl ShaderTable {
             mixed |= [w, h] != [width, height] || block != next.format.block_extent();
             variable_mips |= next.levels != base.levels;
             max_mips = max_mips.max(next.levels);
-            count += next.levels * next.layers;
+            count += plane_count(next);
             if next.aspect != base.aspect
                 || texture.sample_count() != samples
                 || texture.sample_pattern() != first.sample_pattern()
@@ -130,7 +141,7 @@ impl ShaderTable {
         // Capture the planes directly in mip-major order. Layered views
         // should not require two temporary allocations per descriptor.
         let count = count as usize;
-        let layer_mips = variable_mips.then(|| {
+        let mut layer_mips = (variable_mips && !volume).then(|| {
             layers
                 .iter()
                 .flat_map(|(_, r)| std::iter::repeat_n(r.levels as u8, r.layers as usize))
@@ -144,18 +155,40 @@ impl ShaderTable {
         levels
             .try_reserve_exact(count)
             .map_err(|_| Error::OUT_OF_MEMORY)?;
-        for mip in 0..max_mips {
+        if volume {
+            // Consecutive volumes have independent shrinking Z extents.
+            // The last base slice of each volume terminates its span.
+            let mut ends = vec![0; total_layers as usize];
+            let mut end = 0;
             for (texture, range) in layers {
-                if mip >= range.levels {
-                    continue;
+                if range.layer != 0 || range.layers != texture.layout().depth(range.mip) {
+                    return Err(Error::INVALID_ARGUMENT);
                 }
-                // A cube contributes six consecutive faces at every mip.
-                let stride = texture.layout().mips;
-                let first = range.layer * stride + range.mip + mip;
-                for face in 0..range.layers {
-                    let plane = texture.subresource(first + face * stride)?;
-                    levels.push(plane.color.view_image(range.format)?);
-                    planes.push(plane.color);
+                end += range.layers as usize;
+                ends[end - 1] = range.levels as u8;
+                for mip in 0..range.levels {
+                    for z in 0..(range.layers >> mip).max(1) {
+                        let plane = texture.slice(range.mip + mip, z)?;
+                        levels.push(plane.color.view_image(range.format)?);
+                        planes.push(plane.color);
+                    }
+                }
+            }
+            layer_mips = Some(ends.into());
+        } else {
+            for mip in 0..max_mips {
+                for (texture, range) in layers {
+                    if mip >= range.levels {
+                        continue;
+                    }
+                    // A cube contributes six consecutive faces at every mip.
+                    let stride = texture.layout().mips;
+                    let first = range.layer * stride + range.mip + mip;
+                    for face in 0..range.layers {
+                        let plane = texture.subresource(first + face * stride)?;
+                        levels.push(plane.color.view_image(range.format)?);
+                        planes.push(plane.color);
+                    }
                 }
             }
         }

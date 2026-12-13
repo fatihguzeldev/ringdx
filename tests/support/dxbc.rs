@@ -3522,14 +3522,14 @@ pub fn graphics_indexed_textures(shape: u32) -> (Vec<u8>, Vec<u8>) {
         [1, 2]
     };
     let (op, x) = match shape {
-        2 | 3 | 7 | 8 => (0x0e00_002d, 0),
+        2 | 3 | 5 | 7 | 8 => (0x0e00_002d, 0),
         4 | 9 => (0x1000_002e, 0),
         6 | 10 => (0x1300_0048, 1f32.to_bits()),
         _ => unreachable!(),
     };
     let samples = if matches!(shape, 4 | 9) { 4 << 16 } else { 0 };
     let y = u32::from(shape == 7);
-    let z = u32::from(matches!(shape, 8 | 9));
+    let z = u32::from(matches!(shape, 5 | 8 | 9));
     let w = if shape == 10 { 5f32.to_bits() } else { 0 };
     let mut pixel = vec![
         0x0700_0058 | shape << 11 | samples,
@@ -3563,7 +3563,7 @@ pub fn graphics_indexed_textures(shape: u32) -> (Vec<u8>, Vec<u8>) {
     }
     let swizzle = if matches!(shape, 2 | 7) { 0x1d6 } else { 0x2d6 };
     let multisample = matches!(shape, 4 | 9);
-    let scale = shape == 3 || multisample || shape >= 7;
+    let scale = matches!(shape, 3 | 5) || multisample || shape >= 7;
     let dst = if scale { 0x0010_00e2 } else { 0x0010_20e2 };
     // The unbounded Texture2D probe writes reciprocal width to UNORM alpha.
     let reciprocal = u32::from(shape == 3) << 11;
@@ -3583,12 +3583,21 @@ pub fn graphics_indexed_textures(shape: u32) -> (Vec<u8>, Vec<u8>) {
     }
     if scale {
         // Keep one and two local mips or slices distinguishable in UNORM.
-        let green = if shape == 3 { 0.25f32 } else { 1. };
+        let green = if matches!(shape, 3 | 5) { 0.25f32 } else { 1. };
         let alpha = if multisample { 0.125f32 } else { 1. };
         #[rustfmt::skip]
         pixel.extend([
             0x0a00_0038, 0x0010_20e2, 0, 0x0010_0e46, 0,
             0x4002, 0, green.to_bits(), 0.25f32.to_bits(), alpha.to_bits(),
+        ]);
+    }
+    if shape == 5 {
+        // Texture3D reads Z = 1 at relative mips zero and one. The second
+        // load replaces RESINFO width in alpha with the red channel.
+        #[rustfmt::skip]
+        pixel.extend([
+            0x0e00_002d, 0x0010_2082, 0, 0x4002, 0, 0, 1, 1,
+            0x8620_7006, 0x20001, 7, 17, 0x0010_000a, 0,
         ]);
     }
     pixel.push(0x0100_003e);

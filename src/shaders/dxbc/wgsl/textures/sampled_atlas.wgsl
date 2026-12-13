@@ -8,12 +8,12 @@ struct DxAtlasTexture {
     volume: bool,
 }
 
-// Mixed-size descriptor tables have a header pair for each logical layer.
-// Each pair points to the same mip-major planes as the backing array.
+// Mixed arrays select per-layer dimensions. Volume tables select an
+// independent mip chain, including its own shrinking Z extent.
 fn dx_atlas_view(tex: DxAtlasTexture, layer: u32) -> DxAtlasTexture {
     let first = dx_atlas_row(tex.slot * 2u + 1u).w;
     if first == 0u { return tex; }
-    return DxAtlasTexture(first + layer, false);
+    return DxAtlasTexture(first + layer, tex.volume);
 }
 
 fn dx_atlas_levels(tex: DxAtlasTexture) -> u32 {

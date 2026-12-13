@@ -309,7 +309,7 @@ mod tests {
 
         let vertex = Shader::parse(&fixtures::vertex_shader(), ShaderStage::Vertex).unwrap();
         use crate::shaders::dxbc::{BindingRange, RegisterLink};
-        for shape in [2, 3, 4, 6, 7, 8, 9, 10, 0] {
+        for shape in [2, 3, 4, 5, 6, 7, 8, 9, 10, 0] {
             let pixel = if shape == 0 {
                 fixtures::indexed_gather_pixel_shader(false, true)
             } else {

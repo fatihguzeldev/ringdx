@@ -1040,6 +1040,69 @@ pub enum TextureAspect {
     Stencil,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ResolveMode {
+    Decompress,
+    Min,
+    Max,
+    Average,
+}
+
+/// A destination offset names the first pixel of an unscaled source rectangle.
+#[derive(Clone, Copy, Debug)]
+pub struct ResolveRegion<'a> {
+    pub source: &'a Image,
+    pub dest: &'a Image,
+    pub region: Rect,
+    pub origin: [u32; 2],
+    pub mode: ResolveMode,
+    pub aspect: TextureAspect,
+}
+
+impl ResolveRegion<'_> {
+    /// Validate before recording work and at entry to a standalone renderer.
+    pub fn extent(self) -> Option<[u32; 2]> {
+        let Self {
+            source,
+            dest,
+            region,
+            origin,
+            mode,
+            aspect,
+        } = self;
+        let width = region.right.checked_sub(region.left)?;
+        let height = region.bottom.checked_sub(region.top)?;
+        let format = source.format();
+        if width == 0
+            || height == 0
+            || region.right > source.width()
+            || region.bottom > source.height()
+            || origin[0].checked_add(width)? > dest.width()
+            || origin[1].checked_add(height)? > dest.height()
+            || format != dest.format()
+            || format.is_depth() == (aspect == TextureAspect::Color)
+            || aspect == TextureAspect::Stencil && !format.has_stencil()
+        {
+            return None;
+        }
+        if mode == ResolveMode::Decompress {
+            if source.sample_count() != dest.sample_count()
+                || source.id() == dest.id() && origin != [region.left, region.top]
+            {
+                return None;
+            }
+        } else if source.sample_count() == 1
+            || dest.sample_count() != 1
+            || mode == ResolveMode::Average
+                && (aspect == TextureAspect::Stencil
+                    || matches!(format, super::PixelFormat::Typed(f) if f.is_integer()))
+        {
+            return None;
+        }
+        Some([width, height])
+    }
+}
+
 /// Four three-bit selectors choose RGBA, zero, or one. Bit 12 prevents
 /// uninitialized descriptors from silently selecting red in all channels.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]

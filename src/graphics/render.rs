@@ -1495,6 +1495,13 @@ pub trait Renderer {
     fn resolve_color(&mut self, _source: &Image, _dest: &Image) -> Result<(), RenderError> {
         Err(RenderError::Unsupported)
     }
+    fn resolve_region(
+        &mut self,
+        _request: super::modern::ResolveRegion<'_>,
+        _predicate: Option<&super::modern::Predicate>,
+    ) -> Result<(), RenderError> {
+        Err(RenderError::Unsupported)
+    }
     /// Copy one native-format rectangle without a CPU visibility boundary.
     fn copy_rect(
         &mut self,

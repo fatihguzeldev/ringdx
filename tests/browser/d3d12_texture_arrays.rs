@@ -364,7 +364,12 @@ async fn verify_large_texture_srvs(renderer: &mut Renderer) -> Result<(), JsValu
             } else {
                 red
             };
-            if pixel != [load, present, slices, present] {
+            let (green, alpha) = if matches!(kind, "2DMS" | "2DMSArray") && red != 0 {
+                (96, 128) // Sample 1 has X = 6/16, and the count is 4/8.
+            } else {
+                (present, present)
+            };
+            if pixel != [load, green, slices, alpha] {
                 return Err(js(format!("Indexed {kind} lane {lane} returned {pixel:?}")));
             }
         }

@@ -95,6 +95,8 @@ interfaces! {
     WriteFontList = ("IDWriteFontList", 0x1a0d8438_1d97_4ec1_aef9_a2fb86ed6acb, 6, Unknown),
     WriteFontFamily = ("IDWriteFontFamily", 0xda20d8ef_812a_4c43_9802_62ec4abd7add, 9, WriteFontList),
     WriteLocalizedStrings = ("IDWriteLocalizedStrings", 0x08256209_099a_4b34_b86d_c22b110e7771, 9, Unknown),
+    WriteFont1 = ("IDWriteFont1", 0xacd16696_8c14_4f5d_877e_fe3fc1d32738, 18, WriteFont),
+    WriteFont2 = ("IDWriteFont2", 0x29748ed6_8c9c_4a6a_be0b_d912e8538944, 19, WriteFont1),
     WriteFont = ("IDWriteFont", 0xacd16696_8c14_4f5d_877e_fe3fc1d32737, 14, Unknown),
     WriteFontFace = ("IDWriteFontFace", 0x5f49804d_7024_4d43_bfa9_d25984f53849, 18, Unknown),
     WriteTextFormat = ("IDWriteTextFormat", 0x9c906818_31d7_4fd3_a151_7c5e225db55a, 28, Unknown),

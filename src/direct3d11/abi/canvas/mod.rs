@@ -140,7 +140,7 @@ impl Canvas {
             Self::Collection(_) => I::WriteFontCollection,
             Self::Family { .. } => I::WriteFontFamily,
             Self::List { .. } => I::WriteFontList,
-            Self::Font { .. } => I::WriteFont,
+            Self::Font { .. } => I::WriteFont2,
             Self::Strings(_) => I::WriteLocalizedStrings,
             Self::Face(_) => I::WriteFontFace2,
         }

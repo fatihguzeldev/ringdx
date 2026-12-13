@@ -1451,3 +1451,71 @@ fn justified_glyphs_insert_tatweel_adjust_clusters_and_preserve_aliased_inputs()
         );
     }
 }
+
+#[test]
+fn extended_face_metrics_match_font_records_and_gdi_advances_for_both_axes() {
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let (mut h, mut p, f) = writing(width);
+        let out = h.base + 64;
+        macro_rules! call {
+            ($o:expr,$s:expr,$a:expr) => {
+                ready(p.invoke(&mut h, &mut Backend, $o, $s, $a))
+            };
+        }
+        call!(f, 3, &[out, 0]).unwrap();
+        let c = memory::pointer(&h, out).unwrap();
+        call!(c, 4, &[0, out]).unwrap();
+        let family = memory::pointer(&h, out).unwrap();
+        call!(family, 5, &[0, out]).unwrap();
+        let font = memory::pointer(&h, out).unwrap();
+        call!(font, 13, &[out]).unwrap();
+        let face = memory::pointer(&h, out).unwrap();
+        let source =
+            crate::directwrite::FontFace::from_bytes(font_test_data::NOTOSERIF_AUTOHINT_SHAPING, 0)
+                .unwrap();
+        call!(font, 15, &[out]).unwrap();
+        let os = source.table(*b"OS/2").unwrap();
+        assert_eq!(memory::read::<10>(&h, out).unwrap(), os.as_ref()[32..42]);
+        call!(font, 14, &[out]).unwrap();
+        let full = memory::read::<48>(&h, out).unwrap();
+        call!(face, 18, &[out + 64]).unwrap();
+        assert_eq!(memory::read::<48>(&h, out + 64).unwrap(), full);
+        let size = i16::from_be_bytes(os.as_ref()[10..12].try_into().unwrap());
+        assert_eq!(i16::from_le_bytes(full[32..34].try_into().unwrap()), size);
+        call!(face, 20, &[out]).unwrap();
+        let hhea = source.table(*b"hhea").unwrap();
+        let caret = hhea.as_ref()[18..24]
+            .chunks_exact(2)
+            .flat_map(|b| [b[1], b[0]])
+            .collect::<Vec<_>>();
+        assert_eq!(memory::read::<6>(&h, out).unwrap().as_slice(), caret);
+        let ids = h.store(224, &source.glyph_index('H').to_le_bytes());
+        let (em, scale) = (u64::from(15f32.to_bits()), u64::from(1.25f32.to_bits()));
+        for (metrics, advances) in [(10, 23), (17, 24)] {
+            if metrics == 10 {
+                call!(face, metrics, &[ids, 1, out, 0]).unwrap();
+            } else {
+                call!(face, metrics, &[em, scale, 0, 1, ids, 1, out, 0]).unwrap();
+            }
+            let m = memory::read::<28>(&h, out).unwrap();
+            for axis in [0, 1] {
+                if advances == 23 {
+                    call!(face, advances, &[1, ids, out, axis]).unwrap();
+                } else {
+                    call!(face, advances, &[em, scale, 0, 1, axis, 1, ids, out]).unwrap();
+                }
+                assert_eq!(
+                    u32::from_le_bytes(memory::read(&h, out).unwrap()),
+                    memory::at_u32(&m, if axis == 0 { 4 } else { 16 })
+                );
+            }
+        }
+        let before = memory::read::<28>(&h, out).unwrap();
+        h.store(224, &u16::MAX.to_le_bytes());
+        assert_eq!(
+            call!(face, 10, &[ids, 1, out, 0]),
+            Err(Error::INVALID_ARGUMENT)
+        );
+        assert_eq!(memory::read::<28>(&h, out).unwrap(), before);
+    }
+}

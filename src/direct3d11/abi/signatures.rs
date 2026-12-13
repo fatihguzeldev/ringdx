@@ -326,6 +326,8 @@ impl Interface {
                     ]
                 }
             }
+            Self::WriteFont1 => const { &[v(2), v(2), h(4), u(1)] },
+            Self::WriteFont2 => const { &[u(1)] },
             Self::WriteFont => {
                 const {
                     &[

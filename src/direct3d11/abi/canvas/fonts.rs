@@ -49,24 +49,130 @@ pub(super) fn attrs(weight: u32, stretch: u32, style: u32) -> Result<dw::FontAtt
     })
 }
 
-fn metrics(host: &mut impl Host, address: u64, face: &dw::FontFace) -> Result<u64> {
+fn grid(
+    host: &impl Host,
+    face: &dw::FontFace,
+    a: Arguments<'_>,
+    natural: bool,
+) -> Result<dw::MetricGrid> {
+    let transform = if a[2] == 0 {
+        [1., 0., 0., 1., 0., 0.]
+    } else {
+        floats::<6>(host, a[2])?
+    };
+    Ok(dw::MetricGrid::gdi(
+        face,
+        f32::from_bits(a.u32(0)),
+        f32::from_bits(a.u32(1)),
+        transform,
+        natural,
+    )?)
+}
+
+fn metrics(
+    host: &mut impl Host,
+    address: u64,
+    face: &dw::FontFace,
+    extended: bool,
+    grid: dw::MetricGrid,
+) -> Result<u64> {
     let m = face.metrics();
     let u = m.underline.unwrap_or_default();
     let s = m.strikeout.unwrap_or_default();
-    let signed = |v: f32| v.round() as i16 as u16;
-    let fields = [
+    let x = |v| grid.fit(v, false).clamp(i16::MIN.into(), i16::MAX.into()) as i16 as u16;
+    let y = |v| grid.fit(v, true).clamp(i16::MIN.into(), i16::MAX.into()) as i16 as u16;
+    let h = |v| grid.fit(v, true).clamp(0, u16::MAX.into()) as u16;
+    let mut fields = [0u16; 24];
+    fields[..10].copy_from_slice(&[
         m.units_per_em,
-        m.ascent as u16,
-        (-m.descent) as u16,
-        signed(m.leading),
-        m.cap_height.unwrap_or_default() as u16,
-        m.x_height.unwrap_or_default() as u16,
-        signed(u.offset),
-        u.thickness as u16,
-        signed(s.offset),
-        s.thickness as u16,
-    ];
-    memory::bytes(host, address, fields.map(u16::to_le_bytes).as_flattened())
+        h(m.ascent),
+        h(-m.descent),
+        y(m.leading),
+        h(m.cap_height.unwrap_or_default()),
+        h(m.x_height.unwrap_or_default()),
+        y(u.offset),
+        h(u.thickness),
+        y(s.offset),
+        h(s.thickness),
+    ]);
+    if extended {
+        let e = face.extended_metrics();
+        let b = m.bounds.unwrap_or_default();
+        fields[10..14].copy_from_slice(&[x(b.x_min), y(b.y_max), x(b.x_max), y(b.y_min)]);
+        for (i, v) in e.subscript.into_iter().chain(e.superscript).enumerate() {
+            fields[14 + i] = if i % 2 == 0 { x(v.into()) } else { y(v.into()) };
+        }
+        fields[22] = u16::from(e.typographic);
+    }
+    memory::bytes(
+        host,
+        address,
+        &fields.map(u16::to_le_bytes).as_flattened()[..if extended { 48 } else { 20 }],
+    )
+}
+
+fn ranges(host: &mut impl Host, a: Arguments<'_>, face: &dw::FontFace) -> Result<u64> {
+    let ranges = face.unicode_ranges();
+    let count = ranges.len() as u32;
+    if a.u32(0) < count {
+        memory::bytes(host, a[2], &count.to_le_bytes())?;
+        return Err(dw::Error::INSUFFICIENT_BUFFER.into());
+    }
+    let bytes: Vec<_> = ranges
+        .iter()
+        .flat_map(|r| [*r.start(), *r.end()])
+        .flat_map(u32::to_le_bytes)
+        .collect();
+    analysis::publish(host, [(a[1], &bytes), (a[2], &count.to_le_bytes())])
+}
+
+fn glyph_metrics(
+    host: &mut impl Host,
+    a: Arguments<'_>,
+    face: &dw::FontFace,
+    gdi: bool,
+) -> Result<u64> {
+    let (grid, start) = if gdi {
+        (grid(host, face, a, a[3] != 0)?, 4)
+    } else {
+        (Default::default(), 0)
+    };
+    let n = a.u32(start + 1);
+    if n == 0 {
+        return Ok(0);
+    }
+    let out = a[start + 2];
+    memory::validate_output(
+        host,
+        out,
+        (n as usize).checked_mul(28).ok_or(Error::OUT_OF_MEMORY)?,
+    )?;
+    let ids = layout::utf16(host, a[start], n)?;
+    let mut values = Vec::new();
+    values
+        .try_reserve_exact(ids.len())
+        .map_err(|_| Error::OUT_OF_MEMORY)?;
+    values.resize(ids.len(), dw::DesignMetrics::default());
+    face.glyph_metrics(&ids, grid, &mut values)?;
+    let mut bytes = Vec::new();
+    bytes
+        .try_reserve_exact(ids.len())
+        .map_err(|_| Error::OUT_OF_MEMORY)?;
+    for m in values {
+        bytes.push(
+            [
+                m.left as u32,
+                m.width,
+                m.right as u32,
+                m.top as u32,
+                m.height,
+                m.bottom as u32,
+                m.origin_y as u32,
+            ]
+            .map(u32::to_le_bytes),
+        );
+    }
+    memory::bytes(host, out, bytes.as_flattened().as_flattened())
 }
 
 fn found(host: &mut impl Host, a: Arguments<'_>, result: Option<usize>) -> Result<u64> {
@@ -224,7 +330,12 @@ impl Process {
                 5 => Ok(font.attributes.stretch.into()),
                 6 => Ok(font.attributes.style as u64),
                 10 => Ok(0),
-                11 => metrics(host, a[0], &font.face),
+                7 => Ok(font.face.extended_metrics().symbol.into()),
+                11 | 14 => metrics(host, a[0], &font.face, slot == 14, Default::default()),
+                15 => memory::bytes(host, a[0], &font.face.extended_metrics().panose),
+                16 => ranges(host, a, &font.face),
+                17 => Ok(font.face.metrics().is_monospace.into()),
+                18 => Ok(font.face.is_color_font().into()),
                 12 => {
                     let present =
                         char::from_u32(a.u32(0)).is_some_and(|c| font.face.glyph_index(c) != 0);
@@ -240,7 +351,21 @@ impl Process {
                 }),
                 5 => Ok(face.index().into()),
                 6 => Ok(0),
-                8 => metrics(host, a[0], face),
+                7 => Ok(face.extended_metrics().symbol.into()),
+                8 | 18 => metrics(host, a[0], face, slot == 18, Default::default()),
+                16 | 19 => {
+                    let grid = grid(host, face, a, false)?;
+                    metrics(host, a[3], face, slot == 19, grid)
+                }
+                20 => memory::bytes(
+                    host,
+                    a[0],
+                    face.extended_metrics()
+                        .caret
+                        .map(i16::to_le_bytes)
+                        .as_flattened(),
+                ),
+                10 | 17 => glyph_metrics(host, a, face, slot == 17),
                 9 => Ok(face.metrics().glyph_count.into()),
                 11 => {
                     let n = a.u32(1) as usize;
@@ -259,34 +384,46 @@ impl Process {
                     }
                     memory::bytes(host, a[2], &bytes[..n * 2])
                 }
-                21 => {
-                    let ranges = face.unicode_ranges();
-                    let count = ranges.len() as u32;
-                    if a.u32(0) < count {
-                        memory::bytes(host, a[2], &count.to_le_bytes())?;
-                        return Err(dw::Error::INSUFFICIENT_BUFFER.into());
-                    }
-                    let bytes: Vec<_> = ranges
-                        .iter()
-                        .flat_map(|r| [*r.start(), *r.end()])
-                        .flat_map(u32::to_le_bytes)
-                        .collect();
-                    analysis::publish(host, [(a[1], &bytes), (a[2], &count.to_le_bytes())])
-                }
+                21 => ranges(host, a, face),
                 22 => Ok(face.metrics().is_monospace.into()),
-                23 => {
-                    let ids = layout::utf16(host, a[1], a.u32(0))?;
-                    let mut values = vec![0.; ids.len()];
-                    if a.u32(3) != 0 {
-                        face.vertical_advances(&ids, &mut values)?;
+                23 | 24 => {
+                    let (grid, count, input, out, vertical) = if slot == 24 {
+                        (
+                            grid(host, face, a, a[3] != 0)?,
+                            a.u32(5),
+                            a[6],
+                            a[7],
+                            a[4] != 0,
+                        )
                     } else {
-                        face.design_advances(&ids, &mut values)?;
+                        (Default::default(), a.u32(0), a[1], a[2], a[3] != 0)
+                    };
+                    if count == 0 {
+                        return Ok(0);
                     }
-                    let bytes = values
-                        .iter()
-                        .flat_map(|f| (f.round() as i32).to_le_bytes())
-                        .collect::<Vec<_>>();
-                    memory::bytes(host, a[2], &bytes)
+                    memory::validate_output(
+                        host,
+                        out,
+                        (count as usize)
+                            .checked_mul(4)
+                            .ok_or(Error::OUT_OF_MEMORY)?,
+                    )?;
+                    let ids = layout::utf16(host, input, count)?;
+                    let mut values = Vec::new();
+                    values
+                        .try_reserve_exact(ids.len())
+                        .map_err(|_| Error::OUT_OF_MEMORY)?;
+                    values.resize(ids.len(), 0.);
+                    if vertical {
+                        face.vertical_advances(&ids, &mut values)?
+                    } else {
+                        face.design_advances(&ids, &mut values)?
+                    }
+                    let bytes: Vec<_> = values
+                        .into_iter()
+                        .map(|v| grid.fit(v, vertical).to_le_bytes())
+                        .collect();
+                    memory::bytes(host, out, bytes.as_flattened())
                 }
                 30 => Ok(face.is_color_font().into()),
                 31 => Ok(face.palette_count().into()),

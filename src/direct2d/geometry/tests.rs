@@ -145,3 +145,39 @@ fn stroke_width_dash_phase_and_factory_are_respected() {
         .is_err()
     );
 }
+
+#[test]
+fn stroke_space_keeps_world_scale_dpi_and_one_pixel_nibs_distinct() {
+    let f = factory();
+    let g = f.create_path_geometry();
+    let mut sink = g.open().unwrap();
+    sink.begin_figure([1., 10.], false);
+    sink.add_line([5., 10.]);
+    sink.end_figure(false);
+    sink.close().unwrap();
+    let world = Matrix::scale([2., 3.]);
+    let dpi = Matrix::scale([2., 2.]);
+    for (kind, expected) in [
+        (StrokeTransform::Normal, 12),
+        (StrokeTransform::Fixed, 4),
+        (StrokeTransform::Hairline, 1),
+    ] {
+        let style = f
+            .create_transformed_stroke_style(Default::default(), kind)
+            .unwrap();
+        let mask = || {
+            g.mask_with_dpi(
+                world,
+                dpi,
+                [0, 0, 128, 128],
+                Some((2., Some(&style))),
+                false,
+            )
+            .unwrap()
+        };
+        let first = mask();
+        let coverage: u32 = first.coverage.iter().copied().map(u32::from).sum();
+        assert!(coverage.abs_diff(16 * expected * 255) <= 16);
+        assert!(Rc::ptr_eq(&first, &mask()));
+    }
+}

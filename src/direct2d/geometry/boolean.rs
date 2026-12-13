@@ -98,6 +98,28 @@ impl Geometry {
         )
     }
 
+    pub fn widen_transformed(
+        &self,
+        width: f32,
+        style: Option<&StrokeStyle>,
+        world: Matrix,
+        tolerance: f32,
+    ) -> Result<Self> {
+        let (before, after) = StrokeTransform::split(style, world, Matrix::IDENTITY);
+        if before != Matrix::IDENTITY {
+            self.factory()
+                .create_transformed_geometry(self, before)?
+                .widen(width, style, tolerance)
+        } else {
+            let widened = self.widen(width, style, tolerance)?;
+            if after == Matrix::IDENTITY {
+                Ok(widened)
+            } else {
+                self.factory().create_transformed_geometry(&widened, after)
+            }
+        }
+    }
+
     pub fn widen(&self, width: f32, style: Option<&StrokeStyle>, tolerance: f32) -> Result<Self> {
         let mesh = self.tessellate(tolerance, Some((width, style)))?;
         let triangles: Vec<_> = mesh

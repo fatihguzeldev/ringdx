@@ -12,7 +12,7 @@ mod flatten;
 mod mesh;
 mod stroke;
 pub use mesh::{Mask, Mesh, TessellationSink};
-pub use stroke::{Cap, Dash, Join, StrokeStyle, StrokeStyleDesc};
+pub use stroke::{Cap, Dash, Join, StrokeStyle, StrokeStyleDesc, StrokeTransform};
 
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
 pub enum FillMode {

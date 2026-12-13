@@ -82,11 +82,37 @@ impl Default for StrokeStyleDesc {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum StrokeTransform {
+    #[default]
+    Normal,
+    Fixed,
+    Hairline,
+}
+impl StrokeTransform {
+    /// The centerline receives the entire transform. Only the part after
+    /// tessellation scales the stroked outline.
+    pub(super) fn split(
+        style: Option<&StrokeStyle>,
+        world: Matrix,
+        dpi: Matrix,
+    ) -> (Matrix, Matrix) {
+        match style.map_or(Self::Normal, StrokeStyle::transform_type) {
+            Self::Normal => (Matrix::IDENTITY, world.then(dpi)),
+            Self::Fixed => (world, dpi),
+            Self::Hairline => (world.then(dpi), Matrix::IDENTITY),
+        }
+    }
+}
+
 #[derive(Clone)]
-pub struct StrokeStyle(Factory, Rc<StrokeStyleDesc>);
+pub struct StrokeStyle(Factory, Rc<StrokeStyleDesc>, StrokeTransform);
 impl StrokeStyle {
     pub fn factory(&self) -> &Factory {
         &self.0
+    }
+    pub fn transform_type(&self) -> StrokeTransform {
+        self.2
     }
     pub fn desc(&self) -> &StrokeStyleDesc {
         &self.1
@@ -99,6 +125,13 @@ impl PartialEq for StrokeStyle {
 }
 impl Factory {
     pub fn create_stroke_style(&self, desc: StrokeStyleDesc) -> Result<StrokeStyle> {
+        self.create_transformed_stroke_style(desc, StrokeTransform::Normal)
+    }
+    pub fn create_transformed_stroke_style(
+        &self,
+        desc: StrokeStyleDesc,
+        transform: StrokeTransform,
+    ) -> Result<StrokeStyle> {
         let lengths = desc.dash.lengths();
         if !desc.miter_limit.is_finite()
             || desc.miter_limit < 1.
@@ -108,7 +141,7 @@ impl Factory {
         {
             return Err(Error::INVALID_ARGUMENT);
         }
-        Ok(StrokeStyle(self.clone(), Rc::new(desc)))
+        Ok(StrokeStyle(self.clone(), Rc::new(desc), transform))
     }
 }
 

@@ -30,6 +30,7 @@ pub struct Mesh(Rc<Triangles>);
 #[derive(Default)]
 pub(super) struct Cache {
     tolerance: f32,
+    before: Matrix,
     stroke: Option<(f32, Option<StrokeStyle>)>,
     mesh: Option<Mesh>,
 }
@@ -132,6 +133,14 @@ impl Geometry {
         tolerance: f32,
         stroke: Option<(f32, Option<&StrokeStyle>)>,
     ) -> Result<Mesh> {
+        self.tessellate_at(tolerance, stroke, Matrix::IDENTITY)
+    }
+    fn tessellate_at(
+        &self,
+        tolerance: f32,
+        mut stroke: Option<(f32, Option<&StrokeStyle>)>,
+        before: Matrix,
+    ) -> Result<Mesh> {
         if let Some((width, style)) = stroke {
             if !width.is_finite() || width < 0. {
                 return Err(Error::INVALID_ARGUMENT);
@@ -139,19 +148,29 @@ impl Geometry {
             if style.is_some_and(|s| !s.factory().same_object(self.factory())) {
                 return Err(Error::WRONG_FACTORY);
             }
+            if style.is_some_and(|s| s.transform_type() == StrokeTransform::Hairline) {
+                stroke = Some((1., style));
+            }
         }
         let slot = &self.0.cache[usize::from(stroke.is_some())];
         let key = stroke.map(|(width, style)| (width, style.cloned()));
         {
             let cache = slot.borrow();
             if cache.tolerance == tolerance
+                && cache.before == before
                 && cache.stroke == key
                 && let Some(mesh) = &cache.mesh
             {
                 return Ok(mesh.clone());
             }
         }
-        let lines = self.flattened(tolerance)?;
+        let lines = if before == Matrix::IDENTITY {
+            self.flattened(tolerance)?
+        } else {
+            self.factory()
+                .create_transformed_geometry(self, before)?
+                .flattened(tolerance)?
+        };
         let mut data = VertexBuffers::<Point, u32>::new();
         if let Some((width, style)) = stroke {
             stroke::build(&lines, width, style, tolerance, &mut data)?;
@@ -186,6 +205,7 @@ impl Geometry {
         let mesh = Mesh::new(self.factory(), data)?;
         slot.replace(Cache {
             tolerance,
+            before,
             stroke: key,
             mesh: Some(mesh.clone()),
         });
@@ -220,11 +240,22 @@ impl Geometry {
         stroke: Option<(f32, Option<&StrokeStyle>)>,
         aliased: bool,
     ) -> Result<Rc<Mask>> {
+        self.mask_with_dpi(transform, Matrix::IDENTITY, clip, stroke, aliased)
+    }
+    pub(in super::super) fn mask_with_dpi(
+        &self,
+        world: Matrix,
+        dpi: Matrix,
+        clip: [i32; 4],
+        stroke: Option<(f32, Option<&StrokeStyle>)>,
+        aliased: bool,
+    ) -> Result<Rc<Mask>> {
+        let (before, transform) = StrokeTransform::split(stroke.and_then(|(_, s)| s), world, dpi);
         let [a, b, c, d, _, _] = transform.0.map(f32::abs);
         // Upper bound on the spectral norm; round up to reuse meshes across nearby scales.
         let scale = (((a + b).max(c + d)) * ((a + c).max(b + d))).sqrt().max(1.);
         let tolerance = 0.25 / scale.log2().ceil().exp2();
-        self.tessellate(tolerance, stroke)?
+        self.tessellate_at(tolerance, stroke, before)?
             .mask(transform, clip, aliased)
     }
 }

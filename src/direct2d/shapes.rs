@@ -91,8 +91,9 @@ impl RenderTarget {
         if !g.factory().same_object(self.device().factory()) {
             return self.fail(Error::WRONG_FACTORY);
         }
-        let mask = g.mask(
-            self.transform(),
+        let mask = g.mask_with_dpi(
+            self.state.transform,
+            Matrix::scale(self.dpi().map(|d| d / 96.)),
             self.device_clip(),
             stroke,
             self.state.antialias == Antialias::Aliased,

@@ -1012,7 +1012,6 @@ impl Renderer {
         if draw.geometry.is_some_and(|g| g.captures_stream_output())
             || (!draw.pipeline_statistics.is_empty()
                 && (draw.geometry.is_some() || draw.tessellation.is_some()))
-            || draw.render_layers.layer_count() > 1
             || super::software::requires_primitive_order(draw)
             || !draw.pipeline.pixel_uavs.is_empty()
             || !draw.pipeline.pixel_storage_textures.is_empty()

@@ -5,6 +5,7 @@ async fn verify_mesh_dispatch(renderer: &mut Renderer) -> Result<(), JsValue> {
     use ringdx::direct3d11::abi::{Interface, Process};
     const MESH: &[u8] = include_bytes!("../support/dxil/first_lane.ms.dxil");
     const CULL: &[u8] = include_bytes!("../support/dxil/cull_only.ms.dxil");
+    const LAYERS: &[u8] = include_bytes!("../support/dxil/layers.ms.dxil");
     const LINE: &[u8] = include_bytes!("../support/dxil/line.ms.dxil");
     const FULL: &[u8] = include_bytes!("../support/dxil/full_group.ms.dxil");
     const PRIMITIVE: &[u8] = include_bytes!("../support/dxil/primitive.ms.dxil");
@@ -12,7 +13,7 @@ async fn verify_mesh_dispatch(renderer: &mut Renderer) -> Result<(), JsValue> {
     const AMPLIFY: &[u8] = include_bytes!("../support/dxil/payload.as.dxil");
     const CHILD: &[u8] = include_bytes!("../support/dxil/payload.ms.dxil");
     const BOUNDED: &[u8] = include_bytes!("../support/dxil/payload_bounded.as.dxil");
-    const RESULT_BYTES: u32 = 8704 + 32;
+    const RESULT_BYTES: u32 = 9728 + 32;
     // Count one of two records. With [1,2,1] both groups see x=0.
     // The second dispatch draws on the right only when issued separately.
     let arguments = [1u32, 1, 2, 1, 2, 1, 1];
@@ -85,11 +86,11 @@ async fn verify_mesh_dispatch(renderer: &mut Renderer) -> Result<(), JsValue> {
     h.host.words(176, &[10, 3, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0]);
     h.host.words(224, &[15, 28, 0, 0, 0, 0, 0, 0, 0, 1]);
     let pso = create!(PipelineState12, 47, 96);
-    let mut variants = [0; 4];
+    let mut variants = [0; 5];
     for (slot, (shader, topology)) in
         variants
             .iter_mut()
-            .zip([(LINE, 2), (FULL, 3), (PRIMITIVE, 3), (CULL, 3)])
+            .zip([(LINE, 2), (FULL, 3), (PRIMITIVE, 3), (CULL, 3), (LAYERS, 3)])
     {
         let address = h.map_shader(shader);
         h.host.memory[136..152]
@@ -97,7 +98,7 @@ async fn verify_mesh_dispatch(renderer: &mut Renderer) -> Result<(), JsValue> {
         h.host.words(180, &[topology]);
         *slot = create!(PipelineState12, 47, 96);
     }
-    let [line, full, primitive, cull] = variants;
+    let [line, full, primitive, cull, layers] = variants;
     let child = h.map_shader(CHILD);
     let amplify = h.map_shader(AMPLIFY);
     h.host.memory[96..104].copy_from_slice(&176u64.to_le_bytes());
@@ -234,6 +235,36 @@ async fn verify_mesh_dispatch(renderer: &mut Renderer) -> Result<(), JsValue> {
     call!(list, 79, &[65, 1, 1]);
     call!(list, 53, &[extended, 10, 0]);
     call!(list, 54, &[extended, 10, 0, 1, result, 560]);
+    // Route primitive zero through viewport one into slice zero. Primitive
+    // one uses viewport zero and writes only the left half of slice one.
+    h.host.words(160, &[1]);
+    h.host
+        .words(192, &[3, 0, 0, 0, 8, 0, 8, 0x10002, 28, 1, 0, 0, 1, 0]);
+    let array = create!(Resource12, 27, 160, 0, 192, 4, 0);
+    h.host.words(192, &[28, 5, 0, 0, 2, 0]);
+    call!(dev, 20, &[array, 192, rtv]);
+    call!(list, 25, &[layers]);
+    call!(list, 46, &[1, 144, 1, 0]);
+    h.host.words(
+        192,
+        &[0., 0., 4., 8., 0., 1., 4., 0., 4., 8., 0., 1.].map(f32::to_bits),
+    );
+    h.host.words(256, &[0, 0, 8, 8, 0, 0, 8, 8]);
+    call!(list, 21, &[2, 192]);
+    call!(list, 22, &[2, 256]);
+    call!(list, 48, &[rtv, 304, 0, 0]);
+    call!(list, 79, &[2, 1, 1]);
+    h.host.memory[328..336].copy_from_slice(&array.to_le_bytes());
+    h.host.words(336, &[u32::MAX, 4, 0x800]);
+    call!(list, 26, &[1, 320]);
+    h.host.memory[400..408].copy_from_slice(&array.to_le_bytes());
+    h.host.words(448, &[0, 0, 0, 8, 1, 1]);
+    for slice in 0..2 {
+        h.host.words(416, &[slice]);
+        h.host
+            .words(360, &[1, 0, 9216 + slice * 512, 0, 28, 8, 1, 1, 256]);
+        call!(list, 16, &[352, 0, 0, 0, 400, 448]);
+    }
     call!(list, 9, &[]);
     h.host.memory[488..496].copy_from_slice(&list.to_le_bytes());
     call!(queue, 10, &[1, 488]);
@@ -241,6 +272,16 @@ async fn verify_mesh_dispatch(renderer: &mut Renderer) -> Result<(), JsValue> {
         return Err(js("DispatchMesh required internal readback"));
     }
     call!(result, 8, &[0, 0, 64]);
+    let black = [0u8, 0, 0, 255];
+    for (offset, left, right) in [
+        (9216, black, [32, 32, 255, 255]),
+        (9728, [128, 0, 0, 255], black),
+    ] {
+        let row = &h.bytes()[offset..offset + 32];
+        if row[..16] != [left; 4].as_flattened()[..] || row[16..] != [right; 4].as_flattened()[..] {
+            return Err(js(format!("mesh slice at {offset} has {row:?}")));
+        }
+    }
     let word = |i: usize| u64::from_le_bytes(h.bytes()[i..i + 8].try_into().unwrap());
     if word(32) != 1 || word(40) == 0 {
         return Err(js(format!(

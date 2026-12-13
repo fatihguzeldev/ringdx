@@ -27,7 +27,11 @@ impl Renderer {
         Ok((self.realize_buffer_memory(&window)?, 0))
     }
 
-    pub(super) fn pack_indirect(&mut self, span: CountedIndirect<'_>) -> Result<BufferMemory> {
+    pub(super) fn pack_indirect(
+        &mut self,
+        span: CountedIndirect<'_>,
+        mesh_capacity: Option<u32>,
+    ) -> Result<BufferMemory> {
         let CountedIndirect {
             source,
             offset,
@@ -65,9 +69,17 @@ impl Renderer {
         let input_size = u64::from(records - 1) * u64::from(stride) + u64::from(width);
         let (src_base, src_size, src_word) = range(source, offset, input_size)?;
         let (cnt_base, cnt_size, cnt_word) = range(count, count_offset, 4)?;
-        let size = records.checked_mul(width).ok_or(RenderError::InvalidCall)?;
+        let (outputs, bytes) = if let Some(capacity) = mesh_capacity {
+            if records != 1 || width != 12 || !(1..=65535).contains(&capacity) {
+                return Err(RenderError::InvalidCall);
+            }
+            ((1u32 << 22).div_ceil(capacity), 32)
+        } else {
+            (records, width)
+        };
+        let size = outputs.checked_mul(bytes).ok_or(RenderError::InvalidCall)?;
         if u64::from(size) > self.limits.max_storage_buffer_binding_size
-            || records.div_ceil(64) > self.limits.max_compute_workgroups_per_dimension
+            || outputs.div_ceil(64) > self.limits.max_compute_workgroups_per_dimension
         {
             return Err(RenderError::Unsupported);
         }
@@ -94,8 +106,9 @@ impl Renderer {
                     stride / 4,
                     cnt_word,
                     first,
-                    records,
+                    outputs,
                     width / 4,
+                    mesh_capacity.unwrap_or_default(),
                 ]),
                 usage: wgpu::BufferUsages::UNIFORM,
             });
@@ -131,7 +144,7 @@ impl Renderer {
             let mut pass = encoder.begin_compute_pass(&Default::default());
             pass.set_pipeline(pipeline);
             pass.set_bind_group(0, &group, &[]);
-            pass.dispatch_workgroups(records.div_ceil(64), 1, 1);
+            pass.dispatch_workgroups(outputs.div_ceil(64), 1, 1);
         }
         self.queue.submit([encoder.finish()]);
         self.mark_buffer_memory_written(&output);

@@ -1193,6 +1193,21 @@ pub trait Renderer {
     ) -> Result<super::modern::BufferMemory, RenderError> {
         Err(RenderError::Unsupported)
     }
+    /// Per-buffer storage limit for GPU-planned mesh windows, or zero when
+    /// the backend cannot plan them without inspecting the command on CPU.
+    fn indirect_mesh_buffer_limit(&self) -> u64 {
+        0
+    }
+    /// Split one 12-byte grid into ceil(2^22/capacity) ordered 32-byte records.
+    /// Words 0..4 are [logical X, logical Y, first group, live count].
+    /// Words 4..7 are the flattened indirect dispatch, followed by padding.
+    fn plan_indirect_mesh(
+        &mut self,
+        _record: CountedIndirect<'_>,
+        _capacity: u32,
+    ) -> Result<super::modern::BufferMemory, RenderError> {
+        Err(RenderError::Unsupported)
+    }
     fn dispatch_modern(
         &mut self,
         _dispatch: &super::modern::Dispatch<'_>,

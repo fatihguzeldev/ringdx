@@ -1285,7 +1285,19 @@ impl Render for Renderer {
         &mut self,
         span: crate::graphics::CountedIndirect<'_>,
     ) -> Result<crate::graphics::modern::BufferMemory> {
-        self.pack_indirect(span)
+        self.pack_indirect(span, None)
+    }
+
+    fn indirect_mesh_buffer_limit(&self) -> u64 {
+        self.limits.max_storage_buffer_binding_size
+    }
+
+    fn plan_indirect_mesh(
+        &mut self,
+        record: crate::graphics::CountedIndirect<'_>,
+        capacity: u32,
+    ) -> Result<crate::graphics::modern::BufferMemory> {
+        self.pack_indirect(record, Some(capacity))
     }
 
     fn dispatch_modern(&mut self, dispatch: &crate::graphics::modern::Dispatch<'_>) -> Result<()> {

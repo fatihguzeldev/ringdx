@@ -176,7 +176,7 @@ impl Load<'_> {
             temps: self.temps,
             at,
         }
-        .fetch(&mut op, 0x30, query)?;
+        .fetch(&mut op, if raw || query { 0x30 } else { 0x70 }, query)?;
         if query {
             if raw {
                 op(41, &[dst, &[Y, meta, IMM, 2]]);
@@ -187,57 +187,52 @@ impl Load<'_> {
         }
         let address = &prefix[d..addr];
         let data = self.array.slot + 1;
-        if raw {
-            // Raw loads may straddle the end of a view. Check individual
-            // words before reading so a neighboring view cannot leak data.
-            op(85, &[&[WRITE | 0x10, index], address, &[IMM, 2]]);
-            op(30, &[&[WRITE | 0xf0, index, X, index, 0x4002, 0, 1, 2, 3]]);
-        } else {
+        if !raw {
+            // The linker identifies these payload slots to the decoder.
+            // Pass (base, count, optional layout, logical index) together
+            // so a partial load still checks the original element bounds.
             op(54, &[&[WRITE | 0x10, index], address]);
-        }
-        let write = WRITE | if raw { 0xf0 } else { 0x10 };
-        let read = if raw { XYZW } else { X };
-        op(79, &[&[write, valid, read, index, Y, meta]]);
-        op(30, &[&[write, index, read, index, X, meta]]);
-        // An element at UINT_MAX is always outside a D3D12
-        // buffer. Native null descriptors have zero elements.
-        op(
-            55,
-            &[&[write, index, read, valid, read, index, IMM, u32::MAX]],
-        );
-        if raw {
-            for lane in 0..4 {
-                if dst[0] & (16 << lane) != 0 {
-                    let source = (token >> (4 + lane * 2)) & 3;
-                    op(
-                        167,
-                        &[&[
-                            (dst[0] & !0xf0) | (16 << lane),
-                            dst[1],
-                            X | (source << 4),
-                            index,
-                            IMM,
-                            0,
-                            0x0010_7006,
-                            data,
-                        ]],
-                    );
-                }
-            }
-        } else {
-            // Retain extensions for the ordinary typed / structured decoder.
-            // Narrow formats synthesize alpha=1, and either kind can force
-            // a constant via component mapping. Null views always read zero.
+            op(54, &[&[WRITE | 0x80, meta], &[X, index]]);
             op(
                 opcode | (prefix[0] & 0x8000_0000),
                 &[
                     &prefix[1..header],
-                    &[WRITE | (dst[0] & 0xf0), valid, X, index],
+                    dst,
+                    &[XYZW, meta],
                     &prefix[addr..],
                     &[0x0010_7000 | (token & 0xfff), data],
                 ],
             );
-            op(55, &[dst, &[Y, meta, XYZW, valid, IMM, 0]]);
+            return Ok(());
+        }
+        // Raw loads may straddle the end of a view. Check individual
+        // words before reading so a neighboring view cannot leak data.
+        op(85, &[&[WRITE | 0x10, index], address, &[IMM, 2]]);
+        op(30, &[&[WRITE | 0xf0, index, X, index, 0x4002, 0, 1, 2, 3]]);
+        let write = WRITE | 0xf0;
+        op(79, &[&[write, valid, XYZW, index, Y, meta]]);
+        op(30, &[&[write, index, XYZW, index, X, meta]]);
+        op(
+            55,
+            &[&[write, index, XYZW, valid, XYZW, index, IMM, u32::MAX]],
+        );
+        for lane in 0..4 {
+            if dst[0] & (16 << lane) != 0 {
+                let source = (token >> (4 + lane * 2)) & 3;
+                op(
+                    167,
+                    &[&[
+                        (dst[0] & !0xf0) | (16 << lane),
+                        dst[1],
+                        X | (source << 4),
+                        index,
+                        IMM,
+                        0,
+                        0x0010_7006,
+                        data,
+                    ]],
+                );
+            }
         }
         Ok(())
     }
@@ -308,7 +303,8 @@ fn shader_size_is_independent_of_array_extent() {
                 })
                 .unwrap();
             assert_eq!(registers.buffer_array(0).unwrap().count, count);
-            let shader = ComputeShader::parse(&tokens).unwrap();
+            let shader =
+                ComputeShader::parse_with_bindings(&tokens, registers.binding_model()).unwrap();
             assert_eq!(shader.storage_buffers().len(), 3);
             assert_eq!(
                 shader.source(),

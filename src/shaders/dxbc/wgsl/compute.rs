@@ -74,6 +74,26 @@ pub(super) fn storage_load(
             }
         });
     let swizzle: String = resource.swizzle.into_iter().map(lane).collect();
+    if let Storage::External(buffer) = storage
+        && buffer.access == StorageAccess::ReadOnly
+        && shader.program.indexed_buffers != 0
+    {
+        let slots = shader.program.indexed_buffers;
+        if (slots >> 1) & (1u128 << buffer.slot) != 0 {
+            return format!("cs_metadata{binding}({address}).{swizzle}");
+        }
+        if slots & (1u128 << buffer.slot) != 0 {
+            let row = source_bits(sources[0], registers);
+            // Homogeneous and structured rows use element indices. A mixed
+            // typed row instead names the byte offset in the physical SRV.
+            let physical = format!(
+                "select(0xffffffffu, {row}.x + {row}.w * max(1u, {row}.z & 31u), {row}.w < {row}.y)"
+            );
+            return format!(
+                "select(vec4u(0u), cs_read{binding}({physical}, {offset}, {read}u, {row}.z), {row}.y != 0u).{swizzle}"
+            );
+        }
+    }
     format!("cs_load{binding}({address}, {offset}, {read}u).{swizzle}")
 }
 
@@ -764,6 +784,14 @@ fn emit_access_layout(
             .unwrap();
         }
     }
+    // A linked table can reuse the ordinary per-view decoder. Only a mixed
+    // table needs a third metadata word, supplying channels in bits 13..15.
+    let views = !writable && !matches!(kind, StorageKind::Raw);
+    let layout = if views {
+        "view".to_owned()
+    } else {
+        format!("{bounds}.w")
+    };
     let zero = match kind {
         StorageKind::Typed { component, .. } => {
             let alpha = if component == TextureComponent::Float {
@@ -771,7 +799,9 @@ fn emit_access_layout(
             } else {
                 "1u"
             };
-            let channels = if paged {
+            let channels = if views {
+                "channels".to_owned()
+            } else if paged {
                 format!("({bounds}.z & 255u)")
             } else {
                 format!("{bounds}.z")
@@ -810,8 +840,8 @@ fn emit_access_layout(
                 TextureComponent::Uint => "extractBits(word, bits.x, bits.y)",
             };
             format!(
-                "let lane_bytes = ({bounds}.w >> 7u) & 7u;
-        let encoding = ({bounds}.w >> 10u) & 63u;
+                "let lane_bytes = ({layout} >> 7u) & 7u;
+        let encoding = ({layout} >> 10u) & 7u;
         let byte_index = span.x + dx_buffer_lane(lane, encoding) * lane_bytes;
         let word = {word};
         if lane_bytes == 4u {{
@@ -843,7 +873,7 @@ fn emit_access_layout(
         (
             "4u",
             format!(
-                "let mapping = ({bounds}.w >> 16u) ^ 0x1688u;
+                "let mapping = ({layout} >> 16u) ^ 0x1688u;
         let lane = (mapping >> (3u * output)) & 7u;
         if lane >= span.y || lane >= 4u {{
             value[output] = select(defaults[lane & 3u], select(0u, {one}, lane == 5u), lane >= 4u);
@@ -852,11 +882,64 @@ fn emit_access_layout(
             ),
         )
     };
+    if !writable && kind == (StorageKind::Structured { stride: 8 }) {
+        // Structured bounds count words. A three-word typed metadata view
+        // counts bytes. Both have exact physical extents, including nulls.
+        let word = |offset| {
+            let index = format!("{base}first + {offset}u");
+            if paged {
+                format!("dx_arena_read_{buffer}({buffer}, {bounds}, {index})")
+            } else if atomic {
+                format!("atomicLoad(&{buffer}[{index}])")
+            } else {
+                format!("{buffer}[{index}]")
+            }
+        };
+        writeln!(
+            result,
+            "fn cs_metadata{binding}(index: u32) -> vec4u {{
+    let bounds = {bounds};
+    let mixed = (bounds.w & 31u) == 12u;
+    if index >= bounds.y / select(2u, 12u, mixed) {{ return vec4u(0u); }}
+    let first = index * select(2u, 3u, mixed);
+    var layout_word = 0u;
+    if mixed {{ layout_word = {}; }}
+    return vec4u({}, {}, layout_word, 0u);
+}}",
+            word(2),
+            word(0),
+            word(1)
+        )
+        .unwrap();
+    }
     writeln!(
         result,
-        "fn cs_load{binding}(address: u32, offset: u32, mask: u32) -> {BITS} {{
-    let span = cs_range{binding}(address, offset);
-    let defaults = {zero};
+        "fn cs_load{binding}(address: u32, offset: u32, mask: u32) -> {BITS} {{"
+    )
+    .unwrap();
+    if views {
+        // Ordinary calls always pass a literal zero and fold to the native
+        // view. The physical byte bounds also guard all indexed accesses.
+        writeln!(
+            result,
+            "    return cs_read{binding}(address, offset, mask, 0u);
+}}
+fn cs_read{binding}(address: u32, offset: u32, mask: u32, descriptor: u32) -> {BITS} {{
+    let view = select({bounds}.w, descriptor, descriptor != 0u);"
+        )
+        .unwrap();
+        if matches!(kind, StorageKind::Typed { .. }) {
+            writeln!(result,"    let channels = select({bounds}.z & 255u, (descriptor >> 13u) & 7u, descriptor != 0u);
+    let physical = cs_range{binding}(address, offset);
+    let span = vec2u(physical.x, select(0u, channels, physical.y != 0u));").unwrap();
+        }
+    }
+    if !views || !matches!(kind, StorageKind::Typed { .. }) {
+        writeln!(result, "    let span = cs_range{binding}(address, offset);").unwrap();
+    }
+    writeln!(
+        result,
+        "    let defaults = {zero};
     var value = defaults;
     for (var output = 0u; output < {limit}; output++) {{
         if ((1u << output) & mask) == 0u {{ continue; }}

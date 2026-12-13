@@ -157,6 +157,7 @@ struct Input {
     region: usize,
     offset: u32,
     size: u32,
+    projection: Option<u32>,
 }
 
 enum Program {
@@ -343,6 +344,7 @@ impl Link<'_> {
             region,
             offset,
             size,
+            projection: self.registers.projection(file, slot),
         })
     }
     fn constant(&self, slot: u32, registers: u32) -> Result<Input> {
@@ -465,6 +467,7 @@ impl Arguments {
                     file: region.file,
                     slot,
                     offset: input.offset,
+                    projection: input.projection,
                 });
             }
             (Kind::Constants(_), Value::Constants(bytes)) => {

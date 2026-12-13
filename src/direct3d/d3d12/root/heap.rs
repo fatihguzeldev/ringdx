@@ -23,6 +23,10 @@ pub(crate) struct Heap {
     charge: Option<Rc<crate::graphics::AllocationCharge>>,
     sampler: bool,
     entries: RefCell<Box<[Option<Rc<Descriptor>>]>>,
+    // Exclusive end of initialized descriptors by file. Changing the type of
+    // a high entry invalidates only that file, repaired lazily for unbounded
+    // submissions. Ordinary writes and finite snapshots stay constant time.
+    ends: Cell<[Option<u32>; 4]>,
     locks: RefCell<Vec<Weak<Bound>>>,
 }
 
@@ -271,6 +275,7 @@ impl Heap {
             sampler,
             charge,
             entries: RefCell::new(entries.into_boxed_slice()),
+            ends: Cell::new([Some(0); 4]),
             locks: RefCell::default(),
         }))
     }
@@ -306,8 +311,34 @@ impl Heap {
             return Err(Error::INVALID_ARGUMENT);
         }
         self.writable(index..index.checked_add(1).ok_or(Error::INVALID_ARGUMENT)?)?;
-        self.entries.borrow_mut()[index as usize] = Some(descriptor);
+        let file = descriptor.file() as usize;
+        let mut ends = self.ends.get();
+        let previous = self.entries.borrow_mut()[index as usize].replace(descriptor);
+        if let Some(old) = previous
+            && old.file() as usize != file
+            && ends[old.file() as usize] == Some(index + 1)
+        {
+            ends[old.file() as usize] = None;
+        }
+        ends[file] = ends[file].map(|end| end.max(index + 1));
+        self.ends.set(ends);
         Ok(())
+    }
+
+    fn extent(&self, file: File) -> u32 {
+        let mut ends = self.ends.get();
+        if let Some(end) = ends[file as usize] {
+            return end;
+        }
+        let end = self
+            .entries
+            .borrow()
+            .iter()
+            .rposition(|v| v.as_ref().is_some_and(|d| d.file() == file))
+            .map_or(0, |i| i as u32 + 1);
+        ends[file as usize] = Some(end);
+        self.ends.set(ends);
+        end
     }
 }
 
@@ -380,6 +411,7 @@ pub(in crate::direct3d::d3d12) struct Link {
     pub(super) offset: u32,
     pub(super) file: File,
     pub(super) slot: u32,
+    pub(super) projection: Option<u32>,
 }
 
 impl Link {
@@ -389,11 +421,26 @@ impl Link {
             .base
             .checked_add(self.offset)
             .ok_or(Error::INVALID_ARGUMENT)?;
-        let view = self.table.heap.read(index)?;
-        if view.file() != self.file {
-            return Err(Error::INVALID_ARGUMENT);
+        let heap = &self.table.heap;
+        if let Some(remaining) = self.projection {
+            // A shader and root table may both be unbounded. Only initialized
+            // entries of this file can be valid operands. Never truncate a live
+            // descriptor when a volatile table grows after command recording.
+            if heap.extent(self.file) > index.saturating_add(remaining) {
+                return Err(Error::UNSUPPORTED);
+            }
+            if let Some(Some(view)) = heap.entries.borrow().get(index as usize)
+                && view.file() == self.file
+            {
+                view.bind(table, self.slot)?;
+            }
+        } else {
+            let view = heap.read(index)?;
+            if view.file() != self.file {
+                return Err(Error::INVALID_ARGUMENT);
+            }
+            view.bind(table, self.slot)?;
         }
-        view.bind(table, self.slot)?;
         // Entries are captured on acceptance, but a queue wait may order
         // MakeResident or Evict before the first command accesses this heap.
         if let Some(charge) = &self.table.heap.charge {
@@ -456,6 +503,7 @@ mod tests {
             offset: 0,
             file: File::Uav,
             slot: 0,
+            projection: None,
         });
         let allocator = device.create_command_allocator(QueueType::Direct).unwrap();
         let mut list = device.create_command_list(0, &allocator).unwrap();

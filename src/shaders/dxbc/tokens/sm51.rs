@@ -1,6 +1,7 @@
 //! SM5.1 IDs name a range, not a register. Allocate compact backend slots
 //! independently per stage/file and retain the native location for PSO linking.
 mod legacy;
+mod projections;
 use super::{
     CUSTOM_DATA, MAX_CONSTANT_SLOTS, MAX_INSTRUCTIONS, ShaderError, instruction_length,
     raw::{extended_end, operand_end},
@@ -41,22 +42,33 @@ impl File {
 }
 
 #[derive(Default)]
-pub(crate) struct Registers([Vec<(u32, u32)>; 4]);
+pub(crate) struct Registers([Vec<Register>; 4]);
+
+#[derive(Default, Clone, Copy)]
+struct Register {
+    native: (u32, u32),
+    projection: Option<u32>,
+}
 
 impl Registers {
     fn set(&mut self, file: File, slot: u32, index: u32, space: u32) {
         let slots = &mut self.0[file as usize];
         if slot as usize >= slots.len() {
-            slots.resize(slot as usize + 1, (0, 0));
+            slots.resize(slot as usize + 1, Register::default());
         }
-        slots[slot as usize] = (index, space);
+        slots[slot as usize].native = (index, space);
     }
 
     pub(crate) fn location(&self, file: File, slot: u32) -> (u32, u32) {
         self.0[file as usize]
             .get(slot as usize)
-            .copied()
-            .unwrap_or((slot, 0))
+            .map_or((slot, 0), |r| r.native)
+    }
+
+    /// Number of projected entries from this register to the end of its
+    /// unbounded array, including this entry. Finite arrays have no tail.
+    pub(crate) fn projection(&self, file: File, slot: u32) -> Option<u32> {
+        self.0[file as usize].get(slot as usize)?.projection
     }
 }
 
@@ -253,36 +265,59 @@ impl RegisterLink {
 
 // Reserve bounded indexed arrays contiguously before a static reference
 // (possibly to the last element) can fragment the compact slot allocation.
-fn dynamic_ids(words: &[u32], offset: usize) -> Result<BTreeSet<(File, u32)>, ShaderError> {
-    let mut dynamic = BTreeSet::new();
+#[derive(Default)]
+struct Dynamic {
+    ids: BTreeSet<(File, u32)>,
+    widths: [u32; 4],
+}
+
+fn dynamic_ids(words: &[u32], offset: usize, link: &StageLink<'_>) -> Result<Dynamic, ShaderError> {
+    let mut dynamic = Dynamic::default();
     if !words
         .iter()
         .any(|&word| matches!(word >> 25 & 7, 2 | 3) && File::operand(word).is_some())
     {
         return Ok(dynamic);
     }
+    let mut usage = words.contains(&u32::MAX).then(projections::Usage::default);
     let mut cursor = 2;
     while cursor < words.len() {
         let invalid = || ShaderError::invalid(offset + 4 * cursor, "malformed SM5.1 index");
         let length = instruction_length(words, cursor).ok_or_else(invalid)?;
         let packet = &words[cursor..cursor + length];
         let opcode = packet[0] & 2047;
-        if !matches!(opcode,CUSTOM_DATA | 88..=106 | 113..=116 | 143..=162 | 206) {
+        if matches!(opcode, 88..=90 | 156..=158 | 161..=162) {
+            if let Some(usage) = &mut usage {
+                usage.declare(packet, offset + 4 * cursor)?;
+            }
+        } else if !matches!(opcode,CUSTOM_DATA | 91..=106 | 113..=116 | 143..=155 | 159..=160 | 206)
+        {
             let mut pos = extended_end(packet, 0).ok_or_else(invalid)?;
             while pos < length {
-                if let Some(file) = File::operand(packet[pos])
-                    && matches!((packet[pos] >> 25) & 7, 2 | 3)
-                {
+                if let Some(file) = File::operand(packet[pos]) {
                     let start = extended_end(packet, pos).ok_or_else(invalid)?;
-                    dynamic.insert((file, *packet.get(start).ok_or_else(invalid)?));
-                    if dynamic.len() > 256 {
-                        return Err(invalid());
+                    let id = *packet.get(start).ok_or_else(invalid)?;
+                    if matches!((packet[pos] >> 25) & 7, 2 | 3) {
+                        dynamic.ids.insert((file, id));
+                        if dynamic.ids.len() > 256 {
+                            return Err(invalid());
+                        }
+                    } else if let Some(usage) = &mut usage {
+                        usage.reference(
+                            file,
+                            id,
+                            *packet.get(start + 1).ok_or_else(invalid)?,
+                            offset + 4 * cursor,
+                        )?;
                     }
                 }
                 pos = operand_end(packet, pos).ok_or_else(invalid)?;
             }
         }
         cursor += length;
+    }
+    if let Some(usage) = usage {
+        dynamic.widths = usage.widths(&dynamic.ids, link);
     }
     Ok(dynamic)
 }
@@ -310,7 +345,7 @@ fn lower_linked(
             "SM5.1 program size or version",
         ));
     }
-    let dynamic = dynamic_ids(words, offset)?;
+    let dynamic = dynamic_ids(words, offset, link)?;
     let mut registers = Registers::default();
     let mut ranges = Vec::<Range>::new();
     let mut ids = BTreeMap::new();
@@ -367,26 +402,42 @@ fn lower_linked(
                 insert: body.len(),
                 used: BTreeMap::new(),
             };
-            if dynamic.contains(&(file, id)) {
-                let end = (link.lookup)(file, space, low).table_end().ok_or_else(|| {
+            if dynamic.ids.contains(&(file, id)) {
+                let binding = (link.lookup)(file, space, low);
+                let end = binding.table_end().ok_or_else(|| {
                     ShaderError::invalid(at, "SM5.1 dynamic array requires one descriptor table")
                 })?;
-                let high = if high == u32::MAX { end } else { high };
+                let mut high = if high == u32::MAX { end } else { high };
+                let projected = high == u32::MAX;
+                if projected {
+                    let width = dynamic.widths[file as usize];
+                    if width == 0 || matches!(binding, BindingRange::Unlinked) {
+                        return Err(ShaderError::unsupported(
+                            at,
+                            "unbounded dynamic SM5.1 descriptor index",
+                        ));
+                    }
+                    high = low.saturating_add(width - 1);
+                }
                 if high > end || high < low {
                     return Err(ShaderError::invalid(
                         at,
                         "SM5.1 array crosses a descriptor table",
                     ));
                 }
-                if high == u32::MAX || high - low >= file.limit() as u32 {
+                if high - low >= file.limit() as u32 {
                     return Err(ShaderError::unsupported(
                         at,
-                        "unbounded dynamic SM5.1 descriptor index",
+                        "SM5.1 descriptor array capacity",
                     ));
                 }
                 range.high = high;
                 for index in low..=high {
-                    range.index(&mut registers, link, index, at)?;
+                    let slot = range.index(&mut registers, link, index, at)?;
+                    if projected {
+                        registers.0[file as usize][slot as usize].projection =
+                            Some(high - index + 1);
+                    }
                 }
             }
             ranges.push(range);
@@ -641,6 +692,50 @@ mod tests {
         assert_eq!(slots.location(File::Uav, 63), (76, 4));
         assert_eq!(slots.location(File::Srv, 127), (144, 7));
         assert_eq!(slots.location(File::Sampler, 15), (17, 13));
+    }
+
+    #[test]
+    fn unbounded_roots_reserve_only_the_remaining_physical_slots() {
+        let bytes = per_lane_arrays([2; 4]);
+        let parts = Parts::parse(&bytes).unwrap();
+        let mut words = parts
+            .program
+            .unwrap()
+            .0
+            .bytes
+            .chunks_exact(4)
+            .map(|b| u32::from_le_bytes(b.try_into().unwrap()))
+            .collect::<Vec<_>>();
+        for high in [6, 13, 20, 26] {
+            words[high] = u32::MAX;
+        }
+        // A separate b31 reserves one physical slot. It is declared after
+        // b21[] and uses a different register space.
+        words.splice(28..28, [0x0700_0059, 0x0030_8e46, 5, 31, 31, 1, 18]);
+        words[1] = words.len() as u32;
+        let bytes = parts.with_specialized_program(&bytes, &words).unwrap();
+        assert!(registers(&bytes).is_err());
+        let mut link = RegisterLink::default();
+        let lookup = |_, _, _| BindingRange::Root {
+            visibility: 0,
+            table_end: Some(u32::MAX),
+        };
+        for _ in 0..2 {
+            let (normalized, slots) = link.shader(&bytes, &lookup).unwrap();
+            let shader = crate::shaders::dxbc::ComputeShader::parse(&normalized).unwrap();
+            assert_eq!(shader.sample_pairs().len(), 128 * 16);
+            for (file, count) in [
+                (File::Cbv, 13),
+                (File::Srv, 128),
+                (File::Sampler, 16),
+                (File::Uav, 64),
+            ] {
+                assert_eq!(slots.projection(file, 0), Some(count));
+                assert_eq!(slots.projection(file, count - 1), Some(1));
+                assert_eq!(slots.projection(file, count), None);
+            }
+            assert_eq!(slots.location(File::Cbv, 13), (31, 18));
+        }
     }
 
     #[test]

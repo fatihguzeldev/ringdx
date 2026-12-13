@@ -32,7 +32,10 @@ fn part(tag: [u8; 4], words: &[u32]) -> Vec<u8> {
 
 #[test]
 fn sm51_guest_tables_resolve_gpu_handles_only_at_each_submission() {
-    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+    for (width, unbounded) in [PointerWidth::Bits32, PointerWidth::Bits64]
+        .into_iter()
+        .flat_map(|w| [(w, false), (w, true)])
+    {
         let mut h = Guest::new(width);
         let mut process = Process::new(factory());
         let mut gpu = ComputePackets::default();
@@ -60,19 +63,31 @@ fn sm51_guest_tables_resolve_gpu_handles_only_at_each_submission() {
         ] {
             h.store(264 + off, &v.to_le_bytes());
         }
-        // u200..205 in space 9. Range ID 91 is unrelated to the physical slot.
-        let rts = part(
-            *b"RTS0",
-            &[1, 1, 24, 0, 0, 0, 0, 0, 36, 1, 44, 1, 6, 200, 9, 0],
-        );
+        // Both signatures select u205 at table offset five in space 9.
+        // In the second case neither root nor shader declares a length.
         #[rustfmt::skip]
-        let code=part(*b"SHEX",&[
-            0x0005_0051,24,
-            0x0700_009e,0x0031_e000,91,200,205,4,9,
-            0x0400_009b,1,1,1,
-            0x0a00_00a8,0x0021_e012,91,205,0x4001,0,0x4001,0,0x4001,9,
-            0x0100_003e,
-        ]);
+        let (rts, code) = if unbounded {
+            (part(*b"RTS0", &[1, 1, 24, 0, 0, 0, 0, 0, 36, 1, 44, 1, u32::MAX, 205, 9, 5]),
+             part(*b"SHEX", &[
+                0x0005_0051,35,
+                0x0700_009e,0x0031_e000,91,205,u32::MAX,4,9,
+                0x0200_005f,0x0002_0012,
+                0x0200_0068,1,
+                0x0400_009b,1,1,1,
+                0x0400_0036,0x0010_0012,0,0x0002_000a,
+                0x0d00_00a8,0x8621_e012,0x20001,91,205,0x0010_000a,0,0x4001,0,0x4001,0,0x4001,9,
+                0x0100_003e,
+            ]))
+        } else {
+            (part(*b"RTS0", &[1, 1, 24, 0, 0, 0, 0, 0, 36, 1, 44, 1, 6, 200, 9, 0]),
+             part(*b"SHEX",&[
+                0x0005_0051,24,
+                0x0700_009e,0x0031_e000,91,200,205,4,9,
+                0x0400_009b,1,1,1,
+                0x0a00_00a8,0x0021_e012,91,205,0x4001,0,0x4001,0,0x4001,9,
+                0x0100_003e,
+            ]))
+        };
         let root_code = h.store(320, &rts);
         let shader = h.store(428, &code);
         process.bind_d3d12_device(&mut h, &gpu, 0, out).unwrap();
@@ -100,7 +115,7 @@ fn sm51_guest_tables_resolve_gpu_handles_only_at_each_submission() {
         let fence = make!(36, &[0, 0, fiid, out]);
         let b = make!(27, &[heap, 0, desc, 0, 0, riid, out]);
         let heap_desc = h.base + 760;
-        h.store(764, &8u32.to_le_bytes());
+        h.store(764, &128u32.to_le_bytes());
         let staging = make!(14, &[heap_desc, hiid, out]);
         h.store(768, &1u32.to_le_bytes());
         let visible = make!(14, &[heap_desc, hiid, out]);
@@ -131,8 +146,18 @@ fn sm51_guest_tables_resolve_gpu_handles_only_at_each_submission() {
         assert_eq!(result.x86_stack_argument_bytes, if w == 4 { 16 } else { 0 });
         call!(list, 14, &[1, 1, 1]).unwrap();
         call!(list, 9, &[]).unwrap();
-        // The uninitialized volatile range remains legal until execution.
-        assert_eq!(call!(q, 10, &[1, lists]), Err(Error::INVALID_ARGUMENT));
+        if unbounded {
+            // The visible heap has unrelated entries past the projected tail.
+            // A live UAV there is not representable. Replacing it with a null
+            // CBV must restore validity without re-recording the list.
+            let distant = dst + 64 * step;
+            call!(d, 24, &[1, distant, src, 0]).unwrap();
+            assert_eq!(call!(q, 10, &[1, lists]), Err(Error::UNSUPPORTED));
+            call!(d, 17, &[0, distant]).unwrap();
+        } else {
+            // The uninitialized volatile range remains legal until execution.
+            assert_eq!(call!(q, 10, &[1, lists]), Err(Error::INVALID_ARGUMENT));
+        }
         call!(d, 24, &[1, dst, src, 0]).unwrap();
         call!(q, 15, &[fence, 1]).unwrap();
         call!(q, 10, &[1, lists]).unwrap();

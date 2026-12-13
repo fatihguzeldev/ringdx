@@ -478,6 +478,7 @@ impl Interface {
             Self::WriteAsyncResult => const { &[Signature::new(1, ReturnKind::Pointer), h(1)] },
             Self::WriteFontSet4 => const { &[with_float(u(8), 6), h(6)] },
             Self::WriteFontSet3 => const { &[u(2), u(2), h(4)] },
+            Self::WriteFactory8 => const { &[h(10).with_wide_argument(1)] },
             Self::WriteFactory7 => const { &[h(3), h(4)] },
             Self::WriteFontCollection3 | Self::WriteFontSet2 => {
                 const { &[Signature::new(1, ReturnKind::Pointer)] }

@@ -102,3 +102,75 @@ fn face7_paint_reader_publishes_fixed_size_records_and_commits_only_successful_m
         assert_eq!(call!(reader, 2, &[]), Ok(0));
     }
 }
+
+#[test]
+fn factory8_selects_only_supported_paint_levels_and_keeps_older_translation_unchanged() {
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let (mut h, mut p, base) = writing(width);
+        let n = memory::pointer_bytes(&h);
+        let out = h.base + 32;
+        let iid = h.store(96, &Interface::WriteFactory8.iid());
+        let f = frame(&mut h, 512, &[0, iid, out], None);
+        let result =
+            ready(p.invoke_export(&mut h, &mut Backend, Export::DWriteCreateFactory, f)).unwrap();
+        assert_eq!(result.value, ReturnValue::HResult(0));
+        let factory = memory::pointer(&h, out).unwrap();
+        assert_eq!(
+            h.interface(factory).unwrap().id,
+            h.interface(base).unwrap().id
+        );
+        let face = FontFace::from_bytes(font_test_data::COLRV0V1, 0).unwrap();
+        p.output(
+            &mut h,
+            out,
+            Object::Canvas(Rc::new(super::super::super::canvas::Canvas::Face(face))),
+            Interface::WriteFontFace7,
+        )
+        .unwrap();
+        let face = memory::pointer(&h, out).unwrap();
+        let ids = h.store(128, &148u16.to_le_bytes());
+        let mut run = face.to_le_bytes()[..n].to_vec();
+        run.extend(18f32.to_le_bytes());
+        run.extend(1u32.to_le_bytes());
+        run.extend(&ids.to_le_bytes()[..n]);
+        run.resize(4 * n + 16, 0);
+        let run = h.store(192, &run);
+        macro_rules! call {
+            ($o:expr,$s:expr,$a:expr) => {
+                ready(p.invoke(&mut h, &mut Backend, $o, $s, $a))
+            };
+        }
+        let format = u64::from(COLR_PAINT_TREE);
+        let no_color = Err(crate::directwrite::Error::NO_COLOR.into());
+        assert_eq!(
+            call!(factory, 40, &[0, run, 0, format, 0, 0, 0, out]),
+            no_color
+        );
+        for level in [0, 1] {
+            assert_eq!(
+                call!(factory, 57, &[0, run, 0, format, level, 0, 0, 0, out]),
+                no_color
+            );
+            assert_eq!(memory::pointer(&h, out).unwrap(), 0);
+        }
+        let baseline = u64::from(4f32.to_bits()) | (u64::from(9f32.to_bits()) << 32);
+        call!(factory, 57, &[baseline, run, 0, format, 2, 1, 0, 0, out]).unwrap();
+        let e = memory::pointer(&h, out).unwrap();
+        call!(e, 3, &[out]).unwrap();
+        call!(e, 5, &[out]).unwrap();
+        let current = memory::pointer(&h, out).unwrap();
+        let glyph = memory::pointer(&h, current + n as u64 + 8).unwrap();
+        assert_eq!(memory::read::<2>(&h, glyph).unwrap(), 148u16.to_le_bytes());
+        let position = current + (5 * n + 16) as u64;
+        assert_eq!(
+            memory::read::<8>(&h, position).unwrap(),
+            baseline.to_le_bytes()
+        );
+        let ext = (position + 26).next_multiple_of(n as u64);
+        assert_eq!(
+            memory::read::<8>(&h, ext).unwrap(),
+            [COLR_PAINT_TREE, 1].map(u32::to_le_bytes).as_flattened()
+        );
+        call!(e, 2, &[]).unwrap();
+    }
+}

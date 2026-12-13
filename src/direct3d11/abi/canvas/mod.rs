@@ -220,7 +220,7 @@ impl Canvas {
             Self::Layers(_) => I::WriteColorGlyphRunEnumerator1,
             Self::Gdi(_) => I::WriteGdiInterop1,
             Self::GdiBitmap(_) => I::WriteBitmapRenderTarget1,
-            Self::Writing(..) => I::WriteFactory7,
+            Self::Writing(..) => I::WriteFactory8,
             Self::Downloads(_) => I::WriteFontDownloadQueue,
             Self::Reference(_) => I::WriteFontFaceReference1,
             Self::FontResource(_) => I::WriteFontResource,
@@ -318,7 +318,7 @@ impl Process {
         memory::validate_output(host, out, memory::pointer_bytes(host))?;
         let requested = I::from_iid(&memory::read(host, iid)?);
         let primary = if writing {
-            I::WriteFactory7
+            I::WriteFactory8
         } else {
             I::D2dFactory2
         };
@@ -461,7 +461,7 @@ impl Process {
                 }
                 4..=9 | 13 | 14 => self.create_file(host, factory, slot, args),
                 26 | 27 => self.create_fallback(host, factory, slot, args[0]),
-                28 | 40 => self.translate_color(host, slot, args),
+                28 | 40 | 57 => self.translate_color(host, slot, args),
                 41 | 42 => self.glyph_origins(host, slot, args),
                 22 => self.create_substitution(host, args),
                 21 => self.canvas_output(host, args[0], Canvas::Analyzer(factory.text_analyzer())),

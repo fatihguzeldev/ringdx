@@ -62,6 +62,7 @@ interfaces! {
     WriteFactory1 = ("IDWriteFactory1", 0x30572f99_dac6_41db_a16e_0486307e606a, 26, WriteFactory),
     WriteFactory3 = ("IDWriteFactory3", 0x9a1b41c3_d3bb_466a_87fc_fe67556a3b65, 40, WriteFactory2),
     WriteAsyncResult = ("IDWriteAsyncResult", 0xce25f8fd_863b_4d13_9651_c1f88dc73fe2, 5, Unknown),
+    WriteFactory8 = ("IDWriteFactory8", 0xee0a7fb5_def4_4c23_a454_c9c7dc878398, 58, WriteFactory7),
     WriteFactory7 = ("IDWriteFactory7", 0x35d0e0b3_9076_4d2e_a016_a91b568a06b4, 57, WriteFactory6),
     WriteFontSet4 = ("IDWriteFontSet4", 0xeec175fc_bea9_4c86_8b53_ccbdd7df0c82, 32, WriteFontSet3),
     WriteFontSet3 = ("IDWriteFontSet3", 0x7c073ef2_a7f4_4045_8c32_8ab8ae640f90, 30, WriteFontSet2),

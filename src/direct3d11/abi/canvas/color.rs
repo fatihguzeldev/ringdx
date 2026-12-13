@@ -248,27 +248,35 @@ impl Process {
         } else {
             (point(a[0]), 1, a.u32(3))
         };
-        let mode = measuring_mode(host, a.u32(4), a[5])?;
+        let measure = if slot == 57 { 5 } else { 4 };
+        let level = if slot == 57 && formats & dw::paint::COLR_PAINT_TREE != 0 {
+            paint::level(a.u32(4))?
+        } else {
+            dw::paint::FeatureLevel::None
+        };
+        let mode = measuring_mode(host, a.u32(measure), a[measure + 1])?;
+        let out = a[measure + 3];
         let (run, face) = self.glyph_run(host, a[base])?;
         let description = (a[base + 1] != 0)
             .then(|| Description::read(host, a[base + 1], run.glyphs.len()))
             .transpose()?;
-        let runs = match run.color_runs_with_formats(origin, a.u32(6), formats, mode) {
+        let runs = match run.color_runs_with_paint(origin, a.u32(measure + 2), formats, mode, level)
+        {
             Ok(runs) => runs,
             Err(e) => {
-                self.output_optional(host, a[7], None, I::WriteColorGlyphRunEnumerator)?;
+                self.output_optional(host, out, None, I::WriteColorGlyphRunEnumerator)?;
                 return Err(e.into());
             }
         };
         let value = Rc::new(Canvas::Layers(Layers {
             face: Cell::new(None),
             runs,
-            measuring_mode: a.u32(4),
+            measuring_mode: a.u32(measure),
             description,
             cursor: Cell::new(0),
         }));
         self.retain_reference(face)?;
-        if let Err(e) = self.canvas_reference(host, a[7], &value) {
+        if let Err(e) = self.canvas_reference(host, out, &value) {
             self.release(face)?;
             return Err(e);
         }

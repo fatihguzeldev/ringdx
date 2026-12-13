@@ -57,7 +57,7 @@ impl Object {
             Self::Descriptors(_) => Interface::DescriptorHeap12,
             Self::QueryHeap(_) => Interface::QueryHeap12,
             Self::Heap(_) => Interface::Heap12,
-            Self::Device(_) => Interface::Device12_8,
+            Self::Device(_) => Interface::Device12_9,
             Self::Queue(_) => Interface::CommandQueue12,
             Self::Fence(_) => Interface::Fence12_1,
             Self::Texture(_) | Self::Buffer(_) | Self::Feedback(_) => Interface::Resource12_2,
@@ -167,7 +167,7 @@ impl Process {
             return Err(Error::INVALID_ARGUMENT);
         }
         let interface = memory::iid(host, iid)?;
-        if !Interface::Device12_8.derives(interface) {
+        if !Interface::Device12_9.derives(interface) {
             return Err(NO_INTERFACE);
         }
         if output != 0 {
@@ -351,7 +351,16 @@ impl Process {
     ) -> Result<u64> {
         match slot {
             7 => Ok(d.node_count().into()),
-            8 => {
+            // The shader-cache capability mask is empty on this host.
+            73 | 74 => Err(Error::UNSUPPORTED),
+            8 | 75 => {
+                let iid = if slot == 75 {
+                    // CreatorID is an opaque diagnostics tag, not an IID to resolve.
+                    memory::read::<16>(host, args[1])?;
+                    2
+                } else {
+                    1
+                };
                 let desc = memory::read::<16>(host, args[0])?;
                 if memory::at_u32(&desc, 8) != 0 {
                     return Err(Error::UNSUPPORTED);
@@ -361,7 +370,7 @@ impl Process {
                     memory::at_u32(&desc, 4) as i32,
                     memory::at_u32(&desc, 12),
                 )?;
-                self.publish12(host, args[1], args[2], Object::Queue(q))
+                self.publish12(host, args[iid], args[iid + 1], Object::Queue(q))
             }
             10 => self.create_graphics12(host, d, args),
             11 | 16 => self.create_compute12(host, d, slot, args),

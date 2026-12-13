@@ -1031,3 +1031,38 @@ fn resolve_region_decodes_signed_rectangles_offsets_and_stencil_planes() {
 
 #[path = "tests_pass12.rs"]
 mod pass;
+
+#[test]
+fn device9_queue_accepts_an_opaque_creator_and_preserves_parent_identity() {
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let mut host = Guest::new(width);
+        let out = host.base + 64;
+        let mut process = Process::new(factory());
+        process
+            .bind_d3d12_device(&mut host, &Backend, 0, out)
+            .unwrap();
+        let base = memory::pointer(&host, out).unwrap();
+        let device_iid = host.store(96, &Interface::Device12_9.iid());
+        let queue_iid = host.store(112, &Interface::CommandQueue12.iid());
+        let tag = host.store(128, &[0xb7; 16]);
+        let desc = host.store(144, &[0; 16]);
+        macro_rules! call {
+            ($o:expr,$s:expr,$args:expr) => {
+                ready(process.invoke(&mut host, &mut Backend, $o, $s, $args))
+            };
+        }
+        call!(base, 0, &[device_iid, out]).unwrap();
+        let d = memory::pointer(&host, out).unwrap();
+        assert_eq!(call!(d, 73, &[0, 0, 0]), Err(Error::UNSUPPORTED));
+        assert_eq!(call!(d, 74, &[1, 1]), Err(Error::UNSUPPORTED));
+        let f = frame(&mut host, 800, &[d, desc, tag, queue_iid, out], None);
+        let ret = ready(process.invoke_frame(&mut host, &mut Backend, 75, f)).unwrap();
+        assert_eq!(
+            ret.x86_stack_argument_bytes,
+            if width == PointerWidth::Bits32 { 20 } else { 0 }
+        );
+        let q = memory::pointer(&host, out).unwrap();
+        call!(q, 7, &[device_iid, out]).unwrap();
+        assert_eq!(memory::pointer(&host, out).unwrap(), d);
+    }
+}

@@ -978,6 +978,15 @@ impl Interface {
                     ]
                 }
             }
+            Self::Device12_9 => {
+                const {
+                    &[
+                        h(4), // 73 CreateShaderCacheSession
+                        h(3), // 74 ShaderCacheControl
+                        h(5), // 75 CreateCommandQueue1
+                    ]
+                }
+            }
             Self::CommandQueue12 => {
                 const {
                     &[

@@ -1485,6 +1485,20 @@ pub fn compute_bit_operations_shader() -> Vec<u8> {
     instruction(36, &[a, b], false);
     instruction(84, &[a, b], false);
     instruction(40, &[a], false);
+    // Test the compiler sequence separately from the raw instructions:
+    // iadd 31, -raw and preserve the no-match sentinel via movc.
+    for (row, opcode) in [(19, 135), (20, 137)] {
+        words.extend([0x0800_0000 | opcode, 0x0010_00f2, 0, 0x4002]);
+        words.extend(bits);
+        #[rustfmt::skip]
+        let convert = [
+            0x0800_001e, 0x0010_00f2, 1, 0x4001, 31, 0x8010_0e46, 0x41, 0,
+            0x0700_0020, 0x0010_00f2, 0, 0x0010_0e46, 0, 0x4001, u32::MAX,
+            0x0900_0037, 0x0010_00f2, 0, 0x0010_0e46, 0, 0x4001, u32::MAX, 0x0010_0e46, 1,
+            0x0900_00a8, 0x0011_e0f2, 0, 0x4001, row, 0x4001, 0, 0x0010_0e46, 0,
+        ];
+        words.extend(convert);
+    }
     words.push(0x0100_003e);
     shader(0x0005_0050, &[], &[], &words)
 }

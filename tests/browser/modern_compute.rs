@@ -427,11 +427,13 @@ async fn verify_bit_operations(
         BufferBind, BufferDesc, BufferLayout, BufferUsage, CpuAccess, MapMode,
     };
 
-    let expected: [[u32; 4]; 19] = [
+    // D3D11.3 Functional Spec §22.11.5 counts firstbit_hi/shi from
+    // the MSB. The final two rows also execute the HLSL index conversion.
+    let expected: [[u32; 4]; 21] = [
         [0, 1, 2, 32],
-        [u32::MAX, 28, 31, 31],
+        [u32::MAX, 3, 0, 0],
         [u32::MAX, 28, 27, 0],
-        [u32::MAX, 28, 30, u32::MAX],
+        [u32::MAX, 3, 1, u32::MAX],
         [0, 8, 17, u32::MAX],
         [0, 9, 3, 1],
         [0, 0xffff_fff9, u32::MAX, u32::MAX],
@@ -447,6 +449,8 @@ async fn verify_bit_operations(
         [1, 5, 2, 7],
         [1, 0, 0, 3],
         [1, 0xffff_fffb, 0, 0xffff_fff9],
+        [u32::MAX, 28, 31, 31],
+        [u32::MAX, 28, 30, u32::MAX],
     ];
     let desc = BufferDesc {
         byte_width: size_of_val(&expected) as u32,

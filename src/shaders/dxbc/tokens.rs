@@ -305,6 +305,7 @@ impl ComputeInput {
 pub(super) enum Modifier {
     Identity,
     Negate,
+    IntegerNegate,
     Absolute,
     AbsoluteNegate,
 }
@@ -3140,7 +3141,7 @@ impl Program {
                             "overlapping DXBC integer destinations",
                         ));
                     }
-                    let sources = [
+                    let mut sources = [
                         operands.operand()?.source(at)?,
                         operands.operand()?.source(at)?,
                     ];
@@ -3150,8 +3151,10 @@ impl Program {
                     if mask == 0 || first.is_none() && code >= 132 {
                         return Err(ShaderError::invalid(at, "missing DXBC integer destination"));
                     }
-                    for source in &sources {
-                        if !matches!(source.modifier, Modifier::Identity) {
+                    for source in &mut sources {
+                        if code == 38 && matches!(source.modifier, Modifier::Negate) {
+                            source.modifier = Modifier::IntegerNegate;
+                        } else if !matches!(source.modifier, Modifier::Identity) {
                             return Err(ShaderError::invalid(at, "DXBC integer source modifier"));
                         }
                         program.read(source, mask, &defined, &mut read_constants, at)?;
@@ -3658,7 +3661,13 @@ impl Program {
                     }; 5];
                     for source in &mut sources[..source_count] {
                         *source = operands.operand()?.source(at)?;
-                        if !operation.floating_modifiers()
+                        // Signed integer ALU negation is two's complement.
+                        // Keep it distinct from the float sign-bit modifier.
+                        if matches!(code, 30 | 35..=37)
+                            && matches!(source.modifier, Modifier::Negate)
+                        {
+                            source.modifier = Modifier::IntegerNegate;
+                        } else if !operation.floating_modifiers()
                             && !matches!(source.modifier, Modifier::Identity)
                         {
                             return Err(ShaderError::unsupported(

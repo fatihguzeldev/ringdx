@@ -382,6 +382,7 @@ fn source_bits(src: Source, registers: impl Into<Registers>) -> String {
 fn modify_bits(value: String, modifier: Modifier) -> String {
     match modifier {
         Modifier::Identity => value,
+        Modifier::IntegerNegate => format!("({BITS}(0u) - {value})"),
         Modifier::Negate => format!("({value} ^ vec4<u32>(0x80000000u))"),
         Modifier::Absolute => format!("({value} & vec4<u32>(0x7fffffffu))"),
         Modifier::AbsoluteNegate => format!("({value} | vec4<u32>(0x80000000u))"),
@@ -460,9 +461,15 @@ fn evaluate(instruction: &Instruction, shader: &Shader, i: usize, registers: Reg
         Op::And => return format!("{a} & {b}"),
         Op::BitCount => return format!("countOneBits({a})"),
         Op::BitReverse => return format!("reverseBits({a})"),
-        Op::FirstLeadingBit(false) => return format!("firstLeadingBit({a})"),
-        Op::FirstLeadingBit(true) => {
-            return format!("bitcast<{BITS}>(firstLeadingBit(bitcast<vec4<i32>>({a})))");
+        Op::FirstLeadingBit(signed) => {
+            // The instruction counts from the MSB. DXC applies 31 - result
+            // for HLSL firstbithigh. Keep the all-ones sentinel for no match.
+            let bits = if signed {
+                format!("select({a}, ~({a}), ({a}) >= {BITS}(0x80000000u))")
+            } else {
+                a
+            };
+            return format!("firstTrailingBit(reverseBits({bits}))");
         }
         Op::FirstTrailingBit => return format!("firstTrailingBit({a})"),
         Op::BitExtract(signed) => return format!("dx_extract_bits({a}, {b}, {c}, {signed})"),

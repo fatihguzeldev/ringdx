@@ -172,6 +172,16 @@ mod tests {
     }
 
     #[test]
+    fn indexed_tiled_feedback_preserves_both_destinations() {
+        use crate::shaders::dxbc::{ComputeShader, registers};
+        let (tokens, _) = registers(fixture!("indexed_feedback.cs")).unwrap();
+        let shader = ComputeShader::parse(&tokens).unwrap();
+        assert_eq!(shader.textures().len(), 2);
+        assert!(shader.uses_tiled_feedback());
+        validate(shader.source());
+    }
+
+    #[test]
     fn malformed_branch_targets_and_phi_inputs_do_not_reach_the_linker() {
         use crate::shaders::dxbc::container::Parts;
         let parts = Parts::parse(fixture!("branch.cs")).unwrap();

@@ -35,7 +35,7 @@ pub(super) struct DynamicOperand<'a> {
 struct Dispatch<'a> {
     instruction: &'a [u32],
     operands: Vec<DynamicOperand<'a>>,
-    destination: &'a [u32],
+    destinations: [&'a [u32]; 2],
     at: usize,
 }
 
@@ -166,7 +166,7 @@ impl Declarations {
         Ok((!operands.is_empty()).then_some(Dispatch {
             instruction: packet,
             operands,
-            destination: &packet[header..destination_end],
+            destinations: [&packet[header..destination_end], &[]],
             at,
         }))
     }
@@ -256,25 +256,29 @@ pub(super) fn expand_array(
 ) -> Result<(), ShaderError> {
     let invalid = || ShaderError::invalid(at, "invalid SM5.1 resource selection");
     let first = extended_end(instruction, 0).ok_or_else(invalid)?;
-    let destination = match instruction[0] & 2047 {
-        164 | 166 | 168..=177 => &[][..],
-        45 | 46 | 61 | 69..=74 | 108..=111 | 121 | 126..=128 | 163 | 165 | 167 | 178..=189 => {
-            let end = operand_end(instruction, first).ok_or_else(invalid)?;
-            if (instruction[first] >> 12) & 255 == 13 {
-                &[]
-            } else {
-                &instruction[first..end]
-            }
-        }
+    let opcode = instruction[0] & 2047;
+    let count = match opcode {
+        164 | 166 | 168..=177 => 0,
+        45 | 46 | 61 | 69..=74 | 108..=111 | 121 | 126..=128 | 163 | 165 | 167 | 178..=189 => 1,
+        _ if super::feedback_opcode(opcode).is_some() => 2,
         _ => return Err(invalid()),
     };
+    let mut destinations = [&[][..]; 2];
+    let mut start = first;
+    for destination in &mut destinations[..count] {
+        let end = operand_end(instruction, start).ok_or_else(invalid)?;
+        if (instruction[start] >> 12) & 255 != 13 {
+            *destination = &instruction[start..end];
+        }
+        start = end;
+    }
     if operands.len() > 2 || operands.iter().any(|op| op.relative.is_empty()) {
         return Err(invalid());
     }
     Dispatch {
         instruction,
         operands,
-        destination,
+        destinations,
         at,
     }
     .emit(output, &mut Vec::new())
@@ -315,7 +319,7 @@ impl<'a> Dispatch<'a> {
                     .binary_search_by_key(&slot, |&(logical, _)| logical)
                 else {
                     output.truncate(at);
-                    return self.emit_zero(output);
+                    return self.emit_default(output);
                 };
                 let slot = operand.slots[i].1;
                 let token = output.len() + operand.words.start - start;
@@ -339,18 +343,21 @@ impl<'a> Dispatch<'a> {
             self.append(output, &[0x0100_0002])?;
         }
         self.append(output, &[0x0100_000a])?;
-        self.emit_zero(output)?;
+        self.emit_default(output)?;
         self.append(output, &[0x0100_0002, 0x0100_0017])
     }
 
-    fn emit_zero(&self, output: &mut Vec<u32>) -> Result<(), ShaderError> {
-        // Stores and atomics with a null result have no destination register.
-        if self.destination.is_empty() {
-            return Ok(());
+    fn emit_default(&self, output: &mut Vec<u32>) -> Result<(), ShaderError> {
+        // A missing selector produces zero data and an unmapped status.
+        // Stores and explicitly null destinations have no register to write.
+        for (destination, value) in self.destinations.into_iter().zip([0, u32::MAX]) {
+            if !destination.is_empty() {
+                self.append(output, &[54 | ((3 + destination.len()) as u32) << 24])?;
+                self.append(output, destination)?;
+                self.append(output, &[0x4001, value])?;
+            }
         }
-        self.append(output, &[54 | ((3 + self.destination.len()) as u32) << 24])?;
-        self.append(output, self.destination)?;
-        self.append(output, &[0x4001, 0])
+        Ok(())
     }
 
     fn append(&self, output: &mut Vec<u32>, words: &[u32]) -> Result<(), ShaderError> {
@@ -396,7 +403,7 @@ fn shared_selector_discards_partial_operands_on_an_unmapped_second_slot() {
                 slots: vec![(4, 11)],
             },
         ],
-        destination: &[],
+        destinations: [&[]; 2],
         at: 0,
     };
     let mut out = vec![0xface];

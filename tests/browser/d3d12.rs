@@ -9,6 +9,7 @@ use ringdx::{
 use wasm_bindgen::JsValue;
 
 include!("nonuniform.rs");
+include!("d3d12_handles.rs");
 include!("d3d12_preraster.rs");
 include!("d3d12_tiled.rs");
 include!("d3d12_volume.rs");
@@ -28,6 +29,7 @@ pub async fn run(renderer: &mut Renderer) -> Result<(), JsValue> {
     nonuniform(renderer, &device)
         .await
         .map_err(stage("nonuniform"))?;
+    verify_dxil_handles(renderer, &device).await?;
     verify_dxil_control_flow(renderer, &device)
         .await
         .map_err(stage("DXIL control flow"))?;

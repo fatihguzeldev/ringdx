@@ -25,9 +25,45 @@ pub(super) enum Value {
     },
     Handle {
         class: u32,
-        id: u32,
-        index: u32,
+        index: HandleIndex,
     },
+}
+
+/// DXIL createHandle has already added the declaration's first register.
+/// Encode its absolute selector as the second SM5.1 operand index. The
+/// first index always identifies a declaration, independent of its space.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum HandleIndex {
+    Fixed {
+        id: u32,
+        register: u32,
+    },
+    Relative {
+        id: u32,
+        temp: u32,
+        lane: u32,
+        nonuniform: bool,
+    },
+}
+
+impl HandleIndex {
+    pub(super) fn emit(self, words: &mut Vec<u32>, operand: u32) {
+        match self {
+            Self::Fixed { id, register } => words.extend([operand, id, register]),
+            Self::Relative {
+                id,
+                temp,
+                lane,
+                nonuniform,
+            } => {
+                words.push(operand | 2 << 25 | u32::from(nonuniform) << 31);
+                if nonuniform {
+                    words.push(0x0002_0001);
+                }
+                words.extend([id, 0x0010_000a | lane << 4, temp]);
+            }
+        }
+    }
 }
 
 fn invalid(at: usize) -> ShaderError {

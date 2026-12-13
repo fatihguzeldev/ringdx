@@ -150,6 +150,28 @@ mod tests {
     }
 
     #[test]
+    fn dynamic_handles_keep_absolute_registers_and_independent_selectors() {
+        use crate::shaders::dxbc::{BindingFile, ComputeShader, registers};
+        use BindingFile::{Cbv, Sampler, Srv, Uav};
+        let (tokens, slots) = registers(fixture!("indexed_buffers.cs")).unwrap();
+        for (file, first, space) in [(Cbv, 21, 8), (Srv, 17, 7), (Uav, 13, 9)] {
+            assert_eq!(slots.location(file, 0), (first, space));
+            assert_eq!(slots.location(file, 1), (first + 1, space));
+        }
+        let shader = ComputeShader::parse(&tokens).unwrap();
+        assert_eq!(shader.constant_buffers().len(), 2);
+        assert_eq!(shader.storage_buffers().len(), 4);
+        validate(shader.source());
+
+        let (tokens, slots) = registers(fixture!("indexed_textures.cs")).unwrap();
+        assert_eq!(slots.location(Cbv, 0), (3, 0));
+        assert_eq!(slots.location(Sampler, 1), (1, 13));
+        let shader = ComputeShader::parse(&tokens).unwrap();
+        assert_eq!(shader.sample_pairs().len(), 4);
+        validate(shader.source());
+    }
+
+    #[test]
     fn malformed_branch_targets_and_phi_inputs_do_not_reach_the_linker() {
         use crate::shaders::dxbc::container::Parts;
         let parts = Parts::parse(fixture!("branch.cs")).unwrap();

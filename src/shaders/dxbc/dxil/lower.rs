@@ -8,7 +8,7 @@ use super::{
     bitcode::Record,
     declarations::{self, Signatures},
     metadata::Metadata,
-    values::Values,
+    values::{HandleIndex, Values},
 };
 use crate::shaders::dxbc::{ComponentType, Input, container::Parts};
 
@@ -49,9 +49,18 @@ impl Body {
         Ok(self.temps - 1)
     }
     fn instruction(&mut self, op: u32, operands: &[u32], args: &[Value]) -> Result<()> {
+        self.emit(op, args, |code| code.extend_from_slice(operands))
+    }
+
+    fn emit(
+        &mut self,
+        op: u32,
+        args: &[Value],
+        operands: impl FnOnce(&mut Vec<u32>),
+    ) -> Result<()> {
         let pos = self.code.len();
         self.code.push(op);
-        self.code.extend_from_slice(operands);
+        operands(&mut self.code);
         for arg in args {
             arg.source(&mut self.code, self.at)?
         }
@@ -89,6 +98,32 @@ impl Body {
         Ok(Some(id))
     }
 
+    fn handle_index(&mut self, id: u32, index: Value, nonuniform: bool) -> Result<HandleIndex> {
+        let (temp, lane) = match index {
+            Value::Constant(register, false) => return Ok(HandleIndex::Fixed { id, register }),
+            Value::Scalar {
+                file: 0,
+                index,
+                lane,
+                float: false,
+            } => (index, lane),
+            // The SM5.1 relative index operand must refer to a temporary,
+            // including direct uses of thread IDs or input attributes.
+            Value::Scalar { float: false, .. } => {
+                let temp = self.temp()?;
+                self.instruction(54, &[0x0010_0012, temp], &[index])?;
+                (temp, 0)
+            }
+            _ => return Err(invalid(self.at)),
+        };
+        Ok(HandleIndex::Relative {
+            id,
+            temp,
+            lane,
+            nonuniform,
+        })
+    }
+
     fn call(&mut self, name: &str, args: &[Value]) -> Result<Option<Value>> {
         use Value::*;
         let at = self.at;
@@ -121,29 +156,22 @@ impl Body {
                 self.instruction(54, &[0x0010_2002 | (16 << lane), index], &[value])?;
                 return Ok(None);
             }
-            (57, "createHandle", &[class, id, index, Constant(0, false)]) => Handle {
+            (57, "createHandle", &[class, id, index, Constant(flag @ 0..=1, false)]) => Handle {
                 class: class.number(at)?,
-                id: id.number(at)?,
-                index: index.number(at)?,
+                index: self.handle_index(id.number(at)?, index, flag != 0)?,
             },
             (
                 59,
                 "cbufferLoadLegacy.f32" | "cbufferLoadLegacy.i32",
-                &[
-                    Handle {
-                        class: 2,
-                        id,
-                        index,
-                    },
-                    row,
-                ],
+                &[Handle { class: 2, index }, row],
             ) => {
                 let dst = self.temp()?;
-                self.instruction(
-                    54,
-                    &[0x0010_00f2, dst, 0x0030_8e46, id, index, row.number(at)?],
-                    &[],
-                )?;
+                let row = row.number(at)?;
+                self.emit(54, &[], |out| {
+                    out.extend([0x0010_00f2, dst]);
+                    index.emit(out, 0x0030_8e46);
+                    out.push(row);
+                })?;
                 Vector {
                     status: None,
                     index: dst,
@@ -156,16 +184,8 @@ impl Body {
                 60 | 62,
                 "sample.f32" | "sampleLevel.f32",
                 &[
-                    Handle {
-                        class: 0,
-                        id,
-                        index,
-                    },
-                    Handle {
-                        class: 3,
-                        id: sid,
-                        index: s,
-                    },
+                    Handle { class: 0, index },
+                    Handle { class: 3, index: s },
                     u,
                     v,
                     Undef,
@@ -191,7 +211,9 @@ impl Body {
                 let dst = self.temp()?;
                 let mut operands = vec![0x0010_00f2, dst];
                 let status = self.feedback(&mut operands, feedback)?;
-                operands.extend([0x0010_0046, uv, 0x0020_7e46, id, index, 0x0020_6000, sid, s]);
+                operands.extend([0x0010_0046, uv]);
+                index.emit(&mut operands, 0x0020_7e46);
+                s.emit(&mut operands, 0x0020_6000);
                 self.instruction(opcode, &operands, level)?;
                 Vector {
                     status,
@@ -209,7 +231,6 @@ impl Body {
                 &[
                     Handle {
                         class: class @ (0 | 1),
-                        id,
                         index,
                     },
                     mip,
@@ -231,7 +252,8 @@ impl Body {
                 let dst = self.temp()?;
                 let mut operands = vec![0x0010_00f2, dst];
                 let status = self.feedback(&mut operands, self.reads_status)?;
-                operands.extend([0x0010_0e46, coords, reg, id, index]);
+                operands.extend([0x0010_0e46, coords]);
+                index.emit(&mut operands, reg);
                 let opcode = if status.is_none() {
                     op
                 } else if class == 0 {
@@ -251,11 +273,7 @@ impl Body {
                 67,
                 "textureStore.i32" | "textureStore.f32",
                 &[
-                    Handle {
-                        class: 1,
-                        id,
-                        index,
-                    },
+                    Handle { class: 1, index },
                     x,
                     y,
                     Undef,
@@ -268,39 +286,20 @@ impl Body {
             ) => {
                 let coords = self.vector(&[x, y], false)?;
                 let color = self.vector(&[r, g, b, a], name.ends_with("f32"))?;
-                self.instruction(
-                    164,
-                    &[
-                        0x0021_e0f2,
-                        id,
-                        index,
-                        0x0010_0046,
-                        coords,
-                        0x0010_0e46,
-                        color,
-                    ],
-                    &[],
-                )?;
+                self.emit(164, &[], |out| {
+                    index.emit(out, 0x0021_e0f2);
+                    out.extend([0x0010_0046, coords, 0x0010_0e46, color]);
+                })?;
                 return Ok(None);
             }
-            (
-                70,
-                "bufferUpdateCounter",
-                &[
-                    Handle {
-                        class: 1,
-                        id,
-                        index,
-                    },
-                    Constant(inc, false),
-                ],
-            ) if matches!(inc, 1 | 255) => {
+            (70, "bufferUpdateCounter", &[Handle { class: 1, index }, Constant(inc, false)])
+                if matches!(inc, 1 | 255) =>
+            {
                 let dst = self.temp()?;
-                self.instruction(
-                    if inc == 1 { 178 } else { 179 },
-                    &[0x0010_0012, dst, 0x0021_e000, id, index],
-                    &[],
-                )?;
+                self.emit(if inc == 1 { 178 } else { 179 }, &[], |out| {
+                    out.extend([0x0010_0012, dst]);
+                    index.emit(out, 0x0021_e000);
+                })?;
                 Scalar {
                     file: 0,
                     index: dst,
@@ -314,7 +313,6 @@ impl Body {
                 &[
                     Handle {
                         class: class @ (0 | 1),
-                        id,
                         index,
                     },
                     address,
@@ -336,11 +334,10 @@ impl Body {
                     }
                     _ => return Err(bad()),
                 };
-                operands.extend([
+                index.emit(
+                    &mut operands,
                     if class == 0 { 0x0020_7006 } else { 0x0021_e006 },
-                    id,
-                    index,
-                ]);
+                );
                 self.instruction(
                     if status.is_some() {
                         226 + (op - 165) / 2
@@ -361,11 +358,7 @@ impl Body {
                 69,
                 "bufferStore.i32" | "bufferStore.f32",
                 &[
-                    Handle {
-                        class: 1,
-                        id,
-                        index,
-                    },
+                    Handle { class: 1, index },
                     address,
                     byte,
                     value,
@@ -378,28 +371,15 @@ impl Body {
                 if value.float(at)? != name.ends_with("f32") || address.float(at)? {
                     return Err(bad());
                 }
-                let resource = [0x0021_e012, id, index];
+                let resource = |out: &mut Vec<u32>| index.emit(out, 0x0021_e012);
                 match byte {
-                    Undef => self.instruction(166, &resource, &[address, value])?,
-                    _ if !byte.float(at)? => {
-                        self.instruction(168, &resource, &[address, byte, value])?
-                    }
+                    Undef => self.emit(166, &[address, value], resource)?,
+                    _ if !byte.float(at)? => self.emit(168, &[address, byte, value], resource)?,
                     _ => return Err(bad()),
                 }
                 return Ok(None);
             }
-            (
-                78 | 79,
-                _,
-                [
-                    Handle {
-                        class: 1,
-                        id,
-                        index,
-                    },
-                    rest @ ..,
-                ],
-            ) => {
+            (78 | 79, _, [Handle { class: 1, index }, rest @ ..]) => {
                 let (token, coords, data) = match (op, name, rest) {
                     (78, "atomicBinOp.i32", [kind, x, y, z, value]) => {
                         let token = [180, 181, 182, 183, 187, 186, 189, 188, 184]
@@ -425,19 +405,11 @@ impl Body {
                 };
                 let address = self.vector(&coords[..lanes], false)?;
                 let dst = self.temp()?;
-                self.instruction(
-                    token,
-                    &[
-                        0x0010_0012,
-                        dst,
-                        0x0021_e000,
-                        *id,
-                        *index,
-                        0x0010_0e46,
-                        address,
-                    ],
-                    data,
-                )?;
+                self.emit(token, data, |out| {
+                    out.extend([0x0010_0012, dst]);
+                    index.emit(out, 0x0021_e000);
+                    out.extend([0x0010_0e46, address]);
+                })?;
                 Self::result(dst, false)
             }
             (80, "barrier", &[mode]) => {

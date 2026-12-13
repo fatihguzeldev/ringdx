@@ -1288,6 +1288,27 @@ impl SamplerBinding {
         desc
     }
 
+    /// Address and filter bits consumed by the addressed sampling helpers.
+    /// Static shader specialization and GPU-indexed records share this layout.
+    pub(crate) fn addressed_modes(self) -> u32 {
+        let desc = self.desc();
+        let mut modes = 0;
+        for (axis, address) in [desc.u, desc.v, desc.w].into_iter().enumerate() {
+            let value = if self.mirror_once[axis] {
+                5
+            } else {
+                address as u32 + 1
+            };
+            modes |= value << (axis * 3);
+        }
+        for (filter, mode) in [desc.min, desc.mag, desc.mip].into_iter().enumerate() {
+            modes |= u32::from(mode == Filter::Linear) << (filter + 9);
+        }
+        modes
+            | (u32::from(self.max_anisotropy.unwrap_or(1)) << 12)
+            | ((self.reduction as u32) << 17)
+    }
+
     pub fn max_anisotropy(self) -> Option<u8> {
         self.max_anisotropy
     }

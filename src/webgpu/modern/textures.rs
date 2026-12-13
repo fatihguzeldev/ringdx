@@ -200,19 +200,7 @@ impl SamplerSettings {
                     if atlas || custom_addressing {
                         program.modes = 1 << 31;
                     }
-                    for (axis, mirror) in mirror.into_iter().enumerate() {
-                        let address = if mirror {
-                            5
-                        } else {
-                            addresses[axis] as u32 + 1
-                        };
-                        program.modes |= address << (axis * 3);
-                    }
-                    for (filter, mode) in [desc.min, desc.mag, desc.mip].into_iter().enumerate() {
-                        program.modes |= u32::from(mode == Filter::Linear) << (filter + 9);
-                    }
-                    program.modes |= u32::from(state.max_anisotropy().unwrap_or(1)) << 12;
-                    program.modes |= (state.reduction() as u32) << 17;
+                    program.modes |= state.addressed_modes();
                     program.min = desc.lod_min.to_bits();
                     program.max = desc.lod_max.to_bits();
                     program.comparison = state.comparison().map_or(0, |op| op as u32 + 1);

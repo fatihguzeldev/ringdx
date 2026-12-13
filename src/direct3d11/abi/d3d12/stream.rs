@@ -122,9 +122,45 @@ impl<'a> Stream<'a> {
             }
             desc[depth..depth + 52].copy_from_slice(&state[..52]);
         }
-        if self.0[22].is_some_and(|d| word(d, 0) != 0 || word(d, 2 * width) != 0)
-            || self.0[26..].iter().any(Option::is_some)
-        {
+        if let Some(state) = self.0[26] {
+            // DESC2 puts each stencil mask pair after its face operations.
+            // The current pipeline has one shared pair and no depth bounds.
+            if word(state, 56) != 0 || word(state, 12) != 0 && state[32..34] != state[52..54] {
+                return Err(Error::UNSUPPORTED);
+            }
+            let out = &mut desc[depth..depth + 52];
+            out[..16].copy_from_slice(&state[..16]);
+            out[16..18].copy_from_slice(&state[32..34]);
+            out[20..36].copy_from_slice(&state[16..32]);
+            out[36..52].copy_from_slice(&state[36..52]);
+        }
+        if let Some(state) = self.0[27].or(self.0[28]) {
+            let bias = f32::from_bits(word(state, 12));
+            if !bias.is_finite() {
+                return Err(Error::INVALID_ARGUMENT);
+            }
+            if f64::from(bias as i32) != f64::from(bias) {
+                return Err(Error::UNSUPPORTED);
+            }
+            let out = &mut desc[raster..raster + 44];
+            if self.0[28].is_some() {
+                // DESC2 replaces the two BOOLs with a single line mode.
+                let line = word(state, 28);
+                match line {
+                    0..=2 => {}
+                    3 => return Err(Error::UNSUPPORTED), // quadrilateral narrow
+                    _ => return Err(Error::INVALID_ARGUMENT),
+                }
+                out[..28].copy_from_slice(&state[..28]);
+                put(out, 28, (line == 2) as u32);
+                put(out, 32, (line == 1) as u32);
+                out[36..].copy_from_slice(&state[32..]);
+            } else {
+                out.copy_from_slice(state);
+            }
+            put(out, 12, bias as i32 as u32);
+        }
+        if self.0[22].is_some_and(|d| word(d, 0) != 0 || word(d, 2 * width) != 0) {
             return Err(Error::UNSUPPORTED);
         }
         Ok(desc)
@@ -166,5 +202,53 @@ impl Process {
             [false, false, true] => Err(Error::UNSUPPORTED),
             _ => Err(Error::INVALID_ARGUMENT),
         }
+    }
+}
+
+#[test]
+fn newer_subobjects_project_only_lossless_states() {
+    let bytes = |words: &[u32]| {
+        words
+            .iter()
+            .flat_map(|w| w.to_le_bytes())
+            .collect::<Vec<_>>()
+    };
+    for width in [4, 8] {
+        let layout = graphics::Layout::new(width);
+        let mut ds = [1, 1, 2, 1, 2, 3, 4, 5, 0x12ab, 6, 7, 8, 1, 0x12ab, 0];
+        let mut rs = [3, 3, 0, (-5f32).to_bits(), 0, 0, 1, 2, 4, 1];
+        let project = |ds: &[u32], rs: &[u32]| {
+            let (ds, rs) = (bytes(ds), bytes(rs));
+            let mut stream = Stream::default();
+            stream.0[26] = Some(&ds);
+            stream.0[28] = Some(&rs);
+            stream.graphics(width)
+        };
+        let desc = project(&ds, &rs).unwrap();
+        assert_eq!(
+            &desc[layout.depth..layout.depth + 52],
+            bytes(&[1, 1, 2, 1, 0x12ab, 2, 3, 4, 5, 6, 7, 8, 1])
+        );
+        assert_eq!(
+            &desc[layout.raster..layout.raster + 44],
+            bytes(&[3, 3, 0, -5i32 as u32, 0, 0, 1, 1, 0, 4, 1])
+        );
+        for (bias, error) in [
+            (f32::NAN, Error::INVALID_ARGUMENT),
+            (0.5, Error::UNSUPPORTED),
+            (2147483648., Error::UNSUPPORTED),
+        ] {
+            rs[3] = bias.to_bits();
+            assert_eq!(project(&ds, &rs), Err(error));
+        }
+        rs[3] = 0;
+        rs[7] = 3;
+        assert_eq!(project(&ds, &rs), Err(Error::UNSUPPORTED));
+        rs[7] = 1;
+        ds[14] = 1;
+        assert_eq!(project(&ds, &rs), Err(Error::UNSUPPORTED));
+        ds[14] = 0;
+        ds[13] = 0;
+        assert_eq!(project(&ds, &rs), Err(Error::UNSUPPORTED));
     }
 }

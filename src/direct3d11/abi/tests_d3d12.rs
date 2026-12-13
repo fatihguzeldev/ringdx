@@ -759,6 +759,7 @@ fn guest_graphics_pipeline_routes_native_layout_rtv_constants_and_indexed_draws(
             h.store(2560, &root.to_le_bytes()[..w]);
             let pso = if streamed {
                 let extended = stream::device2(&mut h, &mut process, &mut gpu, device);
+                let raster = [3, 3, 0, (-2f32).to_bits() as u64, 0, 0, 1, 0, 0, 0, 0];
                 let stream = stream::store(
                     &mut h,
                     &[
@@ -768,7 +769,16 @@ fn guest_graphics_pipeline_routes_native_layout_rtv_constants_and_indexed_draws(
                         (1, &[vs_ptr, vs.len() as u64]),
                         (12, &[inputs, 2]),
                         (15, &[28, 0, 0, 0, 0, 0, 0, 0, 1]),
-                        (21, &[0; 14]),
+                        if kind == 1 {
+                            (21, &[0; 14])
+                        } else {
+                            (26, &[0; 15])
+                        },
+                        if kind == 1 {
+                            (27, &raster)
+                        } else {
+                            (28, &raster[..10])
+                        },
                         (6, &[0, 0]),
                     ],
                 );

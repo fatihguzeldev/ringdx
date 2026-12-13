@@ -6,7 +6,7 @@ async fn verify_large_texture_srvs(renderer: &mut Renderer) -> Result<(), JsValu
     const SLOTS: u32 = 1_000_000;
     const SHADER: &[u8] = include_bytes!("../support/dxil/large_textures.cs.dxil");
     const SAMPLE: &[u8] = include_bytes!("../support/dxil/sampled_textures.cs.dxil");
-    const BYTES: u32 = 96 + 5 * 24;
+    const BYTES: u32 = 96 + 9 * 24;
     let before = renderer.statistics().readbacks;
     let mut h = mapped_guest::Guest::new(&[], BYTES as usize);
     let mut p = Process::new(Factory::new(vec![AdapterDesc::new(53)]).map_err(js)?);
@@ -67,7 +67,15 @@ async fn verify_large_texture_srvs(renderer: &mut Renderer) -> Result<(), JsValu
     h.host.memory[1376..1376 + gather.len()].copy_from_slice(&gather);
     h.host.memory[288..296].copy_from_slice(&(gather.len() as u64).to_le_bytes());
     let gather = create!(PipelineState12, 10, 256);
-    let mut shapes = [(2, 2, 1, 1, 0), (4, 6, 4, 1, 0), (6, 9, 1, 6, 0)];
+    let mut shapes = [
+        (2, 2, 1, 1, 0),
+        (4, 6, 4, 1, 0),
+        (6, 9, 1, 6, 0),
+        (7, 3, 1, 2, 0),
+        (8, 5, 1, 2, 0),
+        (9, 7, 4, 2, 0),
+        (10, 10, 1, 12, 0),
+    ];
     for (shape, _, _, _, pso) in &mut shapes {
         let (_, pixel) = modern_shader_bytes::graphics_indexed_textures(*shape);
         h.host.memory[1376..1376 + pixel.len()].copy_from_slice(&pixel);
@@ -211,7 +219,7 @@ async fn verify_large_texture_srvs(renderer: &mut Renderer) -> Result<(), JsValu
         h.host
             .words(744, &[28, dimension, 0x1688, 0, 0, 1, 0, 0, 0]);
         call!(dev, 18, &[0, 744, start + step]);
-        let kind = if shape == 2 { 2 } else { 3 };
+        let kind = if matches!(shape, 2 | 7) { 2 } else { 3 };
         h.host.words(
             416,
             &[
@@ -233,7 +241,22 @@ async fn verify_large_texture_srvs(renderer: &mut Renderer) -> Result<(), JsValu
         );
         for (red, slots) in [(0.25f32, &[0u64, 128, 9][..]), (0.5, &[127, 2][..])] {
             let image = create!(Resource12, 27, 384, 0, 416, 4, 0);
-            call!(dev, 20, &[image, 0, rtv]);
+            let target_view = if shape >= 7 {
+                // The first SRV has one logical slice and its neighbor two.
+                // Clear only the last visible slice, or the last cube's +X face.
+                let count = if red == 0.25 { 1 } else { 2 };
+                let layer = (count - 1) * (layers / 2);
+                let (srv, target) = match shape {
+                    9 => ([0, count, 0, 0], [28, 7, layer, 1, 0, 0]),
+                    _ => ([0, 1, 0, count], [28, dimension.min(5), 0, layer, 1, 0]),
+                };
+                h.host.words(760, &srv);
+                h.host.words(784, &target);
+                784
+            } else {
+                0
+            };
+            call!(dev, 20, &[image, target_view, rtv]);
             h.host.words(608, &[red.to_bits(), 0, 0, 0]);
             call!(list, 48, &[rtv, 608, 0, 0]);
             h.host.memory[520..528].copy_from_slice(&image.to_le_bytes());
@@ -315,9 +338,17 @@ async fn verify_large_texture_srvs(renderer: &mut Renderer) -> Result<(), JsValu
             )));
         }
     }
-    for (kind, pixels) in ["1D", "2DMS", "Cube"]
-        .into_iter()
-        .zip(h.bytes()[144..].chunks_exact(24))
+    for ((kind, array), pixels) in [
+        ("1D", false),
+        ("2DMS", false),
+        ("Cube", false),
+        ("1DArray", true),
+        ("2DArray", true),
+        ("2DMSArray", true),
+        ("CubeArray", true),
+    ]
+    .into_iter()
+    .zip(h.bytes()[144..].chunks_exact(24))
     {
         for (lane, (pixel, red)) in pixels
             .chunks_exact(4)
@@ -325,7 +356,15 @@ async fn verify_large_texture_srvs(renderer: &mut Renderer) -> Result<(), JsValu
             .enumerate()
         {
             let present = if red == 0 { 0 } else { 255 };
-            if pixel != [red, present, 0, present] {
+            let slices = if array { red } else { 0 };
+            // Load(slice=1) must miss the one-slice view. SampleLevel(cube=5)
+            // must clamp to the last cube inside each SRV.
+            let load = if array && red == 64 && kind != "CubeArray" {
+                0
+            } else {
+                red
+            };
+            if pixel != [load, present, slices, present] {
                 return Err(js(format!("Indexed {kind} lane {lane} returned {pixel:?}")));
             }
         }

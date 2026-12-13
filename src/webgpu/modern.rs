@@ -1004,35 +1004,36 @@ impl Renderer {
             return Ok(());
         }
         let window = u64::from(span.records) * u64::from(span.stride);
-        let binding_size = if span.source.tiled_resource().is_some() {
-            window
-        } else {
-            u64::from(span.source.size())
-        };
-        let backing = |v: &BufferMemory| v.view_source().map_or(v, |(source, _)| source).id();
-        let writes_records = draw.pixel_uavs.iter().flatten().any(|view| {
-            std::iter::once(&view.buffer)
-                .chain(&view.counter)
-                .any(|buffer| {
-                    let id = backing(buffer);
-                    id == backing(span.source) || id == backing(span.count)
-                })
-        });
         if draw.geometry.is_some_and(|g| g.captures_stream_output())
             || (!draw.pipeline_statistics.is_empty()
                 && (draw.geometry.is_some() || draw.tessellation.is_some()))
             || super::software::requires_primitive_order(draw)
-            // Counted raster reads records in place. A writable view may
-            // share the same physical WebGPU allocation via a placed heap.
-            || writes_records
             || !self.can_inline_counted(draw)
-            || binding_size.next_multiple_of(4) > self.limits.max_storage_buffer_binding_size
+            || window > self.limits.max_storage_buffer_binding_size
         {
             return Err(RenderError::Unsupported);
         }
         self.flush()?;
-        let (source, offset) =
-            self.indirect_binding(span.source, u64::from(span.offset), window)?;
+        // Count is copied into the control page before dispatch. Records
+        // stay bound during raster, so isolate just their byte range if
+        // a placed UAV shares the allocation or the heap is too large.
+        let backing = |v: &BufferMemory| v.view_source().map_or(v, |(source, _)| source).id();
+        let id = backing(span.source);
+        let isolate = u64::from(span.source.size()).next_multiple_of(4)
+            > self.limits.max_storage_buffer_binding_size
+            || draw.pixel_uavs.iter().flatten().any(|view| {
+                std::iter::once(&view.buffer)
+                    .chain(&view.counter)
+                    .any(|v| backing(v) == id)
+            });
+        let (source, offset) = if isolate && span.source.tiled_resource().is_none() {
+            // The bounds check above proves the window fits a u32-sized allocation.
+            let scratch = BufferMemory::zeroed(window as u32);
+            self.copy_buffer_memory(span.source, span.offset, &scratch, 0, window as u32, None)?;
+            (self.realize_buffer_memory(&scratch)?, 0)
+        } else {
+            self.indirect_binding(span.source, u64::from(span.offset), window)?
+        };
         let (count, count_offset) =
             self.indirect_binding(span.count, u64::from(span.count_offset), 4)?;
         let kind = InlinePacketKind::Counted {

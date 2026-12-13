@@ -161,6 +161,7 @@ pub async fn run(renderer: &mut Renderer) -> Result<(), JsValue> {
         (false, RasterPath::Dxbc),
         (true, RasterPath::Dxbc),
         (true, RasterPath::Dxil),
+        (false, RasterPath::PlacedUav),
         (false, RasterPath::Geometry),
         (true, RasterPath::Geometry),
         (false, RasterPath::Tessellation),
@@ -170,11 +171,29 @@ pub async fn run(renderer: &mut Renderer) -> Result<(), JsValue> {
         let pixels = raster(renderer, &device, indexed, path)
             .await
             .map_err(stage("raster"))?;
+        if matches!(path, RasterPath::PlacedUav) {
+            let expected = [
+                1f32.to_bits(),
+                1f32.to_bits(),
+                1f32.to_bits(),
+                1f32.to_bits(),
+                0,
+                0,
+                0,
+                0,
+            ];
+            if pixels != bytemuck::cast_slice::<u32, u8>(&expected)
+                || renderer.statistics().readbacks != before + 1
+            {
+                return Err(js(format!("counted placed UAV pixels {pixels:?}")));
+            }
+            continue;
+        }
         let expected = |i: usize| {
             if i % 8 < 4 {
                 match path {
                     RasterPath::Dxbc => [0, 255, 0, 255],
-                    RasterPath::Dxil => [128, 64, 255, 255],
+                    RasterPath::Dxil | RasterPath::PlacedUav => [128, 64, 255, 255],
                     RasterPath::Geometry => [128, 64, 64, 255],
                     RasterPath::Tessellation => [64, 64, 128, 255],
                 }
@@ -751,6 +770,7 @@ async fn verify_pixel_waves(
 enum RasterPath {
     Dxbc,
     Dxil,
+    PlacedUav,
     Geometry,
     Tessellation,
 }
@@ -796,13 +816,29 @@ async fn raster(
             0u32, 3, 1, 0, bias, 0, 0, 1, 6, bias, 0, 3, 1, 3, bias, 0, 3, 1, 6, bias, 0,
         ]),
     )?;
-    let args = device.create_buffer(HeapType::Default, 84, S::COMMON)?;
+    // The argument records start four bytes into a placed sibling of the
+    // writable pixel range. Count and data are produced on the same list.
+    let (args, placed) = if matches!(path, RasterPath::PlacedUav) {
+        let heap = device.create_buffer_heap(HeapType::Default, 2 * 65536)?;
+        let output = device.create_placed_buffer(&heap, 0, 32, S::UNORDERED_ACCESS)?;
+        let args = device.create_placed_buffer(&heap, 65536, 84, S::COMMON)?;
+        let result = device.create_buffer(HeapType::Readback, 32, S::COPY_DEST)?;
+        (args, Some((output, result)))
+    } else {
+        (
+            device.create_buffer(HeapType::Default, 84, S::COMMON)?,
+            None,
+        )
+    };
     let pipeline = if dxil {
         let mut shaders = d3d12::ShaderSet {
             vertex: include_bytes!("../support/dxil/passthrough.vs.dxil"),
             pixel: include_bytes!("../support/dxil/tint.ps.dxil"),
             ..Default::default()
         };
+        if placed.is_some() {
+            shaders.pixel = include_bytes!("../support/dxil/mesh_write.ps.dxil");
+        }
         let topology = if matches!(path, RasterPath::Tessellation) {
             shaders.hull = include_bytes!("../support/dxil/triangle.hs.dxil");
             shaders.domain = include_bytes!("../support/dxil/triangle.ds.dxil");
@@ -861,7 +897,13 @@ async fn raster(
     list.clear_render_target(&target, [0., 0., 0., 1.]);
     list.set_render_target(&target);
     list.set_vertex_buffer(&triangle, 0, stride);
-    list.set_graphics_pipeline(&pipeline);
+    if let Some((output, _)) = &placed {
+        let table = pipeline.create_table()?;
+        table.pixel().write_uav(0, Some((output, 0..32)))?;
+        list.set_graphics_table(&table);
+    } else {
+        list.set_graphics_pipeline(&pipeline);
+    }
     let operation = if indexed {
         let indices = device.create_buffer(HeapType::Upload, 20, S::GENERIC_READ)?;
         indices.write(0, bytemuck::cast_slice(&[1u16, 2, 3, 4, 5, 6, 7, 8, 9, 0]))?;
@@ -872,11 +914,23 @@ async fn raster(
     };
     let signature = device.create_command_signature(operation, 20, 0)?;
     list.execute_indirect(&signature, 4, &args, 4, Some((&args, 0)));
+    if let Some((output, result)) = &placed {
+        list.transition_buffer(
+            output,
+            S::UNORDERED_ACCESS,
+            S::COPY_SOURCE,
+            Transition::Full,
+        );
+        list.copy_buffer_region(result, 0, output, 0, 32);
+    }
     list.transition_texture(&target, S::RENDER_TARGET, S::COPY_SOURCE, Transition::Full);
     list.close()?;
     let queue = device.create_command_queue(QueueType::Direct, 0, 0)?;
     queue.execute_command_lists(&[&list])?;
     device.submit(renderer)?;
+    if let Some((_, result)) = placed {
+        return Ok(result.readback(renderer, 0, 32).await?.to_vec());
+    }
     target.read_pixels(renderer).await
 }
 

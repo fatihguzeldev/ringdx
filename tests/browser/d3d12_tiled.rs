@@ -11,7 +11,8 @@ async fn verify_tiles(renderer: &mut Renderer, device: &d3d12::Device) -> Result
             ]
         || words[17..20] != [0xff444444, 0x00222222, 0x00222222]
         || words[20..26] != [0, 12, 0, 99, 12, u32::MAX]
-        || words[26..] != [1, 42]
+        || words[26..28] != [1, 42]
+        || words[28..] != [0.375f32.to_bits(), 0.375f32.to_bits()]
         || renderer.statistics().readbacks != before + 1
     {
         return Err(js(format!("D3D12 reserved mappings {words:x?}")));
@@ -19,7 +20,7 @@ async fn verify_tiles(renderer: &mut Renderer, device: &d3d12::Device) -> Result
     Ok(())
 }
 
-async fn tile_words(renderer: &mut Renderer, device: &d3d12::Device) -> d3d12::Result<[u32; 28]> {
+async fn tile_words(renderer: &mut Renderer, device: &d3d12::Device) -> d3d12::Result<[u32; 30]> {
     use d3d12::{Reserved, TileHeap};
     use ringdx::graphics::tiled::{
         TILE_BYTES as PAGE, TileCoordinate, TileRange, TileRangeKind, TileRegion,
@@ -40,7 +41,7 @@ async fn tile_words(renderer: &mut Renderer, device: &d3d12::Device) -> d3d12::R
     upload.write(768, bytemuck::cast_slice(&[11u32, 13]))?;
     upload.write(63 * 512, &[0x44; 1024])?;
     let atomics = 6 * PAGE + 3588;
-    let length = atomics + 32;
+    let length = 8 * PAGE;
     let readback = device.create_buffer(HeapType::Readback, length, S::COPY_DEST)?;
     let allocator = device.create_command_allocator(QueueType::Direct)?;
     let mut write = device.create_command_list(0, &allocator)?;
@@ -193,12 +194,55 @@ async fn tile_words(renderer: &mut Renderer, device: &d3d12::Device) -> d3d12::R
     null.close()?;
     queue.execute_command_lists(&[&null])?;
     check_tile_atomics(&queue, &allocator, &readback, atomics)?;
-    drop((heap, image_heap));
+    // Rebind the depth tile after the clear. The alias must see the
+    // physical depth contents and the same custom sample pattern.
+    let depth_heap = d3d12::TextureHeap::new(device, PAGE.into(), PAGE.into(), 0x84)?;
+    let depth =
+        |state| device.create_reserved_texture_2d([128, 128], PixelFormat::Z32Float, 2, state);
+    let first = depth(S::DEPTH_WRITE)?;
+    let alias = depth(S::DEPTH_WRITE)?;
+    queue.update_tile_mappings(
+        Reserved::Texture(&first),
+        &[(start, span(1))],
+        Some(TileHeap::Textures(&depth_heap)),
+        vec![TileRange {
+            count: 1,
+            kind: TileRangeKind::Sequential { first_tile: 0 },
+        }],
+    )?;
+    let mut clear = device.create_command_list(0, &allocator)?;
+    clear.set_sample_positions(1, 1, &[[2, -3]]);
+    clear.clear_depth_stencil(&first, Some(0.375), None);
+    clear.close()?;
+    queue.execute_command_lists(&[&clear])?;
+    queue.copy_tile_mappings(
+        Reserved::Texture(&alias),
+        start,
+        Reserved::Texture(&first),
+        start,
+        span(1),
+    )?;
+    let mut read_depth = device.create_command_list(0, &allocator)?;
+    read_depth.set_sample_positions(1, 1, &[[2, -3]]);
+    read_depth.transition_texture(&alias, S::DEPTH_WRITE, S::COPY_SOURCE, Transition::Full);
+    read_depth.copy_tiles(
+        Reserved::Texture(&alias),
+        start,
+        span(1),
+        &readback,
+        u64::from(7 * PAGE),
+        false,
+    );
+    read_depth.close()?;
+    queue.execute_command_lists(&[&read_depth])?;
+    drop((heap, image_heap, depth_heap));
     device.submit(renderer)?;
     let bytes = readback.readback(renderer, 0, length).await?;
     Ok(std::array::from_fn(|i| {
         let at = if i < 7 {
             i * PAGE as usize
+        } else if i >= 28 {
+            (7 * PAGE) as usize + (i - 28) * (PAGE - 4) as usize
         } else if i >= 20 {
             atomics as usize + 4 * (i - 20)
         } else {

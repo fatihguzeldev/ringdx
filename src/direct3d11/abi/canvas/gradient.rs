@@ -13,13 +13,8 @@ impl Process {
     ) -> Result<u64> {
         let factory = target.device.factory()?.clone();
         let device = target.context.device();
-        if slot == 9 {
-            let gamma = match a.u32(2) {
-                0 => GradientGamma::Srgb,
-                1 => GradientGamma::Linear,
-                _ => return Err(Error::INVALID_ARGUMENT),
-            };
-            let extend = match a.u32(3) {
+        if matches!(slot, 9 | 64) {
+            let extend = match a.u32(if slot == 9 { 3 } else { 5 }) {
                 0 => GradientExtend::Clamp,
                 1 => GradientExtend::Wrap,
                 2 => GradientExtend::Mirror,
@@ -45,8 +40,38 @@ impl Process {
                     color: std::array::from_fn(|i| float(i + 1)),
                 });
             }
-            let stops = device.create_gradient_stops_with(&stops, gamma, extend)?;
-            return self.canvas_output(host, a[4], Canvas::Stops { factory, stops });
+            let (stops, out) = if slot == 9 {
+                let gamma = match a.u32(2) {
+                    0 => GradientGamma::Srgb,
+                    1 => GradientGamma::Linear,
+                    _ => return Err(Error::INVALID_ARGUMENT),
+                };
+                (
+                    device.create_gradient_stops_with(&stops, gamma, extend)?,
+                    a[4],
+                )
+            } else {
+                let space = |code| match code {
+                    1 => Ok(d2::ColorSpace::Srgb),
+                    2 => Ok(d2::ColorSpace::ScRgb),
+                    _ => Err(Error::INVALID_ARGUMENT),
+                };
+                let options = d2::GradientOptions {
+                    pre_interpolation: space(a.u32(2))?,
+                    post_interpolation: space(a.u32(3))?,
+                    buffer_precision: a.u32(4),
+                    interpolation: match a.u32(6) {
+                        0 => d2::GradientInterpolation::Straight,
+                        1 => d2::GradientInterpolation::Premultiplied,
+                        _ => return Err(Error::INVALID_ARGUMENT),
+                    },
+                };
+                (
+                    device.create_gradient_stops_with_options(&stops, options, extend)?,
+                    a[7],
+                )
+            };
+            return self.canvas_output(host, out, Canvas::Stops { factory, stops });
         }
         let value = self.canvas_value(host, a[2], I::D2dGradientStopCollection)?;
         let Canvas::Stops { stops, .. } = value.as_ref() else {
@@ -78,7 +103,7 @@ pub(super) fn stops_call(
 ) -> Result<u64> {
     match slot {
         4 => Ok(stops.stops().len() as u64),
-        5 => {
+        5 | 8 => {
             let count = a.u32(1) as usize;
             if count == 0 {
                 return Ok(0);
@@ -91,15 +116,24 @@ pub(super) fn stops_call(
             let mut data = Vec::new();
             data.try_reserve_exact(count)
                 .map_err(|_| Error::OUT_OF_MEMORY)?;
-            for stop in stops.stops().iter().take(count) {
+            let encode = |stop: GradientStop| {
                 let [r, g, b, a] = stop.color;
-                data.push([stop.position, r, g, b, a].map(f32::to_le_bytes));
+                [stop.position, r, g, b, a].map(f32::to_le_bytes)
+            };
+            if slot == 8 {
+                data.extend(stops.interpolation_stops().take(count).map(encode));
+            } else {
+                data.extend(stops.stops().iter().copied().take(count).map(encode));
             }
             data.resize(count, [[0; 4]; 5]);
             memory::bytes(host, a[0], data.as_flattened().as_flattened())
         }
         6 => Ok(stops.gamma() as u64),
         7 => Ok(stops.extend() as u64),
+        9 => Ok(stops.options().pre_interpolation as u64),
+        10 => Ok(stops.options().post_interpolation as u64),
+        11 => Ok(stops.options().buffer_precision.into()),
+        12 => Ok(stops.options().interpolation as u64),
         _ => Err(NOT_IMPLEMENTED),
     }
 }

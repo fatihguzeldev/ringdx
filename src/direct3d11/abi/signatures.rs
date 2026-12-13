@@ -106,6 +106,7 @@ impl Interface {
                 const { &[v(2), v(2), v(2), v(2), v(2), v(2), u(1), u(1), u(1), v(2)] }
             }
             Self::D2dSolidColorBrush => const { &[v(2), Signature::new(2, ReturnKind::Pointer)] },
+            Self::D2dGradientStopCollection1 => const { &[v(3), u(1), u(1), u(1), u(1)] },
             Self::D2dGradientStopCollection => const { &[u(1), v(3), u(1), u(1)] },
             Self::D2dLinearGradientBrush => {
                 const {

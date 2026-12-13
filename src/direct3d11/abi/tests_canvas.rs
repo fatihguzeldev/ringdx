@@ -3285,3 +3285,63 @@ fn path_geometry1_reports_transformed_global_segments_and_uses_float_registers()
         );
     }
 }
+
+#[test]
+fn gradient_stop_collection1_retains_the_supplied_color_space_and_straight_stops() {
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let (mut h, mut p, mut gpu, ctx, _) = drawable(width);
+        let out = h.base + 64;
+        macro_rules! call {
+            ($o:expr,$s:expr,$a:expr) => {
+                ready(p.invoke(&mut h, &mut gpu, $o, $s, $a))
+            };
+        }
+        let values = [0f32, 0.5, 0., 0., 1., 1., 0., 0., 1.5, 0.25].map(f32::to_le_bytes);
+        let data = h.store(224, values.as_flattened());
+        let raw = h.base + 352;
+        for args in [
+            [data, 2, 0, 1, 4, 0, 0, out],
+            [data, 2, 1, 3, 4, 0, 0, out],
+            [data, 2, 1, 1, 4, 0, 2, out],
+        ] {
+            assert_eq!(call!(ctx, 64, &args), Err(Error::INVALID_ARGUMENT));
+        }
+        assert_eq!(
+            call!(ctx, 64, &[data, 2, 2, 1, 5, 2, 1, out]),
+            Err(crate::direct2d::Error::UNSUPPORTED.into())
+        );
+        call!(ctx, 64, &[data, 2, 2, 1, 4, 2, 1, out]).unwrap();
+        let collection = memory::pointer(&h, out).unwrap();
+        for (slot, expected) in [(4, 2), (6, 0), (7, 2), (9, 2), (10, 1), (11, 4), (12, 1)] {
+            assert_eq!(call!(collection, slot, &[]), Ok(expected));
+        }
+        for slot in [5, 8] {
+            call!(collection, slot, &[raw, 3]).unwrap();
+            assert_eq!(
+                memory::read::<40>(&h, raw).unwrap().as_slice(),
+                values.as_flattened()
+            );
+            assert_eq!(memory::read::<20>(&h, raw + 40).unwrap(), [0; 20]);
+        }
+        let points = h.store(448, [0f32, 0., 4., 0.].map(f32::to_le_bytes).as_flattened());
+        call!(ctx, 10, &[points, 0, collection, out]).unwrap();
+        let brush = memory::pointer(&h, out).unwrap();
+        call!(brush, 12, &[out]).unwrap();
+        assert_eq!(
+            h.interface(memory::pointer(&h, out).unwrap()).unwrap().id,
+            h.interface(collection).unwrap().id
+        );
+        call!(ctx, 9, &[data, 2, 1, 0, out]).unwrap();
+        let old = memory::pointer(&h, out).unwrap();
+        let iid = h.store(480, &Interface::D2dGradientStopCollection1.iid());
+        call!(old, 0, &[iid, out]).unwrap();
+        let upgraded = memory::pointer(&h, out).unwrap();
+        for (slot, expected) in [(6, 1), (9, 2), (10, 1), (11, 1), (12, 0)] {
+            assert_eq!(call!(upgraded, slot, &[]), Ok(expected));
+        }
+        call!(old, 5, &[raw, 1]).unwrap();
+        assert_eq!(f32::from_le_bytes(memory::read(&h, raw + 4).unwrap()), 0.5);
+        call!(upgraded, 8, &[raw, 1]).unwrap();
+        assert!((f32::from_le_bytes(memory::read(&h, raw + 4).unwrap()) - 0.214041).abs() < 1e-5);
+    }
+}

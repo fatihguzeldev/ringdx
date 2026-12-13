@@ -198,7 +198,7 @@ impl Canvas {
             Self::Effect { .. } => I::D2dEffect,
             Self::Output { .. } => I::D2dImage,
             Self::Bitmap { .. } => I::D2dBitmap1,
-            Self::Stops { .. } => I::D2dGradientStopCollection,
+            Self::Stops { .. } => I::D2dGradientStopCollection1,
             Self::Brush { brush, .. } if brush.linear_gradient().is_some() => {
                 I::D2dLinearGradientBrush
             }

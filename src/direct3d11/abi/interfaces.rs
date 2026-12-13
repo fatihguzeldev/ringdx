@@ -124,6 +124,7 @@ interfaces! {
     D2dBitmapBrush1 = ("ID2D1BitmapBrush1",0x41343a53_e41a_49a2_91cd_21793bbb62e5,18,D2dBitmapBrush),
     D2dImageBrush = ("ID2D1ImageBrush", 0xfe9e984d_3f95_407c_b5db_cb94d4e8f87c,18,D2dBrush),
     D2dSolidColorBrush = ("ID2D1SolidColorBrush", 0x2cd906a9_12e2_11dc_9fed_001143a055f9, 10, D2dBrush),
+    D2dGradientStopCollection1 = ("ID2D1GradientStopCollection1", 0xae1572f4_5dd0_4777_998b_9279472ae63b, 13, D2dGradientStopCollection),
     D2dGradientStopCollection = ("ID2D1GradientStopCollection", 0x2cd906a7_12e2_11dc_9fed_001143a055f9, 8, D2dResource),
     D2dLinearGradientBrush = ("ID2D1LinearGradientBrush", 0x2cd906ab_12e2_11dc_9fed_001143a055f9, 13, D2dBrush),
     D2dRadialGradientBrush = ("ID2D1RadialGradientBrush", 0x2cd906ac_12e2_11dc_9fed_001143a055f9, 17, D2dBrush),

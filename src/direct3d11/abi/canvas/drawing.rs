@@ -739,7 +739,7 @@ impl Process {
                     },
                 );
             }
-            9..=11 => return self.create_gradient(host, target, slot, a),
+            9..=11 | 64 => return self.create_gradient(host, target, slot, a),
             12 => return self.create_compatible_target(host, target, a),
             13 => {
                 let size = (a[0] != 0).then(|| floats(host, a[0])).transpose()?;

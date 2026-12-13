@@ -3787,6 +3787,35 @@ pub fn compute_large_srv_array_status(input: ArrayInput, count: u32) -> Vec<u8> 
     indexed_buffer_reads(input, count, true)
 }
 
+// The first two output words sum all 129 distinct static raw SRV reads.
+// The last two retain the final pair so a wrong last slot is observable.
+#[allow(dead_code)]
+pub fn compute_fixed_srv_sum() -> Vec<u8> {
+    #[rustfmt::skip]
+    let mut code = vec![
+        0x0600_00a1, 0x0030_7000, 7, 17, 145, 5,
+        0x0700_009e, 0x0031_e000, 4, 0, 0, 16, 0,
+        0x0200_005f, 0x0002_0012,
+        0x0200_0068, 2,
+        0x0400_009b, 6, 1, 1,
+        0x0500_0036, 0x0010_0032, 0, 0x4001, 0,
+    ];
+    for register in 17..=145 {
+        #[rustfmt::skip]
+        code.extend([
+            0x0800_00a5, 0x0010_0032, 1, 0x4001, 0, 0x0020_7e46, 7, register,
+            0x0700_001e, 0x0010_0032, 0, 0x0010_0e46, 0, 0x0010_0e46, 1,
+        ]);
+    }
+    #[rustfmt::skip]
+    code.extend([
+        0x0500_0036, 0x0010_00c2, 0, 0x0010_0446, 1,
+        0x0900_00a8, 0x0021_e0f2, 4, 0, 0x0002_000a, 0x4001, 0, 0x0010_0e46, 0,
+        0x0100_003e,
+    ]);
+    shader(0x0005_0051, &[], &[], &code)
+}
+
 fn indexed_buffer_reads(input: ArrayInput, count: u32, feedback: bool) -> Vec<u8> {
     let high = if count == u32::MAX { count } else { 16 + count };
     let mut code = match input {

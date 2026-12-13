@@ -3,19 +3,26 @@
 async fn verify_large_srvs(renderer: &mut Renderer) -> Result<(), JsValue> {
     use modern_shader_bytes::ArrayInput::{Raw, Structured, Uint};
     use ringdx::direct3d11::abi::{Interface, Process};
-    for (input, format, multiple, raster) in [
-        (Structured, 0, false, false),
-        (Raw, 39, false, false),
-        (Raw, 39, true, false),
-        (Structured, 0, true, false),
-        (Raw, 39, true, true),
-        (Uint, 17, false, false),
-        (Uint, 17, true, false),
-        (Uint, 36, true, false),
-        (Uint, 50, true, false),
+    const OPEN: u32 = u32::MAX;
+    for (input, format, multiple, raster, n) in [
+        (Structured, 0, false, false, 1_000_000),
+        (Raw, 39, false, false, OPEN),
+        (Raw, 39, false, false, 129),
+        (Raw, 39, true, false, OPEN),
+        (Structured, 0, true, false, 1_000_000),
+        (Raw, 39, true, true, OPEN),
+        (Uint, 17, false, false, OPEN),
+        (Uint, 17, true, false, OPEN),
+        (Uint, 36, true, false, OPEN),
+        (Uint, 50, true, false, OPEN),
     ] {
         let before = renderer.statistics().readbacks;
-        let mut source = vec![11u32, 12, 21, 22, 31, 32, 41, 42];
+        let fixed = n == 129;
+        let mut source = if fixed {
+            (1..=n).flat_map(|x| [x, 3 * x]).collect()
+        } else {
+            vec![11u32, 12, 21, 22, 31, 32, 41, 42]
+        };
         // Keep the same eight-byte spacing. R8G8 starts two bytes into
         // the first word, so neither side of the view may include padding.
         let mapped = multiple && input != Raw;
@@ -70,11 +77,6 @@ async fn verify_large_srvs(renderer: &mut Renderer) -> Result<(), JsValue> {
                 continue;
             }
         }
-        let n = if input == Structured {
-            1_000_000
-        } else {
-            u32::MAX
-        };
         // RTS0 1.0 contains a table at t17,space5 and a root UAV at u0.
         h.host.words(
             128,
@@ -136,15 +138,17 @@ async fn verify_large_srvs(renderer: &mut Renderer) -> Result<(), JsValue> {
             h.host.memory[256..960].fill(0);
             pso
         } else {
-            let shader = if feedback {
+            let shader = if fixed {
+                modern_shader_bytes::compute_fixed_srv_sum()
+            } else if feedback {
                 modern_shader_bytes::compute_large_srv_array_status(input, n)
             } else {
                 modern_shader_bytes::compute_large_srv_array(input, n)
             };
-            h.host.memory[768..768 + shader.len()].copy_from_slice(&shader);
+            let shader_address = h.map_shader(&shader);
             h.host.memory[256..280].copy_from_slice(bytemuck::cast_slice::<u64, u8>(&[
                 root,
-                768,
+                shader_address,
                 shader.len() as u64,
             ]));
             create!(PipelineState12, 11, 256)
@@ -235,7 +239,11 @@ async fn verify_large_srvs(renderer: &mut Renderer) -> Result<(), JsValue> {
         call!(list, 26, &[1, 512]);
         call!(list, 15, &[result, 0, dst, 0, u64::from(dst_size)]);
         call!(list, 9, &[]);
-        let colors = [(0, 0), (127, 1), (128, 2), (999_998, 0), (999_999, 3)];
+        let colors = if fixed {
+            (0..n).map(|i| (u64::from(i), i)).collect()
+        } else {
+            vec![(0, 0), (127, 1), (128, 2), (999_998, 0), (999_999, 3)]
+        };
         let positions = [(255, 4), (256, 5), (257, 6)];
         for (slot, element) in colors
             .into_iter()
@@ -324,7 +332,12 @@ async fn verify_large_srvs(renderer: &mut Renderer) -> Result<(), JsValue> {
                 expected[lane * 4 + 2] = if input == Raw { 8 } else { 1 };
             }
         }
-        if feedback {
+        if fixed {
+            let sum = n * (n + 1) / 2;
+            for lane in expected.chunks_exact_mut(4) {
+                lane.copy_from_slice(&[sum, 3 * sum, n, 3 * n]);
+            }
+        } else if feedback {
             // Dense, out-of-range and null reads never touch a missing tile.
             for lane in expected.chunks_exact_mut(4) {
                 lane[3] |= 128;
@@ -343,7 +356,7 @@ async fn verify_large_srvs(renderer: &mut Renderer) -> Result<(), JsValue> {
         };
         if &*h.bytes() != bytes || renderer.statistics().readbacks != before + 1 {
             return Err(js(format!(
-                "Large descriptor table input={input:?} format={format} multiple={multiple} raster={raster} returned {:?}",
+                "Large descriptor table input={input:?} format={format} multiple={multiple} raster={raster} n={n} returned {:?}",
                 h.bytes()
             )));
         }

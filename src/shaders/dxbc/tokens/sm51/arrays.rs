@@ -422,6 +422,29 @@ fn fixed_srv_indices_pack_only_when_the_register_bank_is_full() {
 }
 
 #[test]
+fn all_fixed_srv_reads_reach_the_same_shader() {
+    use crate::shaders::dxbc::ComputeShader;
+    let bytes = crate::test_dxbc::compute_fixed_srv_sum();
+    let lookup = |_, _, _| BindingRange::Root {
+        visibility: 0,
+        table_end: Some(145),
+    };
+    let mut link = RegisterLink::default();
+    assert!(link.shader(&bytes, &lookup).is_err());
+    let (code, regs) = link.wider().unwrap().shader(&bytes, &lookup).unwrap();
+    assert_eq!(regs.buffer_array(0).unwrap().count, 129);
+    let shader = ComputeShader::parse_with_bindings(&code, regs.binding_model()).unwrap();
+    assert_eq!(shader.storage_buffers().len(), 3);
+    let module = naga::front::wgsl::parse_str(shader.source()).unwrap();
+    naga::valid::Validator::new(
+        naga::valid::ValidationFlags::all(),
+        naga::valid::Capabilities::all(),
+    )
+    .validate(&module)
+    .unwrap();
+}
+
+#[test]
 fn shader_size_is_independent_of_array_extent() {
     use crate::shaders::dxbc::ComputeShader;
     use crate::test_dxbc::ArrayInput::*;

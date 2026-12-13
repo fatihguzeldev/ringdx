@@ -28,7 +28,8 @@ async fn render_pass_case(renderer: &mut Renderer, split: bool) -> Result<(), Js
         .map_err(stage("map render pass"))?;
     for y in 0..4 {
         for x in 0..4 {
-            let expected = if (1..=2).contains(&x) && (1..=2).contains(&y) {
+            let center = (1..=2).contains(&x) && (1..=2).contains(&y);
+            let expected = if center != split {
                 [255, 0, 0, 255]
             } else {
                 [0, 255, 0, 255]
@@ -114,7 +115,15 @@ async fn record_pass(
     call!(list, 69, &[]);
     h.host.words(416, &[0; 8]);
 
-    h.host.words(464, &[u32::MAX, 0x1000, 0x800]);
+    let (dest, state) = if split {
+        (
+            record_local_swap(renderer, p, h, device, list, dest).await?,
+            8,
+        )
+    } else {
+        (dest, 0x1000)
+    };
+    h.host.words(464, &[u32::MAX, state, 0x800]);
     call!(list, 26, &[1, 448]);
     h.host.memory[512..520].copy_from_slice(&result.to_le_bytes());
     h.host.words(520, &[1, 0, 0, 0, 28, 4, 4, 1, 256]);
@@ -122,4 +131,97 @@ async fn record_pass(
     call!(list, 16, &[512, 0, 0, 0, 560, 0]);
     call!(list, 9, &[]);
     Ok((queue, result))
+}
+
+// Keep the two logical surfaces local to adjacent passes. The GPU reads
+// the resolved source through t0 and writes swapped channels through u0.
+async fn record_local_swap(
+    renderer: &mut Renderer,
+    p: &mut ringdx::direct3d11::abi::Process,
+    h: &mut mapped_guest::Guest,
+    device: u64,
+    list: u64,
+    source: u64,
+) -> Result<u64, JsValue> {
+    use ringdx::direct3d11::abi::Interface;
+    macro_rules! call {
+        ($obj:expr,$slot:expr,$args:expr) => {
+            p.invoke(h, renderer, $obj, $slot, $args)
+                .await
+                .map_err(stage(concat!("local render pass line ", line!())))?
+        };
+    }
+    macro_rules! create {
+        ($iid:ident,$slot:expr,$($args:expr),*) => {{
+            h.host.memory[80..96].copy_from_slice(&Interface::$iid.iid());
+            call!(device,$slot,&[$($args,)*80,64]);
+            h.host.pointer(64).map_err(js)?
+        }}
+    }
+    #[rustfmt::skip]
+    let signature = [
+        u32::from_le_bytes(*b"DXBC"), 0,0,0,0, 1,128,1,36,
+        u32::from_le_bytes(*b"RTS0"), 84, 1,1,24,0,0,0,
+        0,0,36, 2,44, 0,1,0,0,0, 1,1,0,0,1,
+    ];
+    h.host.words(680, &signature);
+    let root = create!(RootSignature12, 16, 0, 680, 128);
+    let code = modern_shader_bytes::local_texture_swap_shader();
+    let shader = h.map_shader(&code);
+    h.host.memory[816..840].copy_from_slice(bytemuck::cast_slice(&[
+        root,
+        shader,
+        code.len() as u64,
+    ]));
+    let pso = create!(PipelineState12, 11, 816);
+    h.host
+        .words(192, &[3, 0, 0, 0, 4, 0, 4, 0x10001, 28, 1, 0, 0, 5, 0]);
+    let output = create!(Resource12, 27, 160, 0, 192, 4, 0);
+    h.host.words(880, &[2, 2, 0, 0]);
+    let rtvs = create!(DescriptorHeap12, 14, 880);
+    call!(rtvs, 9, &[64]);
+    let input_rtv = h.host.pointer(64).map_err(js)?;
+    let output_rtv = input_rtv + call!(device, 15, &[2]);
+    call!(device, 20, &[source, 0, input_rtv]);
+    call!(device, 20, &[output, 0, output_rtv]);
+    h.host.words(880, &[0, 2, 1, 0]);
+    let views = create!(DescriptorHeap12, 14, 880);
+    call!(views, 9, &[64]);
+    let cpu = h.host.pointer(64).map_err(js)?;
+    call!(views, 10, &[64]);
+    let gpu = h.host.pointer(64).map_err(js)?;
+    let step = call!(device, 15, &[0]);
+    h.host.words(896, &[28, 4, 0x1688, 0, 0, 1, 0, 0, 0, 0]);
+    call!(device, 18, &[source, 896, cpu]);
+    h.host.words(936, &[28, 4, 0, 0, 0, 0, 0, 0, 0, 0]);
+    call!(device, 19, &[output, 0, 936, cpu + step]);
+    h.host.memory[984..992].copy_from_slice(&views.to_le_bytes());
+    call!(list, 28, &[1, 984]);
+    call!(list, 25, &[pso]);
+    call!(list, 29, &[root]);
+    call!(list, 31, &[0, gpu]);
+    h.host
+        .words(992, &[0., 0., 4., 4., 0., 1.].map(f32::to_bits));
+    h.host.words(1016, &[0, 0, 4, 4]);
+    call!(list, 21, &[1, 992]);
+    call!(list, 22, &[1, 1016]);
+    h.host.words(464, &[u32::MAX, 0x1000, 4]);
+    call!(list, 26, &[1, 448]);
+    h.host.memory[1040..1048].copy_from_slice(&input_rtv.to_le_bytes());
+    h.host.memory[1128..1136].copy_from_slice(&output_rtv.to_le_bytes());
+    h.host.words(1048, &[1, 0, 0, 0, 0, 0, 5]);
+    h.host.words(1136, &[0, 0, 0, 0, 0, 0, 6]);
+    call!(list, 68, &[2, 1040, 0, 0]);
+    call!(list, 69, &[]);
+    h.host.words(464, &[u32::MAX, 4, 0x40]);
+    call!(list, 26, &[1, 448]);
+    h.host.memory[456..464].copy_from_slice(&output.to_le_bytes());
+    h.host.words(464, &[u32::MAX, 4, 8]);
+    call!(list, 26, &[1, 448]);
+    h.host.words(1048, &[5, 0, 0, 0, 0, 0, 1]);
+    h.host.words(1136, &[6, 0, 0, 0, 0, 0, 1]);
+    call!(list, 68, &[2, 1040, 0, 0]);
+    call!(list, 14, &[4, 4, 1]);
+    call!(list, 69, &[]);
+    Ok(output)
 }

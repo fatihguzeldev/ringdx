@@ -5852,6 +5852,25 @@ pub fn interpolation_mrt_pixel_shader(count: u32) -> Vec<u8> {
 }
 
 #[allow(dead_code)]
+pub fn local_texture_swap_shader() -> Vec<u8> {
+    // Each thread swaps red and green at its own pixel.
+    #[rustfmt::skip]
+    let instructions = [
+        0x0400_1858, 0x0010_7000, 0, 0x5555, // Texture2D<float4> t0
+        0x0400_189c, 0x0011_e000, 0, 0x5555, // RWTexture2D<float4> u0
+        0x0200_005f, 0x0002_0032, // vThreadID.xy
+        0x0200_0068, 2,
+        0x0400_009b, 1, 1, 1,
+        0x0800_0036, 0x0010_00f2, 0, 0x4002, 0, 0, 0, 0,
+        0x0400_0036, 0x0010_0032, 0, 0x0002_0e46,
+        0x0700_002d, 0x0010_00f2, 1, 0x0010_0e46, 0, 0x0010_7e46, 0,
+        0x0700_00a4, 0x0011_e0f2, 0, 0x0010_0e46, 0, 0x0010_0e16, 1,
+        0x0100_003e,
+    ];
+    shader(0x0005_0050, &[], &[], &instructions)
+}
+
+#[allow(dead_code)]
 pub fn compute_texture_shader(sample: bool) -> Vec<u8> {
     compute_texture_shader_at(sample, [0; 4])
 }

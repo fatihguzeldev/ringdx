@@ -97,6 +97,11 @@ pub(in crate::webgpu) fn requires_paging(
         .max_storage_buffer_binding_size
         .min(limits.max_buffer_size);
     for view in declarations.filter_map(|entry| views.get(entry.slot as usize)?.as_ref()) {
+        // Resident graphics stages also consider a packed linear arena.
+        // Even a tiny page directory needs the paged shader and backing.
+        if view.buffer.tiled_resource().is_some() {
+            return true;
+        }
         let (offset, bytes) = storage_copy_range(view);
         if seen.insert((view.buffer.id(), offset, bytes)) {
             size += bytes;

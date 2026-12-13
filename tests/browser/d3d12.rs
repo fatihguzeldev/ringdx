@@ -278,6 +278,8 @@ const DXIL_COMPUTE: &[&[u8]] = &[
     include_bytes!("../support/dxil/shared_wave.cs.dxil"),
     include_bytes!("../support/dxil/classify.cs.dxil"),
     include_bytes!("../support/dxil/wide_convert.cs.dxil"),
+    include_bytes!("../support/dxil/quad.cs.dxil"),
+    include_bytes!("../support/dxil/quad_grid.cs.dxil"),
 ];
 const DXIL_TYPED_BUFFER: &[u8] = include_bytes!("../support/dxil/typed_buffer.cs.dxil");
 const DXIL_BUFFER_TESTS: usize = DXIL_COMPUTE.len() + 1;
@@ -499,6 +501,24 @@ async fn verify_dxil_control_flow(
                 .into_iter()
                 .fold(0u32, |acc, word| acc.wrapping_mul(31).wrapping_add(word)),
         );
+    }
+    // Identical quad exchange on an 8x1 row and a 4x2 grid. The latter
+    // also records WaveGetLaneIndex, which differs from SV_GroupIndex.
+    for stride in [2, 4] {
+        for i in 0..8 {
+            let lane = if stride == 4 {
+                [0, 1, 4, 5, 2, 3, 6, 7][i]
+            } else {
+                0
+            };
+            expected.push(
+                input[i ^ 1]
+                    ^ (input[i ^ stride] << 4)
+                    ^ (input[i ^ stride ^ 1] << 8)
+                    ^ (input[(i & !1) | stride] << 12)
+                    ^ (lane << 20),
+            );
+        }
     }
     for (i, pair) in input.chunks_exact(2).rev().enumerate() {
         expected.extend([pair[1] + 4, pair[0] + 2 * i as u32]);

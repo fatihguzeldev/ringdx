@@ -3,7 +3,7 @@
 //! tables with differing live layouts add a third word per descriptor.
 use super::*;
 use crate::{
-    graphics::modern::BufferMemory,
+    graphics::{modern::BufferMemory, tiled::TILE_BYTES},
     shaders::dxbc::{BufferArray, ComponentType, StorageKind},
 };
 use std::collections::HashMap;
@@ -93,6 +93,61 @@ impl Sources {
         Ok(())
     }
 
+    // Usually one span per resource is cheapest. Under address pressure
+    // split spans at holes, preserving overlap and repeated descriptors.
+    // Work from the captured rows, without rereading volatile heap entries.
+    fn compact(
+        &mut self,
+        records: &[u8],
+        row_size: usize,
+        stride: u32,
+        residency: bool,
+    ) -> Result<()> {
+        let mut ranges = Vec::new();
+        for (i, row) in records.chunks_exact(row_size).enumerate() {
+            let count = u32::from_le_bytes(row[4..8].try_into().unwrap());
+            if count == 0 {
+                continue;
+            }
+            let start = u32::from_le_bytes(row[..4].try_into().unwrap()) * stride;
+            // Mixed typed rows store a byte base and the per-view stride.
+            let width = if self.mixed && self.format.is_some() {
+                u32::from(row[8] & 31)
+            } else {
+                stride
+            };
+            ranges.try_reserve(1).map_err(|_| Error::OUT_OF_MEMORY)?;
+            ranges.push((self.indices[i], start, start + count * width, i as u32));
+        }
+        ranges.sort_unstable_by_key(|&(id, start, ..)| (id, start));
+        let original = std::mem::take(&mut self.buffers);
+        let mut previous = None;
+        for (id, start, end, index) in ranges {
+            let source = &original[id as usize].0;
+            // A sparse relocation preserves both the element and tile
+            // phase. Shorter gaps cannot free a complete alignment period.
+            let alignment = if residency && source.memory().tiled_resource().is_some() {
+                TILE_BYTES * (stride >> stride.trailing_zeros())
+            } else {
+                4
+            };
+            if previous == Some(id)
+                && let Some((_, range)) = self.buffers.last_mut()
+                && start.saturating_sub(range.end) < alignment
+            {
+                range.end = range.end.max(end);
+            } else {
+                self.buffers
+                    .try_reserve(1)
+                    .map_err(|_| Error::OUT_OF_MEMORY)?;
+                self.buffers.push((source.clone(), start..end));
+                previous = Some(id);
+            }
+            self.indices[index as usize] = self.buffers.len() as u32 - 1;
+        }
+        Ok(())
+    }
+
     fn bind(mut self, table: &ShaderTable, array: BufferArray, records: &mut [u8]) -> Result<()> {
         let slot = array.slot + 1;
         // The payload occupies a private, initially unbound slot in
@@ -144,6 +199,23 @@ impl Sources {
                 Some((buffer, range.clone())),
                 None,
             );
+        }
+        let span_bytes: u64 = self
+            .buffers
+            .iter()
+            .map(|(source, range)| {
+                let size = u64::from(range.end).next_multiple_of(4) - u64::from(range.start & !3);
+                if array.residency && source.memory().tiled_resource().is_some() {
+                    // Allow for intra-page placement and stride alignment.
+                    size + u64::from(TILE_BYTES)
+                        * u64::from(1 + (stride >> stride.trailing_zeros()))
+                } else {
+                    size
+                }
+            })
+            .sum();
+        if span_bytes > table.gather_limit() {
+            self.compact(records, row_size, stride, array.residency)?;
         }
         let starts = table.bind_array_sources(
             slot,

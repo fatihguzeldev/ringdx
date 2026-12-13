@@ -73,6 +73,8 @@ async fn verify_large_srvs(renderer: &mut Renderer) -> Result<(), JsValue> {
             }}
         }
         const PAGE: u32 = 65536;
+        const SPAN: u32 = 256 << 20;
+        const LAST: u32 = SPAN - PAGE;
         let sparse = input == Raw && multiple && !raster;
         if sparse {
             call!(dev, 13, &[0, 744, 60]);
@@ -191,14 +193,22 @@ async fn verify_large_srvs(renderer: &mut Renderer) -> Result<(), JsValue> {
             // Populate bytes 8..24 on the GPU, before the same list reads
             // them in reverse element order through distant descriptors.
             let second = if sparse {
-                // Page 1 is resident. Page 0 remains missing, independently
-                // of both the dense source and the null SRV in this table.
-                h.host.words(432, &[PAGE * 2]);
+                // Binding both ends of 17 reserved buffers covers over 4 GiB
+                // of address space. Only the last page of this one is mapped.
+                h.host.words(432, &[SPAN]);
+                for index in 0..16u64 {
+                    let extra = create!(Resource12, 30, 416, 0x40, 0);
+                    for (j, first) in [0, SPAN / 4 - 2].into_iter().enumerate() {
+                        let slot = 256 + 2 * index + j as u64;
+                        h.host.words(560, &[39, 1, 0x1688, 0, first, 0, 2, 0, 1]);
+                        call!(dev, 18, &[extra, 560, cpu + slot * step]);
+                    }
+                }
                 let buffer = create!(Resource12, 30, 416, 0x400, 0);
                 h.host
                     .words(744, &[PAGE, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0xc0, 0]);
                 let tiles = create!(Heap12, 28, 744);
-                h.host.words(640, &[1, 0, 0, 0]);
+                h.host.words(640, &[LAST / PAGE, 0, 0, 0]);
                 call!(q, 8, &[buffer, 1, 640, 0, tiles, 1, 0, 644, 0, 0]);
                 buffer
             } else if placed != 0 {
@@ -206,7 +216,7 @@ async fn verify_large_srvs(renderer: &mut Renderer) -> Result<(), JsValue> {
             } else {
                 create!(Resource12, 27, 384, 0, 416, 0x400, 0)
             };
-            let offset = if sparse { PAGE + 8 } else { 8 };
+            let offset = if sparse { LAST + 8 } else { 8 };
             call!(list, 15, &[second, u64::from(offset), src, 0, 16]);
             h.host.memory[520..528].copy_from_slice(&second.to_le_bytes());
             h.host
@@ -270,7 +280,7 @@ async fn verify_large_srvs(renderer: &mut Renderer) -> Result<(), JsValue> {
         {
             let (buffer, element) = match slot {
                 999_998 => (0, 0),
-                127 if sparse => (second, PAGE / 8 + 2),
+                127 if sparse => (second, LAST / 8 + 2),
                 127 if multiple => (second, 2),
                 999_999 if multiple => (second, 1),
                 _ => (src, element),

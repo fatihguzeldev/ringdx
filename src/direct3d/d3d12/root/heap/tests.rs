@@ -689,6 +689,90 @@ fn large_views_pack_each_resource_once_and_snapshot_volatile_rows() {
 }
 
 #[test]
+fn indexed_buffer_gather_skips_four_gib_of_unreferenced_gaps() {
+    use crate::{
+        direct3d::d3d12::state::GroupStates,
+        graphics::tiled::TILE_BYTES,
+        shaders::dxbc::{BindingRange, RegisterLink},
+        test_dxbc::{ArrayInput, compute_large_srv_array_status},
+    };
+    const SIZE: u32 = 256 << 20;
+    let device = device(&Gpu::default());
+    let heap = Heap::new(false, 129, None).unwrap();
+    let buffers: Vec<_> = (0..17)
+        .map(|_| {
+            device
+                .create_reserved_buffer(SIZE, ResourceState::COMMON, false)
+                .unwrap()
+        })
+        .collect();
+    for (i, buffer) in buffers.iter().enumerate() {
+        // Deliberately reverse the intervals. Repeat and overlap both ends.
+        for (j, first) in [SIZE / 4 - 2, 1, 0, SIZE / 4 - 2].into_iter().enumerate() {
+            let view = Descriptor::buffer(
+                Some(buffer),
+                Some(Default::default()),
+                first.into(),
+                2,
+                0,
+                39,
+                true,
+            )
+            .unwrap();
+            heap.write((4 * i + j) as u32, Rc::new(view)).unwrap();
+        }
+    }
+    for status in [false, true] {
+        let shader = if status {
+            compute_large_srv_array_status(ArrayInput::Raw, 129)
+        } else {
+            crate::test_dxbc::compute_large_srv_array(ArrayInput::Raw, 129)
+        };
+        let (code, regs) = RegisterLink::default()
+            .shader(&shader, &|_, _, _| BindingRange::Root {
+                visibility: 0,
+                table_end: Some(145),
+            })
+            .unwrap();
+        let table = device
+            .compile_compute(&code, regs.binding_model())
+            .unwrap()
+            .create_table()
+            .unwrap();
+        heap.bind_array(&table, 0, regs.buffer_array(0).unwrap(), 129)
+            .unwrap();
+        let bindings = table.snapshot().unwrap();
+        bindings
+            .validate(
+                &mut GroupStates::default(),
+                ResourceState::NON_PIXEL_SHADER_RESOURCE,
+            )
+            .unwrap();
+        let metadata = bindings.reads[0]
+            .as_ref()
+            .unwrap()
+            .buffer
+            .cpu_contents()
+            .unwrap();
+        let payload = bindings.reads[1].as_ref().unwrap();
+        let span = if status { 2 * TILE_BYTES } else { 20 };
+        assert_eq!(payload.size, 17 * span);
+        for i in 0..17 {
+            let base = i * span / 4;
+            let tail = base + span / 4 - 2;
+            let offset = i as usize * 32;
+            assert_eq!(
+                &metadata[offset..offset + 32],
+                [tail, 2, base + 1, 2, base, 2, tail, 2]
+                    .map(u32::to_le_bytes)
+                    .as_flattened()
+            );
+        }
+        assert!(metadata[17 * 32..].iter().all(|&v| v == 0));
+    }
+}
+
+#[test]
 fn indexed_buffer_status_follows_reserved_pages_after_table_capture() {
     use crate::{
         direct3d::d3d12::state::GroupStates,

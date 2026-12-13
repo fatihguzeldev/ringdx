@@ -1,6 +1,6 @@
 //! Several SRVs of one resource are served directly. When the table spans
-//! multiple resources, gather one byte interval per source immediately before
-//! the dispatch, after preceding GPU writes and queue waits.
+//! multiple resources, gather their captured ranges immediately before the
+//! dispatch, after preceding GPU writes and queue waits.
 use super::*;
 use crate::graphics::{Renderer, tiled::TileBufferCopy};
 
@@ -204,6 +204,10 @@ impl ShaderTable {
                 }
             },
         )
+    }
+
+    pub(in crate::direct3d::d3d12) fn gather_limit(&self) -> u64 {
+        self.0.device.buffer_limit().min(u64::from(u32::MAX))
     }
 
     pub(in crate::direct3d::d3d12) fn bind_array_sources(

@@ -124,7 +124,13 @@ impl Capabilities {
             let t = supported(code);
             t.typed_uav_load && t.typed_uav_store
         };
-        let formats = [41, 42, 43].into_iter().all(typed)
+        let storage = [41, 42, 43].into_iter().all(typed);
+        let shader_files = modern
+            && renderer.supports_d3d11_compute_limits()
+            && renderer.supports_d3d11_resource_limits()
+            && renderer.supports_shader_buffer_views();
+        let binding = shader_files && storage;
+        let formats = storage
             && [71, 72, 74, 75, 77, 78, 80, 81, 83, 84, 95, 96, 98, 99]
                 .into_iter()
                 .all(|code| {
@@ -139,14 +145,11 @@ impl Capabilities {
                 && limits.render_targets >= 8
                 && vertex_streams >= 32
                 && limits.stride >= 2048,
-            stages: modern
+            stages: shader_files
                 && renderer.supports_stream_output()
                 && depth_views
                 && gather
-                && comparison
-                && renderer.supports_d3d11_compute_limits()
-                && renderer.supports_d3d11_resource_limits()
-                && renderer.supports_shader_buffer_views(),
+                && comparison,
             predication: modern && renderer.supports_occlusion_predicates(),
             queries: renderer.supports_queue_completion()
                 && renderer.supports_counted_occlusion()
@@ -163,9 +166,14 @@ impl Capabilities {
             min_max_filter: renderer.supports_min_max_filtering(),
             rasterizer_ordered_views: raster.rasterizer_ordered_views,
             conservative_rasterization_tier: raster.conservative_rasterization_tier,
-            // Pre-raster writes, arbitrary SM5.1 table indexing, placed aliases
-            // and reserved-resource mappings lack an end-to-end passing result.
-            // In particular a D3D11 tiled tier cannot qualify D3D12 mappings.
+            // Separate heap categories and per-stage descriptor files are
+            // independent of the ability to implement an entire shader model.
+            resource_heap_tier: u32::from(
+                modern && depth_views && limits.buffer_bytes >= 128 << 20,
+            ),
+            resource_binding_tier: u32::from(binding),
+            uav_all_stages: binding && renderer.supports_d3d11_1_unordered_access(),
+            // A tiled tier on the immediate device cannot qualify explicit queue mappings.
             ..Qualification::default()
         };
         caps

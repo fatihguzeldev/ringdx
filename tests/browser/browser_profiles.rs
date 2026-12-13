@@ -164,6 +164,47 @@ impl Probe {
                         )));
                     }
                 }
+                if minimum == 0xb000 {
+                    // Check the explicit path even on an adapter below the public minimum.
+                    if level == 0 {
+                        process.bind_d3d12_device(&mut host, renderer, 0, 24).map_err(js)?;
+                    }
+                    let native = host.pointer(24).map_err(js)?;
+                    let p = host.pointer_bytes();
+                    host.words(256, &[5]);
+                    host.words(256 + p, &[320, 0]);
+                    host.words(320, &[0xc200, 0xb000, 0xc000, 0xb100, 0xc100]);
+                    host.words(448, &[0x60]);
+                    for query in [[2, 256, (3 * p) as u64], [0, 352, 60]] {
+                        process.invoke(&mut host, renderer, native, 13, &query).await.map_err(js)?;
+                    }
+                    let model = process.invoke(&mut host, renderer, native, 13, &[7, 448, 4]).await;
+                    let word = |i| u32::from_le_bytes(host.memory[i..i + 4].try_into().unwrap());
+                    let model_matches = match q.shader_model {
+                        0 => model == Err(Error::UNSUPPORTED),
+                        v => model == Ok(0) && word(448) == v.min(0x60),
+                    };
+                    if word(256 + 2 * p) != level
+                        || word(364) != q.tiled_resources_tier
+                        || word(368) != q.resource_binding_tier
+                        || word(408) != q.resource_heap_tier
+                        || !model_matches
+                    {
+                        return Err(js(format!("D3D12 guest queries disagree with device {width:?}")));
+                    }
+                    let frame = host.export_frame(&[native as u32, 0, 324, 1, 0, 0, 0, 480, 488, 496]);
+                    let result = process.invoke_export(&mut host, renderer, Export::D3D11On12CreateDevice, frame)
+                        .await.map_err(js)?;
+                    let expected = if level == 0 { Error::UNSUPPORTED.0 } else { 0 };
+                    if result.value != ReturnValue::HResult(expected)
+                        || (host.pointer(480).map_err(js)? != 0) != (level != 0)
+                        || (host.pointer(488).map_err(js)? != 0) != (level != 0)
+                        || level != 0 && host.memory[496..500] != 0xb000u32.to_le_bytes()
+                    {
+                        return Err(js(format!("D3D11On12 creation {width:?} at {level:#x}: {result:?}")));
+                    }
+                }
+                process.retire(&mut host);
             }
         }
         let report = js_sys::Object::new();

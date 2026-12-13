@@ -1158,6 +1158,12 @@ impl Interface {
             }
             Self::GraphicsCommandList12_6 => const { &[v(4)] }, // 79 DispatchMesh
             Self::GraphicsCommandList12_7 => const { &[v(3)] }, // 80 Barrier
+            Self::GraphicsCommandList12_8 => const { &[v(3)] }, // 81 OMSetFrontAndBackStencilRef
+            Self::GraphicsCommandList12_9 => {
+                const { &[with_float(with_float(with_float(v(4), 1), 2), 3), v(2)] }
+            }
+            Self::GraphicsCommandList12_10 => const { &[v(2), v(2)] },
+            Self::GraphicsCommandList12_11 => const { &[v(6), v(5).with_wide_argument(4)] }, // 86 WaitBarrier / 87 SignalBarrier
             Self::CommandSignature12 | Self::QueryHeap12 => &[],
             Self::DescriptorHeap12 => {
                 const {

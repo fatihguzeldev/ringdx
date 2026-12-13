@@ -151,7 +151,7 @@ mod tests {
     fn pixel_quad_reads_use_the_software_quad_without_native_waves() {
         use crate::shaders::{
             ShaderStage,
-            dxbc::{BindingModel, Shader, registers},
+            dxbc::{BindingModel, Pipeline, Shader, registers},
         };
         let (tokens, _) = registers(fixture!("quad.ps")).unwrap();
         assert!(Shader::parse(&tokens, ShaderStage::Pixel).is_err());
@@ -162,6 +162,10 @@ mod tests {
         assert!(pixel.requires_software_quad(false));
         assert!(!pixel.requires_software_quad(true));
         validate(&pixel.software_fragment_source().unwrap());
+        let (tokens, _) = registers(fixture!("passthrough.vs")).unwrap();
+        let vertex = Shader::parse(&tokens, ShaderStage::Vertex).unwrap();
+        let pipeline = Pipeline::link(&vertex, &pixel).unwrap();
+        assert_eq!(pipeline.source().matches("quadBroadcast(").count(), 1);
     }
 
     #[test]
@@ -187,7 +191,7 @@ mod tests {
         assert!(mixed.uses_pixel_waves());
         assert!(!mixed.requires_software_quad(true));
         let pipeline = Pipeline::link(&vertex, &mixed).unwrap();
-        assert!(pipeline.source().contains("quadBroadcast("));
+        assert_eq!(pipeline.source().matches("quadBroadcast(").count(), 4);
         assert!(pipeline.source().contains("subgroupMax("));
     }
 

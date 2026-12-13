@@ -435,6 +435,12 @@ fn evaluate(instruction: &Instruction, shader: &Shader, i: usize, registers: Reg
         Op::Wave(wave) => return pixel_wave::emit(wave, &a, &b),
         Op::QuadRead(mask) => {
             let Some(lane) = registers.lane else {
+                if let [_, index] = source
+                    && let Register::Immediate(words) = index.register
+                {
+                    let id = words[index.swizzle[0] as usize] & 3;
+                    return format!("quadBroadcast({a}, {id}u)");
+                }
                 return pixel_wave::quad(mask, &a, &b);
             };
             return match mask {

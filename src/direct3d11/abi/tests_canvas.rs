@@ -2213,3 +2213,6 @@ fn loader_callbacks_are_factory_scoped_and_keys_survive_unregistration() {
         assert!(!h.mapped);
     }
 }
+
+#[path = "tests_canvas_sets.rs"]
+mod sets;

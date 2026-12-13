@@ -199,9 +199,11 @@ impl Device {
         if video {
             if !matches!(
                 image.format(),
-                PixelFormat::Typed(
-                    graphics::TypedFormat::R8Unorm | graphics::TypedFormat::Rg8Unorm
-                )
+                PixelFormat::R8Unorm
+                    | PixelFormat::Rg8Unorm
+                    | PixelFormat::Typed(
+                        graphics::TypedFormat::R8Unorm | graphics::TypedFormat::Rg8Unorm
+                    )
             ) {
                 return Err(Error::UNSUPPORTED_PIXEL_FORMAT);
             }

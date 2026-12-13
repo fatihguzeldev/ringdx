@@ -493,16 +493,21 @@ async fn verify_planar_overlays(renderer: &mut Renderer) -> Result<(), JsValue> 
         overlay::{Chroma, Composite, Overlay, Quad, Span},
     };
     let plane = |width, format, bytes: &[u8]| -> Result<Image, JsValue> {
-        let image = Image::new(width, 1, PixelFormat::Typed(format)).map_err(js)?;
+        let image = Image::new(width, 1, format).map_err(js)?;
         image
             .try_write(|v| v[..bytes.len()].copy_from_slice(bytes))
             .map_err(js)?;
         Ok(image)
     };
-    let luma = plane(5, TypedFormat::R8Unorm, &[126; 5])?;
-    let cb = plane(3, TypedFormat::R8Unorm, &[96, 128, 160])?;
-    let cr = plane(3, TypedFormat::R8Unorm, &[160, 128, 96])?;
-    let uv = plane(3, TypedFormat::Rg8Unorm, &[96, 160, 128, 128, 160, 96])?;
+    let luma = plane(5, PixelFormat::Typed(TypedFormat::R8Unorm), &[126; 5])?;
+    let renderable = plane(5, PixelFormat::R8Unorm, &[126; 5])?;
+    let cb = plane(3, PixelFormat::R8Unorm, &[96, 128, 160])?;
+    let cr = plane(3, PixelFormat::R8Unorm, &[160, 128, 96])?;
+    let uv = plane(
+        3,
+        PixelFormat::Typed(TypedFormat::Rg8Unorm),
+        &[96, 160, 128, 128, 160, 96],
+    )?;
     let target = Image::new(5, 14, PixelFormat::Abgr8888).map_err(js)?;
     let mut frame = Overlay::default();
     for separate in [false, true] {
@@ -528,7 +533,11 @@ async fn verify_planar_overlays(renderer: &mut Renderer) -> Result<(), JsValue> 
         frame.spans.push(Span {
             filter: None,
             target: target.clone(),
-            source: Some(luma.clone()),
+            source: Some(if separate {
+                renderable.clone()
+            } else {
+                luma.clone()
+            }),
             mask: None,
             chroma: Some(Box::new(chroma)),
             instances: start..start + 7,

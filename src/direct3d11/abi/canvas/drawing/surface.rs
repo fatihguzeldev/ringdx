@@ -226,19 +226,14 @@ impl Surface {
                     )?;
                 }
             }
-            (false, PixelFormat::R8Unorm | PixelFormat::Rg8Unorm) => {
-                let format = if texture.format() == PixelFormat::R8Unorm {
-                    TypedFormat::R8Unorm
-                } else {
-                    TypedFormat::Rg8Unorm
-                };
-                push(
-                    d2::BitmapSurface::image(self)
-                        .reinterpret(PixelFormat::Typed(format))
-                        .map_err(d2::Error::from)?,
-                )?;
-            }
-            (false, PixelFormat::Typed(TypedFormat::R8Unorm | TypedFormat::Rg8Unorm)) => {
+            (
+                false,
+                PixelFormat::R8Unorm
+                | PixelFormat::Rg8Unorm
+                | PixelFormat::Typed(TypedFormat::R8Unorm | TypedFormat::Rg8Unorm),
+            ) => {
+                // Keep the producer's existing interpretation. Recasting a
+                // renderable R8/RG8 surface would force a needless GPU copy.
                 push(d2::BitmapSurface::image(self).clone())?;
             }
             _ => return Err(d2::Error::UNSUPPORTED_PIXEL_FORMAT.into()),

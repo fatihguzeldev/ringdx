@@ -58,15 +58,22 @@ impl Chroma {
             TypedFormat::{R8Unorm, Rg8Unorm},
         };
         let compatible = |full: u32, sub: u32| sub == full || sub == full.div_ceil(2);
-        let expected = if self.cr.is_some() { R8Unorm } else { Rg8Unorm };
-        y.format() == Typed(R8Unorm)
-            && self.cb.format() == Typed(expected)
+        let single =
+            |image: &Image| matches!(image.format(), super::PixelFormat::R8Unorm | Typed(R8Unorm));
+        let pair = matches!(
+            self.cb.format(),
+            super::PixelFormat::Rg8Unorm | Typed(Rg8Unorm)
+        );
+        single(y)
+            && if self.cr.is_some() {
+                single(&self.cb)
+            } else {
+                pair
+            }
             && compatible(y.width(), self.cb.width())
             && compatible(y.height(), self.cb.height())
             && self.cr.as_ref().is_none_or(|cr| {
-                cr.format() == Typed(R8Unorm)
-                    && cr.width() == self.cb.width()
-                    && cr.height() == self.cb.height()
+                single(cr) && cr.width() == self.cb.width() && cr.height() == self.cb.height()
             })
             && std::iter::once(y)
                 .chain([&self.cb])

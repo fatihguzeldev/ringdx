@@ -177,7 +177,8 @@ impl Renderer {
                 || span.source.as_ref().is_some_and(|s| {
                     s.id() == span.target.id()
                         || s.sample_count() != 1
-                        || !(color(s.format())
+                        || !(span.chroma.is_some()
+                            || color(s.format())
                             || s.format() == float
                             || s.format() == PixelFormat::Typed(TypedFormat::R8Unorm))
                 })

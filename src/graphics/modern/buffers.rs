@@ -1,4 +1,5 @@
 use crate::graphics::{
+    RenderError, Renderer,
     memory::BackingCharge,
     tiled::{TileMemory, TilePool},
 };
@@ -7,6 +8,44 @@ use std::{
     rc::{Rc, Weak},
     sync::atomic::{AtomicU64, Ordering},
 };
+
+// Stream output appends into a logical resource range. Whole dense
+// allocations can be bound in place. Other ranges preserve unwritten
+// bytes by loading and storing just that window around each draw.
+impl super::StreamOutputBuffer {
+    pub(crate) fn bounded(target: &BufferMemory, size: u32, cursor: BufferMemory) -> Self {
+        let memory = if size == target.size() && target.tiled_resource().is_none() {
+            target.clone()
+        } else {
+            BufferMemory::zeroed(size)
+        };
+        Self { memory, cursor }
+    }
+
+    pub(crate) fn load(
+        &self,
+        gpu: &mut impl Renderer,
+        target: &BufferMemory,
+        offset: u32,
+    ) -> Result<(), RenderError> {
+        if self.memory.id() != target.id() {
+            gpu.copy_modern_buffer(target, offset, &self.memory, 0, self.memory.size())?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn store(
+        &self,
+        gpu: &mut impl Renderer,
+        target: &BufferMemory,
+        offset: u32,
+    ) -> Result<(), RenderError> {
+        if self.memory.id() != target.id() {
+            gpu.copy_modern_buffer(&self.memory, 0, target, offset, self.memory.size())?;
+        }
+        Ok(())
+    }
+}
 
 static NEXT_BUFFER: AtomicU64 = AtomicU64::new(1);
 

@@ -25,30 +25,13 @@ impl Target {
     fn prepare(&self, gpu: &mut impl Renderer) -> Result<StreamOutputBuffer> {
         let cursor = BufferMemory::zeroed(STREAM_OUTPUT_CURSOR_BYTES);
         gpu.copy_modern_buffer(self.count.memory(), self.word, &cursor, 0, 4)?;
-        // Only a whole dense resource can be captured into directly. Snapshot
-        // other views so the bytes outside the GPU append range survive.
-        let memory = if self.size == self.data.memory().size()
-            && self.data.memory().tiled_resource().is_none()
-        {
-            self.data.memory().clone()
-        } else {
-            let view = BufferMemory::zeroed(self.size);
-            gpu.copy_modern_buffer(self.data.memory(), self.offset, &view, 0, self.size)?;
-            view
-        };
-        Ok(StreamOutputBuffer { memory, cursor })
+        let output = StreamOutputBuffer::bounded(self.data.memory(), self.size, cursor);
+        output.load(gpu, self.data.memory(), self.offset)?;
+        Ok(output)
     }
 
     fn finish(&self, gpu: &mut impl Renderer, output: &StreamOutputBuffer) -> Result<()> {
-        if output.memory.id() != self.data.memory().id() {
-            gpu.copy_modern_buffer(
-                &output.memory,
-                0,
-                self.data.memory(),
-                self.offset,
-                self.size,
-            )?;
-        }
+        output.store(gpu, self.data.memory(), self.offset)?;
         gpu.copy_modern_buffer(&output.cursor, 0, self.count.memory(), self.word, 4)?;
         Ok(())
     }

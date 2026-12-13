@@ -414,7 +414,7 @@ impl Renderer for ComputePackets {
 
 #[test]
 fn guest_compute_pso_freezes_root_addresses_for_direct_and_indirect_dispatches() {
-    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+    for (width, streamed) in stream::cases() {
         let mut h = Guest::new(width);
         let mut process = Process::new(factory());
         let mut gpu = ComputePackets::default();
@@ -497,7 +497,23 @@ fn guest_compute_pso_freezes_root_addresses_for_direct_and_indirect_dispatches()
         for (i, field) in [root, code, shader.len() as u64].into_iter().enumerate() {
             h.store(704 + i * stride, &field.to_le_bytes()[..stride]);
         }
-        let pso = create!(11, &[pso_desc, pso_iid, out]);
+        let pso = if streamed {
+            let extended = stream::device2(&mut h, &mut process, &mut gpu, device);
+            let stream = stream::store(
+                &mut h,
+                &[
+                    (6, &[code, shader.len() as u64]),
+                    (1, &[0, 0]),  // null VS does not select a graphics pipeline
+                    (8, &[0; 82]), // irrelevant graphics state
+                    (0, &[root]),
+                ],
+            );
+            assert_eq!(call!(extended, 47, &[stream, pso_iid, 0]), Ok(1));
+            call!(extended, 47, &[stream, pso_iid, out]).unwrap();
+            memory::pointer(&h, out).unwrap()
+        } else {
+            create!(11, &[pso_desc, pso_iid, out])
+        };
         let queue = create!(8, &[queue_desc, qiid, out]);
         let alloc = create!(9, &[2, aiid, out]);
         let list = create!(12, &[0, 2, alloc, pso, liid, out]);
@@ -572,7 +588,7 @@ impl Renderer for RasterPackets {
 
 #[test]
 fn guest_graphics_pipeline_routes_native_layout_rtv_constants_and_indexed_draws() {
-    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+    for (width, streamed) in stream::cases() {
         let mut h = Guest::new(width);
         h.memory.resize(4096, 0);
         let w = memory::pointer_bytes(&h);
@@ -741,7 +757,26 @@ fn guest_graphics_pipeline_routes_native_layout_rtv_constants_and_indexed_draws(
             );
             let root = create!(16, &[0, blob, 92, root_iid, out]);
             h.store(2560, &root.to_le_bytes()[..w]);
-            let pso = create!(10, &[pso_desc, pso_iid, out]);
+            let pso = if streamed {
+                let extended = stream::device2(&mut h, &mut process, &mut gpu, device);
+                let stream = stream::store(
+                    &mut h,
+                    &[
+                        (0, &[root]),
+                        (2, &[ps_ptr, ps.len() as u64]),
+                        (14, &[3]),
+                        (1, &[vs_ptr, vs.len() as u64]),
+                        (12, &[inputs, 2]),
+                        (15, &[28, 0, 0, 0, 0, 0, 0, 0, 1]),
+                        (21, &[0; 14]),
+                        (6, &[0, 0]),
+                    ],
+                );
+                call!(extended, 47, &[stream, pso_iid, out]);
+                memory::pointer(&h, out).unwrap()
+            } else {
+                create!(10, &[pso_desc, pso_iid, out])
+            };
             call!(list, 25, &[pso]);
             call!(list, 30, &[root]);
             if kind == 1 {
@@ -777,3 +812,6 @@ mod root_serialization;
 
 #[path = "tests_tiled12.rs"]
 mod tiled;
+
+#[path = "tests_stream12.rs"]
+mod stream;

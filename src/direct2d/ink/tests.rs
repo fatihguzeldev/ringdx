@@ -58,3 +58,28 @@ fn isolated_points_include_the_round_nib_and_reject_invalid_edits() {
     ink.set_start_point(point(8., 0.)).unwrap();
     assert!(ink.bounds(None, Matrix::IDENTITY).is_ok());
 }
+
+#[test]
+fn nib_translation_does_not_move_the_stroke_and_expanded_work_is_bounded() {
+    let (_, device, _) = setup();
+    let transform = Matrix([2., 0., 0., 1., 80., -20.]);
+    let style = device
+        .create_ink_style(InkStyleDesc {
+            nib: Nib::Square,
+            transform,
+        })
+        .unwrap();
+    let ink = device.create_ink(point(8., 2.)).unwrap();
+    assert_eq!(style.desc().transform, transform);
+    assert_eq!(
+        ink.bounds(Some(&style), Matrix::IDENTITY).unwrap(),
+        [4., 6., 12., 10.]
+    );
+    let huge = point(1., 1_000_000.);
+    ink.set_start_point(huge).unwrap();
+    ink.add_segments(&[[huge; 3]; 200]).unwrap();
+    assert_eq!(
+        ink.bounds(None, Matrix::IDENTITY),
+        Err(Error::OUT_OF_MEMORY)
+    );
+}

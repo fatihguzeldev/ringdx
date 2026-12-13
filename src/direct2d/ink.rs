@@ -190,12 +190,15 @@ impl Ink {
         if !tolerance.is_finite() || tolerance <= 0. || !world.0.into_iter().all(f32::is_finite) {
             return Err(Error::INVALID_ARGUMENT);
         }
-        let desc = if let Some(style) = style {
+        let mut desc = if let Some(style) = style {
             self.device().validate(style.device())?;
             style.desc()
         } else {
             InkStyleDesc::default()
         };
+        // The nib transforms offsets from the pen center. Its translation
+        // is observable through GetNibTransform but does not move the stroke.
+        desc.transform.0[4..].fill(0.);
         let tolerance = tolerance / world.maximum_scale_factor().max(1.);
         if tolerance <= 0. {
             return Err(Error::INVALID_ARGUMENT);
@@ -245,6 +248,9 @@ impl Ink {
     }
 }
 
+// Bound the whole expanded stroke, not just recursion depth per cubic.
+// Each adjacent pair forms a hull over two copies of the nib.
+const MAX_CORNERS: usize = 2 * 1024 * 1024;
 type Sample = [f64; 3];
 fn flatten(
     curve: [Sample; 4],
@@ -259,6 +265,9 @@ fn flatten(
         e[0].hypot(e[1]) + e[2].abs() * nib
     };
     if error(b, 1. / 3.).max(error(c, 2. / 3.)) <= tolerance {
+        if out.len() > MAX_CORNERS / 8 {
+            return Err(Error::OUT_OF_MEMORY);
+        }
         out.try_reserve(1).map_err(|_| Error::OUT_OF_MEMORY)?;
         out.push(d);
         return Ok(());
@@ -340,6 +349,9 @@ impl Stroke {
                     .collect()
             }
         };
+        if samples.len() - 1 > MAX_CORNERS / (2 * nib.len()) {
+            return Err(Error::OUT_OF_MEMORY);
+        }
         let mut corners = Vec::with_capacity(2 * nib.len());
         let mut boundary = Vec::with_capacity(2 * nib.len());
         let shape = device.factory().create_path_geometry();

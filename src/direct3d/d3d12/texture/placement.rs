@@ -1,19 +1,68 @@
-//! Dedicated texture heaps. The last physical image, including any retained by
-//! queued work or interop, releases the range. Live aliasing needs backend support.
+//! A placed texture has its own resource state. Identically described aliases
+//! at the same offset inherit the same physical planes, including queued writes.
+use super::super::state::alias;
 use super::{Device, Error, ResourceState, Result, Texture, layout::Layout};
-use crate::graphics::{ImageHeap, ImagePlacement};
-use std::rc::Rc;
+use crate::graphics::{AllocationCharge, Image};
+use std::{
+    cell::{Cell, RefCell},
+    collections::BTreeMap,
+    rc::{Rc, Weak},
+};
 
-pub(crate) struct TextureHeap {
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct Key {
+    offset: u64,
+    shape: Layout,
+    samples: u32,
+    flags: u32,
+}
+
+type Registry = RefCell<BTreeMap<Key, Weak<Planes>>>;
+
+pub struct TextureHeap {
     device: super::super::device::Owner,
-    heap: Rc<ImageHeap>,
+    size: u64,
+    charge: Rc<AllocationCharge>,
+    aliases: Rc<alias::Heap>,
+    registry: Rc<Registry>,
     alignment: u64,
     flags: u32,
 }
 
-pub(super) struct Placement {
-    pub lease: Rc<ImagePlacement>,
-    pub flags: u32,
+pub(in crate::direct3d::d3d12) struct Planes {
+    key: Key,
+    registry: Rc<Registry>,
+    images: RefCell<Vec<Image>>,
+    pub(super) heap_flags: u32,
+}
+
+impl Drop for Planes {
+    fn drop(&mut self) {
+        self.registry.borrow_mut().remove(&self.key);
+    }
+}
+
+pub(super) struct Placement<'a> {
+    pub range: Rc<alias::Placement>,
+    pub planes: Rc<Planes>,
+    charge: &'a Rc<AllocationCharge>,
+    next: Cell<usize>,
+}
+
+impl Placement<'_> {
+    pub(super) fn image(&self, allocate: impl FnOnce() -> Result<Image>) -> Result<Image> {
+        let index = self.next.get();
+        self.next.set(index + 1);
+        let mut images = self.planes.images.borrow_mut();
+        if let Some(image) = images.get(index) {
+            return Ok(image.clone());
+        }
+        images.try_reserve(1).map_err(|_| Error::OUT_OF_MEMORY)?;
+        let image = allocate()?;
+        image.set_placement(self.charge);
+        images.push(image.clone());
+        Ok(image)
+    }
 }
 
 impl TextureHeap {
@@ -32,16 +81,40 @@ impl TextureHeap {
         Ok(())
     }
 
-    pub(crate) fn new(d: &Device, size: u64, alignment: u64, flags: u32) -> Result<Self> {
+    pub fn new(d: &Device, size: u64, alignment: u64, flags: u32) -> Result<Self> {
         d.check_live()?;
         Self::validate(size, alignment, flags)?;
         let charge = d.dxgi_device().adapter().charge(d.process(), size)?;
         Ok(Self {
             device: d.owner(),
-            heap: ImageHeap::new(charge),
+            size,
+            charge: Rc::new(charge),
+            aliases: Rc::default(),
+            registry: Rc::default(),
             alignment,
             flags,
         })
+    }
+
+    /// Place a single-sample Texture2D with one mip, using the heap's category.
+    pub fn place_2d(
+        &self,
+        d: &Device,
+        offset: u64,
+        [width, height]: [u32; 2],
+        format: crate::graphics::PixelFormat,
+        flags: u32,
+        initial: ResourceState,
+    ) -> Result<Texture> {
+        let shape = Layout {
+            dimension: 3,
+            width,
+            height,
+            layers: 1,
+            mips: 1,
+            format: crate::graphics::modern::dxgi_format(format).ok_or(Error::UNSUPPORTED)?,
+        };
+        self.place(d, offset, shape, 1, flags, initial)
     }
 
     pub(crate) fn place(
@@ -61,15 +134,35 @@ impl TextureHeap {
             || self.flags & denied != 0
             || alignment > self.alignment
             || !offset.is_multiple_of(alignment)
-            || offset
-                .checked_add(size)
-                .is_none_or(|end| end > self.heap.size())
+            || offset.checked_add(size).is_none_or(|end| end > self.size)
         {
             return Err(Error::INVALID_ARGUMENT);
         }
+        let shape = shape.normalized().ok_or(Error::INVALID_ARGUMENT)?;
+        let key = Key {
+            offset,
+            shape,
+            samples,
+            flags,
+        };
+        let mut registry = self.registry.borrow_mut();
+        let slot = registry.entry(key).or_default();
+        let planes = slot.upgrade().unwrap_or_else(|| {
+            let planes = Rc::new(Planes {
+                key,
+                registry: self.registry.clone(),
+                heap_flags: self.flags,
+                images: RefCell::default(),
+            });
+            *slot = Rc::downgrade(&planes);
+            planes
+        });
+        drop(registry);
         let placement = Placement {
-            lease: self.heap.reserve(offset, size).ok_or(Error::UNSUPPORTED)?,
-            flags: self.flags,
+            range: self.aliases.place(offset, size),
+            planes,
+            charge: &self.charge,
+            next: Cell::new(0),
         };
         d.allocate_texture(shape, samples, flags, initial, Some(&placement))
     }

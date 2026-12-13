@@ -576,13 +576,18 @@ fn placed_texture_ranges_follow_the_last_image_and_charge_the_heap_once() {
     let mip = first.subresource(1).unwrap().interop_image().clone();
     let other = place(131072, 1).unwrap();
     assert_eq!(usage(), 196608);
-    drop(first);
-    assert!(matches!(place(65536, 1), Err(Error::UNSUPPORTED)));
-    drop(mip);
-    assert!(matches!(place(65536, 2), Err(Error::UNSUPPORTED)));
-    let reused = place(65536, 1).unwrap();
-    drop((heap, other));
+    let alias = heap.place(&d, 0, shape, 1, 0, S::COPY_SOURCE).unwrap();
+    assert!(!alias.same_object(&first));
+    assert_eq!(alias.state(), S::COPY_SOURCE);
+    assert_eq!(first.state(), S::COMMON);
+    assert_eq!(alias.subresource(1).unwrap().interop_image().id(), mip.id());
+    let overlap = place(65536, 2).unwrap();
+    assert_ne!(overlap.interop_image().id(), first.interop_image().id());
+    let different = place(0, 1).unwrap();
+    assert_ne!(different.interop_image().id(), first.interop_image().id());
+    assert!(matches!(place(131072, 2), Err(Error::INVALID_ARGUMENT)));
+    drop((heap, first, other, alias, overlap, different));
     assert_eq!(usage(), 196608);
-    drop(reused);
+    drop(mip);
     assert_eq!(usage(), 0);
 }

@@ -1,6 +1,6 @@
 mod budget;
 use super::ImageError;
-pub(crate) use budget::{AdapterBudget, ImageHeap, ImagePlacement};
+pub(crate) use budget::AdapterBudget;
 pub use budget::{AllocationCharge, VideoMemoryInfo};
 use std::{
     cell::RefCell,

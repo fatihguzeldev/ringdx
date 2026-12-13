@@ -295,7 +295,7 @@ impl Drop for OverlayLease {
 
 enum ImageCharge {
     Dedicated { _charge: super::AllocationCharge },
-    Placed { _lease: Rc<super::ImagePlacement> },
+    Placed { _lease: Rc<super::AllocationCharge> },
 }
 
 struct Storage {
@@ -736,7 +736,7 @@ impl Image {
             .set(charge.map(|_charge| ImageCharge::Dedicated { _charge }));
     }
 
-    pub(crate) fn set_placement(&self, lease: &Rc<super::ImagePlacement>) {
+    pub(crate) fn set_placement(&self, lease: &Rc<super::AllocationCharge>) {
         self.0.charge.set(Some(ImageCharge::Placed {
             _lease: lease.clone(),
         }));

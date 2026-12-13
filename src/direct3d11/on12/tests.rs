@@ -102,6 +102,61 @@ use crate::graphics::PixelFormat;
 use ResourceState as S;
 
 #[test]
+fn placed_texture_aliases_have_distinct_leases_and_acquire_atomically() {
+    use d3d12::texture::{TextureHeap, layout::Layout};
+    let mut backend = Backend::default();
+    let native = explicit(&backend);
+    let wrapper = Device::bind_on12(&native, &backend, &[], 0).unwrap();
+    let heap = TextureHeap::new(&native, 65536, 65536, 0x84).unwrap();
+    let place = || {
+        heap.place(
+            &native,
+            0,
+            Layout {
+                dimension: 3,
+                width: 8,
+                height: 8,
+                layers: 1,
+                mips: 1,
+                format: 28,
+            },
+            1,
+            1,
+            S::COMMON,
+        )
+        .unwrap()
+    };
+    let a = place();
+    let b = place();
+    let wrap = |resource| {
+        wrapper
+            .create_wrapped_texture(
+                resource,
+                ResourceFlags::default(),
+                S::RENDER_TARGET,
+                S::COMMON,
+            )
+            .map(TextureResource::Texture2D)
+    };
+    let first = wrap(&a).unwrap();
+    assert!(matches!(wrap(&b), Err(Error::INVALID_ARGUMENT)));
+    let release = || wrapper.release_wrapped_resources(None).unwrap();
+    release();
+    wrapper.immediate_context().flush(&mut backend).unwrap();
+    let second = wrap(&b).unwrap();
+    release();
+    wrapper.immediate_context().flush(&mut backend).unwrap();
+    let both = [first, second];
+    assert_eq!(
+        wrapper.acquire_wrapped_resources(&both),
+        Err(Error::INVALID_ARGUMENT)
+    );
+    assert_eq!((a.state(), b.state()), (S::COMMON, S::COMMON));
+    wrapper.acquire_wrapped_resources(&both[1..]).unwrap();
+    assert_eq!((a.state(), b.state()), (S::COMMON, S::RENDER_TARGET));
+}
+
+#[test]
 fn aliases_have_one_guard_and_release_only_publishes_at_flush() {
     let mut backend = Backend::default();
     let native = explicit(&backend);

@@ -32,7 +32,7 @@ impl Device {
             storage: None,
             color: Rc::new(Color {
                 device: self.owner(),
-                heap_flags: 0,
+                planes: None,
                 image,
                 tracking: Tracking::new(
                     Class::Texture {
@@ -68,6 +68,15 @@ impl Resource {
 }
 
 impl Texture {
+    // Placed resources can inherit pixels without sharing ownership or barriers.
+    pub(crate) fn placed_identity(&self) -> Option<usize> {
+        self.color
+            .tracking
+            .placement
+            .as_ref()
+            .map(|_| Rc::as_ptr(&self.color) as usize)
+    }
+
     pub(crate) fn interop_image(&self) -> &Image {
         &self.color.image
     }
@@ -161,6 +170,17 @@ impl Resource {
 }
 
 impl Resource {
+    /// Validate the whole incoming set before publishing its first lease.
+    pub(crate) fn validate_aliases<'a>(resources: impl Iterator<Item = &'a Self>) -> Result<()> {
+        let mut ranges = super::state::alias::AliasChanges::default();
+        for resource in resources {
+            if let Some(placement) = &resource.tracking().placement {
+                ranges.access(placement)?;
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn validate_acquire(
         &self,
         domain: u64,

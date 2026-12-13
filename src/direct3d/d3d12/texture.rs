@@ -3,7 +3,7 @@ pub(crate) use view::SampleRange;
 mod array;
 mod placement;
 pub(super) use array::WeakTexture;
-pub(crate) use placement::TextureHeap;
+pub use placement::TextureHeap;
 pub(crate) mod layout;
 use super::{
     Device, Error, ResourceState, Result,
@@ -19,7 +19,7 @@ pub(super) struct Color {
     pub device: super::device::Owner,
     pub image: Image,
     pub tracking: Tracking,
-    pub heap_flags: u32,
+    pub planes: Option<Rc<placement::Planes>>,
 }
 
 /// Only the public resource retains DXGI's resize lease. Recorded commands keep
@@ -43,7 +43,7 @@ impl Device {
             color: Rc::new(Color {
                 device: self.owner(),
                 image: buffer.image().clone(),
-                heap_flags: 0,
+                planes: None,
                 tracking: Tracking::back_buffer(state, buffer.shader_input()),
             }),
             lease: Some(buffer),
@@ -114,7 +114,7 @@ impl Device {
         {
             return Err(Error::UNSUPPORTED);
         }
-        let tracking = Tracking::new(
+        let mut tracking = Tracking::new(
             Class::Texture {
                 flags,
                 multisampled: samples > 1,
@@ -124,22 +124,29 @@ impl Device {
         let row = format.row_bytes(width).ok_or(Error::OUT_OF_MEMORY)?;
         let bytes = u64::from(row) * u64::from(format.rows(height)) * u64::from(samples);
 
-        let image = Image::gpu_surface_with_samples(width, height, format, samples)
-            .map_err(dxgi::Error::from)?;
-        if let Some(placement) = placement {
-            image.set_placement(&placement.lease);
+        let allocate = || -> Result<Image> {
+            Ok(
+                Image::gpu_surface_with_samples(width, height, format, samples)
+                    .map_err(dxgi::Error::from)?,
+            )
+        };
+        let image = if let Some(p) = placement {
+            tracking.placement = Some(p.range.clone());
+            p.image(allocate)?
         } else {
+            let image = allocate()?;
             image.set_charge(Some(
                 self.dxgi_device().adapter().charge(self.process(), bytes)?,
             ));
-        }
+            image
+        };
         Ok(Texture {
             storage: None,
             color: Rc::new(Color {
                 device: self.owner(),
                 image,
                 tracking,
-                heap_flags: placement.map_or(0, |p| p.flags),
+                planes: placement.map(|p| p.planes.clone()),
             }),
             lease: None,
         })
@@ -159,7 +166,7 @@ impl Texture {
     }
 
     pub(crate) fn heap_flags(&self) -> u32 {
-        self.color.heap_flags
+        self.color.planes.as_ref().map_or(0, |p| p.heap_flags)
     }
 
     pub fn flags(&self) -> u32 {

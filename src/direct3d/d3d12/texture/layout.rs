@@ -1,7 +1,7 @@
 //! Adapter-independent row packing. The last row has no trailing padding and
 //! the base offset is added to each placement, never to the reported length.
 use crate::graphics::modern::pixel_format;
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct Layout {
     pub dimension: u32,
     pub width: u32,

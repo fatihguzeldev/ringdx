@@ -136,7 +136,10 @@ fn dedicated_texture_heaps_validate_category_clear_hints_and_live_overlap() {
         h.store(320, &28u32.to_le_bytes());
         call!(dev, 29, &args).unwrap();
         let first = memory::pointer(&h, out).unwrap();
-        assert_eq!(call!(dev, 29, &args), Err(Error::UNSUPPORTED));
+        call!(dev, 29, &args).unwrap();
+        let alias = memory::pointer(&h, out).unwrap();
+        assert_ne!(alias, first);
+        assert_eq!(call!(alias, 2, &[]), Ok(0));
         assert_eq!(call!(first, 2, &[]), Ok(0));
         call!(dev, 29, &args).unwrap();
         let second = memory::pointer(&h, out).unwrap();

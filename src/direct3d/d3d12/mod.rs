@@ -31,7 +31,7 @@ pub use queue::CommandQueue;
 pub use resources::{Buffer, BufferHeap, BufferLease, HeapType, MappedBuffer};
 pub(crate) use state::BackBufferState;
 pub use state::{ResourceState, Transition};
-pub use texture::Texture;
+pub use texture::{Texture, TextureHeap};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum QueueType {

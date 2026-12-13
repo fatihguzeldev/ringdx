@@ -19,6 +19,7 @@ use std::{
 #[derive(Clone, Copy, Eq, Hash, PartialEq)]
 enum Key {
     Image(u64),
+    Placed(usize),
     Buffer(u64),
 }
 type Leases = RefCell<HashMap<Key, Weak<Wrapped>>>;
@@ -218,7 +219,12 @@ impl Bridge {
                 if !self.queues.iter().any(|q| q.same_object(queue)) {
                     return Err(Error::INVALID_ARGUMENT);
                 }
-                (Key::Image(texture.interop_image().id()), queue)
+                (
+                    texture
+                        .placed_identity()
+                        .map_or_else(|| Key::Image(texture.interop_image().id()), Key::Placed),
+                    queue,
+                )
             }
         };
         let previous = self.leases.borrow().get(&key).and_then(Weak::upgrade);
@@ -443,6 +449,9 @@ impl Device {
             }
         }
         if acquire {
+            if leases.len() > 1 {
+                Resource::validate_aliases(leases.iter().map(|l| &l.resource))?;
+            }
             for lease in leases {
                 lease.acquire();
             }

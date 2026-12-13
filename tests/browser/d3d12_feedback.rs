@@ -8,8 +8,10 @@ async fn verify_sampler_feedback(renderer: &mut Renderer) -> Result<(), JsValue>
     const GRAD: &[u8] = include_bytes!("../support/dxil/write_feedback_grad.cs.dxil");
     const IMPLICIT: &[u8] = include_bytes!("../support/dxil/write_feedback.ps.dxil");
     const BIAS: &[u8] = include_bytes!("../support/dxil/write_feedback_bias.ps.dxil");
+    const ANISOTROPIC: &[u8] = include_bytes!("../support/dxil/write_feedback_anisotropic.cs.dxil");
+    const DISCARD: &[u8] = include_bytes!("../support/dxil/write_feedback_discard.ps.dxil");
     let before = renderer.statistics().readbacks;
-    let mut h = mapped_guest::Guest::new(&[], 128);
+    let mut h = mapped_guest::Guest::new(&[], 160);
     let mut p = Process::new(Factory::new(vec![AdapterDesc::new(67)]).map_err(js)?);
     p.bind_d3d12_device(&mut h, renderer, 0, 64).map_err(js)?;
     let base = h.host.pointer(64).map_err(js)?;
@@ -86,13 +88,16 @@ async fn verify_sampler_feedback(renderer: &mut Renderer) -> Result<(), JsValue>
         ],
     );
     let root = create!(RootSignature12, 16, 0, 128, 168);
-    let mut pipelines = [0; 5];
+    let mut pipelines = [0; 7];
     let (vs, _) = modern_shader_bytes::graphics_open_textures();
     h.host.memory[1024..1024 + vs.len()].copy_from_slice(&vs);
-    for (i, shader) in [LEVEL, ARRAY, GRAD, IMPLICIT, BIAS].into_iter().enumerate() {
+    for (i, shader) in [LEVEL, ARRAY, GRAD, IMPLICIT, BIAS, ANISOTROPIC, DISCARD]
+        .into_iter()
+        .enumerate()
+    {
         let address = h.map_shader(shader);
         h.host.memory[256..944].fill(0);
-        pipelines[i] = if i < 3 {
+        pipelines[i] = if matches!(i, 0..=2 | 5) {
             h.host.memory[256..280].copy_from_slice(bytemuck::cast_slice(&[
                 root,
                 address,
@@ -128,16 +133,19 @@ async fn verify_sampler_feedback(renderer: &mut Renderer) -> Result<(), JsValue>
             (heap, h.host.pointer(64).map_err(js)?)
         }};
     }
-    let (heap, cpu) = heap!(0, 14, 1);
+    let (heap, cpu) = heap!(0, 18, 1);
     call!(heap, 10, &[64]);
     let gpu = h.host.pointer(64).map_err(js)?;
     let (_, clear) = heap!(0, 1, 0);
-    let (samplers, samp) = heap!(1, 1, 1);
+    let (samplers, samp) = heap!(1, 2, 1);
     call!(samplers, 10, &[64]);
     let sampler = h.host.pointer(64).map_err(js)?;
     h.host
         .words(672, &[0, 3, 3, 3, 0, 1, 1, 0, 0, 0, 0, 0, 16f32.to_bits()]);
     call!(dev, 22, &[672, samp]);
+    let sampler_step = call!(dev, 15, &[1]);
+    h.host.words(672, &[0x55, 1, 3, 3, 0, 8]);
+    call!(dev, 22, &[672, samp + sampler_step]);
     let (_, rtv) = heap!(2, 1, 0);
     h.host.memory[480..496].copy_from_slice(bytemuck::cast_slice(&[heap, samplers]));
     call!(list, 28, &[2, 480]);
@@ -174,7 +182,7 @@ async fn verify_sampler_feedback(renderer: &mut Renderer) -> Result<(), JsValue>
             create!(Resource12_2, 69, 384, 0, 416, $state, 0, 0)
         }};
     }
-    let result = buffer!(3, 128, 0x400);
+    let result = buffer!(3, 160, 0x400);
     let one_hit = buffer!(1, 16, 0x400);
     let scratch = buffer!(1, 1024, 0x400);
     let target = texture!(16, 0x10001, 28, 1, 4);
@@ -188,7 +196,7 @@ async fn verify_sampler_feedback(renderer: &mut Renderer) -> Result<(), JsValue>
     // Clear values, including non-zero values for region-used, are ignored.
     h.host.words(560, &[37; 4]);
     h.host.words(576, &[0, 0, 1, 1]);
-    for (i, pso) in pipelines.into_iter().chain([pipelines[0]; 2]).enumerate() {
+    for (i, pipeline) in [0, 1, 2, 3, 4, 0, 0, 5, 6].into_iter().enumerate() {
         let slot = 2 * i as u64 * step;
         let side = if i == 0 { 15 } else { 16 };
         let shape = match i {
@@ -215,23 +223,26 @@ async fn verify_sampler_feedback(renderer: &mut Renderer) -> Result<(), JsValue>
         call!(dev, 71, &[texture, map, cpu + slot + step]);
         call!(dev, 71, &[texture, map, clear]);
         call!(list, 49, &[gpu + slot + step, clear, map, 560, 1, 576]);
-        call!(list, 25, &[pso]);
-        if matches!(i, 3 | 4) {
+        call!(list, 25, &[pipelines[pipeline]]);
+        if matches!(i, 3 | 4 | 8) {
             let x = if i == 3 { 3 } else { 9 };
             h.host.words(736, &[x, x, x + 1, x + 1]);
             call!(list, 22, &[1, 736]);
             call!(list, 32, &[0, gpu + slot]);
             call!(list, 12, &[3, 1, 0, 0]);
         } else {
+            if i == 7 {
+                call!(list, 31, &[1, sampler + sampler_step]);
+            }
             call!(list, 31, &[0, gpu + slot]);
-            call!(list, 14, &[[5, 1, 9, 0, 0, 16, 1][i], 1, 1]);
+            call!(list, 14, &[[5, 1, 9, 0, 0, 16, 1, 1, 0][i], 1, 1]);
         }
         transition!(map, 8, 0x800);
         let copy = texture!(side, shape, format, 4, 0x400);
         call!(list, 17, &[copy, map]);
         transition!(copy, 0x400, 0x2000);
         let offset = i as u64 * 16;
-        if matches!(i, 0 | 3 | 5 | 6) {
+        if format == 189 && i != 1 {
             let decoded = buffer!(1, 16, 0x1000);
             call!(list, 64, &[decoded, 0, 0, 0, copy, ALL, 0, 62, 5]);
             if i == 0 {
@@ -256,7 +267,7 @@ async fn verify_sampler_feedback(renderer: &mut Renderer) -> Result<(), JsValue>
                 transition!(decoded, 0x800, 0x1000);
                 call!(list, 64, &[decoded, ALL, 0, 0, encoded, ALL, 0, 62, 5]);
                 transition!(decoded, 0x1000, 0x800);
-                call!(list, 15, &[result, 112, decoded, 0, 16]);
+                call!(list, 15, &[result, 144, decoded, 0, 16]);
             }
         } else {
             // Padding leaves four readable bytes in each row at mip one.
@@ -275,6 +286,11 @@ async fn verify_sampler_feedback(renderer: &mut Renderer) -> Result<(), JsValue>
                 transition!(map, 0x1000, 0x2000);
                 transition!(decoded, 0x2000, 0x1000);
                 call!(list, 64, &[decoded, 1, 0, 0, map, 1, 0, 62, 5]);
+            } else if i == 4 {
+                // Decode the one live cell onto the preceding column. The
+                // original cell and the padding in this row must survive.
+                h.host.words(736, &[1, 1, 2, 2]);
+                call!(list, 64, &[decoded, 1, 0, 1, copy, 1, 736, 62, 5]);
             }
             transition!(decoded, 0x1000, 0x800);
             h.host.memory[800..808].copy_from_slice(&scratch.to_le_bytes());
@@ -296,7 +312,7 @@ async fn verify_sampler_feedback(renderer: &mut Renderer) -> Result<(), JsValue>
         return Err(js("sampler feedback required internal GPU readback"));
     }
     call!(result, 8, &[0, 0, 64]);
-    let mut expected = [255u8; 128];
+    let mut expected = [255u8; 160];
     expected[..2].fill(0);
     expected[16] = 2;
     expected[32..48].fill(0);
@@ -304,8 +320,15 @@ async fn verify_sampler_feedback(renderer: &mut Renderer) -> Result<(), JsValue>
     expected[36] = 255;
     expected[48] = 0;
     expected[64..80].fill(0);
-    expected[69] = 255;
-    expected[96..].fill(4);
+    expected[68..70].fill(255);
+    expected[96..112].fill(4);
+    // The 8x1 footprint wraps around U=1 and straddles V=0.5 at level 0.
+    for cell in [4, 7, 8, 11] {
+        expected[112 + cell] = 0;
+    }
+    // At (9,9), only the write before discard may reach the feedback map.
+    expected[128 + 10] = 0;
+    expected[144..].fill(4);
     if *h.bytes() != expected {
         return Err(js(format!(
             "sampler feedback decoded {:?}, expected {expected:?}",

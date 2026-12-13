@@ -910,11 +910,19 @@ fn open_textures_reselect_after_volatile_growth_and_shrink() {
     assert!(matches!(draw.capture(&device), Err(Error::UNSUPPORTED)));
     heap.write(130, a).unwrap();
     table.capture(&device).unwrap();
-    draw.capture(&device).unwrap();
+    let accepted = draw.capture(&device).unwrap();
     heap.write(131, Rc::new(Descriptor::constant(None).unwrap()))
         .unwrap();
     heap.write(130, b).unwrap();
     assert!(!table.exceeds_projection());
     table.capture(&device).unwrap();
-    draw.capture(&device).unwrap();
+    let later = draw.capture(&device).unwrap();
+    // A queue wait can delay execution past the next heap mutation.
+    use crate::direct3d::d3d12::draw::{Binding, Graphics};
+    let binding = Binding::Table(draw);
+    for (captured, slots) in [(accepted, 1), (later, 128)] {
+        let mut state = Graphics::default();
+        state.bind(&binding, &mut std::slice::from_ref(&captured).iter());
+        assert_eq!(state.pipeline.unwrap().pipeline.textures().len(), slots);
+    }
 }

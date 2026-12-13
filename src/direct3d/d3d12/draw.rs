@@ -107,7 +107,7 @@ type StageViews = [Option<Rc<Bindings>>; 5];
 
 pub(super) struct TableSnapshot {
     views: StageViews,
-    selected: Option<Box<GraphicsPipeline>>,
+    selected: Option<Rc<GraphicsTable>>,
 }
 
 impl GraphicsTable {
@@ -130,7 +130,7 @@ impl GraphicsTable {
         if !device.dxgi_device().same_device(&self.pipeline.device) {
             return Err(Error::INVALID_ARGUMENT);
         }
-        let wide = self.layered.as_deref().filter(|_| {
+        let wide = self.layered.as_ref().filter(|_| {
             self.vertex.exceeds_projection()
                 || self.pixel.exceeds_projection()
                 || self
@@ -140,8 +140,8 @@ impl GraphicsTable {
                     .any(ShaderTable::exceeds_projection)
         });
         Ok(TableSnapshot {
-            views: wide.unwrap_or(self).snapshot()?,
-            selected: wide.map(|table| Box::new(table.pipeline.clone())),
+            views: wide.map_or(self, Rc::as_ref).snapshot()?,
+            selected: wide.cloned(),
         })
     }
 
@@ -334,7 +334,7 @@ impl<'a> Graphics<'a> {
                 let snapshot = snapshots
                     .next()
                     .expect("every recorded graphics table was captured");
-                self.pipeline = Some(snapshot.selected.as_deref().unwrap_or(&table.pipeline));
+                self.pipeline = Some(&snapshot.selected.as_deref().unwrap_or(table).pipeline);
                 self.views = Some(&snapshot.views);
             }
             Binding::Topology(t) => self.topology = *t,

@@ -1,12 +1,16 @@
 async fn verify_tiles(renderer: &mut Renderer, device: &d3d12::Device) -> Result<(), JsValue> {
     let before = renderer.statistics().readbacks;
     let words = tile_words(renderer, device).await.map_err(js)?;
-    if words
+    if words[..7]
         != [
-            0x11111111, 0x22222222, 0, 0x22222222, 0x22222222, 0, 0x22222222, 0x11111111,
-            0x22222222, 7, 9, 0x11111111, 11, 13, 0x22222222, 7, 0, 0xff444444, 0x00222222,
-            0x00222222,
+            0x11111111, 0x22222222, 0, 0x22222222, 0x22222222, 0, 0x22222222,
         ]
+        || words[7..17]
+            != [
+                0x11111111, 0x22222222, 7, 9, 0x11111111, 11, 13, 0x22222222, 7, 0,
+            ]
+        || words[17..20] != [0xff444444, 0x00222222, 0x00222222]
+        || words[20..] != [0, 12, 0, 99, 12, u32::MAX]
         || renderer.statistics().readbacks != before + 1
     {
         return Err(js(format!("D3D12 reserved mappings {words:x?}")));
@@ -14,7 +18,7 @@ async fn verify_tiles(renderer: &mut Renderer, device: &d3d12::Device) -> Result
     Ok(())
 }
 
-async fn tile_words(renderer: &mut Renderer, device: &d3d12::Device) -> d3d12::Result<[u32; 20]> {
+async fn tile_words(renderer: &mut Renderer, device: &d3d12::Device) -> d3d12::Result<[u32; 26]> {
     use d3d12::{Reserved, TileHeap};
     use ringdx::graphics::tiled::{
         TILE_BYTES as PAGE, TileCoordinate, TileRange, TileRangeKind, TileRegion,
@@ -34,7 +38,8 @@ async fn tile_words(renderer: &mut Renderer, device: &d3d12::Device) -> d3d12::R
     upload.write(512, bytemuck::cast_slice(&[7u32, 9]))?;
     upload.write(768, bytemuck::cast_slice(&[11u32, 13]))?;
     upload.write(63 * 512, &[0x44; 1024])?;
-    let length = 6 * PAGE + 3588;
+    let atomics = 6 * PAGE + 3588;
+    let length = atomics + 24;
     let readback = device.create_buffer(HeapType::Readback, length, S::COPY_DEST)?;
     let allocator = device.create_command_allocator(QueueType::Direct)?;
     let mut write = device.create_command_list(0, &allocator)?;
@@ -186,12 +191,15 @@ async fn tile_words(renderer: &mut Renderer, device: &d3d12::Device) -> d3d12::R
     check_tile_sampling(device, &mut null, &image, &readback, 6 * PAGE + 2560)?;
     null.close()?;
     queue.execute_command_lists(&[&null])?;
+    check_tile_atomics(&queue, &allocator, &readback, atomics)?;
     drop((heap, image_heap));
     device.submit(renderer)?;
     let bytes = readback.readback(renderer, 0, length).await?;
     Ok(std::array::from_fn(|i| {
         let at = if i < 7 {
             i * PAGE as usize
+        } else if i >= 20 {
+            atomics as usize + 4 * (i - 20)
         } else {
             6 * PAGE as usize
                 + [
@@ -200,6 +208,77 @@ async fn tile_words(renderer: &mut Renderer, device: &d3d12::Device) -> d3d12::R
         };
         u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap())
     }))
+}
+
+// The first and third virtual pages and a second UAV alias one physical word.
+// Keep every descriptor bound while the middle page changes from null to mapped.
+fn check_tile_atomics(
+    queue: &d3d12::CommandQueue,
+    allocator: &d3d12::CommandAllocator,
+    readback: &d3d12::Buffer,
+    offset: u32,
+) -> d3d12::Result<()> {
+    use d3d12::{Reserved, TileHeap};
+    use ringdx::graphics::tiled::{
+        TILE_BYTES as PAGE, TileCoordinate, TileRange, TileRangeKind, TileRegion,
+    };
+    let device = queue.device();
+    let heap = device.create_buffer_heap(HeapType::Default, 2 * PAGE)?;
+    let storage = device.create_reserved_buffer(3 * PAGE, S::UNORDERED_ACCESS, true)?;
+    let alias = device.create_reserved_buffer(PAGE, S::UNORDERED_ACCESS, true)?;
+    let output = device.create_buffer(HeapType::Default, 12, S::UNORDERED_ACCESS)?;
+    let table = device
+        .create_compute_pipeline(&modern_shader_bytes::tiled_uav_alias_shader(false))?
+        .create_table()?;
+    for (slot, buffer) in [&storage, &alias, &output].into_iter().enumerate() {
+        table.write_uav(slot as u32, Some((buffer, 0..buffer.size())))?;
+    }
+    let at = |x| TileCoordinate {
+        x,
+        ..Default::default()
+    };
+    let one = TileRegion {
+        tiles: 1,
+        box_size: None,
+    };
+    let resource = Reserved::Buffer(&storage);
+    queue.update_tile_mappings(
+        resource,
+        &[(at(0), one), (at(2), one)],
+        Some(TileHeap::Buffers(&heap)),
+        vec![TileRange {
+            count: 2,
+            kind: TileRangeKind::Reuse { tile: 0 },
+        }],
+    )?;
+    queue.copy_tile_mappings(Reserved::Buffer(&alias), at(0), resource, at(0), one)?;
+    for phase in 0..2 {
+        if phase == 1 {
+            queue.update_tile_mappings(
+                resource,
+                &[(at(1), one)],
+                Some(TileHeap::Buffers(&heap)),
+                vec![TileRange {
+                    count: 1,
+                    kind: TileRangeKind::Sequential { first_tile: 1 },
+                }],
+            )?;
+        }
+        let mut list = device.create_command_list(0, allocator)?;
+        list.set_compute_table(&table);
+        list.dispatch([1; 3]);
+        list.uav_barrier(None);
+        list.transition_buffer(
+            &output,
+            S::UNORDERED_ACCESS,
+            S::COPY_SOURCE,
+            Transition::Full,
+        );
+        list.copy_buffer_region(readback, offset + 12 * phase, &output, 0, 12);
+        list.close()?;
+        queue.execute_command_lists(&[&list])?;
+    }
+    Ok(())
 }
 
 // A tap on the last resident texel must be fully mapped, while a sample

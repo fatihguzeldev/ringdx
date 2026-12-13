@@ -1281,3 +1281,59 @@ fn font_tables_share_read_only_bytes_but_expire_individual_cookies_with_the_exac
         assert!(!h.mapped);
     }
 }
+
+#[test]
+fn analyzer_reads_script_metadata_and_keeps_complex_glyph_outputs_untouched() {
+    use icu_properties::{PropertyParser, props::Script};
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let (mut h, mut p, f) = writing(width);
+        let out = h.base + 64;
+        let face = crate::directwrite::FontFace::from_bytes(font_test_data::AHEM, 0).unwrap();
+        let em = u32::from(face.metrics().units_per_em);
+        p.output(
+            &mut h,
+            out,
+            Object::Canvas(Rc::new(super::super::canvas::Canvas::Face(face))),
+            Interface::WriteFontFace2,
+        )
+        .unwrap();
+        let face = memory::pointer(&h, out).unwrap();
+        macro_rules! call {
+            ($o:expr,$s:expr,$a:expr) => {
+                ready(p.invoke(&mut h, &mut Backend, $o, $s, $a))
+            };
+        }
+        call!(f, 21, &[out]).unwrap();
+        let analyzer = memory::pointer(&h, out).unwrap();
+        let code =
+            |tag: &str| u64::from(PropertyParser::<Script>::new().get_strict_u16(tag).unwrap());
+        let read = |h: &Guest, offset| u32::from_le_bytes(memory::read(h, out + offset).unwrap());
+        call!(analyzer, 14, &[code("Arab"), out]).unwrap();
+        assert_eq!(memory::read::<4>(&h, out).unwrap(), *b"Arab");
+        assert_eq!((read(&h, 4), read(&h, 12), read(&h, 16)), (160, 0x640, 98));
+        assert_eq!(
+            call!(analyzer, 14, &[0xffff, out]),
+            Err(Error::INVALID_ARGUMENT)
+        );
+        assert_eq!(memory::read::<4>(&h, out).unwrap(), *b"Zzzz");
+        call!(
+            analyzer,
+            11,
+            &[face, 2, 1, 1, code("Hani"), 0, out, out + 4]
+        )
+        .unwrap();
+        assert_eq!((read(&h, 0), read(&h, 4)), (em / 2, 0));
+        let text = wide(&mut h, 192, "Ab🙂");
+        call!(analyzer, 15, &[text, 4, face, out, out + 4, out + 8]).unwrap();
+        assert_eq!((read(&h, 0), read(&h, 4)), (1, 2));
+        let saved = read(&h, 8);
+        assert_ne!(saved, 0);
+        call!(analyzer, 15, &[text + 4, 2, face, out, out + 4, out + 8]).unwrap();
+        assert_eq!((read(&h, 0), read(&h, 4), read(&h, 8)), (0, 2, saved));
+        assert_eq!(
+            call!(analyzer, 15, &[text, 4, face, out, out + 4, out]),
+            Err(Error::INVALID_ARGUMENT)
+        );
+        assert_eq!((read(&h, 0), read(&h, 4)), (0, 2));
+    }
+}

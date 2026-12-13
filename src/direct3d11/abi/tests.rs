@@ -154,6 +154,7 @@ struct Guest {
     core_events: Rc<RefCell<Vec<u32>>>,
     font_loader: Rc<canvas::Loader>,
     remote: Rc<canvas::downloads::Source>,
+    image_services: bool,
     metafile: Option<Rc<dyn crate::direct2d::metafile::Source>>,
     metafile_records: Vec<u32>,
     wic: Option<Rc<dyn crate::direct2d::WicSource>>,
@@ -174,6 +175,7 @@ impl Guest {
             core_events: Default::default(),
             font_loader: Rc::new(canvas::Loader),
             remote: Rc::default(),
+            image_services: false,
             metafile: None,
             metafile_records: Vec::new(),
             wic: None,
@@ -381,6 +383,10 @@ impl Host for Guest {
         }
         self.text_refs.set(self.text_refs.get() + 1);
         Ok(())
+    }
+
+    fn d2d_image_services(&self) -> bool {
+        self.image_services
     }
 
     fn d2d_wic_source(&mut self, address: u64) -> Result<Rc<dyn crate::direct2d::WicSource>> {

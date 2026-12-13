@@ -135,7 +135,7 @@ fn image_source_retains_the_host_identity_and_matches_reclaim_to_resident_conten
         h.wic = Some(source.clone());
         macro_rules! create {
             ($flags:expr,$mode:expr) => {
-                super::modern::drawing(&mut h, &mut p, &mut gpu, ctx, 98, &[43, $flags, $mode, out])
+                call!(ctx, 98, &[43, $flags, $mode, out])
             };
         }
         macro_rules! call {
@@ -208,20 +208,12 @@ fn transformed_view_returns_its_original_source_and_maps_dpi_crop_and_draw_filte
                 ready(p.invoke(&mut h, &mut gpu, $address, $slot, $args))
             };
         }
-        super::modern::drawing(&mut h, &mut p, &mut gpu, ctx, 98, &[43, 2, 0, out]).unwrap();
+        call!(ctx, 98, &[43, 2, 0, out]).unwrap();
         let original = memory::pointer(&h, out).unwrap();
         let identity = h.interface(original).unwrap().id;
         let fields = [8u32, 2f32.to_bits(), 3f32.to_bits(), 5, 1].map(u32::to_le_bytes);
         let properties = h.store(240, fields.as_flattened());
-        super::modern::drawing(
-            &mut h,
-            &mut p,
-            &mut gpu,
-            ctx,
-            105,
-            &[original, properties, out],
-        )
-        .unwrap();
+        call!(ctx, 105, &[original, properties, out]).unwrap();
         let view = memory::pointer(&h, out).unwrap();
         call!(original, 2, &[]).unwrap();
         call!(view, 4, &[out]).unwrap();

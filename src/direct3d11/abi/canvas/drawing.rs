@@ -220,24 +220,36 @@ impl Process {
         view: Option<Rc<Canvas>>,
         out: u64,
     ) -> Result<u64> {
+        let Canvas::DrawingDevice {
+            profile,
+            device: native,
+            ..
+        } = device.as_ref()
+        else {
+            return Err(Error::INVALID_ARGUMENT);
+        };
+        let interface = profile.context;
         let context = if let Some(view) = &view {
             let bitmap = view.bitmap()?;
             if bitmap.options() & Bitmap::TARGET == 0 {
                 return Err(d2::Error::INVALID_TARGET.into());
             }
-            device.device()?.create_render_target(bitmap)?
+            native.create_render_target(bitmap)?
         } else {
-            device.device()?.create_device_context()
+            native.create_device_context()
         };
         self.canvas_output(
             host,
             out,
-            Canvas::Target(Box::new(RefCell::new(Target {
-                device,
-                text_params: None,
-                view,
-                context,
-            }))),
+            Canvas::Target(
+                Box::new(RefCell::new(Target {
+                    device,
+                    text_params: None,
+                    view,
+                    context,
+                })),
+                interface,
+            ),
         )
     }
     pub(in super::super) fn d2d_device(
@@ -262,10 +274,10 @@ impl Process {
         } else {
             d2::FactoryType::MultiThreaded
         };
-        let factory = Rc::new(Canvas::Drawing(d2::Factory::new(
-            kind,
-            host.d2d_desktop_dpi()?,
-        )?));
+        let factory = Rc::new(Canvas::Drawing(
+            d2::Factory::new(kind, host.d2d_desktop_dpi()?)?,
+            DrawingProfile::new(host.d2d_image_services()),
+        ));
         self.drawing_device(
             host,
             renderer,
@@ -284,7 +296,7 @@ impl Process {
         surface: Option<[u32; 4]>,
         out: u64,
     ) -> Result<u64> {
-        let Canvas::Drawing(f) = factory.as_ref() else {
+        let Canvas::Drawing(f, profile) = factory.as_ref() else {
             unreachable!()
         };
         let d3d = if surface.is_some() {
@@ -296,6 +308,7 @@ impl Process {
             device
         };
         let device = Rc::new(Canvas::DrawingDevice {
+            profile: *profile,
             factory: factory.clone(),
             device: f.create_device(d3d.dxgi_device(), renderer)?,
             d3d,
@@ -317,7 +330,7 @@ impl Process {
     ) -> Result<u64> {
         if slot == 3 {
             let factory = match value.as_ref() {
-                Canvas::Target(target) | Canvas::BitmapTarget(target) => target
+                Canvas::Target(target, _) | Canvas::BitmapTarget(target) => target
                     .try_borrow()
                     .map_err(|_| Error::INVALID_CALL)?
                     .device
@@ -392,7 +405,7 @@ impl Process {
                     target.view.as_ref().ok_or(d2::Error::INVALID_TARGET)?,
                 )
             }
-            Canvas::Target(target) | Canvas::BitmapTarget(target) => self.target_call(
+            Canvas::Target(target, _) | Canvas::BitmapTarget(target) => self.target_call(
                 host,
                 renderer,
                 &mut *target.try_borrow_mut().map_err(|_| Error::INVALID_CALL)?,
@@ -435,7 +448,7 @@ impl Process {
                             let Object::Canvas(value) = &e.object else {
                                 return None;
                             };
-                            let (Canvas::Target(target) | Canvas::BitmapTarget(target)) =
+                            let (Canvas::Target(target, _) | Canvas::BitmapTarget(target)) =
                                 value.as_ref()
                             else {
                                 return None;
@@ -488,7 +501,7 @@ impl Process {
                         )?;
                     } else {
                         let source = self.canvas_value(host, a[1], I::D2dRenderTarget)?;
-                        let (Canvas::Target(target) | Canvas::BitmapTarget(target)) =
+                        let (Canvas::Target(target, _) | Canvas::BitmapTarget(target)) =
                             source.as_ref()
                         else {
                             return Err(Error::INVALID_ARGUMENT);

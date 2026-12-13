@@ -108,7 +108,7 @@ fn parsed_metafile_retains_source_streams_until_error_and_plays_both_overloads()
         call!(ctx, 74, &[bitmap]).unwrap();
         call!(ctx, 48, &[]).unwrap();
         call!(ctx, 84, &[file, point]).unwrap();
-        super::modern::drawing(&mut h, &mut p, &mut gpu, ctx, 104, &[file, dst, src]).unwrap();
+        call!(ctx, 104, &[file, dst, src]).unwrap();
         call!(ctx, 49, &[0, 0]).unwrap();
         assert_eq!(gpu.0.len(), 2);
         assert_eq!(gpu.0[0].bounds, [1., 2., 7., 6.]);

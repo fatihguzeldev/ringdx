@@ -34,7 +34,7 @@ impl Process {
         slot: u32,
         a: Arguments<'_>,
     ) -> Result<u64> {
-        let Canvas::Drawing(f) = factory.as_ref() else {
+        let Canvas::Drawing(f, _) = factory.as_ref() else {
             return Err(NO_INTERFACE);
         };
         let [start, end, dash_cap, join, miter, dash, offset] = words(host, a[0])?;

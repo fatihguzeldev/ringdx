@@ -2025,7 +2025,15 @@ impl crate::direct2d::CommandSink for Sink<'_> {
 }
 
 fn drawable(width: PointerWidth) -> (Guest, Process, OverlayBackend, u64, u64) {
+    drawable_profile(width, true)
+}
+
+fn drawable_profile(
+    width: PointerWidth,
+    images: bool,
+) -> (Guest, Process, OverlayBackend, u64, u64) {
     let mut h = Guest::new(width);
+    h.image_services = images;
     let mut gpu = OverlayBackend::default();
     let factory = factory();
     let mut p = Process::new(factory.clone());

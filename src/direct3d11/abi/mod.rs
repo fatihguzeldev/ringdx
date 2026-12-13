@@ -287,6 +287,14 @@ pub trait Host {
     fn dwrite_eudc_fonts(&mut self, _refresh: bool) -> Result<crate::directwrite::FontCollection> {
         Ok(Default::default())
     }
+    /// Opt in to the Direct2D Factory4, Device3 and DeviceContext3 views.
+    /// These require WIC source retention and publication, bounded GDI
+    /// metafile parsing and both record and command sink callbacks.
+    /// The factory captures this capability once for all its descendants.
+    fn d2d_image_services(&self) -> bool {
+        false
+    }
+
     /// Validate and retain an application IWICBitmapSource. The host owns
     /// the COM reference, pixel format mapping and bounded CopyPixels calls.
     fn d2d_wic_source(&mut self, _address: u64) -> Result<Rc<dyn crate::direct2d::WicSource>> {

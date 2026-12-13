@@ -109,7 +109,7 @@ impl Process {
         slot: u32,
         a: Arguments<'_>,
     ) -> Result<u64> {
-        let Canvas::Drawing(factory) = owner.as_ref() else {
+        let Canvas::Drawing(factory, _) = owner.as_ref() else {
             return Err(Error::INVALID_ARGUMENT);
         };
         let mut initial = d2::DrawingState::default();

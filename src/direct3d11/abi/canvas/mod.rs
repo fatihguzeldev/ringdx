@@ -45,8 +45,33 @@ pub(super) struct Bindings {
     shared: Option<Rc<Canvas>>,
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct DrawingProfile {
+    factory: I,
+    device: I,
+    context: I,
+}
+
+impl DrawingProfile {
+    fn new(images: bool) -> Self {
+        if images {
+            Self {
+                factory: I::D2dFactory4,
+                device: I::D2dDevice3,
+                context: I::D2dDeviceContext3,
+            }
+        } else {
+            Self {
+                factory: I::D2dFactory2,
+                device: I::D2dDevice1,
+                context: I::D2dDeviceContext1,
+            }
+        }
+    }
+}
+
 pub(super) enum Canvas {
-    Drawing(d2::Factory),
+    Drawing(d2::Factory, DrawingProfile),
     State {
         factory: Rc<Canvas>,
         block: d2::StateBlock,
@@ -73,6 +98,7 @@ pub(super) enum Canvas {
     },
     Sink(RefCell<d2::geometry::GeometrySink>),
     DrawingDevice {
+        profile: DrawingProfile,
         factory: Rc<Canvas>,
         d3d: super::Device,
         device: d2::Device,
@@ -114,7 +140,7 @@ pub(super) enum Canvas {
         factory: Rc<Canvas>,
         realization: d2::GeometryRealization,
     },
-    Target(Box<RefCell<drawing::Target>>),
+    Target(Box<RefCell<drawing::Target>>, I),
     BitmapTarget(Box<RefCell<drawing::Target>>),
     Layer {
         factory: Rc<Canvas>,
@@ -223,7 +249,7 @@ impl Canvas {
             Self::Format(..) => I::WriteTextFormat3,
             Self::Layout(..) => I::WriteTextLayout4,
             Self::Typography(_) => I::WriteTypography,
-            Self::DrawingDevice { .. } => I::D2dDevice1,
+            Self::DrawingDevice { profile, .. } => profile.device,
             Self::TransformedImageSource { .. } => I::D2dTransformedImageSource,
             Self::ImageSource { source, .. } if source.dxgi_properties().is_some() => {
                 I::D2dImageSource
@@ -237,7 +263,7 @@ impl Canvas {
             Self::InkStyle { .. } => I::D2dInkStyle,
             Self::Realization { .. } => I::D2dGeometryRealization,
             Self::State { .. } => I::D2dDrawingStateBlock1,
-            Self::Target(_) => I::D2dDeviceContext1,
+            Self::Target(_, interface) => *interface,
             Self::BitmapTarget(_) => I::D2dBitmapRenderTarget,
             Self::Layer { .. } => I::D2dLayer,
             Self::Commands { .. } => I::D2dCommandList,
@@ -261,7 +287,7 @@ impl Canvas {
             Self::Geometry { shape, .. } => shape.interface(),
             Self::Stroke { .. } => I::D2dStrokeStyle1,
             Self::Sink(_) => I::D2dGeometrySink,
-            Self::Drawing(_) => I::D2dFactory2,
+            Self::Drawing(_, profile) => profile.factory,
             Self::Layers(_) => I::WriteColorGlyphRunEnumerator1,
             Self::Gdi(_) => I::WriteGdiInterop1,
             Self::GdiBitmap(_) => I::WriteBitmapRenderTarget1,
@@ -376,10 +402,11 @@ impl Process {
     ) -> Result<u64> {
         memory::validate_output(host, out, memory::pointer_bytes(host))?;
         let requested = I::from_iid(&memory::read(host, iid)?);
+        let profile = DrawingProfile::new(!writing && host.d2d_image_services());
         let primary = if writing {
             I::WriteFactory8
         } else {
-            I::D2dFactory2
+            profile.factory
         };
         let Some(requested) = requested.filter(|iid| primary.derives(*iid)) else {
             self.output_optional(host, out, None, I::Unknown)?;
@@ -413,10 +440,10 @@ impl Process {
                 1 => d2::FactoryType::MultiThreaded,
                 _ => return Err(Error::INVALID_ARGUMENT),
             };
-            Rc::new(Canvas::Drawing(d2::Factory::new(
-                kind,
-                host.d2d_desktop_dpi()?,
-            )?))
+            Rc::new(Canvas::Drawing(
+                d2::Factory::new(kind, host.d2d_desktop_dpi()?)?,
+                profile,
+            ))
         };
         self.output(host, out, Object::Canvas(value), requested)?;
         Ok(0)
@@ -450,7 +477,7 @@ impl Process {
             Canvas::Geometry { .. } => self.geometry_call(host, &value, slot, args),
             Canvas::Stroke { factory, style } => self.stroke_call(host, factory, style, slot, args),
             Canvas::Sink(s) => geometry::sink_call(host, s, slot, args),
-            Canvas::Drawing(factory) => match slot {
+            Canvas::Drawing(factory, _) => match slot {
                 12 | 20 => self.create_state_block(host, &value, slot, args),
                 11 | 18 => self.create_stroke(host, &value, slot, args),
                 5..=10 | 19 => self.create_shape(host, &value, slot, args),
@@ -637,7 +664,7 @@ impl Process {
             | Canvas::Ink { .. }
             | Canvas::InkStyle { .. }
             | Canvas::Realization { .. }
-            | Canvas::Target(_)
+            | Canvas::Target(..)
             | Canvas::BitmapTarget(_)
             | Canvas::Layer { .. }
             | Canvas::Commands { .. }

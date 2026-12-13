@@ -1,29 +1,5 @@
 use super::*;
 
-// Exercise the concrete handlers before all methods required to advertise
-// the next device-context revision are present.
-pub(super) fn drawing(
-    h: &mut Guest,
-    p: &mut Process,
-    gpu: &mut OverlayBackend,
-    address: u64,
-    slot: u32,
-    args: &[u64],
-) -> Result<u64> {
-    let reference = h.interface(address)?;
-    let Object::Canvas(value) = p.object(reference)?.clone() else {
-        panic!()
-    };
-    let revision = if reference.interface().derives(Interface::D2dDevice) {
-        Interface::D2dDevice3
-    } else {
-        Interface::D2dDeviceContext3
-    };
-    let args = memory::Arguments::new(args);
-    args.count(revision.signature(slot).unwrap().args as usize - 1)?;
-    p.drawing_call(h, gpu, &value, slot, args)
-}
-
 #[test]
 fn device2_flushes_only_bitmap_users_and_keeps_draw_errors_and_dxgi_identity() {
     for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
@@ -42,10 +18,10 @@ fn device2_flushes_only_bitmap_users_and_keeps_draw_errors_and_dxgi_identity() {
             .find(|r| r.interface().derives(Interface::DxgiDevice))
             .unwrap()
             .id;
-        drawing(&mut h, &mut p, &mut gpu, device, 14, &[out]).unwrap();
+        call!(device, 14, &[out]).unwrap();
         let dxgi = memory::pointer(&h, out).unwrap();
         assert_eq!(h.interface(dxgi).unwrap().id, original);
-        drawing(&mut h, &mut p, &mut gpu, device, 12, &[0, out]).unwrap();
+        call!(device, 12, &[0, out]).unwrap();
         let second = memory::pointer(&h, out).unwrap();
         call!(device, 4, &[0, out]).unwrap();
         let third = memory::pointer(&h, out).unwrap();
@@ -69,11 +45,11 @@ fn device2_flushes_only_bitmap_users_and_keeps_draw_errors_and_dxgi_identity() {
         call!(second, 38, &[1024, 2048]).unwrap();
         call!(second, 46, &[]).unwrap();
         assert!(gpu.0.is_empty());
-        drawing(&mut h, &mut p, &mut gpu, device, 13, &[bitmap]).unwrap();
+        call!(device, 13, &[bitmap]).unwrap();
         assert_eq!(gpu.0.len(), 4);
         assert_eq!(gpu.0[0].color[0], 0.);
         assert_eq!(gpu.0[2].color[0], 0.25);
-        drawing(&mut h, &mut p, &mut gpu, device, 13, &[bitmap]).unwrap();
+        call!(device, 13, &[bitmap]).unwrap();
         assert_eq!(gpu.0.len(), 4);
         call!(ctx, 49, &[0, 0]).unwrap();
         assert_eq!(
@@ -112,9 +88,9 @@ fn ink_ranges_preserve_geometry_on_failure_and_stream_the_drawn_contours() {
                 ready(p.invoke(&mut h, &mut gpu, $o, $s, $a))
             };
         }
-        drawing(&mut h, &mut p, &mut gpu, ctx, 95, &[point, out]).unwrap();
+        call!(ctx, 95, &[point, out]).unwrap();
         let ink = memory::pointer(&h, out).unwrap();
-        drawing(&mut h, &mut p, &mut gpu, ctx, 96, &[0, out]).unwrap();
+        call!(ctx, 96, &[0, out]).unwrap();
         let style = memory::pointer(&h, out).unwrap();
         let get = frame(&mut h, 512, &[ink, result], None);
         let done = ready(p.invoke_frame(&mut h, &mut gpu, 5, get)).unwrap();
@@ -170,7 +146,7 @@ fn ink_ranges_preserve_geometry_on_failure_and_stream_the_drawn_contours() {
         let brush = memory::pointer(&h, out).unwrap();
         call!(ctx, 74, &[bitmap]).unwrap();
         call!(ctx, 48, &[]).unwrap();
-        drawing(&mut h, &mut p, &mut gpu, ctx, 102, &[ink, brush, style]).unwrap();
+        call!(ctx, 102, &[ink, brush, style]).unwrap();
         call!(ink, 7, &[1]).unwrap();
         assert_eq!(call!(ink, 10, &[]), Ok(0));
         call!(ctx, 49, &[0, 0]).unwrap();
@@ -196,7 +172,7 @@ fn sprite_batch_gathers_strided_columns_and_snapshots_edits_between_draws() {
                 ready(p.invoke(&mut h, &mut gpu, $o, $s, $a))
             };
         }
-        drawing(&mut h, &mut p, &mut gpu, ctx, 106, &[out]).unwrap();
+        call!(ctx, 106, &[out]).unwrap();
         let batch = memory::pointer(&h, out).unwrap();
         let add = frame(
             &mut h,
@@ -249,26 +225,10 @@ fn sprite_batch_gathers_strided_columns_and_snapshots_edits_between_draws() {
         let source = memory::pointer(&h, out).unwrap();
         call!(ctx, 74, &[target]).unwrap();
         call!(ctx, 48, &[]).unwrap();
-        drawing(
-            &mut h,
-            &mut p,
-            &mut gpu,
-            ctx,
-            107,
-            &[batch, 0, 2, source, 1, 1],
-        )
-        .unwrap();
+        call!(ctx, 107, &[batch, 0, 2, source, 1, 1]).unwrap();
         let green = h.store(320, [0f32, 1., 0., 1.].map(f32::to_le_bytes).as_flattened());
         call!(batch, 5, &[1, 1, 0, 0, green, 0, 0, 0, 16, 0]).unwrap();
-        drawing(
-            &mut h,
-            &mut p,
-            &mut gpu,
-            ctx,
-            107,
-            &[batch, 1, 1, source, 1, 0],
-        )
-        .unwrap();
+        call!(ctx, 107, &[batch, 1, 1, source, 1, 0]).unwrap();
         call!(batch, 8, &[]).unwrap();
         assert_eq!(call!(batch, 7, &[]), Ok(0));
         call!(ctx, 49, &[0, 0]).unwrap();
@@ -278,15 +238,7 @@ fn sprite_batch_gathers_strided_columns_and_snapshots_edits_between_draws() {
         assert_eq!(gpu.0[1].color, [1., 0., 0., 1.]);
         assert_eq!(gpu.0[2].color, [0., 1., 0., 1.]);
         call!(ctx, 48, &[]).unwrap();
-        drawing(
-            &mut h,
-            &mut p,
-            &mut gpu,
-            ctx,
-            107,
-            &[batch, 0, 0, source, 0, 2],
-        )
-        .unwrap();
+        call!(ctx, 107, &[batch, 0, 0, source, 0, 2]).unwrap();
         assert_eq!(call!(ctx, 49, &[0, 0]), Err(Error::INVALID_ARGUMENT));
     }
 }
@@ -313,7 +265,7 @@ fn gradient_mesh_copies_the_tensor_record_and_validates_ranges_before_output() {
                 ready(p.invoke(&mut h, &mut gpu, $o, $s, $a))
             };
         }
-        drawing(&mut h, &mut p, &mut gpu, ctx, 97, &[addr, 1, out]).unwrap();
+        call!(ctx, 97, &[addr, 1, out]).unwrap();
         let mesh = memory::pointer(&h, out).unwrap();
         assert_eq!(
             h.interface(mesh).unwrap().interface(),
@@ -321,7 +273,7 @@ fn gradient_mesh_copies_the_tensor_record_and_validates_ranges_before_output() {
         );
         h.store(224 + 192, &3u32.to_le_bytes());
         assert_eq!(
-            drawing(&mut h, &mut p, &mut gpu, ctx, 97, &[addr, 1, out]),
+            call!(ctx, 97, &[addr, 1, out]),
             Err(Error::INVALID_ARGUMENT)
         );
         assert_eq!(call!(mesh, 4, &[]), Ok(1));
@@ -345,14 +297,14 @@ fn gradient_mesh_copies_the_tensor_record_and_validates_ranges_before_output() {
             h.interface(owner).unwrap().id,
             h.interface(factory).unwrap().id
         );
-        drawing(&mut h, &mut p, &mut gpu, ctx, 101, &[mesh, output]).unwrap();
+        call!(ctx, 101, &[mesh, output]).unwrap();
         assert_eq!(
             memory::read::<16>(&h, output).unwrap(),
             [0.5f32, 0.5, 13., 10.].map(f32::to_le_bytes).as_flattened()
         );
         call!(ctx, 74, &[target]).unwrap();
         call!(ctx, 48, &[]).unwrap();
-        drawing(&mut h, &mut p, &mut gpu, ctx, 103, &[mesh]).unwrap();
+        call!(ctx, 103, &[mesh]).unwrap();
         call!(mesh, 2, &[]).unwrap();
         call!(ctx, 49, &[0, 0]).unwrap();
         assert_eq!(gpu.0.len(), 6);
@@ -424,25 +376,10 @@ fn lookup_table_guest_property_retains_native_identity_and_draws_after_release()
             };
         }
         assert_eq!(
-            drawing(
-                &mut h,
-                &mut p,
-                &mut gpu,
-                ctx,
-                99,
-                &[1, extents, data, 37, strides, out]
-            ),
+            call!(ctx, 99, &[1, extents, data, 37, strides, out]),
             Err(Error::INVALID_ARGUMENT)
         );
-        drawing(
-            &mut h,
-            &mut p,
-            &mut gpu,
-            ctx,
-            99,
-            &[1, extents, data, 38, strides, out],
-        )
-        .unwrap();
+        call!(ctx, 99, &[1, extents, data, 38, strides, out]).unwrap();
         let table = memory::pointer(&h, out).unwrap();
         let original = h.interface(table).unwrap();
         assert_eq!(original.interface(), Interface::D2dLookupTable3D);
@@ -478,5 +415,86 @@ fn lookup_table_guest_property_retains_native_identity_and_draws_after_release()
         call!(ctx, 83, &[image, 0, 0, 1, 0]).unwrap();
         call!(ctx, 49, &[0, 0]).unwrap();
         assert_eq!(gpu.0.len(), 1);
+    }
+}
+
+#[test]
+fn factory_captures_image_services_once_for_all_device_and_context_views() {
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        for enabled in [false, true] {
+            let (mut h, mut p, mut gpu, ctx, _) = drawable_profile(width, enabled);
+            let out = h.base + 64;
+            macro_rules! call {
+                ($o:expr,$s:expr,$a:expr) => {
+                    ready(p.invoke(&mut h, &mut gpu, $o, $s, $a))
+                };
+            }
+            let iid = h.store(128, &Interface::D2dFactory4.iid());
+            let create = frame(&mut h, 512, &[0, iid, 0, out], None);
+            let result =
+                ready(p.invoke_export(&mut h, &mut gpu, Export::D2D1CreateFactory, create))
+                    .unwrap();
+            assert_eq!(
+                result.value,
+                ReturnValue::HResult(if enabled { 0 } else { NO_INTERFACE.0 })
+            );
+            assert_eq!(memory::pointer(&h, out).unwrap() != 0, enabled);
+            h.image_services = !enabled;
+            call!(ctx, 73, &[out]).unwrap();
+            let device = memory::pointer(&h, out).unwrap();
+            call!(ctx, 3, &[out]).unwrap();
+            let factory = memory::pointer(&h, out).unwrap();
+            for (object, base, later) in [
+                (
+                    factory,
+                    Interface::D2dFactory2,
+                    [Interface::D2dFactory3, Interface::D2dFactory4],
+                ),
+                (
+                    device,
+                    Interface::D2dDevice1,
+                    [Interface::D2dDevice2, Interface::D2dDevice3],
+                ),
+                (
+                    ctx,
+                    Interface::D2dDeviceContext1,
+                    [Interface::D2dDeviceContext2, Interface::D2dDeviceContext3],
+                ),
+            ] {
+                let original = h.interface(object).unwrap();
+                assert_eq!(original.interface(), if enabled { later[1] } else { base });
+                for revision in [base, later[0], later[1]] {
+                    let iid = h.store(128, &revision.iid());
+                    let query = call!(object, 0, &[iid, out]);
+                    let view = memory::pointer(&h, out).unwrap();
+                    if enabled || revision == base {
+                        query.unwrap();
+                        assert_eq!(original.id, h.interface(view).unwrap().id);
+                        call!(view, 2, &[]).unwrap();
+                    } else {
+                        assert_eq!(query, Err(NO_INTERFACE));
+                        assert_eq!(view, 0);
+                    }
+                }
+            }
+            if enabled {
+                call!(device, 14, &[out]).unwrap();
+                let dxgi = memory::pointer(&h, out).unwrap();
+                for (device_slot, context_slot) in [(28, 12), (29, 15)] {
+                    call!(factory, device_slot, &[dxgi, out]).unwrap();
+                    let next = memory::pointer(&h, out).unwrap();
+                    assert_eq!(
+                        h.interface(next).unwrap().interface(),
+                        Interface::D2dDevice3
+                    );
+                    call!(next, context_slot, &[0, out]).unwrap();
+                    let target = memory::pointer(&h, out).unwrap();
+                    assert_eq!(
+                        h.interface(target).unwrap().interface(),
+                        Interface::D2dDeviceContext3
+                    );
+                }
+            }
+        }
     }
 }

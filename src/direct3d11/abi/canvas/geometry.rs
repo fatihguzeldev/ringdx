@@ -160,7 +160,7 @@ impl Process {
         slot: u32,
         a: Arguments<'_>,
     ) -> Result<u64> {
-        let Canvas::Drawing(f) = factory.as_ref() else {
+        let Canvas::Drawing(f, _) = factory.as_ref() else {
             unreachable!()
         };
         let (geometry, shape, out) = match slot {

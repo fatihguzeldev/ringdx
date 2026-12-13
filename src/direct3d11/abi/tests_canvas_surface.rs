@@ -179,14 +179,7 @@ fn dxgi_image_views_share_live_producer_leases_and_reject_the_active_target() {
         let array = h.store(256, &surface.to_le_bytes()[..memory::pointer_bytes(&h)]);
         macro_rules! create {
             ($count:expr,$space:expr,$flags:expr) => {
-                super::modern::drawing(
-                    &mut h,
-                    &mut p,
-                    &mut gpu,
-                    ctx,
-                    100,
-                    &[array, $count, $space, $flags, out],
-                )
+                call!(ctx, 100, &[array, $count, $space, $flags, out])
             };
         }
         assert_eq!(create!(0, 0, 0), Err(Error::INVALID_ARGUMENT));
@@ -311,14 +304,7 @@ fn dxgi_video_sources_validate_odd_chroma_sizes_and_pin_every_plane_through_end_
                     .flat_map(|v| v.to_le_bytes().into_iter().take(pointer))
                     .collect::<Vec<_>>();
                 let address = h.store(256, &bytes);
-                super::modern::drawing(
-                    &mut h,
-                    &mut p,
-                    &mut gpu,
-                    ctx,
-                    100,
-                    &[address, ids.len() as u64, $space, 0, out],
-                )
+                call!(ctx, 100, &[address, ids.len() as u64, $space, 0, out])
             }};
         }
         macro_rules! call {

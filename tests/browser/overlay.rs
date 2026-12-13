@@ -333,6 +333,7 @@ impl Probe {
             }
         }
 
+        verify_planar_overlays(renderer).await?;
         let mut samples = Vec::new();
         for (kind, n) in [(0, 10_000), (1, 1000), (2, 500), (3, 1)] {
             let size = if kind == 3 { [3840, 2160] } else { [512, 512] };
@@ -484,4 +485,91 @@ impl Probe {
         }
         Ok(samples)
     }
+}
+
+async fn verify_planar_overlays(renderer: &mut Renderer) -> Result<(), JsValue> {
+    use ringdx::graphics::{
+        TypedFormat,
+        overlay::{Chroma, Composite, Overlay, Quad, Span},
+    };
+    let plane = |width, format, bytes: &[u8]| -> Result<Image, JsValue> {
+        let image = Image::new(width, 1, PixelFormat::Typed(format)).map_err(js)?;
+        image
+            .try_write(|v| v[..bytes.len()].copy_from_slice(bytes))
+            .map_err(js)?;
+        Ok(image)
+    };
+    let luma = plane(5, TypedFormat::R8Unorm, &[126; 5])?;
+    let cb = plane(3, TypedFormat::R8Unorm, &[96, 128, 160])?;
+    let cr = plane(3, TypedFormat::R8Unorm, &[160, 128, 96])?;
+    let uv = plane(3, TypedFormat::Rg8Unorm, &[96, 160, 128, 128, 160, 96])?;
+    let target = Image::new(5, 14, PixelFormat::Abgr8888).map_err(js)?;
+    let mut frame = Overlay::default();
+    for separate in [false, true] {
+        let chroma = Chroma {
+            cb: if separate { cb.clone() } else { uv.clone() },
+            cr: separate.then(|| cr.clone()),
+        };
+        let start = frame.quads.len() as u32;
+        for space in 5..=11 {
+            let top = frame.quads.len() as f32;
+            let rect = [0., top, 5., top + 1.];
+            frame.quads.push(Quad {
+                bounds: rect,
+                rect,
+                clip: rect,
+                inverse: [1., 0., 0., 1.],
+                offset_radii: [0.; 4],
+                source: [0., 0., 5., 1.],
+                params: [5., 14., 1., 0.],
+                color: [space as f32, 0., u32::from(separate) as f32, 0.],
+            });
+        }
+        frame.spans.push(Span {
+            filter: None,
+            target: target.clone(),
+            source: Some(luma.clone()),
+            mask: None,
+            chroma: Some(Box::new(chroma)),
+            instances: start..start + 7,
+            composite: Composite::Copy,
+            opaque: false,
+        });
+    }
+    let before = renderer.statistics().readbacks;
+    renderer.overlay(&frame).map_err(js)?;
+    renderer.synchronize_image(&target).await.map_err(js)?;
+    if renderer.statistics().readbacks != before + 1 {
+        return Err(js("unexpected planar overlay readback"));
+    }
+    target
+        .try_read(|bytes| {
+            for (i, pixel) in bytes.chunks_exact(4).enumerate() {
+                let x = i % 5;
+                let space = i / 5 % 7 + 5;
+                // Reference via Kr and Kb instead of the shader's expanded matrix.
+                let (kr, kb) = match space {
+                    5..=7 => (0.299, 0.114),
+                    8..=9 => (0.2126, 0.0722),
+                    _ => (0.2627, 0.0593),
+                };
+                let center = if space == 5 { 0.25 } else { 0. };
+                let u = (x as f32 * 0.5 - center).clamp(0., 2.);
+                let studio = space % 2 == 0;
+                let y = if studio { 110. / 219. } else { 126. / 255. };
+                let c = (u - 1.) * 32. / if studio { 224. } else { 255. };
+                let r = y - 2. * (1. - kr) * c;
+                let b = y + 2. * (1. - kb) * c;
+                let g = (y - kr * r - kb * b) / (1. - kr - kb);
+                let expected = [r, g, b, 1.].map(|v| (v * 255.).round() as u8);
+                if pixel.iter().zip(expected).any(|(a, b)| a.abs_diff(b) > 2) {
+                    return Err(js(format!(
+                        "video plane row {} x{x} space{space} {pixel:?} expected {expected:?}",
+                        i / 5
+                    )));
+                }
+            }
+            Ok(())
+        })
+        .map_err(js)?
 }

@@ -6,6 +6,7 @@ mod feedback;
 mod flow;
 mod math;
 pub(super) mod mesh;
+mod pixel;
 mod pixel_wave;
 mod sampling;
 mod scalar;
@@ -379,6 +380,7 @@ impl Body {
                     Handle { class, index }
                 }
             }
+            (83..=89, _, _) if self.sig.stage == 0 => self.pixel(op, name, args)?,
             (82, "discard", &[condition]) if self.sig.stage == 0 => {
                 self.instruction(13 | 1 << 18, &[], &[condition.mask(at)?])?;
                 return Ok(None);

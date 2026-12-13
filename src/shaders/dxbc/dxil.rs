@@ -213,6 +213,33 @@ mod tests {
     }
 
     #[test]
+    fn pixel_derivatives_and_interpolation_share_the_quad_path() {
+        use crate::shaders::{
+            ShaderStage,
+            dxbc::{Pipeline, Shader, registers},
+        };
+        let (tokens, _) = registers(fixture!("interpolate.ps")).unwrap();
+        let pixel = Shader::parse(&tokens, ShaderStage::Pixel).unwrap();
+        assert!(pixel.pulls_interpolation());
+        let source = pixel.software_fragment_source().unwrap();
+        for op in [
+            "software_evaluate_input(",
+            ".centroid",
+            "software_sample_location(",
+            "vec2u(28u)",
+        ] {
+            assert!(source.contains(op), "{op}");
+        }
+        let (tokens, _) = registers(fixture!("uv.vs")).unwrap();
+        let vertex = Shader::parse(&tokens, ShaderStage::Vertex).unwrap();
+        let pipeline = Pipeline::link(&vertex, &pixel).unwrap();
+        for op in ["dpdxCoarse(", "dpdxFine(", "dpdyCoarse(", "dpdyFine("] {
+            assert!(pipeline.source().contains(op), "{op}");
+        }
+        validate(pipeline.source());
+    }
+
+    #[test]
     fn real_shader_programs_reach_the_wgsl_backend() {
         use crate::shaders::dxbc::Pipeline;
         use crate::shaders::{

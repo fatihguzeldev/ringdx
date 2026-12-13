@@ -1,61 +1,8 @@
 // End-to-end guest descriptor tables, including a volatile entry written only
 // after Close. No test-only entry points into the shader or D3D12 internals.
 async fn verify_large_srvs(renderer: &mut Renderer) -> Result<(), JsValue> {
-    use ringdx::{
-        direct3d11::{
-            Result as GuestResult,
-            abi::{BufferMapping12, Host, Interface, InterfaceRef, Process, Write},
-        },
-        graphics::PointerWidth,
-    };
-    use std::{cell::RefCell, rc::Rc};
-    struct Data(RefCell<Vec<u8>>);
-    impl d3d12::BufferLease for Data {
-        fn read(&self, start: u32, dst: &mut [u8]) -> d3d12::Result<()> {
-            dst.copy_from_slice(&self.0.borrow()[start as usize..][..dst.len()]);
-            Ok(())
-        }
-        fn write(&self, start: u32, src: &[u8]) -> d3d12::Result<()> {
-            self.0.borrow_mut()[start as usize..][..src.len()].copy_from_slice(src);
-            Ok(())
-        }
-    }
-    struct Guest {
-        host: super::FeatureLevelGuest,
-        src: Rc<Data>,
-        result: Rc<Data>,
-    }
-    impl Host for Guest {
-        fn pointer_width(&self) -> PointerWidth {
-            self.host.width
-        }
-        fn validate_read(&self, ptr: u64, n: usize) -> GuestResult<()> {
-            self.host.validate_read(ptr, n)
-        }
-        fn validate_write(&self, ptr: u64, n: usize) -> GuestResult<()> {
-            self.host.validate_write(ptr, n)
-        }
-        fn read(&self, ptr: u64, dst: &mut [u8]) -> GuestResult<()> {
-            self.host.read(ptr, dst)
-        }
-        fn interface(&self, ptr: u64) -> GuestResult<InterfaceRef> {
-            self.host.interface(ptr)
-        }
-        fn publish(&mut self, writes: &[Write<'_>]) -> GuestResult<()> {
-            self.host.publish(writes)
-        }
-        fn d3d12_buffer_mapping(&mut self, _: u32, writable: bool) -> GuestResult<BufferMapping12> {
-            Ok(BufferMapping12 {
-                address: 1536,
-                lease: if writable {
-                    self.src.clone()
-                } else {
-                    self.result.clone()
-                },
-            })
-        }
-    }
     use modern_shader_bytes::ArrayInput::{Raw, Structured, Uint};
+    use ringdx::direct3d11::abi::{Interface, Process};
     for (input, multiple, raster) in [
         (Structured, false, false),
         (Raw, false, false),
@@ -81,18 +28,7 @@ async fn verify_large_srvs(renderer: &mut Renderer) -> Result<(), JsValue> {
         }
         let src_size = source.len() as u32 * 4;
         let dst_size = if raster { 24u32 } else { 96 };
-        let mut h = Guest {
-            host: super::FeatureLevelGuest {
-                width: PointerWidth::Bits64,
-                memory: [0; 2048],
-                interfaces: vec![],
-                window: None,
-            },
-            src: Rc::new(Data(RefCell::new(
-                bytemuck::cast_slice::<u32, u8>(&source).to_vec(),
-            ))),
-            result: Rc::new(Data(RefCell::new(vec![0; dst_size as usize]))),
-        };
+        let mut h = mapped_guest::Guest::new(bytemuck::cast_slice(&source), dst_size as usize);
         let mut p = Process::new(Factory::new(vec![AdapterDesc::new(51)]).map_err(js)?);
         p.bind_d3d12_device(&mut h, renderer, 0, 64).map_err(js)?;
         let dev = h.host.pointer(64).map_err(js)?;
@@ -327,11 +263,10 @@ async fn verify_large_srvs(renderer: &mut Renderer) -> Result<(), JsValue> {
         } else {
             bytemuck::cast_slice(&expected)
         };
-        if h.result.0.borrow().as_slice() != bytes || renderer.statistics().readbacks != before + 1
-        {
+        if &*h.bytes() != bytes || renderer.statistics().readbacks != before + 1 {
             return Err(js(format!(
                 "Large descriptor table input={input:?} multiple={multiple} raster={raster} returned {:?}",
-                h.result.0.borrow()
+                h.bytes()
             )));
         }
         call!(result, 9, &[0, 0]);

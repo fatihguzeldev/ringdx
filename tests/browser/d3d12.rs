@@ -10,6 +10,7 @@ use wasm_bindgen::JsValue;
 
 include!("nonuniform.rs");
 include!("d3d12_handles.rs");
+include!("d3d12_guest.rs");
 include!("d3d12_arrays.rs");
 include!("d3d12_preraster.rs");
 include!("d3d12_ordered.rs");

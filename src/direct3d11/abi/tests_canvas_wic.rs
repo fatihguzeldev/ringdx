@@ -195,3 +195,56 @@ fn image_source_retains_the_host_identity_and_matches_reclaim_to_resident_conten
         }
     }
 }
+
+#[test]
+fn transformed_view_returns_its_original_source_and_maps_dpi_crop_and_draw_filter() {
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let (mut h, mut p, mut gpu, ctx, bitmap) = drawable(width);
+        let out = h.base + 64;
+        let source = Source::new([9, 7], PixelFormat::Abgr8888);
+        h.wic = Some(source.clone());
+        macro_rules! call {
+            ($address:expr,$slot:expr,$args:expr) => {
+                ready(p.invoke(&mut h, &mut gpu, $address, $slot, $args))
+            };
+        }
+        super::modern::drawing(&mut h, &mut p, &mut gpu, ctx, 98, &[43, 2, 0, out]).unwrap();
+        let original = memory::pointer(&h, out).unwrap();
+        let identity = h.interface(original).unwrap().id;
+        let fields = [8u32, 2f32.to_bits(), 3f32.to_bits(), 5, 1].map(u32::to_le_bytes);
+        let properties = h.store(240, fields.as_flattened());
+        super::modern::drawing(
+            &mut h,
+            &mut p,
+            &mut gpu,
+            ctx,
+            105,
+            &[original, properties, out],
+        )
+        .unwrap();
+        let view = memory::pointer(&h, out).unwrap();
+        call!(original, 2, &[]).unwrap();
+        call!(view, 4, &[out]).unwrap();
+        let returned = memory::pointer(&h, out).unwrap();
+        assert_eq!(h.interface(returned).unwrap().id, identity);
+        call!(returned, 2, &[]).unwrap();
+        call!(view, 5, &[out]).unwrap();
+        assert_eq!(memory::read::<20>(&h, out).unwrap(), fields.as_flattened());
+        call!(ctx, 74, &[bitmap]).unwrap();
+        call!(ctx, 51, &[192f32.to_bits() as u64, 144f32.to_bits() as u64]).unwrap();
+        call!(ctx, 70, &[view, out]).unwrap();
+        assert_eq!(
+            memory::read::<16>(&h, out).unwrap(),
+            [0f32, 0., 7., 18.].map(f32::to_le_bytes).as_flattened()
+        );
+        assert!(source.reads.borrow().is_empty());
+        call!(ctx, 48, &[]).unwrap();
+        call!(ctx, 83, &[view, 0, 0, 0, 0]).unwrap();
+        call!(view, 2, &[]).unwrap();
+        assert_eq!(Rc::strong_count(&source), 2);
+        call!(ctx, 49, &[0, 0]).unwrap();
+        assert_eq!(&*source.reads.borrow(), &[([0, 0, 4, 7], 16)]);
+        assert_eq!(gpu.0[0].bounds, [0., 0., 14., 12.]);
+        assert_eq!(gpu.0[0].params[2], 1.);
+    }
+}

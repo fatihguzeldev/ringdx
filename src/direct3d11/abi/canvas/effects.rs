@@ -409,10 +409,13 @@ impl Process {
                 )
             }
             70 | 71 => {
-                let mut bounds = match self.effect_input(host, a[0])? {
-                    Input::Effect(e) => e.bounds()?,
-                    Input::Bitmap(b) => {
-                        let [w, h] = b.size();
+                let image = self.canvas_value(host, a[0], I::D2dImage)?;
+                let mut bounds = match image.as_ref() {
+                    Canvas::Output { effect, .. } => effect.bounds()?,
+                    Canvas::ImageSource { source, .. } => source.view().bounds(ctx)?,
+                    Canvas::TransformedImageSource { view, .. } => view.bounds(ctx)?,
+                    bitmap => {
+                        let [w, h] = bitmap.drawable_bitmap()?.size();
                         [0., 0., w, h]
                     }
                 };
@@ -449,6 +452,12 @@ impl Process {
                 };
                 ctx.set_primitive_blend(blend);
                 match image.as_ref() {
+                    Canvas::ImageSource { source: image, .. } => {
+                        ctx.draw_image_source(&image.view(), offset, source, interpolation)
+                    }
+                    Canvas::TransformedImageSource { view, .. } => {
+                        ctx.draw_image_source(view, offset, source, interpolation)
+                    }
                     Canvas::Commands { list, .. } => ctx.draw_commands(list, offset, source),
                     Canvas::Output { effect, .. } => {
                         ctx.draw_effect(effect, offset, source, interpolation)

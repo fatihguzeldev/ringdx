@@ -72,3 +72,58 @@ pub(super) fn call(
     }
     Ok(0)
 }
+
+impl Process {
+    pub(super) fn transformed_image_source(
+        &mut self,
+        host: &mut impl Host,
+        target: &Target,
+        a: Arguments<'_>,
+    ) -> Result<u64> {
+        memory::validate_output(host, a[2], memory::pointer_bytes(host))?;
+        let original = self.canvas_value(host, a[0], I::D2dImageSource)?;
+        let Canvas::ImageSource { source, .. } = original.as_ref() else {
+            return Err(Error::INVALID_ARGUMENT);
+        };
+        let [orientation, x, y, interpolation_mode, options] = words(host, a[1])?;
+        if options > 1 {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        let view = target.context.device().create_transformed_image_source(
+            source,
+            d2::ImageTransform {
+                orientation,
+                scale: [x, y].map(f32::from_bits),
+                interpolation_mode,
+                disable_dpi_scale: options == 1,
+            },
+        )?;
+        self.canvas_output(
+            host,
+            a[2],
+            Canvas::TransformedImageSource {
+                factory: target.device.factory()?.clone(),
+                original,
+                view,
+            },
+        )
+    }
+}
+
+pub(super) fn properties(host: &mut impl Host, view: &d2::ImageView, out: u64) -> Result<u64> {
+    let properties = view.properties();
+    let [x, y] = properties.scale.map(f32::to_bits);
+    memory::bytes(
+        host,
+        out,
+        [
+            properties.orientation,
+            x,
+            y,
+            properties.interpolation_mode,
+            u32::from(properties.disable_dpi_scale),
+        ]
+        .map(u32::to_le_bytes)
+        .as_flattened(),
+    )
+}

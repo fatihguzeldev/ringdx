@@ -133,6 +133,7 @@ impl Canvas {
         match self {
             Self::DrawingDevice { factory, .. }
             | Self::State { factory, .. }
+            | Self::TransformedImageSource { factory, .. }
             | Self::ImageSource { factory, .. }
             | Self::LookupTable3D { factory, .. }
             | Self::GradientMesh { factory, .. }
@@ -326,6 +327,11 @@ impl Process {
             return self.canvas_reference(host, a[0], &factory);
         }
         match value.as_ref() {
+            Canvas::TransformedImageSource { original, view, .. } => match slot {
+                4 => self.canvas_reference(host, a[0], original),
+                5 => image_source::properties(host, view, a[0]),
+                _ => Err(NOT_IMPLEMENTED),
+            },
             Canvas::ImageSource { source, .. } => image_source::call(host, source, slot, a),
             Canvas::GradientMesh { mesh, .. } => gradient_mesh::call(host, mesh, slot, a),
             Canvas::Sprites { batch, .. } => sprites::call(host, batch, slot, a),
@@ -1100,6 +1106,7 @@ impl Process {
                 );
             }
             107 => return self.draw_sprites(host, ctx, a),
+            105 => return self.transformed_image_source(host, target, a),
             98 => return self.context_image_source(host, target, a),
             97 | 101 | 103 => return self.context_gradient_mesh(host, target, slot, a),
             95 | 96 | 102 => return self.context_ink(host, target, slot, a),

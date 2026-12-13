@@ -191,8 +191,17 @@ pub struct TextMetrics {
     pub height: f32,
     pub line_count: usize,
 }
+/// The requested family and attributes can differ from the closest face.
+/// Retain both so further edits and explicit fallback use the request.
+#[derive(Clone)]
+pub(crate) struct FontSelection {
+    pub collection: FontCollection,
+    pub family: Rc<str>,
+    pub attributes: FontAttributes,
+}
 #[derive(Clone)]
 struct Interval {
+    font: Rc<FontSelection>,
     range: Range<usize>,
     style: Rc<TextStyle>,
 }
@@ -232,6 +241,11 @@ impl TextLayout {
             width,
             height,
             styles: vec![Interval {
+                font: Rc::new(FontSelection {
+                    collection: format.collection.clone(),
+                    family: format.family.clone(),
+                    attributes: format.attributes,
+                }),
                 range: 0..text.len(),
                 style: Rc::new(format.style.clone()),
             }],
@@ -286,6 +300,32 @@ impl TextLayout {
         let interval = self.interval(position);
         Ok((&interval.style, interval.range.clone()))
     }
+    pub(crate) fn font_at(&self, position: usize) -> Result<(&FontSelection, Range<usize>)> {
+        let (_, range) = self.style_at(position)?;
+        Ok((&self.interval(position).font, range))
+    }
+    pub(crate) fn edit_font(
+        &mut self,
+        range: Range<usize>,
+        edit: impl Fn(&mut FontSelection),
+    ) -> Result<()> {
+        self.edit_intervals(range, |old| {
+            let mut font = (*old.font).clone();
+            edit(&mut font);
+            let mut style = (*old.style).clone();
+            style.face = font
+                .collection
+                .face(&font.family, font.attributes)
+                .or_else(|_| {
+                    font.collection
+                        .fallback(&style.locale)
+                        .next()
+                        .cloned()
+                        .ok_or(Error::NO_FONT)
+                })?;
+            Ok((Rc::new(style), Rc::new(font)))
+        })
+    }
     pub fn set_style(&mut self, range: Range<usize>, style: TextStyle) -> Result<()> {
         style.validate()?;
         let style = Rc::new(style);
@@ -295,6 +335,13 @@ impl TextLayout {
         &mut self,
         range: Range<usize>,
         mut edit: impl FnMut(&TextStyle) -> Rc<TextStyle>,
+    ) -> Result<()> {
+        self.edit_intervals(range, |old| Ok((edit(&old.style), old.font.clone())))
+    }
+    fn edit_intervals(
+        &mut self,
+        range: Range<usize>,
+        mut edit: impl FnMut(&Interval) -> Result<(Rc<TextStyle>, Rc<FontSelection>)>,
     ) -> Result<()> {
         if range.start > range.end || range.end > self.text.len() {
             return Err(Error::INVALID_ARGUMENT);
@@ -311,28 +358,30 @@ impl TextLayout {
         if old_first.range.start < range.start {
             replacement.push(Interval {
                 range: old_first.range.start..range.start,
-                style: old_first.style.clone(),
+                ..old_first.clone()
             });
         }
         for previous in &self.styles[first..end] {
-            let style = edit(&previous.style);
+            let (style, font) = edit(previous)?;
             style.validate()?;
             let stop = previous.range.end.min(range.end);
             if let Some(last) = replacement.last_mut()
                 && Rc::ptr_eq(&last.style, &style)
+                && Rc::ptr_eq(&last.font, &font)
             {
                 last.range.end = stop;
             } else {
                 replacement.push(Interval {
                     range: previous.range.start.max(range.start)..stop,
                     style,
+                    font,
                 });
             }
         }
         if old_last.range.end > range.end {
             replacement.push(Interval {
                 range: range.end..old_last.range.end,
-                style: old_last.style.clone(),
+                ..old_last.clone()
             });
         }
         next.styles.splice(first..end, replacement);

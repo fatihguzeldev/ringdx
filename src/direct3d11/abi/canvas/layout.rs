@@ -1,4 +1,5 @@
 use super::*;
+mod selection;
 use dw::{Alignment, TextFormat, Wrapping};
 use fonts::{attrs, name, string};
 use std::ops::Range;
@@ -337,6 +338,9 @@ impl Process {
         let Canvas::Layout(state) = value else {
             return Err(Error::INVALID_ARGUMENT);
         };
+        if matches!(slot, 30..=34) {
+            return self.set_layout_font(host, state, slot, a);
+        }
         if slot == 67 {
             Rc::make_mut(&mut state.borrow_mut()).set_pair_kerning(range(a[1])?, a.u32(0) != 0)?;
             return Ok(0);
@@ -397,6 +401,7 @@ impl Process {
         match slot {
             42 => Ok(width.to_bits().into()),
             43 => Ok(height.to_bits().into()),
+            44..=49 | 55 | 57 => self.layout_selection(host, &layout, slot, a),
             50..=52 | 56 | 68 => {
                 let (style, range) = layout.style_at(a.u32(0) as usize)?;
                 let v = match slot {

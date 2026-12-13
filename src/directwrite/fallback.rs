@@ -253,14 +253,22 @@ impl FontFallback {
 }
 
 impl TextFormat {
-    fn map_cluster(&self, style: &TextStyle, cluster: &[u16]) -> (Option<FontFace>, f32) {
+    fn map_cluster(
+        &self,
+        style: &TextStyle,
+        font: Option<&super::layout::FontSelection>,
+        cluster: &[u16],
+    ) -> (Option<FontFace>, f32) {
         if style.face.covers(cluster) {
             return (Some(style.face.clone()), 1.);
         }
         if let Some(explicit) = &self.fallback {
-            if let Some((face, scale, _)) =
-                explicit.candidate(&self.family, self.attributes, &style.locale, cluster)
-            {
+            if let Some((face, scale, _)) = explicit.candidate(
+                font.map_or(&self.family, |f| &f.family),
+                font.map_or(self.attributes, |f| f.attributes),
+                &style.locale,
+                cluster,
+            ) {
                 return (Some(face), scale);
             }
             if !explicit.0.system {
@@ -271,15 +279,20 @@ impl TextFormat {
             self.fallback
                 .as_ref()
                 .and_then(|f| f.0.snapshot.as_ref())
-                .unwrap_or(&self.collection)
+                .unwrap_or_else(|| font.map_or(&self.collection, |f| &f.collection))
                 .fallback(&style.locale)
                 .find(|f| f.covers(cluster))
                 .cloned(),
             1.,
         )
     }
-    pub(super) fn resolve(&self, style: &TextStyle, cluster: &[u16]) -> (FontFace, f32) {
-        let (face, scale) = self.map_cluster(style, cluster);
+    pub(super) fn resolve(
+        &self,
+        style: &TextStyle,
+        font: &super::layout::FontSelection,
+        cluster: &[u16],
+    ) -> (FontFace, f32) {
+        let (face, scale) = self.map_cluster(style, Some(font), cluster);
         (
             face.unwrap_or_else(|| style.face.clone()),
             style.em_size * scale,
@@ -292,7 +305,7 @@ impl TextFormat {
             scale: 1.,
         };
         for end in GraphemeClusterSegmenter::new().segment_utf16(text).skip(1) {
-            let (face, scale) = self.map_cluster(&self.style, &text[mapped.length..end]);
+            let (face, scale) = self.map_cluster(&self.style, None, &text[mapped.length..end]);
             if mapped.length != 0
                 && (mapped.scale != scale
                     || mapped.face.as_ref().map(FontFace::identity)

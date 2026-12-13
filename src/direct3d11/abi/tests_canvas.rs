@@ -859,3 +859,82 @@ fn fallback_builder_pins_a_collection_and_maps_only_the_matching_utf16_prefix() 
         assert_eq!(memory::pointer(&h, out + 8).unwrap(), font);
     }
 }
+
+#[test]
+fn selection_edits_preserve_requested_fonts_and_publish_ranges_atomically() {
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let (mut h, mut p, f) = writing(width);
+        let out = h.base + 64;
+        let name = wide(&mut h, 128, "Sample");
+        let locale = wide(&mut h, 160, "en-US");
+        let text = wide(&mut h, 192, "HHH");
+        let family = wide(&mut h, 216, "Absent");
+        let bits = |x: f32| u64::from(x.to_bits());
+        macro_rules! call {
+            ($o:expr,$s:expr,$a:expr) => {
+                ready(p.invoke(&mut h, &mut Backend, $o, $s, $a))
+            };
+        }
+        call!(f, 15, &[name, 0, 400, 0, 5, bits(12.), locale, out]).unwrap();
+        let format = memory::pointer(&h, out).unwrap();
+        call!(f, 18, &[text, 3, format, bits(120.), bits(40.), out]).unwrap();
+        let layout = memory::pointer(&h, out).unwrap();
+        let range = 1 | (2u64 << 32);
+        call!(layout, 44, &[0, out, out + 8]).unwrap();
+        let collection = memory::pointer(&h, out).unwrap();
+        call!(layout, 30, &[collection, range]).unwrap();
+        call!(layout, 31, &[family, range]).unwrap();
+        for (setter, value) in [(32, 750), (33, 2), (34, 7)] {
+            call!(layout, setter, &[value, range]).unwrap();
+        }
+        assert_eq!(
+            call!(layout, 32, &[1000, range]),
+            Err(Error::INVALID_ARGUMENT)
+        );
+        for (position, slot, expected) in [
+            (0, 47, 400),
+            (2, 47, 750),
+            (1, 48, 2),
+            (2, 49, 7),
+            (1, 45, 6),
+        ] {
+            call!(layout, slot, &[position, out, out + 4]).unwrap();
+            let (start, length) = if position == 0 { (0, 1) } else { (1, 2) };
+            assert_eq!(
+                memory::read::<12>(&h, out).unwrap(),
+                [expected as u32, start, length]
+                    .map(u32::to_le_bytes)
+                    .as_flattened()
+            );
+        }
+        let before = memory::read::<24>(&h, out).unwrap();
+        assert_eq!(
+            call!(layout, 46, &[1, out, 6, 0]),
+            Err(crate::directwrite::Error::INSUFFICIENT_BUFFER.into())
+        );
+        assert_eq!(
+            call!(layout, 46, &[1, out, 7, out + 8]),
+            Err(Error::INVALID_ARGUMENT)
+        );
+        assert_eq!(memory::read::<24>(&h, out).unwrap(), before);
+        call!(layout, 46, &[1, out, 7, out + 16]).unwrap();
+        assert_eq!(
+            memory::read::<14>(&h, out).unwrap(),
+            memory::read::<14>(&h, family).unwrap()
+        );
+        call!(layout, 57, &[1, out, 6, 0]).unwrap();
+        assert_eq!(
+            memory::read::<12>(&h, out).unwrap(),
+            memory::read::<12>(&h, locale).unwrap()
+        );
+        call!(f, 16, &[out]).unwrap();
+        let typography = memory::pointer(&h, out).unwrap();
+        call!(typography, 3, &[u64::from(u32::from_le_bytes(*b"liga"))]).unwrap();
+        call!(layout, 40, &[typography, range]).unwrap();
+        call!(layout, 55, &[1, out, out + 8]).unwrap();
+        let saved = memory::pointer(&h, out).unwrap();
+        assert_eq!(call!(saved, 4, &[]), Ok(1));
+        call!(layout, 55, &[0, out, 0]).unwrap();
+        assert_eq!(memory::pointer(&h, out).unwrap(), 0);
+    }
+}

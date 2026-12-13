@@ -121,8 +121,11 @@ impl TextLayout {
         let groups = clusters
             .iter()
             .map(|info| {
-                let style = self.interval(offset + info.range.start).style.clone();
-                let (face, em_size) = self.format.resolve(&style, &text[info.range.clone()]);
+                let interval = self.interval(offset + info.range.start);
+                let style = interval.style.clone();
+                let (face, em_size) =
+                    self.format
+                        .resolve(&style, &interval.font, &text[info.range.clone()]);
                 Group {
                     upright: self.format.upright(&text[info.range.clone()]),
                     info,

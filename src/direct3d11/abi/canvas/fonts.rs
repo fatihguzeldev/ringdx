@@ -18,6 +18,9 @@ pub(super) fn name(host: &impl Host, address: u64) -> Result<String> {
 }
 
 pub(super) fn string(host: &mut impl Host, address: u64, count: u32, value: &str) -> Result<u64> {
+    memory::bytes(host, address, &string_bytes(count, value)?)
+}
+pub(super) fn string_bytes(count: u32, value: &str) -> Result<Vec<u8>> {
     let n = value.encode_utf16().count();
     if n >= count as usize {
         return Err(dw::Error::INSUFFICIENT_BUFFER.into());
@@ -27,7 +30,7 @@ pub(super) fn string(host: &mut impl Host, address: u64, count: u32, value: &str
         .try_reserve_exact((n + 1) * 2)
         .map_err(|_| Error::OUT_OF_MEMORY)?;
     bytes.extend(value.encode_utf16().chain([0]).flat_map(u16::to_le_bytes));
-    memory::bytes(host, address, &bytes)
+    Ok(bytes)
 }
 
 pub(super) fn attrs(weight: u32, stretch: u32, style: u32) -> Result<dw::FontAttributes> {

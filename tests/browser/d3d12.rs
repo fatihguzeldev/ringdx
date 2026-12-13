@@ -214,6 +214,7 @@ const DXIL_COMPUTE: &[&[u8]] = &[
     include_bytes!("../support/dxil/nested.cs.dxil"),
     include_bytes!("../support/dxil/wave_loop.cs.dxil"),
     include_bytes!("../support/dxil/wave_exit.cs.dxil"),
+    include_bytes!("../support/dxil/dimensions.cs.dxil"),
 ];
 const DXIL_TEXTURE_OFFSET: u32 = (DXIL_COMPUTE.len() as u32 * 32).next_multiple_of(256);
 const DXIL_RESULT_SIZE: u32 = DXIL_TEXTURE_OFFSET + 32;
@@ -394,8 +395,12 @@ async fn verify_dxil_control_flow(
     });
     let total = last.iter().sum::<u32>();
     expected.extend(last.map(|x| x + (total << 12)));
+    let dimensions = u32::from_le_bytes([8, 4, 8, 4]);
+    expected.extend(input.iter().rev().map(|x| dimensions ^ x));
     let (scalars, texture) = bytes.split_at(DXIL_TEXTURE_OFFSET as usize);
-    let typed = std::array::from_fn::<_, 8, _>(|i| input[i] + i as u32);
+    // SRV width, height and mip count, followed by the UAV dimensions.
+    let shape = 8 + (1 << 4) + (1 << 8) + (8 << 12) + (1 << 16);
+    let typed = std::array::from_fn::<_, 8, _>(|i| input[i] + i as u32 + shape);
     if expected.len() != DXIL_COMPUTE.len() * 8
         || &scalars[..expected.len() * 4] != bytemuck::cast_slice::<u32, u8>(&expected)
         || texture != bytemuck::cast_slice::<u32, u8>(&typed)
@@ -464,7 +469,7 @@ async fn dispatch_dxil_control_flow(
         Transition::Full,
     );
     let table = device
-        .create_compute_pipeline(include_bytes!("../support/dxil/typed.cs.dxil"))?
+        .create_compute_pipeline(include_bytes!("../support/dxil/typed_dims.cs.dxil"))?
         .create_table()?;
     table.write_texture_srv(0, Some(&src))?;
     table.write_texture_uav(0, Some(&dst))?;

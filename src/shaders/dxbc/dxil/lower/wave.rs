@@ -197,7 +197,7 @@ impl Body {
                     return Ok(Value::Vector {
                         status: None,
                         index,
-                        lanes: 4,
+                        mask: 15,
                         float: false,
                     });
                 }

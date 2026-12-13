@@ -29,7 +29,7 @@ pub(super) enum Value {
     Vector {
         status: Option<u32>,
         index: u32,
-        lanes: u32,
+        mask: u8,
         float: bool,
     },
     Handle {

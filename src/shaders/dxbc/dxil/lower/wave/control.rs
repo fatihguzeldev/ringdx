@@ -34,7 +34,7 @@ impl Body {
             Value::Vector {
                 status: None,
                 index: dst,
-                lanes: 4,
+                mask: 15,
                 float: false,
             }
         } else {

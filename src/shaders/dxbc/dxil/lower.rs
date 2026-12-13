@@ -199,7 +199,7 @@ impl Body {
                 Vector {
                     status: None,
                     index: dst,
-                    lanes: 4,
+                    mask: 15,
                     float: name.ends_with("f32"),
                 }
             }
@@ -242,7 +242,7 @@ impl Body {
                 Vector {
                     status,
                     index: dst,
-                    lanes: 4,
+                    mask: 15,
                     float: true,
                 }
             }
@@ -289,7 +289,7 @@ impl Body {
                 Vector {
                     status,
                     index: dst,
-                    lanes: 4,
+                    mask: 15,
                     float: name.ends_with("f32"),
                 }
             }
@@ -315,6 +315,45 @@ impl Body {
                     out.extend([0x0010_0046, coords, 0x0010_0e46, color]);
                 })?;
                 return Ok(None);
+            }
+            (
+                72,
+                "getDimensions",
+                &[
+                    Handle {
+                        class: class @ (0 | 1),
+                        index,
+                    },
+                    mip,
+                ],
+            ) => {
+                // Buffer queries omit the mip operand. The shared decoder
+                // validates BUFINFO vs RESINFO against the actual view kind.
+                let buffer = matches!(mip, Undef);
+                if !buffer && (mip.float(at)? || (class == 1 && mip.number(at)? != 0)) {
+                    return Err(bad());
+                }
+                let mask = match (buffer, class) {
+                    (true, _) => 1,
+                    (false, 0) => 0b1011,
+                    (false, _) => 0b0011,
+                };
+                let dst = self.temp()?;
+                let opcode = if buffer { 121 } else { 61 | (2 << 11) };
+                self.packet(opcode, |words| {
+                    words.extend([0x0010_0002 | (u32::from(mask) << 4), dst]);
+                    if !buffer {
+                        mip.source(words, at)?;
+                    }
+                    index.emit(words, if class == 0 { 0x0020_7e46 } else { 0x0021_ee46 });
+                    Ok(())
+                })?;
+                Vector {
+                    status: None,
+                    index: dst,
+                    mask,
+                    float: false,
+                }
             }
             (70, "bufferUpdateCounter", &[Handle { class: 1, index }, Constant(inc, false)])
                 if matches!(inc, 1 | 255) =>
@@ -375,7 +414,7 @@ impl Body {
                 Vector {
                     status,
                     index: dst,
-                    lanes: 4,
+                    mask: 15,
                     float: name.ends_with("f32"),
                 }
             }
@@ -509,7 +548,7 @@ impl Body {
                     status,
                     index,
                     float,
-                    lanes,
+                    mask,
                 } = get(src)?
                 else {
                     return Err(invalid(at));
@@ -522,8 +561,8 @@ impl Body {
                         float: false,
                     }));
                 }
-                if lane >= u64::from(lanes) {
-                    return Err(ShaderError::unsupported(at, "DXIL buffer load component"));
+                if mask & (1 << lane) == 0 {
+                    return Err(invalid(at));
                 }
                 if let Some(mask) = self.buffer_masks.get_mut(index as usize) {
                     *mask |= 1 << lane;

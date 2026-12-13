@@ -151,6 +151,8 @@ mod tests {
             fixture!("pairs.cs"),
             fixture!("swizzle.cs"),
             fixture!("typed.cs"),
+            fixture!("typed_dims.cs"),
+            fixture!("dimensions.cs"),
         ] {
             let (tokens, _) = registers(bytes).unwrap();
             let shader = ComputeShader::parse(&tokens).unwrap();
@@ -246,6 +248,25 @@ mod tests {
             let (tokens, _) = registers(bytes).unwrap();
             let shader = ComputeShader::parse(&tokens).unwrap();
             validate(shader.source());
+        }
+    }
+
+    #[test]
+    fn dimension_queries_reject_undefined_components() {
+        use crate::shaders::dxbc::container::Parts;
+        for (bytes, lane) in [
+            (fixture!("dimensions.cs"), 1),
+            (fixture!("typed_dims.cs"), 2),
+        ] {
+            let parts = Parts::parse(bytes).unwrap();
+            let chunk = parts.program.unwrap().0;
+            let (stage, mut records) = decode(chunk).unwrap();
+            let extract = records
+                .iter_mut()
+                .find(|r| r.block == 12 && r.code == 26)
+                .unwrap();
+            extract.args[1] = lane;
+            assert!(lower::program(&parts, stage, &records, chunk.offset).is_err());
         }
     }
 

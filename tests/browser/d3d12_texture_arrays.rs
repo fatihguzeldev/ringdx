@@ -138,7 +138,7 @@ async fn verify_large_texture_srvs(renderer: &mut Renderer) -> Result<(), JsValu
             h.host.words(448, &[27]); // RGBA8 typeless
             h.host.words(640, &[28, 4, 0, 0, 0, 0]);
         } else if i == 129 {
-            h.host.words(432, &[4, 0, 2]);
+            h.host.words(432, &[8, 0, 4, 0x20001]);
             h.host.words(448, &[87]); // BGRA8 UNORM
         }
         // A reserved plane behind dense descriptors must still resolve
@@ -162,8 +162,12 @@ async fn verify_large_texture_srvs(renderer: &mut Renderer) -> Result<(), JsValu
         h.host.words(608, &[red, 0.75, 0.25, 1.].map(f32::to_bits));
         call!(list, 48, &[rtv, 608, 0, 0]);
         if i == 129 {
-            // The last view has a 4x2 footprint. Wrapping (1.25, 0.5)
-            // selects (1, 1), while the independent load reads (0, 0).
+            // The independent load uses mip 0. Sampler 2046 selects mip
+            // 1 (4x2), where wrapping (1.25, 0.5) reads (1, 1).
+            h.host.words(640, &[87, 4, 1, 0, 0, 0]);
+            call!(dev, 20, &[image, 640, rtv]);
+            h.host.words(608, &[0, 0.5f32.to_bits()]);
+            call!(list, 48, &[rtv, 608, 0, 0]);
             h.host.words(608, &[(220f32 / 255.).to_bits()]);
             h.host.words(624, &[1, 1, 2, 2]);
             call!(list, 48, &[rtv, 608, 1, 624]);
@@ -348,11 +352,13 @@ async fn verify_large_texture_srvs(renderer: &mut Renderer) -> Result<(), JsValu
     h.host.words(560, &[29]);
     call!(dev, 18, &[late[0], 560, cpu + step * 9]);
     h.host.words(560, &[87]);
+    call!(dev, 18, &[late[1], 560, cpu + step * 10]);
+    h.host.words(580, &[2]);
     call!(dev, 18, &[late[1], 560, end]);
     h.host.words(672, &state(1, 0.));
-    for i in [16, 2046] {
-        call!(dev, 22, &[672, sampler_cpu + stride * i]);
-    }
+    call!(dev, 22, &[672, sampler_cpu + stride * 16]);
+    h.host.words(716, &[1f32.to_bits(); 2]);
+    call!(dev, 22, &[672, sampler_cpu + stride * 2046]);
     let mut biased = state(4, 0.75);
     biased[4] = 0.25f32.to_bits();
     h.host.words(672, &biased);
@@ -383,11 +389,15 @@ async fn verify_large_texture_srvs(renderer: &mut Renderer) -> Result<(), JsValu
         .enumerate()
     {
         let color = &h.bytes()[96 + 4 * lane..100 + 4 * lane];
-        let present = if index == 999_998 { 0 } else { 255 };
+        let mips = match index {
+            999_998 => 0,
+            999_999 => 128,
+            _ => 64,
+        };
         // RESINFO_RCPFLOAT returns +infinity for a null view's zero width.
         // It saturates to one in the UNORM target, while mip count stays zero.
-        let inverse_width = if index == 999_999 { 64 } else { 255 };
-        let expected = [red, present, 0, inverse_width];
+        let inverse_width = if index == 999_999 { 32 } else { 255 };
+        let expected = [red, mips, 0, inverse_width];
         if color != expected {
             return Err(js(format!(
                 "Pixel SRV {index} load and dimensions returned {color:?}, expected {expected:?}"
@@ -406,7 +416,7 @@ async fn verify_large_texture_srvs(renderer: &mut Renderer) -> Result<(), JsValu
             )));
         }
     }
-    // Gather green at an offset outside the texture. Wrap reads 0.75, the
+    // Gather uses the top mip even with sampler 2046. Wrap reads 0.75, the
     // selected red border contributes zero green. The last lane reads the
     // 0.25 unclamped LOD bias from sampler 2047, even with one mip level.
     for (i, pixel) in h.bytes()[120..144].chunks_exact(4).enumerate() {
@@ -416,7 +426,7 @@ async fn verify_large_texture_srvs(renderer: &mut Renderer) -> Result<(), JsValu
             _ => 0,
         };
         let lod = match i {
-            4 => 255, // log2(4), saturated in the UNORM target.
+            4 => 255, // log2(8), saturated in the UNORM target.
             5 => 64,
             _ => 0,
         };

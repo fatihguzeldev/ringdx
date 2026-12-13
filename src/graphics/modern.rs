@@ -1204,6 +1204,9 @@ pub struct TextureView {
     pub first_layer: u32,
     pub components: ComponentMapping,
     pub levels: Rc<[Image]>,
+    /// Only indexed arrays with different mip counts supply one count per
+    /// layer. Planes stay mip-major, omitting layers that ended earlier.
+    pub layer_mips: Option<Rc<[u8]>>,
     pub aspect: TextureAspect,
     pub dimension: TextureDimension,
     pub depth_or_array_layers: u32,

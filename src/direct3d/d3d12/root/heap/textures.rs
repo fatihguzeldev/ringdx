@@ -81,6 +81,7 @@ impl Heap {
                     let key = (
                         Rc::as_ptr(&texture.color),
                         range.mip,
+                        range.levels,
                         range.layer,
                         range.layers,
                         range.format,

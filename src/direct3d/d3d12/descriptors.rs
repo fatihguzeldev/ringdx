@@ -849,14 +849,8 @@ impl ShaderTable {
         if let Some((t, range)) = texture {
             let range = self.validate_sampled(declared, t, range)?;
             let planes = t.sample_planes(range)?;
-            self.bind_sampled(
-                declared,
-                t,
-                range,
-                range.images(&planes)?,
-                planes,
-                (range.min_lod - range.mip as f32).max(0.),
-            )
+            let view = range.sampled_view(t, range.images(&planes)?);
+            self.bind_sampled(declared, view, planes)
         } else {
             self.update(Register::Resource, slot, None, |views| {
                 set(&mut views.textures, slot, None)

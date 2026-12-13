@@ -3563,7 +3563,7 @@ pub fn graphics_indexed_textures(shape: u32) -> (Vec<u8>, Vec<u8>) {
     }
     let swizzle = if matches!(shape, 2 | 7) { 0x1d6 } else { 0x2d6 };
     let multisample = matches!(shape, 4 | 9);
-    let scale = multisample || shape >= 7;
+    let scale = shape == 3 || multisample || shape >= 7;
     let dst = if scale { 0x0010_00e2 } else { 0x0010_20e2 };
     // The unbounded Texture2D probe writes reciprocal width to UNORM alpha.
     let reciprocal = u32::from(shape == 3) << 11;
@@ -3582,12 +3582,13 @@ pub fn graphics_indexed_textures(shape: u32) -> (Vec<u8>, Vec<u8>) {
         ]);
     }
     if scale {
-        // Distinguish 1 and 2 local slices from the 3 backing slices.
+        // Keep one and two local mips or slices distinguishable in UNORM.
+        let green = if shape == 3 { 0.25f32 } else { 1. };
         let alpha = if multisample { 0.125f32 } else { 1. };
         #[rustfmt::skip]
         pixel.extend([
             0x0a00_0038, 0x0010_20e2, 0, 0x0010_0e46, 0,
-            0x4002, 0, 1f32.to_bits(), 0.25f32.to_bits(), alpha.to_bits(),
+            0x4002, 0, green.to_bits(), 0.25f32.to_bits(), alpha.to_bits(),
         ]);
     }
     pixel.push(0x0100_003e);

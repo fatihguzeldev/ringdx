@@ -1,6 +1,28 @@
 use super::super::texture::SampleRange;
 use super::*;
 
+impl SampleRange {
+    pub(super) fn sampled_view(
+        self,
+        t: &Texture,
+        levels: Rc<[crate::graphics::Image]>,
+    ) -> TextureView {
+        TextureView {
+            first_mip: self.mip,
+            first_layer: self.layer,
+            levels,
+            layer_mips: None,
+            aspect: self.aspect,
+            dimension: self.dimension,
+            depth_or_array_layers: self.layers,
+            srgb: self.format.is_srgb(),
+            components: self.components,
+            resource_min_lod: (self.min_lod - self.mip as f32).max(0.),
+            sample_pattern: t.sample_pattern(),
+        }
+    }
+}
+
 impl ShaderTable {
     pub(super) fn validate_sampled(
         &self,
@@ -22,24 +44,9 @@ impl ShaderTable {
     pub(super) fn bind_sampled(
         &self,
         declared: &TextureUse,
-        t: &Texture,
-        range: SampleRange,
-        levels: Rc<[crate::graphics::Image]>,
+        view: TextureView,
         planes: Rc<[Rc<Color>]>,
-        resource_min_lod: f32,
     ) -> Result<()> {
-        let view = TextureView {
-            first_mip: range.mip,
-            first_layer: range.layer,
-            levels,
-            aspect: range.aspect,
-            dimension: range.dimension,
-            depth_or_array_layers: range.layers,
-            srgb: range.format.is_srgb(),
-            components: range.components,
-            resource_min_lod,
-            sample_pattern: t.sample_pattern(),
-        };
         self.update(
             Register::Resource,
             declared.slot,
@@ -82,18 +89,23 @@ impl ShaderTable {
                 * u64::from(n)
         };
         let mut mixed = false;
+        let mut variable_mips = false;
+        let mut max_mips = base.levels;
+        let mut count = base.levels * base.layers;
         let mut texels = footprint(width, height, base.layers);
         // Validate normalized ranges before allocating any layer storage.
         for (texture, range) in &layers[1..] {
             let next = self.validate_sampled(&declared, texture, *range)?;
             let [w, h, _] = texture.layout().extent(next.mip);
             mixed |= [w, h] != [width, height];
+            variable_mips |= next.levels != base.levels;
+            max_mips = max_mips.max(next.levels);
+            count += next.levels * next.layers;
             if next.aspect != base.aspect
-                || next.levels != base.levels
                 || texture.sample_count() != samples
                 || texture.sample_pattern() != first.sample_pattern()
                 || !base.format.shares_indexed_sampling(next.format)
-                || ((mixed || next.format != base.format)
+                || ((mixed || variable_mips || next.format != base.format)
                     && (!declared.indexed || width.max(height).max(w).max(h) > atlas))
             {
                 return Err(Error::UNSUPPORTED);
@@ -116,7 +128,13 @@ impl ShaderTable {
         }
         // Capture the planes directly in mip-major order. Layered views
         // should not require two temporary allocations per descriptor.
-        let count = base.levels as usize * total_layers as usize;
+        let count = count as usize;
+        let layer_mips = variable_mips.then(|| {
+            layers
+                .iter()
+                .flat_map(|(_, r)| std::iter::repeat_n(r.levels as u8, r.layers as usize))
+                .collect()
+        });
         let mut planes = Vec::new();
         planes
             .try_reserve_exact(count)
@@ -125,8 +143,11 @@ impl ShaderTable {
         levels
             .try_reserve_exact(count)
             .map_err(|_| Error::OUT_OF_MEMORY)?;
-        for mip in 0..base.levels {
+        for mip in 0..max_mips {
             for (texture, range) in layers {
+                if mip >= range.levels {
+                    continue;
+                }
                 // A cube contributes six consecutive faces at every mip.
                 let stride = texture.layout().mips;
                 let first = range.layer * stride + range.mip + mip;
@@ -140,15 +161,11 @@ impl ShaderTable {
         base.dimension = array;
         base.layer = 0;
         base.layers = total_layers;
-        self.bind_sampled(
-            &declared,
-            first,
-            base,
-            levels.into(),
-            planes.into(),
-            // Sampler specialization needs to know whether any view is
-            // clamped. The shader reads the exact minimum from each row.
-            maximum_clamp,
-        )
+        let mut view = base.sampled_view(first, levels.into());
+        view.layer_mips = layer_mips;
+        // Sampler specialization checks whether any view is clamped.
+        // The shader reads the exact minimum from each selector.
+        view.resource_min_lod = maximum_clamp;
+        self.bind_sampled(&declared, view, planes.into())
     }
 }

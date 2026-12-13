@@ -832,6 +832,7 @@ fn validate_view(
     let multisampled = binding.dimension.is_multisampled();
     if view.dimension != binding.dimension
         || view.levels.is_empty()
+        || view.layer_mips.is_some() && (!binding.indexed || multisampled)
         || !view.resource_min_lod.is_finite()
         || view.resource_min_lod < 0.0
     {
@@ -906,7 +907,8 @@ fn validate_depth_view(
     let samples = first.sample_count();
     use TextureDimension as D;
     let layers = view.depth_or_array_layers as usize;
-    if layers == 0 || !view.levels.len().is_multiple_of(layers) || view.srgb {
+    let uniform = view.layer_mips.is_none();
+    if layers == 0 || uniform && !view.levels.len().is_multiple_of(layers) || view.srgb {
         return Err(RenderError::InvalidCall);
     }
     let compatible_shape = match binding.dimension {
@@ -926,7 +928,7 @@ fn validate_depth_view(
         D::D3 => false,
     };
     let allowed_mips = u32::BITS - first.width().max(first.height()).leading_zeros();
-    if !compatible_shape || view.levels.len() / layers > allowed_mips as usize {
+    if !compatible_shape || uniform && view.levels.len() / layers > allowed_mips as usize {
         return Err(RenderError::Unsupported);
     }
     let compatible_aspect = match view.aspect {
@@ -954,8 +956,9 @@ fn validate_depth_view(
         };
         if level.format() != first.format()
             || level.sample_count() != samples
-            || level.width() != (base.width() >> mip).max(1)
-            || level.height() != (base.height() >> mip).max(1)
+            // The atlas checks each variable-length chain against its own base.
+            || uniform && (level.width() != (base.width() >> mip).max(1)
+                || level.height() != (base.height() >> mip).max(1))
         {
             return Err(RenderError::InvalidCall);
         }
@@ -1129,6 +1132,7 @@ fn create_layout(
 
 struct View {
     source: Weak<[Image]>,
+    layer_mips: Option<Rc<[u8]>>,
     revisions: Vec<(u64, u64)>,
     tile_revision: Option<[u64; 2]>,
     depth: u32,
@@ -1222,6 +1226,7 @@ impl Bindings {
                         std::ptr::addr_eq(old.source.as_ptr(), Rc::as_ptr(&new.levels))
                             && old.tile_revision.is_some()
                             && old.tile_revision == program.atlas.tile_revision(new)
+                            && old.layer_mips == new.layer_mips
                             && old.depth == new.depth_or_array_layers
                             && old.dimension == new.dimension
                             && old.srgb == new.srgb
@@ -1699,6 +1704,7 @@ impl Renderer {
             views.push(view.map(|view| {
                 View {
                     source: Rc::downgrade(&view.levels),
+                    layer_mips: view.layer_mips.clone(),
                     depth: view.depth_or_array_layers,
                     dimension: view.dimension,
                     srgb: view.srgb,

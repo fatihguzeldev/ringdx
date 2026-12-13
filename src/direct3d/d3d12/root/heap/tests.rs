@@ -21,6 +21,7 @@ impl Renderer for Gpu {
     ) -> crate::graphics::modern::TextureSupport {
         crate::graphics::modern::TextureSupport {
             texture_1d: format == PixelFormat::Abgr8888,
+            mip: format == PixelFormat::Abgr8888,
             sample_count_four: format == PixelFormat::Abgr8888,
             ..Default::default()
         }
@@ -969,10 +970,10 @@ fn indexed_texture_snapshots_share_repeated_layers_and_keep_nulls_zero() {
         .create_texture_layout(
             crate::direct3d::d3d12::texture::layout::Layout {
                 dimension: 3,
-                width: 1,
+                width: 4,
                 height: 1,
                 layers: 1,
-                mips: 1,
+                mips: 3,
                 format: 27,
             },
             1,
@@ -983,11 +984,19 @@ fn indexed_texture_snapshots_share_repeated_layers_and_keep_nulls_zero() {
     let bgra = device
         .create_texture_2d([1, 1], PixelFormat::Argb8888, 1, 0, ResourceState::COMMON)
         .unwrap();
-    write(0, &rgba);
+    let first = SampleRange {
+        levels: 1,
+        ..rgba.full_range()
+    };
+    heap.write(
+        0,
+        Rc::new(Descriptor::texture_view(&rgba, false, first).unwrap()),
+    )
+    .unwrap();
     write(1, &bgra);
     let srgb = SampleRange {
         format: PixelFormat::Abgr8888Srgb,
-        ..rgba.full_range()
+        ..first
     };
     heap.write(
         128,
@@ -1014,6 +1023,21 @@ fn indexed_texture_snapshots_share_repeated_layers_and_keep_nulls_zero() {
         ShaderTable::snapshot(&table),
         Err(Error::UNSUPPORTED)
     ));
+
+    // Different lengths over one first mip have distinct selectors.
+    // Retain just the visible planes in mip-major order.
+    write(128, &rgba);
+    let variable = ShaderTable::snapshot(&table).unwrap();
+    let view = variable.textures[1].as_ref().unwrap();
+    assert_eq!(view.depth_or_array_layers, 3);
+    assert_eq!(view.layer_mips.as_deref(), Some(&[1, 1, 3][..]));
+    assert_eq!(view.levels.len(), 5);
+    for (mip, image) in view.levels[2..].iter().enumerate() {
+        assert_eq!(
+            image.id(),
+            rgba.subresource(mip as u32).unwrap().color.image.id()
+        );
+    }
 }
 
 #[test]

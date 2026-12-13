@@ -278,6 +278,7 @@ fn downlevel_npot_sampling_only_checks_the_used_wrap_pair() {
 
     let view = |width| TextureView {
         first_mip: 0,
+        layer_mips: None,
         first_layer: 0,
         aspect: Default::default(),
         dimension: TextureDimension::D2,

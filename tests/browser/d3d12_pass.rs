@@ -76,7 +76,7 @@ async fn record_pass(
     }
     let queue = create!(CommandQueue12, 8, 128);
     let allocator = create!(CommandAllocator12, 9, 0);
-    let list = create!(GraphicsCommandList12_4, 12, 0, 0, allocator, 0);
+    let list = create!(GraphicsCommandList12_7, 12, 0, 0, allocator, 0);
     h.host.words(160, &[3]);
     h.host
         .words(192, &[1, 0, 0, 0, 1024, 0, 1, 0x10001, 0, 1, 0, 1]);
@@ -84,7 +84,7 @@ async fn record_pass(
     h.host.words(160, &[1]);
     h.host
         .words(192, &[3, 0, 0, 0, 4, 0, 4, 0x10001, 28, 1, 0, 0, 1]);
-    let dest = create!(Resource12, 27, 160, 0, 192, 4, 0);
+    let dest = create!(Resource12, 27, 160, 0, 192, if split { 4 } else { 0 }, 0);
     h.host.words(228, &[4]);
     let source = create!(Resource12, 27, 160, 0, 192, 4, 0);
     h.host.words(256, &[2, 1, 0, 0]);
@@ -96,6 +96,20 @@ async fn record_pass(
     let one = 1f32.to_bits();
     h.host.words(328, &[2, 28, 0, one, 0, one, 1]);
     h.host.memory[624..632].copy_from_slice(&list.to_le_bytes());
+    // Exercise slot 80 on the unsplit path, with a one-subresource range.
+    // Rewriting the same payload must not alter recorded transitions.
+    macro_rules! barrier {
+        ($scope:expr) => {{
+            h.host.words(680, &[1, 1, 704, 0]);
+            h.host.words(704, &$scope);
+            h.host.memory[728..736].copy_from_slice(&dest.to_le_bytes());
+            h.host.words(736, &[0, 1, 0, 1, 0, 1, 0, 0]);
+            call!(list, 80, &[1, 680]);
+        }};
+    }
+    if !split {
+        barrier!([0, 0x40, 1 << 31, 8, 0, 2]);
+    }
     call!(list, 68, &[1, 320, 0, if split { 2 } else { 0 }]);
     call!(list, 69, &[]);
     let list = if split {
@@ -107,8 +121,12 @@ async fn record_pass(
         list
     };
     h.host.memory[456..464].copy_from_slice(&dest.to_le_bytes());
-    h.host.words(464, &[u32::MAX, 4, 0x1000]);
-    call!(list, 26, &[1, 448]);
+    if split {
+        h.host.words(464, &[u32::MAX, 4, 0x1000]);
+        call!(list, 26, &[1, 448]);
+    } else {
+        barrier!([0x40, 0x400, 8, 0x1000, 2, 10]);
+    }
 
     call!(device, 20, &[source, 0, rtv]);
     h.host.words(328, &[2, 28, one, 0, 0, one, 2]);
@@ -121,16 +139,15 @@ async fn record_pass(
     call!(list, 69, &[]);
     h.host.words(416, &[0; 8]);
 
-    let (dest, state) = if split {
-        (
-            record_local_swap(renderer, p, h, device, list, dest).await?,
-            8,
-        )
+    let dest = if split {
+        let output = record_local_swap(renderer, p, h, device, list, dest).await?;
+        h.host.words(464, &[u32::MAX, 8, 0x800]);
+        call!(list, 26, &[1, 448]);
+        output
     } else {
-        (dest, 0x1000)
+        barrier!([0x400, 0x200, 0x1000, 0x800, 10, 7]);
+        dest
     };
-    h.host.words(464, &[u32::MAX, state, 0x800]);
-    call!(list, 26, &[1, 448]);
     h.host.memory[512..520].copy_from_slice(&result.to_le_bytes());
     h.host.words(520, &[1, 0, 0, 0, 28, 4, 4, 1, 256]);
     h.host.memory[560..568].copy_from_slice(&dest.to_le_bytes());

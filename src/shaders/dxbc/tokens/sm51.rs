@@ -328,9 +328,9 @@ fn lower_linked(
             if low > high
                 || space >= 0xffff_fff0
                 || ids.insert((file, id), ranges.len()).is_some()
-                || ranges
-                    .iter()
-                    .any(|r| r.file == file && r.space == space && r.low <= high && low <= r.high)
+                || ranges.iter().any(|r| {
+                    r.file == file && r.space == space && r.low <= high && low <= r.declaration[4]
+                })
             {
                 return Err(invalid());
             }
@@ -363,6 +363,7 @@ fn lower_linked(
                         "unbounded dynamic SM5.1 descriptor index",
                     ));
                 }
+                range.high = high;
                 for index in low..=high {
                     range.index(&mut registers, link, index, at)?;
                 }
@@ -426,20 +427,10 @@ fn lower_linked(
                 };
                 body.push(operand);
                 for &extension in &packet[pos + 1..first] {
-                    // A divergent switch cannot provide the implicit quad
-                    // derivatives of the original sample or gather operation.
-                    if extension & 0x0002_0000 != 0
-                        && mode != 0
-                        && file != File::Cbv
-                        && matches!(opcode, 69 | 70 | 74 | 108 | 109 | 126..=128)
-                    {
-                        return Err(ShaderError::unsupported(
-                            at,
-                            "nonuniform SM5.1 implicit gradients",
-                        ));
-                    }
-                    // NonUniformResourceIndex is explicit in the per-invocation
-                    // switch. Preserve the precision and modifier bits.
+                    // SM5.1 defines implicit gradients only where each
+                    // quad selects the same resource. Such a quad enters a
+                    // single switch arm, even if neighboring quads diverge.
+                    // Preserve precision and modifier bits.
                     body.push(extension & !0x0002_0000);
                 }
                 body.push(index);
@@ -601,10 +592,48 @@ mod tests {
         assert_eq!(shader.constant_buffers().len(), 2);
         assert_eq!(shader.textures().len(), 2);
         assert_eq!(shader.samplers().len(), 2);
-        let sample = program.iter_mut().find(|op| **op == 0x1200_0048).unwrap();
-        *sample = 0x1200_004a; // SAMPLE_B needs implicit derivatives.
-        assert!(lower(&program, 0).is_err());
         let module = naga::front::wgsl::parse_str(shader.source()).unwrap();
+        naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::all(),
+        )
+        .validate(&module)
+        .unwrap();
+    }
+
+    #[test]
+    fn divergent_quads_preserve_implicit_sampling_inside_each_selected_arm() {
+        use crate::shaders::{
+            ShaderStage,
+            dxbc::{Pipeline, Shader},
+        };
+        let base = crate::test_dxbc::sample_pixel_shader(3);
+        #[rustfmt::skip]
+        let mut program = [
+            0x51, 0,
+            0x0700_1858, 0x0030_7000, 1, 9, 10, 0x5555, 4,
+            0x0600_005a, 0x0030_6000, 2, 2, 3, 5,
+            0x0700_0059, 0x0030_8e46, 3, 4, 4, 1, 6,
+            0x0300_0065, 0x0010_20f2, 0,
+            0x0200_0068, 1,
+            0x0700_0036, 0x0010_0012, 0, 0x0030_800a, 3, 4, 0,
+            0x1400_0045, 0x0010_20f2, 0, 0x4002, 0x3f00_0000, 0x3f00_0000, 0, 0,
+            0x8620_7e46, 0x20001, 1, 9, 0x0010_000a, 0,
+            0x8620_6000, 0x20001, 2, 2, 0x0010_000a, 0,
+            0x0100_003e,
+        ];
+        program[1] = program.len() as u32;
+        let bytes = Parts::parse(&base)
+            .unwrap()
+            .with_specialized_program(&base, &program)
+            .unwrap();
+        let (code, _) = registers(&bytes).unwrap();
+        let vertex =
+            Shader::parse(&crate::test_dxbc::vertex_shader(), ShaderStage::Vertex).unwrap();
+        let pixel = Shader::parse(&code, ShaderStage::Pixel).unwrap();
+        let pipeline = Pipeline::link(&vertex, &pixel).unwrap();
+        assert_eq!(pipeline.sample_pairs().len(), 2);
+        let module = naga::front::wgsl::parse_str(pipeline.source()).unwrap();
         naga::valid::Validator::new(
             naga::valid::ValidationFlags::all(),
             naga::valid::Capabilities::all(),

@@ -1,0 +1,375 @@
+//! Sparse immutable pixel tiles. Draw packets retain their own bitmap references
+//! so trimming or replacing the source cannot rewrite already submitted pixels.
+use super::*;
+use std::cell::{RefCell, RefMut};
+
+type Area = [u32; 4];
+const MAX_TILES: usize = 4096;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ImageLoading {
+    Eager,
+    ReleaseSource,
+    OnDemand,
+}
+
+#[derive(Clone)]
+pub struct ImageSource(Rc<Storage>);
+
+struct Storage {
+    device: Device,
+    info: WicDescription,
+    source: Option<Rc<dyn WicSource>>,
+    loading: ImageLoading,
+    cache: RefCell<Cache>,
+}
+
+#[derive(Default)]
+struct Cache {
+    generation: u64,
+    tiles: Vec<Tile>,
+    // None = active. Some = offered, with the actual discard result.
+    offered: Option<bool>,
+}
+
+#[derive(Clone)]
+pub(super) struct Tile {
+    pub area: Area,
+    pub bitmap: Bitmap,
+}
+
+fn intersection([l, t, r, b]: Area, [x, y, u, v]: Area) -> Option<Area> {
+    let rect = [l.max(x), t.max(y), r.min(u), b.min(v)];
+    (rect[0] < rect[2] && rect[1] < rect[3]).then_some(rect)
+}
+
+fn subtract([l, t, r, b]: Area, [x, y, u, v]: Area) -> impl Iterator<Item = Area> {
+    [[l, t, r, y], [l, v, r, b], [l, y, x, v], [u, y, r, v]]
+        .into_iter()
+        .filter(|[l, t, r, b]| l < r && t < b)
+}
+
+impl Device {
+    pub fn create_image_source_from_wic(
+        &self,
+        source: Rc<dyn WicSource>,
+        loading: ImageLoading,
+        alpha: Option<AlphaMode>,
+    ) -> Result<ImageSource> {
+        let generation = source.generation();
+        let mut info = source.description()?;
+        info.alpha = alpha.unwrap_or(info.alpha);
+        info.validate()?;
+        if info.alpha == AlphaMode::Straight {
+            return Err(Error::UNSUPPORTED_PIXEL_FORMAT);
+        }
+        if source.generation() != generation {
+            return Err(Error::WRONG_STATE);
+        }
+        let mut storage = Storage {
+            device: self.clone(),
+            info,
+            source: Some(source),
+            loading,
+            cache: RefCell::new(Cache {
+                generation,
+                ..Default::default()
+            }),
+        };
+        if loading != ImageLoading::OnDemand {
+            storage.populate(info.bounds())?;
+        }
+        if loading == ImageLoading::ReleaseSource {
+            storage.source = None;
+        }
+        Ok(ImageSource(Rc::new(storage)))
+    }
+}
+
+impl Tile {
+    fn copy_into(&self, dst: &Tile, [l, t, r, b]: Area) -> Result<()> {
+        let image = self.bitmap.image();
+        let pitch = image.pitch();
+        let start = (t - self.area[1]) as usize * pitch as usize
+            + (l - self.area[0]) as usize * self.bitmap.pixel_format().bytes_per_pixel() as usize;
+        let [x, y, ..] = dst.area;
+        image.try_read(|bytes| {
+            dst.bitmap
+                .copy_from_memory([l - x, t - y, r - x, b - y], &bytes[start..], pitch)
+        })?
+    }
+}
+
+impl Storage {
+    fn allocate(&self, area: Area) -> Result<Tile> {
+        let [l, t, r, b] = area;
+        Ok(Tile {
+            area,
+            bitmap: self.device.create_bitmap(
+                [r - l, b - t],
+                self.info.format,
+                self.info.alpha,
+                [96.; 2],
+                None,
+            )?,
+        })
+    }
+    fn active(&self) -> Result<RefMut<'_, Cache>> {
+        // A decoder may synchronously reenter the host. Never let it alter
+        // a cache while another operation is producing its next generation.
+        let cache = self
+            .cache
+            .try_borrow_mut()
+            .map_err(|_| Error::WRONG_STATE)?;
+        if cache.offered.is_some() {
+            return Err(Error::WRONG_STATE);
+        }
+        Ok(cache)
+    }
+    fn populate(&self, area: Area) -> Result<()> {
+        let mut cache = self.active()?;
+        let Some(source) = &self.source else {
+            return Ok(());
+        };
+        let generation = source.generation();
+        let current = generation == cache.generation;
+        if !current {
+            let mut info = source.description()?;
+            info.alpha = self.info.alpha;
+            if info != self.info {
+                return Err(Error::WRONG_STATE);
+            }
+        }
+        let tiles: &[Tile] = if current { &cache.tiles } else { &[] };
+        let mut missing = vec![area];
+        for tile in tiles {
+            let mut i = missing.len();
+            while i > 0 {
+                i -= 1;
+                if let Some(overlap) = intersection(missing[i], tile.area) {
+                    let part = missing.swap_remove(i);
+                    missing.extend(subtract(part, overlap));
+                    if missing.len() > MAX_TILES {
+                        return Err(Error::OUT_OF_MEMORY);
+                    }
+                }
+            }
+            if missing.is_empty() {
+                return Ok(());
+            }
+        }
+
+        // Bound metadata, work and bytes before asking the decoder to read.
+        // A source can be much larger than a texture or the available memory.
+        let limit = self.device.maximum_bitmap_size();
+        if limit == 0 {
+            return Err(Error::UNSUPPORTED);
+        }
+        let mut bytes = tiles
+            .iter()
+            .map(|t| u64::from(t.bitmap.image().pitch()) * u64::from(t.area[3] - t.area[1]))
+            .sum::<u64>();
+        let mut pending = Vec::new();
+        for [l, t, r, b] in missing {
+            let mut y = t;
+            while y < b {
+                let v = y.saturating_add(limit).min(b);
+                let mut x = l;
+                while x < r {
+                    let u = x.saturating_add(limit).min(r);
+                    let pitch = (u64::from(u - x) * u64::from(self.info.format.bytes_per_pixel()))
+                        .next_multiple_of(4);
+                    bytes = bytes.saturating_add(pitch.saturating_mul(u64::from(v - y)));
+                    if bytes > self.device.maximum_texture_memory()
+                        || pending.len() + tiles.len() >= MAX_TILES
+                    {
+                        return Err(Error::OUT_OF_MEMORY);
+                    }
+                    pending.push([x, y, u, v]);
+                    x = u;
+                }
+                y = v;
+            }
+        }
+        let mut decoded = Vec::with_capacity(pending.len());
+        for rect in pending {
+            let tile = self.allocate(rect)?;
+            tile.bitmap
+                .populate_wic(source.as_ref(), rect, generation)?;
+            decoded.push(tile);
+        }
+        if !current {
+            cache.tiles.clear();
+            cache.generation = generation;
+        }
+        cache.tiles.extend(decoded);
+        Ok(())
+    }
+}
+
+impl ImageSource {
+    pub fn wic_source(&self) -> Option<&Rc<dyn WicSource>> {
+        self.0.source.as_ref()
+    }
+    pub fn device(&self) -> &Device {
+        &self.0.device
+    }
+    pub fn pixel_size(&self) -> [u32; 2] {
+        self.0.info.size
+    }
+
+    fn region(&self, area: Area) -> Result<Option<Area>> {
+        if self.0.loading != ImageLoading::OnDemand {
+            return Err(Error::UNSUPPORTED);
+        }
+        if area[0] > area[2] || area[1] > area[3] {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        Ok(intersection(area, self.0.info.bounds()))
+    }
+
+    pub fn ensure_cached(&self, area: Option<Area>) -> Result<()> {
+        if let Some(area) = self.region(area.unwrap_or(self.0.info.bounds()))? {
+            self.0.populate(area)?;
+        }
+        Ok(())
+    }
+
+    pub fn trim_cache(&self, area: Option<Area>) -> Result<()> {
+        let region = self.region(area.unwrap_or([0; 4]))?;
+        let mut cache = self.0.active()?;
+        let mut retained = Vec::new();
+        if let Some(region) = region {
+            for tile in &cache.tiles {
+                let Some(keep) = intersection(tile.area, region) else {
+                    continue;
+                };
+                if keep == tile.area {
+                    retained.push(tile.clone());
+                } else {
+                    let part = self.0.allocate(keep)?;
+                    tile.copy_into(&part, keep)?;
+                    retained.push(part);
+                }
+            }
+        }
+        cache.tiles = retained;
+        Ok(())
+    }
+
+    pub fn offer_resources(&self) -> Result<()> {
+        let mut cache = self.0.active()?;
+        // Only discard reconstructible content. Released sources keep their
+        // resident tiles and report that their pixels survived the offer.
+        let discard = self.0.source.is_some() && !cache.tiles.is_empty();
+        if discard {
+            cache.tiles.clear();
+        }
+        cache.offered = Some(discard);
+        Ok(())
+    }
+    pub fn try_reclaim_resources(&self) -> Result<bool> {
+        let mut cache = self
+            .0
+            .cache
+            .try_borrow_mut()
+            .map_err(|_| Error::WRONG_STATE)?;
+        cache.offered.take().ok_or(Error::WRONG_STATE)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{direct2d::tests::setup, graphics::PixelFormat};
+
+    #[derive(Default)]
+    struct Decoder {
+        reads: RefCell<Vec<Area>>,
+        generation: Cell<u64>,
+        invalidate: Cell<Option<usize>>,
+    }
+    impl WicSource for Decoder {
+        fn generation(&self) -> u64 {
+            self.generation.get()
+        }
+        fn description(&self) -> Result<WicDescription> {
+            Ok(WicDescription {
+                size: [65536, 65536],
+                format: PixelFormat::A8Unorm,
+                alpha: AlphaMode::Premultiplied,
+            })
+        }
+        fn copy_pixels(&self, area: Area, pitch: u32, data: &mut [u8]) -> Result<()> {
+            self.reads.borrow_mut().push(area);
+            let [l, t, r, b] = area;
+            for y in t..b {
+                for x in l..r {
+                    data[((y - t) * pitch + x - l) as usize] = (x + y) as u8;
+                }
+            }
+            if self.invalidate.get() == Some(self.reads.borrow().len()) {
+                self.generation.set(self.generation.get() + 1);
+            }
+            Ok(())
+        }
+    }
+    #[test]
+    fn sparse_cache_decodes_only_holes_and_trims_to_exact_pixel_rows() {
+        let (_, d, _) = setup();
+        let source = Rc::new(Decoder::default());
+        let image = d
+            .create_image_source_from_wic(source.clone(), ImageLoading::OnDemand, None)
+            .unwrap();
+        assert_eq!(image.ensure_cached(None), Err(Error::OUT_OF_MEMORY));
+        assert!(source.reads.borrow().is_empty());
+        image.ensure_cached(Some([20000, 4, 20005, 9])).unwrap();
+        image.ensure_cached(Some([20002, 5, 20007, 8])).unwrap();
+        image.ensure_cached(Some([20001, 6, 20007, 7])).unwrap();
+        assert_eq!(
+            &*source.reads.borrow(),
+            &[[20000, 4, 20005, 9], [20005, 5, 20007, 8]]
+        );
+        let queued = image.0.cache.borrow().tiles[0].clone();
+        image.trim_cache(Some([20001, 5, 20004, 7])).unwrap();
+        let part = image.0.cache.borrow().tiles[0].clone();
+        assert_eq!(image.0.cache.borrow().tiles.len(), 1);
+        assert_eq!(part.area, [20001, 5, 20004, 7]);
+        assert_eq!(part.bitmap.pixel_size(), [3, 2]);
+        assert_eq!(
+            part.bitmap.image().try_read(<[u8]>::to_vec).unwrap(),
+            [38, 39, 40, 0, 39, 40, 41, 0]
+        );
+        assert_eq!(queued.bitmap.pixel_size(), [5, 5]);
+        assert_ne!(part.bitmap.storage_id(), queued.bitmap.storage_id());
+        image.trim_cache(None).unwrap();
+        assert!(image.0.cache.borrow().tiles.is_empty());
+    }
+    #[test]
+    fn stale_multi_rectangle_decode_keeps_the_last_complete_generation() {
+        let (_, d, _) = setup();
+        let source = Rc::new(Decoder::default());
+        let image = d
+            .create_image_source_from_wic(source.clone(), ImageLoading::OnDemand, None)
+            .unwrap();
+        image.ensure_cached(Some([2, 2, 4, 4])).unwrap();
+        source.invalidate.set(Some(3));
+        assert_eq!(
+            image.ensure_cached(Some([0, 0, 6, 6])),
+            Err(Error::WRONG_STATE)
+        );
+        assert_eq!(image.0.cache.borrow().tiles.len(), 1);
+        assert_eq!(image.0.cache.borrow().generation, 0);
+        image.ensure_cached(Some([2, 2, 4, 4])).unwrap();
+        assert_eq!(image.0.cache.borrow().generation, 1);
+        assert_eq!(source.reads.borrow().len(), 4);
+        image.offer_resources().unwrap();
+        assert_eq!(
+            image.ensure_cached(Some([2, 2, 4, 4])),
+            Err(Error::WRONG_STATE)
+        );
+        assert!(image.try_reclaim_resources().unwrap());
+        image.ensure_cached(Some([2, 2, 4, 4])).unwrap();
+        assert_eq!(source.reads.borrow().len(), 5);
+    }
+}

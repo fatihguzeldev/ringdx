@@ -42,6 +42,27 @@ impl Switch {
             targets,
         })
     }
+
+    pub(super) fn emit(
+        self,
+        body: &mut Body,
+        mut visit: impl FnMut(&mut Body, usize) -> Result<()>,
+    ) -> Result<()> {
+        body.instruction(76, &[], &[self.selector])?;
+        for (target, labels) in self.targets {
+            if target == self.default {
+                body.code.push(0x0100_000a);
+            } else {
+                for label in labels {
+                    body.instruction(6, &[], &[Value::Constant(label, false)])?;
+                }
+            }
+            visit(body, target)?;
+            body.code.push(0x0100_0002);
+        }
+        body.code.push(0x0100_0017);
+        Ok(())
+    }
 }
 
 impl Graph {
@@ -61,21 +82,10 @@ impl Graph {
         {
             return self.masked_switch(body, values, id, switch, arms, depth);
         }
-        body.instruction(76, &[], &[switch.selector])?;
-        for (target, labels) in switch.targets {
-            if target == switch.default {
-                body.code.push(0x0100_000a);
-            } else {
-                for label in labels {
-                    body.instruction(6, &[], &[Value::Constant(label, false)])?;
-                }
-            }
+        switch.emit(body, |body, target| {
             self.edge(body, values, id, target)?;
-            self.region(body, values, target, join, arms, depth + 1)?;
-            body.code.push(0x0100_0002);
-        }
-        body.code.push(0x0100_0017);
-        Ok(())
+            self.region(body, values, target, join, arms, depth + 1)
+        })
     }
 
     // A structured switch cannot be temporarily closed around subgroup

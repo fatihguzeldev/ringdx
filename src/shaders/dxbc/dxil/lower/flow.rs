@@ -3,6 +3,7 @@
 use super::{Body, Record, Result, ShaderError, Value, Values, invalid};
 use std::collections::BTreeMap;
 
+mod exits;
 mod switch;
 use switch::Switch;
 
@@ -226,8 +227,8 @@ impl Graph {
             let join = match blocks[id].exit {
                 Exit::Jump(to) => to,
                 Exit::Branch(_, a, b) if a.min(b) <= id => {
-                    // The header must dominate this latch. The region pass
-                    // also requires all paths in the loop to reach the latch.
+                    // The header must dominate this latch. Early exits can
+                    // bypass it but must eventually rejoin the forward path.
                     let header = a.min(b);
                     if header == 0
                         || blocks[id].scope[header / 64] & (1 << (header % 64)) == 0
@@ -401,8 +402,22 @@ impl Graph {
                 if latch >= stop || self.blocks[latch].join > stop {
                     return Err(invalid(body.at));
                 }
-                self.loop_region(body, values, id, latch, arms, depth)?;
-                id = self.blocks[latch].join;
+                if self.blocks[id..latch].iter().any(|b| b.join > latch) {
+                    // Follow the postdominator chain to the first common
+                    // destination outside the loop (including all breaks).
+                    let mut join = id;
+                    while join <= latch {
+                        join = self.blocks[join].join;
+                    }
+                    if join > stop {
+                        return Err(invalid(body.at));
+                    }
+                    self.loop_exits(body, values, id..=latch, join, arms)?;
+                    id = join;
+                } else {
+                    self.loop_region(body, values, id, latch, arms, depth)?;
+                    id = self.blocks[latch].join;
+                }
                 continue;
             }
             let join = self.blocks[id].join;
@@ -452,4 +467,37 @@ pub(super) fn lower<'a>(
         return Err(invalid(body.at));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::shaders::dxbc::{ComputeShader, registers};
+
+    fn validate(bytes: &[u8]) {
+        let (tokens, _) = registers(bytes).unwrap();
+        let shader = ComputeShader::parse(&tokens).unwrap();
+        let module = naga::front::wgsl::parse_str(shader.source()).unwrap();
+        naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::all(),
+        )
+        .validate(&module)
+        .unwrap();
+    }
+
+    #[test]
+    fn early_break_preserves_each_exit_phi() {
+        validate(include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/support/dxil/break.cs.dxil"
+        )));
+    }
+
+    #[test]
+    fn early_break_retires_lanes_before_wave_exchange() {
+        validate(include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/support/dxil/break_wave.cs.dxil"
+        )));
+    }
 }

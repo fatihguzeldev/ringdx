@@ -396,7 +396,7 @@ impl Effect {
 impl RenderTarget {
     pub(in super::super) fn image_ink(&mut self, rect: Rect, brush: &Brush) -> Result<Option<Ink>> {
         self.device().validate(brush.device())?;
-        let Some(effect) = brush.image_graph()? else {
+        let Some(effect) = brush.image_graph(self.state().units)? else {
             return Ok(None);
         };
         Ok(effect

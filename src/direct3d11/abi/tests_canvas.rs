@@ -2821,3 +2821,51 @@ fn drawing_state_preserves_extended_fields_wide_tags_and_rendering_identity() {
         assert_eq!(memory::pointer(&h, out).unwrap(), 0);
     }
 }
+
+#[test]
+fn bitmap_brush_versions_share_the_bitmap_and_validate_each_interpolation_enum() {
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let (mut h, mut p, mut gpu, ctx, bitmap) = drawable(width);
+        let out = h.base + 64;
+        macro_rules! call {
+            ($o:expr,$s:expr,$a:expr) => {
+                ready(p.invoke(&mut h, &mut gpu, $o, $s, $a))
+            };
+        }
+        let props = h.store(352, [1u32, 2, 5].map(u32::to_le_bytes).as_flattened());
+        assert_eq!(
+            call!(ctx, 7, &[bitmap, props, 0, out]),
+            Err(Error::INVALID_ARGUMENT)
+        );
+        call!(ctx, 66, &[bitmap, props, 0, out]).unwrap();
+        let brush = memory::pointer(&h, out).unwrap();
+        assert_eq!(
+            h.interface(brush).unwrap().interface,
+            Interface::D2dBitmapBrush1
+        );
+        assert_eq!(call!(brush, 12, &[]), Ok(1));
+        assert_eq!(call!(brush, 13, &[]), Ok(2));
+        assert_eq!(call!(brush, 17, &[]), Ok(5));
+        call!(brush, 15, &[out]).unwrap();
+        assert_eq!(
+            h.interface(memory::pointer(&h, out).unwrap()).unwrap().id,
+            h.interface(bitmap).unwrap().id
+        );
+        call!(brush, 11, &[0]).unwrap();
+        call!(brush, 15, &[out]).unwrap();
+        assert_eq!(memory::pointer(&h, out).unwrap(), 0);
+        assert_eq!(call!(brush, 10, &[2]), Err(Error::INVALID_ARGUMENT));
+        assert_eq!(call!(brush, 17, &[]), Ok(5));
+        call!(brush, 16, &[0]).unwrap();
+        assert_eq!(call!(brush, 14, &[]), Ok(0));
+        call!(ctx, 7, &[0, 0, 0, out]).unwrap();
+        let plain = memory::pointer(&h, out).unwrap();
+        assert_eq!(call!(plain, 14, &[]), Ok(1));
+        call!(plain, 11, &[bitmap]).unwrap();
+        call!(plain, 15, &[out]).unwrap();
+        assert_eq!(
+            h.interface(memory::pointer(&h, out).unwrap()).unwrap().id,
+            h.interface(bitmap).unwrap().id
+        );
+    }
+}

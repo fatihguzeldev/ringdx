@@ -100,6 +100,8 @@ impl Interface {
             }
             Self::D2dBitmap1 => const { &[v(2), u(1), h(2), h(3), h(1)] },
             Self::D2dBrush => const { &[with_float(v(2), 1), v(2), f(1), v(2)] },
+            Self::D2dBitmapBrush => const { &[v(2), v(2), v(2), v(2), u(1), u(1), u(1), v(2)] },
+            Self::D2dBitmapBrush1 => const { &[v(2), u(1)] },
             Self::D2dImageBrush => {
                 const { &[v(2), v(2), v(2), v(2), v(2), v(2), u(1), u(1), u(1), v(2)] }
             }

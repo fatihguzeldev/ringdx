@@ -5,6 +5,7 @@ use d2::{
     AlphaMode, Antialias, Bitmap, Brush, Interpolation, Matrix, PrimitiveBlend, TextAntialias,
 };
 
+mod bitmap_brush;
 mod state;
 
 pub(in super::super) struct Target {
@@ -438,6 +439,9 @@ impl Process {
                     _ => Err(NOT_IMPLEMENTED),
                 }
             }
+            Canvas::Brush { brush, factory } if slot >= 8 && brush.is_bitmap_brush() => {
+                self.bitmap_brush_call(host, factory, brush, slot, a)
+            }
             Canvas::Brush { brush, factory } if slot >= 8 && brush.image_properties().is_some() => {
                 let mut props = brush.image_properties().unwrap();
                 match slot {
@@ -640,6 +644,7 @@ impl Process {
                     },
                 );
             }
+            7 | 66 => return self.create_bitmap_brush(host, target, slot, a),
             8 => {
                 let brush = ctx.device().create_solid_color_brush(floats(host, a[0])?);
                 brush_properties(host, a[1], &brush)?;

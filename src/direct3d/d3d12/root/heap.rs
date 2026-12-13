@@ -480,7 +480,7 @@ pub(in crate::direct3d::d3d12) struct Link {
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum ArrayKind {
-    Buffer(crate::shaders::dxbc::StorageKind, bool),
+    Buffer(crate::shaders::dxbc::StorageKind, bool, bool),
     Texture(TextureDimension, crate::shaders::dxbc::ComponentType, u32),
     Sampler { comparison: bool },
 }
@@ -522,7 +522,7 @@ impl Link {
             Some((
                 array.count,
                 self.slot,
-                ArrayKind::Buffer(array.kind, array.payload),
+                ArrayKind::Buffer(array.kind, array.payload, array.residency),
             ))
         } else if let Some(Projection::Layers { count, dimension }) = self.projection {
             let declared = table.layer_declaration(self.slot + 1)?;
@@ -570,7 +570,7 @@ impl Link {
                     .map_err(|_| Error::OUT_OF_MEMORY)?;
                 let payload = !matches!(
                     kind,
-                    ArrayKind::Sampler { .. } | ArrayKind::Buffer(_, false)
+                    ArrayKind::Sampler { .. } | ArrayKind::Buffer(_, false, _)
                 );
                 shared
                     .views

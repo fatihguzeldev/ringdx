@@ -326,21 +326,23 @@ impl RegisterLink {
 struct Dynamic {
     ids: BTreeSet<(File, u32)>,
     native_srvs: BTreeSet<u32>,
+    status_buffers: BTreeSet<u32>,
     native_samplers: BTreeSet<u32>,
     packed_samplers: BTreeSet<u32>,
     finite_srvs: BTreeSet<u32>,
     pack_srvs: bool,
-    open_textures: bool,
+    open_srvs: bool,
     widths: [u32; 4],
 }
 
 impl Dynamic {
     fn pack_srv(&self, token: u32, id: u32, low: u32, high: u32) -> bool {
-        // If both the root and the shader leave the width open, the live
-        // table can still be a small set of unrelated textures. Preserve its
-        // per-view bindings while the compact projection still fits.
-        if !(arrays::is_buffer(token)
-            || textures::shape(token).is_some() && (high != u32::MAX || self.pack_srvs))
+        // Open texture and residency-aware buffer arrays retain independent
+        // bindings until the live range outgrows the native projection.
+        if !(arrays::is_buffer(token) || textures::shape(token).is_some())
+            || high == u32::MAX
+                && !self.pack_srvs
+                && (!arrays::is_buffer(token) || self.status_buffers.contains(&id))
         {
             return false;
         }
@@ -379,12 +381,12 @@ fn dynamic_ids(words: &[u32], offset: usize, link: &StageLink<'_>) -> Result<Dyn
                 if let Some(file) = File::operand(packet[pos]) {
                     let start = extended_end(packet, pos).ok_or_else(invalid)?;
                     let id = *packet.get(start).ok_or_else(invalid)?;
-                    // LD_S also reads typed buffers. Gathering buffers into
-                    // one payload would lose per-source page residency.
-                    if file == File::Srv
-                        && ((code == 223 && !usage.is_texture(id))
-                            || (!matches!(opcode, 45 | 46 | 61 | 110 | 111 | 121 | 165 | 167)
-                                && !samplers::supports(opcode)))
+                    // LD_S can name either a texture or a typed buffer.
+                    if file == File::Srv && matches!(code, 223 | 226 | 227) && usage.is_buffer(id) {
+                        dynamic.status_buffers.insert(id);
+                    } else if file == File::Srv
+                        && !matches!(opcode, 45 | 46 | 61 | 110 | 111 | 121 | 165 | 167)
+                        && !samplers::supports(opcode)
                     {
                         dynamic.native_srvs.insert(id);
                         if dynamic.native_srvs.len() > file.limit() {
@@ -444,9 +446,8 @@ fn lower_linked(
         ));
     }
     let dynamic = dynamic_ids(words, offset, link)?;
-    link.shared.can_pack_srvs |= dynamic.open_textures || !dynamic.finite_srvs.is_empty();
-    link.shared.open_samplers |=
-        dynamic.open_textures && dynamic.widths[File::Sampler as usize] != 0;
+    link.shared.can_pack_srvs |= dynamic.open_srvs || !dynamic.finite_srvs.is_empty();
+    link.shared.open_samplers |= dynamic.open_srvs && dynamic.widths[File::Sampler as usize] != 0;
     let mut registers = Registers::default();
     let mut ranges = Vec::<Range>::new();
     let mut ids = BTreeMap::new();
@@ -569,6 +570,7 @@ fn lower_linked(
                     let array = BufferArray {
                         slot,
                         payload: false,
+                        residency: dynamic.status_buffers.contains(&id),
                         count,
                         kind,
                     };

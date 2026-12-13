@@ -36,6 +36,7 @@ pub(crate) struct BufferArray {
     pub slot: u32,
     pub count: u32,
     pub payload: bool,
+    pub residency: bool,
     pub kind: StorageKind,
 }
 
@@ -156,8 +157,10 @@ impl Load<'_> {
         let raw = opcode == 165;
         let prefix = body.split_off(start);
         let header = extended_end(&prefix, 0).ok_or_else(invalid)?;
-        let query = prefix[0] & 0x00ff_ffff == 121;
-        if !query && prefix[0] & 0x00ff_ffff != opcode {
+        let code = prefix[0] & 0x00ff_ffff;
+        let query = code == 121;
+        let feedback = super::super::feedback_opcode(code);
+        if !query && feedback.map_or(code, |(base, _)| base) != opcode {
             return Err(unsupported());
         }
         for &ext in &prefix[1..header] {
@@ -168,7 +171,13 @@ impl Load<'_> {
                 _ => return Err(unsupported()),
             }
         }
-        let d = operand_end(&prefix, header).ok_or_else(invalid)?;
+        let value_end = operand_end(&prefix, header).ok_or_else(invalid)?;
+        let d = if feedback.is_some() {
+            // The ordinary decoder validates the optional status register.
+            operand_end(&prefix, value_end).ok_or_else(invalid)?
+        } else {
+            value_end
+        };
         let addr = if query {
             d
         } else {
@@ -182,8 +191,10 @@ impl Load<'_> {
             return Err(invalid());
         }
         let dst = &prefix[header..d];
-        if dst.len() != 2 || !matches!(dst[0] & !0xf0, WRITE | 0x0010_2002) || dst[0] & 0xf0 == 0 {
-            return Err(unsupported());
+        match prefix[header..value_end] {
+            [0xd000] if feedback.is_some() => {}
+            [token, _] if matches!(token & !0xf0, WRITE | 0x0010_2002) && token & 0xf0 != 0 => {}
+            _ => return Err(unsupported()),
         }
         let token = self.resource[0];
         let meta = self.temps;
@@ -221,7 +232,7 @@ impl Load<'_> {
         op(54, &[&[WRITE | 0x10, index], address]);
         op(54, &[&[WRITE | 0x80, meta], &[X, index]]);
         op(
-            opcode | (prefix[0] & 0x8000_0000),
+            code | (prefix[0] & 0x8000_0000),
             &[
                 &prefix[1..header],
                 dst,
@@ -235,7 +246,7 @@ impl Load<'_> {
 }
 
 #[test]
-fn queries_read_packed_counts_while_feedback_retains_the_original_views() {
+fn queries_read_packed_counts_while_compact_feedback_retains_the_original_views() {
     use crate::shaders::dxbc::ComputeShader;
     for feedback in [None, Some(226), Some(223)] {
         #[rustfmt::skip]
@@ -285,6 +296,44 @@ fn queries_read_packed_counts_while_feedback_retains_the_original_views() {
         let array = regs.buffer_array(slot).unwrap();
         assert!(array.payload);
         assert_eq!(array.count, 1_000_000);
+    }
+}
+
+#[test]
+fn indexed_buffer_feedback_preserves_status_for_each_layout() {
+    use crate::shaders::dxbc::ComputeShader;
+    use crate::test_dxbc::ArrayInput::*;
+    for input in [Structured, Raw, Uint] {
+        for count in [129, u32::MAX] {
+            let bytes = crate::test_dxbc::compute_large_srv_array_status(input, count);
+            let lookup = |_, _, _| BindingRange::Root {
+                visibility: 0,
+                table_end: Some(u32::MAX),
+            };
+            let mut compact = RegisterLink::default();
+            let code = compact.shader(&bytes, &lookup);
+            let (tokens, registers) = if count == u32::MAX {
+                let (_, registers) = code.unwrap();
+                assert_eq!(registers.projection(File::Srv, 0), Some(128));
+                compact.wider().unwrap().shader(&bytes, &lookup).unwrap()
+            } else {
+                code.unwrap()
+            };
+            let array = registers.buffer_array(0).unwrap();
+            assert_eq!(array.count, count);
+            assert!(array.residency);
+            let shader =
+                ComputeShader::parse_with_bindings(&tokens, registers.binding_model()).unwrap();
+            assert!(shader.source().contains("dx_access_unmapped"));
+            assert_eq!(shader.storage_buffers().len(), 3);
+            let module = naga::front::wgsl::parse_str(shader.source()).unwrap();
+            naga::valid::Validator::new(
+                naga::valid::ValidationFlags::all(),
+                naga::valid::Capabilities::all(),
+            )
+            .validate(&module)
+            .unwrap();
+        }
     }
 }
 

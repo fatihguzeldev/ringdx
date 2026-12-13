@@ -17,10 +17,10 @@ struct Declaration {
 }
 
 impl Usage {
-    pub(super) fn is_texture(&self, id: u32) -> bool {
+    pub(super) fn is_buffer(&self, id: u32) -> bool {
         self.declarations
             .get(&(File::Srv, id))
-            .is_some_and(|d| textures::shape(d.token).is_some())
+            .is_some_and(|d| arrays::is_buffer(d.token))
     }
 
     pub(super) fn declare(&mut self, packet: &[u32], at: usize) -> Result<(), ShaderError> {
@@ -131,8 +131,9 @@ impl Usage {
                     },
                 ));
             } else if end == u32::MAX {
-                dynamic.open_textures |=
-                    textures::shape(token).is_some() && !dynamic.native_srvs.contains(&id);
+                dynamic.open_srvs |= file == File::Srv
+                    && (textures::shape(token).is_some() || dynamic.status_buffers.contains(&id))
+                    && !dynamic.native_srvs.contains(&id);
                 tails[i] += 1;
             } else {
                 let width = end.saturating_sub(low) + 1;
@@ -171,7 +172,7 @@ impl Usage {
         // cases, so reserve its metadata before dividing the texture bank.
         for (id, count) in sampler_arrays {
             if (tails[srv] == 0
-                || dynamic.open_textures && (count.is_some() || link.shared.index_open_samplers))
+                || dynamic.open_srvs && (count.is_some() || link.shared.index_open_samplers))
                 && reserved[srv].saturating_add(tails[srv]) < File::Srv.limit() as u32
             {
                 dynamic.packed_samplers.insert(id);

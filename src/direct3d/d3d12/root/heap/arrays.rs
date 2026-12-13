@@ -145,6 +145,16 @@ impl Sources {
                 None,
             );
         }
+        // A direct view above keeps its page map. Gathering several sources
+        // into a dense payload would make missing tiles appear resident.
+        if array.residency
+            && self
+                .buffers
+                .iter()
+                .any(|(buffer, _)| buffer.memory().tiled_resource().is_some())
+        {
+            return Err(Error::UNSUPPORTED);
+        }
         let mut starts = Vec::new();
         starts
             .try_reserve_exact(self.buffers.len())

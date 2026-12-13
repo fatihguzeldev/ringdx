@@ -3779,6 +3779,15 @@ pub enum ArrayInput {
 
 #[allow(dead_code)]
 pub fn compute_large_srv_array(input: ArrayInput, count: u32) -> Vec<u8> {
+    indexed_buffer_reads(input, count, false)
+}
+
+#[allow(dead_code)]
+pub fn compute_large_srv_array_status(input: ArrayInput, count: u32) -> Vec<u8> {
+    indexed_buffer_reads(input, count, true)
+}
+
+fn indexed_buffer_reads(input: ArrayInput, count: u32, feedback: bool) -> Vec<u8> {
     let high = if count == u32::MAX { count } else { 16 + count };
     let mut code = match input {
         ArrayInput::Structured => vec![0x0700_00a2, 0x0030_7000, 7, 17, high, 8, 5],
@@ -3801,14 +3810,32 @@ pub fn compute_large_srv_array(input: ArrayInput, count: u32) -> Vec<u8> {
         0x0400_0036,0x0010_0012,0,0x0002_000a,
         0x0600_0036,0x0010_0012,0,0x0090_900a,0x0010_000a,0,
     ]);
-    match input {
-        ArrayInput::Structured => code.extend([0x0d00_00a7, 0x0010_00f2, 1, 0x4001, 0, 0x4001, 0]),
-        ArrayInput::Raw => code.extend([0x0b00_00a5, 0x0010_00f2, 1, 0x4001, 0]),
-        ArrayInput::Uint => code.extend([0x0b00_002d, 0x0010_00f2, 1, 0x4001, 0]),
+    let (op, status, words) = match input {
+        ArrayInput::Structured => (167, 227, 13),
+        ArrayInput::Raw => (165, 226, 11),
+        ArrayInput::Uint => (45, 223, 11),
+    };
+    if feedback {
+        code.extend([(words + 2) << 24 | status, 0x0010_00f2, 1, 0x0010_0022, 0]);
+    } else {
+        code.extend([words << 24 | op, 0x0010_00f2, 1]);
+    }
+    code.extend([0x4001, 0]);
+    if input == ArrayInput::Structured {
+        code.extend([0x4001, 0]);
+    }
+    code.extend([0x8620_7e46, 0x20001, 7, 17, 0x0010_000a, 0]);
+    if feedback {
+        // Record CheckAccessFullyMapped in bit 7 without losing the alpha value.
+        #[rustfmt::skip]
+        code.extend([
+            0x0500_00ea, 0x0010_0022, 0, 0x0010_001a, 0,
+            0x0700_0001, 0x0010_0022, 0, 0x0010_001a, 0, 0x4001, 128,
+            0x0700_003c, 0x0010_0082, 1, 0x0010_003a, 1, 0x0010_001a, 0,
+        ]);
     }
     #[rustfmt::skip]
     code.extend([
-        0x8620_7e46,0x20001,7,17,0x0010_000a,0,
         // bufinfo r1.z, t7[r0.x + 17].xyzw
         0x0900_0079,0x0010_0042,1,0x8620_7e46,0x20001,7,17,0x0010_000a,0,
         0x0900_00a8,0x0021_e0f2,4,0,0x0002_000a,0x4001,0,0x0010_0e46,1,

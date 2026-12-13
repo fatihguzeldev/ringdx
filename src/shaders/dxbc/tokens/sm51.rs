@@ -37,7 +37,7 @@ impl File {
             _ => return None,
         })
     }
-    fn limit(self) -> usize {
+    pub(in crate::shaders::dxbc) fn limit(self) -> usize {
         match self {
             Self::Cbv => MAX_CONSTANT_SLOTS,
             Self::Srv => 128,

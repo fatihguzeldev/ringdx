@@ -3,18 +3,22 @@
 use super::*;
 
 #[derive(Default)]
-pub(super) struct Slots {
+pub(super) struct Slots<'a> {
+    textures: &'a [Option<modern::TextureView>],
+    samplers: &'a [Option<modern::SamplerBinding>],
     constants: Vec<Option<BufferMemory>>,
     reads: Vec<Option<modern::StorageView>>,
     writes: Vec<Option<modern::StorageView>>,
 }
 
-impl Slots {
-    pub(super) fn new(views: Option<&Bindings>) -> Self {
+impl<'a> Slots<'a> {
+    pub(super) fn new(views: Option<&'a Bindings>) -> Self {
         let Some(views) = views else {
             return Self::default();
         };
         Self {
+            textures: &views.textures,
+            samplers: &views.samplers,
             constants: views.constants.clone(),
             reads: views.reads.clone(),
             writes: views.writes.clone(),
@@ -38,7 +42,7 @@ pub(super) fn dispatch<const I: usize, const O: usize>(
     groups: modern::DispatchGroups<'_>,
     (reads, writes): ([&BufferMemory; I], [&BufferMemory; O]),
     queries: &crate::direct3d::d3d12::queries::Active,
-    (pipeline_statistics, guest): (&[BufferMemory], &mut Slots),
+    (pipeline_statistics, guest): (&[BufferMemory], &mut Slots<'_>),
 ) -> Result<()> {
     let view = |buffer: &BufferMemory| {
         Some(modern::StorageView {
@@ -59,8 +63,8 @@ pub(super) fn dispatch<const I: usize, const O: usize>(
         shader_resources: with_prefix(&mut guest.reads, &mut reads.map(view)),
         unordered_access: with_prefix(&mut guest.writes, &mut writes.map(view)),
         storage_textures: &[],
-        textures: &[],
-        samplers: &[],
+        textures: guest.textures,
+        samplers: guest.samplers,
     })?;
     Ok(())
 }

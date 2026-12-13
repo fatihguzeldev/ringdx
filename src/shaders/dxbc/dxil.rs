@@ -436,6 +436,21 @@ mod tests {
     }
 
     #[test]
+    fn mesh_sample_level_keeps_its_texture_space_and_sampler() {
+        use crate::shaders::dxbc::BindingFile::*;
+        let mesh = MeshShader::parse(fixture!("sampled.ms")).unwrap();
+        assert_eq!(mesh.compute.textures().len(), 1);
+        assert_eq!(mesh.compute.samplers().len(), 1);
+        let locations = mesh
+            .resources
+            .iter()
+            .map(|r| (r.file, r.register, r.space))
+            .collect::<Vec<_>>();
+        assert_eq!(locations, [(Srv, 3, 2), (Sampler, 0, 0)]);
+        validate(mesh.compute.source());
+    }
+
+    #[test]
     fn mesh_shader_uses_disjoint_group_output_ranges() {
         use crate::shaders::dxbc::registers;
         let bytes = fixture!("triangle.ms");

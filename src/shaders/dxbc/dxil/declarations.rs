@@ -35,7 +35,7 @@ pub(super) struct Signatures {
     pub typed_buffers: std::collections::BTreeMap<(u32, u32), bool>,
 }
 
-fn texture_component(md: &Metadata<'_>, node: u64, at: usize) -> Result<u32> {
+pub(super) fn texture_component(md: &Metadata<'_>, node: u64, at: usize) -> Result<u32> {
     if let [key, kind] = *md.node(node)?
         && md.number(key)? == 0
     {

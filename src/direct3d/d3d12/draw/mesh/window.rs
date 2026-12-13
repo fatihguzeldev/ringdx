@@ -51,7 +51,7 @@ impl GraphicsPipeline {
 
 struct Parents<'a> {
     program: &'a dxbc::Amplification,
-    slots: Slots,
+    slots: Slots<'a>,
     payload: BufferMemory,
     ids: BufferMemory,
     arguments: BufferMemory,
@@ -59,7 +59,7 @@ struct Parents<'a> {
 
 pub(super) struct Window<'a> {
     mesh: &'a Producer,
-    slots: Slots,
+    slots: Slots<'a>,
     shape: Shape,
     parents: Option<Parents<'a>>,
     output: Output,
@@ -67,7 +67,7 @@ pub(super) struct Window<'a> {
 }
 
 impl<'a> Window<'a> {
-    pub(super) fn new(mesh: &'a Producer, shape: Shape, views: Option<&StageViews>) -> Self {
+    pub(super) fn new(mesh: &'a Producer, shape: Shape, views: Option<&'a StageViews>) -> Self {
         let parents = mesh.parent.as_ref().map(|program| Parents {
             program,
             slots: Slots::new(views.and_then(|v| v[5].as_deref())),

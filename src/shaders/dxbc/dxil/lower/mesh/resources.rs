@@ -1,7 +1,10 @@
 //! Internal dispatch records occupy the first registers in the generated CS.
 //! Keep guest locations for root-signature matching and relocate only the
 //! operands emitted by guest DXIL handles.
-use super::super::super::{declarations::structure_stride, values::HandleIndex};
+use super::super::super::{
+    declarations::{structure_stride, texture_component},
+    values::HandleIndex,
+};
 use super::super::ShaderError;
 use super::{Metadata, Result, invalid};
 use crate::shaders::dxbc::BindingFile as File;
@@ -27,6 +30,7 @@ impl MeshResource {
             0 => File::Srv,
             1 => File::Uav,
             2 => File::Cbv,
+            3 => File::Sampler,
             _ => return Err(invalid(at)),
         };
         let resource = resources
@@ -52,16 +56,17 @@ pub(super) fn declare(
     if node == 0 {
         return Ok(result);
     }
-    let [srvs, uavs, cbvs, 0] = *md.node(node)? else {
+    let [srvs, uavs, cbvs, samplers] = *md.node(node)? else {
         return Err(ShaderError::unsupported(at, "mesh descriptor kind"));
     };
     for (file, list, base) in [
         (File::Srv, srvs, reads),
         (File::Uav, uavs, writes),
         (File::Cbv, cbvs, 1),
+        (File::Sampler, samplers, 0),
     ] {
         let ranges = md.node(list)?;
-        if ranges.len() > 128 {
+        if ranges.len() > file.limit().saturating_sub(base as usize) {
             return Err(ShaderError::unsupported(at, "mesh resource count"));
         }
         for (n, &item) in ranges.iter().enumerate() {
@@ -88,6 +93,19 @@ pub(super) fn declare(
                     let rows = kind.div_ceil(16);
                     words.extend([0x0400_0059, 0x0020_8e46, slot, rows]);
                     rows * 16
+                }
+                (File::Srv, 2, [samples, component]) if md.number(*samples)? == 0 => {
+                    words.extend([
+                        0x0400_0058 | 3 << 11,
+                        0x0010_7000,
+                        slot,
+                        texture_component(md, *component, at)?,
+                    ]);
+                    0
+                }
+                (File::Sampler, 0, [0]) => {
+                    words.extend([0x0300_005a, 0x0010_6000, slot]);
+                    0
                 }
                 (File::Srv, 11 | 12, [samples, layout]) if md.number(*samples)? == 0 => {
                     buffer(md, words, slot, false, kind, *layout, at)?

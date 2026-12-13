@@ -215,14 +215,10 @@ impl ShaderTable {
         slot: u32,
         mut sources: Vec<(Buffer, Range<u32>)>,
         stride: u32,
-        residency: bool,
+        tiled: bool,
         format: Option<TypedFormat>,
         mapping: ComponentMapping,
     ) -> Result<Vec<[u32; 2]>> {
-        let tiled = residency
-            && sources
-                .iter()
-                .any(|(buffer, _)| buffer.memory().tiled_resource().is_some());
         let mut starts = Vec::new();
         starts
             .try_reserve_exact(sources.len())

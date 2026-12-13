@@ -193,14 +193,17 @@ async fn verify_large_srvs(renderer: &mut Renderer) -> Result<(), JsValue> {
             // Populate bytes 8..24 on the GPU, before the same list reads
             // them in reverse element order through distant descriptors.
             let second = if sparse {
-                // Binding both ends of 17 reserved buffers covers over 4 GiB
-                // of address space. Only the last page of this one is mapped.
+                // The mapped view at slot 127 follows 3.75 GiB of live raw
+                // views. The last two buffers have disjoint end views, so
+                // gathering their full spans would exceed 4 GiB.
                 h.host.words(432, &[SPAN]);
                 for index in 0..16u64 {
                     let extra = create!(Resource12, 30, 416, 0x40, 0);
                     for (j, first) in [0, SPAN / 4 - 2].into_iter().enumerate() {
-                        let slot = 256 + 2 * index + j as u64;
-                        h.host.words(560, &[39, 1, 0x1688, 0, first, 0, 2, 0, 1]);
+                        let slot = 32 + 2 * index + j as u64;
+                        let count = if index < 15 && j == 0 { SPAN / 4 } else { 2 };
+                        h.host
+                            .words(560, &[39, 1, 0x1688, 0, first, 0, count, 0, 1]);
                         call!(dev, 18, &[extra, 560, cpu + slot * step]);
                     }
                 }

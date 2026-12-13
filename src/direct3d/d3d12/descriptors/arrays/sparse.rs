@@ -1,4 +1,4 @@
-//! A status-bearing buffer table uses a dense prefix for copied ranges and
+//! A paged buffer table uses a dense prefix for copied ranges and
 //! aliases the original reserved pages in the rest of its virtual address space.
 use super::*;
 use crate::graphics::tiled::{
@@ -121,9 +121,6 @@ pub(super) fn payload(
         size = start
             .checked_add(range.end - range.start)
             .ok_or(Error::UNSUPPORTED)?;
-    }
-    if u64::from(size) > device.buffer_limit() {
-        return Err(Error::UNSUPPORTED);
     }
     let memory = TileMemory::reserved(
         TileLayout::buffer(size).ok_or(Error::INVALID_ARGUMENT)?,

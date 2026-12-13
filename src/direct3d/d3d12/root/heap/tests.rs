@@ -773,6 +773,85 @@ fn indexed_buffer_gather_skips_four_gib_of_unreferenced_gaps() {
 }
 
 #[test]
+fn indexed_buffer_pages_reach_the_last_addressable_word_without_wrapping() {
+    use crate::{
+        direct3d::d3d12::state::GroupStates,
+        shaders::dxbc::{BindingRange, RegisterLink},
+        test_dxbc::{ArrayInput, compute_large_srv_array, compute_large_srv_array_status},
+    };
+    const SIZE: u32 = 256 << 20;
+    let device = device(&Gpu::default());
+    let heap = Heap::new(false, 129, None).unwrap();
+    let buffers: Vec<_> = (0..16)
+        .map(|_| {
+            device
+                .create_reserved_buffer(SIZE, ResourceState::COMMON, false)
+                .unwrap()
+        })
+        .collect();
+    let set = |slot: u32, first: u32, count: u32| {
+        let view = Descriptor::buffer(
+            Some(&buffers[slot.min(15) as usize]),
+            Some(Default::default()),
+            first.into(),
+            count,
+            0,
+            39,
+            true,
+        )
+        .unwrap();
+        heap.write(slot, Rc::new(view)).unwrap();
+    };
+    for i in 0..15 {
+        set(i, 0, SIZE / 4);
+    }
+    set(128, SIZE / 4 - 2, 1);
+    for shader in [
+        compute_large_srv_array(ArrayInput::Raw, 129),
+        compute_large_srv_array_status(ArrayInput::Raw, 129),
+    ] {
+        let (code, regs) = RegisterLink::default()
+            .shader(&shader, &|_, _, _| BindingRange::Root {
+                visibility: 0,
+                table_end: Some(145),
+            })
+            .unwrap();
+        let table = device
+            .compile_compute(&code, regs.binding_model())
+            .unwrap()
+            .create_table()
+            .unwrap();
+        let bind = || heap.bind_array(&table, 0, regs.buffer_array(0).unwrap(), 129);
+        set(15, 0, SIZE / 4 - 1);
+        bind().unwrap();
+        let bindings = table.snapshot().unwrap();
+        bindings
+            .validate(
+                &mut GroupStates::default(),
+                ResourceState::NON_PIXEL_SHADER_RESOURCE,
+            )
+            .unwrap();
+        let payload = bindings.reads[1].as_ref().unwrap();
+        assert_eq!(payload.size, u32::MAX - 3);
+        assert!(payload.buffer.tiled_resource().is_some());
+        let metadata = bindings.reads[0]
+            .as_ref()
+            .unwrap()
+            .buffer
+            .cpu_contents()
+            .unwrap();
+        assert_eq!(
+            &metadata[128 * 8..],
+            [u32::MAX / 4 - 1, 1].map(u32::to_le_bytes).as_flattened()
+        );
+
+        // One more word would wrap the exclusive end back to zero.
+        set(15, 0, SIZE / 4);
+        assert_eq!(bind(), Err(Error::UNSUPPORTED));
+    }
+}
+
+#[test]
 fn indexed_buffer_status_follows_reserved_pages_after_table_capture() {
     use crate::{
         direct3d::d3d12::state::GroupStates,

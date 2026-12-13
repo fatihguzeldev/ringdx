@@ -453,12 +453,12 @@ impl ShaderTable {
         typed_format: Option<TypedFormat>,
         components: ComponentMapping,
     ) -> Result<()> {
-        if u64::from(memory.size()) > self.0.device.buffer_limit() {
-            return Err(Error::UNSUPPORTED);
-        }
-        // A sparse projection retains the existing source pages. Only its
-        // dense scratch pages allocate storage, charged with their pool.
+        // The limit applies to a single physical buffer. A paged projection
+        // retains source pages and charges its scratch pages with the pool.
         if memory.tiled_resource().is_none() {
+            if u64::from(memory.size()) > self.0.device.buffer_limit() {
+                return Err(Error::UNSUPPORTED);
+            }
             let charge = self
                 .0
                 .device

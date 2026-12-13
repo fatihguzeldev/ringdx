@@ -200,12 +200,17 @@ impl Sources {
                 None,
             );
         }
+        let transfer_bytes = |range: &Range<u32>| {
+            u64::from(range.end).next_multiple_of(4) - u64::from(range.start & !3)
+        };
+        let mut tiled = false;
         let span_bytes: u64 = self
             .buffers
             .iter()
             .map(|(source, range)| {
-                let size = u64::from(range.end).next_multiple_of(4) - u64::from(range.start & !3);
+                let size = transfer_bytes(range);
                 if array.residency && source.memory().tiled_resource().is_some() {
+                    tiled = true;
                     // Allow for intra-page placement and stride alignment.
                     size + u64::from(TILE_BYTES)
                         * u64::from(1 + (stride >> stride.trailing_zeros()))
@@ -216,12 +221,22 @@ impl Sources {
             .sum();
         if span_bytes > table.gather_limit() {
             self.compact(records, row_size, stride, array.residency)?;
+            // The remaining views can still exceed one physical buffer.
+            // Use the same page directory as status-bearing reserved views.
+            // Its virtual byte offsets are checked before allocating pages.
+            tiled = tiled
+                || self
+                    .buffers
+                    .iter()
+                    .map(|(_, range)| transfer_bytes(range))
+                    .sum::<u64>()
+                    > table.gather_limit();
         }
         let starts = table.bind_array_sources(
             slot,
             self.buffers,
             stride,
-            array.residency,
+            tiled,
             self.format,
             self.mapping.unwrap_or_default(),
         )?;

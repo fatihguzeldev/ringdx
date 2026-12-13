@@ -99,7 +99,10 @@ impl Group {
         &self,
         renderer: &mut impl Renderer,
         mut deliver: impl FnMut(BlitCompletion),
-    ) -> Result<Vec<crate::graphics::tiled::TileBindings>> {
+    ) -> Result<(
+        Vec<crate::graphics::tiled::TileBindings>,
+        super::fence::barrier::Pending,
+    )> {
         let mut states = GroupStates::new(self.kind);
         let mut pending = super::queries::Pending::default();
         self.visit(|command, bindings| {
@@ -123,8 +126,9 @@ impl Group {
         if self.loss.is_lost() {
             return Err(Error::DEVICE_REMOVED);
         }
+        let fences = std::mem::take(&mut states.fences);
         states.publish(self.kind);
-        Ok(leases)
+        Ok((leases, fences))
     }
 
     fn visit<'a>(

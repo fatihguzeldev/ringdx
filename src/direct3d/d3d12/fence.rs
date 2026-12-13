@@ -1,3 +1,4 @@
+pub(super) mod barrier;
 use super::{Device, Error, Result};
 use crate::graphics::fence::{
     FenceBroker, FenceError, FenceHandle, FenceToken, FenceWait, GENERIC_ALL, Timeline,
@@ -13,6 +14,7 @@ impl From<FenceError> for Error {
 #[derive(Clone)]
 pub struct Fence {
     device: Device,
+    mode: barrier::Mode,
     pub(super) timeline: Timeline,
 }
 
@@ -20,14 +22,16 @@ impl Device {
     pub fn create_fence(&self, initial: u64, flags: u32) -> Result<Fence> {
         self.check_live()?;
         let dxgi = self.dxgi_device();
+        let mode = barrier::Mode::new(initial, flags)?;
         let timeline = Timeline::new(
             initial,
-            flags,
+            flags & !mode.flags(),
             dxgi.loss().clone(),
             dxgi.adapter().desc().luid,
         )?;
         Ok(Fence {
             device: self.clone(),
+            mode,
             timeline,
         })
     }
@@ -37,7 +41,7 @@ impl Device {
         if flags > 1
             || thresholds
                 .iter()
-                .any(|(f, _)| !self.same_object(f.device()))
+                .any(|(f, _)| f.scoped() || !self.same_object(f.device()))
         {
             return Err(Error::INVALID_ARGUMENT);
         }
@@ -82,6 +86,7 @@ impl Device {
         )?;
         Ok(Fence {
             device: self.clone(),
+            mode: barrier::Mode::Queue,
             timeline,
         })
     }
@@ -92,12 +97,20 @@ impl Fence {
         &self.device
     }
     pub fn flags(&self) -> u32 {
-        self.timeline.flags()
+        self.timeline.flags() | self.mode.flags()
     }
     pub fn completed_value(&self) -> u64 {
-        self.timeline.completed_value()
+        if self.scoped() {
+            u64::MAX
+        } else {
+            self.timeline.completed_value()
+        }
     }
     pub fn signal(&self, value: u64) -> Result<()> {
+        if let barrier::Mode::Scoped(local) = &self.mode {
+            self.device.check_live()?;
+            return local.signal(value);
+        }
         Ok(self.timeline.signal(value)?)
     }
     pub fn set_event_on_completion(
@@ -105,9 +118,15 @@ impl Fence {
         value: u64,
         event: Arc<dyn Fn() + Send + Sync>,
     ) -> Result<()> {
+        if self.scoped() {
+            return Err(Error::INVALID_ARGUMENT);
+        }
         Ok(self.timeline.subscribe(value, event)?)
     }
     pub fn wait(&self, value: u64) -> Result<FenceWait> {
+        if self.scoped() {
+            return Err(Error::INVALID_ARGUMENT);
+        }
         Ok(self.timeline.wait(value)?)
     }
     pub fn create_shared_handle(&self, broker: &FenceBroker, access: u32) -> Result<FenceHandle> {

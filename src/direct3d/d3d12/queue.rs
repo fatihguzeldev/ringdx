@@ -190,7 +190,7 @@ impl CommandQueue {
 
     fn validate(&self, fence: &Fence) -> Result<()> {
         self.device.check_live()?;
-        if !self.device.same_object(fence.device()) {
+        if fence.scoped() || !self.device.same_object(fence.device()) {
             return Err(Error::INVALID_ARGUMENT);
         }
         Ok(())
@@ -465,6 +465,7 @@ struct Batch {
 impl Batch {
     fn encode(
         &mut self,
+        device: &Device,
         lane: Rc<Lane>,
         mut group: Group,
         renderer: &mut impl Renderer,
@@ -477,12 +478,18 @@ impl Batch {
                 .try_reserve(1)
                 .map_err(|_| Error::OUT_OF_MEMORY)?;
         }
-        group.tile_leases = group.execute_observed(renderer, |receipt| {
+        let (leases, fences) = group.execute_observed(renderer, |receipt| {
             lane.retirement.borrow_mut().track(receipt)
         })?;
+        group.tile_leases = leases;
         self.groups.push(group);
         if !lane.dirty.replace(true) {
-            self.lanes.push(lane);
+            self.lanes.push(lane.clone());
+        }
+        if !fences.empty() {
+            // Publish only after the complete execution group validates and
+            // its GPU work and readbacks have a retirement boundary.
+            fences.publish(lane.id, self.marker(device, renderer, &lane)?)?;
         }
         Ok(())
     }
@@ -564,7 +571,7 @@ impl Device {
             while let Some((lane, record)) = scheduler.next()? {
                 self.check_live()?;
                 match record {
-                    Record::Commands(group) => batch.encode(lane, group, renderer)?,
+                    Record::Commands(group) => batch.encode(self, lane, group, renderer)?,
                     Record::Mapping(mapping) => {
                         renderer.submit_pending()?;
                         mapping.apply()?;

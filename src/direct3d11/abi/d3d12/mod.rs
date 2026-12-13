@@ -52,7 +52,7 @@ impl Object {
             Self::Allocator(_) => Interface::CommandAllocator12,
             Self::Root(_) => Interface::RootSignature12_1,
             Self::Pipeline(_) => Interface::PipelineState12_1,
-            Self::List(_) => Interface::GraphicsCommandList12_7,
+            Self::List(_) => Interface::GraphicsCommandList12_11,
             Self::Signature(_) => Interface::CommandSignature12,
             Self::Descriptors(_) => Interface::DescriptorHeap12,
             Self::QueryHeap(_) => Interface::QueryHeap12,
@@ -302,20 +302,20 @@ impl Process {
         }
     }
 
-    pub(super) fn multiple_fences(
+    fn fence_thresholds12(
         &self,
         h: &impl Host,
-        d: &api::Device,
-        a: Arguments<'_>,
-    ) -> Result<Option<crate::graphics::fence::MultipleWait>> {
-        let n = a.u32(2);
-        if n == 0 || a.u32(3) > 1 {
+        pointers: u64,
+        values: u64,
+        n: u32,
+    ) -> Result<Vec<(Rc<api::Fence>, u64)>> {
+        if n == 0 {
             return Err(Error::INVALID_ARGUMENT);
         }
-        let pointers = memory::pointers(h, a[0], n)?;
+        let pointers = memory::pointers(h, pointers, n)?;
         let size = (n as usize).checked_mul(8).ok_or(Error::INVALID_ARGUMENT)?;
-        memory::span(h, a[1], size)?;
-        h.validate_read(a[1], size)?;
+        memory::span(h, values, size)?;
+        h.validate_read(values, size)?;
         let mut held = Vec::new();
         held.try_reserve_exact(n as usize)
             .map_err(|_| Error::OUT_OF_MEMORY)?;
@@ -323,9 +323,21 @@ impl Process {
             let Object::Fence(f) = self.explicit_object(h, ptr?, Interface::Fence12)? else {
                 return Err(Error::INVALID_ARGUMENT);
             };
-            let value = u64::from_le_bytes(memory::read(h, a[1] + i as u64 * 8)?);
+            let value = u64::from_le_bytes(memory::read(h, values + i as u64 * 8)?);
             held.push((f, value));
         }
+        Ok(held)
+    }
+    pub(super) fn multiple_fences(
+        &self,
+        h: &impl Host,
+        d: &api::Device,
+        a: Arguments<'_>,
+    ) -> Result<Option<crate::graphics::fence::MultipleWait>> {
+        if a.u32(3) > 1 {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        let held = self.fence_thresholds12(h, a[0], a[1], a.u32(2))?;
         let mut thresholds = Vec::new();
         thresholds
             .try_reserve_exact(held.len())

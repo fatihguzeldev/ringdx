@@ -776,3 +776,41 @@ fn device10_initial_layout_is_distinct_from_legacy_state_for_all_allocations() {
         );
     }
 }
+
+#[test]
+fn fence_barriers_keep_wide_values_and_retain_the_fence_after_release() {
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let mut f = Fixture::new(width);
+        let local = f.make(Interface::Fence12_1, 36, &[0, 8]);
+        let external = f.make(Interface::Fence12_1, 36, &[0, 24]);
+        assert_eq!(f.call(local, 8, &[]), Ok(u64::MAX));
+        assert_eq!(f.call(external, 11, &[]), Ok(24));
+        let list = |f: &mut Fixture| {
+            let a = f.make(Interface::CommandAllocator12, 9, &[0]);
+            f.make(Interface::GraphicsCommandList12_11, 12, &[0, 0, a, 0])
+        };
+        let high = 0x1234_5678_9abc_def0u64;
+        let fences = f.ptr(400, external);
+        let values = f.host.store(416, &high.to_le_bytes());
+        let invalid = list(&mut f);
+        f.call(invalid, 86, &[0, 0, 1, fences, values]).unwrap();
+        assert_eq!(f.call(invalid, 9, &[]), Err(Error::UNSUPPORTED));
+        let valid = list(&mut f);
+        let mut args = vec![valid, 0, 0, local, high];
+        if f.width == 4 {
+            args.push(high >> 32);
+        }
+        let frame = frame(&mut f.host, 800, &args, None);
+        let done = ready(f.process.invoke_frame(&mut f.host, &mut f.gpu, 87, frame)).unwrap();
+        assert_eq!(
+            done.x86_stack_argument_bytes,
+            if f.width == 4 { 24 } else { 0 }
+        );
+        f.ptr(400, local);
+        f.call(valid, 86, &[0, 0, 1, fences, values]).unwrap();
+        f.call(valid, 87, &[0, 0, external, high]).unwrap();
+        f.call(local, 2, &[]).unwrap();
+        f.submit(valid).unwrap();
+        assert_eq!(f.call(external, 8, &[]), Ok(high));
+    }
+}

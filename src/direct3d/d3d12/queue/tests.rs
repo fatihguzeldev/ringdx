@@ -305,3 +305,58 @@ fn remapping_does_not_retire_the_previous_heap_before_gpu_completion() {
     device.retire_completed();
     assert_eq!(usage(), 0);
 }
+
+#[test]
+fn fence_barriers_commit_only_after_group_preflight_and_gpu_retirement() {
+    use crate::direct3d::d3d12::Barriers;
+    let (mut gpu, device, q) = setup();
+    let local = Rc::new(device.create_fence(0, 8).unwrap());
+    let external = device.create_fence(0, 24).unwrap();
+    let consumer = device
+        .create_command_queue(QueueType::Direct, 0, 0)
+        .unwrap();
+    assert_eq!(local.completed_value(), u64::MAX);
+    assert_eq!(q.wait(&local, 1), Err(Error::INVALID_ARGUMENT));
+    assert_eq!(q.signal(&local, 1), Err(Error::INVALID_ARGUMENT));
+    assert!(local.wait(1).is_err());
+    assert!(device.wait_multiple(&[(&local, 1)], 0).is_err());
+    for flags in [9, 16, 25] {
+        assert!(matches!(
+            device.create_fence(0, flags),
+            Err(Error::INVALID_ARGUMENT)
+        ));
+    }
+    local.signal(2).unwrap();
+    let high = 0x1234_5678_9abc_def0;
+    let allocator = device.create_command_allocator(QueueType::Direct).unwrap();
+    let list = |value| {
+        let mut l = device.create_command_list(0, &allocator).unwrap();
+        l.wait_barrier(Barriers::default(), &[(local.clone(), 2)])
+            .unwrap();
+        l.signal_barrier(Barriers::default(), &local, high).unwrap();
+        l.signal_barrier(Barriers::default(), &external, high)
+            .unwrap();
+        l.signal_barrier(Barriers::default(), &local, value)
+            .unwrap();
+        l.wait_barrier(Barriers::default(), &[(local.clone(), high)])
+            .unwrap();
+        l.close().unwrap();
+        l
+    };
+    consumer.wait(&external, high).unwrap();
+    clear(&consumer, 0.5);
+    q.execute_command_lists(&[&list(1)]).unwrap();
+    assert_eq!(device.submit(&mut gpu), Err(Error::INVALID_ARGUMENT));
+    assert_eq!(external.completed_value(), 0);
+    assert!(gpu.markers.is_empty());
+    q.execute_command_lists(&[&list(high)]).unwrap();
+    device.submit(&mut gpu).unwrap();
+    assert_eq!(local.signal(0), Err(Error::INVALID_ARGUMENT));
+    assert_eq!(external.completed_value(), 0);
+    assert!(gpu.colors.is_empty());
+    gpu.markers[0].complete();
+    assert_eq!(external.completed_value(), high);
+    local.signal(1).unwrap();
+    device.submit(&mut gpu).unwrap();
+    assert_eq!(gpu.colors, [0.5]);
+}

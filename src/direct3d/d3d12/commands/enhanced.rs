@@ -1,20 +1,28 @@
 use super::{Command, CommandList, Error, Resource, ResourceHandle, Result};
+use crate::direct3d::d3d12::{Fence, QueueType, fence::barrier::Operation};
 use crate::direct3d::d3d12::{enhanced::Barrier, state::GroupStates};
 use crate::graphics::modern::SamplePositions;
 
 #[derive(Default)]
-pub(crate) struct Barriers(Vec<(Option<Resource>, Barrier)>);
+pub(crate) struct Barriers {
+    entries: Vec<(Option<Resource>, Barrier)>,
+    fence: Option<Operation>,
+}
 
 impl Barriers {
     pub(crate) fn global(&mut self, barrier: Barrier) -> Result<()> {
-        self.0.try_reserve(1).map_err(|_| Error::OUT_OF_MEMORY)?;
-        self.0.push((None, barrier));
+        self.entries
+            .try_reserve(1)
+            .map_err(|_| Error::OUT_OF_MEMORY)?;
+        self.entries.push((None, barrier));
         Ok(())
     }
 
     pub(crate) fn buffer(&mut self, buffer: super::Buffer, barrier: Barrier) -> Result<()> {
-        self.0.try_reserve(1).map_err(|_| Error::OUT_OF_MEMORY)?;
-        self.0.push((Some(Resource::Buffer(buffer)), barrier));
+        self.entries
+            .try_reserve(1)
+            .map_err(|_| Error::OUT_OF_MEMORY)?;
+        self.entries.push((Some(Resource::Buffer(buffer)), barrier));
         Ok(())
     }
 
@@ -30,8 +38,10 @@ impl Barriers {
             _ => return Err(Error::INVALID_ARGUMENT),
         };
         let mut add = |index| -> Result<()> {
-            self.0.try_reserve(1).map_err(|_| Error::OUT_OF_MEMORY)?;
-            self.0.push((Some(resource.part(index)?.0), barrier));
+            self.entries
+                .try_reserve(1)
+                .map_err(|_| Error::OUT_OF_MEMORY)?;
+            self.entries.push((Some(resource.part(index)?.0), barrier));
             Ok(())
         };
         let total = resource.count();
@@ -68,10 +78,15 @@ impl Barriers {
         Ok(())
     }
 
+    pub(in crate::direct3d::d3d12) fn has_fence(&self) -> bool {
+        self.fence.is_some()
+    }
     pub(in crate::direct3d::d3d12) fn unbound(&self, bound: impl Fn(&Resource) -> bool) -> bool {
-        self.0
-            .iter()
-            .all(|(resource, _)| resource.as_ref().is_some_and(|r| !bound(r)))
+        !self.has_fence()
+            && self
+                .entries
+                .iter()
+                .all(|(resource, _)| resource.as_ref().is_some_and(|r| !bound(r)))
     }
 
     pub(in crate::direct3d::d3d12) fn validate<'a>(
@@ -80,7 +95,10 @@ impl Barriers {
         positions: Option<&SamplePositions>,
         lane: u64,
     ) -> Result<()> {
-        for (resource, barrier) in &self.0 {
+        if let Some(fence) = &self.fence {
+            fence.validate(&mut states.fences, lane)?;
+        }
+        for (resource, barrier) in &self.entries {
             states.enhanced(resource.as_ref().map(Resource::tracking), *barrier, lane)?;
             if let Some(Resource::Color(color)) = resource {
                 if barrier.discard {
@@ -95,10 +113,52 @@ impl Barriers {
 }
 
 impl CommandList {
+    fn fence_barrier(&mut self, mut batch: Barriers, op: Operation) -> Result<()> {
+        if self.kind() == QueueType::Bundle {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        for (_, barrier) in &mut batch.entries {
+            op.prepare(barrier);
+        }
+        batch.fence = Some(op);
+        self.barrier_groups(batch);
+        Ok(())
+    }
+    pub(crate) fn signal_barrier(
+        &mut self,
+        batch: Barriers,
+        fence: &Fence,
+        value: u64,
+    ) -> Result<()> {
+        if !self.device().same_device(fence.device().dxgi_device()) {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        self.fence_barrier(batch, fence.barrier_signal(value)?)
+    }
+    pub(crate) fn wait_barrier(
+        &mut self,
+        batch: Barriers,
+        thresholds: &[(std::rc::Rc<Fence>, u64)],
+    ) -> Result<()> {
+        if thresholds.is_empty() {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        let mut waits = Vec::new();
+        waits
+            .try_reserve_exact(thresholds.len())
+            .map_err(|_| Error::OUT_OF_MEMORY)?;
+        for (fence, value) in thresholds {
+            if !self.device().same_device(fence.device().dxgi_device()) {
+                return Err(Error::INVALID_ARGUMENT);
+            }
+            waits.push((fence.barrier_wait()?, *value));
+        }
+        self.fence_barrier(batch, Operation::Wait(waits))
+    }
     pub(crate) fn barrier_groups(&mut self, batch: Barriers) {
         self.record(
             batch
-                .0
+                .entries
                 .iter()
                 .try_for_each(|(resource, barrier)| {
                     if resource

@@ -244,11 +244,12 @@ impl Process {
                 a.u32(3) as i32,
             ),
             14 => list.dispatch([a.u32(0), a.u32(1), a.u32(2)]),
-            68 | 80 => {
+            81..=85 => list.defer_error(api::Error::UNSUPPORTED),
+            68 | 80 | 86 | 87 => {
                 let result = if slot == 68 {
                     self.begin_pass12(h, list, a)
                 } else {
-                    self.enhanced_barriers12(h, list, a)
+                    self.enhanced_barriers12(h, list, slot, a)
                 };
                 if let Err(error) = result {
                     if error == super::super::POINTER {

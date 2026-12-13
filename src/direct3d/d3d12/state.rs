@@ -319,6 +319,7 @@ pub(super) type DepthCell = Cell<DepthHistory>;
 #[derive(Default)]
 pub(super) struct GroupStates<'a> {
     pub(super) uploads: Uploads,
+    pub(super) fences: super::fence::barrier::Pending,
     aliases: AliasChanges<'a>,
     has_tiles: bool,
     tiled_depths: depth::Pending,

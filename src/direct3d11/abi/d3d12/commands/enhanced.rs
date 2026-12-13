@@ -6,10 +6,14 @@ impl Process {
         &self,
         h: &impl Host,
         list: &mut api::CommandList,
+        slot: u32,
         a: Arguments<'_>,
     ) -> Result<()> {
         let width = memory::pointer_bytes(h);
         let read = |address, count: u32, stride: usize| {
+            if count == 0 {
+                return Ok(Vec::new());
+            }
             let len = stride
                 .checked_mul(count as usize)
                 .ok_or(Error::INVALID_ARGUMENT)?;
@@ -63,7 +67,17 @@ impl Process {
                 }
             }
         }
-        list.barrier_groups(batch);
+        match slot {
+            86 => list.wait_barrier(batch, &self.fence_thresholds12(h, a[3], a[4], a.u32(2))?)?,
+            87 => {
+                let Object::Fence(fence) = self.explicit_object(h, a[2], Interface::Fence12)?
+                else {
+                    return Err(Error::INVALID_ARGUMENT);
+                };
+                list.signal_barrier(batch, &fence, a[3])?;
+            }
+            _ => list.barrier_groups(batch),
+        }
         Ok(())
     }
 }

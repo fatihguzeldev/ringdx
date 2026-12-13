@@ -201,9 +201,8 @@ impl Renderer {
                 self.realize(mask, false)?;
             }
             if let Some(chroma) = &span.chroma {
-                self.realize(&chroma.cb, false)?;
-                if let Some(cr) = &chroma.cr {
-                    self.realize(cr, false)?;
+                for plane in chroma.planes().into_iter().flatten() {
+                    self.realize(plane, false)?;
                 }
             }
         }
@@ -301,12 +300,12 @@ impl Renderer {
                 let mask = span
                     .mask
                     .as_ref()
-                    .or_else(|| span.chroma.as_ref().map(|p| &p.cb))
+                    .or_else(|| span.chroma.as_ref().and_then(|p| p.planes()[0]))
                     .map_or(&empty, |m| &self.images[&m.id()].gpu.view);
                 let cr = span
                     .chroma
                     .as_ref()
-                    .and_then(|p| p.cr.as_ref())
+                    .and_then(|p| p.planes()[1])
                     .map_or(&empty, |m| &self.images[&m.id()].gpu.view);
                 let entries = [
                     wgpu::BindGroupEntry {

@@ -202,7 +202,9 @@ impl Device {
                 PixelFormat::R8Unorm
                     | PixelFormat::Rg8Unorm
                     | PixelFormat::Typed(
-                        graphics::TypedFormat::R8Unorm | graphics::TypedFormat::Rg8Unorm
+                        graphics::TypedFormat::R8Unorm
+                            | graphics::TypedFormat::Rg8Unorm
+                            | graphics::TypedFormat::Rgba8Unorm
                     )
             ) {
                 return Err(Error::UNSUPPORTED_PIXEL_FORMAT);
@@ -252,6 +254,9 @@ impl AlphaMode {
 pub(crate) trait BitmapSurface: std::any::Any {
     fn device(&self) -> &dxgi::Device;
     fn image(&self) -> &Image;
+    fn video_format(&self) -> Option<graphics::VideoFormat> {
+        None
+    }
     fn cpu_readable(&self) -> bool {
         false
     }
@@ -364,6 +369,12 @@ impl Bitmap {
         }
         storage.backing = Backing::Surface(surface);
         Ok(self)
+    }
+    pub(super) fn video_format(&self) -> Option<graphics::VideoFormat> {
+        match &self.0.backing {
+            Backing::Surface(surface) => surface.video_format(),
+            Backing::Image(_) => None,
+        }
     }
     pub(crate) fn surface(&self) -> Option<&dyn std::any::Any> {
         match &self.0.backing {

@@ -1,6 +1,7 @@
 //! Sparse immutable pixel tiles. Draw packets retain their own bitmap references
 //! so trimming or replacing the source cannot rewrite already submitted pixels.
 use super::*;
+use crate::graphics::{VideoFormat, overlay::Chroma};
 use std::cell::{RefCell, RefMut};
 
 mod view;
@@ -36,20 +37,17 @@ enum Origin {
     Released,
     Dxgi {
         properties: DxgiImageProperties,
-        chroma: Option<ChromaPlanes>,
+        chroma: Option<Chroma<Bitmap>>,
     },
 }
 
-struct ChromaPlanes {
-    cb: Bitmap,
-    cr: Option<Bitmap>,
-}
-
-impl ChromaPlanes {
-    fn images(&self) -> crate::graphics::overlay::Chroma {
-        crate::graphics::overlay::Chroma {
-            cb: self.cb.image().clone(),
-            cr: self.cr.as_ref().map(|plane| plane.image().clone()),
+impl Chroma<Bitmap> {
+    fn images(&self) -> Chroma {
+        match self {
+            Self::Interleaved(uv) => Chroma::Interleaved(uv.image().clone()),
+            Self::Separate(u, v) => Chroma::Separate(u.image().clone(), v.image().clone()),
+            Self::Ayuv => Chroma::Ayuv,
+            Self::Yuy2 => Chroma::Yuy2,
         }
     }
 }
@@ -105,20 +103,24 @@ impl Device {
         }
         let chroma = match (properties.color_space, rest) {
             (0, []) if bitmap.alpha_mode().supported(bitmap.pixel_format()) => None,
-            (5..=11, [cb, other @ ..]) if other.len() <= 1 => {
-                let planes = ChromaPlanes {
-                    cb: cb.clone(),
-                    cr: other.first().cloned(),
-                };
-                if !planes.images().valid_for(bitmap.image(), None) {
-                    return Err(Error::INVALID_ARGUMENT);
-                }
-                Some(planes)
-            }
+            (5, []) if bitmap.video_format() == Some(VideoFormat::Ayuv) => Some(Chroma::Ayuv),
+            (5..=11, []) if bitmap.video_format() == Some(VideoFormat::Yuy2) => Some(Chroma::Yuy2),
+            (5..=11, [uv]) => Some(Chroma::Interleaved(uv.clone())),
+            (5..=11, [u, v]) => Some(Chroma::Separate(u.clone(), v.clone())),
             _ => return Err(Error::UNSUPPORTED_PIXEL_FORMAT),
         };
+        if chroma
+            .as_ref()
+            .is_some_and(|planes| !planes.images().valid_for(bitmap.image(), None))
+        {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        let mut size = bitmap.pixel_size();
+        if matches!(chroma, Some(Chroma::Yuy2)) {
+            size[0] = size[0].checked_mul(2).ok_or(Error::INVALID_ARGUMENT)?;
+        }
         let info = WicDescription {
-            size: bitmap.pixel_size(),
+            size,
             format: bitmap.pixel_format(),
             alpha: bitmap.alpha_mode(),
         };

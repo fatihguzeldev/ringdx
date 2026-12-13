@@ -166,6 +166,12 @@ struct Plane {
 }
 
 impl d2::BitmapSurface for Plane {
+    fn video_format(&self) -> Option<crate::graphics::VideoFormat> {
+        match self.texture.format() {
+            PixelFormat::Video(format) => Some(format),
+            _ => None,
+        }
+    }
     fn device(&self) -> &dxgi::Device {
         self.texture.device.dxgi_device()
     }
@@ -212,6 +218,13 @@ impl Surface {
             Ok(())
         };
         match (single, texture.format()) {
+            (true, PixelFormat::Video(VideoFormat::Ayuv | VideoFormat::Yuy2)) => {
+                push(
+                    d2::BitmapSurface::image(self)
+                        .reinterpret_video(PixelFormat::Typed(TypedFormat::Rgba8Unorm))
+                        .map_err(d2::Error::from)?,
+                )?;
+            }
             (true, PixelFormat::Video(VideoFormat::Nv12)) => {
                 for (index, format) in [TypedFormat::R8Unorm, TypedFormat::Rg8Unorm]
                     .into_iter()

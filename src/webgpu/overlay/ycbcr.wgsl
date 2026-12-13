@@ -27,6 +27,14 @@ fn convert_ycbcr(luma:f32, chroma:vec2f, space:u32, low_quality:bool) -> vec3f {
     return clamp(rgb,vec3f(0),vec3f(1));
 }
 
+// YUY2 stores two distinct luma samples in R and B of each pair.
+// Filter on the logical pixel grid to interpolate across pair boundaries.
+fn pair_y(index:i32,row:f32,dim:vec2u) -> f32 {
+    let x = clamp(index,0,i32(dim.x)*2-1);
+    let pair = textureSampleLevel(pixels,bilinear,vec2f(f32(x/2)+0.5,row)/vec2f(dim),0);
+    return select(pair.r,pair.b,(x&1)!=0);
+}
+
 fn shade_planar(in:Vertex) -> vec4f {
     let q = quads[in.index];
     let p = in.pos.xy;
@@ -52,6 +60,18 @@ fn shade_planar(in:Vertex) -> vec4f {
     let dim = textureDimensions(pixels);
     let sub = textureDimensions(mask);
     if q.params.z==1. {pos = floor(pos)+0.5;}
+    if q.color.z==2. {
+        let ayuv=textureSampleLevel(pixels,bilinear,pos/vec2f(dim),0);
+        return vec4f(convert_ycbcr(ayuv.b,ayuv.gr,space,q.color.y!=0.),1.)*(ayuv.a*coverage);
+    }
+    if q.color.z==3. {
+        let index=i32(floor(pos.x-0.5));
+        let y = mix(pair_y(index,pos.y,dim),pair_y(index+1,pos.y,dim),fract(pos.x-0.5));
+        let center=select(0.5,0.,space==5u);
+        let xy=vec2f((pos.x+center)*0.5,pos.y)/vec2f(dim);
+        let uv_pair=textureSampleLevel(pixels,bilinear,xy,0).ga;
+        return vec4f(convert_ycbcr(y,uv_pair,space,q.color.y!=0.),1.)*coverage;
+    }
     let y=textureSampleLevel(pixels,bilinear,pos/vec2f(dim),0).r;
     // Subsampled left-sited chroma coincides with the first pixel in
     // each pair. X601 and vertical chroma use the center of the pair.

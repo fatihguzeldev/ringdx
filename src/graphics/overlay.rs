@@ -42,48 +42,63 @@ pub enum Composite {
     DestinationOut,
 }
 
-/// For video, source contains Y, with either one interleaved CbCr plane
-/// or two individual chroma planes. Quad.color carries the DXGI color space,
-/// primary conversion flag and separate-Cr flag in its first three fields.
+/// A video span's primary image contains luma or a pair of packed pixels.
+/// Quad.color records the DXGI color space, primary conversion flag and
+/// chroma layout code in its first three fields.
 #[derive(Clone, Debug)]
-pub struct Chroma {
-    pub cb: Image,
-    pub cr: Option<Image>,
+pub enum Chroma<T = Image> {
+    Interleaved(T),
+    Separate(T, T),
+    Ayuv,
+    Yuy2,
+}
+
+impl<T> Chroma<T> {
+    pub fn layout(&self) -> u32 {
+        match self {
+            Self::Interleaved(_) => 0,
+            Self::Separate(..) => 1,
+            Self::Ayuv => 2,
+            Self::Yuy2 => 3,
+        }
+    }
+    pub(crate) fn planes(&self) -> [Option<&T>; 2] {
+        match self {
+            Self::Interleaved(uv) => [Some(uv), None],
+            Self::Separate(u, v) => [Some(u), Some(v)],
+            Self::Ayuv | Self::Yuy2 => [None, None],
+        }
+    }
 }
 
 impl Chroma {
     pub(crate) fn valid_for(&self, y: &Image, target: Option<&Image>) -> bool {
-        use super::{
-            PixelFormat::Typed,
-            TypedFormat::{R8Unorm, Rg8Unorm},
-        };
+        use super::{PixelFormat as P, TypedFormat as T};
         let compatible = |full: u32, sub: u32| sub == full || sub == full.div_ceil(2);
-        let single =
-            |image: &Image| matches!(image.format(), super::PixelFormat::R8Unorm | Typed(R8Unorm));
-        let pair = matches!(
-            self.cb.format(),
-            super::PixelFormat::Rg8Unorm | Typed(Rg8Unorm)
-        );
-        single(y)
-            && if self.cr.is_some() {
-                single(&self.cb)
-            } else {
-                pair
+        let single = |image: &Image| matches!(image.format(), P::R8Unorm | P::Typed(T::R8Unorm));
+        if std::iter::once(y)
+            .chain(self.planes().into_iter().flatten())
+            .any(|plane| plane.sample_count() != 1 || target.is_some_and(|t| plane.id() == t.id()))
+        {
+            return false;
+        }
+        let cb = match self {
+            Self::Interleaved(uv) if matches!(uv.format(), P::Rg8Unorm | P::Typed(T::Rg8Unorm)) => {
+                uv
             }
-            && compatible(y.width(), self.cb.width())
-            && compatible(y.height(), self.cb.height())
-            && self.cr.as_ref().is_none_or(|cr| {
-                single(cr) && cr.width() == self.cb.width() && cr.height() == self.cb.height()
-            })
-            && std::iter::once(y)
-                .chain([&self.cb])
-                .chain(&self.cr)
-                .all(|plane| {
-                    plane.sample_count() == 1 && target.is_none_or(|t| plane.id() != t.id())
-                })
+            Self::Separate(u, v)
+                if single(u) && single(v) && u.width() == v.width() && u.height() == v.height() =>
+            {
+                u
+            }
+            Self::Ayuv | Self::Yuy2 => return y.format() == P::Typed(T::Rgba8Unorm),
+            _ => return false,
+        };
+        single(y) && compatible(y.width(), cb.width()) && compatible(y.height(), cb.height())
     }
-    pub(crate) fn key(&self) -> (u64, Option<u64>) {
-        (self.cb.id(), self.cr.as_ref().map(Image::id))
+
+    pub(crate) fn key(&self) -> [Option<u64>; 2] {
+        self.planes().map(|plane| plane.map(Image::id))
     }
 }
 

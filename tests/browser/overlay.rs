@@ -333,7 +333,7 @@ impl Probe {
             }
         }
 
-        verify_planar_overlays(renderer).await?;
+        verify_video_overlays(renderer).await?;
         let mut samples = Vec::new();
         for (kind, n) in [(0, 10_000), (1, 1000), (2, 500), (3, 1)] {
             let size = if kind == 3 { [3840, 2160] } else { [512, 512] };
@@ -487,7 +487,7 @@ impl Probe {
     }
 }
 
-async fn verify_planar_overlays(renderer: &mut Renderer) -> Result<(), JsValue> {
+async fn verify_video_overlays(renderer: &mut Renderer) -> Result<(), JsValue> {
     use ringdx::graphics::{
         TypedFormat,
         overlay::{Chroma, Composite, Overlay, Quad, Span},
@@ -508,12 +508,13 @@ async fn verify_planar_overlays(renderer: &mut Renderer) -> Result<(), JsValue> 
         PixelFormat::Typed(TypedFormat::Rg8Unorm),
         &[96, 160, 128, 128, 160, 96],
     )?;
-    let target = Image::new(5, 14, PixelFormat::Abgr8888).map_err(js)?;
+    let target = Image::new(5, 17, PixelFormat::Abgr8888).map_err(js)?;
     let mut frame = Overlay::default();
     for separate in [false, true] {
-        let chroma = Chroma {
-            cb: if separate { cb.clone() } else { uv.clone() },
-            cr: separate.then(|| cr.clone()),
+        let chroma = if separate {
+            Chroma::Separate(cb.clone(), cr.clone())
+        } else {
+            Chroma::Interleaved(uv.clone())
         };
         let start = frame.quads.len() as u32;
         for space in 5..=11 {
@@ -526,7 +527,7 @@ async fn verify_planar_overlays(renderer: &mut Renderer) -> Result<(), JsValue> 
                 inverse: [1., 0., 0., 1.],
                 offset_radii: [0.; 4],
                 source: [0., 0., 5., 1.],
-                params: [5., 14., 1., 0.],
+                params: [5., 17., 1., 0.],
                 color: [space as f32, 0., u32::from(separate) as f32, 0.],
             });
         }
@@ -541,6 +542,40 @@ async fn verify_planar_overlays(renderer: &mut Renderer) -> Result<(), JsValue> 
             mask: None,
             chroma: Some(Box::new(chroma)),
             instances: start..start + 7,
+            composite: Composite::Copy,
+            opaque: false,
+        });
+    }
+    let rgba = PixelFormat::Typed(TypedFormat::Rgba8Unorm);
+    let ayuv = plane(5, rgba, &[255, 85, 76, 128].repeat(5))?;
+    let yuy2 = plane(
+        3,
+        rgba,
+        &[16, 128, 64, 128, 112, 128, 160, 128, 208, 128, 255, 128],
+    )?;
+    for (row, source, chroma, space, left, filter) in [
+        (14u32, ayuv, Chroma::Ayuv, 5., 0., 1.),
+        (15, yuy2.clone(), Chroma::Yuy2, 9., 0., 1.),
+        (16, yuy2, Chroma::Yuy2, 9., 0.5, 2.),
+    ] {
+        let rect = [0., row as f32, 5., (row + 1) as f32];
+        frame.quads.push(Quad {
+            bounds: rect,
+            rect,
+            clip: rect,
+            inverse: [1., 0., 0., 1.],
+            offset_radii: [0.; 4],
+            source: [left, 0., left + 5., 1.],
+            params: [5., 17., filter, 0.],
+            color: [space, 0., chroma.layout() as f32, 0.],
+        });
+        frame.spans.push(Span {
+            filter: None,
+            target: target.clone(),
+            source: Some(source),
+            mask: None,
+            chroma: Some(Box::new(chroma)),
+            instances: row..row + 1,
             composite: Composite::Copy,
             opaque: false,
         });
@@ -570,7 +605,18 @@ async fn verify_planar_overlays(renderer: &mut Renderer) -> Result<(), JsValue> 
                 let r = y - 2. * (1. - kr) * c;
                 let b = y + 2. * (1. - kb) * c;
                 let g = (y - kr * r - kb * b) / (1. - kr - kb);
-                let expected = [r, g, b, 1.].map(|v| (v * 255.).round() as u8);
+                let expected = match i / 5 {
+                    14 => [128, 0, 0, 128],
+                    15 | 16 => {
+                        let value = if i / 5 == 15 {
+                            [16, 64, 112, 160, 208]
+                        } else {
+                            [40, 88, 136, 184, 232]
+                        }[x];
+                        [value, value, value, 255]
+                    }
+                    _ => [r, g, b, 1.].map(|v| (v * 255.).round() as u8),
+                };
                 if pixel.iter().zip(expected).any(|(a, b)| a.abs_diff(b) > 2) {
                     return Err(js(format!(
                         "video plane row {} x{x} space{space} {pixel:?} expected {expected:?}",

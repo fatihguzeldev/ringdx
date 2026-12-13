@@ -182,7 +182,7 @@ impl RenderTarget {
         let inputs = tiles.iter().map(|(_, tile)| &tile.bitmap).chain(
             video
                 .into_iter()
-                .flat_map(|(_, planes)| std::iter::once(&planes.cb).chain(&planes.cr)),
+                .flat_map(|(_, planes)| planes.planes().into_iter().flatten()),
         );
         for bitmap in inputs.clone() {
             self.validate_source(bitmap)?;
@@ -221,7 +221,7 @@ impl RenderTarget {
                     quad.color = [
                         properties.color_space as f32,
                         u32::from(properties.low_quality_primary_conversion) as f32,
-                        u32::from(planes.cr.is_some()) as f32,
+                        planes.layout() as f32,
                         0.,
                     ];
                     self.append_planes(

@@ -297,9 +297,14 @@ fn dxgi_video_sources_validate_odd_chroma_sizes_and_pin_every_plane_through_end_
         let (uv, both) = surface(PixelFormat::Rg8Unorm, [4, 3]);
         let (bad, _) = surface(PixelFormat::Rg8Unorm, [3, 3]);
         let (nv, packed) = surface(PixelFormat::Video(VideoFormat::Nv12), [8, 6]);
+        let (ayuv, alpha) = surface(PixelFormat::Video(VideoFormat::Ayuv), [7, 5]);
+        let (yuy2, pair) = surface(PixelFormat::Video(VideoFormat::Yuy2), [10, 5]);
         let pointer = memory::pointer_bytes(&h);
         macro_rules! create {
-            ($ids:expr) => {{
+            ($ids:expr) => {
+                create!($ids, 8)
+            };
+            ($ids:expr,$space:expr) => {{
                 let ids = $ids;
                 let bytes = ids
                     .into_iter()
@@ -312,7 +317,7 @@ fn dxgi_video_sources_validate_odd_chroma_sizes_and_pin_every_plane_through_end_
                     &mut gpu,
                     ctx,
                     100,
-                    &[address, ids.len() as u64, 8, 0, out],
+                    &[address, ids.len() as u64, $space, 0, out],
                 )
             }};
         }
@@ -325,11 +330,17 @@ fn dxgi_video_sources_validate_odd_chroma_sizes_and_pin_every_plane_through_end_
         assert_eq!(create!([y, cb]), Err(Error::INVALID_ARGUMENT));
         call!(ctx, 74, &[target]).unwrap();
         call!(ctx, 48, &[]).unwrap();
-        for index in 0..3 {
+        assert_eq!(
+            create!([ayuv]),
+            Err(crate::direct2d::Error::UNSUPPORTED_PIXEL_FORMAT.into())
+        );
+        for index in 0..5 {
             match index {
                 0 => create!([y, cb, cr]),
                 1 => create!([y, uv]),
-                _ => create!([nv]),
+                2 => create!([nv]),
+                3 => create!([ayuv], 5),
+                _ => create!([yuy2]),
             }
             .unwrap();
             let source = memory::pointer(&h, out).unwrap();
@@ -339,7 +350,7 @@ fn dxgi_video_sources_validate_odd_chroma_sizes_and_pin_every_plane_through_end_
         let TextureStorage::Owned(video) = &packed.storage else {
             panic!()
         };
-        for ptr in [y, cb, cr, uv, nv] {
+        for ptr in [y, cb, cr, uv, nv, ayuv, yuy2] {
             call!(ptr, 2, &[]).unwrap();
         }
         let planes = [
@@ -349,11 +360,16 @@ fn dxgi_video_sources_validate_odd_chroma_sizes_and_pin_every_plane_through_end_
             both.image(),
             &video.levels[0],
             &video.levels[1],
+            alpha.image(),
+            pair.image(),
         ];
         assert!(planes.iter().all(|p| p.overlay_readers() == Some(1)));
         call!(ctx, 49, &[0, 0]).unwrap();
         assert!(planes.iter().all(|p| p.overlay_readers() == Some(0)));
-        assert_eq!(gpu.0.len(), 3);
+        assert_eq!(gpu.0.len(), 5);
+        assert_eq!(gpu.0[3].color, [5., 0., 2., 0.]);
+        assert_eq!(gpu.0[4].color, [8., 0., 3., 0.]);
+        assert_eq!(gpu.0[4].bounds, [0., 0., 10., 5.]);
         assert_eq!(gpu.0[0].color, [8., 0., 1., 0.]);
         assert_eq!(gpu.0[1].color, [8., 0., 0., 0.]);
         assert_eq!(gpu.0[2].bounds, [0., 0., 8., 6.]);

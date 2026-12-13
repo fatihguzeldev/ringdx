@@ -134,6 +134,70 @@ impl Body {
         Ok(result(first, second))
     }
 
+    fn conditional_negate(&mut self, src: Pair, sign: Value) -> Result<Pair> {
+        let neg = self.subtract([bits(0); 2], src)?;
+        Ok([
+            self.word(55, &[sign, neg[0], src[0]])?,
+            self.word(55, &[sign, neg[1], src[1]])?,
+        ])
+    }
+
+    fn divide(&mut self, op: u64, mut dividend: Pair, mut divisor: Pair) -> Result<Pair> {
+        let remainder = op >= 5;
+        let sign = if op == 4 || op == 6 {
+            let a = self.word(85, &[dividend[1], bits(31)])?;
+            let b = self.word(85, &[divisor[1], bits(31)])?;
+            dividend = self.conditional_negate(dividend, a)?;
+            divisor = self.conditional_negate(divisor, b)?;
+            Some(if remainder {
+                a
+            } else {
+                self.word(87, &[a, b])?
+            })
+        } else {
+            None
+        };
+
+        // Shift the dividend out of q from the MSB and insert one quotient
+        // bit at the LSB. The remainder before step n contains at most n-1
+        // bits. A single bounded shader loop avoids unrolling 64 copies.
+        let mut vars = [0; 5];
+        for (dst, value) in
+            vars.iter_mut()
+                .zip([dividend[0], dividend[1], bits(0), bits(0), bits(64)])
+        {
+            *dst = self.temp()?;
+            self.instruction(54, &[0x0010_0012, *dst], &[value])?;
+        }
+        let [ql, qh, rl, rh, count] = vars.map(|n| Self::result(n, false));
+        self.code.push(0x0100_0030);
+        let [q0, q1] = self.shift(7, [ql, qh], bits(1))?;
+        let [r0, r1] = self.shift(7, [rl, rh], bits(1))?;
+        let top = self.word(85, &[qh, bits(31)])?;
+        let r0 = self.word(60, &[r0, top])?;
+        let ge = self.compare_words(35, [r0, r1], divisor)?;
+        let [sub0, sub1] = self.subtract([r0, r1], divisor)?;
+        let bit = self.word(1, &[ge, bits(1)])?;
+        let q0 = self.word(60, &[q0, bit])?;
+        for (dst, value) in vars.into_iter().zip([
+            q0,
+            q1,
+            self.word(55, &[ge, sub0, r0])?,
+            self.word(55, &[ge, sub1, r1])?,
+        ]) {
+            self.instruction(54, &[0x0010_0012, dst], &[value])?;
+        }
+        self.instruction(30, &[0x0010_0012, vars[4]], &[count, bits(u32::MAX)])?;
+        self.instruction(3, &[], &[count])?;
+        self.code.push(0x0100_0016);
+        let result = if remainder { [rl, rh] } else { [ql, qh] };
+        if let Some(sign) = sign {
+            self.conditional_negate(result, sign)
+        } else {
+            Ok(result)
+        }
+    }
+
     pub(super) fn binary64(&mut self, op: u64, lhs: Value, rhs: Value) -> Result<Value> {
         let [a, b] = lhs.halves(self.at)?;
         let [c, d] = rhs.halves(self.at)?;
@@ -149,6 +213,7 @@ impl Body {
                 let t = self.word(35, &[a, d, hi])?;
                 [lo, self.word(35, &[b, c, t])?]
             }
+            3..=6 => self.divide(op, [a, b], [c, d])?,
             7..=9 => self.shift(op, [a, b], c)?,
             10..=12 => {
                 let code = [1, 60, 87][op as usize - 10];

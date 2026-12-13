@@ -253,6 +253,13 @@ async fn verify_dxil_control_flow(
         };
         expected.extend([r as u32, (r >> 32) as u32]);
     }
+    for i in 0..4 {
+        let x = (u64::from(input[i]) << 60) | u64::from(input[i + 4] * 17);
+        let y = i64::from(input[i]) - 9;
+        let z = (u64::from(input[i + 4]) << 34) + 3;
+        let r = (x / z) ^ (x % z) ^ ((x as i64) / y) as u64 ^ ((x as i64) % y) as u64;
+        expected.extend([r as u32, (r >> 32) as u32]);
+    }
     let (scalars, texture) = bytes.split_at(512);
     let typed = std::array::from_fn::<_, 8, _>(|i| input[i] + i as u32);
     if &scalars[..expected.len() * 4] != bytemuck::cast_slice::<u32, u8>(&expected)
@@ -296,6 +303,7 @@ async fn dispatch_dxil_control_flow(
         include_bytes!("../support/dxil/pairs.cs.dxil"),
         include_bytes!("../support/dxil/swizzle.cs.dxil"),
         include_bytes!("../support/dxil/wide.cs.dxil"),
+        include_bytes!("../support/dxil/wide_div.cs.dxil"),
     ]
     .into_iter()
     .enumerate()

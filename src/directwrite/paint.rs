@@ -1,7 +1,9 @@
 //! Resolve COLRv1 once per face instance. Paint values are in design units.
 //! Palette entries and foreground are resolved by the drawing consumer.
+mod reader;
 use super::{Error, FOREGROUND, FontFace, Result};
 use read_fonts::types::{BoundingBox, Point};
+pub use reader::{COLR_PAINT_TREE, Element, FeatureLevel, PaintColor, Reader};
 pub use skrifa::color::{ColorStop, CompositeMode, Extend};
 use skrifa::{
     GlyphId, MetadataProvider,

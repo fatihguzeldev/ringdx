@@ -178,6 +178,26 @@ fn render_pass_captures_descriptors_and_clears_each_selected_aspect() {
 }
 
 #[test]
+fn closed_list_cannot_carry_a_render_pass_into_its_next_recording() {
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let mut f = Fixture::new(width);
+        let target = f.texture(28, 1, 1, 4);
+        let rtv = f.descriptor(target, 2);
+        let colors = f.ptr(320, rtv);
+        f.words(320 + f.width, &[2, 28, 0, 0, 0, 0, 1]);
+        let list = f.list();
+        f.call(list, 9, &[]).unwrap();
+        f.call(list, 68, &[1, colors, 0, 0]).unwrap();
+        let allocator = f.make(Interface::CommandAllocator12, 9, &[0]);
+        f.call(list, 10, &[allocator, 0]).unwrap();
+        f.call(list, 68, &[1, colors, 0, 0]).unwrap();
+        f.call(list, 69, &[]).unwrap();
+        f.submit(list).unwrap();
+        assert_eq!(f.gpu.colors.len(), 1);
+    }
+}
+
+#[test]
 fn render_pass_scope_errors_never_reach_submission() {
     for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
         let mut f = Fixture::new(width);

@@ -193,7 +193,8 @@ impl CommandList {
         colors: Vec<(Attachment, Access)>,
         depth: Option<(Attachment, [Access; 2])>,
     ) -> Result<()> {
-        if self.pass.is_some()
+        if !self.recording()
+            || self.pass.is_some()
             || self.kind() != QueueType::Direct
             || colors.len() > modern::COLOR_TARGET_SLOTS
             || colors.is_empty() && depth.is_none()

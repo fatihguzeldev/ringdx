@@ -274,6 +274,10 @@ impl CommandList {
         });
     }
 
+    pub(super) fn recording(&self) -> bool {
+        matches!(self.phase, Phase::Recording(_, None))
+    }
+
     pub(crate) fn defer_error(&mut self, error: Error) {
         self.record(Err(error));
     }

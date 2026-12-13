@@ -29,9 +29,11 @@ moxcms = { version = "0.9.3", default-features = false, features = ["lut"] }
 png = { version = "0.18", default-features = false }
 read-fonts = "0.47"
 skrifa = "0.50"
+tiff = { version = "0.11", default-features = false, features = ["deflate", "lzw", "jpeg"] }
 unicode-bidi = "0.3.18"
 unicode-script = "0.5.9"
 wuff = { version = "0.2.10", default-features = false, features = ["brotli"] }
+zune-jpeg = { version = "0.5", default-features = false, features = ["std"] }
 
 [dev-dependencies]
 font-test-data = "0.10.2"

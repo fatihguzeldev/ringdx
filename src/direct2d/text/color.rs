@@ -41,7 +41,10 @@ impl Strikes {
         if let Some(hit) = self.lookup.get(&key) {
             return Ok(hit.clone());
         }
-        let formats = Format::Png as u32 | Format::PremultipliedBgra as u32;
+        let formats = Format::Png as u32
+            | Format::Jpeg as u32
+            | Format::Tiff as u32
+            | Format::PremultipliedBgra as u32;
         let strike = if let Some((tree, index, color)) = paint {
             let palette = face.palette_entries(index, 0, face.palette_entry_count())?;
             paint::render(face, tree, palette, color, ppem, limit)?.map(|(offset, image)| Strike {

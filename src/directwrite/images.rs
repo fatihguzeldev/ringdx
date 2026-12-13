@@ -1,5 +1,6 @@
 //! Glyph-image handles keep the immutable font snapshot and exact byte range.
 use super::*;
+mod compressed;
 use read_fonts::{TableProvider, types::GlyphId};
 use skrifa::{
     MetadataProvider,
@@ -197,8 +198,6 @@ impl FontFace {
                 );
             }
         }
-        // Preserve opaque compressed strike bytes even when the format has no
-        // browser raster path. Only project formats the caller requested.
         if formats & (F::Jpeg as u32 | F::Tiff as u32) != 0
             && let Ok(sbix) = font.sbix()
         {
@@ -215,15 +214,23 @@ impl FontFace {
                     };
                     (formats & format as u32 != 0).then_some((s.ppem() as u32, data, format))
                 })
-                .min_by_key(|(size, _, _)| size.abs_diff(ppem));
+                .min_by_key(|(size, _, _)| (*size < ppem, size.abs_diff(ppem)));
             if let Some((size, data, format)) = strike {
+                let dimensions = compressed::dimensions(format, data.data())?;
+                if size == 0 || dimensions.contains(&0) {
+                    return Err(Error::FILE_FORMAT);
+                }
+                let h = font.glyph_metrics(Size::unscaled(), self.location());
+                let scale = size as f32 / self.metrics().units_per_em as f32;
+                let left = h.left_side_bearing(id).unwrap_or_default() * scale;
+                let bottom = h.bounds(id).unwrap_or_default().y_min * scale;
                 return image(
                     format,
                     size,
-                    [0; 2],
+                    dimensions,
                     [
-                        data.origin_offset_x() as f32,
-                        -(data.origin_offset_y() as f32),
+                        left + data.origin_offset_x() as f32,
+                        -bottom - data.origin_offset_y() as f32 - dimensions[1] as f32,
                     ],
                     data.data(),
                 );
@@ -302,20 +309,10 @@ impl GlyphImage {
                 if info.width != width || info.height != height {
                     return Err(Error::FILE_FORMAT);
                 }
-                let mut out = Vec::with_capacity(count * 4);
-                for pixel in pixels.chunks_exact(info.color_type.samples()) {
-                    let [r, g, b, a] = match *pixel {
-                        [v] => [v, v, v, 255],
-                        [v, a] => [v, v, v, a],
-                        [r, g, b] => [r, g, b, 255],
-                        [r, g, b, a] => [r, g, b, a],
-                        _ => return Err(Error::FILE_FORMAT),
-                    };
-                    out.extend([r, g, b].map(|v| ((v as u16 * a as u16 + 127) / 255) as u8));
-                    out.push(a);
-                }
-                Ok(out)
+                Ok(compressed::rgba(&pixels, info.color_type.samples(), false))
             }
+            GlyphImageFormat::Jpeg => compressed::decode_jpeg(self.bytes(), count),
+            GlyphImageFormat::Tiff => compressed::decode_tiff(self.bytes(), count),
             _ => Err(Error::NOT_IMPLEMENTED),
         }
     }

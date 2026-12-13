@@ -3,7 +3,7 @@ use crate::{
     dxgi,
     graphics::{
         CompressedFormat, Image, ImageError, PixelFormat, Rect, Renderer, TypedFormat,
-        modern::{SamplePattern, TextureDimension},
+        modern::{SamplePattern, Sampling, TextureDimension},
     },
 };
 use std::{
@@ -74,19 +74,6 @@ pub struct Texture2DDesc {
 pub struct TextureData<'a> {
     pub bytes: &'a [u8],
     pub row_pitch: u32,
-}
-
-#[derive(Clone, Copy)]
-struct Sampling {
-    count: u32,
-    pattern: SamplePattern,
-}
-
-impl Sampling {
-    const SINGLE: Self = Self {
-        count: 1,
-        pattern: SamplePattern::Default,
-    };
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]

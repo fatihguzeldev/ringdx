@@ -1322,7 +1322,20 @@ impl DepthReadOnly {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct Sampling {
+    pub count: u32,
+    pub pattern: SamplePattern,
+}
+
+impl Sampling {
+    pub const SINGLE: Self = Self {
+        count: 1,
+        pattern: SamplePattern::Default,
+    };
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 #[repr(u32)]
 pub enum SamplePattern {
     #[default]

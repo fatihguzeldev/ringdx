@@ -10,6 +10,7 @@ async fn verify_mesh_dispatch(renderer: &mut Renderer) -> Result<(), JsValue> {
     const LINE: &[u8] = include_bytes!("../support/dxil/line.ms.dxil");
     const FULL: &[u8] = include_bytes!("../support/dxil/full_group.ms.dxil");
     const PRIMITIVE: &[u8] = include_bytes!("../support/dxil/primitive.ms.dxil");
+    const WRITER: &[u8] = include_bytes!("../support/dxil/mesh_write.ps.dxil");
     const PIXEL: &[u8] = include_bytes!("../support/dxil/tint.ps.dxil");
     const AMPLIFY: &[u8] = include_bytes!("../support/dxil/payload.as.dxil");
     const CHILD: &[u8] = include_bytes!("../support/dxil/payload.ms.dxil");
@@ -53,15 +54,15 @@ async fn verify_mesh_dispatch(renderer: &mut Renderer) -> Result<(), JsValue> {
     // select independent values, including after changing the pipeline.
     #[rustfmt::skip]
     let signature=[
-        u32::from_le_bytes(*b"DXBC"), 0,0,0,0, 1,176,1,36,
-        u32::from_le_bytes(*b"RTS0"), 132, 1,5,24,0,0,0,
-        1,7,84, 3,7,96, 4,7,104,
-        1,6,112, 3,6,124,
+        u32::from_le_bytes(*b"DXBC"), 0,0,0,0, 1,196,1,36,
+        u32::from_le_bytes(*b"RTS0"), 152, 1,6,24,0,0,0,
+        1,7,96, 3,7,108, 4,7,116,
+        1,6,124, 3,6,136, 4,5,144,
         5,2,4, 0,3, 0,0,
-        5,2,4, 0,3,
+        5,2,4, 0,3, 0,0,
     ];
     h.host.words(128, &signature);
-    let root = create!(RootSignature12, 16, 0, 128, 176);
+    let root = create!(RootSignature12, 16, 0, 128, 196);
     let ms = h.map_shader(MESH);
     let ps = h.map_shader(PIXEL);
     h.host.memory[96..176].copy_from_slice(bytemuck::cast_slice(&[
@@ -79,6 +80,10 @@ async fn verify_mesh_dispatch(renderer: &mut Renderer) -> Result<(), JsValue> {
     h.host.words(176, &[10, 3, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0]);
     h.host.words(224, &[15, 28, 0, 0, 0, 0, 0, 0, 0, 1]);
     let pso = create!(PipelineState12, 47, 96);
+    let writer = h.map_shader(WRITER);
+    h.host.memory[160..176].copy_from_slice(bytemuck::cast_slice(&[writer, WRITER.len() as u64]));
+    let writer = create!(PipelineState12, 47, 96);
+    h.host.memory[160..176].copy_from_slice(bytemuck::cast_slice(&[ps, PIXEL.len() as u64]));
     let mut variants = [0; 6];
     for (slot, (shader, topology)) in variants.iter_mut().zip([
         (LINE, 2),
@@ -152,6 +157,8 @@ async fn verify_mesh_dispatch(renderer: &mut Renderer) -> Result<(), JsValue> {
     let args = create!(Resource12, 27, 160, 0, 192, 0x400, 0);
     h.host.words(240, &[4]);
     let counters = create!(Resource12, 27, 160, 0, 192, 8, 0);
+    let written = create!(Resource12, 27, 160, 0, 192, 8, 0);
+    let written_address = call!(written, 11, &[]);
     let upload_address = call!(upload, 11, &[]);
     let counter_address = call!(counters, 11, &[]);
     h.host.words(640, &[12, 1, 672, 0, 0, 0]);
@@ -188,6 +195,7 @@ async fn verify_mesh_dispatch(renderer: &mut Renderer) -> Result<(), JsValue> {
         (4608, 2, 8),
     ] {
         let pipeline = match offset {
+            4096 => Some(writer),
             7168 => Some(primitive),
             7680 => Some(full),
             8192 => Some(line),
@@ -224,7 +232,10 @@ async fn verify_mesh_dispatch(renderer: &mut Renderer) -> Result<(), JsValue> {
                 call!(list, 53, &[extended, 10, 0]);
                 call!(list, 54, &[extended, 10, 0, 1, result, 360])
             }
-            4096 => call!(list, 59, &[signature, 1, args, 16, 0, 0]),
+            4096 => {
+                call!(list, 42, &[5, written_address]);
+                call!(list, 59, &[signature, 1, args, 16, 0, 0])
+            }
             4608 => {
                 // Add one to the two uploaded words [1, 2].
                 call!(list, 34, &[3, 1, 0]);
@@ -257,6 +268,9 @@ async fn verify_mesh_dispatch(renderer: &mut Renderer) -> Result<(), JsValue> {
     h.host.words(336, &[u32::MAX, 8, 0x800]);
     call!(list, 26, &[1, 320]);
     call!(list, 15, &[result, 688, counters, 0, 12]);
+    h.host.memory[328..336].copy_from_slice(&written.to_le_bytes());
+    call!(list, 26, &[1, 320]);
+    call!(list, 15, &[result, 704, written, 0, 32]);
     call!(list, 25, &[bounded]);
     // Crossing the scan's 64-parent block boundary produces 1 + 64*2 children.
     call!(list, 52, &[extended, 10, 0]);
@@ -300,6 +314,9 @@ async fn verify_mesh_dispatch(renderer: &mut Renderer) -> Result<(), JsValue> {
         return Err(js("DispatchMesh required internal readback"));
     }
     call!(result, 8, &[0, 0, 64]);
+    if h.bytes()[704..736] != bytemuck::cast_slice::<u32, u8>(&[1f32.to_bits(); 8])[..] {
+        return Err(js(format!("mesh pixel UAV row {:?}", &h.bytes()[704..736])));
+    }
     if h.bytes()[688..700] != bytemuck::cast_slice::<u32, u8>(&[0, 1, 2])[..] {
         return Err(js(format!("mesh UAV words {:?}", &h.bytes()[688..700])));
     }

@@ -1957,8 +1957,22 @@ impl Renderer {
         }
     }
 
+    fn counted_limits(&self) -> wgpu::Limits {
+        let mut limits = self.limits.clone();
+        // The record stream is live alongside the pixel resources.
+        limits.max_storage_buffers_per_shader_stage = limits
+            .max_storage_buffers_per_shader_stage
+            .saturating_sub(1);
+        limits
+    }
+
+    pub(in crate::webgpu) fn can_inline_counted(&self, draw: &Draw<'_>) -> bool {
+        self.software_inline_mode(draw, &self.counted_limits())
+            .is_some()
+    }
+
     pub(in crate::webgpu) fn can_inline_software_indirect(&self, draw: &Draw<'_>) -> bool {
-        self.software_inline_mode(draw).is_some()
+        self.software_inline_mode(draw, &self.limits).is_some()
     }
 
     pub(in crate::webgpu) fn captured_fragment_fits(&self, draw: &Draw<'_>) -> bool {
@@ -1986,9 +2000,10 @@ impl Renderer {
     fn software_inline_mode<'a>(
         &self,
         draw: &Draw<'a>,
+        limits: &wgpu::Limits,
     ) -> Option<(inline::Mode, Option<typed::Inputs<'a>>)> {
         let select = |inputs: Option<typed::Inputs<'a>>| {
-            let mode = self.software_inline_layout(draw, inputs.as_ref())?;
+            let mode = self.software_inline_layout(draw, inputs.as_ref(), limits)?;
             Some((mode, inputs))
         };
         match self.pixel_texture_inputs(draw, 1) {
@@ -2001,7 +2016,8 @@ impl Renderer {
             Err(_) => return None,
         }
         let inputs = typed::Inputs::for_pixel_fallback(self, draw, 1, 0, |inputs| {
-            self.software_inline_layout(draw, Some(inputs)).is_some()
+            self.software_inline_layout(draw, Some(inputs), limits)
+                .is_some()
         })
         .ok()?;
         select(Some(inputs))
@@ -2011,6 +2027,7 @@ impl Renderer {
         &self,
         draw: &Draw<'_>,
         storage_textures: Option<&typed::Inputs<'_>>,
+        limits: &wgpu::Limits,
     ) -> Option<inline::Mode> {
         let Some(SoftwareStages { vertex, .. }) = &draw.pipeline.software else {
             return None;
@@ -2028,7 +2045,7 @@ impl Renderer {
             return None;
         }
         let fits = |mode: inline::Mode| {
-            fragment_binding_plan(&self.limits, draw, storage_textures, Some(mode)).is_ok()
+            fragment_binding_plan(limits, draw, storage_textures, Some(mode)).is_ok()
         };
         let indexed = draw.indices.is_some();
         let geometry_constants_fit = || {
@@ -2280,7 +2297,7 @@ impl Renderer {
         ) else {
             return false;
         };
-        let Some((mode, inputs)) = self.software_inline_mode(draw) else {
+        let Some((mode, inputs)) = self.software_inline_mode(draw, &self.limits) else {
             return false;
         };
         let serial = draw.pipeline.requires_serial_pixel_fences()
@@ -2303,7 +2320,7 @@ impl Renderer {
         offset: u64,
     ) -> Result<(wgpu::Buffer, u64)> {
         let (mode, inputs) = self
-            .software_inline_mode(draw)
+            .software_inline_mode(draw, &self.limits)
             .ok_or(RenderError::Unsupported)?;
         let serial = draw.pipeline.requires_serial_pixel_fences()
             || inputs
@@ -2357,9 +2374,14 @@ impl Renderer {
     ) -> Result<()> {
         let counted =
             inline_arguments.filter(|a| matches!(a.kind, InlinePacketKind::Counted { .. }));
+        let binding_limits = if counted.is_some() {
+            self.counted_limits()
+        } else {
+            self.limits.clone()
+        };
         let inline_plan = inline_arguments
             .map(|_| {
-                self.software_inline_mode(draw)
+                self.software_inline_mode(draw, &binding_limits)
                     .ok_or(RenderError::Unsupported)
             })
             .transpose()?;
@@ -2491,12 +2513,6 @@ impl Renderer {
             Some((_, inputs)) => inputs,
             None => self.captured_fragment_inputs(draw)?,
         };
-        let mut binding_limits = self.limits.clone();
-        if counted.is_some() {
-            binding_limits.max_storage_buffers_per_shader_stage = binding_limits
-                .max_storage_buffers_per_shader_stage
-                .saturating_sub(1);
-        }
         let mut binding_plan = fragment_binding_plan(
             &binding_limits,
             draw,

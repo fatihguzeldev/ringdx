@@ -1009,13 +1009,23 @@ impl Renderer {
         } else {
             u64::from(span.source.size())
         };
+        let backing = |v: &BufferMemory| v.view_source().map_or(v, |(source, _)| source).id();
+        let writes_records = draw.pixel_uavs.iter().flatten().any(|view| {
+            std::iter::once(&view.buffer)
+                .chain(&view.counter)
+                .any(|buffer| {
+                    let id = backing(buffer);
+                    id == backing(span.source) || id == backing(span.count)
+                })
+        });
         if draw.geometry.is_some_and(|g| g.captures_stream_output())
             || (!draw.pipeline_statistics.is_empty()
                 && (draw.geometry.is_some() || draw.tessellation.is_some()))
             || super::software::requires_primitive_order(draw)
-            || !draw.pipeline.pixel_uavs.is_empty()
-            || !draw.pipeline.pixel_storage_textures.is_empty()
-            || !self.can_inline_software_indirect(draw)
+            // Counted raster reads records in place. A writable view may
+            // share the same physical WebGPU allocation via a placed heap.
+            || writes_records
+            || !self.can_inline_counted(draw)
             || binding_size.next_multiple_of(4) > self.limits.max_storage_buffer_binding_size
         {
             return Err(RenderError::Unsupported);

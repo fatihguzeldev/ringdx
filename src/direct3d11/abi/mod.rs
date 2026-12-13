@@ -163,6 +163,14 @@ pub trait DwriteObject {
 
 pub use crate::directwrite::FontEvent as DwriteEvent;
 
+/// The host resolves guest IStream pointers for the duration of one call.
+/// Reads start at the current position and fail if more than `limit` bytes
+/// remain. Writes must consume the whole slice or report the stream error.
+pub trait D2dSvgStreams {
+    fn read_svg(&mut self, stream: u64, limit: usize) -> Result<Vec<u8>>;
+    fn write_svg(&mut self, stream: u64, xml: &[u8]) -> Result<()>;
+}
+
 pub trait Host {
     /// Resolve an explicit URL under the host's origin and header policy.
     /// Return the same source for aliases authorized to share cached data.
@@ -293,6 +301,11 @@ pub trait Host {
     /// The factory captures this capability once for all its descendants.
     fn d2d_image_services(&self) -> bool {
         false
+    }
+
+    /// Optional guest XML streams for Direct2D document creation and serialization.
+    fn d2d_svg_streams(&mut self) -> Option<&mut dyn D2dSvgStreams> {
+        None
     }
 
     /// Validate and retain an application IWICBitmapSource. The host owns

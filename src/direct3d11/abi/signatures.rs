@@ -198,6 +198,66 @@ impl Interface {
                     ]
                 }
             }
+            Self::D2dSvgDocument => {
+                const {
+                    &[
+                        h(2).with_wide_argument(1),
+                        Signature::new(2, ReturnKind::Pointer), // viewport
+                        h(2),
+                        v(2),
+                        h(3),
+                        h(3),
+                        h(3), // root, find, serialize, deserialize
+                        h(5),
+                        h(4),
+                        h(4),
+                        h(6), // paint, dashes, points, path
+                    ]
+                }
+            }
+            Self::D2dSvgElement => {
+                const {
+                    &[
+                        v(2),
+                        h(3),
+                        u(1),
+                        u(1), // 4..7 document, tag, text flag
+                        v(2),
+                        u(1),
+                        v(2),
+                        v(2),
+                        h(3),
+                        h(3), // 8..13 parent, children, siblings
+                        h(3),
+                        h(2),
+                        h(3),
+                        h(2),
+                        h(3), // 14..18 tree mutation
+                        u(3),
+                        u(1),
+                        h(5),
+                        h(4),
+                        h(2), // 19..23 specified attributes
+                        h(3),
+                        h(3),
+                        u(1), // 24..26 text
+                        h(4),
+                        h(5),
+                        h(4),
+                        h(5),
+                        h(5),
+                        h(3),
+                        h(4), // 27..33 string, POD, object
+                    ]
+                }
+            }
+            Self::D2dSvgAttribute => const { &[v(2), h(2)] },
+            Self::D2dSvgPaint => const { &[h(2), u(1), h(2), v(2), h(2), h(3), u(1)] },
+            Self::D2dSvgStrokeDashArray => const { &[h(2), h(4), h(4), h(4), h(4), u(1)] },
+            Self::D2dSvgPointCollection => const { &[h(2), h(4), h(4), u(1)] },
+            Self::D2dSvgPathData => {
+                const { &[h(2), h(4), h(4), u(1), h(2), h(4), h(4), u(1), h(3)] }
+            }
             Self::D2dSvgGlyphStyle => {
                 const { &[h(2), v(2), with_float(with_float(h(6), 2), 5), u(1), v(6)] }
             }

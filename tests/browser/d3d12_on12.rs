@@ -3,7 +3,7 @@
 async fn verify_typeless_checkout(renderer: &mut Renderer) -> Result<(), JsValue> {
     use ringdx::direct3d11::abi::{Interface, Process};
     let before = renderer.statistics().readbacks;
-    let mut h = mapped_guest::Guest::new(&[], 1024);
+    let mut h = mapped_guest::Guest::new(&[], 1536);
     let mut p = Process::new(Factory::new(vec![AdapterDesc::new(1113)]).map_err(js)?);
     p.bind_d3d12_device(&mut h, renderer, 0, 64).map_err(js)?;
     let dev = h.host.pointer(64).map_err(js)?;
@@ -43,7 +43,7 @@ async fn verify_typeless_checkout(renderer: &mut Renderer) -> Result<(), JsValue
     let list = create!(GraphicsCommandList12_1, 12, 0, 0, alloc, 0);
     h.host.words(160, &[3, 0, 0, 0, 0]);
     h.host
-        .words(192, &[1, 0, 0, 0, 1024, 0, 1, 0x10001, 0, 1, 0, 1, 0, 0]);
+        .words(192, &[1, 0, 0, 0, 1536, 0, 1, 0x10001, 0, 1, 0, 1, 0, 0]);
     let readback = create!(Resource12, 27, 160, 0, 192, 0x400, 0);
     macro_rules! heap {
         ($kind:expr,$visible:expr) => {{
@@ -96,10 +96,25 @@ async fn verify_typeless_checkout(renderer: &mut Renderer) -> Result<(), JsValue
     call!(dev, 38, &[192, 0, 1, 0, 448, 0, 0, 0]);
     h.host.memory[480..488].copy_from_slice(&copied.to_le_bytes());
     call!(list, 16, &[432, 0, 0, 0, 480, 0]);
+    // CopyResource to a UINT texture, then copy just its right texel
+    // back across the family and read through an sRGB footprint.
+    h.host.words(224, &[30, 1, 0, 0, 0]);
+    let integers = create!(Resource12, 27, 160, 0, 192, 0x400, 0);
+    call!(list, 17, &[integers, copied]);
+    h.host.memory[344..352].copy_from_slice(&integers.to_le_bytes());
+    transition!(0x400, 0x800);
+    h.host.memory[344..352].copy_from_slice(&copied.to_le_bytes());
+    transition!(0x800, 0x400);
+    h.host.memory[608..616].copy_from_slice(&integers.to_le_bytes());
+    h.host.words(384, &[1, 0, 0, 2, 1, 1]);
+    call!(list, 16, &[480, 0, 0, 0, 608, 384]);
+    transition!(0x400, 0x800);
+    h.host.words(448, &[1024, 0, 29]);
+    call!(list, 16, &[432, 0, 0, 0, 480, 0]);
     // A full resolve and a one-texel overwrite both select an explicit
     // sRGB member of the typeless family, even across a later RTV rebind.
     transition!(0x800, 0x1000);
-    h.host.words(228, &[4]);
+    h.host.words(224, &[27, 4, 0, 0, 1]);
     let msaa = create!(Resource12, 27, 160, 0, 192, 4, 576);
     h.host.words(288, &[29, 6, 0, 0, 0, 0]);
     call!(dev, 20, &[msaa, 288, rtv]);
@@ -136,6 +151,12 @@ async fn verify_typeless_checkout(renderer: &mut Renderer) -> Result<(), JsValue
         return Err(js(format!(
             "Typeless MSAA resolve bytes {:?}",
             &h.bytes()[512..520]
+        )));
+    }
+    if h.bytes()[1024..1032] != [17, 133, 245, 63, 17, 133, 245, 63] {
+        return Err(js(format!(
+            "Compatible texture copy bytes {:?}",
+            &h.bytes()[1024..1032]
         )));
     }
     call!(readback, 9, &[0, 0]);

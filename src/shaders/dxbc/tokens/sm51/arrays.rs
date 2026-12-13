@@ -338,6 +338,39 @@ fn indexed_buffer_feedback_preserves_status_for_each_layout() {
 }
 
 #[test]
+fn indexed_buffer_feedback_keeps_status_when_the_value_is_discarded() {
+    use crate::shaders::dxbc::ComputeShader;
+    #[rustfmt::skip]
+    let mut words = [
+        0x0005_0051, 0,
+        0x0600_00a1, 0x0030_7000, 7, 17, 145, 5,
+        0x0200_005f, 0x0002_0012,
+        0x0200_0068, 2,
+        0x0400_009b, 1, 1, 1,
+        0x0400_0036, 0x0010_0012, 0, 0x0002_000a,
+        // ld_raw_s null, r1.x, l(0), t7[r0.x + 17]
+        0x0c00_00e2, 0xd000, 0x0010_0012, 1, IMM, 0,
+        0x8620_7e46, 0x20001, 7, 17, X, 0,
+        0x0100_003e,
+    ];
+    words[1] = words.len() as u32;
+    let base = crate::test_dxbc::compute_fill_shader();
+    let bytes = Parts::parse(&base)
+        .unwrap()
+        .with_specialized_program(&base, &words)
+        .unwrap();
+    let (code, regs) = RegisterLink::default()
+        .shader(&bytes, &|_, _, _| BindingRange::Root {
+            visibility: 0,
+            table_end: Some(145),
+        })
+        .unwrap();
+    assert!(regs.buffer_array(0).unwrap().residency);
+    let shader = ComputeShader::parse_with_bindings(&code, regs.binding_model()).unwrap();
+    assert!(shader.source().contains("dx_access_unmapped"));
+}
+
+#[test]
 fn shader_size_is_independent_of_array_extent() {
     use crate::shaders::dxbc::ComputeShader;
     use crate::test_dxbc::ArrayInput::*;

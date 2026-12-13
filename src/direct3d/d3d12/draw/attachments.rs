@@ -234,14 +234,14 @@ impl CommandList {
     }
 
     pub(crate) fn set_attachments(&mut self, colors: Vec<Attachment>, depth: Option<Attachment>) {
-        self.record(self.attachment_command(colors, depth, false))
+        self.record(self.attachment_command(colors, depth, AttachmentScope::Explicit))
     }
 
     pub(super) fn attachment_command(
         &self,
         colors: Vec<Attachment>,
         depth: Option<Attachment>,
-        forbid_uavs: bool,
+        scope: AttachmentScope,
     ) -> Result<Command> {
         if self.kind() != QueueType::Direct || colors.len() > modern::COLOR_TARGET_SLOTS {
             return Err(Error::INVALID_ARGUMENT);
@@ -286,9 +286,7 @@ impl CommandList {
             }
         }
         Ok(Command::Graphics(Binding::Attachments(
-            colors,
-            depth,
-            forbid_uavs,
+            colors, depth, scope,
         )))
     }
     pub fn set_blend_factor(&mut self, factor: [f32; 4]) {

@@ -142,12 +142,23 @@ impl OutputState {
         Ok(())
     }
 
-    pub(super) fn matches(&self, colors: &[Attachment], depth: Option<&Attachment>) -> bool {
+    pub(super) fn matches(
+        &self,
+        colors: &[Attachment],
+        depth: Option<&Attachment>,
+        scope: AttachmentScope,
+    ) -> bool {
         let matches = |v: &Attachment| {
             v.image().sample_count() == self.sampling.count
                 && v.sample_pattern() == self.sampling.pattern
         };
-        colors.len() == self.formats.len()
+        // A pass packs only raster-bound surfaces into the leading PSO
+        // slots. Unused trailing RTV formats have no corresponding image.
+        let count = match scope {
+            AttachmentScope::Explicit => colors.len() == self.formats.len(),
+            AttachmentScope::Pass { .. } => colors.len() <= self.formats.len(),
+        };
+        count
             && colors.iter().zip(&self.formats).all(|(v, f)| {
                 let pixel = v
                     .buffer()

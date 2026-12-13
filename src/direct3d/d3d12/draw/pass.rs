@@ -267,7 +267,10 @@ impl CommandList {
             None
         };
         let local = plan.incoming.active() || plan.end.outgoing.active();
-        let attachments = self.attachment_command(bound, depth, flags & 1 == 0 && !local)?;
+        let scope = AttachmentScope::Pass {
+            allow_uav_writes: flags & 1 != 0 || local,
+        };
+        let attachments = self.attachment_command(bound, depth, scope)?;
         self.edges.begin(resuming, plan.incoming, plan.history)?;
         self.record(Ok(attachments));
         for action in plan.begin {

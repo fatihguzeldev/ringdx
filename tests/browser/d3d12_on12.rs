@@ -124,6 +124,9 @@ async fn record_typeless_checkout(renderer: &mut Renderer) -> Result<Checkout, J
     // A full resolve and a one-texel overwrite both select an explicit
     // sRGB member of the typeless family, even across a later RTV rebind.
     transition!(0x800, 0x1000);
+    let (_, inactive) = heap!(2, 1, 0);
+    h.host.words(288, &[28, 4, 0, 0, 0, 0]);
+    call!(dev, 20, &[copied, 288, inactive]);
     h.host.words(224, &[27, 4, 0, 0, 1]);
     let msaa = create!(Resource12, 27, 160, 0, 192, 4, 576);
     h.host.words(288, &[29, 6, 0, 0, 0, 0]);
@@ -169,7 +172,7 @@ async fn record_typeless_checkout(renderer: &mut Renderer) -> Result<Checkout, J
     h.host.words(768 + 448, &[0b0101, 3, 1]);
     h.host.words(768 + 476, &[1]);
     h.host.words(768 + 552, &[704, 0, 1]);
-    h.host.words(768 + 572, &[3, 1, 29]);
+    h.host.words(768 + 572, &[3, 2, 29, 28]);
     h.host.words(768 + 616, &[4]);
     let pipeline = create!(PipelineState12, 10, 768);
     h.host.words(160, &[2, 0, 0, 0, 0]);
@@ -201,8 +204,13 @@ async fn record_typeless_checkout(renderer: &mut Renderer) -> Result<Checkout, J
     call!(list, 21, &[1, 256]);
     call!(list, 22, &[1, 288]);
     call!(list, 44, &[0, 1, 640]);
+    // NO_ACCESS contributes no PSO slot. The second RTV receives SV_Target0
+    // through its sRGB view, and the trailing UNORM PSO slot goes unused.
+    h.host.memory[1456..1464].copy_from_slice(&inactive.to_le_bytes());
+    h.host.words(1464, &[3, 0, 0, 0, 0, 0, 3]);
     h.host.words(664, &[4, 0, 0, 0, 0, 0, 1]);
-    call!(list, 68, &[1, 656, 0, 0]);
+    h.host.memory.copy_within(656..744, 1544);
+    call!(list, 68, &[2, 1456, 0, 0]);
     call!(list, 12, &[3, 1, 0, 0]);
     call!(list, 69, &[]);
     // Each pass resolves the same samples while the source stays in RT.

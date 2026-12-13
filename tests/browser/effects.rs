@@ -302,8 +302,8 @@ impl Probe {
         // alpha channel of the brush can account for red in the output.
         let mask = factory.create_path_geometry();
         let mut path = mask.open().map_err(js)?;
-        path.begin_figure([3., 3.], true);
-        for p in [[13., 3.], [13., 7.], [9., 7.], [9., 11.], [3., 11.]] {
+        path.begin_figure([3.5, 3.], true);
+        for p in [[13., 3.], [13., 7.], [9., 7.], [9., 11.], [3.5, 11.]] {
             path.add_line(p);
         }
         path.end_figure(true);
@@ -331,7 +331,7 @@ impl Probe {
             &d2::LayerParameters {
                 bounds: [0., 0., 16., 16.],
                 mask_transform: d2::Matrix::IDENTITY,
-                mask_antialias: d2::Antialias::Aliased,
+                mask_antialias: d2::Antialias::PerPrimitive,
                 geometry: Some(mask),
                 opacity: 0.5,
                 opacity_brush: Some(ramp.clone()),
@@ -368,6 +368,11 @@ impl Probe {
             // COPY inside the group must not disturb the hole or surroundings.
             let expected = if red == 0 {
                 [0, 0, 255, 255]
+            } else if x == 4 {
+                // Half-covered left edge. The blue destination survives in
+                // the uncovered half, independent of the group's opacity.
+                let edge = red.div_ceil(2);
+                [edge, 0, 127, 127 + edge]
             } else {
                 [red, 0, 0, red]
             };

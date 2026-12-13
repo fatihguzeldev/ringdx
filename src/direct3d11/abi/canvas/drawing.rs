@@ -928,7 +928,9 @@ impl Process {
                     PrimitiveBlend::Min => 2,
                     PrimitiveBlend::Add => 3,
                     // A layer composite is not a D2D1_PRIMITIVE_BLEND value.
-                    PrimitiveBlend::DestinationIn => return Err(d2::Error::UNSUPPORTED.into()),
+                    PrimitiveBlend::DestinationIn | PrimitiveBlend::DestinationOut => {
+                        return Err(d2::Error::UNSUPPORTED.into());
+                    }
                 });
             }
             _ => return Err(NOT_IMPLEMENTED),

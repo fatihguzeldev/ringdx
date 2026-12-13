@@ -33,6 +33,7 @@ pub enum Composite {
     Add,
     Min,
     DestinationIn,
+    DestinationOut,
 }
 
 #[derive(Clone, Debug)]

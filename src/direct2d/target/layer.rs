@@ -421,3 +421,41 @@ fn gradient_opacity_uses_the_push_transform_and_only_the_active_layer() {
     );
     list.close().unwrap();
 }
+
+#[test]
+fn masked_copy_attenuates_by_coverage_independently_of_group_opacity() {
+    let (mut gpu, d, mut c) = crate::direct2d::tests::setup();
+    c.begin_draw();
+    c.push_layer_with(
+        &LayerParameters {
+            bounds: [0., 0., 10., 10.],
+            opacity: 0.25,
+            geometry: Some(
+                d.factory()
+                    .create_rectangle_geometry([2.5, 1., 5., 3.])
+                    .unwrap(),
+            ),
+            mask_transform: Matrix::IDENTITY,
+            mask_antialias: Antialias::PerPrimitive,
+            opacity_brush: None,
+        },
+        None,
+    );
+    c.clear([1.; 4]);
+    c.set_primitive_blend(PrimitiveBlend::Copy);
+    c.pop_layer();
+    c.end_draw(&mut gpu).unwrap();
+    let frame = &gpu.frames[0];
+    let [_, attenuate, add] = frame.spans.as_slice() else {
+        panic!()
+    };
+    assert_eq!(attenuate.composite, PrimitiveBlend::DestinationOut);
+    assert_eq!(add.composite, PrimitiveBlend::Add);
+    assert_eq!(attenuate.target.id(), add.target.id());
+    let mask = add.mask.as_ref().unwrap();
+    assert_eq!(attenuate.source.as_ref().unwrap().id(), mask.id());
+    mask.try_read(|raw| assert_eq!(raw[..3], [128, 255, 255]))
+        .unwrap();
+    assert_eq!(frame.quads[2].color, [1.; 4]);
+    assert_eq!(frame.quads[3].color, [0.25; 4]);
+}

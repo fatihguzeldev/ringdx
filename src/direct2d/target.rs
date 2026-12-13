@@ -394,6 +394,31 @@ impl RenderTarget {
     // Coverage lives in device pixels. A solid tint uses the ordinary
     // single-source path. Gradients keep their own coordinates and ramp.
     pub(super) fn emit_mask(&mut self, bounds: Rect, image: Image, coords: Rect, ink: &Ink) {
+        // Masked COPY = (1 - coverage) * destination + coverage * source.
+        // Reserve both draws before attenuating the destination.
+        let blend = if self.state.blend == PrimitiveBlend::Copy {
+            if self.frame.quads.len() > u32::MAX as usize - 2
+                || self.frame.quads.try_reserve(2).is_err()
+                || self.frame.spans.try_reserve(2).is_err()
+            {
+                return self.fail(Error::OUT_OF_MEMORY);
+            }
+            self.emit(
+                bounds,
+                [0.; 2],
+                Matrix::IDENTITY,
+                Ink {
+                    color: [1.; 4],
+                    source: Some(image.clone()),
+                    coords,
+                    mode: 3,
+                },
+                PrimitiveBlend::DestinationOut,
+            );
+            PrimitiveBlend::Add
+        } else {
+            self.state.blend
+        };
         let Some(ramp) = &ink.source else {
             let fill = Ink {
                 color: ink.color,
@@ -401,7 +426,7 @@ impl RenderTarget {
                 coords,
                 mode: 3,
             };
-            return self.emit(bounds, [0.; 2], Matrix::IDENTITY, fill, self.state.blend);
+            return self.emit(bounds, [0.; 2], Matrix::IDENTITY, fill, blend);
         };
         if let Some(mut quad) = self
             .projection()
@@ -409,7 +434,7 @@ impl RenderTarget {
         {
             quad.offset_radii[2..].copy_from_slice(&coords[..2]);
             quad.params[2] = (ink.mode | 64) as f32;
-            self.append_instances(&[quad], Some(ramp.clone()), Some(image), self.state.blend);
+            self.append_instances(&[quad], Some(ramp.clone()), Some(image), blend);
         }
     }
 

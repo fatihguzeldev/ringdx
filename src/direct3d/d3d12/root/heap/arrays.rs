@@ -145,54 +145,25 @@ impl Sources {
                 None,
             );
         }
-        // A direct view above keeps its page map. Gathering several sources
-        // into a dense payload would make missing tiles appear resident.
-        if array.residency
-            && self
-                .buffers
-                .iter()
-                .any(|(buffer, _)| buffer.memory().tiled_resource().is_some())
-        {
-            return Err(Error::UNSUPPORTED);
-        }
-        let mut starts = Vec::new();
-        starts
-            .try_reserve_exact(self.buffers.len())
-            .map_err(|_| Error::OUT_OF_MEMORY)?;
-        let mut bytes = 0u32;
-        for (buffer, range) in &mut self.buffers {
-            // Subword typed views can start or end inside a GPU copy word.
-            // Expand the transfer only within this resource. The original
-            // element counts still bound every indexed load and BUFINFO.
-            if stride < 4 {
-                range.start &= !3;
-                range.end = range
-                    .end
-                    .checked_next_multiple_of(4)
-                    .filter(|end| *end <= buffer.size())
-                    .ok_or(Error::UNSUPPORTED)?;
-            }
-            starts.push(bytes / stride);
-            bytes = bytes
-                .checked_add(range.end - range.start)
-                .ok_or(Error::UNSUPPORTED)?;
-        }
+        let starts = table.bind_array_sources(
+            slot,
+            self.buffers,
+            stride,
+            array.residency,
+            self.format,
+            self.mapping.unwrap_or_default(),
+        )?;
         for (row, &id) in records.chunks_exact_mut(row_size).zip(&self.indices) {
             if row[4..8] == [0; 4] {
                 continue;
             }
             let i = id as usize;
             let first = u32::from_le_bytes(row[..4].try_into().unwrap());
-            let index = first - self.buffers[i].1.start / stride + starts[i];
+            let [source, destination] = starts[i];
+            let index = first - source + destination;
             row[..4].copy_from_slice(&index.to_le_bytes());
         }
-        table.bind_array_sources(
-            slot,
-            self.buffers,
-            bytes,
-            self.format,
-            self.mapping.unwrap_or_default(),
-        )
+        Ok(())
     }
 }
 

@@ -555,6 +555,127 @@ fn large_views_pack_each_resource_once_and_snapshot_volatile_rows() {
 }
 
 #[test]
+fn indexed_buffer_status_follows_reserved_pages_after_table_capture() {
+    use crate::{
+        direct3d::d3d12::state::GroupStates,
+        graphics::tiled::{
+            TILE_BYTES as PAGE, TileCoordinate, TilePool, TileRange, TileRangeKind, TileRegion,
+        },
+        shaders::dxbc::{BindingRange, RegisterLink},
+    };
+    let device = device(&Gpu::default());
+    let shader = crate::test_dxbc::compute_large_srv_array_status(
+        crate::test_dxbc::ArrayInput::Structured,
+        129,
+    );
+    let (code, regs) = RegisterLink::default()
+        .shader(&shader, &|_, _, _| BindingRange::Root {
+            visibility: 0,
+            table_end: Some(145),
+        })
+        .unwrap();
+    let table = device
+        .compile_compute(&code, regs.binding_model())
+        .unwrap()
+        .create_table()
+        .unwrap();
+    let heap = Heap::new(false, 129, None).unwrap();
+    let make = || {
+        device
+            .create_reserved_buffer(PAGE * 2, ResourceState::COMMON, false)
+            .unwrap()
+    };
+    let mapped = make();
+    let missing = make();
+    let dense = device
+        .create_buffer(HeapType::Default, 8, ResourceState::COMMON)
+        .unwrap();
+    for (slot, buffer, first) in [
+        (0, &mapped, PAGE / 8 + 1),
+        (127, &dense, 0),
+        (128, &missing, 0),
+    ] {
+        let view = Descriptor::buffer(
+            Some(buffer),
+            Some(ComponentMapping::default()),
+            first.into(),
+            1,
+            8,
+            0,
+            false,
+        )
+        .unwrap();
+        heap.write(slot, Rc::new(view)).unwrap();
+    }
+    heap.bind_array(&table, 0, regs.buffer_array(0).unwrap(), 129)
+        .unwrap();
+    let snapshot = table.snapshot().unwrap();
+    let payload = snapshot.reads[1]
+        .as_ref()
+        .unwrap()
+        .buffer
+        .tiled_resource()
+        .unwrap();
+    let source = mapped.memory().tiled_resource().unwrap();
+    // The mapping is established after ExecuteCommandLists captured the
+    // descriptor rows, as it would be behind a queue wait.
+    let tile = source
+        .layout()
+        .region(
+            TileCoordinate {
+                x: 1,
+                ..Default::default()
+            },
+            TileRegion {
+                tiles: 1,
+                box_size: None,
+            },
+            true,
+        )
+        .unwrap();
+    let pool = TilePool::new(PAGE.into()).unwrap();
+    source
+        .update(
+            Some(&pool),
+            vec![tile],
+            &[TileRange {
+                count: 1,
+                kind: TileRangeKind::Sequential { first_tile: 0 },
+            }],
+            None,
+        )
+        .unwrap();
+    snapshot
+        .validate(
+            &mut GroupStates::default(),
+            ResourceState::NON_PIXEL_SHADER_RESOURCE,
+        )
+        .unwrap();
+    let rows = snapshot.reads[0]
+        .as_ref()
+        .unwrap()
+        .buffer
+        .cpu_contents()
+        .unwrap();
+    let first = |slot: usize| u32::from_le_bytes(rows[slot * 8..][..4].try_into().unwrap()) * 8;
+    assert_eq!([first(0), first(127), first(128)], [PAGE + 8, 0, 2 * PAGE]);
+    let page = |i| payload.accesses(i).into_iter().next().unwrap().memory;
+    assert!(page(0).is_some());
+    assert_eq!(
+        page(1).unwrap().id(),
+        source
+            .accesses(1)
+            .into_iter()
+            .next()
+            .unwrap()
+            .memory
+            .unwrap()
+            .id()
+    );
+    assert!(page(2).is_none());
+}
+
+#[test]
 fn descriptor_heap_residency_is_checked_after_the_queue_wait() {
     let mut gpu = Gpu::default();
     let device = device(&gpu);

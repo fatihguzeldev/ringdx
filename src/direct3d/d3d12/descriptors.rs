@@ -456,12 +456,16 @@ impl ShaderTable {
         if u64::from(memory.size()) > self.0.device.buffer_limit() {
             return Err(Error::UNSUPPORTED);
         }
-        let charge = self
-            .0
-            .device
-            .adapter()
-            .charge(self.0.device.process(), u64::from(memory.size()))?;
-        memory.set_charge(Some(charge));
+        // A sparse projection retains the existing source pages. Only its
+        // dense scratch pages allocate storage, charged with their pool.
+        if memory.tiled_resource().is_none() {
+            let charge = self
+                .0
+                .device
+                .adapter()
+                .charge(self.0.device.process(), u64::from(memory.size()))?;
+            memory.set_charge(Some(charge));
+        }
         let view = StorageView {
             offset: 0,
             size: memory.size(),

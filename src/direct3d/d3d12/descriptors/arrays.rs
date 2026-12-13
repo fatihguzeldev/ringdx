@@ -4,6 +4,8 @@
 use super::*;
 use crate::graphics::{Renderer, tiled::TileBufferCopy};
 
+mod sparse;
+
 pub(super) struct Gather {
     sources: Vec<Buffer>,
     copies: Vec<TileBufferCopy>,
@@ -32,6 +34,14 @@ impl Gather {
                 read,
                 copy.source_offset..copy.source_offset + copy.size,
             )?;
+            if let (Some(from), Some(to)) = (
+                copy.source.tiled_resource(),
+                copy.destination.tiled_resource(),
+            ) {
+                // Capture residency after queue waits and preceding mapping
+                // updates. No data copy can preserve a null page.
+                sparse::project(copy, from, to)?;
+            }
         }
         Ok(())
     }
@@ -46,7 +56,12 @@ impl Bindings {
             for batch in array.copies.chunk_by(|a, b| {
                 a.source.tiled_resource().is_some() == b.source.tiled_resource().is_some()
             }) {
-                if batch[0].source.tiled_resource().is_some() {
+                let tiled_payload = batch[0].destination.tiled_resource().is_some();
+                let tiled_source = batch[0].source.tiled_resource().is_some();
+                if tiled_payload && tiled_source {
+                    continue; // The payload aliases these pages directly.
+                }
+                if tiled_payload || tiled_source {
                     for copy in batch {
                         renderer.copy_modern_buffer(
                             &copy.source,
@@ -131,31 +146,63 @@ impl ShaderTable {
     pub(in crate::direct3d::d3d12) fn bind_array_sources(
         &self,
         slot: u32,
-        sources: Vec<(Buffer, Range<u32>)>,
-        size: u32,
+        mut sources: Vec<(Buffer, Range<u32>)>,
+        stride: u32,
+        residency: bool,
         format: Option<TypedFormat>,
         mapping: ComponentMapping,
-    ) -> Result<()> {
-        let payload = BufferMemory::zeroed(size);
+    ) -> Result<Vec<[u32; 2]>> {
+        let tiled = residency
+            && sources
+                .iter()
+                .any(|(buffer, _)| buffer.memory().tiled_resource().is_some());
+        let mut starts = Vec::new();
+        starts
+            .try_reserve_exact(sources.len())
+            .map_err(|_| Error::OUT_OF_MEMORY)?;
+        let mut bytes = 0u32;
+        for (source, range) in &mut sources {
+            if !self.0.device.same_device(source.device()) {
+                return Err(Error::INVALID_ARGUMENT);
+            }
+            if tiled && source.memory().tiled_resource().is_some() {
+                starts.push([range.start / stride, 0]);
+                continue;
+            }
+            // Subword typed views can start or end inside a GPU copy word.
+            // Only the transfer expands. Logical counts remain unchanged.
+            if stride < 4 {
+                range.start &= !3;
+                range.end = range
+                    .end
+                    .checked_next_multiple_of(4)
+                    .filter(|end| *end <= source.size())
+                    .ok_or(Error::UNSUPPORTED)?;
+            }
+            starts.push([range.start / stride, bytes / stride]);
+            bytes = bytes
+                .checked_add(range.end - range.start)
+                .ok_or(Error::UNSUPPORTED)?;
+        }
+        let payload = if tiled {
+            sparse::payload(&self.0.device, &sources, &mut starts, stride, bytes)?
+        } else {
+            BufferMemory::zeroed(bytes)
+        };
         let mut copies = Vec::new();
         copies
             .try_reserve_exact(sources.len())
             .map_err(|_| Error::OUT_OF_MEMORY)?;
-        let mut destination_offset = 0;
-        for (source, range) in &sources {
-            if !self.0.device.same_device(source.device()) {
-                return Err(Error::INVALID_ARGUMENT);
-            }
+        for ((source, range), [_, first]) in sources.iter().zip(&starts) {
             let size = range.end - range.start;
             copies.push(TileBufferCopy {
                 source: source.memory().clone(),
                 source_offset: source.offset(range.start, size)?,
                 destination: payload.clone(),
-                destination_offset,
+                destination_offset: first * stride,
                 size,
                 predicates: vec![],
             });
-            destination_offset += size;
         }
         self.bind_synthetic_srv(slot, payload, format, mapping)?;
         let sources = sources.into_iter().map(|(buffer, _)| buffer).collect();
@@ -168,6 +215,7 @@ impl ShaderTable {
                 views.arrays.push(gather);
                 Ok(())
             },
-        )
+        )?;
+        Ok(starts)
     }
 }

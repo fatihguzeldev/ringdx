@@ -245,7 +245,7 @@ mod tests {
     #[test]
     fn large_texture_loads_use_one_layered_view_and_one_index_buffer() {
         use crate::shaders::dxbc::{BindingRange, ComputeShader, RegisterLink, TextureDimension};
-        for end in [1_000_016, u32::MAX] {
+        for end in [145, 1_000_016, u32::MAX] {
             let mut linker = RegisterLink::default();
             let (tokens, slots) = linker
                 .shader(fixture!("large_textures.cs"), &|_, _, _| {
@@ -256,9 +256,16 @@ mod tests {
                 })
                 .unwrap();
             let shader = ComputeShader::parse(&tokens).unwrap();
+            if end == u32::MAX {
+                // Two open-ended declarations must still admit heterogeneous
+                // views up to the ordinary register limit.
+                assert_eq!(shader.textures().len(), 128);
+                assert_eq!(slots.texture_array(0), None);
+                continue;
+            }
             assert_eq!(shader.textures().len(), 1);
             assert_eq!(shader.textures()[0].dimension, TextureDimension::D2Array);
-            let count = if end == u32::MAX { u32::MAX } else { 1_000_000 };
+            let count = end - 17 + 1;
             assert_eq!(slots.texture_array(0), Some((0, count)));
             assert_eq!(slots.texture_array(1), Some((0, count)));
             assert_eq!(shader.storage_buffers().len(), 2);

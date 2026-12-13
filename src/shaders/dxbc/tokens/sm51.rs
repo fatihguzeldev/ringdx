@@ -291,7 +291,13 @@ struct Dynamic {
 }
 
 impl Dynamic {
-    fn pack_srv(&self, id: u32, low: u32, high: u32) -> bool {
+    fn pack_srv(&self, token: u32, id: u32, low: u32, high: u32) -> bool {
+        // If both the root and the shader leave the width open, the live
+        // table can still be a small set of unrelated textures. Preserve its
+        // per-view bindings. Only a known large range needs a layered view.
+        if !(arrays::is_buffer(token) || textures::is_2d(token) && high != u32::MAX) {
+            return false;
+        }
         (high == u32::MAX || high.saturating_sub(low) >= File::Srv.limit() as u32)
             && !self.native_srvs.contains(&id)
     }
@@ -444,11 +450,10 @@ fn lower_linked(
                 })?;
                 let mut high = if high == u32::MAX { end } else { high };
                 let projected = high == u32::MAX;
-                if (arrays::is_buffer(packet[0]) || textures::is_2d(packet[0]))
-                    && matches!(binding, BindingRange::Root { .. })
+                if matches!(binding, BindingRange::Root { .. })
                     && high <= end
                     && high >= low
-                    && dynamic.pack_srv(id, low, high)
+                    && dynamic.pack_srv(packet[0], id, low, high)
                 {
                     let slot = registers.0[File::Srv as usize].len() as u32;
                     if slot as usize + 2 > file.limit() {

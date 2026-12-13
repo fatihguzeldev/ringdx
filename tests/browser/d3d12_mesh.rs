@@ -30,7 +30,7 @@ async fn record_mesh_dispatch(
     const AMPLIFY: &[u8] = include_bytes!("../support/dxil/payload.as.dxil");
     const CHILD: &[u8] = include_bytes!("../support/dxil/payload.ms.dxil");
     const PARENT_BUFFERS: &[u8] = include_bytes!("../support/dxil/buffers.as.dxil");
-    const BOUNDED: &[u8] = include_bytes!("../support/dxil/payload_bounded.as.dxil");
+    const BOUNDED: &[u8] = include_bytes!("../support/dxil/payload_select.as.dxil");
     const FANOUT: &[u8] = include_bytes!("../support/dxil/fanout.as.dxil");
     const RESULT_BYTES: u32 = 18944 + 256;
     // Count one of two records. With [1,2,1] both groups see x=0.
@@ -379,7 +379,8 @@ async fn record_mesh_dispatch(
     call!(list, 26, &[1, 320]);
     call!(list, 15, &[result, 752, results, 0, 16]);
     call!(list, 25, &[bounded]);
-    // Crossing the scan's 64-parent block boundary produces 1 + 64*2 children.
+    // Cross the scan's 64-parent block boundary. Parent zero emits one
+    // child, then 21 cycles of (2, 3, 4) and one final pair.
     call!(list, 52, &[extended, 10, 0]);
     call!(list, 79, &[65, 1, 1]);
     call!(list, 53, &[extended, 10, 0]);
@@ -499,7 +500,7 @@ async fn verify_mesh_dispatch(renderer: &mut Renderer) -> Result<(), JsValue> {
         )));
     }
     let scanned: [u64; 3] = std::array::from_fn(|i| word(560 + (11 + i) * 8));
-    if scanned != [65, 387, 129] {
+    if scanned != [65, 3 * 192, 192] {
         return Err(js(format!("Amplification scan counters {scanned:?}")));
     }
     let indirect: [u64; 14] = std::array::from_fn(|i| word(360 + i * 8));

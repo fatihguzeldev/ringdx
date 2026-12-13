@@ -111,6 +111,7 @@ mod text;
 pub use layout::TextEffects;
 mod svg;
 pub(crate) use svg::pod as svg_pod;
+pub use svg::value::{Attribute as SvgAttribute, Paint as SvgPaint, PathData as SvgPathData};
 pub use svg::{SvgDocument, SvgGlyphStyle};
 mod realization;
 pub use realization::GeometryRealization;

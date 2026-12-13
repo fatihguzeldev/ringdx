@@ -156,7 +156,7 @@ impl Element {
 
 // Keep arcs as arcs so the geometry pipeline, not the markup parser, owns
 // projection and bounded flattening. Smooth controls reflect only like segments.
-fn path(sink: &mut GeometrySink, text: &str, budget: &mut usize) -> Result<()> {
+pub(super) fn path(sink: &mut GeometrySink, text: &str, budget: &mut usize) -> Result<()> {
     let mut current = [0.; 2];
     let mut start = current;
     let mut active = false;

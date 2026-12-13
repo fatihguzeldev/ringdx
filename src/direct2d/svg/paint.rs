@@ -220,14 +220,27 @@ impl Scene<'_> {
             }
             "context-stroke" => return Ok(None),
             url if url.starts_with("url(") => {
-                let Some(id) = url
-                    .strip_prefix("url(#")
-                    .and_then(|s| s.strip_suffix(')'))
-                    .and_then(|s| self.doc.find_element_by_id(s))
+                let Some((name, fallback)) =
+                    url.strip_prefix("url(#").and_then(|s| s.split_once(')'))
                 else {
                     return Ok(None);
                 };
-                self.gradient(g, id, current)?
+                if let Some(id) = self.doc.find_element_by_id(name)
+                    && matches!(
+                        self.doc.tag_name(id),
+                        Some("linearGradient" | "radialGradient")
+                    )
+                {
+                    self.gradient(g, id, current)?
+                } else {
+                    match fallback.trim() {
+                        "" | "none" => return Ok(None),
+                        color => self
+                            .doc
+                            .device
+                            .create_solid_color_brush(self.color(color, current)?),
+                    }
+                }
             }
             _ => self
                 .doc

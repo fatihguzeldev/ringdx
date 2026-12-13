@@ -9,6 +9,7 @@ mod paint;
 pub(crate) mod pod;
 mod scene;
 mod tree;
+pub(super) mod value;
 use scene::Scene;
 use std::{collections::HashMap, io::Read};
 

@@ -132,6 +132,8 @@ fn svg_style_retains_brush_identity_and_validates_all_outputs_before_publication
             h.interface(memory::pointer(&h, out).unwrap()).unwrap().id,
             id
         );
+        call!(style, 6, &[0, bits(1.), 0, 3, 0]).unwrap();
+        assert_eq!(call!(style, 7, &[]), Ok(0));
         call!(style, 4, &[0]).unwrap();
         call!(style, 5, &[out]).unwrap();
         assert_eq!(memory::pointer(&h, out).unwrap(), 0);

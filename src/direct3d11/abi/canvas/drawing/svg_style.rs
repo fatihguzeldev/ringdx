@@ -15,7 +15,8 @@ impl Process {
                 if slot == 4 {
                     style.borrow_mut().set_fill(brush.as_ref())?;
                 } else {
-                    let n = a.u32(3) as usize;
+                    // A null optional array clears the context dash pattern.
+                    let n = if a[2] == 0 { 0 } else { a.u32(3) as usize };
                     if n > d2::SvgGlyphStyle::MAX_DASHES {
                         return Err(Error::INVALID_ARGUMENT);
                     }

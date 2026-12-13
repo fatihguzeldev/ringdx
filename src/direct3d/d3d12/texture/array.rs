@@ -67,6 +67,22 @@ impl Device {
         )
     }
 
+    pub(crate) fn import_interop_images(
+        &self,
+        layout: Layout,
+        sampling: Sampling,
+        flags: u32,
+        images: &[crate::graphics::Image],
+    ) -> Result<Texture> {
+        self.allocate_texture(
+            layout,
+            sampling,
+            flags,
+            ResourceState::COMMON,
+            Allocation::Imported(images),
+        )
+    }
+
     pub(crate) fn committed_texture_with_flags(
         &self,
         layout: Layout,
@@ -192,7 +208,8 @@ impl Device {
             shape.format
         };
         let format = pixel_format(storage_format).ok_or(Error::UNSUPPORTED)?;
-        if shape.dimension == 1
+        if matches!(allocation, Allocation::Imported(images) if images.len() != shape.offset(shape.mips))
+            || shape.dimension == 1
             || sampling.count > 1 && (shape.dimension != 3 || shape.mips != 1)
             || shape.dimension == 4 && format.is_depth()
         {
@@ -227,6 +244,9 @@ impl Device {
             let [width, height, _] = shape.extent(mip);
             for z in 0..shape.depth(mip) {
                 let allocation = match allocation {
+                    Allocation::Imported(images) => {
+                        Allocation::Imported(&images[planes.len()..=planes.len()])
+                    }
                     Allocation::Reserved(memory, ..) if shape.dimension == 4 => {
                         Allocation::Reserved(memory, mip, z)
                     }

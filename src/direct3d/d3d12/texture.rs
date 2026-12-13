@@ -21,6 +21,7 @@ use std::rc::Rc;
 #[derive(Clone, Copy)]
 enum Allocation<'a> {
     Committed(u32),
+    Imported(&'a [Image]),
     Placed(&'a placement::Placement<'a>),
     Reserved(&'a crate::graphics::tiled::TileMemory, u32, u32),
 }
@@ -157,6 +158,21 @@ impl Device {
                 tracking.placement = Some(p.range.clone());
                 let (image, positions) = p.image(|| Ok((allocate()?, depth())))?;
                 (image, positions, Some(p.planes.clone()))
+            }
+            Allocation::Imported(images) => {
+                let [image] = images else {
+                    return Err(Error::INVALID_ARGUMENT);
+                };
+                if image.width() != width
+                    || image.height() != height
+                    || image.format() != format
+                    || image.sample_count() != samples
+                    || image.tiled_resource().is_some()
+                {
+                    return Err(Error::INVALID_ARGUMENT);
+                }
+                // The source allocation owns the charge, also through this image.
+                (image.clone(), depth(), None)
             }
             Allocation::Committed(flags) => {
                 let image = allocate()?;

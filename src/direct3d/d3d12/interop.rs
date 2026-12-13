@@ -1,13 +1,15 @@
 //! Resource identity and ownership shared with the translation layers.
 use super::{
     Buffer, CommandQueue, Device, Error, Fence, HeapType, QueueType, ResourceState, Result,
-    Texture,
-    state::{Class, Tracking},
-    texture::Color,
+    Texture, state::Tracking,
 };
 use crate::{
     dxgi,
-    graphics::{BlitCompletion, Image, PixelFormat, modern::BufferMemory, tiled::TileBindings},
+    graphics::{
+        BlitCompletion, Image, PixelFormat,
+        modern::{BufferMemory, Sampling, dxgi_format},
+        tiled::TileBindings,
+    },
 };
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
@@ -57,19 +59,22 @@ impl Device {
         {
             return Err(Error::UNSUPPORTED);
         }
-        Ok(Texture {
-            storage: None,
-            color: Rc::new(Color {
-                depth_positions: None,
-                sample_pattern: Default::default(),
-                device: self.owner(),
-                planes: None,
-                committed_heap_flags: 0,
-                image,
-                tracking: Tracking::new(Class::Texture { flags: 1 }, ResourceState::COMMON)?,
-            }),
-            lease: None,
-        })
+        self.import_interop_images(
+            super::texture::layout::Layout {
+                dimension: 3,
+                width: image.width(),
+                height: image.height(),
+                mips: 1,
+                layers: 1,
+                format: dxgi_format(image.format()).ok_or(Error::UNSUPPORTED)?,
+            },
+            Sampling {
+                count: image.sample_count(),
+                ..Sampling::SINGLE
+            },
+            1,
+            &[image],
+        )
     }
 }
 

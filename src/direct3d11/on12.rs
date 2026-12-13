@@ -542,7 +542,7 @@ impl Device {
             || allocation.shared.is_some()
             || allocation.desc.usage != TextureUsage::Default
             || allocation.default_cpu_access.is_some()
-            || texture.image().is_offered()
+            || allocation.levels.iter().any(|image| image.is_offered())
         {
             return Err(Error::INVALID_ARGUMENT);
         }
@@ -553,13 +553,37 @@ impl Device {
         let lease = if let Some(lease) = allocation.on12.get() {
             lease
         } else {
-            if texture.image().tiled_resource().is_some()
-                || allocation.levels.len() != 1
-                || texture.dimension() != crate::graphics::modern::TextureDimension::D2
-            {
-                return Err(Error::INVALID_ARGUMENT);
-            }
-            let native = device.import_interop_texture(texture.image().clone())?;
+            use crate::graphics::modern::{Sampling, TextureDimension, dxgi_format};
+            let desc = allocation.desc;
+            let bind = desc.bind;
+            let flags = u32::from(bind.contains(TextureBind::RENDER_TARGET))
+                | u32::from(bind.contains(TextureBind::DEPTH_STENCIL)) << 1
+                | u32::from(bind.contains(TextureBind::UNORDERED_ACCESS)) << 2
+                | u32::from(!bind.contains(TextureBind::SHADER_RESOURCE)) << 3;
+            let layout = d3d12::texture::layout::Layout {
+                dimension: match texture.dimension() {
+                    TextureDimension::D1 | TextureDimension::D1Array => 2,
+                    TextureDimension::D3 => 4,
+                    _ => 3,
+                },
+                width: desc.width,
+                height: desc.height,
+                layers: texture.array_size(),
+                mips: desc.mip_levels,
+                format: if let Some(depth) = allocation.typeless_depth {
+                    depth as u32
+                } else if let Some(family) = allocation.typeless_color {
+                    family.id
+                } else {
+                    dxgi_format(desc.format).ok_or(Error::UNSUPPORTED)?
+                },
+            };
+            let sampling = Sampling {
+                count: texture.sample_count(),
+                pattern: texture.sample_pattern(),
+            };
+            let native =
+                device.import_interop_images(layout, sampling, flags, &allocation.levels)?;
             let lease = bridge.lease(
                 Resource::Texture(native),
                 ResourceState::COMMON,

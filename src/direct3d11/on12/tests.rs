@@ -848,3 +848,52 @@ fn reserved_wrappers_pin_heap_mappings_through_gpu_retirement() {
     native.retire_completed();
     assert!(place_buffer().is_ok() && place_texture().is_ok());
 }
+
+#[test]
+fn ordinary_array_checkouts_keep_every_existing_image_and_native_permission() {
+    let backend = Backend::default();
+    let native = explicit(&backend);
+    let wrapper = Device::bind_on12(&native, &backend, &[], 0).unwrap();
+    let queue = &wrapper.direct_queues().unwrap()[0];
+    for (samples, mip_levels) in [(1, 3), (4, 1)] {
+        let desc = Texture2DDesc {
+            width: 16,
+            height: 16,
+            mip_levels,
+            format: PixelFormat::Abgr8888,
+            bind: TextureBind::RENDER_TARGET,
+            usage: TextureUsage::Default,
+        };
+        let texture = if samples == 1 {
+            wrapper.create_texture_2d_array(desc, 2, None).unwrap()
+        } else {
+            wrapper
+                .create_multisampled_texture_2d_array(desc, samples, 2)
+                .unwrap()
+        };
+        let TextureStorage::Owned(allocation) = &texture.storage else {
+            unreachable!()
+        };
+        let first = wrapper.unwrap_underlying_resource(&texture, queue).unwrap();
+        assert_eq!(first.subresource_count(), mip_levels * 2);
+        assert_eq!(first.sample_count(), samples);
+        assert_eq!(first.flags(), 1 | 8);
+        for layer in 0..2 {
+            for mip in 0..mip_levels {
+                let image = first.subresource(layer * mip_levels + mip).unwrap();
+                assert_eq!(
+                    image.interop_image().id(),
+                    allocation.subresource(mip, layer).unwrap().id()
+                );
+            }
+        }
+        wrapper.return_underlying_resource(&texture, &[]).unwrap();
+        assert!(
+            wrapper
+                .unwrap_underlying_resource(&texture, queue)
+                .unwrap()
+                .same_object(&first)
+        );
+        wrapper.return_underlying_resource(&texture, &[]).unwrap();
+    }
+}

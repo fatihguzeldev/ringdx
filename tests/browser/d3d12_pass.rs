@@ -1,16 +1,28 @@
 // Clear green, then resolve a red MSAA rectangle into its center. Reuse
 // the same descriptor slot before End to check the captured attachment.
 async fn verify_render_pass(renderer: &mut Renderer) -> Result<(), JsValue> {
+    for split in [false, true] {
+        render_pass_case(renderer, split).await?;
+    }
+    Ok(())
+}
+
+async fn render_pass_case(renderer: &mut Renderer, split: bool) -> Result<(), JsValue> {
     use ringdx::direct3d11::abi::Process;
     let before = renderer.statistics().readbacks;
     let mut h = mapped_guest::Guest::new(&[], 1024);
     let mut p = Process::new(Factory::new(vec![AdapterDesc::new(54)]).map_err(js)?);
     p.bind_d3d12_device(&mut h, renderer, 0, 64).map_err(js)?;
-    let (queue, list, result) = record_pass(renderer, &mut p, &mut h).await?;
-    h.host.memory[624..632].copy_from_slice(&list.to_le_bytes());
-    p.invoke(&mut h, renderer, queue, 10, &[1, 624])
-        .await
-        .map_err(stage("execute render pass"))?;
+    let (queue, result) = record_pass(renderer, &mut p, &mut h, split).await?;
+    p.invoke(
+        &mut h,
+        renderer,
+        queue,
+        10,
+        &[if split { 2 } else { 1 }, 624],
+    )
+    .await
+    .map_err(stage("execute render pass"))?;
     p.invoke(&mut h, renderer, result, 8, &[0, 0, 64])
         .await
         .map_err(stage("map render pass"))?;
@@ -37,7 +49,8 @@ async fn record_pass(
     renderer: &mut Renderer,
     p: &mut ringdx::direct3d11::abi::Process,
     h: &mut mapped_guest::Guest,
-) -> Result<(u64, u64, u64), JsValue> {
+    split: bool,
+) -> Result<(u64, u64), JsValue> {
     use ringdx::direct3d11::abi::Interface;
     let device = h.host.pointer(64).map_err(js)?;
     macro_rules! call {
@@ -87,7 +100,20 @@ async fn record_pass(
     h.host.memory[368..376].copy_from_slice(&dest.to_le_bytes());
     h.host.words(376, &[1, 0, 416, 0, 28, 3, 1]);
     h.host.words(416, &[0, 0, 1, 1, 0, 0, 2, 2]);
-    call!(list, 68, &[1, 320, 0, 0]);
+    h.host.memory[624..632].copy_from_slice(&list.to_le_bytes());
+    let (list, resume) = if split {
+        call!(list, 68, &[1, 320, 0, 2]);
+        call!(device, 20, &[dest, 0, rtv]);
+        call!(list, 69, &[]);
+        call!(list, 9, &[]);
+        let second = create!(GraphicsCommandList12_4, 12, 0, 0, allocator, 0);
+        h.host.memory[632..640].copy_from_slice(&second.to_le_bytes());
+        call!(device, 20, &[source, 0, rtv]);
+        (second, 4)
+    } else {
+        (list, 0)
+    };
+    call!(list, 68, &[1, 320, 0, resume]);
     call!(device, 20, &[dest, 0, rtv]);
     call!(list, 69, &[]);
     h.host.words(416, &[0; 8]);
@@ -99,5 +125,5 @@ async fn record_pass(
     h.host.memory[560..568].copy_from_slice(&dest.to_le_bytes());
     call!(list, 16, &[512, 0, 0, 0, 560, 0]);
     call!(list, 9, &[]);
-    Ok((queue, list, result))
+    Ok((queue, result))
 }

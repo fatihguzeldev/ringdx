@@ -327,7 +327,20 @@ impl Process {
                     let props = properties(host, a[0], a.u32(1))?;
                     self.canvas_output(host, a[2], Canvas::Set(set.filtered(&props)?))
                 }
-                13..=21 => self.filter_set(host, set, slot, a),
+                27 => Ok(set.source(a.u32(0) as usize).map_or(0, |s| s.kind().into())),
+                28 => Ok(set
+                    .source(a.u32(0) as usize)
+                    .map_or(0, |s| s.name().encode_utf16().count() as u64)),
+                29 => fonts::string(host, a[1], a.u32(2), set.source(a.u32(0) as usize)?.name()),
+                30 => {
+                    let explicit = axes::read(host, a[0], a.u32(1))?;
+                    let attrs = fonts::attrs(a.u32(2), a.u32(3), a.u32(4))?;
+                    let values = attrs.derived_axes(&explicit, f32::from_bits(a.u32(5)))?;
+                    let count = values.len() as u32;
+                    axes::write(host, &values, a[6], count, None)?;
+                    Ok(count.into())
+                }
+                13..=21 | 31 => self.filter_set(host, set, slot, a),
                 23 => self.canvas_output(
                     host,
                     a[1],

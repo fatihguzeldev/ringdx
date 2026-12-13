@@ -47,6 +47,11 @@ impl Process {
                 let values = axes::read(host, a[1], a.u32(2))?;
                 (a[3], set.matching_axes(props.first(), &values)?)
             }
+            31 => {
+                let family = fonts::name(host, a[0])?;
+                let values = axes::read(host, a[1], a.u32(2))?;
+                (a[4], set.matching_family(&family, &values, a.u32(3))?)
+            }
             14 => (a[0], set.first_resources()),
             15 => {
                 let len = (a.u32(1) as usize)

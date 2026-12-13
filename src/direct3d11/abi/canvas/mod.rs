@@ -199,7 +199,7 @@ impl Canvas {
             Self::Downloads(_) => I::WriteFontDownloadQueue,
             Self::Reference(_) => I::WriteFontFaceReference1,
             Self::FontResource(_) => I::WriteFontResource,
-            Self::Set(_) => I::WriteFontSet2,
+            Self::Set(_) => I::WriteFontSet4,
             Self::SetBuilder(_) => I::WriteFontSetBuilder2,
             Self::StringList(_) => I::WriteStringList,
             Self::Fallback(_) => I::WriteFontFallback1,

@@ -246,7 +246,13 @@ fn factory6_groups_by_typographic_override_and_returns_axis_aware_lists() {
         let subset = object!(list, 9, &[out]);
         assert_eq!(call!(subset, 3, &[]), Ok(1));
         let other = object!(list, 8, &[0, out]);
-        assert_eq!(call!(other, 5, &[instance]), Ok(1));
+        // The static face cannot supply the requested 600 weight. Matching
+        // produces an emboldened view while the original reference stays plain.
+        assert_eq!(call!(other, 7, &[]), Ok(1));
+        assert_eq!(call!(instance, 7, &[]), Ok(0));
+        let bold = object!(instance, 4, &[1, out]);
+        let chosen = object!(other, 3, &[out]);
+        assert_eq!(call!(chosen, 57, &[bold]), Ok(1));
         let format = object!(
             f,
             54,
@@ -263,5 +269,64 @@ fn factory6_groups_by_typographic_override_and_returns_axis_aware_lists() {
         assert_eq!(call!(format, 39, &[]), Ok(1));
         call!(format, 40, &[out, 1]).unwrap();
         assert_eq!(memory::read::<8>(&h, out).unwrap(), settings.as_flattened());
+    }
+}
+
+#[test]
+fn font_set4_preserves_host_provenance_and_excludes_explicit_axes() {
+    use crate::directwrite as dw;
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let (mut h, mut p, f) = writing(width);
+        let out = h.base + 32;
+        let mut builder = dw::FontSetBuilder::default();
+        let face = dw::FontFace::from_bytes(font_test_data::AHEM, 0).unwrap();
+        builder
+            .add_manifest_font(
+                dw::Font::new("Ahem", face).unwrap(),
+                dw::FontSource::AppPackage("Fonts📦".into()),
+            )
+            .unwrap();
+        p.refresh_system_fonts(builder.snapshot().unwrap().collection().unwrap());
+        macro_rules! call {
+            ($o:expr,$s:expr,$a:expr) => {
+                ready(p.invoke(&mut h, &mut Backend, $o, $s, $a))
+            };
+        }
+        call!(f, 55, &[0, out]).unwrap();
+        let set = memory::pointer(&h, out).unwrap();
+        assert_eq!(call!(set, 27, &[0]), Ok(3));
+        assert_eq!(call!(set, 28, &[0]), Ok(7));
+        assert_eq!(
+            call!(set, 29, &[0, out, 7]),
+            Err(dw::Error::INSUFFICIENT_BUFFER.into())
+        );
+        call!(set, 29, &[0, out, 8]).unwrap();
+        let expected = wide(&mut h, 128, "Fonts📦");
+        assert_eq!(
+            memory::read::<16>(&h, out).unwrap(),
+            memory::read::<16>(&h, expected).unwrap()
+        );
+        let family = wide(&mut h, 160, "Ahem");
+        let axis = h.store(184, [*b"wdth", 120f32.to_le_bytes()].as_flattened());
+        let values = h.base + 208;
+        assert_eq!(
+            call!(
+                set,
+                30,
+                &[axis, 1, 700, 5, 1, u64::from(16f32.to_bits()), values]
+            ),
+            Ok(4)
+        );
+        assert_eq!(memory::read::<4>(&h, values).unwrap(), *b"wght");
+        assert_eq!(
+            memory::read::<8>(&h, values + 24).unwrap(),
+            [*b"opsz", 12f32.to_le_bytes()].as_flattened()
+        );
+        call!(set, 31, &[family, values, 4, 3, out]).unwrap();
+        let selected = memory::pointer(&h, out).unwrap();
+        call!(selected, 22, &[0, out]).unwrap();
+        let reference = memory::pointer(&h, out).unwrap();
+        assert_eq!(call!(reference, 7, &[]), Ok(3));
+        assert_eq!(call!(selected, 27, &[0]), Ok(3));
     }
 }

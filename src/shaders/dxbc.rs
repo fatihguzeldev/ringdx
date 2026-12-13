@@ -23,7 +23,9 @@ pub use tessellation::{
     HULL_WORKGROUP_SIZE, HullLayout, HullPhaseKind, HullShader, TessellationDomain,
     TessellationOutput, TessellationPartitioning,
 };
-pub(crate) use tokens::sm51::{File as BindingFile, Registers, registers};
+pub(crate) use tokens::sm51::{
+    BindingRange, File as BindingFile, RegisterLink, Registers, registers,
+};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Stage {

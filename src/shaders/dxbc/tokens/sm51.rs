@@ -51,6 +51,31 @@ impl Registers {
     }
 }
 
+/// One physical UAV register namespace is shared by all linked stages.
+/// The same register in a stage-specific root range has distinct storage.
+#[derive(Default)]
+pub(crate) struct RegisterLink(BTreeMap<(u32, u32, u32), u32>);
+
+pub(crate) struct BindingRange {
+    pub visibility: u32,
+    /// Last register addressable through the same descriptor table.
+    pub table_end: Option<u32>,
+}
+
+type Lookup<'a> = dyn Fn(File, u32, u32) -> BindingRange + 'a;
+
+struct StageLink<'a> {
+    shared: &'a mut RegisterLink,
+    lookup: &'a Lookup<'a>,
+}
+
+fn standalone(_: File, _: u32, _: u32) -> BindingRange {
+    BindingRange {
+        visibility: 0,
+        table_end: Some(u32::MAX),
+    }
+}
+
 struct Range<'a> {
     file: File,
     space: u32,
@@ -77,6 +102,7 @@ impl Range<'_> {
     fn index(
         &mut self,
         registers: &mut Registers,
+        link: &mut StageLink<'_>,
         index: u32,
         at: usize,
     ) -> Result<u32, ShaderError> {
@@ -90,52 +116,80 @@ impl Range<'_> {
             return Ok(*slot);
         }
         let slots = &mut registers.0[self.file as usize];
-        if slots.len() == self.file.limit() {
+        let slot = if self.file == File::Uav {
+            let visibility = (link.lookup)(self.file, self.space, index).visibility;
+            let uavs = &mut link.shared.0;
+            let next = uavs.len() as u32;
+            *uavs.entry((self.space, index, visibility)).or_insert(next)
+        } else {
+            slots.len() as u32
+        };
+        if slot as usize >= self.file.limit() {
             return Err(ShaderError::unsupported(at, "DXBC register file capacity"));
         }
-        let slot = slots.len() as u32;
-        slots.push((index, self.space));
+        if slot as usize >= slots.len() {
+            slots.resize(slot as usize + 1, (0, 0));
+        }
+        slots[slot as usize] = (index, self.space);
         self.used.insert(index, slot);
         Ok(slot)
     }
 }
 
 pub(crate) fn registers(bytes: &[u8]) -> Result<(Cow<'_, [u8]>, Registers), ShaderError> {
-    let parts = Parts::parse(bytes)?;
-    let Some((chunk, tag)) = parts.program else {
-        return Err(ShaderError::unsupported(0, "no tokenized DXBC program"));
-    };
-    if tag == b"DXIL" {
-        let words = super::super::dxil::translate(&parts, chunk)?;
-        let (lowered, registers) = lower(&words, chunk.offset)?;
-        return Ok((
+    RegisterLink::default().shader(bytes, &standalone)
+}
+
+impl RegisterLink {
+    pub(crate) fn shader<'a>(
+        &mut self,
+        bytes: &'a [u8],
+        lookup: &Lookup<'_>,
+    ) -> Result<(Cow<'a, [u8]>, Registers), ShaderError> {
+        if bytes.is_empty() {
+            return Ok((Cow::Borrowed(bytes), Registers::default()));
+        }
+        let mut link = StageLink {
+            shared: self,
+            lookup,
+        };
+        let parts = Parts::parse(bytes)?;
+        let Some((chunk, tag)) = parts.program else {
+            return Err(ShaderError::unsupported(0, "no tokenized DXBC program"));
+        };
+        if tag == b"DXIL" {
+            let words = super::super::dxil::translate(&parts, chunk)?;
+            let (lowered, registers) = lower_linked(&words, chunk.offset, &mut link)?;
+            return Ok((
+                Cow::Owned(parts.with_specialized_program(bytes, &lowered)?),
+                registers,
+            ));
+        }
+        let version = chunk.word(0)?;
+        if version & 0xffff != 0x51 {
+            return Ok((Cow::Borrowed(bytes), Registers::default()));
+        }
+        if chunk.bytes.len() > MAX_INSTRUCTIONS * 16 * 4 || parts.class_linkage()?.is_some() {
+            return Err(ShaderError::unsupported(
+                chunk.offset,
+                "SM5.1 program size or class linkage",
+            ));
+        }
+        if chunk.word(4)? as usize != chunk.bytes.len() / 4 || !chunk.bytes.len().is_multiple_of(4)
+        {
+            return Err(ShaderError::invalid(chunk.offset, "SM5.1 program length"));
+        }
+        let words = chunk
+            .bytes
+            .chunks_exact(4)
+            .map(|b| u32::from_le_bytes(b.try_into().unwrap()))
+            .collect::<Vec<_>>();
+        let (lowered, registers) = lower_linked(&words, chunk.offset, &mut link)?;
+        Ok((
             Cow::Owned(parts.with_specialized_program(bytes, &lowered)?),
             registers,
-        ));
+        ))
     }
-    let version = chunk.word(0)?;
-    if version & 0xffff != 0x51 {
-        return Ok((Cow::Borrowed(bytes), Registers::default()));
-    }
-    if chunk.bytes.len() > MAX_INSTRUCTIONS * 16 * 4 || parts.class_linkage()?.is_some() {
-        return Err(ShaderError::unsupported(
-            chunk.offset,
-            "SM5.1 program size or class linkage",
-        ));
-    }
-    if chunk.word(4)? as usize != chunk.bytes.len() / 4 || !chunk.bytes.len().is_multiple_of(4) {
-        return Err(ShaderError::invalid(chunk.offset, "SM5.1 program length"));
-    }
-    let words = chunk
-        .bytes
-        .chunks_exact(4)
-        .map(|b| u32::from_le_bytes(b.try_into().unwrap()))
-        .collect::<Vec<_>>();
-    let (lowered, registers) = lower(&words, chunk.offset)?;
-    Ok((
-        Cow::Owned(parts.with_specialized_program(bytes, &lowered)?),
-        registers,
-    ))
 }
 
 // Reserve bounded indexed arrays contiguously before a static reference
@@ -174,7 +228,23 @@ fn dynamic_ids(words: &[u32], offset: usize) -> Result<BTreeSet<(File, u32)>, Sh
     Ok(dynamic)
 }
 
+#[cfg(test)]
 fn lower(words: &[u32], offset: usize) -> Result<(Vec<u32>, Registers), ShaderError> {
+    lower_linked(
+        words,
+        offset,
+        &mut StageLink {
+            shared: &mut RegisterLink::default(),
+            lookup: &standalone,
+        },
+    )
+}
+
+fn lower_linked(
+    words: &[u32],
+    offset: usize,
+    link: &mut StageLink<'_>,
+) -> Result<(Vec<u32>, Registers), ShaderError> {
     if words.len() < 2 || words[0] & 0xffff != 0x51 || words.len() > MAX_INSTRUCTIONS * 16 {
         return Err(ShaderError::unsupported(
             offset,
@@ -234,6 +304,16 @@ fn lower(words: &[u32], offset: usize) -> Result<(Vec<u32>, Registers), ShaderEr
                 used: BTreeMap::new(),
             };
             if dynamic.contains(&(file, id)) {
+                let end = (link.lookup)(file, space, low).table_end.ok_or_else(|| {
+                    ShaderError::invalid(at, "SM5.1 dynamic array requires one descriptor table")
+                })?;
+                let high = if high == u32::MAX { end } else { high };
+                if high > end || high < low {
+                    return Err(ShaderError::invalid(
+                        at,
+                        "SM5.1 array crosses a descriptor table",
+                    ));
+                }
                 if high == u32::MAX || high - low >= file.limit() as u32 {
                     return Err(ShaderError::unsupported(
                         at,
@@ -241,7 +321,7 @@ fn lower(words: &[u32], offset: usize) -> Result<(Vec<u32>, Registers), ShaderEr
                     ));
                 }
                 for index in low..=high {
-                    range.index(&mut registers, index, at)?;
+                    range.index(&mut registers, link, index, at)?;
                 }
             }
             ranges.push(range);
@@ -275,7 +355,7 @@ fn lower(words: &[u32], offset: usize) -> Result<(Vec<u32>, Registers), ShaderEr
                     | ((token >> 25) & 63) << 22
                     | (token & 0x8000_0000);
                 let index = match mode {
-                    0 => range.index(&mut registers, packet[first + 1], at)?,
+                    0 => range.index(&mut registers, link, packet[first + 1], at)?,
                     2 | 3 => {
                         let base = if mode == 2 { 0 } else { packet[first + 1] };
                         let first_slot = range.used[&range.low];
@@ -289,8 +369,12 @@ fn lower(words: &[u32], offset: usize) -> Result<(Vec<u32>, Registers), ShaderEr
                                 words: token_pos..index_header + 1 + relative.len(),
                                 index_header,
                                 relative,
-                                base: index,
-                                slots: (first_slot..first_slot + range.used.len() as u32).collect(),
+                                base,
+                                slots: range
+                                    .used
+                                    .iter()
+                                    .map(|(&logical, &physical)| (logical, physical))
+                                    .collect(),
                             });
                         }
                         index
@@ -337,7 +421,7 @@ fn lower(words: &[u32], offset: usize) -> Result<(Vec<u32>, Registers), ShaderEr
     for range in &mut ranges {
         // A dense declaration is only required for dynamically selected arrays.
         if range.used.is_empty() {
-            range.index(&mut registers, range.low, offset)?;
+            range.index(&mut registers, link, range.low, offset)?;
         }
         result.extend_from_slice(&body[pos..range.insert]);
         for &slot in range.used.values() {
@@ -362,6 +446,54 @@ mod tests {
         assert_eq!(slots.location(File::Uav, 0), (13, 9));
         assert_eq!(shader.constant_buffers().len(), 2);
         naga::front::wgsl::parse_str(shader.source()).unwrap();
+    }
+
+    #[test]
+    fn unbounded_shader_ranges_use_the_bound_table_and_stage_uav_namespace() {
+        let bytes = crate::test_dxbc::compute_nonuniform_uavs();
+        let parts = Parts::parse(&bytes).unwrap();
+        let mut words = parts
+            .program
+            .unwrap()
+            .0
+            .bytes
+            .chunks_exact(4)
+            .map(|b| u32::from_le_bytes(b.try_into().unwrap()))
+            .collect::<Vec<_>>();
+        words[6] = u32::MAX; // b21[], space 8
+        words[13] = u32::MAX; // u13[], space 9
+        let bytes = parts.with_specialized_program(&bytes, &words).unwrap();
+        let mut shared = RegisterLink::default();
+        for (visibility, first) in [(1, 0), (5, 2), (1, 0), (0, 4), (0, 4)] {
+            let (normalized, slots) = shared
+                .shader(&bytes, &|_, _, low| BindingRange {
+                    visibility,
+                    table_end: Some(low + 1),
+                })
+                .unwrap();
+            let shader = crate::shaders::dxbc::ComputeShader::parse(&normalized).unwrap();
+            assert_eq!(shader.constant_buffers().len(), 2);
+            assert_eq!(
+                shader
+                    .storage_buffers()
+                    .iter()
+                    .map(|b| b.slot)
+                    .collect::<Vec<_>>(),
+                [first, first + 1]
+            );
+            assert_eq!(slots.location(File::Uav, first + 1), (14, 9));
+        }
+        let bytes = crate::test_dxbc::compute_nonuniform_uavs();
+        for table_end in [None, Some(21)] {
+            assert!(
+                shared
+                    .shader(&bytes, &|_, _, _| BindingRange {
+                        visibility: 0,
+                        table_end
+                    })
+                    .is_err()
+            );
+        }
     }
 
     #[test]

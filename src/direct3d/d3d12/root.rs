@@ -53,9 +53,6 @@ pub(crate) struct Signature {
 }
 
 pub(crate) fn shader(code: &[u8]) -> Result<(Cow<'_, [u8]>, Registers)> {
-    if code.is_empty() {
-        return Ok((Cow::Borrowed(code), Registers::default()));
-    }
     Ok(dxbc::registers(code)?)
 }
 
@@ -73,6 +70,47 @@ fn word(raw: &[u8], offset: usize) -> u32 {
 }
 
 impl Signature {
+    fn region(
+        &self,
+        stage: Stage,
+        file: File,
+        space: u32,
+        register: u32,
+    ) -> Option<(usize, &Region)> {
+        self.regions.iter().enumerate().find(|(_, r)| {
+            r.file == file
+                && r.space == space
+                && (r.visibility == 0 || visibility(stage) == r.visibility)
+                && register >= r.first
+                && (r.count == u32::MAX || register - r.first < r.count)
+        })
+    }
+
+    pub(crate) fn shader<'a>(
+        &self,
+        link: &mut dxbc::RegisterLink,
+        stage: Stage,
+        code: &'a [u8],
+    ) -> Result<(Cow<'a, [u8]>, Registers)> {
+        Ok(link.shader(code, &|file, space, register| {
+            let region = self.region(stage, file, space, register).map(|(_, r)| r);
+            dxbc::BindingRange {
+                visibility: region.map_or(0, |r| r.visibility),
+                table_end: region.and_then(|r| {
+                    let parameter = self.parameters.get(r.index)?;
+                    if !matches!(parameter.kind, Kind::Table(_)) {
+                        return None;
+                    }
+                    Some(if r.count == u32::MAX {
+                        u32::MAX
+                    } else {
+                        r.first + (r.count - 1)
+                    })
+                }),
+            }
+        })?)
+    }
+
     pub(crate) fn parse(bytes: &[u8]) -> Result<Rc<Self>> {
         let part = dxbc::root_signature(bytes)?.ok_or(Error::INVALID_ARGUMENT)?;
         Self::decode(part).map(Rc::new)
@@ -113,7 +151,8 @@ pub(crate) struct Pipeline {
 
 impl Pipeline {
     pub(crate) fn new(device: &Device, root: Rc<Signature>, code: &[u8]) -> Result<Rc<Self>> {
-        let (code, registers) = shader(code)?;
+        let (code, registers) =
+            root.shader(&mut dxbc::RegisterLink::default(), Stage::Compute, code)?;
         let compute = device.compile_compute(&code)?;
         let shader = &compute.shader;
         let mut inputs = Vec::new();
@@ -238,16 +277,7 @@ impl Link<'_> {
         let (register, space) = self.registers.location(file, slot);
         let (region, r) = self
             .root
-            .regions
-            .iter()
-            .enumerate()
-            .find(|(_, r)| {
-                r.file == file
-                    && r.space == space
-                    && (r.visibility == 0 || visibility(self.stage) == r.visibility)
-                    && register >= r.first
-                    && (r.count == u32::MAX || register - r.first < r.count)
-            })
+            .region(self.stage, file, space, register)
             .ok_or(Error::INVALID_ARGUMENT)?;
         let offset = r
             .offset

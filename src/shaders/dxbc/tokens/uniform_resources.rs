@@ -28,7 +28,8 @@ pub(super) struct DynamicOperand<'a> {
     pub(super) index_header: usize,
     pub(super) relative: &'a [u32],
     pub(super) base: u32,
-    pub(super) slots: Vec<u32>,
+    /// Sorted (native register, physical slot) pairs.
+    pub(super) slots: Vec<(u32, u32)>,
 }
 
 struct Dispatch<'a> {
@@ -157,7 +158,7 @@ impl Declarations {
                     index_header,
                     relative,
                     base,
-                    slots,
+                    slots: slots.into_iter().map(|s| (s, s)).collect(),
                 });
             }
             cursor = end;
@@ -307,9 +308,13 @@ impl<'a> Dispatch<'a> {
             let mut start = 0;
             for operand in &self.operands {
                 let slot = operand.base.wrapping_add(value(operand).unwrap());
-                if operand.slots.binary_search(&slot).is_err() {
+                let Ok(i) = operand
+                    .slots
+                    .binary_search_by_key(&slot, |&(logical, _)| logical)
+                else {
                     return self.emit_zero(output);
-                }
+                };
+                let slot = operand.slots[i].1;
                 rewritten.extend_from_slice(&self.instruction[start..operand.words.start]);
                 rewritten.push(self.instruction[operand.words.start] & !0x01c0_0000);
                 rewritten.extend_from_slice(
@@ -324,7 +329,7 @@ impl<'a> Dispatch<'a> {
         };
         self.append(output, &[0x4c | ((1 + next.relative.len()) as u32) << 24])?;
         self.append(output, next.relative)?;
-        for &slot in &next.slots {
+        for &(slot, _) in &next.slots {
             let value = slot.wrapping_sub(next.base);
             self.append(output, &[0x0300_0006, 0x4001, value])?;
             selected.push((next.relative, value));

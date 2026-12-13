@@ -104,11 +104,13 @@ impl Process {
         } else {
             self.root12(h, &device, field(0))?
         };
-        let (vs, vs_bindings) = api::root::shader(&vs)?;
-        let (ps, ps_bindings) = api::root::shader(&ps)?;
-        let (gs, gs_bindings) = api::root::shader(&gs)?;
-        let (hs, hs_bindings) = api::root::shader(&hs)?;
-        let (ds, ds_bindings) = api::root::shader(&ds)?;
+        use crate::shaders::dxbc::{RegisterLink, ResourceStage};
+        let mut link = RegisterLink::default();
+        let (vs, vs_bindings) = root.shader(&mut link, ResourceStage::Vertex, &vs)?;
+        let (ps, ps_bindings) = root.shader(&mut link, ResourceStage::Pixel, &ps)?;
+        let (gs, gs_bindings) = root.shader(&mut link, ResourceStage::Geometry, &gs)?;
+        let (hs, hs_bindings) = root.shader(&mut link, ResourceStage::Hull, &hs)?;
+        let (ds, ds_bindings) = root.shader(&mut link, ResourceStage::Domain, &ds)?;
         let pso = super::super::shaders::with_stream_output(
             h,
             field(11),

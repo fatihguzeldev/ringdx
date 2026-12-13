@@ -2,7 +2,19 @@ use super::{Result, ShaderError, bitcode::Record, metadata::string};
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Copy, Debug)]
+pub(super) enum Address {
+    Array,
+    Fixed(u32),
+    Temp(u32),
+}
+
+#[derive(Clone, Copy, Debug)]
 pub(super) enum Value {
+    Shared {
+        slot: u32,
+        address: Address,
+        float: bool,
+    },
     Function {
         id: usize,
         ty: u64,
@@ -168,6 +180,8 @@ impl Value {
 
 pub(super) struct Values {
     types: Vec<(u32, u64)>,
+    // TGSM slot zero belongs to the compute wave implementation.
+    pub shared: Vec<(u64, u32)>,
     pub names: BTreeMap<usize, String>,
     pub values: Vec<Value>,
     feedback: BTreeSet<usize>,
@@ -178,6 +192,8 @@ impl Values {
         let mut names = BTreeMap::new();
         let mut values = vec![];
         let mut types = vec![];
+        let mut shared = vec![];
+        let mut arrays = BTreeMap::new();
         let mut ty = (0, 0);
         let mut version = false;
         let mut feedback = BTreeSet::new();
@@ -195,6 +211,29 @@ impl Values {
             let bad = || invalid(r.offset);
             match (r.block, r.code, r.args.as_slice()) {
                 (8, 1, [1]) if !version => version = true,
+                // Mutable external global, explicit type, address space 3.
+                (8, 7, &[ty, 14, 0, 0, 0..=3, 0]) => {
+                    let (element, words, address) = match arrays.get(&ty) {
+                        Some(&(element, len)) => (element, len, Address::Array),
+                        None => (ty, 1, Address::Fixed(0)),
+                    };
+                    let float = match types.get(usize::try_from(element).map_err(|_| bad())?) {
+                        Some((3, _)) => true,
+                        Some((7, 32)) => false,
+                        _ => {
+                            return Err(ShaderError::unsupported(
+                                r.offset,
+                                "DXIL shared element type",
+                            ));
+                        }
+                    };
+                    shared.push((ty, words));
+                    values.push(Value::Shared {
+                        slot: shared.len() as u32,
+                        address,
+                        float,
+                    });
+                }
                 (8, 8, [ty, _, external @ (0 | 1), ..]) => {
                     let body = (*external == 0).then(|| {
                         definitions += 1;
@@ -215,6 +254,11 @@ impl Values {
                 (17, 1 | 19, _) => {}
                 (17, 7, &[width @ 1..=64]) => types.push((7, width)),
                 (17, 7, _) => return Err(bad()),
+                (17, 11, &[len @ 1..=8192, element]) => {
+                    arrays.insert(types.len() as u64, (element, len as u32));
+                    types.push((11, element));
+                }
+                (17, 8, &[element, 3]) => types.push((8, element)),
                 (17, 21, [_, ret, ..]) => types.push((21, *ret)),
                 (17, _, _) => types.push((r.code, 0)),
                 (11, 1, [t]) => {
@@ -249,6 +293,37 @@ impl Values {
                     u32::try_from(*bits).map_err(|_| bad())?,
                     true,
                 )),
+                (11, 12 | 20, &[array, ptr, base, zty, zero, ity, index]) if ty.0 == 8 => {
+                    let get = |id| values.get(usize::try_from(id).ok()?).copied();
+                    let lookup = |id| types.get(usize::try_from(id).ok()?).copied();
+                    let Some(Value::Shared {
+                        slot,
+                        address: Address::Array,
+                        float,
+                    }) = get(base)
+                    else {
+                        return Err(bad());
+                    };
+                    let Some(Value::Constant(index, false)) = get(index) else {
+                        return Err(bad());
+                    };
+                    let (element, len) = arrays.get(&array).copied().ok_or_else(bad)?;
+                    if ty.1 != element
+                        || lookup(ptr) != Some((8, array))
+                        || lookup(zty) != Some((7, 32))
+                        || lookup(ity) != Some((7, 32))
+                        || !matches!(get(zero), Some(Value::Constant(0, false)))
+                        || shared[slot as usize - 1].0 != array
+                        || index >= len
+                    {
+                        return Err(bad());
+                    }
+                    values.push(Value::Shared {
+                        slot,
+                        address: Address::Fixed(index * 4),
+                        float,
+                    });
+                }
                 (11, _, _) => values.push(Value::Other),
                 // extractvalue #4 consumes the residency status from one
                 // specific SSA result. Count only value-producing records,
@@ -274,7 +349,7 @@ impl Values {
                         results += 1;
                     }
                 }
-                (12, 2 | 3 | 16 | 26 | 28 | 29, _) => results += 1,
+                (12, 2 | 3 | 16 | 20 | 26 | 28 | 29 | 38 | 43, _) => results += 1,
                 (14, 1, [id, name @ ..]) => {
                     let key = usize::try_from(*id).map_err(|_| bad())?;
                     if names.insert(key, string(name, r.offset)?).is_some() {
@@ -289,6 +364,7 @@ impl Values {
         }
         Ok(Self {
             types,
+            shared,
             names,
             values,
             feedback,

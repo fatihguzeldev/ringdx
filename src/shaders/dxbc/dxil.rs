@@ -379,6 +379,53 @@ mod tests {
     }
 
     #[test]
+    fn group_shared_memory_links_atomic_and_indexed_access() {
+        use crate::shaders::dxbc::{ComputeShader, registers};
+        let (tokens, _) = registers(fixture!("shared.cs")).unwrap();
+        let shader = ComputeShader::parse(&tokens).unwrap();
+        assert_eq!(shader.workgroup_storage_bytes(), 65 * 4);
+        assert!(shader.source().contains("atomicAdd"));
+        validate(shader.source());
+    }
+
+    #[test]
+    fn group_shared_float_array_uses_the_full_storage_budget() {
+        use crate::shaders::dxbc::{ComputeShader, registers};
+        let (tokens, _) = registers(fixture!("shared_float.cs")).unwrap();
+        let shader = ComputeShader::parse(&tokens).unwrap();
+        assert_eq!(shader.workgroup_storage_bytes(), 32768);
+        validate(shader.source());
+    }
+
+    #[test]
+    fn group_shared_rejects_incompatible_pointer_and_memory_records() {
+        use crate::shaders::dxbc::container::Parts;
+        let parts = Parts::parse(fixture!("shared.cs")).unwrap();
+        let chunk = parts.program.unwrap().0;
+        for (block, code, field, value) in [
+            (8, 7, 1, 10), // another address space
+            (8, 7, 2, 1),  // initializer
+            (17, 11, 0, u64::MAX),
+            (11, 20, 6, u64::MAX), // constant GEP index
+            (12, 43, 1, u64::MAX), // wrong array type
+            (12, 20, 1, u64::MAX), // wrong load type
+            (12, 38, 2, 11),       // unknown atomic operation
+            (12, 44, 3, 1),        // volatile
+        ] {
+            let (stage, mut records) = decode(chunk).unwrap();
+            let op = records
+                .iter_mut()
+                .find(|r| r.block == block && r.code == code)
+                .unwrap();
+            op.args[field] = value;
+            assert!(
+                lower::program(&parts, stage, &records, chunk.offset).is_err(),
+                "{block}/{code}/{field}"
+            );
+        }
+    }
+
+    #[test]
     fn lane_dependent_wave_loop_validates_with_group_wide_exit() {
         use crate::shaders::dxbc::{ComputeShader, registers};
         for (bytes, lanes) in [

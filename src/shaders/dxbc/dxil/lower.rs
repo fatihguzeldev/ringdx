@@ -7,6 +7,7 @@ mod flow;
 mod math;
 mod pixel_wave;
 mod scalar;
+mod shared;
 mod wave;
 mod wide;
 use super::{
@@ -684,6 +685,7 @@ impl Body {
         self.at = at;
         let get = |i| values.relative(i, at, &visible);
         match (r.code, r.args.as_slice()) {
+            (20 | 38 | 43 | 44, _) => self.shared_op(r, values, get),
             (2, &[lhs, rhs, op, ..]) => self.binary(op, [get(lhs)?, get(rhs)?]).map(Some),
             (3, &[src, ty, kind]) => self.cast(values, get(src)?, ty, kind).map(Some),
             (28, &[lhs, rhs, predicate, ..]) => {
@@ -819,6 +821,12 @@ fn function(
         }
     } else {
         flow::lower(&mut body, &mut values, ops, count)?;
+    }
+    if !values.shared.is_empty() && body.sig.stage != 5 {
+        return Err(invalid(at));
+    }
+    for (index, &(_, len)) in values.shared.iter().enumerate() {
+        words.extend([0x0400_009f, 0x0011_f000, index as u32 + 1, len * 4]);
     }
     if body.wave_address.is_some() {
         words.extend([0x0400_009f, 0x0011_f000, 0, body.sig.threads * 4]);

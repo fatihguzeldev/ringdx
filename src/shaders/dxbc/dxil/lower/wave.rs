@@ -32,16 +32,7 @@ impl Body {
         let other = self.scalar(41, &[source, uint(2)], false)?;
         self.instruction(166, &[0x0011_f012, 0], &[byte, value])?;
         self.code.push(0x0100_18be);
-        let dst = self.temp()?;
-        let at = self.at;
-        self.packet(165, |w| {
-            w.extend([0x0010_0012, dst]);
-            other.source(w, at)?;
-            w.extend([0x0011_f006, 0]);
-            Ok(())
-        })?;
-        self.buffer_masks.resize(dst as usize + 1, 0);
-        Ok(Self::result(dst, float))
+        self.shared_load(0, other, float)
     }
 
     fn reduce(

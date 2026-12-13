@@ -160,6 +160,71 @@ pub struct GlyphRunAnalysis {
     bounds: [i32; 4],
 }
 impl FontFace {
+    /// Match the measuring grid and the face's OpenType gasp range. Explicit
+    /// rendering and grid-fit settings override the two choices independently.
+    pub fn recommended_rendering_mode(
+        &self,
+        em: f32,
+        dpi: [f32; 2],
+        transform: [f32; 6],
+        outline_threshold: u32,
+        measuring_mode: u32,
+        params: RenderingParams,
+    ) -> Result<(u32, u32)> {
+        use read_fonts::{TableProvider, tables::gasp::GaspRangeBehavior as Gasp};
+        params.validate()?;
+        if !transform.into_iter().all(f32::is_finite)
+            || !dpi.into_iter().all(|v| v > 0. && v.is_finite())
+            || measuring_mode > 2
+            || outline_threshold > 1
+        {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        // A sideways glyph swaps the two axes. The larger projected em is
+        // invariant under that exchange and is independent of translation.
+        let [a, b, c, d, _, _] = transform;
+        let ppem = em
+            * (a * dpi[0])
+                .hypot(b * dpi[1])
+                .max((c * dpi[0]).hypot(d * dpi[1]))
+            / 96.;
+        if !ppem.is_finite() || ppem <= 0. {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        let flags = self
+            .font_ref()
+            .gasp()
+            .ok()
+            .and_then(|table| {
+                let ranges = table.gasp_ranges();
+                let index = ranges.partition_point(|r| f32::from(r.range_max_ppem()) < ppem);
+                ranges.get(index).map(|r| r.range_gasp_behavior())
+            })
+            .unwrap_or(Gasp::empty());
+        let outline = ppem >= if outline_threshold == 0 { 100. } else { 350. };
+        let mode = if params.rendering_mode != 0 {
+            params.rendering_mode
+        } else if outline {
+            6
+        } else if measuring_mode != 0 {
+            measuring_mode + 1
+        } else if ppem > 20. || flags.contains(Gasp::GASP_SYMMETRIC_SMOOTHING) {
+            5
+        } else {
+            4
+        };
+        let fit = if params.grid_fit != 0 {
+            params.grid_fit
+        } else if !outline
+            && (measuring_mode != 0
+                || flags.intersects(Gasp::GASP_GRIDFIT | Gasp::GASP_SYMMETRIC_GRIDFIT))
+        {
+            2
+        } else {
+            1
+        };
+        Ok((mode, fit))
+    }
     pub fn rasterize(&self, id: u16, em_size: f32, offset: [f32; 2]) -> Result<GlyphMask> {
         let glyph = Glyph {
             id,

@@ -196,6 +196,51 @@ pub(super) fn family_model(model: u32) -> Result<dw::FamilyModel> {
 }
 
 impl Process {
+    fn recommended_mode(
+        &self,
+        host: &mut impl Host,
+        face: &dw::FontFace,
+        slot: u32,
+        a: Arguments<'_>,
+    ) -> Result<u64> {
+        let f = |i| f32::from_bits(a.u32(i));
+        let identity = [1., 0., 0., 1., 0., 0.];
+        let (dpi, m, threshold, measuring, params, out) = if slot == 15 {
+            if a[3] == 0 {
+                memory::bytes(host, a[4], &0u32.to_le_bytes())?;
+                return Err(Error::INVALID_ARGUMENT);
+            }
+            ([96. * f(1); 2], identity, 0, a.u32(2), a[3], a[4])
+        } else {
+            let transform = if a[3] == 0 {
+                identity
+            } else {
+                floats(host, a[3])?
+            };
+            let (params, out) = if slot == 27 { (0, a[7]) } else { (a[7], a[8]) };
+            ([f(1), f(2)], transform, a.u32(5), a.u32(6), params, out)
+        };
+        let params = if params == 0 {
+            dw::RenderingParams::default()
+        } else {
+            let object = self.canvas_value(host, params, I::WriteRenderingParams)?;
+            let Canvas::Params(p) = object.as_ref() else {
+                return Err(NO_INTERFACE);
+            };
+            *p
+        };
+        let (mode, grid) =
+            face.recommended_rendering_mode(f(0), dpi, m, threshold, measuring, params)?;
+        let mode = if slot != 44 && mode == 7 { 5 } else { mode };
+        if slot >= 34 {
+            analysis::publish(
+                host,
+                [(out, &mode.to_le_bytes()), (a[9], &grid.to_le_bytes())],
+            )
+        } else {
+            memory::bytes(host, out, &mode.to_le_bytes())
+        }
+    }
     pub(super) fn font_call(
         &mut self,
         host: &mut impl Host,
@@ -410,6 +455,7 @@ impl Process {
             },
             Canvas::Face(face) => match slot {
                 3 => Ok(files::face_type(face).into()),
+                15 | 27 | 34 | 44 => self.recommended_mode(host, face, slot, a),
                 5 => Ok(face.index().into()),
                 6 => Ok(face.simulations().into()),
                 7 => Ok(face.extended_metrics().symbol.into()),

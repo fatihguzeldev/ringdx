@@ -174,3 +174,59 @@ fn factory8_selects_only_supported_paint_levels_and_keeps_older_translation_unch
         call!(e, 2, &[]).unwrap();
     }
 }
+
+#[test]
+fn recommended_modes_project_the_em_size_and_keep_grid_overrides_independent() {
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let (mut h, mut p, factory) = writing(width);
+        let out = h.base + 32;
+        let face = FontFace::from_bytes(font_test_data::NOTOSERIF_AUTOHINT_SHAPING, 0).unwrap();
+        p.output(
+            &mut h,
+            out,
+            Object::Canvas(Rc::new(super::super::super::canvas::Canvas::Face(face))),
+            Interface::WriteFontFace3,
+        )
+        .unwrap();
+        let face = memory::pointer(&h, out).unwrap();
+        macro_rules! call {
+            ($o:expr,$s:expr,$a:expr) => {
+                ready(p.invoke(&mut h, &mut Backend, $o, $s, $a))
+            };
+        }
+        let f = |v: f32| u64::from(v.to_bits());
+        let get = |h: &Guest| memory::read::<8>(h, out).unwrap();
+        let expect = |m: u32, g: u32| [m, g].map(u32::to_le_bytes);
+        let m = h.store(
+            160,
+            [0f32, 2., -2., 0., 14., 0.]
+                .map(f32::to_le_bytes)
+                .as_flattened(),
+        );
+        let query = |params| [f(30.), f(192.), f(96.), m, 1, 0, 2, params, out, out + 4];
+        call!(face, 44, &query(0)).unwrap();
+        assert_eq!(get(&h), expect(6, 1).as_flattened());
+        let mut aliased = query(0);
+        aliased[5] = 1;
+        call!(face, 34, &aliased).unwrap();
+        assert_eq!(get(&h), expect(3, 2).as_flattened());
+        aliased[9] = out;
+        assert_eq!(call!(face, 44, &aliased), Err(Error::INVALID_ARGUMENT));
+        assert_eq!(get(&h), expect(3, 2).as_flattened());
+        call!(face, 27, &[f(24.), f(96.), f(96.), 0, 0, 0, 0, out]).unwrap();
+        assert_eq!(memory::read::<4>(&h, out).unwrap(), 5u32.to_le_bytes());
+        call!(factory, 32, &[f(2.2), f(1.), f(1.), f(1.), 1, 7, 2, out]).unwrap();
+        let params = memory::pointer(&h, out).unwrap();
+        call!(face, 44, &query(params)).unwrap();
+        assert_eq!(get(&h), expect(7, 2).as_flattened());
+        call!(face, 34, &query(params)).unwrap();
+        assert_eq!(get(&h), expect(5, 2).as_flattened());
+        call!(face, 15, &[f(12.), f(1.), 1, params, out]).unwrap();
+        assert_eq!(memory::read::<4>(&h, out).unwrap(), 5u32.to_le_bytes());
+        assert_eq!(
+            call!(face, 15, &[f(12.), f(1.), 1, 0, out]),
+            Err(Error::INVALID_ARGUMENT)
+        );
+        assert_eq!(memory::read::<4>(&h, out).unwrap(), [0; 4]);
+    }
+}

@@ -45,7 +45,20 @@ pub async fn run(renderer: &mut Renderer) -> Result<(), JsValue> {
     verify_large_srvs(renderer).await?;
     verify_large_texture_srvs(renderer).await?;
     verify_dxil_handles(renderer, &device).await?;
-    verify_pixel_waves(renderer, &device).await?;
+    verify_pixel_exchange(
+        renderer,
+        &device,
+        include_bytes!("../support/dxil/wave.ps.dxil"),
+        true,
+    )
+    .await?;
+    verify_pixel_exchange(
+        renderer,
+        &device,
+        include_bytes!("../support/dxil/quad.ps.dxil"),
+        false,
+    )
+    .await?;
     verify_sampler_feedback(renderer).await?;
     verify_mesh_dispatch(renderer).await?;
     verify_typeless_checkout(renderer).await?;
@@ -742,9 +755,11 @@ async fn compute(
     Ok(std::rc::Rc::from(&bytes.0.borrow()[..]))
 }
 
-async fn verify_pixel_waves(
+async fn verify_pixel_exchange(
     renderer: &mut Renderer,
     device: &d3d12::Device,
+    shader: &[u8],
+    wave: bool,
 ) -> Result<(), JsValue> {
     use ringdx::graphics::{
         PixelFormat,
@@ -753,7 +768,7 @@ async fn verify_pixel_waves(
     };
     let pipeline = device.create_graphics_pipeline(
         &modern_shader_bytes::position_only_vertex_shader(),
-        include_bytes!("../support/dxil/wave.ps.dxil"),
+        shader,
         Assembly::Triangles,
         &[VertexAttribute {
             location: 0,
@@ -761,13 +776,13 @@ async fn verify_pixel_waves(
             format: VertexFormat::Float4,
         }],
     );
-    if !device.supports_pixel_waves() {
+    if wave && !device.supports_pixel_waves() {
         return match pipeline {
             Err(d3d12::Error::UNSUPPORTED) => Ok(()),
             _ => Err(js("D3D12 pixel wave capability mismatch")),
         };
     }
-    let pipeline = pipeline.map_err(stage("pixel wave pipeline"))?;
+    let pipeline = pipeline.map_err(stage("pixel exchange pipeline"))?;
     let before = renderer.statistics().readbacks;
     // The partial tile at the edge must count only participating fragments.
     let target = device
@@ -798,10 +813,24 @@ async fn verify_pixel_waves(
         .create_command_queue(QueueType::Direct, 0, 0)
         .map_err(js)?;
     queue.execute_command_lists(&[&list]).map_err(js)?;
-    device.submit(renderer).map_err(stage("pixel waves"))?;
+    device.submit(renderer).map_err(stage("pixel exchange"))?;
     let pixels = target.read_pixels(renderer).await.map_err(js)?;
-    if pixels != [255; 13 * 7 * 4] || renderer.statistics().readbacks != before + 1 {
-        return Err(js(format!("D3D12 pixel wave result {pixels:?}")));
+    if pixels.len() != 13 * 7 * 4 || renderer.statistics().readbacks != before + 1 {
+        return Err(js("D3D12 pixel exchange readback mismatch"));
+    }
+    for (i, pixel) in pixels.chunks_exact(4).enumerate() {
+        let expected = if wave {
+            [255; 4]
+        } else {
+            // Quad reads include helper lanes beyond the odd target edges.
+            let lane = ((i % 13) & 1) + 2 * ((i / 13) & 1);
+            [lane ^ 1, lane ^ 2, lane ^ 3, 2].map(|n| [0, 64, 128, 191][n])
+        };
+        if pixel != expected {
+            return Err(js(format!(
+                "D3D12 pixel {i} returned {pixel:?}, expected {expected:?}"
+            )));
+        }
     }
     Ok(())
 }

@@ -3,11 +3,17 @@
 //! independent of whether the surrounding text would trigger the lookup.
 use super::*;
 use read_fonts::{
-    FontData, FontRead, ReadError, TableProvider,
+    ReadError, TableProvider,
     tables::{
-        gpos::PositionSubtables as Pos,
-        gsub::SubstitutionSubtables as Sub,
-        layout::{CoverageTable, FeatureList, ScriptList},
+        gpos::{
+            CursivePos, MarkBasePos, MarkLigPos, MarkMarkPos, PairPos, PositionSubtables as Pos,
+            SinglePos,
+        },
+        gsub::{
+            AlternateSubst, LigatureSubst, MultipleSubst, ReverseChainSingleSubst, SingleSubst,
+            SubstitutionSubtables as Sub,
+        },
+        layout::{ChainedSequenceContext, CoverageTable, FeatureList, ScriptList, SequenceContext},
     },
     types::GlyphId,
 };
@@ -116,16 +122,11 @@ struct Query<'a> {
     remaining: usize,
 }
 impl Query<'_> {
-    fn coverage(&mut self, data: FontData<'_>, position: usize) -> Result<()> {
+    fn coverage(&mut self, table: CoverageTable<'_>) -> Result<()> {
         self.remaining = self
             .remaining
             .checked_sub(self.glyphs.len().max(1))
             .ok_or(Error::OUT_OF_MEMORY)?;
-        let offset = data.read_at::<u16>(position)? as usize;
-        if offset == 0 {
-            return Err(Error::FILE_FORMAT);
-        }
-        let table = CoverageTable::read(data.split_off(offset).ok_or(Error::FILE_FORMAT)?)?;
         for (hit, &id) in self.result.iter_mut().zip(self.glyphs) {
             if *hit == 0 && table.get(GlyphId::new(id.into())).is_some() {
                 *hit = 1;
@@ -133,23 +134,42 @@ impl Query<'_> {
         }
         Ok(())
     }
-    fn context(&mut self, data: FontData<'_>, chained: bool) -> Result<()> {
-        match data.read_at::<u16>(0)? {
-            1 | 2 => self.coverage(data, 2),
-            3 => {
-                // Backtrack and lookahead are conditions, not input glyphs.
-                let count = if chained {
-                    4 + 2 * data.read_at::<u16>(2)? as usize
-                } else {
-                    2
-                };
-                let start = count + if chained { 2 } else { 4 };
-                for index in 0..data.read_at::<u16>(count)? as usize {
-                    self.coverage(data, start + 2 * index)?;
-                }
-                Ok(())
-            }
-            _ => Err(Error::NOT_IMPLEMENTED),
+    fn inputs<'a>(
+        &mut self,
+        tables: impl Iterator<Item = std::result::Result<CoverageTable<'a>, ReadError>>,
+    ) -> Result<()> {
+        // Even an empty input must terminate a lookup. Otherwise repeated
+        // offsets to the same malformed table bypass the coverage work limit.
+        let mut any = false;
+        for table in tables {
+            self.coverage(table?)?;
+            any = true;
+        }
+        if !any {
+            return Err(Error::FILE_FORMAT);
+        }
+        Ok(())
+    }
+    fn context(&mut self, table: SequenceContext<'_>) -> Result<()> {
+        use SequenceContext::*;
+        match table {
+            Format1(t) => self.coverage(t.coverage()?),
+            Format2(t) => self.coverage(t.coverage()?),
+            Format3(t) => self.inputs(t.coverages().iter()),
+            Format4(t) => self.coverage(t.coverage()?),
+            Format5(t) => self.coverage(t.coverage()?),
+            Format6(t) => self.inputs(t.coverages().iter()),
+        }
+    }
+    fn chained(&mut self, table: ChainedSequenceContext<'_>) -> Result<()> {
+        use ChainedSequenceContext::*;
+        match table {
+            Format1(t) => self.coverage(t.coverage()?),
+            Format2(t) => self.coverage(t.coverage()?),
+            // Backtrack and lookahead are conditions, not input glyphs.
+            Format3(t) => self.inputs(t.input_coverages().iter()),
+            Format4(t) => self.coverage(t.coverage()?),
+            Format5(t) => self.coverage(t.coverage()?),
         }
     }
 }
@@ -198,28 +218,44 @@ impl FontFace {
             result,
             remaining: 8 * 1024 * 1024,
         };
-        // read-fonts validates and unwraps both ordinary and extension
-        // lookups. Their standard subtables share the first coverage offset.
-        macro_rules! apply{
-            ($tables:expr, $($position:expr),+) => {for subtable in $tables.iter(){
-                let data=subtable?.offset_data();
-                $(query.coverage(data,$position)?;)+
-            }};
-            ($tables:expr;context $chained:expr)=>{for subtable in $tables.iter(){
-                query.context(subtable?.offset_data(),$chained)?;
-            }};
+        // Delegate the offset width to the typed reader. Some formats use
+        // 24- or 32-bit offsets, including in extension lookups.
+        macro_rules! apply {
+            ($tables:expr, $kind:ident, $($field:ident),+) => {
+                for table in $tables.iter() {
+                    match table? {
+                        $kind::Format1(t) => { $(query.coverage(t.$field()?)?;)+ }
+                        $kind::Format2(t) => { $(query.coverage(t.$field()?)?;)+ }
+                    }
+                }
+            };
+            ($tables:expr, $kind:ident) => {
+                for table in $tables.iter() {
+                    query.coverage(match table? {
+                        $kind::Format1(t) => t.coverage()?,
+                        $kind::Format2(t) => t.coverage()?,
+                        $kind::Format3(t) => t.coverage()?,
+                        $kind::Format4(t) => t.coverage()?,
+                    })?;
+                }
+            };
+            ($tables:expr; $method:ident) => {
+                for table in $tables.iter() {
+                    query.$method(table?)?;
+                }
+            };
         }
         if let Ok(gsub) = font.gsub() {
             let list = gsub.lookup_list()?;
             for i in selection.lookups(gsub.script_list()?, gsub.feature_list()?, tag)? {
                 match list.lookups().get(i)?.subtables()? {
-                    Sub::Single(t) => apply!(t, 2),
-                    Sub::Multiple(t) => apply!(t, 2),
-                    Sub::Alternate(t) => apply!(t, 2),
-                    Sub::Ligature(t) => apply!(t, 2),
-                    Sub::Reverse(t) => apply!(t, 2),
-                    Sub::Contextual(t) => apply!(t;context false),
-                    Sub::ChainContextual(t) => apply!(t;context true),
+                    Sub::Single(t) => apply!(t, SingleSubst),
+                    Sub::Multiple(t) => apply!(t, MultipleSubst, coverage),
+                    Sub::Alternate(t) => apply!(t, AlternateSubst, coverage),
+                    Sub::Ligature(t) => apply!(t, LigatureSubst, coverage),
+                    Sub::Reverse(t) => apply!(t, ReverseChainSingleSubst, coverage),
+                    Sub::Contextual(t) => apply!(t;context),
+                    Sub::ChainContextual(t) => apply!(t;chained),
                     Sub::EmptyExtension => {}
                 }
             }
@@ -228,14 +264,14 @@ impl FontFace {
             let list = gpos.lookup_list()?;
             for i in selection.lookups(gpos.script_list()?, gpos.feature_list()?, tag)? {
                 match list.lookups().get(i)?.subtables()? {
-                    Pos::Single(t) => apply!(t, 2),
-                    Pos::Pair(t) => apply!(t, 2),
-                    Pos::Cursive(t) => apply!(t, 2),
-                    Pos::MarkToBase(t) => apply!(t, 2, 4),
-                    Pos::MarkToLig(t) => apply!(t, 2, 4),
-                    Pos::MarkToMark(t) => apply!(t, 2, 4),
-                    Pos::Contextual(t) => apply!(t;context false),
-                    Pos::ChainContextual(t) => apply!(t;context true),
+                    Pos::Single(t) => apply!(t, SinglePos),
+                    Pos::Pair(t) => apply!(t, PairPos),
+                    Pos::Cursive(t) => apply!(t, CursivePos, coverage),
+                    Pos::MarkToBase(t) => apply!(t, MarkBasePos, mark_coverage, base_coverage),
+                    Pos::MarkToLig(t) => apply!(t, MarkLigPos, mark_coverage, ligature_coverage),
+                    Pos::MarkToMark(t) => apply!(t, MarkMarkPos, mark1_coverage, mark2_coverage),
+                    Pos::Contextual(t) => apply!(t;context),
+                    Pos::ChainContextual(t) => apply!(t;chained),
                     Pos::EmptyExtension => {}
                 }
             }
@@ -260,4 +296,21 @@ fn liga_feature_uses_the_first_input_coverage_without_neighbors() {
             .unwrap(),
         [0; 3]
     );
+}
+
+#[test]
+fn wide_coverage_offsets_and_empty_contexts_cannot_skip_work_accounting() {
+    use read_fonts::{FontData, FontRead};
+    let mut query = Query {
+        glyphs: &[7, 8],
+        result: vec![0; 2],
+        remaining: 2,
+    };
+    let empty = [0, 3, 0, 0, 0, 0];
+    let read = |bytes| SequenceContext::read(FontData::new(bytes)).unwrap();
+    assert_eq!(query.context(read(&empty)), Err(Error::FILE_FORMAT));
+    let wide = [0, 6, 0, 1, 0, 0, 0, 0, 9, 0, 1, 0, 1, 0, 8];
+    query.context(read(&wide)).unwrap();
+    assert_eq!(query.result, [0, 1]);
+    assert_eq!(query.context(read(&wide)), Err(Error::OUT_OF_MEMORY));
 }

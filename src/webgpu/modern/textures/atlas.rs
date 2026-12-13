@@ -762,15 +762,16 @@ impl<'a> Plan<'a> {
             let slot = 2 * binding.binding() as usize;
             let samples = first.sample_count();
             rows[slot] = [first_row as u32, first.width(), first.height(), depth];
-            let alpha =
-                if view.aspect != TextureAspect::Color || super::missing_alpha(first.format()) {
-                    match binding.component {
-                        TextureComponent::Float => 1.0f32.to_bits(),
-                        TextureComponent::Uint | TextureComponent::Sint => 1,
-                    }
-                } else {
-                    0
-                };
+            let alpha = if view.aspect != TextureAspect::Color
+                || super::missing_alpha(first.format().sampling_format(binding.indexed))
+            {
+                match binding.component {
+                    TextureComponent::Float => 1.0f32.to_bits(),
+                    TextureComponent::Uint | TextureComponent::Sint => 1,
+                }
+            } else {
+                0
+            };
             rows[slot + 1] = [mips, samples, alpha, 0];
             if layer_mips.is_some() || mixed_layers(binding, view, Image::bounds) {
                 // Only mixed tables need per-layer headers. Share all plane

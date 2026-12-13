@@ -117,6 +117,7 @@ impl Samplers {
                     program.sample_pairs.push(SamplePair {
                         stage,
                         texture_slot: texture as u32,
+                        indexed_texture: program.indexed_textures & (1u128 << texture) != 0,
                         sampler_slot: first + slot,
                         comparison: entries.declared[slot as usize].unwrap(),
                         gather: entries.gathers[texture] & bit != 0,

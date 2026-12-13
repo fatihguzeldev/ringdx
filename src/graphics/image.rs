@@ -183,16 +183,19 @@ impl PixelFormat {
         )
     }
 
-    /// Indexed layers can decode their own channel order and transfer curve.
-    /// The scalar type, missing-channel defaults and border range stay shared.
+    /// Indexed UNORM8 views supply missing channels through each selector.
+    /// Keep all four channels available in the shared sampler border and
+    /// load defaults, regardless of which view happens to be first.
+    pub(crate) fn sampling_format(self, indexed: bool) -> Self {
+        if indexed && self.rgba8_target() {
+            Self::Abgr8888
+        } else {
+            self
+        }
+    }
+
     pub(crate) fn shares_indexed_sampling(self, other: Self) -> bool {
-        let rgba = |format| {
-            matches!(
-                format,
-                Self::Argb8888 | Self::Abgr8888 | Self::Argb8888Srgb | Self::Abgr8888Srgb
-            )
-        };
-        self == other || rgba(self) && rgba(other)
+        self.sampling_format(true) == other.sampling_format(true)
     }
 
     pub const fn is_bump(self) -> bool {

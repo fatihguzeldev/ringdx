@@ -21,6 +21,7 @@ impl Renderer for Gpu {
     ) -> crate::graphics::modern::TextureSupport {
         crate::graphics::modern::TextureSupport {
             texture_1d: format == PixelFormat::Abgr8888,
+            texture_2d: format.rgba8_target(),
             mip: format == PixelFormat::Abgr8888,
             sample_count_four: format == PixelFormat::Abgr8888,
             ..Default::default()
@@ -799,6 +800,61 @@ fn indexed_texture_shapes_preserve_sample_indices_faces_and_view_types() {
                 image.subresource(layer).unwrap().color.image.id()
             );
         }
+    }
+}
+
+#[test]
+fn indexed_unorm_defaults_precede_descriptor_component_mapping() {
+    use super::super::{Pipeline, Program};
+    use PixelFormat::*;
+    let device = device(&Gpu::default());
+    let pipeline = Pipeline::new(
+        &device,
+        sampled_root(1_000_000, 2048),
+        include_bytes!("../../../../../tests/support/dxil/sampled_textures.cs.dxil"),
+    )
+    .unwrap();
+    let Program::Compute(compute) = &pipeline.program else {
+        panic!()
+    };
+    let table = compute.create_table().unwrap();
+    let heap = Heap::new(false, 5, None).unwrap();
+    let formats = [R8Unorm, Rg8Unorm, Xrgb8888Srgb, A8Unorm, Abgr8888];
+    let images = formats.map(|format| {
+        device
+            .create_texture_2d([1, 1], format, 1, 0, ResourceState::COMMON)
+            .unwrap()
+    });
+    for (slot, image) in images.iter().enumerate() {
+        let mut range = image.full_range();
+        // A, R, B, G includes every component in noncanonical order.
+        range.components = ComponentMapping::new(0x1283).unwrap();
+        heap.write(
+            slot as u32,
+            Rc::new(Descriptor::texture_view(image, false, range).unwrap()),
+        )
+        .unwrap();
+    }
+    heap.bind_texture_array(&table, 0, 0, 5, TextureDimension::D2)
+        .unwrap();
+    let bound = ShaderTable::snapshot(&table).unwrap();
+    let data = bound.reads[0]
+        .as_ref()
+        .unwrap()
+        .buffer
+        .cpu_contents()
+        .unwrap();
+    let expected = [
+        [5, 0, 4, 4],
+        [5, 0, 4, 1],
+        [5, 0, 2, 1],
+        [3, 4, 4, 4],
+        [3, 0, 2, 1],
+    ];
+    assert_eq!(data.len(), expected.len() * 4);
+    for (word, routes) in data.chunks_exact(4).zip(expected) {
+        let mapping = (u32::from_le_bytes(word.try_into().unwrap()) >> 16) ^ 0x1688;
+        assert_eq!([0, 3, 6, 9].map(|shift| (mapping >> shift) & 7), routes);
     }
 }
 

@@ -235,7 +235,9 @@ impl SamplerSettings {
                         .textures
                         .get(pair.texture_slot as usize)
                         .and_then(Option::as_ref);
-                    let image = view.and_then(|view| view.levels.first());
+                    let format = view
+                        .and_then(|view| view.levels.first())
+                        .map(|image| image.format().sampling_format(pair.indexed_texture));
                     let bit = native_bit(pair.sampler_slot);
                     let state = bindings
                         .samplers
@@ -249,9 +251,9 @@ impl SamplerSettings {
                                 [d.u, d.v, d.w].contains(&AddressMode::Border)
                             });
                     let color = if border {
-                        image.map_or([0; 4], |image| {
+                        format.map_or([0; 4], |format| {
                             let input = state.map_or([0.; 4], SamplerBinding::border_color);
-                            border::color(image.format(), input).map(f32::to_bits)
+                            border::color(format, input).map(f32::to_bits)
                         })
                     } else {
                         [0; 4]
@@ -259,12 +261,12 @@ impl SamplerSettings {
                     SamplerTexture {
                         texture: pair.texture_binding(),
                         sampler: SamplerUse::binding_for(pair.stage, pair.sampler_slot),
-                        bound: image.is_some(),
+                        bound: format.is_some(),
                         indexed_format: if indexed_slots.checked_shr(pair.sampler_slot).unwrap_or(0)
                             & 1
                             != 0
                         {
-                            image.map(Image::format)
+                            format
                         } else {
                             None
                         },
@@ -1747,7 +1749,10 @@ impl Renderer {
                             << (16 * (view_slot % 2));
                 }
                 load_defaults[stage + TEXTURE_PRESENT_OFFSET][slot / 32] |= 1 << (slot % 32);
-                if loads && (view.aspect != TextureAspect::Color || missing_alpha(format)) {
+                if loads
+                    && (view.aspect != TextureAspect::Color
+                        || missing_alpha(format.sampling_format(binding.indexed)))
+                {
                     load_defaults[stage][slot / 32] |= 1 << (slot % 32);
                 }
                 if loads

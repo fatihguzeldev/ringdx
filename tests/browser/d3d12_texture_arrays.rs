@@ -132,9 +132,13 @@ async fn verify_large_texture_srvs(renderer: &mut Renderer) -> Result<(), JsValu
     h.host.words(560, &[28, 4, 0x1688, 0, 0, 1, 0, 0, 0]);
     call!(dev, 13, &[0, 744, 60]);
     let tiled = h.host.memory[756] != 0; // D3D12_OPTIONS.TiledResourcesTier
-    let mut late = [0; 2];
+    let mut late = [0; 3];
     for i in 0..130u32 {
-        if i == 128 {
+        if i == 0 {
+            h.host.words(448, &[61]); // R8 UNORM
+        } else if i == 1 {
+            h.host.words(448, &[28]);
+        } else if i == 128 {
             h.host.words(448, &[27]); // RGBA8 typeless
             h.host.words(640, &[28, 4, 0, 0, 0, 0]);
         } else if i == 129 {
@@ -175,7 +179,9 @@ async fn verify_large_texture_srvs(renderer: &mut Renderer) -> Result<(), JsValu
         h.host.memory[520..528].copy_from_slice(&image.to_le_bytes());
         h.host.words(528, &[u32::MAX, 4, 0xc0]);
         call!(list, 26, &[1, 512]);
-        if i < 128 {
+        if i == 0 {
+            late[2] = image;
+        } else if i < 128 {
             call!(dev, 18, &[image, 560, cpu + step * u64::from(i)]);
         } else {
             late[(i - 128) as usize] = image;
@@ -343,12 +349,15 @@ async fn verify_large_texture_srvs(renderer: &mut Renderer) -> Result<(), JsValu
     h.host.words(568, &[0x1681]);
     call!(dev, 18, &[late[0], 560, cpu + step * 128]);
     h.host.words(568, &[0x1688]);
-    // Index 0 selects the same image as 128 with a clamp above its last mip.
+    call!(dev, 18, &[late[0], 560, cpu + step * 8]);
+    // R8's missing alpha maps to green, even on a clamped-out sample.
+    h.host.words(560, &[61, 4, 0x1698]);
     h.host.words(588, &[1f32.to_bits()]);
-    call!(dev, 18, &[late[0], 560, cpu]);
+    call!(dev, 18, &[late[2], 560, cpu]);
     h.host.words(588, &[0]);
+    h.host.words(560, &[28, 4, 0x1688]);
     call!(dev, 18, &[0, 560, end - step]);
-    // Index 9 decodes the same bytes as 0 and 128 through an sRGB SRV.
+    // Index 9 decodes the same bytes as 8 and 128 through an sRGB SRV.
     h.host.words(560, &[29]);
     call!(dev, 18, &[late[0], 560, cpu + step * 9]);
     h.host.words(560, &[87]);
@@ -361,6 +370,7 @@ async fn verify_large_texture_srvs(renderer: &mut Renderer) -> Result<(), JsValu
     call!(dev, 22, &[672, sampler_cpu + stride * 2046]);
     let mut biased = state(4, 0.75);
     biased[4] = 0.25f32.to_bits();
+    biased[8] = 0.5f32.to_bits();
     h.host.words(672, &biased);
     call!(dev, 22, &[672, sampler_cpu + stride * 2047]);
     h.host.memory[608..616].copy_from_slice(&list.to_le_bytes());
@@ -417,12 +427,14 @@ async fn verify_large_texture_srvs(renderer: &mut Renderer) -> Result<(), JsValu
         }
     }
     // Gather uses the top mip even with sampler 2046. Wrap reads 0.75, the
-    // selected red border contributes zero green. The last lane reads the
-    // 0.25 unclamped LOD bias from sampler 2047, even with one mip level.
+    // last lane reads sampler 2047's green border and 0.25 unclamped LOD bias.
+    // The first descriptor is R8 and must not suppress that green channel.
     for (i, pixel) in h.bytes()[120..144].chunks_exact(4).enumerate() {
         let green = match i {
-            4 => 191,
+            0 => 255,
             2 => 129, // The green gather sees the original red channel.
+            4 => 191,
+            5 => 128,
             _ => 0,
         };
         let lod = match i {

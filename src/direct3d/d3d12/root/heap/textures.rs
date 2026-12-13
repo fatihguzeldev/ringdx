@@ -4,6 +4,27 @@ use super::*;
 use crate::graphics::modern::BufferMemory;
 use std::collections::HashMap;
 
+// Fold missing channels into the existing selector. Constants 4 and 5
+// mean 0 and 1, including on border taps and out-of-range loads.
+fn indexed_mapping(format: PixelFormat, mapping: ComponentMapping) -> u16 {
+    let channels = match format {
+        PixelFormat::R8Unorm => 0b0001,
+        PixelFormat::Rg8Unorm => 0b0011,
+        PixelFormat::Xrgb8888 | PixelFormat::Xrgb8888Srgb => 0b0111,
+        PixelFormat::A8Unorm => 0b1000,
+        _ => return mapping.bits(),
+    };
+    let mut bits = mapping.bits();
+    for shift in [0, 3, 6, 9] {
+        let channel = (bits >> shift) & 7;
+        if channel < 4 && channels & (1 << channel) == 0 {
+            let constant = 4 + u16::from(channel == 3);
+            bits = (bits & !(7 << shift)) | (constant << shift);
+        }
+    }
+    bits
+}
+
 impl Heap {
     pub(super) fn bind_texture_array(
         &self,
@@ -77,7 +98,8 @@ impl Heap {
                     }
                     maximum_clamp = maximum_clamp.max(clamp);
                     let mapping = std::mem::take(&mut range.components);
-                    let routes = mapping.bits() ^ ComponentMapping::default().bits();
+                    let routes =
+                        indexed_mapping(range.format, mapping) ^ ComponentMapping::default().bits();
                     let key = (
                         Rc::as_ptr(&texture.color),
                         range.mip,

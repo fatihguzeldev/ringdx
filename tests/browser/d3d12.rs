@@ -21,6 +21,7 @@ include!("d3d12_ordered.rs");
 include!("d3d12_buffer_target.rs");
 include!("d3d12_positions.rs");
 include!("d3d12_depth.rs");
+include!("d3d12_pass.rs");
 include!("d3d12_planes.rs");
 include!("d3d12_resolve.rs");
 include!("d3d12_tiled.rs");
@@ -60,6 +61,7 @@ pub async fn run(renderer: &mut Renderer) -> Result<(), JsValue> {
     verify_buffer_target(renderer, &device).await?;
     verify_sample_positions(renderer, &device).await?;
     verify_depth_positions(renderer).await?;
+    verify_render_pass(renderer).await?;
     verify_depth_planes(renderer).await?;
     verify_region_resolves(renderer, &device).await?;
     verify_tiles(renderer, &device)

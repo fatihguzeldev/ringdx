@@ -11,6 +11,8 @@ use std::fmt::Write;
 #[cfg(target_arch = "wasm32")]
 mod captured_interpolation;
 mod compute;
+#[cfg(any(test, target_arch = "wasm32"))]
+pub(crate) use compute::mesh::ResidentMesh;
 mod pixel_wave;
 #[cfg(any(test, target_arch = "wasm32"))]
 pub(super) use compute::specialize_software_uav_arena;

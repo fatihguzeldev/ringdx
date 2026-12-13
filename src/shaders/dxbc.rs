@@ -10,6 +10,8 @@ mod tessellation;
 mod tokens;
 mod wave;
 mod wgsl;
+#[cfg(any(test, target_arch = "wasm32"))]
+pub(crate) use wgsl::ResidentMesh;
 
 pub(crate) use checksum::root_container;
 pub(crate) use container::{MAX_CONTAINER_BYTES, root_signature};
@@ -403,7 +405,7 @@ pub struct ComputeShader {
     storage_suffix: usize,
     #[cfg(target_arch = "wasm32")]
     compute_entry: Option<std::ops::Range<usize>>,
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(any(test, target_arch = "wasm32"))]
     variant_program: Option<Box<Shader>>,
     storage_textures: Vec<StorageTextureUse>,
     workgroup_size: [u32; 3],
@@ -576,7 +578,7 @@ impl ComputeShader {
             storage_suffix,
             #[cfg(target_arch = "wasm32")]
             compute_entry: _compute_entry,
-            #[cfg(target_arch = "wasm32")]
+            #[cfg(any(test, target_arch = "wasm32"))]
             variant_program: ((shader.program.workgroup_size != Some([1; 3])
                 && shader
                     .program
@@ -1302,7 +1304,7 @@ impl Shader {
                 storage_suffix: 0,
                 #[cfg(target_arch = "wasm32")]
                 compute_entry: None,
-                #[cfg(target_arch = "wasm32")]
+                #[cfg(any(test, target_arch = "wasm32"))]
                 variant_program: None,
                 storage_textures: Vec::new(),
             },

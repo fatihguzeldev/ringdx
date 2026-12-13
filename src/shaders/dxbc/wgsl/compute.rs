@@ -13,6 +13,8 @@ use std::fmt::Write;
 
 mod atomic;
 mod fence_schedule;
+#[cfg(any(test, target_arch = "wasm32"))]
+pub(super) mod mesh;
 mod packed;
 pub(super) use atomic::evaluate as evaluate_atomic;
 

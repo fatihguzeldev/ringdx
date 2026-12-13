@@ -975,57 +975,7 @@ impl Process {
                 };
                 ctx.draw_bitmap(bitmap, dst, source, f(2), interpolation(a.u32(3))?)
             }
-            27 | 28 => {
-                let (origin, layout, brush, flags, source) = if slot == 28 {
-                    let object = self.canvas_value(host, a[1], I::WriteTextLayout)?;
-                    let Canvas::Layout(layout, _) = object.as_ref() else {
-                        return Err(Error::INVALID_ARGUMENT);
-                    };
-                    (
-                        point(a[0]),
-                        layout.borrow().clone(),
-                        self.brush(host, a[2])?,
-                        a.u32(3),
-                        object.clone(),
-                    )
-                } else {
-                    let text = layout::utf16(host, a[0], a.u32(1))?;
-                    let source = self.canvas_value(host, a[2], I::WriteTextFormat)?;
-                    let format = source.format()?;
-                    let [l, t, r, b] = floats(host, a[3])?;
-                    let factory = self
-                        .canvas
-                        .fonts
-                        .create_factory(dw::FactoryType::Shared, &dw::FACTORY_IID)?;
-                    let layout = factory.text_layout(&text, &format, r - l, b - t)?;
-                    (
-                        [l, t],
-                        Rc::new(layout),
-                        self.brush(host, a[4])?,
-                        a.u32(5),
-                        source,
-                    )
-                };
-                if flags & 2 != 0 {
-                    let [x, y] = origin;
-                    let [w, h] = layout.bounds();
-                    ctx.push_axis_aligned_clip([x, y, x + w, y + h], Antialias::Aliased);
-                }
-                ctx.draw_text_layout_with(
-                    origin,
-                    &layout,
-                    &brush,
-                    &mut layout::Paint {
-                        process: self,
-                        objects: &source.objects().borrow(),
-                        default: &brush,
-                        palette: (flags & 4 != 0).then_some(0),
-                    },
-                );
-                if flags & 2 != 0 {
-                    ctx.pop_axis_aligned_clip()
-                }
-            }
+            27 | 28 | 109 | 110 => return self.draw_text(host, ctx, slot, a),
             29 | 82 => {
                 let brush = if slot == 29 { 2 } else { 3 };
                 if a.u32(brush + 1) > 2 {

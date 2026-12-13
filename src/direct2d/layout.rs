@@ -9,6 +9,16 @@ pub trait TextEffects {
         None
     }
 
+    fn svg_glyph_style(&self) -> Option<&SvgGlyphStyle> {
+        None
+    }
+    fn snap_baseline(&self) -> bool {
+        true
+    }
+    fn snap_color_bitmaps(&self) -> bool {
+        true
+    }
+
     fn brush(&mut self, _effect: u64) -> Option<Brush> {
         None
     }
@@ -53,6 +63,9 @@ impl<T: TextEffects> Painter<'_, T> {
 
 impl<T: TextEffects> TextRenderer for Painter<'_, T> {
     fn pixels_per_dip(&mut self) -> dw::Result<Option<f32>> {
+        if !self.effects.snap_baseline() {
+            return Ok(None);
+        }
         let [_, xy, yx, yy, _, ty] = self.target.transform().0;
         Ok((xy == 0. && yx == 0. && ty == ty.round() && yy > 0.).then_some(yy))
     }
@@ -80,8 +93,14 @@ impl<T: TextEffects> TextRenderer for Painter<'_, T> {
             );
         }
         if let Some(palette) = self.effects.palette() {
-            self.target
-                .draw_color_glyph_run(origin, run, &brush, palette);
+            self.target.draw_styled_color_glyph_run(
+                origin,
+                run,
+                &brush,
+                palette,
+                self.effects.svg_glyph_style(),
+                self.effects.snap_color_bitmaps(),
+            );
         } else {
             self.target.draw_glyph_run(origin, run, &brush);
         }

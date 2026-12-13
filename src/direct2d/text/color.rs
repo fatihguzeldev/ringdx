@@ -152,16 +152,39 @@ impl RenderTarget {
         brush: &Brush,
         palette: u32,
     ) {
-        if self
-            .capture(|| Command::ColorGlyphs(origin, Rc::new(run.clone()), brush.clone(), palette))
-            || !self.active()
+        self.draw_styled_color_glyph_run(origin, run, brush, palette, None, true);
+    }
+    pub(in crate::direct2d) fn draw_styled_color_glyph_run(
+        &mut self,
+        origin: Point,
+        run: &GlyphRun,
+        brush: &Brush,
+        palette: u32,
+        style: Option<&SvgGlyphStyle>,
+        snap: bool,
+    ) {
+        if self.capture(|| {
+            let run = Rc::new(run.clone());
+            if style.is_none() && snap {
+                Command::ColorGlyphs(origin, run, brush.clone(), palette)
+            } else {
+                Command::StyledColorGlyphs(
+                    origin,
+                    run,
+                    brush.clone(),
+                    palette,
+                    style.cloned(),
+                    snap,
+                )
+            }
+        }) || !self.active()
         {
             return;
         }
         if !run.face.is_color_font() {
             return self.draw_glyph_run(origin, run, brush);
         }
-        if let Err(e) = self.color_glyphs(origin, run, brush, palette) {
+        if let Err(e) = self.color_glyphs(origin, run, brush, palette, style, snap) {
             self.fail(e);
         }
     }
@@ -171,8 +194,17 @@ impl RenderTarget {
         run: &GlyphRun,
         brush: &Brush,
         palette: u32,
+        style: Option<&SvgGlyphStyle>,
+        snap: bool,
     ) -> Result<()> {
         brush.ink(self.device())?;
+        let mut context = style.cloned();
+        if let Some(context) = &mut context {
+            self.device().validate(context.device())?;
+            if context.fill().is_none() {
+                context.set_fill(Some(brush))?;
+            }
+        }
         let face = &run.face;
         let entries = if face.palette_count() == 0 {
             &[][..]
@@ -220,16 +252,32 @@ impl RenderTarget {
                 }
             } else if paint.is_none()
                 && face.glyph_image_formats() & Format::Svg as u32 != 0
-                && let Some((commands, transform)) =
+                && let Some((commands, transform)) = (if let Some(style) = &context {
+                    self.styled_svg_glyph_image(face, glyph.id, run.em_size, local, style, palette)?
+                } else {
                     self.svg_glyph_image(face, glyph.id, run.em_size, local, brush, palette)?
+                })
             {
-                self.svg_glyph(&commands, transform, brush.opacity());
+                self.svg_glyph(
+                    &commands,
+                    transform,
+                    if context.is_some() {
+                        1.
+                    } else {
+                        brush.opacity()
+                    },
+                );
             } else if let Some(strike) = {
                 let mut strikes = self.strikes.borrow_mut();
                 strikes.glyph(face, glyph.id, ppem, self.device(), None, paint)?
             } {
                 let matrix = strike.transform(run.em_size, local.then(matrix));
-                self.emit_strike(&strike.bitmap, matrix, brush.opacity());
+                self.emit_strike(
+                    &strike.bitmap,
+                    matrix,
+                    brush.opacity(),
+                    snap && paint.is_none(),
+                );
             } else {
                 self.draw_glyph_run([x, y], &single, brush);
             }

@@ -1,29 +1,6 @@
 use super::*;
 use crate::directwrite as dw;
 
-// Keep the new IIDs private while the remaining SVG entry points are in progress.
-fn drawing(
-    h: &mut Guest,
-    p: &mut Process,
-    gpu: &mut OverlayBackend,
-    address: u64,
-    slot: u32,
-    args: &[u64],
-) -> Result<u64> {
-    let reference = h.interface(address)?;
-    let Object::Canvas(value) = p.object(reference)?.clone() else {
-        panic!()
-    };
-    let interface = if reference.interface().derives(Interface::D2dDevice) {
-        Interface::D2dDevice4
-    } else {
-        Interface::D2dDeviceContext4
-    };
-    let args = memory::Arguments::new(args);
-    args.count(interface.signature(slot).unwrap().args as usize - 1)?;
-    p.drawing_call(h, gpu, &value, slot, args)
-}
-
 #[test]
 fn glyph_image_and_world_transform_publish_together_and_survive_eviction() {
     for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
@@ -65,27 +42,19 @@ fn glyph_image_and_world_transform_publish_together_and_survive_eviction() {
                 ready(p.invoke(&mut h, &mut gpu, $o, $s, $a))
             };
         }
-        macro_rules! modern {
-            ($o:expr,$s:expr,$a:expr) => {
-                drawing(&mut h, &mut p, &mut gpu, $o, $s, $a)
-            };
-        }
         call!(ctx, 73, &[out]).unwrap();
         let device = memory::pointer(&h, out).unwrap();
-        modern!(device, 17, &[1u64 << 34]).unwrap();
-        assert_eq!(modern!(device, 18, &[]), Ok(1u64 << 34));
+        call!(device, 17, &[1u64 << 34]).unwrap();
+        assert_eq!(call!(device, 18, &[]), Ok(1u64 << 34));
         let get = |fmt, output| [fmt, point, face, em, 7, 0, world, dpi, dpi, matrix, output];
-        assert!(modern!(ctx, 113, &get(16, matrix + 4)).is_err());
+        assert!(call!(ctx, 113, &get(16, matrix + 4)).is_err());
+        assert_eq!(call!(ctx, 113, &get(48, out)), Err(Error::INVALID_ARGUMENT));
         assert_eq!(
-            modern!(ctx, 113, &get(48, out)),
-            Err(Error::INVALID_ARGUMENT)
-        );
-        assert_eq!(
-            modern!(ctx, 113, &get(32, out)),
+            call!(ctx, 113, &get(32, out)),
             Err(dw::Error::NO_COLOR.into())
         );
         assert_eq!(memory::read::<24>(&h, matrix).unwrap(), [0; 24]);
-        modern!(ctx, 113, &get(16, out)).unwrap();
+        call!(ctx, 113, &get(16, out)).unwrap();
         let image = memory::pointer(&h, out).unwrap();
         assert_eq!(h.interface(image).unwrap().interface(), Interface::D2dImage);
         assert_eq!(
@@ -94,7 +63,7 @@ fn glyph_image_and_world_transform_publish_together_and_survive_eviction() {
                 .map(f32::to_le_bytes)
                 .as_flattened()
         );
-        modern!(ctx, 113, &get(16, out)).unwrap();
+        call!(ctx, 113, &get(16, out)).unwrap();
         assert_eq!(
             h.interface(image).unwrap().id,
             h.interface(memory::pointer(&h, out).unwrap()).unwrap().id
@@ -102,16 +71,16 @@ fn glyph_image_and_world_transform_publish_together_and_survive_eviction() {
         call!(image, 2, &[]).unwrap();
         let iid = h.store(288, &Interface::D2dBitmap.iid());
         assert_eq!(call!(image, 0, &[iid, out]), Err(NO_INTERFACE));
-        modern!(device, 17, &[0]).unwrap();
+        call!(device, 17, &[0]).unwrap();
         call!(ctx, 74, &[target]).unwrap();
         call!(ctx, 48, &[]).unwrap();
         call!(ctx, 83, &[image, 0, 0, 1, 0]).unwrap();
-        modern!(ctx, 111, &[16, point, run, 0, 1]).unwrap();
+        call!(ctx, 111, &[16, point, run, 0, 1]).unwrap();
         call!(ctx, 49, &[0, 0]).unwrap();
         assert_eq!(gpu.0.len(), 2);
         assert_eq!(gpu.0[1].bounds[..2], [2., 1.5]);
         call!(ctx, 48, &[]).unwrap();
-        modern!(ctx, 111, &[8, point, run, 0, 1]).unwrap();
+        call!(ctx, 111, &[8, point, run, 0, 1]).unwrap();
         assert_eq!(call!(ctx, 49, &[0, 0]), Err(Error::INVALID_ARGUMENT));
     }
 }
@@ -127,7 +96,7 @@ fn svg_style_retains_brush_identity_and_validates_all_outputs_before_publication
                 ready(p.invoke(&mut h, &mut gpu, $o, $s, $a))
             };
         }
-        drawing(&mut h, &mut p, &mut gpu, ctx, 108, &[out]).unwrap();
+        call!(ctx, 108, &[out]).unwrap();
         let style = memory::pointer(&h, out).unwrap();
         call!(style, 5, &[out]).unwrap();
         assert_eq!(memory::pointer(&h, out).unwrap(), 0);
@@ -169,9 +138,12 @@ fn svg_style_retains_brush_identity_and_validates_all_outputs_before_publication
     }
 }
 
-fn svg_face() -> dw::FontFace {
-    let xml=br#"<svg><g id="glyph2"><rect x="0" y="-500" width="500" height="500" fill="context-fill" fill-opacity="context-fill-opacity"/></g></svg>"#;
-    let mut words = vec![0, 0, 10, 0, 0, 1, 2, 2, 0, 14, 0, xml.len() as u16];
+fn svg_face(id: u16) -> dw::FontFace {
+    let xml = format!(
+        r#"<svg><g id="glyph{id}"><rect x="0" y="-500" width="500" height="500" fill="context-fill" fill-opacity="context-fill-opacity"/></g></svg>"#
+    );
+    let xml = xml.as_bytes();
+    let mut words = vec![0, 0, 10, 0, 0, 1, id, id, 0, 14, 0, xml.len() as u16];
     words.extend(
         xml.chunks(2)
             .map(|p| u16::from_be_bytes([p[0], *p.get(1).unwrap_or(&0)])),
@@ -186,7 +158,7 @@ fn svg_glyph_commands_keep_the_original_paint_and_apply_default_fill_only_when_n
         let n = memory::pointer_bytes(&h);
         let out = h.base + 64;
         let matrix = h.base + 96;
-        let font = svg_face();
+        let font = svg_face(2);
         let em = font.metrics().units_per_em as f32 / 100.;
         let face = super::face::publish_face(&mut h, &mut p, font);
         let ids = h.store(192, &2u16.to_le_bytes());
@@ -202,12 +174,7 @@ fn svg_glyph_commands_keep_the_original_paint_and_apply_default_fill_only_when_n
                 ready(p.invoke(&mut h, &mut gpu, $o, $s, $a))
             };
         }
-        macro_rules! modern {
-            ($s:expr,$a:expr) => {
-                drawing(&mut h, &mut p, &mut gpu, ctx, $s, $a)
-            };
-        }
-        modern!(108, &[out]).unwrap();
+        call!(ctx, 108, &[out]).unwrap();
         let style = memory::pointer(&h, out).unwrap();
         let red = h.store(288, [1f32, 0., 0., 1.].map(f32::to_le_bytes).as_flattened());
         let blue = h.store(320, [0f32, 0., 1., 1.].map(f32::to_le_bytes).as_flattened());
@@ -230,7 +197,7 @@ fn svg_glyph_commands_keep_the_original_paint_and_apply_default_fill_only_when_n
             matrix,
             out,
         ];
-        modern!(114, &get).unwrap();
+        call!(ctx, 114, &get).unwrap();
         let list = memory::pointer(&h, out).unwrap();
         assert_eq!(
             h.interface(list).unwrap().interface(),
@@ -242,16 +209,16 @@ fn svg_glyph_commands_keep_the_original_paint_and_apply_default_fill_only_when_n
                 .map(f32::to_le_bytes)
                 .as_flattened()
         );
-        modern!(114, &get).unwrap();
+        call!(ctx, 114, &get).unwrap();
         assert_eq!(
             h.interface(memory::pointer(&h, out).unwrap()).unwrap().id,
             h.interface(list).unwrap().id
         );
         call!(ctx, 74, &[target]).unwrap();
         call!(ctx, 48, &[]).unwrap();
-        modern!(112, &[point, run, default, style, 0, 0]).unwrap();
+        call!(ctx, 112, &[point, run, default, style, 0, 0]).unwrap();
         call!(style, 4, &[0]).unwrap();
-        modern!(112, &[point, run, default, style, 0, 0]).unwrap();
+        call!(ctx, 112, &[point, run, default, style, 0, 0]).unwrap();
         call!(paint, 8, &[red]).unwrap();
         call!(ctx, 30, &[matrix]).unwrap();
         call!(ctx, 83, &[list, 0, 0, 1, 0]).unwrap();
@@ -263,5 +230,85 @@ fn svg_glyph_commands_keep_the_original_paint_and_apply_default_fill_only_when_n
         assert_eq!(gpu.0[0].color, [0., 0., 0.5, 0.5]);
         assert_eq!(gpu.0[1].color, [1., 0., 0., 1.]);
         assert_eq!(gpu.0[2].color, [0., 0., 0.5, 0.5]);
+    }
+}
+
+#[test]
+fn rich_text_and_layout_apply_svg_styles_and_replay_the_captured_paint() {
+    use super::super::super::canvas::Canvas;
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let (mut h, mut p, mut gpu, ctx, target) = drawable(width);
+        let out = h.base + 64;
+        let glyph = dw::FontFace::from_bytes(font_test_data::NOTOSERIF_AUTOHINT_SHAPING, 0)
+            .unwrap()
+            .glyph_index('H');
+        assert_ne!(glyph, 0);
+        let font = svg_face(glyph);
+        let format = dw::TextFormat::new(font, 8., "en-us").unwrap();
+        let write = dw::Factories::default()
+            .create_factory(dw::FactoryType::Shared, &dw::FACTORY_IID)
+            .unwrap();
+        let layout = write
+            .text_layout(&[b'H' as u16], &format, 16., 12.)
+            .unwrap();
+        p.output(
+            &mut h,
+            out,
+            Object::Canvas(Rc::new(Canvas::Format(
+                Box::new(std::cell::RefCell::new(format)),
+                Default::default(),
+            ))),
+            Interface::WriteTextFormat,
+        )
+        .unwrap();
+        let format = memory::pointer(&h, out).unwrap();
+        p.output(
+            &mut h,
+            out,
+            Object::Canvas(Rc::new(Canvas::Layout(
+                std::cell::RefCell::new(Rc::new(layout)),
+                Default::default(),
+            ))),
+            Interface::WriteTextLayout,
+        )
+        .unwrap();
+        let layout = memory::pointer(&h, out).unwrap();
+        let text = h.store(112, &(b'H' as u16).to_le_bytes());
+        let rect = h.store(
+            128,
+            [0f32, 0., 16., 12.].map(f32::to_le_bytes).as_flattened(),
+        );
+        let color = h.store(160, [0f32, 1., 0., 1.].map(f32::to_le_bytes).as_flattened());
+        macro_rules! call {
+            ($o:expr,$s:expr,$a:expr) => {
+                ready(p.invoke(&mut h, &mut gpu, $o, $s, $a))
+            };
+        }
+        call!(ctx, 8, &[color, 0, out]).unwrap();
+        let brush = memory::pointer(&h, out).unwrap();
+        call!(ctx, 108, &[out]).unwrap();
+        let style = memory::pointer(&h, out).unwrap();
+        call!(style, 4, &[brush]).unwrap();
+        call!(ctx, 67, &[out]).unwrap();
+        let list = memory::pointer(&h, out).unwrap();
+        call!(ctx, 74, &[list]).unwrap();
+        call!(ctx, 48, &[]).unwrap();
+        call!(ctx, 110, &[0, layout, 0, style, 0, 7]).unwrap();
+        call!(ctx, 49, &[0, 0]).unwrap();
+        call!(list, 5, &[]).unwrap();
+        let red = h.store(160, [1f32, 0., 0., 1.].map(f32::to_le_bytes).as_flattened());
+        call!(brush, 8, &[red]).unwrap();
+        call!(ctx, 74, &[target]).unwrap();
+        call!(ctx, 48, &[]).unwrap();
+        call!(ctx, 83, &[list, 0, 0, 1, 0]).unwrap();
+        call!(ctx, 109, &[text, 1, format, rect, 0, style, 0, 7, 0]).unwrap();
+        call!(ctx, 49, &[0, 0]).unwrap();
+        assert_eq!(gpu.0.len(), 2);
+        assert_eq!(gpu.0[0].color, [0., 1., 0., 1.]);
+        assert_eq!(gpu.0[1].color, [1., 0., 0., 1.]);
+        assert_eq!(gpu.0[0].bounds, gpu.0[1].bounds);
+        call!(ctx, 48, &[]).unwrap();
+        call!(ctx, 109, &[text, 1, format, rect, 0, style, 0, 7, 3]).unwrap();
+        assert_eq!(call!(ctx, 49, &[0, 0]), Err(Error::INVALID_ARGUMENT));
     }
 }

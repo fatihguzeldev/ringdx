@@ -333,10 +333,21 @@ pub(in super::super) struct Paint<'a> {
     pub objects: &'a Objects,
     pub default: &'a d2::Brush,
     pub palette: Option<u32>,
+    pub style: Option<d2::SvgGlyphStyle>,
+    pub flags: u32,
 }
 impl d2::TextEffects for Paint<'_> {
     fn palette(&self) -> Option<u32> {
         self.palette
+    }
+    fn svg_glyph_style(&self) -> Option<&d2::SvgGlyphStyle> {
+        self.style.as_ref()
+    }
+    fn snap_baseline(&self) -> bool {
+        self.flags & 1 == 0
+    }
+    fn snap_color_bitmaps(&self) -> bool {
+        self.flags & 8 == 0
     }
     fn brush(&mut self, id: u64) -> Option<d2::Brush> {
         let reference = self.objects.pins.get(&id)?.0.native()?;
@@ -369,11 +380,7 @@ impl d2::TextEffects for Paint<'_> {
                 let Canvas::Ellipsis(sign) = value.as_ref() else {
                     return Err(d2::Error::INVALID_ARGUMENT);
                 };
-                if let Some(palette) = self.palette {
-                    target.draw_color_text_layout(origin, &sign.layout, &brush, palette);
-                } else {
-                    target.draw_text_layout(origin, &sign.layout, &brush);
-                }
+                target.draw_text_layout_with(origin, &sign.layout, &brush, self);
                 Ok(())
             }
             Source::Host(callback) => callback.draw_inline(target, origin, &brush, effect),

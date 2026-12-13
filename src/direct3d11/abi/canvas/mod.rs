@@ -56,9 +56,9 @@ impl DrawingProfile {
     fn new(images: bool) -> Self {
         if images {
             Self {
-                factory: I::D2dFactory4,
-                device: I::D2dDevice3,
-                context: I::D2dDeviceContext3,
+                factory: I::D2dFactory5,
+                device: I::D2dDevice4,
+                context: I::D2dDeviceContext4,
             }
         } else {
             Self {

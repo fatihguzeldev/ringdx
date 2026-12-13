@@ -287,7 +287,7 @@ pub trait Host {
     fn dwrite_eudc_fonts(&mut self, _refresh: bool) -> Result<crate::directwrite::FontCollection> {
         Ok(Default::default())
     }
-    /// Opt in to the Direct2D Factory4, Device3 and DeviceContext3 views.
+    /// Opt in to the Direct2D Factory5, Device4 and DeviceContext4 views.
     /// These require WIC source retention and publication, bounded GDI
     /// metafile parsing and both record and command sink callbacks.
     /// The factory captures this capability once for all its descendants.

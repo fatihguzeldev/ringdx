@@ -36,6 +36,7 @@ pub enum Command {
     ImageSource(ImageView, Point, Option<Rect>, Interpolation),
     Effect(effects::Effect, Point, Option<Rect>, Interpolation),
     ColorGlyphs(Point, Rc<GlyphRun>, Brush, u32),
+    StyledColorGlyphs(Point, Rc<GlyphRun>, Brush, u32, Option<SvgGlyphStyle>, bool),
     SvgGlyphs(Point, Rc<GlyphRun>, SvgGlyphStyle, u32),
     BitmapGlyphs(
         Point,
@@ -60,6 +61,14 @@ impl Command {
             | Self::Realization(_, brush)
             | Self::Glyphs(_, _, brush) => {
                 device.validate(brush.device())?;
+                *brush = brush.snapshot();
+            }
+            Self::StyledColorGlyphs(_, _, brush, _, style, _) => {
+                device.validate(brush.device())?;
+                if let Some(style) = style {
+                    device.validate(style.device())?;
+                    *style = style.snapshot();
+                }
                 *brush = brush.snapshot();
             }
             Self::SvgGlyphs(_, _, style, _) => {
@@ -465,6 +474,9 @@ impl RenderTarget {
                 }
                 Command::SvgGlyphs(p, g, style, palette) => {
                     self.draw_svg_glyph_run(*p, g, style, *palette)
+                }
+                Command::StyledColorGlyphs(p, g, b, palette, style, snap) => {
+                    self.draw_styled_color_glyph_run(*p, g, b, *palette, style.as_ref(), *snap)
                 }
                 Command::ColorGlyphs(p, g, b, palette) => {
                     self.draw_color_glyph_run(*p, g, b, *palette)

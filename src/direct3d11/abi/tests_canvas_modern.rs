@@ -429,7 +429,7 @@ fn factory_captures_image_services_once_for_all_device_and_context_views() {
                     ready(p.invoke(&mut h, &mut gpu, $o, $s, $a))
                 };
             }
-            let iid = h.store(128, &Interface::D2dFactory4.iid());
+            let iid = h.store(128, &Interface::D2dFactory5.iid());
             let create = frame(&mut h, 512, &[0, iid, 0, out], None);
             let result =
                 ready(p.invoke_export(&mut h, &mut gpu, Export::D2D1CreateFactory, create))
@@ -448,22 +448,34 @@ fn factory_captures_image_services_once_for_all_device_and_context_views() {
                 (
                     factory,
                     Interface::D2dFactory2,
-                    [Interface::D2dFactory3, Interface::D2dFactory4],
+                    [
+                        Interface::D2dFactory3,
+                        Interface::D2dFactory4,
+                        Interface::D2dFactory5,
+                    ],
                 ),
                 (
                     device,
                     Interface::D2dDevice1,
-                    [Interface::D2dDevice2, Interface::D2dDevice3],
+                    [
+                        Interface::D2dDevice2,
+                        Interface::D2dDevice3,
+                        Interface::D2dDevice4,
+                    ],
                 ),
                 (
                     ctx,
                     Interface::D2dDeviceContext1,
-                    [Interface::D2dDeviceContext2, Interface::D2dDeviceContext3],
+                    [
+                        Interface::D2dDeviceContext2,
+                        Interface::D2dDeviceContext3,
+                        Interface::D2dDeviceContext4,
+                    ],
                 ),
             ] {
                 let original = h.interface(object).unwrap();
-                assert_eq!(original.interface(), if enabled { later[1] } else { base });
-                for revision in [base, later[0], later[1]] {
+                assert_eq!(original.interface(), if enabled { later[2] } else { base });
+                for revision in std::iter::once(base).chain(later) {
                     let iid = h.store(128, &revision.iid());
                     let query = call!(object, 0, &[iid, out]);
                     let view = memory::pointer(&h, out).unwrap();
@@ -480,18 +492,18 @@ fn factory_captures_image_services_once_for_all_device_and_context_views() {
             if enabled {
                 call!(device, 14, &[out]).unwrap();
                 let dxgi = memory::pointer(&h, out).unwrap();
-                for (device_slot, context_slot) in [(28, 12), (29, 15)] {
+                for (device_slot, context_slot) in [(28, 12), (29, 15), (30, 16)] {
                     call!(factory, device_slot, &[dxgi, out]).unwrap();
                     let next = memory::pointer(&h, out).unwrap();
                     assert_eq!(
                         h.interface(next).unwrap().interface(),
-                        Interface::D2dDevice3
+                        Interface::D2dDevice4
                     );
                     call!(next, context_slot, &[0, out]).unwrap();
                     let target = memory::pointer(&h, out).unwrap();
                     assert_eq!(
                         h.interface(target).unwrap().interface(),
-                        Interface::D2dDeviceContext3
+                        Interface::D2dDeviceContext4
                     );
                 }
             }

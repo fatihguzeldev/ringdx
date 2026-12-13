@@ -62,7 +62,7 @@ impl RenderTarget {
         let [mut x, y] = origin;
         for glyph in &run.glyphs {
             let local = placement([x, y], glyph, rtl, run.sideways).then(self.transform());
-            let (image, mut transform) = match self.color_bitmap_glyph_image(
+            let (image, transform) = match self.color_bitmap_glyph_image(
                 &run.face,
                 glyph.id,
                 run.em_size,
@@ -73,20 +73,27 @@ impl RenderTarget {
                 Ok(image) => image,
                 Err(error) => return self.fail(error),
             };
-            let [a, b, c, d, ..] = transform.0;
-            if snap
-                && ((a.abs() == 1. && b == 0. && c == 0. && d.abs() == 1.)
-                    || (b.abs() == 1. && a == 0. && d == 0. && c.abs() == 1.))
-            {
-                transform.0[4] = transform.0[4].round();
-                transform.0[5] = transform.0[5].round();
-            }
-            self.emit_strike(&image, transform, 1.);
+            self.emit_strike(&image, transform, 1., snap);
             x += if rtl { -glyph.advance } else { glyph.advance };
         }
     }
 
-    pub(super) fn emit_strike(&mut self, bitmap: &Bitmap, matrix: Matrix, opacity: f32) {
+    pub(super) fn emit_strike(
+        &mut self,
+        bitmap: &Bitmap,
+        mut matrix: Matrix,
+        opacity: f32,
+        snap: bool,
+    ) {
+        let [a, b, c, d, ..] = matrix.0;
+        if snap
+            && ((a.abs() == 1. && b == 0. && c == 0. && d.abs() == 1.)
+                || (b.abs() == 1. && a == 0. && d == 0. && c.abs() == 1.))
+        {
+            matrix.0[4] = matrix.0[4].round();
+            matrix.0[5] = matrix.0[5].round();
+        }
+
         let [w, h] = bitmap.pixel_size();
         let rect = [0., 0., w as f32, h as f32];
         let ink = Ink {

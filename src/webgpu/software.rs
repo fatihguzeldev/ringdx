@@ -473,21 +473,21 @@ impl Renderer {
     pub(super) fn clear_software_color(
         &mut self,
         image: &Image,
-        color: [f32; 4],
+        color: super::predication::ClearColor,
         rects: &[crate::graphics::Rect],
         predicate: Option<&Predicate>,
     ) -> Result<()> {
         let layout = ColorLayout::select(image.format()).ok_or(RenderError::Unsupported)?;
-        if !matches!(layout.kind, Kind::Uint | Kind::Sint)
-            && color.into_iter().any(|value| !value.is_finite())
-        {
-            return Err(RenderError::InvalidCall);
-        }
+        use super::predication::ClearColor;
         use crate::graphics::typed_format::integer_rtv_clear;
-        let raw = match layout.kind {
-            Kind::Uint => color.map(|value| integer_rtv_clear(value, false) as u32),
-            Kind::Sint => color.map(|value| integer_rtv_clear(value, true) as i32 as u32),
-            _ => color.map(f32::to_bits),
+        let raw = match color {
+            ClearColor::Integer(raw) => raw,
+            ClearColor::Float(color) => match layout.kind {
+                Kind::Uint => color.map(|value| integer_rtv_clear(value, false) as u32),
+                Kind::Sint => color.map(|value| integer_rtv_clear(value, true) as i32 as u32),
+                _ if color.into_iter().all(f32::is_finite) => color.map(f32::to_bits),
+                _ => return Err(RenderError::InvalidCall),
+            },
         };
         self.flush()?;
         let tiled = image.tiled_resource().is_some();

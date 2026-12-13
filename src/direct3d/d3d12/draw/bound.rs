@@ -106,13 +106,16 @@ impl Bound {
                 }
             }
             Self::Color { .. } => {
+                if let Some(buffer) = view.buffer() {
+                    if !renderer.supports_pattern_clear() {
+                        return Err(Error::UNSUPPORTED);
+                    }
+                    return buffer.validate(states);
+                }
                 if matches!(view.image().format(), PixelFormat::Typed(t) if t.is_integer())
-                    && (view.image().sample_count() != 1 || !renderer.supports_pattern_clear())
+                    && !renderer.supports_integer_target_clear()
                 {
                     return Err(Error::UNSUPPORTED);
-                }
-                if let Some(buffer) = view.buffer() {
-                    return buffer.validate(states);
                 }
                 for (i, _) in self.planes(view) {
                     states.access(&view.texture_at(i).color.tracking, S::RENDER_TARGET)?;
@@ -195,11 +198,11 @@ fn integer(
     rects: &[Rect],
     predicate: Option<&Predicate>,
 ) -> Result<()> {
-    let (pattern, count) = t
-        .buffer_view()
-        .ok_or(Error::UNSUPPORTED)?
-        .clear_pattern(value, false);
     if let Some(target) = view.buffer() {
+        let (pattern, count) = t
+            .buffer_view()
+            .ok_or(Error::UNSUPPORTED)?
+            .clear_pattern(value, false);
         let output = target.output();
         let rect = rects.first().copied().unwrap_or_else(|| image.bounds());
         let at = |x| output.offset + x * t.bytes_per_pixel();
@@ -210,12 +213,7 @@ fn integer(
             predicate,
         )?;
     } else {
-        renderer.clear_modern_texture_pattern_rects(
-            std::slice::from_ref(image),
-            &pattern[..count],
-            predicate,
-            rects,
-        )?;
+        renderer.clear_integer_target(image, value, rects, predicate)?;
     }
     Ok(())
 }

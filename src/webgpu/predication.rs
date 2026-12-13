@@ -8,6 +8,11 @@ mod transfer;
 pub(super) use clear::Pipelines as ClearPipelines;
 pub(super) use samples::Pipelines as SampleCopyPipelines;
 
+pub(super) enum ClearColor {
+    Float([f32; 4]),
+    Integer([u32; 4]),
+}
+
 pub(super) enum Arguments<'a> {
     Direct(&'a [u32]),
     Indirect {

@@ -1925,6 +1925,35 @@ impl Render for Renderer {
         self.render_draw(&draw, VertexSource::Static(storage, first))
     }
 
+    fn supports_integer_target_clear(&self) -> bool {
+        true
+    }
+
+    fn clear_integer_target(
+        &mut self,
+        target: &Image,
+        value: [u32; 4],
+        rects: &[Rect],
+        predicate: Option<&crate::graphics::modern::Predicate>,
+    ) -> Result<()> {
+        if !matches!(target.format(), PixelFormat::Typed(t) if t.is_integer()) {
+            return Err(RenderError::InvalidCall);
+        }
+        if let Some(ready) = predicate.and_then(crate::graphics::modern::Predicate::known_passes)
+            && !ready?
+        {
+            return Ok(());
+        }
+        self.clear_with_shader(
+            target,
+            Some(predication::ClearColor::Integer(value)),
+            None,
+            None,
+            rects,
+            predicate,
+        )
+    }
+
     fn mutate_texture_predicated(
         &mut self,
         operation: crate::graphics::modern::TextureMutation<'_>,
@@ -1937,9 +1966,14 @@ impl Render for Renderer {
             return Ok(());
         }
         match operation {
-            TextureMutation::ClearColor(target, color, rects) => {
-                self.clear_with_shader(target, Some(color), None, None, rects, Some(predicate))
-            }
+            TextureMutation::ClearColor(target, color, rects) => self.clear_with_shader(
+                target,
+                Some(predication::ClearColor::Float(color)),
+                None,
+                None,
+                rects,
+                Some(predicate),
+            ),
             TextureMutation::ClearDepthStencil(target, depth, stencil, rects) => {
                 self.clear_with_shader(target, None, depth, stencil, rects, Some(predicate))
             }
@@ -2061,7 +2095,7 @@ impl Render for Renderer {
             }
             return self.clear_software_color(
                 clear.target,
-                clear.color.ok_or(RenderError::InvalidCall)?,
+                predication::ClearColor::Float(clear.color.ok_or(RenderError::InvalidCall)?),
                 clear.rects,
                 None,
             );
@@ -2074,7 +2108,7 @@ impl Render for Renderer {
             if !clear.rects.is_empty() || typed == Some(crate::graphics::TypedFormat::Rgb10A2Uint) {
                 return self.clear_with_shader(
                     clear.target,
-                    Some(values),
+                    Some(predication::ClearColor::Float(values)),
                     None,
                     None,
                     clear.rects,

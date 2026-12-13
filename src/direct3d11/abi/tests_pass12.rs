@@ -7,6 +7,7 @@ use crate::graphics::{
 #[derive(Default)]
 struct Gpu {
     colors: Vec<(u64, [f32; 4])>,
+    integers: Vec<(u32, [u32; 4])>,
     resolved: Vec<(TextureAspect, ResolveMode)>,
     depth: Vec<(Option<f32>, Option<u8>)>,
 }
@@ -28,6 +29,19 @@ impl Renderer for Gpu {
     fn clear(&mut self, operation: Clear<'_>) -> std::result::Result<(), RenderError> {
         self.colors
             .push((operation.target.id(), operation.color.unwrap()));
+        Ok(())
+    }
+    fn supports_integer_target_clear(&self) -> bool {
+        true
+    }
+    fn clear_integer_target(
+        &mut self,
+        target: &Image,
+        value: [u32; 4],
+        _: &[crate::graphics::Rect],
+        _: Option<&Predicate>,
+    ) -> std::result::Result<(), RenderError> {
+        self.integers.push((target.sample_count(), value));
         Ok(())
     }
     fn clear_depth_stencil(
@@ -972,5 +986,24 @@ fn bound_clear_requires_both_region_arrays_and_allows_null_entries() {
         f.call(list, 95, &[1, value, count, pointer]).unwrap();
         f.submit(list).unwrap();
         assert_eq!(f.gpu.colors.len(), 1);
+    }
+}
+
+#[test]
+fn bound_integer_clears_retain_channels_above_float_precision() {
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        for (format, samples) in [(42, 4), (43, 1)] {
+            let mut f = Fixture::new(width);
+            let list = bound_list(&mut f, 0);
+            let target = f.texture(format, samples, 1, 4);
+            let view = f.descriptor(target, 2);
+            let views = f.ptr(384, view);
+            let words = [0xff80_00ff, 0x0100_0001, u32::MAX, 0x8000_0001];
+            let values = f.words(416, &words);
+            f.call(list, 46, &[1, views, 0, 0]).unwrap();
+            f.call(list, 95, &[1, values, 0, 0]).unwrap();
+            f.submit(list).unwrap();
+            assert_eq!(f.gpu.integers, [(samples, words)]);
+        }
     }
 }

@@ -1,4 +1,4 @@
-use super::{Arguments, Renderer, Result};
+use super::{Arguments, ClearColor, Renderer, Result};
 use crate::graphics::{Image, PixelFormat, Rect, RenderError, modern::Predicate};
 use std::collections::HashMap;
 use wgpu::util::DeviceExt;
@@ -18,7 +18,7 @@ impl Renderer {
     pub(in crate::webgpu) fn clear_with_shader(
         &mut self,
         target: &Image,
-        color: Option<[f32; 4]>,
+        color: Option<ClearColor>,
         depth: Option<f32>,
         stencil: Option<u8>,
         rects: &[Rect],
@@ -51,7 +51,9 @@ impl Renderer {
             stencil: stencil.is_some(),
         };
         let mut words = [0u32; 8];
-        if let Some(mut color) = color {
+        if let Some(ClearColor::Integer(raw)) = color {
+            words[..4].copy_from_slice(&raw);
+        } else if let Some(ClearColor::Float(mut color)) = color {
             if let PixelFormat::Typed(format) = target.format()
                 && format.packed16_channels().is_some()
             {
@@ -83,7 +85,7 @@ impl Renderer {
                     }
                 }
             }
-            let mut color = color.map(|value| match sample {
+            let color = color.map(|value| match sample {
                 Some(wgpu::TextureSampleType::Uint) => {
                     crate::graphics::typed_format::integer_rtv_clear(value, false) as u32
                 }
@@ -92,12 +94,12 @@ impl Renderer {
                 }
                 _ => value.to_bits(),
             });
-            if format == wgpu::TextureFormat::Rgb10a2Uint {
-                for (value, max) in color.iter_mut().zip([1023, 1023, 1023, 3]) {
-                    *value = (*value).min(max);
-                }
-            }
             words[..4].copy_from_slice(&color);
+        }
+        if format == wgpu::TextureFormat::Rgb10a2Uint {
+            for (value, max) in words[..4].iter_mut().zip([1023, 1023, 1023, 3]) {
+                *value = (*value).min(max);
+            }
         }
         if let Some(depth) = depth {
             let depth = crate::webgpu::depth::native_clear_value(target.format(), depth);

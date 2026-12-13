@@ -1489,6 +1489,21 @@ pub trait Renderer {
 
     fn clear(&mut self, clear: Clear<'_>) -> Result<(), RenderError>;
 
+    // The bound-RTV operation supplies signed or unsigned channels directly.
+    // A floating point clear would lose low bits of 32-bit integer targets.
+    fn supports_integer_target_clear(&self) -> bool {
+        false
+    }
+    fn clear_integer_target(
+        &mut self,
+        _target: &Image,
+        _value: [u32; 4],
+        _rects: &[Rect],
+        _predicate: Option<&super::modern::Predicate>,
+    ) -> Result<(), RenderError> {
+        Err(RenderError::Unsupported)
+    }
+
     fn clear_depth_stencil(
         &mut self,
         _depth: &Image,

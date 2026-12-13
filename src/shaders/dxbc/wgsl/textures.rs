@@ -2,8 +2,8 @@ use super::{BITS, FLOAT, Registers, lane, source_bits};
 use crate::shaders::dxbc::{
     ComponentType, EXTENDED_SAMPLER_SOURCE_CLOSE, EXTENDED_SAMPLER_SOURCE_OPEN,
     SAMPLED_RESOURCE_GROUP, SamplerUse, Shader, TEXTURE_CLAMP_OFFSET,
-    TEXTURE_LOAD_DEFAULTS_BINDING, TEXTURE_MAPPING_OFFSET, TEXTURE_METADATA_VECTORS,
-    TEXTURE_PRESENT_OFFSET, TEXTURE_SAMPLES_OFFSET, TextureDimension, TextureUse,
+    TEXTURE_LOAD_DEFAULTS_BINDING, TEXTURE_MAPPING_OFFSET, TEXTURE_PRESENT_OFFSET,
+    TEXTURE_SAMPLES_OFFSET, TextureDimension, TextureUse, texture_metadata_vectors,
     tokens::{Instruction, Op, Register, Source, Step},
 };
 use std::{collections::HashSet, fmt::Write};
@@ -61,6 +61,9 @@ fn resource_min_lod(texture: TextureUse) -> String {
 }
 
 fn component_mapping(texture: TextureUse) -> String {
+    if !texture.mapped_components {
+        return "0x1688u".to_owned();
+    }
     let slot = texture.stage.sampled_metadata_lane() * TextureUse::SLOTS + texture.slot as usize;
     let row = TEXTURE_MAPPING_OFFSET + slot / 8;
     let channel = lane(((slot / 2) % 4) as u8);
@@ -69,6 +72,9 @@ fn component_mapping(texture: TextureUse) -> String {
 }
 
 fn mapped(texture: TextureUse, access: &str, swizzle: &str) -> String {
+    if !texture.mapped_components {
+        return format!("bitcast<{BITS}>({access}).{swizzle}");
+    }
     let one = if texture.component == ComponentType::Float {
         1f32.to_bits()
     } else {
@@ -916,8 +922,11 @@ pub(super) fn emit_group(
     if !uses_texture_load && textures.is_empty() {
         return;
     }
-    result.push_str(include_str!("textures/components.wgsl"));
-    writeln!(result, "@group({group}) @binding({TEXTURE_LOAD_DEFAULTS_BINDING}) var<uniform> dx_load_alpha: array<{BITS}, {TEXTURE_METADATA_VECTORS}>;").unwrap();
+    let vectors = texture_metadata_vectors(shaders.iter().flat_map(|s| &s.program.textures));
+    if vectors > TEXTURE_MAPPING_OFFSET {
+        result.push_str(include_str!("textures/components.wgsl"));
+    }
+    writeln!(result, "@group({group}) @binding({TEXTURE_LOAD_DEFAULTS_BINDING}) var<uniform> dx_load_alpha: array<{BITS}, {vectors}>;").unwrap();
     if shaders.iter().any(|shader| {
         shader
             .program

@@ -4324,6 +4324,7 @@ impl Program {
                         dimensions: read_dimensions[slot],
                         array_samples: false,
                         addressed_cube: addressed_cubes[slot],
+                        mapped_components: model == BindingModel::Linked,
                     })
             })
             .collect();

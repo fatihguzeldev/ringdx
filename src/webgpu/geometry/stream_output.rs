@@ -9,7 +9,7 @@ use crate::{
     },
     shaders::dxbc::{
         CAPTURE_SRV_ARENA_BINDING, ComputeConstantBuffer, PixelBufferArena, ResourceStage,
-        SampledResources, TEXTURE_METADATA_VECTORS, emit_capture_buffer_srvs,
+        SampledResources, emit_capture_buffer_srvs, texture_metadata_vectors,
     },
     webgpu::{
         compute::{self, capture_buffers::texture_layout, stage_buffers},
@@ -273,7 +273,8 @@ fn supports_capture_sampling(
     (!requires_atlas || sampled_limit >= 2)
         && uniforms + 1 + u32::from(metadata) <= limits.max_uniform_buffers_per_shader_stage
         && (!metadata
-            || limits.max_uniform_buffer_binding_size >= (TEXTURE_METADATA_VECTORS * 16) as u64)
+            || limits.max_uniform_buffer_binding_size
+                >= (texture_metadata_vectors(sampled.textures) * 16) as u64)
 }
 
 pub(in crate::webgpu) fn supported(limits: &wgpu::Limits) -> bool {

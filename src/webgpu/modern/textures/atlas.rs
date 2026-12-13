@@ -1021,6 +1021,7 @@ impl Renderer {
             dimensions: true,
             array_samples: false,
             addressed_cube: false,
+            mapped_components: false,
         };
         let (levels, depth_or_array_layers): (Rc<[Image]>, u32) = if let Some(adjacent) = adjacent {
             (Rc::from([source.clone(), adjacent.clone()]), 2)

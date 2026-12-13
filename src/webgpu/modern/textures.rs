@@ -19,7 +19,7 @@ use crate::{
         SampledResources, SamplerUse, StorageTextureUse, StorageUse, TEXTURE_CENTER_OFFSET,
         TEXTURE_CLAMP_OFFSET, TEXTURE_MAPPING_OFFSET, TEXTURE_METADATA_VECTORS,
         TEXTURE_PRESENT_OFFSET, TEXTURE_RASTER_OFFSET, TEXTURE_SAMPLES_OFFSET, TextureUse,
-        native_sampled_binding, raster_srv_binding,
+        native_sampled_binding, raster_srv_binding, texture_metadata_vectors,
     },
 };
 use std::{
@@ -1065,7 +1065,7 @@ fn resource_entries(
             ty: wgpu::BindingType::Buffer {
                 ty: wgpu::BufferBindingType::Uniform,
                 has_dynamic_offset: false,
-                min_binding_size: NonZeroU64::new((TEXTURE_METADATA_VECTORS * 16) as u64),
+                min_binding_size: NonZeroU64::new((texture_metadata_vectors(textures) * 16) as u64),
             },
             count: None,
         });
@@ -1693,9 +1693,11 @@ impl Renderer {
                     view.resource_min_lod.to_bits();
                 // Pack two mappings per word. Zero-initialized (null) slots
                 // retain their zero result rather than applying forced channels.
-                load_defaults[TEXTURE_MAPPING_OFFSET + clamp_slot / 8][(clamp_slot / 2) % 4] |=
-                    u32::from(view.components.bits() ^ ComponentMapping::default().bits())
-                        << (16 * (clamp_slot % 2));
+                if binding.mapped_components {
+                    load_defaults[TEXTURE_MAPPING_OFFSET + clamp_slot / 8][(clamp_slot / 2) % 4] |=
+                        u32::from(view.components.bits() ^ ComponentMapping::default().bits())
+                            << (16 * (clamp_slot % 2));
+                }
                 load_defaults[stage + TEXTURE_PRESENT_OFFSET][slot / 32] |= 1 << (slot % 32);
                 if loads && (view.aspect != TextureAspect::Color || missing_alpha(format)) {
                     load_defaults[stage][slot / 32] |= 1 << (slot % 32);
@@ -1847,7 +1849,9 @@ impl Renderer {
                 .device
                 .create_buffer_init(&wgpu::util::BufferInitDescriptor {
                     label: Some("Direct3D sampled texture metadata"),
-                    contents: bytemuck::cast_slice(&load_defaults),
+                    contents: bytemuck::cast_slice(
+                        &load_defaults[..texture_metadata_vectors(program.textures)],
+                    ),
                     usage: wgpu::BufferUsages::UNIFORM,
                 });
             entries.push(wgpu::BindGroupEntry {

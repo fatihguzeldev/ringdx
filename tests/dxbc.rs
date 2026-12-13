@@ -1343,8 +1343,14 @@ fn samples_cube_and_volume_with_three_coordinates_and_result_swizzle() {
         let pipeline = Pipeline::link(&vertex, &pixel).unwrap();
         assert_eq!(pipeline.textures()[0].dimension, dimension);
         assert!(pipeline.source().contains(binding_type));
+        assert!(!pipeline.source().contains("dx_texture_components("));
+        assert!(
+            pipeline
+                .source()
+                .contains("dx_load_alpha: array<vec4<u32>, 181>")
+        );
         assert!(pipeline.source().lines().any(|line| {
-            line.contains("dx_texture_components(")
+            line.contains("bitcast<vec4<u32>>(")
                 && line.contains(".xyz)")
                 && line.contains(").zyxw")
         }));

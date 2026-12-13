@@ -905,6 +905,7 @@ pub struct TextureUse {
     pub(crate) dimensions: bool,
     pub(crate) array_samples: bool,
     pub(crate) addressed_cube: bool,
+    pub(crate) mapped_components: bool,
 }
 
 impl TextureUse {
@@ -938,6 +939,21 @@ pub(crate) const TEXTURE_CLAMP_OFFSET: usize = TEXTURE_CENTER_OFFSET + TEXTURE_M
 pub(crate) const TEXTURE_RASTER_OFFSET: usize =
     TEXTURE_CLAMP_OFFSET + TextureUse::SLOTS * TEXTURE_METADATA_LANES / 4;
 pub(crate) const TEXTURE_MAPPING_OFFSET: usize = TEXTURE_RASTER_OFFSET + 1;
+// Only explicit descriptor views carry component mappings. Keep the
+// register-model uniform at its original size and trim unused stage tails.
+pub(crate) fn texture_metadata_vectors<'a>(
+    textures: impl IntoIterator<Item = &'a TextureUse>,
+) -> usize {
+    textures
+        .into_iter()
+        .filter(|t| t.mapped_components)
+        .map(|t| (t.stage.sampled_metadata_lane() * TextureUse::SLOTS + t.slot as usize) / 8 + 1)
+        .max()
+        .unwrap_or(0)
+        + TEXTURE_MAPPING_OFFSET
+}
+
+#[cfg(target_arch = "wasm32")]
 pub(crate) const TEXTURE_METADATA_VECTORS: usize =
     TEXTURE_MAPPING_OFFSET + TextureUse::SLOTS * TEXTURE_METADATA_LANES / 8;
 

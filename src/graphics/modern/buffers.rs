@@ -246,8 +246,10 @@ impl BufferMemory {
     }
 
     pub(crate) fn range_view(&self, offset: u32, limit: u32) -> Self {
-        debug_assert!(self.0.range_view.is_none());
         let available = self.size().saturating_sub(offset);
+        // Ranged constant bindings on placed buffers are relative to the
+        // resource. Keep a single backing and clip before adding its offset.
+        let (source, base) = self.view_source().unwrap_or((self, 0));
         Self(Rc::new(Contents {
             charge: RefCell::new(None),
             id: NEXT_BUFFER.fetch_add(1, Ordering::Relaxed),
@@ -256,14 +258,13 @@ impl BufferMemory {
             offered: Cell::new(false),
             revision: Cell::new(0),
             cpu: RefCell::default(),
-            range_view: Some((self.clone(), offset)),
+            range_view: Some((source.clone(), base.saturating_add(offset))),
             binding: None,
             #[cfg(any(test, target_arch = "wasm32"))]
             indirect: None,
         }))
     }
 
-    #[cfg(target_arch = "wasm32")]
     pub(crate) fn view_source(&self) -> Option<(&BufferMemory, u32)> {
         self.0
             .range_view
@@ -463,6 +464,20 @@ impl BufferMemory {
 mod tests {
     use super::*;
     use crate::test_dxbc as dxbc_fixture;
+
+    #[test]
+    fn nested_buffer_ranges_stop_at_the_logical_resource_end() {
+        let heap = BufferMemory::new(Rc::from([0, 1, 2, 3, 4, 5, 6, 7]));
+        let resource = heap.range_view(2, 4);
+        let binding = resource.range_view(2, 8);
+        let (source, offset) = binding.view_source().unwrap();
+        assert_eq!((source.id(), offset), (heap.id(), 4));
+        assert_eq!(&*binding.cpu_contents().unwrap(), &[4, 5]);
+        assert_eq!(resource.range_view(u32::MAX, 8).size(), 0);
+        heap.mark_gpu_write();
+        assert_eq!(heap.revision(), binding.revision());
+        assert!(binding.cpu_contents().is_none());
+    }
 
     #[test]
     fn readback_cannot_replace_a_newer_buffer_version() {

@@ -77,6 +77,26 @@ impl Renderer {
         {
             return Ok(previous.buffer.clone());
         }
+        // A vertex/index read through a placed resource must stop at its
+        // logical end even when robust access could reach a neighboring view.
+        // Keep this bounded input on the GPU and reuse it until the heap changes.
+        if let Some((source, offset)) = memory.view_source() {
+            if source.tiled_resource().is_some() || memory.size() == 0 {
+                return Err(RenderError::InvalidCall);
+            }
+            let input = BufferMemory::zeroed(memory.size());
+            self.copy_buffer_memory(source, offset, &input, 0, memory.size(), None)?;
+            let mut resident = self
+                .modern_buffers
+                .entries
+                .remove(&input.id())
+                .ok_or(RenderError::InvalidCall)?;
+            resident.owner = memory.downgrade();
+            resident.revision = memory.revision();
+            let buffer = resident.buffer.clone();
+            self.modern_buffers.entries.insert(memory.id(), resident);
+            return Ok(buffer);
+        }
         let bytes = memory.cpu_contents();
         let size = u64::from(memory.size()).next_multiple_of(wgpu::COPY_BUFFER_ALIGNMENT);
         if size > self.limits.max_buffer_size {

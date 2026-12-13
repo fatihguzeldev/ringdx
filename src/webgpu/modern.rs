@@ -1008,8 +1008,7 @@ impl Renderer {
         } else {
             u64::from(span.source.size())
         };
-        if draw.geometry.is_some()
-            || draw.tessellation.is_some()
+        if draw.geometry.is_some_and(|g| g.captures_stream_output())
             || !draw.pipeline_statistics.is_empty()
             || !draw.occlusion_counts.is_empty()
             || draw.render_layers.layer_count() > 1

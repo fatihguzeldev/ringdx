@@ -152,17 +152,23 @@ pub async fn run(renderer: &mut Renderer) -> Result<(), JsValue> {
             )));
         }
     }
-    for (indexed, dxil) in [(false, false), (true, false), (true, true)] {
+    for (indexed, path) in [
+        (false, RasterPath::Dxbc),
+        (true, RasterPath::Dxbc),
+        (true, RasterPath::Dxil),
+        (false, RasterPath::Geometry),
+        (true, RasterPath::Geometry),
+    ] {
         let before = renderer.statistics().readbacks;
-        let pixels = raster(renderer, &device, indexed, dxil)
+        let pixels = raster(renderer, &device, indexed, path)
             .await
             .map_err(stage("raster"))?;
         let expected = |i: usize| {
             if i % 8 < 4 {
-                if dxil {
-                    [128, 64, 255, 255]
-                } else {
-                    [0, 255, 0, 255]
+                match path {
+                    RasterPath::Dxbc => [0, 255, 0, 255],
+                    RasterPath::Dxil => [128, 64, 255, 255],
+                    RasterPath::Geometry => [128, 64, 64, 255],
                 }
             } else {
                 [0, 0, 0, 255]
@@ -176,7 +182,7 @@ pub async fn run(renderer: &mut Renderer) -> Result<(), JsValue> {
             || renderer.statistics().readbacks != before + 1
         {
             return Err(js(format!(
-                "D3D12 counted raster indexed={indexed} dxil={dxil} returned {pixels:?}, readbacks {}",
+                "D3D12 counted raster indexed={indexed} path={path:?} returned {pixels:?}, readbacks {}",
                 renderer.statistics().readbacks - before
             )));
         }
@@ -660,11 +666,18 @@ async fn compute(
     Ok(std::rc::Rc::from(&bytes.0.borrow()[..]))
 }
 
+#[derive(Clone, Copy, Debug)]
+enum RasterPath {
+    Dxbc,
+    Dxil,
+    Geometry,
+}
+
 async fn raster(
     renderer: &mut Renderer,
     device: &d3d12::Device,
     indexed: bool,
-    dxil: bool,
+    path: RasterPath,
 ) -> d3d12::Result<Vec<u8>> {
     use ringdx::graphics::{
         PixelFormat,
@@ -674,6 +687,7 @@ async fn raster(
     let target = device.create_render_target(8, 8, PixelFormat::Abgr8888, S::COMMON)?;
     // Two live triangles cover the left half. Executing the third record
     // would overwrite the untouched black half with green.
+    let dxil = !matches!(path, RasterPath::Dxbc);
     let stride = if dxil { 32 } else { 16 };
     let triangle = device.create_buffer(HeapType::Upload, 9 * stride, S::GENERIC_READ)?;
     let vertices = [
@@ -700,10 +714,18 @@ async fn raster(
     )?;
     let args = device.create_buffer(HeapType::Default, 64, S::COMMON)?;
     let pipeline = if dxil {
-        device.create_graphics_pipeline(
-            include_bytes!("../support/dxil/passthrough.vs.dxil"),
-            include_bytes!("../support/dxil/tint.ps.dxil"),
-            Assembly::Triangles,
+        device.create_graphics_pipeline_stages(
+            d3d12::ShaderSet {
+                vertex: include_bytes!("../support/dxil/passthrough.vs.dxil"),
+                pixel: include_bytes!("../support/dxil/tint.ps.dxil"),
+                geometry: if matches!(path, RasterPath::Geometry) {
+                    include_bytes!("../support/dxil/triangle.gs.dxil")
+                } else {
+                    &[]
+                },
+                ..Default::default()
+            },
+            ringdx::graphics::modern::InputTopology::Regular(Assembly::Triangles),
             &[
                 VertexAttribute {
                     location: 0,

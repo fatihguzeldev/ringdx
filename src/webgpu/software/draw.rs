@@ -1080,7 +1080,9 @@ fn software_fragment(primitive:SoftwarePrimitive, row:u32, triangle:RasterTriang
             key.dual_source,
         )
         .unwrap();
-        fragment.push_str(if key.counted {
+        fragment.push_str(if key.counted && resident_source.is_some() {
+            include_str!("draw/resident_count_stream.wgsl")
+        } else if key.counted {
             include_str!("draw/count_stream.wgsl")
         } else {
             include_str!("draw/single_record.wgsl")
@@ -2512,7 +2514,13 @@ impl Renderer {
         let serial =
             ordered_vertices || draw.pipeline.requires_serial_pixel_fences() || ordered_atomics;
         let limit_serial_tile = serial && !ordered_vertices;
-        let shared = self.shared_tessellation_work(draw, inline_mode, scissor, serial);
+        // The pre-binned mesh describes one packet. A counted stream can
+        // change the input range and base vertex between any two patches.
+        let shared = if counted.is_none() {
+            self.shared_tessellation_work(draw, inline_mode, scissor, serial)
+        } else {
+            SharedTessellationWork::default()
+        };
         let key = ProgramKey {
             pipeline: Rc::as_ptr(draw.pipeline),
             color_attachment: has_color_attachment(draw),
@@ -2848,7 +2856,7 @@ impl Renderer {
                     records,
                     stride,
                 } => {
-                    let page = self.inline_control_page(0);
+                    let page = self.inline_control_page(workspace);
                     let offset = u64::from(header_bytes);
                     let words = if draw.indices.is_some() { 5 } else { 4 };
                     self.queue.write_buffer(

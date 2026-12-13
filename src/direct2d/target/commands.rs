@@ -11,6 +11,8 @@ pub enum Command {
     Blend(PrimitiveBlend),
     Antialias(Antialias),
     TextAntialias(TextAntialias),
+    UnitMode(UnitMode),
+    TextRenderingParams(Option<crate::directwrite::RenderingParams>),
     PushClip(Rect, Antialias),
     PopClip,
     PushLayer(Rect, f32),
@@ -286,6 +288,8 @@ impl RenderTarget {
         self.set_antialias_mode(state.antialias);
         self.set_text_antialias_mode(state.text_antialias);
         self.set_primitive_blend(state.blend);
+        self.set_unit_mode(state.units);
+        self.set_text_rendering_params(state.text_params);
     }
     pub(super) fn capture_setting(&mut self, command: impl FnOnce() -> Command) {
         if self.recording {
@@ -349,6 +353,8 @@ impl RenderTarget {
                 Command::Blend(mode) => self.set_primitive_blend(*mode),
                 Command::Antialias(mode) => self.set_antialias_mode(*mode),
                 Command::TextAntialias(mode) => self.set_text_antialias_mode(*mode),
+                Command::UnitMode(mode) => self.set_unit_mode(*mode),
+                Command::TextRenderingParams(params) => self.set_text_rendering_params(*params),
                 Command::PushClip(r, mode) => self.push_axis_aligned_clip(*r, *mode),
                 Command::PopClip => self.pop_axis_aligned_clip(),
                 Command::PushLayer(r, opacity) => self.push_layer(*r, *opacity),

@@ -19,6 +19,7 @@ struct Key {
     sideways: bool,
     transform: [u32; 6],
     aliased: bool,
+    hinted: bool,
 }
 #[derive(Clone)]
 struct Entry {
@@ -103,6 +104,7 @@ impl Atlas {
         id: u16,
         transform: Matrix,
         aliased: bool,
+        hinted: bool,
         limit: u32,
     ) -> Result<Option<Entry>> {
         let key = Key {
@@ -112,6 +114,7 @@ impl Atlas {
             sideways: run.sideways,
             transform: transform.0.map(f32::to_bits),
             aliased,
+            hinted,
         };
         if let Some(entry) = self.cached.get(&key) {
             return Ok(entry.clone());
@@ -128,6 +131,7 @@ impl Atlas {
         };
         let settings = RasterSettings {
             transform: transform.0,
+            hinted,
             texture: if aliased {
                 TextureType::Aliased
             } else {
@@ -165,6 +169,11 @@ impl RenderTarget {
         {
             return self.fail(Error::WRONG_STATE);
         }
+        let params = self.state.text_params.unwrap_or_default();
+        let aliased = self.state.text_antialias == TextAntialias::Aliased
+            || (self.state.text_antialias == TextAntialias::Default && params.rendering_mode == 1);
+        let hinted = params.grid_fit == 2
+            || (params.grid_fit == 0 && matches!(params.rendering_mode, 1..=3));
         let transform = self.transform();
         let ink = match brush.ink_in(self.device(), transform) {
             Ok(i) => i,
@@ -191,13 +200,9 @@ impl RenderTarget {
             let mut phase = transform;
             phase.0[4] = pos[0] - px;
             phase.0[5] = pos[1] - py;
-            let glyph = self.glyphs.glyph(
-                run,
-                glyph.id,
-                phase,
-                self.state.text_antialias == TextAntialias::Aliased,
-                limit,
-            );
+            let glyph = self
+                .glyphs
+                .glyph(run, glyph.id, phase, aliased, hinted, limit);
             let entry = match glyph {
                 Ok(Some(e)) => e,
                 Ok(None) => continue,

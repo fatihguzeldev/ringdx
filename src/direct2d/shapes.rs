@@ -85,7 +85,7 @@ impl RenderTarget {
         }
         let mask = g.mask_with_dpi(
             self.state.transform,
-            Matrix::scale(self.dpi().map(|d| d / 96.)),
+            self.unit_scale(),
             self.device_clip(),
             stroke,
             self.state.antialias == Antialias::Aliased,

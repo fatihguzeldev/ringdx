@@ -559,3 +559,40 @@ fn geometry_and_glyph_gradients_reuse_coverage_in_device_space() {
     );
     assert!(frame.quads[3].offset_radii[2] > 0.);
 }
+
+#[test]
+fn captured_units_and_text_params_do_not_change_target_dpi_or_leak_into_replay() {
+    let (mut gpu, d, mut target) = setup();
+    target.set_dpi([192., 144.]);
+    let brush = d.create_solid_color_brush([1.; 4]);
+    let list = Rc::new(d.create_command_list());
+    let original = target.target().unwrap();
+    target.set_command_target(&list).unwrap();
+    target.begin_draw();
+    let state = d.factory().create_drawing_state_block(Default::default());
+    target.set_unit_mode(UnitMode::Pixels);
+    target.set_text_rendering_params(Some(crate::directwrite::RenderingParams {
+        rendering_mode: 1,
+        ..Default::default()
+    }));
+    target.save_drawing_state(&state);
+    target.set_unit_mode(UnitMode::Dips);
+    target.set_text_rendering_params(None);
+    target.fill_rectangle([2., 2., 4., 4.], &brush);
+    target.restore_drawing_state(&state);
+    target.fill_rectangle([2., 2., 4., 4.], &brush);
+    target.end_draw(&mut gpu).unwrap();
+    list.close().unwrap();
+    assert_eq!(target.state().text_params.unwrap().rendering_mode, 1);
+    target.set_target(Some(&original));
+    target.set_unit_mode(UnitMode::Dips);
+    target.set_text_rendering_params(None);
+    target.begin_draw();
+    target.draw_command_list(&list);
+    target.end_draw(&mut gpu).unwrap();
+    assert_eq!(gpu.frames[0].quads[0].bounds, [4., 3., 8., 6.]);
+    assert_eq!(gpu.frames[0].quads[1].bounds, [2., 2., 4., 4.]);
+    assert_eq!(target.dpi(), [192., 144.]);
+    assert_eq!(target.state().units, UnitMode::Dips);
+    assert!(target.state().text_params.is_none());
+}

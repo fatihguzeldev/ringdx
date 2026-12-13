@@ -39,8 +39,17 @@ pub struct DrawError {
 }
 pub type DrawResult = std::result::Result<(), DrawError>;
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum UnitMode {
+    #[default]
+    Dips,
+    Pixels,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct DrawingState {
+    pub units: UnitMode,
+    pub text_params: Option<crate::directwrite::RenderingParams>,
     pub transform: Matrix,
     pub tags: [u64; 2],
     pub antialias: Antialias,
@@ -51,6 +60,8 @@ impl Default for DrawingState {
     fn default() -> Self {
         Self {
             transform: Matrix::IDENTITY,
+            units: UnitMode::Dips,
+            text_params: None,
             tags: [0; 2],
             antialias: Antialias::PerPrimitive,
             text_antialias: TextAntialias::Default,
@@ -61,6 +72,17 @@ impl Default for DrawingState {
 pub struct StateBlock {
     factory: Factory,
     state: Cell<DrawingState>,
+}
+impl StateBlock {
+    pub fn description(&self) -> DrawingState {
+        self.state.get()
+    }
+    pub fn set_description(&self, state: DrawingState) {
+        self.state.set(state);
+    }
+    pub fn factory(&self) -> &Factory {
+        &self.factory
+    }
 }
 impl Factory {
     pub fn create_drawing_state_block(&self, initial: DrawingState) -> StateBlock {
@@ -188,6 +210,22 @@ impl RenderTarget {
         self.state.text_antialias = mode;
         self.capture_setting(|| Command::TextAntialias(mode));
     }
+    pub fn set_unit_mode(&mut self, mode: UnitMode) {
+        self.state.units = mode;
+        self.capture_setting(|| Command::UnitMode(mode));
+    }
+    pub fn set_text_rendering_params(
+        &mut self,
+        params: Option<crate::directwrite::RenderingParams>,
+    ) {
+        if let Some(value) = params
+            && let Err(e) = value.validate()
+        {
+            return self.fail(e.into());
+        }
+        self.state.text_params = params;
+        self.capture_setting(|| Command::TextRenderingParams(params));
+    }
     pub fn set_primitive_blend(&mut self, mode: PrimitiveBlend) {
         self.state.blend = mode;
         self.capture_setting(|| Command::Blend(mode));
@@ -237,10 +275,14 @@ impl RenderTarget {
         )?;
         self.device().create_render_target(&bitmap)
     }
+    pub(super) fn unit_scale(&self) -> Matrix {
+        match self.state.units {
+            UnitMode::Dips => Matrix::scale(self.dpi.map(|x| x / 96.)),
+            UnitMode::Pixels => Matrix::IDENTITY,
+        }
+    }
     pub(super) fn transform(&self) -> Matrix {
-        self.state
-            .transform
-            .then(Matrix::scale(self.dpi.map(|x| x / 96.)))
+        self.state.transform.then(self.unit_scale())
     }
     pub(crate) fn fail(&mut self, error: Error) {
         self.failure.get_or_insert(DrawError {
@@ -546,6 +588,12 @@ impl RenderTarget {
     pub fn fill_ellipse(&mut self, [x, y]: Point, [rx, ry]: Point, brush: &Brush) {
         self.fill_rounded_rectangle([x - rx, y - ry, x + rx, y + ry], [rx, ry], brush);
     }
+    pub(crate) fn bitmap_size(&self, bitmap: &Bitmap) -> Point {
+        match self.state.units {
+            UnitMode::Pixels => bitmap.pixel_size().map(|p| p as f32),
+            UnitMode::Dips => bitmap.size(),
+        }
+    }
     pub fn draw_bitmap(
         &mut self,
         bitmap: &Bitmap,
@@ -566,7 +614,7 @@ impl RenderTarget {
         {
             return self.fail(e);
         }
-        let [w, h] = bitmap.size();
+        let [w, h] = self.bitmap_size(bitmap);
         let bounds = [0., 0., w, h];
         let raw = source.unwrap_or(bounds);
         let src = intersection(raw, bounds);
@@ -581,7 +629,10 @@ impl RenderTarget {
             destination[j]
                 + (src[i] - raw[j]) / (raw[j + 2] - raw[j]) * (destination[j + 2] - destination[j])
         });
-        let coords = std::array::from_fn(|i| src[i] * bitmap.dpi()[i % 2] / 96.);
+        let coords = match self.state.units {
+            UnitMode::Dips => std::array::from_fn(|i| src[i] * bitmap.dpi()[i % 2] / 96.),
+            UnitMode::Pixels => src,
+        };
         let mode = mode.paint(bitmap.alpha_mode());
         let ink = Ink {
             source: Some(bitmap.image().clone()),

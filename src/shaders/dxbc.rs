@@ -914,7 +914,7 @@ impl TextureUse {
     pub(crate) const fn uses_array_samples(self) -> bool {
         matches!(self.dimension, TextureDimension::D2MsArray)
             || matches!(self.dimension, TextureDimension::D2Ms)
-                && (self.samples == 8
+                && (matches!(self.samples, 2 | 8)
                     || self.array_samples
                     || matches!(
                         self.stage,
@@ -932,12 +932,13 @@ impl TextureUse {
 
 // Separate metadata lanes keep the shader-stage register files independent.
 const TEXTURE_METADATA_LANES: usize = 5;
-pub(crate) const TEXTURE_SAMPLES_OFFSET: usize = TEXTURE_METADATA_LANES;
-pub(crate) const TEXTURE_PRESENT_OFFSET: usize = TEXTURE_SAMPLES_OFFSET + TEXTURE_METADATA_LANES;
+pub(crate) const TEXTURE_PRESENT_OFFSET: usize = TEXTURE_METADATA_LANES;
 pub(crate) const TEXTURE_CENTER_OFFSET: usize = TEXTURE_PRESENT_OFFSET + TEXTURE_METADATA_LANES;
-pub(crate) const TEXTURE_CLAMP_OFFSET: usize = TEXTURE_CENTER_OFFSET + TEXTURE_METADATA_LANES;
+// A multisampled texture has a single mip and no LOD clamp. Its view
+// word instead contains the exact number of samples in each array layer.
+pub(crate) const TEXTURE_VIEW_OFFSET: usize = TEXTURE_CENTER_OFFSET + TEXTURE_METADATA_LANES;
 pub(crate) const TEXTURE_RASTER_OFFSET: usize =
-    TEXTURE_CLAMP_OFFSET + TextureUse::SLOTS * TEXTURE_METADATA_LANES / 4;
+    TEXTURE_VIEW_OFFSET + TextureUse::SLOTS * TEXTURE_METADATA_LANES / 4;
 pub(crate) const TEXTURE_MAPPING_OFFSET: usize = TEXTURE_RASTER_OFFSET + 1;
 // Only explicit descriptor views carry component mappings. Keep the
 // register-model uniform at its original size and trim unused stage tails.

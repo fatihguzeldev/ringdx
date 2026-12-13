@@ -890,7 +890,7 @@ fn geometry_hull_and_domain_share_bounded_buffer_srv_lowering() {
 #[test]
 fn compute_and_captured_multisample_loads_use_sample_planes() {
     use ringdx::shaders::dxbc::{ComputeShader, GeometryShader};
-    for samples in [0, 4, 8] {
+    for samples in [0, 2, 4, 8] {
         let compute = ComputeShader::parse(&fixtures::compute_ms_load_shader(samples, 2)).unwrap();
         let geometry =
             GeometryShader::parse(&fixtures::multisampled_geometry_shader(samples)).unwrap();
@@ -917,7 +917,7 @@ fn compute_and_captured_multisample_loads_use_sample_planes() {
             .validate(&module)
             .unwrap();
         }
-        if samples != 8 {
+        if matches!(samples, 0 | 4) {
             let pixel = Shader::parse(
                 &fixtures::multisample_texture_load_shader(samples, 2),
                 ShaderStage::Pixel,
@@ -1347,7 +1347,7 @@ fn samples_cube_and_volume_with_three_coordinates_and_result_swizzle() {
         assert!(
             pipeline
                 .source()
-                .contains("dx_load_alpha: array<vec4<u32>, 181>")
+                .contains("dx_load_alpha: array<vec4<u32>, 176>")
         );
         assert!(pipeline.source().lines().any(|line| {
             line.contains("bitcast<vec4<u32>>(")
@@ -1483,6 +1483,15 @@ fn loads_logical_array_layers_and_individual_msaa_samples() {
             [
                 "sample >= textureNumSamples(tex)",
                 "vec2<i32>(address.xy), i32(sample)",
+            ],
+        ),
+        (
+            fixtures::multisample_texture_load_shader(2, 1),
+            TextureDimension::D2Ms,
+            2,
+            [
+                "sample >= textureNumLayers(tex)",
+                "vec2<i32>(address.xy), i32(sample), 0",
             ],
         ),
         (

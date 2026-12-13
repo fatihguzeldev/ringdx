@@ -17,9 +17,9 @@ use crate::{
     shaders::dxbc::{
         ComputeShader, HULL_SAMPLED_BASE, PIXEL_STORAGE_TEXTURE_BASE, ResourceStage, SamplePair,
         SampledResources, SamplerUse, StorageTextureUse, StorageUse, TEXTURE_CENTER_OFFSET,
-        TEXTURE_CLAMP_OFFSET, TEXTURE_MAPPING_OFFSET, TEXTURE_METADATA_VECTORS,
-        TEXTURE_PRESENT_OFFSET, TEXTURE_RASTER_OFFSET, TEXTURE_SAMPLES_OFFSET, TextureUse,
-        native_sampled_binding, raster_srv_binding, texture_metadata_vectors,
+        TEXTURE_MAPPING_OFFSET, TEXTURE_METADATA_VECTORS, TEXTURE_PRESENT_OFFSET,
+        TEXTURE_RASTER_OFFSET, TEXTURE_VIEW_OFFSET, TextureUse, native_sampled_binding,
+        raster_srv_binding, texture_metadata_vectors,
     },
 };
 use std::{
@@ -1688,28 +1688,29 @@ impl Renderer {
                 let format = view.levels[0].format();
                 let slot = binding.slot as usize;
                 let stage = binding.stage.sampled_metadata_lane();
-                let clamp_slot = slot + stage * TextureUse::SLOTS;
-                load_defaults[TEXTURE_CLAMP_OFFSET + clamp_slot / 4][clamp_slot % 4] =
-                    view.resource_min_lod.to_bits();
+                let view_slot = slot + stage * TextureUse::SLOTS;
+                load_defaults[TEXTURE_VIEW_OFFSET + view_slot / 4][view_slot % 4] =
+                    if binding.dimension.is_multisampled() {
+                        view.levels[0].sample_count()
+                    } else {
+                        view.resource_min_lod.to_bits()
+                    };
                 // Pack two mappings per word. Zero-initialized (null) slots
                 // retain their zero result rather than applying forced channels.
                 if binding.mapped_components {
-                    load_defaults[TEXTURE_MAPPING_OFFSET + clamp_slot / 8][(clamp_slot / 2) % 4] |=
+                    load_defaults[TEXTURE_MAPPING_OFFSET + view_slot / 8][(view_slot / 2) % 4] |=
                         u32::from(view.components.bits() ^ ComponentMapping::default().bits())
-                            << (16 * (clamp_slot % 2));
+                            << (16 * (view_slot % 2));
                 }
                 load_defaults[stage + TEXTURE_PRESENT_OFFSET][slot / 32] |= 1 << (slot % 32);
                 if loads && (view.aspect != TextureAspect::Color || missing_alpha(format)) {
                     load_defaults[stage][slot / 32] |= 1 << (slot % 32);
                 }
-                if loads && binding.dimension.is_multisampled() {
-                    if view.levels[0].sample_count() == 4 {
-                        load_defaults[stage + TEXTURE_SAMPLES_OFFSET][slot / 32] |=
-                            1 << (slot % 32);
-                    }
-                    if view.sample_pattern == crate::graphics::modern::SamplePattern::Center {
-                        load_defaults[TEXTURE_CENTER_OFFSET + stage][slot / 32] |= 1 << (slot % 32);
-                    }
+                if loads
+                    && binding.dimension.is_multisampled()
+                    && view.sample_pattern == crate::graphics::modern::SamplePattern::Center
+                {
+                    load_defaults[TEXTURE_CENTER_OFFSET + stage][slot / 32] |= 1 << (slot % 32);
                 }
                 if virtualized(binding) {
                     continue;

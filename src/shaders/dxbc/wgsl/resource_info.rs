@@ -1,7 +1,6 @@
 use super::{BITS, Registers, lane, source_bits, textures::atlas};
 use crate::shaders::dxbc::{
-    Shader, StorageTextureUse, TEXTURE_PRESENT_OFFSET, TEXTURE_SAMPLES_OFFSET, TextureDimension,
-    TextureUse,
+    Shader, StorageTextureUse, TEXTURE_PRESENT_OFFSET, TextureDimension, TextureUse,
     tokens::{Register, Source},
 };
 use std::{collections::HashSet, fmt::Write};
@@ -93,9 +92,8 @@ pub(super) fn emit(result: &mut String, textures: impl Iterator<Item = TextureUs
                 format!("dx_atlas_layers({tex})")
             } else if dimension == TextureDimension::D2MsArray {
                 format!(
-                    "textureNumLayers({tex}) / select(8u, 4u, (dx_load_alpha[{}].{word} & {}u) != 0u)",
-                    stage + TEXTURE_SAMPLES_OFFSET,
-                    1u32 << bit
+                    "textureNumLayers({tex}) / {}",
+                    super::textures::sample_stride(texture)
                 )
             } else {
                 format!("textureNumLayers({tex})")

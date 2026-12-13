@@ -1,9 +1,9 @@
 use super::{BITS, FLOAT, Registers, lane, source_bits};
 use crate::shaders::dxbc::{
     ComponentType, EXTENDED_SAMPLER_SOURCE_CLOSE, EXTENDED_SAMPLER_SOURCE_OPEN,
-    SAMPLED_RESOURCE_GROUP, SamplerUse, Shader, TEXTURE_CLAMP_OFFSET,
-    TEXTURE_LOAD_DEFAULTS_BINDING, TEXTURE_MAPPING_OFFSET, TEXTURE_PRESENT_OFFSET,
-    TEXTURE_SAMPLES_OFFSET, TextureDimension, TextureUse, texture_metadata_vectors,
+    SAMPLED_RESOURCE_GROUP, SamplerUse, Shader, TEXTURE_LOAD_DEFAULTS_BINDING,
+    TEXTURE_MAPPING_OFFSET, TEXTURE_PRESENT_OFFSET, TEXTURE_VIEW_OFFSET, TextureDimension,
+    TextureUse, texture_metadata_vectors,
     tokens::{Instruction, Op, Register, Source, Step},
 };
 use std::{collections::HashSet, fmt::Write};
@@ -53,11 +53,24 @@ fn texture_type(component: ComponentType) -> (&'static str, &'static str) {
     }
 }
 
-fn resource_min_lod(texture: TextureUse) -> String {
+fn view_word(texture: TextureUse) -> String {
     let slot = texture.stage.sampled_metadata_lane() * TextureUse::SLOTS + texture.slot as usize;
-    let row = TEXTURE_CLAMP_OFFSET + slot / 4;
+    let row = TEXTURE_VIEW_OFFSET + slot / 4;
     let channel = lane((slot % 4) as u8);
-    format!("bitcast<f32>(dx_load_alpha[{row}].{channel})")
+    format!("dx_load_alpha[{row}].{channel}")
+}
+
+pub(super) fn sample_stride(texture: TextureUse) -> String {
+    debug_assert!(texture.dimension.is_multisampled());
+    // Keep array addressing defined even for an unbound (zero) SRV.
+    format!("max(1u, {})", view_word(texture))
+}
+
+fn resource_min_lod(texture: TextureUse) -> String {
+    if texture.dimension.is_multisampled() {
+        return "0.0".into();
+    }
+    format!("bitcast<f32>({})", view_word(texture))
 }
 
 fn component_mapping(texture: TextureUse) -> String {
@@ -117,7 +130,7 @@ fn load_helper_name(texture: TextureUse) -> &'static str {
         D1Array => "x_array",
         D2 => "xy",
         D2Array => "xy_array",
-        D2Ms if texture.uses_array_samples() => "xy_ms8",
+        D2Ms if texture.uses_array_samples() => "xy_ms_planes",
         D2Ms => "xy_ms",
         D2MsArray => "xy_ms_array",
         D3 => "xyz",
@@ -617,9 +630,6 @@ pub(super) fn evaluate(
             let [x, y, z] = spatial_offset(texture.dimension, offset).map(|value| value as u32);
             bits = format!("dx_offset_address({bits}, {BITS}({x}u, {y}u, {z}u, 0u))");
         }
-        let stage = texture.stage.sampled_metadata_lane();
-        let word = lane((texture.slot / u32::BITS) as u8);
-        let bit = texture.slot % u32::BITS;
         let (scalar, suffix) = texture_type(texture.component);
         let alpha = fallback_alpha(texture);
         let fallback = format!("{scalar}({alpha})");
@@ -630,12 +640,7 @@ pub(super) fn evaluate(
             write!(sample, ", {}.x", source_bits(source[2], registers)).unwrap();
         }
         if texture.dimension == D2MsArray {
-            let metadata = stage + TEXTURE_SAMPLES_OFFSET;
-            write!(
-                sample,
-                ", select(8u, 4u, ((dx_load_alpha[{metadata}].{word} >> {bit}u) & 1u) != 0u)"
-            )
-            .unwrap();
+            write!(sample, ", {}", sample_stride(texture)).unwrap();
         }
         let mut call = String::new();
         atlas::texture_variants(&mut call, binding, |output, virtualized| {

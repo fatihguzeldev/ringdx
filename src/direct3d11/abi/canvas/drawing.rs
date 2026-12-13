@@ -14,6 +14,7 @@ mod readback;
 mod sprites;
 mod state;
 mod surface;
+mod svg_style;
 
 pub(in super::super) struct Target {
     text_params: Option<Rc<Canvas>>,
@@ -137,6 +138,7 @@ impl Canvas {
             | Self::TransformedImageSource { factory, .. }
             | Self::ImageSource { factory, .. }
             | Self::LookupTable3D { factory, .. }
+            | Self::SvgStyle { factory, .. }
             | Self::Metafile { factory, .. }
             | Self::GradientMesh { factory, .. }
             | Self::Sprites { factory, .. }
@@ -348,6 +350,9 @@ impl Process {
                 _ => Err(NOT_IMPLEMENTED),
             },
             Canvas::ImageSource { source, .. } => image_source::call(host, source, slot, a),
+            Canvas::SvgStyle { factory, style } => {
+                self.svg_style_call(host, factory, style, slot, a)
+            }
             Canvas::Metafile { file, .. } => match slot {
                 4 => {
                     if a[0] == 0 {
@@ -1161,6 +1166,16 @@ impl Process {
                     Canvas::Sprites {
                         factory: target.device.factory()?.clone(),
                         batch: ctx.device().create_sprite_batch(),
+                    },
+                );
+            }
+            108 => {
+                return self.canvas_output(
+                    host,
+                    a[0],
+                    Canvas::SvgStyle {
+                        factory: target.device.factory()?.clone(),
+                        style: RefCell::new(ctx.device().create_svg_glyph_style()),
                     },
                 );
             }

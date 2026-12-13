@@ -116,6 +116,10 @@ pub(super) enum Canvas {
         factory: Rc<Canvas>,
         table: d2::LookupTable3D,
     },
+    SvgStyle {
+        factory: Rc<Canvas>,
+        style: RefCell<d2::SvgGlyphStyle>,
+    },
     Metafile {
         factory: Rc<Canvas>,
         file: d2::metafile::Metafile,
@@ -230,6 +234,7 @@ impl Canvas {
             Self::RemoteFile(_, record) | Self::RemoteStream(record) => super::weak_native(record),
             Self::Memory(loader) => super::weak_native(loader),
             Self::File(f) | Self::Loader(f) => f.weak_native(),
+            Self::Brush { brush, .. } => brush.weak_native(),
             Self::Commands { list, .. } => super::weak_native(list),
             Self::Bitmap { bitmap, .. } => bitmap.weak_native(),
             Self::Stops { stops, .. } => stops.weak_native(),
@@ -257,6 +262,7 @@ impl Canvas {
             }
             Self::ImageSource { .. } => I::D2dImageSourceFromWic,
             Self::LookupTable3D { .. } => I::D2dLookupTable3D,
+            Self::SvgStyle { .. } => I::D2dSvgGlyphStyle,
             Self::Metafile { .. } => I::D2dGdiMetafile1,
             Self::GradientMesh { .. } => I::D2dGradientMesh,
             Self::Sprites { .. } => I::D2dSpriteBatch,
@@ -660,6 +666,7 @@ impl Process {
             | Canvas::TransformedImageSource { .. }
             | Canvas::ImageSource { .. }
             | Canvas::LookupTable3D { .. }
+            | Canvas::SvgStyle { .. }
             | Canvas::Metafile { .. }
             | Canvas::GradientMesh { .. }
             | Canvas::Sprites { .. }

@@ -115,3 +115,56 @@ fn glyph_image_and_world_transform_publish_together_and_survive_eviction() {
         assert_eq!(call!(ctx, 49, &[0, 0]), Err(Error::INVALID_ARGUMENT));
     }
 }
+
+#[test]
+fn svg_style_retains_brush_identity_and_validates_all_outputs_before_publication() {
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let (mut h, mut p, mut gpu, ctx, _) = drawable(width);
+        let out = h.base + 64;
+        let dest = h.base + 112;
+        macro_rules! call {
+            ($o:expr,$s:expr,$a:expr) => {
+                ready(p.invoke(&mut h, &mut gpu, $o, $s, $a))
+            };
+        }
+        drawing(&mut h, &mut p, &mut gpu, ctx, 108, &[out]).unwrap();
+        let style = memory::pointer(&h, out).unwrap();
+        call!(style, 5, &[out]).unwrap();
+        assert_eq!(memory::pointer(&h, out).unwrap(), 0);
+        let color = h.store(192, [1f32, 0., 0., 1.].map(f32::to_le_bytes).as_flattened());
+        call!(ctx, 8, &[color, 0, out]).unwrap();
+        let brush = memory::pointer(&h, out).unwrap();
+        let id = h.interface(brush).unwrap().id;
+        let dashes = h.store(224, [1f32, 2., 3.].map(f32::to_le_bytes).as_flattened());
+        call!(style, 4, &[brush]).unwrap();
+        let bits = |value: f32| u64::from(value.to_bits());
+        call!(style, 6, &[brush, bits(2.), dashes, 3, bits(0.5)]).unwrap();
+        call!(brush, 2, &[]).unwrap();
+        h.store(224, &[0; 12]);
+        assert_eq!(
+            call!(style, 6, &[0, bits(1.), dashes, u64::MAX, 0]),
+            Err(Error::INVALID_ARGUMENT)
+        );
+        assert_eq!(call!(style, 7, &[]), Ok(3));
+        assert_eq!(
+            call!(style, 8, &[out, dest, dest, 2, 0]),
+            Err(Error::INVALID_ARGUMENT)
+        );
+        assert_eq!(memory::read::<12>(&h, dest).unwrap(), [0; 12]);
+        call!(style, 8, &[out, dest, dest + 4, 2, dest + 12]).unwrap();
+        let stroke = memory::pointer(&h, out).unwrap();
+        assert_eq!(h.interface(stroke).unwrap().id, id);
+        assert_eq!(
+            memory::read::<16>(&h, dest).unwrap(),
+            [2f32, 1., 2., 0.5].map(f32::to_le_bytes).as_flattened()
+        );
+        call!(style, 5, &[out]).unwrap();
+        assert_eq!(
+            h.interface(memory::pointer(&h, out).unwrap()).unwrap().id,
+            id
+        );
+        call!(style, 4, &[0]).unwrap();
+        call!(style, 5, &[out]).unwrap();
+        assert_eq!(memory::pointer(&h, out).unwrap(), 0);
+    }
+}

@@ -26,6 +26,7 @@ impl Device {
 }
 
 impl SvgGlyphStyle {
+    pub(crate) const MAX_DASHES: usize = 128;
     pub fn device(&self) -> &Device {
         &self.device
     }
@@ -66,7 +67,7 @@ impl SvgGlyphStyle {
         if !width.is_finite()
             || width < 0.
             || !offset.is_finite()
-            || dashes.len() > 128
+            || dashes.len() > Self::MAX_DASHES
             || dashes.iter().any(|&v| v < 0. || !v.is_finite())
         {
             return Err(INVALID);

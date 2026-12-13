@@ -249,6 +249,9 @@ impl Ink {
 }
 
 impl Brush {
+    pub(crate) fn weak_native(&self) -> std::rc::Weak<dyn std::any::Any> {
+        Rc::downgrade(&self.0) as std::rc::Weak<dyn std::any::Any>
+    }
     pub(super) fn snapshot(&self) -> Self {
         Self(Rc::new((*self.0).clone()))
     }

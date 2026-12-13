@@ -32,7 +32,7 @@ enum BufferBinding {
     Feedback([u32; 2]),
     Resource(TileMemory),
     Pool(TilePool),
-    Page(Rc<Cell<u64>>),
+    Page(Rc<Cell<u64>>, RefCell<super::multisample::DepthRegions>),
 }
 
 impl std::fmt::Debug for BufferBinding {
@@ -50,7 +50,7 @@ impl std::fmt::Debug for BufferBinding {
                 .debug_tuple("TilePool")
                 .field(&pool.size())
                 .finish(),
-            Self::Page(epoch) => formatter
+            Self::Page(epoch, _) => formatter
                 .debug_tuple("PhysicalTile")
                 .field(&epoch.get())
                 .finish(),
@@ -108,13 +108,21 @@ impl BufferMemory {
 
     pub(crate) fn physical_tile(size: u32, epoch: Rc<Cell<u64>>) -> Self {
         let mut buffer = Self::zeroed(size);
-        Rc::get_mut(&mut buffer.0).unwrap().binding = Some(Box::new(BufferBinding::Page(epoch)));
+        Rc::get_mut(&mut buffer.0).unwrap().binding =
+            Some(Box::new(BufferBinding::Page(epoch, RefCell::default())));
         buffer
     }
 
     #[cfg(target_arch = "wasm32")]
     pub(crate) fn is_physical_tile(&self) -> bool {
-        matches!(self.0.binding.as_deref(), Some(BufferBinding::Page(_)))
+        matches!(self.0.binding.as_deref(), Some(BufferBinding::Page(..)))
+    }
+
+    pub(crate) fn depth_regions(&self) -> &RefCell<super::multisample::DepthRegions> {
+        let Some(BufferBinding::Page(_, regions)) = self.0.binding.as_deref() else {
+            unreachable!("only physical tiles carry depth regions")
+        };
+        regions
     }
 
     pub(crate) fn with_tiled_resource(size: u32, memory: TileMemory, indirect: bool) -> Self {
@@ -148,14 +156,14 @@ impl BufferMemory {
     pub(crate) fn tiled_resource(&self) -> Option<&TileMemory> {
         match self.0.binding.as_deref()? {
             BufferBinding::Resource(memory) => Some(memory),
-            BufferBinding::Pool(_) | BufferBinding::Page(_) | BufferBinding::Feedback(_) => None,
+            BufferBinding::Pool(_) | BufferBinding::Page(..) | BufferBinding::Feedback(_) => None,
         }
     }
 
     pub(crate) fn tile_pool(&self) -> Option<&TilePool> {
         match self.0.binding.as_deref()? {
             BufferBinding::Pool(pool) => Some(pool),
-            BufferBinding::Resource(_) | BufferBinding::Page(_) | BufferBinding::Feedback(_) => {
+            BufferBinding::Resource(_) | BufferBinding::Page(..) | BufferBinding::Feedback(_) => {
                 None
             }
         }
@@ -274,7 +282,7 @@ impl BufferMemory {
     fn advance_revision(&self) -> u64 {
         let revision = self.revision().wrapping_add(1);
         self.0.revision.set(revision);
-        if let Some(BufferBinding::Page(epoch)) = self.0.binding.as_deref() {
+        if let Some(BufferBinding::Page(epoch, _)) = self.0.binding.as_deref() {
             epoch.set(epoch.get().wrapping_add(1));
         }
         revision

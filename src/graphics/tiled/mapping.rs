@@ -483,6 +483,52 @@ impl TileBindings {
     }
 }
 
+impl super::TileImage {
+    /// Visit only mapped physical intervals. D3D12 queue mappings are
+    /// unconditional and stable during command group validation.
+    pub(crate) fn visit_reserved_pages<E>(
+        &self,
+        mut visit: impl FnMut(&BufferMemory, std::ops::Range<u32>) -> Result<(), E>,
+    ) -> Result<(), E> {
+        let layout = self.memory.layout();
+        let (_, level) = layout.level(self.subresource).expect("validated image");
+        let [width, height, _] = level.extent;
+        let (first, start) = layout.address(self.subresource, [0, 0, self.z]).unwrap();
+        let (last, end) = layout
+            .address(self.subresource, [width - 1, height - 1, self.z])
+            .unwrap();
+        let packed = level.packed_byte_offset.is_some();
+        let mappings = self.memory.0.mappings.borrow();
+        debug_assert!(mappings.reserved.is_some());
+        let mut apply = |index, page: &Address| {
+            let Address::Value(page) = page else {
+                unreachable!("conditional D3D11 mapping")
+            };
+            let lo = if packed && index == first { start } else { 0 };
+            let hi = if packed && index == last {
+                end + layout.element_bytes
+            } else {
+                TILE_BYTES
+            };
+            visit(&page.bytes, lo..hi)
+        };
+        if last - first < mappings.pages.len() as u32 {
+            for index in first..=last {
+                if let Some(page) = mappings.pages.get(&index) {
+                    apply(index, page)?;
+                }
+            }
+        } else {
+            for (&index, page) in &mappings.pages {
+                if (first..=last).contains(&index) {
+                    apply(index, page)?;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
 impl TileMemory {
     pub(crate) fn new(layout: TileLayout) -> Self {
         Self(Rc::new(Resource {

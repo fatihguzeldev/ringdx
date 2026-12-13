@@ -15,6 +15,10 @@ pub(crate) const REQUIRED_MULTISAMPLE_RESOLVE: &[u32] = &[
     86, 87, 88, 91, 93, 115,
 ];
 
+/// Written byte intervals on a physical depth page, including any packed
+/// mip tails. An absent interval is unwritten and None is the standard pattern.
+pub(crate) type DepthRegions = Vec<(std::ops::Range<u32>, Option<SamplePositions>)>;
+
 /// D3D12_SAMPLE_POSITION is a signed offset from the pixel center in
 /// sixteenths. One byte per pair fits the complete 2x2 grid in one vec4u.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

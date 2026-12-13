@@ -45,7 +45,8 @@ impl Renderer for Gpu {
 
     fn modern_texture_support(&self, format: PixelFormat) -> modern::TextureSupport {
         modern::TextureSupport {
-            texture_2d: format == PixelFormat::Abgr8888,
+            texture_2d: matches!(format, PixelFormat::Abgr8888 | PixelFormat::Z24S8),
+            depth_stencil: format == PixelFormat::Z24S8,
             mip: format == PixelFormat::Abgr8888,
             ..Default::default()
         }

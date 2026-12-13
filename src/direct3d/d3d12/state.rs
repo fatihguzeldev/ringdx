@@ -1,4 +1,5 @@
 pub(super) mod alias;
+mod depth;
 use super::texture::Color;
 use super::{Buffer, Error, QueueType, Result, resources::Uploads};
 use crate::graphics::modern::SamplePositions;
@@ -301,6 +302,7 @@ pub(super) struct GroupStates<'a> {
     pub(super) uploads: Uploads,
     aliases: AliasChanges<'a>,
     has_tiles: bool,
+    tiled_depths: depth::Pending,
     depths: BTreeMap<*const DepthCell, (&'a DepthCell, DepthHistory)>,
     touched: BTreeMap<*const Cell<Usage>, (&'a Tracking, Usage)>,
 }
@@ -317,6 +319,11 @@ impl<'a> GroupStates<'a> {
         source: &Color,
         pattern: Option<&SamplePositions>,
     ) -> Result<DepthHistory> {
+        if source.depth_positions.is_some()
+            && let Some(tiles) = source.image.tiled_resource()
+        {
+            return self.tiled_depths.check(tiles, pattern.copied());
+        }
         let history = source
             .depth_positions
             .as_deref()
@@ -344,16 +351,16 @@ impl<'a> GroupStates<'a> {
         if pattern.is_some_and(|p| p.sample_count() != dest.image.sample_count()) {
             return Err(Error::INVALID_ARGUMENT);
         }
+        if let Some(tiles) = dest.image.tiled_resource() {
+            return self.tiled_depths.set(tiles, pattern.copied(), predicated);
+        }
         let previous = self.previous_depth(cell);
         let next = DepthHistory::Written(pattern.copied());
         if previous != next {
             // A skipped first write leaves no defined samples. Every
             // defined outcome therefore uses the requested pattern. An
             // overwrite can instead preserve a different, live pattern.
-            let written = previous != DepthHistory::Unwritten;
-            if (predicated && written)
-                || (dest.tracking.tiles.is_some() && (pattern.is_some() || written))
-            {
+            if predicated && previous != DepthHistory::Unwritten {
                 return Err(Error::UNSUPPORTED);
             }
             self.depths.insert(std::ptr::from_ref(cell), (cell, next));
@@ -493,6 +500,7 @@ impl<'a> GroupStates<'a> {
 
     pub(super) fn publish(self, queue: QueueType) {
         self.aliases.publish();
+        self.tiled_depths.publish();
         for (cell, pattern) in self.depths.into_values() {
             cell.set(pattern);
         }

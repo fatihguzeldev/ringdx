@@ -173,6 +173,71 @@ fn queued_mappings_pin_heaps_only_through_the_last_page_and_copy_overlaps_atomic
 }
 
 #[test]
+fn reserved_depth_follows_physical_pages_across_remaps_and_submission_rollback() {
+    use crate::direct3d::d3d12::state::GroupStates;
+    use crate::graphics::modern::SamplePositions;
+    let (mut gpu, device, _) = setup();
+    let create = || {
+        device
+            .create_reserved_texture_2d([128, 128], PixelFormat::Z24S8, 2, S::DEPTH_WRITE)
+            .unwrap()
+    };
+    let a = create();
+    let b = create();
+    let heap = TextureHeap::new(&device, 2 * u64::from(PAGE), PAGE.into(), 0x84).unwrap();
+    let queue = device
+        .create_command_queue(QueueType::Direct, 0, 0)
+        .unwrap();
+    let map = |target: &crate::direct3d::d3d12::Texture, tile| {
+        queue
+            .update_tile_mappings(
+                Reserved::Texture(target),
+                &[(at(0), span(1))],
+                Some(TileHeap::Textures(&heap)),
+                vec![TileRange {
+                    count: 1,
+                    kind: Kind::Reuse { tile },
+                }],
+            )
+            .unwrap();
+    };
+    let custom = SamplePositions::new(1, 1, &[[-3, 4]]).unwrap();
+    // A write to null tiles cannot tag future mappings.
+    let mut states = GroupStates::default();
+    states.set_depth(&a.color, Some(&custom), false).unwrap();
+    states.publish(QueueType::Direct);
+    map(&a, 0);
+    map(&b, 0);
+    device.submit(&mut gpu).unwrap();
+    let mut states = GroupStates::default();
+    states.check_depth(&a.color, None).unwrap();
+    states.set_depth(&a.color, Some(&custom), false).unwrap();
+    assert_eq!(
+        states.check_depth(&b.color, None),
+        Err(Error::INVALID_ARGUMENT)
+    );
+    states.publish(QueueType::Direct);
+    let mut abandoned = GroupStates::default();
+    abandoned.set_depth(&b.color, None, false).unwrap();
+    drop(abandoned);
+    map(&a, 1);
+    device.submit(&mut gpu).unwrap();
+    let states = GroupStates::default();
+    states.check_depth(&a.color, None).unwrap();
+    assert_eq!(
+        states.check_depth(&b.color, None),
+        Err(Error::INVALID_ARGUMENT)
+    );
+    states.check_depth(&b.color, Some(&custom)).unwrap();
+    map(&a, 0);
+    device.submit(&mut gpu).unwrap();
+    assert_eq!(
+        GroupStates::default().check_depth(&a.color, None),
+        Err(Error::INVALID_ARGUMENT)
+    );
+}
+
+#[test]
 fn texture_arrays_share_one_virtual_space_and_reject_incompatible_heaps() {
     let (mut gpu, device, _) = setup();
     let texture = device

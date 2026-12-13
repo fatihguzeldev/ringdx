@@ -49,6 +49,8 @@ pub struct TextStyle {
     pub em_size: f32,
     pub locale: Rc<str>,
     pub typography: Typography,
+    /// Requested tag order survives fallback even if a selected face ignores a tag.
+    pub font_axes: Rc<[([u8; 4], f32)]>,
     pub spacing: CharacterSpacing,
     pub underline: bool,
     pub strikethrough: bool,
@@ -60,6 +62,7 @@ impl TextStyle {
         if !self.em_size.is_finite()
             || self.em_size <= 0.
             || self.locale.is_empty()
+            || self.font_axes.iter().any(|(_, v)| !v.is_finite())
             || !self.spacing.valid()
             || self.inline_object.is_some_and(|x| !x.valid())
         {
@@ -85,6 +88,7 @@ pub struct TextFormat {
     pub wrapping: Wrapping,
     pub last_line_wrapping: bool,
     pub optical_alignment: bool,
+    pub automatic_optical_size: bool,
     pub tab_stop: f32,
     pub line_spacing: LineSpacing,
     pub leading_before: f32,
@@ -119,6 +123,7 @@ impl TextFormat {
             em_size,
             locale: locale.into(),
             typography: Default::default(),
+            font_axes: Default::default(),
             spacing: Default::default(),
             underline: false,
             strikethrough: false,
@@ -141,6 +146,7 @@ impl TextFormat {
             wrapping: Default::default(),
             last_line_wrapping: true,
             optical_alignment: false,
+            automatic_optical_size: false,
             tab_stop: 4. * em_size,
             line_spacing: Default::default(),
             leading_before: 0.,
@@ -352,6 +358,40 @@ impl TextLayout {
             Ok((Rc::new(style), Rc::new(font)))
         })
     }
+    pub fn set_font_axis_values(
+        &mut self,
+        range: Range<usize>,
+        axes: Rc<[([u8; 4], f32)]>,
+    ) -> Result<()> {
+        self.edit_style(range, |old| {
+            Rc::new(TextStyle {
+                font_axes: axes.clone(),
+                ..old.clone()
+            })
+        })
+    }
+    pub fn font_axis_values(&self, position: usize) -> Result<(&[([u8; 4], f32)], Range<usize>)> {
+        let (style, mut range) = self.style_at(position)?;
+        let index = self
+            .styles
+            .partition_point(|s| s.range.end <= position)
+            .min(self.styles.len() - 1);
+        for other in self.styles[..index]
+            .iter()
+            .rev()
+            .take_while(|s| s.style.font_axes == style.font_axes)
+        {
+            range.start = other.range.start;
+        }
+        for other in self.styles[index + 1..]
+            .iter()
+            .take_while(|s| s.style.font_axes == style.font_axes)
+        {
+            range.end = other.range.end;
+        }
+        Ok((&style.font_axes, range))
+    }
+
     pub fn set_style(&mut self, range: Range<usize>, style: TextStyle) -> Result<()> {
         style.validate()?;
         let style = Rc::new(style);

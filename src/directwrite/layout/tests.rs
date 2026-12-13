@@ -512,3 +512,49 @@ fn path_trimming_preserves_the_requested_suffix_and_all_logical_hits() {
     }
     assert!(layout.metrics().width <= 80.);
 }
+
+#[test]
+fn axis_ranges_survive_other_edits_and_override_automatic_optical_size() {
+    let (factory, _) = setup();
+    let face = FontFace::from_bytes(font_test_data::AMSTELVAR_AVAR2_A, 0).unwrap();
+    assert!(face.axes().iter().any(|axis| axis.tag == *b"opsz"));
+    let mut format = TextFormat::new(face, 32., "en").unwrap();
+    format.automatic_optical_size = true;
+    let mut layout = factory
+        .text_layout(&utf16("AAA"), &format, 400., 100.)
+        .unwrap();
+    let optical = |layout: &TextLayout| {
+        layout.lines[0]
+            .line
+            .spans
+            .iter()
+            .filter_map(|s| s.run.as_ref())
+            .map(|run| {
+                run.face
+                    .axis_coordinates()
+                    .find(|(t, _)| *t == *b"opsz")
+                    .unwrap()
+                    .1
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(optical(&layout), vec![24.]);
+    let requested = [(*b"opsz", 48.), (*b"wght", 580.), (*b"XXXX", 1.)];
+    layout.set_font_axis_values(1..3, requested.into()).unwrap();
+    assert_eq!(optical(&layout), vec![24., 48.]);
+    layout
+        .edit_style(0..2, |s| {
+            Rc::new(TextStyle {
+                em_size: 40.,
+                ..s.clone()
+            })
+        })
+        .unwrap();
+    assert_eq!(optical(&layout), vec![30., 48., 48.]);
+    assert_eq!(layout.font_axis_values(2).unwrap(), (&requested[..], 1..3));
+    assert_eq!(
+        layout.set_font_axis_values(0..3, [(*b"wght", f32::NAN)].into()),
+        Err(Error::INVALID_ARGUMENT)
+    );
+    assert_eq!(layout.font_axis_values(0).unwrap(), (&[][..], 0..1));
+}

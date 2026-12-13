@@ -30,6 +30,7 @@ struct File {
     revision: u64,
     source: Source,
     faces: RefCell<HashMap<u32, Weak<Face>>>,
+    instances: RefCell<HashMap<(u32, Vec<i16>), Weak<Face>>>,
 }
 
 enum Source {
@@ -44,6 +45,7 @@ impl FontFile {
             revision,
             source: Source::Snapshot(next_id().to_le_bytes()),
             faces: Default::default(),
+            instances: Default::default(),
         }))
     }
 
@@ -66,6 +68,7 @@ impl FontFile {
             revision,
             source: Source::Custom(loader, key),
             faces: Default::default(),
+            instances: Default::default(),
         }))
     }
     pub fn reference_key(&self) -> &[u8] {
@@ -135,6 +138,8 @@ impl FontFile {
             index,
             format,
             metrics,
+            axes: Default::default(),
+            coordinates: Vec::new(),
             colors: Default::default(),
             latin: Default::default(),
             extended: Default::default(),
@@ -184,6 +189,8 @@ struct Face {
     index: u32,
     format: OutlineGlyphFormat,
     metrics: Metrics,
+    axes: Rc<std::cell::OnceCell<Vec<FontAxis>>>,
+    coordinates: Vec<([u8; 4], f32)>,
     colors: std::cell::OnceCell<Result<super::color::Colors>>,
     extended: std::cell::OnceCell<ExtendedMetrics>,
     latin: std::cell::OnceCell<Result<Box<[u16; 256]>>>,
@@ -240,50 +247,122 @@ impl FontFace {
         self.0.metrics
     }
     pub fn axes(&self) -> Vec<FontAxis> {
-        self.font_ref()
-            .axes()
+        self.axis_metadata().to_vec()
+    }
+    pub fn axis_metadata(&self) -> &[FontAxis] {
+        self.0.axes.get_or_init(|| {
+            self.font_ref()
+                .axes()
+                .iter()
+                .map(|axis| FontAxis {
+                    tag: axis.tag().to_be_bytes(),
+                    min: axis.min_value(),
+                    max: axis.max_value(),
+                    default: axis.default_value(),
+                    hidden: axis.is_hidden(),
+                })
+                .collect()
+        })
+    }
+    pub fn axis_coordinates(&self) -> impl ExactSizeIterator<Item = ([u8; 4], f32)> + '_ {
+        self.axis_metadata()
             .iter()
-            .map(|axis| FontAxis {
-                tag: axis.tag().to_be_bytes(),
-                min: axis.min_value(),
-                max: axis.max_value(),
-                default: axis.default_value(),
-                hidden: axis.is_hidden(),
+            .enumerate()
+            .map(|(index, axis)| {
+                self.0
+                    .coordinates
+                    .get(index)
+                    .copied()
+                    .unwrap_or((axis.tag, axis.default))
             })
-            .collect()
     }
     pub fn with_axes(&self, settings: &[([u8; 4], f32)]) -> Result<Self> {
-        let font = self.font_ref();
-        let axes = font.axes();
+        let axes = self.axis_metadata();
         if settings
             .iter()
-            .any(|(tag, v)| !v.is_finite() || axes.get_by_tag(Tag::new(tag)).is_none())
+            .any(|(tag, value)| !value.is_finite() || !axes.iter().any(|axis| axis.tag == *tag))
         {
             return Err(Error::INVALID_ARGUMENT);
         }
+        self.instantiate(settings)
+    }
+    pub(super) fn layout_instance(
+        &self,
+        settings: &[([u8; 4], f32)],
+        optical: Option<f32>,
+    ) -> Result<Self> {
+        if (settings.is_empty() && optical.is_none()) || self.axis_metadata().is_empty() {
+            return Ok(self.clone());
+        }
+        // The variation builder ignores unsupported axes and uses the last
+        // value per tag. Explicit range values have priority over automatic opsz.
+        let mut values = self.0.coordinates.clone();
+        if let Some(points) = optical {
+            values.push((*b"opsz", points));
+        }
+        values.extend_from_slice(settings);
+        self.instantiate(&values)
+    }
+    fn instantiate(&self, settings: &[([u8; 4], f32)]) -> Result<Self> {
         let shaper = self
             .shaper()
             .instance_builder()
             .variations(settings.iter().map(|(t, v)| (Tag::new(t), *v)))
             .build();
-        if shaper.normalized_coords() == self.shaper().normalized_coords() {
+        let normalized = shaper.normalized_coords();
+        if normalized == self.shaper().normalized_coords() {
             return Ok(self.clone());
         }
-        let metrics = font.metrics(
-            Size::unscaled(),
-            LocationRef::new(shaper.normalized_coords()),
+        if normalized.is_empty() {
+            return self.file().face(self.index());
+        }
+        let key = (
+            self.index(),
+            normalized.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
         );
-        Ok(Self(Rc::new(Face {
+        let mut instances = self.file().0.instances.borrow_mut();
+        if let Some(known) = instances.get(&key).and_then(Weak::upgrade) {
+            return Ok(Self(known));
+        }
+        let metrics = self
+            .font_ref()
+            .metrics(Size::unscaled(), LocationRef::new(normalized));
+        let mut coordinates = Vec::new();
+        for axis in self.axis_metadata() {
+            if ![axis.min, axis.max, axis.default]
+                .iter()
+                .all(|v| v.is_finite())
+                || axis.min > axis.max
+            {
+                return Err(Error::FILE_FORMAT);
+            }
+            let value = settings
+                .iter()
+                .rev()
+                .find(|(tag, _)| *tag == axis.tag)
+                .map_or(axis.default, |(_, v)| *v);
+            coordinates.push((axis.tag, value.clamp(axis.min, axis.max)));
+        }
+        let face = Rc::new(Face {
             identity: next_id(),
             file: self.file().clone(),
             index: self.index(),
             format: self.format(),
             metrics,
+            axes: self.0.axes.clone(),
+            coordinates,
             colors: Default::default(),
             shaper,
             latin: Default::default(),
             extended: Default::default(),
-        })))
+        });
+        if instances.len() >= 256 {
+            instances.retain(|_, face| face.strong_count() != 0);
+        }
+        if instances.len() < 256 {
+            instances.insert(key, Rc::downgrade(&face));
+        }
+        Ok(Self(face))
     }
     pub fn unicode_ranges(&self) -> Vec<std::ops::RangeInclusive<u32>> {
         let mut ranges: Vec<std::ops::RangeInclusive<u32>> = Vec::new();
@@ -382,6 +461,15 @@ fn variation_instances_share_bytes_but_keep_metrics_and_outline_keys_separate() 
         .unwrap();
     let bold = regular.with_axes(&[(axis.tag, axis.max)]).unwrap();
     assert_ne!(regular.identity(), bold.identity());
+    assert!(bold.same_object(&regular.with_axes(&[(axis.tag, axis.max + 500.)]).unwrap()));
+    assert!(regular.same_object(&bold.with_axes(&[]).unwrap()));
+    assert_eq!(
+        bold.axis_coordinates()
+            .find(|(tag, _)| *tag == axis.tag)
+            .unwrap()
+            .1,
+        axis.max
+    );
     assert_eq!(regular.bytes().as_ptr(), bold.bytes().as_ptr());
     let id = regular.glyph_index('A');
     assert!(

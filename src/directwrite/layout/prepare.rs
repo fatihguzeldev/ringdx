@@ -149,11 +149,17 @@ impl TextLayout {
             let finish = groups[end - 1].info.range.end;
             let level = g.info.bidi_level;
             let style = g.style.clone();
+            let face = g.face.layout_instance(
+                &style.font_axes,
+                self.format
+                    .automatic_optical_size
+                    .then_some(g.em_size * 0.75),
+            )?;
             let shaped = if g.separate() {
                 None
             } else {
                 let mut shaped = self.analyzer.shape_axis(
-                    &g.face,
+                    &face,
                     &text[start..finish],
                     RunOptions {
                         em_size: g.em_size,
@@ -175,7 +181,7 @@ impl TextLayout {
                     && shaped.is_some()
                 {
                     self.analyzer
-                        .elongation(Some(&g.face), g.info.script, g.em_size)?
+                        .elongation(Some(&face), g.info.script, g.em_size)?
                 } else {
                     None
                 },
@@ -440,7 +446,13 @@ impl TextLayout {
         };
         if pieces.is_empty() {
             let style = &self.format.style;
-            (baseline, descender) = include(&style.face, style.em_size);
+            let face = style.face.layout_instance(
+                &style.font_axes,
+                self.format
+                    .automatic_optical_size
+                    .then_some(style.em_size * 0.75),
+            )?;
+            (baseline, descender) = include(&face, style.em_size);
         }
         for piece in &pieces {
             let source = &piece.source;

@@ -50,6 +50,17 @@ fn heap_properties_survive_guest_release_and_placed_views_validate_padded_extent
         let first = memory::pointer(&h, out).unwrap();
         call!(dev, 29, &[owner, 65536, desc, 0, 0, riid, out]).unwrap();
         let second = memory::pointer(&h, out).unwrap();
+        let address = call!(first, 11, &[]).unwrap();
+        let list = h.store(416, &owner.to_le_bytes());
+        h.store(416 + memory::pointer_bytes(&h), &first.to_le_bytes());
+        // The view borrows its physical memory. Reject the entire pair.
+        assert_eq!(call!(dev, 35, &[2, list]), Err(Error::INVALID_ARGUMENT));
+        assert_eq!(call!(dev, 34, &[1, list]), Ok(0));
+        assert_eq!(call!(dev, 35, &[1, list]), Ok(0));
+        assert_eq!(call!(dev, 35, &[1, list]), Ok(0));
+        assert_eq!(call!(dev, 35, &[1, list]), Err(Error::INVALID_ARGUMENT));
+        assert_eq!(call!(first, 11, &[]), Ok(address));
+        assert_eq!(call!(dev, 34, &[1, list]), Ok(0));
         assert_eq!(call!(owner, 2, &[]), Ok(0));
         assert_eq!(
             call!(second, 11, &[]).unwrap(),

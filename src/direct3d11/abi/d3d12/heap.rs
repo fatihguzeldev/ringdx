@@ -133,6 +133,44 @@ pub(super) fn custom(h: &mut impl Host, a: Arguments<'_>) -> Result<u64> {
 }
 
 impl Process {
+    pub(super) fn change_residency12(
+        &self,
+        host: &impl Host,
+        device: &api::Device,
+        a: Arguments<'_>,
+        acquire: bool,
+    ) -> Result<u64> {
+        use crate::graphics::{RenderError, ResidencyBatch};
+        device.check_live()?;
+        let mut batch = ResidencyBatch::default();
+        for pointer in memory::pointers(host, a[1], a.u32(0))? {
+            let object = self.explicit_object(host, pointer?, Interface::Pageable12)?;
+            if !device.same_object(&object.parent(&self.explicit.devices)?) {
+                return Err(Error::INVALID_ARGUMENT);
+            }
+            let charge = match &object {
+                Object::Buffer(buffer) => buffer.committed_charge()?,
+                Object::Texture(texture) => {
+                    texture.collect_residency(&mut batch)?;
+                    continue;
+                }
+                Object::Heap(heap) => match &heap.value.backing {
+                    Backing::Textures(heap) => heap.residency(),
+                    Backing::Buffers(heap) => heap.residency()?,
+                },
+                Object::Descriptors(heap) => &heap.value.charge,
+                Object::QueryHeap(heap) => heap.value.residency(),
+                _ => return Err(Error::INVALID_ARGUMENT),
+            };
+            batch.add(charge).ok_or(Error::OUT_OF_MEMORY)?;
+        }
+        batch.apply(acquire).map_err(|e| match e {
+            RenderError::OutOfMemory => Error::OUT_OF_MEMORY,
+            _ => Error::INVALID_ARGUMENT,
+        })?;
+        Ok(0)
+    }
+
     pub(super) fn create_heap12(
         &mut self,
         h: &mut impl Host,

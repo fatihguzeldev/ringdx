@@ -3701,10 +3701,32 @@ pub fn indexed_feedback_pixel_shader() -> Vec<u8> {
         0x8620_7e46, 0x20001, 7, 17, 0x0010_000a, 0,
     ];
     for lane in 1..4 {
-        words.extend([0x0500_00ea, 0x0010_0002 | (0x10 << lane), 1, 0x0010_000a | (lane << 4), 1]);
+        words.extend([
+            0x0500_00ea,
+            0x0010_0002 | (0x10 << lane),
+            1,
+            0x0010_000a | (lane << 4),
+            1,
+        ]);
     }
-    words.extend([0x0900_0037, 0x0010_20e2, 0, 0x0010_0e46, 1, 0x4001, 0x3f80_0000, 0x4001, 0, 0x0100_003e]);
-    shader(0x51, &[("SV_Position", 1, 0)], &[("SV_Target", 64, 0)], &words)
+    words.extend([
+        0x0900_0037,
+        0x0010_20e2,
+        0,
+        0x0010_0e46,
+        1,
+        0x4001,
+        0x3f80_0000,
+        0x4001,
+        0,
+        0x0100_003e,
+    ]);
+    shader(
+        0x51,
+        &[("SV_Position", 1, 0)],
+        &[("SV_Target", 64, 0)],
+        &words,
+    )
 }
 
 // One dispatch crosses the legacy 128-slot boundary and reads both ends of a

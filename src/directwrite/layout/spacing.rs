@@ -92,6 +92,14 @@ impl TextLayout {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FontLineGapUsage {
+    #[default]
+    Default,
+    Disabled,
+    Enabled,
+}
+
 /// Spacing is applied after the largest run and inline metrics are known.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum LineSpacing {
@@ -120,12 +128,22 @@ impl LineSpacing {
         }
     }
 
-    pub(super) fn resolve(self, natural_height: f32, natural_baseline: f32) -> (f32, f32) {
+    pub(super) fn resolve(
+        self,
+        natural_height: f32,
+        natural_baseline: f32,
+        leading_before: f32,
+    ) -> (f32, f32) {
         match self {
             Self::Default => (natural_height, natural_baseline),
             Self::Uniform { height, baseline } => (height, baseline),
             Self::Proportional { height, baseline } => {
-                (height * natural_height, baseline * natural_baseline)
+                // After scaling the baseline, distribute the remaining
+                // leading. The legacy setter puts all of it below the line.
+                let h = height * natural_height;
+                let b = baseline * natural_baseline;
+                let extra = h - b - (natural_height - natural_baseline);
+                (h, b + leading_before * extra)
             }
         }
     }

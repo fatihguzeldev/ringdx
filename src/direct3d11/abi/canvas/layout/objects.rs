@@ -28,6 +28,12 @@ impl Objects {
     pub(in super::super::super) fn references(&self) -> impl Iterator<Item = InterfaceRef> + '_ {
         self.pins.values().filter_map(|(s, _)| s.native())
     }
+    pub(super) fn metrics_source(&self, id: u64) -> Option<Rc<dyn DwriteObject>> {
+        match self.pins.get(&id) {
+            Some((Source::Host(callback), _)) => Some(callback.clone()),
+            _ => None,
+        }
+    }
     fn mark(&mut self, id: u64) {
         if let Some((_, used)) = self.pins.get_mut(&id) {
             *used = true;
@@ -67,7 +73,7 @@ impl Process {
             RefCell::new(Rc::new(layout)),
             Default::default(),
         ));
-        let r = self.export(Object::Canvas(value.clone()), I::WriteTextLayout2)?;
+        let r = self.export(Object::Canvas(value.clone()), I::WriteTextLayout3)?;
         if let Some(pin) = objects.references().next()
             && let Err(e) = self.retain_reference(pin)
         {

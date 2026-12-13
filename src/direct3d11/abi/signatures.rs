@@ -702,6 +702,8 @@ impl Interface {
                     ]
                 }
             }
+            Self::WriteTextLayout3 => const { &[h(1), h(2), h(2), h(4)] },
+            Self::WriteTextFormat2 => const { &[h(2), h(2)] },
             Self::WriteTextFormat1 => {
                 const {
                     &[

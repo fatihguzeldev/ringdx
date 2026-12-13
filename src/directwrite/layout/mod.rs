@@ -5,7 +5,7 @@ use std::{ops::Range, rc::Rc};
 mod vertical;
 pub use vertical::VerticalFlow;
 mod spacing;
-pub use spacing::{CharacterSpacing, LineSpacing};
+pub use spacing::{CharacterSpacing, FontLineGapUsage, LineSpacing};
 mod ink;
 pub use ink::OverhangMetrics;
 mod hit;
@@ -87,6 +87,8 @@ pub struct TextFormat {
     pub optical_alignment: bool,
     pub tab_stop: f32,
     pub line_spacing: LineSpacing,
+    pub leading_before: f32,
+    pub font_line_gap_usage: FontLineGapUsage,
     pub trimming: Option<Trimming>,
     /// Keep the suffix beginning at the specified delimiter counted from the end.
     pub trimming_delimiter: Option<(char, u32)>,
@@ -100,6 +102,7 @@ impl TextFormat {
         if ![width, height]
             .into_iter()
             .all(|d| d.is_finite() && d >= 0.)
+            || !(0. ..=1.).contains(&self.leading_before)
             || self.paragraph_alignment == Alignment::Justified
             || !self.tab_stop.is_finite()
             || self.tab_stop <= 0.
@@ -140,6 +143,8 @@ impl TextFormat {
             optical_alignment: false,
             tab_stop: 4. * em_size,
             line_spacing: Default::default(),
+            leading_before: 0.,
+            font_line_gap_usage: Default::default(),
             trimming: None,
             trimming_delimiter: None,
             measuring_mode: Default::default(),
@@ -192,6 +197,8 @@ pub struct LineMetrics {
     pub baseline: f32,
     pub height: f32,
     pub trimmed: bool,
+    pub leading_before: f32,
+    pub leading_after: f32,
 }
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct TextMetrics {
@@ -433,6 +440,52 @@ impl TextLayout {
 
     pub fn bounds(&self) -> [f32; 2] {
         self.format.axes([self.width, self.height])
+    }
+
+    /// Refresh mutable inline objects without changing the text or range styles.
+    /// Failed callbacks must leave the original measurements intact.
+    pub fn invalidate_layout(
+        &mut self,
+        mut measure: impl FnMut(u64) -> Result<Option<[f32; 3]>>,
+    ) -> Result<()> {
+        let mut next = self.clone();
+        let mut measured = std::collections::HashMap::new();
+        let mut refresh = |object: &mut InlineObject| -> Result<()> {
+            if object.id == 0 {
+                return Ok(());
+            }
+            if let std::collections::hash_map::Entry::Vacant(entry) = measured.entry(object.id) {
+                entry.insert(measure(object.id)?);
+            }
+            if let Some([width, height, baseline]) = measured[&object.id] {
+                *object = InlineObject {
+                    id: object.id,
+                    width,
+                    height,
+                    baseline,
+                };
+                if !object.valid() {
+                    return Err(Error::INVALID_ARGUMENT);
+                }
+            }
+            Ok(())
+        };
+        if let Some(Trimming::Character(sign) | Trimming::Word(sign)) = &mut next.format.trimming {
+            refresh(sign)?
+        }
+        for interval in &mut next.styles {
+            if interval.style.inline_object.is_some() {
+                refresh(
+                    Rc::make_mut(&mut interval.style)
+                        .inline_object
+                        .as_mut()
+                        .unwrap(),
+                )?;
+            }
+        }
+        next.reflow(&next.format.clone(), next.bounds())?;
+        *self = next;
+        Ok(())
     }
 
     /// Paragraph-level edits preserve range styling. Publish only after every

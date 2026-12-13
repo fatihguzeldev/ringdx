@@ -1233,6 +1233,36 @@ fn line_spacing_controls_each_line_and_failed_reflow_preserves_the_layout() {
             memory::read::<12>(&h, out).unwrap(),
             expected.as_flattened()
         );
+
+        let options =
+            [2u32, 2f32.to_bits(), 1f32.to_bits(), 0.25f32.to_bits(), 2].map(u32::to_le_bytes);
+        let spacing = h.store(248, options.as_flattened());
+        call!(format, 36, &[spacing]).unwrap();
+        call!(format, 37, &[out]).unwrap();
+        assert_eq!(memory::read::<20>(&h, out).unwrap(), options.as_flattened());
+        call!(layout, 81, &[spacing]).unwrap();
+        call!(layout, 80, &[]).unwrap();
+        h.store(260, &1.5f32.to_le_bytes());
+        assert_eq!(call!(layout, 81, &[spacing]), Err(Error::INVALID_ARGUMENT));
+        call!(layout, 82, &[out]).unwrap();
+        assert_eq!(memory::read::<20>(&h, out).unwrap(), options.as_flattened());
+        let before = memory::read::<64>(&h, lines).unwrap();
+        assert_eq!(
+            call!(layout, 83, &[lines, 1, out]),
+            Err(dw::Error::INSUFFICIENT_BUFFER.into())
+        );
+        assert_eq!(u32::from_le_bytes(memory::read(&h, out).unwrap()), 2);
+        assert_eq!(memory::read::<64>(&h, lines).unwrap(), before);
+        call!(layout, 83, &[lines, 2, out]).unwrap();
+        for line in [lines, lines + 32] {
+            assert_eq!(read(&h, line + 12), height * 2.);
+            assert!((read(&h, line + 16) - (baseline + height * 0.25)).abs() < 1e-5);
+            assert!((read(&h, line + 24) - height * 0.25).abs() < 1e-5);
+            assert!((read(&h, line + 28) - height * 0.75).abs() < 1e-5);
+        }
+        call!(layout, 10, &[0, 0, 0]).unwrap();
+        call!(layout, 82, &[out]).unwrap();
+        assert_eq!(memory::read::<20>(&h, out).unwrap(), [0; 20]);
     }
 }
 

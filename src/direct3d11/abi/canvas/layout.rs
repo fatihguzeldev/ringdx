@@ -272,11 +272,27 @@ impl Process {
     ) -> Result<u64> {
         let mut f = value.format()?;
         match slot {
-            3..=8 | 10 | 28 | 30 | 32 | 34 => {
+            3..=8 | 10 | 36 | 28 | 30 | 32 | 34 => {
                 match slot {
-                    10 => {
-                        let [height, baseline] = [a.u32(1), a.u32(2)].map(f32::from_bits);
-                        f.line_spacing = match a.u32(0) {
+                    10 | 36 => {
+                        let [method, height, baseline, leading, gap] = if slot == 10 {
+                            [a.u32(0), a.u32(1), a.u32(2), 0, 0]
+                        } else {
+                            words(host, a[0])?
+                        };
+                        let [height, baseline, leading] =
+                            [height, baseline, leading].map(f32::from_bits);
+                        if !(0. ..=1.).contains(&leading) {
+                            return Err(Error::INVALID_ARGUMENT);
+                        }
+                        f.leading_before = leading;
+                        f.font_line_gap_usage = match gap {
+                            0 => dw::FontLineGapUsage::Default,
+                            1 => dw::FontLineGapUsage::Disabled,
+                            2 => dw::FontLineGapUsage::Enabled,
+                            _ => return Err(Error::INVALID_ARGUMENT),
+                        };
+                        f.line_spacing = match method {
                             0 => dw::LineSpacing::Default,
                             1 => dw::LineSpacing::Uniform { height, baseline },
                             2 => dw::LineSpacing::Proportional { height, baseline },
@@ -320,12 +336,27 @@ impl Process {
                 Some(dw::VerticalFlow::RightToLeft) => 3,
             }),
             16 => Ok(f.tab_stop.to_bits().into()),
-            18 => {
+            18 | 37 => {
                 let (method, height, baseline) = match f.line_spacing {
                     dw::LineSpacing::Default => (0u32, 0., 0.),
                     dw::LineSpacing::Uniform { height, baseline } => (1, height, baseline),
                     dw::LineSpacing::Proportional { height, baseline } => (2, height, baseline),
                 };
+                if slot == 37 {
+                    return memory::bytes(
+                        host,
+                        a[0],
+                        [
+                            method,
+                            height.to_bits(),
+                            baseline.to_bits(),
+                            f.leading_before.to_bits(),
+                            f.font_line_gap_usage as u32,
+                        ]
+                        .map(u32::to_le_bytes)
+                        .as_flattened(),
+                    );
+                }
                 analysis::publish(
                     host,
                     [
@@ -381,6 +412,9 @@ impl Process {
         if matches!(slot, 38 | 39 | 53 | 54) {
             return self.range_object(host, value, slot, a);
         }
+        if matches!(slot, 81 | 82) {
+            return self.format_call(host, value, slot - 45, a);
+        }
         if matches!(slot, 72..=79) && matches!(value, Canvas::Layout(..)) {
             return self.format_call(host, value, slot - 44, a);
         }
@@ -392,6 +426,17 @@ impl Process {
         };
         if matches!(slot, 30..=34) {
             return self.set_layout_font(host, state, slot, a);
+        }
+        if slot == 80 {
+            let mut next = state.borrow().as_ref().clone();
+            next.invalidate_layout(|id| {
+                let callback = value.objects().borrow().metrics_source(id);
+                callback
+                    .map(|source| source.inline_metrics().map_err(|e| dw::Error(e.0)))
+                    .transpose()
+            })?;
+            *state.borrow_mut() = Rc::new(next);
+            return Ok(0);
         }
         if slot == 67 {
             Rc::make_mut(&mut state.borrow_mut()).set_pair_kerning(range(a[1])?, a.u32(0) != 0)?;
@@ -491,12 +536,8 @@ impl Process {
                 )?;
                 Ok(0)
             }
-            59 => counted(
-                host,
-                a[0],
-                a.u32(1),
-                a[2],
-                layout.lines().map(|l| {
+            59 | 83 => {
+                let records = layout.lines().map(|l| {
                     [
                         l.range.len() as u32,
                         l.trailing_whitespace_length as u32,
@@ -504,10 +545,23 @@ impl Process {
                         l.height.to_bits(),
                         l.baseline.to_bits(),
                         u32::from(l.trimmed),
+                        l.leading_before.to_bits(),
+                        l.leading_after.to_bits(),
                     ]
                     .map(u32::to_le_bytes)
-                }),
-            ),
+                });
+                if slot == 83 {
+                    counted(host, a[0], a.u32(1), a[2], records)
+                } else {
+                    counted::<6>(
+                        host,
+                        a[0],
+                        a.u32(1),
+                        a[2],
+                        records.map(|record| std::array::from_fn(|i| record[i])),
+                    )
+                }
+            }
             70 => {
                 let (spacing, range) = layout.character_spacing(a.u32(0) as usize)?;
                 let values = [spacing.leading, spacing.trailing, spacing.minimum_advance]

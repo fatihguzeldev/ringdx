@@ -294,6 +294,23 @@ fn one_inline_object_replaces_the_entire_assigned_utf16_range() {
     let hit = layout.hit_test_position(4, false).unwrap().1;
     assert_eq!(hit.range, 1..6);
     assert_eq!(hit.width, SIGN.width);
+    let snapshot = layout.clone();
+    layout
+        .invalidate_layout(|id| {
+            assert_eq!(id, SIGN.id);
+            Ok(Some([24., 16., 12.]))
+        })
+        .unwrap();
+    assert_eq!(layout.hit_test_position(4, false).unwrap().1.width, 24.);
+    assert_eq!(
+        snapshot.hit_test_position(4, false).unwrap().1.width,
+        SIGN.width
+    );
+    assert_eq!(
+        layout.invalidate_layout(|_| Ok(Some([10., 4., 5.]))),
+        Err(Error::INVALID_ARGUMENT)
+    );
+    assert_eq!(layout.hit_test_position(4, false).unwrap().1.width, 24.);
 }
 
 #[test]

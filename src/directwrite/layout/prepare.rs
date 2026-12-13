@@ -431,7 +431,12 @@ impl TextLayout {
         let include = |face: &FontFace, em: f32| {
             let m = face.metrics();
             let scale = em / f32::from(m.units_per_em);
-            (m.ascent * scale, (-m.descent + m.leading).max(0.) * scale)
+            let gap = if self.format.font_line_gap_usage == FontLineGapUsage::Disabled {
+                0.
+            } else {
+                m.leading
+            };
+            (m.ascent * scale, (-m.descent + gap).max(0.) * scale)
         };
         if pieces.is_empty() {
             let style = &self.format.style;
@@ -461,7 +466,14 @@ impl TextLayout {
         if self.format.vertical_flow.is_some() {
             baseline = height * 0.5;
         }
-        let (height, baseline) = self.format.line_spacing.resolve(height, baseline);
+        let natural_baseline = baseline;
+        let natural_height = height;
+        let (height, baseline) =
+            self.format
+                .line_spacing
+                .resolve(height, baseline, self.format.leading_before);
+        let leading_before = baseline - natural_baseline;
+        let leading_after = height - natural_height - leading_before;
         let remaining = self.width - width;
         let left = match (self.format.alignment, self.format.rtl) {
             (Alignment::Center, _) => remaining * 0.5,
@@ -487,6 +499,8 @@ impl TextLayout {
             left,
             top: 0.,
             trimmed,
+            leading_before,
+            leading_after,
         };
         let levels = pieces
             .iter()

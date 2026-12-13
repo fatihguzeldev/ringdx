@@ -2,6 +2,8 @@
 //! inside this document only, and emits the same commands as ordinary geometry.
 use super::*;
 mod geometry;
+mod glyph;
+pub use glyph::SvgGlyphStyle;
 mod paint;
 mod scene;
 use scene::Scene;

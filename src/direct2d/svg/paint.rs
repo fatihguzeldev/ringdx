@@ -42,7 +42,28 @@ impl Default for Style<'_> {
 }
 
 impl<'a> Style<'a> {
-    pub fn inherit(mut self, el: &'a Element, unit: f32) -> Result<Self> {
+    pub fn inherit(
+        mut self,
+        el: &'a Element,
+        unit: f32,
+        context: Option<&SvgGlyphStyle>,
+    ) -> Result<Self> {
+        let opacity = |value: &str| match value {
+            "context-fill-opacity" => Ok(context
+                .and_then(SvgGlyphStyle::fill)
+                .map_or(1., Brush::opacity)),
+            "context-stroke-opacity" => Ok(context
+                .and_then(SvgGlyphStyle::stroke)
+                .map_or(1., Brush::opacity)),
+            _ => length(value, 1.).map(|n| n.clamp(0., 1.)),
+        };
+        let number = |value: &str, get: fn(&SvgGlyphStyle) -> f32| {
+            if value == "context-value" {
+                context.map(get).ok_or(INVALID)
+            } else {
+                length(value, unit)
+            }
+        };
         let get = |name| el.property(name).filter(|s| *s != "inherit");
         self.fill = get("fill").unwrap_or(self.fill);
         self.stroke = get("stroke").unwrap_or(self.stroke);
@@ -67,19 +88,19 @@ impl<'a> Style<'a> {
             self.hidden = value != "visible"
         }
         if let Some(value) = get("fill-opacity") {
-            self.fill_opacity = length(value, 1.)?.clamp(0., 1.)
+            self.fill_opacity = opacity(value)?
         }
         if let Some(value) = get("stroke-opacity") {
-            self.stroke_opacity = length(value, 1.)?.clamp(0., 1.)
+            self.stroke_opacity = opacity(value)?
         }
         if let Some(value) = get("stroke-width") {
-            self.stroke_width = length(value, unit)?
+            self.stroke_width = number(value, SvgGlyphStyle::stroke_width)?
         }
         if let Some(value) = get("stroke-miterlimit") {
             self.miter = length(value, 1.)?
         }
         if let Some(value) = get("stroke-dashoffset") {
-            self.offset = length(value, unit)?
+            self.offset = number(value, SvgGlyphStyle::dash_offset)?
         }
         if let Some(value) = get("stroke-linecap") {
             self.cap = match value {
@@ -97,9 +118,16 @@ impl<'a> Style<'a> {
         }
         Ok(self)
     }
-    pub fn stroke_style(&self, unit: f32) -> Result<StrokeStyleDesc> {
+    pub fn stroke_style(
+        &self,
+        unit: f32,
+        context: Option<&SvgGlyphStyle>,
+    ) -> Result<StrokeStyleDesc> {
         let mut lengths = Vec::new();
-        if self.dash != "none" {
+        if self.dash == "context-value" {
+            let values = context.ok_or(INVALID)?.dashes();
+            lengths.extend(values.iter().map(|v| *v / self.stroke_width));
+        } else if self.dash != "none" {
             for item in svgtypes::LengthListParser::from(self.dash) {
                 if lengths.len() >= 128 {
                     return Err(INVALID);
@@ -116,9 +144,9 @@ impl<'a> Style<'a> {
                 }
                 lengths.push(n / self.stroke_width);
             }
-            if lengths.len() % 2 != 0 {
-                lengths.extend_from_within(..)
-            }
+        }
+        if lengths.len() % 2 != 0 {
+            lengths.extend_from_within(..);
         }
         Ok(StrokeStyleDesc {
             start: self.cap,
@@ -156,7 +184,8 @@ impl Scene<'_> {
         }
         if matches!(value, "context-fill" | "currentColor") {
             return Ok(self
-                .foreground
+                .context
+                .and_then(SvgGlyphStyle::fill)
                 .and_then(Brush::color)
                 .unwrap_or([0., 0., 0., 1.]));
         }
@@ -176,8 +205,21 @@ impl Scene<'_> {
             text
         };
         let brush = match value {
-            "none" | "context-stroke" => return Ok(None),
-            "context-fill" if self.foreground.is_some() => self.foreground.unwrap().snapshot(),
+            "none" => return Ok(None),
+            "context-stroke" | "context-fill" if self.context.is_some() => {
+                let selected = if value == "context-stroke" {
+                    SvgGlyphStyle::stroke
+                } else {
+                    SvgGlyphStyle::fill
+                };
+                let Some(paint) = self.context.and_then(selected) else {
+                    return Ok(None);
+                };
+                let paint = paint.snapshot();
+                paint.set_opacity(1.);
+                paint
+            }
+            "context-stroke" => return Ok(None),
             url if url.starts_with("url(") => {
                 let Some(id) = url
                     .strip_prefix("url(#")

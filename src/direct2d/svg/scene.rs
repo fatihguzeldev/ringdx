@@ -8,7 +8,7 @@ use crate::direct2d::geometry::{FillMode, Geometry};
 pub(super) struct Scene<'a> {
     pub doc: &'a SvgDocument,
     pub viewport: Point,
-    pub foreground: Option<&'a Brush>,
+    pub context: Option<&'a SvgGlyphStyle>,
     pub palette: &'a [Color],
     commands: CommandList,
     path: Vec<usize>,
@@ -23,7 +23,7 @@ impl SvgDocument {
     pub(in crate::direct2d) fn commands(
         &self,
         glyph: Option<u16>,
-        foreground: Option<&Brush>,
+        context: Option<&SvgGlyphStyle>,
         palette: &[Color],
     ) -> Result<(CommandList, usize)> {
         let root = &self.elements[0];
@@ -31,7 +31,7 @@ impl SvgDocument {
         let mut scene = Scene {
             doc: self,
             viewport,
-            foreground,
+            context,
             palette,
             commands: self.device.create_command_list(),
             path: Vec::new(),
@@ -143,7 +143,7 @@ impl<'a> Scene<'a> {
             return Ok(());
         }
         let unit = self.viewport[0].hypot(self.viewport[1]) / 2f32.sqrt();
-        let style = style.inherit(el, unit)?;
+        let style = style.inherit(el, unit, self.context)?;
         let m = transform(el.attr("transform"))?.then(parent);
         if !m.0.iter().all(|v| v.is_finite()) {
             return Err(INVALID);
@@ -215,7 +215,7 @@ impl<'a> Scene<'a> {
                         && let Some(stroke) =
                             self.brush(&shape, style.stroke, style.color, style.stroke_opacity)?
                     {
-                        let desc = style.stroke_style(unit)?;
+                        let desc = style.stroke_style(unit, self.context)?;
                         let stroke_style = factory.create_stroke_style(desc)?;
                         self.commands.record(Command::Stroke(
                             shape,

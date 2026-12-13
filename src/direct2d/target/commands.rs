@@ -36,6 +36,7 @@ pub enum Command {
     ImageSource(ImageView, Point, Option<Rect>, Interpolation),
     Effect(effects::Effect, Point, Option<Rect>, Interpolation),
     ColorGlyphs(Point, Rc<GlyphRun>, Brush, u32),
+    SvgGlyphs(Point, Rc<GlyphRun>, SvgGlyphStyle, u32),
     BitmapGlyphs(
         Point,
         Rc<GlyphRun>,
@@ -60,6 +61,10 @@ impl Command {
             | Self::Glyphs(_, _, brush) => {
                 device.validate(brush.device())?;
                 *brush = brush.snapshot();
+            }
+            Self::SvgGlyphs(_, _, style, _) => {
+                device.validate(style.device())?;
+                *style = style.snapshot();
             }
             Self::Metafile(file, placement) => {
                 file.validate(device, *placement)?;
@@ -457,6 +462,9 @@ impl RenderTarget {
                 Command::Effect(e, p, r, mode) => self.draw_effect(e, *p, *r, *mode),
                 Command::BitmapGlyphs(p, g, format, snap) => {
                     self.draw_color_bitmap_glyph_run(*p, g, *format, *snap)
+                }
+                Command::SvgGlyphs(p, g, style, palette) => {
+                    self.draw_svg_glyph_run(*p, g, style, *palette)
                 }
                 Command::ColorGlyphs(p, g, b, palette) => {
                     self.draw_color_glyph_run(*p, g, b, *palette)

@@ -1,11 +1,39 @@
 use super::*;
 
-#[derive(Clone, Copy, Hash, PartialEq, Eq)]
+#[derive(Hash, PartialEq, Eq)]
 struct Key {
     face: u64,
     glyph: u16,
     palette: u32,
-    foreground: [u32; 4],
+    fill: Option<[u32; 5]>,
+    stroke: Option<[u32; 5]>,
+    width: u32,
+    offset: u32,
+    dashes: Box<[u32]>,
+}
+
+impl Key {
+    fn new(face: &FontFace, glyph: u16, palette: u32, style: &SvgGlyphStyle) -> Option<Self> {
+        // An absent brush has a stable key. A brush with a mutable image or
+        // gradient behind it must be evaluated on every draw.
+        let solid = |brush: Option<&Brush>| -> Option<Option<[u32; 5]>> {
+            let Some(brush) = brush else {
+                return Some(None);
+            };
+            let [r, g, b, a] = brush.color()?;
+            Some(Some([r, g, b, a, brush.opacity()].map(f32::to_bits)))
+        };
+        Some(Self {
+            face: face.identity(),
+            glyph,
+            palette,
+            fill: solid(style.fill())?,
+            stroke: solid(style.stroke())?,
+            width: style.stroke_width().to_bits(),
+            offset: style.dash_offset().to_bits(),
+            dashes: style.dashes().iter().map(|v| v.to_bits()).collect(),
+        })
+    }
 }
 
 #[derive(Default)]
@@ -25,22 +53,32 @@ impl RenderTarget {
         brush: &Brush,
         palette: u32,
     ) -> Result<Option<(Rc<CommandList>, Matrix)>> {
-        self.device().validate(brush.device())?;
+        let mut style = self.device().create_svg_glyph_style();
+        style.set_fill(Some(brush))?;
+        self.styled_svg_glyph_image(face, glyph, em_size, placement, &style, palette)
+    }
+
+    pub fn styled_svg_glyph_image(
+        &self,
+        face: &FontFace,
+        glyph: u16,
+        em_size: f32,
+        placement: Matrix,
+        style: &SvgGlyphStyle,
+        palette: u32,
+    ) -> Result<Option<(Rc<CommandList>, Matrix)>> {
+        self.device().validate(style.device())?;
         if !em_size.is_finite() || em_size <= 0. || !placement.0.iter().all(|v| v.is_finite()) {
             return Err(Error::INVALID_ARGUMENT);
         }
         let units = face.metrics().units_per_em;
         let matrix = Matrix::scale([em_size / units as f32; 2]).then(placement);
-        // A gradient or image can have mutable resources behind its identity.
-        // Retain only immutable solid-color substitutions across calls.
-        let key = brush.color().map(|color| Key {
-            face: face.identity(),
-            glyph,
-            palette,
-            foreground: color.map(f32::to_bits),
-        });
-        if let Some(key) = key
-            && let Some(entry) = self.strikes.borrow().svg.entries.get(&key)
+        if !matrix.0.iter().all(|v| v.is_finite()) {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        let key = Key::new(face, glyph, palette, style);
+        if let Some(key) = key.as_ref()
+            && let Some(entry) = self.strikes.borrow().svg.entries.get(key)
         {
             return Ok(entry.clone().map(|commands| (commands, matrix)));
         }
@@ -56,9 +94,7 @@ impl RenderTarget {
                 let doc = self
                     .device()
                     .create_svg_document(image.bytes(), [units as f32; 2])?;
-                let fill = brush.snapshot();
-                fill.set_opacity(1.);
-                let (commands, cost) = doc.commands(Some(glyph), Some(&fill), entries)?;
+                let (commands, cost) = doc.commands(Some(glyph), Some(style), entries)?;
                 (Some(Rc::new(commands)), cost)
             }
         };
@@ -69,6 +105,38 @@ impl RenderTarget {
             }
         }
         Ok(commands.map(|commands| (commands, matrix)))
+    }
+
+    pub fn draw_svg_glyph_run(
+        &mut self,
+        origin: Point,
+        run: &GlyphRun,
+        style: &SvgGlyphStyle,
+        palette: u32,
+    ) {
+        if self.capture(|| Command::SvgGlyphs(origin, Rc::new(run.clone()), style.clone(), palette))
+            || !self.active()
+        {
+            return;
+        }
+        let [mut x, y] = origin;
+        let rtl = run.bidi_level & 1 != 0;
+        for glyph in &run.glyphs {
+            let local = placement([x, y], glyph, rtl, run.sideways);
+            match self.styled_svg_glyph_image(
+                &run.face,
+                glyph.id,
+                run.em_size,
+                local,
+                style,
+                palette,
+            ) {
+                Ok(Some((commands, matrix))) => self.svg_glyph(&commands, matrix, 1.),
+                Ok(None) => return self.fail(directwrite::Error::NO_COLOR.into()),
+                Err(error) => return self.fail(error),
+            }
+            x += if rtl { -glyph.advance } else { glyph.advance };
+        }
     }
 
     pub(super) fn svg_glyph(&mut self, commands: &CommandList, placement: Matrix, opacity: f32) {
@@ -145,6 +213,19 @@ fn svg_glyphs_select_the_requested_element_and_reuse_design_commands_at_new_size
     assert_eq!(quads[0].color, [1., 0., 0., 1.]);
     assert_eq!(quads[1].bounds, [8., 7., 11., 12.]);
     assert_eq!(quads[1].color, [0., 0., 1., 1.]);
+    assert_eq!(
+        target
+            .svg_glyph_image(
+                &run.face,
+                2,
+                f32::MAX,
+                Matrix::scale([f32::MAX; 2]),
+                &brush,
+                0
+            )
+            .err(),
+        Some(Error::INVALID_ARGUMENT)
+    );
     let mut lookup = |size| {
         target
             .svg_glyph_image(&run.face, 2, size, Matrix::IDENTITY, &brush, 0)

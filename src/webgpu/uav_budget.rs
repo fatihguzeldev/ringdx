@@ -12,6 +12,11 @@ pub(super) fn fits_all_stages(binding_bytes: u64, storage_bindings: u32) -> bool
     views.min(UAV_SLOTS as u64) * u64::from(banks) >= UAV_SLOTS as u64
 }
 
+// Query state plus live targets that are not backed by storage textures.
+pub(super) fn stream_buffers(active: u32, pages: u32) -> u32 {
+    1 + (active & !pages).count_ones()
+}
+
 // Keep direct GPU buffer writes whenever they fit. The existing paged
 // stream path exchanges a buffer for a storage texture and a publish copy,
 // so try the smallest live targets first, only on binding pressure.
@@ -43,13 +48,22 @@ mod tests {
         // A 4 GiB - 4 byte bank holds 31 mandatory views. One typed
         // interlock and 63 buffers require four separately packed banks.
         let banks = 1 + 63u32.div_ceil(31);
-        let attempt = |pages: u32| {
-            let stream = 5 - pages.count_ones();
-            (1 + 1 + stream + banks <= 10)
-                .then_some(pages)
-                .ok_or(RenderError::Unsupported)
+        let attempt = |active| {
+            move |pages| {
+                let stream = stream_buffers(active, pages);
+                (1 + 1 + stream + banks <= 10)
+                    .then_some(pages)
+                    .ok_or(RenderError::Unsupported)
+            }
         };
+        // SO statistics can be active with no output buffers. No texture
+        // slot is needed for the four unbound targets.
+        assert_eq!(stream_buffers(0, 0), 1);
+        assert_eq!(fit_stream(0, [0; 4], 0, attempt(0)), Ok(0));
         let targets = [4096, 0, 128, 512];
+        assert_eq!(fit_stream(0, targets, 0, attempt(0b1101)), Ok(0));
+        // A live target may be too large to page. It still consumes a buffer.
+        let attempt = attempt(0b1111);
         assert_eq!(
             fit_stream(0, targets, 0, attempt),
             Err(RenderError::Unsupported)

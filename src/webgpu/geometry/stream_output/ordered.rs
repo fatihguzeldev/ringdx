@@ -11,7 +11,10 @@ use wgpu::util::DeviceExt;
 pub(in crate::webgpu) const GROUP: u32 = 2;
 
 #[derive(Clone, Copy, Eq, Hash, PartialEq)]
-pub(in crate::webgpu) struct Layout(u32);
+pub(in crate::webgpu) struct Layout {
+    active: u32,
+    pages: u32,
+}
 
 impl Layout {
     pub(in crate::webgpu) fn fit<T>(
@@ -27,6 +30,7 @@ impl Layout {
             return Err(RenderError::Unsupported);
         }
         let layout = geometry.pipeline.stream_output().unwrap();
+        let mut active = 0;
         let mut pages = 0;
         let mut targets = [0; 4];
         for (slot, (field, target)) in layout.slots.iter().zip(geometry.stream_outputs).enumerate()
@@ -34,6 +38,7 @@ impl Layout {
             if field.is_some()
                 && let Some(target) = target
             {
+                active |= 1 << slot;
                 let bytes = target.memory.size();
                 if limits.max_texture_dimension_2d >= paged::EDGE
                     && paged::layers(bytes) <= limits.max_texture_array_layers
@@ -48,17 +53,17 @@ impl Layout {
                 }
             }
         }
-        crate::webgpu::uav_budget::fit_stream(pages, targets, texture_slots, |mask| {
-            attempt(Some(Self(mask)))
+        crate::webgpu::uav_budget::fit_stream(pages, targets, texture_slots, |pages| {
+            attempt(Some(Self { active, pages }))
         })
     }
 
     pub(in crate::webgpu) fn storage_textures(self) -> u32 {
-        self.0.count_ones()
+        self.pages.count_ones()
     }
 
     pub(in crate::webgpu) fn storage_buffers(self) -> u32 {
-        5 - self.storage_textures()
+        crate::webgpu::uav_budget::stream_buffers(self.active, self.pages)
     }
 
     pub(in crate::webgpu) fn source(self) -> String {
@@ -71,11 +76,21 @@ fn ordered_stream_begin() { dx_capture_result = dx_capture_state; }
 fn ordered_stream_end() { dx_capture_state = dx_capture_result; }
 ",
         );
-        let source = if self.0 == 0 {
-            source.to_owned()
-        } else {
-            paged::specialize(source.to_owned(), self.0)
-        };
+        // A query retains the declaration and zero capacities of unbound
+        // targets, but their stores need no GPU resource or dummy binding.
+        let mut source = source.to_owned();
+        for slot in 0..4 {
+            if self.active & (1 << slot) == 0 {
+                let binding = slot + 2;
+                let name = format!("dx_capture_target{slot}");
+                source = source
+                    .replace(&format!("@group(0) @binding({binding}) var<storage, read_write> {name}: array<u32>;"), "")
+                    .replace(&format!("{name}[address] = value;"), "");
+            }
+        }
+        if self.pages != 0 {
+            source = paged::specialize(source, self.pages);
+        }
         source.replace("@group(0)", &format!("@group({GROUP})"))
     }
 }
@@ -148,24 +163,23 @@ impl<'a> Packet<'a> {
                 resource,
             })
             .collect::<Vec<_>>();
-        for (slot, (dummy, cached)) in demand.dummy.iter().zip(&mut demand.paged).enumerate() {
-            let resource = if let Some(target) = targets.iter().find(|target| target.slot == slot) {
-                encoder.copy_buffer_to_buffer(
-                    &target.cursor,
-                    0,
-                    &state,
-                    slot as u64 * CURSOR_BYTES,
-                    CURSOR_BYTES,
-                );
-                if layout.0 & (1 << slot) != 0 {
-                    let output =
-                        paged::Output::get(cached, &renderer.device, target.target.memory.size());
-                    wgpu::BindingResource::TextureView(&output.view)
-                } else {
-                    target.words.as_entire_binding()
-                }
+        for (slot, cached) in demand.paged.iter_mut().enumerate() {
+            let Some(target) = targets.iter().find(|target| target.slot == slot) else {
+                continue;
+            };
+            encoder.copy_buffer_to_buffer(
+                &target.cursor,
+                0,
+                &state,
+                slot as u64 * CURSOR_BYTES,
+                CURSOR_BYTES,
+            );
+            let resource = if layout.pages & (1 << slot) != 0 {
+                let output =
+                    paged::Output::get(cached, &renderer.device, target.target.memory.size());
+                wgpu::BindingResource::TextureView(&output.view)
             } else {
-                dummy.as_entire_binding()
+                target.words.as_entire_binding()
             };
             bindings.push(wgpu::BindGroupEntry {
                 binding: slot as u32 + 2,
@@ -185,7 +199,7 @@ impl<'a> Packet<'a> {
             targets,
             layout: streams,
             queries: geometry.queries,
-            pages: layout.0,
+            pages: layout.pages,
         })
     }
 

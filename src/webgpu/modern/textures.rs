@@ -139,6 +139,7 @@ struct SamplerTexture {
 
 impl SamplerSettings {
     fn new(
+        views: impl Iterator<Item = TextureUse>,
         samplers: impl Iterator<Item = SamplerUse>,
         pairs: impl Iterator<Item = SamplePair> + Clone,
         bindings: TextureBindings<'_>,
@@ -225,6 +226,10 @@ impl SamplerSettings {
             }
         }
         let textures = (texture_slots != 0 || overflow).then(|| {
+            // An indexed SRV can pair with an ordinary sampler and vice versa.
+            let indexed_views = views
+                .filter(|v| v.indexed)
+                .fold(0u128, |mask, v| mask | (1u128 << v.slot));
             pairs
                 .filter(|pair| {
                     let bit = native_bit(pair.sampler_slot);
@@ -235,9 +240,11 @@ impl SamplerSettings {
                         .textures
                         .get(pair.texture_slot as usize)
                         .and_then(Option::as_ref);
-                    let format = view
-                        .and_then(|view| view.levels.first())
-                        .map(|image| image.format().sampling_format(pair.indexed_texture));
+                    let format = view.and_then(|view| view.levels.first()).map(|image| {
+                        image
+                            .format()
+                            .sampling_format(indexed_views & (1u128 << pair.texture_slot) != 0)
+                    });
                     let bit = native_bit(pair.sampler_slot);
                     let state = bindings
                         .samplers
@@ -296,6 +303,11 @@ impl SamplerSettings {
         let lane = stage_index(stage);
         Self::new(
             draw.pipeline
+                .textures()
+                .iter()
+                .copied()
+                .filter(|view| view.stage == stage),
+            draw.pipeline
                 .samplers()
                 .iter()
                 .copied()
@@ -319,6 +331,7 @@ impl SamplerSettings {
         atlas: bool,
     ) -> Self {
         Self::new(
+            shader.textures().iter().copied(),
             shader.samplers().iter().copied(),
             shader.sample_pairs().iter().copied(),
             bindings,
@@ -334,6 +347,11 @@ impl SamplerSettings {
     ) -> Self {
         draw_bindings(draw, stage).map_or_else(Self::default, |bindings| {
             Self::new(
+                resources
+                    .textures
+                    .iter()
+                    .copied()
+                    .filter(|view| view.stage == stage),
                 resources
                     .samplers
                     .iter()
@@ -356,6 +374,7 @@ impl SamplerSettings {
         atlas: bool,
     ) -> Self {
         Self::new(
+            resources.textures.iter().copied(),
             resources.samplers.iter().copied(),
             resources.pairs.iter().copied(),
             bindings,

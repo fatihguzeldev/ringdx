@@ -1045,7 +1045,6 @@ impl SamplerUse {
 pub struct SamplePair {
     pub stage: ResourceStage,
     pub texture_slot: u32,
-    pub(crate) indexed_texture: bool,
     pub sampler_slot: u32,
     pub comparison: bool,
     pub gather: bool,

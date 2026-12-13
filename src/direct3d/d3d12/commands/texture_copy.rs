@@ -41,7 +41,6 @@ impl CommandList {
             if self.kind() == QueueType::Bundle
                 || !self.device().same_device(src.dxgi_device())
                 || !self.device().same_device(dst.dxgi_device())
-                || src.color.image.id() == dst.color.image.id()
                 || src.format() != dst.format()
                     && (src.format().is_depth()
                         || dst.format().is_depth()
@@ -72,6 +71,15 @@ impl CommandList {
                 right: x + (region.right - region.left),
                 bottom: y + (region.bottom - region.top),
             };
+            if src.color.image.id() == dst.color.image.id()
+                && (!src.same_object(dst)
+                    || region.left < to.right
+                        && to.left < region.right
+                        && region.top < to.bottom
+                        && to.top < region.bottom)
+            {
+                return Err(Error::INVALID_ARGUMENT);
+            }
             if src.color.image.region_layout(region).is_err()
                 || dst.color.image.region_layout(to).is_err()
             {
@@ -167,6 +175,9 @@ impl Copy {
                 Ok(())
             }
             Self::Region { src, dst, .. } => {
+                if src.tracking.same_subresource(&dst.tracking) {
+                    return states.copy_in_place(&src.tracking);
+                }
                 for tracker in src.trackers() {
                     states.access(tracker, S::COPY_SOURCE)?;
                 }

@@ -473,6 +473,7 @@ impl CommandList {
                 || !self.device().same_device(source.device())
                 || !self.device().same_device(destination.device())
                 || destination.same_object(source)
+                    && source_offset.abs_diff(destination_offset) < size
             {
                 return Err(Error::INVALID_ARGUMENT);
             }

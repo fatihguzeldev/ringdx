@@ -330,6 +330,9 @@ impl Command {
                 size,
                 ..
             } => {
+                if source.same_object(destination) {
+                    return states.copy_in_place(source.tracking());
+                }
                 states.access_buffer_range(
                     source,
                     S::COPY_SOURCE,

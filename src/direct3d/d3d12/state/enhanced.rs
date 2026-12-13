@@ -333,6 +333,23 @@ impl History {
 }
 
 impl<'a> super::GroupStates<'a> {
+    // A self-copy is one simultaneous access, never a promotion to two
+    // conflicting legacy states. Its source and destination must be disjoint.
+    pub(in crate::direct3d::d3d12) fn copy_in_place(
+        &mut self,
+        resource: &'a Tracking,
+    ) -> Result<()> {
+        let (_, usage, history) = self.entry(resource);
+        if usage.state != S::COMMON || !matches!(usage.layout, 0 | 18 | 24) {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        history.after.get_or_insert(Scope {
+            sync: 0x200,
+            access: COPY,
+        });
+        self.access(resource, S::COPY_DEST | S::COPY_SOURCE)
+    }
+
     pub(in crate::direct3d::d3d12) fn enhanced(
         &mut self,
         resource: Option<&'a Tracking>,

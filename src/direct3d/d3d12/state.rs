@@ -230,6 +230,10 @@ impl Tracking {
         }
     }
 
+    pub(super) fn same_subresource(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.usage, &other.usage)
+    }
+
     pub(super) fn share_usage(&mut self, other: &Self) {
         self.usage = other.usage.clone();
     }

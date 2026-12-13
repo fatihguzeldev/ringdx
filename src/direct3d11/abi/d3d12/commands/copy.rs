@@ -173,6 +173,17 @@ impl Process {
                 if src.sample_count() != 1 && a[5] != 0 {
                     return Err(Error::INVALID_ARGUMENT);
                 }
+                // A volume mip spans multiple physical images. Check the
+                // whole box before decomposing it into slice pairs.
+                if depth > 1
+                    && di == si
+                    && dst.same_object(&src)
+                    && front.abs_diff(z) < depth
+                    && region.left.abs_diff(x) < width
+                    && region.top.abs_diff(y) < height
+                {
+                    return Err(Error::INVALID_ARGUMENT);
+                }
                 for i in 0..depth {
                     list.copy_texture_region(
                         &dst.slice(di, z + i)?,

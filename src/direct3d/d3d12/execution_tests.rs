@@ -1228,3 +1228,65 @@ fn feedback_transcode_validates_with_core_wgsl() {
     .validate(&module)
     .unwrap();
 }
+
+#[test]
+fn enhanced_buffer_self_copies_reject_overlap_and_stage_only_the_copied_range() {
+    let (mut gpu, device, allocator) = setup();
+    let data = device
+        .create_buffer(HeapType::Default, 16, S::COMMON)
+        .unwrap();
+    for (from, to, valid) in [(0, 5, true), (6, 1, true), (1, 5, false), (2, 2, false)] {
+        let mut list = device.create_command_list(0, &allocator).unwrap();
+        list.copy_buffer_region(&data, to, &data, from, 5);
+        if !valid {
+            assert_eq!(list.close(), Err(Error::INVALID_ARGUMENT));
+            continue;
+        }
+        list.close().unwrap();
+        Group::accept(&device, QueueType::Direct, 1, &[&list])
+            .unwrap()
+            .execute(&mut gpu)
+            .unwrap();
+        let id = data.memory().id();
+        let temp = gpu.copies[0].2;
+        assert_ne!(id, temp);
+        assert_eq!(gpu.copies, [(id, from, temp, 0, 5), (temp, 0, id, to, 5)]);
+        gpu.copies.clear();
+    }
+    let mut list = device.create_command_list(0, &allocator).unwrap();
+    list.transition_buffer(&data, S::COMMON, S::COPY_DEST, Transition::Full);
+    list.copy_buffer_region(&data, 8, &data, 0, 8);
+    list.close().unwrap();
+    assert_eq!(
+        Group::accept(&device, QueueType::Direct, 1, &[&list])
+            .unwrap()
+            .execute(&mut gpu),
+        Err(Error::INVALID_ARGUMENT)
+    );
+    assert!(gpu.copies.is_empty());
+}
+
+#[test]
+fn enhanced_texture_self_copies_check_both_axes_before_recording() {
+    use crate::graphics::Rect;
+    let (_, device, allocator) = setup();
+    let image = device
+        .create_render_target(8, 8, PixelFormat::Abgr8888, S::COMMON)
+        .unwrap();
+    let region = Rect {
+        left: 0,
+        top: 0,
+        right: 4,
+        bottom: 4,
+    };
+    for (origin, valid) in [
+        ([0, 4], true),
+        ([4, 0], true),
+        ([3, 3], false),
+        ([0, 0], false),
+    ] {
+        let mut list = device.create_command_list(0, &allocator).unwrap();
+        list.copy_texture_region(&image, origin, &image, region);
+        assert_eq!(list.close().is_ok(), valid);
+    }
+}

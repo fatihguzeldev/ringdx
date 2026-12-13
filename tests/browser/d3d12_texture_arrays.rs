@@ -6,7 +6,7 @@ async fn verify_large_texture_srvs(renderer: &mut Renderer) -> Result<(), JsValu
     const SLOTS: u32 = 1_000_000;
     const SHADER: &[u8] = include_bytes!("../support/dxil/large_textures.cs.dxil");
     const SAMPLE: &[u8] = include_bytes!("../support/dxil/sampled_textures.cs.dxil");
-    const BYTES: u32 = 96 + 2 * 24;
+    const BYTES: u32 = 96 + 5 * 24;
     let before = renderer.statistics().readbacks;
     let mut h = mapped_guest::Guest::new(&[], BYTES as usize);
     let mut p = Process::new(Factory::new(vec![AdapterDesc::new(53)]).map_err(js)?);
@@ -67,6 +67,13 @@ async fn verify_large_texture_srvs(renderer: &mut Renderer) -> Result<(), JsValu
     h.host.memory[1376..1376 + gather.len()].copy_from_slice(&gather);
     h.host.memory[288..296].copy_from_slice(&(gather.len() as u64).to_le_bytes());
     let gather = create!(PipelineState12, 10, 256);
+    let mut shapes = [(2, 2, 1, 1, 0), (4, 6, 4, 1, 0), (6, 9, 1, 6, 0)];
+    for (shape, _, _, _, pso) in &mut shapes {
+        let (_, pixel) = modern_shader_bytes::graphics_indexed_textures(*shape);
+        h.host.memory[1376..1376 + pixel.len()].copy_from_slice(&pixel);
+        h.host.memory[288..296].copy_from_slice(&(pixel.len() as u64).to_le_bytes());
+        *pso = create!(PipelineState12, 10, 256);
+    }
     h.host.memory[256..960].fill(0);
     let mut pipelines = [0; 3];
     for (pso, (signature, shader)) in
@@ -189,6 +196,67 @@ async fn verify_large_texture_srvs(renderer: &mut Renderer) -> Result<(), JsValu
         call!(list, 26, &[1, 512]);
         call!(list, 15, &[result, offset, resource, 0, size]);
     }
+    // Each shape uses its own heap so the GPU sees the exact descriptor
+    // class at acceptance. Two unique views, repeated indices and one null.
+    h.host.words(384, &[1]);
+    for (i, (shape, dimension, samples, layers, pso)) in shapes.into_iter().enumerate() {
+        h.host.words(352, &[0, 129, 1, 0]);
+        let heap = create!(DescriptorHeap12, 14, 352);
+        call!(heap, 9, &[64]);
+        let start = h.host.pointer(64).map_err(js)?;
+        call!(heap, 10, &[64]);
+        let table = h.host.pointer(64).map_err(js)?;
+        h.host.memory[480..488].copy_from_slice(&heap.to_le_bytes());
+        call!(list, 28, &[2, 480]);
+        h.host
+            .words(744, &[28, dimension, 0x1688, 0, 0, 1, 0, 0, 0]);
+        call!(dev, 18, &[0, 744, start + step]);
+        let kind = if shape == 2 { 2 } else { 3 };
+        h.host.words(
+            416,
+            &[
+                kind,
+                0,
+                0,
+                0,
+                1,
+                0,
+                1,
+                0x10000 | layers,
+                28,
+                samples,
+                0,
+                0,
+                1,
+                0,
+            ],
+        );
+        for (red, slots) in [(0.25f32, &[0u64, 128, 9][..]), (0.5, &[127, 2][..])] {
+            let image = create!(Resource12, 27, 384, 0, 416, 4, 0);
+            call!(dev, 20, &[image, 0, rtv]);
+            h.host.words(608, &[red.to_bits(), 0, 0, 0]);
+            call!(list, 48, &[rtv, 608, 0, 0]);
+            h.host.memory[520..528].copy_from_slice(&image.to_le_bytes());
+            h.host.words(528, &[u32::MAX, 4, 0xc0]);
+            call!(list, 26, &[1, 512]);
+            for slot in slots {
+                call!(dev, 18, &[image, 744, start + step * slot]);
+            }
+        }
+        h.host
+            .words(416, &[1, 0, 0, 0, 24, 0, 1, 0x10001, 0, 1, 0, 1, 1, 0]);
+        let target = create!(Resource12, 27, 384, 0, 416, 4, 0);
+        call!(dev, 20, &[target, 672, rtv]);
+        call!(list, 25, &[pso]);
+        call!(list, 32, &[0, table]);
+        call!(list, 32, &[2, sampler_gpu]);
+        call!(list, 46, &[1, 664, 1, 0]);
+        call!(list, 12, &[3, 1, 0, 0]);
+        h.host.memory[520..528].copy_from_slice(&target.to_le_bytes());
+        h.host.words(528, &[u32::MAX, 4, 0x800]);
+        call!(list, 26, &[1, 512]);
+        call!(list, 15, &[result, 144 + i as u64 * 24, target, 0, 24]);
+    }
     call!(list, 9, &[]);
     // The live tables first exceed the compact projection after Close.
     call!(dev, 18, &[late[0], 560, cpu + step * 128]);
@@ -245,6 +313,21 @@ async fn verify_large_texture_srvs(renderer: &mut Renderer) -> Result<(), JsValu
             return Err(js(format!(
                 "Indexed gather and LOD lane {i} returned {pixel:?}"
             )));
+        }
+    }
+    for (kind, pixels) in ["1D", "2DMS", "Cube"]
+        .into_iter()
+        .zip(h.bytes()[144..].chunks_exact(24))
+    {
+        for (lane, (pixel, red)) in pixels
+            .chunks_exact(4)
+            .zip([64, 128, 64, 0, 128, 64])
+            .enumerate()
+        {
+            let present = if red == 0 { 0 } else { 255 };
+            if pixel != [red, present, 0, present] {
+                return Err(js(format!("Indexed {kind} lane {lane} returned {pixel:?}")));
+            }
         }
     }
     // Indices 5–7 select the same texture using three sampler slots.

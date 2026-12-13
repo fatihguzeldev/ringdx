@@ -756,8 +756,7 @@ fn emit_access_layout(
             &include_str!("sampler_feedback.wgsl")
                 .replace("LABEL", binding)
                 .replace("BOUNDS", bounds)
-                .replace("MIN_MIP", if min_mip { "true" } else { "false" })
-                .replace("REDUCE", if min_mip { "min_unsigned" } else { "or" }),
+                .replace("MIN_MIP", if min_mip { "true" } else { "false" }),
         );
     }
     emit_buffer_info(result, binding, bounds, kind);

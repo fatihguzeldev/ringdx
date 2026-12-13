@@ -96,7 +96,7 @@ impl CommandList {
             {
                 // Opaque clears ignore the supplied values and rectangles.
                 rects.clear();
-                values[0] = if map.description().min_mip() { 255 } else { 0 };
+                values[0] = 0;
                 (Target::Feedback(map.clone()), None, 0, 0)
             }
             (UavResource::Buffer(b), Layout::Buffer(bytes, stride, format))

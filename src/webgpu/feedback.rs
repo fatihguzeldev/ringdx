@@ -57,6 +57,17 @@ impl Renderer {
         let guard = predicate
             .map(|test| self.guard_arguments(test, Arguments::Direct(&grid)))
             .transpose()?;
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        let [size, layout] = request
+            .map
+            .feedback_layout()
+            .ok_or(RenderError::InvalidCall)?;
+        if request.encode && r.min_mip {
+            // Encoding replaces the entire MinMip slice. Clear it before
+            // multiple decoded cells contribute to a shared tail bit.
+            let [range, _] = r.byte_ranges().ok_or(RenderError::InvalidCall)?;
+            self.encode_buffer_clear(&mut encoder, &map, range, &[0], predicate)?;
+        }
         let pipeline = self.modern_buffers.feedback.get_or_insert_with(|| {
             let module = self
                 .device
@@ -83,7 +94,12 @@ impl Renderer {
                         r.min_mip as u32,
                         request.encode as u32,
                     ],
-                    [r.byte_offset - decoded.start as u32, r.byte_pitch, 0, 0],
+                    [
+                        r.byte_offset - decoded.start as u32,
+                        r.byte_pitch,
+                        size,
+                        (layout >> 8) & 15,
+                    ],
                 ]),
                 usage: wgpu::BufferUsages::UNIFORM,
             });
@@ -113,7 +129,6 @@ impl Renderer {
                 },
             ],
         });
-        let mut encoder = self.device.create_command_encoder(&Default::default());
         {
             let mut pass = encoder.begin_compute_pass(&Default::default());
             pass.set_pipeline(pipeline);

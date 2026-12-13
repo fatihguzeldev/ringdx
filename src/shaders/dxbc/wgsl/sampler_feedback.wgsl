@@ -46,12 +46,17 @@ fn dx_feedbackLABEL(uv: vec3f, dx: vec2f, dy: vec2f, bias: f32, has_level: bool,
                 if any((modes == vec2u(4u)) & ((raw < vec2i(0)) | (raw >= vec2i(pixels)))) { continue; }
                 let xy = vec2u(u32(dx_address_component(raw.x, i32(pixels.x), modes.x)),
                                u32(dx_address_component(raw.y, i32(pixels.y), modes.y)));
-                let projected = select(xy, (xy * size) / pixels, MIN_MIP);
-                let cell = min(projected >> shift, cells - 1u);
+                // A small paired mip has fewer texels than the MinMip grid.
+                // Share its bit across the covered cells at decode time.
+                var cell = xy >> shift;
+                if MIN_MIP {
+                    cell = select(((xy * size) / pixels) >> shift, xy, pixels < grid);
+                }
+                cell = min(cell, cells - 1u);
                 let index = cell.y * cells.x + cell.x;
                 let word = offset + select(index >> 5u, index, MIN_MIP);
-                let payload = select(1u << (index & 31u), level, MIN_MIP);
-                _ = cs_atomic_REDUCELABEL(cs_rangeLABEL(word * 4u, 0u), payload, 0u);
+                let payload = 1u << select(index & 31u, level, MIN_MIP);
+                _ = cs_atomic_orLABEL(cs_rangeLABEL(word * 4u, 0u), payload, 0u);
             }
         }
         offset += (cells.x * cells.y + 31u) >> 5u;

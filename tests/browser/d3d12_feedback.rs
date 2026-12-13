@@ -9,7 +9,7 @@ async fn verify_sampler_feedback(renderer: &mut Renderer) -> Result<(), JsValue>
     const IMPLICIT: &[u8] = include_bytes!("../support/dxil/write_feedback.ps.dxil");
     const BIAS: &[u8] = include_bytes!("../support/dxil/write_feedback_bias.ps.dxil");
     let before = renderer.statistics().readbacks;
-    let mut h = mapped_guest::Guest::new(&[], 96);
+    let mut h = mapped_guest::Guest::new(&[], 128);
     let mut p = Process::new(Factory::new(vec![AdapterDesc::new(67)]).map_err(js)?);
     p.bind_d3d12_device(&mut h, renderer, 0, 64).map_err(js)?;
     let base = h.host.pointer(64).map_err(js)?;
@@ -128,7 +128,7 @@ async fn verify_sampler_feedback(renderer: &mut Renderer) -> Result<(), JsValue>
             (heap, h.host.pointer(64).map_err(js)?)
         }};
     }
-    let (heap, cpu) = heap!(0, 12, 1);
+    let (heap, cpu) = heap!(0, 14, 1);
     call!(heap, 10, &[64]);
     let gpu = h.host.pointer(64).map_err(js)?;
     let (_, clear) = heap!(0, 1, 0);
@@ -174,7 +174,8 @@ async fn verify_sampler_feedback(renderer: &mut Renderer) -> Result<(), JsValue>
             create!(Resource12_2, 69, 384, 0, 416, $state, 0, 0)
         }};
     }
-    let result = buffer!(3, 96, 0x400);
+    let result = buffer!(3, 128, 0x400);
+    let one_hit = buffer!(1, 16, 0x400);
     let scratch = buffer!(1, 1024, 0x400);
     let target = texture!(16, 0x10001, 28, 1, 4);
     call!(dev, 20, &[target, 0, rtv]);
@@ -187,10 +188,14 @@ async fn verify_sampler_feedback(renderer: &mut Renderer) -> Result<(), JsValue>
     // Clear values, including non-zero values for region-used, are ignored.
     h.host.words(560, &[37; 4]);
     h.host.words(576, &[0, 0, 1, 1]);
-    for (i, pso) in pipelines.into_iter().chain([pipelines[0]]).enumerate() {
+    for (i, pso) in pipelines.into_iter().chain([pipelines[0]; 2]).enumerate() {
         let slot = 2 * i as u64 * step;
         let side = if i == 0 { 15 } else { 16 };
-        let shape = if i == 1 { 0x30002 } else { 0x30001 };
+        let shape = match i {
+            1 => 0x30002,
+            6 => 0x50001,
+            _ => 0x30001,
+        };
         let format = if matches!(i, 2 | 4) { 190 } else { 189 };
         let paired = texture!(side, shape, 28, 0, 0xc0);
         let map = texture!(side, shape, format, 4, 8);
@@ -198,8 +203,15 @@ async fn verify_sampler_feedback(renderer: &mut Renderer) -> Result<(), JsValue>
         if i == 1 {
             // Relative level 1 and slice 0 address absolute level 2 and slice 1.
             h.host.words(768, &[28, 5, 0x1688, 0, 1, 2, 1, 1, 0, 0]);
+        } else if i == 6 {
+            // Limit the SRV to the paired texture's 1x1 mip.
+            h.host.words(768, &[28, 4, 0x1688, 0, 4, 1, 0, 0, 0, 0]);
         }
-        call!(dev, 18, &[paired, if i == 1 { 768 } else { 0 }, cpu + slot]);
+        call!(
+            dev,
+            18,
+            &[paired, if matches!(i, 1 | 6) { 768 } else { 0 }, cpu + slot]
+        );
         call!(dev, 71, &[texture, map, cpu + slot + step]);
         call!(dev, 71, &[texture, map, clear]);
         call!(list, 49, &[gpu + slot + step, clear, map, 560, 1, 576]);
@@ -212,14 +224,14 @@ async fn verify_sampler_feedback(renderer: &mut Renderer) -> Result<(), JsValue>
             call!(list, 12, &[3, 1, 0, 0]);
         } else {
             call!(list, 31, &[0, gpu + slot]);
-            call!(list, 14, &[[5, 1, 9, 0, 0, 16][i], 1, 1]);
+            call!(list, 14, &[[5, 1, 9, 0, 0, 16, 1][i], 1, 1]);
         }
         transition!(map, 8, 0x800);
         let copy = texture!(side, shape, format, 4, 0x400);
         call!(list, 17, &[copy, map]);
         transition!(copy, 0x400, 0x2000);
         let offset = i as u64 * 16;
-        if matches!(i, 0 | 3 | 5) {
+        if matches!(i, 0 | 3 | 5 | 6) {
             let decoded = buffer!(1, 16, 0x1000);
             call!(list, 64, &[decoded, 0, 0, 0, copy, ALL, 0, 62, 5]);
             if i == 0 {
@@ -232,6 +244,20 @@ async fn verify_sampler_feedback(renderer: &mut Renderer) -> Result<(), JsValue>
             }
             transition!(decoded, 0x1000, 0x800);
             call!(list, 15, &[result, offset, decoded, 0, 16]);
+            if i == 5 {
+                call!(list, 15, &[one_hit, 0, decoded, 0, 16]);
+            } else if i == 6 {
+                // A single byte requesting mip 4 must cover every region.
+                call!(list, 15, &[one_hit, 7, decoded, 0, 1]);
+                transition!(one_hit, 0x400, 0x2000);
+                let encoded = texture!(side, shape, format, 4, 0x1000);
+                call!(list, 64, &[encoded, ALL, 0, 0, one_hit, 0, 0, 62, 4]);
+                transition!(encoded, 0x1000, 0x2000);
+                transition!(decoded, 0x800, 0x1000);
+                call!(list, 64, &[decoded, ALL, 0, 0, encoded, ALL, 0, 62, 5]);
+                transition!(decoded, 0x1000, 0x800);
+                call!(list, 15, &[result, 112, decoded, 0, 16]);
+            }
         } else {
             // Padding leaves four readable bytes in each row at mip one.
             let decoded = if i == 1 {
@@ -270,7 +296,7 @@ async fn verify_sampler_feedback(renderer: &mut Renderer) -> Result<(), JsValue>
         return Err(js("sampler feedback required internal GPU readback"));
     }
     call!(result, 8, &[0, 0, 64]);
-    let mut expected = [255u8; 96];
+    let mut expected = [255u8; 128];
     expected[..2].fill(0);
     expected[16] = 2;
     expected[32..48].fill(0);
@@ -279,6 +305,7 @@ async fn verify_sampler_feedback(renderer: &mut Renderer) -> Result<(), JsValue>
     expected[48] = 0;
     expected[64..80].fill(0);
     expected[69] = 255;
+    expected[96..].fill(4);
     if *h.bytes() != expected {
         return Err(js(format!(
             "sampler feedback decoded {:?}, expected {expected:?}",

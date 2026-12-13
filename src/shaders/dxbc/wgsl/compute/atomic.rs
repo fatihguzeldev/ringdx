@@ -15,16 +15,9 @@ pub(super) fn uses(shader: &Shader) -> Uses {
     let mut uses = BTreeMap::<_, BTreeSet<_>>::new();
     for step in &shader.program.instructions {
         if let Step::Feedback(write) = step {
-            let StorageKind::Feedback { min_mip, .. } = write.storage.kind else {
-                unreachable!()
-            };
             uses.entry(Some(write.storage.binding()))
                 .or_default()
-                .insert(if min_mip {
-                    AtomicOp::MinUnsigned
-                } else {
-                    AtomicOp::Or
-                });
+                .insert(AtomicOp::Or);
         }
         if let Step::Atomic(inst) = step {
             let binding = match inst.target {

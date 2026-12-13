@@ -72,7 +72,7 @@ impl Description {
             (self.shape.height.div_ceil(self.region[1]) >> mip).max(1),
         ]
     }
-    // MinMip uses an atomic u32 per region. The bit map begins each mip
+    // MinMip packs all mip bits into one u32 per region. RegionUsed begins each mip
     // on a word boundary so a single subresource can be replaced in place.
     fn mip_offset(self, mip: u32) -> u32 {
         (0..mip)

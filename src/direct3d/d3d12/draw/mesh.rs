@@ -2,6 +2,7 @@
 //! guest IA bindings stay untouched across the internal compute and draw.
 use super::*;
 
+mod bindings;
 mod indirect;
 mod window;
 use window::Window;
@@ -116,7 +117,7 @@ impl<'a> Graphics<'a> {
         let mesh = pipeline.mesh.as_ref().ok_or(Error::INVALID_ARGUMENT)?;
         let shape = pipeline.shape(renderer, Some(groups))?;
         let capacity = shape.groups;
-        let mut window = Window::new(mesh, shape);
+        let mut window = Window::new(mesh, shape, self.views);
         for first in (0..n).step_by(capacity as usize) {
             let live = capacity.min(n - first);
             let params = BufferMemory::new(
@@ -188,55 +189,4 @@ impl GraphicsPipeline {
     pub(in crate::direct3d::d3d12) fn is_mesh(&self) -> bool {
         self.mesh.is_some()
     }
-}
-
-fn dispatch<const I: usize, const O: usize>(
-    renderer: &mut impl Renderer,
-    shader: &Rc<dxbc::ComputeShader>,
-    constants: &BufferMemory,
-    groups: modern::DispatchGroups<'_>,
-    (reads, writes): ([&BufferMemory; I], [&BufferMemory; O]),
-    queries: &super::super::queries::Active,
-    (pipeline_statistics, guest): (&[BufferMemory], Option<&Bindings>),
-) -> Result<()> {
-    let view = |buffer: &BufferMemory| {
-        Some(modern::StorageView {
-            buffer: buffer.clone(),
-            size: buffer.size(),
-            counter: None,
-            typed_format: None,
-            components: Default::default(),
-            offset: 0,
-        })
-    };
-    // Guest bindings start after the compiler's private prefix. Keep the
-    // common prefix-only case on the stack, including replayed windows.
-    fn combine<'a, T: Clone>(
-        prefix: &'a [Option<T>],
-        slots: Option<&[Option<T>]>,
-    ) -> std::borrow::Cow<'a, [Option<T>]> {
-        let Some(tail) = slots
-            .and_then(|s| s.get(prefix.len()..))
-            .filter(|s| !s.is_empty())
-        else {
-            return prefix.into();
-        };
-        std::borrow::Cow::Owned([prefix, tail].concat())
-    }
-    renderer.dispatch_modern(&modern::Dispatch {
-        shader,
-        predicate: queries.predicate.as_ref(),
-        groups,
-        pipeline_statistics,
-        constants: &combine(
-            &[Some(constants.clone())],
-            guest.map(|g| g.constants.as_slice()),
-        ),
-        shader_resources: &combine(&reads.map(view), guest.map(|g| g.reads.as_slice())),
-        unordered_access: &combine(&writes.map(view), guest.map(|g| g.writes.as_slice())),
-        storage_textures: &[],
-        textures: &[],
-        samplers: &[],
-    })?;
-    Ok(())
 }

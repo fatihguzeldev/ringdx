@@ -1,5 +1,6 @@
 //! One scratch allocation per command. A batch fits either all children
 //! of several parents or a slice of one parent with a larger fanout.
+use super::bindings::{Slots, dispatch};
 use super::*;
 use crate::direct3d::d3d12::queries::Active;
 
@@ -50,6 +51,7 @@ impl GraphicsPipeline {
 
 struct Parents<'a> {
     program: &'a dxbc::Amplification,
+    slots: Slots,
     payload: BufferMemory,
     ids: BufferMemory,
     arguments: BufferMemory,
@@ -57,6 +59,7 @@ struct Parents<'a> {
 
 pub(super) struct Window<'a> {
     mesh: &'a Producer,
+    slots: Slots,
     shape: Shape,
     parents: Option<Parents<'a>>,
     output: Output,
@@ -64,9 +67,10 @@ pub(super) struct Window<'a> {
 }
 
 impl<'a> Window<'a> {
-    pub(super) fn new(mesh: &'a Producer, shape: Shape) -> Self {
+    pub(super) fn new(mesh: &'a Producer, shape: Shape, views: Option<&StageViews>) -> Self {
         let parents = mesh.parent.as_ref().map(|program| Parents {
             program,
+            slots: Slots::new(views.and_then(|v| v[5].as_deref())),
             payload: BufferMemory::zeroed(program.stride * shape.groups),
             ids: BufferMemory::zeroed(16 * shape.children.max(1)),
             arguments: BufferMemory::zeroed(16),
@@ -74,6 +78,7 @@ impl<'a> Window<'a> {
         let output = Output::new(mesh, shape.children.max(1));
         Self {
             mesh,
+            slots: Slots::new(views.and_then(|v| v[6].as_deref())),
             shape,
             parents,
             output,
@@ -89,7 +94,7 @@ impl<'a> Window<'a> {
         groups: modern::DispatchGroups<'_>,
         queries: &Active,
     ) -> Result<()> {
-        if let Some(parent) = &self.parents {
+        if let Some(parent) = &mut self.parents {
             if self.reused {
                 renderer.clear_modern_buffer(&parent.payload, 0..parent.payload.size(), 0, None)?;
             }
@@ -100,10 +105,7 @@ impl<'a> Window<'a> {
                 groups,
                 ([], [&parent.payload]),
                 queries,
-                (
-                    &queries.amplification,
-                    graphics.views.and_then(|v| v[5].as_deref()),
-                ),
+                (&queries.amplification, &mut parent.slots),
             )?;
         }
         for batch in 0..self.shape.batches {
@@ -129,7 +131,7 @@ impl<'a> Window<'a> {
                     },
                     ([&parent.payload, &parent.ids], self.output.buffers()),
                     queries,
-                    (&queries.mesh, graphics.views.and_then(|v| v[6].as_deref())),
+                    (&queries.mesh, &mut self.slots),
                 )?;
                 &parent.arguments
             } else {
@@ -140,7 +142,7 @@ impl<'a> Window<'a> {
                     groups,
                     ([], self.output.buffers()),
                     queries,
-                    (&queries.mesh, graphics.views.and_then(|v| v[6].as_deref())),
+                    (&queries.mesh, &mut self.slots),
                 )?;
                 params
             };

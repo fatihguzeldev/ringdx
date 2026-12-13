@@ -9,6 +9,9 @@ pub(super) enum Value {
         external: bool,
     },
     Constant(u32, bool),
+    // Comparisons produce DXBC masks (all bits set for true). Preserve
+    // their LLVM i1 type until a cast chooses zero or sign extension.
+    Predicate(u32),
     Int64(u64),
     Wide {
         lo: u32,
@@ -76,6 +79,24 @@ fn invalid(at: usize) -> ShaderError {
 }
 
 impl Value {
+    pub fn predicate(self, at: usize) -> Result<Self> {
+        match self {
+            Self::Scalar {
+                file: 0,
+                index,
+                lane: 0,
+                float: false,
+            } => Ok(Self::Predicate(index)),
+            _ => Err(invalid(at)),
+        }
+    }
+    pub fn mask(self, at: usize) -> Result<Self> {
+        match self {
+            Self::Predicate(_) => Ok(self),
+            Self::Constant(x @ 0..=1, false) => Ok(Self::Constant(x.wrapping_neg(), false)),
+            _ => Err(invalid(at)),
+        }
+    }
     pub fn number(self, at: usize) -> Result<u32> {
         match self {
             Self::Constant(n, false) => Ok(n),
@@ -85,6 +106,7 @@ impl Value {
 
     pub fn float(self, at: usize) -> Result<bool> {
         match self {
+            Self::Predicate(_) => Ok(false),
             Self::Constant(_, f) | Self::Scalar { float: f, .. } => Ok(f),
             _ => Err(invalid(at)),
         }
@@ -92,6 +114,7 @@ impl Value {
 
     pub fn source(self, words: &mut Vec<u32>, at: usize) -> Result<()> {
         match self {
+            Self::Predicate(index) => words.extend([0x0010_000a, index]),
             Self::Constant(bits, _) => words.extend([0x4001, bits]),
             Self::Scalar {
                 file, index, lane, ..
@@ -196,6 +219,9 @@ impl Values {
             names,
             values,
         })
+    }
+    pub fn is_i1(&self, ty: u64) -> bool {
+        usize::try_from(ty).ok().and_then(|n| self.types.get(n)) == Some(&(7, 1))
     }
     pub fn is_i64(&self, ty: u64) -> bool {
         usize::try_from(ty).ok().and_then(|n| self.types.get(n)) == Some(&(7, 64))

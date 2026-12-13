@@ -83,7 +83,9 @@ impl Graph {
                 (16, [ty, args @ ..])
                     if id != 0 && prefix && !args.is_empty() && args.len().is_multiple_of(2) =>
                 {
-                    let dst = if values.is_i64(*ty) {
+                    let dst = if values.is_i1(*ty) {
+                        Value::Predicate(body.temp()?)
+                    } else if values.is_i64(*ty) {
                         Value::Wide {
                             lo: body.temp()?,
                             hi: body.temp()?,
@@ -204,7 +206,9 @@ impl Graph {
                 if value.float(body.at)? != float {
                     return Err(invalid(body.at));
                 }
-                let value = if from == to && matches!(value, Value::Scalar { file: 0, .. }) {
+                let value = if from == to
+                    && matches!(value, Value::Scalar { file: 0, .. } | Value::Predicate(_))
+                {
                     body.scalar(54, &[value], float)?
                 } else {
                     value
@@ -218,6 +222,7 @@ impl Graph {
                     copy(lo, a, false)?;
                     copy(hi, b, false)?;
                 }
+                Value::Predicate(index) => copy(index, src.mask(values_offset)?, false)?,
                 Value::Scalar { index, float, .. } => copy(index, src, float)?,
                 _ => return Err(invalid(body.at)),
             }

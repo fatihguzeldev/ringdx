@@ -286,6 +286,9 @@ async fn verify_dxil_control_flow(
             );
         }
     }
+    for &x in &input {
+        expected.push(u32::from(x > 8) ^ (u32::from(x < 8) << 16));
+    }
     let (scalars, texture) = bytes.split_at(512);
     let typed = std::array::from_fn::<_, 8, _>(|i| input[i] + i as u32);
     if &scalars[..expected.len() * 4] != bytemuck::cast_slice::<u32, u8>(&expected)
@@ -332,6 +335,7 @@ async fn dispatch_dxil_control_flow(
         include_bytes!("../support/dxil/wide_div.cs.dxil"),
         include_bytes!("../support/dxil/wide_loop.cs.dxil"),
         include_bytes!("../support/dxil/wave.cs.dxil"),
+        include_bytes!("../support/dxil/predicate.cs.dxil"),
     ]
     .into_iter()
     .enumerate()

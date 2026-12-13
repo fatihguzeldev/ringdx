@@ -140,6 +140,7 @@ mod tests {
             fixture!("wide_div.cs"),
             fixture!("wide_loop.cs"),
             fixture!("wave.cs"),
+            fixture!("predicate.cs"),
             fixture!("atomic.cs"),
             fixture!("vector.cs"),
             fixture!("pairs.cs"),

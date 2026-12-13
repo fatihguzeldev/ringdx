@@ -464,6 +464,9 @@ impl Body {
             (110..=121 | 135 | 136, _, _) => self.wave(op, name, args)?,
             _ => return Err(ShaderError::unsupported(at, "DXIL intrinsic or overload")),
         };
+        if matches!(op, 71 | 110 | 113 | 114) {
+            return result.predicate(at).map(Some);
+        }
         Ok(Some(result))
     }
 
@@ -479,6 +482,16 @@ impl Body {
         match (r.code, r.args.as_slice()) {
             (2, &[lhs, rhs, op, ..]) => {
                 let args = [get(lhs)?, get(rhs)?];
+                if args.iter().any(|v| matches!(v, Value::Predicate(_))) {
+                    let token = match op {
+                        10 => 1,
+                        11 => 60,
+                        12 => 87,
+                        _ => return Err(invalid(at)),
+                    };
+                    let args = [args[0].mask(at)?, args[1].mask(at)?];
+                    return self.scalar(token, &args, false)?.predicate(at).map(Some);
+                }
                 if args[0].is_wide() {
                     return self.binary64(op, args[0], args[1]).map(Some);
                 }
@@ -522,6 +535,36 @@ impl Body {
             }
             (3, &[src, ty, kind]) => {
                 let src = get(src)?;
+                if kind == 0 && values.is_i1(ty) {
+                    let word = if src.is_wide() {
+                        src.halves(at)?[0]
+                    } else {
+                        src
+                    };
+                    if word.float(at)? {
+                        return Err(invalid(at));
+                    }
+                    let bit = self.scalar(1, &[word, Value::Constant(1, false)], false)?;
+                    return self.scalar(40, &[bit], false)?.predicate(at).map(Some);
+                }
+                if let Value::Predicate(index) = src
+                    && matches!(kind, 1 | 2 | 5 | 6)
+                {
+                    let word = if matches!(kind, 1 | 5) {
+                        self.scalar(1, &[src, Value::Constant(1, false)], false)?
+                    } else {
+                        Self::result(index, false)
+                    };
+                    if values.is_i64(ty) && kind <= 2 {
+                        return self.extend(word, kind == 2).map(Some);
+                    }
+                    return match (kind, values.scalar_float(ty, at)?) {
+                        (1 | 2, false) => Ok(Some(word)),
+                        (5, true) => self.scalar(86, &[word], true).map(Some),
+                        (6, true) => self.scalar(43, &[word], true).map(Some),
+                        _ => Err(invalid(at)),
+                    };
+                }
                 if values.is_i64(ty) && matches!(kind, 1 | 2) {
                     return self.extend(src, kind == 2).map(Some);
                 }
@@ -542,7 +585,10 @@ impl Body {
             (28, &[lhs, rhs, predicate, ..]) => {
                 let mut pair = [get(lhs)?, get(rhs)?];
                 if pair[0].is_wide() {
-                    return self.compare64(predicate, pair[0], pair[1]).map(Some);
+                    return self
+                        .compare64(predicate, pair[0], pair[1])?
+                        .predicate(at)
+                        .map(Some);
                 }
                 let float = pair[0].float(at)?;
                 if float != pair[1].float(at)? {
@@ -566,10 +612,14 @@ impl Body {
                 if matches!(predicate, 2 | 5 | 34 | 37 | 38 | 41) {
                     pair.swap(0, 1);
                 }
-                self.scalar(op, &pair, false).map(Some)
+                self.scalar(op, &pair, false)?.predicate(at).map(Some)
             }
             (29, &[yes, no, condition]) => {
                 let args = [get(condition)?, get(yes)?, get(no)?];
+                if args[1..].iter().any(|v| matches!(v, Value::Predicate(_))) {
+                    let args = [args[0], args[1].mask(at)?, args[2].mask(at)?];
+                    return self.scalar(55, &args, false)?.predicate(at).map(Some);
+                }
                 if args[1].is_wide() {
                     return self.select64(args[0], args[1], args[2]).map(Some);
                 }

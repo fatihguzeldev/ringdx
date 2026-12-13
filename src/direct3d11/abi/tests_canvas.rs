@@ -2456,3 +2456,89 @@ fn device_context1_reuses_realizations_after_releasing_geometry_and_frozen_input
         );
     }
 }
+
+#[test]
+fn matrix_exports_read_packed_pivots_and_leave_singular_inputs_untouched() {
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let mut h = Guest::new(width);
+        let mut p = Process::new(factory());
+        let out = h.base + 256;
+        let pivot = [3f32, 5.].map(f32::to_bits);
+        for (export, angles) in [
+            (Export::D2D1MakeRotateMatrix, &[90f32][..]),
+            (Export::D2D1MakeSkewMatrix, &[45f32, -45.][..]),
+        ] {
+            let mut args = angles
+                .iter()
+                .map(|a| u64::from(a.to_bits()))
+                .collect::<Vec<_>>();
+            if width == PointerWidth::Bits32 {
+                args.extend(pivot.map(u64::from));
+            } else {
+                args.push(u64::from(pivot[0]) | u64::from(pivot[1]) << 32);
+            }
+            args.push(out);
+            let mut call = frame(&mut h, 512, &args, None);
+            if let Frame::X64 {
+                xmm_low_word,
+                integer,
+                ..
+            } = &mut call
+            {
+                for (i, a) in angles.iter().enumerate() {
+                    xmm_low_word[i] = a.to_bits();
+                    integer[i] = 0;
+                }
+            }
+            let result = ready(p.invoke_export(&mut h, &mut Backend, export, call)).unwrap();
+            assert_eq!(result.value, ReturnValue::Void);
+            assert_eq!(
+                result.x86_stack_argument_bytes,
+                if width == PointerWidth::Bits32 {
+                    (args.len() * 4) as u32
+                } else {
+                    0
+                }
+            );
+            let matrix = crate::direct2d::Matrix(super::super::canvas::floats(&h, out).unwrap());
+            let [x, y] = matrix.point([5., 5.]);
+            let expected = if angles.len() == 1 {
+                [3., 7.]
+            } else {
+                [5., 3.]
+            };
+            assert!((x - expected[0]).abs() < 1e-5 && (y - expected[1]).abs() < 1e-5);
+            let invert = frame(&mut h, 512, &[out], None);
+            for operation in [Export::D2D1IsMatrixInvertible, Export::D2D1InvertMatrix] {
+                assert_eq!(
+                    ready(p.invoke_export(&mut h, &mut Backend, operation, invert))
+                        .unwrap()
+                        .value,
+                    ReturnValue::Unsigned(1)
+                );
+            }
+            let inverse = crate::direct2d::Matrix(super::super::canvas::floats(&h, out).unwrap());
+            assert!(
+                inverse
+                    .point([x, y])
+                    .into_iter()
+                    .all(|v| (v - 5.).abs() < 1e-5)
+            );
+        }
+        h.store(
+            256,
+            [1f32, 2., 2., 4., 3., 5.]
+                .map(f32::to_le_bytes)
+                .as_flattened(),
+        );
+        let before = memory::read::<24>(&h, out).unwrap();
+        let invert = frame(&mut h, 512, &[out], None);
+        assert_eq!(
+            ready(p.invoke_export(&mut h, &mut Backend, Export::D2D1InvertMatrix, invert))
+                .unwrap()
+                .value,
+            ReturnValue::Unsigned(0)
+        );
+        assert_eq!(memory::read::<24>(&h, out).unwrap(), before);
+    }
+}

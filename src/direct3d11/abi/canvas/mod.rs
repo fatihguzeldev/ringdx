@@ -231,7 +231,7 @@ fn words<const N: usize>(host: &impl Host, address: u64) -> Result<[u32; N]> {
 pub(super) fn floats<const N: usize>(host: &impl Host, address: u64) -> Result<[f32; N]> {
     Ok(words(host, address)?.map(f32::from_bits))
 }
-fn point(bits: u64) -> [f32; 2] {
+pub(super) fn point(bits: u64) -> [f32; 2] {
     [bits as u32, (bits >> 32) as u32].map(f32::from_bits)
 }
 

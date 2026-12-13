@@ -312,6 +312,10 @@ impl DesktopAcquireReply {
 pub enum Export {
     D2D1CreateFactory,
     D2D1ComputeMaximumScaleFactor,
+    D2D1MakeRotateMatrix,
+    D2D1MakeSkewMatrix,
+    D2D1IsMatrixInvertible,
+    D2D1InvertMatrix,
     D2D1CreateDevice,
     D2D1CreateDeviceContext,
     DWriteCreateFactory,
@@ -753,7 +757,11 @@ impl Process {
         frame: Frame,
     ) -> Result<Completion> {
         let count = match export {
-            Export::D2D1ComputeMaximumScaleFactor => 1,
+            Export::D2D1ComputeMaximumScaleFactor
+            | Export::D2D1IsMatrixInvertible
+            | Export::D2D1InvertMatrix => 1,
+            Export::D2D1MakeRotateMatrix => 3,
+            Export::D2D1MakeSkewMatrix => 4,
             Export::D2D1CreateFactory => 4,
             Export::D2D1CreateDevice
             | Export::D2D1CreateDeviceContext
@@ -774,16 +782,51 @@ impl Process {
             | Export::CreateDxgiFactory1 => 2,
             Export::CreateDxgiFactory2 | Export::DxgiGetDebugInterface1 => 3,
         };
-        let signature = Signature::new(
-            count,
-            if matches!(export, Export::D2D1ComputeMaximumScaleFactor) {
-                ReturnKind::Float
-            } else {
-                ReturnKind::HResult
-            },
-        );
+        let signature = match export {
+            Export::D2D1MakeRotateMatrix | Export::D2D1MakeSkewMatrix => {
+                let angles = count - 2;
+                let mut signature =
+                    Signature::new(count, ReturnKind::Void).with_wide_argument(angles);
+                signature.float_arguments = (1 << angles) - 1;
+                signature
+            }
+            Export::D2D1IsMatrixInvertible | Export::D2D1InvertMatrix => {
+                Signature::new(count, ReturnKind::Unsigned)
+            }
+            Export::D2D1ComputeMaximumScaleFactor => Signature::new(count, ReturnKind::Float),
+            _ => Signature::new(count, ReturnKind::HResult),
+        };
         let words = frame.args(host, signature, None)?;
         let result = match export {
+            Export::D2D1MakeRotateMatrix | Export::D2D1MakeSkewMatrix => {
+                let center = super::canvas::point(words[usize::from(count) - 2]);
+                let x = f32::from_bits(words[0] as u32);
+                let matrix = if matches!(export, Export::D2D1MakeRotateMatrix) {
+                    crate::direct2d::Matrix::rotate(x, center)
+                } else {
+                    crate::direct2d::Matrix::skew([x, f32::from_bits(words[1] as u32)], center)
+                };
+                memory::bytes(
+                    host,
+                    words[usize::from(count) - 1],
+                    matrix.0.map(f32::to_le_bytes).as_flattened(),
+                )
+            }
+            Export::D2D1IsMatrixInvertible | Export::D2D1InvertMatrix => {
+                let matrix = crate::direct2d::Matrix(super::canvas::floats(host, words[0])?);
+                if let Some(inverse) = matrix.inverse() {
+                    if matches!(export, Export::D2D1InvertMatrix) {
+                        memory::bytes(
+                            host,
+                            words[0],
+                            inverse.0.map(f32::to_le_bytes).as_flattened(),
+                        )?;
+                    }
+                    Ok(1)
+                } else {
+                    Ok(0)
+                }
+            }
             Export::D2D1ComputeMaximumScaleFactor => {
                 let matrix = crate::direct2d::Matrix(super::canvas::floats(host, words[0])?);
                 Ok(matrix.maximum_scale_factor().to_bits().into())

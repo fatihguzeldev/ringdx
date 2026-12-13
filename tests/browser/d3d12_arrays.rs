@@ -6,6 +6,7 @@ async fn verify_large_srvs(renderer: &mut Renderer) -> Result<(), JsValue> {
     for (input, format, multiple, raster) in [
         (Structured, 0, false, false),
         (Raw, 39, false, false),
+        (Raw, 39, true, false),
         (Structured, 0, true, false),
         (Raw, 39, true, true),
         (Uint, 17, false, false),
@@ -59,6 +60,15 @@ async fn verify_large_srvs(renderer: &mut Renderer) -> Result<(), JsValue> {
                 call!(dev,$slot,&[$($args,)*80,64]);
                 h.host.pointer(64).map_err(js)?
             }}
+        }
+        const PAGE: u32 = 65536;
+        let sparse = input == Raw && multiple && !raster;
+        if sparse {
+            call!(dev, 13, &[0, 744, 60]);
+            if h.host.memory[756] < 2 {
+                // D3D12_OPTIONS.TiledResourcesTier
+                continue;
+            }
         }
         let n = if input == Structured {
             1_000_000
@@ -163,8 +173,22 @@ async fn verify_large_srvs(renderer: &mut Renderer) -> Result<(), JsValue> {
         let second = if multiple {
             // Populate bytes 8..24 on the GPU, before the same list reads
             // them in reverse element order through distant descriptors.
-            let second = create!(Resource12, 27, 384, 0, 416, 0x400, 0);
-            call!(list, 15, &[second, 8, src, 0, 16]);
+            let second = if sparse {
+                // Page 1 is resident. Page 0 remains missing, independently
+                // of both the dense source and the null SRV in this table.
+                h.host.words(432, &[PAGE * 2]);
+                let buffer = create!(Resource12, 30, 416, 0x400, 0);
+                h.host
+                    .words(744, &[PAGE, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0xc0, 0]);
+                let tiles = create!(Heap12, 28, 744);
+                h.host.words(640, &[1, 0, 0, 0]);
+                call!(q, 8, &[buffer, 1, 640, 0, tiles, 1, 0, 644, 0, 0]);
+                buffer
+            } else {
+                create!(Resource12, 27, 384, 0, 416, 0x400, 0)
+            };
+            let offset = if sparse { PAGE + 8 } else { 8 };
+            call!(list, 15, &[second, u64::from(offset), src, 0, 16]);
             h.host.memory[520..528].copy_from_slice(&second.to_le_bytes());
             h.host
                 .words(528, &[u32::MAX, 0x400, if raster { 0xc0 } else { 0x40 }]);
@@ -219,6 +243,7 @@ async fn verify_large_srvs(renderer: &mut Renderer) -> Result<(), JsValue> {
         {
             let (buffer, element) = match slot {
                 999_998 => (0, 0),
+                127 if sparse => (second, PAGE / 8 + 2),
                 127 if multiple => (second, 2),
                 999_999 if multiple => (second, 1),
                 _ => (src, element),
@@ -303,6 +328,11 @@ async fn verify_large_srvs(renderer: &mut Renderer) -> Result<(), JsValue> {
             // Dense, out-of-range and null reads never touch a missing tile.
             for lane in expected.chunks_exact_mut(4) {
                 lane[3] |= 128;
+            }
+            if sparse {
+                // An unmapped read returns zero with false status. The
+                // descriptor still exists, so BUFINFO reports its range.
+                expected[16..20].copy_from_slice(&[0, 0, 8, 0]);
             }
         }
         let pixels = expected.map(|x| x as u8);

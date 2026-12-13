@@ -6891,6 +6891,7 @@ pub fn atomic_vertex_shader() -> Vec<u8> {
 
 #[allow(dead_code)]
 pub fn wide_atomic_vertex_shader() -> Vec<u8> {
+    #[rustfmt::skip]
     let mut words = vec![
         0x0300_005f, 0x0010_10f2, 0, // dcl_input v0.xyzw
         0x0400_0067, 0x0010_20f2, 0, 1, // dcl_output_siv o0, position
@@ -6903,7 +6904,15 @@ pub fn wide_atomic_vertex_shader() -> Vec<u8> {
     for slot in 0..64 {
         // imm_atomic_iadd r0.x, u[slot], 0, slot + 1
         words.extend([
-            0x0900_00b4, 0x0010_0012, 0, 0x0011_e000, slot, 0x4001, 0, 0x4001, slot + 1,
+            0x0900_00b4,
+            0x0010_0012,
+            0,
+            0x0011_e000,
+            slot,
+            0x4001,
+            0,
+            0x4001,
+            slot + 1,
         ]);
     }
     words.push(0x0100_003e);

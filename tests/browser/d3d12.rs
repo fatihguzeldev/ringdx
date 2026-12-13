@@ -210,6 +210,7 @@ const DXIL_COMPUTE: &[&[u8]] = &[
     include_bytes!("../support/dxil/partial.cs.dxil"),
     include_bytes!("../support/dxil/rejoin.cs.dxil"),
     include_bytes!("../support/dxil/masked.cs.dxil"),
+    include_bytes!("../support/dxil/nested.cs.dxil"),
 ];
 const DXIL_TEXTURE_OFFSET: u32 = (DXIL_COMPUTE.len() as u32 * 32).next_multiple_of(256);
 const DXIL_RESULT_SIZE: u32 = DXIL_TEXTURE_OFFSET + 32;
@@ -348,6 +349,29 @@ async fn verify_dxil_control_flow(
             expected.push(product + (input[3] << 16) + (flags << 24));
         }
     }
+    // The first wave skips all nested exchanges. In the second wave the
+    // inner branch reads the reversed inputs of lanes 1, 3, 4 and 7.
+    let high: Vec<_> = (0..8)
+        .filter(|&i| input[i] > 8)
+        .map(|i| input[7 - i])
+        .collect();
+    let base = high.iter().min().unwrap() + high.iter().max().unwrap() * 32;
+    let inner: Vec<_> = high.into_iter().filter(|&x| x < 10).collect();
+    let mut prefix = 1;
+    let mut joined = input;
+    for (i, y) in joined.iter_mut().enumerate() {
+        if input[i] > 8 {
+            *y = base;
+            if input[7 - i] < 10 {
+                *y += (inner[0] << 10) + ((inner.len() as u32) << 16);
+            }
+        } else {
+            *y += prefix;
+            prefix *= input[i];
+        }
+    }
+    let changed = joined.iter().zip(&input).filter(|(a, b)| a != b).count() as u32;
+    expected.extend(joined.map(|x| x + (changed << 24)));
     let (scalars, texture) = bytes.split_at(DXIL_TEXTURE_OFFSET as usize);
     let typed = std::array::from_fn::<_, 8, _>(|i| input[i] + i as u32);
     if expected.len() != DXIL_COMPUTE.len() * 8

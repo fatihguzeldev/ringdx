@@ -145,6 +145,7 @@ mod tests {
             fixture!("rejoin.cs"),
             fixture!("divergent.cs"),
             fixture!("masked.cs"),
+            fixture!("nested.cs"),
             fixture!("atomic.cs"),
             fixture!("vector.cs"),
             fixture!("pairs.cs"),

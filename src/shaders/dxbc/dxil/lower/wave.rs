@@ -57,6 +57,7 @@ impl Body {
     ) -> Result<()> {
         let mut pos = 0;
         let mut calls = waves.iter().peekable();
+        let mut active = None;
         while let Some(next) = calls.peek() {
             self.code.extend_from_slice(&code[pos..next.offset]);
             pos = next.offset;
@@ -66,15 +67,17 @@ impl Body {
             for _ in arms {
                 self.code.push(0x0100_0015);
             }
-            let mut active = None;
-            for &(test, yes) in arms {
-                let parent = active.unwrap_or(uint(u32::MAX));
-                let (a, b) = if yes {
-                    (parent, uint(0))
-                } else {
-                    (uint(0), parent)
-                };
-                active = Some(self.scalar(55, &[test, a, b], false)?);
+            // All call sites in this basic block share the same arms.
+            if active.is_none() {
+                for &(test, yes) in arms {
+                    let parent = active.unwrap_or(uint(u32::MAX));
+                    let (a, b) = if yes {
+                        (parent, uint(0))
+                    } else {
+                        (uint(0), parent)
+                    };
+                    active = Some(self.scalar(55, &[test, a, b], false)?);
+                }
             }
             while let Some(c) = calls.next_if(|c| c.offset == pos) {
                 self.at = c.at;

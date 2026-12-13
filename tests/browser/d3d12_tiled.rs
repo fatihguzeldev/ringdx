@@ -309,12 +309,16 @@ fn check_tile_sampling(
     list.set_vertex_buffer(&vertices, 0, 16);
     let mapped = modern_shader_bytes::sparse_feedback_pixel_shader(127.5 / 256., 0.);
     let edge = modern_shader_bytes::sparse_feedback_pixel_shader(0.5, 0.);
-    for (shader, addr) in [
-        (mapped.as_slice(), offset),
-        (edge.as_slice(), offset + 512),
+    // Legacy DXBC keeps fixed t4/s2 slots. The standalone DXIL linker
+    // packs the only used range of each register file into slot zero.
+    for (shader, addr, srv, smp) in [
+        (mapped.as_slice(), offset, 4, 2),
+        (edge.as_slice(), offset + 512, 4, 2),
         (
             include_bytes!("../support/dxil/sparse.ps.dxil").as_slice(),
             offset + 1024,
+            0,
+            0,
         ),
     ] {
         let target = device.create_render_target(1, 1, PixelFormat::Abgr8888, S::RENDER_TARGET)?;
@@ -340,8 +344,8 @@ fn check_tile_sampling(
             lod_min: 0.,
             lod_max: f32::MAX,
         };
-        table.pixel().write_texture_srv(4, Some(image))?;
-        table.pixel().write_sampler(2, Some(sampler.into()))?;
+        table.pixel().write_texture_srv(srv, Some(image))?;
+        table.pixel().write_sampler(smp, Some(sampler.into()))?;
         list.set_render_target(&target);
         list.set_graphics_table(&table);
         list.draw_instanced(0..3, 0..1);

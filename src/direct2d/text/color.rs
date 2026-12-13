@@ -1,4 +1,5 @@
 use super::*;
+mod svg;
 use directwrite::{FontFace, GlyphImageFormat as Format};
 
 #[derive(Clone)]
@@ -20,6 +21,7 @@ struct Key {
 pub(super) struct Strikes {
     lookup: HashMap<Key, Option<Strike>>,
     bytes: usize,
+    svg: svg::Cache,
 }
 
 impl Strikes {
@@ -153,6 +155,20 @@ impl RenderTarget {
                 .zip(brush.color())
                 .map(|(tree, color)| (tree, palette, color));
             let layers = face.color_layers(glyph.id)?;
+            let origin = [
+                x + if rtl {
+                    -glyph.advance - glyph.offset.advance_offset
+                } else {
+                    glyph.offset.advance_offset
+                },
+                y - glyph.offset.ascender_offset,
+            ];
+            let orientation = if run.sideways {
+                Matrix([0., -1., 1., 0., 0., 0.])
+            } else {
+                Matrix::IDENTITY
+            };
+            let local = orientation.then(Matrix::translation(origin));
             if paint.is_none() && !layers.is_empty() {
                 for layer in layers {
                     single.glyphs[0].id = layer.glyph;
@@ -170,28 +186,21 @@ impl RenderTarget {
                     };
                     self.draw_glyph_run([x, y], &single, paint);
                 }
+            } else if paint.is_none()
+                && face.glyph_image_formats() & Format::Svg as u32 != 0
+                && let Some((commands, transform)) =
+                    self.svg_glyph_image(face, glyph.id, run.em_size, local, brush, palette)?
+            {
+                self.svg_glyph(&commands, transform, brush.opacity());
             } else if let Some(strike) = self
                 .glyphs
                 .strikes
                 .glyph(face, glyph.id, ppem, limit, paint)?
             {
                 let factor = run.em_size / strike.ppem;
-                let origin = [
-                    x + if rtl {
-                        -glyph.advance - glyph.offset.advance_offset
-                    } else {
-                        glyph.offset.advance_offset
-                    },
-                    y - glyph.offset.ascender_offset,
-                ];
                 let left = strike.offset[0] * factor;
                 let top = strike.offset[1] * factor;
-                let orientation = if run.sideways {
-                    Matrix([0., -1., 1., 0., 0., 0.])
-                } else {
-                    Matrix::IDENTITY
-                };
-                let matrix = orientation.then(Matrix::translation(origin)).then(matrix);
+                let matrix = local.then(matrix);
                 let w = strike.image.width() as f32;
                 let h = strike.image.height() as f32;
                 let ink = Ink {

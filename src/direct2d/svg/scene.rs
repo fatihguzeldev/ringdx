@@ -20,12 +20,12 @@ pub(super) struct Scene<'a> {
 }
 
 impl SvgDocument {
-    pub(super) fn commands(
+    pub(in crate::direct2d) fn commands(
         &self,
         glyph: Option<u16>,
         foreground: Option<&Brush>,
         palette: &[Color],
-    ) -> Result<CommandList> {
+    ) -> Result<(CommandList, usize)> {
         let root = &self.elements[0];
         let (viewport, base) = root.viewbox(self.viewport)?;
         let mut scene = Scene {
@@ -58,7 +58,12 @@ impl SvgDocument {
             scene.commands.record(Command::PopClip)?
         }
         scene.commands.close()?;
-        Ok(scene.commands)
+        // Estimate retained geometry, layer descriptors and gradient images so
+        // the glyph cache is bounded by expanded work even for compact <use> trees.
+        let cost = (MAX_NODES - scene.nodes) * 1024
+            + (65536 - scene.segments) * 64
+            + (256 - scene.gradient_budget) * 8192;
+        Ok((scene.commands, cost))
     }
 }
 
@@ -68,7 +73,7 @@ impl RenderTarget {
             return self.fail(error);
         }
         match doc.commands(None, None, &[]) {
-            Ok(list) => self.draw_command_list(&list),
+            Ok((list, _)) => self.draw_command_list(&list),
             Err(error) => self.fail(error),
         }
     }

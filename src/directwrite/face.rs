@@ -15,25 +15,66 @@ use std::{
 };
 
 #[derive(Clone)]
-pub struct FontFile {
+pub struct FontFile(Rc<File>);
+
+struct File {
     bytes: Blob,
     revision: u64,
-    faces: Rc<RefCell<HashMap<u32, Weak<Face>>>>,
+    source: Source,
+    faces: RefCell<HashMap<u32, Weak<Face>>>,
+}
+
+enum Source {
+    Snapshot([u8; 8]),
+    Custom(Rc<dyn super::FileLoader>, Vec<u8>),
 }
 
 impl FontFile {
     pub fn new(bytes: impl Into<Blob>, revision: u64) -> Self {
-        Self {
+        Self(Rc::new(File {
             bytes: bytes.into(),
             revision,
+            source: Source::Snapshot(next_id().to_le_bytes()),
             faces: Default::default(),
+        }))
+    }
+
+    pub(super) fn custom(
+        bytes: Vec<u8>,
+        revision: u64,
+        loader: Rc<dyn super::FileLoader>,
+        key: Vec<u8>,
+    ) -> Self {
+        Self(Rc::new(File {
+            bytes: bytes.into(),
+            revision,
+            source: Source::Custom(loader, key),
+            faces: Default::default(),
+        }))
+    }
+    pub fn reference_key(&self) -> &[u8] {
+        match &self.0.source {
+            Source::Snapshot(key) => key,
+            Source::Custom(_, key) => key,
         }
     }
+    pub fn loader(&self) -> Option<&Rc<dyn super::FileLoader>> {
+        match &self.0.source {
+            Source::Snapshot(_) => None,
+            Source::Custom(loader, _) => Some(loader),
+        }
+    }
+    pub fn same_object(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.0, &other.0)
+    }
+    pub(crate) fn weak_native(&self) -> Weak<dyn std::any::Any> {
+        Rc::downgrade(&self.0) as Weak<dyn std::any::Any>
+    }
     pub fn revision(&self) -> u64 {
-        self.revision
+        self.0.revision
     }
     pub fn bytes(&self) -> &[u8] {
-        &self.bytes
+        &self.0.bytes
     }
     pub fn face_count(&self) -> Result<u32> {
         Ok(
@@ -49,12 +90,12 @@ impl FontFile {
             .filter(|&end| end <= self.bytes().len() as u64)
             .ok_or(Error::INVALID_ARGUMENT)?;
         Ok(FontFragment {
-            bytes: self.bytes.clone(),
+            bytes: self.0.bytes.clone(),
             range: offset as usize..end as usize,
         })
     }
     pub fn face(&self, index: u32) -> Result<FontFace> {
-        if let Some(face) = self.faces.borrow().get(&index).and_then(Weak::upgrade) {
+        if let Some(face) = self.0.faces.borrow().get(&index).and_then(Weak::upgrade) {
             return Ok(FontFace(face));
         }
         let font = FontRef::from_index(self.bytes(), index).map_err(|_| Error::FILE_FORMAT)?;
@@ -71,7 +112,7 @@ impl FontFile {
         if metrics.units_per_em == 0 || metrics.glyph_count == 0 || metrics.glyph_count > 65536 {
             return Err(Error::FILE_FORMAT);
         }
-        let shaper = harfrust::Font::new(self.bytes.clone(), index).ok_or(Error::FILE_FORMAT)?;
+        let shaper = harfrust::Font::new(self.0.bytes.clone(), index).ok_or(Error::FILE_FORMAT)?;
         let inner = Rc::new(Face {
             identity: next_id(),
             file: self.clone(),
@@ -83,7 +124,10 @@ impl FontFile {
             extended: Default::default(),
             shaper,
         });
-        self.faces.borrow_mut().insert(index, Rc::downgrade(&inner));
+        self.0
+            .faces
+            .borrow_mut()
+            .insert(index, Rc::downgrade(&inner));
         Ok(FontFace(inner))
     }
 }

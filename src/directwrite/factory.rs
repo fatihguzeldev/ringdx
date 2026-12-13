@@ -45,7 +45,9 @@ fn unregister<T: ?Sized>(list: &Registrations<T>, loader: &Rc<T>) -> Result<()> 
         .iter()
         .position(|e| Rc::ptr_eq(e, loader))
         .ok_or(Error::INVALID_ARGUMENT)?;
-    entries.swap_remove(i);
+    let retired = entries.swap_remove(i);
+    drop(entries);
+    drop(retired);
     Ok(())
 }
 
@@ -108,9 +110,18 @@ impl Factory {
         if !self.0.files.borrow().iter().any(|e| Rc::ptr_eq(e, loader)) {
             return Err(Error::INVALID_ARGUMENT);
         }
+        let mut owned_key = Vec::new();
+        owned_key
+            .try_reserve_exact(key.len())
+            .map_err(|_| Error::OUT_OF_MEMORY)?;
+        owned_key.extend_from_slice(key);
         // Application code runs after the registry borrow has ended.
-        let stream = loader.open(key)?;
-        let size = usize::try_from(stream.file_size()?).map_err(|_| Error::OUT_OF_MEMORY)?;
+        let stream = loader.open(&owned_key)?;
+        let size = stream.file_size()?;
+        if size > 128 * 1024 * 1024 {
+            return Err(Error::FILE_FORMAT);
+        }
+        let size = size as usize;
         let revision = stream.revision()?;
         let mut snapshot = Vec::new();
         snapshot
@@ -122,7 +133,12 @@ impl Factory {
             return Err(Error::FILE_FORMAT);
         }
         snapshot.extend_from_slice(bytes);
-        Ok(FontFile::new(snapshot, revision))
+        Ok(FontFile::custom(
+            snapshot,
+            revision,
+            loader.clone(),
+            owned_key,
+        ))
     }
     pub fn custom_collection(
         &self,
@@ -225,6 +241,8 @@ fn a_custom_loader_survives_refresh_and_drops_every_borrow_exactly_once() {
     let custom = b.custom_font_file(&loader, &[1, 0, 2]).unwrap();
     assert_eq!(releases.get(), 1);
     a.unregister_file_loader(&loader).unwrap();
+    assert_eq!(custom.reference_key(), [1, 0, 2]);
+    assert!(Rc::ptr_eq(custom.loader().unwrap(), &loader));
     drop(loader);
     let face = custom.face(0).unwrap();
     assert_eq!(face.file().revision(), 4);

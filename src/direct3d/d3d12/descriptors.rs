@@ -356,6 +356,14 @@ impl ShaderTable {
         }
     }
 
+    pub(super) fn exceeds_projection(&self) -> bool {
+        self.0
+            .links
+            .borrow()
+            .iter()
+            .any(|link| link.exceeds_projection())
+    }
+
     pub(super) fn snapshot(&self) -> Result<Rc<Bindings>> {
         self.snapshot_with_arrays(None)
     }

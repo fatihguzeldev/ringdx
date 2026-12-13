@@ -459,6 +459,11 @@ pub(in crate::direct3d::d3d12) type SharedArrays = std::collections::HashMap<
 >;
 
 impl Link {
+    pub(in crate::direct3d::d3d12) fn exceeds_projection(&self) -> bool {
+        matches!(self.projection, Some(Projection::Tail(remaining))
+            if self.table.live(self.file, self.offset) > remaining)
+    }
+
     pub(in crate::direct3d::d3d12) fn bind(
         &self,
         table: &ShaderTable,
@@ -503,11 +508,11 @@ impl Link {
                 _ => unreachable!("sampler heaps only accept samplers"),
             });
             table.bind_sampler_array(self.slot, srv, states)?;
-        } else if let Some(Projection::Tail(remaining)) = self.projection {
+        } else if let Some(Projection::Tail(_)) = self.projection {
             // A shader and root table may both be unbounded. Only initialized
             // entries of this file can be valid operands. Never truncate a live
             // descriptor when a volatile table grows after command recording.
-            if self.table.live(self.file, self.offset) > remaining {
+            if self.exceeds_projection() {
                 return Err(Error::UNSUPPORTED);
             }
             if let Some(Some(view)) = heap.entries.borrow().get(index as usize)

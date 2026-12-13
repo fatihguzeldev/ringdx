@@ -124,3 +124,74 @@ fn both_wic_bitmap_overloads_copy_bounded_rows_and_release_the_application_sourc
         }
     }
 }
+
+#[test]
+fn image_source_retains_the_host_identity_and_matches_reclaim_to_resident_content() {
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let (mut h, mut p, mut gpu, ctx, _) = drawable(width);
+        let out = h.base + 64;
+        let area = h.store(240, [3u32, 1, 6, 4].map(u32::to_le_bytes).as_flattened());
+        let source = Source::new([9, 7], PixelFormat::Argb8888);
+        h.wic = Some(source.clone());
+        macro_rules! create {
+            ($flags:expr,$mode:expr) => {
+                super::modern::drawing(&mut h, &mut p, &mut gpu, ctx, 98, &[43, $flags, $mode, out])
+            };
+        }
+        macro_rules! call {
+            ($address:expr,$slot:expr,$args:expr) => {
+                ready(p.invoke(&mut h, &mut gpu, $address, $slot, $args))
+            };
+        }
+        assert_eq!(create!(3, 0), Err(Error::INVALID_ARGUMENT));
+        assert_eq!(
+            create!(0, 2),
+            Err(d2::Error::UNSUPPORTED_PIXEL_FORMAT.into())
+        );
+        create!(2, 0).unwrap();
+        let lazy = memory::pointer(&h, out).unwrap();
+        assert_eq!(
+            h.interface(lazy).unwrap().interface(),
+            Interface::D2dImageSourceFromWic
+        );
+        assert!(source.reads.borrow().is_empty());
+        assert_eq!(Rc::strong_count(&source), 3);
+        call!(lazy, 8, &[out]).unwrap();
+        assert_eq!(memory::pointer(&h, out).unwrap(), 43);
+        call!(lazy, 6, &[area]).unwrap();
+        call!(lazy, 6, &[area]).unwrap();
+        assert_eq!(&*source.reads.borrow(), &[([3, 1, 6, 4], 12)]);
+        call!(lazy, 4, &[]).unwrap();
+        assert_eq!(call!(lazy, 5, &[u64::MAX]), Err(POINTER));
+        assert_eq!(call!(lazy, 6, &[area]), Err(d2::Error::WRONG_STATE.into()));
+        call!(lazy, 5, &[out]).unwrap();
+        assert_eq!(memory::read::<4>(&h, out).unwrap(), 1u32.to_le_bytes());
+        call!(lazy, 6, &[area]).unwrap();
+        call!(lazy, 7, &[0]).unwrap();
+        call!(lazy, 6, &[area]).unwrap();
+        assert_eq!(source.reads.borrow().len(), 3);
+        call!(lazy, 2, &[]).unwrap();
+        assert_eq!(Rc::strong_count(&source), 2);
+
+        for flags in [0, 1] {
+            create!(flags, 1).unwrap();
+            let eager = memory::pointer(&h, out).unwrap();
+            assert_eq!(source.reads.borrow().last(), Some(&([0, 0, 9, 7], 36)));
+            assert_eq!(Rc::strong_count(&source), if flags == 0 { 3 } else { 2 });
+            call!(eager, 8, &[out]).unwrap();
+            assert_eq!(
+                memory::pointer(&h, out).unwrap(),
+                if flags == 0 { 43 } else { 0 }
+            );
+            assert_eq!(call!(eager, 7, &[0]), Err(d2::Error::UNSUPPORTED.into()));
+            call!(eager, 4, &[]).unwrap();
+            call!(eager, 5, &[out]).unwrap();
+            assert_eq!(
+                memory::read::<4>(&h, out).unwrap(),
+                u32::from(flags == 0).to_le_bytes()
+            );
+            call!(eager, 2, &[]).unwrap();
+            assert_eq!(Rc::strong_count(&source), 2);
+        }
+    }
+}

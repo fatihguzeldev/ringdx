@@ -293,6 +293,16 @@ pub trait Host {
         Err(NOT_IMPLEMENTED)
     }
 
+    /// Publish a new reference to the original IWICBitmapSource. A failed
+    /// publication transfers no reference to the application.
+    fn d2d_publish_wic_source(
+        &mut self,
+        _source: &Rc<dyn crate::direct2d::WicSource>,
+        _output: u64,
+    ) -> Result<()> {
+        Err(NOT_IMPLEMENTED)
+    }
+
     /// Retain the guest sink only for this synchronous CommandList::Stream call.
     fn d2d_command_sink(
         &mut self,

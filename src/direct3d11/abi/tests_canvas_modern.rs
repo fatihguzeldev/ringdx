@@ -2,7 +2,7 @@ use super::*;
 
 // Exercise the concrete handlers before all methods required to advertise
 // the next device-context revision are present.
-fn drawing(
+pub(super) fn drawing(
     h: &mut Guest,
     p: &mut Process,
     gpu: &mut OverlayBackend,

@@ -386,6 +386,20 @@ impl Host for Guest {
         self.wic.clone().ok_or(NOT_IMPLEMENTED)
     }
 
+    fn d2d_publish_wic_source(
+        &mut self,
+        source: &Rc<dyn crate::direct2d::WicSource>,
+        output: u64,
+    ) -> Result<()> {
+        assert!(Rc::ptr_eq(source, &self.d2d_wic_source(43)?));
+        memory::bytes(
+            self,
+            output,
+            &43u64.to_le_bytes()[..memory::pointer_bytes(self)],
+        )?;
+        Ok(())
+    }
+
     fn d2d_command_sink(
         &mut self,
         sink: u64,

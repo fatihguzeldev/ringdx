@@ -7,6 +7,7 @@ use d2::{
 
 mod bitmap_brush;
 mod gradient_mesh;
+mod image_source;
 mod ink;
 mod readback;
 mod sprites;
@@ -132,6 +133,7 @@ impl Canvas {
         match self {
             Self::DrawingDevice { factory, .. }
             | Self::State { factory, .. }
+            | Self::ImageSource { factory, .. }
             | Self::LookupTable3D { factory, .. }
             | Self::GradientMesh { factory, .. }
             | Self::Sprites { factory, .. }
@@ -324,6 +326,7 @@ impl Process {
             return self.canvas_reference(host, a[0], &factory);
         }
         match value.as_ref() {
+            Canvas::ImageSource { source, .. } => image_source::call(host, source, slot, a),
             Canvas::GradientMesh { mesh, .. } => gradient_mesh::call(host, mesh, slot, a),
             Canvas::Sprites { batch, .. } => sprites::call(host, batch, slot, a),
             Canvas::Ink { ink, .. } => self.ink_call(host, ink, slot, a),
@@ -1097,6 +1100,7 @@ impl Process {
                 );
             }
             107 => return self.draw_sprites(host, ctx, a),
+            98 => return self.context_image_source(host, target, a),
             97 | 101 | 103 => return self.context_gradient_mesh(host, target, slot, a),
             95 | 96 | 102 => return self.context_ink(host, target, slot, a),
             92 | 93 => {

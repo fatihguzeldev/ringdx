@@ -77,6 +77,10 @@ pub(super) enum Canvas {
         d3d: super::Device,
         device: d2::Device,
     },
+    ImageSource {
+        factory: Rc<Canvas>,
+        source: d2::ImageSource,
+    },
     LookupTable3D {
         factory: Rc<Canvas>,
         table: d2::LookupTable3D,
@@ -211,6 +215,7 @@ impl Canvas {
             Self::Layout(..) => I::WriteTextLayout4,
             Self::Typography(_) => I::WriteTypography,
             Self::DrawingDevice { .. } => I::D2dDevice1,
+            Self::ImageSource { .. } => I::D2dImageSourceFromWic,
             Self::LookupTable3D { .. } => I::D2dLookupTable3D,
             Self::GradientMesh { .. } => I::D2dGradientMesh,
             Self::Sprites { .. } => I::D2dSpriteBatch,
@@ -594,6 +599,7 @@ impl Process {
             Canvas::Bitmap { .. } if slot == 15 => self.unmap_bitmap(host, id),
             Canvas::DrawingDevice { .. }
             | Canvas::State { .. }
+            | Canvas::ImageSource { .. }
             | Canvas::LookupTable3D { .. }
             | Canvas::GradientMesh { .. }
             | Canvas::Sprites { .. }

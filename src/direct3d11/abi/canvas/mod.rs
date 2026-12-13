@@ -111,6 +111,7 @@ pub(super) enum Canvas {
     Writing(dw::Factory, Rc<Canvas>),
     Downloads(sets::Queue),
     Reference(dw::FontFace),
+    FontResource(dw::FontResource),
     Set(dw::FontSet),
     SetBuilder(RefCell<dw::FontSetBuilder>),
     StringList(Vec<(String, String)>),
@@ -196,7 +197,8 @@ impl Canvas {
             Self::Layers(_) => I::WriteColorGlyphRunEnumerator1,
             Self::Writing(..) => I::WriteFactory5,
             Self::Downloads(_) => I::WriteFontDownloadQueue,
-            Self::Reference(_) => I::WriteFontFaceReference,
+            Self::Reference(_) => I::WriteFontFaceReference1,
+            Self::FontResource(_) => I::WriteFontResource,
             Self::Set(_) => I::WriteFontSet,
             Self::SetBuilder(_) => I::WriteFontSetBuilder1,
             Self::StringList(_) => I::WriteStringList,
@@ -216,7 +218,7 @@ impl Canvas {
             Self::File(_) => I::WriteFontFile,
             Self::Loader(_) => I::WriteFontFileLoader,
             Self::Stream(_) => I::WriteFontFileStream,
-            Self::Face(_) => I::WriteFontFace4,
+            Self::Face(_) => I::WriteFontFace5,
         }
     }
 }
@@ -434,6 +436,8 @@ impl Process {
             Canvas::File(_) | Canvas::Loader(_) | Canvas::Stream(_) => {
                 self.file_call(host, id, value.as_ref(), slot, args)
             }
+            Canvas::FontResource(resource) => self.resource_call(host, resource, slot, args),
+            Canvas::Face(face) if slot >= 53 => self.face_axes_call(host, face, slot, args),
             Canvas::Face(face) if slot == 4 => self.face_files(host, face, args),
             Canvas::Face(face) if slot == 12 => self.canvas.tables.borrow(host, id, face, args),
             Canvas::Face(face) if slot == 49 => {

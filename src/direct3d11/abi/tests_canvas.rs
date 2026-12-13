@@ -2655,3 +2655,74 @@ fn format3_axis_order_and_layout4_range_outputs_are_independent_snapshots() {
         );
     }
 }
+
+#[test]
+fn face_resources_retain_variable_instance_values_and_publish_named_ranges_atomically() {
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let (mut h, mut p, _) = writing(width);
+        let out = h.base + 32;
+        macro_rules! call {
+            ($o:expr,$s:expr,$a:expr) => {
+                ready(p.invoke(&mut h, &mut Backend, $o, $s, $a))
+            };
+        }
+        let face =
+            crate::directwrite::FontFace::from_bytes(font_test_data::VAZIRMATN_VAR, 0).unwrap();
+        p.output(
+            &mut h,
+            out,
+            Object::Canvas(Rc::new(super::super::canvas::Canvas::Face(face))),
+            Interface::WriteFontFace5,
+        )
+        .unwrap();
+        let base = memory::pointer(&h, out).unwrap();
+        let count = call!(base, 53, &[]).unwrap();
+        assert!(count > 0);
+        assert_eq!(call!(base, 55, &[]), Ok(1));
+        call!(base, 56, &[out]).unwrap();
+        let resource = memory::pointer(&h, out).unwrap();
+        call!(base, 2, &[]).unwrap();
+        assert_eq!(call!(resource, 5, &[]), Ok(count));
+        let ranges = h.base + 256;
+        assert_eq!(
+            call!(resource, 7, &[ranges, count + 1]),
+            Err(Error::INVALID_ARGUMENT)
+        );
+        call!(resource, 7, &[ranges, count]).unwrap();
+        assert_eq!(&memory::read::<4>(&h, ranges).unwrap(), b"wght");
+        assert_eq!(call!(resource, 8, &[0]), Ok(1));
+        assert!(call!(resource, 10, &[0]).unwrap() > 0);
+        assert_eq!(
+            call!(resource, 11, &[0, 0, ranges, ranges + 4]),
+            Err(Error::INVALID_ARGUMENT)
+        );
+        call!(resource, 11, &[0, 0, ranges, out]).unwrap();
+        let names = memory::pointer(&h, out).unwrap();
+        assert!(call!(names, 3, &[]).unwrap() > 0);
+        call!(names, 2, &[]).unwrap();
+        let settings = [*b"wght", 650.001f32.to_le_bytes()];
+        let axis = h.store(128, settings.as_flattened());
+        call!(resource, 14, &[0, axis, 1, out]).unwrap();
+        let reference = memory::pointer(&h, out).unwrap();
+        call!(resource, 13, &[0, axis, 1, out]).unwrap();
+        let direct = memory::pointer(&h, out).unwrap();
+        call!(resource, 2, &[]).unwrap();
+        assert_eq!(call!(reference, 18, &[]), Ok(count));
+        call!(reference, 19, &[ranges, count]).unwrap();
+        assert_eq!(
+            memory::read::<8>(&h, ranges).unwrap(),
+            settings.as_flattened()
+        );
+        call!(reference, 17, &[out]).unwrap();
+        let instance = memory::pointer(&h, out).unwrap();
+        assert_eq!(call!(instance, 57, &[direct]), Ok(1));
+        call!(instance, 54, &[ranges, count]).unwrap();
+        assert_eq!(
+            memory::read::<8>(&h, ranges).unwrap(),
+            settings.as_flattened()
+        );
+        for object in [reference, instance, direct] {
+            call!(object, 2, &[]).unwrap();
+        }
+    }
+}

@@ -406,6 +406,26 @@ impl Interface {
             Self::WriteFontSetBuilder1 => const { &[h(2)] },
             Self::WriteStringList => const { &[u(1), h(3), h(4), h(3), h(4)] },
             Self::WriteColorGlyphRunEnumerator1 => const { &[h(2)] },
+            Self::WriteFontFaceReference1 => const { &[h(2), u(1), h(3)] },
+            Self::WriteFontResource => {
+                const {
+                    &[
+                        h(2),
+                        u(1),
+                        u(1),
+                        h(3),
+                        h(3),
+                        u(2),
+                        h(3),
+                        u(2),
+                        h(5),
+                        u(1),
+                        h(5),
+                        h(5),
+                    ]
+                }
+            }
+            Self::WriteFontFace5 => const { &[u(1), h(3), u(1), h(2), u(2)] },
             Self::WriteFontFace4 => const { &[h(5), u(1), h(6), v(2)] },
             Self::WriteAsyncResult => const { &[Signature::new(1, ReturnKind::Pointer), h(1)] },
             Self::WriteFactory5 => const { &[h(2), h(2), h(4), u(3), h(5)] },

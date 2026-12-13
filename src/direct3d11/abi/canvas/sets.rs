@@ -310,12 +310,14 @@ impl Process {
         a: Arguments<'_>,
     ) -> Result<u64> {
         match slot {
-            3 => self.canvas_output(host, a[0], Canvas::Face(face.clone())),
+            3 | 17 => self.canvas_output(host, a[0], Canvas::Face(face.clone())),
+            18 => Ok(face.resource()?.axes().len() as u64),
+            19 => axes::write(host, &face.font_axis_values()?, a[0], a.u32(1), None),
             4 if a.u32(0) == 0 => self.canvas_output(host, a[1], Canvas::Face(face.clone())),
             4 if a.u32(0) > 3 => Err(Error::INVALID_ARGUMENT),
             5 => Ok(self
                 .face_of(host, a[0], I::WriteFontFaceReference)
-                .is_ok_and(|f| f.same_object(face))
+                .is_ok_and(|f| f.same_instance(face))
                 .into()),
             6 => Ok(face.index().into()),
             7 => Ok(0),

@@ -98,3 +98,110 @@ pub(super) fn text(
         _ => Err(NOT_IMPLEMENTED),
     }
 }
+
+impl Process {
+    pub(super) fn face_axes_call(
+        &mut self,
+        host: &mut impl Host,
+        face: &dw::FontFace,
+        slot: u32,
+        a: Arguments<'_>,
+    ) -> Result<u64> {
+        match slot {
+            53 => Ok(face.resource()?.axes().len() as u64),
+            54 => write(host, &face.font_axis_values()?, a[0], a.u32(1), None),
+            55 => Ok(face.has_variations().into()),
+            56 => self.canvas_output(host, a[0], Canvas::FontResource(face.resource()?)),
+            57 => Ok(self
+                .face_of(host, a[0], I::WriteFontFace)
+                .is_ok_and(|other| face.same_instance(&other))
+                .into()),
+            _ => Err(NOT_IMPLEMENTED),
+        }
+    }
+
+    pub(super) fn resource_call(
+        &mut self,
+        host: &mut impl Host,
+        resource: &dw::FontResource,
+        slot: u32,
+        a: Arguments<'_>,
+    ) -> Result<u64> {
+        match slot {
+            3 => self.canvas_output(host, a[0], Canvas::File(resource.file().clone())),
+            4 => Ok(resource.face_index().into()),
+            5 => Ok(resource.axes().len() as u64),
+            6 => {
+                let defaults = resource
+                    .axes()
+                    .map(|axis| (axis.tag, axis.default))
+                    .collect::<Vec<_>>();
+                write(host, &defaults, a[0], a.u32(1), None)
+            }
+            7 => {
+                if a.u32(1) as usize != resource.axes().len() {
+                    return Err(Error::INVALID_ARGUMENT);
+                }
+                let ranges = resource
+                    .axes()
+                    .map(|axis| [axis.tag, axis.min.to_le_bytes(), axis.max.to_le_bytes()])
+                    .collect::<Vec<_>>();
+                memory::bytes(host, a[0], ranges.as_flattened().as_flattened())
+            }
+            8 => Ok(resource.axis_attributes(a.u32(0) as usize).into()),
+            9 => self.canvas_output(
+                host,
+                a[1],
+                Canvas::Strings(resource.axis_names(a.u32(0) as usize)?),
+            ),
+            10 => Ok(resource.axis_value_name_count(a.u32(0) as usize) as u64),
+            11 => {
+                let (tag, [min, max], names) =
+                    resource.axis_value_names(a.u32(0) as usize, a.u32(1) as usize)?;
+                let range = [tag, min.to_le_bytes(), max.to_le_bytes()];
+                memory::validate_output_pair(
+                    host,
+                    (a[2], 12),
+                    (a[3], memory::pointer_bytes(host)),
+                )?;
+                let reference = self.export(
+                    Object::Canvas(Rc::new(Canvas::Strings(names))),
+                    I::WriteLocalizedStrings,
+                )?;
+                self.publish(
+                    host,
+                    &[
+                        Write {
+                            address: a[2],
+                            value: Value::Bytes(range.as_flattened()),
+                        },
+                        Write {
+                            address: a[3],
+                            value: Value::Interface(Some(reference)),
+                        },
+                    ],
+                )?;
+                Ok(0)
+            }
+            12 => Ok(resource.has_variations().into()),
+            13 | 14 => {
+                match a.u32(0) {
+                    0 => (),
+                    1..=3 => return Err(NOT_IMPLEMENTED),
+                    _ => return Err(Error::INVALID_ARGUMENT),
+                }
+                let face = resource.create_face(&read(host, a[1], a.u32(2))?)?;
+                self.canvas_output(
+                    host,
+                    a[3],
+                    if slot == 13 {
+                        Canvas::Face(face)
+                    } else {
+                        Canvas::Reference(face)
+                    },
+                )
+            }
+            _ => Err(NOT_IMPLEMENTED),
+        }
+    }
+}

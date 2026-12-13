@@ -73,6 +73,24 @@ impl Body {
                 self.instruction(166, &[0x0011_f012, slot], &[byte, value])?;
                 Ok(None)
             }
+            // LLVM cmpxchg returns { old, success }. DXIL extracts the
+            // original integer. Restrict the mask to this defined lane.
+            (46, &[_, compare, value, 0, 6, 1, 6, 0]) if !float => {
+                let data = [byte, get(compare)?, get(value)?];
+                for v in &data[1..] {
+                    if v.float(at)? || v.is_boolean() {
+                        return Err(bad());
+                    }
+                }
+                let index = self.temp()?;
+                self.instruction(185, &[0x0010_0012, index, 0x0011_f000, slot], &data)?;
+                Ok(Some(Value::Vector {
+                    status: None,
+                    index,
+                    mask: 1,
+                    float: false,
+                }))
+            }
             (38, &[_, src, kind, 0, 6, 1]) if !float => {
                 let v = get(src)?;
                 if v.float(at)? || v.is_boolean() {

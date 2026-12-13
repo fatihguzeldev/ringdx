@@ -389,6 +389,16 @@ mod tests {
     }
 
     #[test]
+    fn group_shared_compare_exchange_does_not_alias_wave_scratch() {
+        use crate::shaders::dxbc::{ComputeShader, registers};
+        let (tokens, _) = registers(fixture!("shared_wave.cs")).unwrap();
+        let shader = ComputeShader::parse(&tokens).unwrap();
+        assert_eq!(shader.workgroup_storage_bytes(), 16 * 4);
+        assert!(shader.source().contains("atomicCompareExchangeWeak"));
+        validate(shader.source());
+    }
+
+    #[test]
     fn group_shared_float_array_uses_the_full_storage_budget() {
         use crate::shaders::dxbc::{ComputeShader, registers};
         let (tokens, _) = registers(fixture!("shared_float.cs")).unwrap();

@@ -349,7 +349,7 @@ impl Values {
                         results += 1;
                     }
                 }
-                (12, 2 | 3 | 16 | 20 | 26 | 28 | 29 | 38 | 43, _) => results += 1,
+                (12, 2 | 3 | 16 | 20 | 26 | 28 | 29 | 38 | 43 | 46, _) => results += 1,
                 (14, 1, [id, name @ ..]) => {
                     let key = usize::try_from(*id).map_err(|_| bad())?;
                     if names.insert(key, string(name, r.offset)?).is_some() {

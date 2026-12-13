@@ -685,7 +685,7 @@ impl Body {
         self.at = at;
         let get = |i| values.relative(i, at, &visible);
         match (r.code, r.args.as_slice()) {
-            (20 | 38 | 43 | 44, _) => self.shared_op(r, values, get),
+            (20 | 38 | 43 | 44 | 46, _) => self.shared_op(r, values, get),
             (2, &[lhs, rhs, op, ..]) => self.binary(op, [get(lhs)?, get(rhs)?]).map(Some),
             (3, &[src, ty, kind]) => self.cast(values, get(src)?, ty, kind).map(Some),
             (28, &[lhs, rhs, predicate, ..]) => {

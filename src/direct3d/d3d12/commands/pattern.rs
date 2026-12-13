@@ -37,6 +37,40 @@ impl Pattern {
 
     fn typed(format: u32, mut values: [u32; 4]) -> Result<Self> {
         let format = match format {
+            // Typed depth/stencil patterns share their family's byte layout.
+            20 => return Self::raw([values[0], values[1] & 255, 0, 0], 8),
+            40 => return Self::raw(values, 4),
+            45 => {
+                let depth = (f64::from(f32::from_bits(values[0]).clamp(0., 1.)) * 16_777_215.)
+                    .round_ties_even() as u32;
+                return Self::raw([depth | values[1] << 24, 0, 0, 0], 4);
+            }
+            55 => 56,
+            // A packed RGB pair receives the same green for both pixels.
+            68 | 69 => {
+                let [r, g, b, _] = values;
+                values = if format == 68 {
+                    [r, g, b, g]
+                } else {
+                    [g, r, g, b]
+                };
+                28
+            }
+            // A packed video unit stores raw YUV components in the same
+            // byte layout as an integer color texel.
+            100..=102 | 107..=109 => {
+                let [y, u, v, a] = values;
+                let (channels, storage) = match format {
+                    100 => ([v, u, y, a], 30),
+                    101 => ([u, y, v, a], 25),
+                    102 => ([u, y, v, a], 12),
+                    107 => ([y, u, y, v], 30),
+                    108 => ([y, u, y, v].map(|c| c << 6), 12),
+                    _ => ([y, u, y, v], 12),
+                };
+                values = channels;
+                storage
+            }
             29 | 91 | 93 => {
                 for value in &mut values[..3] {
                     let f = f32::from_bits(*value);
@@ -69,7 +103,16 @@ impl Pattern {
             }
             other => other,
         };
-        let typed = TypedFormat::buffer_format(format).ok_or(Error::INVALID_ARGUMENT)?;
+        let Some(typed) = TypedFormat::buffer_format(format) else {
+            // BC clears use the low bytes of the supplied block verbatim,
+            // even for signed or sRGB formats.
+            return match crate::graphics::modern::pixel_format(format) {
+                Some(pixel @ crate::graphics::PixelFormat::Compressed(_)) => {
+                    Self::raw(values, pixel.block_bytes())
+                }
+                _ => Err(Error::INVALID_ARGUMENT),
+            };
+        };
         let view = typed.buffer_view().ok_or(Error::INVALID_ARGUMENT)?;
         let (data, _) = view.clear_pattern(values, !typed.is_integer());
         Ok(Self {
@@ -200,4 +243,42 @@ fn clear_patterns_convert_by_component_and_repeat_small_elements() {
         &[0x56785678]
     );
     assert_eq!(Pattern::raw([1, 2, 3, 4], 12).unwrap().words(), &[1, 2, 3]);
+}
+
+#[test]
+fn clear_patterns_use_the_declared_block_or_packed_channel_layout() {
+    let bc = [0x11223344, 0x55667788, 0x99aabbcc, 0xddeeff00];
+    for code in [71, 72, 80, 81] {
+        assert_eq!(Pattern::typed(code, bc).unwrap().words(), &bc[..2]);
+    }
+    for code in [74, 75, 77, 78, 83, 84, 95, 96, 98, 99] {
+        assert_eq!(Pattern::typed(code, bc).unwrap().words(), &bc);
+    }
+    for code in [19, 39, 44, 53, 66, 70, 73, 76, 79, 82, 94, 97] {
+        assert!(Pattern::typed(code, bc).is_err());
+    }
+    let z = 0.5f32.to_bits();
+    let ds = [z, 0x179, 0, 0];
+    for (code, words) in [
+        (20, &[z, 0x79][..]),
+        (40, &[z]),
+        (45, &[0x79800000]),
+        (55, &[0x80008000]),
+    ] {
+        assert_eq!(Pattern::typed(code, ds).unwrap().words(), words);
+    }
+    let rgb = [1f32, 0.5, 0., 0.].map(f32::to_bits);
+    assert_eq!(Pattern::typed(68, rgb).unwrap().words(), &[0x800080ff]);
+    assert_eq!(Pattern::typed(69, rgb).unwrap().words(), &[0x0080ff80]);
+    let yuv = [1, 2, 3, 4];
+    for (code, words) in [
+        (100, &[0x04010203][..]),
+        (101, &[2 | 1 << 10 | 3 << 20]),
+        (102, &[0x10002, 0x40003]),
+        (107, &[0x03010201]),
+        (108, &[0x800040, 0xc00040]),
+        (109, &[0x20001, 0x30001]),
+    ] {
+        assert_eq!(Pattern::typed(code, yuv).unwrap().words(), words);
+    }
 }

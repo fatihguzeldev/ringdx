@@ -3,6 +3,7 @@
 use super::super::InterfaceRef;
 use super::*;
 mod extended;
+mod justification;
 mod numbers;
 mod source;
 
@@ -115,6 +116,9 @@ impl Process {
         if matches!(slot, 3..=6 | 12) {
             return source::analyze(self, host, slot, a);
         }
+        if matches!(slot, 16..=18) {
+            return self.justify_call(host, analyzer, slot, a);
+        }
         if slot >= 10 {
             return self.extended_analysis(host, slot, a);
         }
@@ -224,7 +228,8 @@ impl Process {
             );
             ids.extend(shaped.run.glyphs.iter().map(|g| g.id));
             props.extend(shaped.properties.iter().map(|p| {
-                u16::from(p.cluster_start) << 4
+                p.justification as u16
+                    | u16::from(p.cluster_start) << 4
                     | u16::from(p.diacritic) << 5
                     | u16::from(p.zero_width) << 6
             }));

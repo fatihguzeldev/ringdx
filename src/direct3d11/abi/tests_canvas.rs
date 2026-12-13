@@ -1337,3 +1337,117 @@ fn analyzer_reads_script_metadata_and_keeps_complex_glyph_outputs_untouched() {
         assert_eq!((read(&h, 0), read(&h, 4)), (0, 2));
     }
 }
+
+// Give a test font two ordinary, equal-width outlines at beh and tatweel.
+// This keeps shaping, cmap lookup and advance calculation on the real path.
+fn joined_font() -> crate::directwrite::FontFace {
+    use crate::directwrite::FontFace;
+    let source = FontFace::from_bytes(font_test_data::AHEM, 0).unwrap();
+    let mut data = font_test_data::AHEM.to_vec();
+    let offset = data.len() as u32;
+    let record = data[12..]
+        .chunks_exact_mut(16)
+        .find(|r| &r[..4] == b"cmap")
+        .unwrap();
+    record[8..12].copy_from_slice(&offset.to_be_bytes());
+    record[12..].copy_from_slice(&52u32.to_be_bytes());
+    data.extend([0u16, 1, 3, 10].into_iter().flat_map(u16::to_be_bytes));
+    data.extend(
+        [
+            12u32,
+            12 << 16,
+            40,
+            0,
+            2,
+            0x628,
+            0x628,
+            source.glyph_index('A').into(),
+            0x640,
+            0x640,
+            source.glyph_index('B').into(),
+        ]
+        .into_iter()
+        .flat_map(u32::to_be_bytes),
+    );
+    FontFace::from_bytes(data, 0).unwrap()
+}
+
+#[test]
+fn justified_glyphs_insert_tatweel_adjust_clusters_and_preserve_aliased_inputs() {
+    use icu_properties::{PropertyParser, props::Script};
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let (mut h, mut p, f) = writing(width);
+        let out = h.base + 32;
+        let font = joined_font();
+        let beh = font.glyph_index('ب');
+        let tatweel = font.glyph_index('ـ');
+        assert_ne!(beh, tatweel);
+        p.output(
+            &mut h,
+            out,
+            Object::Canvas(Rc::new(super::super::canvas::Canvas::Face(font))),
+            Interface::WriteFontFace2,
+        )
+        .unwrap();
+        let face = memory::pointer(&h, out).unwrap();
+        macro_rules! call {
+            ($o:expr,$s:expr,$a:expr) => {
+                ready(p.invoke(&mut h, &mut Backend, $o, $s, $a))
+            };
+        }
+        call!(f, 21, &[out]).unwrap();
+        let analyzer = memory::pointer(&h, out).unwrap();
+        let script = u64::from(
+            PropertyParser::<Script>::new()
+                .get_strict_u16("Arab")
+                .unwrap(),
+        );
+        let text = wide(&mut h, 96, "بب");
+        let map = h.store(112, &[0, 0, 1, 0]);
+        let bits = h.store(120, &[24, 0, 16, 0]);
+        let ids = h.store(128, [beh, beh].map(u16::to_le_bytes).as_flattened());
+        let old = h.store(144, [10., 10.].map(f32::to_le_bytes).as_flattened());
+        let adv = h.store(160, [10., 10.].map(f32::to_le_bytes).as_flattened());
+        let off = h.base + 192;
+        let ops = h.base + 240;
+        let changed = h.base + 304;
+        let em = u64::from(10f32.to_bits());
+        let value = |h: &Guest, a| f32::from_le_bytes(memory::read(h, a).unwrap());
+        call!(
+            analyzer,
+            16,
+            &[face, em, script, 2, 2, text, map, bits, ops]
+        )
+        .unwrap();
+        assert_eq!(value(&h, ops), 10.);
+        assert_eq!(value(&h, ops + 16), 0.);
+        call!(
+            analyzer,
+            17,
+            &[30f32.to_bits().into(), 2, ops, adv, off, adv, off]
+        )
+        .unwrap();
+        assert_eq!((value(&h, adv), value(&h, adv + 4)), (20., 10.));
+        let mut args = [
+            face, em, script, 2, 2, 2, map, ids, old, adv, off, bits, out, changed, ids, adv, off,
+        ];
+        let previous = memory::read::<40>(&h, ids).unwrap();
+        assert_eq!(
+            call!(analyzer, 18, &args),
+            Err(crate::directwrite::Error::INSUFFICIENT_BUFFER.into())
+        );
+        assert_eq!(u32::from_le_bytes(memory::read(&h, out).unwrap()), 3);
+        assert_eq!(memory::read::<40>(&h, ids).unwrap(), previous);
+        args[5] = 3;
+        call!(analyzer, 18, &args).unwrap();
+        assert_eq!(memory::read::<4>(&h, changed).unwrap(), [0, 0, 2, 0]);
+        assert_eq!(
+            memory::read::<6>(&h, ids).unwrap(),
+            [beh, tatweel, beh].map(u16::to_le_bytes).as_flattened()
+        );
+        assert_eq!(
+            memory::read::<12>(&h, adv).unwrap(),
+            [10., 10., 10.].map(f32::to_le_bytes).as_flattened()
+        );
+    }
+}

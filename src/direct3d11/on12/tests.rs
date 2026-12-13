@@ -1102,3 +1102,57 @@ fn placed_buffers_keep_distinct_bounds_and_transfer_aliases_atomically() {
     wrapper.acquire_wrapped_resources(&batch[..2]).unwrap();
     assert_eq!(alias.state(), S::COMMON);
 }
+
+#[test]
+fn ordinary_typeless_color_checkout_keeps_resource_and_typed_image_formats() {
+    use crate::graphics::modern::TextureAspect;
+    let backend = Backend::default();
+    let native = explicit(&backend);
+    let wrapper = Device::bind_on12(&native, &backend, &[], 0).unwrap();
+    let queue = &wrapper.direct_queues().unwrap()[0];
+    let original = wrapper
+        .create_typeless_color_texture_2d(
+            Texture2DDesc {
+                width: 8,
+                height: 8,
+                mip_levels: 2,
+                format: PixelFormat::Abgr8888,
+                bind: TextureBind::RENDER_TARGET | TextureBind::SHADER_RESOURCE,
+                usage: TextureUsage::Default,
+            },
+            27,
+            1,
+            2,
+            None,
+        )
+        .unwrap();
+    let underlying = wrapper
+        .unwrap_underlying_resource(&original, queue)
+        .unwrap();
+    assert_eq!(
+        (underlying.dxgi_format(), underlying.attachment_format()),
+        (27, 28)
+    );
+    assert_eq!(underlying.aspect(28), Ok(TextureAspect::Color));
+    assert_eq!(underlying.aspect(27), Err(d3d12::Error::INVALID_ARGUMENT));
+    assert_eq!(underlying.aspect(0), Err(d3d12::Error::INVALID_ARGUMENT));
+    assert_eq!(underlying.aspect(29), Err(d3d12::Error::UNSUPPORTED));
+    let TextureStorage::Owned(allocation) = &original.storage else {
+        unreachable!()
+    };
+    assert!(
+        underlying
+            .interop_images()
+            .map(|image| image.id())
+            .eq(allocation.levels.iter().map(|image| image.id()))
+    );
+    wrapper.return_underlying_resource(&original, &[]).unwrap();
+    wrapper
+        .create_color_shader_resource_view(&original, 28, 0, 2)
+        .unwrap();
+    let again = wrapper
+        .unwrap_underlying_resource(&original, queue)
+        .unwrap();
+    assert!(again.same_object(&underlying));
+    wrapper.return_underlying_resource(&original, &[]).unwrap();
+}

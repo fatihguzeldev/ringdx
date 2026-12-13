@@ -1,7 +1,7 @@
 //! One state per D3D12 subresource. A volume mip has several image planes,
 //! all sharing the same state, while array layers transition independently.
 use super::{Allocation, Color, Device, Error, ResourceState, Result, Texture, layout::Layout};
-use crate::graphics::modern::{Sampling, pixel_format};
+use crate::graphics::modern::{ColorFamily, Sampling, dxgi_format, pixel_format};
 use std::rc::{Rc, Weak};
 
 pub(in crate::direct3d::d3d12) struct Storage {
@@ -204,6 +204,12 @@ impl Device {
         let shape = layout.normalized().ok_or(Error::INVALID_ARGUMENT)?;
         let storage_format = if flags & 2 != 0 {
             shape.depth_format()
+        } else if matches!(allocation, Allocation::Imported(_))
+            && let Some(family) = ColorFamily::from_dxgi(shape.format)
+        {
+            // Preserve the resource's typeless public descriptor while
+            // validating every imported image against its canonical member.
+            dxgi_format(family.storage_format()).ok_or(Error::UNSUPPORTED)?
         } else {
             shape.format
         };

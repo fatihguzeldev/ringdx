@@ -695,6 +695,9 @@ impl Device {
             .try_reserve_exact(images.len())
             .map_err(|_| Error::OUT_OF_MEMORY)?;
         allocation.levels.extend(images.cloned());
+        if !desc.format.attachment_depth() {
+            allocation.set_color_family(ColorFamily::from_dxgi(texture.dxgi_format()));
+        }
         allocation.on12 = lease.into();
         Ok(Texture2D {
             device: self.clone(),

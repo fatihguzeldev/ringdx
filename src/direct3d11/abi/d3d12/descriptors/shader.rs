@@ -92,7 +92,7 @@ impl Process {
         }
         if address == 0 {
             let texture = texture.ok_or(Error::INVALID_ARGUMENT)?;
-            if texture.format().is_depth() {
+            if texture.format().is_depth() || texture.dxgi_format() != texture.attachment_format() {
                 return Err(Error::INVALID_ARGUMENT);
             }
             return Ok(Descriptor::texture(texture, write)?);

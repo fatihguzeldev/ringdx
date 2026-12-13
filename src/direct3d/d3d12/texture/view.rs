@@ -36,12 +36,23 @@ impl Texture {
     }
 
     pub(crate) fn aspect(&self, format: u32) -> Result<TextureAspect> {
-        match (self.dxgi_format(), format) {
+        let resource = self.dxgi_format();
+        if !self.format().is_depth() {
+            let storage = self.attachment_format();
+            return if format == storage || format == 0 && resource == storage {
+                Ok(TextureAspect::Color)
+            } else if crate::graphics::modern::ColorFamily::from_dxgi(resource)
+                .and_then(|family| family.typed_view(format))
+                .is_some()
+            {
+                Err(Error::UNSUPPORTED)
+            } else {
+                Err(Error::INVALID_ARGUMENT)
+            };
+        }
+        match (resource, format) {
             (19, 21) | (39, 41) | (44, 46) | (53, 56) => Ok(TextureAspect::Depth),
             (19, 22) | (44, 47) => Ok(TextureAspect::Stencil),
-            (resource, view) if !self.format().is_depth() && (view == resource || view == 0) => {
-                Ok(TextureAspect::Color)
-            }
             _ => Err(Error::INVALID_ARGUMENT),
         }
     }

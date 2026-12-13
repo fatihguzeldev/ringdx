@@ -340,6 +340,7 @@ struct Dynamic {
     native_samplers: BTreeSet<u32>,
     packed_samplers: BTreeSet<u32>,
     finite_srvs: BTreeSet<u32>,
+    scalars: BTreeMap<u32, (u32, u32)>,
     pack_srvs: bool,
     open_srvs: bool,
     widths: [u32; 4],
@@ -462,6 +463,7 @@ fn lower_linked(
     let mut registers = Registers::default();
     let mut ranges = Vec::<Range>::new();
     let mut ids = BTreeMap::new();
+    let mut joined = BTreeMap::new();
     let mut body = vec![words[0] - 1, 0];
     let mut cursor = 2;
     let mut temp_count = None;
@@ -495,18 +497,33 @@ fn lower_linked(
             {
                 return Err(invalid());
             }
-            let (id, low, high, space) = (packet[2], packet[3], packet[4], packet[len - 1]);
-            if low > high
-                || space >= 0xffff_fff0
-                || ids.insert((file, id), ranges.len()).is_some()
-                || ranges.iter().any(|r| {
-                    r.file == file && r.space == space && r.low <= high && low <= r.declaration[4]
-                })
+            let (id, mut low, mut high, space) = (packet[2], packet[3], packet[4], packet[len - 1]);
+            if low > high || space >= 0xffff_fff0 || ids.insert((file, id), ranges.len()).is_some()
             {
                 return Err(invalid());
             }
-            if ranges.len() >= 256 + SamplerUse::LINKED_SLOTS {
+            if ids.len() > 256 + SamplerUse::LINKED_SLOTS {
                 return Err(ShaderError::unsupported(at, "SM5.1 descriptor range count"));
+            }
+            if file == File::Srv
+                && let Some(&bounds) = dynamic.scalars.get(&id)
+            {
+                (low, high) = bounds;
+                // All original operands were checked against their own IDs.
+                // The first declaration in program order emits the whole run.
+                let first = *joined.entry((space, low)).or_insert(ranges.len());
+                if first != ranges.len() {
+                    ids.insert((file, id), first);
+                    continue;
+                }
+            }
+            if ranges.iter().any(|r| {
+                r.file == file
+                    && r.space == space
+                    && r.low <= high
+                    && low <= r.declaration[4].max(r.high)
+            }) {
+                return Err(invalid());
             }
             let mut range = Range {
                 file,

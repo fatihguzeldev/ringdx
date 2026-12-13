@@ -4,7 +4,7 @@ async fn verify_large_srvs(renderer: &mut Renderer) -> Result<(), JsValue> {
     use modern_shader_bytes::ArrayInput::{Raw, Structured, Uint};
     use ringdx::direct3d11::abi::{Interface, Process};
     const OPEN: u32 = u32::MAX;
-    for (input, format, multiple, raster, n) in [
+    for ((input, format, multiple, raster, n), separate) in [
         (Structured, 0, false, false, 1_000_000),
         (Raw, 39, false, false, OPEN),
         (Raw, 39, false, false, 129),
@@ -15,7 +15,11 @@ async fn verify_large_srvs(renderer: &mut Renderer) -> Result<(), JsValue> {
         (Uint, 17, true, false, OPEN),
         (Uint, 36, true, false, OPEN),
         (Uint, 50, true, false, OPEN),
-    ] {
+    ]
+    .into_iter()
+    .map(|case| (case, false))
+    .chain([((Raw, 39, false, false, 129), true)])
+    {
         let before = renderer.statistics().readbacks;
         let fixed = n == 129;
         let mut source = if fixed {
@@ -139,7 +143,7 @@ async fn verify_large_srvs(renderer: &mut Renderer) -> Result<(), JsValue> {
             pso
         } else {
             let shader = if fixed {
-                modern_shader_bytes::compute_fixed_srv_sum()
+                modern_shader_bytes::compute_fixed_srv_sum(separate)
             } else if feedback {
                 modern_shader_bytes::compute_large_srv_array_status(input, n)
             } else {
@@ -356,7 +360,7 @@ async fn verify_large_srvs(renderer: &mut Renderer) -> Result<(), JsValue> {
         };
         if &*h.bytes() != bytes || renderer.statistics().readbacks != before + 1 {
             return Err(js(format!(
-                "Large descriptor table input={input:?} format={format} multiple={multiple} raster={raster} n={n} returned {:?}",
+                "Large descriptor table input={input:?} format={format} multiple={multiple} raster={raster} n={n} separate={separate} returned {:?}",
                 h.bytes()
             )));
         }

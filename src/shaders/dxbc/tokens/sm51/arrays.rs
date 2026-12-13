@@ -411,8 +411,13 @@ fn private_array_temporaries_never_extend_guest_register_access() {
 #[test]
 fn fixed_srv_indices_pack_only_when_the_register_bank_is_full() {
     use crate::shaders::dxbc::ComputeShader;
-    for (count, texture) in [(128, false), (129, false), (128, true), (129, true)] {
-        // Same declaration, only the number of distinct fixed reads changes.
+    for (count, texture, separate) in [
+        (128, false, false),
+        (129, false, false),
+        (128, true, false),
+        (129, true, false),
+        (129, true, true),
+    ] {
         #[rustfmt::skip]
         let mut words = vec![
             0x0005_0051, 0,
@@ -420,7 +425,12 @@ fn fixed_srv_indices_pack_only_when_the_register_bank_is_full() {
             0x0200_0068, 1,
             0x0400_009b, 1, 1, 1,
         ];
-        if texture {
+        if separate {
+            words.splice(
+                2..8,
+                (17..17 + count).flat_map(|r| [0x0700_1858, 0x0030_7000, r, r, r, 0x5555, 5]),
+            );
+        } else if texture {
             words.splice(2..8, [0x0700_1858, 0x0030_7000, 7, 17, 145, 0x5555, 5]);
         }
         for register in (17..17 + count).rev() {
@@ -429,7 +439,7 @@ fn fixed_srv_indices_pack_only_when_the_register_bank_is_full() {
             } else {
                 words.extend([0x0800_00a5, WRITE | 0x10, 0, IMM, 0]);
             }
-            words.extend([0x0020_7e46, 7, register]);
+            words.extend([0x0020_7e46, if separate { register } else { 7 }, register]);
         }
         words.push(0x0100_003e);
         words[1] = words.len() as u32;
@@ -462,15 +472,22 @@ fn fixed_srv_indices_pack_only_when_the_register_bank_is_full() {
 #[test]
 fn all_fixed_srv_reads_reach_the_same_shader() {
     use crate::shaders::dxbc::ComputeShader;
-    let bytes = crate::test_dxbc::compute_fixed_srv_sum();
+
     let lookup = |_, _, _| BindingRange::Root {
         visibility: 0,
         table_end: Some(145),
     };
-    let mut link = RegisterLink::default();
-    assert!(link.shader(&bytes, &lookup).is_err());
-    let (code, regs) = link.wider().unwrap().shader(&bytes, &lookup).unwrap();
-    assert_eq!(regs.buffer_array(0).unwrap().count, 129);
+    let lower = |separate| {
+        let bytes = crate::test_dxbc::compute_fixed_srv_sum(separate);
+        let mut link = RegisterLink::default();
+        assert!(link.shader(&bytes, &lookup).is_err());
+        let (code, regs) = link.wider().unwrap().shader(&bytes, &lookup).unwrap();
+        assert_eq!(regs.buffer_array(0).unwrap().count, 129);
+        assert_eq!(regs.location(File::Srv, 0), (17, 5));
+        (code.into_owned(), regs)
+    };
+    let (code, regs) = lower(false);
+    assert_eq!(code, lower(true).0);
     let shader = ComputeShader::parse_with_bindings(&code, regs.binding_model()).unwrap();
     assert_eq!(shader.storage_buffers().len(), 3);
     let module = naga::front::wgsl::parse_str(shader.source()).unwrap();

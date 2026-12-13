@@ -3790,20 +3790,29 @@ pub fn compute_large_srv_array_status(input: ArrayInput, count: u32) -> Vec<u8> 
 // The first two output words sum all 129 distinct static raw SRV reads.
 // The last two retain the final pair so a wrong last slot is observable.
 #[allow(dead_code)]
-pub fn compute_fixed_srv_sum() -> Vec<u8> {
+pub fn compute_fixed_srv_sum(separate: bool) -> Vec<u8> {
+    let id = |register: u32| if separate { register ^ 127 } else { 7 };
+    let mut code = Vec::new();
+    if separate {
+        // Neither declaration nor ID order matches register order.
+        for r in (17..=145).rev() {
+            code.extend([0x0600_00a1, 0x0030_7000, id(r), r, r, 5]);
+        }
+    } else {
+        code.extend([0x0600_00a1, 0x0030_7000, 7, 17, 145, 5]);
+    }
     #[rustfmt::skip]
-    let mut code = vec![
-        0x0600_00a1, 0x0030_7000, 7, 17, 145, 5,
+    code.extend([
         0x0700_009e, 0x0031_e000, 4, 0, 0, 16, 0,
         0x0200_005f, 0x0002_0012,
         0x0200_0068, 2,
         0x0400_009b, 6, 1, 1,
         0x0500_0036, 0x0010_0032, 0, 0x4001, 0,
-    ];
+    ]);
     for register in 17..=145 {
         #[rustfmt::skip]
         code.extend([
-            0x0800_00a5, 0x0010_0032, 1, 0x4001, 0, 0x0020_7e46, 7, register,
+            0x0800_00a5, 0x0010_0032, 1, 0x4001, 0, 0x0020_7e46, id(register), register,
             0x0700_001e, 0x0010_0032, 0, 0x0010_0e46, 0, 0x0010_0e46, 1,
         ]);
     }

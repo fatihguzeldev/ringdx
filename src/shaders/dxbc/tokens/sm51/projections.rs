@@ -14,6 +14,7 @@ struct Declaration {
     high: u32,
     space: u32,
     token: u32,
+    layout: u32,
     fixed: u32,
 }
 
@@ -41,6 +42,7 @@ impl Usage {
                 high: packet[4],
                 space: packet[packet.len() - 1],
                 token: packet[0],
+                layout: packet[5],
                 fixed: 0,
             },
         );
@@ -58,6 +60,14 @@ impl Usage {
             .declarations
             .get_mut(&(file, id))
             .ok_or_else(|| ShaderError::invalid(at, "SM5.1 undeclared resource"))?;
+        // Check the original ID before adjacent scalar declarations can
+        // share a wider physical range.
+        if !(declaration.low..=declaration.high).contains(&index) {
+            return Err(ShaderError::invalid(
+                at,
+                "DXBC register outside declared range",
+            ));
+        }
         // One more than the bank size already requires packing. This
         // bounds only occupancy accounting. The linker still checks
         // every instruction, including the rest of a saturated range.
@@ -75,6 +85,59 @@ impl Usage {
         Ok(())
     }
 
+    // Only the overflow retry pays for ordering separate declarations by
+    // register. A gap or a change of table, space or exact layout ends a run.
+    fn pack_scalars(&self, dynamic: &mut Dynamic, link: &StageLink<'_>, excess: u32) -> u32 {
+        let mut scalars = Vec::new();
+        for (&(file, id), d) in &self.declarations {
+            if file != File::Srv
+                || d.fixed != 1
+                || d.low != d.high
+                || d.high == u32::MAX
+                || dynamic.ids.contains(&(file, id))
+                || dynamic.native_srvs.contains(&id)
+                || !(arrays::is_buffer(d.token) || textures::shape(d.token).is_some())
+            {
+                continue;
+            }
+            if let BindingRange::Root {
+                visibility,
+                table_end: Some(end),
+            } = (link.lookup)(file, d.space, d.low)
+                && d.low <= end
+            {
+                let layout = (visibility, end, d.token, d.layout);
+                scalars.push((d.space, d.low, layout, id));
+            }
+        }
+        scalars.sort_unstable();
+        let mut runs: Vec<_> = scalars
+            .chunk_by(|a, b| a.0 == b.0 && a.1 + 1 == b.1 && a.2 == b.2)
+            .filter(|run| run.len() > 2)
+            .collect();
+        runs.sort_unstable_by_key(|run| run.len());
+        let mut saved = 0;
+        for run in runs.into_iter().rev() {
+            let bounds = (run[0].1, run[run.len() - 1].1);
+            let status = run
+                .iter()
+                .any(|&(.., id)| dynamic.status_buffers.contains(&id));
+            for &(.., id) in run {
+                dynamic.scalars.insert(id, bounds);
+                dynamic.ids.insert((File::Srv, id));
+                dynamic.finite_srvs.insert(id);
+                if status {
+                    dynamic.status_buffers.insert(id);
+                }
+            }
+            saved += run.len() as u32 - 2;
+            if saved >= excess {
+                break;
+            }
+        }
+        saved
+    }
+
     pub(super) fn widths(&self, dynamic: &mut Dynamic, link: &StageLink<'_>) -> [u32; 4] {
         let mut reserved = [0u32; 4];
         let mut tails = [0u32; 4];
@@ -89,6 +152,7 @@ impl Usage {
                 space,
                 token,
                 fixed,
+                ..
             },
         ) in &self.declarations
         {
@@ -185,6 +249,9 @@ impl Usage {
                 }
             }
         }
+        if dynamic.pack_srvs && needed > File::Srv.limit() as u32 {
+            reserved[srv] -= self.pack_scalars(dynamic, link, needed - File::Srv.limit() as u32);
+        }
         // Two open ranges retain the compact 128 x 16 fallback. A finite
         // wide sampler would multiply every projected texture by up to 2048
         // cases, so reserve its metadata before dividing the texture bank.
@@ -216,6 +283,49 @@ impl Usage {
             widths[i] = available.checked_div(tails[i]).unwrap_or(0);
         }
         widths
+    }
+}
+
+#[test]
+fn scalar_srvs_keep_declared_id_bounds_root_tables_and_strides() {
+    for (count, split_table, split_stride) in
+        [(128, false, false), (129, true, false), (129, false, true)]
+    {
+        let mut words = vec![0x0005_0051, 0];
+        for r in 17..17 + count {
+            let stride = if split_stride && r > 81 { 4 } else { 8 };
+            words.extend([0x0700_00a2, 0x0030_7000, r, r, r, stride, 5]);
+        }
+        words.extend([0x0200_0068, 1, 0x0400_009b, 1, 1, 1]);
+        let first_index = words.len() + 5;
+        for r in 17..17 + count {
+            words.extend([0x0600_0079, 0x0010_0012, 0, 0x0020_7e46, r, r]);
+        }
+        words.push(0x0100_003e);
+        words[1] = words.len() as u32;
+        let lower = |words: &[u32]| {
+            lower_linked(
+                words,
+                0,
+                &mut StageLink {
+                    shared: &mut RegisterLink::layered(),
+                    lookup: &|_, _, r| BindingRange::Root {
+                        visibility: 0,
+                        table_end: Some(if split_table && r <= 81 { 81 } else { 145 }),
+                    },
+                },
+            )
+        };
+        let (_, regs) = lower(&words).unwrap();
+        if count == 128 {
+            assert!(regs.buffers.is_empty());
+        } else {
+            assert_eq!(regs.buffers.len(), 1);
+            assert_eq!(regs.buffers[0].count, 65);
+            assert_eq!(regs.location(File::Srv, 2), (82, 5));
+        }
+        words[first_index] = 18; // t18 exists, but belongs to another ID.
+        assert!(lower(&words).is_err());
     }
 }
 

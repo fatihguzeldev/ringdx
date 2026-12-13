@@ -867,7 +867,7 @@ fn validate_view(
         if array
             && (level.format() != first.format()
                 || level.sample_count() != first.sample_count()
-                || level.bounds() != first.bounds())
+                || !binding.indexed && level.bounds() != first.bounds())
         {
             return Err(RenderError::InvalidCall);
         }
@@ -946,10 +946,15 @@ fn validate_depth_view(
         if level.leased() {
             return Err(RenderError::WouldBlock);
         }
+        let base = if binding.indexed {
+            &view.levels[subresource % layers]
+        } else {
+            first
+        };
         if level.format() != first.format()
             || level.sample_count() != samples
-            || level.width() != (first.width() >> mip).max(1)
-            || level.height() != (first.height() >> mip).max(1)
+            || level.width() != (base.width() >> mip).max(1)
+            || level.height() != (base.height() >> mip).max(1)
         {
             return Err(RenderError::InvalidCall);
         }

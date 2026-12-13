@@ -940,6 +940,14 @@ fn indexed_texture_snapshots_share_repeated_layers_and_keep_nulls_zero() {
             .as_flattened()
     );
     write(128, &other);
+    let mixed = ShaderTable::snapshot(&table).unwrap();
+    let levels = &mixed.textures[1].as_ref().unwrap().levels;
+    assert_eq!(
+        levels.iter().map(|i| i.width()).collect::<Vec<_>>(),
+        [1, 1, 2]
+    );
+    let beyond_atlas = create(65);
+    write(128, &beyond_atlas);
     assert!(matches!(
         ShaderTable::snapshot(&table),
         Err(Error::UNSUPPORTED)
@@ -1239,15 +1247,7 @@ fn open_textures_reselect_after_volatile_growth_and_shrink() {
     draw.capture(&device, &mut Default::default()).unwrap();
     heap.write(131, a.clone()).unwrap();
     assert!(table.exceeds_projection());
-    assert!(matches!(
-        table.capture(&device, &mut Default::default()),
-        Err(Error::UNSUPPORTED)
-    ));
-    assert!(matches!(
-        draw.capture(&device, &mut Default::default()),
-        Err(Error::UNSUPPORTED)
-    ));
-    heap.write(130, a).unwrap();
+    // Growth moves a mixed-size table onto the shared virtual backing.
     let mut shared = SharedArrays::default();
     table.capture(&device, &mut shared).unwrap();
     let accepted = draw.capture(&device, &mut shared).unwrap();

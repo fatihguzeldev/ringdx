@@ -1,7 +1,7 @@
 use super::{
     BITS, EXTENDED_SAMPLER_SOURCE_CLOSE, EXTENDED_SAMPLER_SOURCE_OPEN, Instruction, Op, Register,
-    Registers, SamplerUse, Shader, TextureDimension, atlas, coordinates, lane, minimum_parameter,
-    sampled_texture, sampler_texture_settings, source_bits,
+    Registers, SamplerUse, Shader, TextureDimension, atlas, coordinates, lane, sampled_texture,
+    sampler_texture_settings, source_bits, view_parameters,
 };
 use std::{collections::HashSet, fmt::Write};
 
@@ -33,7 +33,8 @@ pub(super) fn emit(
     }
     let (bias, settings, state) = super::sampler_parameters(sampler, indexed);
     let metadata = sampler_texture_settings(result, texture, sampler, helpers, false);
-    let (minimum_param, minimum) = minimum_parameter(sampled_texture(&inst.sources, shader));
+    let declaration = sampled_texture(&inst.sources, shader);
+    let (view_param, minimum) = view_parameters(declaration);
     let dims = if matches!(dimension, D3 | Cube | CubeArray) {
         3
     } else {
@@ -56,10 +57,11 @@ pub(super) fn emit(
         "1u".to_owned()
     };
     atlas::texture_variants(result, texture, |output, virtualized| {
+        let tex = atlas::view(declaration, virtualized, "view_layer");
         let size = match (dimension == D3, virtualized) {
-            (true, true) => format!("vec3<f32>(dx_atlas_dims(dx_tex{texture}, 0u))"),
+            (true, true) => format!("vec3<f32>(dx_atlas_dims({tex}, 0u))"),
             (false, true) => {
-                format!("vec3<f32>(vec2<f32>(dx_atlas_dims(dx_tex{texture}, 0u).xy), 1.0)")
+                format!("vec3<f32>(vec2<f32>(dx_atlas_dims({tex}, 0u).xy), 1.0)")
             }
             (true, false) => format!("vec3<f32>(textureDimensions(dx_tex{texture}, 0))"),
             (false, false) => {
@@ -73,14 +75,14 @@ pub(super) fn emit(
         };
         writeln!(
             output,
-            "fn {name}(uv: vec{dims}<f32>, dx: vec{dims}<f32>, dy: vec{dims}<f32>{state}{minimum_param}) -> vec4<f32> {{
+            "fn {name}(uv: vec{dims}<f32>, dx: vec{dims}<f32>, dy: vec{dims}<f32>{state}{view_param}) -> vec4<f32> {{
 {EXTENDED_SAMPLER_SOURCE_OPEN}
     if {metadata}_bound {{
         {projection}
         let size = {size};
         let detail = dx_sample_footprint({dx} * size, {dy} * size, {anisotropy}).lod
             + {bias};
-        let last = f32({levels}(dx_tex{texture}) - 1u);
+        let last = f32({levels}({tex}) - 1u);
         let minimum = {minimum};
         let clamped = clamp(max(dx_sampler_lod(detail, {settings}), minimum), 0.0, last);
         if minimum > last {{ return vec4<f32>(0.0, detail, 0.0, 0.0); }}

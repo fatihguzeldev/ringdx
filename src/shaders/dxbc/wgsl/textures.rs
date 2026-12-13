@@ -87,9 +87,25 @@ fn indexed_selector(texture: TextureUse, shader: &Shader, registers: Registers) 
     })
 }
 
-fn minimum_parameter(texture: TextureUse) -> (&'static str, String) {
+pub(super) fn indexed_layer(
+    texture: TextureUse,
+    shader: &Shader,
+    registers: Registers,
+) -> Option<String> {
+    let selector = indexed_selector(texture, shader, registers)?;
+    // The selector is one-based. Null descriptors use the first safe layer
+    // before their result is masked. Cube headers are indexed per face.
+    let layer = format!("(max({selector}.x & 65535u, 1u) - 1u)");
+    Some(if texture.dimension == CubeArray {
+        format!("{layer} * 6u")
+    } else {
+        layer
+    })
+}
+
+fn view_parameters(texture: TextureUse) -> (&'static str, String) {
     if texture.indexed {
-        (", row_minimum: f32", "row_minimum".into())
+        (", row_minimum: f32, view_layer: u32", "row_minimum".into())
     } else {
         ("", resource_min_lod(texture))
     }
@@ -378,7 +394,8 @@ fn append_sampler_state(
         .unwrap();
     }
     if let Some(selector) = indexed_selector(texture, shader, registers) {
-        write!(args, ", bitcast<f32>({selector}.z)").unwrap();
+        let layer = indexed_layer(texture, shader, registers).unwrap();
+        write!(args, ", bitcast<f32>({selector}.z), {layer}").unwrap();
     }
 }
 
@@ -434,7 +451,7 @@ fn emit_sample(
     let indexed = shader.program.indexed_sampler(slot);
     let border = sampler_texture_settings(result, binding, sampler, helpers, indexed);
     let (sample_bias, settings, state) = sampler_parameters(sampler, indexed);
-    let (minimum_param, minimum) = minimum_parameter(texture);
+    let (view_param, minimum) = view_parameters(texture);
     let compare_args = if comparison {
         ", reference: f32, mapping: u32"
     } else {
@@ -482,7 +499,7 @@ fn emit_sample(
         }
         writeln!(
             result,
-            "fn {function}(uv: vec{dims}<f32>{layer}{state}{minimum_param}{extra}{compare_args}) -> vec4<f32> {{",
+            "fn {function}(uv: vec{dims}<f32>{layer}{state}{view_param}{extra}{compare_args}) -> vec4<f32> {{",
             extra = extra.replace("DIM", &dims.to_string())
         )
         .unwrap();
@@ -493,7 +510,7 @@ fn emit_sample(
             );
         let sample_clamp = inst.min_lod.is_some();
         // A per-row clamp may discard only some lanes of a derivative quad.
-        let hoist = sample_clamp || indexed || !minimum_param.is_empty();
+        let hoist = sample_clamp || indexed || texture.indexed;
         if implicit && hoist {
             writeln!(
                 result,
@@ -531,7 +548,8 @@ fn emit_sample(
             let [x, y, z] = inst
                 .texture_offset
                 .map_or([0; 3], |offset| spatial_offset(texture.dimension, offset));
-            let coords = format!("dx_tex{binding}, {uv}, {slice}");
+            let tex = atlas::view(texture, virtualized, "view_layer");
+            let coords = format!("{tex}, {uv}, {slice}");
             let mut setting = settings.clone();
             if texture.addressed_cube {
                 setting = format!(
@@ -569,7 +587,7 @@ fn emit_sample(
                 String::new()
             };
             let empty = format!(
-                "if minimum > f32({levels}(dx_tex{binding}) - 1u){empty_sampler} {{ return dx_compare_sample(vec4<f32>(0.0, 0.0, 0.0, f32({fallback_alpha})), {filter}); }}"
+                "if minimum > f32({levels}({tex}) - 1u){empty_sampler} {{ return dx_compare_sample(vec4<f32>(0.0, 0.0, 0.0, f32({fallback_alpha})), {filter}); }}"
             );
             let sample = if matches!(inst.operation, Op::SampleLevel | Op::SampleCompareLevelZero) {
                 let detail = if comparison { "0.0" } else { "lod" };
@@ -747,11 +765,13 @@ pub(super) fn evaluate(
             write!(sample, ", {}", sample_stride(texture)).unwrap();
         }
         let mut call = String::new();
+        let layer = indexed_layer(texture, shader, registers);
         atlas::texture_variants(&mut call, binding, |output, virtualized| {
             let mode = if virtualized { "atlas_" } else { "" };
-            write!(output, "dx_{mode}load_{name}{suffix}").unwrap();
+            let tex = atlas::view(texture, virtualized, layer.as_deref().unwrap_or_default());
+            write!(output, "dx_{mode}load_{name}{suffix}({tex}").unwrap();
         });
-        let access = format!("{call}(dx_tex{binding}, {bits}, {fallback}, {minimum}{sample})");
+        let access = format!("{call}, {bits}, {fallback}, {minimum}{sample})");
         return mapped(texture, &access, &swizzle, shader, registers);
     }
     let Register::Sampler(slot) = source[2].register else {

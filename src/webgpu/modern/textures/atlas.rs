@@ -76,16 +76,27 @@ fn is_tiled(view: &TextureView) -> bool {
     tiled_layers(view).next().is_some()
 }
 
-fn exceeds_array_limit(view: &TextureView, layers: u32) -> bool {
+fn mixed_layers(binding: TextureUse, view: &TextureView) -> bool {
+    binding.indexed
+        && view.levels.first().is_some_and(|first| {
+            view.levels
+                .iter()
+                .take(view.depth_or_array_layers as usize)
+                .any(|image| image.bounds() != first.bounds())
+        })
+}
+
+fn requires_atlas(binding: TextureUse, view: &TextureView, layers: u32) -> bool {
     let depth = view.depth_or_array_layers;
-    match view.dimension {
-        TextureDimension::D3 => false,
-        TextureDimension::D2MsArray => view
-            .levels
-            .first()
-            .is_some_and(|first| depth > layers / first.sample_count()),
-        _ => depth > layers,
-    }
+    mixed_layers(binding, view)
+        || match view.dimension {
+            TextureDimension::D3 => false,
+            TextureDimension::D2MsArray => view
+                .levels
+                .first()
+                .is_some_and(|first| depth > layers / first.sample_count()),
+            _ => depth > layers,
+        }
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
@@ -163,13 +174,16 @@ impl Mode {
         force_virtual: bool,
     ) -> Self {
         let mut sparse = false;
-        let mut oversized = false;
-        for texture in declarations.iter().copied().filter_map(&view) {
+        let mut backed = false;
+        for &binding in declarations {
+            let Some(texture) = view(binding) else {
+                continue;
+            };
             sparse = sparse || is_tiled(texture);
-            oversized = oversized || exceeds_array_limit(texture, limits.max_texture_array_layers);
+            backed = backed || requires_atlas(binding, texture, limits.max_texture_array_layers);
         }
         let enabled = sparse
-            || oversized
+            || backed
             || force_virtual
             || if combined {
                 declarations.len() as u32 > limits.max_sampled_textures_per_shader_stage
@@ -191,7 +205,7 @@ impl Mode {
                 let view = view(binding)?;
                 // Only rank candidates that can actually be bound natively.
                 if sparse && is_tiled(view)
-                    || oversized && exceeds_array_limit(view, limits.max_texture_array_layers)
+                    || backed && requires_atlas(binding, view, limits.max_texture_array_layers)
                 {
                     return None;
                 }
@@ -717,7 +731,12 @@ impl<'a> Plan<'a> {
             let Some(view) = view(binding) else { continue };
             let first = view.levels.first().ok_or(RenderError::InvalidCall)?;
             let depth = view.depth_or_array_layers;
-            let mips = mip_count(first, view, limits.max_texture_dimension_2d)?;
+            let mips = mip_count(
+                first,
+                view,
+                binding.indexed,
+                limits.max_texture_dimension_2d,
+            )?;
             let first_row = rows.len();
             let plane_rows = view
                 .levels
@@ -741,6 +760,20 @@ impl<'a> Plan<'a> {
                     0
                 };
             rows[slot + 1] = [mips, samples, alpha, 0];
+            if mixed_layers(binding, view) {
+                // Only mixed tables need per-layer headers. Share all plane
+                // indices so repeated slices can still alias their placements.
+                rows.try_reserve(2 * depth as usize + 1)
+                    .map_err(|_| RenderError::OutOfMemory)?;
+                if !rows.len().is_multiple_of(2) {
+                    rows.push([0; 4]);
+                }
+                rows[slot + 1][3] = (rows.len() / 2) as u32;
+                for image in &view.levels[..depth as usize] {
+                    rows.push([first_row as u32, image.width(), image.height(), depth]);
+                    rows.push([mips, samples, alpha, 0]);
+                }
+            }
             for image in view.levels.iter() {
                 for sample in 0..samples {
                     let plane = Plane {
@@ -853,7 +886,7 @@ impl<'a> Plan<'a> {
     }
 }
 
-fn mip_count(first: &Image, view: &TextureView, max_size: u32) -> Result<u32> {
+fn mip_count(first: &Image, view: &TextureView, indexed: bool, max_size: u32) -> Result<u32> {
     use TextureDimension::*;
     let depth = view.depth_or_array_layers;
     let shape = match view.dimension {
@@ -895,9 +928,11 @@ fn mip_count(first: &Image, view: &TextureView, max_size: u32) -> Result<u32> {
             .levels
             .get(offset..end)
             .ok_or(RenderError::InvalidCall)?;
-        if images.iter().any(|image| {
-            image.width() != (first.width() >> mip).max(1)
-                || image.height() != (first.height() >> mip).max(1)
+        if images.iter().enumerate().any(|(layer, image)| {
+            let base = if indexed { &view.levels[layer] } else { first };
+            image.width() != (base.width() >> mip).max(1)
+                || image.height() != (base.height() >> mip).max(1)
+                || base.width().max(base.height()) > max_size
                 || image.sample_count() != first.sample_count()
                 || image.format() != first.format()
         }) {

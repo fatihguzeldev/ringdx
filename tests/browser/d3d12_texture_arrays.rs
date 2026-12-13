@@ -134,6 +134,9 @@ async fn verify_large_texture_srvs(renderer: &mut Renderer) -> Result<(), JsValu
     let tiled = h.host.memory[756] != 0; // D3D12_OPTIONS.TiledResourcesTier
     let mut late = [0; 2];
     for i in 0..130u32 {
+        if i == 129 {
+            h.host.words(432, &[4, 0, 2]);
+        }
         // A reserved plane behind dense descriptors must still resolve
         // through its mapped tile when the SRVs share one backing array.
         let image = if tiled && i == 127 {
@@ -154,6 +157,13 @@ async fn verify_large_texture_srvs(renderer: &mut Renderer) -> Result<(), JsValu
         let red = (i + 1) as f32 / 255.;
         h.host.words(608, &[red, 0.75, 0.25, 1.].map(f32::to_bits));
         call!(list, 48, &[rtv, 608, 0, 0]);
+        if i == 129 {
+            // The last view has a 4x2 footprint. Wrapping (1.25, 0.5)
+            // selects (1, 1), while the independent load reads (0, 0).
+            h.host.words(608, &[(220f32 / 255.).to_bits()]);
+            h.host.words(624, &[1, 1, 2, 2]);
+            call!(list, 48, &[rtv, 608, 1, 624]);
+        }
         h.host.memory[520..528].copy_from_slice(&image.to_le_bytes());
         h.host.words(528, &[u32::MAX, 4, 0xc0]);
         call!(list, 26, &[1, 512]);
@@ -352,7 +362,10 @@ async fn verify_large_texture_srvs(renderer: &mut Renderer) -> Result<(), JsValu
     {
         let color = &h.bytes()[96 + 4 * lane..100 + 4 * lane];
         let present = if index == 999_998 { 0 } else { 255 };
-        let expected = [red, present, 0, present];
+        // RESINFO_RCPFLOAT returns +infinity for a null view's zero width.
+        // It saturates to one in the UNORM target, while mip count stays zero.
+        let inverse_width = if index == 999_999 { 64 } else { 255 };
+        let expected = [red, present, 0, inverse_width];
         if color != expected {
             return Err(js(format!(
                 "Pixel SRV {index} load and dimensions returned {color:?}, expected {expected:?}"
@@ -376,7 +389,11 @@ async fn verify_large_texture_srvs(renderer: &mut Renderer) -> Result<(), JsValu
             2 => 129, // The green gather sees the original red channel.
             _ => 0,
         };
-        let lod = if i == 5 { 64 } else { 0 };
+        let lod = match i {
+            4 => 255, // log2(4), saturated in the UNORM target.
+            5 => 64,
+            _ => 0,
+        };
         if pixel != [green, green, green, lod] {
             return Err(js(format!(
                 "Indexed gather and LOD lane {i} returned {pixel:?}"
@@ -427,7 +444,7 @@ async fn verify_large_texture_srvs(renderer: &mut Renderer) -> Result<(), JsValu
         1.,
         191. / 255.,
         0.,
-        130. / 255.,
+        220. / 255.,
         10. / 255.,
         0.75,
         10. / 255.,

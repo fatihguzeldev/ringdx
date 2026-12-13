@@ -11,6 +11,19 @@ const START: &str = "/* DXBC atlas native ";
 const ALTERNATE: &str = "/* DXBC atlas alternative\n";
 const END: &str = "\nDXBC atlas alternative */";
 
+pub(in crate::shaders::dxbc::wgsl) fn view(
+    texture: TextureUse,
+    virtualized: bool,
+    layer: &str,
+) -> String {
+    let tex = format!("dx_tex{}", texture.binding());
+    if virtualized && texture.indexed {
+        format!("dx_atlas_view({tex}, {layer})")
+    } else {
+        tex
+    }
+}
+
 pub(in crate::shaders::dxbc::wgsl) fn variants(
     output: &mut String,
     emit: impl Fn(&mut String, bool),
@@ -295,6 +308,25 @@ mod tests {
         };
 
         let vertex = Shader::parse(&fixtures::vertex_shader(), ShaderStage::Vertex).unwrap();
+        use crate::shaders::dxbc::{BindingRange, RegisterLink};
+        for shape in [2, 3, 4, 6, 7, 8, 9, 10, 0] {
+            let pixel = if shape == 0 {
+                fixtures::indexed_gather_pixel_shader(false, true)
+            } else {
+                fixtures::graphics_indexed_textures(shape).1
+            };
+            let (tokens, bindings) = RegisterLink::layered()
+                .shader(&pixel, &|_, _, _| BindingRange::Root {
+                    visibility: 0,
+                    table_end: Some(u32::MAX),
+                })
+                .unwrap();
+            let pixel =
+                Shader::parse_with_bindings(&tokens, ShaderStage::Pixel, bindings.binding_model())
+                    .unwrap();
+            let linked = Pipeline::link(&vertex, &pixel).unwrap();
+            validate(linked.source(), false);
+        }
         let mut pixels: Vec<_> = [2, 3, 5, 6, 7, 8, 10]
             .map(fixtures::sample_pixel_shader)
             .into();

@@ -80,14 +80,19 @@ impl ShaderTable {
         let array = declared.dimension;
         declared.dimension = range.dimension;
         let mut base = self.validate_sampled(&declared, first, *range)?;
+        let [width, height, _] = first.layout().extent(base.mip);
+        let atlas = self.0.device.sampled_atlas_extent();
         // Validate normalized ranges before allocating any layer storage.
         for (texture, range) in &layers[1..] {
             let next = self.validate_sampled(&declared, texture, *range)?;
+            let [w, h, _] = texture.layout().extent(next.mip);
             if next.aspect != base.aspect
                 || next.levels != base.levels
                 || texture.sample_count() != first.sample_count()
                 || texture.sample_pattern() != first.sample_pattern()
                 || next.format != base.format
+                || ([w, h] != [width, height]
+                    && (!declared.indexed || width.max(height).max(w).max(h) > atlas))
             {
                 return Err(Error::UNSUPPORTED);
             }
@@ -99,16 +104,12 @@ impl ShaderTable {
             .try_reserve_exact(base.levels as usize * total_layers as usize)
             .map_err(|_| Error::OUT_OF_MEMORY)?;
         for mip in 0..base.levels {
-            let mut extent = None;
             for (texture, range) in layers {
                 // A cube contributes six consecutive faces at every mip.
                 let stride = texture.layout().mips;
                 let first = range.layer * stride + range.mip + mip;
                 for face in 0..range.layers {
                     let plane = texture.subresource(first + face * stride)?;
-                    if *extent.get_or_insert(plane.extent()) != plane.extent() {
-                        return Err(Error::UNSUPPORTED);
-                    }
                     planes.push(plane.color);
                 }
             }

@@ -11,7 +11,7 @@ pub(super) fn evaluate(
     registers: Registers,
     result_type: u32,
 ) -> String {
-    let mip = source_bits(sources[0], registers);
+    let mut arguments = format!("{}.x", source_bits(sources[0], registers));
     let swizzle: String = sources[1].swizzle.into_iter().map(lane).collect();
     let (call, dimension) = match sources[1].register {
         Register::Resource(slot) => {
@@ -21,6 +21,9 @@ pub(super) fn evaluate(
                 .iter()
                 .find(|texture| texture.slot == slot)
                 .unwrap();
+            if let Some(layer) = super::textures::indexed_layer(*texture, shader, registers) {
+                write!(arguments, ", {layer}").unwrap();
+            }
             (
                 format!("dx_resinfo{}", texture.binding()),
                 texture.dimension,
@@ -40,7 +43,7 @@ pub(super) fn evaluate(
     let height = !matches!(dimension, TextureDimension::D1 | TextureDimension::D1Array);
     let depth = dimension == TextureDimension::D3;
     format!(
-        "dx_dimensions_bits({call}({mip}.x), {result_type}u, vec4<bool>(true, {height}, {depth}, false)).{swizzle}"
+        "dx_dimensions_bits({call}({arguments}), {result_type}u, vec4<bool>(true, {height}, {depth}, false)).{swizzle}"
     )
 }
 
@@ -73,8 +76,13 @@ pub(super) fn emit(result: &mut String, textures: impl Iterator<Item = TextureUs
             1u32 << bit
         );
         let dimension = texture.dimension;
-        let tex = format!("dx_tex{binding}");
+        let layer = if texture.indexed {
+            ", view_layer: u32"
+        } else {
+            ""
+        };
         atlas::texture_variants(result, binding, |output, virtualized| {
+            let tex = atlas::view(texture, virtualized, "view_layer");
             let (levels, extent) = if virtualized {
                 (
                     format!("dx_atlas_levels({tex})"),
@@ -108,7 +116,7 @@ pub(super) fn emit(result: &mut String, textures: impl Iterator<Item = TextureUs
             let size = size(dimension, &layers);
             writeln!(
                 output,
-                "fn dx_resinfo{binding}(mip: u32) -> {BITS} {{
+                "fn dx_resinfo{binding}(mip: u32{layer}) -> {BITS} {{
     if !({present}) {{ return {BITS}(0u); }}
     let levels = {levels};
     if mip >= levels {{ return {BITS}(0u, 0u, 0u, levels); }}

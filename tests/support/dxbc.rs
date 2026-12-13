@@ -3565,10 +3565,12 @@ pub fn graphics_indexed_textures(shape: u32) -> (Vec<u8>, Vec<u8>) {
     let multisample = matches!(shape, 4 | 9);
     let scale = multisample || shape >= 7;
     let dst = if scale { 0x0010_00e2 } else { 0x0010_20e2 };
+    // The unbounded Texture2D probe writes reciprocal width to UNORM alpha.
+    let reciprocal = u32::from(shape == 3) << 11;
     #[rustfmt::skip]
     pixel.extend([
         // resinfo .yzw, l(0), t7[r0.x + 17] (levels, slices, width)
-        0x0b00_003d, dst, 0, 0x4001, 0,
+        0x0b00_003d | reciprocal, dst, 0, 0x4001, 0,
         0x8620_7000 | swizzle, 0x20001, 7, 17, 0x0010_000a, 0,
     ]);
     if multisample {

@@ -32,9 +32,8 @@ impl GraphicsPipeline {
         };
         let fanout = match direct {
             Some(groups) => parent.capacity(groups),
-            None => parent.indirect_capacity(),
-        }
-        .ok_or(Error::UNSUPPORTED)?;
+            None => parent.indirect_capacity().ok_or(Error::UNSUPPORTED)?,
+        };
         let available = (limit / u64::from(parent.stride)) as u32;
         let groups = n.min(available).min((slots / fanout.max(1)).max(1));
         if groups == 0 {

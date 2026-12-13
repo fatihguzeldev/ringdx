@@ -1,7 +1,6 @@
 //! One parent group publishes its child grid and payload exactly once.
 //! Prove a bound on fanout before allocating GPU output slices.
 use super::super::super::values::Address;
-use super::super::ShaderError;
 use super::*;
 
 #[derive(Clone, Copy)]
@@ -11,7 +10,7 @@ pub(in crate::shaders::dxbc::dxil) struct Bound {
 }
 
 #[derive(Clone, Copy)]
-pub(in crate::shaders::dxbc::dxil) struct Fanout([Bound; 3]);
+pub(in crate::shaders::dxbc::dxil) struct Fanout([Option<Bound>; 3]);
 
 pub(crate) struct Amplification {
     pub resources: Vec<MeshResource>,
@@ -22,25 +21,26 @@ pub(crate) struct Amplification {
 
 impl Amplification {
     pub(crate) fn indirect_capacity(&self) -> Option<u32> {
-        // An uncapped dependence on a GPU-provided axis has no practical
-        // fixed schedule for every legal grid. Require a proved bound.
-        if self.fanout.0.iter().any(|b| b.axis.is_some()) {
-            return None;
-        }
-        self.capacity([1; 3])
+        // When both grids are opaque, only schedule the proved fixed bounds.
+        self.fanout.0.iter().try_fold(1u32, |total, bound| {
+            let Bound { axis: None, offset } = (*bound)? else {
+                return None;
+            };
+            let n = total.checked_mul(offset)?;
+            (offset <= 65535 && n <= 1 << 22).then_some(n)
+        })
     }
 
-    pub(crate) fn capacity(&self, groups: [u32; 3]) -> Option<u32> {
-        let mut total = 1u32;
-        for b in self.fanout.0 {
-            let last = b.axis.map_or(0, |i| groups[i].saturating_sub(1));
-            let n = last.checked_add(b.offset)?;
-            if n > 65535 {
-                return None;
-            }
-            total = total.checked_mul(n)?;
-        }
-        (total <= 1 << 22).then_some(total)
+    pub(crate) fn capacity(&self, groups: [u32; 3]) -> u32 {
+        // The GPU validates the child grid before its scan. Unknown axes
+        // can occupy the entire legal range, including multiple windows.
+        self.fanout.0.iter().fold(1u32, |total, b| {
+            let n = b.map_or(65535, |b| {
+                let last = b.axis.map_or(0, |i| groups[i].saturating_sub(1));
+                last.saturating_add(b.offset).min(65535)
+            });
+            total.saturating_mul(n).min(1 << 22)
+        })
     }
 
     pub(crate) fn parse(bytes: &[u8], payload_bytes: u32) -> Result<Self> {
@@ -194,13 +194,7 @@ impl Body {
         {
             return Err(bad());
         }
-        let [Some(x), Some(y), Some(z)] = dims.map(|d| self.bound(d)) else {
-            return Err(ShaderError::unsupported(
-                at,
-                "unbounded mesh dispatch dimensions",
-            ));
-        };
-        self.sig.amplification = Some(Fanout([x, y, z]));
+        self.sig.amplification = Some(Fanout(dims.map(|d| self.bound(d))));
         let linear = self.group_linear();
         let base = self.binary(
             2,

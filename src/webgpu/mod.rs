@@ -1339,8 +1339,9 @@ impl Render for Renderer {
         &mut self,
         record: crate::graphics::CountedIndirect<'_>,
         capacity: u32,
+        windows: u32,
     ) -> Result<crate::graphics::modern::BufferMemory> {
-        self.pack_indirect(record, Some(capacity))
+        self.pack_indirect(record, Some((capacity, windows)))
     }
 
     fn dispatch_modern(&mut self, dispatch: &crate::graphics::modern::Dispatch<'_>) -> Result<()> {

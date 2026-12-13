@@ -97,7 +97,7 @@ impl Renderer {
     pub(super) fn pack_indirect(
         &mut self,
         span: CountedIndirect<'_>,
-        mesh_capacity: Option<u32>,
+        mesh: Option<(u32, u32)>,
     ) -> Result<BufferMemory> {
         let CountedIndirect {
             source,
@@ -136,11 +136,15 @@ impl Renderer {
         let input_size = u64::from(records - 1) * u64::from(stride) + u64::from(width);
         let (src_base, src_size, src_word) = range(source, offset, input_size)?;
         let (cnt_base, cnt_size, cnt_word) = range(count, count_offset, 4)?;
-        let (outputs, bytes) = if let Some(capacity) = mesh_capacity {
-            if records != 1 || width != 12 || !(1..=65535).contains(&capacity) {
+        let (outputs, bytes) = if let Some((capacity, windows)) = mesh {
+            if records != 1
+                || width != 12
+                || !(1..=65535).contains(&capacity)
+                || !(1..=(1u32 << 22).div_ceil(capacity)).contains(&windows)
+            {
                 return Err(RenderError::InvalidCall);
             }
-            ((1u32 << 22).div_ceil(capacity), 32)
+            (windows, 32)
         } else {
             (records, width)
         };
@@ -174,7 +178,7 @@ impl Renderer {
                     first,
                     outputs,
                     width / 4,
-                    mesh_capacity.unwrap_or_default(),
+                    mesh.map_or(0, |(capacity, _)| capacity),
                 ]),
                 usage: wgpu::BufferUsages::UNIFORM,
             });

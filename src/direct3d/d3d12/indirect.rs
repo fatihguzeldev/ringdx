@@ -156,11 +156,22 @@ impl Indirect {
         Some(word(&bytes, *offset).min(self.max))
     }
 
-    pub(super) fn uploaded_mesh(&self) -> Option<impl Iterator<Item = [u32; 3]>> {
+    pub(super) fn mesh_uploads(&self) -> (bool, bool) {
+        (
+            self.args.heap_type() == HeapType::Upload,
+            self.count
+                .as_ref()
+                .is_none_or(|(b, _)| b.heap_type() == HeapType::Upload),
+        )
+    }
+
+    pub(super) fn uploaded_mesh(&self) -> Option<impl Iterator<Item = [u32; 3]> + Clone> {
         if self.args.heap_type() != HeapType::Upload {
             return None;
         }
-        let count = self.mesh_record_count()?;
+        // A GPU count still gates each record. The captured grids are upper
+        // bounds on the work that its corresponding record can generate.
+        let count = self.mesh_record_count().unwrap_or(self.max);
         let args = self.args.memory().cpu_contents()?;
         // Recording checked the full range, including padding and placed offsets.
         Some((0..count).map(move |i| {

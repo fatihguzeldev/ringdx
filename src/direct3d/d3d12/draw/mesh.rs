@@ -70,9 +70,11 @@ impl Output {
     }
 }
 
+const GROUP_LIMIT: u32 = 1 << 22;
+
 fn valid_grid(groups: [u32; 3]) -> bool {
     groups.iter().all(|&v| v <= 65535)
-        && groups.into_iter().map(u64::from).product::<u64>() <= 1 << 22
+        && groups.into_iter().map(u64::from).product::<u64>() <= u64::from(GROUP_LIMIT)
 }
 
 impl CommandList {
@@ -94,11 +96,10 @@ impl<'a> Graphics<'a> {
         predicated: bool,
     ) -> Result<()> {
         let pipeline = self.pipeline.ok_or(Error::INVALID_ARGUMENT)?;
+        let mesh = pipeline.mesh.as_ref().ok_or(Error::INVALID_ARGUMENT)?;
         let n = groups.into_iter().product::<u32>();
         if n != 0 {
-            pipeline.shape(renderer, Some(groups))?;
-        } else if pipeline.mesh.is_none() {
-            return Err(Error::INVALID_ARGUMENT);
+            pipeline.shape(renderer, Some(mesh.bounds([groups])))?;
         }
         self.validate_outputs(pipeline, states, n == 0, predicated)
     }
@@ -115,7 +116,7 @@ impl<'a> Graphics<'a> {
         }
         let pipeline = self.pipeline.ok_or(Error::INVALID_ARGUMENT)?;
         let mesh = pipeline.mesh.as_ref().ok_or(Error::INVALID_ARGUMENT)?;
-        let shape = pipeline.shape(renderer, Some(groups))?;
+        let shape = pipeline.shape(renderer, Some(mesh.bounds([groups])))?;
         let capacity = shape.groups;
         let mut window = Window::new(mesh, shape, self.views)?;
         for first in (0..n).step_by(capacity as usize) {

@@ -1231,13 +1231,15 @@ pub trait Renderer {
     ) -> Result<(), RenderError> {
         Err(RenderError::Unsupported)
     }
-    /// Split one 12-byte grid into ceil(2^22/capacity) ordered 32-byte records.
+    /// Split one 12-byte grid into ordered 32-byte records. The caller proves
+    /// the window count from captured arguments or the legal grid maximum.
     /// Words 0..4 are [logical X, logical Y, first group, live count].
     /// Words 4..7 are the flattened indirect dispatch, followed by padding.
     fn plan_indirect_mesh(
         &mut self,
         _record: CountedIndirect<'_>,
         _capacity: u32,
+        _windows: u32,
     ) -> Result<super::modern::BufferMemory, RenderError> {
         Err(RenderError::Unsupported)
     }

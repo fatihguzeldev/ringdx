@@ -10,19 +10,45 @@ pub(super) struct Shape {
     batches: u32,
 }
 
+#[derive(Default)]
+pub(super) struct Bounds {
+    pub groups: u32,
+    fanout: u32,
+}
+
+impl Producer {
+    pub(super) fn bounds(&self, grids: impl IntoIterator<Item = [u32; 3]>) -> Bounds {
+        // Combining per-axis maxima would invent grids that never occur.
+        let mut bounds = Bounds::default();
+        for grid in grids {
+            if !valid_grid(grid) || grid.contains(&0) {
+                continue;
+            }
+            bounds.groups = bounds.groups.max(grid.into_iter().product());
+            if let Some(parent) = &self.parent {
+                bounds.fanout = bounds.fanout.max(parent.capacity(grid));
+            }
+        }
+        bounds
+    }
+
+    pub(super) fn upload_bounds(&self) -> Bounds {
+        Bounds {
+            groups: GROUP_LIMIT,
+            fanout: self.parent.as_ref().map_or(0, |p| p.capacity([65535; 3])),
+        }
+    }
+}
+
 impl GraphicsPipeline {
-    pub(super) fn shape(
-        &self,
-        renderer: &impl Renderer,
-        direct: Option<[u32; 3]>,
-    ) -> Result<Shape> {
+    pub(super) fn shape(&self, renderer: &impl Renderer, bounds: Option<Bounds>) -> Result<Shape> {
         let mesh = self.mesh.as_ref().ok_or(Error::INVALID_ARGUMENT)?;
         let mut limit = self.device.buffer_limit().min(128 << 20);
-        if direct.is_none() || mesh.parent.is_some() {
+        if bounds.is_none() || mesh.parent.is_some() {
             limit = limit.min(renderer.indirect_mesh_buffer_limit());
         }
         let slots = mesh.capacity(limit)?;
-        let n = direct.map_or(65535, |g| g.into_iter().product::<u32>().clamp(1, 65535));
+        let n = bounds.as_ref().map_or(65535, |b| b.groups.clamp(1, 65535));
         let Some(parent) = &mesh.parent else {
             return Ok(Shape {
                 groups: n.min(slots),
@@ -30,8 +56,8 @@ impl GraphicsPipeline {
                 batches: 1,
             });
         };
-        let fanout = match direct {
-            Some(groups) => parent.capacity(groups),
+        let fanout = match bounds {
+            Some(b) => b.fanout,
             None => parent.indirect_capacity().ok_or(Error::UNSUPPORTED)?,
         };
         let available = (limit / u64::from(parent.stride)) as u32;

@@ -18,11 +18,12 @@ async fn verify_mesh_dispatch(renderer: &mut Renderer) -> Result<(), JsValue> {
     const PARENT_BUFFERS: &[u8] = include_bytes!("../support/dxil/buffers.as.dxil");
     const BOUNDED: &[u8] = include_bytes!("../support/dxil/payload_bounded.as.dxil");
     const FANOUT: &[u8] = include_bytes!("../support/dxil/fanout.as.dxil");
-    const RESULT_BYTES: u32 = 14336 + 8 * 256;
+    const RESULT_BYTES: u32 = 16384 + 8 * 256;
     // Count one of two records. With [1,2,1] both groups see x=0.
     // The second dispatch draws on the right only when issued separately.
     let mut arguments = vec![1u32, 1, 2, 1, 2, 1, 1, 0];
     arguments.extend([0.5f32.to_bits(); 4]);
+    arguments.extend([65535, 65535, 0, 2, 1, 1, 2, 1, 1]);
     let before = renderer.statistics().readbacks;
     let mut h = mapped_guest::Guest::new(bytemuck::cast_slice(&arguments), RESULT_BYTES as usize);
     let mut p = Process::new(Factory::new(vec![AdapterDesc::new(68)]).map_err(js)?);
@@ -179,7 +180,7 @@ async fn verify_mesh_dispatch(renderer: &mut Renderer) -> Result<(), JsValue> {
     );
     let result = create!(Resource12, 27, 160, 0, 192, 0x400, 0);
     h.host.words(160, &[2]);
-    h.host.words(208, &[48]);
+    h.host.words(208, &[84]);
     let upload = create!(Resource12, 27, 160, 0, 192, 0xac3, 0);
     call!(upload, 8, &[0, 32, 64]);
     call!(upload, 9, &[0, 0]);
@@ -229,6 +230,7 @@ async fn verify_mesh_dispatch(renderer: &mut Renderer) -> Result<(), JsValue> {
         (4608, 2, 8),
         (12288, 2, 8),
         (14336, 2, 8),
+        (16384, 2, 8),
     ] {
         let pipeline = match offset {
             4096 => Some(writer),
@@ -238,9 +240,9 @@ async fn verify_mesh_dispatch(renderer: &mut Renderer) -> Result<(), JsValue> {
             8192 => Some(line),
             8704 => Some(cull),
             10240 | 10752 => Some(buffers),
-            1536 => Some(amplified),
-            14336 => Some(fanout),
-            4608 | 12288 => Some(parent_buffers),
+            1536 | 12288 => Some(amplified),
+            14336 | 16384 => Some(fanout),
+            4608 => Some(parent_buffers),
             _ => None,
         };
         if let Some(pipeline) = pipeline {
@@ -280,6 +282,12 @@ async fn verify_mesh_dispatch(renderer: &mut Renderer) -> Result<(), JsValue> {
             }
             // The same two parents, this time from the original upload.
             12288 => call!(list, 59, &[signature, 1, upload, 16, upload, 0]),
+            16384 => {
+                // args[2] admits the empty record and one of the two live
+                // grids. Dropping the empty ordinal would double the visits.
+                call!(list, 42, &[7, visits_address + 8]);
+                call!(list, 59, &[signature, 3, upload, 48, args, 8])
+            }
             14336 => {
                 // The GPU buffer supplies child counts [1, 2]. Parent writes
                 // make either a skipped or a repeated invocation observable.
@@ -332,7 +340,7 @@ async fn verify_mesh_dispatch(renderer: &mut Renderer) -> Result<(), JsValue> {
     call!(list, 15, &[result, 704, written, 0, 32]);
     h.host.memory[328..336].copy_from_slice(&visits.to_le_bytes());
     call!(list, 26, &[1, 320]);
-    call!(list, 15, &[result, 736, visits, 0, 8]);
+    call!(list, 15, &[result, 736, visits, 0, 16]);
     call!(list, 25, &[bounded]);
     // Crossing the scan's 64-parent block boundary produces 1 + 64*2 children.
     call!(list, 52, &[extended, 10, 0]);
@@ -402,8 +410,8 @@ async fn verify_mesh_dispatch(renderer: &mut Renderer) -> Result<(), JsValue> {
         }
     }
     let word = |i: usize| u64::from_le_bytes(h.bytes()[i..i + 8].try_into().unwrap());
-    if word(736) != 0x0000_0001_0000_0001 {
-        return Err(js(format!("parent visits {:?}", &h.bytes()[736..744])));
+    if [word(736), word(744)] != [0x0000_0001_0000_0001; 2] {
+        return Err(js(format!("parent visits {:?}", &h.bytes()[736..752])));
     }
     if word(32) != 1 || word(40) == 0 {
         return Err(js(format!(
@@ -487,7 +495,7 @@ async fn verify_mesh_dispatch(renderer: &mut Renderer) -> Result<(), JsValue> {
     let third = [96, 32, 255, 255];
     let black = [0, 0, 0, 255];
     let expected = [first, first, second, second, third, third, black, black];
-    for top in [1536, 4608, 12288, 14336] {
+    for top in [1536, 4608, 12288, 14336, 16384] {
         let bottom = top + 7 * 256;
         if h.bytes()[top..top + 32] != expected.as_flattened()[..]
             || h.bytes()[bottom..bottom + 16] != expected.as_flattened()[..16]

@@ -352,7 +352,8 @@ fn uploaded_mesh_grids_follow_the_current_count_and_stride_only_for_uploads() {
     assert_eq!(args.mesh_record_count(), Some(1));
     assert_eq!(count.mesh_record_count(), None);
     assert!(args.uploaded_mesh().is_none());
-    assert!(count.uploaded_mesh().is_none());
+    assert_eq!(count.mesh_uploads(), (true, false));
+    assert!(count.uploaded_mesh().unwrap().eq([[2, 3, 4], [5, 6, 7]]));
     assert!(cpu.uploaded_mesh().unwrap().eq([[2, 3, 4]]));
     upload.write(0, &u32::MAX.to_le_bytes()).unwrap();
     assert!(cpu.uploaded_mesh().unwrap().eq([[2, 3, 4], [5, 6, 7]]));

@@ -215,7 +215,7 @@ impl Command {
                     IndirectOperation::DispatchMesh => bindings.graphics.validate_indirect_mesh(
                         states,
                         renderer,
-                        cmd.max == 0,
+                        cmd,
                         bindings.predicated,
                     ),
                     IndirectOperation::Dispatch => {

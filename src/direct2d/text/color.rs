@@ -8,9 +8,17 @@ struct Strike {
     ppem: f32,
 }
 
+#[derive(Clone, Copy, Hash, PartialEq, Eq)]
+struct Key {
+    face: u64,
+    glyph: u16,
+    ppem: u32,
+    paint: Option<(u32, [u32; 4])>,
+}
+
 #[derive(Default)]
 pub(super) struct Strikes {
-    lookup: HashMap<(u64, u16, u32), Option<Strike>>,
+    lookup: HashMap<Key, Option<Strike>>,
     bytes: usize,
 }
 
@@ -21,36 +29,52 @@ impl Strikes {
         glyph: u16,
         ppem: u32,
         limit: u32,
+        paint: Option<(&[directwrite::paint::Paint], u32, Color)>,
     ) -> Result<Option<Strike>> {
-        let key = (face.identity(), glyph, ppem);
+        let key = Key {
+            face: face.identity(),
+            glyph,
+            ppem,
+            paint: paint.map(|(_, index, color)| (index, color.map(f32::to_bits))),
+        };
+
         if let Some(hit) = self.lookup.get(&key) {
             return Ok(hit.clone());
         }
         let formats = Format::Png as u32 | Format::PremultipliedBgra as u32;
-        let strike = match face.glyph_image(glyph, ppem, formats) {
-            Err(directwrite::Error::NO_COLOR) => None,
-            Err(e) => return Err(e.into()),
-            Ok(data) => {
-                let [width, height] = data.size;
-                if width > limit || height > limit {
-                    return Err(Error::UNSUPPORTED);
+        let strike = if let Some((tree, index, color)) = paint {
+            let palette = face.palette_entries(index, 0, face.palette_entry_count())?;
+            paint::render(face, tree, palette, color, ppem, limit)?.map(|(offset, image)| Strike {
+                image,
+                offset,
+                ppem: ppem as f32,
+            })
+        } else {
+            match face.glyph_image(glyph, ppem, formats) {
+                Err(directwrite::Error::NO_COLOR) => None,
+                Err(e) => return Err(e.into()),
+                Ok(data) => {
+                    let [width, height] = data.size;
+                    if width > limit || height > limit {
+                        return Err(Error::UNSUPPORTED);
+                    }
+                    let pixels = data.decode_premultiplied_rgba()?;
+                    let image = Image::new(width, height, PixelFormat::Abgr8888)?;
+                    image.write_region(
+                        crate::graphics::Rect {
+                            left: 0,
+                            top: 0,
+                            right: width,
+                            bottom: height,
+                        },
+                        |dst| dst.copy_from_slice(&pixels),
+                    )?;
+                    Some(Strike {
+                        image,
+                        offset: data.offset,
+                        ppem: data.id.ppem as f32,
+                    })
                 }
-                let pixels = data.decode_premultiplied_rgba()?;
-                let image = Image::new(width, height, PixelFormat::Abgr8888)?;
-                image.write_region(
-                    crate::graphics::Rect {
-                        left: 0,
-                        top: 0,
-                        right: width,
-                        bottom: height,
-                    },
-                    |dst| dst.copy_from_slice(&pixels),
-                )?;
-                Some(Strike {
-                    image,
-                    offset: data.offset,
-                    ppem: data.id.ppem as f32,
-                })
             }
         };
         let bytes = strike.as_ref().map_or(0, |s| {
@@ -117,8 +141,13 @@ impl RenderTarget {
         let mut tint = None;
         for glyph in &run.glyphs {
             single.glyphs[0] = *glyph;
+            let tree = face.paint_tree(glyph.id)?;
+            let paint = tree
+                .as_deref()
+                .zip(brush.color())
+                .map(|(tree, color)| (tree, palette, color));
             let layers = face.color_layers(glyph.id)?;
-            if !layers.is_empty() {
+            if paint.is_none() && !layers.is_empty() {
                 for layer in layers {
                     single.glyphs[0].id = layer.glyph;
                     let paint = if layer.palette_index == directwrite::FOREGROUND {
@@ -135,15 +164,28 @@ impl RenderTarget {
                     };
                     self.draw_glyph_run([x, y], &single, paint);
                 }
-            } else if let Some(strike) = self.glyphs.strikes.glyph(face, glyph.id, ppem, limit)? {
+            } else if let Some(strike) = self
+                .glyphs
+                .strikes
+                .glyph(face, glyph.id, ppem, limit, paint)?
+            {
                 let factor = run.em_size / strike.ppem;
-                let left =
+                let origin = [
                     x + if rtl {
                         -glyph.advance - glyph.offset.advance_offset
                     } else {
                         glyph.offset.advance_offset
-                    } + strike.offset[0] * factor;
-                let top = y - glyph.offset.ascender_offset + strike.offset[1] * factor;
+                    },
+                    y - glyph.offset.ascender_offset,
+                ];
+                let left = strike.offset[0] * factor;
+                let top = strike.offset[1] * factor;
+                let orientation = if run.sideways {
+                    Matrix([0., -1., 1., 0., 0., 0.])
+                } else {
+                    Matrix::IDENTITY
+                };
+                let matrix = orientation.then(Matrix::translation(origin)).then(matrix);
                 let w = strike.image.width() as f32;
                 let h = strike.image.height() as f32;
                 let ink = Ink {
@@ -198,4 +240,40 @@ fn ordered_colr_and_bitmap_strikes_share_warm_masks_and_image_storage() {
         };
         assert_eq!(draw(), draw());
     }
+}
+
+#[test]
+fn painted_gradients_use_the_same_cached_image_until_foreground_or_scale_changes() {
+    let (mut gpu, d, mut target) = super::super::tests::setup();
+    let foreground = d.create_solid_color_brush([1.; 4]);
+    let face = FontFace::from_bytes(font_test_data::COLRV0V1, 0).unwrap();
+    let id = (0..face.metrics().glyph_count as u16)
+        .find(|&id| face.paint_tree(id).unwrap().is_some())
+        .unwrap();
+    let mut run = GlyphRun {
+        face,
+        em_size: 18.,
+        bidi_level: 0,
+        sideways: false,
+        glyphs: vec![Glyph {
+            id,
+            ..Default::default()
+        }],
+    };
+    let mut draw = |run: &GlyphRun| {
+        target.begin_draw();
+        target.draw_color_glyph_run([4., 21.], run, &foreground, 0);
+        target.end_draw(&mut gpu).unwrap();
+        let frame = gpu.frames.pop().unwrap();
+        let image = frame.spans[0].source.as_ref().unwrap();
+        assert_eq!(image.format(), PixelFormat::Abgr8888);
+        image.id()
+    };
+    let first = draw(&run);
+    assert_eq!(first, draw(&run));
+    foreground.set_color([0.25, 0.25, 0.25, 1.]).unwrap();
+    let tinted = draw(&run);
+    assert_ne!(first, tinted);
+    run.em_size = 20.;
+    assert_ne!(tinted, draw(&run));
 }

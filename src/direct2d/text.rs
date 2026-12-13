@@ -2,6 +2,7 @@
 //! A retired page stays alive through the last queued span that samples it.
 use super::{brush::Ink, *};
 mod color;
+mod paint;
 use crate::{
     directwrite::{self, Glyph, GlyphMask, GlyphRun, RasterSettings, TextureType},
     graphics::{Image, PixelFormat, TypedFormat},

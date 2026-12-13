@@ -371,6 +371,44 @@ fn indexed_buffer_feedback_keeps_status_when_the_value_is_discarded() {
 }
 
 #[test]
+fn private_array_temporaries_never_extend_guest_register_access() {
+    let lower = |declared: Option<u32>, index| {
+        let mut words = vec![0x0001_0051, 0];
+        if let Some(count) = declared {
+            // The guest temp declaration can precede the SRV declaration.
+            words.extend([0x0200_0068, count]);
+        }
+        #[rustfmt::skip]
+        words.extend([
+            0x0600_00a1, 0x0030_7000, 7, 17, 145, 5,
+            0x0400_0060, 0x0010_1012, 0, 6,
+            0x0400_0067, 0x0010_20f2, 0, 1,
+            0x0a00_00a5, 0x0010_20f2, 0, IMM, 0, 0x0620_7e46, 7, 17, index, 0,
+            0x0100_003e,
+        ]);
+        words[1] = words.len() as u32;
+        lower_linked(
+            &words,
+            0,
+            &mut StageLink {
+                shared: &mut RegisterLink::default(),
+                lookup: &|_, _, _| BindingRange::Root {
+                    visibility: 0,
+                    table_end: Some(145),
+                },
+            },
+        )
+    };
+    let (code, _) = lower(None, 0x0010_100a).unwrap();
+    assert!(code.windows(2).any(|w| w == [0x0200_0068, 3]));
+    assert!(lower(None, X).is_err());
+    assert!(lower(Some(0), 0x0010_100a).is_err());
+    let (code, _) = lower(Some(1), X).unwrap();
+    assert!(code.windows(2).any(|w| w == [0x0200_0068, 4]));
+    assert!(lower(Some(4094), X).is_err());
+}
+
+#[test]
 fn fixed_srv_indices_pack_only_when_the_register_bank_is_full() {
     use crate::shaders::dxbc::ComputeShader;
     for (count, texture) in [(128, false), (129, false), (128, true), (129, true)] {

@@ -464,6 +464,7 @@ fn lower_linked(
     let mut ids = BTreeMap::new();
     let mut body = vec![words[0] - 1, 0];
     let mut cursor = 2;
+    let mut temp_count = None;
     let mut temps = None;
     'packets: while cursor < words.len() {
         let at = offset + 4 * cursor;
@@ -627,19 +628,31 @@ fn lower_linked(
         let scratch =
             3 * u32::from(!registers.buffers.is_empty() || !registers.textures.is_empty());
         let extra = scratch + 3 * u32::from(!registers.samplers.is_empty());
-        if opcode == 104 && extra != 0 {
-            if packet.len() != 2 || packet[1] > 4096 - extra || temps.replace(packet[1]).is_some() {
+        if opcode == 104
+            && (packet.len() != 2 || packet[1] == 0 || temp_count.replace(body.len() + 1).is_some())
+        {
+            return Err(invalid());
+        }
+        if matches!(opcode,CUSTOM_DATA | 91..=106 | 113..=116 | 143..=155 | 159..=160 | 206) {
+            body.extend_from_slice(packet);
+            continue;
+        }
+        if extra != 0 && temps.is_none() {
+            // All resource declarations are now known. Direct input-to-output
+            // shaders can omit DCL_TEMPS. Reserve our scratch while keeping
+            // every guest operand bounded by the original declaration.
+            let count = *temp_count.get_or_insert_with(|| {
+                body.extend([0x0200_0068, 0]);
+                body.len() - 1
+            });
+            if body[count] > 4096 - extra {
                 return Err(ShaderError::unsupported(
                     at,
                     "SM5.1 array scratch registers",
                 ));
             }
-            body.extend([packet[0], packet[1] + extra]);
-            continue;
-        }
-        if matches!(opcode,CUSTOM_DATA | 91..=106 | 113..=116 | 143..=155 | 159..=160 | 206) {
-            body.extend_from_slice(packet);
-            continue;
+            temps = Some(body[count]);
+            body[count] += extra;
         }
         let mut start = body.len();
         let mut texture = None;

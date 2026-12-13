@@ -3457,9 +3457,9 @@ pub fn graphics_large_srv_arrays() -> (Vec<u8>, Vec<u8>) {
         0x0600_00a1, 0x0030_7000, 7, 17, u32::MAX, 5,
         0x0400_0060, 0x0010_1012, 0, 6,
         0x0400_0067, 0x0010_20f2, 0, 1,
-        0x0200_0068, 1,
-        0x0500_0036, 0x0010_0012, 0, 0x0010_100a, 0,
-        0x0b00_00a5, 0x0010_2032, 0, 0x4001, 0, 0x8620_7e46, 0x20001, 7, 272, 0x0010_000a, 0,
+        // No temporary registers. Read directly from t7[v0.x + 272]
+        // into the position output, using SV_VertexID as the selector.
+        0x0b00_00a5, 0x0010_2032, 0, 0x4001, 0, 0x8620_7e46, 0x20001, 7, 272, 0x0010_100a, 0,
         0x0800_0036, 0x0010_20c2, 0, 0x4002, 0, 0, 0x3f00_0000, 0x3f80_0000,
         0x0100_003e,
     ];

@@ -26,6 +26,12 @@ pub(super) enum Value {
         lane: u32,
         float: bool,
     },
+    Vertex {
+        vertex: u32,
+        index: u32,
+        lane: u32,
+        float: bool,
+    },
     Vector {
         status: Option<u32>,
         index: u32,
@@ -118,7 +124,9 @@ impl Value {
     pub fn float(self, at: usize) -> Result<bool> {
         match self {
             Self::Boolean(_) | Self::Predicate(_) => Ok(false),
-            Self::Constant(_, f) | Self::Scalar { float: f, .. } => Ok(f),
+            Self::Constant(_, f)
+            | Self::Scalar { float: f, .. }
+            | Self::Vertex { float: f, .. } => Ok(f),
             _ => Err(invalid(at)),
         }
     }
@@ -128,6 +136,14 @@ impl Value {
             Self::Boolean(_) => self.mask(at)?.source(words, at)?,
             Self::Predicate(index) => words.extend([0x0010_000a, index]),
             Self::Constant(bits, _) => words.extend([0x4001, bits]),
+            Self::Vertex {
+                vertex,
+                index,
+                lane,
+                ..
+            } => {
+                words.extend([0x0020_100a | lane << 4, vertex, index]);
+            }
             Self::Scalar {
                 file, index, lane, ..
             } => {

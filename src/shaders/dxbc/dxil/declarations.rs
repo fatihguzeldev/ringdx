@@ -1,7 +1,8 @@
 use super::{Result, ShaderError, Value, metadata::Metadata};
-use crate::shaders::dxbc::{Input, SystemValue, container::Parts};
+use crate::shaders::dxbc::{GeometryInput, Input, SystemValue, container::Parts};
 
 pub(super) struct Signatures {
+    pub geometry_width: Option<u32>,
     pub threads: u32,
     pub input: Vec<Input>,
     pub output: Vec<Input>,
@@ -55,6 +56,7 @@ pub(super) fn declarations(
         != match stage {
             0 => "ps",
             1 => "vs",
+            2 => "gs",
             _ => "cs",
         }
         || [md.number(major)?, md.number(minor)?] != [6, 0]
@@ -76,13 +78,39 @@ pub(super) fn declarations(
     }
     let input = parts.input_signature()?;
     let output = parts.output_signature()?;
+    let geometry_width = if stage == 2 {
+        let [primitive, vertices, streams, topology, instances] = *md.property(properties, 1)?
+        else {
+            return Err(invalid());
+        };
+        let primitive = md.number(primitive)?;
+        let width = GeometryInput::decode(primitive, 5, at)?.vertices();
+        let topology = md.number(topology)?;
+        if md.number(streams)? != 1 || !matches!(topology, 1 | 3 | 5) {
+            return Err(ShaderError::unsupported(at, "DXIL geometry stream layout"));
+        }
+        words.extend([
+            0x0100_005d | primitive << 11,
+            0x0100_005c | topology << 11,
+            0x0200_005e,
+            md.number(vertices)?,
+            0x0200_00ce,
+            md.number(instances)?,
+        ]);
+        Some(width)
+    } else {
+        None
+    };
     let mut threads = 0;
     if stage == 5 {
         if !input.is_empty() || !output.is_empty() || signature != 0 {
             return Err(invalid());
         }
         words.push(0x0400_009b);
-        let size = md.threads(properties)?;
+        let [x, y, z] = *md.property(properties, 4)? else {
+            return Err(invalid());
+        };
+        let size = [md.number(x)?, md.number(y)?, md.number(z)?];
         threads = size
             .into_iter()
             .try_fold(1u32, u32::checked_mul)
@@ -134,11 +162,16 @@ pub(super) fn declarations(
                     SystemValue::SampleIndex => 10,
                     _ => return Err(ShaderError::unsupported(at, "DXIL system semantic")),
                 };
-                let reg = 0x0010_0002 | file << 12 | (slot.mask as u32) << 4;
-                if system == 0 {
-                    words.extend([code | 3 << 24, reg, slot.location]);
-                } else {
-                    words.extend([(code + 2) | 4 << 24, reg, slot.location, system]);
+                let width = geometry_width.filter(|_| file == 1);
+                let dimensions = 1 + u32::from(width.is_some());
+                let reg = dimensions << 20 | 2 | file << 12 | (slot.mask as u32) << 4;
+                let length = 2 + dimensions + u32::from(system != 0);
+                let opcode = if system == 0 { code } else { code + 2 };
+                words.extend([opcode | length << 24, reg]);
+                words.extend(width);
+                words.push(slot.location);
+                if system != 0 {
+                    words.push(system);
                 }
             }
         }
@@ -225,6 +258,7 @@ pub(super) fn declarations(
         }
     }
     Ok(Signatures {
+        geometry_width,
         typed_buffers,
         input,
         output,

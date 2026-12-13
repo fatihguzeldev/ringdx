@@ -23,7 +23,7 @@ fn decode(chunk: Chunk<'_>) -> Result<(u32, Vec<bitcode::Record>)> {
     {
         return Err(invalid());
     }
-    if !matches!(model >> 16, 0 | 1 | 5) || model & 0xffff != 0x60 || chunk.word(12)? != 0x100 {
+    if !matches!(model >> 16, 0..=2 | 5) || model & 0xffff != 0x60 || chunk.word(12)? != 0x100 {
         return Err(ShaderError::unsupported(
             chunk.offset,
             "DXIL stage or version",
@@ -94,6 +94,18 @@ mod tests {
                 .is_err()
             );
         }
+    }
+
+    #[test]
+    fn geometry_uses_all_three_input_corners_and_emits_a_strip() {
+        use crate::shaders::dxbc::{GeometryInput, GeometryOutput, GeometryShader, registers};
+        let (tokens, _) = registers(fixture!("triangle.gs")).unwrap();
+        let shader = GeometryShader::parse(&tokens).unwrap();
+        assert_eq!(shader.input_primitive(), GeometryInput::Triangle);
+        assert_eq!(shader.output_topology(), GeometryOutput::TriangleStrip);
+        assert_eq!(shader.max_vertices(), 3);
+        assert_eq!(shader.input_read_masks(), &[15, 15]);
+        validate(shader.source());
     }
 
     #[test]

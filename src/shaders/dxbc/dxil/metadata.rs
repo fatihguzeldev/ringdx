@@ -104,16 +104,17 @@ impl<'a> Metadata<'a> {
     pub fn number(&self, id: u64) -> Result<u32> {
         self.value(id)?.number(self.offset)
     }
-    pub fn threads(&self, id: u64) -> Result<[u32; 3]> {
+    pub fn property(&self, id: u64, tag: u32) -> Result<&'a [u64]> {
         let props = self.node(id)?;
+        let mut found = None;
+        if !props.len().is_multiple_of(2) {
+            return Err(invalid(self.offset));
+        }
         for pair in props.chunks_exact(2) {
-            if self.number(pair[0])? == 4 {
-                let [x, y, z] = *self.node(pair[1])? else {
-                    return Err(invalid(self.offset));
-                };
-                return Ok([self.number(x)?, self.number(y)?, self.number(z)?]);
+            if self.number(pair[0])? == tag && found.replace(pair[1]).is_some() {
+                return Err(invalid(self.offset));
             }
         }
-        Err(invalid(self.offset))
+        self.node(found.ok_or_else(|| invalid(self.offset))?)
     }
 }

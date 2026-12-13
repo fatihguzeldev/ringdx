@@ -156,18 +156,27 @@ impl Body {
         let name = values.intrinsic(id, at)?;
         let reads_status = values.needs_feedback();
         let result = match (op, name, args) {
-            (4, "loadInput.f32" | "loadInput.i32", &[id, row, col, Undef])
+            (4, "loadInput.f32" | "loadInput.i32", &[id, row, col, vertex])
                 if row.number(at)? == 0 =>
             {
                 let (index, lane, float) = location(&self.sig.input, id, col, at)?;
                 if name.ends_with("f32") != float {
                     return Err(bad());
                 }
-                Scalar {
-                    file: 1,
-                    index,
-                    lane,
-                    float,
+                match (self.sig.geometry_width, vertex) {
+                    (None, Undef) => Scalar {
+                        file: 1,
+                        index,
+                        lane,
+                        float,
+                    },
+                    (Some(width), Constant(vertex, false)) if vertex < width => Vertex {
+                        vertex,
+                        index,
+                        lane,
+                        float,
+                    },
+                    _ => return Err(bad()),
                 }
             }
             (5, "storeOutput.f32" | "storeOutput.i32", &[id, row, col, value])
@@ -178,6 +187,22 @@ impl Body {
                     return Err(bad());
                 }
                 self.instruction(54, &[0x0010_2002 | (16 << lane), index], &[value])?;
+                return Ok(None);
+            }
+            (97, "emitStream", &[Constant(0, false)])
+            | (98, "cutStream", &[Constant(0, false)])
+            | (99, "emitThenCutStream", &[Constant(0, false)])
+                if self.sig.geometry_width.is_some() =>
+            {
+                self.instruction(
+                    match op {
+                        97 => 19,
+                        98 => 9,
+                        _ => 20,
+                    },
+                    &[],
+                    &[],
+                )?;
                 return Ok(None);
             }
             (57, "createHandle", &[class, id, index, Boolean(flag)]) => Handle {

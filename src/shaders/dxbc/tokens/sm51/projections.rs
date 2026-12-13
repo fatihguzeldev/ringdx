@@ -53,10 +53,11 @@ impl Usage {
         Ok(())
     }
 
-    pub(super) fn widths(&self, dynamic: &Dynamic, link: &StageLink<'_>) -> [u32; 4] {
+    pub(super) fn widths(&self, dynamic: &mut Dynamic, link: &StageLink<'_>) -> [u32; 4] {
         let mut reserved = [0u32; 4];
         let mut tails = [0u32; 4];
         let mut occupied = link.shared.occupied;
+        let mut sampler_arrays = Vec::new();
         for (
             &(file, id),
             &Declaration {
@@ -102,10 +103,45 @@ impl Usage {
                 && dynamic.pack_srv(token, id, low, end)
             {
                 reserved[i] = reserved[i].saturating_add(2);
+            } else if file == File::Sampler
+                && !dynamic.native_samplers.contains(&id)
+                && let BindingRange::Root {
+                    table_end: Some(limit),
+                    ..
+                } = binding
+                && end <= limit
+                && end >= low
+                && (end == u32::MAX
+                    || (SamplerUse::SLOTS as u32..SamplerUse::LINKED_SLOTS as u32)
+                        .contains(&(end - low)))
+            {
+                sampler_arrays.push((
+                    id,
+                    if end == u32::MAX {
+                        None
+                    } else {
+                        Some(end - low + 1)
+                    },
+                ));
             } else if end == u32::MAX {
                 tails[i] += 1;
             } else {
                 reserved[i] = reserved[i].saturating_add(end.saturating_sub(low) + 1);
+            }
+        }
+        // Keep existing full or unbounded SRV banks intact. A packed
+        // sampler consumes one structured SRV and one logical sampler.
+        let srv = File::Srv as usize;
+        let sampler = File::Sampler as usize;
+        for (id, count) in sampler_arrays {
+            if tails[srv] == 0 && reserved[srv] < File::Srv.limit() as u32 {
+                dynamic.packed_samplers.insert(id);
+                reserved[srv] += 1;
+                reserved[sampler] += 1;
+            } else if let Some(count) = count {
+                reserved[sampler] = reserved[sampler].saturating_add(count);
+            } else {
+                tails[sampler] += 1;
             }
         }
         let uav = File::Uav as usize;

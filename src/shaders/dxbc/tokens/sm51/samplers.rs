@@ -1,0 +1,118 @@
+//! Wide sampler tables are state, not control flow. Each selection reads
+//! one compact row before the sample, independently of its texture index.
+use super::*;
+
+#[derive(Clone, Copy)]
+pub(super) struct SamplerArray {
+    pub sampler: u32,
+    pub srv: u32,
+    pub count: u32,
+}
+
+impl Registers {
+    pub(crate) fn sampler_array(&self, slot: u32) -> Option<(u32, u32)> {
+        self.3
+            .iter()
+            .find(|a| a.sampler == slot)
+            .map(|a| (a.srv, a.count))
+    }
+
+    pub(crate) fn sampler_metadata(&self, slot: u32) -> bool {
+        self.3.iter().any(|a| a.srv == slot)
+    }
+}
+
+impl SamplerArray {
+    pub(super) fn declare(self, result: &mut Vec<u32>, sampler: &Range<'_>) {
+        result.extend([0x0400_00a2, 0x0010_7000, self.srv, 36]);
+        sampler.emit(self.sampler, result);
+    }
+
+    pub(super) fn prepare(
+        self,
+        body: &mut Vec<u32>,
+        start: usize,
+        selector: arrays::Selector<'_>,
+    ) -> Result<usize, ShaderError> {
+        let prefix = body.split_off(start);
+        if !matches!(prefix[0] & 2047, 69..=74) || !matches!(selector.operand[0] & 0xfff, 0 | 0xe46)
+        {
+            return Err(ShaderError::invalid(
+                selector.at,
+                "invalid SM5.1 indexed sampler",
+            ));
+        }
+        let temp = selector.temps;
+        let mut op = |code: u32, operands: &[&[u32]]| {
+            let begin = body.len();
+            body.push(code);
+            for words in operands {
+                body.extend_from_slice(words);
+            }
+            body[begin] |= ((body.len() - begin) as u32) << 24;
+        };
+        // Preserve the selector until the final scalar load replaces it.
+        let selected = selector.index(&mut op, temp + 2)?;
+        for (offset, mask) in [(0, 0xf0), (1, 0xf0), (2, 0x10)] {
+            op(
+                167,
+                &[
+                    &[0x0010_0002 | mask, temp + offset],
+                    &selected,
+                    &[0x4001, 16 * offset, 0x0010_7e46, self.srv],
+                ],
+            );
+        }
+        let start = body.len();
+        body.extend(prefix);
+        body.extend([0x0010_6000, self.sampler]);
+        Ok(start)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::shaders::dxbc::{ComputeShader, enable_extended_sampler_source};
+
+    #[test]
+    fn indexed_sampler_state_is_constant_size_even_for_unbounded_ranges() {
+        let mut lengths = Vec::new();
+        for count in [17, 2048, u32::MAX] {
+            let (tokens, slots) = RegisterLink::default()
+                .shader(
+                    include_bytes!("../../../../../tests/support/dxil/sampled_textures.cs.dxil"),
+                    &|file, _, first| BindingRange::Root {
+                        visibility: 0,
+                        table_end: Some(if file == File::Sampler {
+                            first.saturating_add(count - 1)
+                        } else {
+                            1_000_016
+                        }),
+                    },
+                )
+                .unwrap();
+            let shader =
+                ComputeShader::parse_with_bindings(&tokens, slots.binding_model()).unwrap();
+            assert_eq!(shader.samplers().len(), 1);
+            let sampler = shader.samplers()[0];
+            assert!(sampler.indexed && sampler.manual && !sampler.native);
+            assert_eq!(slots.location(File::Sampler, sampler.slot), (3, 6));
+            let (srv, extent) = slots.sampler_array(sampler.slot).unwrap();
+            assert_eq!(extent, count);
+            assert!(slots.sampler_metadata(srv));
+            assert_eq!(shader.sample_pairs().len(), 1);
+            let source = enable_extended_sampler_source(Cow::Borrowed(shader.source()));
+            lengths.push((tokens.len(), source.len()));
+            let module = naga::front::wgsl::parse_str(&source)
+                .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));
+            naga::valid::Validator::new(
+                naga::valid::ValidationFlags::all(),
+                naga::valid::Capabilities::all(),
+            )
+            .validate(&module)
+            .unwrap();
+        }
+        assert!(lengths.iter().all(|len| *len == lengths[0]));
+    }
+}

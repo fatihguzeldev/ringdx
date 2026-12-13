@@ -4,6 +4,8 @@ mod arrays;
 pub(crate) use arrays::BufferArray;
 mod legacy;
 mod projections;
+mod samplers;
+use samplers::SamplerArray;
 mod textures;
 use super::{
     CUSTOM_DATA, MAX_CONSTANT_SLOTS, MAX_INSTRUCTIONS, ShaderError, instruction_length,
@@ -46,7 +48,12 @@ impl File {
 }
 
 #[derive(Default)]
-pub(crate) struct Registers([Vec<Register>; 4], Vec<BufferArray>, Vec<TextureArray>);
+pub(crate) struct Registers(
+    [Vec<Register>; 4],
+    Vec<BufferArray>,
+    Vec<TextureArray>,
+    Vec<SamplerArray>,
+);
 
 #[derive(Default, Clone, Copy)]
 struct Register {
@@ -132,6 +139,7 @@ fn standalone(_: File, _: u32, _: u32) -> BindingRange {
 enum Indexed {
     Buffer(usize),
     Texture(TextureArray),
+    Sampler(SamplerArray),
 }
 
 struct Range<'a> {
@@ -287,6 +295,8 @@ impl RegisterLink {
 struct Dynamic {
     ids: BTreeSet<(File, u32)>,
     native_srvs: BTreeSet<u32>,
+    native_samplers: BTreeSet<u32>,
+    packed_samplers: BTreeSet<u32>,
     widths: [u32; 4],
 }
 
@@ -311,7 +321,7 @@ fn dynamic_ids(words: &[u32], offset: usize, link: &StageLink<'_>) -> Result<Dyn
     {
         return Ok(dynamic);
     }
-    let mut usage = words.contains(&u32::MAX).then(projections::Usage::default);
+    let mut usage = projections::Usage::default();
     let mut cursor = 2;
     while cursor < words.len() {
         let invalid = || ShaderError::invalid(offset + 4 * cursor, "malformed SM5.1 index");
@@ -319,9 +329,7 @@ fn dynamic_ids(words: &[u32], offset: usize, link: &StageLink<'_>) -> Result<Dyn
         let packet = &words[cursor..cursor + length];
         let opcode = packet[0] & 2047;
         if matches!(opcode, 88..=90 | 156..=158 | 161..=162) {
-            if let Some(usage) = &mut usage {
-                usage.declare(packet, offset + 4 * cursor)?;
-            }
+            usage.declare(packet, offset + 4 * cursor)?;
         } else if !matches!(opcode,CUSTOM_DATA | 91..=106 | 113..=116 | 143..=155 | 159..=160 | 206)
         {
             let mut pos = extended_end(packet, 0).ok_or_else(invalid)?;
@@ -336,12 +344,18 @@ fn dynamic_ids(words: &[u32], offset: usize, link: &StageLink<'_>) -> Result<Dyn
                             return Err(invalid());
                         }
                     }
+                    if file == File::Sampler && !matches!(opcode, 69..=74) {
+                        dynamic.native_samplers.insert(id);
+                        if dynamic.native_samplers.len() > file.limit() {
+                            return Err(invalid());
+                        }
+                    }
                     if matches!((packet[pos] >> 25) & 7, 2 | 3) {
                         dynamic.ids.insert((file, id));
                         if dynamic.ids.len() > 256 {
                             return Err(invalid());
                         }
-                    } else if let Some(usage) = &mut usage {
+                    } else {
                         usage.reference(
                             file,
                             id,
@@ -355,9 +369,7 @@ fn dynamic_ids(words: &[u32], offset: usize, link: &StageLink<'_>) -> Result<Dyn
         }
         cursor += length;
     }
-    if let Some(usage) = usage {
-        dynamic.widths = usage.widths(&dynamic, link);
-    }
+    dynamic.widths = usage.widths(&mut dynamic, link);
     Ok(dynamic)
 }
 
@@ -450,6 +462,25 @@ fn lower_linked(
                 })?;
                 let mut high = if high == u32::MAX { end } else { high };
                 let projected = high == u32::MAX;
+                if file == File::Sampler && dynamic.packed_samplers.contains(&id) {
+                    let sampler = registers.0[file as usize].len() as u32;
+                    let srv = registers.0[File::Srv as usize].len() as u32;
+                    if sampler >= 128 || srv as usize >= File::Srv.limit() {
+                        return Err(ShaderError::unsupported(at, "SM5.1 indexed sampler slots"));
+                    }
+                    let count = if projected { u32::MAX } else { high - low + 1 };
+                    let array = SamplerArray {
+                        sampler,
+                        srv,
+                        count,
+                    };
+                    registers.set(file, sampler, low, space);
+                    registers.set(File::Srv, srv, low, space);
+                    registers.3.push(array);
+                    range.array = Some(Indexed::Sampler(array));
+                    ranges.push(range);
+                    continue;
+                }
                 if matches!(binding, BindingRange::Root { .. })
                     && high <= end
                     && high >= low
@@ -530,14 +561,16 @@ fn lower_linked(
             ranges.push(range);
             continue;
         }
-        if opcode == 104 && (!registers.1.is_empty() || !registers.2.is_empty()) {
-            if packet.len() != 2 || packet[1] > 4093 || temps.replace(packet[1]).is_some() {
+        let scratch = 3 * u32::from(!registers.1.is_empty() || !registers.2.is_empty());
+        let extra = scratch + 3 * u32::from(!registers.3.is_empty());
+        if opcode == 104 && extra != 0 {
+            if packet.len() != 2 || packet[1] > 4096 - extra || temps.replace(packet[1]).is_some() {
                 return Err(ShaderError::unsupported(
                     at,
                     "SM5.1 array scratch registers",
                 ));
             }
-            body.extend([packet[0], packet[1] + 3]);
+            body.extend([packet[0], packet[1] + extra]);
             continue;
         }
         if matches!(opcode,CUSTOM_DATA | 91..=106 | 113..=116 | 143..=155 | 159..=160 | 206) {
@@ -583,6 +616,19 @@ fn lower_linked(
                     let access = textures::prepare(&mut body, start, selector)?;
                     start = access.start;
                     texture = Some(access);
+                    pos = end;
+                    continue;
+                }
+                if let Some(Indexed::Sampler(array)) = range.array {
+                    let selector = arrays::Selector {
+                        operand: &packet[pos..end],
+                        low: range.low,
+                        count: array.count,
+                        slot: array.srv,
+                        temps: temps.ok_or_else(invalid)? + scratch,
+                        at,
+                    };
+                    start = array.prepare(&mut body, start, selector)?;
                     pos = end;
                     continue;
                 }
@@ -687,6 +733,7 @@ fn lower_linked(
             match array {
                 Indexed::Buffer(index) => registers.1[index].declare(&mut result, layout),
                 Indexed::Texture(texture) => texture.declare(&mut result, layout),
+                Indexed::Sampler(sampler) => sampler.declare(&mut result, range),
             }
             continue;
         }

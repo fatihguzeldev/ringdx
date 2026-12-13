@@ -132,6 +132,7 @@ struct SamplerTexture {
     texture: u32,
     sampler: u32,
     bound: bool,
+    indexed_format: Option<PixelFormat>,
     color: [u32; 4],
     unorm: u32,
 }
@@ -150,6 +151,7 @@ impl SamplerSettings {
         let mut overflow = false;
         let mut texture_slots = 0u16;
         let mut border_slots = 0u16;
+        let mut indexed_slots = 0u128;
         let mut extended = false;
         let clamped = pairs.clone().fold(0u16, |mask, pair| {
             if bindings
@@ -166,6 +168,14 @@ impl SamplerSettings {
         for sampler in samplers {
             let bit = native_bit(sampler.slot);
             overflow |= bit == 0;
+            if sampler.indexed {
+                // Values live in a GPU buffer. Only the paired texture format
+                // influences generated code, never the current heap contents.
+                indexed_slots |= 1u128 << sampler.slot;
+                texture_slots |= bit;
+                extended = true;
+                continue;
+            }
             let manual = atlas || sampler.manual || clamped & bit != 0;
             let state = bindings
                 .samplers
@@ -250,6 +260,14 @@ impl SamplerSettings {
                         texture: pair.texture_binding(),
                         sampler: SamplerUse::binding_for(pair.stage, pair.sampler_slot),
                         bound: image.is_some(),
+                        indexed_format: if indexed_slots.checked_shr(pair.sampler_slot).unwrap_or(0)
+                            & 1
+                            != 0
+                        {
+                            image.map(Image::format)
+                        } else {
+                            None
+                        },
                         color,
                         unorm: if pair.comparison {
                             view.and_then(comparison_bits).unwrap_or(0)
@@ -260,7 +278,9 @@ impl SamplerSettings {
                 })
                 // Identical to the generated defaults; avoid searching and
                 // rebuilding a large source string for each ordinary pair.
-                .filter(|t| !t.bound || t.unorm != 0 || t.color != [0; 4])
+                .filter(|t| {
+                    !t.bound || t.unorm != 0 || t.indexed_format.is_some() || t.color != [0; 4]
+                })
                 .collect()
         });
         Self {
@@ -375,6 +395,24 @@ impl SamplerSettings {
         }
         for border in self.textures.iter().flat_map(|textures| textures.iter()) {
             let name = format!("dx_sampler_border_{}_{}", border.texture, border.sampler);
+            if let Some(format) = border.indexed_format {
+                let bounds =
+                    format!("const {name}_lo = vec4<f32>(0.0);\nconst {name}_hi = vec4<f32>(1.0);");
+                if let Some(start) = source.find(&bounds) {
+                    let bound = |v| {
+                        let [r, g, b, a] = border::color(format, [v; 4]);
+                        format!("vec4<f32>({r:?}f, {g:?}f, {b:?}f, {a:?}f)")
+                    };
+                    source.to_mut().replace_range(
+                        start..start + bounds.len(),
+                        &format!(
+                            "const {name}_lo = {};\nconst {name}_hi = {};",
+                            bound(f32::MIN),
+                            bound(f32::MAX),
+                        ),
+                    );
+                }
+            }
             let declaration = format!(
                 "const {name} = vec4<f32>(0.0);\nconst {name}_bound = true;\nconst {name}_unorm = 0u;"
             );

@@ -347,9 +347,27 @@ fn emit_sample(
     };
     let offset = offset_argument(texture.dimension, inst.texture_offset);
     let args = format!("dx_tex{binding}, dx_samp{sampler}, uv{index}");
-    let sample_bias = format!("dx_sampler_bias{sampler}");
-    let settings = format!("dx_sampler_settings{sampler}");
+    let indexed = shader.program.indexed_sampler(slot);
     let border = sampler_texture_settings(result, binding, sampler, helpers);
+    let (sample_bias, settings, state) = if indexed {
+        if helpers.insert(format!("{border}_bounds")) {
+            writeln!(
+                result,
+                "{EXTENDED_SAMPLER_SOURCE_OPEN}\nconst {border}_lo = vec4<f32>(0.0);\nconst {border}_hi = vec4<f32>(1.0);\n{EXTENDED_SAMPLER_SOURCE_CLOSE}"
+            ).unwrap();
+        }
+        (
+            "state_bias".to_owned(),
+            "state".to_owned(),
+            ", state: vec4<u32>, state_color: vec4<f32>, state_bias: f32",
+        )
+    } else {
+        (
+            format!("dx_sampler_bias{sampler}"),
+            format!("dx_sampler_settings{sampler}"),
+            "",
+        )
+    };
     let compare_args = if comparison { ", reference: f32" } else { "" };
     let extra = match (inst.operation, quad) {
         (Op::SampleCompare | Op::SampleCompareWithHoistedGradient, true) => {
@@ -393,7 +411,7 @@ fn emit_sample(
         }
         writeln!(
             result,
-            "fn {function}(uv: vec{dims}<f32>{layer}{extra}{compare_args}) -> vec4<f32> {{",
+            "fn {function}(uv: vec{dims}<f32>{layer}{state}{extra}{compare_args}) -> vec4<f32> {{",
             extra = extra.replace("DIM", &dims.to_string())
         )
         .unwrap();
@@ -403,7 +421,7 @@ fn emit_sample(
                 Op::Sample | Op::SampleBias | Op::SampleCompare
             );
         let sample_clamp = inst.min_lod.is_some();
-        if implicit && sample_clamp {
+        if implicit && (sample_clamp || indexed) {
             writeln!(
                 result,
                 "{EXTENDED_SAMPLER_SOURCE_OPEN}
@@ -455,8 +473,13 @@ fn emit_sample(
             } else {
                 "DX_ORDINARY_SAMPLE".to_owned()
             };
+            let color = if indexed {
+                format!("clamp(state_color, {border}_lo, {border}_hi)")
+            } else {
+                border.clone()
+            };
             let options =
-                format!("minimum, vec3<i32>({x}, {y}, {z}), {setting}, {border}, {filter}");
+                format!("minimum, vec3<i32>({x}, {y}, {z}), {setting}, {color}, {filter}");
             let minimum = resource_min_lod(texture);
             let minimum = if inst.min_lod.is_some() {
                 format!("max({minimum}, dx_sample_min_lod)")
@@ -490,7 +513,7 @@ fn emit_sample(
                         extend(value.to_owned())
                     }
                 };
-                let (dx, dy) = match (implicit, sample_clamp) {
+                let (dx, dy) = match (implicit, sample_clamp || indexed) {
                     (true, true) => ("clamp_dx", "clamp_dy"),
                     (true, false) => ("dpdx(uv)", "dpdy(uv)"),
                     (false, _) => ("dx", "dy"),
@@ -511,6 +534,7 @@ fn emit_sample(
                 || texture.addressed_cube
                 || virtualized
                 || sample_clamp
+                || indexed
                 || slot as usize >= SamplerUse::SLOTS
             {
                 let condition = if comparison {
@@ -654,7 +678,25 @@ pub(super) fn evaluate(
         unreachable!()
     };
     let sampler = SamplerUse::binding_for(shader.stage.resources(), slot);
-    let layer = layer(&bits, texture);
+    let mut layer = layer(&bits, texture);
+    if shader.program.indexed_sampler(slot) {
+        // The linker emits three loads immediately before this sample.
+        // Use the current software lane when executing a fragment quad.
+        let temp = |n| {
+            super::register(
+                Register::Temp(shader.program.temporaries as u32 - n),
+                registers,
+            )
+        };
+        write!(
+            layer,
+            ", {}, bitcast<{FLOAT}>({}), bitcast<f32>({}.x)",
+            temp(3),
+            temp(2),
+            temp(1)
+        )
+        .unwrap();
+    }
     let name = sample_name(
         binding,
         sampler,

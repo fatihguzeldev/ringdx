@@ -15,6 +15,7 @@ async fn record_mesh_dispatch(
     JsValue,
 > {
     use ringdx::direct3d11::abi::{Interface, Process};
+    const ARRAY: &[u8] = include_bytes!("../support/dxil/array.ms.dxil");
     const TYPED: &[u8] = include_bytes!("../support/dxil/typed.ms.dxil");
     const BUFFERS: &[u8] = include_bytes!("../support/dxil/buffers.ms.dxil");
     const MESH: &[u8] = include_bytes!("../support/dxil/first_lane.ms.dxil");
@@ -31,7 +32,7 @@ async fn record_mesh_dispatch(
     const PARENT_BUFFERS: &[u8] = include_bytes!("../support/dxil/buffers.as.dxil");
     const BOUNDED: &[u8] = include_bytes!("../support/dxil/payload_bounded.as.dxil");
     const FANOUT: &[u8] = include_bytes!("../support/dxil/fanout.as.dxil");
-    const RESULT_BYTES: u32 = 18432 + 256;
+    const RESULT_BYTES: u32 = 18944 + 256;
     // Count one of two records. With [1,2,1] both groups see x=0.
     // The second dispatch draws on the right only when issued separately.
     let mut arguments = vec![1u32, 1, 2, 1, 2, 1, 1, 0];
@@ -103,7 +104,7 @@ async fn record_mesh_dispatch(
     h.host.memory[160..176].copy_from_slice(bytemuck::cast_slice(&[writer, WRITER.len() as u64]));
     let writer = create!(PipelineState12, 47, 96);
     h.host.memory[160..176].copy_from_slice(bytemuck::cast_slice(&[ps, PIXEL.len() as u64]));
-    let mut variants = [0; 8];
+    let mut variants = [0; 9];
     for (slot, (shader, topology)) in variants.iter_mut().zip([
         (LINE, 2),
         (FULL, 3),
@@ -113,6 +114,7 @@ async fn record_mesh_dispatch(
         (BUFFERS, 3),
         (SAMPLED, 3),
         (TYPED, 3),
+        (ARRAY, 3),
     ]) {
         let address = h.map_shader(shader);
         h.host.memory[136..152]
@@ -120,7 +122,17 @@ async fn record_mesh_dispatch(
         h.host.words(180, &[topology]);
         *slot = create!(PipelineState12, 47, 96);
     }
-    let [line, full, primitive, cull, layers, buffers, sampled, typed] = variants;
+    let [
+        line,
+        full,
+        primitive,
+        cull,
+        layers,
+        buffers,
+        sampled,
+        typed,
+        array_reader,
+    ] = variants;
     let child = h.map_shader(CHILD);
     let amplify = h.map_shader(AMPLIFY);
     h.host.memory[96..104].copy_from_slice(&176u64.to_le_bytes());
@@ -171,7 +183,7 @@ async fn record_mesh_dispatch(
     h.host.memory[328..336].copy_from_slice(&source.to_le_bytes());
     h.host.words(336, &[u32::MAX, 4, 0x40]);
     call!(list, 26, &[1, 320]);
-    h.host.words(704, &[0, 4, 1, 0]);
+    h.host.words(704, &[0, 6, 1, 0]);
     let images = create!(DescriptorHeap12, 14, 704);
     call!(images, 9, &[64]);
     let cpu = h.host.pointer(64).map_err(js)?;
@@ -402,6 +414,29 @@ async fn record_mesh_dispatch(
             .words(360, &[1, 0, 9216 + slice * 512, 0, 28, 8, 1, 1, 256]);
         call!(list, 16, &[352, 0, 0, 0, 400, 448]);
     }
+    // The mesh shader samples the last layer on the left and loads the
+    // first layer on the right. Each supplies one channel to the full row.
+    h.host.words(336, &[u32::MAX, 0x800, 0x40]);
+    call!(list, 26, &[1, 320]);
+    h.host.words(704, &[28, 5, 0x1688, 0, 0, 1, 0, 2, 0, 0]);
+    call!(dev, 18, &[array, 704, cpu + 4 * step]);
+    call!(dev, 20, &[color, 0, rtv]);
+    call!(list, 25, &[array_reader]);
+    call!(list, 32, &[6, gpu + 4 * step]);
+    call!(list, 46, &[1, 144, 1, 0]);
+    h.host
+        .words(192, &[0., 0., 8., 8., 0., 1.].map(f32::to_bits));
+    call!(list, 21, &[1, 192]);
+    call!(list, 22, &[1, 256]);
+    call!(list, 48, &[rtv, 304, 0, 0]);
+    call!(list, 79, &[1, 1, 1]);
+    h.host.memory[328..336].copy_from_slice(&color.to_le_bytes());
+    h.host.words(336, &[u32::MAX, 4, 0x800]);
+    call!(list, 26, &[1, 320]);
+    h.host.memory[400..408].copy_from_slice(&color.to_le_bytes());
+    h.host.words(416, &[0]);
+    h.host.words(360, &[1, 0, 18944, 0, 28, 8, 1, 1, 256]);
+    call!(list, 16, &[352, 0, 0, 0, 400, 448]);
     call!(list, 9, &[]);
     h.host.memory[488..496].copy_from_slice(&list.to_le_bytes());
     Ok((p, h, queue, result))
@@ -443,6 +478,7 @@ async fn verify_mesh_dispatch(renderer: &mut Renderer) -> Result<(), JsValue> {
         (10752, [96, 32, 255, 255], black),
         (11264, [128, 0, 255, 255], black),
         (18432, [64, 0, 255, 255], [64, 0, 255, 255]),
+        (18944, [64, 8, 128, 255], [64, 8, 128, 255]),
         (9216, black, [32, 32, 255, 255]),
         (9728, [128, 0, 0, 255], black),
     ] {

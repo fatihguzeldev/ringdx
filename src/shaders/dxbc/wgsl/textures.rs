@@ -74,7 +74,7 @@ fn resource_min_lod(texture: TextureUse) -> String {
 }
 
 fn indexed_selector(texture: TextureUse, shader: &Shader, registers: Registers) -> Option<String> {
-    (shader.program.indexed_textures & (1u128 << texture.slot) != 0).then(|| {
+    texture.indexed.then(|| {
         // The linker places the selector before the coordinate and result,
         // followed by the optional three sampler state registers.
         let distance = if shader.program.indexed_samplers == 0 {
@@ -87,8 +87,8 @@ fn indexed_selector(texture: TextureUse, shader: &Shader, registers: Registers) 
     })
 }
 
-fn minimum_parameter(texture: TextureUse, shader: &Shader) -> (&'static str, String) {
-    if shader.program.indexed_textures & (1u128 << texture.slot) != 0 {
+fn minimum_parameter(texture: TextureUse) -> (&'static str, String) {
+    if texture.indexed {
         (", row_minimum: f32", "row_minimum".into())
     } else {
         ("", resource_min_lod(texture))
@@ -434,7 +434,7 @@ fn emit_sample(
     let indexed = shader.program.indexed_sampler(slot);
     let border = sampler_texture_settings(result, binding, sampler, helpers, indexed);
     let (sample_bias, settings, state) = sampler_parameters(sampler, indexed);
-    let (minimum_param, minimum) = minimum_parameter(texture, shader);
+    let (minimum_param, minimum) = minimum_parameter(texture);
     let compare_args = if comparison {
         ", reference: f32, mapping: u32"
     } else {

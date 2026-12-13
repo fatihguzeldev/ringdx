@@ -4414,6 +4414,7 @@ impl Program {
                         component,
                         samples,
                         dimensions: read_dimensions[slot],
+                        indexed: program.indexed_textures & (1u128 << slot) != 0,
                         feedback_uavs: feedback_uavs[slot],
                         array_samples: false,
                         addressed_cube: addressed_cubes[slot],

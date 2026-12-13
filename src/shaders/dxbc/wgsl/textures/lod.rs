@@ -33,8 +33,7 @@ pub(super) fn emit(
     }
     let (bias, settings, state) = super::sampler_parameters(sampler, indexed);
     let metadata = sampler_texture_settings(result, texture, sampler, helpers, false);
-    let (minimum_param, minimum) =
-        minimum_parameter(sampled_texture(&inst.sources, shader), shader);
+    let (minimum_param, minimum) = minimum_parameter(sampled_texture(&inst.sources, shader));
     let dims = if matches!(dimension, D3 | Cube | CubeArray) {
         3
     } else {

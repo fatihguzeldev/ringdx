@@ -153,7 +153,7 @@ pub(super) fn emit(
     } else {
         format!("vec4<{scalar}>({scalar}(channel - 4u))")
     };
-    let (minimum_param, minimum) = minimum_parameter(texture, shader);
+    let (minimum_param, minimum) = minimum_parameter(texture);
     let fallback_alpha = fallback_alpha(texture);
     atlas::texture_variants(result, binding, |output, virtualized| {
         let helper = if virtualized {

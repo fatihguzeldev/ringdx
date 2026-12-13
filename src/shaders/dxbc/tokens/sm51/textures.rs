@@ -378,6 +378,7 @@ mod tests {
                     .unwrap();
             let pipeline = Pipeline::link(&vertex, &pixel).unwrap();
             assert_eq!(pipeline.textures().len(), 1);
+            assert!(pipeline.textures()[0].indexed);
             assert!(pipeline.samplers()[0].indexed);
             assert!(pipeline.sample_pairs()[0].gather);
             let source = enable_extended_sampler_source(Cow::Borrowed(pipeline.source()));

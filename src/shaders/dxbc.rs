@@ -932,6 +932,8 @@ pub struct TextureUse {
     pub component: TextureComponent,
     pub samples: u32,
     pub(crate) dimensions: bool,
+    /// This array holds layers selected from independent descriptor views.
+    pub(crate) indexed: bool,
     pub(crate) array_samples: bool,
     pub(crate) addressed_cube: bool,
     pub(crate) mapped_components: bool,

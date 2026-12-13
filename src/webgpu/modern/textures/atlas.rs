@@ -1049,6 +1049,7 @@ impl Renderer {
             component: TextureComponent::Float,
             samples: 1,
             dimensions: true,
+            indexed: false,
             array_samples: false,
             addressed_cube: false,
             mapped_components: false,

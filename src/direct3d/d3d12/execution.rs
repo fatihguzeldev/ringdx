@@ -191,7 +191,9 @@ impl Command {
             Self::Query(operation) => operation.validate(renderer, states, pending),
             Self::Indirect(cmd) => {
                 cmd.validate(states)?;
-                if pending.open != 0 && cmd.counted().is_some_and(|span| span.records > 1) {
+                if cmd.operation == IndirectOperation::DispatchMesh {
+                    pending.validate_mesh(renderer)?;
+                } else if pending.open != 0 && cmd.counted().is_some_and(|span| span.records > 1) {
                     return Err(Error::UNSUPPORTED);
                 }
                 match cmd.operation {
@@ -224,6 +226,7 @@ impl Command {
                     .validate(states, args.indexed, args.is_empty(), &bindings.queries)
             }
             Self::DispatchMesh(groups) => {
+                pending.validate_mesh(renderer)?;
                 bindings
                     .graphics
                     .validate_mesh(states, *groups, &bindings.queries)

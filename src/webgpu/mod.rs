@@ -1268,6 +1268,10 @@ impl Render for Renderer {
         self.read_stream_output_statistics(scope)
     }
 
+    fn supports_mesh_statistics(&self) -> bool {
+        self.supports_pipeline_statistics() && self.supports_counted_draws_without_uavs()
+    }
+
     fn resolve_mesh_statistics(
         &mut self,
         primary: &crate::graphics::modern::BufferMemory,

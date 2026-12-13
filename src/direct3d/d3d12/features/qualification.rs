@@ -15,6 +15,7 @@ pub(in crate::direct3d::d3d12) struct Capabilities {
     pub depth_views: bool,
     pub color_positions: bool,
     pub pixel_waves: bool,
+    pub mesh_statistics: bool,
     formats: [TextureSupport; TEXTURE_FORMATS.len()],
     tiled: [bool; TEXTURE_FORMATS.len()],
 }
@@ -127,6 +128,7 @@ impl Capabilities {
             depth_views,
             color_positions: renderer.supports_color_sample_positions(),
             pixel_waves: renderer.supports_pixel_waves(),
+            mesh_statistics: renderer.supports_mesh_statistics(),
             qualification: Qualification::default(),
         };
         let modern = renderer.supports_modern_draw();

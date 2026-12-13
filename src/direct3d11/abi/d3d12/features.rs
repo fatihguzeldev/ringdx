@@ -141,6 +141,10 @@ pub(super) fn check(h: &mut impl Host, device: &api::Device, args: Arguments<'_>
             let ok = matches!(input, 0 | 2 | 3) && matches!(priority, 0 | 100);
             write(data, 2, ok.into());
         }
+        37 => {
+            data.fill(0);
+            write(data, 0, device.supports_mesh_statistics().into());
+        }
         50 => write(data, 0, device.qualification().predication.into()),
         51 => {
             let dimension = memory::at_u32(data, 4);

@@ -1175,6 +1175,9 @@ pub trait Renderer {
     fn supports_d3d11_1_unordered_access(&self) -> bool {
         false
     }
+    fn supports_mesh_statistics(&self) -> bool {
+        false
+    }
     /// Project the internal mesh producer and raster counters onto a guest query.
     fn resolve_mesh_statistics(
         &mut self,

@@ -224,6 +224,16 @@ impl CommandList {
 pub(super) struct Pending {
     writes: BTreeMap<Key, QueryType>,
     pub open: usize,
+    pipeline: usize,
+}
+
+impl Pending {
+    pub(super) fn validate_mesh(&self, renderer: &impl Renderer) -> Result<()> {
+        if self.pipeline != 0 && !renderer.supports_mesh_statistics() {
+            return Err(Error::UNSUPPORTED);
+        }
+        Ok(())
+    }
 }
 
 impl Operation {
@@ -253,6 +263,12 @@ impl Operation {
                     return Err(Error::UNSUPPORTED);
                 }
                 pending.open += 1;
+                if matches!(
+                    kind,
+                    QueryType::PipelineStatistics | QueryType::PipelineStatistics1
+                ) {
+                    pending.pipeline += 1;
+                }
             }
             Self::End(heap, kind, index) => {
                 if *kind == QueryType::Timestamp {
@@ -260,7 +276,13 @@ impl Operation {
                         return Err(Error::UNSUPPORTED);
                     }
                 } else {
-                    pending.open -= 1
+                    pending.open -= 1;
+                    if matches!(
+                        kind,
+                        QueryType::PipelineStatistics | QueryType::PipelineStatistics1
+                    ) {
+                        pending.pipeline -= 1;
+                    }
                 }
                 pending.writes.insert(heap.key(*index), *kind);
             }

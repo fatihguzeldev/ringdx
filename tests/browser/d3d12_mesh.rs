@@ -93,6 +93,10 @@ async fn verify_mesh_dispatch(renderer: &mut Renderer) -> Result<(), JsValue> {
     let queue = create!(CommandQueue12, 8, 128);
     h.host.words(128, &[0, 2, 0]);
     let visibility = create!(QueryHeap12, 39, 128);
+    call!(dev, 13, &[37, 128, 24]);
+    if h.host.memory[128..152] != bytemuck::cast_slice::<u32, u8>(&[1, 0, 0, 0, 0, 0])[..] {
+        return Err(js("Mesh pipeline statistics support flags"));
+    }
     h.host.words(128, &[7, 2, 0]);
     let extended = create!(QueryHeap12, 39, 128);
     h.host.words(128, &[2, 1, 0]);
@@ -159,7 +163,12 @@ async fn verify_mesh_dispatch(renderer: &mut Renderer) -> Result<(), JsValue> {
             call!(list, 52, &[visibility, 0, 1]);
         }
         match offset {
-            3584 => call!(list, 59, &[signature, 2, args, 4, args, 0]),
+            3584 => {
+                call!(list, 52, &[extended, 10, 0]);
+                call!(list, 59, &[signature, 2, args, 4, args, 0]);
+                call!(list, 53, &[extended, 10, 0]);
+                call!(list, 54, &[extended, 10, 0, 1, result, 360])
+            }
             4096 => call!(list, 59, &[signature, 1, args, 16, 0, 0]),
             _ => call!(list, 79, &[groups, 1, 1]),
         };
@@ -197,6 +206,10 @@ async fn verify_mesh_dispatch(renderer: &mut Renderer) -> Result<(), JsValue> {
             word(32),
             word(40)
         )));
+    }
+    let indirect: [u64; 14] = std::array::from_fn(|i| word(360 + i * 8));
+    if indirect[8..] != [0, 0, 0, 0, 6, 2] {
+        return Err(js(format!("Counted indirect mesh query {indirect:?}")));
     }
     let stats: [u64; 14] = std::array::from_fn(|i| word(48 + i * 8));
     if stats[..5] != [0; 5]

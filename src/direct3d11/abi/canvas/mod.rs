@@ -62,6 +62,10 @@ pub(super) enum Canvas {
         factory: Rc<Canvas>,
         device: d2::Device,
     },
+    Realization {
+        factory: Rc<Canvas>,
+        realization: d2::GeometryRealization,
+    },
     Target(Box<RefCell<drawing::Target>>),
     Layer {
         factory: Rc<Canvas>,
@@ -165,8 +169,9 @@ impl Canvas {
             Self::Format(..) => I::WriteTextFormat1,
             Self::Layout(..) => I::WriteTextLayout2,
             Self::Typography(_) => I::WriteTypography,
-            Self::DrawingDevice { .. } => I::D2dDevice,
-            Self::Target(_) => I::D2dDeviceContext,
+            Self::DrawingDevice { .. } => I::D2dDevice1,
+            Self::Realization { .. } => I::D2dGeometryRealization,
+            Self::Target(_) => I::D2dDeviceContext1,
             Self::Layer { .. } => I::D2dLayer,
             Self::Commands { .. } => I::D2dCommandList,
             Self::Color { .. } => I::D2dColorContext,
@@ -186,7 +191,7 @@ impl Canvas {
             Self::Geometry { shape, .. } => shape.interface(),
             Self::Stroke { .. } => I::D2dStrokeStyle1,
             Self::Sink(_) => I::D2dGeometrySink,
-            Self::Drawing(_) => I::D2dFactory1,
+            Self::Drawing(_) => I::D2dFactory2,
             Self::Layers(_) => I::WriteColorGlyphRunEnumerator1,
             Self::Writing(..) => I::WriteFactory5,
             Self::Downloads(_) => I::WriteFontDownloadQueue,
@@ -223,7 +228,7 @@ fn words<const N: usize>(host: &impl Host, address: u64) -> Result<[u32; N]> {
     Ok(std::array::from_fn(|i| memory::at_u32(&bytes, i * 4)))
 }
 
-fn floats<const N: usize>(host: &impl Host, address: u64) -> Result<[f32; N]> {
+pub(super) fn floats<const N: usize>(host: &impl Host, address: u64) -> Result<[f32; N]> {
     Ok(words(host, address)?.map(f32::from_bits))
 }
 fn point(bits: u64) -> [f32; 2] {
@@ -286,7 +291,7 @@ impl Process {
         let primary = if writing {
             I::WriteFactory5
         } else {
-            I::D2dFactory1
+            I::D2dFactory2
         };
         let Some(requested) = requested.filter(|iid| primary.derives(*iid)) else {
             self.output_optional(host, out, None, I::Unknown)?;
@@ -371,7 +376,7 @@ impl Process {
                     )
                 }
                 25 | 26 => self.effect_registry(host, &value, slot, args),
-                17 => self.drawing_device(host, renderer, &value, args[0], None, args[1]),
+                17 | 27 => self.drawing_device(host, renderer, &value, args[0], None, args[1]),
                 _ => Err(NOT_IMPLEMENTED),
             },
             Canvas::Downloads(q) => q.call(host, id, slot, args),
@@ -481,6 +486,7 @@ impl Process {
             | Canvas::Output { .. }
             | Canvas::Color { .. } => self.effect_call(host, &value, slot, args),
             Canvas::DrawingDevice { .. }
+            | Canvas::Realization { .. }
             | Canvas::Target(_)
             | Canvas::Layer { .. }
             | Canvas::Commands { .. }

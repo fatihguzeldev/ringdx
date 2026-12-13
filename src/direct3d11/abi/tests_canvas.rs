@@ -2367,3 +2367,92 @@ fn factory5_memory_loader_retains_owner_across_file_stream_and_registration_life
 
 #[path = "tests_canvas_downloads.rs"]
 pub(super) mod downloads;
+
+#[test]
+fn device_context1_reuses_realizations_after_releasing_geometry_and_frozen_inputs() {
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let (mut h, mut p, mut gpu, ctx, bitmap) = drawable(width);
+        let out = h.base + 64;
+        macro_rules! call {
+            ($o:expr,$s:expr,$a:expr) => {
+                ready(p.invoke(&mut h, &mut gpu, $o, $s, $a))
+            };
+        }
+        macro_rules! object {
+            ($o:expr,$s:expr,$a:expr) => {{
+                call!($o, $s, $a).unwrap();
+                memory::pointer(&h, out).unwrap()
+            }};
+        }
+        let device = object!(ctx, 73, &[out]);
+        let factory = object!(ctx, 3, &[out]);
+        for (addr, revision) in [
+            (ctx, Interface::D2dDeviceContext1),
+            (device, Interface::D2dDevice1),
+            (factory, Interface::D2dFactory2),
+        ] {
+            let iid = h.store(144, &revision.iid());
+            let view = object!(addr, 0, &[iid, out]);
+            assert_eq!(h.interface(view).unwrap().id, h.interface(addr).unwrap().id);
+            call!(view, 2, &[]).unwrap();
+        }
+        assert_eq!(call!(device, 9, &[]), Ok(0));
+        call!(device, 10, &[1]).unwrap();
+        assert_eq!(call!(device, 9, &[]), Ok(1));
+        let other = object!(device, 11, &[0, out]);
+        let rect = h.store(224, [2f32, 2., 7., 8.].map(f32::to_le_bytes).as_flattened());
+        let geometry = object!(factory, 5, &[rect, out]);
+        let tolerance = u64::from(0.25f32.to_bits());
+        assert_eq!(
+            call!(ctx, 92, &[geometry, 0, out]),
+            Err(Error::INVALID_ARGUMENT)
+        );
+        let create = frame(&mut h, 512, &[ctx, geometry, tolerance, out], Some(2));
+        let result = ready(p.invoke_frame(&mut h, &mut gpu, 92, create)).unwrap();
+        assert_eq!(result.value, ReturnValue::HResult(0));
+        let fill = memory::pointer(&h, out).unwrap();
+        let stroke = object!(
+            other,
+            93,
+            &[geometry, tolerance, 2f32.to_bits().into(), 0, out]
+        );
+        call!(geometry, 2, &[]).unwrap();
+        let original = object!(stroke, 3, &[out]);
+        assert_eq!(
+            h.interface(original).unwrap().id,
+            h.interface(factory).unwrap().id
+        );
+        let color = h.store(248, [1f32, 0., 0., 1.].map(f32::to_le_bytes).as_flattened());
+        let brush = object!(ctx, 8, &[color, 0, out]);
+        call!(ctx, 74, &[bitmap]).unwrap();
+        call!(ctx, 48, &[]).unwrap();
+        for shape in [fill, stroke] {
+            call!(ctx, 94, &[shape, brush]).unwrap();
+            call!(shape, 2, &[]).unwrap();
+        }
+        call!(brush, 2, &[]).unwrap();
+        call!(ctx, 49, &[0, 0]).unwrap();
+        assert_eq!(gpu.0.len(), 2);
+        assert_eq!(gpu.0[0].bounds, [2., 2., 7., 8.]);
+        assert_eq!(gpu.0[1].bounds, [1., 1., 8., 9.]);
+        let matrix = h.store(
+            224,
+            [0f32, -4., 3., 0., 99., 5.]
+                .map(f32::to_le_bytes)
+                .as_flattened(),
+        );
+        let compute = frame(&mut h, 512, &[matrix], None);
+        let result = ready(p.invoke_export(
+            &mut h,
+            &mut gpu,
+            Export::D2D1ComputeMaximumScaleFactor,
+            compute,
+        ))
+        .unwrap();
+        assert_eq!(result.value, ReturnValue::Float(4.));
+        assert_eq!(
+            result.x86_stack_argument_bytes,
+            if width == PointerWidth::Bits32 { 4 } else { 0 }
+        );
+    }
+}

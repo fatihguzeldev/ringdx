@@ -311,6 +311,7 @@ impl DesktopAcquireReply {
 #[derive(Clone, Copy, Debug)]
 pub enum Export {
     D2D1CreateFactory,
+    D2D1ComputeMaximumScaleFactor,
     D2D1CreateDevice,
     D2D1CreateDeviceContext,
     DWriteCreateFactory,
@@ -752,6 +753,7 @@ impl Process {
         frame: Frame,
     ) -> Result<Completion> {
         let count = match export {
+            Export::D2D1ComputeMaximumScaleFactor => 1,
             Export::D2D1CreateFactory => 4,
             Export::D2D1CreateDevice
             | Export::D2D1CreateDeviceContext
@@ -772,9 +774,20 @@ impl Process {
             | Export::CreateDxgiFactory1 => 2,
             Export::CreateDxgiFactory2 | Export::DxgiGetDebugInterface1 => 3,
         };
-        let signature = Signature::new(count, ReturnKind::HResult);
+        let signature = Signature::new(
+            count,
+            if matches!(export, Export::D2D1ComputeMaximumScaleFactor) {
+                ReturnKind::Float
+            } else {
+                ReturnKind::HResult
+            },
+        );
         let words = frame.args(host, signature, None)?;
         let result = match export {
+            Export::D2D1ComputeMaximumScaleFactor => {
+                let matrix = crate::direct2d::Matrix(super::canvas::floats(host, words[0])?);
+                Ok(matrix.maximum_scale_factor().to_bits().into())
+            }
             Export::D2D1CreateDevice | Export::D2D1CreateDeviceContext => {
                 self.d2d_device(host, renderer, export, words[0], words[1], words[2])
             }

@@ -115,6 +115,7 @@ impl Canvas {
         match self {
             Self::DrawingDevice { factory, .. }
             | Self::Layer { factory, .. }
+            | Self::Realization { factory, .. }
             | Self::Commands { factory, .. }
             | Self::Bitmap { factory, .. }
             | Self::Stops { factory, .. }
@@ -307,7 +308,7 @@ impl Process {
                 }
                 Ok(0)
             }
-            Canvas::DrawingDevice { .. } if slot == 4 => {
+            Canvas::DrawingDevice { .. } if matches!(slot, 4 | 11) => {
                 if a.u32(0) > 1 {
                     return Err(Error::INVALID_ARGUMENT);
                 }
@@ -328,6 +329,17 @@ impl Process {
                 7 => Ok(device.maximum_texture_memory()),
                 8 => {
                     device.clear_effect_cache();
+                    Ok(0)
+                }
+                9 => Ok(u64::from(
+                    device.rendering_priority() == d2::RenderingPriority::Low,
+                )),
+                10 => {
+                    device.set_rendering_priority(match a.u32(0) {
+                        0 => d2::RenderingPriority::Normal,
+                        1 => d2::RenderingPriority::Low,
+                        _ => return Err(Error::INVALID_ARGUMENT),
+                    });
                     Ok(0)
                 }
                 _ => Err(NOT_IMPLEMENTED),
@@ -879,6 +891,38 @@ impl Process {
                         list: Rc::new(ctx.device().create_command_list()),
                     },
                 );
+            }
+            92 | 93 => {
+                let out = if slot == 92 { a[2] } else { a[4] };
+                memory::validate_output(host, out, memory::pointer_bytes(host))?;
+                let geometry = self.geometry(host, a[0])?;
+                let realization = if slot == 92 {
+                    ctx.device()
+                        .create_filled_geometry_realization(&geometry, f(1))?
+                } else {
+                    let style = self.stroke_style(host, a[3])?;
+                    ctx.device().create_stroked_geometry_realization(
+                        &geometry,
+                        f(1),
+                        f(2),
+                        style.as_ref(),
+                    )?
+                };
+                return self.canvas_output(
+                    host,
+                    out,
+                    Canvas::Realization {
+                        factory: target.device.factory()?.clone(),
+                        realization,
+                    },
+                );
+            }
+            94 => {
+                let object = self.canvas_value(host, a[0], I::D2dGeometryRealization)?;
+                let Canvas::Realization { realization, .. } = object.as_ref() else {
+                    return Err(NO_INTERFACE);
+                };
+                ctx.draw_geometry_realization(realization, &self.brush(host, a[1])?);
             }
             68 => return Ok(format(a.u32(0)).is_ok().into()),
             69 => return Ok(matches!(a.u32(0), 1 | 4).into()),

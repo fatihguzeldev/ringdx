@@ -173,6 +173,18 @@ impl Interface {
             Self::D2dGeometrySink => {
                 const { &[v(2).with_wide_argument(1), v(2), v(2), v(3), v(2)] }
             }
+            Self::D2dFactory2 => const { &[h(3)] },
+            Self::D2dGeometryRealization => const { &[] },
+            Self::D2dDevice1 => const { &[u(1), v(2), h(3)] },
+            Self::D2dDeviceContext1 => {
+                const {
+                    &[
+                        with_float(h(4), 2),
+                        with_float(with_float(h(6), 2), 3),
+                        v(3),
+                    ]
+                }
+            }
             Self::D2dDevice => {
                 const {
                     &[

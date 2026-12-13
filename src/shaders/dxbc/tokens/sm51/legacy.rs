@@ -63,7 +63,7 @@ pub(super) fn remap<'a>(
     let mut slots = [None; UAV_SLOTS];
     let mut changed = false;
     declarations(chunk, |slot| {
-        let visibility = (link.lookup)(File::Uav, 0, slot).visibility;
+        let visibility = (link.lookup)(File::Uav, 0, slot).visibility();
         let mapped = link.shared.uav(slot, 0, visibility, true, chunk.offset)?;
         slots[slot as usize] = Some(mapped);
         changed |= mapped != slot;
@@ -132,7 +132,7 @@ fn legacy_slot_is_fixed_for_typed_draws_and_stage_local_for_guest_roots() {
     link.shader(&old, &standalone).unwrap();
     link.shader(&new, &standalone).unwrap();
     let (rewritten, slots) = link
-        .shader(&old, &|_, _, _| BindingRange {
+        .shader(&old, &|_, _, _| BindingRange::Root {
             visibility: 5,
             table_end: None,
         })

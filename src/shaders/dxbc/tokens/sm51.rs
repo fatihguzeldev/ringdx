@@ -69,10 +69,29 @@ pub(crate) struct RegisterLink {
     fixed_legacy: bool,
 }
 
-pub(crate) struct BindingRange {
-    pub visibility: u32,
-    /// Last register addressable through the same descriptor table.
-    pub table_end: Option<u32>,
+pub(crate) enum BindingRange {
+    Unlinked,
+    Root {
+        visibility: u32,
+        /// Last register addressable through the same descriptor table.
+        table_end: Option<u32>,
+    },
+}
+
+impl BindingRange {
+    fn visibility(&self) -> u32 {
+        match self {
+            Self::Unlinked => 0,
+            Self::Root { visibility, .. } => *visibility,
+        }
+    }
+
+    fn table_end(&self) -> Option<u32> {
+        match self {
+            Self::Unlinked => Some(u32::MAX),
+            Self::Root { table_end, .. } => *table_end,
+        }
+    }
 }
 
 type Lookup<'a> = dyn Fn(File, u32, u32) -> BindingRange + 'a;
@@ -83,10 +102,7 @@ struct StageLink<'a> {
 }
 
 fn standalone(_: File, _: u32, _: u32) -> BindingRange {
-    BindingRange {
-        visibility: 0,
-        table_end: Some(u32::MAX),
-    }
+    BindingRange::Unlinked
 }
 
 struct Range<'a> {
@@ -130,7 +146,7 @@ impl Range<'_> {
         }
         let slots = &mut registers.0[self.file as usize];
         let slot = if self.file == File::Uav {
-            let visibility = (link.lookup)(self.file, self.space, index).visibility;
+            let visibility = (link.lookup)(self.file, self.space, index).visibility();
             link.shared.uav(index, self.space, visibility, false, at)?
         } else {
             slots.len() as u32
@@ -352,7 +368,7 @@ fn lower_linked(
                 used: BTreeMap::new(),
             };
             if dynamic.contains(&(file, id)) {
-                let end = (link.lookup)(file, space, low).table_end.ok_or_else(|| {
+                let end = (link.lookup)(file, space, low).table_end().ok_or_else(|| {
                     ShaderError::invalid(at, "SM5.1 dynamic array requires one descriptor table")
                 })?;
                 let high = if high == u32::MAX { end } else { high };
@@ -512,7 +528,7 @@ mod tests {
         let mut shared = RegisterLink::default();
         for (visibility, first) in [(1, 0), (5, 2), (1, 0), (0, 4), (0, 4)] {
             let (normalized, slots) = shared
-                .shader(&bytes, &|_, _, low| BindingRange {
+                .shader(&bytes, &|_, _, low| BindingRange::Root {
                     visibility,
                     table_end: Some(low + 1),
                 })
@@ -533,7 +549,7 @@ mod tests {
         for table_end in [None, Some(21)] {
             assert!(
                 shared
-                    .shader(&bytes, &|_, _, _| BindingRange {
+                    .shader(&bytes, &|_, _, _| BindingRange::Root {
                         visibility: 0,
                         table_end
                     })

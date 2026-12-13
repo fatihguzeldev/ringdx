@@ -117,7 +117,7 @@ impl Signature {
     ) -> Result<(Cow<'a, [u8]>, Registers)> {
         Ok(link.shader(code, &|file, space, register| {
             let region = self.region(stage, file, space, register).map(|(_, r)| r);
-            dxbc::BindingRange {
+            dxbc::BindingRange::Root {
                 visibility: region.map_or(0, |r| r.visibility),
                 table_end: region.and_then(|r| {
                     let parameter = self.parameters.get(r.index)?;

@@ -150,10 +150,7 @@ impl Device {
             shaders.hull,
             shaders.domain,
         ])?;
-        let range = |_, _, _| dxbc::BindingRange {
-            visibility: 0,
-            table_end: Some(u32::MAX),
-        };
+        let range = |_, _, _| dxbc::BindingRange::Unlinked;
         let (vertex, _) = link.shader(shaders.vertex, &range)?;
         let (pixel, _) = link.shader(shaders.pixel, &range)?;
         let (geometry, _) = link.shader(shaders.geometry, &range)?;

@@ -13,7 +13,7 @@ struct Checkout {
 async fn record_typeless_checkout(renderer: &mut Renderer) -> Result<Checkout, JsValue> {
     use ringdx::direct3d11::abi::{Interface, Process};
     let vertices = [[-1f32, -1., 0., 1.], [-1., 3., 0., 1.], [3., -1., 0., 1.]];
-    let mut h = mapped_guest::Guest::new(bytemuck::cast_slice(&vertices), 2048);
+    let mut h = mapped_guest::Guest::new(bytemuck::cast_slice(&vertices), 3584);
     let mut p = Process::new(Factory::new(vec![AdapterDesc::new(1113)]).map_err(js)?);
     p.bind_d3d12_device(&mut h, renderer, 0, 64).map_err(js)?;
     let dev = h.host.pointer(64).map_err(js)?;
@@ -53,7 +53,7 @@ async fn record_typeless_checkout(renderer: &mut Renderer) -> Result<Checkout, J
     let list = create!(GraphicsCommandList12_4, 12, 0, 0, alloc, 0);
     h.host.words(160, &[3, 0, 0, 0, 0]);
     h.host
-        .words(192, &[1, 0, 0, 0, 2048, 0, 1, 0x10001, 0, 1, 0, 1, 0, 0]);
+        .words(192, &[1, 0, 0, 0, 3584, 0, 1, 0x10001, 0, 1, 0, 1, 0, 0]);
     let readback = create!(Resource12, 27, 160, 0, 192, 0x400, 0);
     macro_rules! heap {
         ($kind:expr,$count:expr,$visible:expr) => {{
@@ -205,6 +205,23 @@ async fn record_typeless_checkout(renderer: &mut Renderer) -> Result<Checkout, J
     call!(list, 68, &[1, 656, 0, 0]);
     call!(list, 12, &[3, 1, 0, 0]);
     call!(list, 69, &[]);
+    // Each pass resolves the same samples while the source stays in RT.
+    // PreserveResolveSource also leaves them available to the DXIL loads.
+    h.host.words(664, &[1, 0, 0, 0, 0, 0, 2]);
+    h.host.memory[696..704].copy_from_slice(&msaa.to_le_bytes());
+    h.host.memory[704..712].copy_from_slice(&copied.to_le_bytes());
+    h.host.words(752, &[0, 0, 0, 0, 0, 0, 2, 1]);
+    h.host.memory[344..352].copy_from_slice(&copied.to_le_bytes());
+    for mode in 1..=3 {
+        h.host.words(712, &[1, 0, 752, 0, 29, mode, 1]);
+        call!(list, 68, &[1, 656, 0, 0]);
+        call!(list, 69, &[]);
+        transition!(0x1000, 0x800);
+        h.host.words(448, &[1536 + 512 * mode]);
+        call!(list, 16, &[432, 0, 0, 0, 480, 0]);
+        transition!(0x800, 0x1000);
+    }
+    h.host.memory[344..352].copy_from_slice(&msaa.to_le_bytes());
     transition!(4, 0x2000);
     call!(list, 19, &[copied, 0, msaa, 0, 29]);
     h.host.words(384, &[0, 0, 1, 1]);
@@ -340,6 +357,11 @@ async fn verify_typeless_checkout(renderer: &mut Renderer) -> Result<(), JsValue
     }
     check_sample_pixel(&h.bytes(), 1536, [188, 188, 188, 255])?;
     check_sample_pixel(&h.bytes(), 1540, [128, 128, 128, 255])?;
+    for (offset, value) in [(2048, 0), (2560, 255), (3072, 188)] {
+        for x in [0, 4] {
+            check_sample_pixel(&h.bytes(), offset + x, [value, value, value, 255])?;
+        }
+    }
     p.invoke(&mut h, renderer, readback, 9, &[0, 0])
         .await
         .map_err(stage("typeless unmap"))?;

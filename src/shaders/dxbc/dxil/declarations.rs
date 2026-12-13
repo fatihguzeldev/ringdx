@@ -38,6 +38,27 @@ pub(super) struct Signatures {
     pub typed_buffers: std::collections::BTreeMap<(u32, u32), bool>,
 }
 
+// Coherence and ordering belong to the declaration, not to the handle.
+// Pass both through the common UAV linker for every storage shape.
+pub(super) fn uav(
+    md: &Metadata<'_>,
+    kind: u32,
+    extra: &[u64],
+    pixel: bool,
+    at: usize,
+) -> Result<(u32, u64)> {
+    let [coherent, counter, ordered, layout] = *extra else {
+        return Err(ShaderError::invalid(at, "DXIL UAV declaration"));
+    };
+    let coherent = md.number(coherent)?;
+    let counter = md.number(counter)?;
+    let ordered = md.number(ordered)?;
+    if coherent > 1 || counter > u32::from(kind == 12) || ordered > u32::from(pixel) {
+        return Err(ShaderError::unsupported(at, "DXIL UAV flags"));
+    }
+    Ok((coherent << 16 | ordered << 17 | counter << 23, layout))
+}
+
 impl Signatures {
     // DXIL resource kinds and DXBC dimension tokens use different numbering.
     // Preserve the declared shape by class and ID before relocating registers.
@@ -51,16 +72,11 @@ impl Signatures {
     ) -> Result<(u32, u32)> {
         use TextureDimension::*;
         let class = key.0;
-        let (samples, layout) = match (class, extra) {
-            (0, [samples, layout]) => (md.number(*samples)?, *layout),
-            (1, [coherent, counter, rov, layout])
-                if [
-                    md.number(*coherent)?,
-                    md.number(*counter)?,
-                    md.number(*rov)?,
-                ] == [0; 3] =>
-            {
-                (0, *layout)
+        let (samples, flags, layout) = match (class, extra) {
+            (0, [samples, layout]) => (md.number(*samples)?, 0, *layout),
+            (1, _) => {
+                let (flags, layout) = uav(md, kind, extra, self.stage == 0, at)?;
+                (0, flags, layout)
             }
             _ => return Err(ShaderError::unsupported(at, "DXIL view flags")),
         };
@@ -83,12 +99,12 @@ impl Signatures {
             9 if class == 0 => (CubeArray, 10),
             10 => {
                 self.typed_buffers.insert(key, component == 0x5555);
-                return Ok((1 << 11, component));
+                return Ok((1 << 11 | flags, component));
             }
             _ => return Err(ShaderError::unsupported(at, "DXIL view dimension")),
         };
         self.textures.insert(key, dimension);
-        Ok((token << 11 | samples << 16, component))
+        Ok((token << 11 | samples << 16 | flags, component))
     }
 }
 
@@ -344,7 +360,10 @@ pub(super) fn declarations(
         })?;
         (input, output, patch)
     };
-    let mut views = Signatures::default();
+    let mut views = Signatures {
+        stage,
+        ..Default::default()
+    };
     let mut feedback = std::collections::BTreeMap::new();
     if resources != 0 {
         let classes = md.node(resources)?;
@@ -412,28 +431,22 @@ pub(super) fn declarations(
                         }
                         (157, 0x1e000, None)
                     }
-                    (1, 11, [coherent, counter, rov, _])
-                        if [
-                            md.number(*coherent)?,
-                            md.number(*counter)?,
-                            md.number(*rov)?,
-                        ] == [0; 3] =>
-                    {
-                        (157, 0x1e000, None)
+                    (1, 11 | 12, _) => {
+                        let (flags, layout) = uav(md, kind, extra, stage == 0, at)?;
+                        if kind == 11 && layout == 0 {
+                            (157 | flags, 0x1e000, None)
+                        } else if kind == 12 {
+                            (
+                                158 | flags,
+                                0x1e000,
+                                Some(structure_stride(md, layout, at)?),
+                            )
+                        } else {
+                            return Err(invalid());
+                        }
                     }
                     (0, 12, [samples, layout]) if md.number(*samples)? == 0 => {
                         (162, 0x7000, Some(structure_stride(md, *layout, at)?))
-                    }
-                    (1, 12, [coherent, counter, rov, layout])
-                        if md.number(*coherent)? == 0
-                            && md.number(*rov)? == 0
-                            && md.number(*counter)? <= 1 =>
-                    {
-                        (
-                            158 | (md.number(*counter)? << 23),
-                            0x1e000,
-                            Some(structure_stride(md, *layout, at)?),
-                        )
                     }
                     (0, 11, [samples, 0]) if md.number(*samples)? == 0 => (161, 0x7000, None),
                     (2, 1..=65536, _) => (89, 0x8e46, Some(kind.div_ceil(16))),
@@ -452,7 +465,6 @@ pub(super) fn declarations(
         sample_index,
         output_points,
         hull,
-        stage,
         feedback,
         domain,
         width,

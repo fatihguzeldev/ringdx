@@ -1,7 +1,10 @@
 //! Internal dispatch records occupy the first registers in the generated CS.
 //! Keep guest locations for root-signature matching and relocate only the
 //! operands emitted by guest DXIL handles.
-use super::super::super::{declarations::structure_stride, values::HandleIndex};
+use super::super::super::{
+    declarations::{structure_stride, uav},
+    values::HandleIndex,
+};
 use super::super::ShaderError;
 use super::{Metadata, Result, Signatures, invalid};
 use crate::shaders::dxbc::BindingFile as File;
@@ -49,7 +52,11 @@ pub(super) fn declare(
     writes: u32,
     at: usize,
 ) -> Result<Signatures> {
-    let mut result = Signatures::default();
+    // The generated shader is compute. Pixel-only UAV flags cannot be used.
+    let mut result = Signatures {
+        stage: 5,
+        ..Default::default()
+    };
     if node == 0 {
         return Ok(result);
     }
@@ -108,20 +115,20 @@ pub(super) fn declare(
                     0
                 }
                 (File::Srv | File::Uav, 11 | 12, _) => {
-                    let layout = match (file, extra) {
-                        (File::Srv, [samples, layout]) if md.number(*samples)? == 0 => *layout,
-                        (File::Uav, [coherent, counter, rov, layout])
-                            if [
-                                md.number(*coherent)?,
-                                md.number(*counter)?,
-                                md.number(*rov)?,
-                            ] == [0; 3] =>
-                        {
-                            *layout
+                    let (write, layout) = match (file, extra) {
+                        (File::Srv, [samples, layout]) if md.number(*samples)? == 0 => {
+                            (None, *layout)
+                        }
+                        (File::Uav, _) => {
+                            let (flags, layout) = uav(md, kind, extra, false, at)?;
+                            if flags & (1 << 23) != 0 {
+                                return Err(ShaderError::unsupported(at, "mesh UAV counter"));
+                            }
+                            (Some(flags), layout)
                         }
                         _ => return Err(ShaderError::unsupported(at, "mesh view flags")),
                     };
-                    buffer(md, words, slot, file == File::Uav, kind, layout, at)?
+                    buffer(md, words, slot, write, kind, layout, at)?
                 }
                 _ => return Err(ShaderError::unsupported(at, "mesh resource type")),
             };
@@ -142,15 +149,14 @@ fn buffer(
     md: &Metadata<'_>,
     words: &mut Vec<u32>,
     slot: u32,
-    write: bool,
+    write: Option<u32>,
     kind: u32,
     layout: u64,
     at: usize,
 ) -> Result<u32> {
-    let (opcode, operand) = if write {
-        (157, 0x0011_e000)
-    } else {
-        (161, 0x0010_7000)
+    let (opcode, operand) = match write {
+        Some(flags) => (157 | flags, 0x0011_e000),
+        None => (161, 0x0010_7000),
     };
     if kind == 11 && layout == 0 {
         words.extend([0x0300_0000 | opcode, operand, slot]);

@@ -239,6 +239,15 @@ impl Process {
     }
 }
 
+fn property_name(host: &impl Host, address: u64) -> Result<String> {
+    let name = fonts::name(host, address)?;
+    Ok(if name == "xlink:href" {
+        "href".into()
+    } else {
+        name
+    })
+}
+
 impl Process {
     fn svg_property_call(
         &mut self,
@@ -250,7 +259,7 @@ impl Process {
     ) -> Result<u64> {
         match slot {
             19 => {
-                let name = fonts::name(host, a[0])?;
+                let name = property_name(host, a[0])?;
                 let tree = doc.tree.borrow();
                 let prop = tree.presentation_attribute(i, &name);
                 if a[1] != 0 {
@@ -292,14 +301,14 @@ impl Process {
                 }
             }
             23 => {
-                let name = fonts::name(host, a[0])?;
+                let name = property_name(host, a[0])?;
                 doc.tree.borrow_mut().remove_attribute(i, &name)?;
                 Ok(0)
             }
             30 | 31 => pod::property(host, doc, i, slot == 30, a),
             27..=29 => {
-                let name = fonts::name(host, a[0])?;
-                let name = if name == "xlink:href" { "href" } else { &name };
+                let name = property_name(host, a[0])?;
+                let name = name.as_str();
                 let id = match a.u32(1) {
                     0 => false,
                     1 if matches!(name, "id" | "href") => true,

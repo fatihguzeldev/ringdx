@@ -139,6 +139,21 @@ fn guest_streams_mutate_one_ordered_svg_tree_and_draw_from_immutable_snapshots()
                 "{name}"
             );
         }
+        let tag = wide(&mut h, 320, "use");
+        call!(root, 18, &[tag, out]).unwrap();
+        let instance = memory::pointer(&h, out).unwrap();
+        let xlink = wide(&mut h, 336, "xlink:href");
+        let href = wide(&mut h, 368, "href");
+        call!(instance, 27, &[xlink, 1, id]).unwrap();
+        assert_eq!(call!(instance, 19, &[xlink, 0]), Ok(1));
+        assert_eq!(call!(instance, 19, &[href, 0]), Ok(1));
+        call!(instance, 28, &[href, 0, scratch, 3]).unwrap();
+        assert_eq!(
+            memory::read::<6>(&h, scratch).unwrap(),
+            [35, 0, 114, 0, 0, 0]
+        );
+        call!(instance, 23, &[xlink]).unwrap();
+        assert_eq!(call!(instance, 19, &[href, 0]), Ok(0));
         let title = wide(&mut h, 240, "title");
         let empty = wide(&mut h, 260, "");
         call!(root, 18, &[title, out]).unwrap();

@@ -211,6 +211,7 @@ const DXIL_COMPUTE: &[&[u8]] = &[
     include_bytes!("../support/dxil/rejoin.cs.dxil"),
     include_bytes!("../support/dxil/masked.cs.dxil"),
     include_bytes!("../support/dxil/nested.cs.dxil"),
+    include_bytes!("../support/dxil/wave_loop.cs.dxil"),
 ];
 const DXIL_TEXTURE_OFFSET: u32 = (DXIL_COMPUTE.len() as u32 * 32).next_multiple_of(256);
 const DXIL_RESULT_SIZE: u32 = DXIL_TEXTURE_OFFSET + 32;
@@ -372,6 +373,12 @@ async fn verify_dxil_control_flow(
     }
     let changed = joined.iter().zip(&input).filter(|(a, b)| a != b).count() as u32;
     expected.extend(joined.map(|x| x + (changed << 24)));
+    // Lane i runs i iterations. At step j only lanes j+1..7 contribute.
+    let mut cumulative = 0;
+    for i in 0..8 {
+        expected.push(cumulative);
+        cumulative += input[1..8 - i].iter().sum::<u32>();
+    }
     let (scalars, texture) = bytes.split_at(DXIL_TEXTURE_OFFSET as usize);
     let typed = std::array::from_fn::<_, 8, _>(|i| input[i] + i as u32);
     if expected.len() != DXIL_COMPUTE.len() * 8

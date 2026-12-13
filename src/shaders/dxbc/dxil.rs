@@ -240,12 +240,11 @@ mod tests {
     }
 
     #[test]
-    fn lane_dependent_loop_does_not_issue_a_workgroup_barrier() {
-        use crate::shaders::{ShaderFault, dxbc::container::Parts};
-        let parts = Parts::parse(fixture!("wave_loop.cs")).unwrap();
-        let err = translate(&parts, parts.program.unwrap().0).unwrap_err();
-        assert_eq!(err.fault, ShaderFault::Unsupported);
-        assert_eq!(err.reason, "DXIL wave participation inside a loop");
+    fn lane_dependent_wave_loop_validates_with_group_wide_exit() {
+        use crate::shaders::dxbc::{ComputeShader, registers};
+        let (tokens, _) = registers(fixture!("wave_loop.cs")).unwrap();
+        let shader = ComputeShader::parse(&tokens).unwrap();
+        validate(shader.source());
     }
 
     #[test]

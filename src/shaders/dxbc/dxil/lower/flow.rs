@@ -261,11 +261,30 @@ impl Graph {
             let block = &mut self.blocks[id];
             let join = block.join;
             let looping = matches!(block.exit,Exit::Branch(_,a,b) if a==id || b==id);
-            if looping && !block.waves.is_empty() {
-                return Err(ShaderError::unsupported(
-                    body.at,
-                    "DXIL wave participation inside a loop",
-                ));
+            if let Exit::Branch(test, yes, _) = block.exit
+                && looping
+                && !block.waves.is_empty()
+            {
+                if arms.is_empty() {
+                    for temp in block.phi_end..block.temp_end {
+                        body.instruction(54, &[0x0010_00f2, temp], &[Value::Constant(0, false)])?;
+                    }
+                }
+                let live = body.begin_wave_loop(arms)?;
+                let mask = Value::Predicate(live);
+                body.emit_waves(
+                    &block.code,
+                    values,
+                    &block.waves,
+                    &[(mask, true)],
+                    Some(mask),
+                )?;
+                body.instruction(31 | (u32::from(yes == id) << 18), &[], &[test])?;
+                self.edge(body, values, id, id)?;
+                body.end_wave_loop(live, arms)?;
+                self.edge(body, values, id, join)?;
+                id = join;
+                continue;
             }
             if looping {
                 body.code.push(0x0100_0030);
@@ -273,7 +292,7 @@ impl Graph {
             if block.waves.is_empty() {
                 body.code.append(&mut block.code);
             } else {
-                body.emit_waves(&block.code, values, &block.waves, arms)?;
+                body.emit_waves(&block.code, values, &block.waves, arms, None)?;
             }
             match block.exit {
                 Exit::Return => {}

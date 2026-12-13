@@ -8,98 +8,17 @@ fn uint(v: u32) -> Value {
     Value::Constant(v, false)
 }
 
-// Only structured control flow needs to delay exchanges until the
-// enclosing branch conditions are known. Reserve the SSA destination now.
-pub(super) struct Call {
-    offset: usize,
-    at: usize,
-    dst: u32,
-    op: u32,
-    function: usize,
-    args: Box<[Value]>,
-}
+mod control;
+pub(super) use control::Call;
+
+const GROUP_INDEX: Value = Value::Scalar {
+    file: 36,
+    index: 0,
+    lane: 0,
+    float: false,
+};
 
 impl Body {
-    pub(super) fn defer_wave(
-        &mut self,
-        op: u32,
-        function: usize,
-        float: bool,
-        args: &[Value],
-    ) -> Result<Value> {
-        let dst = self.temp()?;
-        self.waves.as_mut().unwrap().push(Call {
-            offset: self.code.len(),
-            at: self.at,
-            dst,
-            op,
-            function,
-            args: args.into(),
-        });
-        Ok(if op == 116 {
-            Value::Vector {
-                status: None,
-                index: dst,
-                lanes: 4,
-                float: false,
-            }
-        } else {
-            Self::result(dst, float)
-        })
-    }
-
-    pub(super) fn emit_waves(
-        &mut self,
-        code: &[u32],
-        values: &super::Values,
-        waves: &[Call],
-        arms: &[(Value, bool)],
-    ) -> Result<()> {
-        let mut pos = 0;
-        let mut calls = waves.iter().peekable();
-        let mut active = None;
-        while let Some(next) = calls.peek() {
-            self.code.extend_from_slice(&code[pos..next.offset]);
-            pos = next.offset;
-            // Only the exchanges may cross a branch boundary. Execute the
-            // barriers with every thread and neutralize contributions of
-            // inactive lanes. Conditions are immutable SSA values.
-            for _ in arms {
-                self.code.push(0x0100_0015);
-            }
-            // All call sites in this basic block share the same arms.
-            if active.is_none() {
-                for &(test, yes) in arms {
-                    let parent = active.unwrap_or(uint(u32::MAX));
-                    let (a, b) = if yes {
-                        (parent, uint(0))
-                    } else {
-                        (uint(0), parent)
-                    };
-                    active = Some(self.scalar(55, &[test, a, b], false)?);
-                }
-            }
-            while let Some(c) = calls.next_if(|c| c.offset == pos) {
-                self.at = c.at;
-                let name = values.intrinsic(c.function, c.at)?;
-                let v = self.wave(c.op, name, &c.args, active)?;
-                if let Value::Vector { index, .. } = v {
-                    self.instruction(54, &[0x0010_00f2, c.dst, 0x0010_0e46, index], &[])?;
-                } else {
-                    self.instruction(54, &[0x0010_0012, c.dst], &[v])?;
-                }
-            }
-            for &(test, yes) in arms {
-                self.instruction(31 | 1 << 18, &[], &[test])?;
-                if !yes {
-                    self.code.push(0x0100_0012);
-                }
-            }
-        }
-        self.code.extend_from_slice(&code[pos..]);
-        Ok(())
-    }
-
     fn exchange(&mut self, id: Value, source: Value, value: Value) -> Result<Value> {
         let float = value.float(self.at)?;
         let byte = if let Some(byte) = self.wave_address {
@@ -219,12 +138,7 @@ impl Body {
             return Ok(uint(WIDTH));
         }
         self.thread_mask[3] = 16;
-        let id = Value::Scalar {
-            file: 36,
-            index: 0,
-            lane: 0,
-            float: false,
-        };
+        let id = GROUP_INDEX;
         let lane = self.scalar(1, &[id, uint(WIDTH - 1)], false)?;
         if matches!((op, name, args), (111, "waveGetLaneIndex", [])) {
             return Ok(lane);

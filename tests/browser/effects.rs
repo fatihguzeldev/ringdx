@@ -117,6 +117,36 @@ impl Probe {
                 target.fill_rectangle(rect, &brush);
             }
         }
+        // x=8 is exactly on a double stop. The fade back to black ends
+        // four pixels later, inside a single interval of the ordinary LUT.
+        let black = d2::GradientStop {
+            position: 0.5,
+            color: [0., 0., 0., 1.],
+        };
+        let edge = [
+            black,
+            d2::GradientStop {
+                color: [1.; 4],
+                ..black
+            },
+            d2::GradientStop {
+                position: 0.5 + 4. / 8192.,
+                ..black
+            },
+        ];
+        for (row, gamma) in [d2::GradientGamma::Srgb, d2::GradientGamma::Linear]
+            .into_iter()
+            .enumerate()
+        {
+            let stops = d
+                .create_gradient_stops_with(&edge, gamma, d2::GradientExtend::Clamp)
+                .map_err(js)?;
+            let brush = d
+                .create_linear_gradient_brush([8.5 - 4096., 0.], [8.5 + 4096., 0.], &stops)
+                .map_err(js)?;
+            let y = 12. + row as f32 * 2.;
+            target.fill_rectangle([0., y, 16., y + 2.], &brush);
+        }
         target.end_draw(renderer).map_err(js)?;
         staging
             .copy_from_bitmap(renderer, [0, 0], &output, [0, 0, 16, 16])
@@ -141,6 +171,24 @@ impl Probe {
             {
                 return Err(js(format!(
                     "gradient row {row} x {x}, expected {gray} got {rgba:?}"
+                )));
+            }
+        }
+        for (i, rgba) in pixels.chunks_exact(4).enumerate().skip(16 * 12) {
+            let x = i % 16;
+            let fade = if i / 16 < 14 {
+                [255, 191, 128, 64]
+            } else {
+                [255, 225, 188, 137]
+            };
+            let gray = if (8..12).contains(&x) { fade[x - 8] } else { 0 };
+            if rgba
+                .iter()
+                .zip([gray, gray, gray, 255])
+                .any(|(a, b)| a.abs_diff(b) > 1)
+            {
+                return Err(js(format!(
+                    "gradient edge pixel {i} expected {gray} got {rgba:?}"
                 )));
             }
         }

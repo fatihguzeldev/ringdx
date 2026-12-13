@@ -50,6 +50,10 @@ impl GradientStops {
     pub fn extend(&self) -> GradientExtend {
         self.0.extend
     }
+    fn paint_mode(&self, kind: u32) -> u32 {
+        let linear = self.gamma() == GradientGamma::Linear && self.0.ramp.height() > 1;
+        kind | ((self.extend() as u32) << 4) | ((linear as u32) << 7)
+    }
     pub(crate) fn weak_native(&self) -> std::rc::Weak<dyn std::any::Any> {
         Rc::downgrade(&self.0) as std::rc::Weak<dyn std::any::Any>
     }
@@ -97,6 +101,98 @@ fn sample(stops: &[GradientStop], t: f32, gamma: GradientGamma) -> Color {
             a + factor * (b - a)
         }
     })
+}
+
+fn gradient_image(stops: &[GradientStop], gamma: GradientGamma, limit: u32) -> Result<Image> {
+    let width = limit.min(1025);
+    if width < 2 {
+        return Err(Error::UNSUPPORTED);
+    }
+    // Bilinear filtering cannot preserve a jump or a whole segment
+    // within one ramp interval. Only those gradients need the
+    // exact stop lookup in overlay.wgsl.
+    if stops
+        .windows(2)
+        .any(|w| w[1].position - w[0].position <= 1. / (width - 1) as f32)
+    {
+        return stop_image(stops, gamma, limit);
+    }
+    let mut bytes = Vec::with_capacity(width as usize * 4);
+    for i in 0..width {
+        let color = premultiply(sample(stops, i as f32 / (width - 1) as f32, gamma), 1.);
+        bytes.extend(color.map(|x| (x * 255.).round() as u8));
+    }
+    Image::from_bytes(width, 1, PixelFormat::Abgr8888, width * 4, bytes).map_err(Into::into)
+}
+
+// Five rows per strip, one little-endian float per RGBA8 texel.
+// Pad the last strip by repeating the final stop so upper_bound is unchanged.
+fn stop_image(stops: &[GradientStop], gamma: GradientGamma, limit: u32) -> Result<Image> {
+    let count = u32::try_from(stops.len()).map_err(|_| Error::OUT_OF_MEMORY)?;
+    let strips = count.div_ceil(limit);
+    if strips > limit / 5 {
+        return Err(Error::UNSUPPORTED);
+    }
+    let width = count.div_ceil(strips);
+    let height = strips * 5;
+    let len = (width as usize)
+        .checked_mul(height as usize)
+        .and_then(|n| n.checked_mul(4))
+        .ok_or(Error::OUT_OF_MEMORY)?;
+    let mut bytes = Vec::new();
+    bytes
+        .try_reserve_exact(len)
+        .map_err(|_| Error::OUT_OF_MEMORY)?;
+    for strip in stops.chunks(width as usize) {
+        for channel in 0..5 {
+            for x in 0..width as usize {
+                let s = strip[x.min(strip.len() - 1)];
+                let value = match channel {
+                    0 => s.position,
+                    1..=3 if gamma == GradientGamma::Linear => linear(s.color[channel - 1]),
+                    _ => s.color[channel - 1],
+                };
+                bytes.extend(value.to_le_bytes());
+            }
+        }
+    }
+    Image::from_bytes(width, height, PixelFormat::Abgr8888, width * 4, bytes).map_err(Into::into)
+}
+
+#[test]
+fn narrow_gradient_stops_span_strips_without_changing_the_last_color() {
+    let stops: [GradientStop; 11] = std::array::from_fn(|i| GradientStop {
+        position: i as f32 / 16.,
+        color: [0.25, 0.5, 1., i as f32 / 10.],
+    });
+    let image = gradient_image(&stops, GradientGamma::Srgb, 10).unwrap();
+    assert_eq!((image.width(), image.height()), (6, 10));
+    image
+        .try_read(|bytes| {
+            for i in 0..12 {
+                let stop = stops[i.min(10)];
+                let [r, g, b, a] = stop.color;
+                for (channel, value) in [stop.position, r, g, b, a].into_iter().enumerate() {
+                    let offset = ((i / 6 * 5 + channel) * 6 + i % 6) * 4;
+                    assert_eq!(bytes[offset..offset + 4], value.to_le_bytes());
+                }
+            }
+        })
+        .unwrap();
+    let wide = [stops[0], stops[10]];
+    assert_eq!(
+        gradient_image(&wide, GradientGamma::Srgb, 10)
+            .unwrap()
+            .height(),
+        1
+    );
+    let interval = [stops[0], stops[1]];
+    assert_eq!(
+        gradient_image(&interval, GradientGamma::Srgb, 17)
+            .unwrap()
+            .height(),
+        5
+    );
 }
 
 #[derive(Clone)]
@@ -214,7 +310,7 @@ impl Brush {
                     color: [opacity; 4],
                     source: Some(stops.0.ramp.clone()),
                     coords: [x, y, u, v],
-                    mode: 4 | ((stops.extend() as u32) << 4),
+                    mode: stops.paint_mode(4),
                 })
             }
         }
@@ -250,16 +346,7 @@ impl Device {
         {
             return Err(Error::INVALID_ARGUMENT);
         }
-        let width = self.maximum_bitmap_size().min(1025);
-        if width < 2 {
-            return Err(Error::UNSUPPORTED);
-        }
-        let mut bytes = Vec::with_capacity(width as usize * 4);
-        for i in 0..width {
-            let color = premultiply(sample(stops, i as f32 / (width - 1) as f32, gamma), 1.);
-            bytes.extend(color.map(|x| (x * 255.).round() as u8));
-        }
-        let ramp = Image::from_bytes(width, 1, PixelFormat::Abgr8888, width * 4, bytes)?;
+        let ramp = gradient_image(stops, gamma, self.maximum_bitmap_size())?;
         let mut records = Vec::new();
         records
             .try_reserve_exact(stops.len())

@@ -48,7 +48,7 @@ impl RadialGradient {
             color,
             source: Some(stops.0.ramp.clone()),
             coords,
-            mode: 7 | ((stops.extend() as u32) << 4),
+            mode: stops.paint_mode(7),
         }
     }
 }

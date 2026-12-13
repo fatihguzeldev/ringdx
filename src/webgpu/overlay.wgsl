@@ -48,6 +48,42 @@ fn radial(position: vec2f, focus: vec2f) -> f32 {
     return (b+root)/a;
 }
 
+// Direct2D stop_image packs position, R, G, B and A as rows of f32 bits.
+fn stop_value(index:u32, channel:u32, width:u32) -> f32 {
+    let xy=vec2u(index%width, (index/width)*5u+channel);
+    return bitcast<f32>(pack4x8unorm(textureLoad(pixels,xy,0)));
+}
+
+fn stop_color(index:u32, width:u32) -> vec4f {
+    return vec4f(stop_value(index,1u,width),stop_value(index,2u,width),
+                 stop_value(index,3u,width),stop_value(index,4u,width));
+}
+
+fn sample_stops(t:f32, dim:vec2u, convert:bool) -> vec4f {
+    let count=dim.x*(dim.y/5u);
+    // Find the first stop strictly after t so a tie selects its last color.
+    var lo=0u;
+    var hi=count;
+    while lo<hi {
+        let mid=(lo+hi)/2u;
+        if stop_value(mid,0u,dim.x)<=t { lo=mid+1u; } else { hi=mid; }
+    }
+    let left=max(lo,1u)-1u;
+    var c=stop_color(left,dim.x);
+    if lo>0u && lo<count {
+        let a=stop_value(left,0u,dim.x);
+        let b=stop_value(lo,0u,dim.x);
+        c=mix(c,stop_color(lo,dim.x),(t-a)/(b-a));
+    }
+    var rgb=c.rgb;
+    if convert {
+        let high=1.055*pow(max(rgb,vec3f(0)),vec3f(1.0/2.4))-0.055;
+        rgb=select(high,12.92*rgb,rgb<=vec3f(0.0031308));
+    }
+    let alpha=clamp(c.a,0,1);
+    return clamp(vec4f(rgb*alpha,alpha),vec4f(0),vec4f(1));
+}
+
 fn shade(in: Vertex) -> vec4f {
     let q = quads[in.index];
     let p = in.pos.xy;
@@ -98,6 +134,9 @@ fn shade(in: Vertex) -> vec4f {
             var t=clamp(value,0,1);
             if extend==1u { t=fract(value); }
             if extend==2u { t=1.0-abs(2.0*fract(value*0.5)-1.0); }
+            if dim.y>1 {
+                return color*sample_stops(t,vec2u(dim),(paint & 128u)!=0u)*coverage;
+            }
             pos=vec2f(0.5+t*(dim.x-1),0.5);
         } else if clampSource {
             let halfStep=min(vec2f(0.5),(q.source.zw-q.source.xy)*0.5);

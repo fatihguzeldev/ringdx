@@ -5,11 +5,7 @@ use super::{
     analysis::scalars,
 };
 use icu_segmenter::GraphemeClusterSegmenter;
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    ops::RangeInclusive,
-    rc::Rc,
-};
+use std::{collections::BTreeSet, ops::RangeInclusive, rc::Rc};
 
 #[derive(Clone, Debug)]
 pub struct FontMapping {
@@ -34,7 +30,10 @@ pub struct FontFallbackBuilder {
 #[derive(Default, Debug)]
 struct Index {
     mappings: Vec<Rc<Mapping>>,
-    by_start: BTreeMap<u32, Vec<usize>>,
+    // The index is immutable and produced in sorted order. End offsets
+    // delimit every candidate list in a single contiguous vector.
+    by_start: Vec<(u32, usize)>,
+    candidates: Vec<usize>,
     system: bool,
     snapshot: Option<FontCollection>,
 }
@@ -53,7 +52,15 @@ impl FontFallbackBuilder {
             ..Default::default()
         }
     }
-    pub fn add_mapping(&mut self, record: FontMapping) -> Result<()> {
+    fn reserve(&mut self, additional: usize) -> Result<()> {
+        if additional > 65536usize.saturating_sub(self.mappings.len()) {
+            return Err(Error::OUT_OF_MEMORY);
+        }
+        self.mappings
+            .try_reserve(additional)
+            .map_err(|_| Error::OUT_OF_MEMORY)
+    }
+    pub fn add_mapping(&mut self, mut record: FontMapping) -> Result<()> {
         if !record.scale.is_finite()
             || record.scale <= 0.
             || record.ranges.is_empty()
@@ -67,11 +74,14 @@ impl FontFallbackBuilder {
         {
             return Err(Error::INVALID_ARGUMENT);
         }
-        let families = record
-            .families
-            .iter()
-            .filter_map(|name| record.collection.find_family_name(name))
-            .collect();
+        self.reserve(1)?;
+        let mut families = Vec::new();
+        for name in std::mem::take(&mut record.families) {
+            if let Some(id) = record.collection.find_family_name(&name) {
+                families.try_reserve(1).map_err(|_| Error::OUT_OF_MEMORY)?;
+                families.push(id);
+            }
+        }
         self.mappings.push(Rc::new(Mapping { record, families }));
         Ok(())
     }
@@ -79,9 +89,7 @@ impl FontFallbackBuilder {
         self.system = true;
     }
     pub(crate) fn checked_append(&mut self, fallback: &FontFallback) -> Result<()> {
-        if self.mappings.len() + fallback.0.mappings.len() > 65536 {
-            return Err(Error::OUT_OF_MEMORY);
-        }
+        self.reserve(fallback.0.mappings.len())?;
         self.add_mappings(fallback);
         Ok(())
     }
@@ -99,11 +107,19 @@ impl FontFallbackBuilder {
         self.index(4 * 1024 * 1024)
     }
     fn index(&self, mut remaining: usize) -> Result<FontFallback> {
+        let count = self
+            .mappings
+            .iter()
+            .try_fold(0usize, |count, mapping| {
+                count.checked_add(mapping.record.ranges.len() * 2)
+            })
+            .ok_or(Error::OUT_OF_MEMORY)?;
+        remaining = remaining.checked_sub(count).ok_or(Error::OUT_OF_MEMORY)?;
         let mut events = Vec::new();
+        events
+            .try_reserve_exact(count)
+            .map_err(|_| Error::OUT_OF_MEMORY)?;
         for (i, mapping) in self.mappings.iter().enumerate() {
-            remaining = remaining
-                .checked_sub(mapping.record.ranges.len() * 2)
-                .ok_or(Error::OUT_OF_MEMORY)?;
             for range in &mapping.record.ranges {
                 events.push((*range.start(), false, i));
                 events.push((range.end() + 1, true, i));
@@ -111,7 +127,8 @@ impl FontFallbackBuilder {
         }
         events.sort_unstable_by_key(|&(p, remove, _)| (p, !remove));
         let mut active = BTreeSet::new();
-        let mut by_start = BTreeMap::new();
+        let mut by_start = Vec::new();
+        let mut candidates = Vec::new();
         for batch in events.chunk_by(|a, b| a.0 == b.0) {
             for &(_, remove, i) in batch {
                 if remove {
@@ -123,11 +140,22 @@ impl FontFallbackBuilder {
             remaining = remaining
                 .checked_sub(active.len())
                 .ok_or(Error::OUT_OF_MEMORY)?;
-            by_start.insert(batch[0].0, active.iter().copied().collect());
+            candidates
+                .try_reserve(active.len())
+                .map_err(|_| Error::OUT_OF_MEMORY)?;
+            candidates.extend(active.iter().copied());
+            by_start.try_reserve(1).map_err(|_| Error::OUT_OF_MEMORY)?;
+            by_start.push((batch[0].0, candidates.len()));
         }
+        let mut mappings = Vec::new();
+        mappings
+            .try_reserve_exact(self.mappings.len())
+            .map_err(|_| Error::OUT_OF_MEMORY)?;
+        mappings.extend(self.mappings.iter().cloned());
         Ok(FontFallback(Rc::new(Index {
             by_start,
-            mappings: self.mappings.clone(),
+            candidates,
+            mappings,
             system: self.system,
             snapshot: self.snapshot.clone(),
         })))
@@ -221,8 +249,11 @@ impl FontFallback {
         cluster: &[u16],
     ) -> Option<(FontFace, f32, &FontCollection)> {
         let code = scalars(cluster).next()? as u32;
-        let (_, candidates) = self.0.by_start.range(..=code).next_back()?;
-        for &id in candidates {
+        let starts = &self.0.by_start;
+        let count = starts.partition_point(|&(start, _)| start <= code);
+        let (_, end) = *starts[..count].last()?;
+        let begin = if count > 1 { starts[count - 2].1 } else { 0 };
+        for &id in &self.0.candidates[begin..end] {
             let mapping = &self.0.mappings[id];
             let record = &mapping.record;
             if record
@@ -321,4 +352,24 @@ impl TextFormat {
         }
         mapped
     }
+}
+
+#[test]
+fn fallback_index_bounds_overlap_expansion_and_both_mapping_paths() {
+    let mapping = || FontMapping {
+        collection: FontCollection::default(),
+        families: vec!["Family".into()],
+        ranges: vec![1..=2, 3..=4],
+        locale: None,
+        base_family: None,
+        scale: 1.,
+    };
+    let mut builder = FontFallbackBuilder::default();
+    builder.add_mapping(mapping()).unwrap();
+    let single = builder.build_bounded().unwrap();
+    assert_eq!(&single.0.by_start, &[(1, 1), (3, 2), (5, 2)]);
+    assert_eq!(builder.index(5).unwrap_err(), Error::OUT_OF_MEMORY);
+    builder.mappings.resize(65536, builder.mappings[0].clone());
+    assert_eq!(builder.checked_append(&single), Err(Error::OUT_OF_MEMORY));
+    assert_eq!(builder.add_mapping(mapping()), Err(Error::OUT_OF_MEMORY));
 }

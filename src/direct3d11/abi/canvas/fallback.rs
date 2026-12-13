@@ -58,21 +58,28 @@ impl Process {
                 if n == 0 || m == 0 || n > 0x110000 || m > 65536 {
                     return Err(Error::INVALID_ARGUMENT);
                 }
-                let ranges = memory::read_vec(host, a[0], n as usize * 8)?
-                    .chunks_exact(8)
-                    .map(|v| memory::at_u32(v, 0)..=memory::at_u32(v, 4))
-                    .collect();
+                let mut ranges = Vec::new();
+                ranges
+                    .try_reserve_exact(n as usize)
+                    .map_err(|_| Error::OUT_OF_MEMORY)?;
+                ranges.extend(
+                    memory::read_vec(host, a[0], n as usize * 8)?
+                        .chunks_exact(8)
+                        .map(|v| memory::at_u32(v, 0)..=memory::at_u32(v, 4)),
+                );
                 let mut units = 0;
-                let families = memory::pointers(host, a[2], m)?
-                    .map(|v| {
-                        let family = name(host, v?)?;
-                        units += family.len();
-                        if units > 16 * 1024 * 1024 {
-                            return Err(Error::OUT_OF_MEMORY);
-                        }
-                        Ok(family)
-                    })
-                    .collect::<Result<Vec<_>>>()?;
+                let mut families = Vec::new();
+                families
+                    .try_reserve_exact(m as usize)
+                    .map_err(|_| Error::OUT_OF_MEMORY)?;
+                for pointer in memory::pointers(host, a[2], m)? {
+                    let family = name(host, pointer?)?;
+                    units += family.len();
+                    if units > 16 * 1024 * 1024 {
+                        return Err(Error::OUT_OF_MEMORY);
+                    }
+                    families.push(family);
+                }
                 let collection = if a[4] == 0 {
                     state.borrow().collection.clone()
                 } else {

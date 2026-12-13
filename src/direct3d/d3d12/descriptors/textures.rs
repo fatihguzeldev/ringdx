@@ -26,6 +26,7 @@ impl ShaderTable {
         range: SampleRange,
         planes: Rc<[Rc<Color>]>,
         feedback_uavs: u64,
+        resource_min_lod: f32,
     ) -> Result<()> {
         let view = TextureView {
             first_mip: range.mip,
@@ -36,7 +37,7 @@ impl ShaderTable {
             depth_or_array_layers: range.layers,
             srgb: t.format().is_srgb(),
             components: range.components,
-            resource_min_lod: (range.min_lod - range.mip as f32).max(0.),
+            resource_min_lod,
             sample_pattern: t.sample_pattern(),
         };
         self.update(
@@ -117,6 +118,13 @@ impl ShaderTable {
         base.dimension = array;
         base.layer = 0;
         base.layers = total_layers;
-        self.bind_sampled(slot, first, base, planes.into(), declared.feedback_uavs)
+        self.bind_sampled(
+            slot,
+            first,
+            base,
+            planes.into(),
+            declared.feedback_uavs,
+            min_lod(base),
+        )
     }
 }

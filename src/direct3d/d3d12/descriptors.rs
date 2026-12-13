@@ -854,6 +854,7 @@ impl ShaderTable {
                 range,
                 t.sample_planes(range)?,
                 declared.feedback_uavs,
+                (range.min_lod - range.mip as f32).max(0.),
             )
         } else {
             self.update(Register::Resource, slot, None, |views| {

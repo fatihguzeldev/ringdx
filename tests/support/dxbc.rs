@@ -3452,12 +3452,20 @@ pub fn graphics_large_srv_arrays() -> (Vec<u8>, Vec<u8>) {
 // One dispatch crosses the legacy 128-slot boundary and reads both ends of a
 // million-entry heap. Lanes two and five intentionally select the same view.
 #[allow(dead_code)]
-pub fn compute_large_srv_array(raw: bool, count: u32) -> Vec<u8> {
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ArrayInput {
+    Structured,
+    Raw,
+    Uint,
+}
+
+#[allow(dead_code)]
+pub fn compute_large_srv_array(input: ArrayInput, count: u32) -> Vec<u8> {
     let high = if count == u32::MAX { count } else { 16 + count };
-    let mut code = if raw {
-        vec![0x0600_00a1, 0x0030_7000, 7, 17, high, 5]
-    } else {
-        vec![0x0700_00a2, 0x0030_7000, 7, 17, high, 8, 5]
+    let mut code = match input {
+        ArrayInput::Structured => vec![0x0700_00a2, 0x0030_7000, 7, 17, high, 8, 5],
+        ArrayInput::Raw => vec![0x0600_00a1, 0x0030_7000, 7, 17, high, 5],
+        ArrayInput::Uint => vec![0x0700_0858, 0x0030_7000, 7, 17, high, 0x4444, 5],
     };
     #[rustfmt::skip]
     code.extend([
@@ -3475,10 +3483,10 @@ pub fn compute_large_srv_array(raw: bool, count: u32) -> Vec<u8> {
         0x0400_0036,0x0010_0012,0,0x0002_000a,
         0x0600_0036,0x0010_0012,0,0x0090_900a,0x0010_000a,0,
     ]);
-    if raw {
-        code.extend([0x0b00_00a5, 0x0010_00f2, 1, 0x4001, 0]);
-    } else {
-        code.extend([0x0d00_00a7, 0x0010_00f2, 1, 0x4001, 0, 0x4001, 0]);
+    match input {
+        ArrayInput::Structured => code.extend([0x0d00_00a7, 0x0010_00f2, 1, 0x4001, 0, 0x4001, 0]),
+        ArrayInput::Raw => code.extend([0x0b00_00a5, 0x0010_00f2, 1, 0x4001, 0]),
+        ArrayInput::Uint => code.extend([0x0b00_002d, 0x0010_00f2, 1, 0x4001, 0]),
     }
     #[rustfmt::skip]
     code.extend([

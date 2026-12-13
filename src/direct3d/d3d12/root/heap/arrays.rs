@@ -1,7 +1,10 @@
 //! Read volatile entries once per acceptance. Each descriptor contributes
 //! (first element, count) to a GPU table, with zero count for null views.
 use super::*;
-use crate::{graphics::modern::BufferMemory, shaders::dxbc::BufferArray};
+use crate::{
+    graphics::modern::BufferMemory,
+    shaders::dxbc::{BufferArray, StorageKind},
+};
 use std::collections::HashMap;
 
 #[derive(Default)]
@@ -9,6 +12,7 @@ struct Sources {
     addresses: HashMap<u64, usize>,
     buffers: Vec<(Buffer, Range<u32>)>,
     indices: Vec<u32>,
+    format: Option<TypedFormat>,
 }
 
 impl Sources {
@@ -54,10 +58,19 @@ impl Sources {
 
     fn bind(self, table: &ShaderTable, array: BufferArray, records: &mut [u8]) -> Result<()> {
         let slot = array.slot + 1;
-        let stride = array.element_bytes();
+        // The payload occupies a private, initially unbound slot in
+        // this snapshot. All-null arrays need only their zero-count rows.
         if self.buffers.is_empty() {
-            return table.write_srv(slot, None);
+            return Ok(());
         }
+        let stride = match array.kind {
+            StorageKind::Raw => 4,
+            StorageKind::Structured { stride } => stride,
+            StorageKind::Typed { .. } => self
+                .format
+                .ok_or(Error::INVALID_ARGUMENT)?
+                .bytes_per_pixel(),
+        };
         if let [(buffer, range)] = self.buffers.as_slice() {
             // Do not capture an unused upload prefix when every view starts
             // late in a large persistent mapping.
@@ -70,7 +83,11 @@ impl Sources {
                     }
                 }
             }
-            return table.write_srv(slot, Some((buffer, range.clone())));
+            let view = Some((buffer, range.clone()));
+            return match self.format {
+                Some(format) => table.write_typed_srv(slot, format, view),
+                None => table.write_srv(slot, view),
+            };
         }
         let mut starts = Vec::new();
         starts
@@ -78,6 +95,10 @@ impl Sources {
             .map_err(|_| Error::OUT_OF_MEMORY)?;
         let mut bytes = 0u32;
         for (_, range) in &self.buffers {
+            // Bulk GPU copies require word-aligned source and destination.
+            if !range.start.is_multiple_of(4) || !range.end.is_multiple_of(4) {
+                return Err(Error::UNSUPPORTED);
+            }
             starts.push(bytes / stride);
             bytes = bytes
                 .checked_add(range.end - range.start)
@@ -92,7 +113,7 @@ impl Sources {
             let index = first - self.buffers[i].1.start / stride + starts[i];
             row[..4].copy_from_slice(&index.to_le_bytes());
         }
-        table.bind_array_sources(slot, self.buffers, bytes)
+        table.bind_array_sources(slot, self.buffers, bytes, self.format)
     }
 }
 
@@ -111,7 +132,6 @@ impl Heap {
         let span = entries
             .get(start as usize..(start + live) as usize)
             .ok_or(Error::INVALID_ARGUMENT)?;
-        let stride = array.element_bytes();
         let size = span.len().max(1) * 8;
         let mut bytes = Vec::new();
         bytes
@@ -131,15 +151,29 @@ impl Heap {
                 resource,
                 range,
                 stride: actual,
-                format: None,
+                format,
                 ..
             } = &entry.0
             else {
                 return Err(Error::INVALID_ARGUMENT);
             };
-            if *actual != array.stride {
-                return Err(Error::INVALID_ARGUMENT);
-            }
+            let stride = match (array.kind, *format) {
+                (StorageKind::Raw, None) if *actual == 0 => 4,
+                (StorageKind::Structured { stride }, None) if *actual == stride => stride,
+                (StorageKind::Typed { component, .. }, Some(format))
+                    if format
+                        .buffer_view()
+                        .is_some_and(|v| v.component == component) =>
+                {
+                    if resource.is_some() && *sources.format.get_or_insert(format) != format {
+                        // One payload has one typed layout. Never reinterpret
+                        // a second live view with the first view's format.
+                        return Err(Error::UNSUPPORTED);
+                    }
+                    format.bytes_per_pixel()
+                }
+                _ => return Err(Error::INVALID_ARGUMENT),
+            };
             let Some(buffer) = resource else {
                 continue;
             };
@@ -153,6 +187,6 @@ impl Heap {
             bytes[i * 8 + 4..i * 8 + 8].copy_from_slice(&count.to_le_bytes());
         }
         sources.bind(table, array, &mut bytes)?;
-        table.bind_synthetic_srv(array.slot, BufferMemory::new(bytes.into()))
+        table.bind_synthetic_srv(array.slot, BufferMemory::new(bytes.into()), None)
     }
 }

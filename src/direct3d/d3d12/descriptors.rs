@@ -397,7 +397,12 @@ impl ShaderTable {
         Ok(())
     }
 
-    pub(super) fn bind_synthetic_srv(&self, slot: u32, memory: BufferMemory) -> Result<()> {
+    pub(super) fn bind_synthetic_srv(
+        &self,
+        slot: u32,
+        memory: BufferMemory,
+        typed_format: Option<TypedFormat>,
+    ) -> Result<()> {
         if u64::from(memory.size()) > self.0.device.buffer_limit() {
             return Err(Error::UNSUPPORTED);
         }
@@ -413,7 +418,7 @@ impl ShaderTable {
             buffer: memory,
             counter: None,
             components: ComponentMapping::default(),
-            typed_format: None,
+            typed_format,
         };
         self.update(Register::Resource, slot, None, |views| {
             set(&mut views.reads, slot, Some(view))

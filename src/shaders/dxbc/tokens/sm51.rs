@@ -9,7 +9,7 @@ use super::{
     raw::{extended_end, operand_end},
     uniform_resources,
 };
-use crate::shaders::dxbc::{SamplerUse, UAV_SLOTS, container::Parts};
+use crate::shaders::dxbc::{SamplerUse, StorageKind, UAV_SLOTS, container::Parts};
 use std::{
     borrow::Cow,
     collections::{BTreeMap, BTreeSet},
@@ -318,7 +318,7 @@ fn dynamic_ids(words: &[u32], offset: usize, link: &StageLink<'_>) -> Result<Dyn
                     // Queries and residency feedback need their original
                     // views. Keep their projected switch path even when
                     // another instruction loads from the same array.
-                    if file == File::Srv && usage.is_some() && !matches!(opcode, 165 | 167) {
+                    if file == File::Srv && usage.is_some() && !matches!(opcode, 45 | 165 | 167) {
                         dynamic.native_srvs.insert(id);
                         if dynamic.native_srvs.len() > file.limit() {
                             return Err(invalid());
@@ -438,24 +438,33 @@ fn lower_linked(
                 })?;
                 let mut high = if high == u32::MAX { end } else { high };
                 let projected = high == u32::MAX;
-                if matches!(opcode, 161 | 162)
+                if arrays::is_buffer(packet[0])
                     && matches!(binding, BindingRange::Root { .. })
                     && high <= end
                     && high >= low
                     && dynamic.pack_buffer(id, low, high)
                 {
                     let slot = registers.0[File::Srv as usize].len() as u32;
-                    let stride = if opcode == 161 { 0 } else { packet[5] };
-                    if slot as usize + 2 > file.limit()
-                        || opcode == 162
-                            && (!(4..=2048).contains(&stride) || !stride.is_multiple_of(4))
-                    {
-                        return Err(ShaderError::unsupported(at, "SM5.1 indexed buffer layout"));
+                    if slot as usize + 2 > file.limit() {
+                        return Err(ShaderError::unsupported(at, "SM5.1 indexed buffer slots"));
                     }
+                    let kind = match opcode {
+                        88 => StorageKind::Typed {
+                            component: super::texture_component(packet[5], at)?,
+                            atomic: false,
+                        },
+                        161 => StorageKind::Raw,
+                        162 if (4..=2048).contains(&packet[5]) && packet[5].is_multiple_of(4) => {
+                            StorageKind::Structured { stride: packet[5] }
+                        }
+                        _ => {
+                            return Err(ShaderError::unsupported(at, "SM5.1 indexed buffer layout"));
+                        }
+                    };
                     let array = BufferArray {
                         slot,
                         count: if projected { u32::MAX } else { high - low + 1 },
-                        stride,
+                        kind,
                     };
                     registers.set(file, slot, low, space);
                     registers.set(file, slot + 1, low, space);
@@ -625,7 +634,7 @@ fn lower_linked(
         result.extend_from_slice(&body[pos..range.insert]);
         pos = range.insert;
         if let Some(array) = range.array {
-            array.declare(&mut result);
+            array.declare(&mut result, range.declaration[5]);
             continue;
         }
         // A dense declaration is only required for dynamically selected arrays.
@@ -818,6 +827,7 @@ mod tests {
             let (normalized, slots) = link.shader(&bytes, &lookup).unwrap();
             let shader = crate::shaders::dxbc::ComputeShader::parse(&normalized).unwrap();
             assert_eq!(shader.sample_pairs().len(), 128 * 16);
+            assert!(slots.buffer_array(0).is_none());
             for (file, count) in [
                 (File::Cbv, 13),
                 (File::Srv, 128),

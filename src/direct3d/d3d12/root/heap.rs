@@ -610,6 +610,86 @@ mod tests {
     }
 
     #[test]
+    fn indexed_typed_views_preserve_packed_formats_and_reject_incompatible_payloads() {
+        use crate::shaders::dxbc::{BindingRange, RegisterLink};
+        let device = device(&Gpu::default());
+        let shader =
+            crate::test_dxbc::compute_large_srv_array(crate::test_dxbc::ArrayInput::Uint, u32::MAX);
+        let (code, registers) = RegisterLink::default()
+            .shader(&shader, &|_, _, _| BindingRange::Root {
+                visibility: 0,
+                table_end: Some(u32::MAX),
+            })
+            .unwrap();
+        let table = device
+            .compile_compute(&code)
+            .unwrap()
+            .create_table()
+            .unwrap();
+        let heap = Heap::new(false, 130, None).unwrap();
+        table.link(Link {
+            table: Bound::new(heap.clone(), 0, std::iter::empty()).unwrap(),
+            offset: 0,
+            file: File::Srv,
+            slot: 0,
+            projection: None,
+            array: Some(registers.buffer_array(0).unwrap()),
+        });
+        let a = device
+            .create_buffer(HeapType::Default, 64, ResourceState::COMMON)
+            .unwrap();
+        let b = device
+            .create_buffer(HeapType::Default, 64, ResourceState::COMMON)
+            .unwrap();
+        let set = |slot, buffer, format, first, count| {
+            let descriptor = Descriptor::buffer(
+                buffer,
+                Some(ComponentMapping::default()),
+                first,
+                count,
+                0,
+                format as u32,
+                false,
+            )
+            .unwrap();
+            heap.write(slot, Rc::new(descriptor)).unwrap();
+        };
+        set(129, None, TypedFormat::Rg32Uint, 0, 1);
+        let empty = ShaderTable::snapshot(&table).unwrap();
+        assert!(empty.reads.get(1).is_none_or(Option::is_none));
+        assert_eq!(empty.reads[0].as_ref().unwrap().size, 130 * 8);
+        set(128, Some(&a), TypedFormat::Rg8Uint, 1, 1);
+        let single = ShaderTable::snapshot(&table).unwrap();
+        let payload = single.reads[1].as_ref().unwrap();
+        assert_eq!(
+            (payload.typed_format, payload.offset, payload.size),
+            (Some(TypedFormat::Rg8Uint), 2, 2)
+        );
+        set(0, Some(&b), TypedFormat::Rg8Uint, 0, 2);
+        assert!(matches!(
+            ShaderTable::snapshot(&table),
+            Err(Error::UNSUPPORTED)
+        ));
+        set(128, Some(&a), TypedFormat::Rg8Uint, 2, 2);
+        let packed = ShaderTable::snapshot(&table).unwrap();
+        let payload = packed.reads[1].as_ref().unwrap();
+        assert_eq!(
+            (payload.typed_format, payload.size),
+            (Some(TypedFormat::Rg8Uint), 8)
+        );
+        set(128, Some(&a), TypedFormat::Rg16Uint, 0, 2);
+        assert!(matches!(
+            ShaderTable::snapshot(&table),
+            Err(Error::UNSUPPORTED)
+        ));
+        set(128, Some(&a), TypedFormat::Rg16Sint, 0, 2);
+        assert!(matches!(
+            ShaderTable::snapshot(&table),
+            Err(Error::INVALID_ARGUMENT)
+        ));
+    }
+
+    #[test]
     fn large_views_pack_each_resource_once_and_snapshot_volatile_rows() {
         use crate::direct3d::d3d12::{BufferLease, state::GroupStates};
         use crate::shaders::dxbc::{BindingRange, RegisterLink};
@@ -627,7 +707,10 @@ mod tests {
         }
         let mut gpu = Gpu::default();
         let device = device(&gpu);
-        let shader = crate::test_dxbc::compute_large_srv_array(false, 1_000_000);
+        let shader = crate::test_dxbc::compute_large_srv_array(
+            crate::test_dxbc::ArrayInput::Structured,
+            1_000_000,
+        );
         let (code, regs) = RegisterLink::default()
             .shader(&shader, &|_, _, _| BindingRange::Root {
                 visibility: 0,

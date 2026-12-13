@@ -33,7 +33,7 @@ impl Usage {
                 low: packet[3],
                 high: packet[4],
                 space: packet[packet.len() - 1],
-                buffer: matches!(packet[0] & 2047, 161 | 162),
+                buffer: arrays::is_buffer(packet[0]),
             },
         );
         Ok(())

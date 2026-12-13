@@ -1,4 +1,4 @@
-//! Large linked SRV ranges use two ordinary structured SRVs. The first is
+//! Large linked SRV ranges use two ordinary SRVs. The first is
 //! an array of (first element, element count), the second is their payload.
 //! No generated instructions depend on the number of descriptors.
 use super::*;
@@ -7,19 +7,24 @@ use super::*;
 pub(crate) struct BufferArray {
     pub slot: u32,
     pub count: u32,
-    /// Zero for a ByteAddressBuffer, otherwise the source structure stride.
-    pub stride: u32,
+    pub kind: StorageKind,
+}
+
+pub(super) fn is_buffer(token: u32) -> bool {
+    // DCL_RESOURCE is also used for textures. Only dimension BUFFER (1)
+    // can be relocated by adding a base element to its address.
+    matches!(token & 0x00ff_ffff, 0x0858 | 161 | 162)
 }
 
 impl BufferArray {
-    pub(crate) fn element_bytes(self) -> u32 {
-        self.stride.max(4)
-    }
-
-    pub(super) fn declare(self, result: &mut Vec<u32>) {
-        for (slot, stride) in [(self.slot, 8), (self.slot + 1, self.element_bytes())] {
-            result.extend([0x0400_00a2, 0x0010_7000, slot, stride]);
-        }
+    pub(super) fn declare(self, result: &mut Vec<u32>, layout: u32) {
+        result.extend([0x0400_00a2, 0x0010_7000, self.slot, 8]);
+        let (token, element) = match self.kind {
+            StorageKind::Raw => (0x0400_00a2, 4),
+            StorageKind::Structured { stride } => (0x0400_00a2, stride),
+            StorageKind::Typed { .. } => (0x0400_0858, layout),
+        };
+        result.extend([token, 0x0010_7000, self.slot + 1, element]);
     }
 }
 
@@ -42,16 +47,20 @@ impl Load<'_> {
         let at = self.at;
         let invalid = || ShaderError::invalid(at, "invalid SM5.1 indexed buffer read");
         let unsupported = || ShaderError::unsupported(at, "SM5.1 buffer array access");
-        let raw = self.array.stride == 0;
+        let (opcode, shape) = match self.array.kind {
+            StorageKind::Typed { .. } => (45, 1),
+            StorageKind::Raw => (165, 11),
+            StorageKind::Structured { stride } => (167, 12 | stride << 5),
+        };
+        let raw = opcode == 165;
         let prefix = body.split_off(start);
         let header = extended_end(&prefix, 0).ok_or_else(invalid)?;
-        if prefix[0] & 0x00ff_ffff != if raw { 165 } else { 167 } {
+        if prefix[0] & 0x00ff_ffff != opcode {
             return Err(unsupported());
         }
         for &ext in &prefix[1..header] {
             match ext & 63 {
-                2 if (ext & 0x7fff_ffff) >> 6
-                    == if raw { 11 } else { 12 | self.array.stride << 5 } => {}
+                2 if (ext & 0x7fff_ffff) >> 6 == shape => {}
                 3 if ext & 0x7fc0_0000 == 0
                     && (0..4).all(|i| (1..=8).contains(&((ext >> (6 + i * 4)) & 15))) => {}
                 _ => return Err(unsupported()),
@@ -59,8 +68,8 @@ impl Load<'_> {
         }
         let d = operand_end(&prefix, header).ok_or_else(invalid)?;
         let addr = operand_end(&prefix, d).ok_or_else(invalid)?;
-        if (raw && addr != prefix.len())
-            || (!raw && operand_end(&prefix, addr) != Some(prefix.len()))
+        if (opcode != 167 && addr != prefix.len())
+            || (opcode == 167 && operand_end(&prefix, addr) != Some(prefix.len()))
         {
             return Err(invalid());
         }
@@ -123,13 +132,32 @@ impl Load<'_> {
         let read = if raw { XYZW } else { X };
         op(79, &[&[write, valid, read, index, Y, meta]]);
         op(30, &[&[write, index, read, index, X, meta]]);
-        // A structured element at UINT_MAX is always outside a D3D12
+        // An element at UINT_MAX is always outside a D3D12
         // buffer. Native null descriptors have zero elements.
         op(
             55,
             &[&[write, index, read, valid, read, index, IMM, u32::MAX]],
         );
-        if raw {
+        if opcode == 45 {
+            // Preserve load extensions for the ordinary typed-buffer decoder.
+            // Narrow formats synthesize alpha=1 on loads, including OOB.
+            // A null descriptor must instead return zero in every component.
+            op(
+                45 | (prefix[0] & 0x8000_0000),
+                &[
+                    &prefix[1..header],
+                    &[
+                        WRITE | (dst[0] & 0xf0),
+                        valid,
+                        X,
+                        index,
+                        0x0010_7000 | (token & 0xfff),
+                        data,
+                    ],
+                ],
+            );
+            op(55, &[dst, &[Y, meta, XYZW, valid, IMM, 0]]);
+        } else if raw {
             for lane in 0..4 {
                 if dst[0] & (16 << lane) != 0 {
                     let source = (token >> (4 + lane * 2)) & 3;
@@ -209,10 +237,11 @@ fn projected_queries_and_feedback_leave_two_slots_for_a_large_table() {
 #[test]
 fn shader_size_is_independent_of_array_extent() {
     use crate::shaders::dxbc::ComputeShader;
-    for raw in [false, true] {
+    use crate::test_dxbc::ArrayInput::*;
+    for input in [Structured, Raw, Uint] {
         let mut expected = None;
         for count in [129, 1_000_000, u32::MAX] {
-            let bytes = crate::test_dxbc::compute_large_srv_array(raw, count);
+            let bytes = crate::test_dxbc::compute_large_srv_array(input, count);
             let (tokens, registers) = RegisterLink::default()
                 .shader(&bytes, &|_, _, _| BindingRange::Root {
                     visibility: 0,

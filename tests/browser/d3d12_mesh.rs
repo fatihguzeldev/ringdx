@@ -229,7 +229,7 @@ async fn record_mesh_dispatch(
     h.host.words(640, &[12, 1, 672, 0, 0, 0]);
     h.host.words(672, &[10, 0, 0, 0]);
     let signature = create!(CommandSignature12, 41, 640, 0);
-    call!(list, 15, &[args, 0, upload, 0, 28]);
+    call!(list, 15, &[args, 0, upload, 0, 84]);
     h.host.memory[328..336].copy_from_slice(&args.to_le_bytes());
     h.host.words(336, &[u32::MAX, 0x400, 0x240]);
     call!(list, 26, &[1, 320]);
@@ -320,7 +320,12 @@ async fn record_mesh_dispatch(
                 // args[2] admits the empty record and one of the two live
                 // grids. Dropping the empty ordinal would double the visits.
                 call!(list, 42, &[7, visits_address + 8]);
-                call!(list, 59, &[signature, 3, upload, 48, args, 8])
+                // Device-owned grids and a shader-defined child count must
+                // pass validation before the copy above has executed.
+                call!(list, 52, &[extended, 10, 0]);
+                call!(list, 59, &[signature, 3, args, 48, args, 8]);
+                call!(list, 53, &[extended, 10, 0]);
+                call!(list, 54, &[extended, 10, 0, 1, result, 768])
             }
             14336 => {
                 // The GPU buffer supplies child counts [1, 2]. Parent writes
@@ -498,6 +503,14 @@ async fn verify_mesh_dispatch(renderer: &mut Renderer) -> Result<(), JsValue> {
             word(32),
             word(40)
         )));
+    }
+    let resident: [u64; 14] = std::array::from_fn(|i| word(768 + i * 8));
+    if resident[5] != 3
+        || resident[6] == 0
+        || resident[7] == 0
+        || resident[8..] != [0, 0, 0, 2, 9, 3]
+    {
+        return Err(js(format!("Resident mesh counters {resident:?}")));
     }
     let scanned: [u64; 3] = std::array::from_fn(|i| word(560 + (11 + i) * 8));
     if scanned != [65, 3 * 192, 192] {

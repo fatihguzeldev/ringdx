@@ -1,0 +1,104 @@
+// An On12 texture keeps its typeless descriptor. The color clear encodes
+// linear values through an sRGB RTV, then a UINT UAV replaces one texel.
+async fn verify_typeless_checkout(renderer: &mut Renderer) -> Result<(), JsValue> {
+    use ringdx::direct3d11::abi::{Interface, Process};
+    let before = renderer.statistics().readbacks;
+    let mut h = mapped_guest::Guest::new(&[], 256);
+    let mut p = Process::new(Factory::new(vec![AdapterDesc::new(1113)]).map_err(js)?);
+    p.bind_d3d12_device(&mut h, renderer, 0, 64).map_err(js)?;
+    let dev = h.host.pointer(64).map_err(js)?;
+    macro_rules! call {
+        ($obj:expr,$slot:expr,$args:expr) => {
+            p.invoke(&mut h, renderer, $obj, $slot, $args)
+                .await
+                .map_err(stage(concat!(
+                    "typeless checkout ",
+                    stringify!($obj),
+                    " line ",
+                    line!()
+                )))?
+        };
+    }
+    macro_rules! create {
+        ($iid:ident,$slot:expr,$($args:expr),*) => {{
+            h.host.memory[80..96].copy_from_slice(&Interface::$iid.iid());
+            call!(dev,$slot,&[$($args,)*80,64]);
+            h.host.pointer(64).map_err(js)?
+        }};
+    }
+    let queue = create!(CommandQueue12, 8, 128);
+    p.bind_d3d11_on12_device(&mut h, renderer, dev, &[queue], 1, 64)
+        .map_err(js)?;
+    let wrapper = h.host.pointer(64).map_err(js)?;
+    h.host.memory[80..96].copy_from_slice(&Interface::On12_2.iid());
+    call!(wrapper, 0, &[80, 64]);
+    let bridge = h.host.pointer(64).map_err(js)?;
+    h.host.words(128, &[2, 1, 1, 1, 27, 1, 0, 0, 0xa8, 0, 0]);
+    call!(wrapper, 5, &[128, 0, 64]);
+    let original = h.host.pointer(64).map_err(js)?;
+    h.host.memory[80..96].copy_from_slice(&Interface::Resource12.iid());
+    call!(bridge, 7, &[original, queue, 80, 64]);
+    let texture = h.host.pointer(64).map_err(js)?;
+    let alloc = create!(CommandAllocator12, 9, 0);
+    let list = create!(GraphicsCommandList12, 12, 0, 0, alloc, 0);
+    h.host.words(160, &[3, 0, 0, 0, 0]);
+    h.host
+        .words(192, &[1, 0, 0, 0, 256, 0, 1, 0x10001, 0, 1, 0, 1, 0, 0]);
+    let readback = create!(Resource12, 27, 160, 0, 192, 0x400, 0);
+    macro_rules! heap {
+        ($kind:expr,$visible:expr) => {{
+            h.host.words(128, &[$kind, 1, $visible, 0]);
+            let heap = create!(DescriptorHeap12, 14, 128);
+            call!(heap, 9, &[64]);
+            (heap, h.host.pointer(64).map_err(js)?)
+        }};
+    }
+    let (_, rtv) = heap!(2, 0);
+    let (_, cpu) = heap!(0, 0);
+    let (heap, visible) = heap!(0, 1);
+    call!(heap, 10, &[64]);
+    let gpu = h.host.pointer(64).map_err(js)?;
+    h.host.memory[272..280].copy_from_slice(&heap.to_le_bytes());
+    call!(list, 28, &[1, 272]);
+    h.host.words(288, &[29, 4, 0, 0, 0, 0, 0, 0, 0]);
+    call!(dev, 20, &[texture, 288, rtv]);
+    h.host.words(288, &[30]);
+    call!(dev, 19, &[texture, 0, 288, cpu]);
+    call!(dev, 19, &[texture, 0, 288, visible]);
+    h.host.memory[344..352].copy_from_slice(&texture.to_le_bytes());
+    macro_rules! transition {
+        ($from:expr,$to:expr) => {{
+            h.host.words(352, &[u32::MAX, $from, $to]);
+            call!(list, 26, &[1, 336]);
+        }};
+    }
+    transition!(0, 4);
+    h.host
+        .words(384, &[0.2158605f32, 0.05126946, 1., 0.].map(f32::to_bits));
+    call!(list, 48, &[rtv, 384, 0, 0]);
+    transition!(4, 8);
+    h.host.words(384, &[17, 133, 245, 63, 1, 0, 2, 1]);
+    call!(list, 49, &[gpu, cpu, texture, 384, 1, 400]);
+    transition!(8, 0x800);
+    h.host.memory[432..440].copy_from_slice(&readback.to_le_bytes());
+    h.host.words(440, &[1, 0, 0, 0, 27, 2, 1, 1, 256]);
+    h.host.memory[480..488].copy_from_slice(&texture.to_le_bytes());
+    call!(list, 16, &[432, 0, 0, 0, 480, 0]);
+    transition!(0x800, 0);
+    call!(list, 9, &[]);
+    h.host.memory[544..552].copy_from_slice(&list.to_le_bytes());
+    call!(queue, 10, &[1, 544]);
+    if renderer.statistics().readbacks != before {
+        return Err(js("Typeless checkout required an internal readback"));
+    }
+    call!(readback, 8, &[0, 0, 64]);
+    if h.bytes()[..8] != [128, 64, 255, 0, 17, 133, 245, 63] {
+        return Err(js(format!(
+            "Typeless RTV and UAV bytes {:?}",
+            &h.bytes()[..8]
+        )));
+    }
+    call!(readback, 9, &[0, 0]);
+    call!(bridge, 8, &[original, 0, 0, 0]);
+    Ok(())
+}

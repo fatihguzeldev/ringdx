@@ -11,14 +11,14 @@ pub(super) struct SamplerArray {
 
 impl Registers {
     pub(crate) fn sampler_array(&self, slot: u32) -> Option<(u32, u32)> {
-        self.3
+        self.samplers
             .iter()
             .find(|a| a.sampler == slot)
             .map(|a| (a.srv, a.count))
     }
 
     pub(crate) fn sampler_metadata(&self, slot: u32) -> bool {
-        self.3.iter().any(|a| a.srv == slot)
+        self.samplers.iter().any(|a| a.srv == slot)
     }
 }
 

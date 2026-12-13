@@ -7,11 +7,14 @@ use crate::shaders::dxbc::BindingModel;
 impl Registers {
     pub(crate) fn binding_model(&self) -> BindingModel {
         let mask = self
-            .1
+            .buffers
             .iter()
             .filter(|a| a.payload)
             .fold(0, |mask, a| mask | (1u128 << (a.slot + 1)));
-        let samplers = self.3.iter().fold(0, |mask, a| mask | (1u128 << a.sampler));
+        let samplers = self
+            .samplers
+            .iter()
+            .fold(0, |mask, a| mask | (1u128 << a.sampler));
         if mask == 0 && samplers == 0 {
             BindingModel::Linked
         } else {

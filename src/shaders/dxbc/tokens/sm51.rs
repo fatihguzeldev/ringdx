@@ -48,12 +48,12 @@ impl File {
 }
 
 #[derive(Default)]
-pub(crate) struct Registers(
-    [Vec<Register>; 4],
-    Vec<BufferArray>,
-    Vec<TextureArray>,
-    Vec<SamplerArray>,
-);
+pub(crate) struct Registers {
+    files: [Vec<Register>; 4],
+    buffers: Vec<BufferArray>,
+    textures: Vec<TextureArray>,
+    samplers: Vec<SamplerArray>,
+}
 
 #[derive(Default, Clone, Copy)]
 struct Register {
@@ -63,14 +63,14 @@ struct Register {
 
 impl Registers {
     pub(crate) fn buffer_array(&self, slot: u32) -> Option<BufferArray> {
-        self.1
+        self.buffers
             .iter()
             .copied()
             .find(|a| slot == a.slot || slot == a.slot + 1)
     }
 
     fn set(&mut self, file: File, slot: u32, index: u32, space: u32) {
-        let slots = &mut self.0[file as usize];
+        let slots = &mut self.files[file as usize];
         if slot as usize >= slots.len() {
             slots.resize(slot as usize + 1, Register::default());
         }
@@ -78,7 +78,7 @@ impl Registers {
     }
 
     pub(crate) fn location(&self, file: File, slot: u32) -> (u32, u32) {
-        self.0[file as usize]
+        self.files[file as usize]
             .get(slot as usize)
             .map_or((slot, 0), |r| r.native)
     }
@@ -86,7 +86,7 @@ impl Registers {
     /// Number of projected entries from this register to the end of its
     /// unbounded array, including this entry. Finite arrays have no tail.
     pub(crate) fn projection(&self, file: File, slot: u32) -> Option<u32> {
-        self.0[file as usize].get(slot as usize)?.projection
+        self.files[file as usize].get(slot as usize)?.projection
     }
 }
 
@@ -182,7 +182,7 @@ impl Range<'_> {
         if let Some(slot) = self.used.get(&index) {
             return Ok(*slot);
         }
-        let slots = &mut registers.0[self.file as usize];
+        let slots = &mut registers.files[self.file as usize];
         let slot = if self.file == File::Uav {
             let visibility = (link.lookup)(self.file, self.space, index).visibility();
             link.shared.uav(index, self.space, visibility, false, at)?
@@ -463,8 +463,8 @@ fn lower_linked(
                 let mut high = if high == u32::MAX { end } else { high };
                 let projected = high == u32::MAX;
                 if file == File::Sampler && dynamic.packed_samplers.contains(&id) {
-                    let sampler = registers.0[file as usize].len() as u32;
-                    let srv = registers.0[File::Srv as usize].len() as u32;
+                    let sampler = registers.files[file as usize].len() as u32;
+                    let srv = registers.files[File::Srv as usize].len() as u32;
                     if sampler >= 128 || srv as usize >= File::Srv.limit() {
                         return Err(ShaderError::unsupported(at, "SM5.1 indexed sampler slots"));
                     }
@@ -476,7 +476,7 @@ fn lower_linked(
                     };
                     registers.set(file, sampler, low, space);
                     registers.set(File::Srv, srv, low, space);
-                    registers.3.push(array);
+                    registers.samplers.push(array);
                     range.array = Some(Indexed::Sampler(array));
                     ranges.push(range);
                     continue;
@@ -486,7 +486,7 @@ fn lower_linked(
                     && high >= low
                     && dynamic.pack_srv(packet[0], id, low, high)
                 {
-                    let slot = registers.0[File::Srv as usize].len() as u32;
+                    let slot = registers.files[File::Srv as usize].len() as u32;
                     if slot as usize + 2 > file.limit() {
                         return Err(ShaderError::unsupported(at, "SM5.1 indexed SRV slots"));
                     }
@@ -495,7 +495,7 @@ fn lower_linked(
                     registers.set(file, slot + 1, low, space);
                     if textures::is_2d(packet[0]) {
                         let array = TextureArray { slot, count };
-                        registers.2.push(array);
+                        registers.textures.push(array);
                         range.array = Some(Indexed::Texture(array));
                         ranges.push(range);
                         continue;
@@ -522,8 +522,8 @@ fn lower_linked(
                         count,
                         kind,
                     };
-                    range.array = Some(Indexed::Buffer(registers.1.len()));
-                    registers.1.push(array);
+                    range.array = Some(Indexed::Buffer(registers.buffers.len()));
+                    registers.buffers.push(array);
                     ranges.push(range);
                     continue;
                 }
@@ -553,7 +553,7 @@ fn lower_linked(
                 for index in low..=high {
                     let slot = range.index(&mut registers, link, index, at)?;
                     if projected {
-                        registers.0[file as usize][slot as usize].projection =
+                        registers.files[file as usize][slot as usize].projection =
                             Some(high - index + 1);
                     }
                 }
@@ -561,8 +561,9 @@ fn lower_linked(
             ranges.push(range);
             continue;
         }
-        let scratch = 3 * u32::from(!registers.1.is_empty() || !registers.2.is_empty());
-        let extra = scratch + 3 * u32::from(!registers.3.is_empty());
+        let scratch =
+            3 * u32::from(!registers.buffers.is_empty() || !registers.textures.is_empty());
+        let extra = scratch + 3 * u32::from(!registers.samplers.is_empty());
         if opcode == 104 && extra != 0 {
             if packet.len() != 2 || packet[1] > 4096 - extra || temps.replace(packet[1]).is_some() {
                 return Err(ShaderError::unsupported(
@@ -635,7 +636,7 @@ fn lower_linked(
                 if let Some(Indexed::Buffer(index)) = range.array {
                     // BUFINFO uses only descriptor counts. Do not gather
                     // payloads until a load also references this range.
-                    let array = &mut registers.1[index];
+                    let array = &mut registers.buffers[index];
                     array.payload |= opcode != 121;
                     if end != length || !selectors.is_empty() {
                         return Err(invalid());
@@ -731,7 +732,7 @@ fn lower_linked(
         if let Some(array) = range.array {
             let layout = range.declaration[5];
             match array {
-                Indexed::Buffer(index) => registers.1[index].declare(&mut result, layout),
+                Indexed::Buffer(index) => registers.buffers[index].declare(&mut result, layout),
                 Indexed::Texture(texture) => texture.declare(&mut result, layout),
                 Indexed::Sampler(sampler) => sampler.declare(&mut result, range),
             }

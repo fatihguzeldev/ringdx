@@ -10,7 +10,7 @@ pub(super) struct TextureArray {
 
 impl Registers {
     pub(crate) fn texture_array(&self, slot: u32) -> Option<(u32, u32)> {
-        self.2
+        self.textures
             .iter()
             .find(|a| slot == a.slot || slot == a.slot + 1)
             .map(|a| (a.slot, a.count))

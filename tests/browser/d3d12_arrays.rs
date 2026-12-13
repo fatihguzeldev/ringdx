@@ -3,25 +3,27 @@
 async fn verify_large_srvs(renderer: &mut Renderer) -> Result<(), JsValue> {
     use modern_shader_bytes::ArrayInput::{Raw, Structured, Uint};
     use ringdx::direct3d11::abi::{Interface, Process};
-    for (input, multiple, raster) in [
-        (Structured, false, false),
-        (Raw, false, false),
-        (Structured, true, false),
-        (Raw, true, true),
-        (Uint, false, false),
-        (Uint, true, false),
+    for (input, format, multiple, raster) in [
+        (Structured, 0, false, false),
+        (Raw, 39, false, false),
+        (Structured, 0, true, false),
+        (Raw, 39, true, true),
+        (Uint, 17, false, false),
+        (Uint, 36, true, false),
+        (Uint, 50, true, false),
     ] {
         let before = renderer.statistics().readbacks;
         let mut source = vec![11u32, 12, 21, 22, 31, 32, 41, 42];
-        // Keep the same 8-byte spacing across both layouts. The packed
-        // R16G16 view must not expose the unused word in each pair.
-        let packed = input == Uint && multiple;
+        // Keep the same eight-byte spacing. R8G8 starts two bytes into
+        // the first word, so neither side of the view may include padding.
         let mapped = multiple && input != Raw;
-        if packed {
-            for pair in source.chunks_exact_mut(2) {
-                pair[0] |= pair[1] << 16;
-                pair[1] = 0xdead_beef;
-            }
+        for pair in source.chunks_exact_mut(2) {
+            pair[0] = match format {
+                36 => pair[0] | (pair[1] << 16),
+                50 => 0xcafe | (pair[0] << 16) | (pair[1] << 24),
+                _ => continue,
+            };
+            pair[1] = 0xdead_beef;
         }
         if raster {
             source.extend([-1f32, -1., -1., 3., 3., -1.].map(f32::to_bits));
@@ -209,11 +211,12 @@ async fn verify_large_srvs(renderer: &mut Renderer) -> Result<(), JsValue> {
                 999_999 if multiple => (second, 1),
                 _ => (src, element),
             };
-            let (format, stride, count, step_elements) = match input {
-                Raw => (39, 0, 2, 2),
-                Structured => (0, 8, 1, 1),
-                Uint if packed => (36, 0, 1, 2),
-                Uint => (17, 0, 1, 1),
+            let (stride, count, first) = match input {
+                Raw => (0, 2, 2 * element),
+                Structured => (8, 1, element),
+                Uint if format == 50 => (0, 1, 4 * element + 1),
+                Uint if format == 36 => (0, 1, 2 * element),
+                Uint => (0, 1, element),
             };
             h.host.words(
                 560,
@@ -222,7 +225,7 @@ async fn verify_large_srvs(renderer: &mut Renderer) -> Result<(), JsValue> {
                     1,
                     if mapped { 0x1a81 } else { 0x1688 },
                     0,
-                    element * step_elements,
+                    first,
                     0,
                     count,
                     stride,
@@ -265,7 +268,7 @@ async fn verify_large_srvs(renderer: &mut Renderer) -> Result<(), JsValue> {
         };
         if &*h.bytes() != bytes || renderer.statistics().readbacks != before + 1 {
             return Err(js(format!(
-                "Large descriptor table input={input:?} multiple={multiple} raster={raster} returned {:?}",
+                "Large descriptor table input={input:?} format={format} multiple={multiple} raster={raster} returned {:?}",
                 h.bytes()
             )));
         }

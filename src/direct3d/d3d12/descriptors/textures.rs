@@ -65,6 +65,7 @@ impl ShaderTable {
         slot: u32,
         layers: &[(Texture, SampleRange)],
         mut declared: TextureUse,
+        total_layers: u32,
     ) -> Result<()> {
         let Some((first, range)) = layers.first() else {
             return self.write_sampled_view(slot, None);
@@ -80,7 +81,6 @@ impl ShaderTable {
                 || next.aspect != base.aspect
                 || min_lod(next) != min_lod(base)
                 || next.levels != base.levels
-                || next.layers != base.layers
                 || texture.sample_count() != first.sample_count()
                 || texture.sample_pattern() != first.sample_pattern()
                 || texture.format() != first.format()
@@ -90,7 +90,6 @@ impl ShaderTable {
         }
         // Capture the planes directly in mip-major order. Layered views
         // should not require two temporary allocations per descriptor.
-        let total_layers = base.layers * layers.len() as u32;
         let mut planes = Vec::new();
         planes
             .try_reserve_exact(base.levels as usize * total_layers as usize)

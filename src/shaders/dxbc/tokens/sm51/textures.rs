@@ -1,6 +1,8 @@
-//! Project non-array views onto the matching array dimension. A 1-based
-//! selector map leaves zero for nulls and reads past the captured map.
+//! Project texture views onto the matching array dimension. The selector map
+//! holds a 1-based offset and, for array views, the local slice count. A zero
+//! offset marks nulls and reads past the captured map.
 use super::*;
+use crate::shaders::dxbc::TextureDimension;
 
 #[derive(Clone, Copy)]
 pub(super) struct TextureArray {
@@ -10,47 +12,57 @@ pub(super) struct TextureArray {
 }
 
 impl Registers {
-    pub(crate) fn texture_array(&self, slot: u32) -> Option<(u32, u32)> {
+    pub(crate) fn texture_array(&self, slot: u32) -> Option<(u32, u32, TextureDimension)> {
         self.textures
             .iter()
             .find(|a| slot == a.slot || slot == a.slot + 1)
-            .map(|a| (a.slot, a.count))
+            .map(|a| (a.slot, a.count, a.shape.dimension))
     }
 }
 
-#[derive(Clone, Copy, PartialEq)]
-pub(super) enum Shape {
-    D1 = 2,
-    D2 = 3,
-    D2Ms = 4,
-    Cube = 6,
+#[derive(Clone, Copy)]
+pub(super) struct Shape {
+    dimension: TextureDimension,
+    token: u32,
 }
 
 pub(super) fn shape(token: u32) -> Option<Shape> {
-    match token & 0x00ff_ffff {
-        0x1058 => Some(Shape::D1),
-        0x1858 => Some(Shape::D2),
-        0x3058 => Some(Shape::Cube),
-        control if control & 0x0080_ffff == 0x2058 => Some(Shape::D2Ms),
-        _ => None,
+    let control = token & 0x00ff_ffff;
+    let token = control >> 11 & 31;
+    let dimension = super::super::texture_dimension(token, 0).ok()?;
+    let allowed = if dimension.is_multisampled() {
+        0x007f_0000
+    } else {
+        0
+    };
+    if dimension == TextureDimension::D3 || control & !allowed != (88 | token << 11) {
+        return None;
     }
+    Some(Shape { dimension, token })
 }
 
 impl Shape {
     fn array(self) -> u32 {
-        match self {
-            Self::D1 => 7,
-            Self::D2 => 8,
-            Self::D2Ms => 9,
-            Self::Cube => 10,
+        use TextureDimension::*;
+        match self.dimension {
+            D1 => 7,
+            D2 => 8,
+            D2Ms => 9,
+            Cube => 10,
+            _ => self.token,
         }
     }
 
+    fn has_slices(self) -> bool {
+        self.array() == self.token
+    }
+
     fn axis(self) -> u32 {
-        match self {
-            Self::D1 => 1,
-            Self::D2 | Self::D2Ms => 2,
-            Self::Cube => 3,
+        match self.array() {
+            7 => 1,
+            8 | 9 => 2,
+            10 => 3,
+            _ => unreachable!(),
         }
     }
 }
@@ -59,7 +71,8 @@ impl TextureArray {
     pub(super) fn declare(self, result: &mut Vec<u32>, declaration: &[u32]) {
         let samples = declaration[0] & 0x007f_0000;
         let token = 0x0400_0058 | self.shape.array() << 11 | samples;
-        result.extend([0x0400_00a2, 0x0010_7000, self.slot, 4]);
+        let stride = if self.shape.has_slices() { 8 } else { 4 };
+        result.extend([0x0400_00a2, 0x0010_7000, self.slot, stride]);
         result.extend([token, 0x0010_7000, self.slot + 1, declaration[5]]);
     }
 }
@@ -67,7 +80,7 @@ impl TextureArray {
 struct Query {
     shape: Shape,
     swizzle: u32,
-    reciprocal: bool,
+    mode: u32,
 }
 
 pub(super) struct Access {
@@ -83,27 +96,53 @@ impl Access {
         if let Some(Query {
             shape,
             swizzle,
-            reciprocal,
+            mode,
         }) = self.query
         {
             // Hide the backing layer count before the original swizzle.
             // Match dx_dimensions_bits for a null reciprocal query.
             let value = self.layer + 2;
-            let zero = if reciprocal {
+            let zero = if mode == 1 {
                 f32::INFINITY.to_bits()
             } else {
                 0
             };
-            body.extend([
-                0x0500_0036,
-                if shape == Shape::D1 {
-                    0x0010_0022
+            let one_dimensional = shape.axis() == 1;
+            let component = if one_dimensional {
+                0x0010_0022
+            } else {
+                0x0010_0042
+            };
+            if shape.has_slices() {
+                // An invalid mip already returns zero for the array count.
+                // RESINFO_RCPFLOAT only reciprocates spatial dimensions.
+                let count = self.layer + 1;
+                let original = if one_dimensional {
+                    0x0010_001a
                 } else {
-                    0x0010_0042
-                },
-                value,
-                0x4001,
-                0,
+                    0x0010_002a
+                };
+                let convert = if mode == 2 { 54 } else { 86 };
+                body.extend([
+                    0x0500_0000 | convert,
+                    0x0010_0012,
+                    count,
+                    0x0010_001a,
+                    self.layer,
+                    0x0900_0037,
+                    component,
+                    value,
+                    original,
+                    value,
+                    0x0010_000a,
+                    count,
+                    0x4001,
+                    0,
+                ]);
+            } else {
+                body.extend([0x0500_0036, component, value, 0x4001, 0]);
+            }
+            body.extend([
                 0x0c00_0037,
                 0x0010_00f2,
                 value,
@@ -113,7 +152,7 @@ impl Access {
                 value,
                 0x4002,
                 zero,
-                if shape == Shape::D1 { 0 } else { zero },
+                if one_dimensional { 0 } else { zero },
                 0,
                 0,
                 0x0500_0036,
@@ -177,7 +216,7 @@ pub(super) fn prepare(
     for ext in &mut extensions {
         match *ext & 63 {
             1 if *ext & (15 << 17) == 0 => {}
-            2 if (*ext & 0x7fff_ffff) >> 6 == shape as u32 => {
+            2 if (*ext & 0x7fff_ffff) >> 6 == shape.token => {
                 *ext = (*ext & 0x8000_0000) | (shape.array() << 6) | 2
             }
             3 => {}
@@ -197,7 +236,7 @@ pub(super) fn prepare(
         }
         body[begin] |= ((body.len() - begin) as u32) << 24;
     };
-    selector.fetch(&mut op, 0x10, query)?;
+    selector.fetch(&mut op, if shape.has_slices() { 0x30 } else { 0x10 }, query)?;
     let layer = selector.temps;
     let coord = layer + 1;
     let value = layer + 2;
@@ -216,7 +255,7 @@ pub(super) fn prepare(
             query: Some(Query {
                 shape,
                 swizzle,
-                reciprocal: opcode >> 11 == 1,
+                mode: opcode >> 11,
             }),
         });
     }
@@ -225,17 +264,38 @@ pub(super) fn prepare(
     let axis = shape.axis();
     let write_layer = 0x0010_0002 | (0x10 << axis);
     let read_layer = 0x0010_000a | (axis << 4);
-    let spatial = (0x10 << axis) - 0x10;
-    let lanes = if opcode == 45 {
-        spatial | 0x80
-    } else {
-        spatial
-    };
+    let mut lanes = (0x10 << axis) - 0x10;
+    if opcode == 45 {
+        lanes |= 0x80;
+    }
+    if shape.has_slices() {
+        lanes |= 0x10 << axis;
+    }
     op(54, &[&[0x0010_0002 | lanes, coord], &prefix[d..coord_end]]);
-    op(
-        30,
-        &[&[write_layer, coord, 0x0010_000a, layer, 0x4001, u32::MAX]],
-    );
+    let base = [0x0010_000a, layer];
+    let slice = [read_layer, coord];
+    let target = [write_layer, coord];
+    let minus_one = [0x4001, u32::MAX];
+    if shape.has_slices() {
+        let count = [0x0010_001a, layer];
+        let scratch = [0x0010_0012, value];
+        let limit = [0x0010_000a, value];
+        if matches!(opcode, 45 | 46) {
+            // Loads outside the selected view must not leak neighboring layers.
+            op(79, &[&scratch, &slice, &count]);
+            op(1, &[&[0x0010_0012, layer], &base, &limit]);
+        } else {
+            // Round and clamp relative to this view before adding its base.
+            op(64, &[&target, &slice]);
+            op(28, &[&target, &slice]);
+            op(30, &[&scratch, &count, &minus_one]);
+            op(84, &[&target, &slice, &limit]);
+        }
+        op(30, &[&target, &slice, &base]);
+        op(30, &[&target, &slice, &minus_one]);
+    } else {
+        op(30, &[&target, &base, &minus_one]);
+    }
     if !matches!(opcode, 45 | 46) {
         // Null descriptors sample a safe slice before masking their result.
         op(
@@ -326,7 +386,10 @@ mod tests {
         let shader = ComputeShader::parse_linked(&tokens).unwrap();
         assert_eq!(shader.textures().len(), 1);
         assert_eq!(shader.textures()[0].dimension, TextureDimension::D2Array);
-        assert_eq!(slots.texture_array(1), Some((0, 1_000_000)));
+        assert_eq!(
+            slots.texture_array(1),
+            Some((0, 1_000_000, TextureDimension::D2))
+        );
         assert_eq!(shader.samplers().len(), 16);
         assert_eq!(slots.location(File::Sampler, 15), (18, 6));
         let module = naga::front::wgsl::parse_str(shader.source()).unwrap();

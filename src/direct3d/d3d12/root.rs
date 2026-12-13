@@ -399,10 +399,10 @@ impl Link<'_> {
                 let mut input = self.buffer(b)?;
                 input.array = array;
                 if b.access == StorageAccess::ReadOnly
-                    && let Some((base, count)) = self.registers.texture_array(b.slot)
+                    && let Some((base, count, dimension)) = self.registers.texture_array(b.slot)
                 {
                     debug_assert_eq!(b.slot, base);
-                    input.projection = Some(heap::Projection::Layers(count));
+                    input.projection = Some(heap::Projection::Layers { count, dimension });
                 }
                 inputs.push(input);
             }

@@ -3486,12 +3486,15 @@ pub fn graphics_indexed_textures(shape: u32) -> (Vec<u8>, Vec<u8>) {
         [1, 2]
     };
     let (op, x) = match shape {
-        2 | 3 => (0x0e00_002d, 0),
-        4 => (0x1000_002e, 0),
-        6 => (0x1300_0048, 1f32.to_bits()),
+        2 | 3 | 7 | 8 => (0x0e00_002d, 0),
+        4 | 9 => (0x1000_002e, 0),
+        6 | 10 => (0x1300_0048, 1f32.to_bits()),
         _ => unreachable!(),
     };
-    let samples = if shape == 4 { 4 << 16 } else { 0 };
+    let samples = if matches!(shape, 4 | 9) { 4 << 16 } else { 0 };
+    let y = u32::from(shape == 7);
+    let z = u32::from(matches!(shape, 8 | 9));
+    let w = if shape == 10 { 5f32.to_bits() } else { 0 };
     let mut pixel = vec![
         0x0700_0058 | shape << 11 | samples,
         0x0030_7000,
@@ -3501,7 +3504,7 @@ pub fn graphics_indexed_textures(shape: u32) -> (Vec<u8>, Vec<u8>) {
         0x5555,
         5,
     ];
-    if shape == 6 {
+    if matches!(shape, 6 | 10) {
         pixel.extend([0x0600_005a, 0x0030_6000, 8, 3, 3, 6]);
     }
     #[rustfmt::skip]
@@ -3514,22 +3517,31 @@ pub fn graphics_indexed_textures(shape: u32) -> (Vec<u8>, Vec<u8>) {
         null, 0, 0, 0, last, 0, 0, 0, 9, 0, 0, 0,
         0x0500_001c, 0x0010_0012, 0, 0x0010_100a, 0,
         0x0600_0036, 0x0010_0012, 0, 0x0090_900a, 0x0010_000a, 0,
-        op, 0x0010_2012, 0, 0x4002, x, 0, 0, 0,
+        op, 0x0010_2012, 0, 0x4002, x, y, z, w,
         0x8620_7e46, 0x20001, 7, 17, 0x0010_000a, 0,
     ]);
-    if shape == 4 {
+    if matches!(shape, 4 | 9) {
         pixel.extend([0x4001, 1]); // Sample index, independent of the layer.
-    } else if shape == 6 {
+    } else if matches!(shape, 6 | 10) {
         pixel.extend([0x0020_6000, 8, 3, 0x4001, 0]); // SampleLevel, +X face
     }
-    let swizzle = if shape == 2 { 0x1d6 } else { 0x2d6 };
+    let swizzle = if matches!(shape, 2 | 7) { 0x1d6 } else { 0x2d6 };
+    let dst = if shape >= 7 { 0x0010_00e2 } else { 0x0010_20e2 };
     #[rustfmt::skip]
     pixel.extend([
-        // resinfo o0.yzw, l(0), t7[r0.x + 17] (levels, zero, width)
-        0x0b00_003d, 0x0010_20e2, 0, 0x4001, 0,
+        // resinfo .yzw, l(0), t7[r0.x + 17] (levels, slices, width)
+        0x0b00_003d, dst, 0, 0x4001, 0,
         0x8620_7000 | swizzle, 0x20001, 7, 17, 0x0010_000a, 0,
-        0x0100_003e,
     ]);
+    if shape >= 7 {
+        // Distinguish 1 and 2 local slices from the 3 backing slices.
+        #[rustfmt::skip]
+        pixel.extend([
+            0x0a00_0038, 0x0010_20e2, 0, 0x0010_0e46, 0,
+            0x4002, 0, 1f32.to_bits(), 0.25f32.to_bits(), 1f32.to_bits(),
+        ]);
+    }
+    pixel.push(0x0100_003e);
     (
         shader(
             0x0001_0051,

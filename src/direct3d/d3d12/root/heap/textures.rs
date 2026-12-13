@@ -11,29 +11,31 @@ impl Heap {
         start: u32,
         slot: u32,
         live: u32,
+        dimension: TextureDimension,
     ) -> Result<()> {
         use TextureDimension::*;
         let declared = table.layer_declaration(slot + 1)?;
-        let (dimension, faces) = match declared.dimension {
-            D1Array => (D1, 1),
-            D2Array => (D2, 1),
-            D2MsArray => (D2Ms, 1),
-            CubeArray => (Cube, 6),
-            _ => return Err(Error::INVALID_ARGUMENT),
+        let array = declared.dimension == dimension;
+        let faces = if matches!(dimension, Cube | CubeArray) {
+            6
+        } else {
+            1
         };
+        let stride = if array { 8 } else { 4 };
         let entries = self.entries.borrow();
         let span = entries
             .get(start as usize..(start + live) as usize)
             .ok_or(Error::INVALID_ARGUMENT)?;
-        let size = span.len().max(1) * 4;
+        let size = span.len().max(1) * stride;
         let mut rows = Vec::new();
         rows.try_reserve_exact(size)
             .map_err(|_| Error::OUT_OF_MEMORY)?;
         rows.resize(size, 0);
         let mut layers = Vec::new();
+        let mut planes = 0;
         let mut indices = HashMap::new();
         let mut null_format = None;
-        for (row, entry) in rows.chunks_exact_mut(4).zip(span) {
+        for (row, entry) in rows.chunks_exact_mut(stride).zip(span) {
             let Some(entry) = entry else { continue };
             if entry.file() != File::Srv {
                 continue;
@@ -51,32 +53,41 @@ impl Heap {
                 }
                 View::Texture {
                     resource, range, ..
-                } if range.dimension == dimension && range.layers == faces => {
+                } if range.dimension == dimension && (array || range.layers == faces) => {
                     let texture = resource.upgrade()?;
-                    let key = (Rc::as_ptr(&texture.color), range.mip, range.layer);
-                    let index = if let Some(&index) = indices.get(&key) {
+                    let key = (
+                        Rc::as_ptr(&texture.color),
+                        range.mip,
+                        range.layer,
+                        range.layers,
+                    );
+                    let base = if let Some(&(index, base)) = indices.get(&key) {
                         let (_, previous): &(Texture, SampleRange) = &layers[index];
                         if previous != range {
                             return Err(Error::UNSUPPORTED);
                         }
-                        index
+                        base
                     } else {
-                        let next = layers.len();
+                        let base = planes / faces;
                         // Multisample array views occupy one plane per sample.
-                        let capacity = table.layer_limit() / range.layers / texture.sample_count();
-                        if next >= capacity as usize {
+                        let capacity = table.layer_limit() / texture.sample_count();
+                        if range.layers > capacity.saturating_sub(planes) {
                             return Err(Error::UNSUPPORTED);
                         }
-                        indices.insert(key, next);
+                        indices.insert(key, (layers.len(), base));
+                        planes += range.layers;
                         layers.push((texture, *range));
-                        next
+                        base
                     };
-                    row.copy_from_slice(&(index as u32 + 1).to_le_bytes());
+                    row[..4].copy_from_slice(&(base + 1).to_le_bytes());
+                    if array {
+                        row[4..].copy_from_slice(&(range.layers / faces).to_le_bytes());
+                    }
                 }
                 _ => return Err(Error::INVALID_ARGUMENT),
             }
         }
-        table.bind_texture_layers(slot + 1, &layers, declared)?;
+        table.bind_texture_layers(slot + 1, &layers, declared, planes)?;
         table.bind_synthetic_srv(
             slot,
             BufferMemory::new(rows.into()),

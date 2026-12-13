@@ -98,6 +98,13 @@ pub(super) fn emit(result: &mut String, textures: impl Iterator<Item = TextureUs
             } else {
                 format!("textureNumLayers({tex})")
             };
+            let layers = if dimension == TextureDimension::CubeArray
+                && (virtualized || texture.addressed_cube)
+            {
+                format!("{layers} / 6u")
+            } else {
+                layers
+            };
             let size = size(dimension, &layers);
             writeln!(
                 output,
@@ -119,8 +126,8 @@ fn size(dimension: TextureDimension, layers: &str) -> String {
     match dimension {
         D1 => "extent.x, 0u, 0u".into(),
         D1Array => format!("extent.x, {layers}, 0u"),
-        D2 | D2Ms | Cube | CubeArray => "extent.x, extent.y, 0u".into(),
-        D2Array | D2MsArray => format!("extent.x, extent.y, {layers}"),
+        D2 | D2Ms | Cube => "extent.x, extent.y, 0u".into(),
+        D2Array | D2MsArray | CubeArray => format!("extent.x, extent.y, {layers}"),
         D3 => "extent".into(),
     }
 }

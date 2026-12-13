@@ -688,6 +688,10 @@ fn indexed_texture_shapes_preserve_sample_indices_faces_and_view_types() {
         (3, D2, D2Array, 1, 1),
         (4, D2Ms, D2MsArray, 4, 1),
         (6, Cube, CubeArray, 1, 6),
+        (7, D1Array, D1Array, 1, 2),
+        (8, D2Array, D2Array, 1, 2),
+        (9, D2MsArray, D2MsArray, 4, 2),
+        (10, CubeArray, CubeArray, 1, 12),
     ] {
         let (vs, ps) = crate::test_dxbc::graphics_indexed_textures(shape);
         let lookup = |_, _, _| BindingRange::Root {
@@ -697,7 +701,7 @@ fn indexed_texture_shapes_preserve_sample_indices_faces_and_view_types() {
         let mut link = RegisterLink::layered();
         let (vs, _) = link.shader(&vs, &lookup).unwrap();
         let (ps, regs) = link.shader(&ps, &lookup).unwrap();
-        assert_eq!(regs.texture_array(1), Some((0, u32::MAX)));
+        assert_eq!(regs.texture_array(1), Some((0, u32::MAX, input)));
         let pipeline = device
             .create_graphics_pipeline(&vs, &ps, Assembly::Triangles, &[])
             .unwrap();
@@ -717,14 +721,17 @@ fn indexed_texture_shapes_preserve_sample_indices_faces_and_view_types() {
             file: File::Srv,
             offset: 0,
             slot: 0,
-            projection: Some(Projection::Layers(u32::MAX)),
+            projection: Some(Projection::Layers {
+                count: u32::MAX,
+                dimension: input,
+            }),
             array: None,
         });
         let images = [(); 2].map(|_| {
             device
                 .create_texture_layout(
                     Layout {
-                        dimension: if input == D1 { 2 } else { 3 },
+                        dimension: if matches!(input, D1 | D1Array) { 2 } else { 3 },
                         width: 1,
                         height: 1,
                         layers: faces,
@@ -737,9 +744,11 @@ fn indexed_texture_shapes_preserve_sample_indices_faces_and_view_types() {
                 )
                 .unwrap()
         });
-        for (slot, image) in [0, 128].into_iter().zip(&images) {
+        let first = if input == array { faces / 2 } else { faces };
+        for ((slot, count), image) in [(0, first), (128, faces)].into_iter().zip(&images) {
             let range = SampleRange {
                 dimension: input,
+                layers: count,
                 ..image.full_range()
             };
             heap.write(
@@ -756,18 +765,33 @@ fn indexed_texture_shapes_preserve_sample_indices_faces_and_view_types() {
         let snapshot = table.pixel().snapshot().unwrap();
         let view = snapshot.textures[1].as_ref().unwrap();
         assert_eq!(view.dimension, array);
-        assert_eq!(view.depth_or_array_layers, faces * 2);
+        assert_eq!(view.depth_or_array_layers, first + faces);
+        if input == array {
+            let rows = snapshot.reads[0]
+                .as_ref()
+                .unwrap()
+                .buffer
+                .cpu_contents()
+                .unwrap();
+            assert_eq!(
+                &rows[0..16],
+                [1u32, 1, 0, 0].map(u32::to_le_bytes).as_flattened()
+            );
+            assert_eq!(
+                &rows[128 * 8..],
+                [2u32, 2].map(u32::to_le_bytes).as_flattened()
+            );
+        }
         for (i, plane) in view.levels.iter().enumerate() {
-            let image = &images[i / faces as usize];
+            let (image, layer) = if (i as u32) < first {
+                (&images[0], i as u32)
+            } else {
+                (&images[1], i as u32 - first)
+            };
             assert_eq!(plane.sample_count(), samples);
             assert_eq!(
                 plane.id(),
-                image
-                    .subresource(i as u32 % faces)
-                    .unwrap()
-                    .color
-                    .image
-                    .id()
+                image.subresource(layer).unwrap().color.image.id()
             );
         }
     }
@@ -796,7 +820,10 @@ fn indexed_texture_snapshots_share_repeated_layers_and_keep_nulls_zero() {
             offset: 0,
             file: File::Srv,
             slot: 0,
-            projection: Some(Projection::Layers(count)),
+            projection: Some(Projection::Layers {
+                count,
+                dimension: TextureDimension::D2,
+            }),
             array: None,
         });
         table

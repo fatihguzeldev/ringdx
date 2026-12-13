@@ -382,8 +382,14 @@ mod tests {
             assert_eq!(shader.textures().len(), 1);
             assert_eq!(shader.textures()[0].dimension, TextureDimension::D2Array);
             let count = end - 17 + 1;
-            assert_eq!(slots.texture_array(0), Some((0, count)));
-            assert_eq!(slots.texture_array(1), Some((0, count)));
+            assert_eq!(
+                slots.texture_array(0),
+                Some((0, count, TextureDimension::D2))
+            );
+            assert_eq!(
+                slots.texture_array(1),
+                Some((0, count, TextureDimension::D2))
+            );
             assert_eq!(shader.storage_buffers().len(), 2);
             validate(shader.source());
         }

@@ -453,8 +453,14 @@ impl Bound {
 #[derive(Clone, Copy)]
 pub(super) enum Projection {
     Tail(u32),
-    Layers(u32),
-    Samplers { srv: u32, count: u32 },
+    Layers {
+        count: u32,
+        dimension: TextureDimension,
+    },
+    Samplers {
+        srv: u32,
+        count: u32,
+    },
 }
 
 pub(in crate::direct3d::d3d12) struct Link {
@@ -512,12 +518,12 @@ impl Link {
                 self.slot,
                 ArrayKind::Buffer(array.kind, array.payload),
             ))
-        } else if let Some(Projection::Layers(count)) = self.projection {
+        } else if let Some(Projection::Layers { count, dimension }) = self.projection {
             let declared = table.layer_declaration(self.slot + 1)?;
             Some((
                 count,
                 self.slot,
-                ArrayKind::Texture(declared.dimension, declared.component, declared.samples),
+                ArrayKind::Texture(dimension, declared.component, declared.samples),
             ))
         } else if let Some(Projection::Samplers { srv, count }) = self.projection {
             let comparison = table.indexed_sampler_comparison(self.slot)?;
@@ -532,20 +538,25 @@ impl Link {
                 table.share_array(srv, view, *previous != shared.table)?;
                 *previous = shared.table;
             } else {
-                if let Some(array) = self.array {
-                    heap.bind_array(table, index, array, live)?;
-                } else if let ArrayKind::Sampler { comparison } = kind {
-                    let entries = heap.entries.borrow();
-                    let span = entries
-                        .get(index as usize..(index + live) as usize)
-                        .ok_or(Error::INVALID_ARGUMENT)?;
-                    let states = span.iter().map(|entry| match &entry.as_ref()?.0 {
-                        View::Sampler(state) => Some(*state),
-                        _ => unreachable!("sampler heaps only accept samplers"),
-                    });
-                    table.bind_sampler_array(comparison, srv, states)?;
-                } else {
-                    heap.bind_texture_array(table, index, srv, live)?;
+                match kind {
+                    ArrayKind::Buffer(..) => {
+                        let array = self.array.ok_or(Error::INVALID_ARGUMENT)?;
+                        heap.bind_array(table, index, array, live)?
+                    }
+                    ArrayKind::Texture(dimension, ..) => {
+                        heap.bind_texture_array(table, index, srv, live, dimension)?
+                    }
+                    ArrayKind::Sampler { comparison } => {
+                        let entries = heap.entries.borrow();
+                        let span = entries
+                            .get(index as usize..(index + live) as usize)
+                            .ok_or(Error::INVALID_ARGUMENT)?;
+                        let states = span.iter().map(|entry| match &entry.as_ref()?.0 {
+                            View::Sampler(state) => Some(*state),
+                            _ => unreachable!("sampler heaps only accept samplers"),
+                        });
+                        table.bind_sampler_array(comparison, srv, states)?;
+                    }
                 }
                 shared
                     .views

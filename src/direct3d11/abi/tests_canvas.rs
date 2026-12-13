@@ -3213,3 +3213,75 @@ fn copying_a_render_target_drains_the_batch_and_keeps_its_writer() {
 
 #[path = "tests_canvas_readback.rs"]
 mod readback;
+
+#[test]
+fn path_geometry1_reports_transformed_global_segments_and_uses_float_registers() {
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let (mut h, mut p, mut gpu, ctx, _) = drawable(width);
+        let out = h.base + 64;
+        macro_rules! call {
+            ($o:expr,$s:expr,$a:expr) => {
+                ready(p.invoke(&mut h, &mut gpu, $o, $s, $a))
+            };
+        }
+        let packed = |x: f32, y: f32| u64::from(x.to_bits()) | (u64::from(y.to_bits()) << 32);
+        call!(ctx, 3, &[out]).unwrap();
+        let factory = memory::pointer(&h, out).unwrap();
+        call!(factory, 19, &[out]).unwrap();
+        let path = memory::pointer(&h, out).unwrap();
+        let iid = h.store(128, &Interface::D2dPathGeometry.iid());
+        call!(path, 0, &[iid, out]).unwrap();
+        let base = memory::pointer(&h, out).unwrap();
+        call!(base, 17, &[out]).unwrap();
+        let sink = memory::pointer(&h, out).unwrap();
+        call!(sink, 5, &[0, 0]).unwrap();
+        call!(sink, 10, &[packed(4., 0.)]).unwrap();
+        call!(sink, 10, &[packed(4., 2.)]).unwrap();
+        call!(sink, 8, &[0]).unwrap();
+        call!(sink, 5, &[packed(5., 6.), 1]).unwrap();
+        call!(sink, 10, &[packed(8., 6.)]).unwrap();
+        call!(sink, 8, &[0]).unwrap();
+        call!(sink, 9, &[]).unwrap();
+        let m = h.store(
+            224,
+            [2f32, 0., 0., 3., 1., 2.]
+                .map(f32::to_le_bytes)
+                .as_flattened(),
+        );
+        let tolerance = u64::from(0.25f32.to_bits());
+        let request = frame(
+            &mut h,
+            512,
+            &[path, u64::from(8f32.to_bits()), 1, m, tolerance, out],
+            Some(1),
+        );
+        let done = ready(p.invoke_frame(&mut h, &mut gpu, 21, request)).unwrap();
+        assert_eq!(done.value, ReturnValue::HResult(0));
+        assert_eq!(
+            done.x86_stack_argument_bytes,
+            if width == PointerWidth::Bits32 { 24 } else { 0 }
+        );
+        let expected = [
+            13f32.to_bits(),
+            20f32.to_bits(),
+            1f32.to_bits(),
+            0,
+            2,
+            1,
+            6f32.to_bits(),
+        ]
+        .map(u32::to_le_bytes);
+        assert_eq!(
+            memory::read::<28>(&h, out).unwrap().as_slice(),
+            expected.as_flattened()
+        );
+        assert_eq!(
+            call!(path, 21, &[0, 3, 0, tolerance, out]),
+            Err(Error::INVALID_ARGUMENT)
+        );
+        assert_eq!(
+            memory::read::<28>(&h, out).unwrap().as_slice(),
+            expected.as_flattened()
+        );
+    }
+}

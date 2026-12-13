@@ -159,6 +159,7 @@ impl Interface {
             Self::D2dRectangleGeometry => const { &[v(2)] },
             Self::D2dRoundedRectangleGeometry => const { &[v(2)] },
             Self::D2dEllipseGeometry => const { &[v(2)] },
+            Self::D2dPathGeometry1 => const { &[with_float(with_float(h(6), 1), 4)] },
             Self::D2dPathGeometry => const { &[h(2), h(2), h(2), h(2)] },
             Self::D2dMesh => const { &[h(2)] },
             Self::D2dTessellationSink => const { &[v(3), h(1)] },

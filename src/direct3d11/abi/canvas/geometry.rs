@@ -18,7 +18,7 @@ impl Shape {
             Self::Rect(_) => I::D2dRectangleGeometry,
             Self::Rounded(_) => I::D2dRoundedRectangleGeometry,
             Self::Ellipse(_) => I::D2dEllipseGeometry,
-            Self::Path => I::D2dPathGeometry,
+            Self::Path => I::D2dPathGeometry1,
             Self::Group(_) => I::D2dGeometryGroup,
             Self::Transform(..) => I::D2dTransformedGeometry,
         }
@@ -233,7 +233,7 @@ impl Process {
                     a[2],
                 )
             }
-            10 => (f.create_path_geometry(), Shape::Path, a[0]),
+            10 | 19 => (f.create_path_geometry(), Shape::Path, a[0]),
             _ => return Err(NOT_IMPLEMENTED),
         };
         self.canvas_output(
@@ -401,6 +401,23 @@ impl Process {
                         )
                     }),
                 )
+            }
+            21 => {
+                let point = transformed(host, g, a[2])?.point_and_segment_at_length(
+                    f(0),
+                    a.u32(1),
+                    f(3),
+                )?;
+                let description = [
+                    point.point[0].to_bits(),
+                    point.point[1].to_bits(),
+                    point.unit_tangent[0].to_bits(),
+                    point.unit_tangent[1].to_bits(),
+                    point.end_segment,
+                    point.end_figure,
+                    point.length_to_end_segment.to_bits(),
+                ];
+                memory::bytes(host, a[4], description.map(u32::to_le_bytes).as_flattened())
             }
             19 | 20 => {
                 let n = if slot == 19 {

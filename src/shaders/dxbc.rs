@@ -923,6 +923,7 @@ pub struct TextureUse {
     pub(crate) array_samples: bool,
     pub(crate) addressed_cube: bool,
     pub(crate) mapped_components: bool,
+    pub(crate) feedback_uavs: u64,
 }
 
 impl TextureUse {
@@ -957,6 +958,8 @@ pub(crate) const TEXTURE_VIEW_OFFSET: usize = TEXTURE_CENTER_OFFSET + TEXTURE_ME
 pub(crate) const TEXTURE_RASTER_OFFSET: usize =
     TEXTURE_VIEW_OFFSET + TextureUse::SLOTS * TEXTURE_METADATA_LANES / 4;
 pub(crate) const TEXTURE_MAPPING_OFFSET: usize = TEXTURE_RASTER_OFFSET + 1;
+pub(crate) const TEXTURE_FEEDBACK_OFFSET: usize =
+    TEXTURE_MAPPING_OFFSET + TextureUse::SLOTS * TEXTURE_METADATA_LANES / 8;
 // Only explicit descriptor views carry component mappings. Keep the
 // register-model uniform at its original size and trim unused stage tails.
 pub(crate) fn texture_metadata_vectors<'a>(
@@ -965,15 +968,21 @@ pub(crate) fn texture_metadata_vectors<'a>(
     textures
         .into_iter()
         .filter(|t| t.mapped_components)
-        .map(|t| (t.stage.sampled_metadata_lane() * TextureUse::SLOTS + t.slot as usize) / 8 + 1)
+        .map(|t| {
+            let slot = t.stage.sampled_metadata_lane() * TextureUse::SLOTS + t.slot as usize;
+            if t.feedback_uavs != 0 {
+                TEXTURE_FEEDBACK_OFFSET + slot / 4 + 1
+            } else {
+                TEXTURE_MAPPING_OFFSET + slot / 8 + 1
+            }
+        })
         .max()
-        .unwrap_or(0)
-        + TEXTURE_MAPPING_OFFSET
+        .unwrap_or(TEXTURE_MAPPING_OFFSET)
 }
 
 #[cfg(target_arch = "wasm32")]
 pub(crate) const TEXTURE_METADATA_VECTORS: usize =
-    TEXTURE_MAPPING_OFFSET + TextureUse::SLOTS * TEXTURE_METADATA_LANES / 8;
+    TEXTURE_FEEDBACK_OFFSET + TextureUse::SLOTS * TEXTURE_METADATA_LANES / 4;
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct SamplerUse {

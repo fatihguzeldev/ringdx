@@ -1897,6 +1897,7 @@ impl Program {
         let mut samplers = samplers::Samplers::default();
         let mut read_textures = [false; TextureUse::SLOTS];
         let mut read_dimensions = [false; TextureUse::SLOTS];
+        let mut feedback_uavs = [0u64; TextureUse::SLOTS];
         let mut addressed_cubes = [false; TextureUse::SLOTS];
         let mut used_storage = [false; MAX_STORAGE_BINDINGS];
         let mut used_storage_metadata = [false; MAX_STORAGE_BINDINGS];
@@ -3275,6 +3276,7 @@ impl Program {
                     samplers.reference(target.sampler, target.texture, Op::Lod, true, at)?;
                     read_textures[target.texture as usize] = true;
                     read_dimensions[target.texture as usize] = true;
+                    feedback_uavs[target.texture as usize] |= 1u64 << descriptor.slot;
                     program.uses_texture_load = true;
                     let write = target.read(code, controls & 0x1000 != 0, |mask| {
                         let source = operands.operand()?.source(at)?;
@@ -4393,6 +4395,7 @@ impl Program {
                         component,
                         samples,
                         dimensions: read_dimensions[slot],
+                        feedback_uavs: feedback_uavs[slot],
                         array_samples: false,
                         addressed_cube: addressed_cubes[slot],
                         mapped_components: model != BindingModel::Registers,

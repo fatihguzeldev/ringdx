@@ -299,6 +299,7 @@ pub(super) struct Cache {
 pub(super) struct Bindings {
     pub group: wgpu::BindGroup,
     bound: Vec<Option<Source>>,
+    sparse: bool,
 }
 
 enum Source {
@@ -368,14 +369,16 @@ impl Bindings {
     }
 
     pub(super) fn matches(&self, draw: &Draw<'_>) -> bool {
-        self.bound
-            .iter()
-            .zip(&draw.pipeline.constants)
-            .all(|(old, &buffer)| match (old, data(draw, buffer)) {
-                (None, None) => true,
-                (Some(old), Some(new)) => old.matches(new),
-                _ => false,
-            })
+        !self.sparse
+            && self
+                .bound
+                .iter()
+                .zip(&draw.pipeline.constants)
+                .all(|(old, &buffer)| match (old, data(draw, buffer)) {
+                    (None, None) => true,
+                    (Some(old), Some(new)) => old.matches(new),
+                    _ => false,
+                })
     }
 }
 
@@ -470,6 +473,7 @@ impl Renderer {
         }
         let mut has_range = false;
         let mut needs_padding = false;
+        let mut sparse = false;
         let buffers = draw
             .pipeline
             .constants
@@ -491,6 +495,8 @@ impl Renderer {
                             has_range = true;
                             (self.realize_buffer_memory(source)?, u64::from(offset))
                         } else {
+                            let source = memory.view_source().map_or(memory, |(source, _)| source);
+                            sparse |= source.tiled_resource().is_some();
                             needs_padding |=
                                 memory.view_source().is_some() || u64::from(memory.size()) < size;
                             (self.compute_uniform(Some(memory), size)?, 0)
@@ -511,7 +517,7 @@ impl Renderer {
             bindings: buffers,
         };
         // Keep revision-specific padding in the existing cache.
-        let cache_ranges = has_range && !needs_padding;
+        let cache_ranges = has_range && !needs_padding && !sparse;
         let cached = if cache_ranges {
             let cache = &mut self.modern.uniforms;
             cache.range_clock = cache.range_clock.wrapping_add(1);
@@ -550,7 +556,11 @@ impl Renderer {
             .iter()
             .map(|&binding| data(draw, binding).map(|data| Source::new(data, bytes(binding))))
             .collect();
-        let bindings = Rc::new(Bindings { group, bound });
+        let bindings = Rc::new(Bindings {
+            group,
+            bound,
+            sparse,
+        });
         if cache_group {
             let cache = &mut self.modern.uniforms;
             if cache.ranged_groups.len() == RANGED_GROUP_LIMIT {
@@ -577,8 +587,10 @@ impl Renderer {
                 },
             );
         }
-        self.modern.uniforms.groups.rotate_right(1);
-        self.modern.uniforms.groups[0] = Some((layout.clone(), bindings.clone()));
+        if !sparse {
+            self.modern.uniforms.groups.rotate_right(1);
+            self.modern.uniforms.groups[0] = Some((layout.clone(), bindings.clone()));
+        }
         Ok(bindings)
     }
 }

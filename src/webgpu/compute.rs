@@ -779,6 +779,7 @@ impl Renderer {
     ) -> Option<(&'a BufferMemory, u32)> {
         let (source, offset) = memory.view_source()?;
         (u64::from(memory.size()) >= size
+            && source.tiled_resource().is_none()
             && offset.is_multiple_of(
                 self.limits
                     .min_uniform_buffer_offset_alignment
@@ -824,6 +825,15 @@ impl Renderer {
             }
             return Ok(self.compute.zero_uniform.as_ref().unwrap().clone());
         };
+        let (source, offset) = memory.view_source().unwrap_or((memory, 0));
+        // Mapping changes and writes through other aliases do not advance a
+        // virtual buffer's revision. Gather only the declared uniform range.
+        if source.tiled_resource().is_some() {
+            let size = u32::try_from(size).map_err(|_| RenderError::Unsupported)?;
+            let snapshot = BufferMemory::zeroed(size);
+            self.copy_buffer_memory(source, offset, &snapshot, 0, memory.size().min(size), None)?;
+            return self.realize_buffer_memory(&snapshot);
+        }
         if u64::from(memory.size()) >= size && memory.view_source().is_none() {
             return self.realize_buffer_memory(memory);
         }
@@ -832,7 +842,6 @@ impl Renderer {
         }) {
             return Ok(padded.buffer.clone());
         }
-        let (source, offset) = memory.view_source().unwrap_or((memory, 0));
         let source = self.realize_buffer_memory(source)?;
         self.flush()?;
         let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {

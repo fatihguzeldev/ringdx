@@ -129,6 +129,7 @@ const SOFTWARE_COLOR_ATTACHMENT = true;
 const SOFTWARE_DEPTH_ATTACHMENT = true;
 const SOFTWARE_WRITES_STENCIL_REF = false;
 const SOFTWARE_FORCED_SAMPLES = 0u;
+const SOFTWARE_CUSTOM_POSITIONS = false;
 const SOFTWARE_CONSERVATIVE_RASTER = false;
 const SOFTWARE_INNER_COVERAGE = false;
 const SOFTWARE_PIPELINE_STATISTICS = true;
@@ -198,11 +199,25 @@ fn dx_software_vertex(inputs: array<vec4u, 32>) -> array<vec4u, 32> { return inp
             } else {
                 include_str!("../src/webgpu/software/draw/single_record.wgsl")
             };
-            for count in [0, 8] {
+            for (count, programmed) in [(0, false), (8, false), (0, true), (8, true)] {
                 let variant = format!("{source}\n{provider}\n{entry}").replace(
                     "const RASTER_EXTRA_CLIP_PLANES = 0u;",
                     &format!("const RASTER_EXTRA_CLIP_PLANES = {count}u;"),
                 );
+                let variant = if programmed {
+                    variant
+                        .replace(
+                            "const SOFTWARE_CUSTOM_POSITIONS = false;",
+                            "const SOFTWARE_CUSTOM_POSITIONS = true;",
+                        )
+                        .replace("/* SOFTWARE_SAMPLE_TABLE */", "positions: vec4u,")
+                        .replace(
+                            "/* RASTER_POSITION_OVERRIDE */",
+                            include_str!("../src/webgpu/software/draw/sample_positions.wgsl"),
+                        )
+                } else {
+                    variant
+                };
                 let variant = if inline {
                     variant
                         .replace(

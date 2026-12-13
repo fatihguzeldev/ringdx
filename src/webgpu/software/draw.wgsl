@@ -40,6 +40,7 @@ struct SoftwareParams {
     raster_state: vec4<u32>,
     primitive_ids: vec3<u32>,
     output_layer: u32,
+    /* SOFTWARE_SAMPLE_TABLE */
     row_bounds: vec4<u32>,
     targets: array<SoftwareColorTarget, SOFTWARE_COLOR_SLOTS>,
 }
@@ -277,7 +278,7 @@ fn software_coverage_samples() -> u32 {
 }
 
 fn software_center_sample_pattern() -> bool {
-    return software_forced_samples() == 0u && (draw_params.raster_state.w & 2u) != 0u;
+    return !SOFTWARE_CUSTOM_POSITIONS && software_forced_samples() == 0u && (draw_params.raster_state.w & 2u) != 0u;
 }
 
 fn software_sample_location(pixel: vec2<i32>, samples: u32, index: u32) -> vec2<i32> {
@@ -523,7 +524,7 @@ fn software_shade_primitive(
     }
     let centroid = select(
         software_sample_location(vec2<i32>(pixel), coverage_samples, firstTrailingBit(sample_coverage)),
-        center, SOFTWARE_CONSERVATIVE_RASTER || center_sampled_line || sample_coverage == full_coverage
+        center, SOFTWARE_CONSERVATIVE_RASTER || center_sampled_line || (!SOFTWARE_CUSTOM_POSITIONS && sample_coverage == full_coverage)
     );
     var facing = select(draw_params.raster_state.y == 0u, representative.clockwise, SOFTWARE_CORNERS == 3u);
     if wireframe { facing = primitive.lengths.y != 0u; }

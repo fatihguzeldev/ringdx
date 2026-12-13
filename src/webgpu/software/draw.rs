@@ -153,6 +153,7 @@ struct ProgramKey {
     color_attachment: bool,
     depth_attachment: bool,
     forced_samples: u32,
+    custom_positions: bool,
     conservative: bool,
     logic: bool,
     dual_source: bool,
@@ -1061,6 +1062,7 @@ fn software_fragment(primitive:SoftwarePrimitive, row:u32, triangle:RasterTriang
              const SOFTWARE_DEPTH_ATTACHMENT = {};
              const SOFTWARE_WRITES_STENCIL_REF = {writes_stencil_ref};
              const SOFTWARE_FORCED_SAMPLES = {}u;
+             const SOFTWARE_CUSTOM_POSITIONS = {};
              const SOFTWARE_CONSERVATIVE_RASTER = {};
              const SOFTWARE_INNER_COVERAGE = {};
              const SOFTWARE_PIPELINE_STATISTICS = {};
@@ -1069,6 +1071,7 @@ fn software_fragment(primitive:SoftwarePrimitive, row:u32, triangle:RasterTriang
             key.color_attachment,
             key.depth_attachment,
             key.forced_samples,
+            key.custom_positions,
             key.conservative,
             draw.pipeline.reads_inner_coverage(),
             key.pipeline_statistics,
@@ -1338,6 +1341,18 @@ fn write_depth_word(word: u32, value: u32) { write_color_word(word, value); }",
                     "return resident_vertices[min(corner, SOFTWARE_CORNERS - 1u)][slot];",
                     "if shared_read_vertices { return shared_vertex(min(corner, SOFTWARE_CORNERS - 1u), slot); }
                      return resident_vertices[min(corner, SOFTWARE_CORNERS - 1u)][slot];",
+                )
+        } else {
+            source
+        };
+        // The table is dynamic, so changing the coordinates does not require
+        // a new shader. Standard draws keep their original uniform layout.
+        let source = if key.custom_positions {
+            source
+                .replace("/* SOFTWARE_SAMPLE_TABLE */", "positions: vec4u,")
+                .replace(
+                    "/* RASTER_POSITION_OVERRIDE */",
+                    include_str!("draw/sample_positions.wgsl"),
                 )
         } else {
             source
@@ -2494,6 +2509,7 @@ impl Renderer {
             color_attachment: has_color_attachment(draw),
             depth_attachment: draw.depth.is_some(),
             forced_samples: draw.raster.forced_sample_count,
+            custom_positions: draw.raster_regions.sample_positions().is_some(),
             conservative: draw.raster.conservative
                 == crate::graphics::programmable::ConservativeRasterizationMode::On,
             logic: draw.raster.logic_op.is_some(),
@@ -3585,7 +3601,9 @@ fn params(
             ]
         })
     };
-    let mut words = Vec::with_capacity(60 + 16 * program.color_slots);
+    let positions = draw.raster_regions.sample_positions();
+    let extra = 4 * (usize::from(positions.is_some()) + usize::from(ordered_attachment.is_some()));
+    let mut words = Vec::with_capacity(60 + 16 * program.color_slots + extra);
     words.extend(
         [
             viewport.x,
@@ -3640,7 +3658,8 @@ fn params(
         u32::from(draw.alpha_to_coverage && samples > 1 && !draw.pipeline.writes_coverage())
             | (u32::from(draw.sample_pattern == crate::graphics::modern::SamplePattern::Center)
                 << 1)
-            | (u32::from(draw.raster_enabled) << 2),
+            | (u32::from(draw.raster_enabled) << 2)
+            | (u32::from(positions.is_some_and(|p| p.pixel_count() == 4)) << 3),
     ]);
     words.extend([
         primitive_base,
@@ -3648,6 +3667,9 @@ fn params(
         primitives_per_instance,
         (output_layer[0] << 16) | output_layer[1],
     ]);
+    if let Some(positions) = positions {
+        words.extend(positions.packed());
+    }
     colors.append_params(&mut words, draw, program.color_slots, rows);
     words.extend(ordered_attachment.into_iter().flatten());
     words

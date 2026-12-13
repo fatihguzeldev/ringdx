@@ -509,6 +509,7 @@ impl Renderer {
             || software_lines
             || wireframe
             || software_viewport
+            || draw.raster_regions.sample_positions().is_some()
             || samples > 1
                 && (draw.sample_pattern != SamplePattern::Default
                     || draw

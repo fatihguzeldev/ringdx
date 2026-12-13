@@ -1085,6 +1085,10 @@ impl Render for Renderer {
         self.tiled_resources_tier() >= 2
     }
 
+    fn supports_color_sample_positions(&self) -> bool {
+        self.supports_counted_draws_without_uavs()
+    }
+
     fn supports_forced_sampling(&self) -> bool {
         self.supports_counted_draws_without_uavs()
     }

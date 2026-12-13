@@ -22,12 +22,16 @@
             coverage[lane] = software_neighbor_coverage(primitive, row, reciprocal, neighbor, samples);
             // Uncovered helper lanes still interpolate centroid attributes using the sample mask.
             let centroid_mask = select(sample_mask, coverage[lane], coverage[lane] != 0u);
-            if !SOFTWARE_CONSERVATIVE_RASTER && centroid_mask != 0u && centroid_mask != full_mask {
+            if !SOFTWARE_CONSERVATIVE_RASTER && centroid_mask != 0u && (SOFTWARE_CUSTOM_POSITIONS || centroid_mask != full_mask) {
                 centroid_at = software_sample_location(neighbor, samples, firstTrailingBit(centroid_mask));
             }
         }
+        var sample_at = center + sample - pixel;
+        if SOFTWARE_CUSTOM_POSITIONS && SOFTWARE_SAMPLE_FREQUENCY {
+            sample_at = software_sample_location(neighbor, samples, sample_index);
+        }
         inputs[lane] = software_fragment_inputs(
-            row, triangle, reciprocal, center, centroid_at, center + sample - pixel, front_facing, sample_index, primitive_id
+            row, triangle, reciprocal, center, centroid_at, sample_at, front_facing, sample_index, primitive_id
         ).registers;
         /* INTERPOLATION_NEIGHBOR */
     }

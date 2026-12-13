@@ -98,6 +98,7 @@ pub(crate) struct RegisterLink {
     uavs: BTreeMap<(u32, u32, u32), u32>,
     occupied: u64,
     fixed_legacy: bool,
+    index_open_samplers: bool,
     layer_open_textures: bool,
 }
 
@@ -209,6 +210,13 @@ pub(crate) fn registers(bytes: &[u8]) -> Result<(Cow<'_, [u8]>, Registers), Shad
 }
 
 impl RegisterLink {
+    pub(crate) fn indexed_samplers() -> Self {
+        Self {
+            index_open_samplers: true,
+            ..Default::default()
+        }
+    }
+
     /// The compact projection preserves unrelated views in open texture
     /// ranges. Only select the layered form once a live table outgrows it.
     pub(crate) fn layered() -> Self {

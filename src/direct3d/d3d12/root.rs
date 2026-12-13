@@ -173,7 +173,7 @@ pub(crate) struct Pipeline {
     program: Program,
     root: Rc<Signature>,
     inputs: Vec<Input>,
-    layered: Option<Box<Pipeline>>,
+    next_layout: Option<Box<Pipeline>>,
 }
 
 impl Pipeline {
@@ -214,7 +214,7 @@ impl Pipeline {
         Ok((
             Self {
                 program: Program::Compute(compute),
-                layered: None,
+                next_layout: None,
                 root,
                 inputs,
             },
@@ -314,7 +314,7 @@ impl Pipeline {
         }
         Ok(Self {
             program: Program::Graphics(graphics),
-            layered: None,
+            next_layout: None,
             root,
             inputs,
         })

@@ -854,7 +854,8 @@ fn open_textures_reselect_after_volatile_growth_and_shrink() {
         },
     )
     .unwrap();
-    let super::super::Program::Graphics(wide) = &graphics.layered.as_ref().unwrap().program else {
+    let super::super::Program::Graphics(wide) = &graphics.next_layout.as_ref().unwrap().program
+    else {
         panic!()
     };
     let module = naga::front::wgsl::parse_str(wide.pipeline.source()).unwrap();
@@ -924,5 +925,71 @@ fn open_textures_reselect_after_volatile_growth_and_shrink() {
         let mut state = Graphics::default();
         state.bind(&binding, &mut std::slice::from_ref(&captured).iter());
         assert_eq!(state.pipeline.unwrap().pipeline.textures().len(), slots);
+    }
+}
+
+#[test]
+fn independent_sampler_growth_preserves_unrelated_open_texture_views() {
+    use super::super::{Kind, Pipeline, Signature, State, sampler};
+    let device = device(&Gpu::default());
+    #[rustfmt::skip]
+    let words = [
+        1u32, 3, 24, 0, 0, 0, 0, 0, 60, 4, 0, 68, 0, 0, 76, 1, 84, 0, 0, 1, 104,
+        0, u32::MAX, 17, 5, 0, 3, u32::MAX, 3, 6, 0,
+    ];
+    let root = Rc::new(Signature::decode(words.map(u32::to_le_bytes).as_flattened()).unwrap());
+    let pipeline = Pipeline::new(
+        &device,
+        root.clone(),
+        include_bytes!("../../../../../tests/support/dxil/sampled_textures.cs.dxil"),
+    )
+    .unwrap();
+    let textures = Heap::new(false, 128, None).unwrap();
+    let samplers = Heap::new(true, 2048, None).unwrap();
+    let output = device
+        .create_buffer(HeapType::Default, 32, ResourceState::COMMON)
+        .unwrap();
+    let mut state = State::default();
+    state.compute.signature(Some(root));
+    state
+        .set_heaps(
+            QueueType::Direct,
+            [Some(textures.clone()), Some(samplers.clone())],
+        )
+        .unwrap();
+    state.table(false, 0, textures.clone(), false, 0).unwrap();
+    state
+        .compute
+        .descriptor(&device, 1, Kind::Uav, output.gpu_virtual_address())
+        .unwrap();
+    state.table(false, 2, samplers.clone(), true, 0).unwrap();
+    let table = pipeline.compute_table(&state.compute).unwrap();
+    let images = [1, 2].map(|width| {
+        device
+            .create_texture_2d(
+                [width, 1],
+                PixelFormat::Abgr8888,
+                1,
+                0,
+                ResourceState::COMMON,
+            )
+            .unwrap()
+    });
+    for (slot, image) in images.iter().enumerate() {
+        textures
+            .write(
+                slot as u32,
+                Rc::new(Descriptor::texture(image, false).unwrap()),
+            )
+            .unwrap();
+    }
+    let words = [0u32, 3, 3, 3, 0, 1, 1, 0, 0, 0, 0, 0, 0];
+    let state = sampler(words.map(u32::to_le_bytes).as_flattened(), false).unwrap();
+    for slot in [15, 16, 2047] {
+        samplers
+            .write(slot, Rc::new(Descriptor::sampler(state)))
+            .unwrap();
+        assert_eq!(table.exceeds_projection(), slot >= 16);
+        table.capture(&device).unwrap();
     }
 }

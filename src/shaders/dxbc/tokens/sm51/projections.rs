@@ -137,12 +137,13 @@ impl Usage {
         let srv = File::Srv as usize;
         let sampler = File::Sampler as usize;
         for (id, count) in sampler_arrays {
-            if (tails[srv] == 0 || dynamic.open_textures && count.is_some())
+            if (tails[srv] == 0
+                || dynamic.open_textures && (count.is_some() || link.shared.index_open_samplers))
                 && reserved[srv].saturating_add(tails[srv]) < File::Srv.limit() as u32
             {
                 dynamic.packed_samplers.insert(id);
                 reserved[srv] += 1;
-                reserved[sampler] += 1;
+                reserved[sampler] = reserved[sampler].saturating_add(1);
             } else if let Some(count) = count {
                 reserved[sampler] = reserved[sampler].saturating_add(count);
             } else {

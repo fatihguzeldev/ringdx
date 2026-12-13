@@ -1,5 +1,5 @@
 //! An open shader range with an open root range has no extent at PSO creation.
-//! Link both layouts while the borrowed stages and stream declarations are live.
+//! Link the layouts while the borrowed stages and stream declarations are live.
 //! Each submission selects one using its own volatile heap contents.
 use super::super::{ComputeTable, Element, GraphicsTable, OutputState, ShaderSet};
 use super::*;
@@ -10,12 +10,25 @@ impl Pipeline {
     ) -> Result<Rc<Self>> {
         let (mut pipeline, open) = link(dxbc::RegisterLink::default())?;
         if open {
-            match link(dxbc::RegisterLink::layered()) {
-                Ok((wide, _)) => pipeline.layered = Some(Box::new(wide)),
-                // A compact shader may use controls the layered lowering
-                // cannot represent. Its original live-extent guard still applies.
-                Err(Error::UNSUPPORTED) => {}
-                Err(error) => return Err(error),
+            // Samplers can grow independently of a small set of unrelated
+            // textures. Try indexed sampler rows before imposing layer compatibility.
+            let samplers = pipeline.inputs.iter().any(|input| {
+                matches!(input.projection, Some(heap::Projection::Tail(_)))
+                    && pipeline.root.regions[input.region].file == File::Sampler
+            });
+            let layouts = [
+                samplers.then(dxbc::RegisterLink::indexed_samplers),
+                Some(dxbc::RegisterLink::layered()),
+            ];
+            let mut next = &mut pipeline.next_layout;
+            for layout in layouts.into_iter().flatten() {
+                match link(layout) {
+                    Ok((wide, _)) => next = &mut next.insert(Box::new(wide)).next_layout,
+                    // The original extent guard still applies when a shader
+                    // uses controls that a wider layout cannot represent.
+                    Err(Error::UNSUPPORTED) => {}
+                    Err(error) => return Err(error),
+                }
             }
         }
         Ok(Rc::new(pipeline))
@@ -64,8 +77,8 @@ impl Pipeline {
         for input in &self.inputs {
             args.apply(input, &self.root, &table)?;
         }
-        if let Some(wide) = &self.layered {
-            table.layered = Some(Rc::new(wide.compute_table(args)?));
+        if let Some(wide) = &self.next_layout {
+            table.next_layout = Some(Rc::new(wide.compute_table(args)?));
         }
         Ok(table)
     }
@@ -90,8 +103,8 @@ impl Pipeline {
                 args.apply(input, &self.root, stage)?;
             }
         }
-        if let Some(wide) = &self.layered {
-            table.layered = Some(Rc::new(wide.graphics_table(args)?));
+        if let Some(wide) = &self.next_layout {
+            table.next_layout = Some(Rc::new(wide.graphics_table(args)?));
         }
         Ok(table)
     }

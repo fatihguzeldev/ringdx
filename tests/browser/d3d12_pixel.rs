@@ -6,6 +6,7 @@ enum PixelExchange {
     Wide,
     Quad,
     Mixed,
+    Coverage,
 }
 
 async fn verify_pixel_exchange(
@@ -20,6 +21,7 @@ async fn verify_pixel_exchange(
         PixelExchange::Wave => include_bytes!("../support/dxil/wave.ps.dxil"),
         PixelExchange::Quad => include_bytes!("../support/dxil/quad.ps.dxil"),
         PixelExchange::Mixed => include_bytes!("../support/dxil/quad_wave.ps.dxil"),
+        PixelExchange::Coverage => include_bytes!("../support/dxil/wave_coverage.ps.dxil"),
     };
     use ringdx::graphics::{
         PixelFormat,
@@ -36,7 +38,10 @@ async fn verify_pixel_exchange(
             format: VertexFormat::Float4,
         }],
     );
-    if exchange != PixelExchange::Quad && !device.supports_pixel_waves() {
+    if exchange != PixelExchange::Quad
+        && !ringdx::graphics::Renderer::supports_software_pixel_waves(renderer)
+        && (exchange == PixelExchange::Coverage || !device.supports_pixel_waves())
+    {
         return match pipeline {
             Err(d3d12::Error::UNSUPPORTED) => Ok(()),
             _ => Err(js("D3D12 pixel wave capability mismatch")),
@@ -79,11 +84,14 @@ async fn verify_pixel_exchange(
         return Err(js("D3D12 pixel exchange readback mismatch"));
     }
     for (i, pixel) in pixels.chunks_exact(4).enumerate() {
-        let expected = if !matches!(exchange, PixelExchange::Quad | PixelExchange::Mixed) {
+        let (x, y) = (i % 13, i / 13);
+        let lane = (x & 1) + 2 * (y & 1);
+        let expected = if exchange == PixelExchange::Coverage && lane == 0 && x < 12 && y < 6 {
+            [0; 4]
+        } else if !matches!(exchange, PixelExchange::Quad | PixelExchange::Mixed) {
             [255; 4]
         } else {
             // Quad reads include helper lanes beyond the odd target edges.
-            let lane = ((i % 13) & 1) + 2 * ((i / 13) & 1);
             [lane ^ 1, lane ^ 2, lane ^ 3, 2].map(|n| [0, 64, 128, 191][n])
         };
         if pixel != expected {

@@ -1090,11 +1090,16 @@ pub trait Renderer {
     fn supports_min_max_filtering(&self) -> bool {
         false
     }
-    /// Custom coverage positions for color draws, independent of depth and
-    /// resolve support required to publish a D3D12 feature tier.
+    /// Native fragment subgroups.
     fn supports_pixel_waves(&self) -> bool {
         false
     }
+    /// Compute rasterization can replay side-effect-free pixel waves.
+    fn supports_software_pixel_waves(&self) -> bool {
+        false
+    }
+    /// Custom coverage positions for color draws, independent of depth and
+    /// resolve support required to publish a D3D12 feature tier.
     fn supports_color_sample_positions(&self) -> bool {
         false
     }

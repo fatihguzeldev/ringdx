@@ -798,6 +798,14 @@ fn software_accepts_layer(row: u32) -> bool { return true; }
 fn software_select_layer(row: u32) {}"
                 .to_owned()
         };
+        // Resident geometry and tessellation link their own fragment bodies.
+        // Apply the same replay restrictions before choosing any producer.
+        if let Some(pixel) = &stages.pixel
+            && pixel.uses_pixel_waves()
+            && !pixel.supports_software_pixel_waves()
+        {
+            return Err(RenderError::Unsupported);
+        }
         let mut resident_source = None;
         let empty_pixel = key.ordered_vertices.then(Shader::empty_pixel);
         let mut fragment = match stages.pixel.as_deref().or(empty_pixel.as_ref()) {

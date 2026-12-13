@@ -367,7 +367,11 @@ impl Device {
             })
             .transpose()?
             .map(Rc::new);
-        if pixel.as_ref().is_some_and(|p| p.uses_pixel_waves()) && !self.supports_pixel_waves() {
+        if let Some(p) = &pixel
+            && p.uses_pixel_waves()
+            && !self.supports_pixel_waves()
+            && !(self.capabilities().software_pixel_waves && p.supports_software_pixel_waves())
+        {
             return Err(Error::UNSUPPORTED);
         }
         let hull = (!shaders.hull.is_empty())

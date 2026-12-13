@@ -53,6 +53,7 @@ pub async fn run(renderer: &mut Renderer) -> Result<(), JsValue> {
         PixelExchange::Wide,
         PixelExchange::Quad,
         PixelExchange::Mixed,
+        PixelExchange::Coverage,
     ] {
         verify_pixel_exchange(renderer, &device, exchange).await?;
     }

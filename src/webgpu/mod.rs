@@ -1104,6 +1104,10 @@ impl Render for Renderer {
         self.features.contains(wgpu::Features::SUBGROUP)
     }
 
+    fn supports_software_pixel_waves(&self) -> bool {
+        self.supports_counted_draws_without_uavs()
+    }
+
     fn supports_color_sample_positions(&self) -> bool {
         self.supports_counted_draws_without_uavs()
     }

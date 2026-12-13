@@ -62,6 +62,9 @@ async fn record_pass(
                 .map_err(stage(concat!("render pass line ", line!())))?
         };
     }
+    h.host.memory[80..96].copy_from_slice(&Interface::Device12_10.iid());
+    call!(device, 0, &[80, 64]);
+    let device = h.host.pointer(64).map_err(js)?;
     macro_rules! create {
         ($iid:ident,$slot:expr,$($args:expr),*) => {{
             h.host.memory[80..96].copy_from_slice(&Interface::$iid.iid());
@@ -87,7 +90,9 @@ async fn record_pass(
         .words(192, &[3, 0, 0, 0, 4, 0, 4, 0x10001, 28, 1, 0, 0, 1]);
     let dest = create!(Resource12, 27, 160, 0, 192, if split { 4 } else { 0 }, 0);
     h.host.words(228, &[4]);
-    let source = create!(Resource12, 27, 160, 0, 192, 4, 0);
+    // CreateCommittedResource3 accepts a layout. Legacy state 2 would
+    // denote an index buffer instead of this multisample render target.
+    let source = create!(Resource12, 76, 160, 0, 192, 2, 0, 0, 0, 0);
     h.host.words(256, &[2, 1, 0, 0]);
     let rtvs = create!(DescriptorHeap12, 14, 256);
     call!(rtvs, 9, &[64]);

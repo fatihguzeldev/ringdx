@@ -218,6 +218,16 @@ impl Command {
                     .validate(states, args.indexed, args.is_empty(), &bindings.queries)
             }
             Self::Dispatch(_) => bindings.compute()?.validate(states),
+            Self::Transcode(request) => request.preflight(renderer, states),
+            Self::FeedbackCopy(dst, src) => {
+                for state in src.states() {
+                    states.access(state, S::COPY_SOURCE)?;
+                }
+                for state in dst.states() {
+                    states.access(state, S::COPY_DEST)?;
+                }
+                Ok(())
+            }
             Self::ClearUav(clear) => clear.validate(states),
             Self::UavBarrier(Some(buffer)) => states.access_buffer(buffer, S::UNORDERED_ACCESS),
             Self::UavBarrier(None) => Ok(()),
@@ -336,6 +346,24 @@ impl Command {
                 DispatchGroups::Direct(*groups),
                 &bindings.queries,
             )?,
+            Self::Transcode(request) => {
+                request.encode(renderer, bindings.queries.predicate.as_ref(), deliver)?
+            }
+            Self::FeedbackCopy(dst, src) => {
+                let size = src.memory().size();
+                if let Some(test) = bindings.queries.predicate.as_ref() {
+                    renderer.copy_modern_buffer_predicated(
+                        src.memory(),
+                        0,
+                        dst.memory(),
+                        0,
+                        size,
+                        test,
+                    )?;
+                } else {
+                    renderer.copy_modern_buffer(src.memory(), 0, dst.memory(), 0, size)?;
+                }
+            }
             Self::ClearUav(clear) => clear.encode(renderer, bindings.queries.predicate.as_ref())?,
             Self::ClearDepth(target, depth, stencil, rects) => {
                 if let Some(test) = &bindings.queries.predicate {

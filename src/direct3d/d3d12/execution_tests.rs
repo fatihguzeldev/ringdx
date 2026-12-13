@@ -12,6 +12,7 @@ use crate::{
 
 #[derive(Default)]
 struct Gpu {
+    feedback: Vec<([u32; 2], u32, bool)>,
     copies: Vec<(u64, u32, u64, u32, u32)>,
     deliveries: std::collections::VecDeque<Box<dyn FnOnce()>>,
     clears: Vec<[f32; 4]>,
@@ -24,6 +25,18 @@ struct Gpu {
 }
 
 impl Renderer for Gpu {
+    fn supports_feedback_transcode(&self) -> bool {
+        true
+    }
+    fn transcode_feedback(
+        &mut self,
+        r: modern::FeedbackTranscode<'_>,
+        _: Option<&modern::Predicate>,
+    ) -> std::result::Result<(), RenderError> {
+        self.feedback.push((r.extent, r.map_word, r.encode));
+        Ok(())
+    }
+
     fn modern_texture_support(&self, format: PixelFormat) -> modern::TextureSupport {
         modern::TextureSupport {
             texture_2d: format == PixelFormat::Abgr8888,
@@ -999,4 +1012,86 @@ fn nonresident_mips_and_buffer_reenter_the_budget_together_before_execution() {
     group.execute(&mut gpu).unwrap();
     change(false).unwrap();
     assert_eq!(usage(), 0);
+}
+
+#[test]
+fn feedback_copy_and_min_mip_transcode_validate_the_full_chain_before_submission() {
+    use super::super::{Decoded, FeedbackRegion, feedback::Description, texture::layout::Layout};
+    let (mut gpu, device, allocator) = setup();
+    let desc = Description::new(
+        Layout {
+            dimension: 3,
+            width: 15,
+            height: 15,
+            mips: 3,
+            layers: 1,
+            format: 189,
+        },
+        [4, 4, 1],
+        4,
+        0,
+    )
+    .unwrap();
+    let a = device.create_feedback(desc, 0, S::COPY_SOURCE).unwrap();
+    let b = device.create_feedback(desc, 0, S::COPY_DEST).unwrap();
+    let bytes = device
+        .create_buffer(HeapType::Default, 20, S::RESOLVE_DEST)
+        .unwrap();
+    let short = device
+        .create_buffer(HeapType::Default, 15, S::RESOLVE_DEST)
+        .unwrap();
+    for sub in [0, u32::MAX] {
+        let mut list = device.create_command_list(1, &allocator).unwrap();
+        list.copy_feedback(&b, &a);
+        list.transition_feedback(&b, sub, S::COPY_DEST, S::RESOLVE_SOURCE, Transition::Full);
+        let region = || FeedbackRegion {
+            map_index: u32::MAX,
+            decoded_index: 0,
+            source: None,
+            origin: [0, 0],
+            encode: false,
+        };
+        assert_eq!(
+            list.transcode_feedback(&b, Decoded::Buffer(&short), region()),
+            Err(Error::INVALID_ARGUMENT)
+        );
+        assert_eq!(
+            list.transcode_feedback(
+                &b,
+                Decoded::Buffer(&bytes),
+                FeedbackRegion {
+                    map_index: 0,
+                    ..region()
+                }
+            ),
+            Err(Error::INVALID_ARGUMENT)
+        );
+        list.transcode_feedback(&b, Decoded::Buffer(&bytes), region())
+            .unwrap();
+        list.close().unwrap();
+        let result = Group::accept(&device, QueueType::Direct, 1, &[&list])
+            .unwrap()
+            .execute(&mut gpu);
+        if sub == 0 {
+            assert_eq!(result, Err(Error::INVALID_ARGUMENT));
+            assert!(gpu.copies.is_empty() && gpu.feedback.is_empty());
+            assert_eq!(b.states()[0].state(), S::COPY_DEST);
+        } else {
+            result.unwrap();
+            assert_eq!(gpu.copies.len(), 1);
+            assert_eq!(gpu.feedback, [([4, 4], 0, false)]);
+        }
+    }
+}
+
+#[test]
+fn feedback_transcode_validates_with_core_wgsl() {
+    let source = include_str!("../../webgpu/feedback.wgsl");
+    let module = naga::front::wgsl::parse_str(source).unwrap();
+    naga::valid::Validator::new(
+        naga::valid::ValidationFlags::all(),
+        naga::valid::Capabilities::empty(),
+    )
+    .validate(&module)
+    .unwrap();
 }

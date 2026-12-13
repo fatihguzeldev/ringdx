@@ -1,3 +1,5 @@
+mod feedback;
+pub(crate) use feedback::{Decoded, Region as FeedbackRegion};
 mod resolve;
 mod texture_copy;
 use super::{
@@ -85,6 +87,7 @@ impl CommandAllocator {
 }
 
 pub(super) enum Resource {
+    Feedback(super::feedback::Map, usize),
     Buffer(Buffer),
     Color(Rc<Color>),
 }
@@ -92,6 +95,7 @@ pub(super) enum Resource {
 impl Resource {
     pub(super) fn tracking(&self) -> &Tracking {
         match self {
+            Self::Feedback(map, index) => &map.states()[*index],
             Self::Buffer(b) => b.tracking(),
             Self::Color(c) => &c.tracking,
         }
@@ -99,6 +103,7 @@ impl Resource {
 
     fn device(&self) -> &dxgi::Device {
         match self {
+            Self::Feedback(map, _) => map.device(),
             Self::Buffer(b) => b.device(),
             Self::Color(c) => &c.device,
         }
@@ -119,6 +124,8 @@ pub(super) enum Command {
     Alias(Option<Resource>, Option<Resource>),
     Barrier(Resource, ResourceState, ResourceState, Transition),
     TextureCopy(texture_copy::Copy),
+    FeedbackCopy(super::feedback::Map, super::feedback::Map),
+    Transcode(Box<feedback::Transcode>),
     CopyTiles(Box<super::tiled::Transfer>),
     Copy {
         source: Buffer,

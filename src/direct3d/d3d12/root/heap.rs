@@ -166,7 +166,13 @@ impl Descriptor {
         write: bool,
         range: SampleRange,
     ) -> Result<Self> {
-        if (write && resource.flags() & 4 == 0) || (!write && resource.flags() & 8 != 0) {
+        if (write
+            && (resource.flags() & 4 == 0
+                || range.format.is_srgb()
+                || range.format.block_extent() > 1
+                || range.format.is_depth()))
+            || (!write && resource.flags() & 8 != 0)
+        {
             return Err(Error::INVALID_ARGUMENT);
         }
         Ok(Self(View::Texture {

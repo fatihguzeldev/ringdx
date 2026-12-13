@@ -151,6 +151,11 @@ impl Process {
             return Ok(Descriptor::null_texture(write, dimension, format)?);
         };
         let aspect = texture.aspect(format)?;
+        let format = if aspect == TextureAspect::Color {
+            texture.view_format(format)?
+        } else {
+            texture.format()
+        };
         let plane = u32::from(aspect == TextureAspect::Stencil);
         if write {
             let (layer, layers) = match dimension {
@@ -161,6 +166,7 @@ impl Process {
                 _ => return Err(Error::UNSUPPORTED),
             };
             let range = api::texture::SampleRange {
+                format,
                 components,
                 dimension,
                 aspect,
@@ -201,6 +207,7 @@ impl Process {
             (word(16), word(20))
         };
         let range = api::texture::SampleRange {
+            format,
             components,
             dimension,
             aspect,

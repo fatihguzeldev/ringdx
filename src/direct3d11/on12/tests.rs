@@ -1157,7 +1157,12 @@ fn ordinary_typeless_color_checkout_keeps_resource_and_typed_image_formats() {
     assert_eq!(underlying.aspect(28), Ok(TextureAspect::Color));
     assert_eq!(underlying.aspect(27), Err(d3d12::Error::INVALID_ARGUMENT));
     assert_eq!(underlying.aspect(0), Err(d3d12::Error::INVALID_ARGUMENT));
-    assert_eq!(underlying.aspect(29), Err(d3d12::Error::UNSUPPORTED));
+    assert_eq!(underlying.aspect(29), Ok(TextureAspect::Color));
+    assert_eq!(underlying.view_format(29), Ok(PixelFormat::Abgr8888Srgb));
+    assert_eq!(
+        underlying.view_format(87),
+        Err(d3d12::Error::INVALID_ARGUMENT)
+    );
     let TextureStorage::Owned(allocation) = &original.storage else {
         unreachable!()
     };

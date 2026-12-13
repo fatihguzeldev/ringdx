@@ -1,11 +1,12 @@
-use super::{Color, Error, Result, Texture};
-use crate::graphics::modern::TextureAspect;
+use super::{Color, Error, Image, PixelFormat, Result, Texture};
+use crate::graphics::modern::{ColorFamily, TextureAspect, dxgi_format};
 use crate::shaders::dxbc::TextureDimension as Dim;
 use std::rc::Rc;
 
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) struct SampleRange {
     pub components: crate::graphics::modern::ComponentMapping,
+    pub format: PixelFormat,
     pub dimension: Dim,
     pub aspect: TextureAspect,
     pub mip: u32,
@@ -13,6 +14,21 @@ pub(crate) struct SampleRange {
     pub layer: u32,
     pub layers: u32,
     pub min_lod: f32,
+}
+
+impl SampleRange {
+    // Retain original planes for ownership and barriers. Only the image
+    // handles used for shader access carry the typed interpretation.
+    pub(in crate::direct3d::d3d12) fn images(&self, planes: &[Rc<Color>]) -> Result<Rc<[Image]>> {
+        planes
+            .iter()
+            .map(|p| {
+                p.image
+                    .reinterpret(self.format)
+                    .map_err(|_| Error::INVALID_ARGUMENT)
+            })
+            .collect()
+    }
 }
 
 impl Texture {
@@ -35,20 +51,25 @@ impl Texture {
         }
     }
 
+    pub(crate) fn view_format(&self, format: u32) -> Result<PixelFormat> {
+        let resource = self.dxgi_format();
+        if format == self.attachment_format() || format == 0 && resource == self.attachment_format()
+        {
+            return Ok(self.format());
+        }
+        if self.format().is_depth() {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        ColorFamily::from_dxgi(resource)
+            .and_then(|family| family.typed_view(format))
+            .ok_or(Error::INVALID_ARGUMENT)
+    }
+
     pub(crate) fn aspect(&self, format: u32) -> Result<TextureAspect> {
         let resource = self.dxgi_format();
         if !self.format().is_depth() {
-            let storage = self.attachment_format();
-            return if format == storage || format == 0 && resource == storage {
-                Ok(TextureAspect::Color)
-            } else if crate::graphics::modern::ColorFamily::from_dxgi(resource)
-                .and_then(|family| family.typed_view(format))
-                .is_some()
-            {
-                Err(Error::UNSUPPORTED)
-            } else {
-                Err(Error::INVALID_ARGUMENT)
-            };
+            self.view_format(format)?;
+            return Ok(TextureAspect::Color);
         }
         match (resource, format) {
             (19, 21) | (39, 41) | (44, 46) | (53, 56) => Ok(TextureAspect::Depth),
@@ -69,6 +90,7 @@ impl Texture {
         };
         SampleRange {
             components: Default::default(),
+            format: self.format(),
             dimension,
             aspect: if self.format().is_depth() {
                 TextureAspect::Depth
@@ -87,7 +109,10 @@ impl Texture {
         let shape = self.layout();
         let cube = matches!(range.dimension, Dim::Cube | Dim::CubeArray);
         let base = self.full_range();
-        if self.format().is_depth() == (range.aspect == TextureAspect::Color)
+        if range.format != base.format
+            && self.view_format(dxgi_format(range.format).ok_or(Error::INVALID_ARGUMENT)?)?
+                != range.format
+            || self.format().is_depth() == (range.aspect == TextureAspect::Color)
             || range.aspect == TextureAspect::Stencil
                 && !matches!(self.attachment_format(), 20 | 45)
             || range.mip >= shape.mips
@@ -176,6 +201,57 @@ mod tests {
                 mip: true,
                 ..Default::default()
             }
+        }
+    }
+
+    #[test]
+    fn imported_typeless_views_share_images_and_keep_their_own_formats() {
+        use crate::graphics::{TypedFormat, modern::Sampling};
+        let adapter = dxgi::Factory::new(vec![dxgi::AdapterDesc::new(2)])
+            .unwrap()
+            .enum_adapter(0)
+            .unwrap();
+        let d = Devices::default().create(1, adapter, &Gpu).unwrap();
+        let shape = Layout {
+            dimension: 3,
+            width: 8,
+            height: 8,
+            mips: 2,
+            layers: 2,
+            format: 28,
+        };
+        let typed = d.create_texture_layout(shape, 1, 0, S::COMMON).unwrap();
+        let images: Vec<_> = typed.interop_images().cloned().collect();
+        let typeless = d
+            .import_interop_images(
+                Layout {
+                    format: 27,
+                    ..shape
+                },
+                Sampling::SINGLE,
+                0,
+                &images,
+            )
+            .unwrap();
+        for format in [
+            PixelFormat::Abgr8888Srgb,
+            PixelFormat::Typed(TypedFormat::Rgba8Uint),
+        ] {
+            let view = typeless
+                .sample_range(SampleRange {
+                    format,
+                    ..typeless.full_range()
+                })
+                .unwrap();
+            let planes = typeless.sample_planes(view).unwrap();
+            let sampled = view.images(&planes).unwrap();
+            assert_eq!(sampled.len(), images.len());
+            for (image, original) in sampled.iter().zip(&images) {
+                assert_eq!(image.id(), original.id());
+                assert_eq!(image.format(), format);
+                assert_eq!(original.format(), PixelFormat::Abgr8888);
+            }
+            assert!(typed.sample_range(view).is_err());
         }
     }
 

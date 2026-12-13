@@ -934,10 +934,10 @@ impl ShaderTable {
                 return Err(Error::INVALID_ARGUMENT);
             }
             let range = texture.sample_range(range)?;
-            check_storage_texture(declared, range.dimension, texture.format())?;
+            check_storage_texture(declared, range.dimension, range.format)?;
             let planes = texture.sample_planes(range)?;
             let view = StorageTextureView {
-                images: planes.iter().map(|p| p.image.clone()).collect(),
+                images: range.images(&planes)?,
                 dimension: range.dimension,
             };
             (Some(Retained::Texture(planes, 0)), Some(view))
@@ -1068,7 +1068,7 @@ fn check_texture(
     let expected = match range.aspect {
         TextureAspect::Stencil => ComponentType::Uint,
         TextureAspect::Depth => ComponentType::Float,
-        TextureAspect::Color => component(texture.format()),
+        TextureAspect::Color => component(range.format),
     };
     if declared.dimension != range.dimension
         || declared.component != expected

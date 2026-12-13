@@ -31,11 +31,11 @@ impl ShaderTable {
         let view = TextureView {
             first_mip: range.mip,
             first_layer: range.layer,
-            levels: planes.iter().map(|p| p.image.clone()).collect(),
+            levels: range.images(&planes)?,
             aspect: range.aspect,
             dimension: range.dimension,
             depth_or_array_layers: range.layers,
-            srgb: t.format().is_srgb(),
+            srgb: range.format.is_srgb(),
             components: range.components,
             resource_min_lod,
             sample_pattern: t.sample_pattern(),
@@ -89,7 +89,7 @@ impl ShaderTable {
                 || next.levels != base.levels
                 || texture.sample_count() != first.sample_count()
                 || texture.sample_pattern() != first.sample_pattern()
-                || texture.format() != first.format()
+                || next.format != base.format
             {
                 return Err(Error::UNSUPPORTED);
             }

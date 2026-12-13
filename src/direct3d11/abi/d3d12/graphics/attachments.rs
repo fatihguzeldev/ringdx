@@ -95,7 +95,8 @@ impl Process {
             let format = a.u32(7);
             if t.layout().dimension != 3
                 || format == 0
-                || format != t.attachment_format() && t.aspect(format)? != aspect
+                || format != t.attachment_format()
+                    && (!t.format().is_depth() || t.aspect(format)? != aspect)
             {
                 return Err(Error::INVALID_ARGUMENT);
             }

@@ -63,7 +63,7 @@ impl Descriptor {
 enum Target {
     Feedback(feedback::Map),
     Buffer(Buffer, Range<u32>, u32),
-    Texture(Rc<[Rc<Color>]>, Box<[Image]>),
+    Texture(Rc<[Rc<Color>]>, Rc<[Image]>),
 }
 
 pub(in crate::direct3d::d3d12) struct Clear {
@@ -115,7 +115,7 @@ impl CommandList {
             (UavResource::Texture(t), Layout::Texture(range))
                 if t.dxgi_device().same_device(self.device()) && range.levels == 1 =>
             {
-                let format = match t.format() {
+                let format = match range.format {
                     PixelFormat::Typed(f) => f,
                     PixelFormat::Abgr8888 => TypedFormat::Rgba8Unorm,
                     PixelFormat::Rg8Unorm => TypedFormat::Rg8Unorm,
@@ -127,7 +127,7 @@ impl CommandList {
                     _ => return Err(Error::UNSUPPORTED),
                 };
                 let planes = t.sample_planes(range)?;
-                let images = planes.iter().map(|p| p.image.clone()).collect();
+                let images = range.images(&planes)?;
                 let [width, height, _] = t.layout().extent(range.mip);
                 (Target::Texture(planes, images), Some(format), width, height)
             }

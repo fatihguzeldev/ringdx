@@ -17,6 +17,7 @@ mod graphics;
 mod heap;
 mod pipeline;
 mod resource;
+mod stream;
 mod tiled;
 use commands::Child;
 
@@ -390,6 +391,7 @@ impl Process {
             37 => d.removal_reason().map(|()| 0).map_err(Into::into),
             38 => resource::footprints(host, args),
             42 => self.tiling12(host, &d, args),
+            47 => self.pipeline_stream12(host, d, args),
             43 => {
                 memory::bytes(
                     host,

@@ -144,7 +144,8 @@ impl Probe {
                     interfaces: Vec::new(),
                     window: None,
                 };
-                host.memory[64..80].copy_from_slice(&Interface::Device12.iid());
+                let iid = if minimum == 0xb000 { Interface::Device12_3 } else { Interface::Device12 };
+                host.memory[64..80].copy_from_slice(&iid.iid());
                 let mut process = Process::new(factory.clone());
                 for output in [0, 24] {
                     let frame = host.export_frame(&[0, minimum, 64, output]);
@@ -191,6 +192,29 @@ impl Probe {
                         || !model_matches
                     {
                         return Err(js(format!("D3D12 guest queries disagree with device {width:?}")));
+                    }
+                    if level != 0 {
+                        host.memory[512..528].copy_from_slice(&Interface::Resource12.iid());
+                        // RGBA8 has one 64 KiB tile in either dimension. The
+                        // guest must be able to create exactly what was queried.
+                        for (dimension, w, h, depth, tier) in [(3, 128, 128, 1, 1), (4, 32, 32, 16, 3)] {
+                            host.words(544, &[dimension, 0, 0, 0, w, 0, h, 0x10000 | depth, 28, 1, 0, 2, 0, 0]);
+                            host.words(608, &[0, 0]);
+                            let created = process.invoke(&mut host, renderer, native, 30, &[544, 0, 0, 512, 608]).await;
+                            let resource = host.pointer(608).map_err(js)?;
+                            if q.tiled_resources_tier < tier {
+                                if created != Err(Error::UNSUPPORTED) || resource != 0 {
+                                    return Err(js(format!("D3D12 reserved dimension {dimension} at tier {} returned {created:?}", q.tiled_resources_tier)));
+                                }
+                                continue;
+                            }
+                            created.map_err(js)?;
+                            process.invoke(&mut host, renderer, native, 42, &[resource, 624, 0, 628, 0, 0, 0]).await.map_err(js)?;
+                            if host.memory[624..640] != *bytemuck::cast_slice::<u32, u8>(&[1, w, h, depth]) {
+                                return Err(js(format!("D3D12 reserved tile shape {dimension}, {width:?}")));
+                            }
+                            process.invoke(&mut host, renderer, resource, 2, &[]).await.map_err(js)?;
+                        }
                     }
                     let frame = host.export_frame(&[native as u32, 0, 324, 1, 0, 0, 0, 480, 488, 496]);
                     let result = process.invoke_export(&mut host, renderer, Export::D3D11On12CreateDevice, frame)

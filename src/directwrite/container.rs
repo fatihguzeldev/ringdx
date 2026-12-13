@@ -25,7 +25,7 @@ fn woff1(bytes: &[u8], count: usize, expanded: usize) -> Result<Vec<u8>> {
             || len > MAX_FILE_BYTES
             || word(row, 8) as usize > len
             || (word(row, 4) as usize) < 44 + 20 * count
-            || word(row, 4) % 4 != 0
+            || !word(row, 4).is_multiple_of(4)
         {
             return Err(Error::FILE_FORMAT);
         }

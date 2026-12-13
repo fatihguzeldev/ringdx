@@ -86,6 +86,9 @@ impl Texture3D {
         {
             return Err(Error::INVALID_ARGUMENT);
         }
+        if self.1.inaccessible() {
+            return Err(Error::INVALID_CALL);
+        }
         let planes = self.mip_images(mip)?;
         let bounds = planes[0].bounds();
         let depth = planes.len() as u32;
@@ -136,9 +139,36 @@ impl Texture3D {
 impl Device {
     pub fn create_texture_3d(
         &self,
-        mut desc: Texture3DDesc,
+        desc: Texture3DDesc,
         initial: Option<&[VolumeData<'_>]>,
     ) -> Result<Texture3D> {
+        let mut allocation = self.prepare_texture_3d(desc, initial)?;
+        let desc = allocation.desc;
+        for mip in 0..desc.mip_levels {
+            let width = (desc.width >> mip).max(1);
+            let height = (desc.height >> mip).max(1);
+            let depth = allocation.layers_at(mip);
+            let data = initial
+                .map(|data| data[mip as usize].checked(width, height, depth, desc.format))
+                .transpose()?;
+            for z in 0..depth {
+                allocation.levels.push(allocate_image(
+                    width,
+                    height,
+                    desc.format,
+                    data.as_ref().map(|data| data.slice(z)),
+                )?);
+            }
+        }
+        self.0.charge_images(&allocation.levels)?;
+        Ok(Texture3D(self.clone(), Rc::new(allocation)))
+    }
+
+    pub(super) fn prepare_texture_3d(
+        &self,
+        mut desc: Texture3DDesc,
+        initial: Option<&[VolumeData<'_>]>,
+    ) -> Result<Allocation> {
         self.dxgi_device().check_live()?;
         let dims = [desc.width, desc.height, desc.depth];
         if dims.contains(&0) || desc.usage == TextureUsage::Immutable && initial.is_none() {
@@ -240,24 +270,7 @@ impl Device {
             .levels
             .try_reserve_exact(allocation.mip_offset(desc.mip_levels))
             .map_err(|_| Error::OUT_OF_MEMORY)?;
-        for mip in 0..desc.mip_levels {
-            let width = (desc.width >> mip).max(1);
-            let height = (desc.height >> mip).max(1);
-            let depth = allocation.layers_at(mip);
-            let data = initial
-                .map(|data| data[mip as usize].checked(width, height, depth, desc.format))
-                .transpose()?;
-            for z in 0..depth {
-                allocation.levels.push(allocate_image(
-                    width,
-                    height,
-                    desc.format,
-                    data.as_ref().map(|data| data.slice(z)),
-                )?);
-            }
-        }
-        self.0.charge_images(&allocation.levels)?;
-        Ok(Texture3D(self.clone(), Rc::new(allocation)))
+        Ok(allocation)
     }
 }
 
@@ -367,6 +380,9 @@ impl ImmediateContext {
             )
         {
             return Err(Error::INVALID_ARGUMENT);
+        }
+        if source.1.inaccessible() || dest.1.inaccessible() {
+            return Err(Error::INVALID_CALL);
         }
         if self.0.feature_level() == Some(FeatureLevel::Level9_1) {
             return Err(Error::UNSUPPORTED);

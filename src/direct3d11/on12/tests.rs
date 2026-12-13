@@ -31,7 +31,9 @@ impl Renderer for Backend {
         let rgba = format == PixelFormat::Abgr8888;
         crate::graphics::modern::TextureSupport {
             mip: rgba,
+            texture_1d: rgba,
             texture_2d: rgba,
+            texture_3d: rgba,
             render_target: rgba,
             shader_load: rgba,
             multisample_load: rgba,
@@ -896,4 +898,85 @@ fn ordinary_array_checkouts_keep_every_existing_image_and_native_permission() {
         );
         wrapper.return_underlying_resource(&texture, &[]).unwrap();
     }
+}
+
+#[test]
+fn linear_arrays_and_volume_mips_keep_their_dimensions_and_checkout_guards() {
+    use d3d12::texture::layout::Layout;
+    let mut backend = Backend::default();
+    let native = explicit(&backend);
+    let wrapper = Device::bind_on12(&native, &backend, &[], 0).unwrap();
+    let queue = &wrapper.direct_queues().unwrap()[0];
+    let context = wrapper.immediate_context();
+    let create = |dimension, height| {
+        native
+            .create_texture_layout(
+                Layout {
+                    dimension,
+                    width: 8,
+                    height,
+                    layers: 4,
+                    mips: 2,
+                    format: 28,
+                },
+                1,
+                1,
+                S::COMMON,
+            )
+            .unwrap()
+    };
+    let linear = create(2, 1);
+    let array = wrapper
+        .create_wrapped_texture(
+            &linear,
+            Default::default(),
+            S::RENDER_TARGET,
+            S::COPY_SOURCE,
+        )
+        .unwrap();
+    assert!(array.is_one_dimensional());
+    let rtv = wrapper
+        .create_render_target_view_at_layer(&array, 1, 3)
+        .unwrap();
+    context
+        .clear_render_target_view(&mut backend, &rtv, [1.; 4])
+        .unwrap();
+    assert_eq!(
+        backend.clears.pop(),
+        Some(linear.subresource(7).unwrap().interop_image().id())
+    );
+    let native_volume = create(4, 8);
+    let volume = wrapper
+        .create_wrapped_volume(
+            &native_volume,
+            Default::default(),
+            S::RENDER_TARGET,
+            S::COPY_SOURCE,
+        )
+        .unwrap();
+    let rtv = wrapper
+        .create_volume_render_target_view(&volume, 1, 1, 1)
+        .unwrap();
+    context
+        .clear_render_target_view(&mut backend, &rtv, [1.; 4])
+        .unwrap();
+    let slice = native_volume.slice(1, 1).unwrap();
+    assert_eq!(backend.clears.pop(), Some(slice.interop_image().id()));
+    let returned = wrapper.unwrap_underlying_volume(&volume, queue).unwrap();
+    assert!(returned.same_object(&native_volume));
+    assert_eq!(slice.state(), S::COMMON);
+    assert_eq!(
+        context.clear_render_target_view(&mut backend, &rtv, [1.; 4]),
+        Err(Error::INVALID_CALL)
+    );
+    wrapper.return_underlying_volume(&volume, &[]).unwrap();
+    wrapper
+        .release_wrapped_resources(Some(&[
+            TextureResource::Texture3D(volume),
+            TextureResource::Texture1D(array),
+        ]))
+        .unwrap();
+    context.flush(&mut backend).unwrap();
+    assert_eq!(slice.state(), S::COPY_SOURCE);
+    assert_eq!(linear.subresource(7).unwrap().state(), S::COPY_SOURCE);
 }

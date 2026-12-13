@@ -287,6 +287,7 @@ fn check_tiled_resource(device: &Device, resource: &TextureResource) -> Result<T
         match resource {
             TextureResource::Buffer(b) if b.1.is_mapped() => return Err(Error::INVALID_CALL),
             TextureResource::Texture2D(t) => t.check_keyed_access(false)?,
+            TextureResource::Texture3D(t) if t.1.inaccessible() => return Err(Error::INVALID_CALL),
             _ => {}
         }
     }

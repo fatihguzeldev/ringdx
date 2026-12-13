@@ -22,19 +22,7 @@ impl Device {
         desc: Texture1DDesc,
         initial: Option<&[TextureData<'_>]>,
     ) -> Result<Texture1D> {
-        self.dxgi_device().check_live()?;
-        if self
-            .feature_level()
-            .is_some_and(|level| level < FeatureLevel::Level10_0)
-        {
-            return Err(Error::UNSUPPORTED);
-        }
-        self.validate_texture_layers(desc.array_size)?;
-        if self.2.formats.texture_roles(desc.format) & crate::direct3d11::queries::FORMAT_TEXTURE1D
-            == 0
-        {
-            return Err(Error::UNSUPPORTED);
-        }
+        let dimension = self.validate_1d_layers(desc.format, desc.array_size)?;
         self.create_color_or_depth_2d(
             Texture2DDesc {
                 width: desc.width,
@@ -44,16 +32,36 @@ impl Device {
                 bind: desc.bind,
                 usage: desc.usage,
             },
-            if desc.array_size == 1 {
-                TextureDimension::D1
-            } else {
-                TextureDimension::D1Array
-            },
+            dimension,
             desc.array_size,
             Sampling::SINGLE,
             initial,
             None,
         )
+    }
+
+    pub(super) fn validate_1d_layers(
+        &self,
+        format: PixelFormat,
+        layers: u32,
+    ) -> Result<TextureDimension> {
+        self.dxgi_device().check_live()?;
+        if self
+            .feature_level()
+            .is_some_and(|level| level < FeatureLevel::Level10_0)
+        {
+            return Err(Error::UNSUPPORTED);
+        }
+        self.validate_texture_layers(layers)?;
+        if self.2.formats.texture_roles(format) & crate::direct3d11::queries::FORMAT_TEXTURE1D == 0
+        {
+            return Err(Error::UNSUPPORTED);
+        }
+        Ok(if layers == 1 {
+            TextureDimension::D1
+        } else {
+            TextureDimension::D1Array
+        })
     }
 
     pub fn create_texture_2d_array(

@@ -644,7 +644,7 @@ impl Device {
         })
     }
 
-    pub(super) fn wrap_texture_2d(
+    pub(super) fn wrap_texture(
         &self,
         desc: Texture2DDesc,
         texture: &crate::direct3d::d3d12::Texture,
@@ -652,16 +652,34 @@ impl Device {
     ) -> Result<Texture2D> {
         let layers = texture.layout().layers;
         let count = texture.sample_count();
-        let dimension = self.validate_2d_layers(layers, count)?;
-        if count != 1 {
-            self.validate_multisampling(desc, count)?;
-        }
-        let sampling = Sampling {
-            count,
-            pattern: texture.sample_pattern(),
+        let mut allocation = if texture.layout().dimension == 4 {
+            self.prepare_texture_3d(
+                Texture3DDesc {
+                    width: desc.width,
+                    height: desc.height,
+                    depth: layers,
+                    mip_levels: desc.mip_levels,
+                    format: desc.format,
+                    bind: desc.bind,
+                    usage: desc.usage,
+                },
+                None,
+            )?
+        } else {
+            let dimension = if texture.layout().dimension == 2 {
+                self.validate_1d_layers(desc.format, layers)?
+            } else {
+                self.validate_2d_layers(layers, count)?
+            };
+            if count != 1 {
+                self.validate_multisampling(desc, count)?;
+            }
+            let sampling = Sampling {
+                count,
+                pattern: texture.sample_pattern(),
+            };
+            self.prepare_texture_2d(desc, dimension, layers, sampling, None, None)?
         };
-        let mut allocation =
-            self.prepare_texture_2d(desc, dimension, layers, sampling, None, None)?;
         let images = texture.interop_images();
         allocation
             .levels

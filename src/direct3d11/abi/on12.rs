@@ -10,6 +10,14 @@ use crate::{
 };
 
 impl Process {
+    fn on12_texture(&self, host: &impl Host, address: u64) -> Result<crate::direct3d11::Texture2D> {
+        match self.get(host, address, Interface::Resource)? {
+            Object::Texture2D(texture) => Ok(texture),
+            Object::Texture3D(texture) => Ok(texture.interop_texture()),
+            _ => Err(Error::INVALID_ARGUMENT),
+        }
+    }
+
     fn on12_queue(&self, host: &impl Host, address: u64) -> Result<CommandQueue> {
         match self.get(host, address, Interface::CommandQueue12)? {
             Object::D3d12(Native::Queue(queue)) => Ok(queue),
@@ -90,6 +98,11 @@ impl Process {
                             device.prepare_wrapped_buffer(&buffer, flags, input, output)?;
                         (Object::Buffer(wrapper), lease)
                     }
+                    Native::Texture(texture) if texture.layout().dimension == 4 => {
+                        let (wrapper, lease) =
+                            device.prepare_wrapped_volume(&texture, flags, input, output)?;
+                        (Object::Texture3D(wrapper), lease)
+                    }
                     Native::Texture(texture) => {
                         let (wrapper, lease) =
                             device.prepare_wrapped_texture(&texture, flags, input, output)?;
@@ -119,6 +132,7 @@ impl Process {
                     wrappers.push(match self.get(host, pointer?, Interface::Resource)? {
                         Object::Buffer(buffer) => TextureResource::Buffer(buffer),
                         Object::Texture2D(texture) => TextureResource::Texture2D(texture),
+                        Object::Texture3D(texture) => TextureResource::Texture3D(texture),
                         _ => return Err(Error::INVALID_ARGUMENT),
                     });
                 }
@@ -137,10 +151,7 @@ impl Process {
                 self.output(host, args[1], Object::D3d12(native), iid)?;
             }
             7 => {
-                let Object::Texture2D(texture) = self.get(host, args[0], Interface::Resource)?
-                else {
-                    return Err(Error::INVALID_ARGUMENT);
-                };
+                let texture = self.on12_texture(host, args[0])?;
                 let queue = self.on12_queue(host, args[1])?;
                 let iid = memory::iid(host, args[2])?;
                 if !Interface::Resource12_2.derives(iid) {
@@ -152,10 +163,7 @@ impl Process {
                 })?;
             }
             8 => {
-                let Object::Texture2D(texture) = self.get(host, args[0], Interface::Resource)?
-                else {
-                    return Err(Error::INVALID_ARGUMENT);
-                };
+                let texture = self.on12_texture(host, args[0])?;
                 let count = args.u32(1);
                 let pointers = memory::pointers(host, args[3], count)?;
                 let size = (count as usize)

@@ -1,7 +1,7 @@
 //! D3D11On12 adds interfaces to one D3D11 device. The D3D12 device and
 //! queues remain the sole owners of execution and physical resource state.
 use super::{
-    Buffer, BufferBind, BufferDesc, BufferLayout, BufferUsage, Texture2D, Texture2DDesc,
+    Buffer, BufferBind, BufferDesc, BufferLayout, BufferUsage, Texture2D, Texture2DDesc, Texture3D,
     TextureBind, TextureResource, TextureStorage, TextureUsage,
 };
 use super::{Device, Error, FeatureLevel, Result};
@@ -313,6 +313,35 @@ impl Bridge {
 }
 
 impl Device {
+    pub fn create_wrapped_volume(
+        &self,
+        texture: &d3d12::Texture,
+        flags: ResourceFlags,
+        input: ResourceState,
+        output: ResourceState,
+    ) -> Result<Texture3D> {
+        let (volume, lease) = self.prepare_wrapped_volume(texture, flags, input, output)?;
+        lease.acquire();
+        Ok(volume)
+    }
+
+    pub(super) fn prepare_wrapped_volume(
+        &self,
+        texture: &d3d12::Texture,
+        flags: ResourceFlags,
+        input: ResourceState,
+        output: ResourceState,
+    ) -> Result<(Texture3D, Rc<Wrapped>)> {
+        if texture.layout().dimension != 4 {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        let (projection, lease) = self.prepare_texture_lease(texture, flags, input, output)?;
+        let TextureStorage::Owned(allocation) = projection.storage else {
+            unreachable!()
+        };
+        Ok((Texture3D(self.clone(), allocation), lease))
+    }
+
     pub fn create_wrapped_texture(
         &self,
         texture: &d3d12::Texture,
@@ -332,6 +361,19 @@ impl Device {
         input: ResourceState,
         output: ResourceState,
     ) -> Result<(Texture2D, Rc<Wrapped>)> {
+        if !matches!(texture.layout().dimension, 2 | 3) {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        self.prepare_texture_lease(texture, flags, input, output)
+    }
+
+    fn prepare_texture_lease(
+        &self,
+        texture: &d3d12::Texture,
+        flags: ResourceFlags,
+        input: ResourceState,
+        output: ResourceState,
+    ) -> Result<(Texture2D, Rc<Wrapped>)> {
         let bridge = self.bridge()?;
         let tiled = texture.interop_image().tiled_resource().is_some();
         if flags.cpu_access != 0
@@ -345,8 +387,8 @@ impl Device {
         }
         let bind = TextureBind(flags.bindings(texture.flags(), 0)?);
         let layout = texture.layout();
-        if layout.dimension != 3 {
-            return Err(Error::UNSUPPORTED);
+        if tiled && layout.dimension == 4 {
+            self.require_tiled_resources(3)?;
         }
         let lease = bridge.lease(Resource::Texture(texture.clone()), input, output, true)?;
         let [width, height] = texture.extent();
@@ -358,7 +400,7 @@ impl Device {
             bind,
             usage: TextureUsage::Default,
         };
-        let wrapper = self.wrap_texture_2d(desc, texture, lease.clone())?;
+        let wrapper = self.wrap_texture(desc, texture, lease.clone())?;
         Ok((wrapper, lease))
     }
 
@@ -424,7 +466,12 @@ impl Device {
     fn wrapper<'a>(&self, resource: &'a TextureResource) -> Result<&'a Rc<Wrapped>> {
         let lease = match resource {
             TextureResource::Buffer(buffer) if buffer.0.same_object(self) => buffer.1.on12.as_ref(),
-            TextureResource::Texture2D(texture) if texture.device.same_object(self) => {
+            TextureResource::Texture3D(texture) if texture.0.same_object(self) => {
+                texture.1.on12.get()
+            }
+            TextureResource::Texture1D(texture) | TextureResource::Texture2D(texture)
+                if texture.device.same_object(self) =>
+            {
                 match &texture.storage {
                     TextureStorage::Owned(allocation) => allocation.on12.get(),
                     _ => None,
@@ -511,6 +558,22 @@ impl Device {
 
     pub fn release_wrapped_resources(&self, resources: Option<&[TextureResource]>) -> Result<()> {
         self.transfer_wrappers(resources, false)
+    }
+
+    pub fn unwrap_underlying_volume(
+        &self,
+        volume: &Texture3D,
+        queue: &CommandQueue,
+    ) -> Result<d3d12::Texture> {
+        self.unwrap_underlying_resource(&volume.interop_texture(), queue)
+    }
+
+    pub fn return_underlying_volume(
+        &self,
+        volume: &Texture3D,
+        waits: &[(&d3d12::Fence, u64)],
+    ) -> Result<()> {
+        self.return_underlying_resource(&volume.interop_texture(), waits)
     }
 
     pub fn unwrap_underlying_resource(
@@ -622,5 +685,16 @@ impl Device {
         let lease = allocation.on12.get().ok_or(Error::INVALID_ARGUMENT)?;
         lease.resource.return_underlying(&lease.queue, waits)?;
         Ok(())
+    }
+}
+
+// Volumes share the allocation and ownership guard with the other texture
+// families. This internal projection only borrows the allocation identity.
+impl Texture3D {
+    pub(super) fn interop_texture(&self) -> Texture2D {
+        Texture2D {
+            device: self.0.clone(),
+            storage: TextureStorage::Owned(self.1.clone()),
+        }
     }
 }

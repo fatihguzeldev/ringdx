@@ -778,15 +778,14 @@ impl ShaderTable {
             .iter()
             .find(|v| v.stage == stage && v.slot == slot)
             .ok_or(Error::INVALID_ARGUMENT)?;
-        let (view, retain) = if let Some((t, range)) = texture {
-            let (view, planes) = self.sampled_planes(declared, t, range)?;
-            (Some(view), Some(Retained::Texture(planes)))
+        if let Some((t, range)) = texture {
+            let range = self.validate_sampled(declared, t, range)?;
+            self.bind_sampled(slot, t, range, t.sample_planes(range)?)
         } else {
-            (None, None)
-        };
-        self.update(Register::Resource, slot, retain, |views| {
-            set(&mut views.textures, slot, view)
-        })
+            self.update(Register::Resource, slot, None, |views| {
+                set(&mut views.textures, slot, None)
+            })
+        }
     }
 
     // Null descriptors still have a dimension and scalar type. Check these

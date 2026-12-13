@@ -3,12 +3,12 @@ use super::*;
 use crate::graphics::modern::TextureDimension;
 
 impl ShaderTable {
-    pub(super) fn sampled_planes(
+    pub(super) fn validate_sampled(
         &self,
         declared: &TextureUse,
         t: &Texture,
         range: SampleRange,
-    ) -> Result<(TextureView, Rc<[Rc<Color>]>)> {
+    ) -> Result<SampleRange> {
         if !self.0.device.same_device(&t.color.device)
             || t.lease.as_ref().is_some_and(|b| !b.shader_input())
             || t.flags() & 8 != 0
@@ -17,7 +17,16 @@ impl ShaderTable {
         }
         let range = t.sample_range(range)?;
         check_texture(declared, t, range)?;
-        let planes = t.sample_planes(range)?;
+        Ok(range)
+    }
+
+    pub(super) fn bind_sampled(
+        &self,
+        slot: u32,
+        t: &Texture,
+        range: SampleRange,
+        planes: Rc<[Rc<Color>]>,
+    ) -> Result<()> {
         let view = TextureView {
             levels: planes.iter().map(|p| p.image.clone()).collect(),
             aspect: range.aspect,
@@ -28,7 +37,12 @@ impl ShaderTable {
             resource_min_lod: (range.min_lod - range.mip as f32).max(0.),
             sample_pattern: t.sample_pattern(),
         };
-        Ok((view, planes))
+        self.update(
+            Register::Resource,
+            slot,
+            Some(Retained::Texture(planes)),
+            |views| set(&mut views.textures, slot, Some(view)),
+        )
     }
 
     pub(in crate::direct3d::d3d12) fn layer_limit(&self) -> u32 {
@@ -51,36 +65,38 @@ impl ShaderTable {
             })
             .ok_or(Error::INVALID_ARGUMENT)?;
         declared.dimension = TextureDimension::D2;
-        let (mut view, initial) = self.sampled_planes(&declared, first, *range)?;
-        let mut sources = Vec::with_capacity(layers.len());
-        sources.push(initial);
+        let mut base = self.validate_sampled(&declared, first, *range)?;
+        // Validate normalized ranges before allocating any layer storage.
+        let min_lod = |view: SampleRange| (view.min_lod - view.mip as f32).max(0.);
         for (texture, range) in &layers[1..] {
-            let (next, planes) = self.sampled_planes(&declared, texture, *range)?;
-            if next.components != view.components
-                || next.aspect != view.aspect
-                || next.resource_min_lod != view.resource_min_lod
-                || next.levels.len() != view.levels.len()
+            let next = self.validate_sampled(&declared, texture, *range)?;
+            if next.components != base.components
+                || next.aspect != base.aspect
+                || min_lod(next) != min_lod(base)
+                || next.levels != base.levels
                 || texture.format() != first.format()
-                || next.levels[0].width() != view.levels[0].width()
-                || next.levels[0].height() != view.levels[0].height()
             {
                 return Err(Error::UNSUPPORTED);
             }
-            sources.push(planes);
         }
-        // The renderer expects all layers of mip zero before mip one.
-        let mut planes = Vec::with_capacity(view.levels.len() * sources.len());
-        for mip in 0..view.levels.len() {
-            planes.extend(sources.iter().map(|source| source[mip].clone()));
+        // Capture the planes directly in mip-major order. Layered views
+        // should not require two temporary allocations per descriptor.
+        let mut planes = Vec::new();
+        planes
+            .try_reserve_exact(base.levels as usize * layers.len())
+            .map_err(|_| Error::OUT_OF_MEMORY)?;
+        for mip in 0..base.levels {
+            let mut extent = None;
+            for (texture, range) in layers {
+                let plane = texture.subresource(range.mip + mip)?;
+                if *extent.get_or_insert(plane.extent()) != plane.extent() {
+                    return Err(Error::UNSUPPORTED);
+                }
+                planes.push(plane.color);
+            }
         }
-        view.dimension = TextureDimension::D2Array;
-        view.depth_or_array_layers = layers.len() as u32;
-        view.levels = planes.iter().map(|p| p.image.clone()).collect();
-        self.update(
-            Register::Resource,
-            slot,
-            Some(Retained::Texture(planes.into())),
-            |views| set(&mut views.textures, slot, Some(view)),
-        )
+        base.dimension = TextureDimension::D2Array;
+        base.layers = layers.len() as u32;
+        self.bind_sampled(slot, first, base, planes.into())
     }
 }

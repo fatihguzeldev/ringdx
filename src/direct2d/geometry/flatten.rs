@@ -1,7 +1,18 @@
 use super::*;
 use lyon_tessellation::geom::{Angle, ArcFlags, CubicBezierSegment, Point as P, SvgArc, Vector};
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PointDescription {
+    pub point: Point,
+    pub unit_tangent: Point,
+    pub end_segment: u32,
+    pub end_figure: u32,
+    pub length_to_end_segment: f32,
+}
+
 pub(super) struct Polyline {
+    // An all-line figure already has a one-to-one point/segment mapping.
+    segment_starts: Vec<usize>,
     pub points: Vec<Point>,
     pub flags: Vec<SegmentFlags>,
     pub closed: bool,
@@ -73,13 +84,27 @@ impl Polyline {
         let p = |[x, y]: Point| P::new(f64::from(x), f64::from(y));
         let tx = |p| project(transform, p);
         let mut from = p(figure.start);
+        let curved = figure
+            .segments
+            .iter()
+            .any(|(_, s)| !matches!(s, Segment::Line(_)));
+        let mut segment_starts = Vec::new();
+        if curved {
+            segment_starts
+                .try_reserve_exact(figure.segments.len() + usize::from(figure.closed))
+                .map_err(|_| Error::OUT_OF_MEMORY)?;
+        }
         let mut line = Self {
+            segment_starts,
             points: vec![as_point(tx(from))?],
             flags: Vec::new(),
             closed: figure.closed,
             filled: figure.filled,
         };
         for &(flags, segment) in figure.segments.iter() {
+            if curved {
+                line.segment_starts.push(line.points.len() - 1);
+            }
             from = match segment {
                 Segment::Line(end) => {
                     line.push(tx(p(end)), flags)?;
@@ -175,6 +200,9 @@ impl Polyline {
             }
         }
         if figure.closed {
+            if curved {
+                line.segment_starts.push(line.points.len() - 1);
+            }
             line.push(tx(p(figure.start)), SegmentFlags::default())?;
         }
         Ok(line)
@@ -243,22 +271,73 @@ impl Geometry {
         if !distance.is_finite() {
             return Err(Error::INVALID_ARGUMENT);
         }
+        let description = self.point_and_segment_at_length(distance, 0, tolerance)?;
+        Ok((description.point, description.unit_tangent))
+    }
+
+    /// Walk from a global segment index, measuring distance to the start
+    /// of the resulting segment from the requested starting segment.
+    pub fn point_and_segment_at_length(
+        &self,
+        distance: f32,
+        start_segment: u32,
+        tolerance: f32,
+    ) -> Result<PointDescription> {
+        let start = start_segment as usize;
+        let mut first = 0;
         let mut remaining = f64::from(distance.max(0.));
-        let mut result = ([f32::NAN; 2], [f32::NAN; 2]);
-        for line in self.flattened(tolerance)?.iter() {
-            for edge in line.points.windows(2) {
-                let len = length(edge);
-                if len == 0. {
-                    continue;
+        let mut walked = 0.;
+        let mut result = PointDescription {
+            point: [f32::NAN; 2],
+            unit_tangent: [f32::NAN; 2],
+            end_segment: start_segment,
+            end_figure: 0,
+            length_to_end_segment: 0.,
+        };
+        for (figure, line) in self.flattened(tolerance)?.iter().enumerate() {
+            let starts = &line.segment_starts;
+            let count = if starts.is_empty() {
+                line.points.len() - 1
+            } else {
+                starts.len()
+            };
+            for segment in start.saturating_sub(first)..count {
+                let from = starts.get(segment).copied().unwrap_or(segment);
+                let to = if starts.is_empty() {
+                    segment + 1
+                } else {
+                    starts
+                        .get(segment + 1)
+                        .copied()
+                        .unwrap_or(line.points.len() - 1)
+                };
+                let prefix = walked;
+                for edge in line.points[from..=to].windows(2) {
+                    let len = length(edge);
+                    if len == 0. {
+                        continue;
+                    }
+                    let d = [0, 1].map(|i| (f64::from(edge[1][i]) - f64::from(edge[0][i])) / len);
+                    result = PointDescription {
+                        point: edge[1],
+                        unit_tangent: d.map(|x| x as f32),
+                        end_segment: (first + segment) as u32,
+                        end_figure: figure as u32,
+                        length_to_end_segment: prefix as f32,
+                    };
+                    if remaining <= len {
+                        result.point =
+                            [0, 1].map(|i| (f64::from(edge[0][i]) + d[i] * remaining) as f32);
+                        return Ok(result);
+                    }
+                    walked += len;
+                    remaining -= len;
                 }
-                let d = [0, 1].map(|i| (f64::from(edge[1][i]) - f64::from(edge[0][i])) / len);
-                result = (edge[1], d.map(|x| x as f32));
-                if remaining <= len {
-                    result.0 = [0, 1].map(|i| (f64::from(edge[0][i]) + d[i] * remaining) as f32);
-                    return Ok(result);
-                }
-                remaining -= len;
             }
+            first += count;
+        }
+        if start >= first && (first != 0 || start != 0) {
+            return Err(Error::INVALID_ARGUMENT);
         }
         Ok(result)
     }

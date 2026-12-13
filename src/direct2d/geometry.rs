@@ -9,6 +9,7 @@ use std::{
 mod boolean;
 pub use boolean::{Combine, Relation};
 mod flatten;
+pub use flatten::PointDescription;
 mod mesh;
 mod stroke;
 pub use mesh::{DeviceMesh, Mask, Mesh, TessellationSink};

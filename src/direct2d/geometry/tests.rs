@@ -181,3 +181,54 @@ fn stroke_space_keeps_world_scale_dpi_and_one_pixel_nibs_distinct() {
         assert!(Rc::ptr_eq(&first, &mask()));
     }
 }
+
+#[test]
+fn path_walk_indexes_canonical_segments_across_curves_and_closing_edges() {
+    let f = factory();
+    let g = f.create_path_geometry();
+    let mut sink = g.open().unwrap();
+    sink.begin_figure([0., 0.], false);
+    sink.add_line([3., 0.]);
+    sink.add_quadratic([5., 4.], [7., 0.]);
+    sink.end_figure(true);
+    sink.begin_figure([20., 30.], false);
+    sink.add_line([20., 35.]);
+    sink.add_line([30., 35.]);
+    sink.end_figure(false);
+    sink.close().unwrap();
+    for tolerance in [0.1, 0.001] {
+        let curve = g.point_and_segment_at_length(6., 0, tolerance).unwrap();
+        assert_eq!((curve.end_segment, curve.end_figure), (1, 0));
+        assert_eq!(curve.length_to_end_segment, 3.);
+        assert_eq!(
+            g.point_and_segment_at_length(3., 1, tolerance)
+                .unwrap()
+                .point,
+            curve.point
+        );
+        let close = g.point_and_segment_at_length(1., 2, tolerance).unwrap();
+        assert_eq!(close.point, [6., 0.]);
+        assert_eq!(close.end_segment, 2);
+        let next = g.point_and_segment_at_length(13., 2, tolerance).unwrap();
+        assert_eq!((next.end_segment, next.end_figure), (4, 1));
+        assert_eq!(next.length_to_end_segment, 12.);
+        assert_eq!(next.point, [21., 35.]);
+        assert_eq!(next.unit_tangent, [1., 0.]);
+    }
+    assert_eq!(
+        g.point_and_segment_at_length(f32::NAN, 3, 0.25)
+            .unwrap()
+            .point,
+        [20., 30.]
+    );
+    assert_eq!(
+        g.point_and_segment_at_length(f32::INFINITY, 3, 0.25)
+            .unwrap()
+            .point,
+        [30., 35.]
+    );
+    assert_eq!(
+        g.point_and_segment_at_length(0., 5, 0.25),
+        Err(Error::INVALID_ARGUMENT)
+    );
+}

@@ -233,6 +233,20 @@ impl Device {
         Ok(())
     }
 
+    pub(super) fn heap_charge(
+        &self,
+        bytes: u64,
+        flags: u32,
+    ) -> Result<Rc<crate::graphics::AllocationCharge>> {
+        let adapter = self.dxgi_device().adapter();
+        let charge = if flags & super::CREATE_NOT_RESIDENT == 0 {
+            adapter.charge(self.process(), bytes)?
+        } else {
+            adapter.unpinned(self.process(), bytes)?
+        };
+        Ok(Rc::new(charge))
+    }
+
     fn allocate_buffer(
         &self,
         kind: HeapType,
@@ -246,11 +260,8 @@ impl Device {
             self.validate_buffer_size(size)?;
         }
         let device = self.owner();
-        let charge = device
-            .adapter()
-            .charge(self.process(), u64::from(size).next_multiple_of(4))?;
+        let charge = self.heap_charge(u64::from(size).next_multiple_of(4), flags)?;
         let memory = BufferMemory::zeroed(size);
-        let charge = Rc::new(charge);
         memory.set_shared_charge(&charge);
         Ok(BufferHeap(Rc::new(Allocation {
             device,
@@ -324,7 +335,7 @@ impl Device {
     }
 
     pub(crate) fn validate_buffer_heap(&self, size: u32, flags: u32) -> Result<()> {
-        if flags & !0xc0 != 0 {
+        if flags & !(0xc0 | super::CREATE_NOT_RESIDENT) != 0 {
             return Err(Error::UNSUPPORTED);
         }
         if !size.is_multiple_of(PLACEMENT_ALIGNMENT) {
@@ -349,13 +360,24 @@ impl Device {
         initial: ResourceState,
         allow_uav: bool,
     ) -> Result<Buffer> {
+        self.committed_buffer_with_flags(kind, size, initial, allow_uav, 0)
+    }
+
+    pub(crate) fn committed_buffer_with_flags(
+        &self,
+        kind: HeapType,
+        size: u32,
+        initial: ResourceState,
+        allow_uav: bool,
+        flags: u32,
+    ) -> Result<Buffer> {
         if !kind.class().allows(initial)
             || allow_uav && kind != HeapType::Default
             || !allow_uav && initial == ResourceState::UNORDERED_ACCESS
         {
             return Err(Error::INVALID_ARGUMENT);
         }
-        self.allocate_buffer(kind, size, false, 0)?
+        self.allocate_buffer(kind, size, false, flags)?
             .place(0, size, initial, allow_uav)
     }
 

@@ -80,7 +80,7 @@ impl TextureHeap {
         {
             return Err(Error::INVALID_ARGUMENT);
         }
-        if flags & !0xc4 != 0 {
+        if flags & !(0xc4 | super::super::CREATE_NOT_RESIDENT) != 0 {
             return Err(Error::UNSUPPORTED);
         }
         Ok(())
@@ -89,11 +89,11 @@ impl TextureHeap {
     pub fn new(d: &Device, size: u64, alignment: u64, flags: u32) -> Result<Self> {
         d.check_live()?;
         Self::validate(size, alignment, flags)?;
-        let charge = d.dxgi_device().adapter().charge(d.process(), size)?;
+        let charge = d.heap_charge(size, flags)?;
         Ok(Self {
             device: d.owner(),
             size,
-            charge: Rc::new(charge),
+            charge,
             aliases: Rc::default(),
             registry: Rc::default(),
             tiles: Default::default(),

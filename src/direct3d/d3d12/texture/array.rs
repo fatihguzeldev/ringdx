@@ -47,6 +47,7 @@ impl Layout {
 }
 
 impl Device {
+    #[cfg(test)]
     pub(crate) fn create_texture_layout(
         &self,
         layout: Layout,
@@ -54,7 +55,24 @@ impl Device {
         flags: u32,
         initial: ResourceState,
     ) -> Result<Texture> {
-        self.allocate_texture(layout, samples, flags, initial, Allocation::Committed)
+        self.committed_texture_with_flags(layout, samples, flags, initial, 0)
+    }
+
+    pub(crate) fn committed_texture_with_flags(
+        &self,
+        layout: Layout,
+        samples: u32,
+        flags: u32,
+        initial: ResourceState,
+        heap_flags: u32,
+    ) -> Result<Texture> {
+        self.allocate_texture(
+            layout,
+            samples,
+            flags,
+            initial,
+            Allocation::Committed(heap_flags),
+        )
     }
 
     pub fn create_reserved_texture_2d(

@@ -94,6 +94,25 @@ fn heap_properties_survive_guest_release_and_placed_views_validate_padded_extent
             [0, 4, 8, 12, 16].map(|i| memory::at_u32(&custom, i)),
             [4, 2, 1, 1, 1]
         );
+        for creation in [27, 28] {
+            h.store(168, &0x8c0u32.to_le_bytes());
+            if creation == 27 {
+                call!(dev, 27, &[heap + 8, 0x800, desc, 0, 0, riid, out]).unwrap();
+            } else {
+                call!(dev, 28, &[heap, heap_iid, out]).unwrap();
+            }
+            let object = memory::pointer(&h, out).unwrap();
+            h.store(416, &object.to_le_bytes());
+            assert_eq!(call!(dev, 35, &[1, list]), Err(Error::INVALID_ARGUMENT));
+            assert_eq!(call!(dev, 34, &[1, list]), Ok(0));
+            if creation == 27 {
+                call!(object, 14, &[info, info + 20]).unwrap();
+                assert_eq!(
+                    memory::read::<4>(&h, info + 20).unwrap(),
+                    0x800u32.to_le_bytes()
+                );
+            }
+        }
         h.store(240 + 56 + 16, &0u32.to_le_bytes());
         assert_eq!(call!(dev, 25, &[info, 0, 2, desc]), Ok(info));
         assert_eq!(read(&h, info), u64::MAX);

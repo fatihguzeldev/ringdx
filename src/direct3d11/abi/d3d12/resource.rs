@@ -120,7 +120,7 @@ impl Process {
         let desc = memory::read::<56>(host, a[2])?;
         let at = |offset| memory::at_u32(&desc, offset);
         let kind = heap::properties(&heap)?;
-        if a[1] != 0
+        if a.u32(1) & !api::CREATE_NOT_RESIDENT != 0
             || !matches!((at(8), at(36)), (0, _) | (65536, 1) | (4194304, 2..))
             || at(12) != 0
         {
@@ -141,15 +141,16 @@ impl Process {
         }
         let obj = match at(0) {
             1 if a[4] == 0 && heap::buffer(&desc) => Object::Buffer(
-                device.create_committed_buffer(kind, at(16), initial, at(48) == 4)?,
+                device.committed_buffer_with_flags(kind, at(16), initial, at(48) == 4, a.u32(1))?,
             ),
             2..=4 if kind == HeapType::Default && at(44) == 0 => {
                 validate_clear(host, &desc, a[4])?;
-                Object::Texture(device.create_texture_layout(
+                Object::Texture(device.committed_texture_with_flags(
                     layout(&desc),
                     at(36),
                     at(48),
                     initial,
+                    a.u32(1),
                 )?)
             }
             _ => return Err(Error::UNSUPPORTED),

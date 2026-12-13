@@ -98,18 +98,24 @@ impl AdapterBudget {
     }
 
     pub(crate) fn charge(&self, process: u64, bytes: u64) -> Option<AllocationCharge> {
+        let charge = self.unpinned(process, bytes);
         let mut ledger = self.0.borrow_mut();
         let total = ledger.total.usage.checked_add(bytes)?;
         if bytes != 0 {
             ledger.account(process)?.usage += bytes;
         }
         ledger.total.usage = total;
-        Some(AllocationCharge {
+        charge.pins.set(1);
+        Some(charge)
+    }
+
+    pub(crate) fn unpinned(&self, process: u64, bytes: u64) -> AllocationCharge {
+        AllocationCharge {
             ledger: self.0.clone(),
             process,
             bytes,
-            pins: Cell::new(1),
-        })
+            pins: Cell::new(0),
+        }
     }
 }
 

@@ -47,6 +47,11 @@ impl Adapter {
             .ok_or(Error::OUT_OF_MEMORY)
     }
 
+    pub(crate) fn unpinned(&self, process: u64, bytes: u64) -> Result<AllocationCharge> {
+        self.check_live()?;
+        Ok(self.live().budget.unpinned(process, bytes))
+    }
+
     pub fn set_memory_budget(&self, bytes: u64) -> Result<bool> {
         self.check_live()?;
         let changed = self.live().budget.change_limit(bytes);

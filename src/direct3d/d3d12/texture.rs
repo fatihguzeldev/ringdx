@@ -17,7 +17,7 @@ use std::rc::Rc;
 
 #[derive(Clone, Copy)]
 enum Allocation<'a> {
-    Committed,
+    Committed(u32),
     Placed(&'a placement::Placement<'a>),
     Reserved(&'a crate::graphics::tiled::TileMemory, u32, u32),
 }
@@ -26,6 +26,7 @@ pub(super) struct Color {
     pub device: super::device::Owner,
     pub image: Image,
     pub tracking: Tracking,
+    pub(super) committed_heap_flags: u32,
     pub planes: Option<Rc<placement::Planes>>,
 }
 
@@ -51,6 +52,7 @@ impl Device {
                 device: self.owner(),
                 image: buffer.image().clone(),
                 planes: None,
+                committed_heap_flags: 0,
                 tracking: Tracking::back_buffer(state, buffer.shader_input()),
             }),
             lease: Some(buffer),
@@ -77,7 +79,14 @@ impl Device {
         flags: u32,
         initial: ResourceState,
     ) -> Result<Texture> {
-        self.create_plane(size, format, samples, flags, initial, Allocation::Committed)
+        self.create_plane(
+            size,
+            format,
+            samples,
+            flags,
+            initial,
+            Allocation::Committed(0),
+        )
     }
 
     fn create_plane(
@@ -143,9 +152,9 @@ impl Device {
                 tracking.placement = Some(p.range.clone());
                 (p.image(allocate)?, Some(p.planes.clone()))
             }
-            Allocation::Committed => {
+            Allocation::Committed(flags) => {
                 let image = allocate()?;
-                let charge = Rc::new(self.dxgi_device().adapter().charge(self.process(), bytes)?);
+                let charge = self.heap_charge(bytes, flags)?;
                 image.set_shared_charge(&charge);
                 tracking.charge = Some(charge);
                 (image, None)
@@ -170,6 +179,10 @@ impl Device {
                 image,
                 tracking,
                 planes,
+                committed_heap_flags: match allocation {
+                    Allocation::Committed(flags) => flags,
+                    _ => 0,
+                },
             }),
             lease: None,
         })
@@ -189,7 +202,10 @@ impl Texture {
     }
 
     pub(crate) fn heap_flags(&self) -> u32 {
-        self.color.planes.as_ref().map_or(0, |p| p.heap_flags)
+        self.color
+            .planes
+            .as_ref()
+            .map_or(self.color.committed_heap_flags, |p| p.heap_flags)
     }
 
     pub fn flags(&self) -> u32 {

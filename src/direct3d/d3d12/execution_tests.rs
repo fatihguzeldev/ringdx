@@ -935,3 +935,64 @@ fn structured_counter_ranges_are_validated_before_dispatch() {
 
 #[path = "tiled/tests.rs"]
 mod tiled;
+
+#[test]
+fn nonresident_mips_and_buffer_reenter_the_budget_together_before_execution() {
+    use crate::direct3d::d3d12::{CREATE_NOT_RESIDENT, texture::layout::Layout};
+    let (mut gpu, device, allocator) = setup();
+    let adapter = device.dxgi_device().adapter();
+    let usage = || {
+        adapter
+            .query_video_memory_info(1, 0, 0)
+            .unwrap()
+            .current_usage
+    };
+    let texture = device
+        .committed_texture_with_flags(
+            Layout {
+                dimension: 3,
+                width: 8,
+                height: 8,
+                layers: 1,
+                mips: 2,
+                format: 28,
+            },
+            1,
+            0,
+            S::COPY_DEST,
+            CREATE_NOT_RESIDENT,
+        )
+        .unwrap();
+    let buffer = device
+        .committed_buffer_with_flags(
+            HeapType::Default,
+            16,
+            S::COPY_SOURCE,
+            false,
+            CREATE_NOT_RESIDENT,
+        )
+        .unwrap();
+    assert_eq!(texture.heap_flags(), CREATE_NOT_RESIDENT);
+    assert_eq!(usage(), 0);
+    let mut list = device.create_command_list(0, &allocator).unwrap();
+    list.transition_texture(&texture, S::COPY_DEST, S::COPY_SOURCE, Transition::Full);
+    list.transition_buffer(&buffer, S::COPY_SOURCE, S::COPY_DEST, Transition::Full);
+    list.close().unwrap();
+    let group = Group::accept(&device, QueueType::Direct, 1, &[&list]).unwrap();
+    let change = |acquire| {
+        let mut batch = crate::graphics::ResidencyBatch::default();
+        texture.collect_residency(&mut batch).unwrap();
+        batch.add(buffer.committed_charge().unwrap()).unwrap();
+        batch.apply(acquire)
+    };
+    adapter.set_memory_budget(335).unwrap();
+    assert_eq!(change(true), Err(RenderError::OutOfMemory));
+    assert_eq!(usage(), 0);
+    assert_eq!(group.execute(&mut gpu), Err(Error::INVALID_CALL));
+    adapter.set_memory_budget(336).unwrap();
+    change(true).unwrap();
+    assert_eq!(usage(), 336);
+    group.execute(&mut gpu).unwrap();
+    change(false).unwrap();
+    assert_eq!(usage(), 0);
+}

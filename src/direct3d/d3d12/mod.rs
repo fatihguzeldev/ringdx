@@ -35,6 +35,8 @@ pub use state::{ResourceState, Transition};
 pub use texture::{Texture, TextureHeap};
 pub use tiled::{Reserved, TileHeap};
 
+pub(crate) const CREATE_NOT_RESIDENT: u32 = 0x800;
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum QueueType {
     Direct,

@@ -17,6 +17,8 @@ pub(super) struct Paragraph {
     pieces: Vec<Piece>,
 }
 struct Source {
+    script: Script,
+    elongation: Option<Glyph>,
     style: Rc<TextStyle>,
     shaped: Option<ShapedRun>,
 }
@@ -167,6 +169,16 @@ impl TextLayout {
                 Some(shaped)
             };
             let source = Rc::new(Source {
+                script: g.info.script,
+                elongation: if self.format.alignment == Alignment::Justified
+                    && !g.upright
+                    && shaped.is_some()
+                {
+                    self.analyzer
+                        .elongation(Some(&g.face), g.info.script, g.em_size)?
+                } else {
+                    None
+                },
                 style: style.clone(),
                 shaped,
             });
@@ -243,8 +255,18 @@ impl TextLayout {
                     legal = end;
                 }
             }
-            let slice = &pieces[start..end];
-            lines.push(Rc::new(self.line(slice, start..end, range.start, None)));
+            let justify = self.format.alignment == Alignment::Justified && end < pieces.len();
+            let slice = &mut pieces[start..end];
+            if justify {
+                self.justify_line(slice)?;
+            }
+            lines.push(Rc::new(self.line(
+                slice,
+                start..end,
+                range.start,
+                None,
+                false,
+            )?));
             if end == pieces.len() {
                 break;
             }
@@ -257,14 +279,76 @@ impl TextLayout {
         })
     }
 
+    fn justify_line(&self, pieces: &mut [Piece]) -> Result<()> {
+        let Some(last) = pieces.iter().rposition(|p| !p.whitespace) else {
+            return Ok(());
+        };
+        let pieces = &mut pieces[..=last];
+        let widths: Vec<_> = pieces.iter().map(|p| p.width).collect();
+        if widths.iter().sum::<f32>() >= self.width {
+            return Ok(());
+        }
+        let mut opportunities = Vec::new();
+        let mut previous = None;
+        opportunities
+            .try_reserve_exact(pieces.len())
+            .map_err(|_| Error::OUT_OF_MEMORY)?;
+        for (i, piece) in pieces.iter().enumerate() {
+            let source = &piece.source;
+            let Some(shaped) = &source.shaped else {
+                opportunities.push(Default::default());
+                continue;
+            };
+            let props = match previous {
+                Some((script, props)) if source.script == script => props,
+                _ => {
+                    let props = TextAnalyzer::script_properties(source.script);
+                    previous = Some((source.script, props));
+                    props
+                }
+            };
+            let properties = &shaped.properties[piece.glyphs.clone()];
+            let class = properties
+                .iter()
+                .rev()
+                .find(|p| p.justification != justification::Class::None)
+                .map_or(justification::Class::None, |p| p.justification);
+            opportunities.push(justification::Opportunity::cluster(
+                class,
+                props,
+                shaped.run.em_size,
+                source.elongation,
+                i == last,
+            ));
+        }
+        let adjusted = justification::distribute(self.width, &widths, &opportunities)?;
+        for (piece, advance) in pieces.iter_mut().zip(adjusted) {
+            piece.width = advance;
+        }
+        Ok(())
+    }
+
     fn line(
         &self,
         raw: &[Piece],
         indices: Range<usize>,
         empty: usize,
         hidden: Option<usize>,
-    ) -> Line {
+        final_visible: bool,
+    ) -> Result<Line> {
         let mut pieces = raw.to_vec();
+        // A height-limited layout may join previously wrapped rows. The
+        // replacement final line uses natural cluster widths before trimming.
+        if final_visible && self.format.alignment == Alignment::Justified {
+            for piece in &mut pieces {
+                if let Some(run) = &piece.source.shaped {
+                    piece.width = run.run.glyphs[piece.glyphs.clone()]
+                        .iter()
+                        .map(|g| g.advance)
+                        .sum();
+                }
+            }
+        }
         let mut total = pieces.iter().map(|p| p.width).sum::<f32>();
         let mut trimmed = false;
         if let Some(trim) = self.format.trimming
@@ -348,7 +432,9 @@ impl TextLayout {
         let remaining = self.width - width;
         let left = match (self.format.alignment, self.format.rtl) {
             (Alignment::Center, _) => remaining * 0.5,
-            (Alignment::Leading, true) | (Alignment::Trailing, false) => remaining,
+            (Alignment::Leading | Alignment::Justified, true) | (Alignment::Trailing, false) => {
+                remaining
+            }
             _ => 0.,
         } - if self.format.rtl { total - width } else { 0. };
         let upward = self.format.vertical_flow.is_some() && self.format.bottom_to_top;
@@ -420,32 +506,43 @@ impl TextLayout {
                 .shaped
                 .as_ref()
                 .filter(|_| first.inline.is_none())
-                .map(|shaped| {
-                    let glyphs = group[0].glyphs.start..group.last().unwrap().glyphs.end;
-                    map.reserve(range.len());
-                    for piece in group {
-                        map.extend(std::iter::repeat_n(
-                            (piece.glyphs.start - glyphs.start) as u32,
-                            piece.range.len(),
-                        ));
+                .map(|shaped| -> Result<GlyphRun> {
+                    let glyph_range = group[0].glyphs.start..group.last().unwrap().glyphs.end;
+                    map.try_reserve_exact(range.len())
+                        .map_err(|_| Error::OUT_OF_MEMORY)?;
+                    let mut glyphs = Vec::new();
+                    glyphs
+                        .try_reserve_exact(glyph_range.len())
+                        .map_err(|_| Error::OUT_OF_MEMORY)?;
+                    if self.format.alignment == Alignment::Justified {
+                        append_justified(group, shaped, &mut glyphs, &mut map)?;
+                    } else {
+                        for piece in group {
+                            map.extend(std::iter::repeat_n(
+                                (piece.glyphs.start - glyph_range.start) as u32,
+                                piece.range.len(),
+                            ));
+                        }
+                        glyphs.extend_from_slice(&shaped.run.glyphs[glyph_range]);
                     }
                     // Upright outlines keep their orientation when the pen moves
                     // upward. The offset from the top of each cell stays fixed.
                     let bidi_level = first.level ^ u8::from(upward && shaped.run.sideways);
-                    let mut glyphs = shaped.run.glyphs[glyphs].to_vec();
+
                     if shaped.run.sideways && bidi_level & 1 != 0 {
                         for glyph in &mut glyphs {
                             glyph.offset.advance_offset *= -1.;
                         }
                     }
-                    GlyphRun {
+                    Ok(GlyphRun {
                         face: shaped.run.face.clone(),
                         glyphs,
                         em_size: shaped.run.em_size,
                         bidi_level,
                         sideways: shaped.run.sideways,
-                    }
-                });
+                    })
+                })
+                .transpose()?;
             spans.push(Span {
                 run,
                 inline: first.inline,
@@ -457,13 +554,13 @@ impl TextLayout {
             });
             i = end;
         }
-        Line {
+        Ok(Line {
             metrics,
             pieces: indices,
             spans,
             hits,
             logical,
-        }
+        })
     }
 
     pub(super) fn position(&mut self) -> Result<()> {
@@ -500,7 +597,8 @@ impl TextLayout {
                     pieces,
                     paragraph.range.start,
                     hide.then_some(self.text.len()),
-                ))
+                    true,
+                )?)
             } else {
                 line.clone()
             };
@@ -519,7 +617,7 @@ impl TextLayout {
             }
         }
         let shift = match self.format.paragraph_alignment {
-            Alignment::Leading => 0.,
+            Alignment::Leading | Alignment::Justified => 0.,
             Alignment::Trailing => self.height - total,
             Alignment::Center => (self.height - total) * 0.5,
         };
@@ -545,4 +643,39 @@ impl TextLayout {
         self.lines = lines;
         Ok(())
     }
+}
+
+fn append_justified(
+    group: &[Piece],
+    shaped: &ShapedRun,
+    glyphs: &mut Vec<Glyph>,
+    map: &mut Vec<u32>,
+) -> Result<()> {
+    for piece in group {
+        map.extend(std::iter::repeat_n(glyphs.len() as u32, piece.range.len()));
+        let original = &shaped.run.glyphs[piece.glyphs.clone()];
+        if original.is_empty() {
+            continue;
+        }
+        let delta = piece.width - original.iter().map(|g| g.advance).sum::<f32>();
+        let extra = piece.source.elongation;
+        let class = shaped.properties[piece.glyphs.end - 1].justification;
+        let count = justification::insert_count(class, extra, delta)? as usize;
+        if count > 65535usize.saturating_sub(glyphs.len()) {
+            return Err(Error::OUT_OF_MEMORY);
+        }
+        glyphs
+            .try_reserve(original.len() + count)
+            .map_err(|_| Error::OUT_OF_MEMORY)?;
+        glyphs.extend_from_slice(original);
+        let last = glyphs.last_mut().unwrap();
+        last.advance += delta;
+        if let Some(g) = extra
+            && count != 0
+        {
+            last.advance -= g.advance * count as f32;
+            glyphs.extend(std::iter::repeat_n(g, count));
+        }
+    }
+    Ok(())
 }

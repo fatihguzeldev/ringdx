@@ -450,3 +450,29 @@ fn final_line_wrap_and_optical_edges_preserve_measured_clusters() {
     layout.reflow(&format, [w * 0.55, h]).unwrap();
     assert!(layout.overhang_metrics().unwrap().right.abs() < 1e-4);
 }
+
+#[test]
+fn justified_lines_share_cluster_advances_between_breaks_hits_and_paint() {
+    let face = FontFace::from_bytes(font_test_data::AHEM, 0).unwrap();
+    let mut fmt = TextFormat::new(face, 10., "en").unwrap();
+    fmt.alignment = Alignment::Justified;
+    let layout =
+        TextLayout::new(TextAnalyzer::default(), &utf16("A A A"), &fmt, 35., 100.).unwrap();
+    assert_eq!(layout.lines().len(), 2);
+    let first = layout.lines().next().unwrap();
+    assert_eq!(first.width, 35.);
+    assert_eq!(layout.lines().last().unwrap().width, 10.);
+    assert_eq!(layout.hit_test_position(2, false).unwrap().0[0], 25.);
+    assert_eq!(layout.clusters().nth(1).unwrap().width, 15.);
+    let painted: Vec<f32> = layout.lines[0]
+        .line
+        .spans
+        .iter()
+        .flat_map(|s| {
+            s.run
+                .iter()
+                .flat_map(|r| r.glyphs.iter().map(|g| g.advance))
+        })
+        .collect();
+    assert_eq!(painted, [10., 15., 10., 10.]);
+}

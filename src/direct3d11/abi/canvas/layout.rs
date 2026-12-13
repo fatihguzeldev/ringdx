@@ -42,6 +42,7 @@ fn paragraph(format: &mut TextFormat, slot: u32, value: u32) -> Result<()> {
                 0 => Alignment::Leading,
                 1 => Alignment::Trailing,
                 2 => Alignment::Center,
+                3 if slot == 3 => Alignment::Justified,
                 _ => return Err(Error::INVALID_ARGUMENT),
             };
             if slot == 3 {

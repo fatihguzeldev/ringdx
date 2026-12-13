@@ -136,7 +136,9 @@ impl TextLayout {
         let (start, end) = if vertical { (t, b) } else { (l, r) };
         match (self.format.alignment, self.format.rtl ^ upward) {
             (Alignment::Center, _) => (self.width - start - end) * 0.5,
-            (Alignment::Leading, true) | (Alignment::Trailing, false) => self.width - end,
+            (Alignment::Leading | Alignment::Justified, true) | (Alignment::Trailing, false) => {
+                self.width - end
+            }
             _ => -start,
         }
     }

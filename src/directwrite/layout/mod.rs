@@ -20,6 +20,7 @@ pub enum Alignment {
     Leading,
     Trailing,
     Center,
+    Justified,
 }
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Wrapping {
@@ -97,6 +98,7 @@ impl TextFormat {
         if ![width, height]
             .into_iter()
             .all(|d| d.is_finite() && d >= 0.)
+            || self.paragraph_alignment == Alignment::Justified
             || !self.tab_stop.is_finite()
             || self.tab_stop <= 0.
             || self.trimming.is_some_and(|s| !s.sign().valid())

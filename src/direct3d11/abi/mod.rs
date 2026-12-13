@@ -803,6 +803,7 @@ impl Process {
                 host.release_mapping(mapping.address);
             }
         }
+        self.canvas.tables.retire(host);
         for (_, address) in self.borrowed_mappings.drain() {
             host.release_mapping(address);
         }
@@ -955,11 +956,12 @@ impl Process {
         if let Object::D3d12(d3d12::Object::Descriptors(heap)) = &entry.object {
             self.explicit.release_heap(heap);
         }
-        if let Object::Canvas(value) = &entry.object
-            && let canvas::Canvas::Layers(layers) = value.as_ref()
-            && let Some(face) = layers.face.get()
-        {
-            discarded.push(face);
+        if let Object::Canvas(value) = &entry.object {
+            match value.as_ref() {
+                canvas::Canvas::Layers(layers) => discarded.extend(layers.face.get()),
+                canvas::Canvas::Face(_) => self.canvas.tables.detach(reference.id),
+                _ => {}
+            }
         }
         self.entries.remove(&reference.id);
         if identity.interface == Interface::Resource12 {
@@ -1127,6 +1129,7 @@ impl Process {
                 if remaining == 0
                     && (!self.mappings.is_empty()
                         || !self.borrowed_mappings.is_empty()
+                        || self.canvas.tables.pending()
                         || !self.dxgi_dcs.is_empty())
                 {
                     self.release_orphaned_mappings(host);

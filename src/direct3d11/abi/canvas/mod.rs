@@ -15,6 +15,7 @@ mod fallback;
 mod fonts;
 mod geometry;
 mod layout;
+mod tables;
 
 impl From<dw::Error> for Error {
     fn from(error: dw::Error) -> Self {
@@ -30,6 +31,7 @@ impl From<d2::Error> for Error {
 #[derive(Default)]
 pub(super) struct Bindings {
     fonts: dw::Factories,
+    pub(super) tables: tables::Tables,
     shared: Option<Rc<Canvas>>,
 }
 
@@ -326,6 +328,11 @@ impl Process {
             },
             Canvas::Fallback(f) => self.map_characters(host, f, args),
             Canvas::Builder(b) => self.builder_call(host, b, slot, args),
+            Canvas::Face(face) if slot == 12 => self.canvas.tables.borrow(host, id, face, args),
+            Canvas::Face(_) if slot == 13 => {
+                self.canvas.tables.release(host, id, args[0]);
+                Ok(0)
+            }
             Canvas::Layers(layers) => self.layer_call(host, id, layers, slot, args[0]),
             Canvas::Analyzer(analyzer) => self.shape_call(host, analyzer, slot, args),
             Canvas::Params(p) => Ok(match slot {

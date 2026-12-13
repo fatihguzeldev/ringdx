@@ -426,6 +426,7 @@ impl Process {
     }
 
     pub(super) fn release_orphaned_mappings(&mut self, host: &mut impl Host) {
+        self.canvas.tables.release_pending(host);
         self.borrowed_mappings.retain(|id, address| {
             if self.entries.contains_key(id) {
                 true

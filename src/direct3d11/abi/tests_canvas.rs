@@ -1210,3 +1210,74 @@ fn line_spacing_controls_each_line_and_failed_reflow_preserves_the_layout() {
         );
     }
 }
+
+#[test]
+fn font_tables_share_read_only_bytes_but_expire_individual_cookies_with_the_exact_face() {
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let (mut h, mut p, _) = writing(width);
+        let face = crate::directwrite::FontFace::from_bytes(font_test_data::AHEM, 0).unwrap();
+        let bytes = face.table(*b"head").unwrap();
+        let out = h.base + 32;
+        let [first, second] = [0, 1].map(|_| {
+            p.output(
+                &mut h,
+                out,
+                Object::Canvas(Rc::new(super::super::canvas::Canvas::Face(face.clone()))),
+                Interface::WriteFontFace2,
+            )
+            .unwrap();
+            memory::pointer(&h, out).unwrap()
+        });
+        macro_rules! call {
+            ($o:expr,$s:expr,$a:expr) => {
+                ready(p.invoke(&mut h, &mut Backend, $o, $s, $a))
+            };
+        }
+        let tag = u64::from(u32::from_le_bytes(*b"head"));
+        let args = [tag, out, out + 8, out + 16, out + 24];
+        let read = |h: &Guest, offset| u32::from_le_bytes(memory::read(h, out + offset).unwrap());
+        let saved = memory::read::<28>(&h, out).unwrap();
+        assert_eq!(
+            call!(first, 12, &[tag, out, out + 8, out + 16, out + 8]),
+            Err(Error::INVALID_ARGUMENT)
+        );
+        assert_eq!(memory::read::<28>(&h, out).unwrap(), saved);
+        assert!(!h.mapped);
+        call!(first, 12, &args).unwrap();
+        let data = memory::pointer(&h, out).unwrap();
+        let one = memory::pointer(&h, out + 16).unwrap();
+        assert!(h.mapped);
+        assert_ne!(one, 0);
+        assert_eq!(read(&h, 24), 1);
+        assert_eq!(
+            memory::read_vec(&h, data, read(&h, 8) as usize).unwrap(),
+            bytes.as_ref()
+        );
+        call!(first, 12, &args).unwrap();
+        assert_eq!(memory::pointer(&h, out).unwrap(), data);
+        let two = memory::pointer(&h, out + 16).unwrap();
+        assert_ne!(one, two);
+        p.refresh_system_fonts(Default::default());
+        call!(second, 13, &[two]).unwrap();
+        call!(first, 13, &[one]).unwrap();
+        call!(first, 13, &[one]).unwrap();
+        assert!(h.mapped);
+        call!(first, 13, &[two]).unwrap();
+        assert!(!h.mapped);
+        call!(first, 12, &[0, out, out + 8, out + 16, out + 24]).unwrap();
+        assert_eq!(memory::pointer(&h, out).unwrap(), 0);
+        assert_eq!(read(&h, 8), 0);
+        assert_eq!(memory::pointer(&h, out + 16).unwrap(), 0);
+        assert_eq!(read(&h, 24), 0);
+        assert!(!h.mapped);
+        call!(first, 12, &args).unwrap();
+        call!(first, 13, &[two]).unwrap();
+        assert!(h.mapped);
+        assert_eq!(call!(first, 2, &[]), Ok(0));
+        assert!(!h.mapped);
+        call!(second, 12, &args).unwrap();
+        assert!(h.mapped);
+        p.retire(&mut h);
+        assert!(!h.mapped);
+    }
+}

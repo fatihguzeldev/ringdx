@@ -9,6 +9,7 @@ mod mapped_guest {
         graphics::PointerWidth,
     };
     use std::{cell::RefCell, rc::Rc};
+    const BYTECODE: u64 = 4096;
     struct Data(RefCell<Vec<u8>>);
     impl d3d12::BufferLease for Data {
         fn read(&self, start: u32, dst: &mut [u8]) -> d3d12::Result<()> {
@@ -22,6 +23,7 @@ mod mapped_guest {
     }
     pub(super) struct Guest {
         pub(super) host: super::super::FeatureLevelGuest,
+        bytecode: &'static [u8],
         src: Rc<Data>,
         result: Rc<Data>,
     }
@@ -30,12 +32,19 @@ mod mapped_guest {
             self.host.width
         }
         fn validate_read(&self, ptr: u64, n: usize) -> GuestResult<()> {
+            if self.shader_bytes(ptr, n).is_some() {
+                return Ok(());
+            }
             self.host.validate_read(ptr, n)
         }
         fn validate_write(&self, ptr: u64, n: usize) -> GuestResult<()> {
             self.host.validate_write(ptr, n)
         }
         fn read(&self, ptr: u64, dst: &mut [u8]) -> GuestResult<()> {
+            if let Some(bytes) = self.shader_bytes(ptr, dst.len()) {
+                dst.copy_from_slice(bytes);
+                return Ok(());
+            }
             self.host.read(ptr, dst)
         }
         fn interface(&self, ptr: u64) -> GuestResult<InterfaceRef> {
@@ -65,9 +74,21 @@ mod mapped_guest {
                     interfaces: vec![],
                     window: None,
                 },
+                bytecode: &[],
                 src: Rc::new(Data(RefCell::new(source.to_vec()))),
                 result: Rc::new(Data(RefCell::new(vec![0; result_bytes]))),
             }
+        }
+
+        // Keep large DXIL containers outside the guest's 2 KiB scratch page.
+        pub(super) fn map_shader(&mut self, bytes: &'static [u8]) -> u64 {
+            self.bytecode = bytes;
+            BYTECODE
+        }
+
+        fn shader_bytes(&self, ptr: u64, len: usize) -> Option<&[u8]> {
+            let offset = usize::try_from(ptr.checked_sub(BYTECODE)?).ok()?;
+            self.bytecode.get(offset..)?.get(..len)
         }
 
         pub(super) fn bytes(&self) -> std::cell::Ref<'_, [u8]> {

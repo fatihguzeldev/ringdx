@@ -12,6 +12,7 @@ include!("nonuniform.rs");
 include!("d3d12_handles.rs");
 include!("d3d12_guest.rs");
 include!("d3d12_arrays.rs");
+include!("d3d12_texture_arrays.rs");
 include!("d3d12_preraster.rs");
 include!("d3d12_ordered.rs");
 include!("d3d12_buffer_target.rs");
@@ -37,6 +38,7 @@ pub async fn run(renderer: &mut Renderer) -> Result<(), JsValue> {
         .await
         .map_err(stage("nonuniform"))?;
     verify_large_srvs(renderer).await?;
+    verify_large_texture_srvs(renderer).await?;
     verify_dxil_handles(renderer, &device).await?;
     verify_dxil_control_flow(renderer, &device)
         .await

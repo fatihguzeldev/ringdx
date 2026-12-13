@@ -530,7 +530,7 @@ impl<'a> Graphics<'a> {
         args: &Draw,
         indirect: Option<IndirectDraw<'_>>,
         queries: &super::queries::Active,
-        generated: Option<&mesh::Output>,
+        generated: Option<mesh::Generated<'_>>,
     ) -> Result<()> {
         if indirect.is_none() && args.is_empty() {
             return Ok(());
@@ -632,7 +632,9 @@ impl<'a> Graphics<'a> {
             ),
             depth_read_only: self.depth.map(|d| d.read_only).unwrap_or_default(),
             sample_pattern: attachment.map_or(Default::default(), Attachment::sample_pattern),
-            pipeline: strip.map_or(&state.pipeline, |p| &p.raster),
+            pipeline: generated
+                .map(|g| g.pipeline)
+                .unwrap_or_else(|| strip.map_or(&state.pipeline, |p| &p.raster)),
             geometry: geometry.as_ref().map(|pipeline| modern::GeometryDraw {
                 pipeline,
                 vertex_constants,

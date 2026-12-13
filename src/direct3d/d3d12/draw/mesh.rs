@@ -24,6 +24,33 @@ pub(super) struct Output {
     stride: u32,
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct Generated<'a> {
+    pub pipeline: &'a Rc<modern::Pipeline>,
+    data: &'a BufferMemory,
+    indices: Option<&'a BufferMemory>,
+    stride: u32,
+}
+
+impl Generated<'_> {
+    pub(super) fn streams(self) -> ([Option<VertexStream>; 32], Option<IndexBuffer>) {
+        let mut streams = [const { None }; 32];
+        streams[0] = Some(VertexStream {
+            slot: 0,
+            data: BufferData::Device(self.data.clone()),
+            byte_offset: 0,
+            stride: self.stride,
+            per_instance: false,
+        });
+        let index = self.indices.map(|data| IndexBuffer {
+            data: BufferData::Device(data.clone()),
+            byte_offset: 0,
+            format: IndexWidth::U32,
+        });
+        (streams, index)
+    }
+}
+
 impl Producer {
     fn capacity(&self, limit: u64) -> Result<u32> {
         let largest = self.vertex_bytes.max(self.index_bytes).max(20);
@@ -50,23 +77,6 @@ impl Output {
         // A group which skips SetMeshOutputCounts must retire no draw.
         renderer.clear_modern_buffer(&self.arguments, 0..self.arguments.size(), 0, None)?;
         Ok(())
-    }
-
-    pub(super) fn streams(&self) -> ([Option<VertexStream>; 32], Option<IndexBuffer>) {
-        let mut streams = [const { None }; 32];
-        streams[0] = Some(VertexStream {
-            slot: 0,
-            data: BufferData::Device(self.vertices.clone()),
-            byte_offset: 0,
-            stride: self.stride,
-            per_instance: false,
-        });
-        let index = IndexBuffer {
-            data: BufferData::Device(self.indices.clone()),
-            byte_offset: 0,
-            format: IndexWidth::U32,
-        };
-        (streams, Some(index))
     }
 }
 
@@ -167,7 +177,12 @@ impl<'a> Graphics<'a> {
             &draw,
             Some(IndirectDraw::Stream(stream)),
             queries,
-            Some(output),
+            Some(Generated {
+                pipeline: &self.pipeline.ok_or(Error::INVALID_ARGUMENT)?.pipeline,
+                data: &output.vertices,
+                indices: Some(&output.indices),
+                stride: output.stride,
+            }),
         )
     }
 }

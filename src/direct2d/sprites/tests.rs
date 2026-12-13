@@ -152,3 +152,82 @@ fn static_100k_batch_reuses_all_pages_and_one_percent_update_repacks_four() {
         );
     }
 }
+
+#[test]
+fn command_sink3_keeps_the_original_indices_and_column_version_through_mutation() {
+    struct Sink(u32, usize);
+    impl CommandSink for Sink {
+        fn revision(&self) -> u32 {
+            self.0
+        }
+        fn command(&mut self, cmd: &Command) -> Result<()> {
+            if let Command::Sprites(batch, start, count, _, filter, clamp) = cmd {
+                self.1 += 1;
+                assert_eq!(
+                    (*start, *count, *filter, *clamp),
+                    (255, 2, Interpolation::Nearest, true)
+                );
+                let sprites = batch.get_sprites(*start, *count)?;
+                assert_eq!(sprites[0].color, [1.; 4]);
+                assert_eq!(sprites[1].color, [1., 0., 0., 1.]);
+                batch.clear();
+            }
+            Ok(())
+        }
+    }
+    let (mut gpu, device, mut target) = setup();
+    let src = device
+        .create_bitmap(
+            [4, 4],
+            PixelFormat::Argb8888,
+            AlphaMode::Premultiplied,
+            [96.; 2],
+            None,
+        )
+        .unwrap();
+    let batch = device.create_sprite_batch();
+    batch
+        .add_sprites(
+            257,
+            SpriteColumns {
+                destinations: Some(Column::Values(&[[0., 0., 8., 8.]; 257])),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let recolor = |color| {
+        batch
+            .set_sprites(
+                256,
+                1,
+                SpriteColumns {
+                    colors: Some(Column::Values(&[color])),
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+    };
+    recolor([1., 0., 0., 1.]);
+    let list = std::rc::Rc::new(device.create_command_list());
+    let dest = target.target().unwrap();
+    target.set_command_target(&list).unwrap();
+    target.begin_draw();
+    target.draw_sprite_batch(&batch, 255, 2, &src, Interpolation::Nearest, true);
+    target.end_draw(&mut gpu).unwrap();
+    list.close().unwrap();
+    recolor([0., 1., 0., 1.]);
+    batch.clear();
+    assert_eq!(
+        list.stream(&mut Sink(2, 0)).unwrap_err().error,
+        Error::UNSUPPORTED
+    );
+    let mut sink = Sink(3, 0);
+    list.stream(&mut sink).unwrap();
+    assert_eq!(sink.1, 1);
+    target.set_target(Some(&dest));
+    target.begin_draw();
+    target.draw_command_list(&list);
+    target.end_draw(&mut gpu).unwrap();
+    assert_eq!(gpu.frames[0].quads.len(), 2);
+    assert_eq!(gpu.frames[0].quads[1].color, [1., 0., 0., 1.]);
+}

@@ -117,13 +117,13 @@ struct Page {
     quads: Vec<Quad>,
 }
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct Storage {
-    destinations: Vec<Rect>,
-    sources: Vec<[u32; 4]>,
-    colors: Vec<Color>,
-    transforms: Vec<Matrix>,
-    pages: Vec<Option<Page>>,
+    destinations: Rc<Vec<Rect>>,
+    sources: Rc<Vec<[u32; 4]>>,
+    colors: Rc<Vec<Color>>,
+    transforms: Rc<Vec<Matrix>>,
+    pages: Vec<Option<Rc<Page>>>,
     packed: u64,
 }
 
@@ -133,13 +133,35 @@ fn reserve<T>(column: &mut Vec<T>, needed: usize) -> Result<()> {
         .map_err(|_| Error::OUT_OF_MEMORY)
 }
 
+// A command-list snapshot shares untouched columns and projected pages.
+// Detach only a column actually changed by this edit, before committing any row.
+fn prepare<T: Copy>(
+    column: &mut Rc<Vec<T>>,
+    end: usize,
+    changed: bool,
+) -> Result<Option<&mut Vec<T>>> {
+    if !changed && end <= column.len() {
+        return Ok(None);
+    }
+    if Rc::get_mut(column).is_none() {
+        let mut owned = Vec::new();
+        reserve(&mut owned, end.max(column.len()))?;
+        owned.extend_from_slice(column);
+        *column = Rc::new(owned);
+    }
+    let data = Rc::get_mut(column).unwrap();
+    reserve(data, end)?;
+    Ok(Some(data))
+}
+
 fn update<T: Copy>(
-    column: &mut Vec<T>,
+    column: Option<&mut Vec<T>>,
     start: usize,
     end: usize,
     data: Option<Vec<T>>,
     default: T,
 ) {
+    let Some(column) = column else { return };
     if column.len() < end {
         column.resize(end, default);
     }
@@ -174,21 +196,15 @@ impl Storage {
         let colors = read(columns.colors, n)?;
         let transforms = read(columns.transforms, n)?;
         let pages = end.div_ceil(PAGE);
-        reserve(&mut self.destinations, end)?;
-        reserve(&mut self.sources, end)?;
-        reserve(&mut self.colors, end)?;
-        reserve(&mut self.transforms, end)?;
+        let d = prepare(&mut self.destinations, end, dest.is_some())?;
+        let s = prepare(&mut self.sources, end, src.is_some())?;
+        let c = prepare(&mut self.colors, end, colors.is_some())?;
+        let t = prepare(&mut self.transforms, end, transforms.is_some())?;
         reserve(&mut self.pages, pages)?;
-        update(&mut self.destinations, start, end, dest, [0.; 4]);
-        update(&mut self.sources, start, end, src, FULL_SOURCE);
-        update(&mut self.colors, start, end, colors, [1.; 4]);
-        update(
-            &mut self.transforms,
-            start,
-            end,
-            transforms,
-            Matrix::IDENTITY,
-        );
+        update(d, start, end, dest, [0.; 4]);
+        update(s, start, end, src, FULL_SOURCE);
+        update(c, start, end, colors, [1.; 4]);
+        update(t, start, end, transforms, Matrix::IDENTITY);
         if append {
             self.pages.resize_with(pages, || None);
         }
@@ -231,7 +247,7 @@ impl Storage {
                 page.offsets.push(page.quads.len() as u16);
             }
             self.packed = self.packed.saturating_add((end - first) as u64);
-            self.pages[index] = Some(page);
+            self.pages[index] = Some(Rc::new(page));
         }
         Ok(self.pages[index].as_ref().unwrap())
     }
@@ -247,6 +263,18 @@ impl Device {
 impl SpriteBatch {
     pub fn device(&self) -> &Device {
         &self.0
+    }
+    pub(super) fn snapshot(&self, start: u32, count: u32) -> Result<Self> {
+        if start
+            .checked_add(count)
+            .is_none_or(|end| end > self.sprite_count())
+        {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        Ok(Self(
+            self.0.clone(),
+            Rc::new(RefCell::new(self.1.borrow().clone())),
+        ))
     }
     pub fn sprite_count(&self) -> u32 {
         self.1.borrow().destinations.len() as u32
@@ -295,7 +323,17 @@ impl RenderTarget {
         filter: Interpolation,
         clamp_source: bool,
     ) {
-        if !self.active() {
+        if self.capture(|| {
+            super::Command::Sprites(
+                batch.clone(),
+                start,
+                count,
+                bitmap.clone(),
+                filter,
+                clamp_source,
+            )
+        }) || !self.active()
+        {
             return;
         }
         let Some(end) = start

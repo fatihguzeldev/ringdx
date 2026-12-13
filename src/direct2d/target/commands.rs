@@ -23,6 +23,7 @@ pub enum Command {
     Geometry(geometry::Geometry, Brush),
     Mesh(geometry::DeviceMesh, Brush),
     Ink(ink::Ink, Brush, Option<ink::InkStyle>),
+    Sprites(sprites::SpriteBatch, u32, u32, Bitmap, Interpolation, bool),
     OpacityGeometry(geometry::Geometry, Brush, Brush),
     Stroke(
         geometry::Geometry,
@@ -50,6 +51,14 @@ impl Command {
             | Self::Glyphs(_, _, brush) => {
                 device.validate(brush.device())?;
                 *brush = brush.snapshot();
+            }
+            Self::Sprites(batch, start, count, bitmap, ..) => {
+                device.validate(batch.device())?;
+                device.validate(bitmap.device())?;
+                if bitmap.options() & Bitmap::CANNOT_DRAW != 0 {
+                    return Err(Error::BITMAP_CANNOT_DRAW);
+                }
+                *batch = batch.snapshot(*start, *count)?;
             }
             Self::Ink(ink, brush, style) => {
                 device.validate(ink.device())?;
@@ -237,6 +246,7 @@ impl CommandList {
         let packets = self.packets.borrow();
         for (index, command) in packets.commands.iter().enumerate() {
             let required = match command {
+                Command::Sprites(..) => 3,
                 Command::Ink(..) => 2,
                 Command::Blend(PrimitiveBlend::Min | PrimitiveBlend::Add) => 1,
                 _ => 0,
@@ -399,6 +409,9 @@ impl RenderTarget {
                 Command::Fill(r, radii, b) => self.fill_rounded_rectangle(*r, *radii, b),
                 Command::Geometry(g, b) => self.fill_geometry(g, b),
                 Command::Mesh(mesh, b) => self.fill_device_mesh(mesh, b),
+                Command::Sprites(batch, start, count, bitmap, filter, clamp) => {
+                    self.draw_sprite_batch(batch, *start, *count, bitmap, *filter, *clamp)
+                }
                 Command::Ink(ink, b, style) => self.draw_ink(ink, b, style.as_ref()),
                 Command::OpacityGeometry(g, b, opacity) => {
                     self.fill_geometry_with_opacity(g, b, opacity)

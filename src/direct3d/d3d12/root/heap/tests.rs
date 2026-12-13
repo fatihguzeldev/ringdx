@@ -27,7 +27,9 @@ impl Renderer for Gpu {
             texture_1d: format == PixelFormat::Abgr8888,
             texture_3d: volume,
             texture_2d: format.rgba8_target()
+                || format.attachment_depth()
                 || matches!(format, PixelFormat::Compressed(_) | PixelFormat::Typed(_)),
+            depth_stencil: format.attachment_depth(),
             mip: volume,
             sample_count_four: format == PixelFormat::Abgr8888,
             ..Default::default()
@@ -1301,6 +1303,35 @@ fn indexed_texture_snapshots_share_repeated_layers_and_keep_nulls_zero() {
             rgba.subresource(mip as u32).unwrap().color.image.id()
         );
     }
+    let depths = [53, 44, 39].map(|format| {
+        device
+            .create_texture_layout(
+                crate::direct3d::d3d12::texture::layout::Layout {
+                    dimension: 3,
+                    width: 1,
+                    height: 1,
+                    layers: 1,
+                    mips: 1,
+                    format,
+                },
+                1,
+                2,
+                ResourceState::COMMON,
+            )
+            .unwrap()
+    });
+    write(0, &depths[0]);
+    assert!(matches!(table.snapshot(), Err(Error::UNSUPPORTED)));
+    write(1, &depths[1]);
+    write(128, &depths[2]);
+    let snapshot = table.snapshot().unwrap();
+    let view = snapshot.textures[1].as_ref().unwrap();
+    assert_eq!(view.aspect, crate::graphics::modern::TextureAspect::Depth);
+    assert!(view.levels.iter().map(|image| image.format()).eq([
+        PixelFormat::Z16,
+        PixelFormat::Z24S8,
+        PixelFormat::Z32Float,
+    ]));
 }
 
 #[test]

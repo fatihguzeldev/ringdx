@@ -1032,9 +1032,13 @@ fn validate_depth_view(
             first
         };
         if level.format() != first.format()
+            && (!binding.indexed
+                || view.aspect != TextureAspect::Depth
+                || !level.format().attachment_depth())
             || level.sample_count() != samples
             // The atlas checks each variable-length chain against its own base.
-            || uniform && (level.width() != (base.width() >> mip).max(1)
+            || uniform && (level.format() != base.format()
+                || level.width() != (base.width() >> mip).max(1)
                 || level.height() != (base.height() >> mip).max(1))
         {
             return Err(RenderError::InvalidCall);

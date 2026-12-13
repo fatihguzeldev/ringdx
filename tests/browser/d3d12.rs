@@ -158,6 +158,8 @@ pub async fn run(renderer: &mut Renderer) -> Result<(), JsValue> {
         (true, RasterPath::Dxil),
         (false, RasterPath::Geometry),
         (true, RasterPath::Geometry),
+        (false, RasterPath::Tessellation),
+        (true, RasterPath::Tessellation),
     ] {
         let before = renderer.statistics().readbacks;
         let pixels = raster(renderer, &device, indexed, path)
@@ -169,6 +171,7 @@ pub async fn run(renderer: &mut Renderer) -> Result<(), JsValue> {
                     RasterPath::Dxbc => [0, 255, 0, 255],
                     RasterPath::Dxil => [128, 64, 255, 255],
                     RasterPath::Geometry => [128, 64, 64, 255],
+                    RasterPath::Tessellation => [64, 64, 128, 255],
                 }
             } else {
                 [0, 0, 0, 255]
@@ -671,6 +674,7 @@ enum RasterPath {
     Dxbc,
     Dxil,
     Geometry,
+    Tessellation,
 }
 
 async fn raster(
@@ -681,11 +685,11 @@ async fn raster(
 ) -> d3d12::Result<Vec<u8>> {
     use ringdx::graphics::{
         PixelFormat,
-        modern::{VertexAttribute, VertexFormat},
+        modern::{InputTopology, VertexAttribute, VertexFormat},
         programmable::{Assembly, IndexWidth},
     };
     let target = device.create_render_target(8, 8, PixelFormat::Abgr8888, S::COMMON)?;
-    // Two live triangles cover the left half. Executing the third record
+    // A zero-count record separates two live triangles. Executing the fourth
     // would overwrite the untouched black half with green.
     let dxil = !matches!(path, RasterPath::Dxbc);
     let stride = if dxil { 32 } else { 16 };
@@ -706,26 +710,34 @@ async fn raster(
     } else {
         triangle.write(0, bytemuck::cast_slice(&vertices))?;
     }
-    let upload = device.create_buffer(HeapType::Upload, 64, S::GENERIC_READ)?;
+    let upload = device.create_buffer(HeapType::Upload, 84, S::GENERIC_READ)?;
     let bias = if indexed { u32::MAX } else { 0 };
     upload.write(
         0,
-        bytemuck::cast_slice(&[0u32, 3, 1, 0, bias, 0, 3, 1, 3, bias, 0, 3, 1, 6, bias, 0]),
+        bytemuck::cast_slice(&[
+            0u32, 3, 1, 0, bias, 0, 0, 1, 6, bias, 0, 3, 1, 3, bias, 0, 3, 1, 6, bias, 0,
+        ]),
     )?;
-    let args = device.create_buffer(HeapType::Default, 64, S::COMMON)?;
+    let args = device.create_buffer(HeapType::Default, 84, S::COMMON)?;
     let pipeline = if dxil {
+        let mut shaders = d3d12::ShaderSet {
+            vertex: include_bytes!("../support/dxil/passthrough.vs.dxil"),
+            pixel: include_bytes!("../support/dxil/tint.ps.dxil"),
+            ..Default::default()
+        };
+        let topology = if matches!(path, RasterPath::Tessellation) {
+            shaders.hull = include_bytes!("../support/dxil/triangle.hs.dxil");
+            shaders.domain = include_bytes!("../support/dxil/triangle.ds.dxil");
+            InputTopology::Patch(3)
+        } else {
+            if matches!(path, RasterPath::Geometry) {
+                shaders.geometry = include_bytes!("../support/dxil/triangle.gs.dxil");
+            }
+            InputTopology::Regular(Assembly::Triangles)
+        };
         device.create_graphics_pipeline_stages(
-            d3d12::ShaderSet {
-                vertex: include_bytes!("../support/dxil/passthrough.vs.dxil"),
-                pixel: include_bytes!("../support/dxil/tint.ps.dxil"),
-                geometry: if matches!(path, RasterPath::Geometry) {
-                    include_bytes!("../support/dxil/triangle.gs.dxil")
-                } else {
-                    &[]
-                },
-                ..Default::default()
-            },
-            ringdx::graphics::modern::InputTopology::Regular(Assembly::Triangles),
+            shaders,
+            topology,
             &[
                 VertexAttribute {
                     location: 0,
@@ -753,10 +765,10 @@ async fn raster(
     };
     let allocator = device.create_command_allocator(QueueType::Direct)?;
     let mut list = device.create_command_list(0, &allocator)?;
-    list.copy_buffer_region(&args, 0, &upload, 0, 64);
+    list.copy_buffer_region(&args, 0, &upload, 0, 84);
     list.transition_buffer(&args, S::COPY_DEST, S::UNORDERED_ACCESS, Transition::Full);
     let store = device
-        .create_compute_pipeline(&modern_shader_bytes::compute_store_raw_word(2))?
+        .create_compute_pipeline(&modern_shader_bytes::compute_store_raw_word(3))?
         .create_table()?;
     store.write_uav(0, Some((&args, 0..4)))?;
     list.set_compute_table(&store);
@@ -781,7 +793,7 @@ async fn raster(
         IndirectOperation::Draw
     };
     let signature = device.create_command_signature(operation, 20, 0)?;
-    list.execute_indirect(&signature, 3, &args, 4, Some((&args, 0)));
+    list.execute_indirect(&signature, 4, &args, 4, Some((&args, 0)));
     list.transition_texture(&target, S::RENDER_TARGET, S::COPY_SOURCE, Transition::Full);
     list.close()?;
     let queue = device.create_command_queue(QueueType::Direct, 0, 0)?;

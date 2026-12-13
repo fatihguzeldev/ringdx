@@ -64,7 +64,7 @@ struct Contents {
     range_view: Option<(BufferMemory, u32)>,
     binding: Option<Box<BufferBinding>>,
     #[cfg(any(test, target_arch = "wasm32"))]
-    indirect: Option<RefCell<Option<Box<KnownWords>>>>,
+    indirect: std::cell::OnceCell<RefCell<Option<Box<KnownWords>>>>,
 }
 
 enum BufferBinding {
@@ -224,7 +224,11 @@ impl BufferMemory {
             range_view: None,
             binding: None,
             #[cfg(any(test, target_arch = "wasm32"))]
-            indirect: _indirect.then(|| RefCell::new(None)),
+            indirect: if _indirect {
+                RefCell::new(None).into()
+            } else {
+                Default::default()
+            },
         }))
     }
 
@@ -300,7 +304,7 @@ impl BufferMemory {
             range_view: Some((source.clone(), base.saturating_add(offset))),
             binding: None,
             #[cfg(any(test, target_arch = "wasm32"))]
-            indirect: None,
+            indirect: Default::default(),
         }))
     }
 
@@ -378,19 +382,24 @@ impl BufferMemory {
 
     fn discard_known_words(&self) {
         #[cfg(any(test, target_arch = "wasm32"))]
-        if let Some(track) = &self.0.indirect {
+        if let Some(track) = self.0.indirect.get() {
             *track.borrow_mut() = None;
         }
     }
 
     #[cfg(any(test, target_arch = "wasm32"))]
+    pub(crate) fn track_indirect_words(&self) {
+        self.0.indirect.get_or_init(RefCell::default);
+    }
+
+    #[cfg(any(test, target_arch = "wasm32"))]
     pub(crate) fn tracks_indirect_words(&self) -> bool {
-        self.0.indirect.is_some()
+        self.0.indirect.get().is_some()
     }
 
     #[cfg(any(test, target_arch = "wasm32"))]
     pub(crate) fn mark_gpu_word_writes(&self, writes: impl IntoIterator<Item = (u32, u32)>) -> u64 {
-        let Some(track) = &self.0.indirect else {
+        let Some(track) = self.0.indirect.get() else {
             return self.mark_gpu_write();
         };
         let cpu = self.0.cpu.take();
@@ -468,7 +477,7 @@ impl BufferMemory {
             }
             return true;
         }
-        let Some(track) = &self.0.indirect else {
+        let Some(track) = self.0.indirect.get() else {
             return false;
         };
         let track = track.borrow();

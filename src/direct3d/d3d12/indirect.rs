@@ -105,6 +105,16 @@ impl CommandList {
                 Some((buffer, start)) => Some((buffer.clone(), check(buffer, start, 4)?)),
                 None => None,
             };
+            // D3D12 has no indirect-argument creation flag. Opt in only
+            // allocations actually used as dense mesh argument streams.
+            #[cfg(any(test, target_arch = "wasm32"))]
+            if signature.operation == IndirectOperation::DispatchMesh
+                && max != 0
+                && args.heap_type() == HeapType::Default
+                && args.memory().tiled_resource().is_none()
+            {
+                args.memory().track_indirect_words();
+            }
             Ok(Command::Indirect(Indirect {
                 operation: signature.operation,
                 stride: signature.stride,
@@ -138,9 +148,8 @@ impl Indirect {
     // Only uploads are immutable GPU inputs after mapping capture. Even when
     // the arguments are GPU-owned, the count can eliminate unused records.
     pub(super) fn mesh_record_count(&self) -> Option<u32> {
-        if self.max == 0
-            || (self.args.heap_type() == HeapType::Upload && self.args.memory().is_initial_zero())
-        {
+        let memory = self.args.memory();
+        if self.max == 0 || (memory.tiled_resource().is_none() && memory.is_initial_zero()) {
             return Some(0);
         }
         let Some((count, offset)) = &self.count else {
@@ -178,6 +187,20 @@ impl Indirect {
             let start = self.offset + i * self.stride;
             [start, start + 4, start + 8].map(|at| word(&args, at))
         }))
+    }
+
+    // This is a scheduling bound only. The GPU still loads the live
+    // arguments and count. Never consult sparse backing or infer unknown words.
+    #[cfg(any(test, target_arch = "wasm32"))]
+    pub(super) fn known_mesh_grid(&self, record: u32) -> Option<[u32; 3]> {
+        let memory = self.args.memory();
+        if record >= self.max || memory.tiled_resource().is_some() {
+            return None;
+        }
+        let mut grid = [0; 3];
+        memory
+            .read_known_words(self.offset + self.stride * record, &mut grid)
+            .then_some(grid)
     }
 
     pub(super) fn counted(&self) -> Option<CountedIndirect<'_>> {

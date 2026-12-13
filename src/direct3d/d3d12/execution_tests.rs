@@ -349,9 +349,22 @@ fn uploaded_mesh_grids_follow_the_current_count_and_stride_only_for_uploads() {
         )
         .unwrap();
     assert_eq!(cpu.mesh_record_count(), Some(1));
-    assert_eq!(args.mesh_record_count(), Some(1));
+    // Untouched dense storage is all zero, regardless of the count word.
+    assert_eq!(args.mesh_record_count(), Some(0));
     assert_eq!(count.mesh_record_count(), None);
     assert!(args.uploaded_mesh().is_none());
+    assert!(gpu.memory().tracks_indirect_words());
+    gpu.memory().mark_gpu_word_copy(upload.memory(), 0, 0, 36);
+    assert_eq!(args.mesh_record_count(), Some(1));
+    assert_eq!(args.known_mesh_grid(0), Some([2, 3, 4]));
+    assert_eq!(args.known_mesh_grid(1), Some([5, 6, 7]));
+    assert_eq!(args.known_mesh_grid(2), None);
+    gpu.memory().mark_gpu_word_writes([(24, 10)]);
+    assert_eq!(args.known_mesh_grid(1), Some([5, 10, 7]));
+    gpu.memory().mark_gpu_write();
+    assert_eq!(args.known_mesh_grid(1), None);
+    gpu.memory().mark_gpu_word_copy(upload.memory(), 4, 20, 8);
+    assert_eq!(args.known_mesh_grid(1), None);
     assert_eq!(count.mesh_uploads(), (true, false));
     assert!(count.uploaded_mesh().unwrap().eq([[2, 3, 4], [5, 6, 7]]));
     assert!(cpu.uploaded_mesh().unwrap().eq([[2, 3, 4]]));

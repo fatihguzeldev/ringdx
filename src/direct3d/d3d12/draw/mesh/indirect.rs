@@ -1,6 +1,6 @@
-//! For GPU-owned arguments only the legal grid limit is known. A GPU pass uses the live
-//! dimensions and count to populate flat windows; inactive windows dispatch
-//! zero groups and consume zero indexed records.
+//! The GPU loads live dimensions and counts for device-owned records.
+//! Exact words can reduce scratch and window counts. Otherwise plan for
+//! the legal grid limit and issue zero groups in unused windows.
 use super::*;
 use crate::direct3d::d3d12::{indirect::Indirect, queries::Active};
 
@@ -72,7 +72,24 @@ impl<'a> Graphics<'a> {
         let pipeline = self.pipeline.ok_or(Error::INVALID_ARGUMENT)?;
         let mesh = pipeline.mesh.as_ref().ok_or(Error::INVALID_ARGUMENT)?;
         let bounds = grids.clone().map(|grids| mesh.bounds(grids));
-        if bounds.as_ref().is_some_and(|b| b.groups == 0) {
+        #[cfg(any(test, target_arch = "wasm32"))]
+        let bounds = bounds.or_else(|| {
+            // Stop at the first unproved word. A fully known copy can use
+            // scratch sized for its largest record instead of the profile limit.
+            let groups = (0..records).try_fold(0, |max, i| {
+                let grid = cmd.known_mesh_grid(i)?;
+                Some(if valid_grid(grid) {
+                    max.max(grid.into_iter().product())
+                } else {
+                    max
+                })
+            })?;
+            let mut bounds = mesh.upload_bounds();
+            bounds.groups = groups;
+            Some(bounds)
+        });
+        let max_groups = bounds.as_ref().map_or(GROUP_LIMIT, |b| b.groups);
+        if max_groups == 0 {
             return Ok(());
         }
         let shape = pipeline.indirect_shape(renderer, bounds)?;
@@ -89,7 +106,7 @@ impl<'a> Graphics<'a> {
                 }
                 grid.into_iter().product::<u32>()
             } else {
-                GROUP_LIMIT
+                max_groups
             };
             let record = CountedIndirect {
                 offset: stream.offset + first * stream.stride,

@@ -150,6 +150,7 @@ impl Device {
                 (image, None)
             }
             Allocation::Reserved(memory, subresource, z) => {
+                tracking.tiles = Some(memory.clone());
                 let mut image = allocate()?;
                 image
                     .attach_tiles(crate::graphics::tiled::TileImage {

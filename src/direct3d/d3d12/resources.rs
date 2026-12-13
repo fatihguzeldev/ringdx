@@ -102,6 +102,7 @@ impl BufferHeap {
         }
         let mut tracking = Tracking::new(self.kind().class(), initial)?;
         self.0.tiles.prepare_placement()?;
+        tracking.tiles = self.0.memory.tiled_resource().cloned();
         tracking.placement = self
             .0
             .placements

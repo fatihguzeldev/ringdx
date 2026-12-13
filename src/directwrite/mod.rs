@@ -15,6 +15,7 @@ pub use analysis::{
 };
 mod color;
 mod images;
+pub mod paint;
 pub use color::{ColorGlyphRun, ColorLayer, FOREGROUND};
 pub use images::{GlyphImage, GlyphImageFormat, GlyphImageId};
 mod draw;

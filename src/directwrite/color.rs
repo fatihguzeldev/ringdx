@@ -15,6 +15,7 @@ pub struct ColorLayer {
 
 #[derive(Default)]
 pub(super) struct Colors {
+    pub(super) trees: std::cell::RefCell<super::paint::Cache>,
     entries: Vec<[f32; 4]>,
     starts: Vec<usize>,
     count: usize,

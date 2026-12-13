@@ -3,7 +3,7 @@ use super::{ShaderError, container::Chunk};
 mod bitcode;
 mod declarations;
 mod lower;
-pub(crate) use lower::mesh::{Amplification, MeshShader};
+pub(crate) use lower::mesh::{Amplification, MeshResource, MeshShader};
 mod metadata;
 mod signature;
 mod values;
@@ -411,6 +411,28 @@ mod tests {
         assert!(Amplification::parse(fixture!("payload.as"), 4).is_err());
         validate(parent.compute.source());
         validate(ms.compute.source());
+    }
+
+    #[test]
+    fn mesh_resource_locations_survive_internal_register_allocation() {
+        use crate::shaders::dxbc::BindingFile::*;
+        let mesh = MeshShader::parse(fixture!("buffers.ms")).unwrap();
+        let locations = mesh
+            .resources
+            .iter()
+            .map(|r| (r.file, r.register, r.space, r.slot, r.size))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            locations,
+            [(Srv, 0, 3, 0, 4), (Uav, 0, 0, 3, 4), (Cbv, 5, 2, 1, 16)]
+        );
+        assert_eq!(mesh.compute.storage_buffers().len(), 5);
+        let parent = Amplification::parse(fixture!("buffers.as"), 8).unwrap();
+        assert_eq!(parent.resources.len(), 2);
+        assert_eq!(parent.resources[0].size, 4);
+        assert_eq!(parent.resources[1].slot, 1);
+        validate(parent.compute.source());
+        validate(mesh.compute.source());
     }
 
     #[test]

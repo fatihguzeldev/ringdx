@@ -1,6 +1,7 @@
 //! One parent group publishes its child grid and payload exactly once.
 //! Prove a bound on fanout before allocating GPU output slices.
 use super::super::super::values::Address;
+use super::super::ShaderError;
 use super::*;
 
 #[derive(Clone, Copy)]
@@ -13,6 +14,7 @@ pub(in crate::shaders::dxbc::dxil) struct Bound {
 pub(in crate::shaders::dxbc::dxil) struct Fanout([Bound; 3]);
 
 pub(crate) struct Amplification {
+    pub resources: Vec<MeshResource>,
     pub compute: std::rc::Rc<ComputeShader>,
     pub stride: u32,
     fanout: Fanout,
@@ -65,7 +67,7 @@ impl Amplification {
         let bad = || invalid(at);
         let values = Values::parse(records, at, 0, 1)?;
         let md = Metadata::new(records, &values.values, at)?;
-        let [0, 0, props] = entry(&md, "as", at)? else {
+        let [0, resources, props] = entry(&md, "as", at)? else {
             return Err(bad());
         };
         let [dims, payload] = *md.property(props, 10)? else {
@@ -82,6 +84,7 @@ impl Amplification {
         let (workgroup, mut words) = prologue(&md, dims, 1, 1, at)?;
         let sig = Signatures {
             stage: 14,
+            mesh_resources: resources::declare(&md, resources, &mut words, 0, 1, at)?,
             mesh_workgroup: workgroup,
             threads: workgroup.into_iter().product(),
             payload_bytes,
@@ -90,6 +93,7 @@ impl Amplification {
         let sig = function(&mut words, sig, values, records, 0, false, at)?;
         let fanout = sig.amplification.ok_or_else(bad)?;
         Ok(Self {
+            resources: sig.mesh_resources,
             compute: std::rc::Rc::new(compile(words, at)?),
             stride: 16 + payload_bytes.next_multiple_of(16),
             fanout,

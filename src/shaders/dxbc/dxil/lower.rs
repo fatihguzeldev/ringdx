@@ -297,7 +297,17 @@ impl Body {
             (57, "createHandle", &[class, id, index, Boolean(flag)]) => {
                 let class = class.number(at)?;
                 let id = id.number(at)?;
-                let index = self.handle_index(id, index, flag)?;
+                let index = if matches!(self.sig.stage, 13 | 14) {
+                    mesh::MeshResource::handle(
+                        &self.sig.mesh_resources,
+                        class,
+                        id,
+                        index.number(at)?,
+                        at,
+                    )?
+                } else {
+                    self.handle_index(id, index, flag)?
+                };
                 if class == 1
                     && let Some(&map) = self.sig.feedback.get(&id)
                 {
@@ -520,8 +530,8 @@ impl Body {
                 }
             }
             (
-                68,
-                "bufferLoad.i32" | "bufferLoad.f32",
+                68 | 139,
+                name,
                 &[
                     Handle {
                         class: class @ (0 | 1),
@@ -529,8 +539,25 @@ impl Body {
                     },
                     address,
                     byte,
+                    ref tail @ ..,
                 ],
             ) => {
+                let mask = match (op, name, tail) {
+                    (68, "bufferLoad.i32" | "bufferLoad.f32", []) => 15,
+                    (139, "rawBufferLoad.i32" | "rawBufferLoad.f32", [mask, align]) => {
+                        let align = align.number(at)?;
+                        let mask = mask.number(at)?;
+                        if !(1..=15).contains(&mask)
+                            || align < 4
+                            || !align.is_power_of_two()
+                            || self.sig.typed_buffers.contains_key(&(class, index.id()))
+                        {
+                            return Err(bad());
+                        }
+                        mask as u8
+                    }
+                    _ => return Err(bad()),
+                };
                 if address.float(at)? {
                     return Err(bad());
                 }
@@ -579,13 +606,13 @@ impl Body {
                 Vector {
                     status,
                     index: dst,
-                    mask: 15,
+                    mask,
                     float: name.ends_with("f32"),
                 }
             }
             (
-                69,
-                "bufferStore.i32" | "bufferStore.f32",
+                69 | 140,
+                name,
                 &[
                     Handle { class: 1, index },
                     address,
@@ -595,8 +622,22 @@ impl Body {
                     z,
                     w,
                     Constant(mask, false),
+                    ref tail @ ..,
                 ],
             ) => {
+                match (op, name, tail) {
+                    (69, "bufferStore.i32" | "bufferStore.f32", []) => {}
+                    (140, "rawBufferStore.i32" | "rawBufferStore.f32", [align]) => {
+                        let align = align.number(at)?;
+                        if align < 4
+                            || !align.is_power_of_two()
+                            || self.sig.typed_buffers.contains_key(&(1, index.id()))
+                        {
+                            return Err(bad());
+                        }
+                    }
+                    _ => return Err(bad()),
+                }
                 self.buffer_store(
                     index,
                     [address, byte],

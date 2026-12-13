@@ -67,9 +67,14 @@ pub(super) enum Value {
 
 /// DXIL createHandle has already added the declaration's first register.
 /// Encode its absolute selector as the second SM5.1 operand index. The
-/// first index always identifies a declaration, independent of its space.
+/// first index identifies a declaration, independent of its space. Mesh
+/// producers emit already-linked SM5.0 operands with one physical slot.
 #[derive(Clone, Copy, Debug)]
 pub(super) enum HandleIndex {
+    Linked {
+        id: u32,
+        slot: u32,
+    },
     Fixed {
         id: u32,
         register: u32,
@@ -85,12 +90,13 @@ pub(super) enum HandleIndex {
 impl HandleIndex {
     pub(super) fn id(self) -> u32 {
         match self {
-            Self::Fixed { id, .. } | Self::Relative { id, .. } => id,
+            Self::Linked { id, .. } | Self::Fixed { id, .. } | Self::Relative { id, .. } => id,
         }
     }
 
     pub(super) fn emit(self, words: &mut Vec<u32>, operand: u32) {
         match self {
+            Self::Linked { slot, .. } => words.extend([operand - (1 << 20), slot]),
             Self::Fixed { id, register } => words.extend([operand, id, register]),
             Self::Relative {
                 id,

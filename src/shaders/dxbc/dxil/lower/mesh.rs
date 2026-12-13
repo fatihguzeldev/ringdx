@@ -1,17 +1,20 @@
 //! A mesh group writes to disjoint vertex and index slices and publishes
 //! one indexed indirect record. Retirement follows logical grid order.
 use super::super::{Profile, metadata::Metadata, signature::Signature};
-use super::{Body, Record, Result, ShaderError, Signatures, Value, Values, function, invalid};
+use super::{Body, Record, Result, Signatures, Value, Values, function, invalid};
 use crate::shaders::dxbc::{
     BindingModel, ComputeShader, Shader, SystemValue,
     container::{Chunk, Parts},
 };
 
+mod resources;
+pub(crate) use resources::MeshResource;
 mod amplification;
 pub(crate) use amplification::Amplification;
 pub(in crate::shaders::dxbc::dxil) use amplification::{Bound, Fanout};
 
 pub(crate) struct MeshShader {
+    pub resources: Vec<MeshResource>,
     pub compute: ComputeShader,
     pub payload_bytes: u32,
     pub vertex: Shader,
@@ -107,9 +110,6 @@ impl MeshShader {
         let [0, outs, primitive] = *md.node(sig)? else {
             return Err(bad());
         };
-        if resources != 0 {
-            return Err(ShaderError::unsupported(at, "mesh resources"));
-        }
         let mut slots = parts.output_signature()?;
         let attributes = parts.mesh_primitives()?;
         if !parts.input_signature()?.is_empty()
@@ -192,6 +192,14 @@ impl MeshShader {
         }
         let sig = Signatures {
             stage: 13,
+            mesh_resources: resources::declare(
+                &md,
+                resources,
+                &mut words,
+                if payload_bytes == 0 { 0 } else { 2 },
+                3,
+                at,
+            )?,
             patch,
             payload_bytes,
             output,
@@ -218,6 +226,7 @@ impl MeshShader {
         let compute = compile(words, at)?;
         Ok(Self {
             compute,
+            resources: sig.mesh_resources,
             payload_bytes,
             vertex,
             layout,

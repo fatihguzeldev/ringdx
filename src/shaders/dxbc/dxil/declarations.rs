@@ -16,6 +16,7 @@ pub(super) struct Hull {
 
 #[derive(Default)]
 pub(super) struct Signatures {
+    pub mesh_resources: Vec<super::MeshResource>,
     pub mesh: Option<super::lower::mesh::Outputs>,
     pub payload_bytes: u32,
     pub amplification: Option<super::lower::mesh::Fanout>,
@@ -48,7 +49,7 @@ fn texture_component(md: &Metadata<'_>, node: u64, at: usize) -> Result<u32> {
     Err(ShaderError::unsupported(at, "DXIL texture component"))
 }
 
-fn structure_stride(md: &Metadata<'_>, layout: u64, at: usize) -> Result<u32> {
+pub(super) fn structure_stride(md: &Metadata<'_>, layout: u64, at: usize) -> Result<u32> {
     if let [tag, stride] = *md.node(layout)?
         && md.number(tag)? == 1
     {
@@ -379,6 +380,7 @@ pub(super) fn declarations(
         }
     }
     Ok(Signatures {
+        mesh_resources: Vec::new(),
         mesh: None,
         mesh_workgroup: [0; 3],
         payload_bytes: 0,

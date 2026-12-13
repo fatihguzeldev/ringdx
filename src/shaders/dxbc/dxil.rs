@@ -428,6 +428,7 @@ mod tests {
         );
         assert_eq!(mesh.compute.storage_buffers().len(), 5);
         let parent = Amplification::parse(fixture!("buffers.as"), 8).unwrap();
+        assert_eq!(parent.indirect_capacity(), Some(2));
         assert_eq!(parent.resources.len(), 2);
         assert_eq!(parent.resources[0].size, 4);
         assert_eq!(parent.resources[1].slot, 1);

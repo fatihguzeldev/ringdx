@@ -346,12 +346,7 @@ impl Body {
             (6..=56, _, _) => {
                 let value = self.math(op, name, args)?;
                 if self.sig.stage == 14 && op == 40 {
-                    // UMin proves a cap even when the other operand depends on input.
-                    for &arg in args {
-                        if let Value::Constant(limit, false) = arg {
-                            self.track_bound(value, None, limit);
-                        }
-                    }
+                    self.track_cap(args, value);
                 }
                 value
             }
@@ -766,8 +761,12 @@ impl Body {
             (2, &[lhs, rhs, op, ..]) => {
                 let args = [get(lhs)?, get(rhs)?];
                 let result = self.binary(op, args)?;
-                if self.sig.stage == 14 && op == 0 {
-                    self.track_group_offset(args, result);
+                if self.sig.stage == 14 {
+                    match op {
+                        0 => self.track_group_offset(args, result),
+                        10 => self.track_cap(&args, result),
+                        _ => {}
+                    }
                 }
                 Ok(Some(result))
             }

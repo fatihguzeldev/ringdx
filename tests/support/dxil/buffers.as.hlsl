@@ -6,5 +6,5 @@ groupshared Payload p;
 void main(uint3 id: SV_GroupID) {
     p.parent = id.x;
     p.add = bias + baseIndex[id.x];
-    DispatchMesh(min(id.x + 1, 2u), 1, 1, p);
+    DispatchMesh(1 + ((baseIndex[id.x] >> 1) & 1u), 1, 1, p);
 }

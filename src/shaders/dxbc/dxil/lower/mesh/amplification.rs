@@ -144,6 +144,24 @@ impl Body {
         }
     }
 
+    // Unsigned min and bitwise AND are both bounded by either operand.
+    // Prefer an input-independent cap so indirect dispatch can reuse it.
+    pub(in crate::shaders::dxbc::dxil::lower) fn track_cap(
+        &mut self,
+        args: &[Value],
+        result: Value,
+    ) {
+        if let Some(limit) = args
+            .iter()
+            .filter_map(|&v| self.bound(v))
+            .filter(|b| b.axis.is_none())
+            .map(|b| b.offset)
+            .min()
+        {
+            self.track_bound(result, None, limit);
+        }
+    }
+
     pub(in crate::shaders::dxbc::dxil::lower) fn track_group_offset(
         &mut self,
         args: [Value; 2],

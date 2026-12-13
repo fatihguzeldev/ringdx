@@ -1,6 +1,7 @@
 //! Immutable CPAL/COLR v0 snapshots. Store ranges into the shared layer table,
 //! rather than expanding potentially overlapping base-glyph ranges.
 use super::*;
+use paint::{COLR_PAINT_TREE, FeatureLevel};
 use read_fonts::TableProvider;
 use std::ops::Range;
 
@@ -144,6 +145,17 @@ impl GlyphRun {
         formats: u32,
         mode: MeasuringMode,
     ) -> Result<Vec<ColorGlyphRun>> {
+        self.color_runs_with_paint(origin, palette, formats, mode, FeatureLevel::None)
+    }
+
+    pub fn color_runs_with_paint(
+        &self,
+        origin: [f32; 2],
+        palette: u32,
+        formats: u32,
+        mode: MeasuringMode,
+        level: FeatureLevel,
+    ) -> Result<Vec<ColorGlyphRun>> {
         if !(self.em_size.is_finite() && self.em_size > 0.)
             || !origin.iter().all(|x| x.is_finite())
             || self.glyphs.iter().any(|g| {
@@ -163,7 +175,8 @@ impl GlyphRun {
         };
         // An outline-only request must not produce a color enumerator.
         let images = formats & 0xf8;
-        if images == 0 && formats & 4 == 0 {
+        let paint = formats & COLR_PAINT_TREE != 0 && level != FeatureLevel::None;
+        if images == 0 && formats & 4 == 0 && !paint {
             return Err(Error::NO_COLOR);
         }
         let grid = mode.placement_scale()?;
@@ -171,12 +184,20 @@ impl GlyphRun {
         let mut runs = Vec::new();
         let mut found = false;
         for (position, &glyph) in self.glyphs.iter().enumerate() {
-            let layers = if formats & 4 == 0 {
-                &[][..]
+            let legacy = self.face.color_layers(glyph.id)?;
+            // A paint run keeps its original glyph. Only the legacy COLR
+            // enumerator expands it to one run per layer.
+            let tree = paint
+                && (!legacy.is_empty()
+                    || level == FeatureLevel::ColrV1 && self.face.has_v1_paint(glyph.id));
+            let layers = if !tree && formats & 4 != 0 {
+                legacy
             } else {
-                self.face.color_layers(glyph.id)?
+                &[][..]
             };
-            let image_format = if !layers.is_empty() {
+            let image_format = if tree {
+                COLR_PAINT_TREE
+            } else if !layers.is_empty() {
                 4
             } else if images != 0 {
                 let available = images & self.face.glyph_formats(glyph.id, 0, u32::MAX)?;
@@ -289,4 +310,54 @@ fn colr_layers_preserve_foreground_palette_and_original_rtl_positions() {
     assert_eq!(colors.last().unwrap().color, None);
     run.glyphs.remove(0);
     assert_eq!(run.color_runs([0.; 2], 0).unwrap_err(), Error::NO_COLOR);
+}
+
+#[test]
+fn paint_translation_respects_feature_level_and_keeps_unexpanded_base_glyphs() {
+    let face = FontFace::from_bytes(font_test_data::COLRV0V1, 0).unwrap();
+    assert_ne!(face.glyph_image_formats() & COLR_PAINT_TREE, 0);
+    assert_eq!(
+        face.glyph_formats(148, 0, u32::MAX).unwrap() & (COLR_PAINT_TREE | 4),
+        COLR_PAINT_TREE
+    );
+    let run = GlyphRun {
+        face,
+        em_size: 16.,
+        bidi_level: 0,
+        sideways: false,
+        glyphs: [148, 168]
+            .map(|id| Glyph {
+                id,
+                advance: 11.,
+                ..Default::default()
+            })
+            .into(),
+    };
+    let translate = |level| {
+        run.color_runs_with_paint(
+            [10., 7.],
+            0,
+            COLR_PAINT_TREE | 4,
+            MeasuringMode::Natural,
+            level,
+        )
+        .unwrap()
+    };
+    let both = translate(FeatureLevel::ColrV1);
+    assert_eq!(both.len(), 2);
+    assert!(both.iter().all(|r| r.image_format == COLR_PAINT_TREE));
+    assert_eq!(both[0].run.glyphs[0].id, 148);
+    assert_eq!(both[1].run.glyphs[0].id, 168);
+    assert_eq!(both[1].baseline, [21., 7.]);
+    let v0 = translate(FeatureLevel::ColrV0);
+    assert_eq!(v0[0].image_format, run.face.outline_format());
+    assert_eq!(v0[1].image_format, COLR_PAINT_TREE);
+    let legacy = translate(FeatureLevel::None);
+    assert!(legacy.len() > 2);
+    assert_eq!(legacy[1].image_format, 4);
+    assert_eq!(
+        run.color_runs_with_formats([0.; 2], 0, COLR_PAINT_TREE, MeasuringMode::Natural)
+            .unwrap_err(),
+        Error::NO_COLOR
+    );
 }

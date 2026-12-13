@@ -60,8 +60,13 @@ impl FontFace {
         *colors.formats.get_or_init(|| {
             let font = self.font_ref();
             let mut formats = self.outline_format();
-            if font.colr().is_ok() {
-                formats |= 4;
+            if let Ok(table) = font.colr() {
+                if table.num_base_glyph_records() != 0 {
+                    formats |= 4;
+                }
+                if self.paint_feature_level(paint::COLR_PAINT_TREE) != paint::FeatureLevel::None {
+                    formats |= paint::COLR_PAINT_TREE;
+                }
             }
             if font.svg().is_ok() {
                 formats |= 8;
@@ -105,7 +110,9 @@ impl FontFace {
             0
         };
         if !self.color_layers(glyph)?.is_empty() {
-            formats |= 4;
+            formats |= 4 | paint::COLR_PAINT_TREE;
+        } else if self.has_v1_paint(glyph) {
+            formats |= paint::COLR_PAINT_TREE;
         }
         if font.svg().ok().and_then(|s| s.glyph_data(id)).is_some() {
             formats |= 8;

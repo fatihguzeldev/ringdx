@@ -255,6 +255,12 @@ impl ColorPainter for Recorder<'_> {
 }
 
 impl FontFace {
+    pub(super) fn has_v1_paint(&self, id: u16) -> bool {
+        self.font_ref()
+            .color_glyphs()
+            .get_with_format(GlyphId::new(id.into()), ColorGlyphFormat::ColrV1)
+            .is_some()
+    }
     pub fn paint_tree(&self, id: u16) -> Result<Option<Rc<[Paint]>>> {
         if u32::from(id) >= self.metrics().glyph_count {
             return Err(Error::INVALID_ARGUMENT);

@@ -50,6 +50,11 @@ impl Renderer for Transfers {
             }
         );
         assert_eq!([x, y], [1, 2]);
+        assert_eq!(
+            src.format(),
+            PixelFormat::Typed(crate::graphics::TypedFormat::Rgba8Uint)
+        );
+        assert_eq!(src.format(), dst.format());
         self.copies.push((src.id(), dst.id()));
         Ok(())
     }
@@ -100,7 +105,10 @@ fn guest_volume_copies_select_mip_and_slices_with_full_footprint_pitch() {
         let list = make!(12, &[0, 0, allocator, 0, liid, out]);
         let input = make!(27, &[upload, 0, buffer, 0xac3, 0, riid, out]);
         let output = make!(27, &[readback, 0, buffer, 0x400, 0, riid, out]);
+        // UNORM footprint -> TYPELESS source -> UINT destination -> UNORM footprint.
+        words(&mut h, 336, &[27]);
         let src = make!(27, &[default, 0, texture, 0x400, 0, riid, out]);
+        words(&mut h, 336, &[30]);
         let dst = make!(27, &[default, 0, texture, 0x400, 0, riid, out]);
         let n = memory::pointer_bytes(&h);
         let mut location = |start: usize, resource: u64, is_linear: bool| {
@@ -152,6 +160,11 @@ fn guest_volume_copies_select_mip_and_slices_with_full_footprint_pitch() {
             ]
         );
         assert_ne!(gpu.rows[0].0, gpu.rows[1].0);
+        let unrelated = make!(12, &[0, 0, allocator, 0, liid, out]);
+        words(&mut h, 368 + 2 * n + 8, &[87]);
+        call!(unrelated, 16, &[a, 2, 3, 2, from, src_box]).unwrap();
+        assert_eq!(call!(unrelated, 9, &[]), Err(Error::INVALID_ARGUMENT));
+        words(&mut h, 368 + 2 * n + 8, &[28]);
         let invalid = make!(12, &[0, 0, allocator, 0, liid, out]);
         call!(invalid, 16, &[a, 2, 3, 3, from, src_box]).unwrap();
         assert_eq!(call!(invalid, 9, &[]), Err(Error::INVALID_ARGUMENT));

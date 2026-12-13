@@ -40,6 +40,13 @@ impl Layout {
         }
     }
 
+    pub(crate) fn same_shape(self, other: Self) -> bool {
+        self == Self {
+            format: self.format,
+            ..other
+        }
+    }
+
     pub(crate) fn depth_format(self) -> u32 {
         match self.format {
             19 => 20,

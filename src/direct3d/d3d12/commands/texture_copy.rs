@@ -5,8 +5,8 @@ use super::{
 use crate::{
     direct3d::d3d12::state::GroupStates,
     graphics::{
-        BlitCompletion, BufferImageCopy, Renderer,
-        modern::{BufferMemory, Predicate, TextureMutation},
+        BlitCompletion, BufferImageCopy, Image, Renderer,
+        modern::{BufferMemory, ColorFamily, Predicate, TextureMutation},
     },
 };
 
@@ -19,6 +19,7 @@ pub(in crate::direct3d::d3d12) enum Copy {
     },
     Region {
         src: Rc<Color>,
+        source_image: Image,
         dst: Rc<Color>,
         region: Rect,
         origin: [u32; 2],
@@ -41,6 +42,10 @@ impl CommandList {
                 || !self.device().same_device(dst.dxgi_device())
                 || src.color.image.id() == dst.color.image.id()
                 || src.format() != dst.format()
+                    && (src.format().is_depth()
+                        || dst.format().is_depth()
+                        || !ColorFamily::copy_compatible(src.format(), dst.format()))
+                || src.sample_count() > 1 && src.sample_pattern() != dst.sample_pattern()
                 || src.sample_count() != dst.sample_count()
                 || (src.sample_count() != 1 || src.format().is_depth())
                     && (origin != [0, 0]
@@ -73,6 +78,13 @@ impl CommandList {
             }
             Ok(Command::TextureCopy(Copy::Region {
                 src: src.color.clone(),
+                // A single-sample copy uses a byte-compatible source view.
+                // Multisample storage must pack each native sample in its own format.
+                source_image: if src.sample_count() == 1 {
+                    src.color.view_image(dst.format())?
+                } else {
+                    src.color.image.clone()
+                },
                 dst: dst.color.clone(),
                 region,
                 origin,
@@ -204,15 +216,16 @@ impl Copy {
                 }
             }
             Self::Region {
-                src,
+                source_image,
                 dst,
                 region,
                 origin,
+                ..
             } => {
                 if let Some(test) = predicate {
                     renderer.mutate_texture_predicated(
                         TextureMutation::Copy {
-                            source: &src.image,
+                            source: source_image,
                             dest: &dst.image,
                             region: *region,
                             origin: *origin,
@@ -220,7 +233,7 @@ impl Copy {
                         test,
                     )?;
                 } else {
-                    renderer.copy_rect(&src.image, *region, &dst.image, origin[0], origin[1])?;
+                    renderer.copy_rect(source_image, *region, &dst.image, origin[0], origin[1])?;
                 }
             }
         }

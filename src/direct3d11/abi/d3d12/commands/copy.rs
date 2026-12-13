@@ -1,5 +1,8 @@
 use super::*;
-use crate::graphics::{BufferImageCopy, Rect, modern::TextureAspect};
+use crate::graphics::{
+    BufferImageCopy, PixelFormat, Rect,
+    modern::{ColorFamily, TextureAspect},
+};
 
 enum Location {
     Texture(api::Texture, u32, TextureAspect),
@@ -8,7 +11,7 @@ enum Location {
         offset: u32,
         pitch: u32,
         extent: [u32; 3],
-        format: u32,
+        format: PixelFormat,
     },
 }
 impl Location {
@@ -16,12 +19,6 @@ impl Location {
         match self {
             Self::Texture(t, i, _) => t.layout().extent(*i),
             Self::Linear { extent, .. } => *extent,
-        }
-    }
-    fn format(&self) -> u32 {
-        match self {
-            Self::Texture(t, _, _) => t.dxgi_format(),
-            Self::Linear { format, .. } => *format,
         }
     }
 }
@@ -74,7 +71,7 @@ impl Process {
                     offset,
                     pitch,
                     extent: [w, height, depth],
-                    format,
+                    format: pixel,
                 })
             }
             _ => Err(Error::INVALID_ARGUMENT),
@@ -94,7 +91,9 @@ impl Process {
                 (Object::Buffer(dst), Object::Buffer(src)) if dst.size() == src.size() => {
                     list.copy_buffer_region(&dst, 0, &src, 0, src.size())
                 }
-                (Object::Texture(dst), Object::Texture(src)) if dst.layout() == src.layout() => {
+                (Object::Texture(dst), Object::Texture(src))
+                    if dst.layout().same_shape(src.layout()) =>
+                {
                     for i in 0..src.subresource_count() {
                         for z in 0..src.layout().extent(i)[2] {
                             let from = src.slice(i, z)?;
@@ -113,9 +112,6 @@ impl Process {
         }
         let dst = self.location12(h, a[0])?;
         let src = self.location12(h, a[4])?;
-        if dst.format() != src.format() {
-            return Err(Error::INVALID_ARGUMENT);
-        }
         let [sw, sh, sd] = src.extent();
         let [dw, dh, dd] = dst.extent();
         let (region, front, back) = if a[5] == 0 {
@@ -191,7 +187,7 @@ impl Process {
                     offset,
                     pitch,
                     extent,
-                    ..
+                    format,
                 },
             )
             | (
@@ -200,7 +196,7 @@ impl Process {
                     offset,
                     pitch,
                     extent,
-                    ..
+                    format,
                 },
                 Location::Texture(texture, index, TextureAspect::Color),
             ) => {
@@ -210,6 +206,9 @@ impl Process {
                     ([x, y, z], front)
                 };
                 let pixel = texture.format();
+                if format.is_depth() || !ColorFamily::copy_compatible(format, pixel) {
+                    return Err(Error::INVALID_ARGUMENT);
+                }
                 let size = pixel.block_extent();
                 if !bx.is_multiple_of(size)
                     || matches!(pixel, crate::graphics::PixelFormat::Compressed(_))

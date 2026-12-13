@@ -430,6 +430,7 @@ mod tests {
             fixture!("transform.cs"),
             fixture!("choose.cs"),
             fixture!("branch.cs"),
+            fixture!("switch.cs"),
             fixture!("loop.cs"),
             fixture!("math.cs"),
             fixture!("local.cs"),
@@ -574,6 +575,26 @@ mod tests {
         assert_ne!(integer.args[1], float.args[1]);
         integer.args[1] = float.args[1];
         assert!(lower::program(&parts, stage, &records, chunk.offset).is_err());
+    }
+
+    #[test]
+    fn switches_reject_duplicate_cases_and_invalid_edges() {
+        use crate::shaders::dxbc::container::Parts;
+        let parts = Parts::parse(fixture!("switch.cs")).unwrap();
+        let chunk = parts.program.unwrap().0;
+        for arg in [2, 3, 4, 5] {
+            let (stage, mut records) = decode(chunk).unwrap();
+            let switch = records
+                .iter_mut()
+                .find(|r| r.block == 12 && r.code == 12)
+                .unwrap();
+            switch.args[arg] = match arg {
+                2 => 0,              // self-edge through default
+                5 => switch.args[3], // repeated case value
+                _ => u64::MAX,
+            };
+            assert!(lower::program(&parts, stage, &records, chunk.offset).is_err());
+        }
     }
 
     #[test]

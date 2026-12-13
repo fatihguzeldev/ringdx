@@ -249,6 +249,7 @@ impl d3d12::BufferLease for Readback {
 const DXIL_COMPUTE: &[&[u8]] = &[
     include_bytes!("../support/dxil/choose.cs.dxil"),
     include_bytes!("../support/dxil/branch.cs.dxil"),
+    include_bytes!("../support/dxil/switch.cs.dxil"),
     include_bytes!("../support/dxil/loop.cs.dxil"),
     include_bytes!("../support/dxil/math.cs.dxil"),
     include_bytes!("../support/dxil/bits.cs.dxil"),
@@ -308,6 +309,15 @@ async fn verify_dxil_control_flow(
     });
     for (i, &value) in joined.iter().enumerate() {
         expected.push(value ^ if i < 4 { 11 } else { 19 });
+    }
+    for (i, x) in input.into_iter().enumerate() {
+        expected.push(match x {
+            3 => x * 2 + i as u32,
+            8 | 12 => x * 3 - i as u32,
+            11 => input[7 - i],
+            19 => x ^ i as u32,
+            _ => 100 + x,
+        });
     }
     for i in 0..8 {
         expected.push(input[..i].iter().sum());

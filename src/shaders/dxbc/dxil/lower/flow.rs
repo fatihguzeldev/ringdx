@@ -3,8 +3,11 @@
 use super::{Body, Record, Result, ShaderError, Value, Values, invalid};
 use std::collections::BTreeMap;
 
-#[derive(Clone, Copy)]
+mod switch;
+use switch::Switch;
+
 enum Exit {
+    Switch(Box<Switch>),
     Return,
     Jump(usize),
     Branch(Value, usize, usize),
@@ -85,6 +88,19 @@ impl Graph {
                     }
                     Exit::Branch(test, target(yes)?, target(no)?)
                 }
+                (12, [ty, selector, default, cases @ ..]) if !values.scalar_float(*ty, at)? => {
+                    let selector = values.relative(*selector, at, allowed)?;
+                    let forward =
+                        |v| target(v).and_then(|to| if to > id { Ok(to) } else { Err(bad()) });
+                    Exit::Switch(Box::new(Switch::parse(
+                        selector,
+                        forward(*default)?,
+                        cases,
+                        values,
+                        forward,
+                        at,
+                    )?))
+                }
                 (16, [ty, args @ ..])
                     if id != 0 && prefix && !args.is_empty() && args.len().is_multiple_of(2) =>
                 {
@@ -145,6 +161,11 @@ impl Graph {
             match exit {
                 Exit::Return => {}
                 Exit::Jump(to) => share(to),
+                Exit::Switch(ref switch) => {
+                    for &to in switch.targets.keys() {
+                        share(to);
+                    }
+                }
                 Exit::Branch(_, yes, no) => {
                     share(yes);
                     share(no);
@@ -168,8 +189,18 @@ impl Graph {
         if blocks.len() != count || !matches!(blocks.last().unwrap().exit, Exit::Return) {
             return Err(invalid(body.at));
         }
-        // Each forward successor already has its join. Walk both chains to
-        // their nearest common postdominator, ignoring a loop's self edge.
+        // Every forward successor already has a join. Intersect their
+        // postdominator chains, ignoring a loop's self edge.
+        fn common(blocks: &[Block], mut a: usize, mut b: usize) -> usize {
+            while a != b {
+                if a < b {
+                    a = blocks[a].join;
+                } else {
+                    b = blocks[b].join;
+                }
+            }
+            a
+        }
         for id in (0..count - 1).rev() {
             let join = match blocks[id].exit {
                 Exit::Jump(to) => to,
@@ -180,16 +211,11 @@ impl Graph {
                         a
                     }
                 }
-                Exit::Branch(_, mut a, mut b) if a > id && b > id => {
-                    while a != b {
-                        if a < b {
-                            a = blocks[a].join;
-                        } else {
-                            b = blocks[b].join;
-                        }
-                    }
-                    a
-                }
+                Exit::Branch(_, a, b) if a > id && b > id => common(&blocks, a, b),
+                Exit::Switch(ref switch) => switch
+                    .targets
+                    .keys()
+                    .fold(switch.default, |a, &b| common(&blocks, a, b)),
                 _ => 0,
             };
             if join <= id || join >= count {
@@ -257,8 +283,9 @@ impl Graph {
         mut id: usize,
         stop: usize,
         arms: &mut Vec<(Value, bool)>,
+        depth: usize,
     ) -> Result<()> {
-        if arms.len() > 64 {
+        if depth > 64 {
             return Err(ShaderError::unsupported(body.at, "DXIL branch depth"));
         }
         while id != stop {
@@ -301,7 +328,8 @@ impl Graph {
             } else {
                 body.emit_waves(&block.code, values, &block.waves, arms, None)?;
             }
-            match block.exit {
+            match std::mem::replace(&mut block.exit, Exit::Return) {
+                Exit::Switch(switch) => self.switch(body, values, id, *switch, arms, depth)?,
                 Exit::Return => {}
                 Exit::Jump(to) => self.edge(body, values, id, to)?,
                 Exit::Branch(test, yes, _) if looping => {
@@ -332,12 +360,12 @@ impl Graph {
                     body.instruction(31 | 1 << 18, &[], &[test])?;
                     self.edge(body, values, id, yes)?;
                     arms.push((test, true));
-                    self.region(body, values, yes, join, arms)?;
+                    self.region(body, values, yes, join, arms, depth + 1)?;
                     arms.pop();
                     body.code.push(0x0100_0012);
                     self.edge(body, values, id, no)?;
                     arms.push((test, false));
-                    self.region(body, values, no, join, arms)?;
+                    self.region(body, values, no, join, arms, depth + 1)?;
                     arms.pop();
                     body.code.push(0x0100_0015);
                 }
@@ -355,7 +383,7 @@ pub(super) fn lower<'a>(
     count: usize,
 ) -> Result<()> {
     let mut graph = Graph::parse(body, values, ops, count)?;
-    graph.region(body, values, 0, count, &mut Vec::new())?;
+    graph.region(body, values, 0, count, &mut Vec::new(), 0)?;
     if graph.blocks.iter().any(|b| !b.visited)
         || graph.phis.iter().flatten().any(|p| !p.input.is_empty())
     {

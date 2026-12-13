@@ -151,6 +151,11 @@ async fn verify_large_texture_srvs(renderer: &mut Renderer) -> Result<(), JsValu
     // HDR border values must survive for the float view at index 127.
     h.host.words(672, &state(4, 1.5));
     call!(dev, 22, &[672, sampler_cpu + stride * 15]);
+    // Both stencil planes expose G as an unsigned byte.
+    let mut stencil = state(4, 0.);
+    stencil[8] = 192f32.to_bits();
+    h.host.words(672, &stencil);
+    call!(dev, 22, &[672, sampler_cpu + stride * 18]);
     h.host.words(352, &[2, 1, 0, 0]);
     let rtvs = create!(DescriptorHeap12, 14, 352);
     call!(rtvs, 9, &[64]);
@@ -647,8 +652,8 @@ async fn verify_large_texture_srvs(renderer: &mut Renderer) -> Result<(), JsValu
             .enumerate()
         {
             if kind == "Stencil" {
-                let alpha = if red == 0 { 0 } else { 255 };
-                if pixel != [0, red, 0, alpha] {
+                let (border, alpha) = if red == 0 { (0, 0) } else { (192, 255) };
+                if pixel != [border, red, 0, alpha] {
                     return Err(js(format!(
                         "Indexed stencil lane {lane} returned {pixel:?}"
                     )));

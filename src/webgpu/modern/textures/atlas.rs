@@ -102,7 +102,8 @@ fn mixed_layers<T: PartialEq>(
 }
 
 pub(super) fn mixed_borders(binding: TextureUse, view: &TextureView) -> bool {
-    mixed_layers(binding, view, |image| image.format().sampling_format(true))
+    view.aspect != TextureAspect::Stencil
+        && mixed_layers(binding, view, |image| image.format().sampling_format(true))
 }
 
 fn requires_atlas(binding: TextureUse, view: &TextureView, layers: u32) -> bool {
@@ -971,10 +972,9 @@ fn border_rows(
             Entry::Vacant(entry) => {
                 let offset = rows.len() as u32;
                 rows.try_reserve(3).map_err(|_| RenderError::OutOfMemory)?;
-                rows.extend(
-                    [f32::MIN, f32::MAX]
-                        .map(|value| super::border::color(format, [value; 4]).map(f32::to_bits)),
-                );
+                rows.extend([f32::MIN, f32::MAX].map(|value| {
+                    super::border::color(format, view.aspect, [value; 4]).map(f32::to_bits)
+                }));
                 rows.push([bits, 0, 0, 0]);
                 *entry.insert(offset)
             }

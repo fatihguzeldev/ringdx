@@ -1,6 +1,10 @@
-use crate::graphics::{CompressedFormat::*, PixelFormat, TypedFormat};
+use crate::graphics::{CompressedFormat::*, PixelFormat, TypedFormat, modern::TextureAspect};
 
-pub(super) fn color(format: PixelFormat, input: [f32; 4]) -> [f32; 4] {
+pub(super) fn color(format: PixelFormat, aspect: TextureAspect, input: [f32; 4]) -> [f32; 4] {
+    // Both stencil shader views expose the unsigned byte in green.
+    if aspect == TextureAspect::Stencil {
+        return [0., input[1].clamp(0., 255.), 0., 1.];
+    }
     let (channels, minimum, maximum) = match format {
         PixelFormat::Z16 | PixelFormat::Z24S8 => (0x1, 0., [1.; 4]),
         PixelFormat::Rgb555 | PixelFormat::Rgb565 | PixelFormat::Bgr24 => (0x7, 0., [1.; 4]),

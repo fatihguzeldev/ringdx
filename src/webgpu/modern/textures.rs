@@ -132,7 +132,7 @@ struct SamplerTexture {
     texture: u32,
     sampler: u32,
     bound: bool,
-    indexed_format: Option<PixelFormat>,
+    indexed_format: Option<(PixelFormat, TextureAspect)>,
     local_border: bool,
     color: [u32; 4],
     unorm: u32,
@@ -253,10 +253,10 @@ impl SamplerSettings {
                         .textures
                         .get(pair.texture_slot as usize)
                         .and_then(Option::as_ref);
-                    let format = view.and_then(|view| view.levels.first()).map(|image| {
-                        image
-                            .format()
-                            .sampling_format(indexed_views & (1u128 << pair.texture_slot) != 0)
+                    let format = view.and_then(|view| {
+                        let image = view.levels.first()?;
+                        let indexed = indexed_views & (1u128 << pair.texture_slot) != 0;
+                        Some((image.format().sampling_format(indexed), view.aspect))
                     });
                     let bit = native_bit(pair.sampler_slot);
                     let state = bindings
@@ -275,12 +275,12 @@ impl SamplerSettings {
                     let local_border = (border || indexed || pair.comparison)
                         && mixed_views & (1u128 << pair.texture_slot) != 0;
                     let color = if border {
-                        format.map_or([0; 4], |format| {
+                        format.map_or([0; 4], |(format, aspect)| {
                             let input = state.map_or([0.; 4], SamplerBinding::border_color);
                             if local_border {
                                 input
                             } else {
-                                border::color(format, input)
+                                border::color(format, aspect, input)
                             }
                             .map(f32::to_bits)
                         })
@@ -445,12 +445,12 @@ impl SamplerSettings {
                     );
                 }
             }
-            if let Some(format) = border.indexed_format {
+            if let Some((format, aspect)) = border.indexed_format {
                 let bounds =
                     format!("const {name}_lo = vec4<f32>(0.0);\nconst {name}_hi = vec4<f32>(1.0);");
                 if let Some(start) = source.find(&bounds) {
                     let bound = |v| {
-                        let [r, g, b, a] = border::color(format, [v; 4]);
+                        let [r, g, b, a] = border::color(format, aspect, [v; 4]);
                         format!("vec4<f32>({r:?}f, {g:?}f, {b:?}f, {a:?}f)")
                     };
                     source.to_mut().replace_range(

@@ -131,6 +131,19 @@ mod tests {
     }
 
     #[test]
+    fn geometry_system_ids_and_patch_inputs_use_separate_register_files() {
+        use crate::shaders::dxbc::{GeometryShader, HullShader, registers};
+        let (tokens, _) = registers(fixture!("gsids.gs")).unwrap();
+        let geometry = GeometryShader::parse(&tokens).unwrap();
+        assert_eq!(geometry.instances(), 2);
+        assert!(geometry.uses_primitive_id() && geometry.uses_instance_id());
+        validate(geometry.source());
+        let (tokens, _) = registers(fixture!("patch_read.hs")).unwrap();
+        let hull = HullShader::parse(&tokens).unwrap();
+        validate(hull.source());
+    }
+
+    #[test]
     fn geometry_uses_all_three_input_corners_and_emits_a_strip() {
         use crate::shaders::dxbc::{GeometryInput, GeometryOutput, GeometryShader, registers};
         let (tokens, _) = registers(fixture!("triangle.gs")).unwrap();

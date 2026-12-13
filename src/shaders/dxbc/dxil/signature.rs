@@ -25,7 +25,7 @@ impl Signature {
         let element = self.0.get(id.number(at)? as usize).ok_or_else(invalid)?;
         let row = row.number(at)?;
         let col = col.number(at)?;
-        if row >= element.rows || col >= element.cols {
+        if element.first == u32::MAX || row >= element.rows || col >= element.cols {
             return Err(invalid());
         }
         Ok((element.first + row, element.col + col, element.float))
@@ -51,6 +51,20 @@ impl Signature {
                 md.number(first)?,
                 md.number(col)?,
             );
+            // DXC lists SV_PrimitiveID in a geometry input signature, but
+            // uses a dedicated intrinsic instead of assigning a register.
+            let col = if first == u32::MAX
+                && col == 255
+                && rows == 1
+                && cols == 1
+                && slots
+                    .first()
+                    .is_some_and(|s| s.system_value == SystemValue::PrimitiveId)
+            {
+                0
+            } else {
+                col
+            };
             if md.number(index)? as usize != i
                 || rows == 0
                 || rows as usize > slots.len()

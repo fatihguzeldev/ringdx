@@ -18,6 +18,7 @@ pub(super) struct Signatures {
     pub hull: Option<Hull>,
     pub stage: u32,
     pub width: Option<u32>,
+    pub output_points: Option<u32>,
     pub domain: Option<TessellationDomain>,
     pub patch: Signature,
     pub threads: u32,
@@ -102,6 +103,7 @@ pub(super) fn declarations(
     let output = parts.output_signature()?;
     let mut domain = None;
     let mut hull = None;
+    let mut output_points = None;
     let width = if stage == 3 {
         let [patch, ins, outs, shape, partition, output, maximum] = *md.property(properties, 3)?
         else {
@@ -137,6 +139,7 @@ pub(super) fn declarations(
             0x0200_0098,
             maximum,
         ]);
+        output_points = Some(outs);
         hull = Some(Hull {
             entry,
             control: vec![0x0100_0072, 0x0200_005f, 0x0001_6000],
@@ -205,8 +208,19 @@ pub(super) fn declarations(
         let [ins, outs, patches] = *md.node(signature)? else {
             return Err(invalid());
         };
+        if let Some(h) = &mut hull {
+            for slot in &input {
+                declare_register(&mut h.patch, slot, 95, 25, width, None, at)?;
+            }
+            for slot in &output {
+                declare_register(&mut h.patch, slot, 95, 26, output_points, None, at)?;
+            }
+        }
         let io = hull.as_mut().map_or(&mut *words, |h| &mut h.control);
         let input = Signature::declare(md, ins, &input, at, |slot, mode| {
+            if stage == 2 && slot.location == u32::MAX {
+                return Ok(());
+            }
             let code = if stage == 0 {
                 if mode > 7 {
                     return Err(invalid());
@@ -360,6 +374,7 @@ pub(super) fn declarations(
         }
     }
     Ok(Signatures {
+        output_points,
         hull,
         stage,
         texture_arrays,

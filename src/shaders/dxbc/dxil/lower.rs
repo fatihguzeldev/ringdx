@@ -24,6 +24,7 @@ struct Body {
     temps: u32,
     buffer_masks: Vec<u8>,
     thread_mask: [u32; 4],
+    geometry_ids: [bool; 2],
     waves: Option<Vec<wave::Call>>,
     wave_address: Option<Value>,
     at: usize,
@@ -143,12 +144,47 @@ impl Body {
         let name = values.intrinsic(id, at)?;
         let reads_status = values.needs_feedback();
         let result = match (op, name, args) {
-            (4, "loadInput.f32" | "loadInput.i32", &[id, row, col, vertex]) => {
-                let (index, lane, float) = self.sig.input.location(id, row, col, at)?;
+            (108, "primitiveID.i32", &[]) | (100, "gsInstanceID.i32", &[])
+                if self.sig.stage == 2 || (op == 108 && matches!(self.sig.stage, 3 | 4)) =>
+            {
+                let instance = op == 100;
+                self.geometry_ids[instance as usize] = true;
+                let dst = self.temp()?;
+                self.instruction(
+                    54,
+                    &[
+                        0x0010_0012,
+                        dst,
+                        if instance { 0x0002_5001 } else { 0x0000_b001 },
+                    ],
+                    &[],
+                )?;
+                Self::result(dst, false)
+            }
+            (4, "loadInput.f32" | "loadInput.i32", &[id, row, col, vertex])
+            | (
+                103,
+                "loadOutputControlPoint.f32" | "loadOutputControlPoint.i32",
+                &[id, row, col, vertex],
+            ) if op == 4 || self.patch => {
+                let (signature, width, file) = if op == 103 {
+                    (&self.sig.output, self.sig.output_points, 26)
+                } else {
+                    (
+                        &self.sig.input,
+                        self.sig.width,
+                        if self.sig.stage == 4 || self.patch {
+                            25
+                        } else {
+                            1
+                        },
+                    )
+                };
+                let (index, lane, float) = signature.location(id, row, col, at)?;
                 if name.ends_with("f32") != float {
                     return Err(bad());
                 }
-                match (self.sig.width, vertex) {
+                match (width, vertex) {
                     (None, Undef) => Scalar {
                         file: 1,
                         index,
@@ -156,11 +192,7 @@ impl Body {
                         float,
                     },
                     (Some(width), Constant(vertex, false)) if vertex < width => Vertex {
-                        file: if self.sig.stage == 4 || self.patch {
-                            25
-                        } else {
-                            1
-                        },
+                        file,
                         vertex,
                         index,
                         lane,
@@ -176,11 +208,6 @@ impl Body {
                         },
                     ) => {
                         let dst = self.temp()?;
-                        let file = if self.sig.stage == 4 || self.patch {
-                            25
-                        } else {
-                            1
-                        };
                         self.instruction(
                             54,
                             &[
@@ -764,6 +791,7 @@ fn function(
         temps: 0,
         buffer_masks: Vec::new(),
         thread_mask: [0; 4],
+        geometry_ids: [false; 2],
         waves: None,
         wave_address: None,
         at,
@@ -796,6 +824,11 @@ fn function(
         if mask != 0 {
             let file = [32, 33, 34, 36][i];
             words.extend([0x0200_005f, (file << 12) | mask | 2]);
+        }
+    }
+    for (used, file) in body.geometry_ids.into_iter().zip([11, 37]) {
+        if used {
+            words.extend([0x0200_005f, file << 12 | 1]);
         }
     }
     if body.temps > 0 {

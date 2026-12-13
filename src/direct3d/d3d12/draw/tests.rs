@@ -85,6 +85,17 @@ impl Renderer for Gpu {
     }
 
     fn draw_modern(&mut self, draw: &crate::graphics::modern::Draw<'_>) -> RenderResult {
+        if let Some(buffer) = draw.buffer_targets[0] {
+            assert_eq!(buffer.offset, 65544);
+            assert_eq!(buffer.buffer.size(), 131072);
+            let target = draw.targets[0].unwrap();
+            assert_eq!(
+                (target.width(), target.height(), target.format()),
+                (4, 1, PixelFormat::Abgr8888)
+            );
+            self.events.push("buffer");
+            return Ok(());
+        }
         if !draw.pixel_uavs.is_empty() || !draw.pixel_storage_textures.is_empty() {
             assert!(!draw.raster_enabled);
             if let Some(view) = draw.pixel_uavs.get(1).and_then(Option::as_ref) {
@@ -711,4 +722,68 @@ fn forced_samples_and_inner_coverage_follow_pixel_frequency_and_raster_mode() {
     assert_eq!(pipeline(&inner, 0, 1, Mode::Off, Triangles), error);
     assert_eq!(pipeline(&inner, 0, 1, Mode::On, Lines), error);
     assert_eq!(pipeline(&inner, 0, 1, Mode::On, TriangleStrip), Ok(()));
+}
+
+#[test]
+fn buffer_targets_check_placed_ranges_before_draw_and_pin_only_the_recorded_view() {
+    use crate::{
+        direct3d::d3d12::HeapType,
+        graphics::{
+            TypedFormat,
+            modern::{VertexAttribute, VertexFormat},
+            programmable::Assembly,
+        },
+        test_dxbc as dxbc,
+    };
+    for invalid_state in [true, false] {
+        let (mut gpu, d, mut list) = setup();
+        let heap = d.create_buffer_heap(HeapType::Default, 131072).unwrap();
+        let state = if invalid_state {
+            S::COPY_DEST
+        } else {
+            S::COMMON
+        };
+        let b = d
+            .create_placed_buffer_view(&heap, 65536, 32, state, 1)
+            .unwrap();
+        let rtv =
+            |elements| d.create_buffer_render_target_view(&b, TypedFormat::Rgba8Unorm, elements);
+        assert!(rtv(2..2).is_err());
+        assert!(rtv(2..9).is_err());
+        assert!(rtv(2..u32::MAX).is_err());
+        let allocator = d.create_command_allocator(QueueType::Direct).unwrap();
+        let mut duplicate = d.create_command_list(0, &allocator).unwrap();
+        duplicate.set_buffer_render_targets(&[rtv(1..5).unwrap(), rtv(4..8).unwrap()]);
+        assert_eq!(duplicate.close(), Err(Error::INVALID_ARGUMENT));
+        list.set_buffer_render_targets(&[rtv(0..4).unwrap(), rtv(4..8).unwrap()]);
+        list.set_buffer_render_targets(&[rtv(2..6).unwrap()]);
+        let pipeline = d
+            .create_graphics_pipeline(
+                &dxbc::position_only_vertex_shader(),
+                &dxbc::color_target_pixel_shader([0., 1., 0., 1.]),
+                Assembly::Triangles,
+                &[VertexAttribute {
+                    location: 0,
+                    offset: 0,
+                    format: VertexFormat::Float4,
+                }],
+            )
+            .unwrap();
+        let vertices = d
+            .create_buffer(HeapType::Upload, 48, S::GENERIC_READ)
+            .unwrap();
+        list.set_graphics_pipeline(&pipeline);
+        list.set_vertex_buffer(&vertices, 0, 16);
+        list.draw_instanced(0..3, 0..1);
+        list.close().unwrap();
+        let group = Group::accept(&d, QueueType::Direct, 1, &[&list]).unwrap();
+        drop((heap, b, duplicate, list));
+        if invalid_state {
+            assert_eq!(group.execute(&mut gpu), Err(Error::INVALID_ARGUMENT));
+            assert!(gpu.events.is_empty());
+        } else {
+            group.execute(&mut gpu).unwrap();
+            assert_eq!(gpu.events, ["buffer"]);
+        }
+    }
 }

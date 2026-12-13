@@ -112,6 +112,7 @@ pub(super) enum Command {
     Dispatch([u32; 3]),
     UavBarrier(Option<Buffer>),
     ClearUav(super::root::heap::Clear),
+    ClearBufferTarget(super::BufferRenderTarget, [f32; 4], Rc<[Rect]>),
     Alias(Option<Resource>, Option<Resource>),
     Barrier(Resource, ResourceState, ResourceState, Transition),
     TextureCopy(texture_copy::Copy),

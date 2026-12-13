@@ -219,6 +219,7 @@ impl Command {
             Self::Barrier(resource, before, after, transition) => {
                 states.transition(resource.tracking(), *before, *after, *transition, lane)
             }
+            Self::ClearBufferTarget(target, ..) => target.validate(states),
             Self::Clear(target, ..) => states.access(&target.tracking, S::RENDER_TARGET),
             Self::ClearDepth(target, ..) => states.access(&target.tracking, S::DEPTH_WRITE),
             Self::Resolve(dst, src) => {
@@ -329,6 +330,9 @@ impl Command {
                 } else {
                     renderer.resolve_color(&src.image, &dst.image)?;
                 }
+            }
+            Self::ClearBufferTarget(target, color, rects) => {
+                target.clear(renderer, *color, rects, bindings.queries.predicate.as_ref())?
             }
             Self::Clear(target, color, rects) => {
                 if let Some(test) = &bindings.queries.predicate {

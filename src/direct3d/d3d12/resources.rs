@@ -357,17 +357,23 @@ impl Device {
         size: u32,
         initial: ResourceState,
     ) -> Result<Buffer> {
-        self.create_committed_buffer(kind, size, initial, kind == HeapType::Default)
+        self.create_buffer_with_flags(
+            kind,
+            size,
+            initial,
+            if kind == HeapType::Default { 4 } else { 0 },
+        )
     }
 
-    pub(crate) fn create_committed_buffer(
+    /// Resource flags are the D3D12 ALLOW_RENDER_TARGET and ALLOW_UNORDERED_ACCESS bits.
+    pub fn create_buffer_with_flags(
         &self,
         kind: HeapType,
         size: u32,
         initial: ResourceState,
-        allow_uav: bool,
+        flags: u32,
     ) -> Result<Buffer> {
-        self.committed_buffer_with_flags(kind, size, initial, u32::from(allow_uav) << 2, 0)
+        self.committed_buffer_with_flags(kind, size, initial, flags, 0)
     }
 
     pub(crate) fn committed_buffer_with_flags(

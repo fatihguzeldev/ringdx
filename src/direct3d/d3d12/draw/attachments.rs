@@ -1,5 +1,5 @@
 use super::*;
-use crate::graphics::{Image, modern::DepthReadOnly};
+use crate::graphics::{Image, Rect, modern::DepthReadOnly};
 
 #[derive(Clone, Copy)]
 pub(crate) struct AttachmentRange {
@@ -52,14 +52,14 @@ impl Texture {
         };
         let first = layer(range.first)?;
         let mut attachment = Attachment {
-            first,
+            first: Plane::Texture(first),
             read_only: range.read_only,
             layers: None,
         };
         if range.count > 1 {
             let mut rest = Vec::with_capacity((range.count - 1) as usize);
             let mut images = Vec::with_capacity(range.count as usize);
-            images.push(attachment.first.color.image.clone());
+            images.push(attachment.image().clone());
             for n in 1..range.count {
                 let t = layer(range.first + n)?;
                 images.push(t.color.image.clone());
@@ -76,23 +76,47 @@ struct Layers {
     images: Vec<Image>,
 }
 
+enum Plane {
+    Texture(Texture),
+    Buffer(BufferRenderTarget),
+}
+
+impl From<BufferRenderTarget> for Attachment {
+    fn from(value: BufferRenderTarget) -> Self {
+        Self {
+            first: Plane::Buffer(value),
+            layers: None,
+            read_only: DepthReadOnly::default(),
+        }
+    }
+}
+
 pub(crate) struct Attachment {
-    first: Texture,
+    first: Plane,
     layers: Option<Box<Layers>>,
     pub(crate) read_only: DepthReadOnly,
 }
 
 impl Attachment {
     pub(crate) fn extent(&self) -> [u32; 2] {
-        self.first.extent()
+        [self.image().width(), self.image().height()]
     }
 
     pub(crate) fn textures(&self) -> impl Iterator<Item = &Texture> {
-        std::iter::once(&self.first).chain(self.layers.iter().flat_map(|layers| &layers.rest))
+        let first = match &self.first {
+            Plane::Texture(t) => Some(t),
+            Plane::Buffer(_) => None,
+        };
+        first
+            .into_iter()
+            .chain(self.layers.iter().flat_map(|layers| &layers.rest))
     }
 
     pub(super) fn sample_pattern(&self) -> modern::SamplePattern {
-        self.first.sample_pattern()
+        match &self.first {
+            Plane::Texture(t) => t.sample_pattern(),
+            Plane::Buffer(_) => modern::SamplePattern::Default,
+        }
     }
 
     pub(super) fn layers(&self) -> Option<&[Image]> {
@@ -100,7 +124,27 @@ impl Attachment {
     }
 
     pub(super) fn image(&self) -> &Image {
-        &self.first.color.image
+        match &self.first {
+            Plane::Texture(t) => &t.color.image,
+            Plane::Buffer(b) => b.image(),
+        }
+    }
+
+    pub(super) fn buffer(&self) -> Option<&BufferRenderTarget> {
+        match &self.first {
+            Plane::Texture(_) => None,
+            Plane::Buffer(b) => Some(b),
+        }
+    }
+
+    pub(super) fn validate_color<'a>(&'a self, states: &mut GroupStates<'a>) -> Result<()> {
+        if let Some(b) = self.buffer() {
+            return b.validate(states);
+        }
+        for plane in self.textures() {
+            states.access(&plane.color.tracking, S::RENDER_TARGET)?;
+        }
+        Ok(())
     }
 
     pub(super) fn validate_depth<'a>(
@@ -146,6 +190,21 @@ impl CommandList {
         }
     }
 
+    pub(crate) fn clear_attachment(
+        &mut self,
+        target: &Attachment,
+        color: [f32; 4],
+        rects: Rc<[Rect]>,
+    ) {
+        if let Some(view) = target.buffer() {
+            self.clear_buffer_target_rects(view, color, rects);
+        } else {
+            for plane in target.textures() {
+                self.clear_render_target_rects(plane, color, rects.clone());
+            }
+        }
+    }
+
     pub(crate) fn set_attachments(&mut self, colors: Vec<Attachment>, depth: Option<Attachment>) {
         self.record((|| {
             if self.kind() != QueueType::Direct || colors.len() > modern::COLOR_TARGET_SLOTS {
@@ -155,21 +214,30 @@ impl CommandList {
             let mut ids = std::collections::HashSet::new();
             for (slot, view) in colors.iter().chain(&depth).enumerate() {
                 let required = if slot == colors.len() { 2 } else { 1 };
-                let t = &view.first;
+                let (device, flags) = match &view.first {
+                    Plane::Texture(t) => (t.dxgi_device(), t.flags()),
+                    Plane::Buffer(b) => (b.buffer().device(), b.buffer().flags()),
+                };
                 let dims = (
-                    t.extent(),
-                    t.sample_count(),
-                    t.sample_pattern(),
+                    view.extent(),
+                    view.image().sample_count(),
+                    view.sample_pattern(),
+                    view.buffer().is_some(),
                     view.layers().map_or(1, <[Image]>::len),
                 );
-                if t.flags() & required == 0
-                    || !self.device().same_device(t.dxgi_device())
+                if flags & required == 0
+                    || !self.device().same_device(device)
                     || shape.replace(dims).is_some_and(|prev| prev != dims)
                 {
                     return Err(Error::INVALID_ARGUMENT);
                 }
                 if colors.len() > 1 && slot < colors.len() {
-                    let duplicated = if view.layers.is_none() {
+                    let duplicated = if let Some(b) = view.buffer() {
+                        colors[..slot]
+                            .iter()
+                            .filter_map(Attachment::buffer)
+                            .any(|other| b.overlaps(other))
+                    } else if view.layers.is_none() {
                         colors[..slot]
                             .iter()
                             .any(|prior| prior.image().id() == view.image().id())

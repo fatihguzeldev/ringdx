@@ -21,7 +21,10 @@ use crate::{
 use std::{ops::Range, rc::Rc};
 
 mod attachments;
+mod buffer_target;
 pub(crate) use attachments::{Attachment, AttachmentRange};
+pub use buffer_target::BufferRenderTarget;
+pub(crate) use buffer_target::BufferTargetRange;
 mod input;
 mod pipeline;
 mod streams;
@@ -324,9 +327,7 @@ impl<'a> Graphics<'a> {
             return Err(Error::INVALID_ARGUMENT);
         }
         for target in self.targets {
-            for plane in target.textures() {
-                states.access(&plane.color.tracking, S::RENDER_TARGET)?;
-            }
+            target.validate_color(states)?;
         }
         if let Some(depth) = self.depth {
             depth.validate_depth(states, pipeline.output.as_deref())?;
@@ -408,8 +409,10 @@ impl<'a> Graphics<'a> {
         let outputs = output.map(|o| o.outputs).unwrap_or_default();
         let mut targets = [None; modern::COLOR_TARGET_SLOTS];
         let mut layers = [None; modern::COLOR_TARGET_SLOTS];
+        let mut buffer_targets = [None; modern::COLOR_TARGET_SLOTS];
         for (slot, color) in self.targets.iter().enumerate() {
             targets[slot] = Some(color.image());
+            buffer_targets[slot] = color.buffer().map(BufferRenderTarget::output);
             layers[slot] = color.layers();
         }
         let streams = self.vertex_streams(state, renderer)?;
@@ -436,7 +439,7 @@ impl<'a> Graphics<'a> {
         let packet = modern::Draw {
             predicate: queries.predicate.as_ref(),
             targets,
-            buffer_targets: [None; modern::COLOR_TARGET_SLOTS],
+            buffer_targets,
             depth: self.depth.map(Attachment::image),
             render_layers: modern::RenderLayers::new(
                 layers,

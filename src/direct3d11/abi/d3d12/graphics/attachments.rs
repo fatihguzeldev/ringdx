@@ -102,13 +102,11 @@ impl Process {
                 let target = self.render_target12(a[0])?;
                 let bytes = memory::read::<16>(h, a[1])?;
                 let rects = rectangles(h, &target, a.u32(2), a[3])?;
-                for plane in target.textures() {
-                    list.clear_render_target_rects(
-                        plane,
-                        std::array::from_fn(|i| f32::from_bits(memory::at_u32(&bytes, i * 4))),
-                        rects.clone(),
-                    );
-                }
+                list.clear_attachment(
+                    &target,
+                    std::array::from_fn(|i| f32::from_bits(memory::at_u32(&bytes, i * 4))),
+                    rects,
+                );
             }
             _ => return Err(Error::UNSUPPORTED),
         }

@@ -113,6 +113,11 @@ impl Device {
         if !t.texture_2d {
             return Ok([roles, 0]);
         }
+        if t.render_target
+            && TypedFormat::buffer_format(format).is_some_and(TypedFormat::buffer_renderable)
+        {
+            roles |= 1;
+        }
         for (available, flag) in [
             (t.texture_1d, 0x10),
             (t.texture_2d, 0x20),

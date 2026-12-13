@@ -419,7 +419,7 @@ fn wrapping_cannot_upgrade_a_committed_buffers_permissions() {
     let native = explicit(&backend);
     let wrapper = Device::bind_on12(&native, &backend, &[], 0).unwrap();
     let buffer = native
-        .create_committed_buffer(d3d12::HeapType::Default, 16, S::COMMON, false)
+        .create_buffer_with_flags(d3d12::HeapType::Default, 16, S::COMMON, 0)
         .unwrap();
     for (bind, input) in [
         (BufferBind::UNORDERED_ACCESS, S::COMMON),

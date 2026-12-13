@@ -877,11 +877,11 @@ fn committed_buffers_need_explicit_unordered_access_permission() {
     let (_, device, allocator) = setup();
     assert!(
         device
-            .create_committed_buffer(HeapType::Default, 16, S::UNORDERED_ACCESS, false)
+            .create_buffer_with_flags(HeapType::Default, 16, S::UNORDERED_ACCESS, 0)
             .is_err()
     );
     let buffer = device
-        .create_committed_buffer(HeapType::Default, 16, S::COMMON, false)
+        .create_buffer_with_flags(HeapType::Default, 16, S::COMMON, 0)
         .unwrap();
     let table = device
         .create_compute_pipeline(&dxbc::compute_fill_shader())

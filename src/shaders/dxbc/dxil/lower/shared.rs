@@ -19,6 +19,18 @@ impl Body {
             let &[0 | 1, ty, base, zero, i] = r.args.as_slice() else {
                 return Err(bad());
             };
+            if let Value::Literal {
+                id,
+                address: Address::Array,
+            } = get(base)?
+            {
+                let table = values.literals.table(id);
+                if table.ty != ty || !matches!(get(zero)?, Value::Constant(0, false)) {
+                    return Err(bad());
+                }
+                let address = self.array_address(get(i)?, table.len)?;
+                return Ok(Some(Value::Literal { id, address }));
+            }
             if let Value::Local {
                 bank,
                 address: Address::Array,
@@ -74,6 +86,29 @@ impl Body {
                 address,
                 float,
             }));
+        }
+        if let Value::Literal { id, address } = get(first)? {
+            let (20, &[_, element, 0..=3, 0]) = (r.code, r.args.as_slice()) else {
+                return Err(bad());
+            };
+            let table = values.literals.table(id);
+            if values.array_layout(table.ty, at)?.0 != element {
+                return Err(bad());
+            }
+            let dst = self.temp()?;
+            let op = 0x0010_900a | table.lane << 4;
+            self.packet(54, |out| {
+                out.extend([0x0010_0012, dst]);
+                match address {
+                    Address::Fixed(i) => out.extend([op, table.base + i]),
+                    Address::Temp(index) => {
+                        out.extend([op | 0x00c0_0000, table.base, 0x0010_000a, index])
+                    }
+                    Address::Array => return Err(bad()),
+                }
+                Ok(())
+            })?;
+            return Ok(Some(Self::result(dst, values.scalar_float(element, at)?)));
         }
         if let Value::Local { bank, address } = get(first)? {
             return self.local_access(r, bank, address, get);

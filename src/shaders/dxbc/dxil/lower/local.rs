@@ -55,12 +55,16 @@ impl Body {
         if ty != array.ty {
             return Err(invalid(self.at));
         }
-        let address = match index {
-            Value::Constant(i, false) if i < array.len => Address::Fixed(i),
+        let address = self.array_address(index, array.len)?;
+        Ok(Value::Local { bank, address })
+    }
+
+    pub(super) fn array_address(&mut self, index: Value, len: u32) -> Result<Address> {
+        Ok(match index {
+            Value::Constant(i, false) if i < len => Address::Fixed(i),
             Value::Scalar { float: false, .. } => Address::Temp(self.register(index)?),
             _ => return Err(invalid(self.at)),
-        };
-        Ok(Value::Local { bank, address })
+        })
     }
 
     pub(super) fn local_access(

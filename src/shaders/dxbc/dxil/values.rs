@@ -1,5 +1,6 @@
 use super::{Result, ShaderError, bitcode::Record, metadata::string};
 use std::collections::{BTreeMap, BTreeSet};
+mod literals;
 
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Address {
@@ -10,6 +11,10 @@ pub(super) enum Address {
 
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Value {
+    Literal {
+        id: usize,
+        address: Address,
+    },
     Local {
         bank: u32,
         address: Address,
@@ -196,6 +201,7 @@ pub(super) struct Values {
     types: Vec<(u32, u64)>,
     arrays: BTreeMap<u64, (u64, u32)>,
     // TGSM slot zero belongs to the compute wave implementation.
+    pub literals: literals::Literals,
     pub shared: Vec<(u64, u32)>,
     pub names: BTreeMap<usize, String>,
     pub values: Vec<Value>,
@@ -206,10 +212,12 @@ impl Values {
     pub fn parse(records: &[Record], at: usize, body: u32, count: u32) -> Result<Self> {
         let mut names = BTreeMap::new();
         let mut values = vec![];
-        let mut types = vec![];
+        let mut types: Vec<(u32, u64)> = vec![];
         let mut shared = vec![];
         let mut arrays = BTreeMap::new();
         let mut ty = (0, 0);
+        let mut constant_type = u64::MAX;
+        let mut literals = literals::Literals::default();
         let mut version = false;
         let mut feedback = BTreeSet::new();
         let mut results = 0usize;
@@ -226,6 +234,19 @@ impl Values {
             let bad = || invalid(r.offset);
             match (r.block, r.code, r.args.as_slice()) {
                 (8, 1, [1]) if !version => version = true,
+                // Internal unnamed_addr constant in address space zero.
+                (8, 7, &[array, 3, init, 3, 0..=3, 0, 0, 0, 1, 0, 0, 0]) => {
+                    let &(element, len) = arrays.get(&array).ok_or_else(bad)?;
+                    if types[array as usize].0 != 11
+                        || !matches!(
+                            types.get(usize::try_from(element).map_err(|_| bad())?),
+                            Some((3, _) | (7, 32))
+                        )
+                    {
+                        return Err(bad());
+                    }
+                    values.push(literals.declare(array, len, init, r.offset)?);
+                }
                 // Mutable external global, explicit type, address space 3.
                 (8, 7, &[ty, 14, 0, 0, 0..=3, 0]) => {
                     let (element, words, address) = match arrays.get(&ty) {
@@ -294,7 +315,12 @@ impl Values {
                 (17, 8, _) => types.push((8, u64::MAX)),
                 (17, 21, [_, ret, ..]) => types.push((21, *ret)),
                 (17, _, _) => types.push((r.code, 0)),
+                (11, 22, data) if r.function.is_none() => {
+                    literals.initialize(values.len(), constant_type, data, r.offset)?;
+                    values.push(Value::Other);
+                }
                 (11, 1, [t]) => {
+                    constant_type = *t;
                     ty = *types
                         .get(usize::try_from(*t).map_err(|_| bad())?)
                         .ok_or_else(bad)?
@@ -392,12 +418,13 @@ impl Values {
                 _ => {}
             }
         }
-        if definitions != count || !version {
+        if definitions != count || !version || !literals.complete() {
             return Err(invalid(at));
         }
         Ok(Self {
             types,
             arrays,
+            literals,
             shared,
             names,
             values,

@@ -435,6 +435,7 @@ mod tests {
             fixture!("loop.cs"),
             fixture!("math.cs"),
             fixture!("local.cs"),
+            fixture!("lookup.cs"),
             fixture!("local64.cs"),
             fixture!("bits.cs"),
             fixture!("division.cs"),

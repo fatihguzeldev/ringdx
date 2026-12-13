@@ -1057,6 +1057,7 @@ fn function(
     if body.temps > 0 {
         words.extend([0x0200_0068, body.temps]);
     }
+    values.literals.emit(words);
     for (bank, local) in body.locals.iter().enumerate() {
         words.extend([0x0400_0069, bank as u32, local.len, local.components]);
     }

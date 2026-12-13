@@ -285,6 +285,7 @@ const DXIL_COMPUTE: &[&[u8]] = &[
     include_bytes!("../support/dxil/transcendentals.cs.dxil"),
     include_bytes!("../support/dxil/local.cs.dxil"),
     include_bytes!("../support/dxil/local64.cs.dxil"),
+    include_bytes!("../support/dxil/lookup.cs.dxil"),
 ];
 const DXIL_TYPED_BUFFER: &[u8] = include_bytes!("../support/dxil/typed_buffer.cs.dxil");
 const DXIL_BUFFER_TESTS: usize = DXIL_COMPUTE.len() + 1;
@@ -615,6 +616,10 @@ async fn verify_dxil_control_flow(
             v += u64::from(x);
         }
         expected.push(v as u32 ^ ((v >> 32) as u32 * 31));
+    }
+    for (i, x) in input.into_iter().enumerate() {
+        let a = [29, 3, 17, 13, u32::MAX - 2, 7, 31, 43];
+        expected.push(a[(i + x as usize) & 7] ^ [2, 5, 11, 16][i & 3]);
     }
     for (i, pair) in input.chunks_exact(2).rev().enumerate() {
         expected.extend([pair[1] + 4, pair[0] + 2 * i as u32]);

@@ -9,13 +9,14 @@ const VS: usize = 1;
 const CS: usize = 6;
 const AS: usize = 24;
 const MS: usize = 25;
-const TAGS: usize = 29;
+const SERIALIZED_ROOT: usize = 29;
+const TAGS: usize = 30;
 
 // (payload alignment, size) per D3D12_PIPELINE_STATE_SUBOBJECT_TYPE.
 fn shape(tag: usize, width: usize) -> Result<(usize, usize)> {
     Ok(match tag {
         0 => (width, width),
-        1..=6 | 12 | 19 | 24 | 25 => (width, 2 * width),
+        1..=6 | 12 | 19 | 24 | 25 | SERIALIZED_ROOT => (width, 2 * width),
         7 => (width, 3 * width + 8),
         8 => (4, 328),
         9 | 13 | 14 | 16 | 18 | 20 => (4, 4),
@@ -44,6 +45,7 @@ impl<'a> Stream<'a> {
             let (start, size) = shape(tag, width)?;
             // Different ABI revisions of a state are still one subobject.
             let key = match tag {
+                SERIALIZED_ROOT => 0,
                 21 | 26 => 11,
                 27 | 28 => 10,
                 _ => tag,
@@ -223,14 +225,15 @@ impl Process {
         }
         let raw = memory::read_vec(h, base, len as usize)?;
         let stream = Stream::parse(&raw, width)?;
+        let serialized = stream.0[SERIALIZED_ROOT];
         match stream.program(h)? {
-            VS => self.graphics_descriptor12(h, device, a, &stream.graphics(width)?),
+            VS => self.graphics_descriptor12(h, device, a, &stream.graphics(width)?, serialized),
             CS => {
                 let mut desc = [0; 7 * 8];
                 for (tag, index) in [(0, 0), (CS, 1), (18, 3), (19, 4), (20, 6)] {
                     stream.copy(tag, &mut desc, index * width);
                 }
-                self.compute_descriptor12(h, device, a, &desc)
+                self.compute_descriptor12(h, device, a, &desc, serialized)
             }
             MS => {
                 let output = graphics::Layout::new(width).output(h, &stream.graphics(width)?)?;
@@ -248,11 +251,7 @@ impl Process {
                 let amplification = shader(AS)?;
                 let pixel = shader(2)?;
                 let ptr = stream.0[0].map_or(0, |data| memory::at_pointer(h, data, 0));
-                let root = if ptr == 0 {
-                    api::root::Signature::parse(&device, &ms)?
-                } else {
-                    self.root12(h, &device, ptr)?
-                };
+                let root = self.pipeline_root12(h, &device, ptr, serialized, &ms)?;
                 let pipeline = api::root::Pipeline::link_mesh(
                     &device,
                     root,

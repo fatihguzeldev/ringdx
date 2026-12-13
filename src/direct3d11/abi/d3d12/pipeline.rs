@@ -20,6 +20,26 @@ impl Process {
         Ok(root.value.clone())
     }
 
+    pub(super) fn pipeline_root12(
+        &self,
+        h: &impl Host,
+        device: &api::Device,
+        ptr: u64,
+        serialized: Option<&[u8]>,
+        shader: &[u8],
+    ) -> Result<Rc<Signature>> {
+        if let Some(desc) = serialized {
+            let address = memory::at_pointer(h, desc, 0);
+            let size = memory::at_pointer(h, desc, memory::pointer_bytes(h));
+            let bytes = bytecode(h, address, size)?;
+            Ok(Signature::parse(device, &bytes)?)
+        } else if ptr != 0 {
+            self.root12(h, device, ptr)
+        } else {
+            Ok(Signature::parse(device, shader)?)
+        }
+    }
+
     fn pipeline12(&self, h: &impl Host, d: &api::Device, ptr: u64) -> Result<Rc<Pipeline>> {
         let Object::Pipeline(pipeline) =
             self.explicit_object(h, ptr, Interface::PipelineState12)?
@@ -49,7 +69,7 @@ impl Process {
         }
         let width = memory::pointer_bytes(h);
         let desc = memory::read_vec(h, a[0], width * 7)?;
-        self.compute_descriptor12(h, d, a, &desc)
+        self.compute_descriptor12(h, d, a, &desc, None)
     }
 
     pub(super) fn compute_descriptor12(
@@ -58,6 +78,7 @@ impl Process {
         d: api::Device,
         a: Arguments<'_>,
         desc: &[u8],
+        serialized: Option<&[u8]>,
     ) -> Result<u64> {
         let width = memory::pointer_bytes(h);
         let field = |index| memory::at_pointer(h, desc, index * width);
@@ -68,11 +89,7 @@ impl Process {
             return Err(Error::UNSUPPORTED);
         }
         let code = bytecode(h, field(1), field(2))?;
-        let root = if field(0) == 0 {
-            Signature::parse(&d, &code)?
-        } else {
-            self.root12(h, &d, field(0))?
-        };
+        let root = self.pipeline_root12(h, &d, field(0), serialized, &code)?;
         let pipeline = Pipeline::new(&d, root, &code)?;
         self.publish12(h, a[1], a[2], Object::Pipeline(Child::new(d, pipeline)))
     }

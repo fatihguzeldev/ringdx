@@ -590,7 +590,7 @@ fn guest_compute_pso_freezes_root_addresses_for_direct_and_indirect_dispatches()
                     (6, &[code, shader.len() as u64]),
                     (1, &[0, 0]),  // null VS does not select a graphics pipeline
                     (8, &[0; 82]), // irrelevant graphics state
-                    (0, &[root]),
+                    (29, &[rts, 88]),
                 ],
             );
             assert_eq!(call!(extended, 47, &[stream, pso_iid, 0]), Ok(1));
@@ -853,7 +853,7 @@ fn guest_graphics_pipeline_routes_native_layout_rtv_constants_and_indexed_draws(
                 let stream = stream::store(
                     &mut h,
                     &[
-                        (0, &[root]),
+                        (29, &[blob, 92]),
                         (2, &[ps_ptr, ps.len() as u64]),
                         (14, &[3]),
                         (1, &[vs_ptr, vs.len() as u64]),

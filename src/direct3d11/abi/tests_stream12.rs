@@ -21,7 +21,7 @@ pub(super) fn store(h: &mut Guest, records: &[(u32, &[u64])]) -> u64 {
     let mut bytes = Vec::new();
     for &(tag, fields) in records {
         bytes.extend(tag.to_le_bytes());
-        let stride = if matches!(tag, 0..=6 | 12 | 19 | 24 | 25) {
+        let stride = if matches!(tag, 0..=6 | 12 | 19 | 24 | 25 | 29) {
             width
         } else {
             4
@@ -57,6 +57,9 @@ fn malformed_streams_cannot_publish_a_pipeline_or_touch_nested_pointers() {
             store(&mut h, &[(6, &[0, 0]), (1, &[0, 0])]),
             store(&mut h, &[(1, &[1, 64]), (6, &[1, 64])]),
             store(&mut h, &[(6, &[1, 64]), (9, &[0]), (9, &[0])]),
+            store(&mut h, &[(6, &[1, 64]), (0, &[0]), (29, &[1, 64])]),
+            store(&mut h, &[(29, &[1, 64]), (6, &[1, 64]), (0, &[1])]),
+            store(&mut h, &[(29, &[1, 64]), (29, &[1, 64]), (6, &[1, 64])]),
             store(&mut h, &[(24, &[1, 64]), (1, &[1, 64])]),
             store(&mut h, &[(25, &[1, 64]), (6, &[1, 64])]),
             store(&mut h, &[(25, &[1, 64]), (5, &[1, 64])]),
@@ -164,6 +167,18 @@ fn mesh_stream_records_dispatch_through_both_native_guest_frames() {
         assert_eq!(&h.memory[192..260], expected.as_slice());
         ready(p.invoke(&mut h, &mut Backend, retrieved, 2, &[])).unwrap();
         let root = create!(16, &[0, code, size, root_iid, out]);
+        // Feed that standalone container straight back to a mesh stream.
+        let serialized = store(
+            &mut h,
+            &[
+                (29, &[code, size]),
+                (25, &[mesh, MESH.len() as u64]),
+                (2, &[pixel, PIXEL.len() as u64]),
+                (15, &[28, 0, 0, 0, 0, 0, 0, 0, 1]),
+            ],
+        );
+        let pipeline = create!(47, &[serialized, pso_iid, out]);
+        h.memory[192..260].fill(0xcc);
         let allocator = create!(9, &[0, allocator_iid, out]);
         let list = create!(12, &[0, 0, allocator, pipeline, list_iid, out]);
         ready(p.invoke(&mut h, &mut Backend, list, 30, &[root])).unwrap();

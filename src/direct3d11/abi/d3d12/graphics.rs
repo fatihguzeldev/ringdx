@@ -107,7 +107,7 @@ impl Process {
         device.check_live()?;
         let width = memory::pointer_bytes(h);
         let raw = memory::read_vec(h, a[0], Layout::new(width).len)?;
-        self.graphics_descriptor12(h, device, a, &raw)
+        self.graphics_descriptor12(h, device, a, &raw, None)
     }
 
     pub(super) fn graphics_descriptor12(
@@ -116,6 +116,7 @@ impl Process {
         device: api::Device,
         a: Arguments<'_>,
         raw: &[u8],
+        serialized: Option<&[u8]>,
     ) -> Result<u64> {
         let width = memory::pointer_bytes(h);
         let fields = Layout::new(width);
@@ -146,11 +147,7 @@ impl Process {
         let gs = optional(9)?;
         let hs = optional(7)?;
         let ds = optional(5)?;
-        let root = if field(0) == 0 {
-            api::root::Signature::parse(&device, &vs)?
-        } else {
-            self.root12(h, &device, field(0))?
-        };
+        let root = self.pipeline_root12(h, &device, field(0), serialized, &vs)?;
         let pipeline = super::super::shaders::with_stream_output(
             h,
             field(11),

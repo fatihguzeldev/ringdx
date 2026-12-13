@@ -2,12 +2,12 @@ use super::{
     Renderer, Result,
     predication::Arguments,
     readback::MapTransfer,
-    tiled::{TileGuard, TileGuards},
+    tiled::{TileGuard, TileGuards, transfer},
 };
 use crate::graphics::{
     BlitCompletion, RenderError,
     modern::{BufferMemory, Predicate, WeakBufferMemory},
-    tiled::{TILE_BYTES, TileAccesses, TileBufferCopy},
+    tiled::{TILE_BYTES, TileBufferCopy},
 };
 use std::collections::HashMap;
 use wgpu::util::DeviceExt;
@@ -519,40 +519,9 @@ impl Renderer {
             let from = source_start + copied;
             let to = destination_start + copied;
             let mut bytes = size - copied;
-            let accesses = |memory: &BufferMemory, offset: u32, bytes: &mut u32| {
-                if let Some(tiles) = memory.tiled_resource() {
-                    let in_tile = offset % TILE_BYTES;
-                    *bytes = (*bytes).min(TILE_BYTES - in_tile);
-                    (tiles.accesses(offset / TILE_BYTES), in_tile)
-                } else {
-                    (TileAccesses::Single(Some(memory.clone())), offset)
-                }
-            };
-            let (input, source_offset) = accesses(source, from, &mut bytes);
-            let (output, destination_offset) = accesses(destination, to, &mut bytes);
-            for destination in output {
-                let Some(memory) = destination.memory else {
-                    continue;
-                };
-                copies
-                    .try_reserve(input.len())
-                    .map_err(|_| RenderError::OutOfMemory)?;
-                for source in input.iter() {
-                    copies.push(TileBufferCopy {
-                        source: source.memory.cloned().unwrap_or_else(|| zero.clone()),
-                        destination: memory.clone(),
-                        source_offset,
-                        destination_offset,
-                        size: bytes,
-                        predicates: source
-                            .predicates
-                            .iter()
-                            .chain(&destination.predicates)
-                            .cloned()
-                            .collect(),
-                    });
-                }
-            }
+            let input = transfer::buffer_stripe(source, from, &mut bytes);
+            let output = transfer::buffer_stripe(destination, to, &mut bytes);
+            transfer::append(&mut copies, &zero, input, output, bytes)?;
             copied += bytes;
         }
         Ok(copies)

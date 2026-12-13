@@ -647,9 +647,11 @@ impl Renderer {
             .offset
             .checked_add(size)
             .is_none_or(|n| n > memory.size())
-            || memory.tiled_resource().is_some()
         {
             return Err(RenderError::InvalidCall);
+        }
+        if memory.tiled_resource().is_some() || image.tiled_resource().is_some() {
+            return self.transfer_reserved(memory, image, layout, size);
         }
         let Rect {
             left,

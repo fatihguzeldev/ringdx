@@ -1,4 +1,5 @@
 pub(super) mod directory;
+pub(super) mod transfer;
 
 use super::{Renderer, Resident, Result};
 use crate::graphics::{
@@ -378,31 +379,13 @@ impl Renderer {
                             accesses: output,
                             offset: to,
                         },
-                    ) => {
-                        for destination in output {
-                            let Some(memory) = destination.memory else {
-                                continue;
-                            };
-                            tile_copies
-                                .try_reserve(accesses.len())
-                                .map_err(|_| RenderError::OutOfMemory)?;
-                            for source in accesses.iter() {
-                                tile_copies.push(TileBufferCopy {
-                                    source: source.memory.cloned().unwrap_or_else(|| zero.clone()),
-                                    source_offset: offset,
-                                    destination: memory.clone(),
-                                    destination_offset: to,
-                                    size: copy_bytes,
-                                    predicates: source
-                                        .predicates
-                                        .iter()
-                                        .chain(&destination.predicates)
-                                        .cloned()
-                                        .collect(),
-                                });
-                            }
-                        }
-                    }
+                    ) => transfer::append(
+                        &mut tile_copies,
+                        &zero,
+                        (accesses, offset),
+                        (output, to),
+                        copy_bytes,
+                    )?,
                     (Row::Page { accesses, offset }, Row::Texture { texture, origin }) => {
                         let texture_extent = physical_row_extent(&texture, elements);
                         for access in accesses {

@@ -27,8 +27,19 @@ impl Masks {
     }
 }
 
+impl Brush {
+    pub(super) fn validate_opacity_fill(&self, device: &Device, opacity: &Brush) -> Result<()> {
+        device.validate(self.device())?;
+        device.validate(opacity.device())?;
+        if !self.is_bitmap_brush() || self.image_properties().is_none_or(|p| p.extend != [0; 2]) {
+            return Err(Error::INCOMPATIBLE_BRUSH_TYPES);
+        }
+        Ok(())
+    }
+}
+
 impl RenderTarget {
-    fn paint_mask(&mut self, brush: &Brush, mask: Result<Rc<Mask>>) {
+    fn paint_mask(&mut self, brush: &Brush, mask: Result<Rc<Mask>>, opacity: Option<&Brush>) {
         let mask = match mask {
             Ok(m) => m,
             Err(e) => return self.fail(e),
@@ -36,16 +47,23 @@ impl RenderTarget {
         if mask.coverage.is_empty() {
             return;
         }
-        let ink = match brush.ink_in(self.device(), self.transform()) {
-            Ok(i) => i,
-            Err(e) => return self.fail(e),
-        };
         let image = match self.masks.upload(&mask) {
             Ok(i) => i,
             Err(e) => return self.fail(e),
         };
+        let bounds = mask.bounds.map(|v| v as f32);
+        if brush.image_properties().is_some() {
+            if let Err(error) = self.fill_masked_image(bounds, image, brush, opacity) {
+                self.fail(error);
+            }
+            return;
+        }
+        let ink = match brush.ink_in(self.device(), self.transform()) {
+            Ok(i) => i,
+            Err(e) => return self.fail(e),
+        };
         let coords = [0., 0., image.width() as f32, image.height() as f32];
-        self.emit_mask(mask.bounds.map(|v| v as f32), image, coords, &ink);
+        self.emit_mask(bounds, image, coords, &ink);
     }
     fn device_clip(&self) -> [i32; 4] {
         let [l, t, r, b] = self.clip;
@@ -63,25 +81,34 @@ impl RenderTarget {
             self.device_clip(),
             self.state.antialias == Antialias::Aliased,
         );
-        self.paint_mask(brush, mask);
+        self.paint_mask(brush, mask, None);
     }
     fn geometry(
         &mut self,
         g: &Geometry,
         brush: &Brush,
         stroke: Option<(f32, Option<&StrokeStyle>)>,
+        opacity: Option<&Brush>,
     ) {
-        if self.capture(|| match stroke {
-            Some((width, style)) => {
+        if self.capture(|| match (stroke, opacity) {
+            (Some((width, style)), _) => {
                 Command::Stroke(g.clone(), brush.clone(), width, style.cloned())
             }
-            None => Command::Geometry(g.clone(), brush.clone()),
+            (None, Some(alpha)) => {
+                Command::OpacityGeometry(g.clone(), brush.clone(), alpha.clone())
+            }
+            (None, None) => Command::Geometry(g.clone(), brush.clone()),
         }) || !self.active()
         {
             return;
         }
         if !g.factory().same_object(self.device().factory()) {
             return self.fail(Error::WRONG_FACTORY);
+        }
+        if let Some(alpha) = opacity
+            && let Err(error) = brush.validate_opacity_fill(self.device(), alpha)
+        {
+            return self.fail(error);
         }
         let mask = g.mask_with_dpi(
             self.state.transform,
@@ -90,10 +117,13 @@ impl RenderTarget {
             stroke,
             self.state.antialias == Antialias::Aliased,
         );
-        self.paint_mask(brush, mask);
+        self.paint_mask(brush, mask, opacity);
     }
     pub fn fill_geometry(&mut self, g: &Geometry, brush: &Brush) {
-        self.geometry(g, brush, None);
+        self.geometry(g, brush, None, None);
+    }
+    pub fn fill_geometry_with_opacity(&mut self, g: &Geometry, brush: &Brush, opacity: &Brush) {
+        self.geometry(g, brush, None, Some(opacity));
     }
     pub fn draw_geometry(
         &mut self,
@@ -102,7 +132,7 @@ impl RenderTarget {
         width: f32,
         style: Option<&StrokeStyle>,
     ) {
-        self.geometry(g, brush, Some((width, style)));
+        self.geometry(g, brush, Some((width, style)), None);
     }
     pub fn draw_line(
         &mut self,

@@ -21,6 +21,7 @@ pub enum Command {
     Clear(Color),
     Fill(Rect, Point, Brush),
     Geometry(geometry::Geometry, Brush),
+    OpacityGeometry(geometry::Geometry, Brush, Brush),
     Stroke(
         geometry::Geometry,
         Brush,
@@ -45,6 +46,11 @@ impl Command {
             | Self::Glyphs(_, _, brush) => {
                 device.validate(brush.device())?;
                 *brush = brush.snapshot();
+            }
+            Self::OpacityGeometry(_, brush, opacity) => {
+                brush.validate_opacity_fill(device, opacity)?;
+                *brush = brush.snapshot();
+                *opacity = opacity.snapshot();
             }
             Self::PushLayerWith(params, ..) => {
                 if let Some(brush) = &mut params.opacity_brush {
@@ -132,7 +138,7 @@ impl CommandList {
             .try_reserve(1)
             .map_err(|_| Error::OUT_OF_MEMORY)?;
         match &command {
-            Command::Geometry(g, _) | Command::Stroke(g, ..)
+            Command::Geometry(g, _) | Command::OpacityGeometry(g, ..) | Command::Stroke(g, ..)
                 if !g.factory().same_object(self.device.factory()) =>
             {
                 return Err(Error::WRONG_FACTORY);
@@ -365,6 +371,9 @@ impl RenderTarget {
                 Command::Clear(color) => self.clear(*color),
                 Command::Fill(r, radii, b) => self.fill_rounded_rectangle(*r, *radii, b),
                 Command::Geometry(g, b) => self.fill_geometry(g, b),
+                Command::OpacityGeometry(g, b, opacity) => {
+                    self.fill_geometry_with_opacity(g, b, opacity)
+                }
                 Command::Stroke(g, b, width, style) => {
                     self.draw_geometry(g, b, *width, style.as_ref())
                 }

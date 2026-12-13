@@ -717,8 +717,14 @@ impl Process {
                 f(2),
                 self.stroke_style(host, a[3])?.as_ref(),
             ),
-            23 if a[2] == 0 => {
-                ctx.fill_geometry(&self.geometry(host, a[0])?, &self.brush(host, a[1])?)
+            23 => {
+                let geometry = self.geometry(host, a[0])?;
+                let brush = self.brush(host, a[1])?;
+                if a[2] == 0 {
+                    ctx.fill_geometry(&geometry, &brush);
+                } else {
+                    ctx.fill_geometry_with_opacity(&geometry, &brush, &self.brush(host, a[2])?);
+                }
             }
             26 | 85 => {
                 if slot == 85 && a[5] != 0 {

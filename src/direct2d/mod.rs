@@ -18,6 +18,7 @@ impl Error {
     pub const WRONG_FACTORY: Self = Self(0x88990012);
     pub const LAYER_ALREADY_IN_USE: Self = Self(0x88990013);
     pub const WRONG_RESOURCE_DOMAIN: Self = Self(0x88990015);
+    pub const INCOMPATIBLE_BRUSH_TYPES: Self = Self(0x88990018);
     pub const PUSH_POP_UNBALANCED: Self = Self(0x88990016);
     pub const UNSUPPORTED_PIXEL_FORMAT: Self = Self(0x88982f80);
     pub const BITMAP_CANNOT_DRAW: Self = Self(0x88990021);

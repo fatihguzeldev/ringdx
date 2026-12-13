@@ -115,22 +115,63 @@ impl RenderTarget {
     ) {
         if !self.capture(|| Command::PushLayerWith(params.clone(), layer.cloned(), options))
             && self.active()
-            && let Err(e) = self.begin_layer(params, layer, options)
+            && let Err(e) = self.begin_layer(params, layer, options, None)
         {
             self.fail(e);
         }
     }
+    // The mask is already rasterized in device pixels. Keep the brush in
+    // world space and apply the primitive blend only at the masked composite.
+    pub(in super::super) fn fill_masked_image(
+        &mut self,
+        bounds: Rect,
+        mask: Image,
+        brush: &Brush,
+        opacity: Option<&Brush>,
+    ) -> Result<()> {
+        let world = self.transform();
+        let Some(inverse) = world.inverse() else {
+            return Ok(());
+        };
+        let rect = inverse.bounds(bounds);
+        let Some(ink) = self.image_ink(rect, brush)? else {
+            return Ok(());
+        };
+        self.begin_layer(
+            &LayerParameters {
+                bounds: rect,
+                opacity: 1.,
+                geometry: None,
+                mask_transform: Matrix::IDENTITY,
+                mask_antialias: self.state.antialias,
+                opacity_brush: opacity.cloned(),
+            },
+            None,
+            LayerOptions::default(),
+            Some((bounds, mask)),
+        )?;
+        // The outer clip, including fractional edges, belongs to the final
+        // masked composite. Paint the complete integer-sized scratch region.
+        self.clip = bounds;
+        self.emit(rect, [0.; 2], world, ink, PrimitiveBlend::SourceOver);
+        self.pop_layer();
+        Ok(())
+    }
+
     fn begin_layer(
         &mut self,
         params: &LayerParameters,
         layer: Option<&Layer>,
         options: LayerOptions,
+        coverage: Option<(Rect, Image)>,
     ) -> Result<()> {
         let lease = params.acquire(self.device(), layer)?;
         let mut opacity = params.opacity.clamp(0., 1.);
         let world = self.transform();
-        let mut clip = intersection(self.clip, world.bounds(params.bounds));
-        let mut mask = None;
+        let (mut clip, mut mask) = match coverage {
+            Some((bounds, mask)) => (intersection(self.clip, bounds), Some(mask)),
+            None => (intersection(self.clip, world.bounds(params.bounds)), None),
+        };
         if !empty(clip)
             && let Some(g) = &params.geometry
         {

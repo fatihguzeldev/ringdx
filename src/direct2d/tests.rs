@@ -596,3 +596,65 @@ fn captured_units_and_text_params_do_not_change_target_dpi_or_leak_into_replay()
     assert_eq!(target.state().units, UnitMode::Dips);
     assert!(target.state().text_params.is_none());
 }
+
+#[test]
+fn geometry_opacity_freezes_both_brushes_and_blends_the_device_mask_only_once() {
+    let (mut gpu, d, mut t) = setup();
+    let original = t.target().unwrap();
+    let bitmap = d
+        .create_bitmap(
+            [8, 8],
+            PixelFormat::Argb8888,
+            AlphaMode::Premultiplied,
+            [96.; 2],
+            None,
+        )
+        .unwrap();
+    let fill = d.create_bitmap_brush(Some(&bitmap), [0; 2], 1).unwrap();
+    let alpha = d.create_solid_color_brush([0., 0., 0., 0.5]);
+    let rect = d
+        .factory()
+        .create_rectangle_geometry([1., 2., 7., 8.])
+        .unwrap();
+    let list = Rc::new(d.create_command_list());
+    t.set_command_target(&list).unwrap();
+    t.begin_draw();
+    t.set_transform(Matrix::translation([3., 4.]));
+    fill.set_opacity(0.25);
+    alpha.set_opacity(0.5);
+    t.fill_geometry_with_opacity(&rect, &fill, &alpha);
+    t.end_draw(&mut gpu).unwrap();
+    t.set_target(Some(&original));
+    list.close().unwrap();
+    alpha.set_opacity(1.);
+    fill.set_image(None).unwrap();
+    t.set_transform(Matrix::IDENTITY);
+    t.begin_draw();
+    t.push_axis_aligned_clip([4.25, 6., 10., 12.], Antialias::PerPrimitive);
+    t.draw_command_list(&list);
+    t.pop_axis_aligned_clip();
+    t.end_draw(&mut gpu).unwrap();
+    let frame = gpu.frames.last().unwrap();
+    let mask = frame.spans.last().unwrap().mask.as_ref().unwrap();
+    assert_eq!([mask.width(), mask.height()], [6, 6]);
+    assert_eq!(frame.quads.len(), 3);
+    assert_eq!(frame.quads[1].color, [0.25; 4]);
+    assert_eq!(frame.quads[2].color, [0.25; 4]);
+    assert_eq!(frame.quads[1].clip, [0., 0., 6., 6.]);
+    assert_eq!(frame.quads[2].bounds, [4.25, 6., 10., 12.]);
+    for bad in [
+        alpha.clone(),
+        d.create_bitmap_brush(Some(&bitmap), [0, 1], 0).unwrap(),
+    ] {
+        t.begin_draw();
+        t.set_tags([4, 7]);
+        t.fill_geometry_with_opacity(&rect, &bad, &alpha);
+        assert_eq!(
+            t.end_draw(&mut gpu),
+            Err(DrawError {
+                error: Error::INCOMPATIBLE_BRUSH_TYPES,
+                tags: [4, 7]
+            })
+        );
+    }
+}

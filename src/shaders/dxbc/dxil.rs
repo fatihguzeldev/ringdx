@@ -242,9 +242,11 @@ mod tests {
     #[test]
     fn lane_dependent_wave_loop_validates_with_group_wide_exit() {
         use crate::shaders::dxbc::{ComputeShader, registers};
-        let (tokens, _) = registers(fixture!("wave_loop.cs")).unwrap();
-        let shader = ComputeShader::parse(&tokens).unwrap();
-        validate(shader.source());
+        for bytes in [fixture!("wave_loop.cs"), fixture!("wave_exit.cs")] {
+            let (tokens, _) = registers(bytes).unwrap();
+            let shader = ComputeShader::parse(&tokens).unwrap();
+            validate(shader.source());
+        }
     }
 
     #[test]

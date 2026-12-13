@@ -212,6 +212,7 @@ const DXIL_COMPUTE: &[&[u8]] = &[
     include_bytes!("../support/dxil/masked.cs.dxil"),
     include_bytes!("../support/dxil/nested.cs.dxil"),
     include_bytes!("../support/dxil/wave_loop.cs.dxil"),
+    include_bytes!("../support/dxil/wave_exit.cs.dxil"),
 ];
 const DXIL_TEXTURE_OFFSET: u32 = (DXIL_COMPUTE.len() as u32 * 32).next_multiple_of(256);
 const DXIL_RESULT_SIZE: u32 = DXIL_TEXTURE_OFFSET + 32;
@@ -379,6 +380,19 @@ async fn verify_dxil_control_flow(
         expected.push(cumulative);
         cumulative += input[1..8 - i].iter().sum::<u32>();
     }
+    // The first wave finishes after two iterations. The second exits
+    // lane by lane, then all its lanes contribute their final value.
+    let last: [u32; 8] = std::array::from_fn(|i| {
+        let step = i & 3;
+        input
+            .iter()
+            .enumerate()
+            .filter(|(j, _)| j & 3 >= step)
+            .map(|(_, &x)| x + step as u32)
+            .sum()
+    });
+    let total = last.iter().sum::<u32>();
+    expected.extend(last.map(|x| x + (total << 12)));
     let (scalars, texture) = bytes.split_at(DXIL_TEXTURE_OFFSET as usize);
     let typed = std::array::from_fn::<_, 8, _>(|i| input[i] + i as u32);
     if expected.len() != DXIL_COMPUTE.len() * 8

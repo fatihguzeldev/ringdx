@@ -745,7 +745,7 @@ impl ShaderTable {
                 srgb: t.format().is_srgb(),
                 components: range.components,
                 resource_min_lod: (range.min_lod - range.mip as f32).max(0.),
-                sample_pattern: Default::default(),
+                sample_pattern: t.sample_pattern(),
             };
             (Some(view), Some(Retained::Texture(planes)))
         } else {

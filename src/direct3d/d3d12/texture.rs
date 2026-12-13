@@ -25,6 +25,7 @@ enum Allocation<'a> {
 pub(super) struct Color {
     pub device: super::device::Owner,
     pub image: Image,
+    pub sample_pattern: crate::graphics::modern::SamplePattern,
     pub tracking: Tracking,
     pub(super) committed_heap_flags: u32,
     pub planes: Option<Rc<placement::Planes>>,
@@ -49,6 +50,7 @@ impl Device {
         Ok(Texture {
             storage: None,
             color: Rc::new(Color {
+                sample_pattern: Default::default(),
                 device: self.owner(),
                 image: buffer.image().clone(),
                 planes: None,
@@ -175,6 +177,7 @@ impl Device {
         Ok(Texture {
             storage: None,
             color: Rc::new(Color {
+                sample_pattern: Default::default(),
                 device: self.owner(),
                 image,
                 tracking,
@@ -210,6 +213,10 @@ impl Texture {
 
     pub fn flags(&self) -> u32 {
         self.color.tracking.texture_flags()
+    }
+
+    pub fn sample_pattern(&self) -> crate::graphics::modern::SamplePattern {
+        self.color.sample_pattern
     }
 
     pub fn sample_count(&self) -> u32 {

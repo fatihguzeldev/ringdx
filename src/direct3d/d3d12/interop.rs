@@ -31,6 +31,7 @@ impl Device {
         Ok(Texture {
             storage: None,
             color: Rc::new(Color {
+                sample_pattern: Default::default(),
                 device: self.owner(),
                 planes: None,
                 committed_heap_flags: 0,

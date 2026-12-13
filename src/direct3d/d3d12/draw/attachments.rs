@@ -91,6 +91,10 @@ impl Attachment {
         std::iter::once(&self.first).chain(self.layers.iter().flat_map(|layers| &layers.rest))
     }
 
+    pub(super) fn sample_pattern(&self) -> modern::SamplePattern {
+        self.first.sample_pattern()
+    }
+
     pub(super) fn layers(&self) -> Option<&[Image]> {
         self.layers.as_ref().map(|l| l.images.as_slice())
     }
@@ -155,6 +159,7 @@ impl CommandList {
                 let dims = (
                     t.extent(),
                     t.sample_count(),
+                    t.sample_pattern(),
                     view.layers().map_or(1, <[Image]>::len),
                 );
                 if t.flags() & required == 0

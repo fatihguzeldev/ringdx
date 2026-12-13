@@ -358,7 +358,8 @@ impl<'a> Graphics<'a> {
         if indirect.is_none() && (args.range.is_empty() || args.instances.is_empty()) {
             return Ok(());
         }
-        let image = self.targets.first().or(self.depth).map(Attachment::image);
+        let attachment = self.targets.first().or(self.depth);
+        let image = attachment.map(Attachment::image);
         let state = self.pipeline.ok_or(Error::INVALID_ARGUMENT)?;
         let capture = state.geometry.as_ref().and_then(|g| g.stream_output());
         // Native command lists start without viewports or scissors. The typed
@@ -442,7 +443,7 @@ impl<'a> Graphics<'a> {
                 self.depth.and_then(Attachment::layers),
             ),
             depth_read_only: self.depth.map(|d| d.read_only).unwrap_or_default(),
-            sample_pattern: Default::default(),
+            sample_pattern: attachment.map_or(Default::default(), Attachment::sample_pattern),
             pipeline: strip.map_or(&state.pipeline, |p| &p.raster),
             geometry: geometry.as_ref().map(|pipeline| modern::GeometryDraw {
                 pipeline,

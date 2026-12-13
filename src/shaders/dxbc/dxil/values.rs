@@ -22,7 +22,7 @@ pub(super) enum Value {
     Shared {
         slot: u32,
         address: Address,
-        float: bool,
+        element: u64,
     },
     Function {
         id: usize,
@@ -250,14 +250,14 @@ impl Values {
                     values.push(literals.declare(array, len, init, r.offset)?);
                 }
                 // Mutable external global, explicit type, address space 3.
-                (8, 7, &[ty, 14, 0, 0, 0..=3, 0]) => {
-                    let (element, words, address) = match arrays.get(&ty) {
+                (8, 7, &[ty, 14, 0, 0, align @ 0..=4, 0]) => {
+                    let (element, len, address) = match arrays.get(&ty) {
                         Some(&(element, len)) => (element, len, Address::Array),
                         None => (ty, 1, Address::Fixed(0)),
                     };
-                    let float = match types.get(usize::try_from(element).map_err(|_| bad())?) {
-                        Some((3, _)) => true,
-                        Some((7, 32)) => false,
+                    let words = match types.get(usize::try_from(element).map_err(|_| bad())?) {
+                        Some((3, _) | (7, 32)) if align <= 3 => len,
+                        Some((7, 64)) => len * 2,
                         _ => {
                             return Err(ShaderError::unsupported(
                                 r.offset,
@@ -269,7 +269,7 @@ impl Values {
                     values.push(Value::Shared {
                         slot: shared.len() as u32,
                         address,
-                        float,
+                        element,
                     });
                 }
                 (8, 8, [ty, _, external @ (0 | 1), ..]) => {
@@ -360,7 +360,7 @@ impl Values {
                     let Some(Value::Shared {
                         slot,
                         address: Address::Array,
-                        float,
+                        element,
                     }) = get(base)
                     else {
                         return Err(bad());
@@ -368,8 +368,9 @@ impl Values {
                     let Some(Value::Constant(index, false)) = get(index) else {
                         return Err(bad());
                     };
-                    let (element, len) = arrays.get(&array).copied().ok_or_else(bad)?;
-                    if ty.1 != element
+                    let (declared, len) = arrays.get(&array).copied().ok_or_else(bad)?;
+                    if declared != element
+                        || ty.1 != element
                         || lookup(ptr) != Some((8, array))
                         || lookup(zty) != Some((7, 32))
                         || lookup(ity) != Some((7, 32))
@@ -379,10 +380,15 @@ impl Values {
                     {
                         return Err(bad());
                     }
+                    let stride = if lookup(element) == Some((7, 64)) {
+                        8
+                    } else {
+                        4
+                    };
                     values.push(Value::Shared {
                         slot,
-                        address: Address::Fixed(index * 4),
-                        float,
+                        address: Address::Fixed(index * stride),
+                        element,
                     });
                 }
                 (11, _, _) => values.push(Value::Other),

@@ -61,19 +61,24 @@ impl Body {
             let Value::Shared {
                 slot,
                 address: Address::Array,
-                float,
+                element,
             } = get(base)?
             else {
                 return Err(bad());
             };
-            let (declared, len) = values.shared[slot as usize - 1];
+            let (declared, words) = values.shared[slot as usize - 1];
             if declared != ty || !matches!(get(zero)?, Value::Constant(0, false)) {
                 return Err(bad());
             }
+            let (len, shift) = if values.is_i64(element) {
+                (words / 2, 3)
+            } else {
+                (words, 2)
+            };
             let address = match get(i)? {
-                Value::Constant(n, false) if n < len => Address::Fixed(n * 4),
+                Value::Constant(n, false) if n < len => Address::Fixed(n << shift),
                 v @ Value::Scalar { float: false, .. } => {
-                    let byte = self.scalar(41, &[v, Value::Constant(2, false)], false)?;
+                    let byte = self.scalar(41, &[v, Value::Constant(shift, false)], false)?;
                     let Value::Scalar { index, .. } = byte else {
                         return Err(bad());
                     };
@@ -84,7 +89,7 @@ impl Body {
             return Ok(Some(Value::Shared {
                 slot,
                 address,
-                float,
+                element,
             }));
         }
         if let Value::Literal { id, address } = get(first)? {
@@ -131,7 +136,7 @@ impl Body {
         let Value::Shared {
             slot,
             address,
-            float,
+            element,
         } = get(first)?
         else {
             return Err(bad());
@@ -141,8 +146,28 @@ impl Body {
             Address::Fixed(n) => Value::Constant(n, false),
             Address::Temp(n) => Self::result(n, false),
         };
+        if values.is_i64(element) {
+            // Plain i64 accesses use adjacent words. A pair of word operations
+            // cannot implement an atomic update, so reject atomic records here.
+            let high = self.binary(0, [byte, Value::Constant(4, false)])?;
+            return match (r.code, r.args.as_slice()) {
+                (20, &[_, ty, 0..=4, 0]) if ty == element => {
+                    let lo = self.shared_load(slot, byte, false)?;
+                    let hi = self.shared_load(slot, high, false)?;
+                    self.wide([lo, hi]).map(Some)
+                }
+                (44, &[_, src, 0..=4, 0]) => {
+                    let [lo, hi] = get(src)?.halves(at)?;
+                    self.instruction(166, &[0x0011_f012, slot], &[byte, lo])?;
+                    self.instruction(166, &[0x0011_f012, slot], &[high, hi])?;
+                    Ok(None)
+                }
+                _ => Err(bad()),
+            };
+        }
+        let float = values.scalar_float(element, at)?;
         match (r.code, r.args.as_slice()) {
-            (20, &[_, ty, 0..=3, 0]) if values.scalar_float(ty, at)? == float => {
+            (20, &[_, ty, 0..=3, 0]) if ty == element => {
                 self.shared_load(slot, byte, float).map(Some)
             }
             (44, &[_, src, 0..=3, 0]) => {
@@ -217,5 +242,58 @@ impl Body {
         })?;
         self.buffer_masks.resize(dst as usize + 1, 0);
         Ok(Self::result(dst, float))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::shaders::dxbc::{
+        ComputeShader,
+        container::Parts,
+        dxil::{decode, lower},
+        registers,
+    };
+
+    const SHARED64: &[u8] = include_bytes!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/support/dxil/shared64.cs.dxil"
+    ));
+
+    #[test]
+    fn group_shared_i64_array_and_scalar_reserve_two_words_per_element() {
+        let (tokens, _) = registers(SHARED64).unwrap();
+        let shader = ComputeShader::parse(&tokens).unwrap();
+        assert_eq!(shader.workgroup_storage_bytes(), 9 * 8);
+        let module = naga::front::wgsl::parse_str(shader.source()).unwrap();
+        naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::all(),
+        )
+        .validate(&module)
+        .unwrap();
+    }
+
+    #[test]
+    fn group_shared_i64_rejects_narrow_load_and_overaligned_store() {
+        let parts = Parts::parse(SHARED64).unwrap();
+        let chunk = parts.program.unwrap().0;
+        for code in [20, 44] {
+            let (stage, mut records) = decode(chunk).unwrap();
+            let i32_ty = records
+                .iter()
+                .filter(|r| r.block == 17 && r.code != 1 && r.code != 19)
+                .position(|r| r.code == 7 && r.args == [32])
+                .unwrap();
+            let op = records
+                .iter_mut()
+                .find(|r| r.block == 12 && r.code == code)
+                .unwrap();
+            if code == 20 {
+                op.args[1] = i32_ty as u64;
+            } else {
+                op.args[2] = 5;
+            }
+            assert!(lower::program(&parts, stage, &records, chunk.offset).is_err());
+        }
     }
 }

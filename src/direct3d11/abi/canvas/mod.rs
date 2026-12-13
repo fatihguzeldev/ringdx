@@ -195,16 +195,16 @@ impl Canvas {
             Self::Sink(_) => I::D2dGeometrySink,
             Self::Drawing(_) => I::D2dFactory2,
             Self::Layers(_) => I::WriteColorGlyphRunEnumerator1,
-            Self::Writing(..) => I::WriteFactory6,
+            Self::Writing(..) => I::WriteFactory7,
             Self::Downloads(_) => I::WriteFontDownloadQueue,
             Self::Reference(_) => I::WriteFontFaceReference1,
             Self::FontResource(_) => I::WriteFontResource,
-            Self::Set(_) => I::WriteFontSet1,
+            Self::Set(_) => I::WriteFontSet2,
             Self::SetBuilder(_) => I::WriteFontSetBuilder2,
             Self::StringList(_) => I::WriteStringList,
             Self::Fallback(_) => I::WriteFontFallback1,
             Self::Builder(_) => I::WriteFontFallbackBuilder,
-            Self::Collection(_) => I::WriteFontCollection2,
+            Self::Collection(_) => I::WriteFontCollection3,
             Self::Family { .. } => I::WriteFontFamily2,
             Self::List { .. } => I::WriteFontList2,
             Self::Font { .. } => I::WriteFont3,
@@ -292,7 +292,7 @@ impl Process {
         memory::validate_output(host, out, memory::pointer_bytes(host))?;
         let requested = I::from_iid(&memory::read(host, iid)?);
         let primary = if writing {
-            I::WriteFactory6
+            I::WriteFactory7
         } else {
             I::D2dFactory2
         };
@@ -384,6 +384,12 @@ impl Process {
             },
             Canvas::Downloads(q) => q.call(host, id, slot, args),
             Canvas::Reference(face) => self.reference_call(host, face, slot, args),
+            Canvas::Collection(c) if slot == 13 => c
+                .generation()
+                .map_or(Ok(0), |g| g.event(|| host.dwrite_download_event())),
+            Canvas::Set(s) if slot == 26 => s
+                .generation()
+                .map_or(Ok(0), |g| g.event(|| host.dwrite_download_event())),
             Canvas::Set(_) | Canvas::SetBuilder(_) | Canvas::StringList(_) => {
                 self.set_call(host, value.as_ref(), slot, args)
             }
@@ -394,6 +400,7 @@ impl Process {
                 44 => self.canvas_output(host, args[0], Canvas::Memory(Rc::default())),
                 45 => self.http_loader(host, args),
                 46 | 47 => self.container_call(host, slot, args),
+                55 | 56 => self.create_set(host, factory, queue, slot - 5, args),
                 33..=37 | 48..=53 => self.create_set(host, factory, queue, slot, args),
                 39 => self.canvas_reference(host, args[0], queue),
                 3 | 38 => {

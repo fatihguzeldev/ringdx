@@ -1,6 +1,53 @@
 //! Factory identity and loader registrations are independent of font snapshots.
 use super::{Error, Font, FontCollection, FontFile, Result, TextAnalyzer};
-use std::{cell::RefCell, rc::Rc};
+use std::{
+    cell::{Cell, OnceCell, RefCell},
+    rc::Rc,
+};
+
+/// A manual-reset event allocated by the host. The host releases the handle
+/// when the last reference to its owning font snapshot or download is dropped.
+pub trait FontEvent {
+    fn handle(&self) -> u64;
+    fn signal(&self);
+}
+
+#[derive(Default)]
+pub(crate) struct Generation {
+    expired: Cell<bool>,
+    event: OnceCell<Rc<dyn FontEvent>>,
+}
+
+impl std::fmt::Debug for Generation {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Generation")
+            .field("expired", &self.expired.get())
+            .finish_non_exhaustive()
+    }
+}
+
+impl Generation {
+    pub(crate) fn event<E>(
+        &self,
+        create: impl FnOnce() -> std::result::Result<Rc<dyn FontEvent>, E>,
+    ) -> std::result::Result<u64, E> {
+        if let Some(event) = self.event.get() {
+            return Ok(event.handle());
+        }
+        let event = create()?;
+        if self.event.set(event.clone()).is_ok() && self.expired.get() {
+            event.signal();
+        }
+        Ok(self.event.get().unwrap().handle())
+    }
+    fn expire(&self) {
+        if !self.expired.replace(true)
+            && let Some(event) = self.event.get()
+        {
+            event.signal();
+        }
+    }
+}
 
 pub const FACTORY_IID: [u8; 16] = [
     0x5a, 0xee, 0x59, 0xb8, 0x38, 0xd8, 0x5b, 0x4b, 0xa2, 0xe8, 0x1a, 0xdc, 0x7d, 0x93, 0xdb, 0x48,
@@ -61,13 +108,26 @@ struct Domain {
 
 #[derive(Clone)]
 pub struct Factory(Rc<Domain>);
-#[derive(Default)]
 pub struct Factories {
     shared: Rc<Domain>,
 }
+impl Default for Factories {
+    fn default() -> Self {
+        let shared = Rc::new(Domain::default());
+        shared.system.borrow_mut().1 = Some(Rc::default());
+        Self { shared }
+    }
+}
 impl Factories {
-    pub fn refresh(&self, collection: FontCollection) {
-        self.shared.system.replace(collection);
+    pub fn refresh(&self, mut collection: FontCollection) {
+        if self.shared.system.borrow().same_object(&collection) {
+            return;
+        }
+        collection.1 = Some(Rc::default());
+        let old = self.shared.system.replace(collection);
+        if let Some(generation) = old.1 {
+            generation.expire();
+        }
     }
     pub fn create_factory(&self, kind: FactoryType, iid: &[u8; 16]) -> Result<Factory> {
         if *iid != FACTORY_IID && *iid != IUNKNOWN {

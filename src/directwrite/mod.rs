@@ -11,7 +11,8 @@ pub use collection::{
 };
 mod factory;
 pub use factory::{
-    CollectionLoader, FACTORY_IID, Factories, Factory, FactoryType, FileLoader, FontStream,
+    CollectionLoader, FACTORY_IID, Factories, Factory, FactoryType, FileLoader, FontEvent,
+    FontStream,
 };
 mod analysis;
 pub(crate) use analysis::bidi_levels;

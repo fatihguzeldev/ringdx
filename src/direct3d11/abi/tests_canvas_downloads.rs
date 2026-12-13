@@ -117,3 +117,46 @@ fn explicit_remote_file_transitions_through_stream_and_face_downloads() {
         assert!(!h.mapped);
     }
 }
+
+#[test]
+fn system_expiration_is_shared_across_views_and_signaled_once_per_replacement() {
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let (mut h, mut p, base) = writing(width);
+        let out = h.base + 32;
+        macro_rules! call {
+            ($o:expr,$s:expr,$a:expr) => {
+                ready(p.invoke(&mut h, &mut Backend, $o, $s, $a))
+            };
+        }
+        macro_rules! object {
+            ($o:expr,$s:expr,$a:expr) => {{
+                call!($o, $s, $a).unwrap();
+                memory::pointer(&h, out).unwrap()
+            }};
+        }
+        let iid = h.store(96, &Interface::WriteFactory7.iid());
+        let f = object!(base, 0, &[iid, out]);
+        let set = object!(f, 55, &[0, out]);
+        let collection = object!(f, 56, &[0, 0, out]);
+        let custom = object!(f, 52, &[set, 0, out]);
+        let subset = object!(set, 14, &[out]);
+        assert_eq!(call!(custom, 13, &[]), Ok(0));
+        assert_eq!(call!(subset, 26, &[]), Ok(0));
+        assert_eq!(call!(set, 26, &[]), Ok(17));
+        assert_eq!(call!(collection, 13, &[]), Ok(17));
+        assert_eq!(h.remote.signals.get(), 0);
+        let next = dw::FontCollection::default();
+        p.refresh_system_fonts(next.clone());
+        assert_eq!(h.remote.signals.get(), 1);
+        assert_eq!(call!(set, 3, &[]), Ok(1));
+        let empty = object!(f, 55, &[0, out]);
+        assert_eq!(call!(empty, 3, &[]), Ok(0));
+        p.refresh_system_fonts(next);
+        p.refresh_system_fonts(Default::default());
+        assert_eq!(h.remote.signals.get(), 1);
+        assert_eq!(call!(empty, 26, &[]), Ok(17));
+        assert_eq!(h.remote.signals.get(), 2);
+        assert_eq!(call!(empty, 26, &[]), Ok(17));
+        assert_eq!(h.remote.signals.get(), 2);
+    }
+}

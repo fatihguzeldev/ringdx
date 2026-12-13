@@ -193,7 +193,10 @@ struct Snapshot {
 }
 
 #[derive(Clone, Debug, Default)]
-pub struct FontCollection(Rc<Snapshot>);
+pub struct FontCollection(
+    Rc<Snapshot>,
+    pub(super) Option<Rc<super::factory::Generation>>,
+);
 impl FontCollection {
     pub fn new(records: Vec<Font>) -> Result<Self> {
         Self::build(records, FamilyModel::WeightStretchStyle)
@@ -249,10 +252,11 @@ impl FontCollection {
         for list in s.fallback.values_mut() {
             list.sort_by_key(|&(rank, _)| rank);
         }
-        Ok(Self(Rc::new(s)))
+        Ok(Self(Rc::new(s), None))
     }
     pub fn font_set(&self) -> super::FontSet {
-        self.0
+        let mut set = self
+            .0
             .set
             .get_or_init(|| {
                 super::FontSet::from_fonts(
@@ -262,7 +266,9 @@ impl FontCollection {
                         .map(|&(i, j)| self.0.families[i].fonts[j].clone()),
                 )
             })
-            .clone()
+            .clone();
+        set.1 = self.1.clone();
+        set
     }
     pub fn model(&self) -> FamilyModel {
         self.0.model
@@ -271,10 +277,13 @@ impl FontCollection {
         if model == self.model() {
             return Ok(self.clone());
         }
-        self.0
+        let mut collection = self
+            .0
             .alternate
             .get_or_init(|| self.font_set().collection_model(model))
-            .clone()
+            .clone()?;
+        collection.1 = self.1.clone();
+        Ok(collection)
     }
     pub fn family_set(&self, index: usize) -> Result<super::FontSet> {
         let family = self.0.families.get(index).ok_or(Error::INVALID_ARGUMENT)?;
@@ -288,6 +297,9 @@ impl FontCollection {
         let collection = Self::build(records, model)?;
         let _ = collection.0.set.set(set);
         Ok(collection)
+    }
+    pub(crate) fn generation(&self) -> Option<&super::factory::Generation> {
+        self.1.as_deref()
     }
     pub(crate) fn weak_native(&self) -> std::rc::Weak<dyn std::any::Any> {
         Rc::downgrade(&self.0) as std::rc::Weak<dyn std::any::Any>

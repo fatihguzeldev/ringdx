@@ -161,11 +161,7 @@ pub trait DwriteObject {
     }
 }
 
-/// A manual-reset event owned by a DirectWrite asynchronous result.
-pub trait DwriteEvent {
-    fn handle(&self) -> u64;
-    fn signal(&self);
-}
+pub use crate::directwrite::FontEvent as DwriteEvent;
 
 pub trait Host {
     /// Resolve an explicit URL under the host's origin and header policy.

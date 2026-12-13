@@ -188,17 +188,23 @@ struct Set {
 }
 
 #[derive(Clone, Debug)]
-pub struct FontSet(Rc<Set>);
+pub struct FontSet(Rc<Set>, pub(super) Option<Rc<super::factory::Generation>>);
 impl FontSet {
     pub(super) fn from_fonts(fonts: impl Iterator<Item = Font>) -> Self {
         Self::new(fonts.map(|f| Rc::new(Row::new(f))).collect())
     }
     fn new(rows: Vec<Rc<Row>>) -> Self {
-        Self(Rc::new(Set {
-            rows,
-            faces: Default::default(),
-            indexes: Default::default(),
-        }))
+        Self(
+            Rc::new(Set {
+                rows,
+                faces: Default::default(),
+                indexes: Default::default(),
+            }),
+            None,
+        )
+    }
+    pub(crate) fn generation(&self) -> Option<&super::factory::Generation> {
+        self.1.as_deref()
     }
     pub(crate) fn weak_native(&self) -> std::rc::Weak<dyn std::any::Any> {
         Rc::downgrade(&self.0) as std::rc::Weak<dyn std::any::Any>
@@ -351,7 +357,7 @@ impl FontSet {
             }
             records.push(font);
         }
-        FontCollection::from_set(self.clone(), records, model)
+        FontCollection::from_set(Self(self.0.clone(), None), records, model)
     }
 }
 

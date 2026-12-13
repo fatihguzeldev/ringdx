@@ -46,7 +46,19 @@ fn description(obj: &Object) -> Result<[u8; 56]> {
             Object::Buffer(b) => (1, b.size(), 1, 0, 1, if b.allows_uav() { 4 } else { 0 }),
             Object::Texture(t) => {
                 let [w, h] = t.extent();
-                (t.layout().dimension, w, h, t.dxgi_format(), 0, t.flags())
+                let layout = if api::Reserved::Texture(t).layout().is_ok() {
+                    2
+                } else {
+                    0
+                };
+                (
+                    t.layout().dimension,
+                    w,
+                    h,
+                    t.dxgi_format(),
+                    layout,
+                    t.flags(),
+                )
             }
             _ => return Err(NO_INTERFACE),
         };
@@ -220,6 +232,9 @@ impl Process {
                 _ => 0,
             }),
             14 => {
+                if obj.tile_resource()?.layout().is_ok() {
+                    return Err(Error::INVALID_ARGUMENT);
+                }
                 let (kind, flags) = match obj {
                     Object::Buffer(b) => (b.heap_type(), b.heap_flags()),
                     Object::Texture(t) => (HeapType::Default, t.heap_flags()),

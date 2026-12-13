@@ -189,8 +189,13 @@ impl Process {
                 narrow(a[3])?,
                 narrow(a[4])?,
             ),
-            16 | 17 => {
-                if let Err(error) = self.copy12(h, list, slot, a) {
+            16..=18 => {
+                let result = if slot == 18 {
+                    self.copy_tiles12(h, list, a)
+                } else {
+                    self.copy12(h, list, slot, a)
+                };
+                if let Err(error) = result {
                     if error == super::super::POINTER {
                         return Err(error);
                     }

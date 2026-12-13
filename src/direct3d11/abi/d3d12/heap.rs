@@ -14,6 +14,13 @@ pub(in crate::direct3d11::abi) struct Heap {
 }
 
 impl Heap {
+    pub(super) fn tiles(&self) -> api::TileHeap<'_> {
+        match &self.backing {
+            Backing::Buffers(heap) => api::TileHeap::Buffers(heap),
+            Backing::Textures(heap) => api::TileHeap::Textures(heap),
+        }
+    }
+
     pub(super) fn description(&self, h: &mut impl Host, out: u64) -> Result<u64> {
         memory::bytes(h, out, &self.desc)?;
         Ok(out)

@@ -17,6 +17,7 @@ mod graphics;
 mod heap;
 mod pipeline;
 mod resource;
+mod tiled;
 use commands::Child;
 
 #[derive(Default)]
@@ -353,6 +354,7 @@ impl Process {
             27 => self.committed_resource(host, &d, args),
             28 => self.create_heap12(host, d, args),
             29 => self.placed_resource12(host, &d, args),
+            30 => self.create_reserved12(host, &d, args),
             31 => {
                 if args[1] != 0 || args[3] != 0 {
                     return Err(Error::UNSUPPORTED);
@@ -386,6 +388,7 @@ impl Process {
             }
             37 => d.removal_reason().map(|()| 0).map_err(Into::into),
             38 => resource::footprints(host, args),
+            42 => self.tiling12(host, &d, args),
             43 => {
                 memory::bytes(
                     host,
@@ -407,6 +410,11 @@ impl Process {
         args: Arguments<'_>,
     ) -> Result<u64> {
         match slot {
+            8 | 9 => {
+                self.tile_mappings12(host, &q, slot, args)?;
+                q.device().submit(renderer)?;
+                Ok(0)
+            }
             10 => self.execute_lists(host, renderer, &q, args),
             14 | 15 => {
                 let Object::Fence(f) = self.explicit_object(host, args[0], Interface::Fence12)?

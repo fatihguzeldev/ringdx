@@ -116,7 +116,7 @@ impl ShaderTable {
             if next.aspect != base.aspect
                 || texture.sample_count() != samples
                 || texture.sample_pattern() != first.sample_pattern()
-                || !base.format.shares_indexed_sampling(next.format)
+                || next.aspect != TextureAspect::Color && next.format != base.format
                 || ((mixed || variable_mips || next.format != base.format)
                     && (!declared.indexed || width.max(height).max(w).max(h) > atlas))
             {

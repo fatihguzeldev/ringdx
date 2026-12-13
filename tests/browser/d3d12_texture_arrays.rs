@@ -137,7 +137,7 @@ async fn verify_large_texture_srvs(renderer: &mut Renderer) -> Result<(), JsValu
     let state = |u, red: f32| [0, u, 3, 3, 0, 1, 1, red.to_bits(), 0, 0, 0, 0, 0];
     h.host.words(672, &state(1, 0.));
     call!(dev, 22, &[672, sampler_cpu]);
-    // The selected border must be clamped for the UNORM texture.
+    // HDR border values must survive for the float view at index 127.
     h.host.words(672, &state(4, 1.5));
     call!(dev, 22, &[672, sampler_cpu + stride * 15]);
     h.host.words(352, &[2, 1, 0, 0]);
@@ -157,8 +157,12 @@ async fn verify_large_texture_srvs(renderer: &mut Renderer) -> Result<(), JsValu
             h.host.words(448, &[61]); // R8 UNORM
         } else if i == 1 {
             h.host.words(448, &[28]);
+        } else if i == 127 {
+            h.host.words(448, &[10]); // RGBA16 FLOAT
+            h.host.words(560, &[10]);
         } else if i == 128 {
             h.host.words(448, &[27]); // RGBA8 typeless
+            h.host.words(560, &[28]);
             h.host.words(640, &[28, 4, 0, 0, 0, 0]);
         } else if i == 129 {
             h.host.words(432, &[8, 0, 4, 0x20001]);
@@ -189,7 +193,7 @@ async fn verify_large_texture_srvs(renderer: &mut Renderer) -> Result<(), JsValu
         // RTVs snapshot at recording. The shader-visible table resolves
         // only at submission, including our write to its very last slot.
         call!(dev, 20, &[image, if i == 128 { 640 } else { 0 }, rtv]);
-        let red = (i + 1) as f32 / 255.;
+        let red = if i == 127 { 0.5 } else { (i + 1) as f32 / 255. };
         h.host.words(608, &[red, 0.75, 0.25, 1.].map(f32::to_bits));
         call!(list, 48, &[rtv, 608, 0, 0]);
         if i == 129 {
@@ -454,7 +458,7 @@ async fn verify_large_texture_srvs(renderer: &mut Renderer) -> Result<(), JsValu
     call!(dev, 22, &[672, sampler_cpu + stride * 17]);
     h.host.words(716, &[1f32.to_bits(); 2]);
     call!(dev, 22, &[672, sampler_cpu + stride * 2046]);
-    let mut biased = state(4, 0.75);
+    let mut biased = state(4, 1.5);
     biased[4] = 0.25f32.to_bits();
     biased[8] = 0.5f32.to_bits();
     h.host.words(672, &biased);
@@ -502,6 +506,8 @@ async fn verify_large_texture_srvs(renderer: &mut Renderer) -> Result<(), JsValu
         let bits = u32::from_le_bytes(word.try_into().unwrap());
         let expected = if index == 9 {
             linear
+        } else if index == 127 {
+            0.5
         } else {
             red as f32 / 255.
         };
@@ -605,7 +611,8 @@ async fn verify_large_texture_srvs(renderer: &mut Renderer) -> Result<(), JsValu
     }
     // Indices 5–7 select the same texture using three sampler slots.
     // The null SRV on lane 3 ignores even a nonzero border color.
-    let expected = [0., 1., 191. / 255., 0., 220. / 255., linear, 0.75, linear];
+    // The same 1.5 border stays 1.5 on RGBA16F but clamps to 1 on sRGB.
+    let expected = [0., 1.5, 191. / 255., 0., 220. / 255., linear, 1., linear];
     for (lane, (word, red)) in h.bytes()[32..96]
         .chunks_exact(4)
         .zip(expected.into_iter().cycle())

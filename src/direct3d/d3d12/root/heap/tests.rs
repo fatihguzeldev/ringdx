@@ -1269,6 +1269,19 @@ fn indexed_texture_snapshots_share_repeated_layers_and_keep_nulls_zero() {
         Rc::new(Descriptor::texture_view(&rgba, false, signed).unwrap()),
     )
     .unwrap();
+    let mixed = ShaderTable::snapshot(&table).unwrap();
+    let planes = &mixed.textures[1].as_ref().unwrap().levels;
+    assert_eq!(planes[0].id(), planes[2].id());
+    assert_eq!(planes[2].format(), signed.format);
+    let unsigned = SampleRange {
+        format: PixelFormat::Typed(TypedFormat::Rgba8Uint),
+        ..srgb
+    };
+    heap.write(
+        128,
+        Rc::new(Descriptor::texture_view(&rgba, false, unsigned).unwrap()),
+    )
+    .unwrap();
     assert!(matches!(
         ShaderTable::snapshot(&table),
         Err(Error::UNSUPPORTED)

@@ -782,7 +782,7 @@ pub(super) fn validate(
         texture_counts[stage_index(binding.stage)] += u32::from(atlas.retains(binding.binding()));
         if let Some(view) = view(draw, binding.stage, binding.slot) {
             validate_view(binding, view, program.needs_filtering(binding), features)?;
-            if program.compares(binding) && comparison_bits(view).is_none() {
+            if program.compares(binding) && !supports_comparison(view) {
                 return Err(RenderError::Unsupported);
             }
             if view
@@ -826,6 +826,18 @@ fn valid_sampler(sampler: Option<SamplerBinding>, binding: SamplerUse) -> bool {
             && desc.lod_max.is_finite()
             && desc.lod_min <= desc.lod_max
     })
+}
+
+fn supports_comparison(view: &TextureView) -> bool {
+    // R16_UNORM and R32_FLOAT can share ordinary sampler settings with
+    // vector views, but comparison sampling requires scalar views throughout.
+    comparison_bits(view).is_some()
+        && (view.aspect != TextureAspect::Color
+            || view
+                .levels
+                .iter()
+                .take(view.depth_or_array_layers as usize)
+                .all(|image| image.format() == view.levels[0].format()))
 }
 
 fn comparison_bits(view: &TextureView) -> Option<u32> {
@@ -1642,7 +1654,7 @@ impl Renderer {
             }
             if let Some(view) = view(binding) {
                 validate_view(binding, view, program.needs_filtering(binding), feature)?;
-                if program.compares(binding) && comparison_bits(view).is_none() {
+                if program.compares(binding) && !supports_comparison(view) {
                     return Err(RenderError::Unsupported);
                 }
             }

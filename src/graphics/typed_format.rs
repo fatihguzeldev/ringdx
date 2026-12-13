@@ -368,28 +368,45 @@ impl TypedFormat {
         }
     }
 
+    /// Canonical sampler format and present channels. Only the channel
+    /// count may vary across a family, so border ranges and filtering agree.
+    pub(crate) const fn sampling_layout(self) -> (Self, u8) {
+        use TypedFormat::*;
+        match self {
+            R8Unorm => (Rgba8Unorm, 1),
+            Rg8Unorm => (Rgba8Unorm, 3),
+            R8Snorm => (Rgba8Snorm, 1),
+            Rg8Snorm => (Rgba8Snorm, 3),
+            R8Uint => (Rgba8Uint, 1),
+            Rg8Uint => (Rgba8Uint, 3),
+            R8Sint => (Rgba8Sint, 1),
+            Rg8Sint => (Rgba8Sint, 3),
+            R16Unorm => (Rgba16Unorm, 1),
+            Rg16Unorm => (Rgba16Unorm, 3),
+            R16Snorm => (Rgba16Snorm, 1),
+            Rg16Snorm => (Rgba16Snorm, 3),
+            R16Float => (Rgba16Float, 1),
+            Rg16Float => (Rgba16Float, 3),
+            R16Uint => (Rgba16Uint, 1),
+            Rg16Uint => (Rgba16Uint, 3),
+            R16Sint => (Rgba16Sint, 1),
+            Rg16Sint => (Rgba16Sint, 3),
+            R32Float => (Rgba32Float, 1),
+            Rg32Float => (Rgba32Float, 3),
+            Rgb32Float => (Rgba32Float, 7),
+            R32Uint => (Rgba32Uint, 1),
+            Rg32Uint => (Rgba32Uint, 3),
+            Rgb32Uint => (Rgba32Uint, 7),
+            R32Sint => (Rgba32Sint, 1),
+            Rg32Sint => (Rgba32Sint, 3),
+            Rgb32Sint => (Rgba32Sint, 7),
+            Rg11B10Float | Rgb9E5Float | Bgr565Unorm | Bgrx8Unorm => (self, 7),
+            _ => (self, 15),
+        }
+    }
+
     pub const fn lacks_alpha(self) -> bool {
-        !matches!(
-            self,
-            Self::Rgba32Float
-                | Self::Rgba32Uint
-                | Self::Rgba32Sint
-                | Self::Rgba16Float
-                | Self::Rgba16Unorm
-                | Self::Rgba16Uint
-                | Self::Rgba16Snorm
-                | Self::Rgba16Sint
-                | Self::Rgb10A2Unorm
-                | Self::Rgb10A2Uint
-                | Self::Rgb10A2XrBias
-                | Self::Bgra5551Unorm
-                | Self::Bgra4444Unorm
-                | Self::Rgba8Unorm
-                | Self::Bgra8Unorm
-                | Self::Rgba8Uint
-                | Self::Rgba8Snorm
-                | Self::Rgba8Sint
-        )
+        self.sampling_layout().1 & 8 == 0
     }
 }
 

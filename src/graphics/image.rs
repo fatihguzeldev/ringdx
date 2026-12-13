@@ -203,19 +203,29 @@ impl PixelFormat {
         })
     }
 
-    /// Indexed UNORM8 views supply missing channels through each selector.
-    /// Keep all four channels available in the shared sampler border and
-    /// load defaults, regardless of which view happens to be first.
+    /// Missing channels are supplied by the selector. Keep the entire
+    /// family's range available in shared sampler borders and load defaults.
+    pub(crate) fn indexed_sampling(self) -> (Self, u8) {
+        if let Self::Typed(format) = self {
+            let (family, channels) = format.sampling_layout();
+            (Self::Typed(family), channels)
+        } else if let Some(channels) = self.unorm8_channels() {
+            (Self::Abgr8888, channels)
+        } else {
+            (self, 0xf)
+        }
+    }
+
     pub(crate) fn sampling_format(self, indexed: bool) -> Self {
-        if indexed && self.unorm8_channels().is_some() {
-            Self::Abgr8888
+        if indexed {
+            self.indexed_sampling().0
         } else {
             self
         }
     }
 
     pub(crate) fn shares_indexed_sampling(self, other: Self) -> bool {
-        self.sampling_format(true) == other.sampling_format(true)
+        self == other || self.sampling_format(true) == other.sampling_format(true)
     }
 
     pub const fn is_bump(self) -> bool {
@@ -1107,6 +1117,46 @@ impl Image {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn indexed_typed_families_keep_signedness_width_and_normalization() {
+        use PixelFormat::Typed;
+        use TypedFormat::*;
+        let groups = [
+            [R8Sint, Rg8Sint, Rgba8Sint],
+            [R8Uint, Rg8Uint, Rgba8Uint],
+            [R8Snorm, Rg8Snorm, Rgba8Snorm],
+            [R8Unorm, Rg8Unorm, Rgba8Unorm],
+            [R16Sint, Rg16Sint, Rgba16Sint],
+            [R16Uint, Rg16Uint, Rgba16Uint],
+            [R16Snorm, Rg16Snorm, Rgba16Snorm],
+            [R16Unorm, Rg16Unorm, Rgba16Unorm],
+            [R16Float, Rg16Float, Rgba16Float],
+            [R32Sint, Rg32Sint, Rgba32Sint],
+            [R32Uint, Rg32Uint, Rgba32Uint],
+            [R32Float, Rg32Float, Rgba32Float],
+        ];
+        for [r, rg, rgba] in groups {
+            for (view, channels) in [(r, 1), (rg, 3), (rgba, 15)] {
+                assert_eq!(Typed(view).indexed_sampling(), (Typed(rgba), channels));
+                assert_eq!(Typed(view).sampling_format(false), Typed(view));
+                for [other, _, _] in groups {
+                    assert_eq!(
+                        Typed(view).shares_indexed_sampling(Typed(other)),
+                        other == r
+                    );
+                }
+            }
+        }
+        for (rgb, rgba) in [
+            (Rgb32Uint, Rgba32Uint),
+            (Rgb32Sint, Rgba32Sint),
+            (Rgb32Float, Rgba32Float),
+        ] {
+            assert_eq!(Typed(rgb).indexed_sampling(), (Typed(rgba), 7));
+        }
+    }
+
     #[test]
     fn a_renderer_that_missed_a_partial_upload_refreshes_the_whole_image() {
         let image = Image::gpu_color(8, 8).unwrap();

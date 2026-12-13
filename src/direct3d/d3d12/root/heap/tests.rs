@@ -21,7 +21,8 @@ impl Renderer for Gpu {
     ) -> crate::graphics::modern::TextureSupport {
         crate::graphics::modern::TextureSupport {
             texture_1d: format == PixelFormat::Abgr8888,
-            texture_2d: format.rgba8_target() || matches!(format, PixelFormat::Compressed(_)),
+            texture_2d: format.rgba8_target()
+                || matches!(format, PixelFormat::Compressed(_) | PixelFormat::Typed(_)),
             mip: format == PixelFormat::Abgr8888,
             sample_count_four: format == PixelFormat::Abgr8888,
             ..Default::default()
@@ -804,7 +805,7 @@ fn indexed_texture_shapes_preserve_sample_indices_faces_and_view_types() {
 }
 
 #[test]
-fn indexed_unorm_defaults_precede_descriptor_component_mapping() {
+fn indexed_defaults_precede_descriptor_component_mapping() {
     use super::super::{Pipeline, Program};
     use PixelFormat::*;
     let device = device(&Gpu::default());
@@ -835,36 +836,53 @@ fn indexed_unorm_defaults_precede_descriptor_component_mapping() {
         (Compressed(Bc5Unorm), rg),
         (Compressed(Bc7UnormSrgb), rgba),
     ];
-    let count = formats.len() as u32;
-    let heap = Heap::new(false, count, None).unwrap();
-    let images = formats.map(|(format, _)| {
-        device
-            .create_texture_2d([1, 1], format, 1, 0, ResourceState::COMMON)
+    use crate::graphics::TypedFormat as F;
+    let half = [
+        (Typed(F::R16Float), r),
+        (Typed(F::Rg16Float), rg),
+        (Typed(F::Rgba16Float), rgba),
+    ];
+    let float = [
+        (Typed(F::R32Float), r),
+        (Typed(F::Rg32Float), rg),
+        (Typed(F::Rgb32Float), [5, 0, 2, 1]),
+        (Typed(F::Rgba32Float), rgba),
+    ];
+    for formats in [&formats[..], &half, &float] {
+        let count = formats.len() as u32;
+        let heap = Heap::new(false, count, None).unwrap();
+        let images: Vec<_> = formats
+            .iter()
+            .map(|&(format, _)| {
+                device
+                    .create_texture_2d([1, 1], format, 1, 0, ResourceState::COMMON)
+                    .unwrap()
+            })
+            .collect();
+        for (slot, image) in images.iter().enumerate() {
+            let mut range = image.full_range();
+            // A, R, B, G includes every component in noncanonical order.
+            range.components = ComponentMapping::new(0x1283).unwrap();
+            heap.write(
+                slot as u32,
+                Rc::new(Descriptor::texture_view(image, false, range).unwrap()),
+            )
+            .unwrap();
+        }
+        heap.bind_texture_array(&table, 0, 0, count, TextureDimension::D2)
+            .unwrap();
+        let bound = ShaderTable::snapshot(&table).unwrap();
+        let data = bound.reads[0]
+            .as_ref()
             .unwrap()
-    });
-    for (slot, image) in images.iter().enumerate() {
-        let mut range = image.full_range();
-        // A, R, B, G includes every component in noncanonical order.
-        range.components = ComponentMapping::new(0x1283).unwrap();
-        heap.write(
-            slot as u32,
-            Rc::new(Descriptor::texture_view(image, false, range).unwrap()),
-        )
-        .unwrap();
-    }
-    heap.bind_texture_array(&table, 0, 0, count, TextureDimension::D2)
-        .unwrap();
-    let bound = ShaderTable::snapshot(&table).unwrap();
-    let data = bound.reads[0]
-        .as_ref()
-        .unwrap()
-        .buffer
-        .cpu_contents()
-        .unwrap();
-    assert_eq!(data.len(), formats.len() * 4);
-    for (word, (_, routes)) in data.chunks_exact(4).zip(formats) {
-        let mapping = (u32::from_le_bytes(word.try_into().unwrap()) >> 20) ^ 0x1688;
-        assert_eq!([0, 3, 6, 9].map(|shift| (mapping >> shift) & 7), routes);
+            .buffer
+            .cpu_contents()
+            .unwrap();
+        assert_eq!(data.len(), formats.len() * 4);
+        for (word, &(_, routes)) in data.chunks_exact(4).zip(formats) {
+            let mapping = (u32::from_le_bytes(word.try_into().unwrap()) >> 20) ^ 0x1688;
+            assert_eq!([0, 3, 6, 9].map(|shift| (mapping >> shift) & 7), routes);
+        }
     }
 }
 

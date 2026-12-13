@@ -7,10 +7,10 @@ use std::collections::HashMap;
 // Fold missing channels into the existing selector. Constants 4 and 5
 // mean 0 and 1, including on border taps and out-of-range loads.
 fn indexed_mapping(format: PixelFormat, mapping: ComponentMapping) -> u16 {
-    let channels = match format.unorm8_channels() {
-        None | Some(0xf) => return mapping.bits(),
-        Some(channels) => channels,
-    };
+    let (_, channels) = format.indexed_sampling();
+    if channels == 0xf {
+        return mapping.bits();
+    }
     let mut bits = mapping.bits();
     for shift in [0, 3, 6, 9] {
         let channel = (bits >> shift) & 7;

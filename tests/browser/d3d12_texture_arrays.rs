@@ -282,6 +282,12 @@ async fn verify_large_texture_srvs(renderer: &mut Renderer) -> Result<(), JsValu
         for (red, slots) in [(0.25f32, &[0u64, 128, 9][..]), (0.5, &[127, 2][..])] {
             let oversized = shape == 8 && red == 0.5;
             let compressed = shape == 6 && red == 0.25;
+            if shape == 2 {
+                // Single-channel R16F and dual-channel RG16F share one table.
+                let format = if red == 0.25 { 54 } else { 34 };
+                h.host.words(448, &[format]);
+                h.host.words(744, &[format]);
+            }
             if shape == 6 {
                 // Equal-size BC4 and BGRA8 cubes need independent decoding.
                 let format = if compressed { 80 } else { 87 };

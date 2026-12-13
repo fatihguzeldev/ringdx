@@ -230,13 +230,7 @@ impl Device {
         ))
     }
 
-    pub fn create_tiled_buffer(
-        &self,
-        desc: BufferDesc,
-        layout: Option<BufferLayout>,
-        indirect: bool,
-    ) -> Result<Buffer> {
-        self.dxgi_device().check_live()?;
+    fn validate_tiled_buffer(&self, desc: BufferDesc, indirect: bool) -> Result<()> {
         let supported =
             BufferBind::SHADER_RESOURCE | BufferBind::RENDER_TARGET | BufferBind::UNORDERED_ACCESS;
         if desc.usage != BufferUsage::Default
@@ -245,8 +239,18 @@ impl Device {
         {
             return Err(Error::INVALID_ARGUMENT);
         }
+        self.require_tiled_resources(1)
+    }
+
+    pub fn create_tiled_buffer(
+        &self,
+        desc: BufferDesc,
+        layout: Option<BufferLayout>,
+        indirect: bool,
+    ) -> Result<Buffer> {
+        self.dxgi_device().check_live()?;
+        self.validate_tiled_buffer(desc, indirect)?;
         let tiles = TileLayout::buffer(desc.byte_width).ok_or(Error::INVALID_ARGUMENT)?;
-        self.require_tiled_resources(1)?;
         self.create_buffer_allocation(
             desc,
             layout,
@@ -402,7 +406,11 @@ impl Device {
         memory: BufferMemory,
         lease: Rc<super::on12::Wrapped>,
     ) -> Result<Buffer> {
-        self.validate_buffer(desc, layout, indirect, None, None, false)?;
+        let tiled = memory.tiled_resource().is_some();
+        if tiled {
+            self.validate_tiled_buffer(desc, indirect)?;
+        }
+        self.validate_buffer(desc, layout, indirect, None, None, tiled)?;
         Ok(Buffer(
             self.clone(),
             Rc::new(BufferStorage {

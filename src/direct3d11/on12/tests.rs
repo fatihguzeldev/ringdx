@@ -10,11 +10,19 @@ struct Backend {
     loss: DeviceLoss,
     clears: Vec<u64>,
     submissions: u32,
+    tiles: u32,
+    marker: Option<BlitCompletion>,
 }
 
 impl Renderer for Backend {
     fn device_loss(&self) -> Option<DeviceLoss> {
         Some(self.loss.clone())
+    }
+    fn tiled_resources_tier(&self) -> u32 {
+        self.tiles
+    }
+    fn blit_completion(&mut self) -> std::result::Result<Option<BlitCompletion>, RenderError> {
+        Ok(self.marker.clone())
     }
     fn modern_texture_support(
         &self,
@@ -173,7 +181,7 @@ fn eviction_of_an_acquired_resource_blocks_access_until_resident() {
 }
 
 #[test]
-fn reserved_resources_cannot_bypass_mapping_leases_by_wrapping() {
+fn reserved_wrappers_still_require_tiled_resource_support() {
     let backend = Backend::default();
     let native = explicit(&backend);
     let wrapper = Device::bind_on12(&native, &backend, &[], 0).unwrap();
@@ -735,4 +743,108 @@ fn array_wrappers_transfer_all_planes_and_target_the_selected_native_image() {
             .unwrap();
         check(S::RENDER_TARGET);
     }
+}
+
+#[test]
+fn reserved_wrappers_pin_heap_mappings_through_gpu_retirement() {
+    use crate::graphics::tiled::{
+        TILE_BYTES as PAGE, TileCoordinate, TileRange, TileRangeKind, TileRegion,
+    };
+    use d3d12::{HeapType, Reserved, TextureHeap, TileHeap};
+    let mut backend = Backend {
+        tiles: 2,
+        ..Default::default()
+    };
+    let native = explicit(&backend);
+    let wrapper = Device::bind_on12(&native, &backend, &[], 0).unwrap();
+    let queue = &wrapper.direct_queues().unwrap()[0];
+    let context = wrapper.immediate_context();
+    let texture = native
+        .create_reserved_texture_2d([128, 128], PixelFormat::Abgr8888, 1, S::COMMON)
+        .unwrap();
+    let buffer = native
+        .create_reserved_buffer(PAGE, S::COMMON, false)
+        .unwrap();
+    let image_heap = TextureHeap::new(&native, PAGE.into(), PAGE.into(), 0x84).unwrap();
+    let buffer_heap = native.create_buffer_heap(HeapType::Default, PAGE).unwrap();
+    let set = |resource, heap: Option<TileHeap<'_>>| {
+        let kind = if heap.is_some() {
+            TileRangeKind::Sequential { first_tile: 0 }
+        } else {
+            TileRangeKind::Null
+        };
+        queue.update_tile_mappings(
+            resource,
+            &[(
+                TileCoordinate::default(),
+                TileRegion {
+                    tiles: 1,
+                    box_size: None,
+                },
+            )],
+            heap,
+            vec![TileRange { count: 1, kind }],
+        )
+    };
+    let image = Reserved::Texture(&texture);
+    let page = Reserved::Buffer(&buffer);
+    set(image, Some(TileHeap::Textures(&image_heap))).unwrap();
+    set(page, Some(TileHeap::Buffers(&buffer_heap))).unwrap();
+    native.submit(&mut backend).unwrap();
+    let b = wrapper
+        .create_wrapped_buffer(
+            &buffer,
+            ResourceFlags {
+                misc: TILED,
+                ..Default::default()
+            },
+            S::COPY_SOURCE,
+            S::COMMON,
+        )
+        .unwrap();
+    let t = wrapper
+        .create_wrapped_texture(&texture, Default::default(), S::RENDER_TARGET, S::COMMON)
+        .unwrap();
+    assert!(set(page, None).is_err());
+    assert!(set(image, None).is_err());
+    let rtv = wrapper.create_render_target_view(&t).unwrap();
+    set_resident(image_heap.residency(), false);
+    assert_eq!(
+        context.clear_render_target_view(&mut backend, &rtv, [1.; 4]),
+        Err(Error::INVALID_CALL)
+    );
+    set_resident(image_heap.residency(), true);
+    context
+        .clear_render_target_view(&mut backend, &rtv, [1.; 4])
+        .unwrap();
+    assert_eq!(backend.clears, [texture.interop_image().id()]);
+    assert!(!b.1.is_mapped());
+    assert!(
+        wrapper
+            .unwrap_underlying_resource(&t, queue)
+            .unwrap()
+            .same_object(&texture)
+    );
+    assert_eq!(
+        context.clear_render_target_view(&mut backend, &rtv, [1.; 4]),
+        Err(Error::INVALID_CALL)
+    );
+    wrapper.return_underlying_resource(&t, &[]).unwrap();
+    wrapper.release_wrapped_resources(None).unwrap();
+    assert!(set(image, None).is_err());
+    let marker = BlitCompletion::default();
+    backend.marker = Some(marker.clone());
+    context.flush(&mut backend).unwrap();
+    set(image, None).unwrap();
+    set(page, None).unwrap();
+    native.submit(&mut backend).unwrap();
+    // The original pages are no longer mapped. The outstanding D3D11
+    // submission must still prevent repurposing either heap.
+    let place_buffer = || native.create_placed_buffer(&buffer_heap, 0, 4, S::COMMON);
+    let place_texture =
+        || image_heap.place_2d(&native, 0, [4, 4], PixelFormat::Abgr8888, 1, S::COMMON);
+    assert!(place_buffer().is_err() && place_texture().is_err());
+    marker.complete();
+    native.retire_completed();
+    assert!(place_buffer().is_ok() && place_texture().is_ok());
 }

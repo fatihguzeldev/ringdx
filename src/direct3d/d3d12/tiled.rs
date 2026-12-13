@@ -69,10 +69,13 @@ impl<'a> Reserved<'a> {
     }
     fn checked(self, device: &crate::dxgi::Device) -> Result<&'a TileMemory> {
         device.check_live()?;
-        let owner = match self {
-            Self::Buffer(b) => b.device(),
-            Self::Texture(t) => &t.color.device,
+        let (owner, state) = match self {
+            Self::Buffer(b) => (b.device(), b.tracking()),
+            Self::Texture(t) => (t.dxgi_device(), &t.color.tracking),
         };
+        if state.ownership().exclusive() {
+            return Err(Error::INVALID_CALL);
+        }
         if !owner.same_device(device) {
             return Err(Error::INVALID_ARGUMENT);
         }

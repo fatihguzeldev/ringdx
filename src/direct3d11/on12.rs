@@ -9,7 +9,10 @@ use crate::{
     direct3d::d3d12::{self, CommandQueue, QueueType},
     graphics::{BlitCompletion, Renderer},
 };
-use d3d12::{ResourceState, interop::Resource};
+use d3d12::{
+    ResourceState,
+    interop::{Resource, WrappedTiles},
+};
 use std::{
     cell::{Cell, RefCell},
     collections::{HashMap, HashSet},
@@ -27,6 +30,7 @@ type Leases = RefCell<HashMap<Key, Weak<Wrapped>>>;
 pub(super) struct Bridge {
     queues: Vec<CommandQueue>,
     leases: Rc<Leases>,
+    tiles: Rc<WrappedTiles>,
     releases: RefCell<Vec<Rc<Wrapped>>>,
 }
 
@@ -64,6 +68,7 @@ impl Bridge {
         Ok(Self {
             queues: lanes,
             leases: Default::default(),
+            tiles: Default::default(),
             releases: Default::default(),
         })
     }
@@ -142,6 +147,8 @@ impl Device {
 #[cfg(test)]
 mod tests;
 
+const TILED: u32 = 0x40000;
+
 /// Native D3D11_RESOURCE_FLAGS, independent of the D3D12 state masks.
 #[derive(Clone, Copy, Default)]
 pub struct ResourceFlags {
@@ -177,6 +184,7 @@ impl ResourceFlags {
 /// and strong links only for transitions waiting for Flush.
 pub(super) struct Wrapped {
     leases: Weak<Leases>,
+    tiles: Rc<WrappedTiles>,
     key: Key,
     domain: u64,
     resource: Resource,
@@ -202,7 +210,10 @@ impl Drop for Wrapped {
 
 impl Wrapped {
     pub(super) fn accessible(&self) -> bool {
-        self.active.get() && self.resource.accessible() && !self.queue.has_pending_work()
+        self.active.get()
+            && self.resource.accessible()
+            && !self.queue.has_pending_work()
+            && self.tiles.track(&self.resource).is_ok()
     }
 
     fn validate(&self) -> Result<()> {
@@ -270,6 +281,7 @@ impl Bridge {
         leases.try_reserve(1).map_err(|_| Error::OUT_OF_MEMORY)?;
         let lease = Rc::new(Wrapped {
             leases: Rc::downgrade(&self.leases),
+            tiles: self.tiles.clone(),
             key,
             domain,
             queue: queue.clone(),
@@ -285,6 +297,7 @@ impl Bridge {
     }
 
     pub(super) fn flush(&self, marker: Option<BlitCompletion>) {
+        self.tiles.submit(self.queues[0].device(), marker.as_ref());
         if let Some(marker) = marker {
             for queue in &self.queues {
                 queue.track_present(&marker);
@@ -320,8 +333,15 @@ impl Device {
         output: ResourceState,
     ) -> Result<(Texture2D, Rc<Wrapped>)> {
         let bridge = self.bridge()?;
-        if flags.cpu_access != 0 || flags.misc != 0 || flags.stride != 0 {
+        let tiled = texture.interop_image().tiled_resource().is_some();
+        if flags.cpu_access != 0
+            || flags.misc & !(if tiled { TILED } else { 0 }) != 0
+            || flags.stride != 0
+        {
             return Err(Error::INVALID_ARGUMENT);
+        }
+        if tiled {
+            self.validate_tiled_texture(texture.format(), texture.sample_count())?;
         }
         let bind = TextureBind(flags.bindings(texture.flags(), 0)?);
         let layout = texture.layout();
@@ -365,13 +385,14 @@ impl Device {
         const RAW: u32 = 0x20;
         const STRUCTURED: u32 = 0x40;
         let bridge = self.bridge()?;
+        let tiled = buffer.interop_memory()?.tiled_resource().is_some();
         let indirect = flags.misc & INDIRECT != 0;
         let bind = BufferBind(flags.bindings(
             buffer.flags(),
             (BufferBind::VERTEX | BufferBind::INDEX | BufferBind::CONSTANT).0,
         )?);
         if flags.cpu_access != 0
-            || flags.misc & !(INDIRECT | RAW | STRUCTURED) != 0
+            || flags.misc & !(INDIRECT | RAW | STRUCTURED | if tiled { TILED } else { 0 }) != 0
             || indirect && (!buffer.size().is_multiple_of(4) || bind.contains(BufferBind::CONSTANT))
         {
             return Err(Error::INVALID_ARGUMENT);
@@ -521,7 +542,6 @@ impl Device {
             || allocation.shared.is_some()
             || allocation.desc.usage != TextureUsage::Default
             || allocation.default_cpu_access.is_some()
-            || texture.image().tiled_resource().is_some()
             || texture.image().is_offered()
         {
             return Err(Error::INVALID_ARGUMENT);
@@ -533,7 +553,8 @@ impl Device {
         let lease = if let Some(lease) = allocation.on12.get() {
             lease
         } else {
-            if allocation.levels.len() != 1
+            if texture.image().tiled_resource().is_some()
+                || allocation.levels.len() != 1
                 || texture.dimension() != crate::graphics::modern::TextureDimension::D2
             {
                 return Err(Error::INVALID_ARGUMENT);

@@ -127,6 +127,18 @@ impl Device {
         Ok(resource.map(|resource| resource.layout().clone()))
     }
 
+    pub(super) fn validate_tiled_texture(
+        &self,
+        format: crate::graphics::PixelFormat,
+        samples: u32,
+    ) -> Result<()> {
+        self.require_tiled_resources(1)?;
+        if !self.supports_tiled_format(format) || !tiled_samples(format, samples) {
+            return Err(Error::UNSUPPORTED);
+        }
+        Ok(())
+    }
+
     pub fn make_tiled_texture_2d(&self, texture: &mut Texture2D) -> Result<()> {
         self.dxgi_device().check_live()?;
         if !self.same_object(&texture.device()) {
@@ -137,10 +149,7 @@ impl Device {
         let samples = texture.sample_count();
         let layers = texture.array_size();
         check_texture_desc(desc.usage, desc.bind)?;
-        self.require_tiled_resources(1)?;
-        if !self.supports_tiled_format(desc.format) || !tiled_samples(desc.format, samples) {
-            return Err(Error::UNSUPPORTED);
-        }
+        self.validate_tiled_texture(desc.format, samples)?;
         let layout = TileLayout::texture_with_mip_alignment(
             [desc.width, desc.height, 1],
             desc.mip_levels,
@@ -273,7 +282,24 @@ fn check_tiled_resource(device: &Device, resource: &TextureResource) -> Result<T
     if !device.same_object(&owner) {
         return Err(Error::INVALID_ARGUMENT);
     }
-    memory.cloned().ok_or(Error::INVALID_ARGUMENT)
+    let memory = memory.ok_or(Error::INVALID_ARGUMENT)?;
+    if memory.is_reserved() {
+        match resource {
+            TextureResource::Buffer(b) if b.1.is_mapped() => return Err(Error::INVALID_CALL),
+            TextureResource::Texture2D(t) => t.check_keyed_access(false)?,
+            _ => {}
+        }
+    }
+    Ok(memory.clone())
+}
+
+fn check_mapping(device: &Device, resource: &TextureResource) -> Result<TileMemory> {
+    let memory = check_tiled_resource(device, resource)?;
+    // D3D12 heap mappings cannot be replaced with a D3D11 tile pool.
+    if memory.is_reserved() {
+        return Err(Error::INVALID_CALL);
+    }
+    Ok(memory)
 }
 
 fn check_pool(device: &Device, buffer: &Buffer) -> Result<TilePool> {
@@ -319,7 +345,7 @@ impl TileCommand {
                 ranges,
                 ..
             } => {
-                let memory = check_tiled_resource(device, resource)?;
+                let memory = check_mapping(device, resource)?;
                 if let Some(pool) = pool {
                     check_pool(device, pool)?;
                 }
@@ -354,8 +380,8 @@ impl TileCommand {
                 region,
                 ..
             } => {
-                let destination = check_tiled_resource(device, destination)?;
-                let source = check_tiled_resource(device, source)?;
+                let destination = check_mapping(device, destination)?;
+                let source = check_mapping(device, source)?;
                 indices(&destination, *destination_start, *region, true)?;
                 indices(&source, *source_start, *region, true)?;
             }

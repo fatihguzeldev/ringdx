@@ -7,9 +7,38 @@ use super::{
 };
 use crate::{
     dxgi,
-    graphics::{Image, PixelFormat, modern::BufferMemory},
+    graphics::{BlitCompletion, Image, PixelFormat, modern::BufferMemory, tiled::TileBindings},
 };
-use std::rc::Rc;
+use std::{cell::RefCell, collections::HashMap, rc::Rc};
+
+/// Sparse draws can outlive the wrapper and a subsequent remap. Pin each
+/// distinct set of physical heaps once per submission, including old mappings.
+#[derive(Default)]
+pub(crate) struct WrappedTiles(RefCell<HashMap<usize, TileBindings>>);
+
+impl WrappedTiles {
+    pub(crate) fn track(&self, resource: &Resource) -> Result<()> {
+        if let Some(memory) = &resource.tracking().tiles
+            && let Some(pins) = memory.pin()?
+        {
+            let mut held = self.0.borrow_mut();
+            if !held.contains_key(&pins.id()) {
+                held.try_reserve(1).map_err(|_| Error::OUT_OF_MEMORY)?;
+                held.insert(pins.id(), pins);
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn submit(&self, device: &Device, marker: Option<&BlitCompletion>) {
+        let held = self.0.take();
+        if !held.is_empty()
+            && let Some(marker) = marker
+        {
+            device.hold_until_retired(marker.clone(), held);
+        }
+    }
+}
 
 #[derive(Clone)]
 pub(crate) enum Resource {
@@ -126,6 +155,9 @@ impl Resource {
         if !self.accessible() {
             return Err(Error::INVALID_CALL);
         }
+        if let Some(tiles) = &self.tracking().tiles {
+            tiles.pin()?;
+        }
         Ok(())
     }
 
@@ -210,11 +242,6 @@ impl Resource {
         output: ResourceState,
     ) -> Result<()> {
         self.check_access()?;
-        // A wrapper does not participate in D3D12 tile mapping submissions.
-        // It cannot pin the pools backing an acquired sparse resource.
-        if self.tracking().tiles.is_some() {
-            return Err(Error::UNSUPPORTED);
-        }
         if self
             .trackers()
             .any(|t| !t.can_transfer(input) || !t.allows(output))

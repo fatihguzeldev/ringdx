@@ -369,7 +369,7 @@ pub(super) struct Scheduler {
     submitting: Cell<bool>,
     changed: Arc<Changes>,
     #[cfg(not(target_arch = "wasm32"))]
-    in_flight: RefCell<VecDeque<(BlitCompletion, Vec<Group>)>>,
+    in_flight: RefCell<VecDeque<(BlitCompletion, Box<dyn std::any::Any>)>>,
 }
 
 #[derive(Default)]
@@ -518,28 +518,37 @@ impl Batch {
             retirement.commands = marker.clone();
             retirement.joined = None;
         }
-        let groups = std::mem::take(&mut self.groups);
-        if let Some(marker) = marker.filter(|m| !m.is_complete()) {
-            #[cfg(target_arch = "wasm32")]
-            {
-                let loss = device.dxgi_device().loss().clone();
-                wasm_bindgen_futures::spawn_local(async move {
-                    let _ = loss.while_live(marker.wait()).await;
-                    drop(groups);
-                });
-            }
-            #[cfg(not(target_arch = "wasm32"))]
-            device
-                .queues()
-                .in_flight
-                .borrow_mut()
-                .push_back((marker, groups));
+        if let Some(marker) = marker {
+            device.hold_until_retired(marker, std::mem::take(&mut self.groups));
+        } else {
+            self.groups.clear();
         }
         Ok(())
     }
 }
 
 impl Device {
+    // Guest objects can be released or remapped while their submission is
+    // running. Only the renderer receipt or device loss retires those leases.
+    pub(super) fn hold_until_retired<T: 'static>(&self, marker: BlitCompletion, leases: T) {
+        if marker.is_complete() {
+            return;
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let loss = self.dxgi_device().loss().clone();
+            wasm_bindgen_futures::spawn_local(async move {
+                let _ = loss.while_live(marker.wait()).await;
+                drop(leases);
+            });
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        self.queues()
+            .in_flight
+            .borrow_mut()
+            .push_back((marker, Box::new(leases)));
+    }
+
     /// Drain eligible heads only. The host can await queue_progress without borrowing the renderer.
     pub fn submit(&self, renderer: &mut impl Renderer) -> Result<()> {
         self.check_live()?;

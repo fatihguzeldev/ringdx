@@ -143,6 +143,43 @@ mod tests {
     }
 
     #[test]
+    fn feedback_linked_preraster_level_and_gradient() {
+        use crate::shaders::dxbc::{DomainShader, GeometryShader, HullShader, StorageKind};
+        macro_rules! linked {
+            ($stage:literal) => {
+                registers(include_bytes!(concat!(
+                    "../../../../tests/support/dxil/write_feedback.",
+                    $stage,
+                    ".dxil"
+                )))
+                .unwrap()
+                .0
+            };
+        }
+        let model = BindingModel::Linked;
+        let vertex =
+            Shader::parse_with_bindings(&linked!("vs"), ShaderStage::Vertex, model).unwrap();
+        let hull = HullShader::parse_with_bindings(&linked!("hs"), model).unwrap();
+        let domain = DomainShader::parse_with_bindings(&linked!("ds"), model).unwrap();
+        let geometry = GeometryShader::parse_with_bindings(&linked!("gs"), model).unwrap();
+        hull.link_domain(&domain).unwrap();
+        for view in [
+            vertex.buffer_uavs().next(),
+            hull.buffer_uavs().first().copied(),
+            domain.uav_shader().unwrap().buffer_uavs().next(),
+            geometry.uav_shader().unwrap().buffer_uavs().next(),
+        ] {
+            assert_eq!(
+                view.unwrap().kind,
+                StorageKind::Feedback {
+                    min_mip: true,
+                    array: false
+                }
+            );
+        }
+    }
+
+    #[test]
     fn feedback_linked_pixel_implicit_bias_and_discard() {
         let (vs, _) = registers(include_bytes!(
             "../../../../tests/support/dxil/passthrough.vs.dxil"

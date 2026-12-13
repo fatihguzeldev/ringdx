@@ -469,8 +469,11 @@ fn two_and_sixteen_sample_support_agrees_for_formats_allocations_and_images() {
         format: 28,
     };
     for samples in [2, 16] {
-        assert_eq!(device.multisample_quality_levels(28, samples, 0), Ok(1));
-        assert_eq!(device.multisample_quality_levels(28, samples, 1), Ok(0));
+        for format in [19, 20, 27, 28, 39, 40, 44, 45, 53, 55, 90, 87] {
+            assert_eq!(device.multisample_quality_levels(format, samples, 0), Ok(1));
+            assert_eq!(device.multisample_quality_levels(format, samples, 1), Ok(0));
+        }
+        assert_eq!(device.multisample_quality_levels(70, samples, 0), Ok(0));
         assert_eq!(device.multisample_quality_levels(71, samples, 0), Ok(0));
         let image = device
             .create_texture_2d(

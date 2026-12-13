@@ -1,6 +1,9 @@
 //! D3D12 device queries use the capabilities frozen when the device was bound.
 mod qualification;
-use super::{Device, Error, Result, texture::layout::Layout};
+use super::{
+    Device, Error, Result,
+    texture::layout::{Layout, storage_format, typeless_depth_member},
+};
 use crate::graphics::{
     PixelFormat, TypedFormat,
     modern::{
@@ -90,13 +93,14 @@ impl Device {
                 storage |= tiled_flag(caps, pixel);
             }
         }
-        if caps.depth_views && matches!(format, 19 | 21 | 22 | 39 | 44 | 46 | 47 | 53) {
-            let physical = match format {
-                19 | 21 | 22 => 20,
-                39 => 40,
-                44 | 46 | 47 => 45,
-                _ => 55,
-            };
+        let depth = match format {
+            21 | 22 => Some(20),
+            46 | 47 => Some(45),
+            _ => typeless_depth_member(format),
+        };
+        if caps.depth_views
+            && let Some(physical) = depth
+        {
             let pixel = pixel_format(physical).ok_or(Error::INVALID_ARGUMENT)?;
             let t = self.texture_support(pixel);
             if t.texture_2d && t.depth_stencil {
@@ -178,18 +182,29 @@ impl Device {
         if !valid_format(format) || samples == 0 || samples > 32 || flags > 1 {
             return Err(Error::INVALID_ARGUMENT);
         }
-        let Some(pixel) = pixel_format(format)
-            .filter(|p| p.block_bytes() != 0 && !matches!(p, PixelFormat::Video(_)))
-        else {
-            return Ok(0);
+        let caps = self.capabilities();
+        let supported = |pixel: PixelFormat| {
+            let t = caps.support(pixel);
+            let attachment = if pixel.is_depth() {
+                t.depth_stencil
+            } else {
+                t.render_target
+            };
+            pixel.block_bytes() != 0
+                && !matches!(pixel, PixelFormat::Video(_))
+                && t.texture_2d
+                && (samples == 1 || attachment)
+                && t.supports_attachment_count(samples)
+                && (flags == 0 || caps.supports_tiled(pixel, samples))
         };
-        let support = self.texture_support(pixel);
-        let enabled = support.supports_attachment_count(samples);
-        let tiled = flags == 1;
+        // A typeless resource can use a typed MSAA attachment. R16 and R32
+        // may have different sample counts for the color and depth members.
         Ok(u32::from(
-            enabled
-                && support.texture_2d
-                && (!tiled || self.capabilities().supports_tiled(pixel, samples)),
+            storage_format(format).is_some_and(supported)
+                || caps.depth_views
+                    && typeless_depth_member(format)
+                        .and_then(pixel_format)
+                        .is_some_and(supported),
         ))
     }
 }

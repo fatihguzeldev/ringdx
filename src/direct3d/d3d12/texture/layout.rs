@@ -11,6 +11,16 @@ pub(crate) fn storage_format(format: u32) -> Option<PixelFormat> {
     pixel_format(format).or_else(|| ColorFamily::from_dxgi(format).map(ColorFamily::storage_format))
 }
 
+pub(crate) fn typeless_depth_member(format: u32) -> Option<u32> {
+    match format {
+        19 => Some(20),
+        39 => Some(40),
+        44 => Some(45),
+        53 => Some(55),
+        _ => None,
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct Layout {
     pub dimension: u32,
@@ -48,13 +58,7 @@ impl Layout {
     }
 
     pub(crate) fn depth_format(self) -> u32 {
-        match self.format {
-            19 => 20,
-            39 => 40,
-            44 => 45,
-            53 => 55,
-            value => value,
-        }
+        typeless_depth_member(self.format).unwrap_or(self.format)
     }
     pub fn normalized(mut self) -> Option<Self> {
         let volume = self.dimension == 4;

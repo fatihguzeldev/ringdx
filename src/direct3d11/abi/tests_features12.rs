@@ -45,6 +45,15 @@ fn device_queries_preserve_padding_and_report_only_qualified_contracts() {
             assert_eq!(memory::at_u32(&data, 4), roles);
             assert_eq!(memory::at_u32(&data, 8), 0);
         }
+        for (format, count) in [(27u32, 1), (39, 1), (44, 1), (46, 0), (70, 0)] {
+            let words = [format, 4, 0, u32::MAX].map(u32::to_le_bytes);
+            h.store(128, words.as_flattened());
+            assert_eq!(query!(4, 16), Ok(0));
+            assert_eq!(
+                memory::at_u32(&memory::read::<16>(&h, p).unwrap(), 12),
+                count
+            );
+        }
         for (dimension, supported) in [(2, 0), (3, 1), (4, 1)] {
             let words = [27u32, dimension, 1, 0, 0, 1, 1, u32::MAX].map(u32::to_le_bytes);
             h.store(128, words.as_flattened());

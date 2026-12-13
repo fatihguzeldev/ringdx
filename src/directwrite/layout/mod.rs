@@ -88,6 +88,8 @@ pub struct TextFormat {
     pub tab_stop: f32,
     pub line_spacing: LineSpacing,
     pub trimming: Option<Trimming>,
+    /// Keep the suffix beginning at the specified delimiter counted from the end.
+    pub trimming_delimiter: Option<(char, u32)>,
     pub measuring_mode: MeasuringMode,
     pub number_substitution: NumberSubstitution,
 }
@@ -139,6 +141,7 @@ impl TextFormat {
             tab_stop: 4. * em_size,
             line_spacing: Default::default(),
             trimming: None,
+            trimming_delimiter: None,
             measuring_mode: Default::default(),
             number_substitution: Default::default(),
         })

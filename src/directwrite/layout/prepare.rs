@@ -66,7 +66,7 @@ impl Group<'_> {
     }
     fn joins(&self, next: &Self) -> bool {
         if self.style.inline_object.is_some() {
-            return Rc::ptr_eq(&self.style, &next.style)
+            return self.style.inline_object == next.style.inline_object
                 && !self.info.hard_break
                 && !next.info.hard_break;
         }
@@ -356,6 +356,34 @@ impl TextLayout {
             && let Some(last) = raw.last()
         {
             let sign = trim.sign();
+            // Reserve the entire path suffix before trimming the prefix. Split
+            // only at cluster boundaries and keep the suffix's original hits.
+            let suffix = if hidden.is_none()
+                && let Some((delimiter, count)) = self.format.trimming_delimiter
+                && count > 0
+            {
+                let mut encoded = [0; 2];
+                let needle = delimiter.encode_utf16(&mut encoded);
+                let mut remaining = count;
+                let mut needed = sign.width;
+                let mut split = pieces.len();
+                for (i, piece) in pieces.iter().enumerate().rev() {
+                    needed += piece.width;
+                    if needed > self.width {
+                        break;
+                    }
+                    if self.text[piece.range.clone()].starts_with(needle) {
+                        remaining -= 1;
+                        if remaining == 0 {
+                            split = i;
+                            break;
+                        }
+                    }
+                }
+                pieces.split_off(split)
+            } else {
+                Vec::new()
+            };
             while let Some(end) = pieces.last() {
                 if !end.newline
                     && total + sign.width <= self.width
@@ -368,7 +396,11 @@ impl TextLayout {
             }
             let start = pieces.last().map_or(raw[0].range.start, |p| p.range.end);
             let mut mark = last.clone();
-            mark.range = start..hidden.unwrap_or(last.range.end);
+            mark.range = start
+                ..suffix.first().map_or_else(
+                    || hidden.unwrap_or(last.range.end),
+                    |piece| piece.range.start,
+                );
             mark.inline = Some(sign);
             mark.width = sign.width;
             mark.newline = false;
@@ -377,6 +409,7 @@ impl TextLayout {
             mark.level = u8::from(self.format.rtl);
             total += sign.width;
             pieces.push(mark);
+            pieces.extend(suffix);
             trimmed = true;
         }
         let range = pieces.first().map_or(empty..empty, |p| {

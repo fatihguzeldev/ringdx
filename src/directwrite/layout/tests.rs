@@ -476,3 +476,22 @@ fn justified_lines_share_cluster_advances_between_breaks_hits_and_paint() {
         .collect();
     assert_eq!(painted, [10., 15., 10., 10.]);
 }
+
+#[test]
+fn path_trimming_preserves_the_requested_suffix_and_all_logical_hits() {
+    let (factory, mut format) = setup();
+    format.wrapping = Wrapping::NoWrap;
+    format.trimming = Some(Trimming::Character(SIGN));
+    format.trimming_delimiter = Some(('/', 2));
+    let text = utf16("HHHHHHHHHHHH/H/H");
+    let layout = factory.text_layout(&text, &format, 80., 64.).unwrap();
+    let sign = layout.hit_test_position(11, false).unwrap().1;
+    assert!(sign.trimmed && sign.inline);
+    assert_eq!(sign.range.end, 12);
+    for i in 12..16 {
+        let hit = layout.hit_test_position(i, false).unwrap().1;
+        assert_eq!(hit.range, i..i + 1);
+        assert!(!hit.trimmed && !hit.inline);
+    }
+    assert!(layout.metrics().width <= 80.);
+}

@@ -13,14 +13,23 @@ impl CharacterSpacing {
                 .all(f32::is_finite)
     }
     pub(super) fn apply(&self, shaped: &mut ShapedRun) -> Result<()> {
+        self.apply_to(&mut shaped.run.glyphs, &shaped.properties)
+    }
+    pub(crate) fn apply_to(
+        &self,
+        glyphs: &mut [Glyph],
+        properties: &[GlyphProperties],
+    ) -> Result<()> {
+        if !self.valid() || glyphs.len() != properties.len() {
+            return Err(Error::INVALID_ARGUMENT);
+        }
         if *self == Self::default() {
             return Ok(());
         }
-        let glyphs = &mut shaped.run.glyphs;
         let mut start = 0;
         while start < glyphs.len() {
             let mut end = start + 1;
-            while end < glyphs.len() && !shaped.properties[end].cluster_start {
+            while end < glyphs.len() && !properties[end].cluster_start {
                 end += 1;
             }
             let cluster = &mut glyphs[start..end];
@@ -37,8 +46,14 @@ impl CharacterSpacing {
             let delta = expanded + extra - width;
             for (i, g) in cluster.iter_mut().enumerate() {
                 g.offset.advance_offset += offset - if i > index { delta } else { 0. };
+                if !g.offset.advance_offset.is_finite() {
+                    return Err(Error::INVALID_ARGUMENT);
+                }
             }
             cluster[index].advance += delta;
+            if !cluster[index].advance.is_finite() {
+                return Err(Error::INVALID_ARGUMENT);
+            }
             start = end;
         }
         Ok(())

@@ -101,6 +101,8 @@ interfaces! {
     WriteTextLayout = ("IDWriteTextLayout", 0x53737037_6d14_410b_9bfe_0b182bb70961, 67, WriteTextFormat),
     WriteTypography = ("IDWriteTypography", 0x55f1112b_1dc2_4b3c_9541_f46894ed85b6, 6, Unknown),
     WriteTextAnalyzer = ("IDWriteTextAnalyzer", 0xb7e6163e_7f46_43b4_84b3_e4e6249c365d, 10, Unknown),
+    WriteTextAnalyzer1 = ("IDWriteTextAnalyzer1", 0x80dad800_e21f_4e83_96ce_bfcce500db7c, 19, WriteTextAnalyzer),
+    WriteTextAnalyzer2 = ("IDWriteTextAnalyzer2", 0x553a9ff3_5693_4df7_b52b_74806f7f2eb9, 22, WriteTextAnalyzer1),
     WriteRenderingParams1 = ("IDWriteRenderingParams1",0x94413cf4_a6fc_4248_8b50_6674348fcad3,9,WriteRenderingParams),
     WriteRenderingParams2 = ("IDWriteRenderingParams2",0xf9d711c3_9777_40ae_87e8_3e5af9bf0948,10,WriteRenderingParams1),
     WriteRenderingParams = ("IDWriteRenderingParams", 0x2f0da53a_2add_47cd_82ee_d9ec34688e75, 8, Unknown),

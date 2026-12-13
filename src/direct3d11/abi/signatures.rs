@@ -454,6 +454,30 @@ impl Interface {
                     ]
                 }
             }
+            Self::WriteTextAnalyzer1 => {
+                const {
+                    &[
+                        with_float(with_float(with_float(h(12), 1), 2), 3), // 10 ApplyCharacterSpacing
+                        h(9).with_wide_argument(5),                         // 11 GetBaseline
+                        h(5),                       // 12 AnalyzeVerticalGlyphOrientation
+                        h(4),                       // 13 GetGlyphOrientationTransform
+                        h(3).with_wide_argument(1), // 14 GetScriptProperties
+                        h(7),                       // 15 GetTextComplexity
+                        with_float(h(10), 2).with_wide_argument(3), // 16 GetJustificationOpportunities
+                        with_float(h(8), 1),                        // 17 JustifyGlyphAdvances
+                        with_float(h(18), 2).with_wide_argument(3), // 18 GetJustifiedGlyphs
+                    ]
+                }
+            }
+            Self::WriteTextAnalyzer2 => {
+                const {
+                    &[
+                        with_float(with_float(h(6), 3), 4), // 19 GetGlyphOrientationTransform
+                        h(7).with_wide_argument(2),         // 20 GetTypographicFeatures
+                        h(8).with_wide_argument(2),         // 21 CheckTypographicFeature
+                    ]
+                }
+            }
             Self::WriteRenderingParams1 => const { &[f(1)] },
             Self::WriteRenderingParams2 => const { &[u(1)] },
             Self::WriteRenderingParams => const { &[f(1), f(1), f(1), u(1), u(1)] },

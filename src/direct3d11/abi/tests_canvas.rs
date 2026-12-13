@@ -938,3 +938,71 @@ fn selection_edits_preserve_requested_fonts_and_publish_ranges_atomically() {
         assert_eq!(memory::pointer(&h, out).unwrap(), 0);
     }
 }
+
+#[test]
+fn analyzer_orientations_preserve_origin_and_spacing_allows_in_place_clusters() {
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let (mut h, mut p, f) = writing(width);
+        let out = h.base + 48;
+        macro_rules! call {
+            ($o:expr,$s:expr,$a:expr) => {
+                ready(p.invoke(&mut h, &mut Backend, $o, $s, $a))
+            };
+        }
+        call!(f, 21, &[out]).unwrap();
+        let analyzer = memory::pointer(&h, out).unwrap();
+        let b = |v: f32| u64::from(v.to_bits());
+        call!(analyzer, 13, &[0, 1, out]).unwrap();
+        assert_eq!(
+            memory::read::<24>(&h, out).unwrap(),
+            [0., 1., -1., 0., 0., 0.]
+                .map(f32::to_le_bytes)
+                .as_flattened()
+        );
+        call!(analyzer, 19, &[3, 0, b(3.), b(7.), out]).unwrap();
+        assert_eq!(
+            memory::read::<24>(&h, out).unwrap(),
+            [0., -1., 1., 0., -4., 10.]
+                .map(f32::to_le_bytes)
+                .as_flattened()
+        );
+        assert_eq!(
+            call!(analyzer, 13, &[4, 0, out]),
+            Err(Error::INVALID_ARGUMENT)
+        );
+        let map = h.store(128, &[0, 0, 0, 0, 2, 0]);
+        let props = h.store(144, &[16, 0, 96, 0, 16, 0]);
+        let adv = h.store(160, [5., 0., 7.].map(f32::to_le_bytes).as_flattened());
+        let offsets = h.store(192, &[0; 24]);
+        let mut args = [
+            b(1.),
+            b(2.),
+            b(0.),
+            3,
+            3,
+            map,
+            adv,
+            offsets,
+            props,
+            adv,
+            offsets,
+        ];
+        call!(analyzer, 10, &args).unwrap();
+        assert_eq!(
+            memory::read::<12>(&h, adv).unwrap(),
+            [8., 0., 10.].map(f32::to_le_bytes).as_flattened()
+        );
+        assert_eq!(
+            memory::read::<24>(&h, offsets).unwrap(),
+            [1., 0., -2., 0., 1., 0.]
+                .map(f32::to_le_bytes)
+                .as_flattened()
+        );
+        args[10] = adv + 4;
+        assert_eq!(call!(analyzer, 10, &args), Err(Error::INVALID_ARGUMENT));
+        assert_eq!(
+            memory::read::<12>(&h, adv).unwrap(),
+            [8., 0., 10.].map(f32::to_le_bytes).as_flattened()
+        );
+    }
+}

@@ -65,3 +65,20 @@ impl TextLayout {
         hit
     }
 }
+
+impl TextAnalyzer {
+    /// DWrite glyph outlines for sideways runs already rotate counter-clockwise.
+    /// Rotate the baseline one extra quadrant to place the ink at the requested angle.
+    pub fn orientation_transform(angle: u32, sideways: bool, [x, y]: [f32; 2]) -> Result<[f32; 6]> {
+        if angle > 3 {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        let [c, s] = [[1., 0.], [0., 1.], [-1., 0.], [0., -1.]]
+            [((angle + u32::from(sideways)) % 4) as usize];
+        let matrix = [c, s, -s, c, x - x * c + y * s, y - y * c - x * s];
+        if !matrix.into_iter().all(f32::is_finite) {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        Ok(matrix)
+    }
+}

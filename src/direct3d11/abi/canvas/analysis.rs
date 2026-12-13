@@ -2,6 +2,7 @@
 //! are retained by the shaper, the glyph-run analysis or the renderer.
 use super::super::InterfaceRef;
 use super::*;
+mod extended;
 
 fn binary_u16(words: impl IntoIterator<Item = u16>) -> Vec<u8> {
     words.into_iter().flat_map(u16::to_le_bytes).collect()
@@ -109,6 +110,9 @@ impl Process {
         slot: u32,
         a: Arguments<'_>,
     ) -> Result<u64> {
+        if slot >= 10 {
+            return self.extended_analysis(host, slot, a);
+        }
         let glyphs = slot == 7;
         if !matches!(slot, 7..=9) {
             return Err(NOT_IMPLEMENTED);
@@ -135,7 +139,7 @@ impl Process {
         };
         let upright = a[axis] != 0;
         let rtl = a[axis + 1] != 0;
-        let _: [u8; 4] = memory::read(host, a[axis + 2])?;
+        let _: [u8; 8] = memory::read(host, a[axis + 2])?;
         let locale = if a[axis + 3] == 0 {
             "und".into()
         } else {
@@ -240,16 +244,7 @@ impl Process {
             }
             host.validate_read(a[2], text.len() * 2)?;
             host.validate_read(a[5], ids.len() * 2)?;
-            let advances: Vec<_> = positions
-                .iter()
-                .flat_map(|g| g.advance.to_le_bytes())
-                .collect();
-            let offsets: Vec<_> = positions
-                .iter()
-                .flat_map(|g| [g.offset.advance_offset, g.offset.ascender_offset])
-                .flat_map(f32::to_le_bytes)
-                .collect();
-            publish(host, [(a[f + 3], &advances), (a[f + 4], &offsets)])
+            extended::positions(host, &positions, a[f + 3], a[f + 4])
         }
     }
 

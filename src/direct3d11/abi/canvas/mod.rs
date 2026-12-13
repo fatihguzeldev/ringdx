@@ -111,7 +111,7 @@ impl Canvas {
 
     pub(super) fn primary(&self) -> I {
         match self {
-            Self::Analyzer(_) => I::WriteTextAnalyzer,
+            Self::Analyzer(_) => I::WriteTextAnalyzer2,
             Self::Params(_) => I::WriteRenderingParams2,
             Self::Analysis(..) => I::WriteGlyphRunAnalysis,
             Self::Format(_) => I::WriteTextFormat1,

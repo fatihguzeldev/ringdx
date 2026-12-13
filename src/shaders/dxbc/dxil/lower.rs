@@ -7,6 +7,7 @@ mod flow;
 mod math;
 pub(super) mod mesh;
 mod pixel_wave;
+mod sampling;
 mod scalar;
 mod shared;
 mod wave;
@@ -118,12 +119,16 @@ impl Body {
         coords: &[Value],
         sample: bool,
     ) -> Result<[u32; 2]> {
-        let n = dim.coordinate_mask().count_ones() as usize;
+        self.coordinate_operand(dim.coordinate_mask(), coords, sample)
+    }
+
+    fn coordinate_operand(&mut self, mask: u8, coords: &[Value], float: bool) -> Result<[u32; 2]> {
+        let n = mask.count_ones() as usize;
         if n > coords.len() || !coords[n..].iter().all(|v| matches!(v, Value::Undef)) {
             return Err(invalid(self.at));
         }
         let token = [0x0010_0006, 0x0010_0046, 0x0010_0246, 0x0010_0e46][n - 1];
-        Ok([token, self.vector(&coords[..n], sample)?])
+        Ok([token, self.vector(&coords[..n], float)?])
     }
 
     // DXBC encodes signed four-bit texel offsets in an extended opcode.
@@ -408,49 +413,8 @@ impl Body {
                 }
                 value
             }
-            (
-                60 | 62,
-                "sample.f32" | "sampleLevel.f32",
-                &[
-                    Handle { class: 0, index },
-                    Handle { class: 3, index: s },
-                    u,
-                    v,
-                    z,
-                    w,
-                    ox,
-                    oy,
-                    oz,
-                    lod,
-                ],
-            ) => {
-                let feedback = reads_status || (op == 60 && !matches!(lod, Undef));
-                let zero = Constant(0, true);
-                let (opcode, level) = match (op, name, lod) {
-                    (60, "sample.f32", Undef) if !feedback => (69, &[][..]),
-                    (60, "sample.f32", Undef) => (230, std::slice::from_ref(&zero)),
-                    (60, "sample.f32", v) if v.float(at)? => (230, std::slice::from_ref(&lod)),
-                    (62, "sampleLevel.f32", v) if v.float(at)? => {
-                        (if feedback { 228 } else { 72 }, std::slice::from_ref(&lod))
-                    }
-                    _ => return Err(bad()),
-                };
-                let dim = self.texture(0, index)?;
-                let coords = self.texture_coords(dim, &[u, v, z, w], true)?;
-                let dst = self.temp()?;
-                let mut operands = vec![0x0010_00f2, dst];
-                let status = self.feedback(&mut operands, feedback)?;
-                operands.extend(coords);
-                index.emit(&mut operands, 0x0020_7e46);
-                s.emit(&mut operands, 0x0020_6000);
-                self.texture_instruction(opcode, &operands, level, Some(dim), [ox, oy, oz])?;
-                Vector {
-                    status,
-                    index: dst,
-                    mask: 15,
-                    float: true,
-                }
-            }
+            (60..=65, _, _) => self.sample(op, name, args, reads_status)?,
+            (81, "calculateLOD.f32", _) => self.lod(args)?,
             (71, "checkAccessFullyMapped.i32", &[value]) if !value.float(at)? => {
                 self.scalar(234, args, false)?
             }
@@ -863,6 +827,8 @@ impl Body {
         let at = r.offset;
         self.at = at;
         let get = |i| values.relative(i, at, &visible);
+        // SampleGrad has 17 operands including the opcode and min-LOD clamp.
+        const MAX_INTRINSIC_ARGS: usize = 17;
         match (r.code, r.args.as_slice()) {
             (20 | 38 | 43 | 44 | 46, _) => self.shared_op(r, values, get),
             (2, &[lhs, rhs, op, ..]) => {
@@ -915,7 +881,7 @@ impl Body {
                     float,
                 }))
             }
-            (34, [_, 32768, ty, callee, args @ ..]) if args.len() <= 16 => {
+            (34, [_, 32768, ty, callee, args @ ..]) if args.len() <= MAX_INTRINSIC_ARGS => {
                 let Value::Function {
                     id,
                     ty: declared,
@@ -927,7 +893,7 @@ impl Body {
                 if *ty != declared {
                     return Err(invalid(at));
                 }
-                let mut parameters = [Value::Undef; 16];
+                let mut parameters = [Value::Undef; MAX_INTRINSIC_ARGS];
                 for (p, &v) in parameters.iter_mut().zip(args) {
                     *p = get(v)?
                 }

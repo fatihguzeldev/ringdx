@@ -229,6 +229,7 @@ mod tests {
             fixture!("constant.ps"),
             fixture!("tint.ps"),
             fixture!("sparse.ps"),
+            fixture!("filtered.ps"),
         ] {
             let pixel = parse(bytes, ShaderStage::Pixel);
             validate(Pipeline::link(&vertex, &pixel).unwrap().source());
@@ -269,6 +270,7 @@ mod tests {
             fixture!("typed.cs"),
             fixture!("typed_dims.cs"),
             fixture!("shapes.cs"),
+            fixture!("gradient.cs"),
             fixture!("typed_buffer.cs"),
             fixture!("dimensions.cs"),
         ] {

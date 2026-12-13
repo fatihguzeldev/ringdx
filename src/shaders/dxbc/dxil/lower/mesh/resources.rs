@@ -91,8 +91,8 @@ pub(super) fn declare(
                     words.extend([0x0400_0059, 0x0020_8e46, slot, rows]);
                     rows * 16
                 }
-                (File::Sampler, 0, [0]) => {
-                    words.extend([0x0300_005a, 0x0010_6000, slot]);
+                (File::Sampler, 0 | 1, [0]) => {
+                    words.extend([0x0300_005a | kind << 11, 0x0010_6000, slot]);
                     0
                 }
                 (File::Srv | File::Uav, 1..=10, _) => {

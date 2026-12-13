@@ -1951,7 +1951,8 @@ impl Program {
                 return Err(ShaderError::unsupported(at, "unreachable DXBC instruction"));
             }
             let resource_extensions = if token >> 31 != 0 {
-                if !matches!(code, 45 | 46 | 61 | 69..=74 | 108..=111 | 121 | 126..=128 | 163..=165 | 167)
+                let base = feedback_opcode(code).map_or(code, |(base, _)| base);
+                if !matches!(base, 45 | 46 | 61 | 69..=74 | 108..=111 | 121 | 126..=128 | 163..=165 | 167)
                 {
                     return Err(ShaderError::unsupported(at, "extended DXBC opcode"));
                 }

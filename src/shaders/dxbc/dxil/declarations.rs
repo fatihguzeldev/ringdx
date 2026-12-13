@@ -407,7 +407,7 @@ pub(super) fn declarations(
                     }
                     (0, 11, [samples, 0]) if md.number(*samples)? == 0 => (161, 0x7000, None),
                     (2, 1..=65536, _) => (89, 0x8e46, Some(kind.div_ceil(16))),
-                    (3, 0, _) => (90, 0x6000, None),
+                    (3, 0 | 1, [0]) => (90 | kind << 11, 0x6000, None),
                     _ => return Err(ShaderError::unsupported(at, "DXIL resource kind")),
                 };
                 let id = md.number(id)?;

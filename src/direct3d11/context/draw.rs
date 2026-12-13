@@ -216,7 +216,12 @@ impl ContextState {
         Ok(program)
     }
 
-    fn prepared(&self, device: &Device, downlevel: bool) -> Result<Option<Rc<PreparedDraw>>> {
+    fn prepared(
+        &self,
+        device: &Device,
+        downlevel: bool,
+        indexed: bool,
+    ) -> Result<Option<Rc<PreparedDraw>>> {
         let mut bindings = self.bindings.borrow_mut();
         if let Some(prepared) = &bindings.prepared
             && prepared
@@ -224,7 +229,7 @@ impl ContextState {
                 .iter()
                 .all(|(view, slot)| view.back_buffer_slot() == Some(*slot))
         {
-            prepared.check_keyed(self)?;
+            prepared.check_access(self, device, &bindings, indexed)?;
             return Ok(Some(prepared.clone()));
         }
         let stream_output = bindings
@@ -676,8 +681,10 @@ impl ContextState {
             viewports: bindings.viewports.clone(),
             output,
         });
-        prepared.check_keyed(self)?;
-        bindings.prepared = Some(prepared.clone());
+        prepared.check_access(self, device, &bindings, indexed)?;
+        if prepared.indices.is_ok() || device.2.on12.is_none() {
+            bindings.prepared = Some(prepared.clone());
+        }
         Ok(Some(prepared))
     }
 
@@ -798,7 +805,7 @@ impl ImmediateContext {
                 ],
             )
         };
-        let Some(prepared) = self.context_state().prepared(&self.0, false)? else {
+        let Some(prepared) = self.context_state().prepared(&self.0, false, false)? else {
             return Ok(());
         };
         let active_counts = self.context_state().counted_occlusion.borrow().clone();
@@ -906,7 +913,7 @@ impl ImmediateContext {
         self.check_submission(renderer)?;
         arguments.check_indirect(&self.0, offset, if indexed { 20 } else { 16 })?;
         let state = self.context_state();
-        let Some(prepared) = state.prepared(&self.0, false)? else {
+        let Some(prepared) = state.prepared(&self.0, false, indexed)? else {
             return Ok(None);
         };
         Ok(Some(IndirectDraw {
@@ -934,7 +941,10 @@ impl ImmediateContext {
         let downlevel = self
             .execution_feature_level()
             .is_some_and(|level| level <= FeatureLevel::Level9_3);
-        let Some(prepared) = self.context_state().prepared(&self.0, downlevel)? else {
+        let Some(prepared) =
+            self.context_state()
+                .prepared(&self.0, downlevel, base_vertex.is_some())?
+        else {
             return Ok(());
         };
         let null_index;
@@ -979,7 +989,89 @@ impl ImmediateContext {
 }
 
 impl PreparedDraw {
-    fn check_keyed(&self, context: &ContextState) -> Result<()> {
+    // Bindings survive checkout and Flush. Validate only consumed inputs,
+    // including fresh sparse mapping pins, even when reusing the packet.
+    fn check_interop(&self, bindings: &Bindings, indexed: bool) -> Result<()> {
+        if self
+            .targets
+            .iter()
+            .flatten()
+            .chain(&self.depth)
+            .any(|view| view.is_offered())
+            || self
+                .streams
+                .iter()
+                .zip(&bindings.vertex)
+                .any(|(used, bound)| {
+                    used.is_some() && bound.as_ref().is_some_and(|v| v.resource.is_offered())
+                })
+            || indexed
+                && bindings
+                    .index
+                    .as_ref()
+                    .is_some_and(|i| i.resource.is_offered())
+        {
+            return Err(Error::INVALID_CALL);
+        }
+        for (stage, views) in bindings.resources.views.iter().enumerate() {
+            for (slot, view) in views.iter().enumerate() {
+                if (self.textures[stage].get(slot).is_some_and(Option::is_some)
+                    || self.shader_resources[stage]
+                        .get(slot)
+                        .is_some_and(Option::is_some))
+                    && view.as_ref().is_some_and(|view| view.is_offered())
+                {
+                    return Err(Error::INVALID_CALL);
+                }
+            }
+        }
+        let unavailable = |stage: usize, slot: usize| {
+            bindings.constants[stage][slot]
+                .as_ref()
+                .is_some_and(|bound| bound.resource.is_offered())
+        };
+        for slot in 0..CONSTANT_SLOTS {
+            let geometry = self.geometry.as_ref();
+            let tessellation = self.tessellation.as_ref();
+            let used = [
+                self.constants[0][slot].is_some()
+                    || geometry.is_some_and(|g| g.vertex_constants[slot].is_some())
+                    || tessellation.is_some_and(|t| t.vertex_constants[slot].is_some()),
+                self.constants[1][slot].is_some(),
+                geometry.is_some_and(|g| g.geometry_constants[slot].is_some()),
+                tessellation.is_some_and(|t| t.hull_constants[slot].is_some()),
+                tessellation.is_some_and(|t| t.domain_constants[slot].is_some()),
+            ];
+            if used
+                .into_iter()
+                .enumerate()
+                .any(|(stage, used)| used && unavailable(stage, slot))
+            {
+                return Err(Error::INVALID_CALL);
+            }
+        }
+        if bindings.om.inaccessible(|slot| {
+            self.pixel_uavs.get(slot).is_some_and(Option::is_some)
+                || self
+                    .pixel_storage_textures
+                    .get(slot)
+                    .is_some_and(Option::is_some)
+        }) {
+            return Err(Error::INVALID_CALL);
+        }
+        Ok(())
+    }
+
+    fn check_access(
+        &self,
+        context: &ContextState,
+        device: &Device,
+        bindings: &Bindings,
+        indexed: bool,
+    ) -> Result<()> {
+        if device.2.on12.is_some() {
+            self.check_interop(bindings, indexed)?;
+        }
         if self
             .keyed_resources
             .iter()

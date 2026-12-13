@@ -50,6 +50,13 @@ impl ImmediateContext {
 }
 
 impl OutputUavs {
+    pub(super) fn inaccessible(&self, used: impl Fn(usize) -> bool) -> bool {
+        self.0
+            .iter()
+            .enumerate()
+            .any(|(slot, view)| used(slot) && view.as_ref().is_some_and(UavBinding::is_offered))
+    }
+
     pub(super) fn unbind_offered(&mut self) {
         for slot in self.0.iter_mut() {
             if slot.as_ref().is_some_and(UavBinding::is_offered) {

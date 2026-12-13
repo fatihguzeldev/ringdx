@@ -1035,9 +1035,10 @@ impl ImmediateContext {
                 return Err(Error::INVALID_CALL);
             }
             if let Some(view) = compute.texture_outputs.get(slot).and_then(Option::as_ref) {
-                if view
-                    .keyed_state()
-                    .is_some_and(|keyed| !keyed.allows(self.0.context_state()))
+                if view.is_offered()
+                    || view
+                        .keyed_state()
+                        .is_some_and(|keyed| !keyed.allows(self.0.context_state()))
                 {
                     return Err(Error::INVALID_CALL);
                 }

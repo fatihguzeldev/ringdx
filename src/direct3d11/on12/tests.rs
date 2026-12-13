@@ -24,6 +24,15 @@ impl Renderer for Backend {
     fn blit_completion(&mut self) -> std::result::Result<Option<BlitCompletion>, RenderError> {
         Ok(self.marker.clone())
     }
+    fn supports_modern_draw(&self) -> bool {
+        true
+    }
+    fn draw_modern(
+        &mut self,
+        _: &crate::graphics::modern::Draw<'_>,
+    ) -> std::result::Result<(), RenderError> {
+        Ok(())
+    }
     fn supports_depth_shader_views(&self) -> bool {
         true
     }
@@ -1155,4 +1164,101 @@ fn ordinary_typeless_color_checkout_keeps_resource_and_typed_image_formats() {
         .unwrap();
     assert!(again.same_object(&underlying));
     wrapper.return_underlying_resource(&original, &[]).unwrap();
+}
+
+#[test]
+fn cached_draw_checks_live_wrapper_access_after_checkout_release_and_eviction() {
+    use crate::{
+        direct3d11::InputElement,
+        graphics::{
+            modern::{VertexFormat, Viewport},
+            programmable::Assembly,
+        },
+        test_dxbc as fixture,
+    };
+    let mut gpu = Backend::default();
+    let native = explicit(&gpu);
+    let device = Device::bind_on12(&native, &gpu, &[], 0).unwrap();
+    let queue = &device.direct_queues().unwrap()[0];
+    let context = device.immediate_context();
+    let target = native
+        .create_render_target(4, 4, PixelFormat::Abgr8888, S::COMMON)
+        .unwrap();
+    let wrapper = device
+        .create_wrapped_texture(
+            &target,
+            ResourceFlags::default(),
+            S::RENDER_TARGET,
+            S::COMMON,
+        )
+        .unwrap();
+    let view = device.create_render_target_view(&wrapper).unwrap();
+    let input = native
+        .create_buffer(d3d12::HeapType::Default, 48, S::COMMON)
+        .unwrap();
+    let vertices = device
+        .create_wrapped_buffer(
+            &input,
+            ResourceFlags {
+                bind: BufferBind::VERTEX.0,
+                ..Default::default()
+            },
+            S::VERTEX_AND_CONSTANT_BUFFER,
+            S::COMMON,
+        )
+        .unwrap();
+    let vertex = device
+        .create_vertex_shader(&fixture::position_only_vertex_shader())
+        .unwrap();
+    let pixel = device
+        .create_pixel_shader(&fixture::color_target_pixel_shader([1.; 4]))
+        .unwrap();
+    let layout = device
+        .create_input_layout(
+            &[InputElement {
+                semantic: "POSITION",
+                semantic_index: 0,
+                format: VertexFormat::Float4,
+                slot: 0,
+                offset: 0,
+                per_instance: false,
+            }],
+            &vertex,
+        )
+        .unwrap();
+    context.set_render_target(Some(&view)).unwrap();
+    context.set_vertex_shader(Some(&vertex)).unwrap();
+    context.set_pixel_shader(Some(&pixel)).unwrap();
+    context.set_input_layout(Some(&layout)).unwrap();
+    context
+        .set_vertex_buffer(0, Some(&vertices), 16, 0)
+        .unwrap();
+    context.set_topology(Some(Assembly::Triangles)).unwrap();
+    context
+        .set_viewport(Some(Viewport {
+            x: 0.,
+            y: 0.,
+            width: 4.,
+            height: 4.,
+            near: 0.,
+            far: 1.,
+        }))
+        .unwrap();
+    let draw = |gpu: &mut Backend| context.draw(gpu, 3, 0);
+    draw(&mut gpu).unwrap();
+    let _checked = device.unwrap_underlying_resource(&wrapper, queue).unwrap();
+    assert_eq!(draw(&mut gpu), Err(Error::INVALID_CALL));
+    device.return_underlying_resource(&wrapper, &[]).unwrap();
+    draw(&mut gpu).unwrap();
+    let resource = [TextureResource::Buffer(vertices)];
+    device.release_wrapped_resources(Some(&resource)).unwrap();
+    assert_eq!(draw(&mut gpu), Err(Error::INVALID_CALL));
+    context.flush(&mut gpu).unwrap();
+    device.acquire_wrapped_resources(&resource).unwrap();
+    draw(&mut gpu).unwrap();
+    let charge = input.committed_charge().unwrap();
+    set_resident(charge, false);
+    assert_eq!(draw(&mut gpu), Err(Error::INVALID_CALL));
+    set_resident(charge, true);
+    draw(&mut gpu).unwrap();
 }

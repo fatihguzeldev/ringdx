@@ -64,9 +64,12 @@ fn bank_binding(bank: usize) -> u32 {
 }
 
 fn is_tiled(view: &TextureView) -> bool {
+    // Packed SRVs can mix dense and reserved resources. Their planes are
+    // mip-major, so the first mip covers every independently backed layer.
     view.levels
-        .first()
-        .is_some_and(|image| image.tiled_resource().is_some())
+        .iter()
+        .take(view.depth_or_array_layers as usize)
+        .any(|image| image.tiled_resource().is_some())
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
@@ -159,6 +162,11 @@ impl Mode {
             .iter()
             .filter_map(|&binding| {
                 let view = view(binding)?;
+                // Reserved views always need atlas lookup. Exclude them
+                // before sorting so comparisons never scan array layers.
+                if sparse && is_tiled(view) {
+                    return None;
+                }
                 let mip = view.levels.first()?;
                 let texels = u64::from(mip.width())
                     .saturating_mul(u64::from(mip.height()))
@@ -174,9 +182,6 @@ impl Mode {
         }
         let mut sources = sources;
         let eligible = |view: &TextureView| {
-            if is_tiled(view) {
-                return None;
-            }
             compressed_bank(&view.levels[0]).filter(|&bank| {
                 features.contains(wgpu::Features::TEXTURE_COMPRESSION_BC)
                     && bank_binding(bank) < limits.max_bindings_per_bind_group
@@ -211,9 +216,6 @@ impl Mode {
             .max_sampled_textures_per_shader_stage
             .saturating_sub(2 + available_banks.count_ones()); 2];
         for (_, slot, binding, view) in &sources {
-            if is_tiled(view) {
-                continue;
-            }
             let lane = if combined {
                 0
             } else {

@@ -132,7 +132,20 @@ async fn verify_large_texture_srvs(renderer: &mut Renderer) -> Result<(), JsValu
     h.host.words(560, &[28, 4, 0x1688, 0, 0, 1, 0, 0, 0]);
     let mut late = [0; 2];
     for i in 0..130u32 {
-        let image = create!(Resource12, 27, 384, 0, 416, 4, 0);
+        // A reserved plane behind dense descriptors must still resolve
+        // through its mapped tile when the SRVs share one backing array.
+        let image = if i == 127 {
+            h.host
+                .words(744, &[65536, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0x84, 0]);
+            let tiles = create!(Heap12, 28, 744);
+            h.host.words(460, &[2]);
+            let image = create!(Resource12, 30, 416, 4, 0);
+            h.host.words(460, &[0]);
+            call!(queue, 8, &[image, 1, 0, 0, tiles, 1, 0, 460, 0, 0]);
+            image
+        } else {
+            create!(Resource12, 27, 384, 0, 416, 4, 0)
+        };
         // RTVs snapshot at recording. The shader-visible table resolves
         // only at submission, including our write to its very last slot.
         call!(dev, 20, &[image, 0, rtv]);

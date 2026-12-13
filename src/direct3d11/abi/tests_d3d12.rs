@@ -771,3 +771,6 @@ mod heap;
 
 #[path = "tests_volume12.rs"]
 mod volume;
+
+#[path = "tests_root12.rs"]
+mod root_serialization;

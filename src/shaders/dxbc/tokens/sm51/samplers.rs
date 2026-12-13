@@ -38,7 +38,7 @@ impl SamplerArray {
         selector: arrays::Selector<'_>,
     ) -> Result<usize, ShaderError> {
         let prefix = body.split_off(start);
-        let opcode = prefix[0] & 2047;
+        let opcode = textures::operation(prefix[0] & 2047);
         let swizzle = selector.operand[0] & 0xfff;
         // Gather uses the sampler operand to select the source channel.
         if !supports(opcode) || !(matches!(swizzle, 0 | 0xe46) || matches!(opcode, 109 | 126..=128))

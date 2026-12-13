@@ -368,7 +368,7 @@ fn dynamic_ids(words: &[u32], offset: usize, link: &StageLink<'_>) -> Result<Dyn
         let invalid = || ShaderError::invalid(offset + 4 * cursor, "malformed SM5.1 index");
         let length = instruction_length(words, cursor).ok_or_else(invalid)?;
         let packet = &words[cursor..cursor + length];
-        let opcode = packet[0] & 2047;
+        let opcode = textures::operation(packet[0] & 2047);
         if matches!(opcode, 88..=90 | 156..=158 | 161..=162) {
             usage.declare(packet, offset + 4 * cursor)?;
         } else if !matches!(opcode,CUSTOM_DATA | 91..=106 | 113..=116 | 143..=155 | 159..=160 | 206)
@@ -378,7 +378,7 @@ fn dynamic_ids(words: &[u32], offset: usize, link: &StageLink<'_>) -> Result<Dyn
                 if let Some(file) = File::operand(packet[pos]) {
                     let start = extended_end(packet, pos).ok_or_else(invalid)?;
                     let id = *packet.get(start).ok_or_else(invalid)?;
-                    // Residency feedback needs the original per-view mapping.
+                    // Keep unsupported operations in their original register file.
                     if file == File::Srv
                         && !matches!(opcode, 45 | 46 | 61 | 110 | 111 | 121 | 165 | 167)
                         && !samplers::supports(opcode)

@@ -3668,6 +3668,45 @@ pub fn indexed_gather_pixel_shader(comparison: bool, offset: bool) -> Vec<u8> {
     )
 }
 
+// Sample red with an explicit minimum LOD. Green, blue and alpha report
+// whether the sample, gather and load respectively touched mapped texels.
+#[allow(dead_code)]
+pub fn indexed_feedback_pixel_shader() -> Vec<u8> {
+    #[rustfmt::skip]
+    let mut words = vec![
+        0x0700_1858, 0x0030_7000, 7, 17, u32::MAX, 0x5555, 5,
+        0x0600_005a, 0x0030_6000, 8, 3, u32::MAX, 6,
+        0x0400_2064, 0x0010_1032, 0, 1,
+        0x0300_0065, 0x0010_20f2, 0,
+        0x0200_0068, 2,
+        0x0000_1835, 26,
+        111, 0, 0, 0, 127, 15, 0, 0, 128, 16, 0, 0,
+        999_998, 2047, 0, 0, 999_999, 17, 0x3f80_0000, 0, 8, 0, 0, 0,
+        0x0500_001c, 0x0010_0012, 0, 0x0010_100a, 0,
+        0x0600_0036, 0x0010_0072, 0, 0x0090_9e46, 0x0010_000a, 0,
+        // sample_d_cl_s o0.x, r1.y, (.375, .75), t[r0.x], s[r0.y], 0, 0, r0.z
+        0x1c00_00e8, 0x0010_2012, 0, 0x0010_0022, 1,
+        0x4002, 0x3ec0_0000, 0x3f40_0000, 0, 0,
+        0x8620_7e46, 0x20001, 7, 17, 0x0010_000a, 0,
+        0x8620_6000, 0x20001, 8, 3, 0x0010_001a, 0,
+        0x4001, 0, 0x4001, 0, 0x0010_002a, 0,
+        // gather4_s null, r1.z
+        0x1500_00db, 0xd000, 0x0010_0042, 1,
+        0x4002, 0x3f00_0000, 0x3f00_0000, 0, 0,
+        0x8620_7e46, 0x20001, 7, 17, 0x0010_000a, 0,
+        0x8620_6006, 0x20001, 8, 3, 0x0010_001a, 0,
+        // ld_s null, r1.w
+        0x0f00_00df, 0xd000, 0x0010_0082, 1,
+        0x4002, 0, 0, 0, 0,
+        0x8620_7e46, 0x20001, 7, 17, 0x0010_000a, 0,
+    ];
+    for lane in 1..4 {
+        words.extend([0x0500_00ea, 0x0010_0002 | (0x10 << lane), 1, 0x0010_000a | (lane << 4), 1]);
+    }
+    words.extend([0x0900_0037, 0x0010_20e2, 0, 0x0010_0e46, 1, 0x4001, 0x3f80_0000, 0x4001, 0, 0x0100_003e]);
+    shader(0x51, &[("SV_Position", 1, 0)], &[("SV_Target", 64, 0)], &words)
+}
+
 // One dispatch crosses the legacy 128-slot boundary and reads both ends of a
 // million-entry heap. Lanes two and five intentionally select the same view.
 #[allow(dead_code)]

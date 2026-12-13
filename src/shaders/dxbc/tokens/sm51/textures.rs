@@ -77,6 +77,15 @@ impl TextureArray {
     }
 }
 
+// Residency variants retain their opcode and trailing LOD clamp. For
+// projection only, they use the base instruction's coordinates and sampler.
+pub(super) fn operation(code: u32) -> u32 {
+    match super::super::feedback_opcode(code) {
+        Some((base, _)) if matches!(base, 45 | 46) || samplers::supports(base) => base,
+        _ => code,
+    }
+}
+
 struct Query {
     shape: Shape,
     swizzle: u32,
@@ -86,13 +95,30 @@ struct Query {
 pub(super) struct Access {
     pub start: usize,
     layer: u32,
-    dst: [u32; 2],
+    dst: Option<[u32; 2]>,
+    status: Option<[u32; 2]>,
     query: Option<Query>,
 }
 
 impl Access {
     // A null SRV always reads zero, even when a sampler uses border color.
     pub(super) fn finish(self, body: &mut Vec<u32>) {
+        // A null selector may have touched the first safe layer. Suppress
+        // that layer's residency result, just as for an unbound SRV.
+        if let Some([token, register]) = self.status {
+            body.extend([
+                0x0900_0037,
+                token,
+                register,
+                0x0010_000a,
+                self.layer,
+                0x0010_003a,
+                self.layer,
+                0x4001,
+                0,
+            ]);
+        }
+        let Some(dst) = self.dst else { return };
         if let Some(Query {
             shape,
             swizzle,
@@ -157,8 +183,8 @@ impl Access {
                 if volume { zero } else { 0 },
                 0,
                 0x0500_0036,
-                self.dst[0],
-                self.dst[1],
+                dst[0],
+                dst[1],
                 0x0010_0000 | swizzle,
                 value,
             ]);
@@ -166,8 +192,8 @@ impl Access {
         }
         body.extend([
             0x0900_0037,
-            self.dst[0],
-            self.dst[1],
+            dst[0],
+            dst[1],
             0x0010_000a,
             self.layer,
             0x0010_0e46,
@@ -189,8 +215,31 @@ pub(super) fn prepare(
     let invalid = || ShaderError::invalid(selector.at, "invalid SM5.1 texture array load");
     let prefix = body.split_off(start);
     let header = extended_end(&prefix, 0).ok_or_else(invalid)?;
-    let d = operand_end(&prefix, header).ok_or_else(invalid)?;
-    let opcode = prefix[0] & 0x00ff_ffff;
+    let color_end = operand_end(&prefix, header).ok_or_else(invalid)?;
+    let code = prefix[0] & 0x00ff_ffff;
+    let opcode = operation(code);
+    let feedback = opcode != code;
+    let d = if feedback {
+        operand_end(&prefix, color_end).ok_or_else(invalid)?
+    } else {
+        color_end
+    };
+    let dst = match prefix[header..color_end] {
+        [0xd000] if feedback => None,
+        [token, register]
+            if token & 0xf0 != 0 && matches!(token & !0xf0, 0x0010_0002 | 0x0010_2002) =>
+        {
+            Some([token, register])
+        }
+        _ => return Err(invalid()),
+    };
+    let status = match prefix[color_end..d] {
+        [] | [0xd000] => None,
+        [token, register] if token & !0xf0 == 0x0010_0002 && (token & 0xf0).count_ones() == 1 => {
+            Some([token, register])
+        }
+        _ => return Err(invalid()),
+    };
     let sample_query = matches!(opcode & 2047, 110 | 111);
     let coord_end = if sample_query {
         d // SAMPLE_INFO and SAMPLE_POS take the SRV before any other source.
@@ -205,15 +254,10 @@ pub(super) fn prepare(
     if end != prefix.len() {
         return Err(invalid());
     }
-    let dst = &prefix[header..d];
-    let mask = dst[0] & 0xf0;
+    let mask = dst.map_or(0xf0, |target| target[0] & 0xf0);
     let dimensions = opcode & 2047 == 61;
     let query = dimensions || sample_query;
-    if !(query || matches!(opcode, 45 | 46) || samplers::supports(opcode))
-        || mask == 0
-        || dst.len() != 2
-        || !matches!(dst[0] & !0xf0, 0x0010_0002 | 0x0010_2002)
-    {
+    if !(query || matches!(opcode, 45 | 46) || samplers::supports(opcode)) {
         return Err(ShaderError::unsupported(
             selector.at,
             "SM5.1 texture array operation",
@@ -256,14 +300,23 @@ pub(super) fn prepare(
     let coord = layer + 1;
     let value = layer + 2;
     let swizzle = selector.operand[0] & 0xfff;
+    let destinations = |body: &mut Vec<u32>| {
+        let lanes = if query { 0xf0 } else { mask };
+        body.extend([0x0010_0002 | lanes, value]);
+        if status.is_some() {
+            // The resolved base in W is dead once the coordinate is ready.
+            body.extend([0x0010_0082, layer]);
+        } else if feedback {
+            body.push(0xd000);
+        }
+    };
     // A volume selector picks a complete mip chain in the atlas. Leave
     // all three spatial coordinates and the load's mip untouched.
     if query || volume {
         let start = body.len();
         body.push(prefix[0] & 0x80ff_ffff);
         body.extend(extensions);
-        let lanes = if query { 0xf0 } else { mask };
-        body.extend([0x0010_0002 | lanes, value]);
+        destinations(body);
         body.extend_from_slice(&prefix[d..]);
         // Sample queries already see the original count and sample pattern.
         // Dimensions need the descriptor-local count before swizzling.
@@ -276,7 +329,8 @@ pub(super) fn prepare(
         return Ok(Access {
             start,
             layer,
-            dst: [dst[0], dst[1]],
+            dst,
+            status,
             query: dimensions.then_some(Query {
                 shape,
                 swizzle,
@@ -351,14 +405,16 @@ pub(super) fn prepare(
     let start = body.len();
     body.push(prefix[0] & 0x80ff_ffff);
     body.extend(extensions);
-    body.extend([0x0010_0002 | mask, value, 0x0010_0e46, coord]);
+    destinations(body);
+    body.extend([0x0010_0e46, coord]);
     // Gather's programmable offset follows the coordinate unmodified.
     body.extend_from_slice(&prefix[coord_end..]);
     body.extend([0x0010_7000 | swizzle, selector.slot + 1]);
     Ok(Access {
         start,
         layer,
-        dst: [dst[0], dst[1]],
+        dst,
+        status,
         query: None,
     })
 }

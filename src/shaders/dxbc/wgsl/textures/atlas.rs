@@ -309,9 +309,11 @@ mod tests {
 
         let vertex = Shader::parse(&fixtures::vertex_shader(), ShaderStage::Vertex).unwrap();
         use crate::shaders::dxbc::{BindingRange, RegisterLink};
-        for shape in [2, 3, 4, 5, 6, 7, 8, 9, 10, 0] {
+        for shape in [2, 3, 4, 5, 6, 7, 8, 9, 10, 0, 1] {
             let pixel = if shape == 0 {
                 fixtures::indexed_gather_pixel_shader(false, true)
+            } else if shape == 1 {
+                fixtures::indexed_feedback_pixel_shader()
             } else {
                 fixtures::graphics_indexed_textures(shape).1
             };
@@ -325,6 +327,10 @@ mod tests {
                 Shader::parse_with_bindings(&tokens, ShaderStage::Pixel, bindings.binding_model())
                     .unwrap();
             let linked = Pipeline::link(&vertex, &pixel).unwrap();
+            if shape == 1 {
+                assert!(pixel.uses_tiled_feedback());
+                assert!(linked.samplers()[0].indexed && linked.textures()[0].indexed);
+            }
             validate(linked.source(), false);
         }
         let mut pixels: Vec<_> = [2, 3, 5, 6, 7, 8, 10]

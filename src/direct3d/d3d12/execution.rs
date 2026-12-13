@@ -32,12 +32,19 @@ impl Group {
         if kind == QueueType::Bundle {
             return Err(Error::INVALID_ARGUMENT);
         }
-        let mut streams = Vec::new();
+        let mut streams = Vec::<Rc<Stream>>::new();
         streams
             .try_reserve_exact(lists.len())
             .map_err(|_| Error::OUT_OF_MEMORY)?;
         for list in lists {
-            streams.push(list.stream(device.dxgi_device(), kind)?);
+            let stream = list.stream(device.dxgi_device(), kind)?;
+            if !stream.edges.follows(streams.last().map(|s| &s.edges)) {
+                return Err(Error::INVALID_ARGUMENT);
+            }
+            streams.push(stream);
+        }
+        if streams.last().is_some_and(|s| s.edges.suspended()) {
+            return Err(Error::INVALID_ARGUMENT);
         }
         let mut tables = Vec::new();
         let mut graphics_tables = Vec::new();

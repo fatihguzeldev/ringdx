@@ -5,7 +5,10 @@ use super::super::{IndirectOperation, commands::Resource, queries::Operation};
 use super::*;
 use crate::graphics::modern::{DepthReadOnly, TextureAspect};
 
-#[derive(Clone, Copy)]
+mod split;
+pub(in crate::direct3d::d3d12) use split::{Edges, state_only};
+
+#[derive(Clone, Copy, PartialEq)]
 pub(crate) enum Begin {
     Discard,
     Preserve,
@@ -13,6 +16,7 @@ pub(crate) enum Begin {
     NoAccess,
 }
 
+#[derive(PartialEq)]
 pub(crate) enum End {
     Resolve(Box<Resolve>),
     Discard,
@@ -29,6 +33,7 @@ pub(crate) struct Resolve {
     pub regions: Vec<Region>,
 }
 
+#[derive(PartialEq)]
 pub(crate) struct Region {
     pub source: u32,
     pub dest: u32,
@@ -36,19 +41,23 @@ pub(crate) struct Region {
     pub rect: crate::graphics::Rect,
 }
 
+#[derive(PartialEq)]
 pub(crate) struct Access {
     pub begin: Begin,
     pub end: End,
 }
 
 #[derive(Default)]
-pub(in crate::direct3d::d3d12) struct Pending(Vec<Command>);
+pub(in crate::direct3d::d3d12) struct Pending {
+    actions: Vec<Command>,
+    suspend: Option<Rc<split::Layout>>,
+}
 
 impl Pending {
     // Barriers on unrelated resources remain legal. A bound attachment
     // cannot be transitioned away and read back inside its own pass.
     fn bound(&self, resource: &Resource) -> bool {
-        self.0.iter().any(|op| {
+        self.actions.iter().any(|op| {
             matches!(op, Command::Access(target, ..)
             if std::ptr::eq(resource.tracking(),target.tracking()))
         })
@@ -75,10 +84,37 @@ impl Pending {
 struct Plan {
     begin: Vec<Command>,
     end: Pending,
+    layout: Option<split::Layout>,
 }
 
 impl Plan {
-    fn add(&mut self, view: &Attachment, aspect: TextureAspect, access: Access) -> Result<bool> {
+    fn add(
+        &mut self,
+        view: &Attachment,
+        aspect: TextureAspect,
+        mut access: Access,
+    ) -> Result<bool> {
+        let enabled = self.add_actions(view, aspect, &access)?;
+        if let Some(layout) = &mut self.layout {
+            // Ignore the unused bytes of the clear-value union when matching.
+            if let Begin::Clear(_, bits) = &mut access.begin {
+                match aspect {
+                    TextureAspect::Depth => bits[1..].fill(0),
+                    TextureAspect::Stencil => *bits = [0, bits[1] & 255, 0, 0],
+                    TextureAspect::Color => {}
+                }
+            }
+            layout.push(view, access);
+        }
+        Ok(enabled)
+    }
+
+    fn add_actions(
+        &mut self,
+        view: &Attachment,
+        aspect: TextureAspect,
+        access: &Access,
+    ) -> Result<bool> {
         let active = !matches!(access.begin, Begin::NoAccess);
         if !active || matches!(access.end, End::NoAccess) {
             return if !active && matches!(access.end, End::NoAccess) {
@@ -128,7 +164,7 @@ impl Plan {
                     matches!(access.begin, Begin::Discard),
                 ));
             }
-            self.end.0.push(Command::Access(
+            self.end.actions.push(Command::Access(
                 target,
                 state,
                 matches!(access.end, End::Discard),
@@ -179,8 +215,8 @@ impl Plan {
                 }),
             );
         }
-        if let End::Resolve(resolve) = access.end {
-            resolve.append(view, aspect, state, &mut self.end.0)?;
+        if let End::Resolve(resolve) = &access.end {
+            resolve.append(view, aspect, state, &mut self.end.actions)?;
         }
         Ok(true)
     }
@@ -193,7 +229,9 @@ impl CommandList {
         colors: Vec<(Attachment, Access)>,
         depth: Option<(Attachment, [Access; 2])>,
     ) -> Result<()> {
-        if !self.recording()
+        let resuming = flags & 4 != 0;
+        let suspending = flags & 2 != 0;
+        if !self.can_begin_pass(resuming)
             || self.pass.is_some()
             || self.kind() != QueueType::Direct
             || colors.len() > modern::COLOR_TARGET_SLOTS
@@ -201,15 +239,17 @@ impl CommandList {
         {
             return Err(Error::INVALID_ARGUMENT);
         }
-        // Suspend/resume requires cross-list bracketing at queue acceptance.
-        if flags & !0x19 != 0 {
+        if flags & !0x1f != 0 {
             return Err(Error::UNSUPPORTED);
         }
         let read_only = (flags >> 3) & 3;
         if read_only != depth.as_ref().map_or(0, |(view, _)| view.read_only.bits()) {
             return Err(Error::INVALID_ARGUMENT);
         }
-        let mut plan = Plan::default();
+        let mut plan = Plan {
+            layout: (resuming || suspending).then(|| split::Layout::new(flags)),
+            ..Default::default()
+        };
         let mut bound = Vec::new();
         for (view, access) in colors {
             if plan.add(&view, TextureAspect::Color, access)? {
@@ -229,8 +269,19 @@ impl CommandList {
         };
         let attachments = self.attachment_command(bound, depth, flags & 1 == 0)?;
         self.record(Ok(attachments));
-        for action in plan.begin {
-            self.record(Ok(action));
+        if !resuming {
+            for action in plan.begin {
+                self.record(Ok(action));
+            }
+        }
+        if let Some(layout) = plan.layout {
+            let layout = Rc::new(layout);
+            if resuming {
+                self.edges.resume = Some(layout.clone());
+            }
+            if suspending {
+                plan.end.suspend = Some(layout);
+            }
         }
         self.pass = Some(Box::new(plan.end));
         Ok(())
@@ -239,8 +290,12 @@ impl CommandList {
     pub(crate) fn end_pass(&mut self) -> Result<()> {
         let pass = self.pass.take().ok_or(Error::INVALID_ARGUMENT)?;
         self.set_attachments(Vec::new(), None);
-        for action in pass.0 {
-            self.record(Ok(action));
+        if pass.suspend.is_some() {
+            self.edges.suspend = pass.suspend;
+        } else {
+            for action in pass.actions {
+                self.record(Ok(action));
+            }
         }
         Ok(())
     }

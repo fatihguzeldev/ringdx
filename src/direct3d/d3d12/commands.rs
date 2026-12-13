@@ -55,6 +55,7 @@ impl Device {
             phase: allocator.begin()?,
             open_queries: Default::default(),
             pass: None,
+            edges: Default::default(),
         })
     }
 }
@@ -161,6 +162,7 @@ pub(super) struct Stream {
     allocator: CommandAllocator,
     generation: u64,
     pub commands: Vec<Command>,
+    pub edges: super::pass::Edges,
 }
 
 impl Stream {
@@ -186,6 +188,7 @@ pub struct CommandList {
     phase: Phase,
     pub(super) open_queries: super::queries::Recording,
     pub(super) pass: Option<Box<super::pass::Pending>>,
+    pub(super) edges: super::pass::Edges,
 }
 
 impl Drop for CommandList {
@@ -215,6 +218,7 @@ impl CommandList {
         if self.pass.take().is_some() || !self.open_queries.finished() {
             error.get_or_insert(Error::INVALID_ARGUMENT);
         }
+        let edges = std::mem::take(&mut self.edges);
         if let Some(error) = *error {
             self.allocator.recycle(commands);
             self.phase = Phase::Failed(error);
@@ -224,6 +228,7 @@ impl CommandList {
             allocator: self.allocator.clone(),
             generation: self.allocator.0.generation.get(),
             commands: std::mem::take(commands),
+            edges,
         }));
         Ok(())
     }
@@ -274,8 +279,9 @@ impl CommandList {
         });
     }
 
-    pub(super) fn recording(&self) -> bool {
-        matches!(self.phase, Phase::Recording(_, None))
+    pub(super) fn can_begin_pass(&self, resuming: bool) -> bool {
+        matches!(&self.phase, Phase::Recording(commands, None) if !self.edges.suspended()
+            && (!resuming || commands.iter().all(super::pass::state_only)))
     }
 
     pub(crate) fn defer_error(&mut self, error: Error) {
@@ -288,7 +294,9 @@ impl CommandList {
             match command {
                 Err(e) => *error = Some(e),
                 Ok(command) => {
-                    if self.pass.as_ref().is_some_and(|p| !p.permits(&command)) {
+                    if self.pass.as_ref().is_some_and(|p| !p.permits(&command))
+                        || self.edges.suspended() && !super::pass::state_only(&command)
+                    {
                         *error = Some(Error::INVALID_ARGUMENT);
                     } else if commands.try_reserve(1).is_err() {
                         *error = Some(Error::OUT_OF_MEMORY);

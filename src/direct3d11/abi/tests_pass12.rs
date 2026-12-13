@@ -136,8 +136,13 @@ impl Fixture {
     }
     fn submit(&mut self, list: u64) -> Result<u64> {
         self.call(list, 9, &[])?;
-        let lists = self.ptr(288, list);
-        self.call(self.queue, 10, &[1, lists])
+        self.execute(&[list])
+    }
+    fn execute(&mut self, lists: &[u64]) -> Result<u64> {
+        for (i, &list) in lists.iter().enumerate() {
+            self.ptr(288 + i * self.width, list);
+        }
+        self.call(self.queue, 10, &[lists.len() as u64, self.host.base + 288])
     }
 }
 
@@ -210,7 +215,7 @@ fn render_pass_scope_errors_never_reach_submission() {
         );
         for case in 0..10 {
             let list = f.list();
-            let flags = if case == 5 { 2 } else { 0 };
+            let flags = if case == 5 { 32 } else { 0 };
             f.words(
                 320 + f.width,
                 &[
@@ -371,5 +376,68 @@ fn render_pass_resolve_captures_only_bound_planes_and_preserves_source_state() {
                 )]
             );
         }
+    }
+}
+
+#[test]
+fn suspended_render_pass_matches_views_and_executes_each_boundary_once() {
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let mut f = Fixture::new(width);
+        let source = f.texture(28, 4, 1, 4);
+        let dest = f.texture(28, 1, 1, 0x1000);
+        let other = f.texture(28, 1, 1, 0x1000);
+        let n = f.width;
+        let end = 320 + n + 24;
+        let mut record = |flags: u64, output, work: bool| {
+            let list = f.list();
+            let view = f.descriptor(source, 2);
+            let desc = f.ptr(320, view);
+            f.words(320 + n, &[2, 28, 0, 0, 0, 1f32.to_bits(), 2]);
+            f.ptr(end + n, source);
+            f.ptr(end + 2 * n, output);
+            f.words(end + 3 * n, &[1]);
+            let params = f.words(512, &[0, 0, 1, 0, 0, 1, 2, 4]);
+            f.ptr(end + 4 * n, params);
+            f.words(end + 5 * n, &[28, 3, 1]);
+            if flags == 4 && work {
+                f.call(list, 51, &[source, 0]).unwrap();
+            }
+            f.call(list, 68, &[1, desc, 0, flags]).unwrap();
+            f.call(list, 69, &[]).unwrap();
+            if flags == 2 && work {
+                f.call(list, 51, &[source, 0]).unwrap();
+            }
+            let closed = f.call(list, 9, &[]);
+            if work {
+                assert_eq!(closed, Err(Error::INVALID_ARGUMENT));
+            } else {
+                closed.unwrap();
+            }
+            list
+        };
+        record(2, dest, true);
+        record(4, dest, true);
+        let last = record(4, dest, false);
+        let middle = record(6, dest, false);
+        let first = record(2, dest, false);
+        let wrong_target = record(4, other, false);
+        let wrong_flags = record(5, dest, false);
+        for group in [
+            &[first][..],
+            &[last],
+            &[first, middle],
+            &[first, wrong_target],
+            &[first, wrong_flags],
+        ] {
+            assert_eq!(f.execute(group), Err(Error::INVALID_ARGUMENT));
+        }
+        assert!(f.gpu.colors.is_empty());
+        assert!(f.gpu.resolved.is_empty());
+        f.execute(&[first, middle, last]).unwrap();
+        assert_eq!(f.gpu.colors.len(), 1);
+        assert_eq!(
+            f.gpu.resolved,
+            [(TextureAspect::Color, ResolveMode::Average)]
+        );
     }
 }

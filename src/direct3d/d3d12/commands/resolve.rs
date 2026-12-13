@@ -260,7 +260,7 @@ impl super::super::pass::Resolve {
     // Resolve the captured view in its attachment state. A pass never
     // implicitly transitions the source to RESOLVE_SOURCE.
     pub(in crate::direct3d::d3d12) fn append(
-        self,
+        &self,
         view: &super::super::Attachment,
         aspect: TextureAspect,
         state: S,
@@ -279,7 +279,7 @@ impl super::super::pass::Resolve {
         }
         let mut available: std::collections::HashSet<_> =
             view.textures().map(|t| Rc::as_ptr(&t.color)).collect();
-        for r in self.regions {
+        for r in &self.regions {
             let (src, from, format) = self.source.resolve_plane(r.source, self.format)?;
             let (dst, to, target) = self.dest.resolve_plane(r.dest, self.format)?;
             if !available.remove(&Rc::as_ptr(&src.color))

@@ -12,6 +12,10 @@ include!("nonuniform.rs");
 include!("d3d12_preraster.rs");
 include!("d3d12_tiled.rs");
 
+fn stage<E: std::fmt::Debug>(name: &'static str) -> impl FnOnce(E) -> JsValue {
+    move |error| JsValue::from_str(&format!("D3D12 {name} failed with {error:?}"))
+}
+
 pub async fn run(renderer: &mut Renderer) -> Result<(), JsValue> {
     let adapter = Factory::new(vec![AdapterDesc::new(17)])
         .map_err(js)?
@@ -20,17 +24,29 @@ pub async fn run(renderer: &mut Renderer) -> Result<(), JsValue> {
     let device = Devices::default()
         .create(1, adapter, renderer)
         .map_err(js)?;
-    nonuniform(renderer, &device).await?;
-    verify_dxil_control_flow(renderer, &device).await?;
-    verify_preraster(renderer, &device).await?;
-    verify_tiles(renderer, &device).await?;
+    nonuniform(renderer, &device)
+        .await
+        .map_err(stage("nonuniform"))?;
+    verify_dxil_control_flow(renderer, &device)
+        .await
+        .map_err(stage("DXIL control flow"))?;
+    verify_preraster(renderer, &device)
+        .await
+        .map_err(stage("pre-raster UAVs"))?;
+    verify_tiles(renderer, &device)
+        .await
+        .map_err(stage("reserved resources"))?;
     let before = renderer.statistics().readbacks;
-    let inherited = placed_inheritance(renderer, &device).await.map_err(js)?;
+    let inherited = placed_inheritance(renderer, &device)
+        .await
+        .map_err(stage("placed inheritance"))?;
     if inherited != [255, 0, 255, 255].repeat(32) || renderer.statistics().readbacks != before + 1 {
         return Err(js(format!("D3D12 placed texture inherited {inherited:?}")));
     }
     let before = renderer.statistics().readbacks;
-    let words = structured_counts(renderer, &device).await.map_err(js)?;
+    let words = structured_counts(renderer, &device)
+        .await
+        .map_err(stage("structured counts"))?;
     if words != [9, 42, 42, 0, 3, 77, 26, 125, 125, u32::MAX]
         || renderer.statistics().readbacks != before + 1
     {
@@ -42,7 +58,7 @@ pub async fn run(renderer: &mut Renderer) -> Result<(), JsValue> {
     let width = device.texture_limit().min(16_384);
     let sampled = sample_edge(renderer, &device, width, false)
         .await
-        .map_err(js)?;
+        .map_err(stage("wide texture"))?;
     if sampled != [32, 32, 192, 255] || renderer.statistics().readbacks != before + 1 {
         return Err(js(format!(
             "D3D12 DXIL sample from {width}x1 produced {sampled:?} with {} reads",
@@ -53,7 +69,9 @@ pub async fn run(renderer: &mut Renderer) -> Result<(), JsValue> {
         ringdx::graphics::PixelFormat::Compressed(ringdx::graphics::CompressedFormat::Bc1Unorm);
     if device.texture_support(bc).texture_2d {
         let before = renderer.statistics().readbacks;
-        let sampled = sample_edge(renderer, &device, 8, true).await.map_err(js)?;
+        let sampled = sample_edge(renderer, &device, 8, true)
+            .await
+            .map_err(stage("BC1"))?;
         if sampled != [128, 0, 0, 255] || renderer.statistics().readbacks != before + 1 {
             return Err(js(format!(
                 "D3D12 partial BC1 upload and sample produced {sampled:?}"
@@ -61,7 +79,9 @@ pub async fn run(renderer: &mut Renderer) -> Result<(), JsValue> {
         }
     }
     let before = renderer.statistics().readbacks;
-    let bytes = pitched_copy(renderer, &device).await.map_err(js)?;
+    let bytes = pitched_copy(renderer, &device)
+        .await
+        .map_err(stage("pitched copy"))?;
     if bytes != [1, 2, 3, 4, 9, 10, 11, 12, 5, 6, 7, 8, 13, 14, 15, 16]
         || renderer.statistics().readbacks != before + 1
     {
@@ -72,7 +92,9 @@ pub async fn run(renderer: &mut Renderer) -> Result<(), JsValue> {
     }
     let before = renderer.statistics().readbacks;
     let counted = ringdx::graphics::Renderer::supports_counted_occlusion(renderer);
-    let words = queries(renderer, &device, counted).await.map_err(js)?;
+    let words = queries(renderer, &device, counted)
+        .await
+        .map_err(stage("queries"))?;
     if words != [1, if counted { 64 } else { 1 }, 0, 9, 0, 9]
         || renderer.statistics().readbacks != before + 1
     {
@@ -89,7 +111,9 @@ pub async fn run(renderer: &mut Renderer) -> Result<(), JsValue> {
         ),
     ] {
         let before = renderer.statistics().readbacks;
-        let data = compute(renderer, &device, &shader).await.map_err(js)?;
+        let data = compute(renderer, &device, &shader)
+            .await
+            .map_err(stage("compute"))?;
         let words: Vec<_> = data
             .chunks_exact(4)
             .map(|w| u32::from_le_bytes(w.try_into().unwrap()))
@@ -105,7 +129,9 @@ pub async fn run(renderer: &mut Renderer) -> Result<(), JsValue> {
     }
     for (indexed, dxil) in [(false, false), (true, false), (true, true)] {
         let before = renderer.statistics().readbacks;
-        let pixels = raster(renderer, &device, indexed, dxil).await.map_err(js)?;
+        let pixels = raster(renderer, &device, indexed, dxil)
+            .await
+            .map_err(stage("raster"))?;
         let expected = |i: usize| {
             if i % 8 < 4 {
                 if dxil {

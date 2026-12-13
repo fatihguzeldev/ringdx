@@ -70,10 +70,8 @@ impl Process {
             return Err(Error::INVALID_ARGUMENT);
         }
         if address == 0 {
-            if texture.is_none() {
-                return Err(Error::INVALID_ARGUMENT);
-            }
-            if texture.is_some_and(|t| t.format().is_depth()) {
+            let texture = texture.ok_or(Error::INVALID_ARGUMENT)?;
+            if texture.format().is_depth() {
                 return Err(Error::INVALID_ARGUMENT);
             }
             return Ok(Descriptor::texture(texture, write)?);
@@ -116,11 +114,6 @@ impl Process {
         }
         use crate::graphics::modern::TextureAspect;
         use crate::shaders::dxbc::TextureDimension as Dim;
-        let aspect = texture
-            .map(|t| t.aspect(format))
-            .transpose()?
-            .unwrap_or(TextureAspect::Color);
-        let plane = u32::from(aspect == TextureAspect::Stencil);
         let dimension = match dimension {
             2 => Dim::D1,
             3 => Dim::D1Array,
@@ -133,6 +126,11 @@ impl Process {
             10 => Dim::CubeArray,
             _ => return Err(Error::UNSUPPORTED),
         };
+        let Some(texture) = texture else {
+            return Ok(Descriptor::null_texture(write, dimension, format)?);
+        };
+        let aspect = texture.aspect(format)?;
+        let plane = u32::from(aspect == TextureAspect::Stencil);
         if write {
             let (layer, layers) = match dimension {
                 Dim::D1 => (0, 1),
@@ -151,7 +149,7 @@ impl Process {
                 layers,
                 min_lod: 0.,
             };
-            return Ok(Descriptor::texture_view(texture, true, Some(range))?);
+            return Ok(Descriptor::texture_view(texture, true, range)?);
         }
         let (layer, layers, min_lod) = match dimension {
             Dim::D1 => (0, 1, word(24)),
@@ -191,7 +189,7 @@ impl Process {
             layers,
             min_lod: f32::from_bits(min_lod),
         };
-        Ok(Descriptor::texture_view(texture, false, Some(range))?)
+        Ok(Descriptor::texture_view(texture, false, range)?)
     }
 
     pub(in crate::direct3d11::abi::d3d12) fn bind_tables12(

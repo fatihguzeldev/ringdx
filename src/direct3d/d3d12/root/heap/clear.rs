@@ -40,8 +40,8 @@ impl Descriptor {
             (
                 View::Texture {
                     write: true,
-                    resource: Some(view),
-                    range: Some(range),
+                    resource: view,
+                    range,
                 },
                 UavResource::Texture(texture),
             ) if view.upgrade()?.same_object(texture) => Ok(Layout::Texture(*range)),

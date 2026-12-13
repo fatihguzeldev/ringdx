@@ -736,6 +736,40 @@ impl ShaderTable {
         })
     }
 
+    // Null descriptors still have a dimension and scalar type. Check these
+    // before replacing a live binding with the renderer's shared null lane.
+    pub(super) fn write_null_texture(
+        &self,
+        slot: u32,
+        write: bool,
+        dimension: crate::graphics::modern::TextureDimension,
+        format: PixelFormat,
+    ) -> Result<()> {
+        let expected = component(format);
+        if write {
+            let declared = self
+                .0
+                .shader
+                .storage_textures()
+                .iter()
+                .find(|u| u.slot == slot)
+                .ok_or(Error::INVALID_ARGUMENT)?;
+            check_storage_texture(declared, dimension, format)?;
+            self.write_storage_view(slot, None)
+        } else {
+            let (stage, textures, _) = self.0.shader.sampled();
+            if !textures.iter().any(|t| {
+                t.stage == stage
+                    && t.slot == slot
+                    && t.dimension == dimension
+                    && t.component == expected
+            }) {
+                return Err(Error::INVALID_ARGUMENT);
+            }
+            self.write_sampled_view(slot, None)
+        }
+    }
+
     pub fn write_texture_uav(&self, slot: u32, texture: Option<&Texture>) -> Result<()> {
         self.uav(slot)?.write_storage_view(
             slot,
@@ -773,16 +807,7 @@ impl ShaderTable {
                 return Err(Error::INVALID_ARGUMENT);
             }
             let range = texture.sample_range(range)?;
-            if declared.dimension != range.dimension
-                || declared.component != component(texture.format())
-                || declared.atomic()
-                    && !matches!(
-                        texture.format(),
-                        PixelFormat::Typed(TypedFormat::R32Uint | TypedFormat::R32Sint)
-                    )
-            {
-                return Err(Error::UNSUPPORTED);
-            }
+            check_storage_texture(declared, range.dimension, texture.format())?;
             let planes = texture.sample_planes(range)?;
             let view = StorageTextureView {
                 images: planes.iter().map(|p| p.image.clone()).collect(),
@@ -831,6 +856,24 @@ fn component(format: PixelFormat) -> ComponentType {
             .map_or(ComponentType::Float, |v| v.component),
         _ => ComponentType::Float,
     }
+}
+
+fn check_storage_texture(
+    declared: &StorageTextureUse,
+    dimension: crate::graphics::modern::TextureDimension,
+    format: PixelFormat,
+) -> Result<()> {
+    if declared.dimension != dimension
+        || declared.component != component(format)
+        || declared.atomic()
+            && !matches!(
+                format,
+                PixelFormat::Typed(TypedFormat::R32Uint | TypedFormat::R32Sint)
+            )
+    {
+        return Err(Error::UNSUPPORTED);
+    }
+    Ok(())
 }
 
 fn check_texture(

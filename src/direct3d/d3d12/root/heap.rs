@@ -8,8 +8,8 @@ use super::super::{
 };
 use super::{File, Region};
 use crate::graphics::{
-    TypedFormat,
-    modern::{ComponentMapping, SamplerBinding},
+    PixelFormat, TypedFormat,
+    modern::{ComponentMapping, SamplerBinding, TextureDimension, pixel_format},
 };
 pub(in crate::direct3d::d3d12) use clear::Clear;
 pub(crate) use clear::UavResource;
@@ -40,8 +40,13 @@ enum View {
     },
     Texture {
         write: bool,
-        resource: Option<WeakTexture>,
-        range: Option<SampleRange>,
+        resource: WeakTexture,
+        range: SampleRange,
+    },
+    NullTexture {
+        write: bool,
+        dimension: TextureDimension,
+        format: PixelFormat,
     },
     Sampler(SamplerBinding),
 }
@@ -132,37 +137,52 @@ impl Descriptor {
         Ok(self)
     }
 
-    pub(crate) fn texture(resource: Option<&Texture>, write: bool) -> Result<Self> {
-        Self::texture_view(resource, write, None)
+    pub(crate) fn texture(resource: &Texture, write: bool) -> Result<Self> {
+        let mut range = resource.full_range();
+        if write {
+            range.levels = 1;
+        }
+        Self::texture_view(resource, write, range)
     }
+
     pub(crate) fn texture_view(
-        resource: Option<&Texture>,
+        resource: &Texture,
         write: bool,
-        range: Option<SampleRange>,
+        range: SampleRange,
     ) -> Result<Self> {
-        if resource.is_some_and(|t| {
-            if write {
-                t.flags() & 4 == 0
-            } else {
-                t.flags() & 8 != 0
-            }
-        }) {
+        if (write && resource.flags() & 4 == 0) || (!write && resource.flags() & 8 != 0) {
             return Err(Error::INVALID_ARGUMENT);
         }
         Ok(Self(View::Texture {
             write,
-            resource: resource.map(Texture::weak),
-            range: resource
-                .map(|t| {
-                    t.sample_range(range.unwrap_or_else(|| {
-                        let mut r = t.full_range();
-                        if write {
-                            r.levels = 1;
-                        }
-                        r
-                    }))
-                })
-                .transpose()?,
+            resource: resource.weak(),
+            range: resource.sample_range(range)?,
+        }))
+    }
+
+    pub(crate) fn null_texture(
+        write: bool,
+        dimension: TextureDimension,
+        dxgi: u32,
+    ) -> Result<Self> {
+        use TextureDimension::*;
+        let format = match (write, dxgi) {
+            (false, 21 | 46) => PixelFormat::Typed(TypedFormat::R32Float),
+            (false, 22 | 47) => PixelFormat::Typed(TypedFormat::R8Uint),
+            _ => pixel_format(dxgi).ok_or(Error::UNSUPPORTED)?,
+        };
+        if format.is_depth()
+            || write
+                && (matches!(dimension, Cube | CubeArray | D2Ms | D2MsArray)
+                    || format.is_srgb()
+                    || format.block_extent() > 1)
+        {
+            return Err(Error::INVALID_ARGUMENT);
+        }
+        Ok(Self(View::NullTexture {
+            write,
+            dimension,
+            format,
         }))
     }
 
@@ -175,6 +195,7 @@ impl Descriptor {
             View::Constant(_) => File::Cbv,
             View::Sampler(_) => File::Sampler,
             View::Texture { write: true, .. }
+            | View::NullTexture { write: true, .. }
             | View::Buffer {
                 read_mapping: None, ..
             } => File::Uav,
@@ -197,13 +218,18 @@ impl Descriptor {
                 resource,
                 range,
             } => {
-                let texture = resource.as_ref().map(WeakTexture::upgrade).transpose()?;
+                let texture = resource.upgrade()?;
                 if *write {
-                    table.write_storage_view(slot, texture.as_ref().zip(*range))
+                    table.write_storage_view(slot, Some((&texture, *range)))
                 } else {
-                    table.write_sampled_view(slot, texture.as_ref().zip(*range))
+                    table.write_sampled_view(slot, Some((&texture, *range)))
                 }
             }
+            View::NullTexture {
+                write,
+                dimension,
+                format,
+            } => table.write_null_texture(slot, *write, *dimension, *format),
             View::Buffer {
                 read_mapping,
                 resource,
@@ -383,6 +409,62 @@ impl Link {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn null_textures_check_dimension_and_component_at_bind_time() {
+        use crate::{
+            direct3d::d3d12::Devices,
+            dxgi,
+            graphics::{Clear, Draw, RenderError, Renderer},
+        };
+        use TextureDimension::{D2, D2Array, D2Ms};
+        struct Gpu;
+        impl Renderer for Gpu {
+            fn draw(&mut self, _: Draw<'_>) -> std::result::Result<(), RenderError> {
+                unreachable!()
+            }
+            fn clear(&mut self, _: Clear<'_>) -> std::result::Result<(), RenderError> {
+                unreachable!()
+            }
+        }
+        let adapter = dxgi::Factory::new(vec![dxgi::AdapterDesc::new(1)])
+            .unwrap()
+            .enum_adapter(0)
+            .unwrap();
+        let device = Devices::default().create(1, adapter, &Gpu).unwrap();
+        for (write, shader, slot, format, incompatible) in [
+            (
+                false,
+                crate::test_dxbc::compute_texture_shader(false),
+                4,
+                28,
+                42,
+            ),
+            (
+                true,
+                crate::test_dxbc::compute_store_texture_value(0x4444, [1; 4]),
+                0,
+                42,
+                28,
+            ),
+        ] {
+            let table = device
+                .create_compute_pipeline(&shader)
+                .unwrap()
+                .create_table()
+                .unwrap();
+            for (dim, fmt, expected) in [
+                (D2, format, true),
+                (D2Array, format, false),
+                (D2, incompatible, false),
+            ] {
+                let view = Descriptor::null_texture(write, dim, fmt).unwrap();
+                assert_eq!(view.bind(&table, slot).is_ok(), expected);
+            }
+        }
+        assert!(Descriptor::null_texture(true, D2Ms, 42).is_err());
+        assert!(Descriptor::null_texture(false, D2, 0).is_err());
+    }
+
     #[test]
     fn static_descriptor_ranges_exclude_writes_only_while_recorded() {
         let heap = Heap::new(false, 8, None).unwrap();

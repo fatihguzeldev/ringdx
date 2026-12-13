@@ -484,3 +484,24 @@ fn unbalanced_recording_fails_at_its_tags_and_cannot_be_published() {
     assert_eq!(list.close(), Err(Error::PUSH_POP_UNBALANCED));
     assert!(gpu.frames.is_empty());
 }
+
+#[test]
+fn list_only_flush_and_end_observe_loss_and_release_the_writer() {
+    let (mut gpu, d, _) = crate::direct2d::tests::setup();
+    let mut context = d.create_device_context();
+    let list = Rc::new(d.create_command_list());
+    context.set_command_target(&list).unwrap();
+    context.begin_draw();
+    context.set_tags([5, 7]);
+    context.clear([1.; 4]);
+    d.dxgi_device().loss().report();
+    let expected = Err(DrawError {
+        error: Error::RECREATE_TARGET,
+        tags: [5, 7],
+    });
+    assert_eq!(context.flush(&mut gpu), expected);
+    assert_eq!(list.close(), Err(Error::WRONG_STATE));
+    assert_eq!(context.end_draw(&mut gpu), expected);
+    list.close().unwrap();
+    assert!(gpu.frames.is_empty());
+}

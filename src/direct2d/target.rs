@@ -311,12 +311,14 @@ impl RenderTarget {
         if !self.recording {
             self.fail(Error::WRONG_STATE);
         }
-        if !self.writers.is_empty() {
+        if !self.writers.is_empty() || !self.recorders.is_empty() {
             let result = self.device().check(renderer).and_then(|()| {
-                if !self.frame.spans.is_empty() {
-                    renderer.overlay(&self.frame)?;
+                if !self.writers.is_empty() {
+                    if !self.frame.spans.is_empty() {
+                        renderer.overlay(&self.frame)?;
+                    }
+                    renderer.submit_pending()?;
                 }
-                renderer.submit_pending()?;
                 Ok(())
             });
             if let Err(e) = result {

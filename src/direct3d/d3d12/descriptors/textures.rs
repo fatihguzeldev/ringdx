@@ -72,6 +72,7 @@ impl ShaderTable {
         layers: &[(Texture, SampleRange)],
         mut declared: TextureUse,
         total_layers: u32,
+        maximum_clamp: f32,
     ) -> Result<()> {
         let Some((first, range)) = layers.first() else {
             return self.write_sampled_view(slot, None);
@@ -80,12 +81,9 @@ impl ShaderTable {
         declared.dimension = range.dimension;
         let mut base = self.validate_sampled(&declared, first, *range)?;
         // Validate normalized ranges before allocating any layer storage.
-        let min_lod = |view: SampleRange| (view.min_lod - view.mip as f32).max(0.);
         for (texture, range) in &layers[1..] {
             let next = self.validate_sampled(&declared, texture, *range)?;
-            if next.components != base.components
-                || next.aspect != base.aspect
-                || min_lod(next) != min_lod(base)
+            if next.aspect != base.aspect
                 || next.levels != base.levels
                 || texture.sample_count() != first.sample_count()
                 || texture.sample_pattern() != first.sample_pattern()
@@ -124,7 +122,9 @@ impl ShaderTable {
             base,
             planes.into(),
             declared.feedback_uavs,
-            min_lod(base),
+            // Sampler specialization needs to know whether any view is
+            // clamped. The shader reads the exact minimum from each row.
+            maximum_clamp,
         )
     }
 }

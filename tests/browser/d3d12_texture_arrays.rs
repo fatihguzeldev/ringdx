@@ -286,6 +286,10 @@ async fn verify_large_texture_srvs(renderer: &mut Renderer) -> Result<(), JsValu
                 call!(dev, 18, &[image, 744, start + step * slot]);
             }
             if oversized {
+                // Hide the single mip through the first two-slice view.
+                h.host.words(780, &[1f32.to_bits()]);
+                call!(dev, 18, &[image, 744, start + step * 2]);
+                h.host.words(780, &[0]);
                 // 64 overlapping views of 32 slices force slot 127 beyond
                 // 2,048 logical layers while referencing only 95 images.
                 for layer in 0..64 {
@@ -316,7 +320,10 @@ async fn verify_large_texture_srvs(renderer: &mut Renderer) -> Result<(), JsValu
     h.host.words(568, &[0x1681]);
     call!(dev, 18, &[late[0], 560, cpu + step * 128]);
     h.host.words(568, &[0x1688]);
-    call!(dev, 18, &[late[0], 560, cpu + step * 129]);
+    // Index 0 selects the same image as 128 with a clamp above its last mip.
+    h.host.words(588, &[1f32.to_bits()]);
+    call!(dev, 18, &[late[0], 560, cpu]);
+    h.host.words(588, &[0]);
     call!(dev, 18, &[0, 560, end - step]);
     call!(dev, 18, &[late[1], 560, end]);
     h.host.words(672, &state(1, 0.));
@@ -334,7 +341,7 @@ async fn verify_large_texture_srvs(renderer: &mut Renderer) -> Result<(), JsValu
         .bytes()
         .chunks_exact(4)
         .zip([
-            (0, 1),
+            (0, 0),
             (127, 128),
             (128, 191),
             (999_998, 0),
@@ -344,7 +351,7 @@ async fn verify_large_texture_srvs(renderer: &mut Renderer) -> Result<(), JsValu
         .enumerate()
     {
         let color = &h.bytes()[96 + 4 * lane..100 + 4 * lane];
-        let present = if red == 0 { 0 } else { 255 };
+        let present = if index == 999_998 { 0 } else { 255 };
         let expected = [red, present, 0, present];
         if color != expected {
             return Err(js(format!(
@@ -365,7 +372,7 @@ async fn verify_large_texture_srvs(renderer: &mut Renderer) -> Result<(), JsValu
     // 0.25 unclamped LOD bias from sampler 2047, even with one mip level.
     for (i, pixel) in h.bytes()[120..144].chunks_exact(4).enumerate() {
         let green = match i {
-            0 | 4 => 191,
+            4 => 191,
             2 => 129, // The green gather sees the original red channel.
             _ => 0,
         };
@@ -397,11 +404,12 @@ async fn verify_large_texture_srvs(renderer: &mut Renderer) -> Result<(), JsValu
             let slices = if array { red } else { 0 };
             // Load(slice=1) must miss the one-slice view. SampleLevel(cube=5)
             // must clamp to the last cube inside each SRV.
-            let load = if array && red == 64 && kind != "CubeArray" {
-                0
-            } else {
-                red
-            };
+            let load =
+                if array && red == 64 && kind != "CubeArray" || kind == "2DArray" && lane == 4 {
+                    0
+                } else {
+                    red
+                };
             let (green, alpha) = if matches!(kind, "2DMS" | "2DMSArray") && red != 0 {
                 (96, 128) // Sample 1 has X = 6/16, and the count is 4/8.
             } else {
@@ -415,7 +423,7 @@ async fn verify_large_texture_srvs(renderer: &mut Renderer) -> Result<(), JsValu
     // Indices 5–7 select the same texture using three sampler slots.
     // The null SRV on lane 3 ignores even a nonzero border color.
     let expected = [
-        1. / 255.,
+        0.,
         1.,
         191. / 255.,
         0.,

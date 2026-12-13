@@ -76,10 +76,10 @@ pub(super) fn storage_load(
     let swizzle: String = resource.swizzle.into_iter().map(lane).collect();
     if let Storage::External(buffer) = storage
         && buffer.access == StorageAccess::ReadOnly
-        && shader.program.indexed_buffers != 0
+        && (shader.program.indexed_buffers | shader.program.indexed_textures) != 0
     {
         let slots = shader.program.indexed_buffers;
-        if (slots >> 1) & (1u128 << buffer.slot) != 0 {
+        if ((slots | shader.program.indexed_textures) >> 1) & (1u128 << buffer.slot) != 0 {
             return format!("cs_metadata{binding}({address}).{swizzle}");
         }
         if slots & (1u128 << buffer.slot) != 0 {
@@ -902,8 +902,8 @@ fn emit_access_layout(
         )
     };
     if !writable && kind == (StorageKind::Structured { stride: 8 }) {
-        // Structured bounds count words. A three-word typed metadata view
-        // counts bytes. Both have exact physical extents, including nulls.
+        // Structured rows store two words. Typed metadata counts bytes:
+        // R = layer, RG = layer + clamp, RGB = two words + layout or clamp.
         let word = |offset| {
             let index = format!("{base}first + {offset}u");
             if paged {
@@ -918,16 +918,20 @@ fn emit_access_layout(
             result,
             "fn cs_metadata{binding}(index: u32) -> vec4u {{
     let bounds = {bounds};
-    let mixed = (bounds.w & 31u) == 12u;
-    if index >= bounds.y / select(2u, 12u, mixed) {{ return vec4u(0u); }}
-    let first = index * select(2u, 3u, mixed);
-    var layout_word = 0u;
-    if mixed {{ layout_word = {}; }}
-    return vec4u({}, {}, layout_word, 0u);
+    let stride = bounds.w & 31u;
+    if index >= bounds.y / select(2u, stride, stride != 0u) {{ return vec4u(0u); }}
+    let first = index * select(2u, stride / 4u, stride != 0u);
+    let x = {};
+    if stride == 4u {{ return vec4u(x, 0u, 0u, 0u); }}
+    let y = {};
+    if stride == 8u {{ return vec4u(x, 0u, y, 0u); }}
+    var extra = 0u;
+    if stride == 12u {{ extra = {}; }}
+    return vec4u(x, y, extra, 0u);
 }}",
-            word(2),
             word(0),
-            word(1)
+            word(1),
+            word(2)
         )
         .unwrap();
     }

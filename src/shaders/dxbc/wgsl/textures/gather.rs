@@ -1,6 +1,6 @@
 use super::{
     BITS, FLOAT, Registers, atlas, binding_type, component_mapping, coordinates, fallback_alpha,
-    lane, layer, resource_min_lod, sampler_texture_settings, source_bits, texture_type,
+    lane, layer, minimum_parameter, sampler_texture_settings, source_bits, texture_type,
 };
 use crate::shaders::dxbc::{
     ComponentType, EXTENDED_SAMPLER_SOURCE_CLOSE, EXTENDED_SAMPLER_SOURCE_OPEN, SamplerUse, Shader,
@@ -80,7 +80,7 @@ pub(super) fn evaluate(inst: &Instruction, shader: &Shader, registers: Registers
     };
     let mapping = component_mapping(texture, shader, registers);
     let mut args = format!("{spatial}{layer}, {offset}, {reference}, {mapping}");
-    super::append_sampler_state(&mut args, shader, gather.indexed, registers);
+    super::append_sampler_state(&mut args, shader, gather.indexed, registers, texture);
     format!("bitcast<{BITS}>({}({args}).{swizzle})", gather.name())
 }
 
@@ -153,7 +153,7 @@ pub(super) fn emit(
     } else {
         format!("vec4<{scalar}>({scalar}(channel - 4u))")
     };
-    let minimum = resource_min_lod(texture);
+    let (minimum_param, minimum) = minimum_parameter(texture, shader);
     let fallback_alpha = fallback_alpha(texture);
     atlas::texture_variants(result, binding, |output, virtualized| {
         let helper = if virtualized {
@@ -166,7 +166,7 @@ pub(super) fn emit(
         } else {
             "textureNumLevels"
         };
-        writeln!(output, "fn {call}(uv: vec{dims}<f32>, layer: i32, offset: vec2<i32>, reference: f32, mapping: u32{state}) -> vec4<{scalar}> {{
+        writeln!(output, "fn {call}(uv: vec{dims}<f32>, layer: i32, offset: vec2<i32>, reference: f32, mapping: u32{state}{minimum_param}) -> vec4<{scalar}> {{
         {EXTENDED_SAMPLER_SOURCE_OPEN}
         if {condition} {{
             let channel = (mapping >> {shift}u) & 7u;

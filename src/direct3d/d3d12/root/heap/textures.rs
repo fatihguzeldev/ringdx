@@ -21,7 +21,8 @@ impl Heap {
         } else {
             1
         };
-        let stride = if array { 8 } else { 4 };
+        let mut stride = if array { 8 } else { 4 };
+        let mut maximum_clamp = 0f32;
         let entries = self.entries.borrow();
         let span = entries
             .get(start as usize..(start + live) as usize)
@@ -36,7 +37,7 @@ impl Heap {
         let mut capacity = None;
         let mut indices = HashMap::new();
         let mut null_format = None;
-        for (row, entry) in rows.chunks_exact_mut(stride).zip(span) {
+        for (index, entry) in span.iter().enumerate() {
             let Some(entry) = entry else { continue };
             if entry.file() != File::Srv {
                 continue;
@@ -59,6 +60,23 @@ impl Heap {
                     // Map channels per selector. The backing view can then
                     // share planes across differently swizzled descriptors.
                     let mut range = *range;
+                    let clamp = (range.min_lod - range.mip as f32).max(0.);
+                    range.min_lod = 0.;
+                    if clamp > 0. && maximum_clamp == 0. {
+                        // Only a table with an active clamp needs an extra
+                        // word. Move prior selectors in place, back to front.
+                        rows.try_reserve_exact(span.len() * 4)
+                            .map_err(|_| Error::OUT_OF_MEMORY)?;
+                        let wide = stride + 4;
+                        rows.resize(span.len() * wide, 0);
+                        for i in (0..index).rev() {
+                            let dest = i * wide;
+                            rows.copy_within(i * stride..(i + 1) * stride, dest);
+                            rows[dest + stride..dest + wide].fill(0);
+                        }
+                        stride = wide;
+                    }
+                    maximum_clamp = maximum_clamp.max(clamp);
                     let mapping = std::mem::take(&mut range.components);
                     let routes = mapping.bits() ^ ComponentMapping::default().bits();
                     let key = (
@@ -87,20 +105,30 @@ impl Heap {
                         layers.push((texture, range));
                         base
                     };
+                    let row = &mut rows[index * stride..(index + 1) * stride];
                     let selector = (base + 1) | (u32::from(routes) << 16);
                     row[..4].copy_from_slice(&selector.to_le_bytes());
                     if array {
-                        row[4..].copy_from_slice(&(range.layers / faces).to_le_bytes());
+                        row[4..8].copy_from_slice(&(range.layers / faces).to_le_bytes());
+                    }
+                    if clamp != 0. {
+                        row[stride - 4..].copy_from_slice(&clamp.to_le_bytes());
                     }
                 }
                 _ => return Err(Error::INVALID_ARGUMENT),
             }
         }
-        table.bind_texture_layers(slot + 1, &layers, declared, planes)?;
+        table.bind_texture_layers(slot + 1, &layers, declared, planes, maximum_clamp)?;
+        let format = match (array, maximum_clamp > 0.) {
+            (false, false) => Some(TypedFormat::R32Uint),
+            (true, false) => None,
+            (false, true) => Some(TypedFormat::Rg32Uint),
+            (true, true) => Some(TypedFormat::Rgb32Uint),
+        };
         table.bind_synthetic_srv(
             slot,
             BufferMemory::new(rows.into()),
-            None,
+            format,
             ComponentMapping::default(),
         )
     }

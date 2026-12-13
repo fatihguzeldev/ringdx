@@ -71,8 +71,8 @@ impl TextureArray {
     pub(super) fn declare(self, result: &mut Vec<u32>, declaration: &[u32]) {
         let samples = declaration[0] & 0x007f_0000;
         let token = 0x0400_0058 | self.shape.array() << 11 | samples;
-        let stride = if self.shape.has_slices() { 8 } else { 4 };
-        result.extend([0x0400_00a2, 0x0010_7000, self.slot, stride]);
+        // Use the same variable-width metadata decoder as buffer arrays.
+        result.extend([0x0400_00a2, 0x0010_7000, self.slot, 8]);
         result.extend([token, 0x0010_7000, self.slot + 1, declaration[5]]);
     }
 }
@@ -242,8 +242,14 @@ pub(super) fn prepare(
         }
         body[begin] |= ((body.len() - begin) as u32) << 24;
     };
-    let need_count = shape.has_slices() && !sample_query;
-    selector.fetch(&mut op, if need_count { 0x30 } else { 0x10 }, query)?;
+    let fields = if !query && !shape.dimension.is_multisampled() {
+        0x70 // layer, slice count, view-relative minimum LOD
+    } else if shape.has_slices() && !sample_query {
+        0x30
+    } else {
+        0x10
+    };
+    selector.fetch(&mut op, fields, query)?;
     let layer = selector.temps;
     let coord = layer + 1;
     let value = layer + 2;
@@ -289,8 +295,8 @@ pub(super) fn prepare(
     // Keep x intact for the mapped sample in WGSL. The low half is the
     // one-based layer, the high half is this SRV's component mapping.
     let packed = [0x0010_000a, layer];
-    op(1, &[&[0x0010_0042, layer], &packed, &[0x4001, 0xffff]]);
-    let base = [0x0010_002a, layer];
+    op(1, &[&[0x0010_0082, layer], &packed, &[0x4001, 0xffff]]);
+    let base = [0x0010_003a, layer];
     let slice = [read_layer, coord];
     let target = [write_layer, coord];
     let minus_one = [0x4001, u32::MAX];

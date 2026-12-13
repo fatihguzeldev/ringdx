@@ -910,6 +910,35 @@ fn indexed_texture_snapshots_share_repeated_layers_and_keep_nulls_zero() {
         [1u32, 2, 0].map(u32::to_le_bytes).as_flattened()
     );
     assert_eq!(&bytes[128 * 4..], selector.to_le_bytes());
+
+    // Promoting a late clamp keeps prior selectors and holes intact, and
+    // differently clamped SRVs still share the same physical texture.
+    mapped.min_lod = 1.25;
+    heap.write(
+        128,
+        Rc::new(Descriptor::texture_view(&a, false, mapped).unwrap()),
+    )
+    .unwrap();
+    let clamped = ShaderTable::snapshot(&table).unwrap();
+    let view = clamped.textures[1].as_ref().unwrap();
+    assert_eq!(view.depth_or_array_layers, 2);
+    assert_eq!(view.resource_min_lod, 1.25);
+    let rows = clamped.reads[0]
+        .as_ref()
+        .unwrap()
+        .buffer
+        .cpu_contents()
+        .unwrap();
+    assert_eq!(
+        &rows[..24],
+        [1u32, 0, 2, 0, 0, 0].map(u32::to_le_bytes).as_flattened()
+    );
+    assert_eq!(
+        &rows[128 * 8..],
+        [selector, 1.25f32.to_bits()]
+            .map(u32::to_le_bytes)
+            .as_flattened()
+    );
     write(128, &other);
     assert!(matches!(
         ShaderTable::snapshot(&table),

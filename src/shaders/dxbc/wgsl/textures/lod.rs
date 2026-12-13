@@ -1,6 +1,6 @@
 use super::{
     BITS, EXTENDED_SAMPLER_SOURCE_CLOSE, EXTENDED_SAMPLER_SOURCE_OPEN, Instruction, Op, Register,
-    Registers, SamplerUse, Shader, TextureDimension, atlas, coordinates, lane, resource_min_lod,
+    Registers, SamplerUse, Shader, TextureDimension, atlas, coordinates, lane, minimum_parameter,
     sampled_texture, sampler_texture_settings, source_bits,
 };
 use std::{collections::HashSet, fmt::Write};
@@ -33,7 +33,8 @@ pub(super) fn emit(
     }
     let (bias, settings, state) = super::sampler_parameters(sampler, indexed);
     let metadata = sampler_texture_settings(result, texture, sampler, helpers, false);
-    let minimum = resource_min_lod(sampled_texture(&inst.sources, shader));
+    let (minimum_param, minimum) =
+        minimum_parameter(sampled_texture(&inst.sources, shader), shader);
     let dims = if matches!(dimension, D3 | Cube | CubeArray) {
         3
     } else {
@@ -73,7 +74,7 @@ pub(super) fn emit(
         };
         writeln!(
             output,
-            "fn {name}(uv: vec{dims}<f32>, dx: vec{dims}<f32>, dy: vec{dims}<f32>{state}) -> vec4<f32> {{
+            "fn {name}(uv: vec{dims}<f32>, dx: vec{dims}<f32>, dy: vec{dims}<f32>{state}{minimum_param}) -> vec4<f32> {{
 {EXTENDED_SAMPLER_SOURCE_OPEN}
     if {metadata}_bound {{
         {projection}
@@ -117,7 +118,13 @@ pub(super) fn evaluate(
     } else {
         format!("{uv}, dpdx({uv}), dpdy({uv})")
     };
-    super::append_sampler_state(&mut parameters, shader, indexed, registers);
+    super::append_sampler_state(
+        &mut parameters,
+        shader,
+        indexed,
+        registers,
+        sampled_texture(&inst.sources, shader),
+    );
     let swizzle: String = inst.sources[1].swizzle.into_iter().map(lane).collect();
     format!("bitcast<{BITS}>(dx_lod_{texture}_{sampler}({parameters}).{swizzle})")
 }

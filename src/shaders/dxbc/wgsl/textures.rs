@@ -73,8 +73,8 @@ fn resource_min_lod(texture: TextureUse) -> String {
     format!("bitcast<f32>({})", view_word(texture))
 }
 
-fn component_mapping(texture: TextureUse, shader: &Shader, registers: Registers) -> String {
-    if shader.program.indexed_textures & (1u128 << texture.slot) != 0 {
+fn indexed_selector(texture: TextureUse, shader: &Shader, registers: Registers) -> Option<String> {
+    (shader.program.indexed_textures & (1u128 << texture.slot) != 0).then(|| {
         // The linker places the selector before the coordinate and result,
         // followed by the optional three sampler state registers.
         let distance = if shader.program.indexed_samplers == 0 {
@@ -83,7 +83,20 @@ fn component_mapping(texture: TextureUse, shader: &Shader, registers: Registers)
             6
         };
         let temp = Register::Temp(shader.program.temporaries as u32 - distance);
-        let selector = super::register(temp, registers);
+        super::register(temp, registers)
+    })
+}
+
+fn minimum_parameter(texture: TextureUse, shader: &Shader) -> (&'static str, String) {
+    if shader.program.indexed_textures & (1u128 << texture.slot) != 0 {
+        (", row_minimum: f32", "row_minimum".into())
+    } else {
+        ("", resource_min_lod(texture))
+    }
+}
+
+fn component_mapping(texture: TextureUse, shader: &Shader, registers: Registers) -> String {
+    if let Some(selector) = indexed_selector(texture, shader, registers) {
         return format!("(({selector}.x >> 16u) ^ 0x1688u)");
     }
     if !texture.mapped_components {
@@ -339,7 +352,13 @@ fn sampler_parameters(sampler: u32, indexed: bool) -> (String, String, &'static 
     }
 }
 
-fn append_sampler_state(args: &mut String, shader: &Shader, indexed: bool, registers: Registers) {
+fn append_sampler_state(
+    args: &mut String,
+    shader: &Shader,
+    indexed: bool,
+    registers: Registers,
+    texture: TextureUse,
+) {
     if indexed {
         // The linker emits three loads immediately before this sample.
         // Use the current software lane when executing a fragment quad.
@@ -357,6 +376,9 @@ fn append_sampler_state(args: &mut String, shader: &Shader, indexed: bool, regis
             temp(1)
         )
         .unwrap();
+    }
+    if let Some(selector) = indexed_selector(texture, shader, registers) {
+        write!(args, ", bitcast<f32>({selector}.z)").unwrap();
     }
 }
 
@@ -412,6 +434,7 @@ fn emit_sample(
     let indexed = shader.program.indexed_sampler(slot);
     let border = sampler_texture_settings(result, binding, sampler, helpers, indexed);
     let (sample_bias, settings, state) = sampler_parameters(sampler, indexed);
+    let (minimum_param, minimum) = minimum_parameter(texture, shader);
     let compare_args = if comparison {
         ", reference: f32, mapping: u32"
     } else {
@@ -459,7 +482,7 @@ fn emit_sample(
         }
         writeln!(
             result,
-            "fn {function}(uv: vec{dims}<f32>{layer}{state}{extra}{compare_args}) -> vec4<f32> {{",
+            "fn {function}(uv: vec{dims}<f32>{layer}{state}{minimum_param}{extra}{compare_args}) -> vec4<f32> {{",
             extra = extra.replace("DIM", &dims.to_string())
         )
         .unwrap();
@@ -469,7 +492,9 @@ fn emit_sample(
                 Op::Sample | Op::SampleBias | Op::SampleCompare
             );
         let sample_clamp = inst.min_lod.is_some();
-        if implicit && (sample_clamp || indexed) {
+        // A per-row clamp may discard only some lanes of a derivative quad.
+        let hoist = sample_clamp || indexed || !minimum_param.is_empty();
+        if implicit && hoist {
             writeln!(
                 result,
                 "{EXTENDED_SAMPLER_SOURCE_OPEN}
@@ -527,11 +552,10 @@ fn emit_sample(
             };
             let options =
                 format!("minimum, vec3<i32>({x}, {y}, {z}), {setting}, {color}, {filter}");
-            let minimum = resource_min_lod(texture);
             let minimum = if inst.min_lod.is_some() {
                 format!("max({minimum}, dx_sample_min_lod)")
             } else {
-                minimum
+                minimum.clone()
             };
             let fallback_alpha = fallback_alpha(texture);
             let levels = if virtualized {
@@ -560,7 +584,7 @@ fn emit_sample(
                         extend(value.to_owned())
                     }
                 };
-                let (dx, dy) = match (implicit, sample_clamp || indexed) {
+                let (dx, dy) = match (implicit, hoist) {
                     (true, true) => ("clamp_dx", "clamp_dy"),
                     (true, false) => ("dpdx(uv)", "dpdy(uv)"),
                     (false, _) => ("dx", "dy"),
@@ -610,11 +634,14 @@ fn emit_sample(
                 .unwrap();
                 continue;
             }
+            // Keep the native sample branch uniform. The shared view carries
+            // the maximum clamp, while addressed sampling uses the selected row.
+            let view_minimum = resource_min_lod(texture);
             writeln!(
                 result,
                 "{EXTENDED_SAMPLER_SOURCE_OPEN}
             let minimum = {minimum};
-            if minimum > 0.0 || ({settings}.y & 0x80000000u) != 0u {{
+            if {view_minimum} > 0.0 || ({settings}.y & 0x80000000u) != 0u {{
                 if !{border}_bound {{ return vec4<f32>(0.0); }}
                 {empty}
                 return {sample};
@@ -704,7 +731,13 @@ pub(super) fn evaluate(
         let (scalar, suffix) = texture_type(texture.component);
         let alpha = fallback_alpha(texture);
         let fallback = format!("{scalar}({alpha})");
-        let minimum = resource_min_lod(texture);
+        let minimum = if !texture.dimension.is_multisampled()
+            && let Some(selector) = indexed_selector(texture, shader, registers)
+        {
+            format!("bitcast<f32>({selector}.z)")
+        } else {
+            resource_min_lod(texture)
+        };
         let name = load_helper_name(texture);
         let mut sample = String::new();
         if texture.dimension.is_multisampled() {
@@ -731,6 +764,7 @@ pub(super) fn evaluate(
         shader,
         shader.program.indexed_sampler(slot),
         registers,
+        texture,
     );
     let name = sample_name(
         binding,

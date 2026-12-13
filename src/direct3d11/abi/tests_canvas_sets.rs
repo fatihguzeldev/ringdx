@@ -118,3 +118,73 @@ fn factory3_uses_file_and_path_overloads_and_retains_local_queue_listeners() {
         assert_eq!(call!(params, 9, &[]), Ok(2));
     }
 }
+
+#[test]
+fn font_set_axis_overloads_report_counts_before_writing_and_allow_repeated_indices() {
+    for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let (mut h, mut p, f) = writing(width);
+        let out = h.base + 32;
+        let count = h.base + 64;
+        macro_rules! call {
+            ($o:expr,$s:expr,$a:expr) => {
+                ready(p.invoke(&mut h, &mut Backend, $o, $s, $a))
+            };
+        }
+        macro_rules! object {
+            ($o:expr,$s:expr,$a:expr) => {{
+                call!($o, $s, $a).unwrap();
+                memory::pointer(&h, out).unwrap()
+            }};
+        }
+        let system = object!(f, 35, &[out]);
+        let reference = object!(system, 22, &[0, out]);
+        let file = object!(reference, 8, &[out]);
+        let builder = object!(f, 36, &[out]);
+        let range = [*b"wght", 300f32.to_le_bytes(), 500f32.to_le_bytes()];
+        let input = h.store(124, range.as_flattened());
+        call!(builder, 8, &[file, 0, 0, 0, 0, input, 1, 0, 0]).unwrap();
+        let set = object!(builder, 6, &[out]);
+        let pair = h.store(160, &[0; 8]);
+        let repeated = object!(set, 15, &[pair, 2, out]);
+        assert_eq!(call!(repeated, 3, &[]), Ok(2));
+        let distinct = object!(repeated, 14, &[out]);
+        assert_eq!(call!(distinct, 3, &[]), Ok(1));
+        let values = h.store(208, &[0xaa; 12]);
+        assert_eq!(
+            call!(repeated, 21, &[0, 0, count]),
+            Err(crate::directwrite::Error::INSUFFICIENT_BUFFER.into())
+        );
+        assert_eq!(memory::read::<4>(&h, count).unwrap(), 1u32.to_le_bytes());
+        call!(repeated, 20, &[1, values, 1, count]).unwrap();
+        assert_eq!(
+            memory::read::<12>(&h, values).unwrap(),
+            range.as_flattened()
+        );
+        assert_eq!(
+            call!(repeated, 18, &[input, 1, 0, values, 1, count]),
+            Err(crate::directwrite::Error::INSUFFICIENT_BUFFER.into())
+        );
+        assert_eq!(memory::read::<4>(&h, count).unwrap(), 2u32.to_le_bytes());
+        assert_eq!(
+            memory::read::<12>(&h, values).unwrap(),
+            range.as_flattened()
+        );
+        call!(repeated, 18, &[input, 1, 0, values, 2, count]).unwrap();
+        assert_eq!(
+            memory::read::<8>(&h, values).unwrap(),
+            [0, 0, 0, 0, 1, 0, 0, 0]
+        );
+        let matches = object!(repeated, 13, &[0, input, 1, out]);
+        let face = object!(matches, 24, &[0, out]);
+        let resource = object!(matches, 23, &[0, out]);
+        assert_eq!(call!(face, 53, &[]), call!(resource, 5, &[]));
+        assert_eq!(call!(matches, 25, &[0]), Ok(2));
+        h.store(128, &999f32.to_le_bytes());
+        assert_eq!(
+            call!(builder, 8, &[file, 0, 0, 0, 0, input, 1, 0, 0]),
+            Err(Error::INVALID_ARGUMENT)
+        );
+        let later = object!(builder, 6, &[out]);
+        assert_eq!(call!(later, 3, &[]), Ok(1));
+    }
+}

@@ -402,6 +402,26 @@ impl Interface {
             Self::WriteFontSet => {
                 const { &[u(1), h(3), h(4), h(4), h(3), h(4), h(5), h(3), h(6), h(4)] }
             }
+            Self::WriteFontSet1 => {
+                const {
+                    &[
+                        h(5),
+                        h(2),
+                        h(4),
+                        h(5),
+                        h(5),
+                        h(7),
+                        h(7),
+                        h(5),
+                        h(4),
+                        h(3),
+                        h(3),
+                        h(3),
+                        u(2),
+                    ]
+                }
+            }
+            Self::WriteFontSetBuilder2 => const { &[h(10), h(2)] },
             Self::WriteFontSetBuilder => const { &[h(4), h(2), h(2), h(2)] },
             Self::WriteFontSetBuilder1 => const { &[h(2)] },
             Self::WriteStringList => const { &[u(1), h(3), h(4), h(3), h(4)] },

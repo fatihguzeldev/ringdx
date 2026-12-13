@@ -64,6 +64,8 @@ interfaces! {
     WriteRemoteFontFileStream = ("IDWriteRemoteFontFileStream", 0x4db3757a_2c72_4ed9_b2b6_1ababe1aff9c, 11, WriteFontFileStream),
     WriteFactory4 = ("IDWriteFactory4", 0x4b0b5bd3_0797_4549_8ac5_fe915cc53856, 43, WriteFactory3),
     WriteFontSet = ("IDWriteFontSet", 0x53585141_d9f8_4095_8321_d73cf6bd116b, 13, Unknown),
+    WriteFontSet1 = ("IDWriteFontSet1", 0x7e9fda85_6c92_4053_bc47_7ae3530db4d3, 26, WriteFontSet),
+    WriteFontSetBuilder2 = ("IDWriteFontSetBuilder2", 0xee5ba612_b131_463c_8f4f_3189b9401e45, 10, WriteFontSetBuilder1),
     WriteFontSetBuilder = ("IDWriteFontSetBuilder", 0x2f642afe_9c68_4f40_b8be_457401afcb3d, 7, Unknown),
     WriteFontSetBuilder1 = ("IDWriteFontSetBuilder1", 0x3ff7715f_3cdc_4dc6_9b72_ec5621dccafd, 8, WriteFontSetBuilder),
     WriteStringList = ("IDWriteStringList", 0xcfee3140_1157_47ca_8b85_31bfcf3f2d0e, 8, Unknown),

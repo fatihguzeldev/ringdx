@@ -2,6 +2,7 @@
 use super::super::{DwriteObject, InterfaceRef};
 use super::*;
 use std::cell::Cell;
+mod ranges;
 
 fn properties(host: &impl Host, address: u64, count: u32) -> Result<Vec<dw::FontProperty>> {
     if count == 0 {
@@ -222,8 +223,26 @@ impl Process {
                     Ok(0)
                 }
                 6 => self.canvas_output(host, a[0], Canvas::Set(b.borrow().snapshot()?)),
-                7 => {
+                8 => {
+                    match a.u32(2) {
+                        0 => (),
+                        1..=3 => return Err(NOT_IMPLEMENTED),
+                        _ => return Err(Error::INVALID_ARGUMENT),
+                    }
+                    let axes = axes::read(host, a[3], a.u32(4))?;
+                    let ranges = ranges::read(host, a[5], a.u32(6))?;
+                    let props = properties(host, a[7], a.u32(8))?;
                     let file = self.font_file(host, a[0])?;
+                    let face = file.face(a.u32(1))?.resource()?.create_face(&axes)?;
+                    b.borrow_mut().add_font(face, props, ranges)?;
+                    Ok(0)
+                }
+                7 | 9 => {
+                    let file = if slot == 7 {
+                        self.font_file(host, a[0])?
+                    } else {
+                        Self::local_file(host, a[0], 0)?
+                    };
                     b.borrow_mut().add_file(&file)?;
                     Ok(0)
                 }
@@ -231,7 +250,7 @@ impl Process {
             },
             Canvas::Set(set) => match slot {
                 3 => Ok(set.len() as u64),
-                4 => self.canvas_output(
+                4 | 22 => self.canvas_output(
                     host,
                     a[1],
                     Canvas::Reference(set.font(a.u32(0) as usize)?.face.clone()),
@@ -278,6 +297,22 @@ impl Process {
                     let props = properties(host, a[0], a.u32(1))?;
                     self.canvas_output(host, a[2], Canvas::Set(set.filtered(&props)?))
                 }
+                13..=21 => self.filter_set(host, set, slot, a),
+                23 => self.canvas_output(
+                    host,
+                    a[1],
+                    Canvas::FontResource(set.font(a.u32(0) as usize)?.face.resource()?),
+                ),
+                24 => self.canvas_output(
+                    host,
+                    a[1],
+                    Canvas::Face(set.font(a.u32(0) as usize)?.face.clone()),
+                ),
+                25 => Ok(if (a.u32(0) as usize) < set.len() {
+                    2
+                } else {
+                    0
+                }),
                 _ => Err(NOT_IMPLEMENTED),
             },
             Canvas::StringList(entries) => {

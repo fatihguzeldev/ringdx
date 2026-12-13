@@ -385,7 +385,7 @@ impl Process {
                 7 => Ok(font.face.extended_metrics().symbol.into()),
                 8 => self.canvas_output(host, a[0], Canvas::Strings(font.face_names()?)),
                 9 => self.optional_strings(host, a[1], a[2], font.informational_strings(a.u32(0))?),
-                10 => Ok(0),
+                10 => Ok(font.face.simulations().into()),
                 11 | 14 => metrics(host, a[0], &font.face, slot == 14, Default::default()),
                 15 => memory::bytes(host, a[0], &font.face.extended_metrics().panose),
                 16 => ranges(host, a, &font.face),
@@ -399,7 +399,7 @@ impl Process {
                 13 | 19 => self.canvas_output(host, a[0], Canvas::Face(font.face.clone())),
                 20 => Ok(self
                     .face_of(host, a[0], I::WriteFont)
-                    .is_ok_and(|other| other.same_object(&font.face))
+                    .is_ok_and(|other| other.same_instance(&font.face))
                     .into()),
                 21 => self.canvas_output(host, a[0], Canvas::Reference(font.face.clone())),
                 22 => Ok(char::from_u32(a.u32(0))
@@ -411,7 +411,7 @@ impl Process {
             Canvas::Face(face) => match slot {
                 3 => Ok(files::face_type(face).into()),
                 5 => Ok(face.index().into()),
-                6 => Ok(0),
+                6 => Ok(face.simulations().into()),
                 7 => Ok(face.extended_metrics().symbol.into()),
                 8 | 18 => metrics(host, a[0], face, slot == 18, Default::default()),
                 16 | 19 => {

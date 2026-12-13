@@ -298,7 +298,7 @@ impl FontFace {
         }
         self.instantiate(settings)
     }
-    pub(super) fn layout_instance(
+    pub(crate) fn layout_instance(
         &self,
         settings: &[FontAxisValue],
         optical: Option<f32>,

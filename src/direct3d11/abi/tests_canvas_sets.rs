@@ -215,6 +215,15 @@ fn factory6_groups_by_typographic_override_and_returns_axis_aware_lists() {
         let settings = [*b"wght", 600f32.to_le_bytes()];
         let axis = h.store(128, settings.as_flattened());
         let instance = object!(f, 48, &[file, 0, 0, axis, 1, out]);
+        let styled = object!(f, 48, &[file, 0, 3, axis, 1, out]);
+        assert_eq!(call!(styled, 7, &[]), Ok(3));
+        assert_eq!(call!(styled, 5, &[instance]), Ok(0));
+        let simulated = object!(styled, 17, &[out]);
+        assert_eq!(call!(simulated, 6, &[]), Ok(3));
+        let plain = object!(styled, 4, &[0, out]);
+        assert_eq!(call!(plain, 6, &[]), Ok(0));
+        assert_eq!(call!(plain, 57, &[simulated]), Ok(0));
+        assert_eq!(call!(styled, 4, &[4, out]), Err(Error::INVALID_ARGUMENT));
         let builder = object!(f, 53, &[out]);
         let name = wide(&mut h, 160, "Family");
         let locale = wide(&mut h, 188, "en");

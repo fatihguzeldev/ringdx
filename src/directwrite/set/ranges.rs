@@ -147,7 +147,7 @@ impl FontSet {
             }
             let mut chosen = row.clone();
             if row.font.face.has_variations() {
-                let face = row.font.face.resource()?.create_face(&settings)?;
+                let face = row.font.face.layout_instance(&settings, None)?;
                 if !face.same_instance(&row.font.face) {
                     let selected = Rc::make_mut(&mut chosen);
                     selected.font.attributes =

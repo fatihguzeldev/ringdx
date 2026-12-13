@@ -151,10 +151,7 @@ impl Process {
                 if face_type(&face) != a.u32(0) {
                     return Err(dw::Error::FILE_FORMAT.into());
                 }
-                if a.u32(4) != 0 {
-                    return Err(NOT_IMPLEMENTED);
-                }
-                self.canvas_output(host, a[5], Canvas::Face(face))
+                self.canvas_output(host, a[5], Canvas::Face(face.with_simulations(a.u32(4))?))
             }
             13 | 14 => {
                 let loader: Rc<dyn dw::FileLoader> =

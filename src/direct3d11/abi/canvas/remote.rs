@@ -19,6 +19,7 @@ pub(in super::super) struct Reference {
     pub(super) record: Rc<Record>,
     pub(super) index: u32,
     pub(super) axes: Rc<[dw::FontAxisValue]>,
+    pub(super) simulations: u32,
     pub(super) queue: dw::FontDownloads,
 }
 
@@ -40,11 +41,11 @@ impl Record {
 }
 impl Reference {
     pub(super) fn face(&self) -> Result<dw::FontFace> {
-        let face = self.record.local(&self.loader)?.face(self.index)?;
-        if self.axes.is_empty() {
-            return Ok(face);
+        let mut face = self.record.local(&self.loader)?.face(self.index)?;
+        if !self.axes.is_empty() {
+            face = face.resource()?.create_face(&self.axes)?;
         }
-        Ok(face.resource()?.create_face(&self.axes)?)
+        Ok(face.with_simulations(self.simulations)?)
     }
 }
 
@@ -220,16 +221,12 @@ impl Process {
         match slot {
             18 => Ok(r.axes.len() as u64),
             19 => axes::write(host, &r.axes, a[0], a.u32(1), None),
-            3 | 4 | 17 => {
-                if slot == 4 && a.u32(0) != 0 {
-                    return Err(if a.u32(0) > 3 {
-                        Error::INVALID_ARGUMENT
-                    } else {
-                        NOT_IMPLEMENTED
-                    });
-                }
-                self.canvas_output(host, a[usize::from(slot == 4)], Canvas::Face(r.face()?))
-            }
+            3 | 17 => self.canvas_output(host, a[0], Canvas::Face(r.face()?)),
+            4 => self.canvas_output(
+                host,
+                a[1],
+                Canvas::Face(r.face()?.with_simulations(a.u32(0))?),
+            ),
             5 => {
                 let same = self
                     .canvas_value(host, a[0], I::WriteFontFaceReference)
@@ -239,12 +236,13 @@ impl Process {
                         };
                         Rc::ptr_eq(&other.record, &r.record)
                             && other.index == r.index
+                            && other.simulations == r.simulations
                             && other.axes == r.axes
                     });
                 Ok(same.into())
             }
             6 => Ok(r.index.into()),
-            7 => Ok(0),
+            7 => Ok(r.simulations.into()),
             8 => self.canvas_output(
                 host,
                 a[0],

@@ -160,7 +160,7 @@ impl Process {
         };
         let font = if let Some((collection, face)) = mapped {
             let (object, iid) = if slot == 4 {
-                let instance = face.resource()?.create_face(&axes)?;
+                let instance = face.layout_instance(&axes, None)?;
                 (Canvas::Face(instance), I::WriteFontFace5)
             } else {
                 let (index, font) = collection.font_for_face(&face).ok_or(dw::Error::NO_FONT)?;

@@ -168,17 +168,14 @@ impl Process {
                     let Canvas::Downloads(queue) = queue else {
                         unreachable!()
                     };
-                    if a.u32(2) != 0 {
-                        return Err(if a.u32(2) > 3 {
-                            Error::INVALID_ARGUMENT
-                        } else {
-                            NOT_IMPLEMENTED
-                        });
+                    if a.u32(2) > 3 {
+                        return Err(Error::INVALID_ARGUMENT);
                     }
                     let r = remote::Reference {
                         loader: loader.clone(),
                         record: record.clone(),
                         index: a.u32(1),
+                        simulations: a.u32(2),
                         queue: queue.downloads.clone(),
                         axes,
                     };
@@ -193,14 +190,15 @@ impl Process {
                 if index >= file.face_count()? || a.u32(i + 1) & !3 != 0 {
                     return Err(Error::INVALID_ARGUMENT);
                 }
-                if a.u32(i + 1) != 0 {
-                    return Err(NOT_IMPLEMENTED);
-                }
                 let mut face = file.face(index)?;
                 if !axes.is_empty() {
                     face = face.resource()?.create_face(&axes)?;
                 }
-                self.canvas_output(host, out, Canvas::Reference(face))
+                self.canvas_output(
+                    host,
+                    out,
+                    Canvas::Reference(face.with_simulations(a.u32(i + 1))?),
+                )
             }
             49 => {
                 let face = self.font_file(host, a[0])?.face(a.u32(1))?;
@@ -257,16 +255,15 @@ impl Process {
                 }
                 6 => self.canvas_output(host, a[0], Canvas::Set(b.borrow().snapshot()?)),
                 8 => {
-                    match a.u32(2) {
-                        0 => (),
-                        1..=3 => return Err(NOT_IMPLEMENTED),
-                        _ => return Err(Error::INVALID_ARGUMENT),
-                    }
                     let axes = axes::read(host, a[3], a.u32(4))?;
                     let ranges = ranges::read(host, a[5], a.u32(6))?;
                     let props = properties(host, a[7], a.u32(8))?;
                     let file = self.font_file(host, a[0])?;
-                    let face = file.face(a.u32(1))?.resource()?.create_face(&axes)?;
+                    let face = file
+                        .face(a.u32(1))?
+                        .resource()?
+                        .create_face(&axes)?
+                        .with_simulations(a.u32(2))?;
                     b.borrow_mut().add_font(face, props, ranges)?;
                     Ok(0)
                 }
@@ -381,14 +378,13 @@ impl Process {
             3 | 17 => self.canvas_output(host, a[0], Canvas::Face(face.clone())),
             18 => Ok(face.resource()?.axes().len() as u64),
             19 => axes::write(host, &face.font_axis_values()?, a[0], a.u32(1), None),
-            4 if a.u32(0) == 0 => self.canvas_output(host, a[1], Canvas::Face(face.clone())),
-            4 if a.u32(0) > 3 => Err(Error::INVALID_ARGUMENT),
+            4 => self.canvas_output(host, a[1], Canvas::Face(face.with_simulations(a.u32(0))?)),
             5 => Ok(self
                 .face_of(host, a[0], I::WriteFontFaceReference)
                 .is_ok_and(|f| f.same_instance(face))
                 .into()),
             6 => Ok(face.index().into()),
-            7 => Ok(0),
+            7 => Ok(face.simulations().into()),
             8 => self.canvas_output(host, a[0], Canvas::File(face.file().clone())),
             9 | 10 => Ok(face.bytes().len() as u64),
             11 => memory::bytes(host, a[0], &face.file().revision().to_le_bytes()),

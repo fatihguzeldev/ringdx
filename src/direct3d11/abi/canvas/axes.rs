@@ -194,12 +194,9 @@ impl Process {
             }
             12 => Ok(resource.has_variations().into()),
             13 | 14 => {
-                match a.u32(0) {
-                    0 => (),
-                    1..=3 => return Err(NOT_IMPLEMENTED),
-                    _ => return Err(Error::INVALID_ARGUMENT),
-                }
-                let face = resource.create_face(&read(host, a[1], a.u32(2))?)?;
+                let face = resource
+                    .create_face(&read(host, a[1], a.u32(2))?)?
+                    .with_simulations(a.u32(0))?;
                 self.canvas_output(
                     host,
                     a[3],

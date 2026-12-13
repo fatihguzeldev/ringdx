@@ -52,6 +52,37 @@ fn elements(h: &impl Host, p: u64, n: u32) -> Result<Vec<api::Element>> {
     Ok(elements)
 }
 
+pub(super) struct Layout {
+    pub blend: usize,
+    pub raster: usize,
+    pub depth: usize,
+    pub layout: usize,
+    pub strip_cut: usize,
+    pub cache: usize,
+    pub len: usize,
+}
+
+impl Layout {
+    pub fn new(width: usize) -> Self {
+        let blend = if width == 8 { 120 } else { 64 };
+        let raster = blend + 328 + 4;
+        let depth = raster + 44;
+        let layout = (depth + 52usize).next_multiple_of(width);
+        let strip_cut = layout + width * 2;
+        let cache = (strip_cut + 60).next_multiple_of(width);
+        let len = (cache + width * 2 + 4).next_multiple_of(width);
+        Self {
+            blend,
+            raster,
+            depth,
+            layout,
+            strip_cut,
+            cache,
+            len,
+        }
+    }
+}
+
 impl Process {
     pub(super) fn create_graphics12(
         &mut self,
@@ -61,16 +92,29 @@ impl Process {
     ) -> Result<u64> {
         device.check_live()?;
         let width = memory::pointer_bytes(h);
-        let blend = if width == 8 { 120 } else { 64 };
-        let raster = blend + 328 + 4;
-        let depth = raster + 44;
-        let layout = (depth + 52usize).next_multiple_of(width);
-        let strip_cut = layout + width * 2;
-        let cache = (strip_cut + 60).next_multiple_of(width);
-        let len = (cache + width * 2 + 4).next_multiple_of(width);
-        let raw = memory::read_vec(h, a[0], len)?;
-        let word = |at| memory::at_u32(&raw, at);
-        let ptr = |at| memory::at_pointer(h, &raw, at);
+        let raw = memory::read_vec(h, a[0], Layout::new(width).len)?;
+        self.graphics_descriptor12(h, device, a, &raw)
+    }
+
+    pub(super) fn graphics_descriptor12(
+        &mut self,
+        h: &mut impl Host,
+        device: api::Device,
+        a: Arguments<'_>,
+        raw: &[u8],
+    ) -> Result<u64> {
+        let width = memory::pointer_bytes(h);
+        let Layout {
+            blend,
+            raster,
+            depth,
+            layout,
+            strip_cut,
+            cache,
+            ..
+        } = Layout::new(width);
+        let word = |at| memory::at_u32(raw, at);
+        let ptr = |at| memory::at_pointer(h, raw, at);
         let field = |index| ptr(index * width);
         if word(strip_cut + 56) > 1 || word(strip_cut + 8) > 8 {
             return Err(Error::INVALID_ARGUMENT);
@@ -85,7 +129,7 @@ impl Process {
             4 => InputTopology::Patch(0),
             _ => return Err(Error::UNSUPPORTED),
         };
-        let output = output::output(&raw, blend, raster, depth, strip_cut)?;
+        let output = output::output(raw, blend, raster, depth, strip_cut)?;
         let elements = elements(h, ptr(layout), word(layout + width))?;
         let vs = bytecode(h, field(1), field(2))?;
         let optional = |index: usize| {

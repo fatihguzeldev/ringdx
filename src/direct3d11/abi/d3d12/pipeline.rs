@@ -49,11 +49,22 @@ impl Process {
         }
         let width = memory::pointer_bytes(h);
         let desc = memory::read_vec(h, a[0], width * 7)?;
-        let field = |index| memory::at_pointer(h, &desc, index * width);
-        if memory::at_u32(&desc, 3 * width) > 1 {
+        self.compute_descriptor12(h, d, a, &desc)
+    }
+
+    pub(super) fn compute_descriptor12(
+        &mut self,
+        h: &mut impl Host,
+        d: api::Device,
+        a: Arguments<'_>,
+        desc: &[u8],
+    ) -> Result<u64> {
+        let width = memory::pointer_bytes(h);
+        let field = |index| memory::at_pointer(h, desc, index * width);
+        if memory::at_u32(desc, 3 * width) > 1 {
             return Err(Error::INVALID_ARGUMENT);
         }
-        if field(5) != 0 || memory::at_u32(&desc, 6 * width) != 0 {
+        if field(5) != 0 || memory::at_u32(desc, 6 * width) != 0 {
             return Err(Error::UNSUPPORTED);
         }
         let code = bytecode(h, field(1), field(2))?;

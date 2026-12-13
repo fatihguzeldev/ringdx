@@ -28,6 +28,16 @@ fn accepts(parent: &str, child: &str) -> bool {
 }
 
 impl SvgDocument {
+    pub(crate) const MAX_INPUT_BYTES: usize = MAX_BYTES;
+    // Guest publication can fail after appending a new child or an entire
+    // detached fragment. No pre-existing element can be part of that suffix.
+    pub(crate) fn rollback_append(&mut self, index: usize) {
+        debug_assert!(index > 0 && index < self.elements.len());
+        self.detach(index);
+        for el in self.elements.drain(index..) {
+            self.bytes -= el.weight();
+        }
+    }
     pub fn root(&self) -> Option<usize> {
         self.root
     }

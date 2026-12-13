@@ -74,7 +74,11 @@ fn antialias(code: u32) -> Result<Antialias> {
         _ => Err(Error::INVALID_ARGUMENT),
     }
 }
-fn structure<const N: usize>(host: &mut impl Host, out: u64, fields: [u32; N]) -> Result<u64> {
+pub(super) fn structure<const N: usize>(
+    host: &mut impl Host,
+    out: u64,
+    fields: [u32; N],
+) -> Result<u64> {
     memory::bytes(host, out, fields.map(u32::to_le_bytes).as_flattened())?;
     Ok(out)
 }
@@ -1096,6 +1100,7 @@ impl Process {
                 };
                 ctx.draw_gdi_metafile(file, placement);
             }
+            115 | 116 => return self.svg_context_call(host, target, slot, a),
             59 | 63 | 65 | 70 | 71 | 83 | 87..=90 | 99 | 117 | 118 => {
                 return self.context_effect_call(host, target, slot, a);
             }

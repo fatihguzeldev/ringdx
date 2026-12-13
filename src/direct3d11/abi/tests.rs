@@ -155,6 +155,7 @@ struct Guest {
     font_loader: Rc<canvas::Loader>,
     remote: Rc<canvas::downloads::Source>,
     image_services: bool,
+    svg_stream: Option<Vec<u8>>,
     metafile: Option<Rc<dyn crate::direct2d::metafile::Source>>,
     metafile_records: Vec<u32>,
     wic: Option<Rc<dyn crate::direct2d::WicSource>>,
@@ -176,6 +177,7 @@ impl Guest {
             font_loader: Rc::new(canvas::Loader),
             remote: Rc::default(),
             image_services: false,
+            svg_stream: None,
             metafile: None,
             metafile_records: Vec::new(),
             wic: None,
@@ -385,6 +387,10 @@ impl Host for Guest {
         Ok(())
     }
 
+    fn d2d_svg_streams(&mut self) -> Option<&mut dyn D2dSvgStreams> {
+        self.svg_stream.as_ref()?;
+        Some(self)
+    }
     fn d2d_image_services(&self) -> bool {
         self.image_services
     }

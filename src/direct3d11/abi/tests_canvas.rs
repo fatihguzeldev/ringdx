@@ -3448,5 +3448,7 @@ pub(super) mod metafile;
 mod modern;
 #[path = "tests_canvas_profiles.rs"]
 mod profiles;
+#[path = "tests_canvas_svg.rs"]
+mod svg;
 #[path = "tests_canvas_wic.rs"]
 mod wic;

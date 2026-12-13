@@ -24,6 +24,7 @@ mod paint;
 mod remote;
 mod sets;
 mod stroke;
+mod svg;
 mod tables;
 
 impl From<dw::Error> for Error {
@@ -72,6 +73,8 @@ impl DrawingProfile {
 
 pub(super) enum Canvas {
     Drawing(d2::Factory, DrawingProfile),
+    SvgDocument(Rc<svg::Document>),
+    SvgElement(Rc<svg::Document>, usize, Rc<()>),
     State {
         factory: Rc<Canvas>,
         block: d2::StateBlock,
@@ -227,6 +230,8 @@ pub(super) enum Canvas {
 impl Canvas {
     pub(super) fn native_owner(self: &Rc<Self>) -> super::WeakNative {
         match self.as_ref() {
+            Self::SvgDocument(doc) => super::weak_native(doc),
+            Self::SvgElement(_, _, token) => super::weak_native(token),
             Self::Fallback(f) => f.weak_native(),
             Self::Set(set) => set.weak_native(),
             Self::Collection(c) => c.weak_native(),
@@ -247,6 +252,8 @@ impl Canvas {
 
     pub(super) fn primary(&self) -> I {
         match self {
+            Self::SvgDocument(_) => I::D2dSvgDocument,
+            Self::SvgElement(..) => I::D2dSvgElement,
             Self::Numbers(..) => I::WriteNumberSubstitution,
             Self::Analyzer(_) => I::WriteTextAnalyzer2,
             Self::Params(_) => I::WriteRenderingParams3,
@@ -472,6 +479,10 @@ impl Process {
         let signature = value.primary().signature(slot).ok_or(NO_INTERFACE)?;
         args.count(usize::from(signature.args) - 1)?;
         match value.as_ref() {
+            Canvas::SvgDocument(doc) => self.svg_document_call(host, doc, slot, args),
+            Canvas::SvgElement(doc, index, _) => {
+                self.svg_element_call(host, doc, *index, slot, args)
+            }
             Canvas::Mesh { factory, mesh } => match slot {
                 3 => self.canvas_reference(host, args[0], factory),
                 4 => {

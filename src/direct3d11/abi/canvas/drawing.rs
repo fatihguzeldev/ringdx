@@ -6,6 +6,7 @@ use d2::{
 };
 
 mod bitmap_brush;
+mod ink;
 mod readback;
 mod state;
 mod surface;
@@ -129,6 +130,8 @@ impl Canvas {
         match self {
             Self::DrawingDevice { factory, .. }
             | Self::State { factory, .. }
+            | Self::Ink { factory, .. }
+            | Self::InkStyle { factory, .. }
             | Self::Layer { factory, .. }
             | Self::Realization { factory, .. }
             | Self::Commands { factory, .. }
@@ -316,6 +319,8 @@ impl Process {
             return self.canvas_reference(host, a[0], &factory);
         }
         match value.as_ref() {
+            Canvas::Ink { ink, .. } => self.ink_call(host, ink, slot, a),
+            Canvas::InkStyle { style, .. } => ink::style_call(host, style, slot, a),
             Canvas::State { block, params, .. } => self.block_call(host, block, params, slot, a[0]),
             Canvas::Layer { layer, .. } if slot == 4 => {
                 structure(host, a[0], layer.size().map(f32::to_bits))
@@ -1044,6 +1049,7 @@ impl Process {
                     },
                 );
             }
+            95 | 96 | 102 => return self.context_ink(host, target, slot, a),
             92 | 93 => {
                 let out = if slot == 92 { a[2] } else { a[4] };
                 memory::validate_output(host, out, memory::pointer_bytes(host))?;

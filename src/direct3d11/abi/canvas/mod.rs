@@ -77,6 +77,14 @@ pub(super) enum Canvas {
         d3d: super::Device,
         device: d2::Device,
     },
+    Ink {
+        factory: Rc<Canvas>,
+        ink: d2::ink::Ink,
+    },
+    InkStyle {
+        factory: Rc<Canvas>,
+        style: d2::ink::InkStyle,
+    },
     Realization {
         factory: Rc<Canvas>,
         realization: d2::GeometryRealization,
@@ -190,6 +198,8 @@ impl Canvas {
             Self::Layout(..) => I::WriteTextLayout4,
             Self::Typography(_) => I::WriteTypography,
             Self::DrawingDevice { .. } => I::D2dDevice1,
+            Self::Ink { .. } => I::D2dInk,
+            Self::InkStyle { .. } => I::D2dInkStyle,
             Self::Realization { .. } => I::D2dGeometryRealization,
             Self::State { .. } => I::D2dDrawingStateBlock1,
             Self::Target(_) => I::D2dDeviceContext1,
@@ -554,6 +564,8 @@ impl Process {
             Canvas::Bitmap { .. } if slot == 15 => self.unmap_bitmap(host, id),
             Canvas::DrawingDevice { .. }
             | Canvas::State { .. }
+            | Canvas::Ink { .. }
+            | Canvas::InkStyle { .. }
             | Canvas::Realization { .. }
             | Canvas::Target(_)
             | Canvas::BitmapTarget(_)

@@ -99,7 +99,11 @@ impl Renderer for Gpu {
             let target = draw.targets[0].unwrap();
             assert_eq!(
                 (target.width(), target.height(), target.format()),
-                (4, 1, PixelFormat::Abgr8888)
+                (
+                    4,
+                    1,
+                    PixelFormat::Typed(crate::graphics::TypedFormat::Rgba8Unorm)
+                )
             );
             self.events.push("buffer");
             return Ok(());

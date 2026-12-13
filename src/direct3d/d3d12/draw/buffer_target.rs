@@ -7,6 +7,7 @@ use crate::graphics::{Image, Rect, TypedFormat, modern::BufferColorTarget};
 pub(crate) struct BufferTargetRange {
     image: Image,
     format: TypedFormat,
+    pixel: PixelFormat,
     offset: u32,
 }
 
@@ -53,7 +54,11 @@ impl Device {
             return Err(Error::UNSUPPORTED);
         }
         Ok(BufferTargetRange {
-            image: Image::gpu_surface(width, 1, pixel).map_err(|_| Error::OUT_OF_MEMORY)?,
+            // Buffer imports and exports copy bytes directly. Keep the DXGI
+            // layout here even when display surfaces use a different order.
+            image: Image::gpu_surface(width, 1, PixelFormat::Typed(format))
+                .map_err(|_| Error::OUT_OF_MEMORY)?,
+            pixel,
             format,
             offset: buffer.offset(elements.start * stride, width * stride)?,
         })
@@ -80,6 +85,10 @@ impl BufferRenderTarget {
 
     pub(super) fn image(&self) -> &Image {
         &self.0.view.image
+    }
+
+    pub(super) fn pixel_format(&self) -> PixelFormat {
+        self.0.view.pixel
     }
 
     pub(super) fn buffer(&self) -> &Buffer {

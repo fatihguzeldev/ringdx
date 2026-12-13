@@ -150,10 +150,12 @@ impl OutputState {
                 && v.sample_pattern() == self.sampling.pattern
         };
         colors.len() == self.formats.len()
-            && colors
-                .iter()
-                .zip(&self.formats)
-                .all(|(v, f)| v.image().format() == *f && matches(v))
+            && colors.iter().zip(&self.formats).all(|(v, f)| {
+                let pixel = v
+                    .buffer()
+                    .map_or_else(|| v.image().format(), BufferRenderTarget::pixel_format);
+                pixel == *f && matches(v)
+            })
             && depth.map(|v| v.image().format()) == self.depth
             && depth.is_none_or(matches)
     }

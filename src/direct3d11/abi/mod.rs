@@ -53,6 +53,7 @@ mod states;
 mod surface;
 mod swap_chain;
 mod textures;
+mod tile_layout;
 mod transfers;
 mod uav;
 

@@ -95,7 +95,7 @@ pub(super) fn declare(
             let size = match (file, kind, extra) {
                 (File::Cbv, 1..=65536, _) => {
                     let rows = kind.div_ceil(16);
-                    words.extend([0x0400_0059, 0x0020_8e46, slot, rows]);
+                    words.extend([0x0400_0859, 0x0020_8e46, slot, rows]);
                     rows * 16
                 }
                 (File::Sampler, 0 | 1, [0]) => {

@@ -320,6 +320,11 @@ impl Body {
                 // DXIL counts from the selected end, returning -1 for no set bit.
                 self.word(55, &[word, position, bits(u32::MAX)])
             }
+            (48 | 49, "tertiary.i64", &[lhs, rhs, addend]) => {
+                // Signed and unsigned MAD retain the same low 64 bits.
+                let product = self.binary64(2, lhs, rhs)?;
+                self.binary64(0, product, addend)
+            }
             (37..=40, "binary.i64", &[lhs, rhs]) => {
                 let greater = self.compare64(if op <= 38 { 38 } else { 34 }, lhs, rhs)?;
                 if op.is_multiple_of(2) {

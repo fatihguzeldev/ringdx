@@ -35,6 +35,8 @@ pub(super) enum Value {
     Predicate(u32),
     Boolean(bool),
     Int64(u64),
+    // One 16-byte constant register, exposed by DXIL as two i64 fields.
+    ConstantPair64(u32),
     Wide {
         lo: u32,
         hi: u32,

@@ -440,6 +440,7 @@ mod tests {
             fixture!("local64.cs"),
             fixture!("bits.cs"),
             fixture!("division.cs"),
+            fixture!("wide_buffer.cs"),
             fixture!("wide_bits.cs"),
             fixture!("wide.cs"),
             fixture!("wide_div.cs"),
@@ -578,6 +579,24 @@ mod tests {
         let float = loads.next().unwrap();
         assert_ne!(integer.args[1], float.args[1]);
         integer.args[1] = float.args[1];
+        assert!(lower::program(&parts, stage, &records, chunk.offset).is_err());
+    }
+
+    #[test]
+    fn wide_constant_rows_hold_exactly_two_values() {
+        use crate::shaders::dxbc::container::Parts;
+        let parts = Parts::parse(fixture!("wide_buffer.cs")).unwrap();
+        let chunk = parts.program.unwrap().0;
+        let (stage, mut records) = decode(chunk).unwrap();
+        lower::program(&parts, stage, &records, chunk.offset).unwrap();
+        // The final extract reads the upper 64 bits of a 16-byte row.
+        let extract = records
+            .iter_mut()
+            .rev()
+            .find(|r| r.block == 12 && r.code == 26)
+            .unwrap();
+        assert_eq!(extract.args[1], 1);
+        extract.args[1] = 2;
         assert!(lower::program(&parts, stage, &records, chunk.offset).is_err());
     }
 

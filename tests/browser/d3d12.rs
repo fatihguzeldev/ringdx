@@ -262,6 +262,7 @@ const DXIL_COMPUTE: &[&[u8]] = &[
     include_bytes!("../support/dxil/vector.cs.dxil"),
     include_bytes!("../support/dxil/pairs.cs.dxil"),
     include_bytes!("../support/dxil/swizzle.cs.dxil"),
+    DXIL_WIDE_BUFFER,
     include_bytes!("../support/dxil/wide_bits.cs.dxil"),
     include_bytes!("../support/dxil/wide.cs.dxil"),
     include_bytes!("../support/dxil/wide_div.cs.dxil"),
@@ -290,6 +291,13 @@ const DXIL_COMPUTE: &[&[u8]] = &[
     include_bytes!("../support/dxil/local.cs.dxil"),
     include_bytes!("../support/dxil/local64.cs.dxil"),
     include_bytes!("../support/dxil/lookup.cs.dxil"),
+];
+const DXIL_WIDE_BUFFER: &[u8] = include_bytes!("../support/dxil/wide_buffer.cs.dxil");
+const WIDE_FACTORS: [[u64; 2]; 4] = [
+    [u64::MAX, 0x7fff_ffff_0000_0003],
+    [0x8000_0000_0000_0043, 7],
+    [0x101_0101, 0x1_ffff_ffff],
+    [0x1234_5678_abcd_ef01, u64::MAX - 6],
 ];
 const DXIL_TYPED_BUFFER: &[u8] = include_bytes!("../support/dxil/typed_buffer.cs.dxil");
 const DXIL_BUFFER_TESTS: usize = DXIL_COMPUTE.len() + 1;
@@ -410,6 +418,16 @@ async fn verify_dxil_control_flow(
     }
     for v in input.chunks_exact(4) {
         expected.extend([v[3], v[1], v[3], v[1]]);
+    }
+    for pair in input.chunks_exact(2) {
+        let n = u64::from(pair[0]) | (u64::from(pair[1]) << 32);
+        let [a, b] = WIDE_FACTORS[(n & 3) as usize];
+        let r = n
+            .wrapping_mul(a)
+            .wrapping_add(b)
+            .wrapping_mul(b)
+            .wrapping_sub(n);
+        expected.extend([r as u32, (r >> 32) as u32]);
     }
     for (i, &word) in input.iter().enumerate() {
         let n = if i == 1 {
@@ -733,6 +751,11 @@ async fn dispatch_dxil_control_flow(
     for (i, (shader, format)) in shaders.enumerate() {
         let output = device.create_buffer(HeapType::Default, 32, S::UNORDERED_ACCESS)?;
         let table = device.create_compute_pipeline(shader)?.create_table()?;
+        if shader == DXIL_WIDE_BUFFER {
+            let cb = device.create_buffer(HeapType::Upload, 256, S::GENERIC_READ)?;
+            cb.write(0, bytemuck::cast_slice(&WIDE_FACTORS))?;
+            table.write_cbv(0, Some((&cb, 0..256)))?;
+        }
         if let Some(format) = format {
             table.write_typed_srv(0, format, Some((&source, 0..32)))?;
             table.write_typed_uav(0, format, Some((&output, 0..32)))?;

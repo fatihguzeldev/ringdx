@@ -416,21 +416,44 @@ impl Body {
             }
             (
                 59,
-                "cbufferLoadLegacy.f32" | "cbufferLoadLegacy.i32",
+                "cbufferLoadLegacy.f32" | "cbufferLoadLegacy.i32" | "cbufferLoadLegacy.i64",
                 &[Handle { class: 2, index }, row],
             ) => {
                 let dst = self.temp()?;
-                let row = row.number(at)?;
-                self.emit(54, &[], |out| {
+                let relative = if matches!(row, Constant(_, false)) {
+                    None
+                } else if row.is_boolean() {
+                    return Err(invalid(at));
+                } else {
+                    Some(self.register(row)?)
+                };
+                self.packet(54, |out| {
                     out.extend([0x0010_00f2, dst]);
-                    index.emit(out, 0x0030_8e46);
-                    out.push(row);
+                    // Linked mesh operands omit the declaration ID, shifting the
+                    // index mode of the final (constant row) dimension down one.
+                    let shift = if matches!(index, HandleIndex::Linked { .. }) {
+                        25
+                    } else {
+                        28
+                    };
+                    let mode = if relative.is_some() { 2 << shift } else { 0 };
+                    index.emit(out, 0x0030_8e46 | mode);
+                    if let Some(temp) = relative {
+                        out.extend([0x0010_000a, temp]);
+                    } else {
+                        out.push(row.number(at)?);
+                    }
+                    Ok(())
                 })?;
-                Vector {
-                    status: None,
-                    index: dst,
-                    mask: 15,
-                    float: name.ends_with("f32"),
+                if name.ends_with(".i64") {
+                    ConstantPair64(dst)
+                } else {
+                    Vector {
+                        status: None,
+                        index: dst,
+                        mask: 15,
+                        float: name.ends_with("f32"),
+                    }
                 }
             }
             (6..=56, _, _) => {
@@ -885,12 +908,26 @@ impl Body {
                 Ok(Some(result))
             }
             (26, &[src, lane]) if lane <= 4 => {
+                let src = get(src)?;
+                if let Value::ConstantPair64(index) = src {
+                    if lane > 1 {
+                        return Err(invalid(at));
+                    }
+                    return self
+                        .wide([0, 1].map(|part| Value::Scalar {
+                            file: 0,
+                            index,
+                            lane: lane as u32 * 2 + part,
+                            float: false,
+                        }))
+                        .map(Some);
+                }
                 let Value::Vector {
                     status,
                     index,
                     float,
                     mask,
-                } = get(src)?
+                } = src
                 else {
                     return Err(invalid(at));
                 };

@@ -451,7 +451,7 @@ pub(super) fn declarations(
                         (162, 0x7000, Some(structure_stride(md, *layout, at)?))
                     }
                     (0, 11, [samples, 0]) if md.number(*samples)? == 0 => (161, 0x7000, None),
-                    (2, 1..=65536, _) => (89, 0x8e46, Some(kind.div_ceil(16))),
+                    (2, 1..=65536, _) => (89 | 0x800, 0x8e46, Some(kind.div_ceil(16))),
                     (3, 0 | 1, [0]) => (90 | kind << 11, 0x6000, None),
                     _ => return Err(ShaderError::unsupported(at, "DXIL resource kind")),
                 };

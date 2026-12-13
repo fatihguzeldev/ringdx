@@ -277,6 +277,7 @@ impl Device {
         pso.mesh = Some(Rc::new(mesh::Producer {
             parent,
             shader: Rc::new(mesh.compute),
+            resources: mesh.resources,
             vertex_bytes: l.vertex_rows() * l.stride,
             index_bytes: l.index_words() * 4,
             expansion: l.expand().then_some(modern::MeshPrimitiveLayout {

@@ -100,7 +100,10 @@ impl<'a> Window<'a> {
                 groups,
                 ([], [&parent.payload]),
                 queries,
-                &queries.amplification,
+                (
+                    &queries.amplification,
+                    graphics.views.and_then(|v| v[5].as_deref()),
+                ),
             )?;
         }
         for batch in 0..self.shape.batches {
@@ -126,7 +129,7 @@ impl<'a> Window<'a> {
                     },
                     ([&parent.payload, &parent.ids], self.output.buffers()),
                     queries,
-                    &queries.mesh,
+                    (&queries.mesh, graphics.views.and_then(|v| v[6].as_deref())),
                 )?;
                 &parent.arguments
             } else {
@@ -137,7 +140,7 @@ impl<'a> Window<'a> {
                     groups,
                     ([], self.output.buffers()),
                     queries,
-                    &queries.mesh,
+                    (&queries.mesh, graphics.views.and_then(|v| v[6].as_deref())),
                 )?;
                 params
             };

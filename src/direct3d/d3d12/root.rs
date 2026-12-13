@@ -91,6 +91,16 @@ impl Signature {
         space: u32,
         register: u32,
     ) -> Option<(usize, &Region)> {
+        self.region_for(visibility(stage), file, space, register)
+    }
+
+    fn region_for(
+        &self,
+        scope: u32,
+        file: File,
+        space: u32,
+        register: u32,
+    ) -> Option<(usize, &Region)> {
         // Each namespace is disjoint within one visibility. A binding is
         // either all-visible or local to this stage, never both.
         let find = |scope| {
@@ -106,7 +116,6 @@ impl Signature {
                 && u64::from(register) < region.end())
             .then_some((index, region))
         };
-        let scope = visibility(stage);
         find(0).or_else(|| if scope == 0 { None } else { find(scope) })
     }
 
@@ -152,8 +161,33 @@ fn visibility(stage: Stage) -> u32 {
     }
 }
 
+#[derive(Clone, Copy)]
+enum Destination {
+    Shader(Stage),
+    Amplification,
+    Mesh,
+}
+
+impl Destination {
+    fn visibility(self) -> u32 {
+        match self {
+            Self::Shader(stage) => visibility(stage),
+            Self::Amplification => 6,
+            Self::Mesh => 7,
+        }
+    }
+    fn denied(self, flags: u32) -> bool {
+        // Bit 6 enables stream output. The AS and MS deny flags are bits 8 and 9.
+        let bit = match self {
+            Self::Shader(stage) => visibility(stage),
+            Self::Amplification => 8,
+            Self::Mesh => 9,
+        };
+        flags & (1 << bit) != 0
+    }
+}
 struct Input {
-    stage: Stage,
+    stage: Destination,
     slot: u32,
     region: usize,
     offset: u32,
@@ -303,10 +337,23 @@ impl Pipeline {
                 inputs.push(link.sampler(s.slot)?);
             }
         }
-        if inputs
-            .iter()
-            .any(|input| root.flags & (1 << visibility(input.stage)) != 0)
-        {
+        let (parent, mesh) = graphics.mesh_resources();
+        for (stage, resources) in [
+            (Destination::Amplification, parent),
+            (Destination::Mesh, mesh),
+        ] {
+            for r in resources {
+                inputs.push(root.bind(
+                    stage,
+                    r.file,
+                    r.slot,
+                    r.size,
+                    (r.register, r.space),
+                    None,
+                )?);
+            }
+        }
+        if inputs.iter().any(|input| input.stage.denied(root.flags)) {
             return Err(Error::INVALID_ARGUMENT);
         }
         Ok(Self {
@@ -332,18 +379,24 @@ struct Link<'a> {
     registers: &'a Registers,
 }
 
-impl Link<'_> {
-    fn input(&self, file: File, slot: u32, size: u32) -> Result<Input> {
-        let (register, space) = self.registers.location(file, slot);
+impl Signature {
+    fn bind(
+        &self,
+        stage: Destination,
+        file: File,
+        slot: u32,
+        size: u32,
+        (register, space): (u32, u32),
+        projection: Option<heap::Projection>,
+    ) -> Result<Input> {
         let (region, r) = self
-            .root
-            .region(self.stage, file, space, register)
+            .region_for(stage.visibility(), file, space, register)
             .ok_or(Error::INVALID_ARGUMENT)?;
         let offset = r
             .offset
             .checked_add(register - r.first)
             .ok_or(Error::INVALID_ARGUMENT)?;
-        if let Some(parameter) = self.root.parameters.get(r.index) {
+        if let Some(parameter) = self.parameters.get(r.index) {
             match parameter.kind {
                 Kind::Constants(n) if n.div_ceil(4) * 16 < size => {
                     return Err(Error::INVALID_ARGUMENT);
@@ -354,18 +407,31 @@ impl Link<'_> {
             }
         }
         Ok(Input {
-            stage: self.stage,
+            stage,
             slot,
             region,
             offset,
             size,
-            projection: self
-                .registers
-                .projection(file, slot)
-                .map(heap::Projection::Tail),
+            projection,
             array: None,
         })
     }
+}
+
+impl Link<'_> {
+    fn input(&self, file: File, slot: u32, size: u32) -> Result<Input> {
+        self.root.bind(
+            Destination::Shader(self.stage),
+            file,
+            slot,
+            size,
+            self.registers.location(file, slot),
+            self.registers
+                .projection(file, slot)
+                .map(heap::Projection::Tail),
+        )
+    }
+
     fn constant(&self, slot: u32, registers: u32) -> Result<Input> {
         self.input(
             File::Cbv,

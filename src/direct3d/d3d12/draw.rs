@@ -64,7 +64,7 @@ pub struct GraphicsTable {
     pipeline: GraphicsPipeline,
     vertex: ShaderTable,
     pixel: ShaderTable,
-    extra: [Option<ShaderTable>; 3],
+    extra: [Option<ShaderTable>; 5],
 }
 
 impl GraphicsPipeline {
@@ -90,7 +90,20 @@ impl GraphicsPipeline {
                 self.pipeline.clone(),
                 ShaderStage::Pixel,
             ),
-            extra: [stage(Geometry), stage(Hull), stage(Domain)],
+            extra: [
+                stage(Geometry),
+                stage(Hull),
+                stage(Domain),
+                self.mesh
+                    .as_ref()
+                    .and_then(|m| m.parent.as_ref())
+                    .filter(|p| !p.resources.is_empty())
+                    .map(|p| ShaderTable::compute(self.device.clone(), p.compute.clone())),
+                self.mesh
+                    .as_ref()
+                    .filter(|m| !m.resources.is_empty())
+                    .map(|m| ShaderTable::compute(self.device.clone(), m.shader.clone())),
+            ],
         };
         if let Some(mask) = &self.uav_stages {
             let shared = table.pixel.clone();
@@ -106,7 +119,7 @@ impl GraphicsPipeline {
     }
 }
 
-type StageViews = [Option<Rc<Bindings>>; 5];
+type StageViews = [Option<Rc<Bindings>>; 7];
 
 pub(super) struct TableSnapshot {
     views: StageViews,
@@ -114,6 +127,12 @@ pub(super) struct TableSnapshot {
 }
 
 impl GraphicsTable {
+    pub(super) fn amplification(&self) -> Result<&ShaderTable> {
+        self.extra[3].as_ref().ok_or(Error::INVALID_ARGUMENT)
+    }
+    pub(super) fn mesh(&self) -> Result<&ShaderTable> {
+        self.extra[4].as_ref().ok_or(Error::INVALID_ARGUMENT)
+    }
     pub fn geometry(&self) -> Result<&ShaderTable> {
         self.extra[0].as_ref().ok_or(Error::INVALID_ARGUMENT)
     }
@@ -443,7 +462,10 @@ impl<'a> Graphics<'a> {
         if let Some(views) = self.views {
             // The pixel table owns the UAV slots shared by all five stages.
             let writes = views[1].as_deref().ok_or(Error::INVALID_ARGUMENT)?;
-            for (i, view) in views.iter().enumerate() {
+            for view in views[5..].iter().flatten() {
+                view.validate(states, S::NON_PIXEL_SHADER_RESOURCE)?;
+            }
+            for (i, view) in views[..5].iter().enumerate() {
                 if let Some(view) = view {
                     view.validate_with_uavs(
                         states,
@@ -548,9 +570,9 @@ impl<'a> Graphics<'a> {
                     .transpose()?,
             )
         };
-        let stages = self
-            .views
-            .map_or([None; 5], |views| views.each_ref().map(Option::as_deref));
+        let stages = self.views.map_or([None; 5], |views| {
+            std::array::from_fn(|i| views[i].as_deref())
+        });
         for stage in stages.into_iter().flatten() {
             stage.gather_arrays(renderer)?;
         }

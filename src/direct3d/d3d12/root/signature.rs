@@ -143,7 +143,7 @@ impl Signature {
         for (index, item) in table.chunks_exact(12).enumerate() {
             let ty = word(item, 0);
             let visibility = word(item, 4);
-            if visibility > 5 {
+            if visibility > 7 {
                 return Err(Error::UNSUPPORTED);
             }
             let size = if ty == 0 || (ty != 1 && version == 1) {
@@ -257,7 +257,7 @@ impl Signature {
             .enumerate()
         {
             let visibility = word(s, 48);
-            if visibility > 5 {
+            if visibility > 7 {
                 return Err(Error::UNSUPPORTED);
             }
             samplers.push(pool.intern(s)?);
@@ -322,6 +322,31 @@ mod tests {
                 .flat_map(|w| w.to_le_bytes())
                 .collect::<Vec<_>>(),
         )
+    }
+
+    #[test]
+    fn mesh_and_amplification_share_register_names_but_have_separate_deny_flags() {
+        use super::super::Destination;
+        #[rustfmt::skip]
+        let mut words=[
+            1, 2, 24, 0, 0, 0,
+            1, 6, 48, 1, 7, 60,
+            5, 2, 4, 5, 2, 4,
+        ];
+        let root = decode(&words).unwrap();
+        for (stage, index, deny) in [
+            (Destination::Amplification, 0, 0x100),
+            (Destination::Mesh, 1, 0x200),
+        ] {
+            let input = root.bind(stage, File::Cbv, 1, 16, (5, 2), None).unwrap();
+            assert_eq!(root.regions[input.region].index, index);
+            assert!(stage.denied(deny));
+            assert!(!stage.denied(0x37f ^ deny));
+        }
+        for visibility in [0, 7] {
+            words[7] = visibility;
+            assert_eq!(decode(&words), Err(Error::INVALID_ARGUMENT));
+        }
     }
 
     #[test]

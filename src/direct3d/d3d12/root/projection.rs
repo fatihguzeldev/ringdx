@@ -123,12 +123,16 @@ impl Pipeline {
         let mut table = pso.create_table()?;
         for input in &self.inputs {
             let stage = match input.stage {
-                Stage::Vertex => table.vertex(),
-                Stage::Pixel => table.pixel(),
-                Stage::Geometry => table.geometry()?,
-                Stage::Hull => table.hull()?,
-                Stage::Domain => table.domain()?,
-                Stage::Compute => return Err(Error::INVALID_ARGUMENT),
+                Destination::Amplification => table.amplification()?,
+                Destination::Mesh => table.mesh()?,
+                Destination::Shader(shader) => match shader {
+                    Stage::Vertex => table.vertex(),
+                    Stage::Pixel => table.pixel(),
+                    Stage::Geometry => table.geometry()?,
+                    Stage::Hull => table.hull()?,
+                    Stage::Domain => table.domain()?,
+                    Stage::Compute => return Err(Error::INVALID_ARGUMENT),
+                },
             };
             if self.root.regions[input.region].file == File::Uav {
                 args.apply(input, &self.root, &stage.uav(input.slot)?)?;

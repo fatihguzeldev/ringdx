@@ -8,6 +8,7 @@ use window::Window;
 
 pub(super) struct Producer {
     pub parent: Option<dxbc::Amplification>,
+    pub resources: Vec<dxbc::MeshResource>,
     pub shader: Rc<dxbc::ComputeShader>,
     pub expansion: Option<modern::MeshPrimitiveLayout>,
     pub vertex_bytes: u32,
@@ -170,6 +171,20 @@ impl<'a> Graphics<'a> {
 }
 
 impl GraphicsPipeline {
+    pub(in crate::direct3d::d3d12) fn mesh_resources(
+        &self,
+    ) -> (&[dxbc::MeshResource], &[dxbc::MeshResource]) {
+        let Some(mesh) = &self.mesh else {
+            return (&[], &[]);
+        };
+        (
+            mesh.parent
+                .as_ref()
+                .map_or(&[][..], |p| p.resources.as_slice()),
+            &mesh.resources,
+        )
+    }
+
     pub(in crate::direct3d::d3d12) fn is_mesh(&self) -> bool {
         self.mesh.is_some()
     }
@@ -182,7 +197,7 @@ fn dispatch<const I: usize, const O: usize>(
     groups: modern::DispatchGroups<'_>,
     (reads, writes): ([&BufferMemory; I], [&BufferMemory; O]),
     queries: &super::super::queries::Active,
-    pipeline_statistics: &[BufferMemory],
+    (pipeline_statistics, guest): (&[BufferMemory], Option<&Bindings>),
 ) -> Result<()> {
     let view = |buffer: &BufferMemory| {
         Some(modern::StorageView {
@@ -194,14 +209,31 @@ fn dispatch<const I: usize, const O: usize>(
             offset: 0,
         })
     };
+    // Guest bindings start after the compiler's private prefix. Keep the
+    // common prefix-only case on the stack, including replayed windows.
+    fn combine<'a, T: Clone>(
+        prefix: &'a [Option<T>],
+        slots: Option<&[Option<T>]>,
+    ) -> std::borrow::Cow<'a, [Option<T>]> {
+        let Some(tail) = slots
+            .and_then(|s| s.get(prefix.len()..))
+            .filter(|s| !s.is_empty())
+        else {
+            return prefix.into();
+        };
+        std::borrow::Cow::Owned([prefix, tail].concat())
+    }
     renderer.dispatch_modern(&modern::Dispatch {
         shader,
         predicate: queries.predicate.as_ref(),
         groups,
         pipeline_statistics,
-        constants: &[Some(constants.clone())],
-        shader_resources: &reads.map(view),
-        unordered_access: &writes.map(view),
+        constants: &combine(
+            &[Some(constants.clone())],
+            guest.map(|g| g.constants.as_slice()),
+        ),
+        shader_resources: &combine(&reads.map(view), guest.map(|g| g.reads.as_slice())),
+        unordered_access: &combine(&writes.map(view), guest.map(|g| g.writes.as_slice())),
         storage_textures: &[],
         textures: &[],
         samplers: &[],

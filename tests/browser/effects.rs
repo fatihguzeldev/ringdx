@@ -109,7 +109,13 @@ impl Probe {
                 .create_linear_gradient_brush([4., 0.], [8., 0.], &stops)
                 .map_err(js)?;
             let y = row as f32 * 4.;
-            target.fill_rectangle([0., y, 16., y + 4.], &brush);
+            let rect = [0., y, 16., y + 4.];
+            if row == 1 {
+                let path = factory.create_rectangle_geometry(rect).map_err(js)?;
+                target.fill_geometry(&path, &brush);
+            } else {
+                target.fill_rectangle(rect, &brush);
+            }
         }
         target.end_draw(renderer).map_err(js)?;
         staging
@@ -137,6 +143,61 @@ impl Probe {
                     "gradient row {row} x {x}, expected {gray} got {rgba:?}"
                 )));
             }
+        }
+        use ringdx::directwrite::{FontFace, Glyph, GlyphRun};
+        let face = FontFace::from_bytes(font_test_data::VAZIRMATN_VAR, 0).map_err(js)?;
+        let run = GlyphRun {
+            glyphs: vec![
+                Glyph {
+                    id: face.glyph_index('A'),
+                    advance: 8.25,
+                    ..Default::default()
+                };
+                2
+            ],
+            face,
+            em_size: 11.,
+            bidi_level: 0,
+            sideways: false,
+        };
+        let stops = d
+            .create_gradient_stops(&[
+                d2::GradientStop {
+                    position: 0.,
+                    color: [0., 0., 0., 1.],
+                },
+                d2::GradientStop {
+                    position: 1.,
+                    color: [1.; 4],
+                },
+            ])
+            .map_err(js)?;
+        let brush = d
+            .create_linear_gradient_brush([0.; 2], [16., 0.], &stops)
+            .map_err(js)?;
+        target.begin_draw();
+        target.clear([0.; 4]);
+        target.draw_glyph_run([0., 13.], &run, &brush);
+        target.end_draw(renderer).map_err(js)?;
+        staging
+            .copy_from_bitmap(renderer, [0, 0], &output, [0, 0, 16, 16])
+            .map_err(js)?;
+        let mapped = staging.map_read(renderer).await.map_err(js)?;
+        let pixels = mapped.read(<[u8]>::to_vec).map_err(js)?;
+        mapped.unmap();
+        let mut visible = [false; 2];
+        for (i, rgba) in pixels.chunks_exact(4).enumerate() {
+            let x = i % 16;
+            visible[x / 8] |= rgba[3] > 64;
+            let gray = (rgba[3] as f32 * (x as f32 + 0.5) / 16.).round() as u8;
+            if rgba[..3].iter().any(|c| c.abs_diff(gray) > 1) {
+                return Err(js(format!(
+                    "gradient glyph pixel {i} expected {gray}, got {rgba:?}"
+                )));
+            }
+        }
+        if visible != [true; 2] {
+            return Err(js("missing glyph coverage"));
         }
         Ok(())
     }

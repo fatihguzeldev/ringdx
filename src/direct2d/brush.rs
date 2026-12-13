@@ -180,13 +180,16 @@ impl Brush {
         }
     }
     pub(super) fn ink(&self, device: &Device) -> Result<Ink> {
+        self.ink_in(device, Matrix::IDENTITY)
+    }
+    pub(super) fn ink_in(&self, device: &Device, world: Matrix) -> Result<Ink> {
         self.device().validate(device)?;
         let opacity = self.opacity().clamp(0., 1.);
         match &self.0.paint {
             Paint::Image(_) => Err(Error::UNSUPPORTED),
             Paint::Solid(c) => Ok(Ink::solid(premultiply(c.get(), opacity))),
             Paint::Linear(stops, points) => {
-                let m = self.transform();
+                let m = self.transform().then(world);
                 let [start, end] = points.get();
                 let [x, y] = m.point(start);
                 // The gradient is a linear functional. Its normal transforms

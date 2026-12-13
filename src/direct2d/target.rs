@@ -364,7 +364,29 @@ impl RenderTarget {
         blend: PrimitiveBlend,
     ) {
         if let Some(quad) = self.projection().pack(rect, radii, m, &ink) {
-            self.append_instances(&[quad], ink.source, blend);
+            self.append_instances(&[quad], ink.source, None, blend);
+        }
+    }
+
+    // Coverage lives in device pixels. A solid tint uses the ordinary
+    // single-source path. Gradients keep their own coordinates and ramp.
+    pub(super) fn emit_mask(&mut self, bounds: Rect, image: Image, coords: Rect, ink: &Ink) {
+        let Some(ramp) = &ink.source else {
+            let fill = Ink {
+                color: ink.color,
+                source: Some(image),
+                coords,
+                mode: 3,
+            };
+            return self.emit(bounds, [0.; 2], Matrix::IDENTITY, fill, self.state.blend);
+        };
+        if let Some(mut quad) = self
+            .projection()
+            .pack(bounds, [0.; 2], Matrix::IDENTITY, ink)
+        {
+            quad.offset_radii[2..].copy_from_slice(&coords[..2]);
+            quad.params[2] = (ink.mode | 64) as f32;
+            self.append_instances(&[quad], Some(ramp.clone()), Some(image), self.state.blend);
         }
     }
 
@@ -387,6 +409,7 @@ impl RenderTarget {
         &mut self,
         quads: &[Quad],
         source: Option<Image>,
+        mask: Option<Image>,
         blend: PrimitiveBlend,
     ) {
         if quads.is_empty() {
@@ -409,10 +432,12 @@ impl RenderTarget {
             .map_or(self.bitmap.as_ref().unwrap().image(), |layer| &layer.image);
         let opaque = self.layers.is_empty() && self.bound().alpha_mode() == AlphaMode::Ignore;
         if let Some(last) = self.frame.spans.last_mut()
+            && last.filter.is_none()
             && last.composite == blend
             && last.opaque == opaque
             && last.target.id() == target.id()
             && last.source.as_ref().map(Image::id) == source.as_ref().map(Image::id)
+            && last.mask.as_ref().map(Image::id) == mask.as_ref().map(Image::id)
         {
             last.instances.end = end;
         } else {
@@ -420,6 +445,7 @@ impl RenderTarget {
                 filter: None,
                 target: target.clone(),
                 source,
+                mask,
                 instances: index..end,
                 composite: blend,
                 opaque,

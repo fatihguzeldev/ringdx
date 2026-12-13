@@ -1,5 +1,4 @@
 use super::{
-    brush::Ink,
     geometry::{Geometry, Mask, Mesh, StrokeStyle},
     text::upload_mask,
     *,
@@ -37,9 +36,8 @@ impl RenderTarget {
         if mask.coverage.is_empty() {
             return;
         }
-        let ink = match brush.ink(self.device()) {
-            Ok(i) if i.source.is_none() => i,
-            Ok(_) => return self.fail(Error::UNSUPPORTED),
+        let ink = match brush.ink_in(self.device(), self.transform()) {
+            Ok(i) => i,
             Err(e) => return self.fail(e),
         };
         let image = match self.masks.upload(&mask) {
@@ -47,19 +45,7 @@ impl RenderTarget {
             Err(e) => return self.fail(e),
         };
         let coords = [0., 0., image.width() as f32, image.height() as f32];
-        let fill = Ink {
-            color: ink.color,
-            source: Some(image),
-            coords,
-            mode: 3,
-        };
-        self.emit(
-            mask.bounds.map(|v| v as f32),
-            [0.; 2],
-            Matrix::IDENTITY,
-            fill,
-            self.state.blend,
-        );
+        self.emit_mask(mask.bounds.map(|v| v as f32), image, coords, &ink);
     }
     fn device_clip(&self) -> [i32; 4] {
         let [l, t, r, b] = self.clip;

@@ -163,12 +163,11 @@ impl RenderTarget {
         {
             return self.fail(Error::WRONG_STATE);
         }
-        let ink = match brush.ink(self.device()) {
-            Ok(i) if i.source.is_none() => i,
-            Ok(_) => return self.fail(Error::UNSUPPORTED),
+        let transform = self.transform();
+        let ink = match brush.ink_in(self.device(), transform) {
+            Ok(i) => i,
             Err(e) => return self.fail(e),
         };
-        let transform = self.transform();
         let rtl = run.bidi_level & 1 != 0;
         let limit = self.device().maximum_bitmap_size();
         for glyph in &run.glyphs {
@@ -206,13 +205,7 @@ impl RenderTarget {
             let left = px + entry.offset[0];
             let top = py + entry.offset[1];
             let bounds = [left, top, left + (r - l), top + (b - t)];
-            let fill = Ink {
-                color: ink.color,
-                source: Some(entry.image),
-                coords: entry.source,
-                mode: 3,
-            };
-            self.emit(bounds, [0.; 2], Matrix::IDENTITY, fill, self.state.blend);
+            self.emit_mask(bounds, entry.image, entry.source, &ink);
         }
     }
 }

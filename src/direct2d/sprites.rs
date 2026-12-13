@@ -339,6 +339,7 @@ impl RenderTarget {
             self.append_instances(
                 &page.quads[begin..finish],
                 Some(bitmap.image().clone()),
+                None,
                 self.state.blend,
             );
         }

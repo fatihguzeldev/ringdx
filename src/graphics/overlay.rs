@@ -14,7 +14,8 @@ pub struct Quad {
     pub rect: [f32; 4],
     pub clip: [f32; 4],
     pub inverse: [f32; 4],
-    /// Inverse translation and local corner radii.
+    /// Inverse translation and local corner radii. Masked gradients use
+    /// device-sized rectangular quads, with the mask origin in place of radii.
     pub offset_radii: [f32; 4],
     /// Premultiplied tint, or white multiplied by bitmap opacity.
     pub color: [f32; 4],
@@ -37,6 +38,8 @@ pub struct Span {
     pub filter: Option<Box<FilterPass>>,
     pub target: Image,
     pub source: Option<Image>,
+    /// Optional R8 coverage page, independent of a gradient's color ramp.
+    pub mask: Option<Image>,
     pub instances: Range<u32>,
     pub composite: Composite,
     pub opaque: bool,
@@ -49,6 +52,7 @@ pub struct Overlay {
 
 #[test]
 fn shader_matches_the_packed_instance_layout() {
+    assert_eq!(std::mem::size_of::<Quad>(), 128);
     let module = naga::front::wgsl::parse_str(include_str!("../webgpu/overlay.wgsl")).unwrap();
     naga::valid::Validator::new(
         naga::valid::ValidationFlags::all(),

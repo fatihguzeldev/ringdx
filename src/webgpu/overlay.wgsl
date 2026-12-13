@@ -11,6 +11,7 @@ struct Quad {
 @group(0) @binding(0) var<storage, read> quads: array<Quad>;
 @group(0) @binding(1) var pixels: texture_2d<f32>;
 @group(0) @binding(2) var bilinear: sampler;
+@group(0) @binding(3) var mask: texture_2d<f32>;
 
 struct Vertex {
     @builtin(position) pos: vec4f,
@@ -37,7 +38,9 @@ fn shade(in: Vertex) -> vec4f {
     let inv = mat2x2f(q.inverse.xy,q.inverse.zw);
     let local = inv*p + q.offset_radii.xy;
     let uv = (local - q.rect.xy) / (q.rect.zw-q.rect.xy);
-    let r = q.offset_radii.zw;
+    let paint=u32(q.params.z);
+    let masked=(paint & 64u)!=0u;
+    let r = select(q.offset_radii.zw,vec2f(0),masked);
     let halfSize = (q.rect.zw-q.rect.xy)*0.5;
     let delta = abs(local-(q.rect.xy+halfSize))-halfSize;
     let rounded = all(r>vec2f(0));
@@ -53,7 +56,10 @@ fn shade(in: Vertex) -> vec4f {
         coverage *= clamp(0.5-d/band,0,1);
     }
     if coverage<=0 { discard; }
-    let paint=u32(q.params.z);
+    if masked {
+        let xy=vec2i(floor(local-q.rect.xy+q.offset_radii.zw));
+        coverage *= textureLoad(mask,xy,0).r;
+    }
     let mode=paint & 7u;
     let clampSource=(paint & 8u)==0u;
     var color=q.color;
@@ -63,7 +69,7 @@ fn shade(in: Vertex) -> vec4f {
         if mode==4u {
             let direction=q.source.zw-q.source.xy;
             let value=dot(local-q.source.xy,direction)/max(dot(direction,direction),1e-20);
-            let extend=paint>>4u;
+            let extend=(paint>>4u)&3u;
             var t=clamp(value,0,1);
             if extend==1u { t=fract(value); }
             if extend==2u { t=1.0-abs(2.0*fract(value*0.5)-1.0); }

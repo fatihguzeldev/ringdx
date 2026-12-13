@@ -486,3 +486,76 @@ fn gradient_modes_and_inverse_transpose_survive_brush_snapshots() {
     assert_eq!(quads[0].params[2], 20.);
     assert_eq!(quads[1].source, [0., 0., 4., 0.]);
 }
+
+#[test]
+fn geometry_and_glyph_gradients_reuse_coverage_in_device_space() {
+    use crate::directwrite as dw;
+    let (mut gpu, device, mut target) = setup();
+    let stops = device
+        .create_gradient_stops(&[
+            GradientStop {
+                position: 0.,
+                color: [0.; 4],
+            },
+            GradientStop {
+                position: 1.,
+                color: [1.; 4],
+            },
+        ])
+        .unwrap();
+    let brush = device
+        .create_linear_gradient_brush([0.; 2], [8., 0.], &stops)
+        .unwrap();
+    brush.set_transform(Matrix::translation([1., 0.]));
+    let face = dw::FontFace::from_bytes(font_test_data::VAZIRMATN_VAR, 0).unwrap();
+    // Two subpixel phases occupy distinct rectangles on one atlas page.
+    let glyph = dw::Glyph {
+        id: face.glyph_index('A'),
+        advance: 8.25,
+        ..Default::default()
+    };
+    let run = dw::GlyphRun {
+        face,
+        em_size: 12.,
+        bidi_level: 0,
+        sideways: false,
+        glyphs: vec![glyph; 2],
+    };
+    let g = device
+        .factory()
+        .create_ellipse_geometry([8., 8.], [5., 6.])
+        .unwrap();
+    target.begin_draw();
+    target.set_transform(Matrix::translation([2., 2.]));
+    target.fill_geometry(&g, &brush);
+    target.fill_geometry(&g, &brush);
+    target.draw_glyph_run([0., 13.], &run, &brush);
+    let solid = device.create_solid_color_brush([1.; 4]);
+    target.fill_geometry(&g, &solid);
+    target.draw_glyph_run([0., 13.], &run, &solid);
+    target.end_draw(&mut gpu).unwrap();
+    let frame = &gpu.frames[0];
+    assert_eq!(frame.spans.len(), 4);
+    assert_eq!(frame.spans[0].instances, 0..2);
+    assert_eq!(frame.spans[1].instances, 2..4);
+    assert_eq!(
+        frame.spans[0].source.as_ref().unwrap().id(),
+        frame.spans[1].source.as_ref().unwrap().id()
+    );
+    for (gradient, solid) in frame.spans[..2].iter().zip(&frame.spans[2..]) {
+        assert_eq!(
+            gradient.mask.as_ref().unwrap().id(),
+            solid.source.as_ref().unwrap().id()
+        );
+        assert!(solid.mask.is_none());
+    }
+    for quad in &frame.quads[..4] {
+        assert_eq!(quad.source, [3., 2., 11., 2.]);
+        assert_eq!(quad.params[2], 68.);
+    }
+    assert_eq!(
+        &frame.quads[3].offset_radii[2..],
+        &frame.quads[6].source[..2]
+    );
+    assert!(frame.quads[3].offset_radii[2] > 0.);
+}

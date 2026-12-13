@@ -119,6 +119,13 @@ impl Renderer {
                 || !(rgba(span.target.format())
                     || span.filter.is_some() && span.target.format() == float)
                 || span.target.sample_count() != 1
+                || span.mask.as_ref().is_some_and(|m| {
+                    span.filter.is_some()
+                        || span.source.is_none()
+                        || m.id() == span.target.id()
+                        || m.sample_count() != 1
+                        || m.format() != PixelFormat::Typed(TypedFormat::R8Unorm)
+                })
                 || span.source.as_ref().is_some_and(|s| {
                     s.id() == span.target.id()
                         || s.sample_count() != 1
@@ -140,6 +147,9 @@ impl Renderer {
             }
             if let Some(source) = &span.source {
                 self.realize(source, false)?;
+            }
+            if let Some(mask) = &span.mask {
+                self.realize(mask, false)?;
             }
         }
         let mut encoder = self.device.create_command_encoder(&Default::default());
@@ -222,6 +232,10 @@ impl Renderer {
                     .pipelines
                     .entry((span.composite, span.opaque))
                     .or_insert_with(|| pipeline(&self.device, span.composite, span.opaque));
+                let mask = span
+                    .mask
+                    .as_ref()
+                    .map_or(&empty, |m| &self.images[&m.id()].gpu.view);
                 let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
                     label: Some("overlay span"),
                     layout: &pipeline.get_bind_group_layout(0),
@@ -241,6 +255,10 @@ impl Renderer {
                         wgpu::BindGroupEntry {
                             binding: 2,
                             resource: wgpu::BindingResource::Sampler(&sampler),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 3,
+                            resource: wgpu::BindingResource::TextureView(mask),
                         },
                     ],
                 });
